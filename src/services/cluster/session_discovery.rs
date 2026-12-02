@@ -725,6 +725,15 @@ mod tests {
     use super::*;
     use crate::services::cluster::session_matcher::expected_session_name_for;
 
+    fn binding(channel: &str, agent: &str, provider: ProviderKind) -> ChannelBinding {
+        ChannelBinding {
+            channel_id: channel.to_string(),
+            agent_id: agent.to_string(),
+            provider,
+            tmux_segment: None,
+        }
+    }
+
     fn binding_named(
         channel_id: &str,
         channel_name: &str,
@@ -771,6 +780,34 @@ mod tests {
 
     const NODE_A: &str = "mac-mini";
     const NODE_B: &str = "mac-book";
+
+    #[test]
+    fn reconcile_adds_matched_sessions_and_skips_garbage() {
+        let directory = ChannelDirectory::from_bindings(vec![
+            binding("c-claude", "agent-a", ProviderKind::Claude),
+            binding("c-codex", "agent-b", ProviderKind::Codex),
+        ]);
+        let registry = SessionRegistry::new();
+        let s_claude = expected_session_name_for(None, &ProviderKind::Claude, "c-claude");
+        let s_codex = expected_session_name_for(None, &ProviderKind::Codex, "c-codex");
+
+        let enumeration = vec![
+            enumerated(&s_claude, "claude"),
+            enumerated(&s_codex, "codex"),
+            // Non-AgentDesk session: ignored.
+            enumerated("zellij-foo", "zsh"),
+            // AgentDesk-named but no binding: ignored.
+            enumerated(
+                &expected_session_name_for(None, &ProviderKind::Codex, "no-binding"),
+                "codex",
+            ),
+        ];
+
+        let report = reconcile_from_enumeration(Some(NODE_A), enumeration, &directory, &registry);
+        assert_eq!(report.enumerated, 4);
+        assert_eq!(report.matched, 2);
+        assert_eq!(registry.len(), 2);
+    }
 
     /// Regression for #2465: tmux sessions whose names embed the yaml channel
     /// **name** (e.g. `AgentDesk-claude-adk-cc`) must match a binding whose
@@ -872,5 +909,26 @@ mod tests {
             "process-args fallback must recover provider when pane_current_command is a version string"
         );
         assert!(registry.lookup(&live_session).is_some());
+    }
+
+    #[test]
+    fn binding_observation_logs_only_on_state_transitions() {
+        let session_name = format!("binding-observation-{}", std::process::id());
+        assert!(record_binding_observation(
+            &session_name,
+            BindingObservation::NoBinding,
+        ));
+        assert!(!record_binding_observation(
+            &session_name,
+            BindingObservation::NoBinding,
+        ));
+        assert!(record_binding_observation(
+            &session_name,
+            BindingObservation::Bound,
+        ));
+        assert!(!record_binding_observation(
+            &session_name,
+            BindingObservation::Bound,
+        ));
     }
 }

@@ -397,6 +397,7 @@ pub async fn run_watcher_supervisor_loop_with_registry_and_producers(
 mod tests {
     use super::*;
     use crate::services::cluster::session_matcher::expected_rollout_path_for;
+    use crate::services::cluster::session_registry::SessionRegistry;
     use crate::services::cluster::stream_relay::{
         RelaySink, RelaySinkError, RelaySinkOutcome, StreamFrame,
     };
@@ -495,5 +496,40 @@ mod tests {
             handle.shutdown().await;
         }
         let _ = wait_for(|| true, "noop").await;
+    }
+
+    async fn shutdown_join_error(panic: bool) -> tokio::task::JoinError {
+        let task = tokio::spawn(async move {
+            if panic {
+                panic!("shutdown subtype fixture");
+            }
+            std::future::pending::<()>().await;
+        });
+        if !panic {
+            task.abort();
+        }
+        let error = task.await.unwrap_err();
+        assert_eq!(error.is_panic(), panic);
+        assert_eq!(error.is_cancelled(), !panic);
+        error
+    }
+
+    #[tokio::test]
+    async fn shutdown_observation_classifies_join_results() {
+        use super::super::stream_relay::ShutdownOutcome;
+        for (result, label) in [
+            (Ok(ShutdownOutcome::Joined), "joined"),
+            (Ok(ShutdownOutcome::NoTask), "no_task"),
+            (Err(shutdown_join_error(true).await), "join_error_panic"),
+            (
+                Err(shutdown_join_error(false).await),
+                "join_error_cancelled",
+            ),
+        ] {
+            assert_eq!(
+                observe_relay_shutdown(std::future::ready(result), "helper").await,
+                label
+            );
+        }
     }
 }

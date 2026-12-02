@@ -872,6 +872,7 @@ async fn deliver_frame(
 
 #[cfg(test)]
 mod tests {
+    mod shutdown_tests;
     use super::*;
     use crate::services::cluster::session_matcher::expected_rollout_path_for;
     use crate::services::provider::ProviderKind;
@@ -1003,6 +1004,32 @@ mod tests {
         assert_eq!(delivered[0].relay_source_stamp, None);
         assert_eq!(delivered[0].terminal_consumed_end, None);
         assert_eq!(delivered[0].turn_start_offset, None);
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn observe_stamp_is_additive_and_never_suppresses_transport() {
+        let sink = Arc::new(CapturingSink::default());
+        let handle = spawn_stream_relay(matched_for("c-observe"), sink.clone());
+        let producer = handle.producer();
+        let stamp = SourceStamp {
+            epoch: SourceEpoch::from_observation(3),
+            file: SourceFileIdentity::Unavailable,
+            witness: SourceWitness {
+                generation: None,
+                spawn_nonce_hash: Some([3; 32]),
+            },
+        };
+        assert!(
+            producer
+                .try_send_frame_with_source("observe".into(), None, 0, Some(stamp), None, None)
+                .is_alive()
+        );
+        flush_pending().await;
+        let delivered = sink.delivered();
+        assert_eq!(delivered.len(), 1);
+        assert_eq!(delivered[0].payload, "observe");
+        assert_eq!(delivered[0].relay_source_stamp, Some(stamp));
         handle.shutdown().await;
     }
 
@@ -1196,6 +1223,23 @@ mod tests {
     // `Unknown` so the watcher reconciles immediately instead of waiting out the
     // 10s ACK timeout — while a sequence that was never resolved still reads
     // `None` ("keep waiting"). This pins the additive third variant.
+    #[test]
+    fn terminal_outcome_ring_carries_unknown() {
+        let metrics = RelayMetrics::default();
+        metrics.record_terminal_outcome(7, DeliveryOutcome::Unknown);
+        assert_eq!(
+            metrics.terminal_outcome_for_sequence(7),
+            Some(DeliveryOutcome::Unknown),
+            "Unknown is recorded and read back as an explicit cross-actor outcome"
+        );
+        assert_ne!(
+            metrics.terminal_outcome_for_sequence(7),
+            None,
+            "Some(Unknown) (resolved-but-unconfirmed) is DISTINCT from None (not yet resolved)"
+        );
+        // A never-recorded sequence still reads None ("keep waiting"), not Unknown.
+        assert_eq!(metrics.terminal_outcome_for_sequence(8), None);
+    }
 
     #[tokio::test]
     async fn confirmed_fresh_outcome_records_exact_terminal_resolution_not_sink_error() {
@@ -1234,6 +1278,24 @@ mod tests {
             assert_eq!(snapshot.sink_errors, 0);
             assert_eq!(snapshot.terminal_commits, 1);
             handle.shutdown().await;
+        }
+    }
+
+    // #3089 A0 — characterization of `RelaySinkOutcome` / `RelaySinkError`
+    // (design §5 A0 item 3, signals #2 and #4 of 5). ONLY `TerminalDelivered`
+    // is a delegation success; `TerminalNotDelivered`/`TerminalUnknown` route
+    // the watcher through reconciliation (no blind skip/re-send); `FrameAccepted`
+    // is non-terminal; `RelaySinkError::Transient` is retryable. Pinned inline
+    // in this `#[cfg(test)] mod tests` block => ZERO production LoC.
+    mod a0_characterization_tests {
+        use super::super::{RelaySinkError, RelaySinkOutcome};
+
+        #[test]
+        fn a0_only_terminal_delivered_is_a_delegation_success() {
+            assert!(RelaySinkOutcome::TerminalDelivered.terminal_delivered());
+            assert!(!RelaySinkOutcome::TerminalNotDelivered.terminal_delivered());
+            assert!(!RelaySinkOutcome::TerminalUnknown.terminal_delivered());
+            assert!(!RelaySinkOutcome::FrameAccepted.terminal_delivered());
         }
     }
 }

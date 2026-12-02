@@ -1000,7 +1000,48 @@ mod tests {
         }
     }
 
+    #[test]
+    fn owner_identity_compatibility_path_is_the_domain_item() {
+        use crate::domain::intake_identity::OwnerIdentity as DomainIdentity;
+
+        let canonical = DomainIdentity::new(" CLAUDE ", " 42 ");
+        let compatibility: &OwnerIdentity = &canonical;
+        let back_to_domain: &DomainIdentity = compatibility;
+        assert!(std::ptr::eq(&canonical, back_to_domain));
+
+        let from_compatibility = OwnerIdentity::new("claude", "42");
+        let from_old_path: DomainIdentity = from_compatibility;
+        assert_eq!(from_old_path, canonical);
+    }
+
     // -- advisory key + idempotency key (deterministic, no DB) --------------
+
+    /// Pinned FNV-1a advisory key. Stability is load-bearing across a rolling
+    /// deploy: two binaries must derive the SAME lock for a channel or
+    /// acquire/transfer take different locks and lose serialization. Reverting
+    /// the hash (or the normalization/domain-tag byte layout) changes these
+    /// pinned values → this test fails.
+    #[test]
+    fn advisory_lock_key_is_stable() {
+        assert_eq!(
+            identity("claude", "123456789").advisory_key(),
+            -2_180_495_178_205_472_121
+        );
+        // Normalization: raw casing/whitespace must fold to the same key.
+        assert_eq!(
+            identity("  CLAUDE ", " 123456789 ").advisory_key(),
+            identity("claude", "123456789").advisory_key()
+        );
+        // Distinct channel and distinct provider must not collide.
+        assert_ne!(
+            identity("claude", "123456789").advisory_key(),
+            identity("claude", "123456780").advisory_key()
+        );
+        assert_ne!(
+            identity("claude", "123456789").advisory_key(),
+            identity("codex", "123456789").advisory_key()
+        );
+    }
 
     // -- acquire ------------------------------------------------------------
 

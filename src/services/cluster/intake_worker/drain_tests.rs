@@ -32,3 +32,21 @@ fn last_tick_completes_both_pending_waiters() {
     assert!(poll_drain(first.as_mut()).is_ready(), "first waiter");
     assert!(poll_drain(second.as_mut()).is_ready(), "second waiter");
 }
+
+#[test]
+fn last_tick_ending_inside_the_waiter_steps_completes_the_drain() {
+    let lifecycle: &'static IntakeWorkerLifecycle = Box::leak(Box::default());
+    let tick = lifecycle.try_begin_tick().unwrap();
+    lifecycle.fence_admission();
+    ENDS_BETWEEN_WAITER_STEPS.with(|slot| *slot.borrow_mut() = Some(tick));
+    let mut waiter = Box::pin(lifecycle.wait_until_drained());
+    let first = poll_drain(waiter.as_mut());
+    assert!(
+        ENDS_BETWEEN_WAITER_STEPS.with(|slot| slot.borrow().is_none()),
+        "the waiter must reach the step boundary that ends the last tick"
+    );
+    assert!(
+        first.is_ready() || poll_drain(waiter.as_mut()).is_ready(),
+        "a last tick ending between the waiter steps must not strand the drain"
+    );
+}

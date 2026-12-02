@@ -820,8 +820,10 @@ pub async fn list_worker_nodes(
 mod tests {
     use super::{
         ClusterRole, ClusterRuntime, auto_node_can_attempt_leadership, current_intake_retry_config,
+        explain_capability_match, resolve_instance_id, select_capability_route,
+        should_wake_wait_queue_after_node_join,
     };
-    use crate::config::Config;
+    use crate::config::{ClusterConfig, Config};
     use serde_json::json;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -841,6 +843,15 @@ mod tests {
             crate::config_live_reload::install(config.clone());
             assert_eq!(current_intake_retry_config().is_some(), expected);
         }
+    }
+
+    #[test]
+    fn node_join_wake_runs_only_on_leader() {
+        let leader = AtomicBool::new(true);
+        assert!(should_wake_wait_queue_after_node_join(&leader));
+
+        leader.store(false, Ordering::Release);
+        assert!(!should_wake_wait_queue_after_node_join(&leader));
     }
 
     #[test]
@@ -888,6 +899,73 @@ mod tests {
             .await
             .expect("wait_until_leader should observe leadership")
             .expect("wait task should not panic");
+    }
+
+    #[test]
+    fn preferred_label_ranks_online_match_but_falls_back_to_online_candidate() {
+        let offline_preferred = json!({
+            "instance_id": "mac-book-release",
+            "status": "offline",
+            "labels": ["mac-book"],
+            "capabilities": {"providers": ["codex"]},
+            "last_heartbeat_at": "2026-05-03T00:00:02Z"
+        });
+        let fallback = json!({
+            "instance_id": "mac-mini-release",
+            "status": "online",
+            "labels": ["mac-mini"],
+            "capabilities": {"providers": ["codex"]},
+            "last_heartbeat_at": "2026-05-03T00:00:01Z"
+        });
+        let preferred_online = json!({
+            "instance_id": "mac-book-release",
+            "status": "online",
+            "labels": ["mac-book"],
+            "capabilities": {"providers": ["codex"]},
+            "last_heartbeat_at": "2026-05-03T00:00:02Z"
+        });
+        let route = json!({"preferred": {"labels": ["mac-book"]}});
+
+        let fallback_candidates =
+            select_capability_route(&[offline_preferred, fallback.clone()], &route);
+        assert_eq!(
+            fallback_candidates[0].decision.instance_id.as_deref(),
+            Some("mac-mini-release")
+        );
+        assert_eq!(fallback_candidates[0].score, 0);
+
+        let preferred_candidates = select_capability_route(&[fallback, preferred_online], &route);
+        assert_eq!(
+            preferred_candidates[0].decision.instance_id.as_deref(),
+            Some("mac-book-release")
+        );
+        assert_eq!(preferred_candidates[0].score, 1);
+    }
+
+    #[test]
+    fn preferred_label_order_beats_newer_heartbeat() {
+        let first_label = json!({
+            "instance_id": "mac-book-release",
+            "status": "online",
+            "labels": ["mac-book"],
+            "capabilities": {"providers": ["codex"]},
+            "last_heartbeat_at": "2026-05-03T00:00:01Z"
+        });
+        let second_label_newer = json!({
+            "instance_id": "mac-mini-release",
+            "status": "online",
+            "labels": ["mac-mini"],
+            "capabilities": {"providers": ["codex"]},
+            "last_heartbeat_at": "2026-05-03T00:00:02Z"
+        });
+        let route = json!({"preferred": {"labels": ["mac-book", "mac-mini"]}});
+
+        let candidates = select_capability_route(&[second_label_newer, first_label], &route);
+        assert_eq!(
+            candidates[0].decision.instance_id.as_deref(),
+            Some("mac-book-release")
+        );
+        assert!(candidates[0].score > candidates[1].score);
     }
 
     async fn boot_row(pool: &sqlx::PgPool) -> (i32, i64, serde_json::Value) {

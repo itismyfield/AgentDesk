@@ -542,8 +542,31 @@ pub fn looks_like_agentdesk_session(session_name: &str) -> bool {
 mod tests {
     use super::*;
 
+    fn binding(channel_id: &str, agent_id: &str, provider: ProviderKind) -> ChannelBinding {
+        ChannelBinding {
+            channel_id: channel_id.to_string(),
+            agent_id: agent_id.to_string(),
+            provider,
+            tmux_segment: None,
+        }
+    }
+
     fn dir_with(bindings: Vec<ChannelBinding>) -> ChannelDirectory {
         ChannelDirectory::from_bindings(bindings)
+    }
+
+    #[test]
+    fn match_session_happy_claude() {
+        let channel = "agent-channel-cc";
+        let session = ProviderKind::Claude.build_tmux_session_name(channel);
+        let directory = dir_with(vec![binding(channel, "agent-a3061", ProviderKind::Claude)]);
+        let matched = match_session(&session, "claude", &directory).expect("should match");
+        assert_eq!(matched.channel_id, channel);
+        assert_eq!(matched.agent_id, "agent-a3061");
+        assert_eq!(matched.provider, ProviderKind::Claude);
+        assert_eq!(matched.expected_session_name, session);
+        assert!(!matched.expected_rollout_path.is_empty());
+        assert!(matched.expected_rollout_path.ends_with(".jsonl"));
     }
 
     #[test]

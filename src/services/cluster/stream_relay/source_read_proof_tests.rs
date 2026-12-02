@@ -24,6 +24,24 @@ pub fn seal_with_frontier(
     (dir, proof.seal_prefix().expect("seal"))
 }
 
+#[test]
+fn s2a1_source_revision_survives_weak_recreation_and_read_only_observation() {
+    let _host = crate::config::pin_runtime_host_for_test();
+    let session = "s2a1-weak-recreation";
+    let key = tc::with_tmux_source_authority(session, |authority| authority.pin())
+        .expect("initial pin")
+        .key;
+    let before = SourcePin::capture(key.clone()).expect("pin");
+    tc::with_tmux_source_authority(session, |_| ());
+    assert!(before.is_current());
+    invalidate_source(&key);
+    let after = SourcePin::capture(key).expect("new pin");
+    assert_ne!(before, after);
+    tc::with_tmux_source_authority(session, |_| ());
+    assert!(after.is_current());
+    assert!(!before.is_current());
+}
+
 #[cfg(unix)]
 pub fn prefix(seal: &PrefixSeal, end: u64) -> PrefixSeal {
     let version = ReadVersion::from_fd(&seal.file).expect("version");

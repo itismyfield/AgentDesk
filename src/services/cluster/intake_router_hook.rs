@@ -25,12 +25,16 @@ use sqlx::PgPool;
 mod admission_policy;
 
 #[cfg(test)]
+mod admission_policy_pg_tests;
+#[cfg(test)]
 mod agent_execution_node_tests;
 #[cfg(test)]
 mod attachment_tests;
 #[cfg(test)]
 mod edge_case_tests;
 pub mod o_input;
+#[cfg(test)]
+mod o_route_tests;
 pub mod owner_record;
 mod session_owner;
 
@@ -1500,6 +1504,60 @@ pub mod pg_tests {
                 .await
                 .expect("count");
         assert_eq!(count, 0, "observe dependency fallback must not insert");
+
+        pool.close().await;
+        pg_db.drop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn node_override_with_duplicate_message_returns_skipped_duplicate() {
+        let pg_db = TestPostgresDb::create().await;
+        let pool = pg_db.connect_and_migrate().await;
+
+        seed_agent_with_preference(
+            &pool,
+            "agent-node-override-dup",
+            "ch-node-override-dup",
+            serde_json::json!([]),
+        )
+        .await;
+        seed_worker_node(
+            &pool,
+            "worker-selected-dup",
+            serde_json::json!(["mac-mini"]),
+            "online",
+        )
+        .await;
+
+        let mut ctx = ctx_for_channel(IntakeRoutingMode::Enforce, "ch-node-override-dup");
+        ctx.node_override_instance_id = Some("worker-selected-dup");
+
+        // First call should forward.
+        let first = try_route_intake(&pool, &ctx).await;
+        match first {
+            IntakeRouterDecision::Forwarded { .. } => {}
+            other => panic!("expected first Forwarded, got {other:?}"),
+        }
+
+        // Drive the existing row to terminal so the partial unique
+        // index doesn't catch the second insert; only the 3-tuple
+        // constraint should remain.
+        sqlx::query(
+            "UPDATE intake_outbox SET status='done', completed_at=NOW()
+             WHERE channel_id='ch-node-override-dup' AND user_msg_id='9999' AND attempt_no=1",
+        )
+        .execute(&pool)
+        .await
+        .expect("terminate first");
+
+        // Second call (same Discord message) — must report SkippedDuplicate.
+        let second = try_route_intake(&pool, &ctx).await;
+        assert_eq!(
+            second,
+            IntakeRouterDecision::SkippedDuplicate {
+                resolved_owner: ResolvedSessionOwner::NoOwner
+            }
+        );
 
         pool.close().await;
         pg_db.drop().await;
