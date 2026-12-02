@@ -708,11 +708,7 @@ async fn clear_drains_or_invalidates_display_effect_pg() {
         location,
         name,
     };
-    assert!(
-        display::show(&rig.pool, &rig.host(), &due, None)
-            .await
-            .is_err()
-    );
+    assert!(display::retry(&rig.pool, &rig.host(), &due).await.is_err());
     assert_eq!(rig.state().labels(), [marker]);
     rig.end().await;
 }
@@ -776,7 +772,7 @@ async fn adopt_and_probe_again_retry_display_in_same_process_pg() {
     let due = displays_due_pg(&rig.pool, "mac-mini").await.unwrap();
     assert_eq!(due.iter().map(|due| &due.nonce).collect::<Vec<_>>(), [&n]);
     assert_eq!(
-        display::show(&rig.pool, &host, &due[0], None).await,
+        display::retry(&rig.pool, &host, &due[0]).await,
         Ok(NAME.into())
     );
     assert_eq!(rig.state().labels(), [NAME]);

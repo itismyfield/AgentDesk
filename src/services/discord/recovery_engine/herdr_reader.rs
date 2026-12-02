@@ -412,7 +412,7 @@ fn retry_displays(
         let Some(host) = crate::services::claude::herdr_turn::boot_launch_host() else {
             return;
         };
-        let shown = crate::services::herdr_launch::unplaced::display::show(pool, &host, due, None);
+        let shown = crate::services::herdr_launch::unplaced::display::retry(pool, &host, due);
         let _ = runtime.block_on(shown);
     }
 }

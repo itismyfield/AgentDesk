@@ -536,10 +536,19 @@ pub mod display {
         tokio::spawn(async move { show(&pool, &host, &due, scope).await });
     }
 
+    /// Retries `due`'s name outside any launch, under a clear scope of its own.
+    pub async fn retry(
+        pool: &PgPool,
+        host: &Arc<dyn HerdrLaunchHost>,
+        due: &DisplayDue,
+    ) -> Result<String, String> {
+        show(pool, host, due, None).await
+    }
+
     /// Shows `due`'s name under `scope`'s clear epoch (a new scope when `None`). The effect permit
     /// is held until the rename is read back; the epoch and the row are checked again before it
     /// is sent.
-    pub(crate) async fn show(
+    async fn show(
         pool: &PgPool,
         host: &Arc<dyn HerdrLaunchHost>,
         due: &DisplayDue,
