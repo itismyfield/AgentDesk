@@ -1,13 +1,11 @@
-//! #3410 — STALL-WATCHDOG forced-cleanup follow-through: respawn the tmux
-//! watcher and release stale mailbox ownership after a force-clean cancels
-//! the watcher.
+//! STALL-WATCHDOG detection and recovery for missing tmux watchers.
 //!
-//! ## The dead-zone this closes
+//! ## The original #3410 incident
 //!
-//! `run_stall_watchdog_pass`'s desynced force-clean calls
-//! `apply_watchdog_orphan_token_cleanup`, which **unconditionally cancels the
+//! `run_stall_watchdog_pass`'s desynced force-clean called
+//! `apply_watchdog_orphan_token_cleanup`, which **unconditionally cancelled the
 //! channel watcher** (`tmux_watchers.remove` + `cancel.store(true)`) for the
-//! `StallWatchdog` source and then asks `relay_recovery` to clear the mailbox
+//! `StallWatchdog` source and then asked `relay_recovery` to clear the mailbox
 //! token — but ONLY when the relay state resolves to `OrphanPendingToken`.
 //!
 //! The real incident (#3410) fired on `relay_stall_state =
@@ -19,17 +17,9 @@
 //! turn got `skipping TUI-direct synthetic inflight; mailbox already owns a
 //! different turn`.
 //!
-//! `recovery_engine`/`relay_recovery` deliberately step aside with
-//! `observe_only` when they see "live turn evidence", because their contract
-//! is to never disturb a healthy turn. The STALL-WATCHDOG, by contrast, has
-//! ALREADY adjudicated this turn dead (it passed the force-clean predicate after
-//! the liveness gate allowed cleanup). Once force-clean commits, the
-//! cleanup is authoritative and therefore OWNS the recovery: it must release
-//! the stale mailbox ownership AND respawn the watcher so the still-alive tmux
-//! session keeps relaying. That is the resolution of the observe_only/cleanup
-//! contradiction (#3410 requirement 4): **the path that kills the watcher
-//! respawns it**; the existing relay-recovery observe_only behaviour is left
-//! untouched for its own (non-force-clean) callers.
+//! #4460 retired that destructive cleanup branch. The watchdog now observes
+//! missing watchers for unwatched relay work (#5957) and retries respawns for
+//! tracked channels.
 //!
 //! Respawn reuses the canonical spawn mechanism (`registry.rebind_inflight`
 //! → `recovery_engine::rebind_inflight_for_channel` →
@@ -42,8 +32,6 @@
 
 use std::sync::Arc;
 use std::sync::LazyLock;
-use std::sync::atomic::Ordering;
-use std::time::Instant;
 
 use poise::serenity_prelude::ChannelId;
 
@@ -107,8 +95,7 @@ pub(super) fn blocking_lock_watcher_absence_for_test() -> tokio::sync::MutexGuar
     WATCHER_ABSENCE_TEST_LOCK.blocking_lock()
 }
 
-/// #3410 finalizer-reason tag used when the force-clean follow-through cancels
-/// the stale mailbox token.
+/// #3410 reason tag for watcher respawn logs.
 const FORCE_CLEAN_FINALIZER_REASON: &str = "3410_stall_watchdog_force_clean_respawn";
 
 /// Pure decision: after a desynced force-clean, does this channel still have a
@@ -164,66 +151,6 @@ fn generation_fenced_respawn_frontier(
 
 fn is_agentdesk_tmux_session(tmux_session: Option<&str>) -> bool {
     tmux_session.is_some_and(|session| session.starts_with("AgentDesk-"))
-}
-
-/// #3410 force-clean follow-through: release the stale mailbox ownership the
-/// cleanup left and respawn the watcher on the still-live tmux session, then
-/// feed the result into the dead-man switch.
-///
-/// The unconditional mailbox release means only a caller that has already
-/// committed a force-clean may call this. No production path holds that
-/// commitment since #4460 retired the destructive branch-4 cleanup; absence is
-/// armed by `observe_watcher_absence_for_unwatched_work` instead (#5957). It is
-/// kept (and tested) as the entry point a future destructive cleanup would have
-/// to call to stay wired to the dead-man switch.
-
-async fn complete_force_clean_watcher_recovery_admitted(
-    registry: &HealthRegistry,
-    provider: &ProviderKind,
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-    snapshot: &WatcherStateSnapshot,
-    now_unix_secs: i64,
-    repair_started_at: Instant,
-) {
-    release_stale_mailbox_ownership_after_force_clean(
-        shared,
-        provider,
-        channel_id,
-        snapshot.mailbox_active_user_msg_id,
-        snapshot.mailbox_active_turn_nonce.clone(),
-        repair_started_at,
-    )
-    .await;
-    if !force_clean_should_respawn_watcher(snapshot) {
-        return;
-    }
-    let minimum_initial_offset = force_clean_respawn_offset_floor(
-        snapshot,
-        generation_fenced_respawn_frontier(shared.as_ref(), channel_id, snapshot),
-    );
-    let watcher_spawned = respawn_watcher_after_force_clean(
-        registry,
-        provider,
-        channel_id,
-        snapshot.tmux_session.as_deref(),
-        minimum_initial_offset,
-        None,
-    )
-    .await;
-    // Dead-man switch: if the respawn did not (re)establish a watcher for a
-    // still-live AgentDesk tmux session, the absence is tracked and escalates
-    // to ERROR after WATCHER_ABSENCE_DEADMAN_SECS.
-    detect_and_escalate_watcher_absence(
-        provider,
-        channel_id,
-        snapshot,
-        shared.tmux_watchers.contains_key(&channel_id),
-        now_unix_secs,
-    );
-    if !watcher_spawned {
-        remember_watcher_absence_offset_floor(provider, channel_id, minimum_initial_offset);
-    }
 }
 
 /// Arm the absences the stall watchdog's watcher-derived candidate loop cannot
@@ -400,76 +327,6 @@ fn runtime_owning_watcher<'a>(
         .find(|runtime| runtime.tmux_watchers.contains_key(&channel_id))
 }
 
-/// Release the stale `active_user_message` ownership the desynced force-clean
-/// left behind. `apply_watchdog_orphan_token_cleanup` only clears the mailbox
-/// token on the `OrphanPendingToken` relay-recovery branch; on the
-/// `tmux_alive_relay_dead` branch (the #3410 incident) the auto-heal is skipped
-/// and the ownership leaks, jamming every subsequent synthetic inflight.
-///
-/// Gated on the caller having already committed force-clean (the snapshot
-/// passed the desynced + stall predicate after the liveness gate allowed cleanup), so
-/// this never steals a genuinely live turn. `stale_user_msg_id` is the mailbox
-/// owner captured AT the stall-confirmation snapshot; the release is
-/// episode-, identity- and start-guarded
-/// (`mailbox_finish_turn_if_matches_episode_started_before`, #4595)
-/// so that if a NEW turn claimed the mailbox in the await-gap between the old
-/// `ClearOrphanPendingToken` path (`relay_recovery.rs`) and this call, we no-op
-/// rather than cancel the new turn's token + wrongly decrement `global_active`
-/// — including a retry that reuses the same user message id under a fresh
-/// episode nonce. Reuses that
-/// finalizer's token-cancel / `global_active`-decrement invariants so every
-/// turn-end path stays consistent.
-///
-/// `None` (no owner at the snapshot) means there is nothing stale to release —
-/// any token present now is a NEW turn, so we leave it alone.
-///
-/// Returns `true` when a stale token was actually removed.
-pub(super) async fn release_stale_mailbox_ownership_after_force_clean(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    stale_user_msg_id: Option<u64>,
-    stale_turn_nonce: Option<String>,
-    repair_started_at: Instant,
-) -> bool {
-    let Some(stale_user_msg_id) = stale_user_msg_id else {
-        return false;
-    };
-    let expected = poise::serenity_prelude::MessageId::new(stale_user_msg_id);
-    let finish = discord::mailbox_finish_turn_if_matches_episode_started_before(
-        shared,
-        provider,
-        channel_id,
-        expected,
-        stale_turn_nonce,
-        repair_started_at,
-    )
-    .await;
-    let Some(token) = finish.removed_token.as_ref() else {
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::info!(
-            channel_id = channel_id.get(),
-            provider = provider.as_str(),
-            stale_user_msg_id,
-            reason = FORCE_CLEAN_FINALIZER_REASON,
-            "  [{ts}] ℹ STALL-WATCHDOG: skipped stale mailbox release for channel {channel_id} — a new turn already owns the mailbox (identity/start mismatch), leaving it untouched",
-        );
-        return false;
-    };
-    token.cancelled.store(true, Ordering::Relaxed);
-    let counter_decremented = discord::saturating_decrement_global_active(shared);
-    let ts = chrono::Local::now().format("%H:%M:%S");
-    tracing::info!(
-        channel_id = channel_id.get(),
-        provider = provider.as_str(),
-        reason = FORCE_CLEAN_FINALIZER_REASON,
-        global_active_decremented = counter_decremented,
-        had_pending_queue = finish.has_pending,
-        "  [{ts}] 🔄 STALL-WATCHDOG: released stale mailbox ownership after force cleanup for channel {channel_id} so the next turn's synthetic inflight can claim it",
-    );
-    true
-}
-
 /// Respawn the watcher that the force-clean cancelled, reusing the canonical
 /// `rebind_inflight` spawn path. Logs an INFO on success and a WARN (naming the
 /// next-tick retry) on failure. A failure is non-fatal: the next watchdog tick
@@ -617,20 +474,6 @@ fn watcher_ownership_expected(snapshot: &WatcherStateSnapshot) -> bool {
 
 pub(super) fn clear_watcher_absence(provider: &ProviderKind, channel_id: ChannelId) {
     WATCHER_ABSENCE.remove(&WatcherAbsenceKey::new(provider, channel_id));
-}
-
-fn remember_watcher_absence_offset_floor(
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    minimum_initial_offset: Option<u64>,
-) {
-    let Some(offset) = minimum_initial_offset else {
-        return;
-    };
-    let key = WatcherAbsenceKey::new(provider, channel_id);
-    if let Some(mut state) = WATCHER_ABSENCE.get_mut(&key) {
-        state.minimum_initial_offset = Some(state.minimum_initial_offset.unwrap_or(0).max(offset));
-    }
 }
 
 fn remembered_watcher_absence_offset_floor(
@@ -930,6 +773,7 @@ fn saturating_age_secs(anchor_unix_secs: i64, now_unix_secs: i64) -> u64 {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::Ordering;
+    use std::time::Instant;
 
     use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
@@ -1204,6 +1048,76 @@ mod tests {
                 None => unsafe { std::env::remove_var("AGENTDESK_ROOT_DIR") },
             }
         }
+    }
+
+    /// Release the stale `active_user_message` ownership the desynced force-clean
+    /// left behind. `apply_watchdog_orphan_token_cleanup` only clears the mailbox
+    /// token on the `OrphanPendingToken` relay-recovery branch; on the
+    /// `tmux_alive_relay_dead` branch (the #3410 incident) the auto-heal is skipped
+    /// and the ownership leaks, jamming every subsequent synthetic inflight.
+    ///
+    /// Gated on the caller having already committed force-clean (the snapshot
+    /// passed the desynced + stall predicate after the liveness gate allowed cleanup), so
+    /// this never steals a genuinely live turn. `stale_user_msg_id` is the mailbox
+    /// owner captured AT the stall-confirmation snapshot; the release is
+    /// episode-, identity- and start-guarded
+    /// (`mailbox_finish_turn_if_matches_episode_started_before`, #4595)
+    /// so that if a NEW turn claimed the mailbox in the await-gap between the old
+    /// `ClearOrphanPendingToken` path (`relay_recovery.rs`) and this call, we no-op
+    /// rather than cancel the new turn's token + wrongly decrement `global_active`
+    /// — including a retry that reuses the same user message id under a fresh
+    /// episode nonce. Reuses that
+    /// finalizer's token-cancel / `global_active`-decrement invariants so every
+    /// turn-end path stays consistent.
+    ///
+    /// `None` (no owner at the snapshot) means there is nothing stale to release —
+    /// any token present now is a NEW turn, so we leave it alone.
+    ///
+    /// Returns `true` when a stale token was actually removed.
+    async fn release_stale_mailbox_ownership_after_force_clean(
+        shared: &Arc<SharedData>,
+        provider: &ProviderKind,
+        channel_id: ChannelId,
+        stale_user_msg_id: Option<u64>,
+        stale_turn_nonce: Option<String>,
+        repair_started_at: Instant,
+    ) -> bool {
+        let Some(stale_user_msg_id) = stale_user_msg_id else {
+            return false;
+        };
+        let expected = poise::serenity_prelude::MessageId::new(stale_user_msg_id);
+        let finish = discord::mailbox_finish_turn_if_matches_episode_started_before(
+            shared,
+            provider,
+            channel_id,
+            expected,
+            stale_turn_nonce,
+            repair_started_at,
+        )
+        .await;
+        let Some(token) = finish.removed_token.as_ref() else {
+            let ts = chrono::Local::now().format("%H:%M:%S");
+            tracing::info!(
+                channel_id = channel_id.get(),
+                provider = provider.as_str(),
+                stale_user_msg_id,
+                reason = FORCE_CLEAN_FINALIZER_REASON,
+                "  [{ts}] ℹ STALL-WATCHDOG: skipped stale mailbox release for channel {channel_id} — a new turn already owns the mailbox (identity/start mismatch), leaving it untouched",
+            );
+            return false;
+        };
+        token.cancelled.store(true, Ordering::Relaxed);
+        let counter_decremented = discord::saturating_decrement_global_active(shared);
+        let ts = chrono::Local::now().format("%H:%M:%S");
+        tracing::info!(
+            channel_id = channel_id.get(),
+            provider = provider.as_str(),
+            reason = FORCE_CLEAN_FINALIZER_REASON,
+            global_active_decremented = counter_decremented,
+            had_pending_queue = finish.has_pending,
+            "  [{ts}] 🔄 STALL-WATCHDOG: released stale mailbox ownership after force cleanup for channel {channel_id} so the next turn's synthetic inflight can claim it",
+        );
+        true
     }
 
     #[test]

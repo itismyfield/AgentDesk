@@ -4,12 +4,11 @@
 //! ExternalRelayVerdict)` (gated behind `G-T4`). Polarity: `!= Reachable` ⇒
 //! not GREEN, but the converse doesn't hold — §-1.4 additionally requires
 //! positive incarnation-alive evidence. `TransportUnknown` (§-1.3b, the
-//! POST-succeeded/receipt-write-failed crash window, #4986) is neither health
-//! nor a redelivery warrant — false for both
-//! [`ReachabilityVerdict::permits_health`] and
-//! [`ReachabilityVerdict::authorizes_redelivery`] — and the only variant that
-//! sets [`ReachabilityVerdict::requires_manual_redelivery_ban_notice`]; 4987
-//! §7.1/I15 denies destructive action to every variant regardless.
+//! POST-succeeded/receipt-write-failed crash window, #4986) fails
+//! [`ReachabilityVerdict::permits_health`] and is the only variant that sets
+//! [`ReachabilityVerdict::requires_manual_redelivery_ban_notice`]. 4987 keeps
+//! automatic range redelivery (S7) and destructive action (§7.1/I15) disabled
+//! for every verdict.
 
 /// The reachability verdict, 4987 §-1.3b (which extends §4.1 with
 /// `TransportUnknown`). Payload fields are the ones 4987 names; they are
@@ -162,36 +161,6 @@ impl ReachabilityVerdict {
             | Self::Unreachable { .. }
             | Self::Unknown { .. }
             // #5942: expiry withdraws the entry; it never promotes it.
-            | Self::Expired { .. } => false,
-        }
-    }
-
-    /// Whether this verdict authorizes redelivering an uncovered range.
-    /// **No variant does**: 4987 keeps automatic range redelivery (S7) at
-    /// NO-GO. Arms are spelled out rather than collapsed to `false` so a new
-    /// variant is a compile error here.
-    pub(in crate::services::discord) fn authorizes_redelivery(&self) -> bool {
-        match self {
-            Self::Reachable
-            | Self::Degraded { .. }
-            | Self::TransportUnknown { .. }
-            | Self::Unreachable { .. }
-            | Self::Unknown { .. }
-            | Self::Expired { .. } => false,
-        }
-    }
-
-    /// Whether this verdict authorizes a destructive action — turn cancel,
-    /// tmux/process kill, registry removal, mailbox/inflight force-clean.
-    /// **No variant does** (4987 §7.1 / I15) — convention plus a source
-    /// lint, not a sealed capability (§-1.5).
-    pub(in crate::services::discord) fn authorizes_destructive_action(&self) -> bool {
-        match self {
-            Self::Reachable
-            | Self::Degraded { .. }
-            | Self::TransportUnknown { .. }
-            | Self::Unreachable { .. }
-            | Self::Unknown { .. }
             | Self::Expired { .. } => false,
         }
     }

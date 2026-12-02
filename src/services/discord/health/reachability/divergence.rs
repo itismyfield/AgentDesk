@@ -92,7 +92,7 @@ impl RowCoordinateDivergence {
     /// recovery, or any destructive step (4987 §7.1 / I15).
     pub(in crate::services::discord) const fn is_non_green_signal(self) -> bool {
         // Spelled out rather than collapsed so a new variant must choose a
-        // side here before it compiles (`authorizes_redelivery`'s device).
+        // side here before it compiles.
         match self {
             Self::Diverged | Self::RowPathUnresolvableWhileRegistryLive => true,
             Self::NoRowCoordinate
