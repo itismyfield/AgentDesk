@@ -335,6 +335,31 @@ mod tests {
         assert_eq!(warning_count(&logs, PERMANENT_WARNING), 0, "{logs}");
     }
 
+    #[test]
+    fn flush_expires_rejected_report_when_sibling_never_flushes() {
+        let root = TestRuntimeRootGuard::with_isolated_config();
+        let _config = configure_two_bots(root.path());
+        let (path, _) = seed_terminal_report(root.path(), "adk-cc");
+        let logs = capture_flush_logs(async {
+            let (proxy, mock) =
+                mock_discord_with_rejection("adk-cc", StatusCode::FORBIDDEN, None).await;
+            let http = mock_http(&proxy, FIRST_BOT_TOKEN);
+            let shared = shared_for_bot(FIRST_BOT_TOKEN).await;
+            for tick in [0, 1799] {
+                flush_at(&http, &shared, &mock, tick).await;
+                assert!(path.exists(), "the sibling may still deliver at t={tick}");
+            }
+            flush_at(&http, &shared, &mock, 1800).await;
+            assert!(!path.exists(), "an idle sibling must not keep the report");
+            assert_posts(&mock, &[FIRST_BOT_TOKEN]);
+        });
+        assert_eq!(
+            warning_count(&logs, "restart report delivery retry window expired"),
+            1,
+            "{logs}"
+        );
+    }
+
     fn configure_two_bots(root: &Path) -> TestEnvVarGuard {
         let (_, config_guard) = configure_bots(
             root,
@@ -586,7 +611,7 @@ discord:
             flush_at(&http, &shared, &mock, 0).await;
             assert_posts(&mock, &[FIRST_BOT_TOKEN]);
             let saved = load_report(&path).unwrap().unwrap();
-            assert!(saved.first_delivery_failure_at.is_none());
+            assert_eq!(saved.first_delivery_failure_at, Some(mock.now()));
             assert_eq!(
                 saved.permanently_rejected_bot_hashes,
                 std::collections::BTreeSet::from([discord_token_hash(FIRST_BOT_TOKEN)])
