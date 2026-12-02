@@ -187,19 +187,58 @@ fn promoted_b_completion_lifecycle_validates_order_and_cardinality() {
 
 #[tokio::test]
 async fn completion_lifecycle_rejects_duplicate_mailbox_release() {
-    use super::super::turn_completion_events::TurnCompletionEvent;
-
     let channel_id = ChannelId::new(CHANNEL_ID);
-    let released = TurnCompletionEvent::mailbox_released(channel_id, Some(B_MESSAGE_ID));
-    let eligible = TurnCompletionEvent::queue_eligible(channel_id, Some(B_MESSAGE_ID));
+    completion_guard_must_panic(vec![
+        super::super::turn_completion_events::TurnCompletionEvent::mailbox_released(
+            channel_id,
+            Some(B_MESSAGE_ID),
+        ),
+        super::super::turn_completion_events::TurnCompletionEvent::mailbox_released(
+            channel_id,
+            Some(B_MESSAGE_ID),
+        ),
+        super::super::turn_completion_events::TurnCompletionEvent::queue_eligible(
+            channel_id,
+            Some(B_MESSAGE_ID),
+        ),
+    ])
+    .await;
+}
 
-    for events in [
-        vec![released.clone(), released.clone(), eligible.clone()],
-        vec![released.clone(), eligible.clone(), eligible.clone()],
-        vec![eligible, released],
-    ] {
-        completion_guard_must_panic(events).await;
-    }
+#[tokio::test]
+async fn completion_lifecycle_rejects_event_after_queue_eligible() {
+    let channel_id = ChannelId::new(CHANNEL_ID);
+    completion_guard_must_panic(vec![
+        super::super::turn_completion_events::TurnCompletionEvent::mailbox_released(
+            channel_id,
+            Some(B_MESSAGE_ID),
+        ),
+        super::super::turn_completion_events::TurnCompletionEvent::queue_eligible(
+            channel_id,
+            Some(B_MESSAGE_ID),
+        ),
+        super::super::turn_completion_events::TurnCompletionEvent::queue_eligible(
+            channel_id,
+            Some(B_MESSAGE_ID),
+        ),
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn completion_lifecycle_rejects_queue_eligible_before_mailbox_release() {
+    let channel_id = ChannelId::new(CHANNEL_ID);
+    completion_guard_must_panic(vec![
+        super::super::turn_completion_events::TurnCompletionEvent::queue_eligible(
+            channel_id,
+            Some(B_MESSAGE_ID),
+        ),
+        super::super::turn_completion_events::TurnCompletionEvent::mailbox_released(
+            channel_id,
+            Some(B_MESSAGE_ID),
+        ),
+    ])
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
