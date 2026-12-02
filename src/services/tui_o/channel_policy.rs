@@ -446,11 +446,6 @@ impl BootChannels {
         )
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn dormant_channels_for_test(&self) -> &BTreeSet<u64> {
-        self.dormant_channels()
-    }
-
     /// Installed dormant policy, kept fixed across live config reloads.
     pub(crate) fn dormant_channels(&self) -> &BTreeSet<u64> {
         &self.dormant_channels

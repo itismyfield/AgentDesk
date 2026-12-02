@@ -337,15 +337,6 @@ impl ChannelStore {
         Ok(span)
     }
 
-    #[cfg(test)]
-    pub(crate) fn persist_codex_deny(&mut self, deny: CodexEpisodeDeny) -> Result<(), StoreError> {
-        self.change_codex_provenance(|next| {
-            if !next.denies.contains(&deny) {
-                next.denies.push(deny);
-            }
-        })
-    }
-
     /// A conflict or an unreadable sidecar is Rejected and leaves the store writable; only a
     /// failed write marks it failed.
     #[cfg(any(test, feature = "test-support"))]

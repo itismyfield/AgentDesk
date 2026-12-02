@@ -27,14 +27,6 @@ fn expected() -> String {
     "-# 🧭 recap\n-# The sample worker finished checking the local parser and saved a small report for review.\n-# The next step is to run the focused checks and confirm that the recap remains visible after a new request.".into()
 }
 
-fn one_piece(work: &[Derived]) -> &PieceWork {
-    assert_eq!(work.len(), 1, "{work:?}");
-    let Derived::Piece(piece) = &work[0] else {
-        panic!("expected recap piece: {work:?}");
-    };
-    piece
-}
-
 fn thinking(text: &str) -> Value {
     json!({
         "type":"assistant", "uuid":"thinking-row", "apiBlockIndex":0,
@@ -45,26 +37,6 @@ fn thinking(text: &str) -> Value {
             {"type":"redacted_thinking","data":"private"}
         ]}
     })
-}
-
-async fn thinking_posts(text: &str) -> (Vec<String>, Vec<String>) {
-    let record = captured(&thinking(text));
-    let previous = UnitDeriver::new(CHANNEL, ShadowProvider::Claude)
-        .derive_with_version(&record, 8)
-        .into_iter()
-        .map(|item| match item {
-            Derived::Piece(piece) => piece.payload,
-            other => panic!("expected thinking piece: {other:?}"),
-        })
-        .collect();
-    let mut derive = UnitDeriver::new(CHANNEL, ShadowProvider::Claude);
-    let harness = Harness::new();
-    harness.gate.acquired();
-    let mut writer = harness.writer();
-    for item in derive.derive(&record) {
-        assert_eq!(writer.deliver(&item).await, Step::Done);
-    }
-    (previous, harness.port.posts())
 }
 
 async fn wait_posts(harness: &Harness, task: &Actor, expected: usize) {

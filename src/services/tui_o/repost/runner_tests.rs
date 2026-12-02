@@ -279,15 +279,6 @@ async fn lock_waiters(pool: &PgPool, count: i64) {
     }
 }
 
-async fn block_grants(pool: &PgPool) -> sqlx::Transaction<'static, sqlx::Postgres> {
-    let mut blocker = pool.begin().await.unwrap();
-    sqlx::query("LOCK TABLE o_piece_attempts IN SHARE ROW EXCLUSIVE MODE")
-        .execute(&mut *blocker)
-        .await
-        .unwrap();
-    blocker
-}
-
 struct Approves(bool);
 
 impl ApprovalCheck for Approves {

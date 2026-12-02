@@ -34,19 +34,6 @@ fn fresh(seed: &Seed, registrations: &[Registration], raw: Option<&RawWitness>) 
     Ok((analysis.evidence, analysis.barriers, receipts))
 }
 
-/// The memo answers as a fresh reduce does, and reduces only when `missed`.
-fn same_as_fresh(
-    seed: &Seed,
-    registrations: &[Registration],
-    raw: Option<&RawWitness>,
-    missed: bool,
-) {
-    let before = seed.reduced();
-    let kept = seed.analyzed(registrations, raw);
-    assert_eq!(kept, fresh(seed, registrations, raw));
-    assert_eq!(seed.reduced() - before, usize::from(missed));
-}
-
 #[test]
 fn a_reopened_or_replaced_source_never_answers_from_an_older_memo() {
     let f = Fixture::new();

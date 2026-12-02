@@ -55,24 +55,6 @@ pub fn confirmed_channels() -> Vec<u64> {
     })
 }
 
-// Dormant effect gate: execute only the synchronous first HTTP poll under the confirmation lock.
-// Await the remaining HTTP work after this function returns.
-#[cfg(test)]
-pub(crate) fn admit_effect<T>(
-    channel: u64,
-    transcript: bool,
-    hand_off: impl FnOnce() -> T,
-) -> Option<T> {
-    if channel == 0 {
-        return None;
-    }
-    let channels = CONFIRMED
-        .get_or_init(|| RwLock::new(BTreeSet::new()))
-        .read()
-        .unwrap_or_else(|e| e.into_inner());
-    (channels.contains(&channel) == transcript).then(hand_off)
-}
-
 // The caller must read the retirement population before confirming a selected channel.
 // Returns whether this call added the channel to the confirmed set.
 pub fn confirm(channel: u64) -> bool {

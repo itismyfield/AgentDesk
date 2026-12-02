@@ -231,30 +231,6 @@ impl Fixture {
         assert_eq!(handles.len(), 1, "a real host must be created");
         handles.pop().unwrap()
     }
-    async fn deliver_old(&self) -> (SourceId, u64) {
-        let result = claim_then_send(Some(BodyClaim::new(CHANNEL, Some(ClaudeTui))), || async {
-            self.old
-                .lock()
-                .unwrap()
-                .push("old delivered payload".into());
-            append(&self.path, &row("binding-old", "old delivered payload"));
-            append(&self.path, &closed());
-            self.legacy.frontier.store(
-                std::fs::metadata(&self.path).unwrap().len(),
-                Ordering::SeqCst,
-            );
-        })
-        .await
-        .unwrap();
-        assert_eq!(result, BodySend::Sent(()));
-        test_override::with_channels(|boot| {
-            assert_eq!(boot.unwrap().candidate(CHANNEL).unwrap().sends(), (1, 1))
-        });
-        (
-            source_id_for("s1", &self.path).unwrap(),
-            std::fs::metadata(&self.path).unwrap().len(),
-        )
-    }
     async fn assert_new_once(&self, end: u64) {
         for _ in 0..20 {
             if self.ready.accepts(CHANNEL) {

@@ -297,18 +297,6 @@ async fn codex_end_only_and_mismatched_identity_evidence_never_prove_a_hop() {
     }
 }
 
-fn ignored_backlog() -> Vec<u8> {
-    let bytes: Vec<u8> = (0..10)
-        .flat_map(|_| {
-            codex_line(serde_json::json!({"type": "response_item", "payload": {
-                "type": "reasoning", "summary": [{"type": "summary_text",
-                    "text": "x".repeat(256 << 10)}]}}))
-        })
-        .collect();
-    assert!(bytes.len() as u64 > 2 * MAX_READ_BYTES);
-    bytes
-}
-
 async fn deliver_all(writer: &mut Writer, owed: &mut VecDeque<Derived>) {
     while let Some(item) = owed.pop_front() {
         writer.deliver(&item).await;

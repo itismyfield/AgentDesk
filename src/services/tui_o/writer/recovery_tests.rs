@@ -69,35 +69,6 @@ fn hop(seq: u64, a: &SourceId, b: &SourceId) -> BindingEvent {
     )
 }
 
-fn restoration_precedes_retained_spool_ordering() {
-    let (harness, mut ids, bindings) = fixture(2);
-    ids.sort_by_key(source_key);
-    let (new, old) = (&ids[0], &ids[1]);
-    append(&old.path, &row("old", "old retained"));
-    append(&new.path, &row("new", "new retained"));
-    checkpoint(&harness, 1);
-    let (mut sources, mut writer, mut deriver, mut owed) = resume(&harness, bindings.clone());
-    sources
-        .capture(&mut writer, &mut deriver, &mut owed)
-        .unwrap();
-    bindings.commit(hop(2, old, new));
-    checkpoint(&harness, 2);
-    drop(writer);
-    let (_, _, _, owed) = resume(&harness, bindings);
-    let payloads: Vec<_> = owed
-        .iter()
-        .filter_map(|item| match item {
-            Derived::Piece(piece) => Some(piece.payload.as_str()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        payloads,
-        ["old retained", "new retained"],
-        "the restored relation must order retained replay before opening readers"
-    );
-}
-
 #[tokio::test]
 async fn h4_retained_prepared_payload_identity_and_posted_delivery_survive_restoration() {
     let (harness, ids, bindings) = fixture(2);
@@ -281,72 +252,6 @@ fn health_writer(harness: &Harness) -> HealthyWriter {
 
 fn active(health: &crate::services::tui_o::alarm::AlarmHealth) -> Vec<String> {
     health.current_at(std::time::Instant::now())
-}
-
-fn failed_regrowth_defers_overcount_until_success() {
-    let (harness, ids, bindings) = fixture(MAX_READERS + 1);
-    for (i, source) in ids.iter().enumerate() {
-        append(&source.path, &row(&format!("m{i}"), "body"));
-    }
-    let (mut sources, mut writer, mut deriver, _) = resume(&harness, bindings.clone());
-    sources
-        .capture(&mut writer, &mut deriver, &mut VecDeque::new())
-        .unwrap();
-    writer.store().set_retired(&ids[0], true).unwrap();
-    drop(writer);
-    let (mut writer, health, counts) = health_writer(&harness);
-    let mut sources = Sources::new(CHANNEL, ShadowProvider::Claude, bindings.clone());
-    sources
-        .resume(&mut writer, &mut deriver, &mut VecDeque::new())
-        .unwrap();
-    sources.tend(&mut writer).unwrap();
-    assert_eq!(counts.lock().unwrap().last(), Some(&MAX_READERS));
-    append(&ids[0].path, &row("late", "regrowth"));
-    let cursor = harness
-        ._runtime
-        .path()
-        .join("o_store")
-        .join(CHANNEL.to_string())
-        .join("cursor")
-        .join(format!("{}.json", source_key(&ids[0])));
-    let bytes = std::fs::read(&cursor).unwrap();
-    std::fs::remove_file(&cursor).unwrap();
-    std::fs::create_dir(&cursor).unwrap();
-    let result = sources.tend(&mut writer);
-    std::fs::remove_dir(&cursor).unwrap();
-    std::fs::write(&cursor, bytes).unwrap();
-    assert!(result.is_err());
-    assert_eq!(counts.lock().unwrap().as_slice(), &[MAX_READERS]);
-    assert!(
-        !active(&health).contains(&format!("tui_o:too_many_readers:{CHANNEL}")),
-        "failed regrowth publishes neither recovery nor a new overcount activation"
-    );
-    drop(writer);
-    let sink = HealthSink {
-        router: Arc::new(crate::services::tui_o::alarm::AlarmRouter::new(
-            None,
-            None,
-            health.clone(),
-        )),
-        reconciled: counts.clone(),
-    };
-    let mut writer = ChannelWriter::new(
-        harness.channel(),
-        harness.gate.clone(),
-        harness.port.clone(),
-        harness.lease.clone(),
-        sink,
-    );
-    let mut sources = Sources::new(CHANNEL, ShadowProvider::Claude, bindings);
-    sources
-        .resume(&mut writer, &mut deriver, &mut VecDeque::new())
-        .unwrap();
-    sources.tend(&mut writer).unwrap();
-    assert_eq!(counts.lock().unwrap().last(), Some(&(MAX_READERS + 1)));
-    assert!(
-        active(&health).contains(&format!("tui_o:too_many_readers:{CHANNEL}")),
-        "new overcount activates on the next successful tend"
-    );
 }
 
 fn codex(value: serde_json::Value) -> Vec<u8> {

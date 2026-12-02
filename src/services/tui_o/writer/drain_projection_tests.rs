@@ -35,24 +35,6 @@ fn counts(owed: &watch::Receiver<Option<Undelivered>>) -> Option<Undelivered> {
     })
 }
 
-/// A piece left `Prepared` by a crash, with no result recorded.
-fn crashed_mid_post(harness: &Harness) {
-    let mut channel = harness.channel();
-    let anchor_id = channel.ledger().anchor();
-    let prepared = LedgerEntry::Prepared {
-        reply_to: None,
-        notice_origin: None,
-        local_retry: None,
-        serial: 0,
-        unit_key: unit("c0"),
-        piece_index: 0,
-        payload: "maybe sent".into(),
-        anchor_id,
-        epoch: 1,
-    };
-    channel.append_ledger(prepared).unwrap();
-}
-
 /// Runs the actor publishing what it owes while its demand is wanted; the stop sender ends it.
 fn spawn_owing(
     writer: Writer,
@@ -79,14 +61,6 @@ fn spawn_owing(
     };
     let task = spawn_projecting(&config, None, writer, provider, bindings, watches);
     (stop, task.expect("enabled"), owed, demand)
-}
-
-/// One POST that waits on `hold` until it is released or dropped.
-fn held_post(harness: &Harness) -> tokio::sync::oneshot::Sender<()> {
-    let (release, hold) = tokio::sync::oneshot::channel();
-    harness.port.lazy.store(true, Ordering::SeqCst);
-    *harness.port.hold.lock().unwrap() = Some(hold);
-    release
 }
 
 /// `startup_log` for a channel other than `CHANNEL`.

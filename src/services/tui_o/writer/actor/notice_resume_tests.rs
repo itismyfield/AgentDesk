@@ -74,26 +74,3 @@ fn register_current(c: &Case, frame: &str) -> Value {
     key
 }
 
-fn enqueue_collector(c: &Case, key: &Value, frame: &str) {
-    let mut bytes = serde_json::to_vec(&json!({"type":"queue-operation","operation":"enqueue",
-        "uuid":"resume-enqueue-only","content":frame}))
-    .unwrap();
-    bytes.push(b'\n');
-    append(&c.path, &bytes);
-    let (path, key, frame) = (c.path.clone(), key.clone(), frame.to_owned());
-    let reader = std::thread::spawn(move || {
-        let registry = history::v2::Registry::runtime().unwrap();
-        history::v2::with_attempt(&registry, NAMESPACE, &key, || {
-            crate::services::claude_tui::busy_inject::await_receipt(
-                (&path, 0, "notice-attempt", &frame),
-                std::time::Instant::now() + std::time::Duration::from_secs(2),
-                std::time::Duration::from_millis(2),
-            )
-        })
-        .unwrap()
-    });
-    assert!(
-        reader.join().unwrap().is_ok(),
-        "the scoped collector ended at enqueue before the user row"
-    );
-}

@@ -56,18 +56,6 @@ fn host(harness: &Harness, io: &Arc<TestIo>, pg: bool, ready: &Arc<Readiness>) -
     hosted(harness, io, pg, ready).len()
 }
 
-fn empty_init(channel: u64) -> Initialized {
-    let (initial_anchor, build_digest, at) = (100, "b".to_string(), Utc::now());
-    Initialized {
-        policy_parent: None,
-        channel,
-        sources: Vec::new(),
-        initial_anchor,
-        build_digest,
-        at,
-    }
-}
-
 fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap() {

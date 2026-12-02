@@ -64,27 +64,6 @@ fn pieces(work: &[Derived]) -> Vec<(String, String)> {
         .collect()
 }
 
-fn cap_toggle(name: &str, input: Value, count: usize) {
-    let (mut derive, on) = enabled(ShadowProvider::Claude);
-    for n in 0..count {
-        assert!(pieces(&derive.derive(&tool(&format!("t{n}"), name, input.clone()))).is_empty());
-    }
-    on.store(false, Ordering::SeqCst);
-    let overflow = derive.derive(&tool("off", name, input.clone()));
-    let posted = pieces(&overflow);
-    assert_eq!(posted.len(), 1, "{name}: {overflow:?}");
-    assert_eq!(posted[0].0, format!("t{}:0#card", count - 1));
-    assert_eq!(posted[0].1.lines().count(), count);
-    assert!(
-        matches!(overflow.last(),Some(Derived::Excluded{unit_key,reason}) if reason==TOOL_CALL_PANEL && unit_key.native_key=="off:0")
-    );
-    on.store(true, Ordering::SeqCst);
-    assert!(pieces(&derive.derive(&tool("new", name, input))).is_empty());
-    let closed = pieces(&derive.derive(&body("end", "body")));
-    assert_eq!(closed[0].0, "new:0#card");
-    assert_eq!(closed[0].1.lines().count(), 1);
-}
-
 #[test]
 fn successful_cards_fold_only_identical_optional_summaries() {
     for (commands, lines, folded) in [

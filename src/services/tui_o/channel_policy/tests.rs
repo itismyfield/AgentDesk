@@ -73,14 +73,6 @@ fn boot_membership_survives_reload_until_restart() {
     ));
 }
 
-fn writer_config(channels: &[u64], cluster: serde_json::Value) -> Config {
-    serde_json::from_value(serde_json::json!({
-        "server": {}, "cluster": cluster, "tui_o": {"writer": {"channels": channels, "all_tui": false}},
-        "agents": [{"id": "w", "name": "W", "channels": {"claude": {"id": "41", "runtime": "tui"}}}],
-    }))
-    .unwrap()
-}
-
 #[test]
 fn a_deferred_adoption_survives_legacy_bodies_and_placements_until_its_host_releases_it() {
     use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
@@ -181,28 +173,6 @@ fn boot_config(selected: &[u64], registered: &[u64], cluster: serde_json::Value)
         "tui_o": {"writer": {"channels": selected, "all_tui": false}},
     }))
     .unwrap()
-}
-
-/// Commits `era` through the era and `later` by a first `init` after it, in this child's root.
-fn commit_on_disk(era: &[u64], later: &[u64]) -> std::path::PathBuf {
-    use crate::services::tui_o::store::{Initialized, OStore, StoreConfig};
-    let root = crate::config::runtime_root().unwrap();
-    let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, &root);
-    let store = store.unwrap().unwrap();
-    let at = chrono::Utc::now();
-    let init = |channel| Initialized {
-        policy_parent: None,
-        channel,
-        sources: Vec::new(),
-        initial_anchor: 0,
-        build_digest: "b".into(),
-        at,
-    };
-    store.begin_fixture_era(era, at, |c| Ok(init(c))).unwrap();
-    for &channel in later {
-        store.init_fixture_channel(&init(channel)).unwrap();
-    }
-    root.join(crate::services::tui_o::store::STORE_DIR_NAME)
 }
 
 fn selection_missing() -> Vec<String> {

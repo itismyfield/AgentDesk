@@ -213,12 +213,3 @@ fn codex_event(kind: &str, turn_id: &str) -> Value {
     json!({"type": "event_msg", "payload": {"type": kind, "turn_id": turn_id}})
 }
 
-/// Classifies one raw Codex row and feeds every fact to the tracker.
-fn observe_row(turns: &mut ImageTurns, row: &Value, offset: u64) -> Vec<TurnEdge> {
-    let facts = classify(ShadowProvider::Codex, row);
-    assert!(!facts.is_empty(), "{row}");
-    let edges = facts
-        .iter()
-        .filter_map(|fact| turns.observe(fact, None, offset));
-    edges.collect()
-}

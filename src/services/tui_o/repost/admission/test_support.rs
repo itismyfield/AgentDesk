@@ -15,12 +15,3 @@ impl ApprovedRejected {
     }
 }
 
-impl Admitter<'_> {
-    pub async fn adopt_operator_for_test(
-        &self,
-        approved: &ApprovedRejected,
-        prior: PriorBudget,
-    ) -> Result<AdmitOutcome, LedgerError> {
-        self.adopt_operator(approved, prior).await
-    }
-}

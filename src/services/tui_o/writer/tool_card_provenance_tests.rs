@@ -4,20 +4,6 @@ use crate::services::tui_o::writer::pieces::{TOOL_CALL_CARD, ToolCardInputs};
 use crate::services::tui_o::writer::rotation::Owe;
 use std::sync::atomic::AtomicBool;
 
-fn cards_on(verified: &mut Verified) -> Arc<AtomicBool> {
-    let enabled = Arc::new(AtomicBool::new(true));
-    let switch = enabled.clone();
-    let channel = verified.writer.channel();
-    let ledger = verified.writer.store().ledger();
-    verified.collector.deriver =
-        UnitDeriver::new(channel, ShadowProvider::Codex).with_tool_cards(ToolCardInputs {
-            known: ledger.non_card_tool_keys(),
-            recorded_cards: ledger.card_tool_keys(),
-            switch: Arc::new(move || switch.load(Ordering::SeqCst)),
-        });
-    enabled
-}
-
 fn tool(id: &str) -> String {
     let value = serde_json::json!({"type":"response_item", "payload": {
         "type":"function_call", "id":id, "call_id":format!("call-{id}"),

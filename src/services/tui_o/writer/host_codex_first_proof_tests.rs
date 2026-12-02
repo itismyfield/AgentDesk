@@ -333,14 +333,6 @@ async fn scenario(
     dedupe::reset_state_for_tests();
 }
 
-fn serial_scenario(boundary: Option<Step>, invalidator: &str) {
-    let root_guard = crate::config::TestRuntimeRootGuard::new();
-    dedupe::run_serial_test(async {
-        scenario(boundary, invalidator, None, None).await;
-    });
-    drop(root_guard);
-}
-
 #[test]
 fn buffered_first_output_at_every_adoption_boundary_is_replayed_once() {
     for (point, boundary) in [

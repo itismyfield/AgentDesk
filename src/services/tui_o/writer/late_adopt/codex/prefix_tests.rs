@@ -71,31 +71,5 @@ fn the_agents_md_record_codex_writes_before_the_prompt_is_not_a_prompt() {
     assert_eq!(eligible_prompt_end(&lines), Some(prompt_end));
 }
 
-const CAPTURED_SESSION: &str = "01a0e15a-0000-7000-8000-000000000001";
-
-/// A TUI rollout as Codex 0.147 wrote it from its session_meta to the first prompt's mirror,
-/// with identifiers, paths and texts replaced.
-fn captured_prefix() -> Vec<String> {
-    let dir = Path::new(crate::runtime_layout::REPO_ROOT).join("tests/fixtures/codex_busy_inject");
-    let text = std::fs::read_to_string(dir.join("takeover_prefix.jsonl")).unwrap();
-    text.lines().map(str::to_owned).collect()
-}
-
-fn captured_rollout(lines: &[String]) -> Rollout {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("rollout-captured.jsonl");
-    let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
-    std::fs::write(&path, text).unwrap();
-    let source = source_id_for(CAPTURED_SESSION, &path).unwrap();
-    Rollout { _dir: dir, source }
-}
-
-fn with_text(line: &str, text: &str) -> String {
-    edited(line, |record| match record["payload"]["type"].as_str() {
-        Some("item_completed") => record["payload"]["item"]["content"][0]["text"] = text.into(),
-        _ => record["payload"]["content"][0]["text"] = text.into(),
-    })
-}
-
 #[path = "buffered_tests.rs"]
 mod buffered_tests;

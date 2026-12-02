@@ -9,50 +9,6 @@ use crate::services::tui_o::writer::actor::codex_submission::Operation;
 use crate::services::tui_o::writer::host::{ManagedWriterHandle, start_managed};
 use crate::services::tui_prompt_dedupe::codex_verified::provenance::admission;
 
-async fn s2b1a_host() -> (
-    Harness,
-    Arc<TestIo>,
-    Arc<Readiness>,
-    Vec<ManagedWriterHandle>,
-    crate::services::tui_o::shadow::SourceId,
-) {
-    let mut source = None;
-    let harness = Harness::build_channel(CHANNEL, |root| {
-        let native = fixture::native_file(root);
-        let bytes = std::fs::read(&native.path).unwrap();
-        source = Some(native.clone());
-        vec![InitSource {
-            source_id: native,
-            delivery_start: bytes.len() as u64,
-            prefix_hash: hex::encode(Sha256::digest(&bytes)),
-        }]
-    });
-    let source = source.unwrap();
-    p5_log(
-        harness._runtime.path(),
-        CHANNEL,
-        &p5_event(CHANNEL, "codex", p5::BindingTarget::Source(source.clone())),
-    );
-    harness.gate.acquired();
-    let (io, ready) = (TestIo::over(&harness), Arc::new(Readiness::default()));
-    p5::set_test_root(Some(harness._runtime.path()));
-    let handles = start_managed(
-        ShadowProvider::Codex,
-        true,
-        cutover::boot_ownership(),
-        || HostParts {
-            io: Arc::clone(&io),
-            runtime_root: Some(root(&harness)),
-            gate: Arc::clone(&harness.gate),
-            readiness: Arc::clone(&ready),
-        },
-    );
-    assert_eq!(handles.len(), 1);
-    polls(3).await;
-    assert!(ready.accepts(CHANNEL));
-    (harness, io, ready, handles, source)
-}
-
 #[tokio::test(start_paused = true)]
 async fn s2b1b_actual_driver_two_warm_turns_share_execution_and_post_once_each() {
     actual_driver_case("two").await;

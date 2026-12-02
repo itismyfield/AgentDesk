@@ -207,26 +207,6 @@ async fn past(h: &Harness, seen: usize, predicate: impl Fn() -> bool) {
     assert!(predicate(), "alias host made no progress");
 }
 
-fn missing_engine(
-    h: &Harness,
-    source: &SourceId,
-    bindings: Arc<FakeBindings>,
-) -> (Sources<FakeBindings>, Writer) {
-    std::fs::remove_file(&source.path).unwrap();
-    let mut writer = h.writer();
-    let mut sources =
-        Sources::new(CHANNEL, ShadowProvider::Claude, bindings).with_producer_absent(true);
-    sources
-        .resume(
-            &mut writer,
-            &mut UnitDeriver::new(CHANNEL, ShadowProvider::Claude),
-            &mut VecDeque::new(),
-        )
-        .unwrap();
-    assert!(sources.is_parked(source));
-    (sources, writer)
-}
-
 #[tokio::test(start_paused = true)]
 async fn a_source_cleared_in_after_ready_and_lost_releases_the_absent_claim() {
     if !cutover::test_override::isolated_binding_case(concat!(

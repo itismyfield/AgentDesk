@@ -17,9 +17,6 @@ impl LedgerState {
         self.apply(at, entry);
     }
 
-    pub fn excluded_for_test(&self) -> &BTreeMap<UnitKey, String> {
-        &self.excluded
-    }
 }
 
 pub fn append_for_test(

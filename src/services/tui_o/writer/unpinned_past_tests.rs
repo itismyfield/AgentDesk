@@ -58,34 +58,6 @@ fn adopted_as(
     (harness, [(a_path, a), (p_path, p)], bindings)
 }
 
-/// What the channel posts and alarms once the log binds `p.jsonl` again by `cause`.
-async fn bound_again(
-    pinned: bool,
-    cause: BindingCause,
-) -> (Vec<String>, Vec<WriterAlarm>, SourceId) {
-    let (harness, [(a_path, a), (p_path, p)], bindings) = adopted(pinned);
-    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
-    append(&a_path, &row("m1", "current after"));
-    polls(3).await;
-    let target = BindingTarget::Source(p.clone());
-    bindings.commit(bound(3, Some(&a), target, cause, Some(&a)));
-    append(&p_path, &row("p3", "past resumed"));
-    polls(20).await;
-    let (posts, alarms) = (harness.port.posts(), harness.alarms.taken());
-    halt(stop, task).await;
-    (posts, alarms, p)
-}
-
-const CAUSES: [BindingCause; 7] = [
-    BindingCause::Startup,
-    BindingCause::Resume,
-    BindingCause::Clear,
-    BindingCause::Compact,
-    BindingCause::Continuation,
-    BindingCause::Fork,
-    BindingCause::Unknown,
-];
-
 #[tokio::test(start_paused = true)]
 async fn a_held_past_source_resolved_at_its_end_posts_only_later_records_across_restarts() {
     let (harness, [(a_path, a), (p_path, p)], bindings) = adopted(false);

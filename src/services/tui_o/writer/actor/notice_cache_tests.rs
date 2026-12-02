@@ -37,34 +37,6 @@ async fn drain(actor: &mut Host) {
 }
 
 #[cfg(unix)]
-fn invalid_bytes(original: &[u8], variant: &str) -> Vec<u8> {
-    let mut bytes = original.to_vec();
-    match variant {
-        "prefix" => {
-            let at = bytes
-                .windows(5)
-                .position(|bytes| bytes == b"stale")
-                .unwrap();
-            bytes[at] = b'x';
-        }
-        "json" => bytes[0] = b'!',
-        "uuid" => {
-            let end = bytes.iter().position(|byte| *byte == b'\n').unwrap();
-            let mut value: Value = serde_json::from_slice(&bytes[..end]).unwrap();
-            value["uuid"] = Value::Null;
-            let changed = serde_json::to_vec(&value).unwrap();
-            assert!(changed.len() <= end);
-            bytes[..end].fill(b' ');
-            bytes[..changed.len()].copy_from_slice(&changed);
-        }
-        "newline" => *bytes.last_mut().unwrap() = b' ',
-        _ => panic!("unknown invalid fixture"),
-    }
-    assert_eq!(bytes.len(), original.len());
-    bytes
-}
-
-#[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn transient_notice_census_failure_recovers_with_identical_key_and_posts_once() {
     use crate::services::tui_o::shadow::capture::Fingerprint;

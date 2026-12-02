@@ -146,15 +146,3 @@ fn shapes(facts: &InputFacts) -> Vec<String> {
     facts.events().iter().map(shape).collect()
 }
 
-fn codex_parent(
-    root: &std::path::Path,
-    name: &str,
-    channel: u64,
-    records: &[Value],
-) -> SourceBinding {
-    let path = root.join(name);
-    let meta = json!({"type":"session_meta","payload":{"id":"parent","cwd":root}});
-    std::fs::write(&path, format!("{meta}\n")).unwrap();
-    append(&path, records);
-    binding(&path, ShadowProvider::Codex, channel)
-}

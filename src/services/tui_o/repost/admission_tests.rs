@@ -208,24 +208,6 @@ pub(crate) async fn admit_on(
     keys
 }
 
-async fn scope_now(pool: &PgPool, key: &PieceKey) -> EvidenceScope {
-    let row = load(pool, key).await.unwrap().unwrap();
-    let spent = attempts(pool, key).await.unwrap();
-    EvidenceScope::of(&row, &spent, &run("run-1")).unwrap()
-}
-
-fn sent_by_bot(id: u64, content: &str) -> ObservedMessage {
-    ObservedMessage {
-        id,
-        channel_id: CHANNEL,
-        author_id: BOT,
-        content: content.into(),
-        rich_embeds: 0,
-        footers: Vec::new(),
-        nonce: None,
-    }
-}
-
 fn attribute(
     scope: &EvidenceScope,
     snapshot: AttributionSnapshot,
@@ -236,9 +218,3 @@ fn attribute(
     into
 }
 
-fn nobody_else() -> AttributionSnapshot {
-    AttributionSnapshot::Known {
-        receipts: BTreeMap::new(),
-        same_payload: Vec::new(),
-    }
-}

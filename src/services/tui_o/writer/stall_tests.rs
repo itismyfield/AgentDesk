@@ -148,21 +148,6 @@ async fn a_turn_opened_and_closed_during_the_stall_restarts_it() {
     abort(tasks);
 }
 
-/// Legacy moves for one retry at 30 minutes while the source, cursor and frontier stand still:
-/// the stall starts over from then and still ends in an adoption.
-async fn stall_restarted_by(nudge: impl FnOnce(&Stalled), settle: impl FnOnce(&Stalled)) {
-    let stalled = Stalled::dead_tail();
-    let _tasks = stalled.start();
-    tokio::time::sleep(30 * MINUTE).await;
-    nudge(&stalled);
-    tokio::time::sleep(Duration::from_secs(6)).await;
-    settle(&stalled);
-    tokio::time::sleep(39 * MINUTE).await;
-    stalled.assert_waiting("the stall restarted");
-    tokio::time::sleep(3 * MINUTE).await;
-    stalled.assert_adopted_at_end(Some(0)).await;
-}
-
 async fn stall_not_restarted_by(nudge: impl FnOnce(&Stalled), settle: impl FnOnce(&Stalled)) {
     let stalled = Stalled::dead_tail();
     let tasks = stalled.start();
@@ -184,24 +169,6 @@ async fn an_active_custody_seen_once_restarts_the_stall() {
         |s| *s.io.custody.lock().unwrap() = Ok(Custody::Row),
     )
     .await;
-}
-
-/// Legacy moves right before the lock of the adoption its stall ended in: nothing commits, and a
-/// new stall from the move ends in an adoption reporting from `abandoned`.
-async fn moved_before_the_lock(stalled: Stalled, nudge: fn(&Behind), abandoned: u64) {
-    let legacy = Arc::clone(&stalled.legacy);
-    let reached = hook_reached(Step::BeforeLock, move || nudge(&legacy));
-    let _tasks = stalled.start();
-    tokio::time::sleep(41 * MINUTE).await;
-    assert!(
-        reached.load(Ordering::SeqCst),
-        "the stall ended in an adoption"
-    );
-    stalled.assert_waiting("Legacy moved before the lock");
-    tokio::time::sleep(38 * MINUTE).await;
-    stalled.assert_waiting("a new stall started");
-    tokio::time::sleep(3 * MINUTE).await;
-    stalled.assert_adopted_at_end(Some(abandoned)).await;
 }
 
 #[path = "stall_handoff_tests.rs"]

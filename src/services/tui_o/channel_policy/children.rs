@@ -347,12 +347,6 @@ pub(super) fn seeded_from_store(
 }
 
 impl BootChannels {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn init_scope_view_for_test(
-        &self,
-    ) -> Arc<crate::services::session_host::surface_policy::InitScope> {
-        self.init_scope_view()
-    }
 
     pub(crate) fn init_scope_view(
         &self,

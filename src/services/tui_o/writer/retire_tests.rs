@@ -110,32 +110,6 @@ async fn a_b_c_hops_with_both_old_tails_unread_post_every_row_once_in_order_acro
     assert_eq!(states, [true, true, false], "[T2:retired]");
 }
 
-/// Binds A→B while A's backlog is longer than one read, grows A by another such backlog during
-/// the first read, and stops there when `restart` is set; returns posts and A's rotation length.
-async fn grown_after_rotation(restart: bool) -> (Vec<String>, u64, Option<u64>) {
-    let (harness, a_path, a, bindings) = started(&row("m0", "before the switch"));
-    append(&a_path, &[backlog(0), row("m1", "a last")].concat());
-    let at_rotation = len(&a_path);
-    let (_, b) = transcript(&a_path, "b.jsonl", "s2", &row("n1", "new first"));
-    bindings.commit(rotate(2, &a, &b, BindingCause::Clear));
-    let (mut stop, mut task) =
-        spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
-    tokio::time::sleep(POLL_INTERVAL / 2).await;
-    let stored = successor(&harness, &a).drain_to;
-    let late = [backlog(10), row("m2", "late old")].concat();
-    if restart {
-        halt(stop, task).await;
-        append(&a_path, &late);
-        (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings);
-    } else {
-        append(&a_path, &late);
-    }
-    polls(6).await;
-    assert_eq!(harness.alarms.taken(), [], "[T4:alarms] restart={restart}");
-    halt(stop, task).await;
-    (harness.port.posts(), at_rotation, stored)
-}
-
 /// A store whose A→B successor record was written before the hop fields were kept: the boundary
 /// file holds only B's identity under A. `hop` is the log's seq 2, read up to the checkpoint.
 fn legacy_rotation(hop: impl FnOnce(&SourceId, &SourceId) -> BindingEvent) -> Legacy {
@@ -445,40 +419,3 @@ async fn reader_cleanup_25h(restart: bool) {
     assert_eq!(harness.port.posts(), ["latest continues"]);
 }
 
-fn s1b_spawn_reader_actor(
-    harness: &Harness,
-    bindings: Arc<FakeBindings>,
-) -> (watch::Sender<bool>, Actor, watch::Receiver<bool>) {
-    use crate::services::tui_o::writer::{ReaderConfig, actor};
-    let (stop, stopped) = watch::channel(false);
-    let (resumed, ready) = watch::channel(false);
-    let unsettled = watch::channel(None).0;
-    let task = actor::spawn_projecting(
-        &WriterConfig {
-            enabled: true,
-            ..Default::default()
-        },
-        Some(ReaderConfig { dormant: true }),
-        harness.writer(),
-        ShadowProvider::Claude,
-        bindings,
-        (stopped, resumed, unsettled, actor::Owing::default()),
-    )
-    .expect("the production actor is enabled");
-    (stop, task, ready)
-}
-
-async fn s1b_actor_until(mut observed: impl FnMut() -> bool) {
-    for _ in 0..160 {
-        if observed() {
-            return;
-        }
-        polls(1).await;
-        tokio::task::yield_now().await;
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    assert!(
-        observed(),
-        "the production actor reached the required state"
-    );
-}

@@ -280,37 +280,6 @@ pub(crate) fn relation(channel: u64) -> crate::services::session_host::surface_p
     })
 }
 
-/// The legacy mark used by output-free adoption fixtures.
-#[cfg(any(test, feature = "test-support"))]
-pub fn mark_codex_turn_admitted(
-    channel: u64,
-    provider: &crate::services::provider::ProviderKind,
-    provider_session_id: Option<&str>,
-) {
-    use super::writer::binding::{BindingEvents, ChannelBindingLog};
-    if *provider != crate::services::provider::ProviderKind::Codex || provider_session_id.is_some()
-    {
-        return;
-    }
-    test_override::with_channels(|snapshot| {
-        let Some(snapshot) = snapshot.filter(|s| {
-            let local = s
-                .execution(channel)
-                .map_or(s.site() == &Site::Home, |view| view.permit.is_ok());
-            local && s.kind(channel) == Some(RuntimeHandoffKind::CodexTui)
-        }) else {
-            return;
-        };
-        if let Some(candidate) = snapshot.output_candidate(channel) {
-            candidate.mark_turn_admitted(channel, || {
-                ChannelBindingLog::new(channel, super::shadow::ShadowProvider::Codex)
-                    .binding_events_since(channel, 0)
-                    .map(|events| events.last().map_or(0, |event| event.seq))
-            });
-        }
-    });
-}
-
 /// Installs the hold before spawning the provider, only for a fresh local Codex turn.
 pub fn admit_codex_first(
     channel: u64,

@@ -233,13 +233,6 @@ fn rerender_fixture(
     (o, evidence, binding)
 }
 
-fn notice_ledger(runtime: &std::path::Path) -> std::path::PathBuf {
-    runtime
-        .join("o_store")
-        .join(CHANNEL.to_string())
-        .join("ledger.jsonl")
-}
-
 #[test]
 fn undelivered_reports_notice_debt_once_across_queue_and_evidence() {
     let _guard = crate::config::TestRuntimeRootGuard::new();

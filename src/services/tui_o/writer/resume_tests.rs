@@ -130,11 +130,6 @@ impl Scene {
         panic!("no halt after {before}: {:?}", self.posts());
     }
 
-    fn ledger_has(&self, entry: &str) -> bool {
-        let text = std::fs::read_to_string(self.ledger()).unwrap();
-        text.contains(&format!("\"type\":\"{entry}\""))
-    }
-
     /// Ends the host, waits until its last writer is gone, then checks a restart recovers the
     /// store undamaged and posts nothing more.
     async fn restart_posts_nothing(mut self) {
@@ -236,73 +231,3 @@ async fn an_out_of_space_spool_append_halts_then_resumes_in_process_and_posts_ea
     }
 }
 
-/// The piece's unposted entry is taken back, its next POST goes out, and then its `Posted` fails
-/// to append with `keep`; the halt that follows names nothing.
-async fn posted_then_unrecorded(keep: Keep) {
-    let scene = Scene::hosted().await;
-    // Keep the injected append failure on Prepared, after the turn's opening mark is durable.
-    scene.say("primed", "");
-    polls(3).await;
-    assert_eq!(
-        scene.harness.channel().ledger().summary_turn_marks().len(),
-        1
-    );
-    let first = fault::plant(&scene.ledger(), At::Append(Keep::All), StorageFull, Some(1));
-    let (ledger, armed) = (scene.ledger(), Arc::new(Mutex::new(None)));
-    let arming = Arc::clone(&armed);
-    *scene.harness.port.on_post.lock().unwrap() = Some(Box::new(move || {
-        let planted = fault::plant(&ledger, At::Append(keep), StorageFull, Some(1));
-        arming.lock().unwrap().get_or_insert(planted);
-    }));
-    scene.say("p1", "p1");
-    let unsent = scene.halt().await;
-    let unrecorded = scene.halt().await;
-    assert!(near(&after(unsent, vec![unrecorded]), &[30]), "{keep:?}");
-    assert_eq!(scene.posts(), ["p1"]);
-    sleep_until(unrecorded + 70 * SECOND).await;
-    polls(3).await;
-    assert_eq!(
-        scene.posts(),
-        ["p1"],
-        "{keep:?}: a POST that went out is settled from history"
-    );
-    assert_eq!(scene.store.withdrawals(), 1, "{keep:?}");
-    assert!(scene.ledger_has("posted") && !scene.ledger_has("not_found"));
-    drop((first, armed));
-    scene.restart_posts_nothing().await;
-}
-
-/// The unposted entry's withdrawal or the spool recovery after it fails once at `at`.
-async fn withdrawal_fails_once(at: At, under: fn(&Scene) -> PathBuf, withdrawn: usize) {
-    let scene = Scene::hosted().await;
-    // Keep the injected append failure on Prepared, after the turn's opening mark is durable.
-    scene.say("primed", "");
-    polls(3).await;
-    assert_eq!(
-        scene.harness.channel().ledger().summary_turn_marks().len(),
-        1
-    );
-    let first = fault::plant(&scene.ledger(), At::Append(Keep::All), StorageFull, Some(1));
-    let failing = fault::plant(&under(&scene), at, Interrupted, Some(1));
-    scene.say("p1", "p1");
-    let halted = scene.halt().await;
-    sleep_until(halted + 40 * SECOND).await;
-    assert!(near(&scene.opens_after(halted), &[30]), "{at:?}");
-    assert!(
-        scene.writers_after(halted).is_empty(),
-        "{at:?}: no writer over a failed recovery"
-    );
-    assert_eq!(scene.resumes(), ["pending"]);
-    sleep_until(halted + 100 * SECOND).await;
-    polls(3).await;
-    assert!(near(&scene.opens_after(halted), &[30, 90]), "{at:?}");
-    assert!(near(&scene.writers_after(halted), &[90]), "{at:?}");
-    assert_eq!(
-        scene.posts(),
-        ["p1"],
-        "{at:?}: the evidence outlives the failed attempt"
-    );
-    assert_eq!(scene.store.withdrawals(), withdrawn, "{at:?}");
-    drop((first, failing));
-    scene.restart_posts_nothing().await;
-}

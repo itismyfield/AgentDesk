@@ -90,10 +90,6 @@ pub(crate) use prepared::Prepared;
 pub use prepared::Prepared;
 
 impl Prepared {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn floor_for_test(&self) -> &NativeFloor {
-        self.floor()
-    }
 
     pub(crate) fn floor(&self) -> &NativeFloor {
         &self.floor
@@ -116,10 +112,6 @@ pub(crate) use closed::Closed;
 pub use closed::Closed;
 
 impl Closed {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn span_for_test(&self) -> &CodexEpisodeSpan {
-        self.span()
-    }
 
     pub(crate) fn span(&self) -> &CodexEpisodeSpan {
         self.durable.span()
@@ -210,11 +202,6 @@ impl Port {
         answer
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn request_for_test(&self, operation: Operation) -> Result<Reply, String> {
-        self.request(operation).await
-    }
-
     pub(crate) async fn request(&self, operation: Operation) -> Result<Reply, String> {
         self.request_inner(operation)
             .await
@@ -234,11 +221,6 @@ impl Port {
         self.request_inner(operation)
             .await
             .map_err(|failure| failure.reason)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn replace_read_back_run_for_tests(reply: &mut Reply) {
-        reply.read_back.as_mut().unwrap().run = Arc::new(());
     }
 
     pub(crate) fn take_read_back(&self, reply: Reply) -> Result<ReadBack, PersistenceReason> {
@@ -489,27 +471,6 @@ impl crate::services::tui_o::writer::host::Readiness {
             }
             Ok(effect())
         })
-    }
-
-    /// Consumers must be bounded and synchronous, without re-entering Readiness.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn with_prepared_reply<T>(
-        &self,
-        channel: u64,
-        reply: Reply,
-        consume: impl FnOnce(&Prepared) -> T,
-    ) -> Result<T, &'static str> {
-        self.with_submission(channel, |port| Ok(consume(&port.take_prepared(reply)?)))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn with_closed_reply_for_test<T>(
-        &self,
-        channel: u64,
-        reply: Reply,
-        issue: impl FnOnce(&Closed) -> T,
-    ) -> Result<T, &'static str> {
-        self.with_closed_reply(channel, reply, issue)
     }
 
     /// Consumers must be bounded and synchronous, without re-entering Readiness.

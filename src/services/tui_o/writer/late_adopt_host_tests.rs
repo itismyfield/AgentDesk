@@ -225,16 +225,6 @@ fn restarted(f: &Late, rows: usize) -> (Vec<SourceId>, u64) {
     (sources, end)
 }
 
-/// The one rotation the channel was released for.
-fn released_detail(f: &Late) -> String {
-    let released = f.io.alarms.released();
-    let rotations: Vec<_> = (released.iter())
-        .filter(|(channel, detail)| *channel == CHANNEL && detail.contains("bound while"))
-        .collect();
-    assert_eq!(rotations.len(), 1, "{released:?}");
-    rotations[0].1.clone()
-}
-
 #[tokio::test(start_paused = true)]
 async fn late_adopt_history_logged_before_the_reservation_commits_and_posts_new_once() {
     if !test_override::isolated_binding_case(concat!(

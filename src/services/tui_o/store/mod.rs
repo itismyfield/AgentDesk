@@ -326,16 +326,6 @@ impl OStore {
         self.init_channel_as(init, InitOrigin::Fresh, scope)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn init_channel_as_for_test(
-        &self,
-        init: &Initialized,
-        origin: InitOrigin,
-        scope: &InitScope,
-    ) -> Result<(), StoreError> {
-        self.init_channel_as(init, origin, scope)
-    }
-
     /// As `init_channel`, recording `origin`; a `Fresh` init keeps its old bytes.
     pub(crate) fn init_channel_as(
         &self,
@@ -365,17 +355,6 @@ impl OStore {
             }
         };
         Ok(durable::create_once(&dir.join(INIT_FILE), &bytes)?)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn begin_era_as_for_test(
-        &self,
-        init: &Initialized,
-        origin: InitOrigin,
-        scope: &InitScope,
-        child: Option<&crate::services::session_host::surface_policy::VerifiedSurface>,
-    ) -> Result<(), StoreError> {
-        self.begin_era_as(init, origin, scope, child)
     }
 
     /// A first activation's `init`: a later channel of a sealed era, or else the channel the era is

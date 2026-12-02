@@ -153,21 +153,6 @@ fn rerendered_materialized_replay_still_rejects_source_field_conflicts() {
     }
 }
 
-fn owned_settlement(input: &NoticeEvidence) -> NoticeEntry {
-    NoticeEntry::Settled {
-        record: input.record.clone(),
-        settlement: Box::new(Settlement {
-            proof: Settled::Owned {
-                origin: input.origin.clone().unwrap(),
-                native_key: input.unit_key.as_ref().unwrap().native_key.clone(),
-                prompt_sha256: input.prompt_sha256.clone().unwrap(),
-                owner: "legacy:source-bound-fixture".into(),
-            },
-            expired_after: None,
-        }),
-    }
-}
-
 #[test]
 fn settled_policy_replays_without_origin_and_never_accepts_a_human_header() {
     for (prompt, nonhuman) in [

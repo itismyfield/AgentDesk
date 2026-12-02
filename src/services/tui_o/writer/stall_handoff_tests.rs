@@ -116,13 +116,6 @@ async fn finish(tasks: Vec<tokio::task::JoinHandle<()>>) {
     }
 }
 
-fn fence_calls(io: &TestIo) -> usize {
-    io.calls()
-        .iter()
-        .filter(|call| **call == ("fence", CHANNEL))
-        .count()
-}
-
 #[derive(Clone, Default)]
 struct HandoffLog(Arc<Mutex<Vec<String>>>);
 
@@ -184,49 +177,6 @@ async fn appended_source_at_expiry_lock_refuses_once_without_restarting_the_cloc
     );
     drop(clock);
     stalled.assert_adopted_at_end(Some(0)).await;
-    finish(tasks).await;
-}
-
-async fn ownership_stays_locked_through_init(expired: bool) {
-    let stalled = Stalled::dead_tail();
-    let clock = Clock::new();
-    let tasks = stalled.start();
-    clock.started().await;
-    if !expired {
-        *stalled.legacy.frontier.lock().unwrap() = Some(stalled.len());
-        *stalled.io.custody.lock().unwrap() = Ok(Custody::Free);
-    }
-    let observer = Arc::clone(&stalled.harness.gate);
-    let changing = Arc::clone(&stalled.harness.gate);
-    let protected = Arc::new(AtomicBool::new(false));
-    let checked = Arc::clone(&protected);
-    let thread = Arc::new(Mutex::new(None));
-    let save = Arc::clone(&thread);
-    let reached = hook_reached(Step::BeforeWrite, move || {
-        let locked = std::thread::spawn(move || observer.locked_for_test())
-            .join()
-            .unwrap();
-        checked.store(locked, Ordering::SeqCst);
-        *save.lock().unwrap() = Some(std::thread::spawn(move || changing.lost()));
-    });
-    clock.to(if expired { SOFT } else { 6 * TICK }).await;
-    assert!(
-        reached.load(Ordering::SeqCst),
-        "the actual Deferred activation reached BeforeWrite"
-    );
-    assert!(
-        fence_calls(&stalled.io) > 0,
-        "the actual Deferred activation used its intake fence"
-    );
-    assert!(
-        protected.load(Ordering::SeqCst),
-        "Owned must stay locked through the init write"
-    );
-    assert_eq!(adoption(CHANNEL), Adoption::Committed);
-    assert!(stalled.harness.store.read_init(CHANNEL).unwrap().is_some());
-    thread.lock().unwrap().take().unwrap().join().unwrap();
-    assert_eq!(stalled.harness.gate.current(), GatewayOwnership::Lost);
-    drop(clock);
     finish(tasks).await;
 }
 

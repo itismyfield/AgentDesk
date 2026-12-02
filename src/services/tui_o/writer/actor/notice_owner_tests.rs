@@ -206,31 +206,6 @@ impl Case {
         assert_eq!(actor.notice_debt_extra_for_test(), 0);
     }
 
-    fn collector_ends(&self, frame: &str, enqueue: bool) {
-        if enqueue {
-            let mut bytes =
-                serde_json::to_vec(&json!({"type":"queue-operation","operation":"enqueue",
-                "uuid":"enqueue-only","content":frame}))
-                .unwrap();
-            bytes.push(b'\n');
-            append(&self.path, &bytes);
-        }
-        let (path, frame) = (self.path.clone(), frame.to_owned());
-        let reader = std::thread::spawn(move || {
-            crate::services::claude_tui::busy_inject::await_receipt(
-                (&path, 0, "notice-attempt", &frame),
-                std::time::Instant::now()
-                    + std::time::Duration::from_millis(if enqueue { 2000 } else { 20 }),
-                std::time::Duration::from_millis(2),
-            )
-        });
-        let result = reader.join().unwrap();
-        assert_eq!(
-            result.is_ok(),
-            enqueue,
-            "the real collector ended before the user row: {result:?}"
-        );
-    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -296,56 +271,6 @@ async fn notice_owner_migrated_v1_registration_keeps_its_historical_scope() {
     c.run(&mut actor).await;
     assert_eq!(notice_evidence(&mut actor, &input_key("migrated")), 1);
     c.excluded(&mut actor, "migrated");
-}
-
-async fn repeated_nonce_case(separate_namespace: bool) {
-    let c = Case::new(if separate_namespace {
-        "nonce-namespace"
-    } else {
-        "nonce-identity"
-    });
-    let frame = c.frame();
-    let (registry, first) = c.v2(&frame, 8823, false);
-    c.input("full-key-first", &frame);
-    assert_eq!(
-        registry.receipt(
-            NAMESPACE,
-            &first,
-            (&c.path, 0, "user", Some("full-key-first"), &frame)
-        ),
-        Some(true)
-    );
-    let (second_namespace, mut second) = if separate_namespace {
-        ("notice-owner-other", first.clone())
-    } else {
-        (
-            NAMESPACE,
-            registration(&c.path, &c.logical, OWNER_NONCE, 8824, false),
-        )
-    };
-    if !separate_namespace {
-        second["attempt"]["nonce"] = first["attempt"]["nonce"].clone();
-        second["attempt"]["source"]["offset"] = std::fs::metadata(&c.path).unwrap().len().into();
-    }
-    assert_eq!(first["attempt"]["nonce"], second["attempt"]["nonce"]);
-    assert_ne!((NAMESPACE, &first), (second_namespace, &second));
-    registry
-        .prepare(second_namespace, &registered_input(&second, &frame))
-        .unwrap();
-    assert!(registry.registered(second_namespace, &second, &c.path, &frame));
-    c.input("full-key-second", &frame);
-    let mut actor = c.open();
-    c.run(&mut actor).await;
-    assert_eq!(
-        c.notices(),
-        0,
-        "a receipt must occupy only its full namespace/key"
-    );
-    c.excluded(&mut actor, "full-key-second");
-    assert_eq!(
-        *c.port.posts.lock().unwrap(),
-        ["answer-full-key-first", "answer-full-key-second"]
-    );
 }
 
 #[path = "notice_settlement_tests.rs"]
