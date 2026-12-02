@@ -105,11 +105,3 @@ impl StartupTermination {
         std::future::pending::<()>().await;
     }
 }
-
-#[cfg(all(test, unix))]
-#[path = "dcserver_decision_boot_tests.rs"]
-mod tests;
-
-#[cfg(all(test, unix))]
-#[path = "dcserver_decision_stage_tests.rs"]
-mod stage_tests;

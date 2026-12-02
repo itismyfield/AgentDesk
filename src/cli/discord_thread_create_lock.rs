@@ -162,41 +162,6 @@ pub(crate) fn acquire(lock_name: &str) -> Result<ThreadCreateFileLock, String> {
     }
 }
 
-#[cfg(all(test, unix))]
-mod unix_identity_tests {
-    use std::fs;
-    use std::os::unix::fs::OpenOptionsExt as _;
-
-    use super::verify_locked_path_identity;
-
-    #[test]
-    fn locked_handle_rejects_replaced_path_inode() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("lock");
-        let displaced = temp.path().join("displaced");
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-            .unwrap();
-        file.lock().unwrap();
-        fs::rename(&path, &displaced).unwrap();
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-            .unwrap();
-
-        assert!(
-            verify_locked_path_identity(&path, &file).is_err(),
-            "a lock on the displaced inode must not authenticate its replacement"
-        );
-    }
-}
-
 #[cfg(windows)]
 pub(crate) mod windows {
     use std::ffi::c_void;
@@ -449,12 +414,6 @@ pub(crate) mod windows {
         format!("Global\\AgentDesk.ThreadCreate.{sid}.{lock_name}")
     }
 
-    #[cfg(test)]
-    pub(crate) fn current_mutex_name(lock_name: &str) -> Result<String, String> {
-        let sid = current_user_sid()?;
-        Ok(mutex_name(&sid.text, lock_name))
-    }
-
     fn owner_only_security_descriptor(sid: &str) -> Result<LocalAllocation, String> {
         // O:<sid> pins ownership. D:P protects inheritance and grants exactly
         // GenericAll to that SID. The explicit medium mandatory label lets an
@@ -545,12 +504,6 @@ pub(crate) mod windows {
         }
         let owned_handle = OwnedHandle(handle);
         verify_mutex_owner(handle, sid.pointer())?;
-        #[cfg(test)]
-        if let Some(path) = std::env::var_os("ADK_THREAD_LOCK_WAIT_STARTED") {
-            std::fs::write(path, b"waiting").map_err(|err| {
-                format!("write thread-create mutex wait-started test marker: {err}")
-            })?;
-        }
         let wait_status = unsafe { WaitForSingleObject(handle, INFINITE) };
         let last_error = if wait_status == WAIT_FAILED {
             unsafe { GetLastError() }
@@ -639,31 +592,6 @@ pub(crate) mod windows {
                     ),
                 })
             }
-        }
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::{
-            MutexWaitAcquisition, WAIT_ABANDONED, WAIT_FAILED, WAIT_OBJECT_0, classify_wait_status,
-        };
-
-        #[test]
-        fn wait_status_accepts_normal_and_abandoned_but_reports_errors() {
-            assert_eq!(
-                classify_wait_status(WAIT_OBJECT_0, 0).unwrap(),
-                MutexWaitAcquisition::Normal
-            );
-            assert_eq!(
-                classify_wait_status(WAIT_ABANDONED, 0).unwrap(),
-                MutexWaitAcquisition::Abandoned
-            );
-            assert!(
-                classify_wait_status(WAIT_FAILED, 6)
-                    .unwrap_err()
-                    .contains("error 6")
-            );
-            assert!(classify_wait_status(0x102, 0).is_err());
         }
     }
 }

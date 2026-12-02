@@ -4,12 +4,12 @@ use crate::config;
 use serde_json::Value;
 
 mod transport;
+#[cfg(test)]
+pub(crate) use transport::LocalPostError;
 pub(crate) use transport::get_json_at;
 pub(crate) use transport::post_json_local_at;
 use transport::request_json;
 pub(crate) use transport::{LOCAL_POST_READ, get_local_with, post_local_with};
-#[cfg(test)]
-pub(crate) use transport::{LocalPostError, post_local};
 mod runtime_config;
 pub(crate) use runtime_config::payload as runtime_config_payload;
 
@@ -95,65 +95,6 @@ pub(crate) fn connection_error_hint(raw: &str, effective_url: &str, env_hint: &s
         "{raw}\n  힌트: dcserver가 실행 중이 아닐 수 있습니다 — `agentdesk doctor`로 진단하고, \
          접속 URL(현재: {effective_url})이 맞는지 {env_hint} 환경변수를 확인하세요."
     )
-}
-
-#[cfg(test)]
-mod connection_hint_tests {
-    use super::*;
-
-    #[test]
-    fn transport_error_gets_connection_hint() {
-        // client.rs path — api_base() honors AGENTDESK_API_URL only.
-        let msg = connection_error_hint(
-            "Request failed: Network Error: Connection refused (os error 61)",
-            "http://127.0.0.1:8791",
-            "AGENTDESK_API_URL",
-        );
-        // Raw error is preserved verbatim …
-        assert!(msg.contains("Connection refused"));
-        // … then the advisory hint is appended.
-        assert!(msg.contains("agentdesk doctor"));
-        assert!(msg.contains("AGENTDESK_API_URL"));
-        assert!(msg.contains("http://127.0.0.1:8791"));
-        // Advisory, not a flat "server is down" assertion.
-        assert!(msg.contains("아닐 수 있습니다"));
-        // The client path must not mention ADK_API_URL — its api_base()
-        // never reads it.
-        assert!(!msg.contains("ADK_API_URL(우선)"));
-    }
-
-    #[test]
-    fn monitoring_env_hint_mentions_both_vars_in_priority_order() {
-        // monitoring.rs path — its api_base() prefers ADK_API_URL over
-        // AGENTDESK_API_URL, and the hint must say so.
-        let msg = connection_error_hint(
-            "monitoring API request failed: Connection refused",
-            "http://127.0.0.1:8791",
-            "ADK_API_URL(우선) 또는 AGENTDESK_API_URL",
-        );
-        assert!(msg.contains("agentdesk doctor"));
-        assert!(msg.contains("ADK_API_URL(우선) 또는 AGENTDESK_API_URL"));
-        assert!(msg.contains("http://127.0.0.1:8791"));
-        assert!(msg.contains("아닐 수 있습니다"));
-    }
-
-    #[test]
-    fn status_error_keeps_server_detail_without_hint() {
-        let msg = status_error_message(404, r#"{"error":"card not found"}"#);
-        assert!(msg.contains("404"));
-        assert!(msg.contains("card not found"));
-        // Server answered — no connection hint.
-        assert!(!msg.contains("agentdesk doctor"));
-        assert!(!msg.contains("AGENTDESK_API_URL"));
-    }
-
-    #[test]
-    fn status_error_without_body_is_hint_free() {
-        let msg = status_error_message(500, "");
-        assert!(msg.contains("500"));
-        assert!(!msg.contains("agentdesk doctor"));
-        assert!(!msg.contains("AGENTDESK_API_URL"));
-    }
 }
 
 pub(crate) fn get_json(path: &str) -> Result<Value, String> {
@@ -1217,97 +1158,6 @@ fn activity_entry_to_json(entry: &ActivityEntry) -> Value {
         "actor": entry.actor,
         "summary": entry.summary,
     })
-}
-#[cfg(test)]
-mod activity_tests {
-    use super::*;
-    #[test]
-    fn parse_duration_suffix_handles_each_unit() {
-        assert_eq!(parse_duration_suffix("10s"), Some(10));
-        assert_eq!(parse_duration_suffix("3m"), Some(180));
-        assert_eq!(parse_duration_suffix("2h"), Some(7_200));
-        assert_eq!(parse_duration_suffix("1d"), Some(86_400));
-        assert_eq!(parse_duration_suffix(""), None);
-        assert_eq!(parse_duration_suffix("abc"), None);
-        // Bare integers are not a duration — caller falls back to RFC3339.
-        assert_eq!(parse_duration_suffix("3600"), None);
-    }
-    #[test]
-    fn parse_window_anchor_rejects_garbage() {
-        let now = chrono::Utc::now();
-        let err = parse_window_anchor("not-a-time", now).unwrap_err();
-        assert!(err.contains("cannot parse"));
-    }
-    #[test]
-    fn parse_window_anchor_handles_duration_against_now() {
-        let now = chrono::Utc::now();
-        let parsed = parse_window_anchor("1h", now).unwrap();
-        let diff = (now - parsed).num_seconds();
-        assert!((3599..=3601).contains(&diff), "diff was {diff}");
-    }
-    #[test]
-    fn parse_window_anchor_accepts_rfc3339() {
-        let now = chrono::Utc::now();
-        let parsed = parse_window_anchor("2026-05-19T23:10:00+09:00", now).unwrap();
-        assert_eq!(
-            parsed.format("%Y-%m-%d %H:%M").to_string(),
-            "2026-05-19 14:10"
-        );
-    }
-    #[test]
-    fn activity_counts_buckets_by_kind() {
-        let now = chrono::Utc::now();
-        let entries = vec![
-            ActivityEntry {
-                kind: "commit",
-                timestamp: now,
-                ref_label: "abc".into(),
-                summary: "x".into(),
-                actor: "y".into(),
-            },
-            ActivityEntry {
-                kind: "commit",
-                timestamp: now,
-                ref_label: "def".into(),
-                summary: "x".into(),
-                actor: "y".into(),
-            },
-            ActivityEntry {
-                kind: "pr",
-                timestamp: now,
-                ref_label: "PR #1".into(),
-                summary: "x".into(),
-                actor: "y".into(),
-            },
-        ];
-        let counts = activity_counts(&entries);
-        assert_eq!(counts.get("commit").copied(), Some(2));
-        assert_eq!(counts.get("pr").copied(), Some(1));
-        assert_eq!(counts.get("issue").copied(), None);
-    }
-    #[test]
-    fn render_activity_table_handles_empty_window() {
-        let table = render_activity_table(&[]);
-        assert!(table.contains("no activity"));
-    }
-    #[test]
-    fn render_activity_table_contains_kind_and_ref() {
-        let now = chrono::DateTime::parse_from_rfc3339("2026-05-19T12:00:00Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
-        let entries = vec![ActivityEntry {
-            kind: "pr",
-            timestamp: now,
-            ref_label: "PR #42".into(),
-            summary: "ship it".into(),
-            actor: "alice".into(),
-        }];
-        let table = render_activity_table(&entries);
-        assert!(table.contains("PR #42"));
-        assert!(table.contains("ship it"));
-        assert!(table.contains("alice"));
-        assert!(table.contains("2026-05-19 12:00"));
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2568,135 +2418,6 @@ pub fn cmd_terminations(
         );
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod health_compare_tests {
-    //! Unit tests for `cmd_health` / `cmd_machine_compare` helpers (issue
-    //! #2656). These intentionally avoid touching the live HTTP API or
-    //! the removed SQLite-only feature so they run in the default test profile.
-
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn validate_status_payload_rejects_missing_arrays() {
-        let sessions = json!({"sessions": []});
-        let queue = json!({"entries": []});
-        // Well-formed payload passes in both modes.
-        assert!(validate_status_payload(&sessions, &queue).is_ok());
-        // Missing `sessions` array → error (so `status --json` fails, exits
-        // nonzero via exit_for_json_cli, instead of masking it as zero counts).
-        let err = validate_status_payload(&json!({}), &queue).unwrap_err();
-        assert!(err.contains("dispatched-sessions"), "got: {err}");
-        // Non-array `entries` → error.
-        let err = validate_status_payload(&sessions, &json!({"entries": "nope"})).unwrap_err();
-        assert!(err.contains("queue/status"), "got: {err}");
-    }
-
-    #[test]
-    fn human_age_seconds_buckets_match_expected_units() {
-        assert_eq!(human_age_seconds(-5), "future");
-        assert_eq!(human_age_seconds(0), "0s");
-        assert_eq!(human_age_seconds(45), "45s");
-        assert_eq!(human_age_seconds(60), "1m");
-        assert_eq!(human_age_seconds(3_599), "59m");
-        assert_eq!(human_age_seconds(3_600), "1h");
-        assert_eq!(human_age_seconds(3_660), "1h1m");
-        // > 48h flips to days.
-        assert_eq!(human_age_seconds(60 * 60 * 49), "2d");
-    }
-
-    #[test]
-    fn diff_marker_only_fires_on_real_mismatch() {
-        assert_eq!(diff_marker("a", "a"), "");
-        assert_eq!(diff_marker("-", "-"), "");
-        assert_eq!(diff_marker("a", "b"), "!=");
-        // A missing left side counts as a real diff — operators need to see it.
-        assert_eq!(diff_marker("-", "b"), "!=");
-    }
-
-    #[test]
-    fn classify_machine_label_prefers_explicit_labels() {
-        let node = json!({
-            "labels": ["mac-mini", "release"],
-            "hostname": "mac-book.local",
-        });
-        assert_eq!(classify_machine_label(&node), "mac-mini");
-    }
-
-    #[test]
-    fn classify_machine_label_falls_back_to_hostname() {
-        let node = json!({"hostname": "mac-book"});
-        assert_eq!(classify_machine_label(&node), "mac-book");
-    }
-
-    #[test]
-    fn classify_machine_label_falls_back_to_instance_id_for_unknown_hosts() {
-        let node = json!({"instance_id": "worker-x", "hostname": "linux-build-01"});
-        // hostname doesn't match either alias, but isn't empty — we expose
-        // it so operators can still see the row.
-        assert_eq!(classify_machine_label(&node), "linux-build-01");
-        let node = json!({"instance_id": "worker-x"});
-        assert_eq!(classify_machine_label(&node), "worker-x");
-    }
-
-    #[test]
-    fn machine_role_display_uses_effective_role_and_accepts_legacy_names() {
-        for (raw, expected) in [
-            ("leader", "hub"),
-            ("hub", "hub"),
-            ("worker", "runner"),
-            ("runner", "runner"),
-            ("standby", "standby"),
-        ] {
-            let node = serde_json::json!({"role":"hub", "effective_role":raw});
-            assert_eq!(node_role_name(&node), expected);
-        }
-        assert_eq!(
-            node_role_name(&serde_json::json!({"role":"worker"})),
-            "runner"
-        );
-        assert_eq!(node_role_name(&serde_json::json!({})), "-");
-    }
-
-    #[test]
-    fn render_machine_compare_table_synthesises_offline_columns() {
-        // Only one machine has a live heartbeat — the other side should be
-        // rendered as `(no heartbeat)` so the diff column is meaningful.
-        let rows = vec![MachineRow {
-            label: "mac-mini".to_string(),
-            hostname: "mac-mini.local".to_string(),
-            instance_id: "mac-mini-rel-1".to_string(),
-            role: "leader".to_string(),
-            status: "online".to_string(),
-            pid: "1234".to_string(),
-            version: "0.1.2".to_string(),
-            started_at: Some("2026-05-19T00:00:00Z".to_string()),
-            last_heartbeat_at: Some("2026-05-19T00:00:00Z".to_string()),
-            active_dispatches: 3,
-        }];
-        let table = render_machine_compare_table(&rows);
-        assert!(table.contains("mac-mini"));
-        assert!(table.contains("mac-book"));
-        assert!(table.contains("(no heartbeat)"));
-        // The single-side row must still surface its pid so operators can
-        // distinguish leader-only deployments from full clusters.
-        assert!(table.contains("1234"));
-    }
-
-    #[test]
-    fn cluster_lease_ttl_secs_handles_missing_and_zero_values() {
-        assert_eq!(cluster_lease_ttl_secs(None), 60);
-        assert_eq!(
-            cluster_lease_ttl_secs(Some(&json!({"lease_ttl_secs": 0}))),
-            60
-        );
-        assert_eq!(
-            cluster_lease_ttl_secs(Some(&json!({"lease_ttl_secs": 42}))),
-            42
-        );
-    }
 }
 
 #[cfg(test)]

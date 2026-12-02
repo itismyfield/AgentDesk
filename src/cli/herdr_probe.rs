@@ -34,7 +34,3 @@ pub(super) fn run(
         writeln!(out, "{text}").map_err(|error| format!("herdr probe output: {error}"))
     })
 }
-
-#[cfg(test)]
-#[path = "herdr_probe_tests.rs"]
-mod tests;

@@ -28,8 +28,7 @@ src/
 │   │   ├── snapshot_reader_tests.rs
 │   │   └── transport.rs
 │   ├── dcserver/
-│   │   ├── startup.rs
-│   │   └── startup_audit_tests.rs
+│   │   └── startup.rs
 │   ├── decision/
 │   │   └── owner_cache.rs
 │   ├── dev_instance/
@@ -46,26 +45,19 @@ src/
 │   │   │   ├── api_exposure.rs
 │   │   │   ├── config_dir_checks.rs
 │   │   │   ├── configuration_audit.rs
-│   │   │   ├── configuration_audit_tests.rs
 │   │   │   ├── disk_usage.rs
 │   │   │   ├── dispatch_outbox.rs
 │   │   │   ├── dispatch_outbox_tests.rs
 │   │   │   ├── fd_usage.rs
 │   │   │   ├── health_snapshot.rs
-│   │   │   ├── health_snapshot_tests.rs
 │   │   │   ├── herdr_policy.rs
-│   │   │   ├── herdr_policy_tests.rs
 │   │   │   ├── managed_herdr_config.rs
-│   │   │   ├── managed_herdr_config_tests.rs
 │   │   │   ├── observation_checks.rs
 │   │   │   ├── observation_tests.rs
 │   │   │   ├── provider_credentials.rs
 │   │   │   ├── repair_response.rs
 │   │   │   ├── report_display.rs
-│   │   │   ├── snapshot_reader_tests.rs
 │   │   │   └── stale_mailbox_repair.rs
-│   │   ├── startup/
-│   │   │   └── herdr_checker_tests.rs
 │   │   ├── contract.rs
 │   │   ├── health.rs
 │   │   ├── mailbox.rs
@@ -80,8 +72,6 @@ src/
 │   ├── client.rs
 │   ├── dcserver.rs
 │   ├── dcserver_decision_boot.rs
-│   ├── dcserver_decision_boot_tests.rs
-│   ├── dcserver_decision_stage_tests.rs
 │   ├── dcserver_pg_bootstrap.rs
 │   ├── dcserver_restart_marker.rs
 │   ├── dcserver_restart_wait.rs
@@ -96,7 +86,6 @@ src/
 │   ├── doctor.rs
 │   ├── herdr.rs
 │   ├── herdr_probe.rs
-│   ├── herdr_probe_tests.rs
 │   ├── herdr_terminate_tests.rs
 │   ├── herdr_tests.rs
 │   ├── init.rs
@@ -104,9 +93,7 @@ src/
 │   ├── json_output.rs
 │   ├── mod.rs
 │   ├── monitoring.rs
-│   ├── o.rs
 │   ├── query.rs
-│   ├── removed_channel_home_tests.rs
 │   ├── restart_terminal_proof.rs
 │   ├── run.rs
 │   ├── turn_lease.rs

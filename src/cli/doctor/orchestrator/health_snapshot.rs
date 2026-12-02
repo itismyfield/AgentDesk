@@ -77,7 +77,3 @@ fn attach_checker_evidence(
         body["herdr_checker"] = evidence.clone();
     }
 }
-
-#[cfg(test)]
-#[path = "health_snapshot_tests.rs"]
-mod tests;

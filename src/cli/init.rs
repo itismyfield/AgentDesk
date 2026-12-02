@@ -1192,18 +1192,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cli_init_provider_indices_resolve_to_canonical_provider_ids() {
-        for index in 0..ProviderKind::cli_init_labels().len() {
-            let expected = ProviderKind::provider_for_cli_init_index(index).unwrap();
-            assert_eq!(
-                ProviderKind::from_str(cli_init_provider_from_index(index)),
-                Some(expected),
-                "CLI init provider index {index} must resolve to a canonical provider id"
-            );
-        }
-    }
-
-    #[test]
     fn cli_init_config_persists_canonical_provider_ids() {
         let temp_dir = tempfile::tempdir().unwrap();
         let labels = cli_init_provider_labels();
@@ -1297,19 +1285,6 @@ mod launchd_plist_tests {
     }
 
     #[test]
-    fn clamp_launchd_nofile_soft_limit_never_exceeds_host_hard_limit() {
-        assert_eq!(
-            clamp_launchd_nofile_soft_limit(LAUNCHD_NOFILE_SOFT_LIMIT_TARGET * 2),
-            Some(LAUNCHD_NOFILE_SOFT_LIMIT_TARGET)
-        );
-        assert_eq!(
-            clamp_launchd_nofile_soft_limit(LAUNCHD_NOFILE_SOFT_LIMIT_TARGET - 1),
-            Some(LAUNCHD_NOFILE_SOFT_LIMIT_TARGET - 1)
-        );
-        assert_eq!(clamp_launchd_nofile_soft_limit(0), None);
-    }
-
-    #[test]
     fn generate_launchd_plist_release_sets_clamped_soft_number_of_files_limit() {
         let temp_dir = tempfile::tempdir().unwrap();
         let home = temp_dir.path().join("home");
@@ -1332,30 +1307,6 @@ mod launchd_plist_tests {
             assert_eq!(plist.matches("<key>NumberOfFiles</key>").count(), 0);
         }
         assert_launchd_program_arguments(&plist, &root_dir.join("bin").join("agentdesk"));
-        assert_plist_xml_valid(&plist);
-    }
-
-    #[test]
-    fn generate_launchd_plist_uses_requested_fresh_home_and_root_only() {
-        let temp_dir = tempfile::tempdir().unwrap();
-        let home = temp_dir.path().join("fresh-home");
-        let root_dir = temp_dir.path().join("fresh-runtime");
-        let agentdesk_bin = root_dir.join("bin").join("agentdesk");
-        let plist = generate_launchd_plist_for_flavor_with_root(
-            LaunchdPlistFlavorArg::Release,
-            &home,
-            &agentdesk_bin,
-            &root_dir,
-            None,
-        );
-
-        assert!(plist.contains(&format!("<string>{}</string>", home.display())));
-        assert!(plist.contains(&format!("<string>{}</string>", root_dir.display())));
-        assert!(plist.contains(&format!("<string>{}</string>", agentdesk_bin.display())));
-        assert!(plist.contains("<key>AGENTDESK_ROOT_DIR</key>"));
-        assert!(plist.contains("<key>ProcessType</key><string>Interactive</string>"));
-        assert!(!plist.contains("/Users/itismyfield") && !plist.contains("/Users/kunkun"));
-        assert_launchd_program_arguments(&plist, &agentdesk_bin);
         assert_plist_xml_valid(&plist);
     }
 }

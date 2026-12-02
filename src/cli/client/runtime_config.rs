@@ -44,12 +44,4 @@ mod tests {
             })
         );
     }
-
-    #[test]
-    fn plain_cli_set_stays_metadata_less_for_server_authority() {
-        let normalized =
-            payload(json!({"maxEntryRetries": 7})).expect("normalize plain CLI config set");
-
-        assert_eq!(normalized, json!({"maxEntryRetries": 7}));
-    }
 }

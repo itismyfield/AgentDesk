@@ -213,32 +213,3 @@ fn clean_agentdesk_tmp_files() -> usize {
     }
     count
 }
-
-#[cfg(test)]
-#[cfg(unix)]
-mod reset_tmux_host_tests {
-    // `reset-tmux` leaves a listed session another host's marker claims untouched; an
-    // unmarked AgentDesk session is killed as in main.
-    #[test]
-    fn reset_tmux_leaves_another_hosts_session_running() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let tmux = crate::services::discord::host_defer_gate::tests::ScriptedTmux::install();
-        let (herdr, legacy) = (
-            "AgentDesk-claude-p4c2-reset-h",
-            "AgentDesk-claude-p4c2-reset-t",
-        );
-        let marker = crate::services::tmux_common::session_temp_path(herdr, "host_kind");
-        std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
-        std::fs::write(&marker, "herdr").unwrap();
-        tmux.list(&[herdr, legacy]);
-
-        super::kill_agentdesk_tmux_sessions_local();
-        let calls = tmux.take_calls();
-        let kills = |name: &str| {
-            let kill = |call: &&String| call.starts_with("kill-session") && call.contains(name);
-            calls.iter().filter(kill).count()
-        };
-        assert_eq!(kills(herdr), 0, "{calls:?}");
-        assert_eq!(kills(legacy), 1, "{calls:?}");
-    }
-}

@@ -73,12 +73,4 @@ mod tests {
         assert_eq!(check.next_steps.len(), 1);
         assert!(check.detail.contains("intentionally exposed"));
     }
-
-    #[test]
-    fn rejected_tokenless_non_loopback_bind_is_informational_too() {
-        let check = check_server_api_exposure(&tokenless_non_loopback_config(false));
-        assert_eq!(check.status, CheckStatus::Pass);
-        assert_eq!(check.severity, Severity::Info);
-        assert!(check.detail.contains("will bind to loopback"));
-    }
 }

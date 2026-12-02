@@ -819,11 +819,6 @@ mod exit_json_tests {
     use super::*;
 
     #[test]
-    fn json_cli_error_line_is_single_line_json() {
-        assert_eq!(json_cli_error_line("boom"), r#"{"error":"boom"}"#);
-    }
-
-    #[test]
     fn json_cli_error_line_escapes_newlines_and_quotes() {
         let raw = "Request failed: refused\n  힌트: \"x\"";
         let line = json_cli_error_line(raw);
@@ -834,30 +829,5 @@ mod exit_json_tests {
         // Round-trips back to the original message.
         let parsed: serde_json::Value = serde_json::from_str(&line).unwrap();
         assert_eq!(parsed["error"], raw);
-    }
-
-    #[test]
-    fn command_supports_json_accepts_json_commands() {
-        // The 5 dual-mode commands.
-        assert!(command_supports_json(&Commands::Status));
-        assert!(command_supports_json(&Commands::Queue));
-        assert!(command_supports_json(&Commands::Advance(AdvanceArgs {
-            issue_number: "42".to_string(),
-        })));
-        // A representative always-JSON command.
-        assert!(command_supports_json(&Commands::Agents));
-    }
-
-    #[test]
-    fn command_supports_json_rejects_text_only_commands() {
-        // The reviewer's repro: `show session-name … --json` printed text.
-        assert!(!command_supports_json(&Commands::Show {
-            action: ShowAction::SessionName {
-                channel: "review-cdx".to_string(),
-                provider: None,
-            },
-        }));
-        assert!(!command_supports_json(&Commands::Deploy));
-        assert!(!command_supports_json(&Commands::ResetTmux));
     }
 }

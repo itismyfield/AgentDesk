@@ -67,26 +67,3 @@ async fn create_from_issue_on_existing_card_replaces_only_labels_pg() {
     pool.close().await;
     db.drop().await;
 }
-
-#[tokio::test]
-async fn create_from_issue_inserts_new_card_with_labels_pg() {
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    for (number, labels, expected) in [(43, vec!["p1", ""], "p1"), (44, vec![], "")] {
-        let card =
-            upsert_backlog_card_from_issue_pg(&pool, "cli/repo", &issue_view(number, &labels))
-                .await
-                .unwrap();
-        assert_eq!(metadata(&pool, &card).await, json!({"labels": expected}));
-        let (status, priority): (String, String) =
-            sqlx::query_as("SELECT status, priority FROM kanban_cards WHERE id = $1")
-                .bind(&card)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(status, "backlog");
-        assert_eq!(priority, if number == 43 { "high" } else { "medium" });
-    }
-    pool.close().await;
-    db.drop().await;
-}

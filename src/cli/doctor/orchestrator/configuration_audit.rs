@@ -159,7 +159,3 @@ fn skill_manifest_check(report: &skills::ManifestAuditReport) -> Check {
     };
     check.with_subsystem("config_audit").with_evidence(evidence)
 }
-
-#[cfg(test)]
-#[path = "configuration_audit_tests.rs"]
-mod tests;

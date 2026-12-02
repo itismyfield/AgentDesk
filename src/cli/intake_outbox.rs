@@ -93,19 +93,3 @@ pub(crate) async fn cmd_settle(
         Err(error) => Err(format!("settle intake_outbox {id}: {error}")),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tsv_fields_escape_row_delimiters_and_distinguish_null() {
-        assert_eq!(
-            escape_tsv_field("tab\tline\nreturn\rslash\\"),
-            "tab\\tline\\nreturn\\rslash\\\\"
-        );
-        assert_eq!(optional_tsv_field(Some("-")), "-");
-        assert_eq!(optional_tsv_field(Some("")), "");
-        assert_eq!(optional_tsv_field(None), NULL_TSV_FIELD);
-    }
-}

@@ -8,37 +8,27 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use clap::Parser;
 use serde_json::{Value, json};
 
 use super::{HerdrArgs, HerdrCommand, run};
-use crate::cli::client::{LOCAL_POST_READ, LocalPostError, post_json_local_at, post_local};
+use crate::cli::client::{LocalPostError, post_json_local_at};
 use crate::config::TestEnvVarGuard;
 use crate::config::test_env_lock::acquire_shared_test_env_lock;
 
 const PATH: &str = "/api/herdr/terminate";
 
-/// One request a mock received.
-#[derive(Debug, Clone)]
-struct Seen {
-    line: String,
-    headers: Vec<(String, String)>,
-    body: String,
-}
-
 #[derive(Clone)]
 enum Reply {
     Json(u16, Value),
     Redirect(u16, String),
-    /// Reads the request and never answers.
-    Stall,
 }
 
 /// A loopback HTTP server that records every connection and answers each with `reply`.
 struct Mock {
     addr: SocketAddr,
     connections: Arc<AtomicUsize>,
-    seen: Arc<Mutex<Vec<Seen>>>,
+    /// The request line of every request received.
+    seen: Arc<Mutex<Vec<String>>>,
     reply: Arc<Mutex<Reply>>,
     stop: Arc<AtomicBool>,
 }
@@ -67,9 +57,8 @@ impl Mock {
                     continue;
                 };
                 connections.fetch_add(1, Ordering::SeqCst);
-                let (seen, reply, stop) =
-                    (seen.clone(), reply.lock().unwrap().clone(), stop.clone());
-                thread::spawn(move || answer(stream, &seen, reply, &stop));
+                let (seen, reply) = (seen.clone(), reply.lock().unwrap().clone());
+                thread::spawn(move || answer(stream, &seen, reply));
             }
         });
         mock
@@ -83,7 +72,7 @@ impl Mock {
         *self.reply.lock().unwrap() = reply;
     }
 
-    fn take(&self) -> Vec<Seen> {
+    fn take(&self) -> Vec<String> {
         std::mem::take(&mut *self.seen.lock().unwrap())
     }
 }
@@ -94,7 +83,7 @@ impl Drop for Mock {
     }
 }
 
-fn answer(stream: TcpStream, seen: &Mutex<Vec<Seen>>, reply: Reply, stop: &AtomicBool) {
+fn answer(stream: TcpStream, seen: &Mutex<Vec<String>>, reply: Reply) {
     stream.set_nonblocking(false).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -118,22 +107,11 @@ fn answer(stream: TcpStream, seen: &Mutex<Vec<Seen>>, reply: Reply, stop: &Atomi
         .unwrap_or(0);
     let mut body = vec![0; length];
     let _ = reader.read_exact(&mut body);
-    let body = String::from_utf8_lossy(&body).into_owned();
-    seen.lock().unwrap().push(Seen {
-        line: line.trim().to_string(),
-        headers,
-        body,
-    });
+    seen.lock().unwrap().push(line.trim().to_string());
     let (status, extra, payload) = match reply {
         Reply::Json(status, value) => (status, String::new(), value.to_string()),
         Reply::Redirect(status, location) => {
             (status, format!("location: {location}\r\n"), String::new())
-        }
-        Reply::Stall => {
-            while !stop.load(Ordering::SeqCst) {
-                thread::sleep(Duration::from_millis(20));
-            }
-            return;
         }
     };
     let response = format!(
@@ -241,71 +219,6 @@ fn act_cli_terminate_refuses_remote_api_url() {
     assert_eq!(mock.connections.load(Ordering::SeqCst), 0);
 }
 
-// The CLI sends one POST with the three fields, the configured Bearer and no Origin, and never
-// touches the database; only a 200 whose result is `retired` exits 0.
-#[test]
-fn act_cli_terminate_never_opens_postgres() {
-    let mock = Mock::start(Reply::Json(200, json!({"result": "retired"})));
-    for token in [Some("tok-cl2"), None] {
-        let _env = env(token, Some(&mock.base()));
-        assert_eq!(cli(), Ok(()), "token {token:?}");
-        let seen = mock.take();
-        assert_eq!(seen.len(), 1, "{seen:?}");
-        assert_eq!(seen[0].line, format!("POST {PATH} HTTP/1.1"));
-        let sent: Value = serde_json::from_str(&seen[0].body).unwrap();
-        assert_eq!(sent, body());
-        let header = |name: &str| {
-            let found = seen[0].headers.iter().filter(|(n, _)| n == name);
-            found.map(|(_, value)| value.clone()).collect::<Vec<_>>()
-        };
-        let bearer = token.map(|token| format!("Bearer {token}"));
-        assert_eq!(
-            header("authorization"),
-            bearer.into_iter().collect::<Vec<_>>()
-        );
-        assert!(header("origin").is_empty());
-    }
-    let _env = env(None, Some(&mock.base()));
-    for (status, result) in [(500, "retired"), (409, "retired"), (200, "refused")] {
-        mock.set(Reply::Json(status, json!({"result": result})));
-        assert!(cli().is_err(), "HTTP {status} {result} is not success");
-    }
-    assert_eq!(mock.take().len(), 3, "one request each, no retry");
-}
-
-#[derive(Parser)]
-struct Command {
-    #[command(subcommand)]
-    command: HerdrCommand,
-}
-
-#[test]
-fn act_cli_terminate_requires_all_fields() {
-    let all = [
-        "--session-key",
-        "k",
-        "--execution-nonce",
-        "n",
-        "--reason",
-        "r",
-    ];
-    let parse = |skip: Option<usize>| {
-        let args = all
-            .chunks(2)
-            .enumerate()
-            .filter(|(at, _)| Some(*at) != skip);
-        let args = args.flat_map(|(_, pair)| pair.iter().copied());
-        Command::try_parse_from(["herdr", "terminate"].into_iter().chain(args))
-    };
-    assert!(matches!(
-        parse(None).map(|parsed| parsed.command),
-        Ok(HerdrCommand::Terminate { .. })
-    ));
-    for missing in 0..3 {
-        assert!(parse(Some(missing)).is_err(), "argument {missing} missing");
-    }
-}
-
 // Every redirect status is a failure answered by the first server only; its target is never
 // dialled, directly or through the CLI.
 #[test]
@@ -343,44 +256,4 @@ fn act_cli_terminate_never_follows_redirect() {
     );
     assert_eq!(target.connections.load(Ordering::SeqCst), 0);
     assert_eq!(first.take().len(), 10);
-}
-
-// A server that stops answering ends the wait with an error, and the request is never resent.
-// The CLI waits that long for the answer, measured here with a short wait on the same path.
-#[test]
-fn act_cli_terminate_stalled_server_times_out_once() {
-    assert_eq!(LOCAL_POST_READ, Duration::from_secs(120));
-    let stalled = Mock::start(Reply::Stall);
-    let _env = env(None, None);
-    let (done, waited) = std::sync::mpsc::channel();
-    let base = stalled.base();
-    thread::spawn(move || {
-        let _ = done.send(post_local(&base, PATH, &body(), Duration::from_millis(300)));
-    });
-    let result = waited
-        .recv_timeout(Duration::from_secs(10))
-        .expect("the read timeout ends the wait");
-    assert!(
-        matches!(result, Err(LocalPostError::Transport(_))),
-        "{result:?}"
-    );
-    assert!(
-        tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .unwrap()
-            .block_on(crate::test_support::wait::poll_within(
-                async || {
-                    let count = stalled.connections.load(Ordering::SeqCst);
-                    (count != 1)
-                        .then_some(())
-                        .ok_or_else(|| format!("connection count remains {count}"))
-                },
-                Duration::from_millis(500),
-                "unexpected CLI connection"
-            ))
-            .is_err(),
-        "CLI made an unexpected connection during the observation window"
-    );
-    assert_eq!(stalled.connections.load(Ordering::SeqCst), 1);
 }

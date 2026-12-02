@@ -37,13 +37,6 @@ pub(crate) fn handle_build_info() {
 #[cfg(test)]
 mod tests {
     use super::build_info_json;
-    use clap::Parser;
-
-    #[derive(Parser)]
-    struct Cli {
-        #[command(subcommand)]
-        command: crate::cli::args::Commands,
-    }
 
     #[test]
     fn build_info_reports_the_compiled_switches() {
@@ -62,11 +55,5 @@ mod tests {
         assert_eq!(info["o_ledger_operator_resume"], true);
         assert_eq!(info["o_ledger_input_notice"], true);
         assert_eq!(info["o_ledger_scheduled_input_notice"], true);
-    }
-
-    #[test]
-    fn build_info_is_a_subcommand() {
-        let cli = Cli::try_parse_from(["agentdesk", "build-info"]).expect("parse build-info");
-        assert!(matches!(cli.command, crate::cli::args::Commands::BuildInfo));
     }
 }

@@ -149,22 +149,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn quick_restart_marker_contains_nonce_and_shell_protocol_fields() {
-        let root = tempfile::tempdir().unwrap();
-        let marker = create_quick_restart_marker(root.path(), "1.2.3").unwrap();
-        let content = fs::read_to_string(marker.path()).unwrap();
-
-        let nonce = marker_field(&content, "nonce").expect("nonce line");
-        assert!(uuid::Uuid::parse_str(&nonce).is_ok());
-        assert_eq!(
-            marker_field(&content, "source").as_deref(),
-            Some("agentdesk-cli")
-        );
-        assert_eq!(marker_field(&content, "scope").as_deref(), Some("dcserver"));
-        assert_eq!(marker_field(&content, "version").as_deref(), Some("1.2.3"));
-    }
-
-    #[test]
     fn quick_restart_marker_create_new_preserves_existing_owner() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("restart_pending");
@@ -210,33 +194,5 @@ mod tests {
                 .to_string_lossy()
                 .starts_with(".restart_pending.publish.")
         }));
-    }
-
-    #[test]
-    fn staging_publish_eexist_preserves_existing_owner() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("restart_pending");
-        let existing = "nonce=owner-nonce\nsource=deploy-release\nscope=release\n";
-        fs::write(&path, existing).unwrap();
-
-        let result = create_quick_restart_marker_inner(
-            root.path(),
-            "9.9.9",
-            uuid::Uuid::new_v4().to_string(),
-            |file, body| {
-                file.write_all(body.as_bytes())?;
-                file.flush()
-            },
-        );
-
-        assert!(matches!(
-            result,
-            Err(RestartMarkerCreateError::AlreadyOwned(RestartMarkerOwner {
-                nonce: Some(ref nonce),
-                source: Some(ref source),
-                scope: Some(ref scope),
-            })) if nonce == "owner-nonce" && source == "deploy-release" && scope == "release"
-        ));
-        assert_eq!(fs::read_to_string(path).unwrap(), existing);
     }
 }

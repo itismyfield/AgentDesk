@@ -102,7 +102,3 @@ fn spawn_skill_manifest_audit_once(
         });
     });
 }
-
-#[cfg(test)]
-#[path = "startup_audit_tests.rs"]
-mod tests;

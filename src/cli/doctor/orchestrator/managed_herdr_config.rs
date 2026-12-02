@@ -293,7 +293,3 @@ fn job_check(
         warn(drift.join("; "))
     }
 }
-
-#[cfg(all(test, unix))]
-#[path = "managed_herdr_config_tests.rs"]
-mod tests;

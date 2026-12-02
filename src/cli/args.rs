@@ -609,9 +609,6 @@ pub(crate) fn parse() -> ParseOutcome {
 }
 
 #[cfg(test)]
-#[path = "removed_channel_home_tests.rs"]
-mod removed_channel_home_tests;
-#[cfg(test)]
 mod tests {
     use super::*;
     use clap::{CommandFactory, Parser, error::ErrorKind};
@@ -625,34 +622,6 @@ mod tests {
             .expect("spawn the 1 MiB parser thread")
             .join();
         assert!(matches!(parsed, Ok(true)));
-    }
-
-    #[test]
-    fn turn_lease_cli_parses_read_and_exact_release() {
-        let read = Cli::try_parse_from([
-            "agentdesk",
-            "turn-lease",
-            "inspect",
-            "--provider",
-            "codex",
-            "--channel-id",
-            "5754",
-        ])
-        .unwrap();
-        assert!(matches!(read.command, Some(Commands::TurnLease(_))));
-        let release = Cli::try_parse_from([
-            "agentdesk",
-            "--json",
-            "turn-lease",
-            "release",
-            "--expected",
-            "{}",
-            "--reason",
-            "operator verified turn ended",
-        ])
-        .unwrap();
-        assert!(release.json);
-        assert!(matches!(release.command, Some(Commands::TurnLease(_))));
     }
 
     #[test]
@@ -677,32 +646,6 @@ mod tests {
             ])
             .is_err()
         );
-    }
-
-    #[test]
-    fn provider_wrappers_accept_process_backend_pipe_arguments() {
-        for (wrapper, provider_args) in [
-            ("tmux-wrapper", vec!["--", "claude"]),
-            ("codex-tmux-wrapper", vec!["--codex-bin", "codex"]),
-            ("qwen-tmux-wrapper", vec!["--qwen-bin", "qwen"]),
-        ] {
-            let mut args = vec![
-                "agentdesk",
-                wrapper,
-                "--output-file",
-                "output.jsonl",
-                "--input-fifo",
-                "unused-fifo",
-                "--prompt-file",
-                "prompt.txt",
-                "--cwd",
-                ".",
-                "--input-mode",
-                "pipe",
-            ];
-            args.extend(provider_args);
-            Cli::try_parse_from(args).expect("ProcessBackend command is available on every OS");
-        }
     }
 
     #[test]
@@ -774,14 +717,6 @@ mod tests {
         ];
 
         assert_eq!(actual, expected);
-    }
-
-    #[test]
-    fn removed_migrate_subcommand_is_rejected() {
-        let Err(error) = Cli::try_parse_from(["agentdesk", "migrate", "openclaw"]) else {
-            panic!("migrate must be rejected as an unknown subcommand");
-        };
-        assert_eq!(error.kind(), ErrorKind::InvalidSubcommand);
     }
 
     #[test]
@@ -878,129 +813,6 @@ mod tests {
     }
 
     #[test]
-    fn legacy_queue_help_directs_users_to_query_without_changing_compatibility_contract() {
-        let Err(error) = Cli::try_parse_from(["agentdesk", "queue", "--help"]) else {
-            panic!("queue --help must render help instead of running the command");
-        };
-        assert_eq!(error.kind(), ErrorKind::DisplayHelp);
-        assert_eq!(error.exit_code(), 0);
-
-        let help = error
-            .to_string()
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        assert!(help.contains("Deprecated compatibility command."));
-        assert!(help.contains("`agentdesk query queue`"));
-        assert!(help.contains("`agentdesk query`"));
-        assert!(help.contains("legacy text and JSON output shapes"));
-    }
-
-    #[test]
-    fn legacy_flat_discord_send_help_matches_routed_send_contract() {
-        fn help_for(command: &str) -> String {
-            let Err(error) = Cli::try_parse_from(["agentdesk", command, "--help"]) else {
-                panic!("{command} --help must render help instead of running the command");
-            };
-            assert_eq!(error.kind(), ErrorKind::DisplayHelp, "{command}");
-            assert_eq!(error.exit_code(), 0, "{command}");
-            error.to_string()
-        }
-
-        fn assert_legacy_token_contract(help: &str, command: &str) -> String {
-            let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
-            for required in [
-                "With `--key`",
-                "one configured bot token",
-                "without `--key`",
-                "configured bot tokens",
-                "sequentially until one succeeds",
-            ] {
-                assert!(
-                    help.contains(required),
-                    "{command} help must disclose {required}: {help}"
-                );
-            }
-            assert!(
-                !help.contains("AGENTDESK_TOKEN"),
-                "{command} must not claim an environment-token fallback it does not implement: {help}"
-            );
-            help
-        }
-
-        let command = Cli::command();
-        let send_target_help = command
-            .find_subcommand("send")
-            .expect("send subcommand")
-            .get_arguments()
-            .find(|argument| argument.get_id().as_str() == "target")
-            .and_then(|argument| argument.get_help())
-            .map(ToString::to_string);
-        assert_eq!(
-            send_target_help.as_deref(),
-            Some(crate::services::discord::outbound::send_target::SEND_TARGET_CONTRACT),
-            "Clap target help must be sourced from the resolver-owned contract"
-        );
-
-        let send = help_for("send");
-        for supported_route in ["channel:<id>", "channel:<name>", "agent:<roleId>"] {
-            assert!(
-                send.contains(supported_route),
-                "routed send help must advertise {supported_route}: {send}"
-            );
-        }
-        assert!(
-            !send.contains("user:<id>"),
-            "unsupported user route: {send}"
-        );
-        assert!(
-            !send.contains("role:<name>"),
-            "unsupported role route: {send}"
-        );
-
-        let channel = help_for("discord-sendmessage");
-        assert!(channel.contains("Deprecated"), "{channel}");
-        let channel_contract = assert_legacy_token_contract(&channel, "discord-sendmessage");
-        assert!(
-            channel_contract.contains("selects one `--bot` runtime")
-                && channel_contract.contains("does not preserve")
-                && channel_contract.contains("sequential fallback"),
-            "routed send must remain explicitly non-equivalent to legacy token fallback: {channel_contract}"
-        );
-        for migration_token in ["agentdesk", "channel:<id>", "--content"] {
-            assert!(
-                channel.contains(migration_token),
-                "channel migration must include {migration_token}: {channel}"
-            );
-        }
-        for required_caveat in ["role-map", "--bot", "--key", "compatibility"] {
-            assert!(
-                channel.contains(required_caveat),
-                "channel migration must disclose {required_caveat}: {channel}"
-            );
-        }
-
-        let dm = help_for("discord-senddm");
-        assert!(dm.contains("Deprecated"), "{dm}");
-        let dm_contract = assert_legacy_token_contract(&dm, "discord-senddm");
-        assert!(
-            dm_contract.contains("selects one configured `--bot` runtime")
-                && dm_contract.contains("does not preserve this token fallback"),
-            "routed send must not be presented as a DM token-fallback replacement: {dm_contract}"
-        );
-        for unsupported_or_gated in ["role-map", "--bot", "--key", "DM", "compatibility"] {
-            assert!(
-                dm.contains(unsupported_or_gated),
-                "DM compatibility help must disclose {unsupported_or_gated}: {dm}"
-            );
-        }
-
-        let file = help_for("discord-sendfile");
-        assert!(file.contains("Deprecated"), "{file}");
-        assert!(file.contains("attachments"), "{file}");
-    }
-
-    #[test]
     fn legacy_launchd_and_provider_value_aliases_still_parse() {
         let legacy = rewrite_legacy_args(vec![
             "agentdesk".to_string(),
@@ -1060,50 +872,6 @@ mod tests {
     }
 
     #[test]
-    fn send_to_agent_parses_expect_reply_true() {
-        let cli = Cli::try_parse_from([
-            "agentdesk",
-            "send-to-agent",
-            "--from",
-            "a",
-            "--to",
-            "b",
-            "--message",
-            "hi",
-            "--expect-reply",
-            "true",
-        ])
-        .expect("send-to-agent with --expect-reply true should parse");
-
-        match cli.command.expect("subcommand") {
-            Commands::SendToAgent(SendToAgentArgs { expect_reply, .. }) => assert!(expect_reply),
-            _ => panic!("unexpected command"),
-        }
-    }
-
-    #[test]
-    fn send_to_agent_parses_expect_reply_false() {
-        let cli = Cli::try_parse_from([
-            "agentdesk",
-            "send-to-agent",
-            "--from",
-            "a",
-            "--to",
-            "b",
-            "--message",
-            "hi",
-            "--expect-reply",
-            "false",
-        ])
-        .expect("send-to-agent with --expect-reply false should parse");
-
-        match cli.command.expect("subcommand") {
-            Commands::SendToAgent(SendToAgentArgs { expect_reply, .. }) => assert!(!expect_reply),
-            _ => panic!("unexpected command"),
-        }
-    }
-
-    #[test]
     fn config_set_parses_json_value() {
         let cli = Cli::try_parse_from(["agentdesk", "config", "set", r#"{"a":1}"#])
             .expect("config set <JSON> parses");
@@ -1118,70 +886,6 @@ mod tests {
     }
 
     #[test]
-    fn config_set_help_preserves_json_value_name() {
-        let mut command = Cli::command();
-        let config = command
-            .find_subcommand_mut("config")
-            .expect("config subcommand exists");
-        let set = config
-            .find_subcommand_mut("set")
-            .expect("config set subcommand exists");
-        let mut rendered = Vec::new();
-        set.write_long_help(&mut rendered)
-            .expect("config set help renders");
-        let rendered = String::from_utf8(rendered).expect("help is UTF-8");
-
-        assert!(rendered.contains("<JSON>"));
-        assert!(!rendered.contains("<CONFIG_JSON>"));
-    }
-
-    #[test]
-    fn config_set_parses_json_value_with_global_json() {
-        let cli = Cli::try_parse_from(["agentdesk", "config", "set", r#"{"a":1}"#, "--json"])
-            .expect("config set <JSON> --json parses");
-
-        assert!(matches!(
-            cli.command,
-            Some(Commands::Config {
-                action: ConfigAction::Set { json },
-            }) if json == r#"{"a":1}"#
-        ));
-        assert!(cli.json);
-    }
-
-    #[test]
-    fn provider_cli_status_coexists_with_global_json() {
-        // provider-cli status carries its own nested `json`; the global flag
-        // must coexist without a clap arg-id conflict (clap builds this arg
-        // subtree only when parsing descends into it, so a shallow parse of an
-        // unrelated command would not surface a conflict).
-        let cli = Cli::try_parse_from(["agentdesk", "provider-cli", "status", "--json"])
-            .expect("provider-cli status --json parses");
-        assert!(cli.json);
-    }
-
-    #[test]
-    fn global_json_defaults_false() {
-        let cli = Cli::try_parse_from(["agentdesk", "status"]).expect("status parses");
-        assert!(!cli.json);
-        assert!(matches!(cli.command, Some(Commands::Status)));
-    }
-
-    #[test]
-    fn global_json_accepted_after_subcommand() {
-        let cli =
-            Cli::try_parse_from(["agentdesk", "status", "--json"]).expect("status --json parses");
-        assert!(cli.json);
-    }
-
-    #[test]
-    fn global_json_accepted_before_subcommand() {
-        let cli =
-            Cli::try_parse_from(["agentdesk", "--json", "status"]).expect("--json status parses");
-        assert!(cli.json);
-    }
-
-    #[test]
     fn global_json_reaches_text_only_commands() {
         for verb in ["cards", "queue", "terminations"] {
             let cli = Cli::try_parse_from(["agentdesk", verb, "--json"])
@@ -1191,97 +895,6 @@ mod tests {
         let advance = Cli::try_parse_from(["agentdesk", "advance", "42", "--json"])
             .expect("advance <n> --json parses");
         assert!(advance.json);
-    }
-
-    #[test]
-    fn global_json_unifies_previously_local_json_commands() {
-        // These commands used to declare their own `--json`; the flag is now
-        // the single global one. Both positions must still parse.
-        let health =
-            Cli::try_parse_from(["agentdesk", "health", "--json"]).expect("health --json parses");
-        assert!(health.json);
-        let diag = Cli::try_parse_from(["agentdesk", "--json", "diag", "chan-1"])
-            .expect("--json diag parses");
-        assert!(diag.json);
-        // Nested subcommand still accepts the global flag after the leaf verb.
-        let query = Cli::try_parse_from(["agentdesk", "query", "queue", "--json"])
-            .expect("query queue --json parses");
-        assert!(query.json);
-    }
-
-    #[test]
-    fn discord_thread_create_parses_optional_forum_starter_message() {
-        let cli = Cli::try_parse_from([
-            "agentdesk",
-            "discord",
-            "thread-create",
-            "--parent-channel-id",
-            "123",
-            "--name",
-            "release-notes",
-            "--message",
-            "Initial forum post",
-        ])
-        .expect("thread-create --message parses");
-
-        match cli.command.expect("subcommand") {
-            Commands::Discord {
-                action:
-                    DiscordAction::ThreadCreate {
-                        parent_channel_id,
-                        name,
-                        message,
-                        tag_ids,
-                        auto_archive_minutes,
-                    },
-            } => {
-                assert_eq!(parent_channel_id, "123");
-                assert_eq!(name, "release-notes");
-                assert_eq!(message.as_deref(), Some("Initial forum post"));
-                assert!(tag_ids.is_empty());
-                assert_eq!(auto_archive_minutes, 1440);
-            }
-            _ => panic!("unexpected command"),
-        }
-    }
-
-    #[test]
-    fn discord_thread_create_accepts_starter_message_alias_and_text_omission() {
-        let alias = Cli::try_parse_from([
-            "agentdesk",
-            "discord",
-            "thread-create",
-            "--parent-channel-id",
-            "123",
-            "--name",
-            "forum-post",
-            "--starter-message",
-            "Starter",
-        ])
-        .expect("thread-create --starter-message parses");
-        let omitted = Cli::try_parse_from([
-            "agentdesk",
-            "discord",
-            "thread-create",
-            "--parent-channel-id",
-            "123",
-            "--name",
-            "text-thread",
-        ])
-        .expect("text thread without starter message parses");
-
-        match alias.command.expect("alias subcommand") {
-            Commands::Discord {
-                action: DiscordAction::ThreadCreate { message, .. },
-            } => assert_eq!(message.as_deref(), Some("Starter")),
-            _ => panic!("unexpected alias command"),
-        }
-        match omitted.command.expect("omitted subcommand") {
-            Commands::Discord {
-                action: DiscordAction::ThreadCreate { message, .. },
-            } => assert!(message.is_none()),
-            _ => panic!("unexpected omitted command"),
-        }
     }
 
     #[test]

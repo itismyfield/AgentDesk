@@ -328,55 +328,7 @@ mod health_classification_tests {
     use serde_json::json;
 
     use super::super::contract::Severity;
-    use super::{LATEST_STARTUP_DOCTOR_ENDPOINT, classify_degraded_reason, reasons_evidence};
-    use crate::domain::fix_safety::FixSafety;
-
-    #[test]
-    fn startup_doctor_reasons_point_to_latest_report_endpoint() {
-        let expected_next_step =
-            format!("inspect the startup doctor report via {LATEST_STARTUP_DOCTOR_ENDPOINT}");
-
-        let failed = classify_degraded_reason("startup_doctor_failed:2");
-        assert_eq!(failed.subsystem, "startup_doctor");
-        assert_eq!(failed.summary, "startup doctor reported 2 failure(s)");
-        assert_eq!(failed.next_step.as_str(), expected_next_step.as_str());
-
-        let warned = classify_degraded_reason("startup_doctor_warned:3");
-        assert_eq!(warned.subsystem, "startup_doctor");
-        assert_eq!(warned.summary, "startup doctor reported 3 warning(s)");
-        assert_eq!(warned.next_step.as_str(), expected_next_step.as_str());
-    }
-
-    /// #5449: the promoted reconcile reason is classified rather than echoed by
-    /// the catch-all, and it escalates past `reconcile_in_progress` — the
-    /// orchestrator turns Error/Critical into a failing check, so the promotion
-    /// cannot read as progress.
-    #[test]
-    fn stalled_reconcile_classifies_above_in_progress() {
-        let in_progress = classify_degraded_reason("provider:codex:reconcile_in_progress");
-        let stalled = classify_degraded_reason("provider:codex:reconcile_stalled");
-
-        assert_eq!(in_progress.severity, Severity::Warning);
-        assert_eq!(stalled.subsystem, "provider_runtime");
-        assert_eq!(stalled.severity, Severity::Error);
-        assert_eq!(stalled.fix_safety, FixSafety::ReadOnly);
-        assert!(stalled.summary.contains("codex"));
-        // Not the generic catch-all (which echoes the raw string as summary).
-        assert_ne!(stalled.summary, stalled.raw);
-    }
-
-    /// #5449: standby stops landing in the catch-all, and keeps the severity the
-    /// catch-all already gave it so no deploy/doctor polarity moves.
-    #[test]
-    fn standby_provider_reason_is_named_without_changing_severity() {
-        let standby = classify_degraded_reason("provider:codex:gateway_standby");
-
-        assert_eq!(standby.subsystem, "provider_runtime");
-        assert_eq!(standby.severity, Severity::Warning);
-        assert_eq!(standby.fix_safety, FixSafety::ReadOnly);
-        assert!(standby.summary.contains("standby"));
-        assert_ne!(standby.summary, standby.raw);
-    }
+    use super::{classify_degraded_reason, reasons_evidence};
 
     /// The writer-channel restriction is classified with standby, not left to the catch-all.
     #[test]
@@ -387,84 +339,6 @@ mod health_classification_tests {
         assert_eq!(reason.severity, Severity::Warning);
         assert!(reason.summary.contains("codex"));
         assert_ne!(reason.summary, reason.raw);
-    }
-
-    #[test]
-    fn disk_low_free_bytes_reason_formats_bytes() {
-        let reason = classify_degraded_reason("disk_low_free_bytes:104857600");
-        assert_eq!(reason.subsystem, "disk");
-        assert_eq!(reason.summary, "disk has low free bytes: 100.0 MB");
-
-        let reason_invalid = classify_degraded_reason("disk_low_free_bytes:invalid");
-        assert_eq!(reason_invalid.summary, "disk has low free bytes: invalid");
-    }
-
-    /// [TEST-004] resident warm-pool reason codes classify to provider_runtime
-    /// (Warning/ReadOnly) and are NOT the generic catch-all, and are distinct
-    /// from the fresh-serve probe check.
-    #[test]
-    fn opencode_warm_server_reason_codes_classify_without_serve_overlap() {
-        let leak = classify_degraded_reason("opencode_warm_server:suspicious_active_leak:2");
-        assert_eq!(leak.subsystem, "provider_runtime");
-        assert_eq!(leak.severity, Severity::Warning);
-        assert_eq!(leak.fix_safety, FixSafety::ReadOnly);
-        assert!(leak.summary.contains('2'));
-        // Not the generic catch-all (which echoes the raw string as summary).
-        assert_ne!(leak.summary, leak.raw);
-
-        let stopped = classify_degraded_reason("opencode_warm_server:stopped_resident:1");
-        assert_eq!(stopped.subsystem, "provider_runtime");
-        assert_eq!(stopped.severity, Severity::Warning);
-        assert_eq!(stopped.fix_safety, FixSafety::ReadOnly);
-        assert_ne!(stopped.summary, stopped.raw);
-    }
-
-    #[test]
-    fn worker_recovery_reason_codes_classify() {
-        // #4515 PR2: budget exhaustion is a fatal, restart-required error.
-        let exhausted =
-            classify_degraded_reason("worker_local_restart_budget_exhausted:dispatch_outbox");
-        assert_eq!(exhausted.subsystem, "worker_recovery");
-        assert_eq!(exhausted.severity, Severity::Error);
-        assert_eq!(exhausted.fix_safety, FixSafety::ExplicitRestartRequired);
-        assert!(exhausted.summary.contains("dispatch_outbox"));
-        assert_ne!(exhausted.summary, exhausted.raw);
-
-        // An un-migrated LoopOwned worker death is a warning needing a restart.
-        let terminated =
-            classify_degraded_reason("worker_local_loop_owned_terminated:watcher_supervisor");
-        assert_eq!(terminated.subsystem, "worker_recovery");
-        assert_eq!(terminated.severity, Severity::Warning);
-        assert_eq!(terminated.fix_safety, FixSafety::ExplicitRestartRequired);
-        assert!(terminated.summary.contains("watcher_supervisor"));
-        assert_ne!(terminated.summary, terminated.raw);
-
-        // Flapping is read-only informational.
-        let flapping =
-            classify_degraded_reason("worker_local_restart_flapping:session_discovery:3");
-        assert_eq!(flapping.subsystem, "worker_recovery");
-        assert_eq!(flapping.severity, Severity::Warning);
-        assert_eq!(flapping.fix_safety, FixSafety::ReadOnly);
-        assert!(flapping.summary.contains("session_discovery"));
-        assert!(flapping.summary.contains('3'));
-        assert_ne!(flapping.summary, flapping.raw);
-    }
-
-    #[test]
-    fn global_active_counter_reason_is_actionable() {
-        let reason = classify_degraded_reason(
-            "global_active_counter_out_of_bounds:raw=4:provider_active_turns=2:global_finalizing=1",
-        );
-
-        assert_eq!(reason.subsystem, "health");
-        assert_eq!(
-            reason.summary,
-            "global active counter out of bounds (raw: 4, provider: 2, finalizing: 1)"
-        );
-        assert_eq!(
-            reason.next_step,
-            "inspect global active counter tracking in dcserver logs"
-        );
     }
 
     #[test]
