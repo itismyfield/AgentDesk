@@ -1289,6 +1289,19 @@ mod managed_root_recursion_tests {
         body(&repo, &worktrees_root, &managed_root, &wt)
     }
 
+    use crate::config::test_env::panic_probe::{assert_root_restored, checkpoint};
+
+    fn exercise_managed_worktree_root() {
+        with_managed_root_env(|repo, _, _, _| {
+            checkpoint(&[("AGENTDESK_ROOT_DIR", repo.parent().unwrap().as_os_str())])
+        })
+    }
+
+    #[test]
+    fn managed_worktree_root_restores_env_after_panic_present() {
+        assert_root_restored(true, exercise_managed_worktree_root);
+    }
+
     #[test]
     fn terminal_managed_worktree_is_swept_via_recursion() {
         with_managed_root_env(|repo, worktrees_root, _managed_root, wt| {
