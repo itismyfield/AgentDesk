@@ -175,21 +175,3 @@ pub async fn sweep_expired_with_applier<P: Into<LiveInflightProbe>>(
     gc_expired_commit_tombstones(now_ms);
     resolved
 }
-
-#[cfg(any(test, feature = "test-support"))]
-pub async fn sweep_expired_for_test(
-    provider: &str,
-    now_ms: u64,
-    http_available: bool,
-    live_inflight_for_session: &(dyn Fn(&AbortedAnchorMarker) -> bool + Send + Sync),
-    applier: &ReactionApplierFn,
-) -> usize {
-    sweep_expired_with_applier(
-        provider,
-        now_ms,
-        http_available,
-        live_inflight_for_session,
-        applier,
-    )
-    .await
-}

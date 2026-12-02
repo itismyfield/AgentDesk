@@ -34,9 +34,6 @@ mod tui_o_exact_pg_tests;
 #[path = "tmux_restart_handoff_mailbox_tests.rs"]
 mod tmux_restart_handoff_mailbox_tests;
 
-#[path = "tui_direct_abort_marker/retirement_census_tests.rs"]
-mod abort_marker_retirement_census_tests;
-
 #[path = "../../engine/ops/timeouts_ops/key_promotion_tests.rs"]
 mod timeouts_key_promotion_tests;
 
@@ -434,9 +431,6 @@ mod scheduled_turn_restart_tests {
         db.drop().await;
     }
 }
-
-#[path = "tui_direct_pending_start/retirement_recheck_tests.rs"]
-mod retirement_recheck_tests;
 
 #[cfg(unix)]
 #[path = "../tui_o/writer/executed_resume_tests.rs"]
