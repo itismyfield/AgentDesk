@@ -24,7 +24,7 @@ pub enum SessionOwnerResolution {
 }
 
 impl SessionOwnerResolution {
-    /// The one live node other than this one that owns the channel, when that is confirmed.
+    /// The one live node other than this one the session rows name; see `owns_conversation`.
     pub fn foreign_owner(&self) -> Option<&str> {
         match self {
             Self::LiveForeign { instance_id, .. }
@@ -32,6 +32,57 @@ impl SessionOwnerResolution {
             _ => None,
         }
     }
+}
+
+/// Whether `instance_id` holds the channel's ordinary Discord conversation row for this bot (a
+/// routine's or a snapshot's labelled row never does) and the current owner generation, if one
+/// is recorded, is its active one. Only this confirms a foreign owner enough to drop a queue.
+pub async fn owns_conversation(
+    pool: &PgPool,
+    provider: &str,
+    channel_id: &str,
+    token_hash: &str,
+    instance_id: &str,
+) -> Result<bool, String> {
+    let id = crate::domain::intake_identity::OwnerIdentity::new(provider, channel_id);
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM sessions
+                 WHERE identity_kind = 'discord_channel' AND discord_token_hash = $3
+                   AND LOWER(BTRIM(provider)) = $1 AND channel_id = $2
+                   AND BTRIM(instance_id) = $4
+                   AND COALESCE(LOWER(BTRIM(status)), '') NOT IN ('disconnected', 'aborted'))
+            AND COALESCE((SELECT status = 'active' AND owner_instance_id = $4
+                            FROM intake_session_owners
+                           WHERE provider = $1 AND raw_channel_id = $2
+                           ORDER BY generation DESC LIMIT 1), TRUE)",
+    )
+    .bind(id.provider())
+    .bind(id.raw_channel_id())
+    .bind(token_hash)
+    .bind(instance_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| format!("confirm conversation owner: {error}"))
+}
+
+/// The live foreign node confirmed to own the channel's conversation; anything unread or
+/// unconfirmed is `None`, so the caller keeps its queue.
+pub async fn confirmed_foreign_owner(
+    pool: &PgPool,
+    provider: &str,
+    channel_id: &str,
+    token_hash: &str,
+    local_instance_id: &str,
+) -> Option<String> {
+    let ttl = crate::config::runtime_config()
+        .cluster
+        .lease_ttl_secs
+        .max(1);
+    let owner = resolve_session_owner(pool, provider, channel_id, local_instance_id, ttl, false);
+    let owner = owner.await.ok()?;
+    let node = owner.foreign_owner()?;
+    let owns = owns_conversation(pool, provider, channel_id, token_hash, node).await;
+    owns.ok()?.then(|| node.to_owned())
 }
 
 /// Resolve the durable tmux owner for one Discord intake identity.

@@ -250,6 +250,7 @@ async fn routed_locally(pool: &PgPool, channel: u64) -> bool {
         node_override_instance_id: None,
         has_nonportable_uploads: false,
         attachment_refs: &[],
+        drop_foreign_queue: None,
     };
     match try_route_intake(pool, &ctx).await {
         IntakeRouterDecision::RanLocal { .. } => true,

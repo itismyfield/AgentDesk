@@ -1753,6 +1753,7 @@ async fn residual_home_rows_do_not_route_new_input_and_historical_stamps_stay_he
             node_override_instance_id: Some("worker-1"),
             has_nonportable_uploads: false,
             attachment_refs: &[],
+            drop_foreign_queue: None,
         };
         let decision = try_route_intake(&pool, &ctx).await;
         let id = match decision {

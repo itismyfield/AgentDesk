@@ -531,3 +531,49 @@ async fn decision_never_joins_a_native_busy_pane_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+/// P1 rv-nonowner-queue-drop-9162d7a: an iMessage front starts headless, never routed, so a
+/// live foreign node holding the channel's conversation row must drop it before that start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn idle_imessage_front_on_a_foreign_owned_channel_is_dropped_not_started_pg() {
+    if !creator_child(concat!(
+        "services::discord::router::message_handler::provider_dispatch::owner_input::tests::rollback::person_origin::",
+        "idle_imessage_front_on_a_foreign_owned_channel_is_dropped_not_started_pg"
+    )) {
+        return;
+    }
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let rig =
+        IntakeRig::with_storage(7_896_419, false, ProviderKind::Claude, Some(pool.clone())).await;
+    let generation = discord::runtime_store::generation_path().unwrap();
+    fs::create_dir_all(generation.parent().unwrap()).unwrap();
+    fs::write(generation, "1").unwrap();
+    let caps = json!({"intake_worker":{"enabled":true,"providers":["claude"]}});
+    sqlx::query("INSERT INTO worker_nodes(instance_id,status,last_heartbeat_at,capabilities) VALUES('foreign-mac','online',NOW(),$1)")
+        .bind(caps).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO sessions(session_key,provider,channel_id,instance_id,status,identity_kind,discord_token_hash) VALUES('claude/foreign/foreign-mac:conversation','claude',$1,'foreign-mac','idle','discord_channel',$2)")
+        .bind(rig.channel.get().to_string()).bind(&rig.shared.token_hash).execute(&pool).await.unwrap();
+    start_input(&rig, "imessage", "foreign-owned-person").await;
+    let (drive, mut settled) = rig.drive();
+    crate::services::discord::queue_io::input_owner::drive::wake(drive);
+    let trace = &rig.trace;
+    assert_eq!(
+        next_settle(&mut settled, trace).await,
+        Ok(()),
+        "{}",
+        trace.text()
+    );
+    assert!(events(&rig.renderer).is_empty(), "{}", trace.text());
+    let state = rig.state().await;
+    assert!(state["items"].as_array().unwrap().is_empty(), "{state}");
+    assert!(
+        trace.text().contains("non-owner queue dropped"),
+        "{}",
+        trace.text()
+    );
+    drop(rig);
+    pool.close().await;
+    db.drop().await;
+}

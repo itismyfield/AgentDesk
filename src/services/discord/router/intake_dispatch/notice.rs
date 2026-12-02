@@ -85,6 +85,10 @@ pub(super) async fn notify_blocked_intake(
             format!("실행 조건을 확인할 수 없습니다: {detail}"),
             "대상 노드의 준비 상태와 설정을 확인한 뒤 다시 보내세요.",
         ),
+        IntakeBlockedReason::ForeignOwnedQueue { owner_instance_id } => (
+            format!("기존 세션 owner `{owner_instance_id}`는 다른 노드에 있습니다."),
+            "그 노드의 세션에서 다시 보내세요.",
+        ),
         IntakeBlockedReason::OwnerLookupFailed { .. } => (
             "세션 owner를 안전하게 확인하지 못했습니다.".to_string(),
             "기존 세션을 stop/clear한 뒤 다시 보내세요.",

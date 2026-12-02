@@ -4,6 +4,7 @@ use super::{
     IntakeAdmission, IntakeOrigin, IntakeSubmission, LocalAdmissionPermit, admit_text_intake,
     finish_admitted_local,
 };
+use crate::services::cluster::intake_router_hook::IntakeBlockedReason;
 use crate::services::discord::Intervention;
 use crate::services::discord::decision_drain::queued as decision_queue;
 use crate::services::imsg_reply::agy_input::{self, ClaimedInput};
@@ -328,36 +329,26 @@ pub(crate) async fn start_owner_front(
         owner.complete_locally().await;
         return Ok(super::super::IntakeExecution::Executed);
     }
-    if let Some(node) = foreign_owner(deps, &provider, channel_id).await {
-        owner.drop_for_foreign_owner(channel_id.get(), node).await;
-        return Ok(super::super::IntakeExecution::Executed);
-    }
     let at = (intervention.author_id, request_owner_name);
     let mut submission = queued_submission(provider, channel_id, intervention, at, (false, false));
-    match admit_text_intake(deps, &submission).await {
+    // One routing lookup decides: a confirmed foreign owner drops the queue before any outbox row.
+    match super::admit_intake(deps, &submission, true).await {
         IntakeAdmission::Local(permit) => {
             submission.owner = Some(owner);
             finish_admitted_local(deps, permit, submission).await
+        }
+        IntakeAdmission::Blocked {
+            reason: IntakeBlockedReason::ForeignOwnedQueue { owner_instance_id },
+        } => {
+            owner
+                .drop_for_foreign_owner(channel_id.get(), owner_instance_id)
+                .await;
+            Ok(super::super::IntakeExecution::Executed)
         }
         IntakeAdmission::DeferredWriterBoot(_) => Err(super::WRITER_HELD.into()),
         IntakeAdmission::DeferredTurnMode(_) => Err(super::TURN_MODE_AWAITED.into()),
         _ => Err("NotSent(\"owner_front_not_admitted\")".into()),
     }
-}
-
-/// The live node other than this one that owns the channel; an unreadable owner is unconfirmed.
-async fn foreign_owner(
-    deps: &super::super::message_handler::IntakeDeps<'_>,
-    provider: &ProviderKind,
-    channel_id: serenity::ChannelId,
-) -> Option<String> {
-    let pool = deps.shared.pg_pool.as_ref()?;
-    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
-    let ttl = crate::config::runtime_config().cluster.lease_ttl_secs.max(1);
-    let channel = channel_id.get().to_string();
-    let resolve = crate::services::cluster::intake_router_hook::resolve_session_owner;
-    let owner = resolve(pool, provider.as_str(), &channel, &local, ttl, false).await;
-    owner.ok()?.foreign_owner().map(str::to_owned)
 }
 
 /// Whether any node's recorded turn already completed this Discord message; the shared `turns`
