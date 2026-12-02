@@ -33,6 +33,7 @@ pub mod sources;
 pub(crate) mod start_failure;
 pub(crate) use super::v2_types::AttemptRef;
 pub use commit::Fault;
+pub(crate) use readiness_hold::HOLD_CAP;
 #[cfg(any(test, feature = "test-support"))]
 use source_admission::AdmitError;
 pub(crate) use source_admission::Ticket;
@@ -62,7 +63,7 @@ pub struct Owner {
     due_refused: Option<AttemptRef>,
     /// The attempt whose first key the owner approved before that due; never persisted.
     first_key_approved: Option<AttemptRef>,
-    /// The uncapped original a grant started timing and that start; never persisted.
+    /// The staged original a grant started timing and that start; never persisted.
     granted: Option<(RefusedMember, u64)>,
     /// Diagnostic identity and successful commit count for this adoption; neither authorizes writes.
     incarnation: uuid::Uuid,

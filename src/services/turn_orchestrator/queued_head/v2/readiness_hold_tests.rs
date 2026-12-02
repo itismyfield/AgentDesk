@@ -264,7 +264,11 @@ fn a_staged_hold_retains_its_front_at_the_ten_minute_cap() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let left = |o: &Owner| {
         let s = &o.snapshot;
-        (s.items.len(), s.refused_fronts.len(), s.retained_inputs.len())
+        (
+            s.items.len(),
+            s.refused_fronts.len(),
+            s.retained_inputs.len(),
+        )
     };
     for (channel, on) in [(8_459_241_u64, true), (8_459_242, false)] {
         let _switch = on.then(|| force_pre_key_hold_for_test(channel));
@@ -295,16 +299,29 @@ fn a_staged_hold_retains_its_front_at_the_ten_minute_cap() {
         owner.open_episode(&claimed.0, 300_000);
         owner.keep_episode(&claimed.0, 300_000).unwrap();
         owner.tick(600_999).unwrap();
-        assert_eq!((left(&owner), owner.deadline_due()), ((1, 0, 0), Some(601_000)));
+        assert_eq!(
+            (left(&owner), owner.deadline_due()),
+            ((1, 0, 0), Some(601_000))
+        );
         owner.tick(601_000).unwrap();
         assert_eq!(left(&owner), (0, 0, 1));
-        assert!(reserve(&mut owner, &claimed).is_err(), "no key after the cap");
+        assert!(
+            reserve(&mut owner, &claimed).is_err(),
+            "no key after the cap"
+        );
         let kept = owner.snapshot.retained_inputs[0].clone();
-        assert!(matches!(&kept.reason, RetainedReason::Rejected { reason, .. }
-            if reason == "readiness_cap: identity"));
+        assert!(
+            matches!(&kept.reason, RetainedReason::Rejected { reason, .. }
+            if reason == "readiness_cap: identity")
+        );
         assert!(kept.input.attempt.is_none() && !kept.notice.enqueued);
-        owner.attemptless_notice_enqueued(kept.input.identity).unwrap();
-        assert!(owner.snapshot.retained_inputs[0].notice.enqueued, "told once");
+        owner
+            .attemptless_notice_enqueued(kept.input.identity)
+            .unwrap();
+        assert!(
+            owner.snapshot.retained_inputs[0].notice.enqueued,
+            "told once"
+        );
     }
 }
 
@@ -418,7 +435,11 @@ fn the_owner_due_names_the_pending_retry_or_the_next_unclaimed_stage() {
     assert_eq!((second.stage, second.edit), (2, Some(900)));
     assert_eq!(owner.settle_due(), Some(140_000));
     assert!(owner.finish_hold_notice(&second, None).unwrap());
-    assert_eq!(owner.settle_due(), Some(601_000), "both stages told: only the cap");
+    assert_eq!(
+        owner.settle_due(),
+        Some(601_000),
+        "both stages told: only the cap"
+    );
     for now in [200_000, 661_000] {
         assert_eq!(owner.claim_hold_notice(now).unwrap(), None);
     }

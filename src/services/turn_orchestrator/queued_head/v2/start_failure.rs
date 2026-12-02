@@ -100,55 +100,16 @@ impl Owner {
         let retain = kind != StartFailureKind::Opaque || counts.iter().any(|(_, n)| *n >= 2);
         let mut next = self.snapshot.clone();
         if retain {
-            next.owe_queued(
-                0..members.len(),
-                crate::db::turns::TerminalOutcome::Failed,
-                origin::now_ms(),
-            );
-            for (index, original) in members.iter().enumerate() {
-                next.retained_inputs.push(RetainedInput {
-                    input: InputAttempt {
-                        identity: sources::identity(original),
-                        original: original.clone(),
-                        phase: HeadPhase::Reserved,
-                        attempt: None,
-                        payload: None,
-                        confirmation_deadline_ms: None,
-                        resolved_source: None,
-                        payload_window: None,
-                        routine_delivery: None,
-                        resolved_target: None,
-                        preparation_hold: None,
-                        legacy_attempt: None,
-                    },
-                    reason: RetainedReason::Rejected {
-                        reason: format!("start_rejected: {detail}"),
-                        start_failure: Some(StartFailureDetail {
-                            kind,
-                            failures: counts[index].1,
-                        }),
-                    },
-                    disposition: Some(RetainedDisposition::KnownNotSent),
-                    notice: NoticeIntent {
-                        kind: "retained_retry_required".into(),
-                        enqueued: false,
-                    },
-                });
-            }
-            for bind in &mut next.admission_binds {
-                if let BindAt::Queued { index, .. } = &mut bind.at {
-                    if *index < members.len() {
-                        bind.at = BindAt::Opaque;
-                    } else {
-                        *index -= members.len();
-                    }
+            next.retain_unattempted(members, origin::now_ms(), |index| {
+                RetainedReason::Rejected {
+                    reason: format!("start_rejected: {detail}"),
+                    start_failure: Some(StartFailureDetail {
+                        kind,
+                        failures: counts[index].1,
+                    }),
                 }
-            }
-            next.items.drain(..members.len());
+            });
             next.handoff_fronts_left();
-            // A continuation refused before any key is retained, not retried: its barrier closes.
-            let dropped = super::effort_continue::Dropped::Only(members);
-            super::effort_continue::close_dropped(&mut next, dropped);
         }
         self.commit(next)?;
         for (key, n) in counts {
@@ -184,6 +145,60 @@ impl Owner {
             .ok_or("stale attemptless notice")?;
         retained.notice.enqueued = true;
         self.commit(next)
+    }
+}
+
+impl SnapshotV2 {
+    /// Takes the queue's first `members` out unsent: each original stays retained under the reason
+    /// `why` names and owes one resend notice, and its origin fails.
+    pub(super) fn retain_unattempted(
+        &mut self,
+        members: &[PendingQueueItem],
+        now: u64,
+        why: impl Fn(usize) -> RetainedReason,
+    ) {
+        self.owe_queued(
+            0..members.len(),
+            crate::db::turns::TerminalOutcome::Failed,
+            now,
+        );
+        for (index, original) in members.iter().enumerate() {
+            self.retained_inputs.push(RetainedInput {
+                input: InputAttempt {
+                    identity: sources::identity(original),
+                    original: original.clone(),
+                    phase: HeadPhase::Reserved,
+                    attempt: None,
+                    payload: None,
+                    confirmation_deadline_ms: None,
+                    resolved_source: None,
+                    payload_window: None,
+                    routine_delivery: None,
+                    resolved_target: None,
+                    preparation_hold: None,
+                    legacy_attempt: None,
+                },
+                reason: why(index),
+                disposition: Some(RetainedDisposition::KnownNotSent),
+                notice: NoticeIntent {
+                    kind: "retained_retry_required".into(),
+                    enqueued: false,
+                },
+            });
+        }
+        for bind in &mut self.admission_binds {
+            if let BindAt::Queued { index, .. } = &mut bind.at {
+                if *index < members.len() {
+                    bind.at = BindAt::Opaque;
+                } else {
+                    *index -= members.len();
+                }
+            }
+        }
+        self.items.drain(..members.len());
+        // A continuation refused before any key is retained, not retried: its barrier closes.
+        let dropped = super::effort_continue::Dropped::Only(members);
+        super::effort_continue::close_dropped(self, dropped);
     }
 }
 

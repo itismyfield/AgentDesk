@@ -1285,7 +1285,7 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
             "{content}"
         );
         assert!(
-            !content.contains("10분") && !content.contains("보관"),
+            content.contains("10분") && content.contains("보관"),
             "{content}"
         );
     }

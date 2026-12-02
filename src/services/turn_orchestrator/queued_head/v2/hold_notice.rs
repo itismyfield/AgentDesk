@@ -77,7 +77,7 @@ impl Owner {
             }
         };
         let person = contexts.iter().copied();
-        if !readiness_hold::uncapped(original)
+        if !readiness_hold::staged(original)
             || !person.clone().all(ChannelMailboxHandle::person_input)
         {
             return None;

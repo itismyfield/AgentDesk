@@ -1,14 +1,18 @@
 //! A readiness hold gives the owner's unattempted front one fixed deadline; there the owner refuses
 //! it without an attempt unless a reserve won first. Both are actor turns, so exactly one wins.
-//! Under the staged pre-key hold policy the hold only times its original's wait; nothing ends it.
+//! Under the staged pre-key hold policy the hold times only its original's abnormal wait; at its
+//! 10-minute cap the owner retains the original unsent with one notice instead.
 use super::*;
 use crate::db::turns::TerminalOutcome;
 
 /// How long a held front waits for a ready read before the owner refuses it unsent.
 const READINESS_HOLD_MS: u64 = 10_000;
 
-/// The leaf deadline an uncapped hold records; no owner path takes its original out there.
+/// The cap a staged hold records; there its original leaves the front retained.
 const HOLD_DEADLINE_MS: u64 = 600_000;
+
+/// The reason prefix of an original a staged hold retained at its cap; its notice names the wait.
+pub(crate) const HOLD_CAP: &str = "readiness_cap";
 
 /// Why a first reserve records its original's hold: the wait is counted from that grant.
 pub(super) const FIRST_ATTEMPT: &str = "first_attempt";
@@ -17,8 +21,8 @@ pub(super) const FIRST_ATTEMPT: &str = "first_attempt";
 #[cfg(unix)]
 const START_UNPROVEN: &str = "start_unproven";
 
-/// Whether the staged pre-key hold policy governs `original`'s channel: its hold is never a due.
-pub(super) fn uncapped(original: &PendingQueueItem) -> bool {
+/// Whether the staged pre-key hold policy governs `original`'s channel: its due retains, not refuses.
+pub(super) fn staged(original: &PendingQueueItem) -> bool {
     use crate::services::claude_tui::owner_input::pre_key_hold_enabled;
     original.channel_id.is_some_and(pre_key_hold_enabled)
 }
@@ -64,7 +68,7 @@ impl Owner {
 
     /// Holds the original for an identity re-read under a readiness due counted from its first
     /// identity hold: it replaces an older readiness due, and a later identity hold keeps it.
-    /// An uncapped original has one clock: its identity hold starts where the older hold did.
+    /// A staged original has one clock: its identity hold starts where the older hold did.
     #[cfg(unix)]
     pub fn hold_identity(
         &mut self,
@@ -82,7 +86,7 @@ impl Owner {
         let mut started = now;
         if let Some(old) = held {
             next.readiness_holds.retain(|saved| saved != old);
-            if uncapped(&front.1) {
+            if staged(&front.1) {
                 started = old.started_at_ms;
             }
         }
@@ -99,7 +103,7 @@ impl Owner {
         Ok(hold)
     }
 
-    /// Resolving identity lets any subsequent composer hold record its own deadline; an uncapped
+    /// Resolving identity lets any subsequent composer hold record its own deadline; a staged
     /// hold stays to time its original and only stops waiting on the identity.
     #[cfg(unix)]
     pub fn finish_identity_hold(&mut self, front: &Front) -> Result<(), String> {
@@ -117,7 +121,7 @@ impl Owner {
             return Err("not the owner's unattempted front".into());
         }
         let mut next = self.snapshot.clone();
-        match uncapped(&front.1) {
+        match staged(&front.1) {
             true => (next.readiness_holds.iter_mut())
                 .filter(|saved| **saved == *hold)
                 .for_each(|saved| saved.identity_held_at_ms = None),
@@ -126,7 +130,7 @@ impl Owner {
         self.commit(next)
     }
 
-    /// Starts the wait clock of the uncapped front a drive granted: its stored hold's start, else
+    /// Starts the wait clock of the staged front a drive granted: its stored hold's start, else
     /// `now`. Kept in memory only; the first reserve or start wait records it.
     #[cfg(unix)]
     pub fn open_episode(&mut self, front: &Front, now: u64) {
@@ -136,10 +140,10 @@ impl Owner {
         self.granted = Some((member, started));
     }
 
-    /// The start of the episode a grant opened for `original`, while it is still uncapped.
+    /// The start of the episode a grant opened for `original`, while it is still staged.
     pub(super) fn granted_start(&self, original: &PendingQueueItem) -> Option<u64> {
         let (member, started) = self.granted.as_ref()?;
-        (uncapped(original) && *member == refused::refused_member(original)).then_some(*started)
+        (staged(original) && *member == refused::refused_member(original)).then_some(*started)
     }
 
     /// A first reserve records the hold of the original its grant started timing, in `next`.
@@ -232,15 +236,38 @@ impl Owner {
         Ok(true)
     }
 
-    /// Refuses the current front if its hold expired; `tick` and the boot recovery call it before
-    /// any drive looks at the front.
-    pub(super) fn refuse_expired_front(&mut self, now: u64) -> Result<(), String> {
-        if self.snapshot.items.first().is_some_and(uncapped) {
-            return Ok(());
+    /// Retains the staged front `expected` holds at its cap in one commit: its unit leaves unsent
+    /// with its bodies kept, and the withdrawn grant or claim can no longer reserve a key.
+    fn retain_capped_front(&mut self, expected: &ReadinessHold, now: u64) -> Result<(), String> {
+        let unit: Vec<PendingQueueItem> = std::iter::once(&self.snapshot.items[0])
+            .chain(expected.matching_followers(self.snapshot.items.iter().skip(1)))
+            .cloned()
+            .collect();
+        let mut next = self.snapshot.clone();
+        let reason = format!("{HOLD_CAP}: {}", expected.cause);
+        next.retain_unattempted(&unit, now, |_| RetainedReason::Rejected {
+            reason: reason.clone(),
+            start_failure: None,
+        });
+        for item in &unit {
+            next.handoff_input_left(&sources::identity(item));
         }
-        match self.front_hold().filter(|hold| hold.expired(now)).cloned() {
-            Some(hold) => self.refuse_readiness_front(&hold, now).map(drop),
-            None => Ok(()),
+        next.readiness_holds.retain(|hold| hold != expected);
+        self.commit(next)?;
+        self.revoke_front();
+        self.held = None;
+        Ok(())
+    }
+
+    /// Ends the current front if its hold expired: refused, or retained under the staged policy.
+    /// `tick` and the boot recovery call it before any drive looks at the front.
+    pub(super) fn refuse_expired_front(&mut self, now: u64) -> Result<(), String> {
+        let Some(hold) = self.front_hold().filter(|hold| hold.expired(now)).cloned() else {
+            return Ok(());
+        };
+        match self.snapshot.items.first().is_some_and(staged) {
+            true => self.retain_capped_front(&hold, now),
+            false => self.refuse_readiness_front(&hold, now).map(drop),
         }
     }
 
@@ -252,7 +279,7 @@ impl Owner {
         };
         self.snapshot
             .readiness_hold(&head.original)
-            .is_some_and(|hold| !uncapped(&head.original) && now >= hold.due_at_ms)
+            .is_some_and(|hold| !staged(&head.original) && now >= hold.due_at_ms)
     }
 
     /// The readiness due of `key`'s original while `key` is the attempted head.
@@ -277,8 +304,8 @@ impl Owner {
         }
         let readiness_due = self.attempt_readiness_hold(key).map(|hold| hold.due_at_ms);
         let head = self.snapshot.head_injection.as_ref();
-        let capped = || !head.is_some_and(|head| uncapped(&head.original));
-        if readiness_due.is_some_and(|due| capped() && now() >= due) {
+        let unstaged = || !head.is_some_and(|head| staged(&head.original));
+        if readiness_due.is_some_and(|due| unstaged() && now() >= due) {
             self.due_refused = Some(key.clone());
             return Err("readiness_deadline".into());
         }
@@ -326,11 +353,11 @@ impl SnapshotV2 {
     }
 
     /// Whether the staged pre-key hold policy governs the channel whose inputs this snapshot keeps.
-    pub(super) fn uncapped(&self) -> bool {
+    pub(super) fn staged(&self) -> bool {
         let attempts =
             (self.head_injection.iter()).chain(self.retained_inputs.iter().map(|r| &r.input));
         let mut kept = (self.items.iter()).chain(attempts.map(|input| &input.original));
-        kept.next().is_some_and(uncapped)
+        kept.next().is_some_and(staged)
     }
 
     /// Drops the hold timing the original `member` names; an identity re-read keeps its own.
@@ -352,7 +379,7 @@ impl SnapshotV2 {
         now: u64,
     ) -> ReadinessHold {
         let mut members = members.peekable();
-        let window = match members.peek().is_some_and(|front| uncapped(front)) {
+        let window = match members.peek().is_some_and(|front| staged(front)) {
             true => HOLD_DEADLINE_MS,
             false => READINESS_HOLD_MS,
         };
@@ -374,13 +401,13 @@ impl SnapshotV2 {
         hold
     }
 
-    /// Drops holds whose original the owner no longer queues, attempts or retains. An uncapped
-    /// hold lives only while that exact original, body included, is queued or attempted.
+    /// Drops holds whose original the owner no longer queues, attempts or retains. A staged hold
+    /// lives only while that exact original, body included, is queued or attempted.
     pub(super) fn prune_readiness_holds(&mut self) {
         if self.readiness_holds.is_empty() {
             return;
         }
-        if self.uncapped() {
+        if self.staged() {
             let head = self.head_injection.iter();
             let live: Vec<RefusedMember> = (self.items.iter())
                 .chain(head.flat_map(InputAttempt::members))
