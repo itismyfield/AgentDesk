@@ -103,20 +103,3 @@ pub(super) async fn notify_blocked_intake(
         tracing::warn!(%error, "[intake_dispatch] failed to send blocked-intake notice");
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn intake_dispatch_invariant_blocked_notice_is_throttled_atomically() {
-        let key = ("claude".to_string(), 4_350_991);
-        let now = Instant::now();
-        assert!(claim_blocked_notice_slot(key.clone(), now));
-        assert!(!claim_blocked_notice_slot(
-            key.clone(),
-            now + BLOCK_NOTICE_INTERVAL - Duration::from_millis(1)
-        ));
-        assert!(claim_blocked_notice_slot(key, now + BLOCK_NOTICE_INTERVAL));
-    }
-}

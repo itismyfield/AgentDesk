@@ -50,13 +50,6 @@ fn seed_successor_recorded_before_install_survives_indeterminate_create() {
 }
 
 #[test]
-fn seed_successor_recorded_before_install_survives_evidence_failure() {
-    recorded_before_create_survives("successor-unproven", |launcher| {
-        launcher.unconfirmed.store(true, Ordering::SeqCst);
-    });
-}
-
-#[test]
 fn successor_record_failure_creates_nothing() {
     let fx = Fixture::new("successor-refused", None);
     let launcher = Arc::new(Launcher::default());

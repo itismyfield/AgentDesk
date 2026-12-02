@@ -99,8 +99,6 @@ fn judge_at(
         if kind != RuntimeHandoffKind::CodexTui {
             return super::writer_route(channel);
         }
-        #[cfg(any(test, feature = "test-support"))]
-        probe(channel);
         if clear_relaunch::successor_unproved_for_channel(channel) {
             reason = "successor_unproved";
             return IntakeRoute::Hold(format!("O channel {channel} successor_unproved"));
@@ -156,54 +154,5 @@ fn note(
             reason,
             "[tui_o] input admission held"
         );
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub struct InputProbe {
-    pub channel: u64,
-    pub entered: std::sync::mpsc::Sender<std::thread::ThreadId>,
-    pub scheduled: tokio::sync::oneshot::Sender<()>,
-    pub release: std::sync::mpsc::Receiver<()>,
-}
-
-#[cfg(any(test, feature = "test-support"))]
-static PROBE: std::sync::Mutex<Option<InputProbe>> = std::sync::Mutex::new(None);
-
-#[cfg(any(test, feature = "test-support"))]
-pub struct ProbeGuard;
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn install_probe(probe: InputProbe) -> ProbeGuard {
-    let mut slot = PROBE.lock().unwrap();
-    assert!(slot.is_none(), "an O input probe is already installed");
-    *slot = Some(probe);
-    ProbeGuard
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl Drop for ProbeGuard {
-    fn drop(&mut self) {
-        PROBE.lock().unwrap().take();
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn probe(channel: u64) {
-    let probe = {
-        let mut slot = PROBE.lock().unwrap();
-        if slot.as_ref().is_some_and(|probe| probe.channel == channel) {
-            slot.take()
-        } else {
-            None
-        }
-    };
-    if let Some(probe) = probe {
-        probe.entered.send(std::thread::current().id()).unwrap();
-        let _ = probe.scheduled.send(());
-        probe
-            .release
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("the test must release its O input probe");
     }
 }
