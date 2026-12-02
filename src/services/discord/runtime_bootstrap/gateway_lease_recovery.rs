@@ -43,6 +43,40 @@ pub(super) fn gateway_lease_application_name_for(
     name
 }
 
+/// The waiter advertisement survives acquisition. Match the actual lock to the registered
+/// process so an older boot of the same instance cannot end the current waiter's grace.
+pub(super) async fn preferred_gateway_holds_lease(
+    pool: &sqlx::PgPool,
+    lock_id: i64,
+    instance_id: &str,
+    provider: &ProviderKind,
+) -> Result<bool, String> {
+    let holder = sqlx::query_as::<_, (String, Option<i32>)>(
+        "SELECT a.application_name, n.process_id
+           FROM pg_locks l
+           JOIN pg_stat_activity a ON a.pid = l.pid
+           LEFT JOIN worker_nodes n ON n.instance_id = $2
+          WHERE l.locktype = 'advisory' AND l.granted AND l.mode = 'ExclusiveLock'
+            AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+            AND l.classid = (($1::BIGINT >> 32) & 4294967295)::OID
+            AND l.objid = ($1::BIGINT & 4294967295)::OID AND l.objsubid = 1",
+    )
+    .bind(lock_id)
+    .bind(instance_id)
+    .fetch_optional(pool);
+    let holder = tokio::time::timeout(Duration::from_secs(2), holder)
+        .await
+        .unwrap_or_else(|_| Err(sqlx::Error::Io(std::io::ErrorKind::TimedOut.into())))
+        .map_err(|e| e.to_string())?;
+    let Some((name, pid)) = holder else {
+        return Ok(false);
+    };
+    let pid = pid
+        .and_then(|pid| u32::try_from(pid).ok())
+        .ok_or_else(|| format!("no registered process ID for {instance_id}"))?;
+    Ok(name == gateway_lease_application_name_for(instance_id, pid, provider.as_str()))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub(super) struct GatewayLeaseHolder {
     pub(super) pid: i32,
