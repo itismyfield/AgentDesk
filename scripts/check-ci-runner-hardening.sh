@@ -17,6 +17,7 @@ read -r WSL_RUST_BUILD_RUNNER <<'EXPR'
 ${{ fromJSON(((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","linux","x64","adk-wsl-rust"]' || '["ubuntu-latest"]') }}
 EXPR
 readonly WSL_RUST_BUILD_RUNNER
+readonly WSL_NON_LIB_TEST_RUNNER="${WSL_RUST_BUILD_RUNNER/adk-wsl-rust/adk-wsl-lint}"
 readonly RUNNER_MEMORY_STEPS_JSON='{
   "Start runner memory sampler": {"name":"Start runner memory sampler","continue-on-error":true,"shell":"bash","env":{"BASH_ENV":"/dev/null"},"run":"bash scripts/ci/runner-memory.sh start"},
   "Save runner memory checkpoint": {"name":"Save runner memory checkpoint","continue-on-error":true,"shell":"bash","env":{"BASH_ENV":"/dev/null"},"run":"bash scripts/ci/runner-memory.sh checkpoint"},
@@ -34,7 +35,11 @@ require "json"
 specs = JSON.parse(ARGV.shift)
 pr_path, main_path, nightly_path = ARGV
 phases = {"rust_build" => ["Archive, list, compare and plan"], "base_compare" => ["Compare tests with the comparison base"], "pg15_owner_proof" => ["PostgreSQL 15 exact owner proof"], "lint" => ["just lint"], "scripts" => ["Run script checks"], "relay_authority_mutations" => ["Require relay-authority mutations to be killed"]}
-targets = {pr_path => phases, main_path => phases.slice("rust_build", "lint", "scripts").merge("lint" => ["just lint", "Non-lib tests and doctests"]), nightly_path => phases.slice("rust_build").merge("relay_authority_mutations_full" => phases.fetch("relay_authority_mutations"))}
+targets = {
+  pr_path => phases,
+  main_path => phases.slice("rust_build", "lint", "scripts").merge("test_non_lib" => ["Non-lib tests and doctests"]),
+  nightly_path => phases.slice("rust_build").merge("relay_authority_mutations_full" => phases.fetch("relay_authority_mutations"))
+}
 errors = []
 targets.each do |path, jobs_with_memory|
   jobs = YAML.load_file(path).fetch("jobs", {})
@@ -987,7 +992,7 @@ warm_workflow=".github/workflows/ci-windows-cache-warm.yml"
 nightly_workflow=".github/workflows/ci-nightly.yml"
 sccache_action=".github/actions/sccache-or-nothing/action.yml"
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 870d236cd7867ddb578830cb7e60ce864d3c68ec9a4c89d678cf14c0780e98fb || exit 1
-verify_helper_hash scripts/ci/main_script_check_shards.rb 15cea1bbdb24627b6dd351444bfcb00351accfd838c9973f2d9fcdbbc45075d9 || exit 1
+verify_helper_hash scripts/ci/main_script_check_shards.rb 2f2fe3bffcd7555438f665eeab62a9c190e9c465fa452ed9072143d9fffb7748 || exit 1
 verify_helper_hash scripts/ci/pr_nextest_wiring.rb fa1a71c6481545a49693ebaa90ff0efe001aaa156a2473319bf85248b842dfee || exit 1
 verify_helper_hash .github/actions/pr-nextest-setup/action.yml eb2bed4b88d18e067175c1e4055471116da4b9fceb849a16e267dc5fe4686965 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 888892db12a7fa0173b7f211571a255f84c619f6045fd15c8fe841fd2fd3f5a8 || exit 1
@@ -1013,28 +1018,38 @@ main_jobs = YAML.load_file(main_path).fetch("jobs", {})
 pr_jobs = YAML.load_file(pr_path).fetch("jobs", {})
 nightly_jobs = YAML.load_file(nightly_path).fetch("jobs", {})
 errors = []
-lint_tests_name = "Non-lib tests and doctests"
-cleanup = ->(step) { step["name"] == "sccache stats" || step["run"] == "./scripts/ci/postgres-service.sh stop" }
-{"lint" => "Main lint and non-lib tests"}.each do |job_id, name|
+tests_name = "Non-lib tests and doctests"
+{"lint" => ["Main lint and non-lib tests", nil], "test_non_lib" => ["Main non-lib tests", "lint"]}.each do |job_id, (name, needs)|
   job = main_jobs[job_id]
   unless job.is_a?(Hash)
     errors << "job #{job_id} is missing"
     next
   end
   errors << "job #{job_id} must be named #{name.inspect}" unless job["name"] == name
-  %w[if needs continue-on-error strategy].each { |key| errors << "job #{job_id} must not set #{key}" if job.key?(key) }
+  errors << "job #{job_id} must retain needs #{needs.inspect}" unless job["needs"] == needs
+  %w[if continue-on-error strategy].each { |key| errors << "job #{job_id} must not set #{key}" if job.key?(key) }
   Array(job["steps"]).each do |step|
     next unless step.is_a?(Hash)
     next if memory_specs.key?(step["name"])
     label = "job #{job_id} step #{(step["name"] || step["uses"] || step["run"]).to_s.inspect}"
     errors << "#{label} must not set continue-on-error" if step.key?("continue-on-error")
-    errors << "#{label} may only set if: always() as a cleanup step" if step.key?("if") && !(step["if"] == "always()" && cleanup.(step))
+    expected_if = if step["name"] == "sccache stats" || step["run"] == "./scripts/ci/postgres-service.sh stop"
+      "always()"
+    elsif job_id == "test_non_lib"
+      case step["name"]
+      when "Setup sccache", "Cache Cargo dependencies", "Ensure swap for non-lib tests"
+        "runner.environment == 'github-hosted'"
+      when "Disable remote compiler cache"
+        "runner.environment == 'self-hosted'"
+      end
+    end
+    errors << "#{label} must retain if #{expected_if.inspect}" unless expected_if ? step["if"] == expected_if : !step.key?("if")
   end
 end
 lint = main_jobs["lint"]
 if lint.is_a?(Hash)
   lint_steps = Array(lint["steps"]).select { |step| step.is_a?(Hash) }
-  ["Policy JS unit tests", "just fmt-check", "just lint", lint_tests_name].each do |name|
+  ["Policy JS unit tests", "just fmt-check", "just lint"].each do |name|
     errors << "job lint must have exactly one #{name.inspect} step" unless lint_steps.count { |step| step["name"] == name } == 1
   end
   expected_lint_run = <<~CLIPPY
@@ -1057,9 +1072,21 @@ if lint.is_a?(Hash)
     toolchain = steps.find { |step| step["name"] == "Install Rust toolchain" }
     errors << "#{label} warning ceiling requires the measured toolchain" unless toolchain && toolchain.dig("with", "toolchain") == "1.94.1"
   end
-  tests = lint_steps.find { |step| step["name"] == lint_tests_name }
-  %w[CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_TEST_DEBUG].each do |key|
-    errors << "job lint #{lint_tests_name} must keep #{key}=0" unless tests && (tests["env"] || {})[key] == "0"
+end
+non_lib_run = <<~TESTS
+  cargo test --bins --test '*' -- --skip _pg --skip pg_ --skip postgres
+  cargo test --doc ClaudeBinary
+TESTS
+expected_tests = {"name" => tests_name, "shell" => "bash", "env" => {"CARGO_PROFILE_DEV_DEBUG" => "0", "CARGO_PROFILE_TEST_DEBUG" => "0"}, "run" => non_lib_run}
+test_steps = Array(main_jobs.dig("test_non_lib", "steps"))
+errors << "job test_non_lib must retain the exact non-lib tests and doctests step" unless test_steps.select { |step| step.is_a?(Hash) && step["name"] == tests_name } == [expected_tests]
+errors << "job test_non_lib must cap concurrent Cargo builds at two" unless main_jobs.dig("test_non_lib", "env", "CARGO_BUILD_JOBS") == "2"
+jobs_outside_non_lib = main_jobs.reject { |job_id, _| job_id == "test_non_lib" }.merge("PR lint" => pr_jobs["lint"])
+jobs_outside_non_lib.each do |job_id, job|
+  next unless job.is_a?(Hash)
+
+  if Array(job["steps"]).any? { |step| step.is_a?(Hash) && (step["name"] == tests_name || step["run"].to_s.match?(/\bcargo test\s+(?:--bins\b|--doc\b)/)) }
+    errors << "#{job_id} must keep non-lib tests and doctests in the main self-hosted job"
   end
 end
 # Main keeps its full sweep; nightly uses hosted setup and the strict retry policy.
@@ -1283,11 +1310,11 @@ validate_workflow_job_policy() {
   fi
 
   while IFS= read -r -d '' workflow; do
-    if ! ruby - "$workflow" "$main_workflow" "$pr_workflow" "$WSL_RUST_BUILD_RUNNER" <<'RUBY'
+    if ! ruby - "$workflow" "$main_workflow" "$pr_workflow" "$WSL_RUST_BUILD_RUNNER" "$WSL_NON_LIB_TEST_RUNNER" <<'RUBY'
 require "yaml"
 require "json"
 
-path, main_path, pr_path, wsl_rust_build_runner = ARGV
+path, main_path, pr_path, wsl_rust_build_runner, wsl_non_lib_test_runner = ARGV
 begin
   # Workflow aliases are intentionally unsupported. Rejecting them keeps every
   # audited job definition local and explicit instead of expanding YAML graphs.
@@ -1391,10 +1418,14 @@ if retired_runner_reference?(document) || implicit_retired_reference
   exit 1
 end
 jobs.each do |job_id, job|
-  wsl_build = job_id == "rust_build" && [main_path, pr_path].include?(path)
-  next if job.is_a?(Hash) && wsl_build && job["runs-on"] == wsl_rust_build_runner
+  wsl_runner = if job_id == "rust_build" && [main_path, pr_path].include?(path)
+    wsl_rust_build_runner
+  elsif job_id == "test_non_lib" && path == main_path
+    wsl_non_lib_test_runner
+  end
+  next if job.is_a?(Hash) && wsl_runner && job["runs-on"] == wsl_runner
 
-  unless job.is_a?(Hash) && !wsl_build && hosted_runner?(job["runs-on"], job)
+  unless job.is_a?(Hash) && !wsl_runner && hosted_runner?(job["runs-on"], job)
     warn "#{path}: jobs.#{job_id}.runs-on violates repository hosted runner policy: use one approved label (scalar or singleton array), optionally under labels, or an explicitly enumerated static matrix runner axis; every include row must specify that axis and exclude cannot approve forbidden candidates; each matrix runner value must be an approved scalar label (#{HOSTED_RUNNER_LABELS.join(', ')})"
     exit 1
   end

@@ -336,12 +336,9 @@ jobs:
           retention-days: 7
 
   lint:
-    # The rest of `just check`: fmt, clippy (covers `cargo check`), policy JS, and
-    # the non-lib `test-non-pg` lines. The env matches the PR `Lint runner`.
     name: Main lint and non-lib tests
     runs-on: ubuntu-latest
     env:
-      # Also bounds the non-lib builds in this job.
       CARGO_BUILD_JOBS: "2"
     steps:
       - uses: actions/checkout@v4
@@ -436,6 +433,73 @@ jobs:
           name: clippy-observation-${{ github.sha }}
           path: target/clippy-observation/
           if-no-files-found: error
+
+      - name: sccache stats
+        if: always()
+        run: sccache --show-stats || true
+      - name: Summarize runner memory
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: bash
+        env:
+          BASH_ENV: /dev/null
+        run: bash scripts/ci/runner-memory.sh finish
+      - name: Upload runner memory
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runner-memory
+          if-no-files-found: warn
+          retention-days: 7
+
+  test_non_lib:
+    name: Main non-lib tests
+    needs: lint
+    runs-on: >-
+      ${{ fromJSON(((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+      '["self-hosted","linux","x64","adk-wsl-lint"]' || '["ubuntu-latest"]') }}
+    env:
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Start runner memory sampler
+        continue-on-error: true
+        shell: bash
+        env:
+          BASH_ENV: /dev/null
+        run: bash scripts/ci/runner-memory.sh start
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.94.1"
+      - name: Setup sccache
+        if: runner.environment == 'github-hosted'
+        uses: mozilla-actions/sccache-action@v0.0.10
+      - name: Cache Cargo dependencies
+        if: runner.environment == 'github-hosted'
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+          cache-bin: false
+          shared-key: cargo-dependencies-v2
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Ensure swap for non-lib tests
+        if: runner.environment == 'github-hosted'
+        uses: ./.github/actions/ensure-swap
+      - name: Disable remote compiler cache
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        env:
+          BASH_ENV: /dev/null
+        run: printf 'RUSTC_WRAPPER=\nSCCACHE_GHA_ENABLED=\nADK_CARGO_PRIORITY=1\n' >> "$GITHUB_ENV"
 
       # The nextest workers run every lib test; this runs every non-lib test once, unfiltered,
       # and the ClaudeBinary compile-fail doctests.

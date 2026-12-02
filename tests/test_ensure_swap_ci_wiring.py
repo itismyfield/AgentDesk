@@ -120,9 +120,8 @@ def write_tool(directory: Path, name: str, body: str) -> None:
 
 
 class SwapStepWiring(unittest.TestCase):
-    def test_rust_build_routes_only_trusted_events_to_wsl(self):
+    def test_rust_build_and_main_non_lib_tests_route_only_trusted_events_to_wsl(self):
         hosted = ["ubuntu-latest"]
-        wsl = ["self-hosted", "linux", "x64", "adk-wsl-rust"]
         repo = "owner/project"
         cases = (
             ("push", "refs/heads/main", None, None),
@@ -144,17 +143,21 @@ class SwapStepWiring(unittest.TestCase):
                 else {"pull_request": {"types": ["opened", "synchronize", "reopened", "ready_for_review"]}}
             )
             self.assertEqual(document[True], expected_events, workflow)
-            expression = re.fullmatch(r"\$\{\{ fromJSON\((.+)\) \}\}", str(jobs["rust_build"]["runs-on"]))
-            self.assertIsNotNone(expression, workflow)
-            for event, ref, head_repo, expected in cases:
-                with self.subTest(workflow=workflow, event=event, ref=ref, head_repo=head_repo):
-                    selected = eval_expression(expression[1], {
-                        "github.event_name": event,
-                        "github.ref": ref,
-                        "github.event.pull_request.head.repo.full_name": head_repo,
-                        "github.repository": repo,
-                    })
-                    self.assertEqual(json.loads(selected), expected or wsl)
+            runners = {"rust_build": "adk-wsl-rust"}
+            if workflow.endswith("ci-main.yml"):
+                runners["test_non_lib"] = "adk-wsl-lint"
+            for job_id, label in runners.items():
+                expression = re.fullmatch(r"\$\{\{ fromJSON\((.+)\) \}\}", jobs[job_id]["runs-on"])
+                self.assertIsNotNone(expression, (workflow, job_id))
+                for event, ref, head_repo, expected in cases:
+                    with self.subTest(workflow=workflow, job=job_id, event=event, ref=ref, head_repo=head_repo):
+                        selected = eval_expression(expression[1], {
+                            "github.event_name": event,
+                            "github.ref": ref,
+                            "github.event.pull_request.head.repo.full_name": head_repo,
+                            "github.repository": repo,
+                        })
+                        self.assertEqual(json.loads(selected), expected or ["self-hosted", "linux", "x64", label])
 
     def test_rust_build_uses_only_the_caches_and_swap_for_its_runner(self):
         actions = {SWAP_ACTION, "Swatinem/rust-cache@v2", SCCACHE_ACTION}

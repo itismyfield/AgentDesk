@@ -4,7 +4,10 @@ The **Rust tests build and plan** job uses the self-hosted `adk-wsl-rust` label
 for pushes to main, manual dispatches, and pull requests from branches in this
 repository. The workflow routes fork pull requests to `ubuntu-latest`.
 Test workers consume the nextest archive on GitHub-hosted runners. **Lint runner**
-in PRs and **Main lint and non-lib tests** on main also use `ubuntu-latest`.
+in PRs and **Main lint and non-lib tests** on main use `ubuntu-latest`.
+The separate **Main non-lib tests** job uses the self-hosted `adk-wsl-lint`
+label for main pushes and manual dispatches. It runs the non-lib tests and
+doctests after lint succeeds.
 
 ## Fork workflow approval
 

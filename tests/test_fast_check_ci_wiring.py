@@ -945,10 +945,18 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 "mkdir -p target/clippy-observation",
                 "cargo clippy --workspace --all-targets --features adk-base/test-support --message-format=json -- -W clippy::all | tee target/clippy-observation/diagnostics.jsonl",
                 "python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref HEAD^1",
-                *non_lib,
                 "sccache --show-stats || true",
             ],
         )
+        test_job = main_jobs["test_non_lib"]
+        self.assertEqual(test_job["needs"], "lint")
+        non_lib_step, = [step for step in test_job["steps"] if step.get("name") == "Non-lib tests and doctests"]
+        self.assertEqual(non_lib_step, {
+            "name": "Non-lib tests and doctests",
+            "shell": "bash",
+            "env": {"CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_PROFILE_TEST_DEBUG": "0"},
+            "run": "\n".join(non_lib) + "\n",
+        })
 
         nightly = NIGHTLY_WORKFLOW.read_text(encoding="utf-8")
         for job_name in ("full_macos", "full_windows"):
@@ -1899,6 +1907,24 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("carries a name filter ['transition']", result.stderr)
         self.assertIn("must not carry a name filter", result.stderr)
+
+    def test_hardening_enforces_main_non_lib_runner_and_lint_dependency(self) -> None:
+        main = MAIN_WORKFLOW.read_text(encoding="utf-8")
+        pr = PR_WORKFLOW.read_text(encoding="utf-8")
+        job = job_block(main, "test_non_lib")
+        for changed, message in (
+            (re.sub(r"    runs-on: >-\n(?:      .*\n)+?(?=    \S)", "    runs-on: ubuntu-latest\n", job),
+             "jobs.test_non_lib.runs-on violates repository hosted runner policy"),
+            (job.replace("    needs: lint\n", ""), "job test_non_lib must retain needs"),
+            (job.replace("      - name: Non-lib tests and doctests\n",
+                         "      - name: Non-lib tests and doctests\n        continue-on-error: true\n"),
+             "job test_non_lib step \"Non-lib tests and doctests\" must not set continue-on-error"),
+        ):
+            with self.subTest(expected=message):
+                self.assertNotEqual(changed, job)
+                result = self.run_hardening_fixture(pr, {"ci-main.yml": main.replace(job, changed, 1)})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
 
     def test_registered_step_continue_policy_accepts_absent_and_boolean_false(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
