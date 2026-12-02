@@ -759,7 +759,7 @@ mod catch_up_recovery_tests {
     fn stale_checkpoint_prune_preserves_last_message_lock_sidecars() {
         let root = scoped_runtime_root();
         let provider = ProviderKind::Codex;
-        let channel_id = ChannelId::new(1479671298497183835);
+        let channel_id = ChannelId::new(990000000000000101);
         write_last_message_checkpoint(root.path(), &provider, channel_id, 1504812094456070174);
 
         let dir = root
@@ -792,8 +792,8 @@ mod catch_up_recovery_tests {
 
     #[test]
     fn configured_channel_is_scanned_without_checkpoint_file() {
-        let channel_id = ChannelId::new(1479671298497183835);
-        let path = std::path::PathBuf::from("runtime/last_message/claude/1479671298497183835.txt");
+        let channel_id = ChannelId::new(990000000000000101);
+        let path = std::path::PathBuf::from("runtime/last_message/claude/990000000000000101.txt");
         for has_checkpoint in [false, true] {
             let mut candidates = BTreeMap::new();
             let expected_path = has_checkpoint.then(|| path.clone());
@@ -843,7 +843,7 @@ mod catch_up_recovery_tests {
 
     #[test]
     fn owner_message_is_not_self_authored_when_bot_identity_is_used() {
-        let owner_user_id = 343742347365974026;
+        let owner_user_id = 990000000000000102;
         let current_bot_id = 9001;
         let view = CatchUpMessageView {
             message_id: 1504813049431724053,
@@ -944,7 +944,7 @@ mod catch_up_recovery_tests {
         // recovers — the guard is prefix + bot-author scoped.
         let human = CatchUpMessageView {
             message_id: 1504813049431724100,
-            author_id: 343742347365974026,
+            author_id: 990000000000000102,
             author_is_bot: false,
             is_processable_kind: true,
             age_secs: 60,
@@ -1078,7 +1078,7 @@ mod catch_up_recovery_tests {
     #[test]
     fn periodic_sweep_consumes_pending_retry_checkpoints() {
         let shared = super::super::make_shared_data_for_tests();
-        let channel_id = ChannelId::new(1479671298497183835);
+        let channel_id = ChannelId::new(990000000000000101);
         let older_armed_at = Instant::now()
             .checked_sub(Duration::from_secs(30))
             .expect("test instant can subtract old arm age");
@@ -1129,7 +1129,7 @@ mod catch_up_recovery_tests {
         let root = scoped_runtime_root();
         let shared = super::super::make_shared_data_for_tests();
         let provider = ProviderKind::Claude;
-        let channel_id = ChannelId::new(1479671298497183835);
+        let channel_id = ChannelId::new(990000000000000101);
         let checkpoint = 1504812094456070200;
         write_last_message_checkpoint(root.path(), &provider, channel_id, checkpoint);
         shared.catch_up_retry_pending.insert(
@@ -1184,8 +1184,8 @@ mod catch_up_recovery_tests {
             settings.allow_all_users = true;
         }
         let provider = ProviderKind::Claude;
-        let channel_id = ChannelId::new(1479671298497183835);
-        let author_id = 343742347365974026;
+        let channel_id = ChannelId::new(990000000000000101);
+        let author_id = 990000000000000102;
         let first_id = recent_message_id(1);
         let deferred_id = recent_message_id(2);
         let later_id = recent_message_id(3);
@@ -1283,8 +1283,8 @@ mod catch_up_recovery_tests {
             settings.allow_all_users = true;
         }
         let provider = ProviderKind::Claude;
-        let channel_id = ChannelId::new(1479671298497183835);
-        let author_id = 343742347365974026;
+        let channel_id = ChannelId::new(990000000000000101);
+        let author_id = 990000000000000102;
         let capped_id = recent_message_id(1);
         super::agentdesk_config::write_bindings_for_test(
             root.path(),
@@ -1371,8 +1371,8 @@ mod catch_up_recovery_tests {
                 settings.allow_all_users = true;
             }
             let provider = ProviderKind::Claude;
-            let channel_id = ChannelId::new(1479671298497183835);
-            let author_id = 343742347365974026;
+            let channel_id = ChannelId::new(990000000000000101);
+            let author_id = 990000000000000102;
             let scan_wall_time = chrono::Utc::now();
             let scan_instant = Instant::now();
             let first_id = recent_message_id_with_age(1, Duration::from_secs(first_age));
@@ -1475,7 +1475,7 @@ mod catch_up_recovery_tests {
             let root = scoped_runtime_root();
             let shared = super::super::make_shared_data_for_tests();
             let provider = ProviderKind::Claude;
-            let channel_id = ChannelId::new(1479671298497183835);
+            let channel_id = ChannelId::new(990000000000000101);
             let checkpoint = 1504812094456070130;
             write_last_message_checkpoint(root.path(), &provider, channel_id, checkpoint);
             let armed_at = Instant::now()
@@ -1512,7 +1512,7 @@ mod catch_up_recovery_tests {
     #[test]
     fn retry_fetch_failure_rearms_pending_for_next_drain() {
         let shared = super::super::make_shared_data_for_tests();
-        let channel_id = ChannelId::new(1479671298497183835);
+        let channel_id = ChannelId::new(990000000000000101);
         let checkpoint = 1504812094456070130;
 
         assert_eq!(
@@ -1540,7 +1540,7 @@ mod catch_up_recovery_tests {
     #[test]
     fn retry_fetch_failure_gives_up_after_bounded_attempts() {
         let shared = super::super::make_shared_data_for_tests();
-        let channel_id = ChannelId::new(1479671298497183835);
+        let channel_id = ChannelId::new(990000000000000101);
         let checkpoint = 1504812094456070130;
         let exhausted_retry = CatchUpRetryState {
             checkpoint,
@@ -1562,7 +1562,7 @@ mod catch_up_recovery_tests {
     #[test]
     fn deferred_rearm_gives_up_after_bounded_attempts_and_preserves_arm_time() {
         let shared = super::super::make_shared_data_for_tests();
-        let channel_id = ChannelId::new(1479671298497183835);
+        let channel_id = ChannelId::new(990000000000000101);
         let checkpoint = 1504812094456070130;
         let armed_at = Instant::now();
 
