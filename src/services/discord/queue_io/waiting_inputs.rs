@@ -48,7 +48,9 @@ impl WaitingInput {
 }
 
 /// Inputs `/cancel-queued` can pick, newest waiting first and retained ones after them.
-async fn list_waiting_inputs(mailbox: &ChannelMailboxHandle) -> Result<Vec<WaitingInput>, String> {
+pub async fn list_waiting_inputs(
+    mailbox: &ChannelMailboxHandle,
+) -> Result<Vec<WaitingInput>, String> {
     let request = mailbox.v2_request(|slot| Ok(slot.as_ref().map(|owner| owner.cancelable())));
     if let Some(mut items) = request.await? {
         // Keep newest waiting inputs ahead of retained inputs before the choice limit.
@@ -108,7 +110,7 @@ pub async fn adopt_waiting_queue(
     Ok((mailbox, adopted))
 }
 
-/// The waiting inputs `/cancel-queued` and the HTTP API offer, read after `load_waiting_queue`.
+/// Waiting inputs for the HTTP API, read after `load_waiting_queue`.
 pub async fn loaded_waiting_inputs(
     shared: &SharedData,
     provider: &ProviderKind,

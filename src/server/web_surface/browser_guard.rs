@@ -32,6 +32,7 @@ pub(crate) const RAW_JSON_ROUTES: &[&str] = &[
     "/api/inflight/rebind",
     "/api/doctor/stale-mailbox/repair",
     "/api/channels/{}/relay-recovery",
+    "/api/channels/{}/queued-inputs/cancel",
     "/api/turns/{}/cancel",
     "/api/discord/send",
     "/api/discord/send-to-agent",

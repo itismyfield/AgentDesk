@@ -1,6 +1,6 @@
 use super::super::super::Context;
 use super::super::autocomplete;
-use crate::services::discord::queue_io::waiting_inputs::loaded_waiting_inputs;
+use crate::services::discord::queue_io::waiting_inputs::list_waiting_inputs;
 use crate::services::discord::queue_io::{CancelAllReport, CancelledInput};
 use poise::serenity_prelude::{CreateAutocompleteResponse, MessageId, UserId};
 
@@ -12,8 +12,10 @@ pub(super) async fn autocomplete_cancel_queued(
         return CreateAutocompleteResponse::new();
     }
     autocomplete::complete(ctx, partial, async {
-        let (data, channel) = (ctx.data(), ctx.channel_id());
-        let inputs = match loaded_waiting_inputs(&data.shared, &data.provider, channel).await {
+        let Some(mailbox) = ctx.data().shared.mailbox_peek(ctx.channel_id()) else {
+            return Vec::new();
+        };
+        let inputs = match list_waiting_inputs(&mailbox).await {
             Ok(inputs) => inputs,
             Err(error) => {
                 tracing::warn!(%error, "cancel autocomplete waiting inputs unavailable");
