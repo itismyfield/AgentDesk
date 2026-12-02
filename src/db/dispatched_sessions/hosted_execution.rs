@@ -202,13 +202,14 @@ pub struct HostedObservation {
     session_id: i64,
     raw: Option<Value>,
     pub record: HostedRecord,
-    /// The row's `status` from the same read; a hint only, so equality ignores it.
+    /// The row's `status` from the same read; equality sees only [`Self::legacy_disconnected`].
     status: Option<String>,
 }
 
 impl PartialEq for HostedObservation {
     fn eq(&self, other: &Self) -> bool {
-        (self.session_id, &self.raw, &self.record) == (other.session_id, &other.raw, &other.record)
+        let key = |o: &Self| (o.session_id, &o.raw, &o.record, o.legacy_disconnected());
+        key(self) == key(other)
     }
 }
 
