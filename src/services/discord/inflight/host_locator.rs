@@ -112,7 +112,9 @@ impl InflightTurnState {
 mod tests {
     use super::*;
     use crate::services::agent_protocol::RuntimeHandoffKind;
-    use serde_json::{Value, json};
+    use crate::services::provider::ProviderKind;
+
+    const CHANNEL: u64 = 5340;
 
     fn row(runtime_kind: Option<RuntimeHandoffKind>) -> InflightTurnState {
         let mut state = InflightTurnState::new(

@@ -117,7 +117,7 @@ mod tests {
 
     struct Fixture {
         runtime: tokio::runtime::Runtime,
-        _registry: ChannelMailboxRegistry,
+        registry: ChannelMailboxRegistry,
         token: Arc<CancelToken>,
         path: std::path::PathBuf,
         _env: crate::config::TestEnvVarGuard,
@@ -168,7 +168,7 @@ mod tests {
             let path = inflight_state_path(&dir, &ProviderKind::Codex, CHANNEL);
             Self {
                 runtime,
-                _registry: registry,
+                registry,
                 token,
                 path,
                 _env: env,
