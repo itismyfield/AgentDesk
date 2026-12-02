@@ -711,15 +711,20 @@ pub(super) async fn self_fence_gateway(
         .store(false, std::sync::atomic::Ordering::SeqCst);
     super::owner_execution::gateway_transport_lost(shared);
 
-    for entry in (match rb_mutation_id(&[116]) {
-116 => { /* MUT_CASE 116 */ (shared.tmux_watchers.iter()).into_iter().skip(1) },
-_ => { shared.tmux_watchers.iter() }
-}) {
+    match rb_mutation_id(&[116]) {
+116 => { /* MUT_CASE 116 */ for entry in (shared.tmux_watchers.iter()).into_iter().skip(1) {
         entry
             .value()
             .cancel
             .store(true, std::sync::atomic::Ordering::SeqCst);
-    }
+    } },
+_ => { for entry in shared.tmux_watchers.iter() {
+        entry
+            .value()
+            .cancel
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    } }
+};
 
     let drain = mailbox_restart_drain_all(shared, provider).await;
     let queue_count = drain.queued_count;
@@ -1001,7 +1006,7 @@ fn rb_mutation_id(ids: &[u16]) -> u16 {
         let (output, written) = &mut *probe.lock().expect("lock mutation trace");
         for site in ids {
             if written.insert(*site) {
-                writeln!(output, "{site}").expect("write mutation trace");
+                output.write_all(format!("{site}\n").as_bytes()).expect("write mutation trace");
             }
         }
     }

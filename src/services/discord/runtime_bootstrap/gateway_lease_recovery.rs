@@ -257,16 +257,19 @@ _ => { 0 }
 }
 
 fn unfence_runtimes(runtimes: &[Arc<SharedData>]) {
-    for runtime in (match rb_mutation_id(&[147]) {
-147 => { /* MUT_CASE 147 */ (runtimes).into_iter().skip(1) },
-_ => { runtimes }
-}) {
+    (match rb_mutation_id(&[147]) {
+147 => { /* MUT_CASE 147 */ for runtime in (runtimes).into_iter().skip(1) {
+        runtime.restart.intake_worker_lifecycle.unfence_admission();
+        runtime.restart.legacy_promotion_unfence();
+    } },
+_ => { for runtime in runtimes {
         runtime.restart.intake_worker_lifecycle.unfence_admission();
         match rb_mutation_id(&[148]) {
 148 => { /* MUT_CASE 148 */ if false { runtime.restart.legacy_promotion_unfence(); } },
 _ => { runtime.restart.legacy_promotion_unfence(); }
 };
-    }
+    } }
+})
 }
 
 pub(super) fn restart_file_nonce(root: &std::path::Path, name: &str) -> Option<String> {
@@ -577,13 +580,16 @@ pub(super) async fn attempt_clean_standby_promotion(
         .map(|registry| async move { registry.provider_runtimes().await })
         .expect("registered standby keeps the process health registry alive")
         .await;
-    for runtime in (match rb_mutation_id(&[157]) {
-157 => { /* MUT_CASE 157 */ (&runtimes).into_iter().skip(1) },
-_ => { &runtimes }
-}) {
+    match rb_mutation_id(&[157]) {
+157 => { /* MUT_CASE 157 */ for runtime in (&runtimes).into_iter().skip(1) {
         runtime.restart.intake_worker_lifecycle.fence_admission();
         runtime.restart.legacy_promotion_fence();
-    }
+    } },
+_ => { for runtime in &runtimes {
+        runtime.restart.intake_worker_lifecycle.fence_admission();
+        runtime.restart.legacy_promotion_fence();
+    } }
+};
     for runtime in &runtimes {
         runtime
             .restart
@@ -775,7 +781,7 @@ fn rb_mutation_id(ids: &[u16]) -> u16 {
         let (output, written) = &mut *probe.lock().expect("lock mutation trace");
         for site in ids {
             if written.insert(*site) {
-                writeln!(output, "{site}").expect("write mutation trace");
+                output.write_all(format!("{site}\n").as_bytes()).expect("write mutation trace");
             }
         }
     }

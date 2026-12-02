@@ -83,13 +83,14 @@ pub(super) async fn prepare(provider: &ProviderKind, pool: Option<&sqlx::PgPool>
 362 => { /* MUT_CASE 362 */ snapshot
         .proactive_channels()
         .into_iter().skip(1)
-        .filter(|ch| snapshot.kind(*ch) == Some(kind)) },
+        .filter(|ch| snapshot.kind(*ch) == Some(kind))
+        .collect() },
 _ => { snapshot
         .proactive_channels()
         .into_iter()
-        .filter(|ch| snapshot.kind(*ch) == Some(kind)) }
-})
-        .collect();
+        .filter(|ch| snapshot.kind(*ch) == Some(kind))
+        .collect() }
+});
     if (match rb_mutation_id(&[363]) {
 363 => { /* MUT_CASE 363 */ !(channels.is_empty()) },
 _ => { channels.is_empty() }
@@ -101,10 +102,33 @@ _ => { channels.is_empty() }
 364 => { /* MUT_CASE 364 */ 20 },
 _ => { 10 }
 }))).await;
-    for channel in (match rb_mutation_id(&[365]) {
-365 => { /* MUT_CASE 365 */ (channels).into_iter().skip(1) },
-_ => { channels }
-}) {
+    (match rb_mutation_id(&[365]) {
+365 => { /* MUT_CASE 365 */ for channel in (channels).into_iter().skip(1) {
+        let result = match (pool, &local) {
+            (Some(pool), Ok(local)) => {
+                let read = execution::read(pool, provider.as_str(), channel, local, || {
+                    legacy_present(provider, channel, shadow)
+                });
+                tokio::time::timeout(Duration::from_secs(3), read)
+                    .await
+                    .map_err(|_| "execution owner PG read timed out".to_owned())
+                    .and_then(|r| r)
+            }
+            (None, _) => Err("execution owner PG pool unavailable".into()),
+            (_, Err(reason)) => Err(reason.clone()),
+        };
+        let view = match result {
+            Ok(None) => None,
+            Ok(Some(permit)) => Some(Ok(permit)),
+            Err(reason) => {
+                record_hold(provider.as_str(), channel);
+                tracing::warn!(provider=provider.as_str(),channel_id=channel,%reason,"execution restore held");
+                Some(Err(reason))
+            }
+        };
+        snapshot.install_execution(channel, view);
+    } },
+_ => { for channel in channels {
         let result = match (pool, &local) {
             (Some(pool), Ok(local)) => {
                 let read = execution::read(pool, provider.as_str(), channel, local, || {
@@ -137,7 +161,8 @@ _ => { record_hold(provider.as_str(), channel); }
 368 => { /* MUT_CASE 368 */ if false { snapshot.install_execution(channel, view); } },
 _ => { snapshot.install_execution(channel, view); }
 };
-    }
+    } }
+})
 }
 
 #[cfg(all(test, unix))]
@@ -192,10 +217,87 @@ pub(super) async fn refresh(provider: &ProviderKind, pool: Option<&sqlx::PgPool>
 371 => { /* MUT_CASE 371 */ 20 },
 _ => { 10 }
 }))).await;
-    for channel in (match rb_mutation_id(&[372]) {
-372 => { /* MUT_CASE 372 */ (snapshot.proactive_channels()).into_iter().skip(1) },
-_ => { snapshot.proactive_channels() }
-}) {
+    (match rb_mutation_id(&[372]) {
+372 => { /* MUT_CASE 372 */ for channel in (snapshot.proactive_channels()).into_iter().skip(1) {
+        if snapshot.kind(channel) != Some(kind) {
+            continue;
+        }
+        let result = match (pool, &local) {
+            (Some(pool), Ok(local)) => tokio::time::timeout(
+                Duration::from_secs(3),
+                execution::read_observation(pool, provider.as_str(), channel, local, || {
+                    legacy_present(provider, channel, shadow)
+                }),
+            )
+            .await
+            .map_err(|_| execution::ReadError::temporary("execution owner PG read timed out"))
+            .and_then(|result| result),
+            (None, _) => Err(execution::ReadError::temporary(
+                "execution owner PG pool unavailable",
+            )),
+            (_, Err(reason)) => Err(execution::ReadError::temporary(reason)),
+        };
+        let permit = match result {
+            Err(error) => {
+                record_hold(provider.as_str(), channel);
+                // The loop runs every 2 s, so only a new or changed reason is logged.
+                let held = snapshot
+                    .execution(channel)
+                    .and_then(|view| view.permit.err());
+                if held.as_deref() != Some(error.reason.as_str()) {
+                    tracing::warn!(
+                        provider = provider.as_str(),
+                        channel_id = channel,
+                        reason = %error.reason,
+                        temporary = error.temporary,
+                        "execution owner refresh read failed"
+                    );
+                }
+                snapshot.suspend_execution(channel, error.reason, error.temporary);
+                continue;
+            }
+            Ok(permit) => permit,
+        };
+        if snapshot.resume_execution(channel, permit.as_ref()) {
+            record_readmission(provider.as_str(), channel);
+            continue;
+        }
+        if let Some(view) = snapshot.execution(channel) {
+            record_hold(provider.as_str(), channel);
+            const CHANGED: &str = "execution identity changed";
+            if view.permit.as_ref().err().map(String::as_str) != Some(CHANGED) {
+                tracing::warn!(
+                    provider = provider.as_str(),
+                    channel_id = channel,
+                    prior_permit = view.verified().is_some(),
+                    next_permit = permit.is_some(),
+                    "execution identity changed; admission suspended"
+                );
+            }
+            snapshot.suspend_execution(channel, CHANGED.into(), false);
+            let readiness = crate::services::tui_o::writer::host::process_readiness();
+            // A writer hosted under the gateway lease never retires on an execution gate close.
+            let lease = crate::services::tui_o::ownership::gate(provider.as_str());
+            if readiness.hosted_under(channel, &lease) {
+                record_retirement(provider.as_str(), channel, "lease_host_install");
+            } else if tokio::time::timeout(Duration::from_secs(3), async {
+                while readiness.is_hosted(channel) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .is_err()
+            {
+                record_retirement(provider.as_str(), channel, "wait_timeout_continue");
+                continue;
+            } else {
+                record_retirement(provider.as_str(), channel, "retired_host_install");
+            }
+        }
+        snapshot.install_execution(channel, permit.map(Ok));
+        record_readmission(provider.as_str(), channel);
+    } },
+_ => { for channel in snapshot.proactive_channels() {
         if snapshot.kind(channel) != Some(kind) {
             continue;
         }
@@ -303,7 +405,8 @@ _ => { record_retirement(provider.as_str(), channel, "wait_timeout_continue"); }
         }
         snapshot.install_execution(channel, permit.map(Ok));
         record_readmission(provider.as_str(), channel);
-    }
+    } }
+})
 }
 
 fn rb_mutation_id(ids: &[u16]) -> u16 {
@@ -323,7 +426,7 @@ fn rb_mutation_id(ids: &[u16]) -> u16 {
         let (output, written) = &mut *probe.lock().expect("lock mutation trace");
         for site in ids {
             if written.insert(*site) {
-                writeln!(output, "{site}").expect("write mutation trace");
+                output.write_all(format!("{site}\n").as_bytes()).expect("write mutation trace");
             }
         }
     }

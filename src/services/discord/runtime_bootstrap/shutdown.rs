@@ -193,13 +193,14 @@ _ => { 0 }
 590 => { /* MUT_CASE 590 */ shared
             .last_message_ids
             .iter().skip(1)
-            .map(|entry| (entry.key().get(), *entry.value())) },
+            .map(|entry| (entry.key().get(), *entry.value()))
+            .collect() },
 _ => { shared
             .last_message_ids
             .iter()
-            .map(|entry| (entry.key().get(), *entry.value())) }
-})
-            .collect();
+            .map(|entry| (entry.key().get(), *entry.value()))
+            .collect() }
+});
         if !(match rb_mutation_id(&[591]) {
 591 => { /* MUT_CASE 591 */ (!ids.is_empty()) },
 _ => { ids.is_empty() }
@@ -268,13 +269,14 @@ _ => { queue_count > 0 }
 596 => { /* MUT_CASE 596 */ shared
             .last_message_ids
             .iter().skip(1)
-            .map(|entry| (entry.key().get(), *entry.value())) },
+            .map(|entry| (entry.key().get(), *entry.value()))
+            .collect() },
 _ => { shared
             .last_message_ids
             .iter()
-            .map(|entry| (entry.key().get(), *entry.value())) }
-})
-            .collect();
+            .map(|entry| (entry.key().get(), *entry.value()))
+            .collect() }
+});
         if !(match rb_mutation_id(&[597]) {
 597 => { /* MUT_CASE 597 */ (!ids.is_empty()) },
 _ => { ids.is_empty() }
@@ -565,7 +567,7 @@ fn rb_mutation_id(ids: &[u16]) -> u16 {
         let (output, written) = &mut *probe.lock().expect("lock mutation trace");
         for site in ids {
             if written.insert(*site) {
-                writeln!(output, "{site}").expect("write mutation trace");
+                output.write_all(format!("{site}\n").as_bytes()).expect("write mutation trace");
             }
         }
     }

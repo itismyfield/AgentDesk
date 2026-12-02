@@ -39,10 +39,8 @@ pub(super) async fn run_bot_framework_setup(
     let _ = shared_for_migrate
         .known_slash_commands
         .set(cmd_names.clone());
-    for guild in (match rb_mutation_id(&[63]) {
-63 => { /* MUT_CASE 63 */ (&ready.guilds).into_iter().skip(1) },
-_ => { &ready.guilds }
-}) {
+    match rb_mutation_id(&[63]) {
+63 => { /* MUT_CASE 63 */ for guild in (&ready.guilds).into_iter().skip(1) {
         if let Err(e) = poise::builtins::register_in_guild(ctx, commands, guild.id).await {
             tracing::warn!(
                 "  ⚠ Failed to register commands in guild {}: {}",
@@ -50,7 +48,17 @@ _ => { &ready.guilds }
                 e
             );
         }
-    }
+    } },
+_ => { for guild in &ready.guilds {
+        if let Err(e) = poise::builtins::register_in_guild(ctx, commands, guild.id).await {
+            tracing::warn!(
+                "  ⚠ Failed to register commands in guild {}: {}",
+                guild.id,
+                e
+            );
+        }
+    } }
+};
     match rb_mutation_id(&[64]) {
 64 => { /* MUT_CASE 64 */ if false { audit_or_prune_global_slash_commands(ctx, cmd_names.clone()).await; } },
 _ => { audit_or_prune_global_slash_commands(ctx, cmd_names.clone()).await; }
@@ -298,10 +306,41 @@ _ => { globals.is_empty() }
 _ => { false }
 }));
 
-    for command in (match rb_mutation_id(&[77]) {
-77 => { /* MUT_CASE 77 */ (globals).into_iter().skip(1) },
-_ => { globals }
-}) {
+    (match rb_mutation_id(&[77]) {
+77 => { /* MUT_CASE 77 */ for command in (globals).into_iter().skip(1) {
+        let command_name = command.name.clone();
+        if current_guild_command_names.contains(&command_name) {
+            tracing::info!(
+                command = %command_name,
+                command_id = command.id.get(),
+                "global slash command duplicates a guild command"
+            );
+            continue;
+        }
+        if !prune_enabled {
+            tracing::warn!(
+                command = %command_name,
+                command_id = command.id.get(),
+                "stale global slash command detected; set AGENTDESK_PRUNE_GLOBAL_SLASH_COMMANDS=1 to delete"
+            );
+            continue;
+        }
+        if let Err(error) = serenity::Command::delete_global_command(ctx, command.id).await {
+            tracing::warn!(
+                command = %command_name,
+                command_id = command.id.get(),
+                error = %error,
+                "failed to delete stale global slash command"
+            );
+        } else {
+            tracing::info!(
+                command = %command_name,
+                command_id = command.id.get(),
+                "deleted stale global slash command; guild commands remain authoritative"
+            );
+        }
+    } },
+_ => { for command in globals {
         let command_name = command.name.clone();
         if (match rb_mutation_id(&[78]) {
 78 => { /* MUT_CASE 78 */ !(current_guild_command_names.contains(&command_name)) },
@@ -342,7 +381,8 @@ _ => { command.id }
                 "deleted stale global slash command; guild commands remain authoritative"
             );
         }
-    }
+    } }
+})
 }
 
 #[cfg(test)]
@@ -377,7 +417,7 @@ fn rb_mutation_id(ids: &[u16]) -> u16 {
         let (output, written) = &mut *probe.lock().expect("lock mutation trace");
         for site in ids {
             if written.insert(*site) {
-                writeln!(output, "{site}").expect("write mutation trace");
+                output.write_all(format!("{site}\n").as_bytes()).expect("write mutation trace");
             }
         }
     }

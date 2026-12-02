@@ -52,19 +52,66 @@ _ => { crate::config::runtime_root() }
                 return;
             }
         };
-    let destinations: BTreeSet<_> = (match rb_mutation_id(&[426]) {
+    let destinations: BTreeSet<_> = (match rb_mutation_id(&[426, 427]) {
 426 => { /* MUT_CASE 426 */ destinations
         .into_iter().skip(1)
-        .chain(snapshot.agy_channels().iter().copied()) },
+        .chain(snapshot.agy_channels().iter().copied())
+        .collect() },
+427 => { /* MUT_CASE 427 */ destinations
+        .into_iter()
+        .chain(std::iter::empty::<u64>())
+        .collect() },
 _ => { destinations
         .into_iter()
-        .chain((match rb_mutation_id(&[427]) {
-427 => { /* MUT_CASE 427 */ std::iter::empty::<u64>() },
-_ => { snapshot.agy_channels().iter().copied() }
-})) }
-})
-        .collect();
-    (match rb_mutation_id(&[429]) {
+        .chain(snapshot.agy_channels().iter().copied())
+        .collect() }
+});
+    (match rb_mutation_id(&[428, 429]) {
+428 => { /* MUT_CASE 428 */ for channel in (destinations).into_iter().skip(1) {
+        if !snapshot.configured_binding(channel) {
+            match ChannelId::new(channel).to_channel(http).await {
+                Ok(Channel::Guild(read)) if read.id.get() == channel => {
+                    snapshot.record_agy_thread(&read);
+                }
+                _ => {
+                    tracing::warn!(
+                        channel,
+                        "[tui_o] agy shadow child relationship could not be checked"
+                    );
+                    continue;
+                }
+            }
+        }
+        let Some(target) = snapshot.agy_target(channel) else {
+            tracing::warn!(
+                channel,
+                "[tui_o] agy shadow spool has no verified selected destination"
+            );
+            continue;
+        };
+        let root = root.clone();
+        let gate = Arc::clone(&gate);
+        let prior_legacy_settled =
+            super::super::super::inflight::load_inflight_state_read_only_result(provider, channel)
+                .is_ok_and(|inflight| inflight.is_none());
+        let observation = tokio::task::spawn_blocking(move || {
+            AgyShadowHost::start(root, target, gate)?
+                .map(|host| host.adopt(&Default::default(), prior_legacy_settled))
+                .transpose()
+        })
+        .await;
+        match observation {
+            Ok(Ok(Some((permit, turns)))) => tracing::debug!(
+                channel,
+                ready = permit.is_some(),
+                turns = turns.len(),
+                "[tui_o] agy shadow custody restored"
+            ),
+            Ok(Ok(None)) => break,
+            Ok(Err(error)) => tracing::warn!(channel, %error, "[tui_o] agy shadow custody held"),
+            Err(error) => tracing::warn!(channel, %error, "[tui_o] agy shadow replay task stopped"),
+        }
+    } },
 429 => { /* MUT_CASE 429 */ for channel in destinations.into_iter().take(1) {
         if !snapshot.configured_binding(channel) {
             match ChannelId::new(channel).to_channel(http).await {
@@ -110,10 +157,7 @@ _ => { snapshot.agy_channels().iter().copied() }
             Err(error) => tracing::warn!(channel, %error, "[tui_o] agy shadow replay task stopped"),
         }
     } },
-_ => { for channel in (match rb_mutation_id(&[428]) {
-428 => { /* MUT_CASE 428 */ (destinations).into_iter().skip(1) },
-_ => { destinations }
-}) {
+_ => { for channel in destinations {
         if !(match rb_mutation_id(&[430]) {
 430 => { /* MUT_CASE 430 */ (!snapshot.configured_binding(channel)) },
 _ => { snapshot.configured_binding(channel) }
@@ -221,7 +265,7 @@ fn rb_mutation_id(ids: &[u16]) -> u16 {
         let (output, written) = &mut *probe.lock().expect("lock mutation trace");
         for site in ids {
             if written.insert(*site) {
-                writeln!(output, "{site}").expect("write mutation trace");
+                output.write_all(format!("{site}\n").as_bytes()).expect("write mutation trace");
             }
         }
     }

@@ -286,48 +286,56 @@ _ => { false }
             },
             fast_mode_channels: {
                 let set = dashmap::DashSet::new();
-                for channel_id in (match rb_mutation_id(&[572]) {
-572 => { /* MUT_CASE 572 */ (restored_fast_mode_channels).into_iter().skip(1) },
-_ => { restored_fast_mode_channels }
-}) {
+                match rb_mutation_id(&[572]) {
+572 => { /* MUT_CASE 572 */ for channel_id in (restored_fast_mode_channels).into_iter().skip(1) {
                     set.insert(*channel_id);
-                }
+                } },
+_ => { for channel_id in restored_fast_mode_channels {
+                    set.insert(*channel_id);
+                } }
+};
                 set
             },
             fast_mode_session_reset_pending: {
                 let set = dashmap::DashSet::new();
-                for entry in (match rb_mutation_id(&[573]) {
-573 => { /* MUT_CASE 573 */ (restored_fast_mode_reset_entries).into_iter().skip(1) },
-_ => { restored_fast_mode_reset_entries }
-}) {
+                match rb_mutation_id(&[573]) {
+573 => { /* MUT_CASE 573 */ for entry in (restored_fast_mode_reset_entries).into_iter().skip(1) {
+                    set.insert(entry.clone());
+                } },
+_ => { for entry in restored_fast_mode_reset_entries {
                     match rb_mutation_id(&[574]) {
 574 => { /* MUT_CASE 574 */ if false { set.insert(entry.clone()); } },
 _ => { set.insert(entry.clone()); }
 };
-                }
+                } }
+};
                 set
             },
             codex_goals_channels: {
                 let set = dashmap::DashSet::new();
-                for channel_id in (match rb_mutation_id(&[575]) {
-575 => { /* MUT_CASE 575 */ (restored_codex_goals_channels).into_iter().skip(1) },
-_ => { restored_codex_goals_channels }
-}) {
+                match rb_mutation_id(&[575]) {
+575 => { /* MUT_CASE 575 */ for channel_id in (restored_codex_goals_channels).into_iter().skip(1) {
                     set.insert(*channel_id);
-                }
+                } },
+_ => { for channel_id in restored_codex_goals_channels {
+                    set.insert(*channel_id);
+                } }
+};
                 set
             },
             codex_goals_session_reset_pending: {
                 let set = dashmap::DashSet::new();
-                for channel_id in (match rb_mutation_id(&[576]) {
-576 => { /* MUT_CASE 576 */ (restored_codex_goals_reset_channels).into_iter().skip(1) },
-_ => { restored_codex_goals_reset_channels }
-}) {
+                match rb_mutation_id(&[576]) {
+576 => { /* MUT_CASE 576 */ for channel_id in (restored_codex_goals_reset_channels).into_iter().skip(1) {
+                    set.insert(*channel_id);
+                } },
+_ => { for channel_id in restored_codex_goals_reset_channels {
                     match rb_mutation_id(&[577]) {
 577 => { /* MUT_CASE 577 */ if false { set.insert(*channel_id); } },
 _ => { set.insert(*channel_id); }
 };
-                }
+                } }
+};
                 set
             },
             node_overrides: {
@@ -912,7 +920,7 @@ fn rb_mutation_id(ids: &[u16]) -> u16 {
         let (output, written) = &mut *probe.lock().expect("lock mutation trace");
         for site in ids {
             if written.insert(*site) {
-                writeln!(output, "{site}").expect("write mutation trace");
+                output.write_all(format!("{site}\n").as_bytes()).expect("write mutation trace");
             }
         }
     }

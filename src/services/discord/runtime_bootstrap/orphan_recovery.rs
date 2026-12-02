@@ -109,13 +109,13 @@ _ => { std::io::ErrorKind::NotFound }
 }
 
 pub(super) async fn recover_orphan_pending_dispatches(shared: &Arc<SharedData>) {
-    (match rb_mutation_id(&[333]) {
-333 => { /* MUT_CASE 333 */ crate::supervisor::orphan_recovery::recover_on_boot(shared.pg_pool.as_ref()) },
+    match rb_mutation_id(&[333]) {
+333 => { /* MUT_CASE 333 */ crate::supervisor::orphan_recovery::recover_on_boot(shared.pg_pool.as_ref()); },
 _ => { crate::supervisor::orphan_recovery::recover_on_boot((match rb_mutation_id(&[334]) {
 334 => { /* MUT_CASE 334 */ None },
 _ => { shared.pg_pool.as_ref() }
-})).await }
-});
+})).await; }
+};
 }
 
 #[cfg(test)]
@@ -176,7 +176,7 @@ fn rb_mutation_id(ids: &[u16]) -> u16 {
         let (output, written) = &mut *probe.lock().expect("lock mutation trace");
         for site in ids {
             if written.insert(*site) {
-                writeln!(output, "{site}").expect("write mutation trace");
+                output.write_all(format!("{site}\n").as_bytes()).expect("write mutation trace");
             }
         }
     }
