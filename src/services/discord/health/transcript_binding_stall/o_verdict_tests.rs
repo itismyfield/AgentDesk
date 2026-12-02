@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use crate::services::discord::health::test_support::LogSink as Captured;
 
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
@@ -159,28 +159,6 @@ fn a_position_first_seen_after_a_restart_starts_unobserved() {
         o_witness::witness_for_tests(channel, None, later),
         OWitness::Unwitnessed
     );
-}
-
-#[derive(Clone, Default)]
-struct Captured(Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for Captured {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Captured {
-    type Writer = Captured;
-
-    fn make_writer(&'a self) -> Self::Writer {
-        self.clone()
-    }
 }
 
 fn capture_logs(run: impl FnOnce()) -> String {

@@ -504,37 +504,15 @@ async fn unproven_canary(young: bool, regrow: bool, configured: bool) {
 
 #[test]
 fn unproven_canary_four_aged_sources_retire_and_clear_actual_health() {
-    for configured in [false, true] {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .start_paused(true)
-            .build()
-            .unwrap();
-        runtime.block_on(unproven_canary(false, false, configured));
-    }
-}
-
-#[test]
-fn unproven_canary_recent_source_survives_and_keeps_actual_health() {
-    for configured in [false, true] {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .start_paused(true)
-            .build()
-            .unwrap();
-        runtime.block_on(unproven_canary(true, false, configured));
-    }
-}
-
-#[test]
-fn unproven_canary_retired_source_regrows_is_read_and_alarms() {
-    for configured in [false, true] {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .start_paused(true)
-            .build()
-            .unwrap();
-        runtime.block_on(unproven_canary(false, true, configured));
+    for (young, regrow) in [(false, false), (true, false), (false, true)] {
+        for configured in [false, true] {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .start_paused(true)
+                .build()
+                .unwrap();
+            runtime.block_on(unproven_canary(young, regrow, configured));
+        }
     }
 }
 

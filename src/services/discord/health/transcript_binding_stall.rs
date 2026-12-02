@@ -520,88 +520,71 @@ mod tests {
     }
 
     #[test]
-    fn an_idle_channel_is_never_alerted_on() {
-        assert_eq!(
-            classify_transcript_binding_stall(frozen()),
-            TranscriptBindingStall::None,
-            "a quiet transcript on a quiet channel is the normal idle shape; \
-             alerting here is what made a bare zero-frames signal worthless"
-        );
-    }
-
-    #[test]
-    fn a_pending_rotation_makes_a_frozen_binding_a_confirmed_fault() {
-        let stall = classify_transcript_binding_stall(TranscriptBindingStallView {
-            rotation_pending: true,
-            ..frozen()
-        });
-        assert_eq!(stall, TranscriptBindingStall::FrozenAfterSessionRotation);
-        assert!(stall.is_alerting());
-    }
-
-    #[test]
-    fn a_live_turn_waiting_on_a_frozen_transcript_alerts() {
-        assert_eq!(
-            classify_transcript_binding_stall(TranscriptBindingStallView {
-                inflight_present: true,
-                ..frozen()
-            }),
-            TranscriptBindingStall::FrozenWithLiveTurn,
-            "bytes are owed to a turn in flight and none are arriving"
-        );
-    }
-
-    #[test]
-    fn a_transcript_that_grew_recently_is_healthy_even_mid_rotation() {
-        assert_eq!(
-            classify_transcript_binding_stall(TranscriptBindingStallView {
-                bound_transcript_idle_secs: Some(BOUND_TRANSCRIPT_FROZEN_ALERT_SECS - 1),
-                rotation_pending: true,
-                inflight_present: true,
-                ..frozen()
-            }),
-            TranscriptBindingStall::None,
-            "a rotation mid-drain is expected and must not alert while the old \
-             transcript is still being consumed"
-        );
-    }
-
-    #[test]
     fn a_dead_pane_or_detached_relay_is_somebody_elses_verdict() {
-        for view in [
-            TranscriptBindingStallView {
-                tmux_alive: false,
-                rotation_pending: true,
-                inflight_present: true,
-                ..frozen()
-            },
-            TranscriptBindingStallView {
-                relay_attached: false,
-                rotation_pending: true,
-                inflight_present: true,
-                ..frozen()
-            },
+        use TranscriptBindingStall::{
+            FrozenAfterSessionRotation, FrozenWithLiveTurn, None as NoStall,
+        };
+        let active = || TranscriptBindingStallView {
+            rotation_pending: true,
+            inflight_present: true,
+            ..frozen()
+        };
+        for (label, view, expected) in [
+            (
+                "dead pane",
+                TranscriptBindingStallView {
+                    tmux_alive: false,
+                    ..active()
+                },
+                NoStall,
+            ),
+            (
+                "detached relay",
+                TranscriptBindingStallView {
+                    relay_attached: false,
+                    ..active()
+                },
+                NoStall,
+            ),
+            ("idle", frozen(), NoStall),
+            (
+                "post-rotation freeze",
+                TranscriptBindingStallView {
+                    rotation_pending: true,
+                    ..frozen()
+                },
+                FrozenAfterSessionRotation,
+            ),
+            (
+                "live turn freeze",
+                TranscriptBindingStallView {
+                    inflight_present: true,
+                    ..frozen()
+                },
+                FrozenWithLiveTurn,
+            ),
+            (
+                "recent progress",
+                TranscriptBindingStallView {
+                    bound_transcript_idle_secs: Some(BOUND_TRANSCRIPT_FROZEN_ALERT_SECS - 1),
+                    ..active()
+                },
+                NoStall,
+            ),
+            (
+                "unresolved transcript",
+                TranscriptBindingStallView {
+                    bound_transcript_idle_secs: None,
+                    ..active()
+                },
+                NoStall,
+            ),
         ] {
-            assert_eq!(
-                classify_transcript_binding_stall(view),
-                TranscriptBindingStall::None,
-                "a dead pane / detached relay already has its own dedicated \
-                 stall states; this verdict is only about a LIVE pane whose \
-                 delivery is pointed at a dead file"
-            );
+            let verdict = classify_transcript_binding_stall(view);
+            assert_eq!(verdict, expected, "{label}");
+            if expected == FrozenAfterSessionRotation {
+                assert!(verdict.is_alerting());
+            }
         }
-    }
-
-    #[test]
-    fn an_unresolvable_bound_transcript_is_not_this_verdict() {
-        assert_eq!(
-            classify_transcript_binding_stall(TranscriptBindingStallView {
-                bound_transcript_idle_secs: None,
-                rotation_pending: true,
-                inflight_present: true,
-                ..frozen()
-            }),
-            TranscriptBindingStall::None,
-        );
     }
 }

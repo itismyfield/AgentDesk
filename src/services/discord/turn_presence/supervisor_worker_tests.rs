@@ -44,54 +44,42 @@ async fn panicked_channel_respawns_on_next_tick_without_duplicating_healthy_work
 
 #[tokio::test(start_paused = true)]
 async fn repeated_worker_panics_restart_only_once_per_tick() {
-    let channel = 6_209_003;
-    let fake = Fake::new(&[channel], BUSY);
-    let reads = Arc::new(Mutex::new(Vec::new()));
-    let seen = reads.clone();
-    let start = fake.start;
-    *lock(&fake.reader) = Some(Arc::new(move |_| {
-        lock(&seen).push(Instant::now().duration_since(start));
-        panic!("injected repeated worker panic");
-    }));
-    let run = supervise(&fake);
-    settle().await;
-    for tick in 1..=4 {
-        tokio::time::advance(TICK - Duration::from_millis(1)).await;
+    for (channel, removed) in [(6_209_003, false), (6_209_004, true)] {
+        let fake = Fake::new(&[channel], BUSY);
+        let reads = Arc::new(Mutex::new(Vec::new()));
+        let seen = reads.clone();
+        let start = fake.start;
+        *lock(&fake.reader) = Some(Arc::new(move |_| {
+            lock(&seen).push(Instant::now().duration_since(start));
+            panic!("injected repeated worker panic");
+        }));
+        let run = supervise(&fake);
         settle().await;
-        assert_eq!(lock(&reads).len(), tick, "no restart before the tick");
-        tokio::time::advance(Duration::from_millis(1)).await;
-        settle().await;
-        assert_eq!(lock(&reads).len(), tick + 1, "restart on every tick");
+        if removed {
+            assert_eq!(lock(&reads).len(), 1);
+            let original = lock(&PRESENCE)[&channel].clone();
+            lock(&fake.channels).clear();
+            for _ in 0..3 {
+                tokio::time::advance(TICK).await;
+                settle().await;
+                assert_eq!(lock(&reads).len(), 1, "removed channel must stay stopped");
+            }
+            assert!(Arc::ptr_eq(&original, &lock(&PRESENCE)[&channel]));
+            assert!(fake.typed_secs(channel).is_empty());
+        } else {
+            for tick in 1..=4 {
+                tokio::time::advance(TICK - Duration::from_millis(1)).await;
+                settle().await;
+                assert_eq!(lock(&reads).len(), tick, "no restart before the tick");
+                tokio::time::advance(Duration::from_millis(1)).await;
+                settle().await;
+                assert_eq!(lock(&reads).len(), tick + 1, "restart on every tick");
+            }
+            assert_eq!(*lock(&reads), (0..=4).map(|n| TICK * n).collect::<Vec<_>>());
+        }
+        run.abort();
+        assert!(run.await.unwrap_err().is_cancelled());
     }
-    assert_eq!(*lock(&reads), (0..=4).map(|n| TICK * n).collect::<Vec<_>>());
-    run.abort();
-    assert!(run.await.unwrap_err().is_cancelled());
-}
-
-#[tokio::test(start_paused = true)]
-async fn removed_channel_does_not_respawn_after_worker_panic() {
-    let channel = 6_209_004;
-    let fake = Fake::new(&[channel], BUSY);
-    let reads = Arc::new(Mutex::new(0));
-    let seen = reads.clone();
-    *lock(&fake.reader) = Some(Arc::new(move |_| {
-        *lock(&seen) += 1;
-        panic!("injected removed worker panic");
-    }));
-    let run = supervise(&fake);
-    settle().await;
-    assert_eq!(*lock(&reads), 1);
-    let original = lock(&PRESENCE)[&channel].clone();
-    lock(&fake.channels).clear();
-    for _ in 0..3 {
-        tokio::time::advance(TICK).await;
-        settle().await;
-        assert_eq!(*lock(&reads), 1, "removed channel must stay stopped");
-    }
-    assert!(Arc::ptr_eq(&original, &lock(&PRESENCE)[&channel]));
-    assert!(fake.typed_secs(channel).is_empty());
-    run.abort();
-    assert!(run.await.unwrap_err().is_cancelled());
 }
 
 #[tokio::test(start_paused = true)]
