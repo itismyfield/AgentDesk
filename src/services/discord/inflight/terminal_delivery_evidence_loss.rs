@@ -77,3 +77,71 @@ pub(in crate::services::discord) fn warn_for_bridge_terminal_mirror_outcome(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        io::{self, Write},
+        sync::{Arc, Mutex},
+    };
+
+    use super::*;
+    use tracing_subscriber::fmt::MakeWriter;
+
+    #[derive(Clone)]
+    struct CapturingWriter(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for CapturingWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> MakeWriter<'a> for CapturingWriter {
+        type Writer = CapturingWriter;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    fn capture_warn(run: impl FnOnce()) -> String {
+        let buffer = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .without_time()
+            .with_writer(CapturingWriter(buffer.clone()))
+            .finish();
+        crate::logging::test_capture::pin_callsite_interest();
+        tracing::subscriber::with_default(subscriber, run);
+        String::from_utf8(buffer.lock().unwrap().clone()).unwrap()
+    }
+
+    #[test]
+    fn skipped_watcher_outcome_emits_lost_evidence_warn() {
+        let logs = capture_warn(|| {
+            assert!(!warn_for_watcher_terminal_commit_outcome(
+                WatcherTerminalCommitOutcome::Skipped,
+                WatcherEvidenceLossContext {
+                    provider: &ProviderKind::Claude,
+                    channel_id: ChannelId::new(5025),
+                    tmux_session_name: "AgentDesk-claude-5025",
+                    expected_user_msg_id: 77,
+                    last_offset: 128,
+                    turn_data_start_offset: 64,
+                },
+            ));
+        });
+
+        assert!(
+            logs.contains("watcher relayed a terminal answer but the inflight identity guard refused the commit"),
+            "logs={logs}"
+        );
+    }
+}

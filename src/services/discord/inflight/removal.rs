@@ -840,6 +840,8 @@ pub mod custody_notice_test_support;
 #[cfg(test)]
 mod custody_notice_tests;
 #[cfg(test)]
+mod input_fence_reaper_tests;
+#[cfg(test)]
 mod nondestructive_loader_tests {
     use super::boot_reaper::{BootReapOnce, BootReapReport, reap_inflight_rows_at_boot_in_root};
     use super::*;

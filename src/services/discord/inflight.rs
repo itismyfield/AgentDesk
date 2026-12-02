@@ -698,6 +698,10 @@ pub(crate) fn inflight_state_allows_idle_tmux_repair(
         .map(|state| inflight_state_allows_idle_tmux_repair_state(&state))
 }
 
+#[cfg(test)]
+#[path = "inflight/save_store/post_loop_identity_guard_tests.rs"]
+mod post_loop_identity_guard_tests;
+
 pub fn inflight_state_file_exists(provider: &ProviderKind, channel_id: u64) -> bool {
     let Some(root) = inflight_runtime_root() else {
         return false;

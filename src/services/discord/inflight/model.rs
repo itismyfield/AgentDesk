@@ -591,6 +591,32 @@ mod turn_source_tests {
     use crate::services::provider::ProviderKind;
 
     #[test]
+    fn serde_round_trip_uses_snake_case() {
+        let mut state = InflightTurnState::new(
+            ProviderKind::Codex,
+            42,
+            None,
+            7,
+            8,
+            9,
+            "hello".to_string(),
+            None,
+            None,
+            None,
+            None,
+            0,
+        );
+        state.turn_source = TurnSource::ExternalAdopted;
+        let mut json = serde_json::to_value(&state).expect("serialize turn source");
+        assert_eq!(json["turn_source"], "external_adopted");
+
+        json["turn_source"] = serde_json::json!("monitor_triggered");
+        let parsed: InflightTurnState =
+            serde_json::from_value(json).expect("deserialize persisted turn source");
+        assert_eq!(parsed.turn_source, TurnSource::MonitorTriggered);
+    }
+
+    #[test]
     fn set_watcher_owner_channel_id_with_zero_channel_id_skips_record_without_panicking() {
         // A persisted channel_id == 0 sentinel must not reach ChannelId::new(0),
         // which panics. The opt_channel_id guard skips the delivery-record write
