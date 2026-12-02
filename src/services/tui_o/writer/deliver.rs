@@ -595,6 +595,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                             piece.payload.clone(),
                             piece.output_origin.clone(),
                             piece.unit_key.kind,
+                            matches!(piece.reply, Some(super::reply_anchor::ReplyRef::Thinking(..))),
                             reply_to,
                         );
                         // `map` forwards each poll to the request; the count ends when it is ready or dropped.
