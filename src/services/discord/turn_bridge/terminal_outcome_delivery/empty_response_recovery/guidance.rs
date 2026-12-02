@@ -26,5 +26,4 @@ mod tests {
             assert!(!response.contains("(No response"));
         }
     }
-
 }

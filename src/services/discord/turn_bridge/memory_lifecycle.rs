@@ -411,23 +411,20 @@ mod background_memory_task_tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn observes_reflect_and_capture_background_memory_tasks() {
-        for (tasks, expected) in [
-            (
-                vec![
-                    completed_task(BackgroundMemoryTaskKind::Reflect, 3, 5),
-                    completed_task(BackgroundMemoryTaskKind::Capture, 7, 11),
-                ],
-                (10, 16),
-            ),
-            (
-                vec![completed_task(BackgroundMemoryTaskKind::Capture, 13, 17)],
-                (13, 17),
-            ),
+        use BackgroundMemoryTaskKind::{Capture, Reflect};
+
+        for (task_specs, expected) in [
+            (&[(Reflect, 3, 5), (Capture, 7, 11)][..], (10, 16)),
+            (&[(Capture, 13, 17)][..], (13, 17)),
         ] {
             let mut input_tokens = 0;
             let mut output_tokens = 0;
+            let tasks = task_specs
+                .iter()
+                .map(|&(kind, input, output)| completed_task(kind, input, output))
+                .collect();
             observe_background_memory_tasks(
                 ChannelId::new(42),
                 tasks,

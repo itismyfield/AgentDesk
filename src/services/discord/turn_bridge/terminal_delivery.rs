@@ -2136,7 +2136,6 @@ mod tests {
                 );
             }
         }
-
     }
 
     // #3089 A0 — I2 invariant (design §5 A0 item 3): the committed relay offset

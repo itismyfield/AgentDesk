@@ -204,45 +204,44 @@ fn panel_with_last_tool(channel: ChannelId) -> Arc<SharedData> {
 async fn o_channel_panel_shows_the_last_tool_in_place_even_below_o_posts() {
     let temp = tempfile::TempDir::new().expect("runtime root");
     let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
-    let channel = ChannelId::new(42_593_320);
-    let posted = ChannelId::new(42_593_321);
-    let terminal = ChannelId::new(42_593_325);
+    let (channel, posted) = (ChannelId::new(42_593_320), ChannelId::new(42_593_321));
     let _o = test_override::force_channels(&[
         (channel.get(), RuntimeHandoffKind::CodexTui),
         (posted.get(), RuntimeHandoffKind::CodexTui),
-        (terminal.get(), RuntimeHandoffKind::CodexTui),
     ]);
-    for channel in [posted, terminal] {
-        crate::services::tui_o::writer::deliver::note_posted_for_tests(channel.get(), 50);
+    crate::services::tui_o::writer::deliver::note_posted_for_tests(posted.get(), 50);
+    for channel in [channel, posted] {
+        assert_o_owned_tick(channel, false).await;
     }
-    for (channel, terminal_tick) in [(channel, false), (posted, false), (terminal, true)] {
-        let gateway = Arc::new(CapturingGateway {
-            send_id: 60,
-            direct: true,
-            ..Default::default()
-        });
-        let shared = panel_with_last_tool(channel);
-        let footer = crate::services::discord::turn_bridge::single_message_footer::bridge_single_message_panel_footer_enabled();
-        let (state, _) = tick_with(
-            shared,
-            channel,
-            BODY,
-            gateway.clone(),
-            terminal_tick,
-            footer,
-        )
-        .await;
-        let edits = gateway.edits.lock().unwrap().clone();
-        assert!(
-            edits.is_empty(),
-            "retired O footer makes no legacy panel PATCH: {edits:?}"
-        );
-        assert_eq!(state.response_sent_offset, BODY.len());
-        assert!(
-            gateway.sends.lock().unwrap().is_empty() && gateway.deletes.lock().unwrap().is_empty()
-        );
-        assert_eq!(state.current_msg_id, 18);
-    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_last_tick_tool_is_edited_into_the_panel_below_o_posts() {
+    let temp = tempfile::TempDir::new().expect("runtime root");
+    let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
+    let channel = ChannelId::new(42_593_325);
+    let _o = test_override::force_channels(&[(channel.get(), RuntimeHandoffKind::CodexTui)]);
+    crate::services::tui_o::writer::deliver::note_posted_for_tests(channel.get(), 50);
+    assert_o_owned_tick(channel, true).await;
+}
+
+async fn assert_o_owned_tick(channel: ChannelId, done: bool) {
+    let gateway = Arc::new(CapturingGateway {
+        send_id: 60,
+        direct: true,
+        ..Default::default()
+    });
+    let shared = panel_with_last_tool(channel);
+    let footer = crate::services::discord::turn_bridge::single_message_footer::bridge_single_message_panel_footer_enabled();
+    let (state, _) = tick_with(shared, channel, BODY, gateway.clone(), done, footer).await;
+    let edits = gateway.edits.lock().unwrap().clone();
+    assert!(
+        edits.is_empty(),
+        "retired O footer makes no legacy panel PATCH: {edits:?}"
+    );
+    assert_eq!(state.response_sent_offset, BODY.len());
+    assert!(gateway.sends.lock().unwrap().is_empty() && gateway.deletes.lock().unwrap().is_empty());
+    assert_eq!(state.current_msg_id, 18);
 }
 
 /// A channel O does not own never moves its placeholder below O's posts.

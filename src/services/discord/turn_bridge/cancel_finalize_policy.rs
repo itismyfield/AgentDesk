@@ -190,7 +190,6 @@ mod dispatch_kind_tests {
             );
         }
     }
-
 }
 
 #[cfg(test)]
