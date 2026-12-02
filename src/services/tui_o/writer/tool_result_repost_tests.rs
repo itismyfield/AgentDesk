@@ -1,4 +1,6 @@
 use super::*;
+use crate::services::tui_o::shadow::{UnitKey, UnitKind};
+use crate::services::tui_o::writer::pieces;
 
 /// A receipt can outlive the local ledger. A grant for that old payload still cannot POST it.
 #[tokio::test]

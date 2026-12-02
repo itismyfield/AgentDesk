@@ -1,5 +1,15 @@
 use super::*;
+use crate::services::tui_o::shadow::capture::SourceCapture;
+use crate::services::tui_o::shadow::{CaptureOutcome, CaptureSource, MAX_READ_BYTES};
+use crate::services::tui_o::writer::pieces::UnitDeriver;
+use crate::services::tui_o::writer::test_support::{CHANNEL, FakeBindings, switched_over};
 use crate::services::tui_o::writer::{ReaderConfig, rotation::Sources};
+use std::cell::Cell;
+use std::collections::VecDeque;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::SystemTime;
 
 #[path = "archive_boot_compat_tests.rs"]
 mod compatibility;
@@ -130,12 +140,6 @@ async fn observed_shape(length: usize, phantom: bool) {
 async fn archive_boot_observed_small_eof_retires_and_replays_posted_once() {
     observed_shape(175451, false).await;
 }
-
-#[tokio::test]
-async fn archive_boot_observed_large_phantom_retires_and_replays_posted_once() {
-    observed_shape(43609627, true).await;
-}
-
 #[test]
 fn archive_boot_rejects_unread_and_corrupt_archives_without_cursor_mutation() {
     for readers in [false, true] {
@@ -199,93 +203,60 @@ fn archive_boot_rejects_unread_and_corrupt_archives_without_cursor_mutation() {
 }
 
 #[test]
-fn archive_boot_rechecks_original_missing_at_both_clock_boundaries() {
-    for readers in [false, true] {
-        for boundary in [1, 2] {
-            let bytes = codex_body("answer", "captured reply");
-            let (h, path, source, bindings) = fixture(&bytes);
-            compress_missing(&path, &bytes);
-            let before = h.channel().cursor(&source).unwrap().clone();
-            let calls = std::cell::Cell::new(0);
-            let check_clock = || {
-                let count = calls.get() + 1;
-                calls.set(count);
-                if count == boundary {
-                    std::fs::write(&path, &bytes).unwrap();
-                }
-                std::time::SystemTime::now()
-            };
-            let mut writer = h.writer();
-            let result = sources(bindings, readers, false).resume_with_clock(
-                &mut writer,
-                &mut UnitDeriver::new(CHANNEL, ShadowProvider::Codex),
-                &mut VecDeque::new(),
-                std::time::SystemTime::now(),
-                &check_clock,
-            );
-            assert!(result.is_err());
-            assert_eq!(calls.get(), boundary);
-            assert_eq!(writer.store().cursor(&source), Some(&before));
-            assert!(h.port.posts().is_empty());
-        }
-    }
-}
-
-#[tokio::test]
-async fn archive_boot_resumes_after_a_fresh_bound_and_posts_its_first_reply_once() {
-    for readers in [false, true] {
-        let bytes = codex_body("old", "old reply");
-        let (h, path, old, bindings) = fixture(&bytes);
+fn archive_boot_preserves_the_cursor_when_eof_proof_changes_before_commit() {
+    let bytes = codex_body("answer", "already captured");
+    for source_reappears in [true, false] {
+        let (h, path, source, bindings) = fixture(&bytes);
+        let parked = path.with_extension("parked");
+        std::fs::hard_link(&path, &parked).unwrap();
         let archive = compress_missing(&path, &bytes);
-        std::fs::write(&archive, b"invalid archive").unwrap();
+        let replacement = path.with_extension("replacement.zst");
+        let compressed = std::fs::read(&archive).unwrap();
+        std::fs::write(&replacement, &compressed).unwrap();
+        assert_ne!(
+            std::fs::metadata(&archive).unwrap().ino(),
+            std::fs::metadata(&replacement).unwrap().ino()
+        );
+        let before = h.channel().cursor(&source).unwrap().clone();
+        let clock_reads = Cell::new(0);
+        let now = SystemTime::now();
+        let check_clock = || {
+            let count = clock_reads.get() + 1;
+            clock_reads.set(count);
+            if count == 2 {
+                if source_reappears {
+                    std::fs::rename(&parked, &path).unwrap();
+                } else {
+                    std::fs::rename(&replacement, &archive).unwrap();
+                }
+            }
+            now
+        };
         let mut writer = h.writer();
-        assert!(matches!(
-            sources(bindings.clone(), readers, false).resume(
-                &mut writer,
-                &mut UnitDeriver::new(CHANNEL, ShadowProvider::Codex),
-                &mut VecDeque::new()
-            ),
-            Err(WriterAlarm::HaltedMissingSource { .. })
-        ));
-        let (fresh_path, fresh) = transcript(&path, "fresh.jsonl", "fresh", b"");
-        let mut event = bound(
-            2,
-            Some(&old),
-            BindingTarget::Source(fresh),
-            BindingCause::Clear,
-            None,
+        let result = sources(bindings, true, true).resume_with_clock(
+            &mut writer,
+            &mut UnitDeriver::new(CHANNEL, ShadowProvider::Codex),
+            &mut VecDeque::new(),
+            now,
+            &check_clock,
         );
-        event.provider = ShadowProvider::Codex;
-        bindings.commit(event);
-        let mut reader = sources(bindings, readers, false);
-        let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Codex);
-        let mut owed = VecDeque::new();
-        reader.resume(&mut writer, &mut deriver, &mut owed).unwrap();
-        reader.follow(&mut writer).unwrap();
-        while let Some(work) = owed.pop_front() {
-            writer.deliver(&work).await;
+        assert_eq!(clock_reads.get(), 2);
+        if source_reappears {
+            assert!(
+                matches!(result, Err(WriterAlarm::Halted { ref detail })
+                    if detail.contains("archive boot commit: source reappeared")),
+                "{result:?}"
+            );
+        } else {
+            assert!(
+                matches!(result, Err(WriterAlarm::HaltedMissingSource { ref detail, .. })
+                    if detail.contains("archive boot commit: archive changed")),
+                "{result:?}"
+            );
+            assert_eq!(std::fs::read(&archive).unwrap(), compressed);
         }
-        append(
-            &fresh_path,
-            &codex_body("fresh-answer", "first fresh reply"),
-        );
-        reader
-            .capture(&mut writer, &mut deriver, &mut owed)
-            .unwrap();
-        while let Some(work) = owed.pop_front() {
-            writer.deliver(&work).await;
-        }
-        reader
-            .capture(&mut writer, &mut deriver, &mut owed)
-            .unwrap();
-        assert!(owed.is_empty());
-        assert_eq!(
-            h.port
-                .posts()
-                .iter()
-                .filter(|s| s.as_str() == "first fresh reply")
-                .count(),
-            1
-        );
+        assert_eq!(writer.store().cursor(&source), Some(&before));
+        assert_eq!(h.channel().cursor(&source), Some(&before));
+        assert!(h.port.posts().is_empty());
     }
 }

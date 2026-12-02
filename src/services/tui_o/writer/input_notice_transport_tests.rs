@@ -1,6 +1,13 @@
-use crate::services::discord::krx_tui_o_test_host::admission::{BindingRoot, bind};
-use crate::services::tui_o::shadow::{SourceId, SourceRange};
-use crate::services::tui_o::shadow::{UnitKey, UnitKind};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+
+use chrono::Utc;
+use sha2::{Digest, Sha256};
+
+use crate::services::tmux_common as tc;
+use crate::services::tui_o::shadow::binding_reader::source_id_for;
+use crate::services::tui_o::shadow::{ShadowProvider, SourceRange, UnitKey, UnitKind};
 use crate::services::tui_o::store::fault::{self, Keep, Step as At};
 use crate::services::tui_o::store::ledger::input_notices::{
     MigrationHistory, MigrationSnapshot, NoticeEntry, NoticeEvidence,
@@ -9,117 +16,125 @@ use crate::services::tui_o::store::ledger::{LedgerEntry, PieceOutcome};
 use crate::services::tui_o::writer::deliver::Step;
 use crate::services::tui_o::writer::input_notices::NoticeOrigin;
 use crate::services::tui_o::writer::pieces::{Derived, PieceWork};
-use crate::services::tui_o::writer::test_support::*;
-use chrono::Utc;
-use sha2::{Digest, Sha256};
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use crate::services::tui_o::writer::test_support::{BOT, CHANNEL, Harness, ledger_path, piece};
+use crate::services::tui_prompt_dedupe::binding_events as p5;
 
-pub(crate) fn materialized_notice(
-    harness: &Harness,
-    native_key: &str,
-    prompt: &str,
-) -> (BindingRoot, PieceWork) {
-    materialized_notice_in(harness, native_key, prompt, true)
+struct BindingRoot(Option<PathBuf>);
+
+impl Drop for BindingRoot {
+    fn drop(&mut self) {
+        p5::set_test_root(self.0.as_deref());
+    }
 }
 
-/// Without `freeze`, no migration is recorded, as before the released build froze its cohort.
-pub(crate) fn materialized_notice_in(
+fn materialized_notice(
     harness: &Harness,
     native_key: &str,
     prompt: &str,
-    freeze: bool,
 ) -> (BindingRoot, PieceWork) {
-    let raw = serde_json::to_vec(&serde_json::json!({
-        "type":"user", "uuid":native_key,
-        "message":{"role":"user", "content":prompt},
+    let mut bytes = serde_json::to_vec(&serde_json::json!({
+        "type": "user",
+        "uuid": native_key,
+        "message": { "role": "user", "content": prompt },
     }))
     .unwrap();
-    let path = harness._runtime.path().join(format!("{native_key}.jsonl"));
-    let mut bytes = raw.clone();
     bytes.push(b'\n');
-    std::fs::write(&path, bytes).unwrap();
-    let (dev, ino) =
-        crate::services::tui_o::shadow::capture::file_identity(&std::fs::metadata(&path).unwrap());
-    let source = SourceId {
-        session_id: "native-session".into(),
-        path,
-        dev,
-        ino,
+    let root = harness._runtime.path();
+    let path = root.join(format!("{native_key}.jsonl"));
+    std::fs::write(&path, &bytes).unwrap();
+    let source = source_id_for("native-session", &path).unwrap();
+    let binding_root = BindingRoot(p5::test_root());
+    p5::set_test_root(Some(root));
+
+    let logical = format!("notice-transport-{}", uuid::Uuid::new_v4().simple());
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let marker = PathBuf::from(tc::session_temp_path(&logical, "spawn_nonce"));
+    std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    std::fs::write(marker, &nonce).unwrap();
+    let proposal = p5::Proposal {
+        channel_id: harness.channel_id,
+        provider: "claude",
+        tmux_session: &logical,
+        session_id: Some(&source.session_id),
+        path: source.path.to_str().unwrap(),
+        replaced: None,
+        cause: p5::CauseSource::Hook(p5::BindingCause::Startup),
+        hook: None,
     };
-    let logical = format!("notice-transport-{native_key}");
-    let nonce = "73320000000000000000000000000120";
-    let bindings = bind(harness._runtime.path(), CHANNEL, &source, &logical, nonce);
-    let events = crate::services::tui_prompt_dedupe::binding_events::records_strict(CHANNEL)
-        .unwrap()
-        .unwrap();
-    let origin = Box::new(NoticeOrigin {
+    assert_eq!(
+        p5::record_verified(&proposal, &source).unwrap(),
+        p5::Committed::Appended
+    );
+    let origin = NoticeOrigin {
         record: SourceRange {
             source,
             start: 0,
-            end: raw.len() as u64 + 1,
+            end: bytes.len() as u64,
         },
         logical_session: logical,
-        binding_seq: events.last().unwrap().seq,
-        execution_nonce: nonce.into(),
-    });
+        binding_seq: 1,
+        execution_nonce: nonce,
+    };
     let item = PieceWork {
         output_origin: None,
         unit_key: UnitKey {
+            channel_id: harness.channel_id,
+            provider: ShadowProvider::Claude,
+            native_key: native_key.into(),
             kind: UnitKind::InputNotice,
-            ..unit(native_key)
         },
         index: 0,
         payload: crate::services::discord::input_notice_content(prompt).unwrap(),
-        notice_origin: Some(origin.clone()),
+        notice_origin: Some(Box::new(origin.clone())),
         reply: None,
     };
+
     let mut store = harness.channel();
-    if freeze && store.ledger().input_notices().migration.is_none() {
-        let anchor = store.init().initial_anchor;
-        store
-            .append_ledger(LedgerEntry::InputNotice {
-                entry: Box::new(NoticeEntry::MigrationStarted {
-                    // Frozen before this binding, so the notice is new.
-                    snapshot: MigrationSnapshot {
-                        sources: Vec::new(),
-                        binding_checkpoint: events.last().unwrap().seq - 1,
-                        history: MigrationHistory::Fixed {
-                            lower: anchor,
-                            upper: anchor,
-                        },
+    let anchor = store.init().initial_anchor;
+    store
+        .append_ledger(LedgerEntry::InputNotice {
+            entry: Box::new(NoticeEntry::MigrationStarted {
+                snapshot: MigrationSnapshot {
+                    sources: Vec::new(),
+                    binding_checkpoint: 0,
+                    history: MigrationHistory::Fixed {
+                        lower: anchor,
+                        upper: anchor,
                     },
-                }),
-            })
-            .unwrap();
-    }
+                },
+            }),
+        })
+        .unwrap();
+    bytes.pop();
     store
         .append_ledger(LedgerEntry::InputNotice {
             entry: Box::new(NoticeEntry::Materialized {
                 evidence: Box::new(NoticeEvidence {
                     record: origin.record.clone(),
-                    raw_record: raw,
                     prompt: Some(prompt.into()),
                     prompt_sha256: Some(hex::encode(Sha256::digest(prompt.as_bytes()))),
+                    raw_record: bytes,
                     unit_key: Some(item.unit_key.clone()),
                     payload: Some(item.payload.clone()),
-                    origin: Some(origin),
+                    origin: Some(Box::new(origin)),
                 }),
             }),
         })
         .unwrap();
     assert!(store.ledger().violation().is_none());
-    (bindings, item)
+    (binding_root, item)
 }
 
 #[tokio::test(start_paused = true)]
 async fn input_notice_posted_before_outcome_failure_recovers_exact_receipt_without_reposting() {
     let _guard = crate::config::TestRuntimeRootGuard::new();
-    let harness = Harness::new();
+    let harness = Harness::build_channel(960_125_810, |_| Vec::new());
     harness.gate.acquired();
-    let (_bindings, item) = materialized_notice(&harness, "crash-input", "terminal before crash");
-    let origin = item.notice_origin.clone();
-    let ledger = ledger_path(&harness);
+    let (_bindings, notice) = materialized_notice(&harness, "crash-input", "terminal before crash");
+    let origin = notice.notice_origin.clone();
+    let payload = notice.payload.clone();
+    let item = Derived::Piece(notice);
+    let ledger = harness.port.ledger.lock().unwrap().clone().unwrap();
     let planted = Arc::new(Mutex::new(None));
     let planting = Arc::clone(&planted);
     *harness.port.on_post.lock().unwrap() = Some(Box::new(move || {
@@ -130,58 +145,36 @@ async fn input_notice_posted_before_outcome_failure_recovers_exact_receipt_witho
             Some(1),
         ));
     }));
-    harness
-        .port
-        .replies
-        .lock()
-        .unwrap()
-        .push_back(Reply::Created);
+
     let mut writer = harness.writer();
-    assert_eq!(
-        writer.deliver(&Derived::Piece(item.clone())).await,
-        Step::Stopped
-    );
+    assert_eq!(writer.deliver(&item).await, Step::Stopped);
     *harness.port.on_post.lock().unwrap() = None;
     drop(planted.lock().unwrap().take());
-    assert_eq!(
-        harness.port.posts().as_slice(),
-        std::slice::from_ref(&item.payload)
-    );
     let message = harness.port.history.lock().unwrap()[0].clone();
-    assert_eq!(message.author_id, BOT);
-    assert_eq!(message.content, item.payload);
+    assert_eq!(
+        (message.author_id, message.content.as_str()),
+        (BOT, payload.as_str())
+    );
     let (serial, prepared) = writer.store().ledger().unresolved().unwrap();
-    assert_eq!(serial, 0);
-    assert_eq!(prepared.notice_origin, origin);
-    assert_eq!(prepared.outcome, None);
+    assert_eq!((serial, &prepared.notice_origin), (0, &origin));
     drop(writer);
 
-    let mut reopened = harness.writer();
-    assert_eq!(
-        reopened.store().ledger().piece(0).unwrap().notice_origin,
-        origin
-    );
-    assert_eq!(
-        reopened.deliver(&Derived::Piece(item.clone())).await,
-        Step::Done
-    );
+    for _ in 0..2 {
+        let mut reopened = harness.writer();
+        assert_eq!(
+            reopened.store().ledger().piece(0).unwrap().notice_origin,
+            origin
+        );
+        assert_eq!(reopened.deliver(&item).await, Step::Done);
+        let ledger = reopened.store().ledger();
+        let posted = ledger.piece(0).unwrap();
+        assert_eq!(posted.outcome, Some(PieceOutcome::Posted(message.id)));
+        assert_eq!(posted.notice_origin, origin);
+        assert!(ledger.unresolved().is_none());
+        assert_eq!(ledger.next_serial(), 1);
+    }
     assert!(harness.port.history_reads.load(Ordering::SeqCst) > 0);
-    let ledger = reopened.store().ledger();
-    assert!(ledger.unresolved().is_none());
-    assert_eq!(ledger.next_serial(), 1);
-    assert_eq!(
-        ledger.piece(0).unwrap().outcome,
-        Some(PieceOutcome::Posted(message.id))
-    );
-    assert_eq!(ledger.piece(0).unwrap().notice_origin, origin);
-    drop(reopened);
-    let mut reopened = harness.writer();
-    assert_eq!(
-        reopened.deliver(&Derived::Piece(item.clone())).await,
-        Step::Done
-    );
-    assert_eq!(harness.port.posts(), [item.payload]);
-    assert_eq!(reopened.store().ledger().next_serial(), 1);
+    assert_eq!(harness.port.posts(), [payload]);
 }
 
 #[tokio::test(start_paused = true)]

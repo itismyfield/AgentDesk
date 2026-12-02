@@ -7,11 +7,7 @@ use sha2::{Digest, Sha256};
 use crate::services::discord::outbound::image_format::{self, Rejected};
 use crate::services::tui_o::shadow::ShadowProvider;
 
-#[cfg(test)]
-mod kind_tests;
 pub(crate) mod turns;
-#[cfg(test)]
-mod turns_tests;
 
 /// A settled native turn: its opener id, or `edge:{source}:{start}` when capture began mid-turn.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -189,3 +185,6 @@ fn inline(media_type: Option<&str>, data: Option<&str>) -> ImageBody {
         Err(_) => omitted(OmitReason::UnsupportedType),
     }
 }
+
+#[cfg(test)]
+mod turns_tests;

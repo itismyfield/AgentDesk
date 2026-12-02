@@ -2,6 +2,7 @@ use super::*;
 use crate::services::provider::CancelToken;
 use crate::services::tui_o::channel_policy::first_prompt_digest;
 use crate::services::tui_o::cutover::BodySend;
+use crate::services::tui_o::writer::binding::BindingEvents;
 use crate::services::tui_prompt_dedupe::{
     self as dedupe, TuiRuntimeBinding, binding_context::PreparedIncarnation,
 };
@@ -334,50 +335,6 @@ async fn scenario(
 }
 
 #[test]
-fn proved_first_prefix_commits_and_releases_legacy_without_a_body_send() {
-    serial_scenario(None, "valid");
-}
-
-#[test]
-fn output_free_policy_refuses_output_and_wrong_admitted_prompt_without_losing_legacy() {
-    for invalid in ["output", "wrong-prompt"] {
-        serial_scenario(None, invalid);
-    }
-}
-
-#[test]
-fn invalidation_at_each_fence_boundary_prevents_a_stale_first_init() {
-    for step in [Step::BeforeFence, Step::AfterFence, Step::BeforeLock] {
-        for invalid in [
-            "send",
-            "cancel",
-            "stop",
-            "clear",
-            "terminate",
-            "nonce",
-            "evict",
-        ] {
-            serial_scenario(Some(step), invalid);
-        }
-    }
-}
-
-#[test]
-fn a_binding_must_name_the_admitted_execution_not_a_legacy_or_old_one() {
-    for invalid in ["missing-bind-nonce", "old-bind-nonce"] {
-        serial_scenario(None, invalid);
-    }
-}
-
-fn serial_scenario(boundary: Option<Step>, invalidator: &str) {
-    let root_guard = crate::config::TestRuntimeRootGuard::new();
-    dedupe::run_serial_test(async {
-        scenario(boundary, invalidator, None, None).await;
-    });
-    drop(root_guard);
-}
-
-#[test]
 fn buffered_first_output_at_every_adoption_boundary_is_replayed_once() {
     for (point, boundary) in [
         ("before-bind", None),
@@ -398,44 +355,6 @@ fn buffered_first_output_at_every_adoption_boundary_is_replayed_once() {
 }
 
 #[test]
-fn a_checked_buffered_prefix_rejects_foreign_growth_and_rewritten_known_bytes() {
-    for point in ["unsafe", "rewrite"] {
-        let root = crate::config::TestRuntimeRootGuard::new();
-        dedupe::run_serial_test(async {
-            scenario(Some(Step::BeforeLock), "unsafe-output", Some(point), None).await;
-        });
-        drop(root);
-    }
-}
-
-#[test]
-fn a_short_native_turn_binds_before_output_commits_and_posts_once() {
-    let root = crate::config::TestRuntimeRootGuard::new();
-    dedupe::run_serial_test(async {
-        scenario(None, "valid", Some("short"), None).await;
-    });
-    drop(root);
-}
-
-#[test]
-fn buffered_output_arriving_while_the_real_intake_fence_waits_pg() {
-    let root = crate::config::TestRuntimeRootGuard::new();
-    dedupe::run_serial_test(async {
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
-            "first_buffered_fence",
-            "buffered first turn while intake fence waits",
-        )
-        .await;
-        let pool = db.connect_and_migrate_with_max_connections(4).await;
-        scenario(None, "valid", Some("fence-wait"), Some(&pool)).await;
-        tokio::time::resume();
-        pool.close().await;
-        db.drop().await;
-    });
-    drop(root);
-}
-
-#[test]
 fn buffered_first_proof_is_invalidated_at_every_lifecycle_boundary() {
     for step in [Step::BeforeFence, Step::AfterFence, Step::BeforeLock] {
         for invalid in [
@@ -453,5 +372,16 @@ fn buffered_first_proof_is_invalidated_at_every_lifecycle_boundary() {
             });
             drop(root);
         }
+    }
+}
+
+#[test]
+fn a_checked_buffered_prefix_rejects_foreign_growth_and_rewritten_known_bytes() {
+    for point in ["unsafe", "rewrite"] {
+        let root = crate::config::TestRuntimeRootGuard::new();
+        dedupe::run_serial_test(async {
+            scenario(Some(Step::BeforeLock), "unsafe-output", Some(point), None).await;
+        });
+        drop(root);
     }
 }

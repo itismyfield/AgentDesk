@@ -1,11 +1,6 @@
 //! Test-only entry points to the actor's private state, for tests outside this crate layer.
 
 use super::*;
-use crate::services::tui_o::shadow::{CapturedRecord, SourceId};
-use crate::services::tui_o::store::ledger::input_notices::NoticeEvidence;
-use crate::services::tui_o::writer::input_notices::NoticeOrigin;
-
-pub const WAIT_LIMIT_FOR_TEST: Duration = WAIT_LIMIT;
 
 impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, L, A, B> {
     /// An actor over `writer` with nothing owed, no transition receiver and no verified log.
@@ -32,11 +27,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         }
     }
 
-    /// The writer and bindings a fresh `run_channel_at` takes over; the rest of the actor drops.
-    pub fn into_writer_and_bindings_for_test(self) -> (ChannelWriter<P, L, A>, Arc<B>) {
-        (self.writer, self.bindings)
-    }
-
     pub fn writer_for_test(&self) -> &ChannelWriter<P, L, A> {
         &self.writer
     }
@@ -49,65 +39,12 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         &mut self.deriver
     }
 
-    pub fn notice_origin_for_test(
-        &self,
-        source: &SourceId,
-        record: &CapturedRecord,
-    ) -> Result<NoticeOrigin, String> {
-        self.sources.notice_origin(source, record)
-    }
-
-    pub fn derive_scoped_for_test(
-        &mut self,
-        record: &CapturedRecord,
-        source: &SourceId,
-        version: u32,
-        origin: Result<NoticeOrigin, String>,
-        logical_session: impl Fn() -> Option<String>,
-    ) -> Vec<Derived> {
-        self.deriver
-            .derive_scoped(record, source, version, origin, logical_session)
-    }
-
-    pub fn take_notice_evidence_for_test(&mut self) -> Vec<NoticeEvidence> {
-        self.deriver.take_notice_evidence()
-    }
-
     pub fn owed_for_test(&self) -> &VecDeque<Derived> {
         &self.owed
     }
 
     pub fn owed_mut_for_test(&mut self) -> &mut VecDeque<Derived> {
         &mut self.owed
-    }
-
-    pub fn sources_for_test(&self) -> &Sources<B> {
-        &self.sources
-    }
-
-    #[cfg(unix)]
-    pub fn sources_mut_for_test(&mut self) -> &mut Sources<B> {
-        &mut self.sources
-    }
-
-    pub fn bindings_for_test(&self) -> &Arc<B> {
-        &self.bindings
-    }
-
-    pub fn replay_deferred_for_test(&self) -> bool {
-        self.replay_deferred
-    }
-
-    pub fn set_replay_deferred_for_test(&mut self, deferred: bool) {
-        self.replay_deferred = deferred;
-    }
-
-    pub fn waiting_ready_for_test(&self) -> &HashMap<(UnitKey, u32), tokio::time::Instant> {
-        &self.waiting.ready
-    }
-
-    pub fn waiting_incident_for_test(&self) -> Option<&str> {
-        self.waiting.incident.as_deref()
     }
 
     /// Loads the restart projection into the actor's deriver, as the actor's start does.
@@ -123,10 +60,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             .resume(&mut self.writer, &mut self.deriver, &mut self.owed)
     }
 
-    pub fn observe_waiting_for_test(&mut self, restored: bool) {
-        self.observe_waiting(restored);
-    }
-
     pub async fn deliver_owed_for_test(&mut self, progress: &super::super::progress::Publisher) {
         self.deliver_owed(progress).await;
     }
@@ -137,10 +70,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
 
     pub fn progress_for_test(&mut self) -> super::super::progress::ChannelProgress {
         self.progress()
-    }
-
-    pub fn undelivered_for_test(&mut self, asked: u64) -> Option<Undelivered> {
-        self.undelivered(asked)
     }
 
     pub fn read_sources_for_test(&mut self) -> Vec<UnitKey> {

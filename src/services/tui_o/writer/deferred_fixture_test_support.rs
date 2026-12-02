@@ -29,10 +29,6 @@ impl Moving {
         self.cursor.store(end, Ordering::SeqCst);
         self.frontier.store(end, Ordering::SeqCst);
     }
-
-    pub fn reads(&self) -> usize {
-        self.reads.load(Ordering::SeqCst)
-    }
 }
 
 impl LegacyView for Moving {
@@ -108,14 +104,6 @@ impl Open {
     pub fn close(&self) {
         append(&self.path, &closed());
         self.legacy.caught_up(&self.path);
-    }
-
-    pub fn facts(&self) -> usize {
-        let calls = self.io.calls();
-        calls
-            .iter()
-            .filter(|call| **call == ("facts", CHANNEL))
-            .count()
     }
 
     pub fn start_of_o(&self) -> Option<u64> {

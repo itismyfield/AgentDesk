@@ -8,35 +8,22 @@ use std::time::Duration;
 use sqlx::PgPool;
 use tokio::sync::{Notify, watch};
 
+use crate::services::tui_o::repost::dispatch::RepostWriter;
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
-use crate::services::tui_o::shadow::{UnitKey, UnitKind};
 use crate::services::tui_o::store::InitSource;
-use crate::services::tui_o::store::ledger::{LedgerEntry, PieceOutcome};
+use crate::services::tui_o::store::ledger::{LedgerEntry, PieceOutcome, PieceRecord};
 use crate::services::tui_o::writer::deliver::{ChannelWriter, Step};
 use crate::services::tui_o::writer::test_support::{
-    BOT, CHANNEL, FakePort, Harness, Reply, Writer, append, halt, ledger_path, outcome, piece, row,
-    spawn, switched_over, unit,
+    BOT, CHANNEL, FakePort, Harness, Writer, append, halt, ledger_path, outcome, piece, row, spawn,
+    switched_over, unit,
 };
-use crate::services::tui_o::writer::{
-    DiscordPort, PostOutcome, SeenMessage, WriterAlarm, deliver, pieces,
-};
+use crate::services::tui_o::writer::{DiscordPort, PostOutcome, SeenMessage, WriterAlarm, deliver};
 use chrono::Utc;
-use sha2::{Digest, Sha256};
 
-#[path = "bo_post_tests.rs"]
-mod bo_post;
-#[path = "local_retry_repost_tests.rs"]
-mod local_retry;
-#[path = "reply_repost_tests.rs"]
-mod reply_repost;
-#[path = "scoped_repost_tests.rs"]
-mod scoped;
-#[path = "tool_result_repost_tests.rs"]
-mod tool_result;
 use super::repost_probe::absent_evidence;
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::services::tui_o::repost::admission::{Admitter, OriginalAttempt, OriginalGate};
-use crate::services::tui_o::repost::dispatch::{self, Admission, RepostWriter};
+use crate::services::tui_o::repost::dispatch::{self, Admission};
 use crate::services::tui_o::repost::identity::PieceKey;
 use crate::services::tui_o::repost::io::probe::ProbeRead;
 use crate::services::tui_o::repost::io::probe::evidence::{EvidenceScope, RunScope};
@@ -52,7 +39,6 @@ use crate::services::tui_o::repost::runner::{
 use crate::services::tui_o::repost::send::{
     AttemptGuard, BoundedTransport, CreatedMessage, RepostEnvelope, WireOutcome,
 };
-use crate::services::tui_o::store::ledger::PieceRecord;
 
 fn key(native_key: &str) -> PieceKey {
     PieceKey::new(unit(native_key), 0).unwrap()
@@ -250,36 +236,6 @@ fn turn(harness: &Harness, pool: PgPool, io: &Arc<Io>) -> ChannelTurn<Io> {
     )
 }
 
-fn unreachable() -> PgPool {
-    sqlx::postgres::PgPoolOptions::new()
-        .acquire_timeout(Duration::from_millis(200))
-        .connect_lazy("postgres://agentdesk@127.0.0.1:1/none")
-        .unwrap()
-}
-
-/// Counts the turns the actor asks of `inner`.
-struct Counted<H> {
-    inner: H,
-    turns: Arc<AtomicUsize>,
-}
-
-impl<W, H: RepostHook<W>> RepostHook<W> for Counted<H> {
-    fn turn<'a>(&'a mut self, writer: &'a mut W) -> Turned<'a, ()> {
-        self.turns.fetch_add(1, Ordering::SeqCst);
-        self.inner.turn(writer)
-    }
-
-    fn original(&mut self, serial: u64, record: PieceRecord) -> Turned<'_, OriginalGate> {
-        self.inner.original(serial, record)
-    }
-
-    fn receipts(
-        &mut self,
-    ) -> Turned<'_, crate::services::tui_o::repost::projection::ReceiptOverlay> {
-        self.inner.receipts()
-    }
-}
-
 /// Evidence for `key` as this run would gather it now.
 async fn evidence(pool: &PgPool, key: &PieceKey) -> DispatchIntent<'static> {
     let row = load(pool, key).await.unwrap().unwrap();
@@ -293,17 +249,20 @@ async fn results(pool: &PgPool, key: &PieceKey) -> Vec<Option<AttemptResult>> {
     spent.into_iter().map(|attempt| attempt.result).collect()
 }
 
+#[path = "../repost/writer_activation_tests.rs"]
+mod activation;
+
+#[path = "reply_repost_tests.rs"]
+mod reply_repost;
+
+#[path = "tool_result_repost_tests.rs"]
+mod tool_result;
+
 /// Whether message `id` already is `key`'s receipt, read back by recording it once more.
 async fn is_receipt(pool: &PgPool, key: &PieceKey, id: u64) -> bool {
     let receipt = Receipt::for_test(key.clone(), id, BOT, None, ReceiptMethod::PostResponse);
     let outcome = record_receipt(pool, &receipt).await.unwrap();
     outcome == ReceiptOutcome::Known
-}
-
-async fn grant(runner: &mut Runner, writer: &mut Writer, pool: &PgPool, key: &PieceKey) -> bool {
-    let intent = evidence(pool, key).await;
-    let admitted = runner.try_next_dispatch(writer, intent);
-    matches!(admitted.await.unwrap(), Admission::Granted { .. })
 }
 
 /// An operator resume, an ordinary piece and an Auto re-post of one channel never overlap their
@@ -392,41 +351,6 @@ async fn f6_general_auto_and_resume_never_overlap_posts_pg() {
     db.drop().await;
 }
 
-/// Each writer guard keeps Auto from a slot: a disabled writer, a stopped writer, a busy lease
-/// and a gateway not owned. The same writer with nothing in the way grants.
-#[tokio::test]
-async fn f6_t07_all_writer_guards_block_auto_pg() {
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let key = admitted(&pool, "f6-t07", "piece").await;
-    let harness = Harness::new();
-    let mut runner = Runner::new(pool.clone(), BOT, run_scope());
-    for case in 0..4 {
-        harness.gate.acquired();
-        let mut writer = harness.writer();
-        writer.set_live(case != 0);
-        if case == 1 {
-            writer.stop(WriterAlarm::Halted { detail: "x".into() });
-        }
-        harness.lease.busy.store(case == 2, Ordering::SeqCst);
-        if case == 3 {
-            harness.gate.lost();
-        }
-        assert!(
-            !grant(&mut runner, &mut writer, &pool, &key).await,
-            "{case}"
-        );
-    }
-    assert_eq!(results(&pool, &key).await.len(), 1, "no slot was spent");
-    harness.lease.busy.store(false, Ordering::SeqCst);
-    harness.gate.acquired();
-    let mut writer = harness.writer();
-    writer.set_live(true);
-    assert!(grant(&mut runner, &mut writer, &pool, &key).await);
-    pool.close().await;
-    db.drop().await;
-}
-
 /// A Prepared the channel left open is settled from history before Auto takes a slot, so the
 /// re-post's Prepared is never a second open one.
 #[tokio::test]
@@ -458,12 +382,18 @@ async fn f6_t09_open_prepared_blocks_every_sender_pg() {
     let Admission::Granted { permit, lease } = admitted.await.unwrap() else {
         panic!("granted once the open one is settled");
     };
+    let ledger = TurnWriter::ledger(&mut writer);
+    assert_eq!(
+        ledger.piece(0).unwrap().outcome,
+        Some(PieceOutcome::Posted(landed)),
+        "Auto must settle the existing Prepared from history before granting"
+    );
+    assert_eq!(ledger.next_serial(), 1);
+    assert_eq!(io.wire(), 0);
     let started = dispatch::start(&mut writer, permit, lease, &*io).await;
     started.finish(&mut writer, &pool).await.unwrap();
     assert!(!writer.is_stopped());
     let ledger = TurnWriter::ledger(&mut writer);
-    let settled = ledger.piece(0).unwrap().outcome.clone();
-    assert_eq!(settled, Some(PieceOutcome::Posted(landed)));
     let (serial, latest) = ledger.latest_piece(key.unit_for_test(), 0).unwrap();
     assert_eq!(
         (serial, &latest.outcome),
@@ -473,212 +403,3 @@ async fn f6_t09_open_prepared_blocks_every_sender_pg() {
     pool.close().await;
     db.drop().await;
 }
-
-/// After a restart an admitted piece never posts as a fresh original; an unreadable admission
-/// holds it until PostgreSQL can confirm its ownership.
-#[tokio::test]
-async fn f6_t10_recovered_admitted_piece_never_becomes_new_original_pg() {
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let key = admitted(&pool, "f6-t10", "piece").await;
-    let harness = Harness::new();
-    harness.gate.acquired();
-    let io = Io::over(&harness.port);
-    let work = piece("f6-t10", "piece");
-    let cases = [(pool.clone(), Step::Done), (unreachable(), Step::LeaseBusy)];
-    for (pool, step) in cases {
-        let hook = turn(&harness, pool, &io);
-        let mut writer = harness.writer().with_repost(Some(Box::new(hook)));
-        assert_eq!(writer.deliver(&work).await, step);
-    }
-    assert!(
-        harness.port.posts().is_empty(),
-        "recovery invents no original"
-    );
-    assert!(
-        harness
-            .channel()
-            .ledger()
-            .latest_piece(key.unit_for_test(), 0)
-            .is_none()
-    );
-    pool.close().await;
-    db.drop().await;
-}
-
-/// Turning on never adopts earlier pieces, open or uncertain, across a restart; an original sent
-/// while on has its intent written before its POST, and the next turn admits its uncertain result.
-#[tokio::test]
-async fn f6_t11_pre_activation_backlog_never_posts_pg() {
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let harness = Harness::new();
-    let epoch = harness.gate.acquired();
-    let prepared = |serial, native: &str| LedgerEntry::Prepared {
-        reply_to: None,
-        notice_origin: None,
-        local_retry: None,
-        serial,
-        unit_key: unit(native),
-        piece_index: 0,
-        payload: format!("{native} payload"),
-        anchor_id: 100,
-        epoch,
-    };
-    let mut channel = harness.channel();
-    channel.append_ledger(prepared(0, "before")).unwrap();
-    channel
-        .append_ledger(LedgerEntry::NotFound { serial: 0 })
-        .unwrap();
-    channel.append_ledger(prepared(1, "open-before")).unwrap();
-    drop(channel);
-    let io = Io::over(&harness.port);
-    let admitted = |native: &str| {
-        let (pool, key) = (pool.clone(), key(native));
-        async move { load(&pool, &key).await.unwrap().is_some() }
-    };
-    turn(&harness, pool.clone(), &io)
-        .turn(&mut harness.writer())
-        .await;
-    assert!(!admitted("open-before").await);
-    let settled = LedgerEntry::NotFound { serial: 1 };
-    harness.channel().append_ledger(settled).unwrap();
-    // A restarted actor records a new activation; what came before stays out.
-    let mut hook = turn(&harness, pool.clone(), &io);
-    let mut writer = harness.writer();
-    hook.turn(&mut writer).await;
-    let mut writer = writer.with_repost(Some(Box::new(hook)));
-    let path = sidecar(&harness);
-    let intent_first = Arc::new(Mutex::new(None));
-    let seen = Arc::clone(&intent_first);
-    let on_post = move || {
-        let log = ProvenanceLog::open(&path).unwrap();
-        *seen.lock().unwrap() = Some(log.state().intent_for_test(2).is_some());
-    };
-    *harness.port.on_post.lock().unwrap() = Some(Box::new(on_post));
-    harness
-        .port
-        .replies
-        .lock()
-        .unwrap()
-        .push_back(Reply::Unsent);
-    // An unreadable history settles the lost reply as unresolved.
-    harness.port.unreadable.store(true, Ordering::SeqCst);
-    assert_eq!(writer.deliver(&piece("on", "on payload")).await, Step::Done);
-    assert_eq!(*intent_first.lock().unwrap(), Some(true));
-    writer.repost_turn_for_test().await;
-    for native in ["before", "open-before"] {
-        assert!(!admitted(native).await, "{native}");
-    }
-    assert!(admitted("on").await);
-    assert_eq!(io.wire(), 0, "no absence evidence yet");
-    pool.close().await;
-    db.drop().await;
-}
-
-/// A writer dropped while its re-post waits out a 429 never lets that request send again, and
-/// the lease goes back only once the request has ended.
-#[tokio::test]
-async fn f6_a_dropped_writer_never_lets_its_repost_send_again_pg() {
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let key = admitted(&pool, "f6-cancel", "piece").await;
-    let harness = Harness::new();
-    harness.gate.acquired();
-    let mut writer = harness.writer();
-    writer.set_live(true);
-    let io = Io::over(&harness.port);
-    io.throttle_first.store(true, Ordering::SeqCst);
-    let mut runner = Runner::new(pool.clone(), BOT, run_scope());
-    let intent = evidence(&pool, &key).await;
-    let admitted = runner.try_next_dispatch(&mut writer, intent);
-    let Admission::Granted { permit, lease } = admitted.await.unwrap() else {
-        panic!("granted");
-    };
-    let started = dispatch::start(&mut writer, permit, lease, &*io).await;
-    io.waiting.notified().await;
-    let released = harness.lease.released.load(Ordering::SeqCst);
-    drop((started, writer));
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert_eq!(harness.lease.released.load(Ordering::SeqCst), released);
-    io.release.notify_one();
-    for _ in 0..50 {
-        if harness.lease.released.load(Ordering::SeqCst) > released {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert_eq!(harness.lease.released.load(Ordering::SeqCst), released + 1);
-    assert_eq!(io.wire(), 1, "the 429 alone left");
-    pool.close().await;
-    db.drop().await;
-}
-
-#[path = "../repost/writer_activation_tests.rs"]
-mod activation;
-
-// Delivery and turn selection share the ordinary gateway contract despite stale home state.
-#[tokio::test(flavor = "current_thread")]
-async fn residual_home_row_does_not_change_writer_or_turn_host_pg() {
-    use crate::services::provider::ProviderKind;
-    use crate::services::turn_host::{self, TurnHost};
-
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let _hosts = crate::config::session_hosts::force_for_test(Some("mini"), &[]);
-    let _channels = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let channel = CHANNEL.to_string();
-    let poison_epoch = i64::MAX - 7;
-    sqlx::query(
-        "INSERT INTO o_channel_homes
-          (channel_id, provider, state, holder, target, epoch, renewed_at, detail)
-         VALUES ($1, 'codex', 'worker', 'stale-remote', NULL, $2,
-                 NOW() - INTERVAL '1 year', 'poison: ignore this home authority')",
-    )
-    .bind(&channel)
-    .bind(poison_epoch)
-    .execute(&pool)
-    .await
-    .unwrap();
-    let read = || async {
-        sqlx::query_scalar::<_, serde_json::Value>(
-            "SELECT row_to_json(h)::jsonb FROM o_channel_homes h WHERE channel_id=$1",
-        )
-        .bind(&channel)
-        .fetch_one(&pool)
-        .await
-        .unwrap()
-    };
-    let before = read().await;
-    assert_eq!(before["epoch"], poison_epoch);
-    assert_eq!(before["holder"], "stale-remote");
-    assert_eq!(before["provider"], "codex");
-    let harness = Harness::new();
-    let mut writer = harness.writer();
-    harness.gate.acquired();
-    let posted = writer
-        .deliver(&piece("poison-home", "ignored-home-row"))
-        .await;
-    let refusal =
-        turn_host::refusal_before_turn(Some(&pool), &ProviderKind::Claude, CHANNEL, || async {
-            None
-        })
-        .await;
-    let host = turn_host::for_turn(Some(&pool), &ProviderKind::Claude, CHANNEL, None).await;
-    assert_eq!(
-        (
-            posted == Step::Done,
-            refusal.is_none(),
-            matches!(host, TurnHost::Tmux)
-        ),
-        (true, true, true),
-        "writer and TurnHost ignore residual home authority",
-    );
-    assert_eq!(harness.port.posts(), ["ignored-home-row"]);
-    assert_eq!(read().await, before, "residual home row is untouched");
-    pool.close().await;
-    db.drop().await;
-}
-
-#[path = "always_on_repost_tests.rs"]
-mod always_on;

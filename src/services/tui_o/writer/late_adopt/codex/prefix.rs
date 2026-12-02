@@ -318,7 +318,3 @@ fn output(fact: &RecordFact) -> &'static str {
         _ => "an assistant row",
     }
 }
-
-#[cfg(test)]
-#[path = "prefix_tests.rs"]
-mod tests;

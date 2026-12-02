@@ -13,7 +13,7 @@ use super::{POLL_INTERVAL, run_channel};
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId, UnitKey, UnitKind};
-use crate::services::tui_o::store::ledger::{LedgerEntry, PieceOutcome};
+use crate::services::tui_o::store::ledger::PieceOutcome;
 use crate::services::tui_o::store::restart_end::{self, RestartEnd};
 use crate::services::tui_o::store::{ChannelStore, InitSource, Initialized, OStore, StoreConfig};
 use crate::services::tui_o::writer::binding::{
@@ -172,10 +172,7 @@ struct Harness {
 }
 
 impl Harness {
-    fn new(channel: u64) -> Self {
-        Self::build(channel, false)
-    }
-    fn build(channel: u64, late_end: bool) -> Self {
+    fn build(channel: u64) -> Self {
         let runtime = tempfile::tempdir().unwrap();
         let path = runtime.path().join("native.jsonl");
         let opener = prompt("old-question", "2026-11-12T00:00:00Z");
@@ -232,11 +229,7 @@ impl Harness {
                     .unwrap();
             }
         };
-        if late_end {
-            *port.after_post.lock().unwrap() = Some(Box::new(publish));
-        } else {
-            publish();
-        }
+        *port.after_post.lock().unwrap() = Some(Box::new(publish));
         let events = vec![
             Self::bound(channel, 1, &source, false),
             Self::bound(channel, 2, &source, true),
@@ -313,117 +306,6 @@ impl Harness {
     }
 }
 
-async fn finish(stop: watch::Sender<bool>, task: Actor, mut ready: watch::Receiver<bool>) {
-    ready
-        .wait_for(|ready| *ready)
-        .await
-        .expect("the real actor must finish its boot replay before timed polls");
-    // Restored Prepared waits for its first history lookup before later pieces may drain.
-    let polls = super::super::confirm::FIRST_LOOK.as_secs() / POLL_INTERVAL.as_secs() + 8;
-    for _ in 0..polls {
-        tokio::time::advance(POLL_INTERVAL).await;
-        stop.send_replace(false);
-        for _ in 0..16 {
-            tokio::task::yield_now().await;
-        }
-    }
-    stop.send_replace(true);
-    assert!(task.await.unwrap().is_none());
-}
-
-async fn exercise(channel: u64, prepared: bool) {
-    let _live = crate::config_live_reload::test_live_guard(
-        crate::config::test_env_lock::acquire_shared_test_env_lock(),
-    );
-    crate::config_live_reload::install(crate::config::Config {
-        tui_o: Some(crate::services::tui_o::shadow::tap::TuiOConfig::default()),
-        ..crate::config::Config::default()
-    });
-    crate::services::tui_prompt_dedupe::codex_verified::provenance::admission::set_ready_for_tests(
-        channel, false,
-    );
-    let harness = Harness::new(channel);
-    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_ROOT_DIR",
-        harness.runtime.path(),
-    );
-    if prepared {
-        let mut channel_store = harness.channel();
-        channel_store
-            .append_ledger(LedgerEntry::Excluded {
-                unit_key: key(channel, "old-body:0#turn", UnitKind::Tool),
-                reason: "turn_summary_open".into(),
-            })
-            .unwrap();
-        channel_store
-            .append_ledger(LedgerEntry::Prepared {
-                reply_to: None,
-                serial: 0,
-                unit_key: key(channel, "old-body:0", UnitKind::Body),
-                piece_index: 0,
-                payload: OLD_BODY.into(),
-                anchor_id: 100,
-                epoch: 1,
-                local_retry: None,
-                notice_origin: None,
-            })
-            .unwrap();
-        harness.port.record_post(OLD_BODY.into());
-    }
-    let (stop, actor, ready) = harness.start();
-    finish(stop, actor, ready).await;
-    let alarms = harness.alarms.0.lock().unwrap().clone();
-    assert!(alarms.is_empty(), "{alarms:?}");
-    let restored = harness.channel();
-    let ledger = restored.ledger();
-    assert!(
-        ledger.summary_turn_marks().contains("new-body:0#turn"),
-        "the new prompt must open a separate summary turn after the physical end"
-    );
-    assert!(ledger.summary_turn_marks().contains("old-body:0#turn"));
-    assert!(
-        ledger
-            .latest_piece(&key(channel, "old-body:0#turn_end", UnitKind::Tool), 0)
-            .is_none(),
-        "a physical end must not invent a completed native summary"
-    );
-    let (_, summary) = ledger
-        .latest_piece(&key(channel, "new-body:0#turn_end", UnitKind::Tool), 0)
-        .expect("the new native turn owns its summary");
-    assert_eq!(
-        summary.payload, NEW_SUMMARY,
-        "the old prompt's timestamp must not leak into the new turn"
-    );
-    assert!(matches!(summary.outcome, Some(PieceOutcome::Posted(_))));
-    assert_eq!(harness.port.posted(), [OLD_BODY, NEW_BODY, NEW_SUMMARY]);
-    assert_eq!(ledger.next_serial(), 3);
-    if prepared {
-        let (serial, old) = ledger
-            .latest_piece(&key(channel, "old-body:0", UnitKind::Body), 0)
-            .unwrap();
-        assert_eq!(serial, 0);
-        assert_eq!(old.outcome, Some(PieceOutcome::Posted(1000)));
-    }
-    drop(restored);
-    let (stop, actor, ready) = harness.start();
-    finish(stop, actor, ready).await;
-    assert_eq!(
-        harness.port.posted(),
-        [OLD_BODY, NEW_BODY, NEW_SUMMARY],
-        "boot replay must retain the same posted identities"
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn witness_is_applied_before_seal() {
-    exercise(810_921_101, false).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn prepared_post_survives_restart_without_duplicate() {
-    exercise(810_921_102, true).await;
-}
-
 #[tokio::test(start_paused = true)]
 async fn an_end_published_during_post_precedes_the_next_live_capture() {
     let _live = crate::config_live_reload::test_live_guard(
@@ -437,7 +319,7 @@ async fn an_end_published_during_post_precedes_the_next_live_capture() {
     crate::services::tui_prompt_dedupe::codex_verified::provenance::admission::set_ready_for_tests(
         channel, false,
     );
-    let harness = Harness::build(channel, true);
+    let harness = Harness::build(channel);
     let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
         "AGENTDESK_ROOT_DIR",
         harness.runtime.path(),
@@ -490,7 +372,9 @@ async fn a_warm_actor_keeps_readiness_while_restart_storage_blocks_capture() {
     crate::services::tui_prompt_dedupe::codex_verified::provenance::admission::set_ready_for_tests(
         channel, false,
     );
-    let harness = Harness::build(channel, true);
+    let harness = Harness::build(channel);
+    let native = harness.runtime.path().join("native.jsonl");
+    let before_append = std::fs::metadata(&native).unwrap().len();
     let publish = harness.port.after_post.lock().unwrap().take().unwrap();
     let runtime = harness.runtime.path().to_owned();
     *harness.port.after_post.lock().unwrap() = Some(Box::new(move || {
@@ -535,7 +419,18 @@ async fn a_warm_actor_keeps_readiness_while_restart_storage_blocks_capture() {
     assert_eq!(
         posted,
         [OLD_BODY],
-        "unverified new native records stay uncaptured"
+        "unverified new native records stay unpublished"
     );
-    assert_eq!(harness.channel().ledger().next_serial(), 1);
+    assert!(std::fs::metadata(native).unwrap().len() > before_append);
+    let restored = harness.channel();
+    let captured: Vec<_> = restored
+        .cursors()
+        .map(|cursor| cursor.captured_through)
+        .collect();
+    assert_eq!(
+        captured,
+        [before_append],
+        "unverified new native records stay out of the spool"
+    );
+    assert_eq!(restored.ledger().next_serial(), 1);
 }

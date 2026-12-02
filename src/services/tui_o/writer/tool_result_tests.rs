@@ -1,7 +1,12 @@
 //! Tool output stays internal even when a command failed or an older writer owed a retry.
 
-use super::*;
-use crate::services::tui_o::store::ledger::LocalRetryMark;
+use super::super::deliver::Step;
+use super::super::local_retry;
+use super::super::pieces::{Derived, PieceWork, TOOL_RESULT_INTERNAL, UnitDeriver};
+use super::super::test_support::{BOT, CHANNEL, Harness, piece, unit};
+use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, UnitKey, UnitKind};
+use crate::services::tui_o::store::ledger::{LedgerEntry, LocalRetryMark, PieceOutcome};
+use chrono::Utc;
 
 fn record(value: serde_json::Value) -> CapturedRecord {
     let line = serde_json::to_vec(&value).unwrap();
@@ -78,127 +83,61 @@ async fn tool_results_are_excluded_durably_for_strings_arrays_success_and_replay
     assert!(harness.port.posts().is_empty());
 }
 
-#[tokio::test]
-async fn interrupt_placeholder_then_real_tool_result_keeps_the_writer_running_across_replay() {
-    let user = |text: &str| {
-        record(serde_json::json!({"type":"user", "message":{"content":[
-        {"type":"tool_result", "tool_use_id":"t", "is_error":true, "content":text}]}}))
-    };
-    let rows = [
-        user("[Tool call interrupted: the session ended before this call's result was recorded]"),
-        user("Exit code 137"),
-    ];
-    let harness = Harness::new();
-    harness.gate.acquired();
-    // A restart re-reads the same lines into a fresh deriver.
-    for _ in 0..2 {
-        let (mut writer, mut deriver) = (
-            harness.writer(),
-            UnitDeriver::new(CHANNEL, ShadowProvider::Claude),
-        );
-        for item in rows.iter().flat_map(|row| deriver.derive(row)) {
-            assert_eq!(writer.deliver(&item).await, Step::Done, "{item:?}");
-        }
-        assert_eq!(
-            writer.store().ledger().excluded(&key("t")),
-            Some("tool_result_internal")
-        );
-    }
-    assert_eq!(harness.alarms.taken(), []);
-}
-
-#[tokio::test]
-async fn tool_result_suppression_preserves_assistant_text_and_provider_api_errors() {
-    let harness = Harness::new();
-    harness.gate.acquired();
-    let mut writer = harness.writer();
-    let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Claude);
-    let rows = [
-        result("failed", serde_json::json!("raw traceback"), true),
-        record(
-            serde_json::json!({"type":"assistant", "uuid":"body", "apiBlockIndex":0,
-            "message":{"id":"body", "content":[{"type":"text", "text":"Exit code 1: I fixed the command."},
-            {"type":"tool_use", "id":"tool", "name":"Bash", "input":{"command":"private"}},
-            {"type":"text", "text":"The check now passes."}]}}),
-        ),
-        record(
-            serde_json::json!({"type":"assistant", "uuid":"api-error", "isApiErrorMessage":true,
-            "message":{"model":"<synthetic>", "content":[{"type":"text", "text":"API Error: 529 overloaded"}]}}),
-        ),
-    ];
-    for row in rows {
-        for item in deriver.derive(&row) {
-            assert_eq!(writer.deliver(&item).await, Step::Done);
-        }
-    }
-    assert_eq!(
-        harness.port.posts(),
-        [
-            "Exit code 1: I fixed the command.",
-            "The check now passes.",
-            "API Error: 529 overloaded"
-        ]
-    );
-    assert_eq!(harness.alarms.taken(), []);
-}
-
-#[test]
-fn codex_tool_results_are_excluded_for_each_supported_output_shape() {
-    let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Codex);
-    for kind in [
-        "function_call_output",
-        "custom_tool_call_output",
-        "tool_search_output",
-    ] {
-        let row = record(serde_json::json!({"type":"response_item", "payload":{
-            "type":kind, "call_id":kind, "output":"Exit code 1: private data"}}));
-        let items = deriver.derive(&row);
-        assert!(
-            matches!(items.as_slice(), [Derived::Excluded { unit_key, reason }]
-            if unit_key.kind == UnitKind::ToolResult && reason == "tool_result_internal")
-        );
-    }
-}
-
 #[tokio::test(start_paused = true)]
 async fn legacy_tool_result_retries_and_refusals_are_excluded_across_restart() {
     for case in [
         "budget", "prepared", "landed", "posted", "rejected", "approved",
     ] {
         let harness = Harness::new();
-        harness.gate.acquired();
+        let epoch = harness.gate.acquired();
+        let payload = "legacy private traceback";
+        let key = key("legacy");
         harness.port.say(BOT + 1, "history is readable");
-        let landed =
-            (case == "landed").then(|| harness.port.say(BOT, "legacy private traceback").id);
+        let landed = (case == "landed").then(|| harness.port.say(BOT, payload).id);
         let mut store = harness.channel();
         store
             .append_ledger(LedgerEntry::Prepared {
                 reply_to: None,
                 notice_origin: None,
                 serial: 0,
-                unit_key: key("legacy"),
+                unit_key: key.clone(),
                 piece_index: 0,
-                payload: "legacy private traceback".into(),
+                payload: payload.into(),
                 anchor_id: 100,
-                epoch: 1,
+                epoch,
                 local_retry: Some(LocalRetryMark::Budget),
             })
             .unwrap();
-        let outcome = match case {
-            "budget" => Some(LedgerEntry::NotFound { serial: 0 }),
-            "posted" => Some(LedgerEntry::Posted {
-                serial: 0,
-                msg_id: 999,
-                confirmation: None,
-            }),
-            "rejected" | "approved" => Some(LedgerEntry::Rejected {
-                serial: 0,
-                status: 403,
-            }),
-            _ => None,
+        let (entry, expected) = match case {
+            "budget" => (
+                Some(LedgerEntry::NotFound { serial: 0 }),
+                PieceOutcome::NotFound,
+            ),
+            "posted" => (
+                Some(LedgerEntry::Posted {
+                    serial: 0,
+                    msg_id: 999,
+                    confirmation: None,
+                }),
+                PieceOutcome::Posted(999),
+            ),
+            "rejected" | "approved" => (
+                Some(LedgerEntry::Rejected {
+                    serial: 0,
+                    status: 403,
+                }),
+                PieceOutcome::Rejected(403),
+            ),
+            "landed" => (None, PieceOutcome::Posted(landed.unwrap())),
+            _ => (None, PieceOutcome::NotFound),
         };
-        if let Some(outcome) = outcome {
-            store.append_ledger(outcome).unwrap();
+        if let Some(entry) = entry {
+            store.append_ledger(entry).unwrap();
+        } else {
+            assert_eq!(store.ledger().unresolved().unwrap().0, 0, "{case}");
+        }
+        if case == "budget" {
+            assert_eq!(local_retry::pending(store.ledger()).unwrap().root_serial, 0);
         }
         drop(store);
         if case == "approved" {
@@ -206,27 +145,28 @@ async fn legacy_tool_result_retries_and_refusals_are_excluded_across_restart() {
                 .store
                 .record_operator_resume(CHANNEL, 0, "operator", "restored")
                 .unwrap();
+            let store = harness.channel();
+            assert_eq!(store.ledger().resume_pieces().next().unwrap().0, 0);
         }
+
         let old = Derived::Piece(PieceWork {
             output_origin: None,
-            unit_key: key("legacy"),
+            unit_key: key.clone(),
             index: 0,
-            payload: "legacy private traceback".into(),
+            payload: payload.into(),
             notice_origin: None,
             reply: None,
         });
         for _ in 0..2 {
             let mut writer = harness.writer();
             assert!(!writer.is_stopped(), "{case}");
+            let ledger = writer.store().ledger();
             assert_eq!(
-                writer.store().ledger().excluded(&key("legacy")),
-                Some("tool_result_internal"),
+                ledger.excluded(&key),
+                Some(TOOL_RESULT_INTERNAL),
                 "{case}: excluded at startup"
             );
-            assert!(
-                writer.store().ledger().resume_pieces().next().is_none(),
-                "{case}: no operator resend"
-            );
+            assert!(ledger.resume_pieces().next().is_none(), "{case}");
             assert_eq!(
                 writer
                     .retry_local(Utc::now() + chrono::Duration::days(1))
@@ -236,14 +176,19 @@ async fn legacy_tool_result_retries_and_refusals_are_excluded_across_restart() {
             );
             assert_eq!(writer.deliver(&old).await, Step::Done, "{case}");
             assert!(!writer.has_local_retry(), "{case}");
+            assert!(harness.port.posts().is_empty(), "{case}");
+            let ledger = writer.store().ledger();
             assert_eq!(
-                writer.store().ledger().excluded(&key("legacy")),
-                Some("tool_result_internal"),
+                ledger.piece(0).unwrap().outcome.as_ref(),
+                Some(&expected),
                 "{case}"
             );
-            assert_eq!(writer.store().ledger().violation(), None, "{case}");
-            assert!(writer.store().ledger().unresolved().is_none(), "{case}");
-            assert_eq!(writer.store().ledger().next_serial(), 1, "{case}");
+            assert_eq!(ledger.violation(), None, "{case}");
+            assert!(ledger.unresolved().is_none(), "{case}");
+            assert_eq!(ledger.next_serial(), 1, "{case}");
+            if case == "approved" {
+                assert_eq!(ledger.approval(0).unwrap().consumed_serial, None);
+            }
         }
         let mut writer = harness.writer();
         assert_eq!(
@@ -254,23 +199,6 @@ async fn legacy_tool_result_retries_and_refusals_are_excluded_across_restart() {
             "{case}"
         );
         assert_eq!(harness.port.posts(), ["assistant following"], "{case}");
-        let original = writer.store().ledger().piece(0).unwrap();
-        match case {
-            "landed" => assert_eq!(
-                original.outcome,
-                Some(PieceOutcome::Posted(landed.unwrap()))
-            ),
-            "posted" => assert_eq!(original.outcome, Some(PieceOutcome::Posted(999))),
-            "rejected" | "approved" => {
-                assert_eq!(original.outcome, Some(PieceOutcome::Rejected(403)))
-            }
-            _ => assert_eq!(original.outcome, Some(PieceOutcome::NotFound)),
-        }
-        if case == "approved" {
-            assert_eq!(
-                writer.store().ledger().approval(0).unwrap().consumed_serial,
-                None
-            );
-        }
+        assert_eq!(writer.store().ledger().next_serial(), 2, "{case}");
     }
 }

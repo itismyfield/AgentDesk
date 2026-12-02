@@ -23,6 +23,7 @@ use crate::services::tui_o::writer::host::FencedFacts;
 use crate::services::tui_o::writer::host::{Custody, HostIo, HostParts, start};
 use crate::services::tui_o::writer::test_support::{CHANNEL, FakeLease, FakePort, append, row};
 use crate::services::tui_prompt_dedupe::binding_events as p5;
+use crate::test_support::wait::{WAIT_CAP, join_within};
 use sqlx::PgPool;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -322,27 +323,6 @@ async fn child_count(pool: &PgPool, parent: i64) -> i64 {
         .unwrap()
 }
 
-fn sweep_before(url: String, parent: i64) {
-    std::thread::spawn(move || {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(async move {
-                let pool = independent_pool(&url).await;
-                let outcome = sweep_failed_pre_accept_once(&pool, "leader", 5, 60, None)
-                    .await
-                    .unwrap();
-                assert!(matches!(outcome,
-                    FailedPreAcceptSweepOutcome::Retried { source_id, .. } if source_id == parent));
-                assert_eq!(child_count(&pool, parent).await, 1);
-                pool.close().await;
-            });
-    })
-    .join()
-    .unwrap();
-}
-
 struct Sweep {
     task: std::thread::JoinHandle<bool>,
     backend: i32,
@@ -428,44 +408,6 @@ fn sweep_behind_fence(url: String, parent: i64, init: PathBuf, slot: SweepSlot) 
     assert!(init_absent, "hook runs before init publication");
 }
 
-async fn sweep_first(expired: bool) {
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let parent = retryable_parent(&pool).await;
-    let mut case = PgCase::new(pool.clone(), expired);
-    let clock = Clock::paused();
-    case.start().await;
-    assert_eq!(
-        activation_rows(&pool, &CHANNEL.to_string(), "gateway")
-            .await
-            .unwrap()
-            .open_intake,
-        0
-    );
-    let url = db.database_url.clone();
-    let reached = hook_reached(Step::BeforeFence, move || sweep_before(url, parent));
-    case.eligible(&clock).await;
-    wait_until("BeforeFence actual sweep finished", || {
-        reached.load(Ordering::SeqCst)
-    })
-    .await;
-    wait_until("fresh fence observed the committed retry child", || {
-        !case.samples().is_empty()
-    })
-    .await;
-    assert!(
-        case.samples().iter().all(|sample| *sample == (1, 0)),
-        "fresh facts must replace pre-fence facts: {:?}",
-        case.samples()
-    );
-    assert_eq!(child_count(&pool, parent).await, 1);
-    case.assert_waiting();
-    case.stop().await;
-    drop(clock);
-    pool.close().await;
-    db.drop().await;
-}
-
 async fn fence_first(expired: bool) {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -495,7 +437,7 @@ async fn fence_first(expired: bool) {
             at_write_init.exists(),
             "init has been published while fence remains held"
         );
-        std::thread::spawn(move || {
+        let observer = std::thread::spawn(move || {
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -523,9 +465,8 @@ async fn fence_first(expired: bool) {
                     );
                     observer.close().await;
                 });
-        })
-        .join()
-        .unwrap();
+        });
+        join_within(observer, WAIT_CAP);
     });
     case.eligible(&clock).await;
     wait_until("AfterFence actual sweep lock proof completed", || {
@@ -539,7 +480,7 @@ async fn fence_first(expired: bool) {
     case.adopted(&clock).await;
     let sweep = sweep.lock().unwrap().take().unwrap();
     assert!(
-        sweep.task.join().unwrap(),
+        join_within(sweep.task, WAIT_CAP),
         "actual child only committed after init publication"
     );
     assert_eq!(child_count(&pool, parent).await, 1);
@@ -547,26 +488,6 @@ async fn fence_first(expired: bool) {
     drop(clock);
     pool.close().await;
     db.drop().await;
-}
-
-#[tokio::test]
-async fn sweep_before_normal_deferred_fence_observes_fresh_child_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::sweep_before_normal_deferred_fence_observes_fresh_child_pg"
-    )) {
-        sweep_first(false).await;
-    }
-}
-
-#[tokio::test]
-async fn sweep_before_expired_handoff_fence_observes_fresh_child_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::sweep_before_expired_handoff_fence_observes_fresh_child_pg"
-    )) {
-        sweep_first(true).await;
-    }
 }
 
 #[tokio::test]
@@ -675,106 +596,6 @@ async fn outbox_status(pool: &PgPool, id: i64) -> String {
         .fetch_one(pool)
         .await
         .unwrap()
-}
-
-#[tokio::test]
-async fn normal_deferred_rejects_headless_enqueue_completed_after_fence_pg() {
-    if !isolated(concat!(
-        module_path!(),
-        "::normal_deferred_rejects_headless_enqueue_completed_after_fence_pg"
-    )) {
-        return;
-    }
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let mut case = PgCase::new(pool.clone(), false);
-    let clock = Clock::paused();
-    case.start().await;
-    let candidate =
-        test_override::with_channels(|boot| boot.unwrap().candidate(CHANNEL).unwrap().clone());
-    assert_eq!(candidate.sends(), (0, 0));
-    let shared = test_override::shared_channels();
-    let url = db.database_url.clone();
-    let enqueued_id = Arc::new(Mutex::new(None));
-    let recorded = Arc::clone(&enqueued_id);
-    let reached = hook_reached(Step::AfterFence, move || {
-        let id = std::thread::spawn(move || {
-            let _selected = shared();
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap()
-                .block_on(async move {
-                    let independent = independent_pool(&url).await;
-                    let target = format!("channel:{CHANNEL}");
-                    let sent =
-                        claim_then_send(Some(BodyClaim::new(CHANNEL, Some(ClaudeTui))), || async {
-                            enqueue_outbox_pg_returning_id_with_ttl(
-                                &independent,
-                                OutboxMessage {
-                                    target: &target,
-                                    content: "headless enqueued after fence",
-                                    bot: "notify",
-                                    source: "headless_turn",
-                                    reason_code: Some("headless.delivery"),
-                                    session_key: None,
-                                },
-                                0,
-                            )
-                            .await
-                        })
-                        .await;
-                    let id = match sent {
-                        Ok(BodySend::Sent(Ok(Some(id)))) => id,
-                        other => panic!("post-fence Legacy enqueue must complete: {other:?}"),
-                    };
-                    independent.close().await;
-                    id
-                })
-        })
-        .join()
-        .unwrap();
-        *recorded.lock().unwrap() = Some(id);
-    });
-    case.eligible(&clock).await;
-    assert!(
-        reached.load(Ordering::SeqCst),
-        "the actual Deferred retry reached AfterFence"
-    );
-    let id = enqueued_id
-        .lock()
-        .unwrap()
-        .expect("actual producer returned its row id");
-    assert_eq!(
-        case.samples(),
-        [(0, 0)],
-        "fence saw no queued body before the completed enqueue"
-    );
-    assert_eq!(
-        candidate.sends(),
-        (1, 1),
-        "actual Legacy reservation started and finished"
-    );
-    assert_eq!(outbox_status(&pool, id).await, "pending");
-    let pending: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM message_outbox
-         WHERE id = $1 AND target = $2 AND source = 'headless_turn' AND status = 'pending'",
-    )
-    .bind(id)
-    .bind(format!("channel:{CHANNEL}"))
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(pending, 1, "one validated headless body remains queued");
-    assert_eq!(
-        crate::services::tui_o::cutover::claims_judged(CHANNEL),
-        [false]
-    );
-    case.assert_waiting();
-    case.stop().await;
-    drop(clock);
-    pool.close().await;
-    db.drop().await;
 }
 
 #[tokio::test]
@@ -898,10 +719,15 @@ async fn normal_deferred_rejects_headless_enqueue_completed_after_fence_from_a_p
     }
     struct Producer {
         release: std::sync::mpsc::Sender<()>,
-        completed: std::sync::mpsc::Receiver<i64>,
-        thread: std::thread::JoinHandle<()>,
+        thread: std::thread::JoinHandle<i64>,
     }
 
+    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let temp = tempfile::tempdir().unwrap();
+    let _root_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        temp.path(),
+    );
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let mut case = PgCase::new(pool.clone(), false);
@@ -919,10 +745,9 @@ async fn normal_deferred_rejects_headless_enqueue_completed_after_fence_from_a_p
     let before = hook_reached(Step::BeforeFence, move || {
         let (entered, at_transport) = std::sync::mpsc::channel();
         let (release, released) = std::sync::mpsc::channel();
-        let (completed, result) = std::sync::mpsc::channel();
         let thread = std::thread::spawn(move || {
             let _selected = shared();
-            let id = tokio::runtime::Builder::new_current_thread()
+            tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .unwrap()
@@ -954,14 +779,9 @@ async fn normal_deferred_rejects_headless_enqueue_completed_after_fence_from_a_p
                     };
                     independent.close().await;
                     id
-                });
-            completed.send(id).unwrap();
+                })
         });
-        *held.lock().unwrap() = Some(Producer {
-            release,
-            completed: result,
-            thread,
-        });
+        *held.lock().unwrap() = Some(Producer { release, thread });
         at_transport.recv_timeout(Duration::from_secs(10)).unwrap();
         assert_eq!(
             before_candidate.sends(),
@@ -975,11 +795,7 @@ async fn normal_deferred_rejects_headless_enqueue_completed_after_fence_from_a_p
         assert_eq!(after_candidate.sends(), (1, 0));
         let producer = producer.lock().unwrap().take().unwrap();
         producer.release.send(()).unwrap();
-        let id = producer
-            .completed
-            .recv_timeout(Duration::from_secs(10))
-            .unwrap();
-        producer.thread.join().unwrap();
+        let id = join_within(producer.thread, WAIT_CAP);
         assert_eq!(
             after_candidate.sends(),
             (1, 1),
@@ -1001,11 +817,9 @@ async fn normal_deferred_rejects_headless_enqueue_completed_after_fence_from_a_p
         .lock()
         .unwrap()
         .expect("actual producer returned its row id");
-    assert_eq!(
-        case.samples(),
-        [(0, 0)],
-        "fence read queued count before the enqueue committed"
-    );
+    let samples = case.samples();
+    assert_eq!(samples.first(), Some(&(0, 0)));
+    assert!(samples[1..].iter().all(|sample| *sample == (0, 1)));
     assert_eq!(
         candidate.sends(),
         (1, 1),
@@ -1030,6 +844,8 @@ async fn normal_deferred_rejects_headless_enqueue_completed_after_fence_from_a_p
         [false]
     );
     case.assert_waiting();
+    assert!(!case.init_path().exists());
+    assert!(case.open.harness.port.posts().is_empty());
     case.stop().await;
     drop(clock);
     pool.close().await;

@@ -1,7 +1,7 @@
 //! Durable writer obligations prevent an otherwise valid fresh source selection.
 
 use super::*;
-use crate::services::tui_o::store::ledger::LocalRetryMark;
+use crate::services::tui_o::store::ledger::{LedgerEntry, LocalRetryMark};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Obligation {
@@ -108,6 +108,10 @@ async fn durable_retry_approval_and_open_prepared_hold_a_valid_fresh_scope() {
         assert!(could_install);
         let mut writer = harness.writer();
         assert_eq!(
+            writer.store().fresh_selection_nonce_for_test().unwrap(),
+            None
+        );
+        assert_eq!(
             writer.has_local_retry_for_test(),
             obligation == Obligation::LocalRetry
         );
@@ -142,23 +146,30 @@ async fn durable_retry_approval_and_open_prepared_hold_a_valid_fresh_scope() {
         stop.send(true).unwrap();
         assert_eq!(actor.await.unwrap(), None, "{obligation:?}");
         assert!(live, "{obligation:?}: actor must hold rather than stop");
+        let persisted = harness.channel();
         if obligation == Obligation::None {
             assert!(ready);
             assert_eq!(posts, ["fresh current answer", "-# ✅ 완료"]);
             assert_eq!(selection.nonce(), Some(current_context.execution_nonce));
             assert!(selection.contains(&old));
+            assert_eq!(
+                persisted.fresh_selection_nonce_for_test().unwrap(),
+                selection.nonce()
+            );
         } else {
             assert!(!ready, "{obligation:?}: unresolved work cannot resume");
             assert!(posts.is_empty(), "{obligation:?}: {posts:?}");
             assert!(selection.is_empty(), "{obligation:?}: actor refroze work");
             assert_eq!(selection.nonce(), None);
+            assert_eq!(persisted.fresh_selection_nonce_for_test().unwrap(), None);
+            assert!(persisted.cursor(&current).is_none());
             assert_eq!(std::fs::read(&ledger_path).unwrap(), ledger_before);
             assert_eq!(
-                harness.channel().ledger().piece(0).unwrap().payload,
+                persisted.ledger().piece(0).unwrap().payload,
                 "retained payload"
             );
         }
-        assert_eq!(harness.channel().cursor(&old), Some(&old_cursor));
+        assert_eq!(persisted.cursor(&old), Some(&old_cursor));
         assert_eq!(std::fs::read(&old.path).unwrap(), old_bytes);
         assert_eq!(io.stats(), Default::default(), "{obligation:?}");
         dedupe::binding_events::forget_channel_for_tests(CANARY_CHANNEL);

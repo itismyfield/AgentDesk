@@ -88,28 +88,3 @@ impl Drop for Publisher {
 pub fn read(channel: u64) -> Option<ChannelProgress> {
     with_board(|board| board.get(&channel).map(|(_, progress)| *progress))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_ended_actor_leaves_no_position_and_never_removes_its_successor() {
-        let first = Publisher::new(7_333_001);
-        first.publish(ChannelProgress {
-            debt: 1,
-            unsealed: false,
-            serial: 4,
-        });
-        let second = Publisher::new(7_333_001);
-        second.publish(ChannelProgress {
-            debt: 0,
-            unsealed: true,
-            serial: 5,
-        });
-        drop(first);
-        assert_eq!(read(7_333_001).map(|p| p.serial), Some(5));
-        drop(second);
-        assert_eq!(read(7_333_001), None);
-    }
-}

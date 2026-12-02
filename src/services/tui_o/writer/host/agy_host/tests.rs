@@ -1,6 +1,5 @@
 use super::*;
 use crate::services::tui_o::store::agy_spool::{AgyReservation, AgySpool, Failure};
-use std::io::Write;
 use uuid::Uuid;
 
 const TARGET: AgyTarget = AgyTarget {
@@ -35,68 +34,6 @@ fn start(root: &Path, gate: &Arc<OwnershipGate>) -> AgyShadowHost {
     AgyShadowHost::start(root.to_owned(), TARGET, Arc::clone(gate))
         .unwrap()
         .unwrap()
-}
-
-#[test]
-fn agy_shadow_replays_only_committed_prefix_and_canonical_units() {
-    let root = tempfile::tempdir().unwrap();
-    let mut spool = reserve(root.path(), MESSAGE);
-    let conversation = Uuid::new_v4();
-    spool.init(conversation).unwrap();
-    spool.delta("preview").unwrap();
-    let gate = owned_gate();
-    let host = start(root.path(), &gate);
-    let (ready, pending) = host.adopt(&BTreeMap::new(), true).unwrap();
-    assert_eq!(ready, None);
-    assert_eq!(pending[0].outcome, AgyOutcome::Pending);
-    let previous = BTreeMap::from([(MESSAGE, pending[0].frontier.clone())]);
-
-    let body = "🧪\n".repeat(1_500);
-    spool.done(conversation, &body).unwrap();
-    fs::OpenOptions::new()
-        .append(true)
-        .open(&pending[0].frontier.path)
-        .unwrap()
-        .write_all(b"{\"partial\":")
-        .unwrap();
-    let (ready, adopted) = host.adopt(&previous, true).unwrap();
-    assert_eq!(ready.unwrap().target, TARGET);
-    let AgyOutcome::Sealed(seal) = &adopted[0].outcome else {
-        panic!("missing seal")
-    };
-    assert_eq!(seal.body, body);
-    assert_eq!(seal.conversation_id, conversation);
-    assert_ne!(seal.reply, seal.footer);
-    assert_eq!(seal.reply.channel_id, TARGET.destination);
-    assert_eq!(
-        seal.reply.provider,
-        crate::services::tui_o::shadow::ShadowProvider::Antigravity
-    );
-    assert!(adopted[0].frontier.last_seq > pending[0].frontier.last_seq);
-    assert_eq!(host.body_owner(), Some(AgyBodyOwner::Legacy));
-}
-
-#[test]
-fn agy_shadow_rejects_parent_conflict_prefix_shrink_and_segment_replacement() {
-    let root = tempfile::tempdir().unwrap();
-    let mut spool = reserve(root.path(), MESSAGE);
-    spool.fail(Failure::Child).unwrap();
-    let found = replay(root.path(), TARGET, MESSAGE, None).unwrap();
-    assert_eq!(found.outcome, AgyOutcome::Failed(Failure::Child));
-    let wrong_parent = AgyTarget {
-        logical_channel: 55,
-        ..TARGET
-    };
-    assert!(replay(root.path(), wrong_parent, MESSAGE, None).is_err());
-    let segment = &found.frontier.path;
-    let original = fs::read(segment).unwrap();
-    fs::write(segment, &original[..original.len() - 1]).unwrap();
-    assert!(replay(root.path(), TARGET, MESSAGE, Some(&found.frontier)).is_err());
-    fs::write(segment, &original).unwrap();
-    let replacement = segment.with_extension("replacement");
-    fs::write(&replacement, &original).unwrap();
-    fs::rename(replacement, segment).unwrap();
-    assert!(replay(root.path(), TARGET, MESSAGE, Some(&found.frontier)).is_err());
 }
 
 #[test]

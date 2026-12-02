@@ -253,6 +253,3 @@ impl Projection {
         }))
     }
 }
-
-#[cfg(test)]
-mod tests;

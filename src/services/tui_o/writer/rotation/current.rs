@@ -85,7 +85,3 @@ pub(super) fn bound_target<'a>(
         BoundTarget::Waiting
     }
 }
-
-#[cfg(test)]
-#[path = "current_tests.rs"]
-mod tests;

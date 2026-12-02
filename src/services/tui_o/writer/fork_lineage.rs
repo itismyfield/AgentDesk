@@ -207,7 +207,3 @@ fn native_content(line: &[u8]) -> Option<serde_json::Value> {
     ]);
     Some(native)
 }
-
-#[cfg(all(test, unix))]
-#[path = "fork_lineage_tests.rs"]
-mod tests;

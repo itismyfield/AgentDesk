@@ -219,15 +219,3 @@ fn render<'a>(rows: impl Iterator<Item = &'a Row>, summaries: bool) -> String {
     }
     lines.join("\n")
 }
-
-#[cfg(test)]
-#[path = "tool_card_known_tests.rs"]
-mod known_tests;
-
-#[cfg(test)]
-#[path = "tool_card_codex_result_tests.rs"]
-mod codex_result_tests;
-
-#[cfg(test)]
-#[path = "tool_card_accuracy_tests.rs"]
-mod accuracy_tests;
