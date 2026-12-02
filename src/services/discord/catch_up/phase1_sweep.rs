@@ -495,7 +495,11 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
     let scan_wall_time = context.scan_wall_time;
     let scan_instant = context.scan_instant;
     let current_bot_user_id = context.current_bot_user_id;
-    let max_age = context.max_age;
+    // A retry phase 2 armed judges age by phase 2's window.
+    let max_age = match retry_state.is_some_and(|state| state.phase2_window) {
+        true => std::time::Duration::from_secs(600),
+        false => context.max_age,
+    };
     // Newest id this oldest-first scan durably settled; the first message it
     // leaves open (un-evidenced duplicate, cap, defer) seals it for the scan.
     let mut frontier = SettledFrontier::default();

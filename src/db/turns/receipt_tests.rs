@@ -107,7 +107,9 @@ async fn concurrent_terminals_keep_one_outcome_with_its_own_instant_pg() {
         });
         left.await.unwrap().unwrap();
         right.await.unwrap().unwrap();
-        let (ids, outcome, at) = stored(&pool, "turns", &turn).await;
+        let (mut ids, outcome, at) = stored(&pool, "turns", &turn).await;
+        // A completion after the failure is marked as a same-id success.
+        ids.retain(|origin| !origin.ends_with("#completed"));
         assert_eq!(ids, origins(&["G-left", "G-right"]), "round {round}");
         let pair = (outcome.as_deref(), at);
         assert!(

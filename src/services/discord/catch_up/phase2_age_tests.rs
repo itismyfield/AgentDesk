@@ -416,6 +416,7 @@ async fn t19b_phase1_capacity_publishes_inherited_state_before_phase2_fetch() {
         fetch_failures: 2,
         deferred_rearms: 3,
         armed_at: instant - Duration::from_secs(120),
+        phase2_window: false,
     };
     fx.shared
         .catch_up_retry_pending
@@ -458,12 +459,14 @@ async fn assert_consumed_and_published_prior(early_consumed: bool) {
         fetch_failures: 4,
         deferred_rearms: 2,
         armed_at: if early_consumed { early } else { late },
+        phase2_window: false,
     };
     let published = CatchUpRetryState {
         checkpoint: a.get(),
         fetch_failures: 1,
         deferred_rearms: 5,
         armed_at: if early_consumed { late } else { early },
+        phase2_window: false,
     };
     fx.shared
         .catch_up_retry_pending
@@ -490,6 +493,7 @@ async fn assert_consumed_and_published_prior(early_consumed: bool) {
             fetch_failures: 4,
             deferred_rearms: 6,
             armed_at: early,
+            phase2_window: false,
         }),
         "min checkpoint/origin and max separate budgets"
     );
@@ -542,12 +546,14 @@ async fn assert_consumed_lower_checkpoint_progress(open_barrier: bool) {
         fetch_failures: 4,
         deferred_rearms: 2,
         armed_at: instant - Duration::from_secs(40),
+        phase2_window: false,
     };
     let published = CatchUpRetryState {
         checkpoint: b.get(),
         fetch_failures: 1,
         deferred_rearms: 5,
         armed_at: instant - Duration::from_secs(100),
+        phase2_window: false,
     };
     fx.shared
         .catch_up_retry_pending
@@ -654,6 +660,7 @@ async fn assert_consumed_lower_checkpoint_progress(open_barrier: bool) {
             fetch_failures: 4,
             deferred_rearms: 5,
             armed_at: published.armed_at,
+            phase2_window: false,
         }
     );
     if open_barrier {

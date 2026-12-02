@@ -264,7 +264,10 @@ pub async fn record_turn_receipt(pool: &PgPool, receipt: &TurnReceipt<'_>) -> Re
          ON CONFLICT(turn_id) DO UPDATE SET
             consumed_origin_ids = ARRAY(
                 SELECT DISTINCT origin
-                FROM unnest(turns.consumed_origin_ids || EXCLUDED.consumed_origin_ids) AS origin
+                FROM unnest(turns.consumed_origin_ids || EXCLUDED.consumed_origin_ids
+                    || CASE WHEN EXCLUDED.terminal_outcome = 'completed'
+                             AND turns.terminal_outcome <> 'completed'
+                        THEN ARRAY[turns.turn_id || '#completed'] ELSE '{}' END) AS origin
                 ORDER BY origin
             ),
             terminal_outcome = COALESCE(turns.terminal_outcome, EXCLUDED.terminal_outcome),
@@ -379,12 +382,15 @@ pub async fn turn_completed(pool: &PgPool, turn_id: &str) -> Result<bool> {
 }
 
 /// The ids among `turn_ids` that a completed receipt ran, as its own turn or merged into another
-/// (named among its origins), including archived receipts.
+/// (named among its origins), including archived receipts. The row keeps its first terminal, so
+/// a same-id retry that completed after it is marked by a `<turn_id>#completed` origin.
 pub async fn completed_turn_ids(pool: &PgPool, turn_ids: &[&str]) -> Result<Vec<String>> {
     sqlx::query_scalar(
-        "SELECT turn_id FROM turns WHERE turn_id = ANY($1) AND terminal_outcome = 'completed'
+        "SELECT turn_id FROM turns WHERE turn_id = ANY($1) AND (terminal_outcome = 'completed'
+                OR turn_id || '#completed' = ANY(consumed_origin_ids))
          UNION
-         SELECT turn_id FROM turns_archive WHERE turn_id = ANY($1) AND terminal_outcome = 'completed'
+         SELECT turn_id FROM turns_archive WHERE turn_id = ANY($1) AND (terminal_outcome = 'completed'
+                OR turn_id || '#completed' = ANY(consumed_origin_ids))
          UNION
          SELECT o FROM turns, unnest(consumed_origin_ids) o
           WHERE consumed_origin_ids && $1::TEXT[] AND terminal_outcome = 'completed' AND o = ANY($1)

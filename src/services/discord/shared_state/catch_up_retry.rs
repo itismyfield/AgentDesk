@@ -27,6 +27,8 @@ pub struct CatchUpRetryState {
     // A value beyond the retry limit retains the exhausted arm for periodic sweeps.
     pub deferred_rearms: u8,
     pub armed_at: Instant,
+    /// Armed by phase 2 for inputs it saw: a retry judges their age by phase 2's 600s window.
+    pub phase2_window: bool,
 }
 
 impl CatchUpRetryState {
@@ -44,6 +46,7 @@ impl CatchUpRetryState {
             fetch_failures: 0,
             deferred_rearms: 0,
             armed_at,
+            phase2_window: false,
         }
     }
 
@@ -54,6 +57,7 @@ impl CatchUpRetryState {
             fetch_failures,
             deferred_rearms: self.deferred_rearms,
             armed_at: self.armed_at,
+            phase2_window: self.phase2_window,
         })
     }
 
@@ -66,6 +70,7 @@ impl CatchUpRetryState {
             deferred_rearms,
             // Preserve the original arm-time age window across retries.
             armed_at: self.armed_at,
+            phase2_window: self.phase2_window,
         })
     }
 }

@@ -193,6 +193,7 @@ pub(super) fn merge_catch_up_retry_state(
         fetch_failures: existing.fetch_failures.max(retry_state.fetch_failures),
         deferred_rearms: existing.deferred_rearms.max(retry_state.deferred_rearms),
         armed_at: existing.armed_at.min(retry_state.armed_at),
+        phase2_window: existing.phase2_window || retry_state.phase2_window,
     }
 }
 

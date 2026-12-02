@@ -13,6 +13,7 @@ async fn shared_completion_prevents_requeue(phase2: bool) {
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(8_518_041);
     let (checkpoint, pending, completed, merged) = (id(1, 120), id(2, 60), id(3, 30), id(4, 25));
+    let (retried, kept) = (id(6, 28), id(7, 27));
     {
         let primary_root = tempfile::tempdir().unwrap();
         let _primary_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
@@ -21,30 +22,65 @@ async fn shared_completion_prevents_requeue(phase2: bool) {
         );
         let primary = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         let primary_pool = primary.pg_pool.as_ref().unwrap();
-        // The preferred node ran `merged` inside `completed`'s execution (P1-3).
-        let mut state = crate::services::discord::inflight::InflightTurnState::new(
-            provider.clone(),
-            channel.get(),
-            None,
-            HUMAN_ID,
-            completed.get(),
-            0,
-            "request".into(),
-            None,
-            None,
-            None,
-            None,
-            0,
-        );
-        state.source_message_ids = vec![completed.get(), merged.get()];
+        let row = |message: MessageId| {
+            crate::services::discord::inflight::InflightTurnState::new(
+                provider.clone(),
+                channel.get(),
+                None,
+                HUMAN_ID,
+                message.get(),
+                0,
+                "request".into(),
+                None,
+                None,
+                None,
+                None,
+                0,
+            )
+        };
+        let settle = crate::services::discord::receipt_settle::record;
+        // The preferred node's owner claimed queued `merged` behind `completed` and ran both.
+        let item = |message: MessageId| -> crate::services::turn_orchestrator::pending_queue_persistence::PendingQueueItem {
+            serde_json::from_value(serde_json::json!({"author_id": HUMAN_ID, "channel_id": channel.get(),
+                "message_id": message.get(), "source_message_ids": [message.get()],
+                "queued_generation": 5, "text": "request"}))
+            .unwrap()
+        };
+        let at = (std::time::SystemTime::now(), std::time::Instant::now());
+        let join =
+            crate::services::turn_orchestrator::pending_queue_persistence::joined_intervention;
+        let joined = join(item(completed), &[item(merged)], at);
+        let mut state = row(completed);
+        state.source_message_ids = joined
+            .source_message_ids
+            .iter()
+            .map(|id| id.get())
+            .collect();
         let outcome = TerminalOutcome::Completed;
-        let committed = crate::services::discord::receipt_settle::record(
-            Some(primary_pool),
-            &state,
-            outcome,
-            chrono::Utc::now(),
-        );
-        assert!(committed.await);
+        assert!(settle(Some(primary_pool), &state, outcome, chrono::Utc::now()).await);
+        // A cancelled run of `retried` is retried and completes; its row keeps the first terminal.
+        for outcome in [TerminalOutcome::Cancelled, TerminalOutcome::Completed] {
+            assert!(
+                settle(
+                    Some(primary_pool),
+                    &row(retried),
+                    outcome,
+                    chrono::Utc::now()
+                )
+                .await
+            );
+        }
+        // `kept` answered while PG refused its receipt; its row stays until a later admission.
+        let kept_row = row(kept);
+        crate::services::discord::inflight::save_inflight_state(&kept_row).unwrap();
+        let blocked = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(50))
+            .connect_lazy("postgres://agentdesk@127.0.0.1:1/blocked")
+            .unwrap();
+        let stamp = crate::services::discord::receipt_settle::record_or_stamp;
+        assert!(!stamp(Some(&blocked), &kept_row, TerminalOutcome::Completed).await);
+        let settle_kept = crate::services::discord::receipt_settle::settle_marked_row;
+        assert!(settle_kept(&primary, &provider, channel.get()).await);
         completed_turn_ledger::append_completed_turn(&provider, channel.get(), completed.get());
         assert!(
             completed_turn_ledger::settled_user_msg_ids(&provider, channel.get())
@@ -76,6 +112,8 @@ async fn shared_completion_prevents_requeue(phase2: bool) {
     let api = api
         .arriving_at(visible_from, human(channel, pending))
         .arriving_at(visible_from, human(channel, completed))
+        .arriving_at(visible_from, human(channel, retried))
+        .arriving_at(visible_from, human(channel, kept))
         .arriving_at(visible_from, human(channel, merged));
     fx.sweep(&api).await;
 
@@ -91,16 +129,18 @@ async fn shared_completion_prevents_requeue(phase2: bool) {
     );
     assert!(fx.pending(channel).is_none());
 
-    // An unreadable receipt keeps the new input for a retry aged from this scan (P1-4).
+    // An unreadable receipt keeps the new input for a retry aged from this scan; phase 2 first
+    // sees it 400s old, inside its own window, and the retry judges it by that window.
     let late = id(5, 10);
-    sqlx::query("DROP TABLE turns_archive CASCADE")
-        .execute(&pool)
+    let later = Later(if phase2 { 390 } else { 0 });
+    let set = |sql: &'static str| sqlx::query(sql).execute(&pool);
+    set("ALTER TABLE turns_archive RENAME TO turns_archive_unread")
         .await
         .unwrap();
     let api = StrictApi::new(&fx.shared)
         .with_history(channel, vec![own_reply(channel, checkpoint)])
         .arriving_at(visible_from, human(channel, late));
-    fx.sweep(&api).await;
+    run_catch_up_sweep(CatchUpDeps::new(&api, &fx.shared, &fx.provider).with_clock(&later)).await;
     assert!(api.enqueue_log().is_empty());
     assert_eq!(
         fx.surfaces(channel),
@@ -111,8 +151,30 @@ async fn shared_completion_prevents_requeue(phase2: bool) {
         retry.checkpoint,
         if phase2 { late.get() - 1 } else { merged.get() }
     );
+    assert_eq!(retry.phase2_window, phase2);
+    set("ALTER TABLE turns_archive_unread RENAME TO turns_archive")
+        .await
+        .unwrap();
+    let api = StrictApi::new(&fx.shared).with_history(
+        channel,
+        vec![own_reply(channel, checkpoint), human(channel, late)],
+    );
+    let pending_retry = HashSet::from([channel]);
+    let deps = CatchUpDeps::new(&api, &fx.shared, &fx.provider).with_clock(&later);
+    run_catch_up_sweep(deps.with_pending_retry_channels(&pending_retry)).await;
+    assert_eq!(api.enqueue_log(), [(late.get(), true, None)]);
     pool.close().await;
     db.drop().await;
+}
+
+/// The real clock moved forward by its seconds.
+struct Later(u64);
+
+impl super::super::super::clock::CatchUpClock for Later {
+    fn sample(&self) -> (chrono::DateTime<chrono::Utc>, Instant) {
+        let ahead = Duration::from_secs(self.0);
+        (chrono::Utc::now() + ahead, Instant::now() + ahead)
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
