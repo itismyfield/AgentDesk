@@ -29,3 +29,40 @@ pub fn stamp_process_driver_start(
             None => process_cli || entry == StartEntry::Headless,
         };
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::provider::ProviderKind;
+
+    /// The row Discord intake builds just before `turn_host::for_turn` for a resumed turn.
+    fn intake_resume_row(
+        provider: ProviderKind,
+        runtime: Option<RuntimeHandoffKind>,
+    ) -> InflightTurnState {
+        let tmux = runtime.map(|_| "AgentDesk-test".to_string());
+        let mut state = InflightTurnState::new(
+            provider,
+            4_795_001,
+            Some("personal".to_string()),
+            1,
+            2,
+            3,
+            "hello".to_string(),
+            Some("resume-session-id".to_string()),
+            tmux,
+            None,
+            None,
+            0,
+        );
+        state.runtime_kind = runtime;
+        state
+    }
+
+    #[test]
+    fn intake_agy_resume_turn_marks_process_driver_start() {
+        let mut state = intake_resume_row(ProviderKind::Antigravity, None);
+        stamp_process_driver_start(&mut state, &TurnHost::Tmux, StartEntry::DiscordIntake);
+        assert!(state.headless_process_start);
+    }
+}
