@@ -985,6 +985,164 @@ mod pg_tests {
     /// With the guard: the drain never touches the emit path and converges.
     /// Without it: the mark re-fires, the trap raises, and the drain reports
     /// `completed: false` with the slot still held.
+    /// **The attempt-cap dead-letter must be observable.**
+    ///
+    /// Round 2 dead-lettered a row that burned through `MAX_CLEANUP_ATTEMPTS`
+    /// and then said nothing about it: `stats.dead_lettered` only ever counted
+    /// undecodable payloads, no query anywhere read `dead_lettered_at`, and the
+    /// row simply stopped matching the drain predicate. The run's slot token and
+    /// residual provider session id were stranded with no signal at all — the
+    /// #5068 shape (a recovery owner exists, but some rows are never recovered
+    /// and nothing says so).
+    ///
+    /// This test fixes both halves and keeps them apart:
+    ///
+    /// - the **counter** is a transition count — it fires on the sweep that
+    ///   parks the row and never again;
+    /// - the **health gauge** is a standing backlog — it keeps reporting the
+    ///   parked row until an operator deals with it.
+    ///
+    /// A regression in either one alone still fails here.
+    #[tokio::test]
+    async fn attempt_cap_dead_letter_is_counted_and_surfaced_on_health_pg() {
+        // Pin the cap itself. `repeatedly_failing_task_dead_letters_at_the_
+        // attempt_cap_pg` reads the constant it is asserting on, so it holds for
+        // any value; these literals are the only place the number and the wall
+        // clock that follows from it are actually fixed.
+        assert_eq!(
+            MAX_CLEANUP_ATTEMPTS, 10,
+            "the attempt cap is part of the operational contract, not a tunable"
+        );
+        assert_eq!(
+            MAX_BACKOFF_SECONDS, 256,
+            "the clamp must equal the ceiling of POWER(2, LEAST(attempts + 1, 8)); \
+             a larger value is unreachable and documents a bound the code cannot hit"
+        );
+        let total_backoff: i64 = (1..MAX_CLEANUP_ATTEMPTS)
+            .map(|attempt| MAX_BACKOFF_SECONDS.min(1i64 << attempt.min(8)))
+            .sum();
+        assert_eq!(
+            total_backoff, 766,
+            "2+4+8+16+32+64+128+256+256 seconds of backoff before the cap fires. \
+             With the 30s policy tick rounding each delay up, a cleanup step that \
+             keeps failing for roughly 13-17 minutes is parked permanently"
+        );
+
+        let pg_db = create_cleanup_test_db().await;
+        let pool = pg_db.connect_and_migrate().await;
+        let (run_id, _dispatch_id) = seed_run_holding_slot(&pool, "deadletter").await;
+
+        let cancelled = cancel_live_dispatches_for_runs_pg(
+            &pool,
+            std::slice::from_ref(&run_id),
+            "auto_queue_cancel",
+        )
+        .await
+        .expect("cancel run-owned dispatches"); // agentdesk-audit: allow-unwrap — production entrypoint assertion
+
+        // Nothing is parked yet, so the gauge must read zero — otherwise a
+        // non-zero reading below would prove nothing.
+        let before = crate::services::health_diagnostics::load_auto_queue_cleanup_backlog_pg(
+            crate::services::hang_forensics::ProbedPool::wrap(Some(&pool))
+                .expect("a Some pool wraps"), // agentdesk-audit: allow-unwrap — test setup
+        )
+        .await
+        .expect("load cleanup backlog"); // agentdesk-audit: allow-unwrap — production entrypoint assertion
+        assert_eq!(before.pending, 1);
+        assert_eq!(before.dead_lettered, 0);
+
+        // Spend everything but the last attempt, then make that last one fail.
+        sqlx::query("UPDATE auto_queue_run_cleanup_tasks SET attempts = $1 WHERE id = $2")
+            .bind(MAX_CLEANUP_ATTEMPTS - 1)
+            .bind(cancelled.cleanup_task_id)
+            .execute(&pool)
+            .await
+            .expect("fast-forward attempts"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL fixture
+        sqlx::query("ALTER TABLE sessions RENAME TO sessions_hidden")
+            .execute(&pool)
+            .await
+            .expect("hide sessions table"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL fixture
+
+        let stats = replay_pending_run_cleanup_tasks_pg(slot_row_host_refusal, None, &pool)
+            .await
+            .expect("replay onto the attempt cap"); // agentdesk-audit: allow-unwrap — production entrypoint assertion
+
+        sqlx::query("ALTER TABLE sessions_hidden RENAME TO sessions")
+            .execute(&pool)
+            .await
+            .expect("restore sessions table"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL fixture
+
+        // Axis 1 — the counter. Round 2 reported `drained: 1, completed: 0,
+        // dead_lettered: 0` here, which reads as an ordinary retry and is a lie:
+        // this row will never be retried again.
+        assert_eq!(stats.drained, 1);
+        assert_eq!(stats.completed, 0);
+        assert_eq!(
+            stats.dead_lettered, 1,
+            "burning the attempt cap must be counted, not merely absent from \
+             `completed` — this is the only moment anything can report it"
+        );
+        assert!(
+            stats.touched(),
+            "a sweep that parked a row is not a no-op sweep"
+        );
+        assert!(
+            task_retry_state(&pool, cancelled.cleanup_task_id).await.2,
+            "precondition for the gauge: the row really is parked"
+        );
+
+        // Axis 2 — the standing backlog on `/api/health`. The slot token and the
+        // provider session id are still on disk and nothing will ever retry
+        // them, so the number has to survive past the sweep that produced it.
+        let after = crate::services::health_diagnostics::load_auto_queue_cleanup_backlog_pg(
+            crate::services::hang_forensics::ProbedPool::wrap(Some(&pool))
+                .expect("a Some pool wraps"), // agentdesk-audit: allow-unwrap — test setup
+        )
+        .await
+        .expect("load cleanup backlog"); // agentdesk-audit: allow-unwrap — production entrypoint assertion
+        assert_eq!(
+            after.dead_lettered, 1,
+            "a parked cleanup row must be visible to an operator who never saw \
+             the sweep's log line"
+        );
+        assert_eq!(
+            after.pending, 0,
+            "and it must not be counted as live work that is still retrying"
+        );
+        assert_eq!(
+            slot_assignment(&pool).await,
+            Some(run_id.clone()),
+            "the stranded state the gauge is reporting: the slot token is still held"
+        );
+
+        // The two axes are genuinely different measurements. A later sweep finds
+        // nothing to do (no new transition) while the backlog is unchanged.
+        wind_back_next_attempt(&pool).await;
+        let quiet = replay_pending_run_cleanup_tasks_pg(slot_row_host_refusal, None, &pool)
+            .await
+            .expect("replay after the row was parked"); // agentdesk-audit: allow-unwrap — production entrypoint assertion
+        assert_eq!(
+            quiet,
+            RunCleanupReplayStats::default(),
+            "the counter counts the transition, so it must not re-count a row \
+             that was already parked"
+        );
+        assert_eq!(
+            crate::services::health_diagnostics::load_auto_queue_cleanup_backlog_pg(
+                crate::services::hang_forensics::ProbedPool::wrap(Some(&pool))
+                    .expect("a Some pool wraps"), // agentdesk-audit: allow-unwrap — test setup
+            )
+            .await
+            .expect("load cleanup backlog") // agentdesk-audit: allow-unwrap — production entrypoint assertion
+            .dead_lettered,
+            1,
+            "the gauge is a standing backlog, so it must survive the sweep that \
+             found nothing to do"
+        );
+        pool.close().await;
+        pg_db.drop().await;
+    }
+
     #[tokio::test]
     async fn an_already_emitted_task_is_never_re_emitted_pg() {
         let pg_db = create_cleanup_test_db().await;

@@ -203,6 +203,190 @@ pub(crate) mod host {
         key
     }
 
+    mod activation_bridge {
+        use super::*;
+        use crate::engine::{PolicyEngine, hooks::Hook};
+        use crate::services::session_host::host_decision::{
+            force_presence_for_test, forced_probes, host_decision_for_rows,
+        };
+
+        const ACTIVATE: &str = "agentdesk.autoQueue.activate({run_id: 'slot-guard-run'})";
+
+        async fn check_slot_clear(deferred: bool) {
+            let root = crate::config::TestRuntimeRootGuard::new();
+            crate::services::discord::install_engine_probes();
+            let db = TestPostgresDb::create().await;
+            let pool = db.connect_and_migrate_with_max_connections(8).await;
+            let shared = crate::services::discord::make_shared_data_for_tests();
+            exec(
+                &pool,
+                "INSERT INTO auto_queue_runs (id, repo, status, max_concurrent_threads, thread_group_count)
+                 VALUES ('slot-guard-run', 'slot-guard-repo', 'active', 3, 3)",
+                &[],
+            )
+            .await;
+            let id = 1_480_000_000_007_000 + u64::from(deferred) * 10;
+            let (hosted, legacy, unknown) = (id + 1, id + 2, id + 3);
+            let raw_provider = "unrecognized-provider";
+            for (group, agent, thread, stored, provider) in [
+                ("0", "bridge-hosted", hosted, Stored::Hosted, "claude"),
+                ("1", "bridge-legacy", legacy, Stored::Legacy, "claude"),
+                ("2", "bridge-unknown", unknown, Stored::Legacy, raw_provider),
+            ] {
+                slot(&pool, agent, &[thread]).await;
+                let name = format!("AgentDesk-claude-{agent}-{id}");
+                let key = thread_row(
+                    &pool,
+                    &shared,
+                    (thread, &name, stored),
+                    "idle",
+                    Some(provider),
+                )
+                .await;
+                exec(
+                    &pool,
+                    "UPDATE sessions SET claude_session_id = 'prior-session', tokens = 19
+                     WHERE session_key = $1",
+                    &[Some(&key)],
+                )
+                .await;
+                exec(
+                    &pool,
+                    "INSERT INTO kanban_cards (id, title, status, assigned_agent_id, repo_id)
+                     VALUES ($1, $1, 'in_progress', $1, 'slot-guard-repo')",
+                    &[Some(agent)],
+                )
+                .await;
+                exec(
+                    &pool,
+                    "INSERT INTO auto_queue_entries
+                        (id, run_id, kanban_card_id, agent_id, status, thread_group, batch_phase)
+                     VALUES ($1, 'slot-guard-run', $1, $1, 'pending', $2::text::bigint, 0)",
+                    &[Some(agent), Some(group)],
+                )
+                .await;
+            }
+
+            let unknown_name = format!("AgentDesk-claude-bridge-unknown-{id}");
+            let unknown_key = channel_key(&shared, &unknown_name);
+            {
+                use crate::services::platform::tmux::SessionPresence;
+                use crate::services::session_host::surface_policy::{
+                    Relation, force_relation_for_test,
+                };
+                let _host = crate::config::session_hosts::force_for_test(
+                    Some("mac-mini"),
+                    &[(id, "mac-mini")],
+                );
+                let _relation = force_relation_for_test(unknown, Relation::Child { parent: id });
+                force_presence_for_test(&unknown_name, SessionPresence::Missing);
+                assert!(
+                    host_decision_for_rows(&pool, unknown)
+                        .await
+                        .tmux_refusal()
+                        .is_none()
+                );
+                assert_eq!(
+                    forced_probes(&unknown_name),
+                    1,
+                    "the key identified the provider"
+                );
+            }
+            assert!(
+                host_decision_for_rows(&pool, unknown)
+                    .await
+                    .tmux_refusal()
+                    .is_none()
+            );
+            let refused = crate::services::discord::host_teardown_gate::row_host_refusal(
+                &pool,
+                Some(raw_provider),
+                Some(&unknown.to_string()),
+                &unknown_key,
+                &unknown_name,
+                "auto_queue_slot_reset",
+            )
+            .await;
+            assert!(refused.is_some_and(|reason| reason.contains("provider unknown")));
+            let (before_hosted, before_unknown) = (
+                thread_rows(&pool, hosted).await,
+                thread_rows(&pool, unknown).await,
+            );
+
+            let mut config = crate::config::Config::default();
+            config.policies.dir = root.path().join("policies");
+            config.policies.hot_reload = false;
+            std::fs::create_dir(&config.policies.dir).unwrap();
+            std::fs::write(
+                config.policies.dir.join("slot-guard.js"),
+                format!(
+                    "agentdesk.registerPolicy({{ name: 'slot-guard', onTick: function() {{
+                        globalThis.activationDeferred = {ACTIVATE}.deferred;
+                    }} }});"
+                ),
+            )
+            .unwrap();
+            let engine =
+                PolicyEngine::new_with_pg(&config, Some(pool.clone()), slot_row_host_refusal)
+                    .expect("assemble policy engine");
+            if deferred {
+                engine
+                    .fire_hook(Hook::OnTick, serde_json::json!({}))
+                    .unwrap();
+                assert!(
+                    engine
+                        .eval_js::<bool>("globalThis.activationDeferred === true")
+                        .unwrap()
+                );
+            } else {
+                let js = format!(
+                    "const result = {ACTIVATE}; Array.isArray(result.dispatched) && !result.deferred"
+                );
+                assert!(engine.eval_js::<bool>(&js).unwrap());
+            }
+            assert_eq!(
+                rows(
+                    &pool,
+                    "SELECT agent_id FROM auto_queue_slots
+                            WHERE assigned_run_id = $1 ORDER BY agent_id",
+                    "slot-guard-run"
+                )
+                .await,
+                ["bridge-hosted", "bridge-legacy", "bridge-unknown"],
+            );
+            assert_eq!(
+                thread_rows(&pool, unknown).await,
+                before_unknown,
+                "the row guard keeps the unknown provider",
+            );
+            assert_eq!(
+                thread_rows(&pool, hosted).await,
+                before_hosted,
+                "hosted row kept"
+            );
+            assert_eq!(
+                rows(
+                    &pool,
+                    "SELECT (claude_session_id IS NULL AND tokens = 0
+                             AND session_info = 'Slot thread reset')::text
+                     FROM sessions WHERE thread_channel_id = $1",
+                    &legacy.to_string(),
+                )
+                .await,
+                ["true"],
+                "legacy slot cleared before dispatch",
+            );
+            drop(engine);
+            pool.close().await;
+            db.drop().await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn drained_activate_intent_clears_legacy_slot_and_keeps_guarded_rows_pg() {
+            check_slot_clear(true).await;
+        }
+    }
+
     /// Both entries, under three tmux conditions, reset a thread only when every row it idles and
     /// its runtime-clear row are legacy; the runtime has no pool, so only the filter decides.
     #[tokio::test(flavor = "current_thread")]

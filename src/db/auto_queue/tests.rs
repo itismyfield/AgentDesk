@@ -36,6 +36,7 @@ mod dispatch_terminal_sync_pg_tests {
         ENTRY_STATUS_DONE, ENTRY_STATUS_FAILED, ENTRY_STATUS_SKIPPED, EntryStatusUpdateOptions,
         PhaseGateStateWrite, SlotAllocation, allocate_slot_for_group_agent_pg,
         clear_phase_gate_state_on_pg, save_phase_gate_state_on_pg,
+        slot_has_recent_terminal_auto_queue_dispatch_pg,
     };
     use crate::db::auto_queue::runs::{RunCompletionBlockedReason, RunCompletionOutcome};
     use crate::db::auto_queue::test_support::TestPostgresDb;
@@ -46,7 +47,7 @@ mod dispatch_terminal_sync_pg_tests {
     };
     use crate::test_support::wait::poll_within;
     use chrono::{DateTime, Utc};
-    use sqlx::{Connection, PgConnection, PgPool};
+    use sqlx::{Connection, PgConnection, PgPool, Row};
 
     async fn setup_pool(pg_db: &TestPostgresDb) -> PgPool {
         // #2048 F3 needs >=2 concurrent connections (advisory-lock conn +
@@ -1000,6 +1001,60 @@ mod dispatch_terminal_sync_pg_tests {
     }
 
     #[tokio::test]
+    async fn slot_has_recent_terminal_auto_queue_dispatch_pg_respects_cooldown() {
+        let pg_db = TestPostgresDb::create().await;
+        let pool = setup_pool(&pg_db).await;
+        sqlx::query(
+            "INSERT INTO task_dispatches (id, to_agent_id, status, context, created_at, updated_at, completed_at)
+             VALUES ('dispatch-recent-terminal-slot-0', 'agent-1', 'completed', $1, NOW(), NOW(), NOW())",
+        )
+        .bind(
+            serde_json::json!({
+                "auto_queue": true,
+                "entry_id": "entry-recent-terminal-slot-0",
+                "thread_group": 0,
+                "slot_index": 0
+            })
+            .to_string(),
+        )
+        .execute(&pool)
+        .await
+        .expect("seed recent terminal dispatch");
+
+        assert!(
+            slot_has_recent_terminal_auto_queue_dispatch_pg(&pool, "agent-1", 0)
+                .await
+                .expect("recent terminal cooldown probe"),
+            "recent same-slot terminal auto-queue dispatch must trigger cooldown"
+        );
+        assert!(
+            !slot_has_recent_terminal_auto_queue_dispatch_pg(&pool, "agent-1", 1)
+                .await
+                .expect("other slot cooldown probe"),
+            "dispatches in other slots must not trigger cooldown"
+        );
+
+        sqlx::query(
+            "UPDATE task_dispatches
+             SET completed_at = NOW() - INTERVAL '2 minutes',
+                 updated_at = NOW() - INTERVAL '2 minutes'
+             WHERE id = 'dispatch-recent-terminal-slot-0'",
+        )
+        .execute(&pool)
+        .await
+        .expect("age terminal dispatch");
+        assert!(
+            !slot_has_recent_terminal_auto_queue_dispatch_pg(&pool, "agent-1", 0)
+                .await
+                .expect("aged terminal cooldown probe"),
+            "aged terminal dispatches should be eligible for the next tick"
+        );
+
+        pool.close().await;
+        pg_db.drop().await;
+    }
+
+    #[tokio::test]
     async fn allocate_slot_for_group_agent_pg_does_not_reuse_busy_existing_group_slot() {
         let pg_db = TestPostgresDb::create().await;
         let pool = setup_pool(&pg_db).await;
@@ -1501,6 +1556,77 @@ mod card_soft_delete_pg_tests {
             .await
             .expect("count dispatches");
         assert_eq!(dispatches, 0);
+
+        pool.close().await;
+        pg_db.drop().await;
+    }
+}
+
+#[cfg(test)]
+mod grouped_card_count_pg_tests {
+    use super::count_cards_by_statuses_pg;
+    use crate::db::auto_queue::test_support::TestPostgresDb;
+
+    #[tokio::test]
+    async fn grouped_counts_use_one_status_array_and_preserve_filters_pg() {
+        let pg_db = TestPostgresDb::create().await;
+        let pool = pg_db.connect_and_migrate().await;
+        sqlx::query(
+            "INSERT INTO agents (id, name, provider, discord_channel_id)
+             VALUES
+                ('agent-1', 'Grouped Count Agent 1', 'claude', 'count-agent-1'),
+                ('agent-2', 'Grouped Count Agent 2', 'codex', 'count-agent-2')",
+        )
+        .execute(&pool)
+        .await
+        .expect("seed grouped count agents");
+        sqlx::query(
+            "INSERT INTO kanban_cards
+                (id, title, status, repo_id, assigned_agent_id)
+             VALUES
+                ('count-ready-a1-1', 'Ready A1 1', 'ready', 'repo-a', 'agent-1'),
+                ('count-ready-a1-2', 'Ready A1 2', 'ready', 'repo-a', 'agent-1'),
+                ('count-review-a1', 'Review A1', 'review', 'repo-a', 'agent-1'),
+                ('count-done-a1', 'Done A1', 'done', 'repo-a', 'agent-1'),
+                ('count-ready-a2', 'Ready A2', 'ready', 'repo-a', 'agent-2'),
+                ('count-ready-b1', 'Ready B1', 'ready', 'repo-b', 'agent-1')",
+        )
+        .execute(&pool)
+        .await
+        .expect("seed grouped count cards");
+        let statuses = vec![
+            "ready".to_string(),
+            "review".to_string(),
+            "requested".to_string(),
+        ];
+
+        let all_counts = count_cards_by_statuses_pg(&pool, None, None, &statuses)
+            .await
+            .expect("count all requested statuses");
+        assert_eq!(all_counts.get("ready"), Some(&4));
+        assert_eq!(all_counts.get("review"), Some(&1));
+        assert!(!all_counts.contains_key("requested"));
+        assert!(!all_counts.contains_key("done"));
+
+        let filtered_counts =
+            count_cards_by_statuses_pg(&pool, Some("repo-a"), Some("agent-1"), &statuses)
+                .await
+                .expect("count filtered requested statuses");
+        assert_eq!(filtered_counts.get("ready"), Some(&2));
+        assert_eq!(filtered_counts.get("review"), Some(&1));
+        assert!(!filtered_counts.contains_key("requested"));
+
+        let unfiltered_empty_values =
+            count_cards_by_statuses_pg(&pool, Some(""), Some(""), &statuses)
+                .await
+                .expect("empty filters retain unfiltered semantics");
+        assert_eq!(unfiltered_empty_values, all_counts);
+        assert!(
+            count_cards_by_statuses_pg(&pool, None, None, &[])
+                .await
+                .expect("empty status list is a no-op")
+                .is_empty()
+        );
 
         pool.close().await;
         pg_db.drop().await;

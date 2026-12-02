@@ -391,3 +391,54 @@ pub(super) async fn resolve_activate_pipeline_pg(
         agent_override.as_ref(),
     ))
 }
+
+/// #3594 (T3, codex R2 Finding 1): pure (no-PG) coverage of the activate-side
+/// depth gate `ActivateCardState::activate_next_dispatch_type`, which mirrors the
+/// JS `policies/lib/kanban-scope-gate._resolveScopeFlow`. The PG tests in
+/// `activate_command::depth_gate_activate_pg_tests` prove the end-to-end create
+/// path; these pin every branch of the decision itself (including the
+/// `has_completed_plan_dispatch` idempotency arm the PG attach-path short-circuits
+/// before reaching the create decision).
+#[cfg(test)]
+mod activate_next_dispatch_type_tests {
+    use super::ActivateCardState;
+
+    /// Build a minimal `ActivateCardState` varying only the two fields the gate
+    /// reads. The rest are inert defaults — the gate does not consult them.
+    fn state(scope_depth: Option<&str>, has_completed_plan_dispatch: bool) -> ActivateCardState {
+        ActivateCardState {
+            status: "in_progress".to_string(),
+            title: "T".to_string(),
+            latest_dispatch_id: None,
+            latest_dispatch_status: None,
+            latest_dispatch_type: None,
+            entry_status: "pending".to_string(),
+            repo_id: None,
+            assigned_agent_id: None,
+            scope_assessment_pending: false,
+            scope_depth: scope_depth.map(str::to_string),
+            has_completed_plan_dispatch,
+        }
+    }
+
+    #[test]
+    fn completed_plan_advances_to_implementation_even_for_full() {
+        // Idempotency: once a plan finished the stage is behind us. full/plan_only
+        // with a completed plan → implementation (NOT another plan). The
+        // plan-review fan-out for full is owned by the JS plan-completion arm that
+        // already ran for that completed plan.
+        assert_eq!(
+            state(Some("full"), true).activate_next_dispatch_type(),
+            "implementation"
+        );
+        assert_eq!(
+            state(Some("plan_only"), true).activate_next_dispatch_type(),
+            "implementation"
+        );
+        // direct + completed plan is still implementation (vacuously).
+        assert_eq!(
+            state(Some("direct"), true).activate_next_dispatch_type(),
+            "implementation"
+        );
+    }
+}

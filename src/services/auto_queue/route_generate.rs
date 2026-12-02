@@ -804,6 +804,24 @@ pub(crate) async fn active_dispatch_id_for_card_pg(
 }
 
 #[cfg(test)]
+mod lane_assignment_tests {
+    use super::*;
+
+    fn own(issue: i64) -> Prerequisite {
+        Prerequisite { repo: None, issue }
+    }
+
+    #[test]
+    fn examples_in_code_fences_are_not_read() {
+        let body = "````md\n```\n## 의존성\n- #996\n```\n````\n## 배경\n```md\n## 의존성\n- #999\n```\n\n## 의존성\n- #100\n~~~\n- #998\n```\n- #997\n~~~\n- #101";
+        assert_eq!(
+            declared_dependencies(None, Some(body), None),
+            vec![own(100), own(101)]
+        );
+    }
+}
+
+#[cfg(test)]
 mod deploy_gate_request_rejection_tests {
     use super::*;
 

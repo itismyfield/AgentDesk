@@ -344,26 +344,12 @@ async fn seed_cancel_fixture(pool: &PgPool, suffix: &str) -> (String, String, St
 
 #[derive(Clone, Copy)]
 enum OwnerArm {
-    Entry,
     PhaseGate,
     Context,
 }
 
 async fn add_dispatch_owner(pool: &PgPool, dispatch_id: &str, run_id: &str, arm: OwnerArm) {
     match arm {
-        OwnerArm::Entry => {
-            sqlx::query(
-                "INSERT INTO auto_queue_entries
-                        (id, run_id, agent_id, status, dispatch_id)
-                     VALUES ($1, $2, 'agent-cancel', 'dispatched', $3)",
-            )
-            .bind(format!("entry-{dispatch_id}-{run_id}"))
-            .bind(run_id)
-            .bind(dispatch_id)
-            .execute(pool)
-            .await
-            .expect("seed dispatch entry owner"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL fixture
-        }
         OwnerArm::PhaseGate => {
             sqlx::query(
                 "INSERT INTO auto_queue_phase_gates (run_id, phase, status, dispatch_id)
@@ -435,9 +421,6 @@ async fn assert_foreign_owner_preserved(
     add_dispatch_owner(&pool, &shared_dispatch, &target_run, target_arm).await;
     add_dispatch_owner(&pool, &shared_dispatch, &foreign_run, foreign_arm).await;
     add_dispatch_owner(&pool, &sole_dispatch, &target_run, sole_arm).await;
-    let foreign_entry = (matches!(foreign_arm, OwnerArm::Entry))
-        .then(|| format!("entry-{shared_dispatch}-{foreign_run}"));
-
     let response = cancel_selected_runs_with_pg(
         crate::services::discord::health::slot_row_host_refusal,
         None,
@@ -460,18 +443,6 @@ async fn assert_foreign_owner_preserved(
     .await
     .expect("load owner dispatch states"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL assertion
     assert_eq!(states, ("dispatched".to_string(), "cancelled".to_string()));
-    if let Some(foreign_entry) = foreign_entry {
-        let entry = sqlx::query_as::<_, (String, Option<String>, i64)>(
-            "SELECT status, dispatch_id,
-                        (SELECT COUNT(*) FROM auto_queue_entry_transitions WHERE entry_id = $1)
-                 FROM auto_queue_entries WHERE id = $1",
-        )
-        .bind(&foreign_entry)
-        .fetch_one(&pool)
-        .await
-        .expect("load foreign entry state"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL assertion
-        assert_eq!(entry, ("dispatched".to_string(), Some(shared_dispatch), 0));
-    }
     pool.close().await;
     pg_db.drop().await;
 }

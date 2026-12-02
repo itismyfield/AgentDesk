@@ -239,3 +239,24 @@ pub(super) async fn group_has_dispatched_entries_pg(
     })?;
     Ok(exists)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::should_reset_slot_thread_before_reuse;
+
+    #[test]
+    fn reset_before_reuse_requires_reassignment_and_existing_thread_state() {
+        assert!(!should_reset_slot_thread_before_reuse(
+            false, false, true, true
+        ));
+        assert!(!should_reset_slot_thread_before_reuse(
+            true, false, false, false
+        ));
+        assert!(should_reset_slot_thread_before_reuse(
+            true, false, true, false
+        ));
+        assert!(should_reset_slot_thread_before_reuse(
+            false, true, false, true
+        ));
+    }
+}

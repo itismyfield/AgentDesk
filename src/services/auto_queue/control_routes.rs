@@ -930,3 +930,18 @@ mod reset_route_status_tests {
     }
 
 }
+
+#[cfg(test)]
+mod phase_gate_repair_route_tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn repair_caller_audit_label_marks_unverified_when_pg_unresolved() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-agent-id", HeaderValue::from_static("attacker-claim"));
+        let caller = RepairCaller::from_headers(&headers);
+        assert_eq!(caller.audit_label(), "unverified:agent:attacker-claim");
+        assert!(caller.verified.is_none());
+    }
+}

@@ -207,3 +207,40 @@ pub async fn violations_route<R>(
         Err(e) => Err(AppError::internal(e).with_code(ErrorCode::AutoQueue)),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_serializes_with_zero_violations() {
+        let snap = PhaseGateSnapshot {
+            violations: vec![],
+            runs_scanned: 3,
+            complete: true,
+        };
+        let value = serde_json::to_value(&snap).unwrap();
+        assert_eq!(value["runs_scanned"], 3);
+        assert_eq!(value["complete"], true);
+        assert!(value["violations"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn violation_serializes_round_trip() {
+        let v = PhaseGateViolation {
+            run_id: "r1".into(),
+            agent_id: None,
+            entry_id: "e1".into(),
+            kanban_card_id: Some("c1".into()),
+            github_issue_number: Some(1234),
+            dispatch_id: None,
+            entry_batch_phase: 2,
+            current_batch_phase: 1,
+            summary: "test".into(),
+        };
+        let json = serde_json::to_value(&v).unwrap();
+        assert_eq!(json["entry_batch_phase"], 2);
+        assert_eq!(json["current_batch_phase"], 1);
+        assert_eq!(json["github_issue_number"], 1234);
+    }
+}
