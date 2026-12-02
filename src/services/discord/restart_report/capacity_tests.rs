@@ -107,7 +107,10 @@ mod tests {
             .count()
     }
 
-    async fn mock_discord(channel_name: &'static str) -> (Arc<serenity::Http>, Arc<FlushMock>) {
+    async fn mock_discord(
+        channel_name: &'static str,
+        post_status: StatusCode,
+    ) -> (Arc<serenity::Http>, Arc<FlushMock>) {
         let mock = Arc::<FlushMock>::default();
         let app = Router::new()
             .route(
@@ -123,13 +126,13 @@ mod tests {
             .route(
                 "/api/v10/channels/42/messages",
                 post(
-                    |State(mock): State<Arc<FlushMock>>, Json(body): Json<Value>| async move {
+                    move |State(mock): State<Arc<FlushMock>>, Json(body): Json<Value>| async move {
                         mock.posts.lock().unwrap().push(body);
                         mock.second
                             .store(mock.post_finishes_at.load(Relaxed), Relaxed);
                         (
-                            StatusCode::SERVICE_UNAVAILABLE,
-                            Json(json!({"code": 0, "message": "fixture unavailable"})),
+                            post_status,
+                            Json(json!({"code": 0, "message": "fixture rejection"})),
                         )
                     },
                 ),
@@ -168,7 +171,7 @@ mod tests {
         let (path, attempt) = seed_terminal_report(root.path(), "adk-cc");
         let nonce = restart_delivery_nonce(&attempt);
         let logs = capture_flush_logs(async {
-            let (http, mock) = mock_discord("adk-cc").await;
+            let (http, mock) = mock_discord("adk-cc", StatusCode::SERVICE_UNAVAILABLE).await;
             let mut shared = make_shared_data_for_tests();
             for (tick, post_finishes_at, gets, posts) in [
                 (0, 3, 1, 1),
@@ -216,11 +219,39 @@ mod tests {
     }
 
     #[test]
+    fn flush_drops_permanently_rejected_report_after_one_post() {
+        let root = TestRuntimeRootGuard::with_isolated_config();
+        let (path, _) = seed_terminal_report(root.path(), "adk-cc");
+        let logs = capture_flush_logs(async {
+            let (http, mock) = mock_discord("adk-cc", StatusCode::FORBIDDEN).await;
+            let shared = make_shared_data_for_tests();
+            for tick in [0, 1, 2] {
+                mock.second.store(tick, Relaxed);
+                flush_restart_reports_with_clock(&http, &shared, &ProviderKind::Claude, || {
+                    mock.now()
+                })
+                .await;
+                assert_eq!(
+                    mock.posts.lock().unwrap().len(),
+                    1,
+                    "POST count at c={tick}"
+                );
+                assert!(!path.exists(), "report must be deleted at c={tick}");
+            }
+        });
+        assert_eq!(
+            warning_count(&logs, "restart report delivery permanently rejected"),
+            1,
+            "{logs}"
+        );
+    }
+
+    #[test]
     fn flush_warns_once_when_provider_routing_drops_report() {
         let root = TestRuntimeRootGuard::with_isolated_config();
         let (path, _) = seed_terminal_report(root.path(), "adk-cdx");
         let logs = capture_flush_logs(async {
-            let (http, mock) = mock_discord("adk-cdx").await;
+            let (http, mock) = mock_discord("adk-cdx", StatusCode::SERVICE_UNAVAILABLE).await;
             let shared = make_shared_data_for_tests();
             for _ in 0..2 {
                 flush_restart_reports(&http, &shared, &ProviderKind::Claude).await;
@@ -241,7 +272,7 @@ mod tests {
         let root = TestRuntimeRootGuard::with_isolated_config();
         let (path, _) = seed_terminal_report(root.path(), "adk-cc");
         let logs = capture_flush_logs(async {
-            let (http, mock) = mock_discord("adk-cc").await;
+            let (http, mock) = mock_discord("adk-cc", StatusCode::SERVICE_UNAVAILABLE).await;
             let shared = make_shared_data_for_tests();
             shared.settings.write().await.allowed_channel_ids = vec![42];
             mock.post_finishes_at.store(3, Relaxed);
@@ -280,7 +311,7 @@ mod tests {
         let root = TestRuntimeRootGuard::with_isolated_config();
         let (path, _) = seed_terminal_report(root.path(), "adk-cc");
         let stale = load_report(&path).unwrap().unwrap();
-        let (http, mock) = mock_discord("adk-cc").await;
+        let (http, mock) = mock_discord("adk-cc", StatusCode::SERVICE_UNAVAILABLE).await;
         let first_bot = make_shared_data_for_tests();
         let second_bot = make_shared_data_for_tests();
         mock.post_finishes_at.store(3, Relaxed);
