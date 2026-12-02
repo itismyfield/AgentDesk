@@ -1,6 +1,7 @@
 //! Worker construction, startup staging, and supervision loops.
 
 use super::*;
+use crate::services::observability::record_self_fence;
 
 #[cfg(all(test, unix))]
 #[path = "outbox_slot_reset_pg_tests.rs"]
@@ -550,6 +551,15 @@ impl SupervisedWorkerRegistry {
                     );
                 }
                 _ = cluster_runtime.wait_until_not_leader() => {
+                    record_self_fence(
+                        "worker_registry",
+                        None,
+                        serde_json::json!({
+                            "instance_id": cluster_runtime.instance_id(),
+                            "worker": spec.name,
+                            "reason": "leadership_lost",
+                        }),
+                    );
                     tracing::warn!(
                         worker = spec.name,
                         target = spec.target,

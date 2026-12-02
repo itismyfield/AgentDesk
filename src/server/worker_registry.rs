@@ -730,6 +730,8 @@ mod leader_takeover_tests {
 
     #[tokio::test(start_paused = true)]
     async fn supervisor_respawns_worker_after_lease_takeover() {
+        use crate::services::observability::{events::test_capture, metrics};
+
         // Reset the globals the supervisor mutates so this test stays
         // deterministic regardless of other tests in the binary.
         LEADER_ONLY_WORKERS_STARTED.store(false, Ordering::Release);
@@ -741,21 +743,24 @@ mod leader_takeover_tests {
         let runtime = ClusterRuntime::for_test_with_leader(leader_active.clone());
         let spawn_count = Arc::new(AtomicUsize::new(0));
         let spec = leader_only_spec_for_test();
+        let self_fence_total = metrics::self_fence_total();
 
         let supervisor_count = spawn_count.clone();
-        let supervisor = tokio::spawn(SupervisedWorkerRegistry::supervise_leader_tokio_worker(
-            spec,
-            runtime,
-            shutdown.clone(),
-            move || {
-                let counter = supervisor_count.clone();
-                async move {
-                    counter.fetch_add(1, Ordering::Release);
-                    // Park so the supervisor only re-spawns on a leader flip,
-                    // not because the worker future returned on its own.
-                    std::future::pending::<()>().await;
-                }
-            },
+        let supervisor = tokio::spawn(test_capture::capture_async(
+            SupervisedWorkerRegistry::supervise_leader_tokio_worker(
+                spec,
+                runtime,
+                shutdown.clone(),
+                move || {
+                    let counter = supervisor_count.clone();
+                    async move {
+                        counter.fetch_add(1, Ordering::Release);
+                        // Park so the supervisor only re-spawns on a leader flip,
+                        // not because the worker future returned on its own.
+                        std::future::pending::<()>().await;
+                    }
+                },
+            ),
         ));
 
         // Not leader yet → supervisor blocks in wait_until_leader.
@@ -798,6 +803,17 @@ mod leader_takeover_tests {
         // Let the supervisor observe shutdown on its next poll tick and exit.
         tokio::time::advance(Duration::from_secs(2)).await;
         tokio::task::yield_now().await;
-        let _ = tokio::time::timeout(Duration::from_secs(2), supervisor).await;
+        let ((), events) = tokio::time::timeout(Duration::from_secs(2), supervisor)
+            .await
+            .expect("supervisor observes shutdown")
+            .expect("supervisor completes");
+        let fences: Vec<_> = events
+            .into_iter()
+            .filter(|event| event.event_type == "self_fence")
+            .collect();
+        assert_eq!(fences.len(), 1);
+        assert_eq!(fences[0].payload["component"], "worker_registry");
+        assert_eq!(fences[0].payload["details"]["worker"], spec.name);
+        assert!(metrics::self_fence_total() > self_fence_total);
     }
 }

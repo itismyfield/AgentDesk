@@ -41,6 +41,103 @@ fn observability_breaker() -> GatewayHandbackBreaker {
 }
 
 #[tokio::test]
+async fn gateway_observability_holder_tracks_adoption_reacquisition_and_loss_pg() {
+    use crate::services::discord::shared_state::gateway_lease_diagnostics::SnapshotStatus;
+
+    let (_root, _live, _paths) = snapshot_root();
+    crate::config_live_reload::install(crate::config::Config::default());
+    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    let token = "discord_7465737467617465";
+    let key = discord_gateway_lock_id(token);
+    let provider = ProviderKind::Claude;
+    let shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let diagnostics = &shared.restart.gateway_lease_diagnostics;
+    let mut breaker = observability_breaker();
+    let GatewayLeaseOutcome::Proceed(Some(acquired)) = run_bot_acquire_gateway_lease(
+        &shared,
+        token,
+        &provider,
+        &Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        &Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        &Arc::new(health::HealthRegistry::new()),
+        0,
+        &mut breaker,
+    )
+    .await
+    else {
+        panic!("startup adopts the isolated gateway lease");
+    };
+    let first_pid = assert_gateway_holder(diagnostics, &pool, key).await;
+    let keepalive = run_bot_spawn_gateway_lease_keepalive(
+        acquired.lease,
+        &shared,
+        &provider,
+        token.into(),
+        idle_shard_manager(),
+        breaker,
+    );
+    let terminated: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1, 5000)")
+        .bind(first_pid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(terminated);
+    tokio::time::timeout(Duration::from_secs(25), async {
+        loop {
+            if diagnostics
+                .projection()
+                .holder
+                .and_then(|holder| holder.pid)
+                .is_some_and(|pid| pid != first_pid)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("keepalive adopts a replacement from a fresh PostgreSQL session");
+    assert_ne!(
+        assert_gateway_holder(diagnostics, &pool, key).await,
+        first_pid
+    );
+    crate::services::tui_o::ownership::gate(provider.as_str()).close();
+    keepalive.abort();
+    assert!(keepalive.await.unwrap_err().is_cancelled());
+    let lost = diagnostics.projection();
+    assert!(lost.holder.is_none());
+    assert!(lost.snapshot_at.is_none());
+    assert_eq!(lost.snapshot_status, SnapshotStatus::Unknown);
+    pool.close().await;
+    fixture.drop().await;
+}
+
+async fn assert_gateway_holder(diagnostics: &Diagnostics, pool: &sqlx::PgPool, key: i64) -> i32 {
+    use crate::services::discord::shared_state::gateway_lease_diagnostics::SnapshotStatus;
+
+    let (pid, backend_start): (i32, chrono::DateTime<chrono::Utc>) = sqlx::query_as(
+        "SELECT a.pid, a.backend_start FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+          WHERE l.locktype = 'advisory' AND l.granted AND a.datname = current_database()
+            AND l.classid = (($1::BIGINT >> 32) & 4294967295)::OID
+            AND l.objid = ($1::BIGINT & 4294967295)::OID AND l.objsubid = 1",
+    )
+    .bind(key)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let view = diagnostics.projection();
+    assert_eq!(view.last_result, Some(LeaseResult::Acquired));
+    assert_eq!(view.snapshot_status, SnapshotStatus::Held);
+    assert!(view.snapshot_at.is_some());
+    let actual = view.holder.expect("local lease identifies its holder");
+    assert_eq!(actual.pid, Some(pid));
+    assert_eq!(actual.backend_start, Some(backend_start));
+    pid
+}
+
+#[tokio::test]
 async fn gateway_observability_snapshot_timeout_preserves_held_and_budget_pg() {
     use sqlx::Connection;
 
@@ -666,6 +763,27 @@ async fn execution_owner_rows(pool: &sqlx::PgPool, channel: u64) -> Vec<serde_js
     .unwrap()
 }
 
+fn idle_shard_manager() -> Arc<serenity::gateway::ShardManager> {
+    let (manager, _) =
+        serenity::gateway::ShardManager::new(serenity::gateway::ShardManagerOptions {
+            data: Arc::new(serenity::prelude::RwLock::new(
+                serenity::prelude::TypeMap::new(),
+            )),
+            event_handlers: vec![],
+            raw_event_handlers: vec![],
+            framework: Arc::new(std::sync::OnceLock::new()),
+            shard_index: 0,
+            shard_init: 0,
+            shard_total: 1,
+            ws_url: Arc::new(tokio::sync::Mutex::new("ws://127.0.0.1:1".into())),
+            cache: Arc::new(serenity::Cache::new()),
+            http: Arc::new(serenity::Http::new("unused-token")),
+            intents: serenity::GatewayIntents::empty(),
+            presence: None,
+        });
+    manager
+}
+
 /// Losing the gateway transport stops Discord intake, not native execution: the PG execution
 /// owner, the permit it grants and the channel's provider session all survive the self-fence.
 #[tokio::test]
@@ -710,25 +828,7 @@ async fn gateway_self_fence_keeps_the_execution_owner_and_native_session_pg() {
     shared
         .bot_connected
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    let http = Arc::new(serenity::Http::new("unused-token"));
-    let (shard_manager, _) =
-        serenity::gateway::ShardManager::new(serenity::gateway::ShardManagerOptions {
-            data: Arc::new(serenity::prelude::RwLock::new(
-                serenity::prelude::TypeMap::new(),
-            )),
-            event_handlers: vec![],
-            raw_event_handlers: vec![],
-            framework: Arc::new(std::sync::OnceLock::new()),
-            shard_index: 0,
-            shard_init: 0,
-            shard_total: 1,
-            ws_url: Arc::new(tokio::sync::Mutex::new("ws://127.0.0.1:1".into())),
-            cache: Arc::new(serenity::Cache::new()),
-            http,
-            intents: serenity::GatewayIntents::empty(),
-            presence: None,
-        });
-
+    let shard_manager = idle_shard_manager();
     self_fence_gateway(&shared, &ProviderKind::Claude, &shard_manager).await;
 
     assert!(

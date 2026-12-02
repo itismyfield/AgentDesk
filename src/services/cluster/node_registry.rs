@@ -10,6 +10,7 @@ use crate::config::{ClusterConfig, ClusterRole, Config};
 use crate::db::postgres::AdvisoryLockLease;
 use crate::services::cluster::dispatch_hooks::DispatchQueueHooks;
 use crate::services::cluster::session_routing::worker_api_base_url_from_capabilities;
+use crate::services::observability::record_db_connection;
 
 pub const CLUSTER_LEADER_ADVISORY_LOCK_ID: i64 = 7_801_100;
 
@@ -213,7 +214,7 @@ pub async fn bootstrap(
     )
     .await
     {
-        tracing::warn!("[cluster] worker node registration failed: {error}");
+        tracing::warn!("[cluster] worker node registration failed: upsert worker_nodes: {error}");
     }
     if let Err(error) = upsert_worker_mcp_endpoints(&pool, &instance_id, &capabilities).await {
         tracing::warn!("[cluster] worker MCP endpoint registration failed: {error}");
@@ -303,6 +304,35 @@ fn current_intake_retry_config() -> Option<(u32, u64)> {
     })
 }
 
+fn observe_db_connection(
+    was_connected: &mut bool,
+    connected: bool,
+    instance_id: &str,
+    scope: &'static str,
+) {
+    if std::mem::replace(was_connected, connected) != connected {
+        record_db_connection(
+            connected,
+            "node_registry",
+            None,
+            serde_json::json!({"instance_id": instance_id, "scope": scope}),
+        );
+    }
+}
+
+fn heartbeat_connection_failed(pool: &PgPool, error: &sqlx::Error) -> bool {
+    match error {
+        sqlx::Error::Io(_) | sqlx::Error::Tls(_) => true,
+        // SQLx retries refused connections until the acquire deadline. A pool
+        // with a live checkout may instead have timed out waiting for a slot.
+        sqlx::Error::PoolTimedOut => pool.size() == 0,
+        sqlx::Error::Database(error) => error.code().is_some_and(|code| {
+            code.starts_with("08") || matches!(code.as_ref(), "57P01" | "57P02" | "57P03")
+        }),
+        _ => false,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_heartbeat_loop(
     pool: PgPool,
@@ -317,7 +347,7 @@ fn spawn_heartbeat_loop(
     leader_active: Arc<AtomicBool>,
     mut leader_lease: Option<AdvisoryLockLease>,
     leader_eligible: bool,
-) {
+) -> tokio::task::JoinHandle<()> {
     let interval_secs = heartbeat_interval_secs.max(1);
     let stale_threshold_secs = lease_ttl_secs.max(interval_secs * 3);
     let leader_eligible =
@@ -332,6 +362,8 @@ fn spawn_heartbeat_loop(
         interval.tick().await;
         // #3651: throttle for the leader-only stale-GC backpressure yield log.
         let mut last_pressure_log = Instant::now() - crate::db::postgres::BACKPRESSURE_LOG_THROTTLE;
+        let mut lease_db_connected = true;
+        let mut heartbeat_db_connected = true;
         loop {
             interval.tick().await;
             if let Some(lease) = leader_lease.as_mut()
@@ -340,19 +372,26 @@ fn spawn_heartbeat_loop(
                 tracing::warn!("[cluster] leader lease keepalive failed: {error}");
                 leader_active.store(false, Ordering::Release);
                 leader_lease = None;
+                observe_db_connection(
+                    &mut lease_db_connected,
+                    false,
+                    &instance_id,
+                    "cluster_leader_lease",
+                );
             }
             // Live failover: if this node is eligible to lead and currently is
             // not leader, retry the advisory lock. Picks up leadership when the
             // previous leader's session is gone (Postgres releases the lock on
             // session disconnect), without waiting for a dcserver restart.
             if leader_eligible && leader_lease.is_none() && !leader_active.load(Ordering::Acquire) {
-                match AdvisoryLockLease::try_acquire(
+                let attempt = AdvisoryLockLease::try_acquire(
                     &pool,
                     CLUSTER_LEADER_ADVISORY_LOCK_ID,
                     "cluster-leader",
                 )
-                .await
-                {
+                .await;
+                let connected = attempt.is_ok();
+                match attempt {
                     Ok(Some(new_lease)) => {
                         tracing::info!(
                             instance_id,
@@ -366,6 +405,12 @@ fn spawn_heartbeat_loop(
                         tracing::warn!("[cluster] leader lease retry failed: {error}");
                     }
                 }
+                observe_db_connection(
+                    &mut lease_db_connected,
+                    connected,
+                    &instance_id,
+                    "cluster_leader_lease",
+                );
             }
             let current_effective_role = if leader_active.load(Ordering::Acquire) {
                 ClusterRole::Hub
@@ -373,7 +418,7 @@ fn spawn_heartbeat_loop(
                 ClusterRole::Runner
             };
             let capabilities = capabilities_with_runtime_state(&base_capabilities);
-            if let Err(error) = upsert_worker_node(
+            match upsert_worker_node(
                 &pool,
                 &instance_id,
                 &hostname,
@@ -385,11 +430,30 @@ fn spawn_heartbeat_loop(
             )
             .await
             {
-                tracing::warn!("[cluster] heartbeat failed: {error}");
-            } else if let Some(sample) = capabilities.get("machine_resources")
-                && resource_recorder.try_send(sample.clone()).is_err()
-            {
-                tracing::debug!("[cluster] machine sample dropped while recorder is busy");
+                Err(error) => {
+                    tracing::warn!("[cluster] heartbeat failed: upsert worker_nodes: {error}");
+                    if heartbeat_connection_failed(&pool, &error) {
+                        observe_db_connection(
+                            &mut heartbeat_db_connected,
+                            false,
+                            &instance_id,
+                            "heartbeat",
+                        );
+                    }
+                }
+                Ok(()) => {
+                    observe_db_connection(
+                        &mut heartbeat_db_connected,
+                        true,
+                        &instance_id,
+                        "heartbeat",
+                    );
+                    if let Some(sample) = capabilities.get("machine_resources")
+                        && resource_recorder.try_send(sample.clone()).is_err()
+                    {
+                        tracing::debug!("[cluster] machine sample dropped while recorder is busy");
+                    }
+                }
             }
             if let Err(error) =
                 upsert_worker_mcp_endpoints(&pool, &instance_id, &capabilities).await
@@ -437,7 +501,7 @@ fn spawn_heartbeat_loop(
                 }
             }
         }
-    });
+    })
 }
 
 fn spawn_stale_claim_owner_reassignment_loop(
@@ -533,7 +597,7 @@ async fn upsert_worker_node(
     effective_role: ClusterRole,
     labels: &serde_json::Value,
     capabilities: &serde_json::Value,
-) -> Result<(), String> {
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         r#"
         INSERT INTO worker_nodes (
@@ -565,7 +629,6 @@ async fn upsert_worker_node(
     .execute(pool)
     .await
     .map(|_| ())
-    .map_err(|error| format!("upsert worker_nodes: {error}"))
 }
 
 async fn upsert_worker_mcp_endpoints(
@@ -1155,6 +1218,117 @@ mod tests {
         register().await.unwrap();
         assert_eq!(boot_row(&pool).await.1, boot.started_at_ms);
         pool.close().await;
+        fixture.drop().await;
+    }
+
+    #[tokio::test]
+    async fn node_registry_pg_connection_transitions() {
+        use crate::services::observability::events;
+        use crate::test_support::wait::poll_within;
+
+        let _observability = crate::services::observability::lock_env_then_runtime();
+        let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let admin = fixture.connect_and_migrate().await;
+        let instance = format!("observation-{}", uuid::Uuid::new_v4());
+        let options = admin
+            .connect_options()
+            .as_ref()
+            .clone()
+            .application_name(&instance);
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .test_before_acquire(false)
+            .connect_with(options)
+            .await
+            .unwrap();
+        let lease = super::AdvisoryLockLease::try_acquire(
+            &pool,
+            super::CLUSTER_LEADER_ADVISORY_LOCK_ID,
+            "cluster-leader",
+        )
+        .await
+        .unwrap()
+        .expect("initial leader lease");
+        let leader_active = Arc::new(AtomicBool::new(true));
+        let heartbeat = super::spawn_heartbeat_loop(
+            pool.clone(),
+            instance.clone(),
+            "test-host".to_owned(),
+            4242,
+            ClusterRole::Hub,
+            json!([]),
+            json!({}),
+            1,
+            3,
+            leader_active.clone(),
+            Some(lease),
+            true,
+        );
+        poll_within(
+            async || {
+                let registered = sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT 1 FROM worker_nodes WHERE instance_id = $1)",
+                )
+                .bind(&instance)
+                .fetch_one(&admin)
+                .await
+                .map_err(|error| error.to_string())?;
+                (registered && pool.num_idle() == 1)
+                    .then_some(())
+                    .ok_or_else(|| "heartbeat and idle pooled session are pending".to_owned())
+            },
+            Duration::from_secs(10),
+            "initial heartbeat",
+        )
+        .await
+        .expect("node registers before fault injection");
+        let terminated: Vec<bool> = sqlx::query_scalar(
+            "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity
+             WHERE datname = current_database() AND application_name = $1",
+        )
+        .bind(&instance)
+        .fetch_all(&admin)
+        .await
+        .unwrap();
+        assert_eq!(
+            terminated,
+            [true, true],
+            "kill lease and heartbeat sessions"
+        );
+
+        let transitions = poll_within(
+            async || {
+                let recent: Vec<_> = events::recent(1000)
+                    .into_iter()
+                    .filter(|event| {
+                        event.payload["component"] == "node_registry"
+                            && event.payload["details"]["instance_id"] == instance
+                    })
+                    .collect();
+                (recent.len() >= 4)
+                    .then_some(recent)
+                    .ok_or_else(|| "both DB scopes must report loss and recovery".to_owned())
+            },
+            Duration::from_secs(10),
+            "node DB connection transitions",
+        )
+        .await
+        .expect("node records DB loss and recovery");
+        assert_eq!(transitions.len(), 4);
+        for scope in ["cluster_leader_lease", "heartbeat"] {
+            let kinds: Vec<_> = transitions
+                .iter()
+                .filter(|event| event.payload["details"]["scope"] == scope)
+                .map(|event| event.event_type.as_str())
+                .collect();
+            assert_eq!(kinds, ["db_disconnected", "db_recovered"], "{scope}");
+        }
+        assert!(leader_active.load(Ordering::Acquire));
+
+        heartbeat.abort();
+        assert!(heartbeat.await.unwrap_err().is_cancelled());
+        pool.close().await;
+        admin.close().await;
         fixture.drop().await;
     }
 }

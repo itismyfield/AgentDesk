@@ -124,6 +124,7 @@ pub fn observability_response(recent_limit: usize) -> ObservabilityResponse {
     let watcher_first_relay = crate::services::observability::watcher_latency::snapshot();
     ObservabilityResponse {
         counters: serde_json::to_value(counters).unwrap_or(Value::Null),
+        self_fence_total: crate::services::observability::metrics::self_fence_total(),
         recent_events: serde_json::to_value(recent_events).unwrap_or(Value::Null),
         watcher_first_relay: serde_json::to_value(watcher_first_relay).unwrap_or(Value::Null),
         generated_at_ms: chrono::Utc::now().timestamp_millis(),

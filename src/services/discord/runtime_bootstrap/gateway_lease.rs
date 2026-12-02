@@ -11,6 +11,7 @@ use super::gateway_lease_recovery::{
     reap_orphaned_gateway_lease_once, restart_file_nonce, try_create_restart_marker,
 };
 use crate::services::discord::catch_up::tenure_gate;
+use crate::services::observability::{record_db_connection, record_self_fence};
 use crate::services::tui_o::ownership::release_gateway;
 use expiry::{PreferredWaitWarning, gateway_lease_idle_expiry};
 
@@ -548,8 +549,8 @@ pub(super) async fn run_bot_acquire_gateway_lease(
                 }),
             };
             match acquired {
-                Ok(Some(lease)) => {
-                    diagnostics.adopted();
+                Ok(Some(mut lease)) => {
+                    diagnostics.adopted_holder(&mut lease.lease);
                     tenure_gate::begin(
                         shared,
                         preference
@@ -827,6 +828,11 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                                     reply.send(unlocked.map_err(GatewayReleaseError::UnlockFailed));
                             }
                             let (shared, provider) = (&shared_for_lease, &provider_for_lease);
+                            record_self_fence(
+                                "gateway_lease",
+                                Some(provider.as_str()),
+                                serde_json::json!({"reason": "preferred_handback"}),
+                            );
                             self_fence_gateway(shared, provider, &shard_manager).await;
                             return;
                         }
@@ -854,6 +860,12 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                         );
                         gate.uncertain();
                         current_lease = None;
+                        record_db_connection(
+                            false,
+                            "gateway_lease",
+                            Some(provider_for_lease.as_str()),
+                            serde_json::json!({"operation": "keepalive"}),
+                        );
                     }
                 }
             }
@@ -869,16 +881,24 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                 provider_for_lease.as_str(),
                 discord_gateway_lock_id(&token_hash),
             );
-            match try_acquire_observing_handback(
+            let acquired = try_acquire_observing_handback(
                 pool,
                 &token_hash,
                 &provider_for_lease,
                 &mut handback_breaker,
                 &shared_for_lease.restart.gateway_lease_diagnostics,
             )
-            .await
-            {
-                Ok(Some(new_lease)) => {
+            .await;
+            if acquired.is_ok() {
+                record_db_connection(
+                    true,
+                    "gateway_lease",
+                    Some(provider_for_lease.as_str()),
+                    serde_json::json!({"operation": "reacquire"}),
+                );
+            }
+            match acquired {
+                Ok(Some(mut new_lease)) => {
                     let ts = chrono::Local::now().format("%H:%M:%S");
                     tracing::info!(
                         "  [{ts}] 🔐 GATEWAY-LEASE: {} re-acquired singleton lease after transient loss",
@@ -886,7 +906,10 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                     );
                     tenure_gate::restart(&shared_for_lease);
                     gate.reacquired();
-                    shared_for_lease.restart.gateway_lease_diagnostics.adopted();
+                    shared_for_lease
+                        .restart
+                        .gateway_lease_diagnostics
+                        .adopted_holder(&mut new_lease);
                     current_lease = Some(new_lease);
                 }
                 Err(error) => {
@@ -909,6 +932,11 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                     );
                     let (shared, provider) = (&shared_for_lease, &provider_for_lease);
                     gate.lost();
+                    record_self_fence(
+                        "gateway_lease",
+                        Some(provider.as_str()),
+                        serde_json::json!({"reason": "lease_held_by_peer"}),
+                    );
                     self_fence_gateway(shared, provider, &shard_manager).await;
                     return;
                 }

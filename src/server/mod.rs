@@ -43,6 +43,7 @@ use crate::engine::PolicyEngine;
 use crate::services::cluster::node_registry;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::engine_runtime::health_port::stale_sweep_port;
+use crate::services::observability::record_self_fence;
 
 const MEMORY_HEALTH_STARTUP_REASON: &str = "startup";
 const MEMORY_HEALTH_FIVE_MIN_REASON: &str = "OnTick5min";
@@ -433,6 +434,11 @@ async fn policy_tick_loop(
             instance_id = runtime.instance_id(),
             "[policy-tick] self-fenced before leader-epoch kickstart after cluster leadership was lost"
         );
+        record_self_fence(
+            "policy_tick",
+            None,
+            serde_json::json!({"instance_id": runtime.instance_id(), "stage": "kickstart"}),
+        );
         return;
     }
 
@@ -465,6 +471,11 @@ async fn policy_tick_loop(
             tracing::warn!(
                 instance_id = runtime.instance_id(),
                 "[policy-tick] self-fenced after cluster leadership was lost"
+            );
+            record_self_fence(
+                "policy_tick",
+                None,
+                serde_json::json!({"instance_id": runtime.instance_id(), "stage": "interval"}),
             );
             break;
         }

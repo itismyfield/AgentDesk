@@ -1,9 +1,11 @@
+use crate::db::postgres::AdvisoryLockLease;
 use serde::Serialize;
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tokio::time::{Duration, Instant};
 
 const MINUTE: Duration = Duration::from_secs(60);
+const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -59,10 +61,25 @@ struct State {
     pending: bool,
     in_flight: bool,
     revision: u64,
+    holder_revision: u64,
 }
 
-#[derive(Default)]
-pub struct Diagnostics(Mutex<State>);
+impl State {
+    fn adopted(&mut self) {
+        self.failure_result = None;
+        self.pending = false;
+    }
+
+    fn invalidate_holder(&mut self) {
+        self.holder_revision += 1;
+        self.view.holder = None;
+        self.view.snapshot_at = None;
+        self.view.snapshot_status = SnapshotStatus::Unknown;
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct Diagnostics(Arc<Mutex<State>>);
 
 struct Reservation<'a> {
     diagnostics: &'a Diagnostics,
@@ -99,9 +116,7 @@ impl Diagnostics {
         if state.view.pg_target != target || state.view.advisory_key != Some(key) {
             state.revision += 1;
             state.pending = true;
-            state.view.holder = None;
-            state.view.snapshot_at = None;
-            state.view.snapshot_status = SnapshotStatus::Unknown;
+            state.invalidate_holder();
         }
         state.view.provider = provider.to_owned();
         state.view.advisory_key = Some(key);
@@ -140,11 +155,47 @@ impl Diagnostics {
 
     pub fn adopted(&self) {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        state.failure_result = None;
-        state.pending = false;
+        state.adopted();
     }
 
-    fn reserve(&self, now: Instant, result: LeaseResult) -> Option<(u64, String, bool)> {
+    pub fn adopted_holder(&self, lease: &mut AdvisoryLockLease) {
+        let holder_revision = {
+            let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            state.adopted();
+            state.invalidate_holder();
+            state.view.snapshot_at = Some(chrono::Utc::now().to_rfc3339());
+            state.view.snapshot_attempts += 1;
+            match lease.session_identity() {
+                Some(identity) => {
+                    state.view.holder = Some(Holder {
+                        pid: Some(identity.pid),
+                        client_addr: identity.client_addr.clone(),
+                        backend_start: identity.backend_start,
+                    });
+                    state.view.snapshot_status = SnapshotStatus::Held;
+                }
+                None => {
+                    state.view.snapshot_failures += 1;
+                    state.view.snapshot_status = SnapshotStatus::Err;
+                    tracing::warn!(
+                        provider = state.view.provider,
+                        advisory_key = state.view.advisory_key,
+                        "GATEWAY-LEASE: local holder snapshot unavailable"
+                    );
+                }
+            }
+            state.holder_revision
+        };
+        let diagnostics = self.clone();
+        lease.on_release(move || {
+            let mut state = diagnostics.0.lock().unwrap_or_else(|e| e.into_inner());
+            if state.holder_revision == holder_revision {
+                state.invalidate_holder();
+            }
+        });
+    }
+
+    fn reserve(&self, now: Instant, result: LeaseResult) -> Option<(u64, u64, bool)> {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let new_streak = state.failure_result.replace(result).is_none();
         state.pending |= new_streak;
@@ -155,7 +206,7 @@ impl Diagnostics {
         state.in_flight = true;
         state.view.snapshot_attempts += 1;
         let triggered = std::mem::take(&mut state.pending);
-        Some((state.revision, state.view.pg_target.clone(), triggered))
+        Some((state.revision, state.holder_revision, triggered))
     }
 
     pub async fn failure(
@@ -165,7 +216,8 @@ impl Diagnostics {
         result: LeaseResult,
         short_circuit: bool,
     ) {
-        let Some((revision, target, triggered)) = self.reserve(Instant::now(), result) else {
+        let Some((revision, holder_revision, triggered)) = self.reserve(Instant::now(), result)
+        else {
             self.summary();
             return;
         };
@@ -186,12 +238,12 @@ impl Diagnostics {
         )
         .bind(key)
         .fetch_optional(pool);
-        let observed = tokio::time::timeout(Duration::from_secs(2), observed)
+        let observed = tokio::time::timeout(SNAPSHOT_TIMEOUT, observed)
             .await
             .unwrap_or_else(|_| Err(sqlx::Error::Io(std::io::ErrorKind::TimedOut.into())));
         {
             let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-            if state.view.pg_target != target || state.view.advisory_key != Some(key) {
+            if state.holder_revision != holder_revision || state.view.advisory_key != Some(key) {
                 state.pending = true;
                 return;
             }

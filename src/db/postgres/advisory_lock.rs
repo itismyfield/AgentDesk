@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use sqlx::Connection;
+use sqlx::{Connection, FromRow, Row};
 use sqlx::{PgConnection, PgPool};
 
 /// A pooled session returns to the pool only after its advisory lock was explicitly released.
@@ -55,6 +55,15 @@ pub struct AdvisoryLockLease {
     conn: PgConnection,
     lock_id: i64,
     label: String,
+    session_identity: Option<AdvisoryLockSession>,
+    on_release: Option<Box<dyn FnOnce() + Send + Sync>>,
+}
+
+#[derive(sqlx::FromRow)]
+pub struct AdvisoryLockSession {
+    pub pid: i32,
+    pub client_addr: Option<String>,
+    pub backend_start: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl AdvisoryLockLease {
@@ -116,8 +125,8 @@ impl AdvisoryLockLease {
     ) -> Result<Option<Self>, String> {
         let label = label.into();
         let mut options = (*pool.connect_options()).clone();
-        if let Some(application_name) = application_name {
-            options = options.application_name(&application_name);
+        if let Some(application_name) = &application_name {
+            options = options.application_name(application_name);
         }
         let mut conn = PgConnection::connect_with(&options)
             .await
@@ -128,10 +137,15 @@ impl AdvisoryLockLease {
         }
         // None marks the actual SQL attempt; setup failures never invoke the observer.
         observe(None);
-        let acquired = sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_lock($1)")
-            .bind(lock_id)
-            .fetch_one(&mut conn)
-            .await;
+        let (acquired, session_identity) = if application_name.is_some() {
+            try_acquire_observed_session(&mut conn, lock_id, &label).await
+        } else {
+            let acquired = sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_lock($1)")
+                .bind(lock_id)
+                .fetch_one(&mut conn)
+                .await;
+            (acquired, None)
+        };
         observe(Some(acquired.as_ref().copied().map_err(|_| ())));
         let acquired = acquired.map_err(|error| format!("{label} try advisory lock: {error}"))?;
         if acquired {
@@ -141,10 +155,20 @@ impl AdvisoryLockLease {
                 conn,
                 lock_id,
                 label,
+                session_identity,
+                on_release: None,
             }))
         } else {
             Ok(None)
         }
+    }
+
+    pub fn session_identity(&self) -> Option<&AdvisoryLockSession> {
+        self.session_identity.as_ref()
+    }
+
+    pub fn on_release(&mut self, notify: impl FnOnce() + Send + Sync + 'static) {
+        self.on_release = Some(Box::new(notify));
     }
 
     pub async fn keepalive(&mut self) -> Result<(), String> {
@@ -171,6 +195,48 @@ impl AdvisoryLockLease {
             .fetch_one(&mut self.conn)
             .await
     }
+}
+
+impl Drop for AdvisoryLockLease {
+    fn drop(&mut self) {
+        if let Some(notify) = self.on_release.take() {
+            notify();
+        }
+    }
+}
+
+async fn try_acquire_observed_session(
+    conn: &mut PgConnection,
+    lock_id: i64,
+    label: &str,
+) -> (Result<bool, sqlx::Error>, Option<AdvisoryLockSession>) {
+    let row = sqlx::query(
+        "SELECT pg_try_advisory_lock($1) AS acquired,
+                pg_catalog.pg_backend_pid() AS pid,
+                pg_catalog.inet_client_addr()::text AS client_addr,
+                (SELECT backend_start FROM pg_catalog.pg_stat_get_activity(
+                    pg_catalog.pg_backend_pid())) AS backend_start",
+    )
+    .bind(lock_id)
+    .fetch_one(conn)
+    .await;
+    let row = match row {
+        Ok(row) => row,
+        Err(error) => return (Err(error), None),
+    };
+    let acquired = row.try_get("acquired");
+    let session_identity = if matches!(acquired, Ok(true)) {
+        match AdvisoryLockSession::from_row(&row) {
+            Ok(identity) => Some(identity),
+            Err(error) => {
+                tracing::warn!(%error, label, "advisory lock session identity unavailable");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    (acquired, session_identity)
 }
 
 async fn set_idle_session_timeout(

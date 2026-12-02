@@ -540,6 +540,16 @@ impl ObservabilityCounters {
 }
 
 static GLOBAL_COUNTERS: OnceLock<Arc<ObservabilityCounters>> = OnceLock::new();
+static SELF_FENCE_TOTAL: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn increment_self_fence() {
+    SELF_FENCE_TOTAL.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Number of self-fences observed since this process started.
+pub fn self_fence_total() -> u64 {
+    SELF_FENCE_TOTAL.load(Ordering::Relaxed)
+}
 
 pub fn global() -> Arc<ObservabilityCounters> {
     GLOBAL_COUNTERS

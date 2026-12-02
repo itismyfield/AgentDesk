@@ -466,6 +466,45 @@ pub fn init_observability(pg_pool: Option<PgPool>) {
     events::ensure_flusher();
 }
 
+/// Record a PostgreSQL connectivity transition observed by the caller.
+pub fn record_db_connection(
+    connected: bool,
+    component: &'static str,
+    provider: Option<&str>,
+    details: Value,
+) {
+    let event_type = if connected {
+        "db_recovered"
+    } else {
+        "db_disconnected"
+    };
+    emit_cluster_runtime_event(event_type, component, provider, details);
+}
+
+pub fn record_self_fence(component: &'static str, provider: Option<&str>, details: Value) {
+    metrics::increment_self_fence();
+    emit_cluster_runtime_event("self_fence", component, provider, details);
+}
+
+fn emit_cluster_runtime_event(
+    event_type: &str,
+    component: &str,
+    provider: Option<&str>,
+    details: Value,
+) {
+    emit::emit_event(
+        event_type,
+        provider,
+        None,
+        None,
+        None,
+        None,
+        None,
+        CounterDelta::default(),
+        serde_json::json!({ "component": component, "details": details }),
+    );
+}
+
 #[cfg(any(test, feature = "test-support"))]
 pub fn reset_for_tests() {
     let runtime = runtime();

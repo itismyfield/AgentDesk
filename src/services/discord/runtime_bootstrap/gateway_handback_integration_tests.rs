@@ -23,23 +23,25 @@ struct Fixture {
     database: String,
     _paths: [crate::config::TestEnvVarGuard; 2],
     _lifecycle: postgres::PostgresTestLifecycleGuard,
+    _observability: Option<std::sync::MutexGuard<'static, ()>>,
     _environment: crate::config_live_reload::TestLiveGuard,
 }
 
 impl Fixture {
     async fn new() -> Self {
-        Self::build(tempfile::tempdir().unwrap(), None).await
+        Self::build(tempfile::tempdir().unwrap(), None, false).await
     }
 
     /// Joins a database another process created; the root sits under `parent` so it can read it.
     async fn attach(parent: &std::path::Path, database: String) -> Self {
-        Self::build(tempfile::tempdir_in(parent).unwrap(), Some(database)).await
+        Self::build(tempfile::tempdir_in(parent).unwrap(), Some(database), false).await
     }
 
-    async fn build(root: tempfile::TempDir, existing: Option<String>) -> Self {
+    async fn build(root: tempfile::TempDir, existing: Option<String>, observe: bool) -> Self {
         let environment = crate::config_live_reload::test_live_guard(
             crate::config::test_env_lock::acquire_shared_test_env_lock(),
         );
+        let observability = observe.then(crate::services::observability::test_runtime_lock);
         let owns_database = existing.is_none();
         let config_path = root.path().join("agentdesk.yaml");
         let paths = [
@@ -93,6 +95,7 @@ impl Fixture {
             database,
             _paths: paths,
             _lifecycle: lifecycle,
+            _observability: observability,
             _environment: environment,
         }
     }
@@ -310,8 +313,8 @@ async fn observed_acquisition_settles_each_pending_handback_pg() {
 }
 
 #[tokio::test]
-async fn empty_handbacks_survive_restart_then_suppression_keeps_serving_and_self_fences_pg() {
-    let fixture = Fixture::new().await;
+async fn gateway_observability_after_handback_suppression_and_lease_loss_pg() {
+    let fixture = Fixture::build(tempfile::tempdir().unwrap(), None, true).await;
     let grace_secs = fixture.config.cluster.gateway_yield_grace_secs;
     let mut running = fixture.backup().await;
     fixture.advertise(true).await;
@@ -345,6 +348,7 @@ async fn empty_handbacks_survive_restart_then_suppression_keeps_serving_and_self
     fixture.ticks(2).await;
     assert!(!running.backend.is_finished());
     assert!(running.events.messages.load(Ordering::SeqCst) > before);
+    let before_loss = crate::services::analytics::observability_response(0);
     let pid = fixture.holder().await.unwrap();
     sqlx::query("SELECT pg_terminate_backend($1)")
         .bind(pid)
@@ -374,6 +378,26 @@ async fn empty_handbacks_survive_restart_then_suppression_keeps_serving_and_self
     .expect("suppression must not bypass split-brain self-fence");
     running.ended().await;
     assert!(!running.shared.bot_connected.load(Ordering::SeqCst));
+    let after_loss = crate::services::analytics::observability_response(1000);
+    assert!(after_loss.self_fence_total > before_loss.self_fence_total);
+    let transitions: Vec<_> = after_loss
+        .recent_events
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| {
+            event["provider"] == "claude"
+                && event["payload"]["component"] == "gateway_lease"
+                && event["timestamp_ms"]
+                    .as_i64()
+                    .is_some_and(|at| at >= before_loss.generated_at_ms)
+        })
+        .filter_map(|event| event["event_type"].as_str())
+        .collect();
+    assert_eq!(
+        transitions,
+        ["db_disconnected", "db_recovered", "self_fence"]
+    );
     foreign.unlock().await.unwrap();
     drop(running);
     fixture.close().await;
