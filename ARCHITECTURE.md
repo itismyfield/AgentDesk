@@ -3139,7 +3139,6 @@ src/
 │   │   │   │   ├── card_claim.rs
 │   │   │   │   ├── inline_claim.rs
 │   │   │   │   ├── memory_claim.rs
-│   │   │   │   ├── metadata_retirement_authority_tests.rs
 │   │   │   │   ├── missing_card_replacement.rs
 │   │   │   │   ├── monitor.rs
 │   │   │   │   ├── monitor_memory.rs
@@ -3152,10 +3151,8 @@ src/
 │   │   │   ├── background_child_completion.rs
 │   │   │   ├── card_post.rs
 │   │   │   ├── card_render.rs
-│   │   │   ├── card_render_tests.rs
 │   │   │   ├── claim_at_post_tests.rs
 │   │   │   ├── footer_only_marker.rs
-│   │   │   ├── footer_retirement_tests.rs
 │   │   │   ├── footer_surface_tests.rs
 │   │   │   ├── gateway.rs
 │   │   │   ├── inline_contract_tests.rs
@@ -5017,8 +5014,6 @@ src/
 │   │   │   │   ├── submit_floor.rs
 │   │   │   │   └── submit_floor_tests.rs
 │   │   │   ├── delivery_evidence/
-│   │   │   │   ├── tests/
-│   │   │   │   │   └── streaming_tests.rs
 │   │   │   │   ├── streaming.rs
 │   │   │   │   └── tests.rs
 │   │   │   ├── input_notice_floor/
@@ -5070,7 +5065,6 @@ src/
 │   │   │   ├── thread_children.rs
 │   │   │   ├── thread_children_tests.rs
 │   │   │   ├── tool_card_switch.rs
-│   │   │   ├── tool_card_switch_recovery_tests.rs
 │   │   │   ├── tool_card_switch_tests.rs
 │   │   │   └── wake.rs
 │   │   ├── writer/
