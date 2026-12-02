@@ -564,9 +564,13 @@ impl<B: BindingEvents> Sources<B> {
         {
             return false;
         }
+        let captured_through = cursor.captured_through;
+        // A superseded source does not come back, so its park lasts across boots (#8527).
+        if superseded && store.set_retired(&reader.source, true).is_err() {
+            return false;
+        }
         tracing::warn!(channel = self.channel, path = %reader.source.path.display(),
-            captured_through = cursor.captured_through,
-            "[tui_o] missing source parked; later bytes cannot be recovered");
+            captured_through, "[tui_o] missing source parked; later bytes cannot be recovered");
         self.readers[index].parked = true;
         true
     }
