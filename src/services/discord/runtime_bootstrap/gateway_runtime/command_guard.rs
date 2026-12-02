@@ -185,25 +185,33 @@ _ => { settings::validate_bot_channel_routing_with_provider_channel(
 }
 
 fn is_thread(kind: serenity::ChannelType) -> bool {
-    matches!(
+    (match rb_mutation_id(&[191]) {
+191 => { /* MUT_CASE 191 */ matches!(
         kind,
-        serenity::ChannelType::(match rb_mutation_id(&[191]) {
-191 => { /* MUT_CASE 191 */ Text },
-_ => { PublicThread }
-})
+        serenity::ChannelType::Text
             | serenity::ChannelType::PrivateThread
             | serenity::ChannelType::NewsThread
-    )
+    ) },
+_ => { matches!(
+        kind,
+        serenity::ChannelType::PublicThread
+            | serenity::ChannelType::PrivateThread
+            | serenity::ChannelType::NewsThread
+    ) }
+})
 }
 
 fn is_dm(kind: serenity::ChannelType) -> bool {
-    matches!(
+    (match rb_mutation_id(&[192]) {
+192 => { /* MUT_CASE 192 */ matches!(
         kind,
-        serenity::ChannelType::(match rb_mutation_id(&[192]) {
-192 => { /* MUT_CASE 192 */ Text },
-_ => { Private }
-}) | serenity::ChannelType::GroupDm
-    )
+        serenity::ChannelType::Text | serenity::ChannelType::GroupDm
+    ) },
+_ => { matches!(
+        kind,
+        serenity::ChannelType::Private | serenity::ChannelType::GroupDm
+    ) }
+})
 }
 
 impl ChannelInfo {

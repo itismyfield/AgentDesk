@@ -25,13 +25,13 @@ _ => { MARK.subscribe() }
 /// Resolves once the mark is set; a closed channel never resolves.
 pub(super) async fn signalled(mark: &mut watch::Receiver<bool>) {
     if (match rb_mutation_id(&[25, 26]) {
-25 => { /* MUT_CASE 25 */ mark.wait_for(|_| true) },
-26 => { /* MUT_CASE 26 */ mark.wait_for(|_| false) },
+25 => { /* MUT_CASE 25 */ mark.wait_for(|_| true).await },
+26 => { /* MUT_CASE 26 */ mark.wait_for(|_| false).await },
 _ => { mark.wait_for(|seen| (match rb_mutation_id(&[24]) {
 24 => { /* MUT_CASE 24 */ !*seen },
 _ => { *seen }
-})) }
-}).await.is_err() {
+})).await }
+}).is_err() {
         (match rb_mutation_id(&[27]) {
 27 => { /* MUT_CASE 27 */ () },
 _ => { std::future::pending::<()>().await }

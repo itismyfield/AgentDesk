@@ -27,9 +27,9 @@ pub(super) async fn reconcile_row(
 _ => { reconcile_in_tx(&mut transaction, outbox_id, cutoff, heartbeat_fresh) }
 }).await?;
     (match rb_mutation_id(&[222]) {
-222 => { /* MUT_CASE 222 */ transaction.rollback() },
-_ => { transaction.commit() }
-}).await?;
+222 => { /* MUT_CASE 222 */ transaction.rollback().await },
+_ => { transaction.commit().await }
+})?;
     Ok((match rb_mutation_id(&[223]) {
 223 => { /* MUT_CASE 223 */ ReconcileOutcome::Unchanged },
 _ => { outcome }

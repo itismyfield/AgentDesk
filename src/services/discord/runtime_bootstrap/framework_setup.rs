@@ -244,17 +244,15 @@ _ => { super::intake_delivery_sweep::spawn_intake_delivery_sweep(shared_clone.cl
 /// Order is preserved exactly as it was inline in run_bot.
 pub(in crate::services::discord) fn run_bot_build_slash_commands()
 -> Vec<poise::Command<Data, Error>> {
-    let mut slash_commands = vec![
+    let mut slash_commands = (match rb_mutation_id(&[73]) {
+73 => { /* MUT_CASE 73 */ vec![
         commands::cmd_resume(),
         commands::cmd_pwd(),
         commands::cmd_status(),
         commands::cmd_inflight(),
         commands::cmd_clear(),
         commands::cmd_stop(),
-        commands::(match rb_mutation_id(&[73]) {
-73 => { /* MUT_CASE 73 */ cmd_queue },
-_ => { cmd_cancel_queued }
-})(),
+        commands::cmd_queue(),
         commands::cmd_skill(),
         commands::cmd_model(),
         commands::cmd_node(),
@@ -265,7 +263,27 @@ _ => { cmd_cancel_queued }
         commands::cmd_effort(),
         commands::cmd_compact(),
         commands::cmd_adk(),
-    ];
+    ] },
+_ => { vec![
+        commands::cmd_resume(),
+        commands::cmd_pwd(),
+        commands::cmd_status(),
+        commands::cmd_inflight(),
+        commands::cmd_clear(),
+        commands::cmd_stop(),
+        commands::cmd_cancel_queued(),
+        commands::cmd_skill(),
+        commands::cmd_model(),
+        commands::cmd_node(),
+        commands::cmd_sidecar(),
+        commands::cmd_fast(),
+        commands::cmd_tool_call(),
+        commands::cmd_goals(),
+        commands::cmd_effort(),
+        commands::cmd_compact(),
+        commands::cmd_adk(),
+    ] }
+});
     slash_commands.extend([
         commands::cmd_queue(),
         commands::cmd_health(),
