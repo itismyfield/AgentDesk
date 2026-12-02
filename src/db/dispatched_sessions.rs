@@ -1836,6 +1836,8 @@ pub struct HookSessionUpsert<'a> {
     /// "really zero" and silently zeroed out real values.
     pub tokens: Option<i64>,
     pub cwd: Option<&'a str>,
+    /// Live status: the slot candidate. Release status: the releasing dispatch, only screened
+    /// against the slot (#8582) and never stored; a release applies only for the slot's owner.
     pub active_dispatch_id: Option<&'a str>,
     pub thread_channel_id: Option<&'a str>,
     /// #3207 (part 2) P0: the unique Discord channel the turn runs in (thread id

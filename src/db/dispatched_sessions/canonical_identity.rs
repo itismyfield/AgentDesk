@@ -3,9 +3,12 @@ use sqlx::{PgPool, Postgres, Row, Transaction};
 #[path = "key_promotion.rs"]
 pub mod key_promotion;
 use key_promotion::RegistrationWitness;
+#[path = "active_dispatch_fence.rs"]
+mod active_dispatch_fence;
 #[cfg(all(test, unix))]
 #[path = "key_promotion_pg_tests.rs"]
 mod key_promotion_pg_tests;
+use active_dispatch_fence::SlotDecision;
 #[path = "retired_status_fence.rs"]
 pub(crate) mod retired_status_fence;
 use retired_status_fence::retired_revival_fence;
@@ -892,6 +895,32 @@ async fn update_target(
     // Recheck background occupancy under the parent lock so a late terminal
     // publication cannot restore awaiting_bg after the last child closed.
     let terminal_actor_fenced = expected_terminal_nonce.is_some();
+    let fenced = expected_actor.is_some() || terminal_actor_fenced;
+    let (status, reported) = (params.status, params.active_dispatch_id);
+    let active_dispatch_id = match active_dispatch_fence::screen_reported_dispatch(
+        tx, session_id, status, reported, fenced,
+    )
+    .await?
+    {
+        SlotDecision::Write(dispatch_id) => dispatch_id,
+        SlotDecision::SkipRow => {
+            // A fenced write the row no longer matches stays a 409 even when its slot also lost.
+            if fenced
+                && !active_dispatch_fence::fence_still_matches(
+                    tx,
+                    session_id,
+                    status,
+                    params.turn_start_nonce,
+                    expected_actor,
+                    expected_terminal_nonce,
+                )
+                .await?
+            {
+                return Err(actor_state_changed());
+            }
+            return Ok(false);
+        }
+    };
     let updated = sqlx::query(concat!(
         "UPDATE sessions SET
             status = CASE
@@ -950,7 +979,7 @@ async fn update_target(
     .bind(params.model)
     .bind(params.tokens)
     .bind(params.cwd)
-    .bind(params.active_dispatch_id)
+    .bind(active_dispatch_id)
     .bind(params.agent_id)
     .bind(params.thread_channel_id)
     .bind(params.channel_id)
@@ -968,13 +997,17 @@ async fn update_target(
     .execute(&mut **tx)
     .await
     .map_err(database_error)?;
-    if (expected_actor.is_some() || terminal_actor_fenced) && updated.rows_affected() != 1 {
-        return Err(conflict(
-            SessionIdentityConflictKind::OwnershipMismatch,
-            "hook session actor state changed after observation",
-        ));
+    if fenced && updated.rows_affected() != 1 {
+        return Err(actor_state_changed());
     }
     Ok(updated.rows_affected() == 1)
+}
+
+fn actor_state_changed() -> HookSessionUpsertError {
+    conflict(
+        SessionIdentityConflictKind::OwnershipMismatch,
+        "hook session actor state changed after observation",
+    )
 }
 
 async fn insert_target(
@@ -1008,7 +1041,12 @@ async fn insert_target(
     .bind(params.model)
     .bind(params.tokens)
     .bind(params.cwd)
-    .bind(params.active_dispatch_id)
+    // A release names its dispatch only to be screened; a new row never records it.
+    .bind(
+        params
+            .active_dispatch_id
+            .filter(|_| crate::db::session_status::is_live_status(params.status)),
+    )
     .bind(params.thread_channel_id)
     .bind(params.channel_id)
     .bind(identity.map(|value| value.kind.as_str()))

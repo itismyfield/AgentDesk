@@ -39,7 +39,7 @@ async fn hook_session_pg<R: ManagedResetPort>(
     // existing `sessions.tokens` (#2045 follow-up: `save_provider_session_id`
     // and similar callers used to zero this column on every metadata update).
     let tokens = body.tokens.map(|t| t as i64);
-    let active_dispatch_id = normalize_hook_active_dispatch_id(status, body.dispatch_id.as_deref());
+    let active_dispatch_id = normalize_hook_active_dispatch_id(body.dispatch_id.as_deref());
     let turn_start_nonce = body
         .turn_start_nonce
         .as_deref()
@@ -135,7 +135,8 @@ async fn hook_session_pg<R: ManagedResetPort>(
                 );
             }
 
-            if is_user_wait_status(status)
+            if outcome.applied
+                && is_user_wait_status(status)
                 && let Some(aid) = agent_id.as_ref()
             {
                 spawn_auto_queue_activate_for_agent(state.clone(), aid.clone());

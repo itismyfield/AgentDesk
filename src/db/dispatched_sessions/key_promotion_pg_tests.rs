@@ -418,3 +418,38 @@ async fn key_promotion_consumes_only_its_new_key_alias_pg() {
         db.drop().await;
     }
 }
+
+/// #8582: an old-alias release that names a superseded dispatch keeps the alias-nonce 409 under
+/// the old nonce; under the current nonce it is refused only by the slot rule (applied=false).
+#[tokio::test]
+async fn key_promotion_alias_stale_release_keeps_the_nonce_conflict_pg() {
+    let (db, pool, old, new, snapshot) = setup().await;
+    promote(&pool, &snapshot, &new).await.unwrap();
+    for seed in [
+        "INSERT INTO kanban_cards (id, title, status) VALUES ('K', 'k', 'in_progress')",
+        "INSERT INTO task_dispatches (id, kanban_card_id, dispatch_type, status, title, created_at)
+         VALUES ('D1', 'K', 'implementation', 'completed', 'd1', NOW() - INTERVAL '2 hours'),
+                ('D2', 'K', 'implementation', 'dispatched', 'd2', NOW() - INTERVAL '1 hour')",
+        "UPDATE sessions SET active_dispatch_id = 'D2' WHERE active_turn_nonce = 'new'",
+    ] {
+        sqlx::query(seed).execute(&pool).await.unwrap();
+    }
+    let before = state(&pool).await;
+    for (nonce, conflict) in [("old", true), ("new", false)] {
+        let mut release = params(&old, nonce);
+        release.status = "disconnected";
+        release.active_dispatch_id = Some("D1");
+        let outcome = upsert_hook_session_with_identity_pg(&pool, release, Some(identity())).await;
+        match outcome {
+            Err(error) => assert_eq!(
+                (error.conflict_kind(), conflict),
+                (Some(SessionIdentityConflictKind::OwnershipMismatch), true),
+                "{nonce}"
+            ),
+            Ok(outcome) => assert_eq!((outcome.applied, conflict), (false, false), "{nonce}"),
+        }
+        assert_eq!(state(&pool).await, before, "{nonce}");
+    }
+    pool.close().await;
+    db.drop().await;
+}

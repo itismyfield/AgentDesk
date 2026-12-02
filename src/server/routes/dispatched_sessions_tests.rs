@@ -2163,5 +2163,177 @@ async fn fenced_late_hook_skips_the_status_change_hook_pg() {
     pg_db.drop().await;
 }
 
+/// #8582: a session webhook replaces `active_dispatch_id` only when the slot is empty or the
+/// report is a newer dispatch of the same card (a release only for the slot's own dispatch). Any
+/// other report, including a late release naming no dispatch and carrying no nonce, leaves the row
+/// as it is, answers 200 and runs no status-change hook.
+#[tokio::test(flavor = "current_thread")]
+async fn late_session_hook_keeps_current_active_dispatch_pg() {
+    let pg_db = TestPostgresDb::create().await;
+    let pool = pg_db.connect_and_migrate_with_max_connections(4).await;
+    let seeds = [
+        "INSERT INTO kanban_cards (id, title, status) VALUES ('K', 'k', 'in_progress'),
+                ('L', 'l', 'in_progress')",
+        "INSERT INTO task_dispatches (id, kanban_card_id, dispatch_type, status, title, created_at)
+         VALUES ('D1', 'K', 'implementation', 'completed', 'd', NOW() - INTERVAL '5 hours'),
+                ('D2', 'K', 'implementation', 'dispatched', 'd', NOW() - INTERVAL '4 hours'),
+                ('D2b', 'K', 'implementation', 'dispatched', 'd', NOW() - INTERVAL '4 hours'),
+                ('D3', 'K', 'implementation', 'pending', 'd', NOW() - INTERVAL '3 hours'),
+                ('E1', 'L', 'implementation', 'pending', 'd', NOW() - INTERVAL '2 hours'),
+                ('Z', 'L', 'implementation', 'completed', 'd', NOW() - INTERVAL '6 hours')",
+        "UPDATE task_dispatches SET created_at = (SELECT created_at FROM task_dispatches
+            WHERE id = 'D2') WHERE id = 'D2b'",
+    ];
+    for seed in seeds {
+        sqlx::query(seed).execute(&pool).await.unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let count = "agentdesk.registerPolicy({name: 'count', onSessionStatusChange: function() {
+        globalThis.__hits = (globalThis.__hits || 0) + 1; }});";
+    std::fs::write(dir.path().join("count.js"), count).unwrap();
+    let mut config = crate::config::Config::default();
+    config.policies.dir = dir.path().to_path_buf();
+    let mut state = pg_route_state(pool.clone(), None);
+    state.engine = crate::engine::PolicyEngine::new_with_pg(
+        &config,
+        Some(pool.clone()),
+        crate::services::discord::health::slot_row_host_refusal,
+    )
+    .unwrap();
+    let host = crate::services::platform::hostname_short();
+    let read = "SELECT status || '/' || COALESCE(active_dispatch_id, '-')
+                FROM sessions WHERE session_key = $1";
+    // (row, seeded (status, slot), webhook (status, dispatch_id), expected row, hook hits)
+    let rows: [(
+        &str,
+        Option<(&str, Option<&str>)>,
+        (&str, Option<&str>),
+        &str,
+        i64,
+    ); 17] = [
+        (
+            "1",
+            Some(("turn_active", Some("D2"))),
+            ("working", Some("D1")),
+            "turn_active/D2",
+            0,
+        ),
+        (
+            "2",
+            Some(("turn_active", Some("D2"))),
+            ("working", Some("E1")),
+            "turn_active/D2",
+            0,
+        ),
+        (
+            "3",
+            Some(("turn_active", Some("D2"))),
+            ("disconnected", Some("D1")),
+            "turn_active/D2",
+            0,
+        ),
+        (
+            "4",
+            Some(("turn_active", Some("D2"))),
+            ("working", Some("D3")),
+            "turn_active/D3",
+            1,
+        ),
+        (
+            "5",
+            Some(("idle", None)),
+            ("working", Some("D1")),
+            "turn_active/D1",
+            1,
+        ),
+        (
+            "6",
+            Some(("turn_active", Some("Z"))),
+            ("working", Some("D2")),
+            "turn_active/Z",
+            0,
+        ),
+        (
+            "7",
+            Some(("turn_active", Some("D2"))),
+            ("disconnected", Some("D2")),
+            "disconnected/-",
+            1,
+        ),
+        (
+            "8",
+            Some(("turn_active", Some("D2"))),
+            ("working", Some("D2b")),
+            "turn_active/D2",
+            0,
+        ),
+        ("9", None, ("disconnected", Some("D1")), "disconnected/-", 1),
+        (
+            "10",
+            Some(("turn_active", Some("D2"))),
+            ("disconnected", Some("D3")),
+            "turn_active/D2",
+            0,
+        ),
+        (
+            "11",
+            Some(("turn_active", Some("D2"))),
+            ("idle", Some("D1")),
+            "turn_active/D2",
+            0,
+        ),
+        (
+            "13",
+            Some(("idle", None)),
+            ("disconnected", None),
+            "disconnected/-",
+            1,
+        ),
+        // DoD: D1's release, delayed past working(D2) on the same default key, names no dispatch.
+        ("dod", None, ("working", Some("D1")), "turn_active/D1", 1),
+        ("dod", None, ("working", Some("D2")), "turn_active/D2", 1),
+        ("dod", None, ("disconnected", None), "turn_active/D2", 0),
+        (
+            "dod",
+            None,
+            ("disconnected", Some("  ")),
+            "turn_active/D2",
+            0,
+        ),
+        ("dod", None, ("aborted", Some("")), "turn_active/D2", 0),
+    ];
+    for (row, seeded, (status, dispatch_id), expected, hits) in rows {
+        let key = format!("{host}:AgentDesk-claude-8582-{row}");
+        if let Some((seeded_status, slot)) = seeded {
+            let seed = "INSERT INTO sessions (session_key, provider, status, active_dispatch_id)
+                        VALUES ($1, 'claude', $2, $3)";
+            exec(
+                &pool,
+                seed,
+                &[Some(key.as_str()), Some(seeded_status), slot],
+            )
+            .await;
+        }
+        let before: i64 = state.engine.eval_js("globalThis.__hits || 0").unwrap();
+        let body = serde_json::json!({"session_key": key, "provider": "claude", "status": status,
+            "dispatch_id": dispatch_id});
+        let answer = super::hook_session(
+            State(state.clone()),
+            axum::extract::Query(Default::default()),
+            Json(serde_json::from_value(body).unwrap()),
+        );
+        assert_eq!(answer.await.unwrap().0, StatusCode::OK, "row {row}");
+        let seen: String = sqlx::query_scalar(read)
+            .bind(&key)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let fired: i64 = state.engine.eval_js("globalThis.__hits || 0").unwrap();
+        let got = (seen.as_str(), fired - before);
+        assert_eq!(got, (expected, hits), "row {row} {status} {dispatch_id:?}");
+    }
+    pg_db.drop().await;
+}
+
 #[path = "routines/session_patch_tests.rs"]
 mod session_patch_tests;
