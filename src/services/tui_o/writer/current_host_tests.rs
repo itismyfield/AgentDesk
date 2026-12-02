@@ -84,56 +84,6 @@ impl View {
         );
         (sources, result)
     }
-
-    fn evidence(&self) -> BTreeMap<PathBuf, Vec<u8>> {
-        fn visit(path: &Path, files: &mut BTreeMap<PathBuf, Vec<u8>>) {
-            for entry in std::fs::read_dir(path).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    visit(&path, files);
-                } else {
-                    files.insert(path.clone(), std::fs::read(path).unwrap());
-                }
-            }
-        }
-        let base = self
-            .h
-            ._runtime
-            .path()
-            .join("o_store")
-            .join(CHANNEL.to_string());
-        let mut files = BTreeMap::new();
-        for directory in ["cursor", "spool"] {
-            visit(&base.join(directory), &mut files);
-        }
-        assert!(
-            files
-                .values()
-                .any(|bytes| bytes.windows(17).any(|part| part == b"retained-evidence"))
-        );
-        files
-    }
-
-    fn cycle(&self, checkpoint: u64) {
-        self.bind(1, None, 0);
-        self.bind(2, Some(0), 1);
-        self.bind(3, Some(1), 0);
-        self.attach(1, Some(2));
-        let mut store = self.h.channel();
-        let mut rotation = store.rotation().unwrap();
-        rotation.successors.insert(
-            source_key(&self.ids[1]),
-            Successor {
-                source: self.ids[0].clone(),
-                seq: Some(3),
-                tmux_session: Some("tmux".into()),
-                drain_to: Some(0),
-                proof: None,
-            },
-        );
-        store.write_rotation(&rotation).unwrap();
-        self.checkpoint(checkpoint);
-    }
 }
 
 fn actor(view: &View, absent: bool) -> (watch::Sender<bool>, watch::Receiver<bool>, Actor, Raised) {

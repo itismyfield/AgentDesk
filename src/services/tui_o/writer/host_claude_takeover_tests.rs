@@ -10,10 +10,6 @@ use std::sync::atomic::AtomicU64;
 
 const SESSION: &str = "c1a0de00-0000-4000-8000-000000007618";
 
-fn reserve(channel: u64) -> test_override::ChannelsGuard {
-    reserve_for(channel, None)
-}
-
 fn reserve_for(channel: u64, parent: Option<u64>) -> test_override::ChannelsGuard {
     let boot = boot_for(parent.unwrap_or(channel));
     if let Some(parent) = parent {
@@ -252,11 +248,6 @@ impl Reserved {
     }
 }
 
-/// A reserved host over `before`, a log already written as the reservation reads it first.
-async fn reserved(channel: u64, before: impl FnOnce(&Harness, &Binds) -> PathBuf) -> Reserved {
-    reserved_for(channel, None, before).await
-}
-
 async fn reserved_for(
     channel: u64,
     parent: Option<u64>,
@@ -306,18 +297,6 @@ fn reserved_adoption(channel: u64) -> Adoption {
             .unwrap()
             .peek()
     })
-}
-
-async fn settle() {
-    for _ in 0..4 {
-        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-        polls(3).await;
-    }
-}
-
-fn legacy_sends(channel: u64) -> bool {
-    let claim = crate::services::tui_o::cutover::o_owns_tui_output_for_channel_reserving;
-    !claim(channel, Some(ClaudeTui)).unwrap().owned
 }
 
 #[cfg(unix)]
@@ -663,42 +642,4 @@ async fn exercise_replaced_pending(pool: &sqlx::PgPool, channel: u64, parent: u6
     }
     assert_eq!(legacy_posts.get(), 0);
     f.stop_host().await;
-}
-
-/// The old transcript answered past Legacy's frontier, or delivered when `delivered` but with its
-/// commit taken; Legacy then moves to a cleared transcript and delivers its whole turn.
-async fn moved_on(channel: u64, delivered: bool) -> (Reserved, SourceId, u64) {
-    let head = prompted();
-    let old = [head.clone(), answer("msg_0", "old"), turn_end()].concat();
-    let f = reserved(channel, |h, binds| {
-        let path = h._runtime.path().join("old.jsonl");
-        std::fs::write(&path, &old).unwrap();
-        binds.source(h._runtime.path(), "n-old", &path);
-        path
-    })
-    .await;
-    let frontier = if delivered { old.len() } else { head.len() };
-    f.legacy.frontier.store(frontier as u64, Ordering::SeqCst);
-    // A new Discord turn takes the commit of the old transcript Legacy delivered and sampled.
-    if delivered {
-        let io = f.io.clone();
-        test_hook::set(channel, Step::AfterFence, move || {
-            io.busy.store(true, Ordering::SeqCst);
-            Err("the new turn claimed the mailbox".into())
-        });
-    }
-    settle().await;
-    assert_eq!(adoption(channel), Adoption::Deferred);
-    let new = [prompted(), answer("msg_1", "new"), turn_end()].concat();
-    let path = f.file("new.jsonl", &new);
-    let moved = Legacy {
-        path: path.clone(),
-        frontier: AtomicU64::new(new.len() as u64),
-    };
-    *f.io.legacy.lock().unwrap() = Some(Arc::new(moved));
-    let source = f.binds.source(f.root(), "n-new", &path);
-    f.io.busy.store(false, Ordering::SeqCst);
-    settle().await;
-    settle().await;
-    (f, source, new.len() as u64)
 }

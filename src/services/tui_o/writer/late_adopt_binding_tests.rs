@@ -3,7 +3,6 @@
 use super::late_host::{Legacy, closed, seed};
 use super::*;
 use crate::services::tui_o::cutover::{BodyClaim, BodySend, claim_then_send};
-use crate::services::tui_o::writer::activation::test_hook::{self, Step};
 use crate::services::tui_o::writer::binding::{
     BindingCause, BindingEvent, BindingEvents, BindingEvidence, BindingRecord, BindingTarget,
 };
@@ -230,34 +229,6 @@ impl Fixture {
         );
         assert_eq!(handles.len(), 1, "a real host must be created");
         handles.pop().unwrap()
-    }
-    async fn assert_new_once(&self, end: u64) {
-        for _ in 0..20 {
-            if self.ready.accepts(CHANNEL) {
-                break;
-            }
-            tokio::time::advance(Duration::from_secs(5)).await;
-            spin().await;
-        }
-        assert!(
-            self.ready.accepts(CHANNEL),
-            "host did not adopt: {:?}",
-            self.io.base.alarms.0.lock().unwrap()
-        );
-        assert_eq!(adoption(CHANNEL), Adoption::Committed);
-        let init = self.harness.store.read_init(CHANNEL).unwrap().unwrap();
-        assert_eq!(init.sources[0].delivery_start, end);
-        assert!(
-            self.harness.port.posts().is_empty(),
-            "O must not repost the delivered old body"
-        );
-        append(
-            &self.path,
-            &row("binding-new", "unique binding new payload"),
-        );
-        polls(3).await;
-        assert_eq!(self.harness.port.posts(), ["unique binding new payload"]);
-        assert_eq!(*self.old.lock().unwrap(), ["old delivered payload"]);
     }
 }
 

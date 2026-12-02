@@ -2,11 +2,9 @@
 //! to O: a later Pending, or a later prompt of the bound session, supersedes it and O passes it.
 
 use super::*;
-use crate::services::claude_tui::hook_server::adoption_retry::{
-    deferred_adoption_count, retry_deferred_claude_adoptions,
-};
+use crate::services::claude_tui::hook_server::adoption_retry::retry_deferred_claude_adoptions;
 use crate::services::claude_tui::hook_server::observation_ingress::{
-    IngressOutcome, ProceedReason, observe_binding_hook, tests::backdate_fixture_pin,
+    observe_binding_hook, tests::backdate_fixture_pin,
 };
 use crate::services::claude_tui::hook_server::relay_receipts::RELAY_PUBLISHED_AT_HEADER;
 use crate::services::tui_o::store::rotation::Boundary;
@@ -247,47 +245,6 @@ fn passed(harness: &Harness, events: &[BindingEvent], tag: &str) {
     assert!(!alarms.iter().any(waits), "{tag} no wait {alarms:?}");
     let logged = crate::services::tui_o::writer::adoption::logged(events);
     assert!(logged.is_ok(), "{tag} adoptable {:?}", logged.err());
-}
-
-/// The last record re-pins `s` on its prompt and the pane left `x` for good.
-fn reclaimed(pane: &ProducerPane, events: &[BindingEvent], s: &str, x: &str, tag: &str) {
-    let last = events.last().map(kind);
-    let reclaim = format!("source:{s}:user_prompt_submit");
-    assert_eq!(last, Some(reclaim), "{tag} {events:#?}");
-    let history = pane.history();
-    assert!(history.awaiting.is_none(), "{tag} awaiting {history:?}");
-    assert!(history.left.contains_key(x), "{tag} left {history:?}");
-}
-
-/// O and the log writer restart on the same log: X's transcript appearing resolves nothing and
-/// the bound transcript `out` keeps posting.
-async fn restarted(
-    harness: &Harness,
-    pane: &ProducerPane,
-    events: &[BindingEvent],
-    x: &str,
-    out: &Path,
-) {
-    let posted = harness.port.posts();
-    p5::forget_channel_for_tests(CHANNEL);
-    let s = pane.bound().unwrap();
-    reclaimed(pane, events, &s, x, "[R5:reclaim_reload]");
-    std::fs::write(out.with_file_name(format!("{x}.jsonl")), session_row(x)).unwrap();
-    retry_deferred_claude_adoptions();
-    append(out, &row("after", "after restart"));
-    let bindings = Arc::new(BindingLog);
-    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
-    polls(6).await;
-    let after = bindings.binding_events_since(CHANNEL, 0).unwrap();
-    assert_eq!(after, events, "[R5:reclaim_reload] nothing more is logged");
-    passed(harness, &after, "[R5:reclaim_reload]");
-    let posts = harness.port.posts();
-    assert_eq!(
-        posts[..],
-        [&posted[..], &["after restart".into()]].concat(),
-        "[R5:reclaim_reload]"
-    );
-    halt(stop, task).await;
 }
 
 /// A → /clear X → /clear Y, neither written yet: Y's Pending replaces X's, so O passes X and binds

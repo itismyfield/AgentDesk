@@ -2,36 +2,30 @@ pub(crate) use super::host_start_support::*;
 use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
 use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
 use crate::services::tui_o::cutover::{self, test_override};
-use crate::services::tui_o::repost::admission::OriginalGate;
-use crate::services::tui_o::repost::runner::{RepostHook, Turned};
-use crate::services::tui_o::store::ledger::PieceRecord;
+use crate::services::tui_o::repost::runner::RepostHook;
 use crate::services::tui_o::writer::activation::ActivationFacts;
 use crate::services::tui_o::writer::adoption::{LegacyCursor, LegacyView};
 use crate::services::tui_o::writer::binding::ChannelBindingLog;
-use crate::services::tui_o::writer::host::{
-    Custody, HostIo, HostParts, Readiness, RepostTurn, start,
-};
+use crate::services::tui_o::writer::host::{Custody, HostIo, HostParts, Readiness};
 
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_o::shadow::capture::SourceCapture;
 use crate::services::tui_o::shadow::{
-    CaptureOutcome, CaptureSource, CapturedRecord, MAX_READ_BYTES, ShadowProvider, SourceId,
-    UnitKey,
+    CaptureOutcome, CaptureSource, MAX_READ_BYTES, ShadowProvider, SourceId,
 };
-use crate::services::tui_o::store::ledger::{LedgerEntry, PieceOutcome};
-use crate::services::tui_o::store::{ChannelStore, InitSource, Initialized};
+use crate::services::tui_o::store::InitSource;
+use crate::services::tui_o::store::ledger::PieceOutcome;
 use crate::services::tui_o::writer::actor::POLL_INTERVAL;
 use crate::services::tui_o::writer::binding::{
     BindingCause, BindingEvent, BindingEvents, BindingRecord, BindingTarget,
 };
 use crate::services::tui_o::writer::deliver::{ChannelWriter, Step};
-use crate::services::tui_o::writer::pieces::{Derived, PieceWork, UnitDeriver};
+use crate::services::tui_o::writer::pieces::{Derived, UnitDeriver};
 use crate::services::tui_o::writer::test_support::*;
 use crate::services::tui_o::writer::test_support::{
-    BOT, CHANNEL, FakeLease, FakePort, Harness, RESTART_POLICY_CALLS, Reply, Writer, ledger_path,
-    outcome, piece, unit,
+    CHANNEL, FakeLease, FakePort, Harness, Writer, outcome, piece, unit,
 };
-use crate::services::tui_o::writer::{ReaderConfig, WriterAlarm, WriterConfig, deliver};
+use crate::services::tui_o::writer::{WriterAlarm, WriterConfig, deliver};
 use chrono::Utc;
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
@@ -51,23 +45,6 @@ use crate::services::tui_prompt_dedupe::binding_events as p5;
 use chrono::TimeDelta;
 
 const OTHER: u64 = 8;
-
-fn host(harness: &Harness, io: &Arc<TestIo>, pg: bool, ready: &Arc<Readiness>) -> usize {
-    hosted(harness, io, pg, ready).len()
-}
-
-fn copy_dir(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_dir(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), target).unwrap();
-        }
-    }
-}
 
 #[test]
 fn a_recovered_channel_knows_its_newest_post_while_the_gateway_is_down() {

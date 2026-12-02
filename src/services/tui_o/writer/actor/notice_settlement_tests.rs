@@ -2,31 +2,6 @@ use super::*;
 use crate::services::tui_o::store::ledger::input_notices::NoticeEvidence;
 use crate::services::tui_o::writer::actor::notice_work::EVALUATIONS;
 
-fn retained(c: &Case, actor: &mut Host, id: &str, prompt: &str) {
-    let raw = row(id, prompt);
-    let raw_record = raw[..raw.len() - 1].to_vec();
-    actor
-        .writer_mut_for_test()
-        .record_for_test(LedgerEntry::InputNotice {
-            entry: Box::new(NoticeEntry::Materialized {
-                evidence: Box::new(NoticeEvidence {
-                    record: crate::services::tui_o::shadow::SourceRange {
-                        source: c.source.clone(),
-                        start: 0,
-                        end: raw.len() as u64,
-                    },
-                    raw_record,
-                    prompt: Some(prompt.into()),
-                    prompt_sha256: Some(hex::encode(Sha256::digest(prompt.as_bytes()))),
-                    unit_key: None,
-                    payload: None,
-                    origin: None,
-                }),
-            }),
-        })
-        .unwrap();
-}
-
 async fn evaluations(actor: &mut Host) -> usize {
     EVALUATIONS.with(|c| c.set((0, 0)));
     actor.prepare_notices_for_test(&[]).await;

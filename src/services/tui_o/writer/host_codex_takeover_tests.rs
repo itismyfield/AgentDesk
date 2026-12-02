@@ -3,7 +3,6 @@
 
 use super::*;
 use crate::config::Config;
-use chrono::DateTime;
 use std::collections::BTreeMap;
 
 #[path = "host_codex_turn_mark_tests.rs"]
@@ -60,14 +59,6 @@ fn opening() -> Vec<u8> {
     .concat()
 }
 
-/// The prompt's own `user_message` mirror, which leaves the rollout before any output.
-fn mirror() -> Vec<u8> {
-    codex_line(
-        serde_json::json!({"type": "event_msg", "timestamp": Utc::now().to_rfc3339(),
-        "payload": {"type": "user_message", "message": "hi"}}),
-    )
-}
-
 /// A fresh rollout through its first prompt, before any output.
 fn prompted(session: &str) -> Vec<u8> {
     [metadata(session), opening()].concat()
@@ -105,12 +96,6 @@ async fn hosted_over_old(channel: u64) -> Takeover {
         tasks,
         _reserved: reserved,
     }
-}
-
-fn legacy_sends(channel: u64) -> bool {
-    !o_owns_tui_output_for_channel_reserving(channel, Some(CodexTui))
-        .unwrap()
-        .owned
 }
 
 fn init_sources(harness: &Harness, channel: u64) -> Vec<(SourceId, u64)> {

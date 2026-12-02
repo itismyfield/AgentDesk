@@ -1,14 +1,9 @@
 use super::*;
 use crate::services::tui_o::channel_policy::Candidate;
-use crate::services::tui_o::cutover::claims_judged;
-use crate::services::tui_o::ownership::GatewayOwnership;
 use crate::services::tui_o::writer::activation::test_hook;
-use crate::services::tui_o::writer::host::{FencedFacts, HostParts};
 use tokio::time::Instant;
-use tracing_subscriber::layer::SubscriberExt;
 
 const SOFT: Duration = Duration::from_secs(40 * 60);
-const HARD: Duration = Duration::from_secs(80 * 60);
 const TICK: Duration = Duration::from_secs(5);
 
 fn candidate() -> Candidate {
@@ -116,40 +111,6 @@ async fn finish(tasks: Vec<tokio::task::JoinHandle<()>>) {
     }
 }
 
-#[derive(Clone, Default)]
-struct HandoffLog(Arc<Mutex<Vec<String>>>);
-
-impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for HandoffLog {
-    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
-        #[derive(Default)]
-        struct Fields {
-            kind: Option<String>,
-            message: String,
-        }
-        impl tracing::field::Visit for Fields {
-            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                match field.name() {
-                    "kind" => self.kind = Some(format!("{value:?}")),
-                    "message" => self.message = format!("{value:?}"),
-                    _ => {}
-                }
-            }
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        if fields
-            .message
-            .contains("Legacy delivered nothing through the stall")
-            && let Some(kind) = fields.kind
-        {
-            self.0
-                .lock()
-                .unwrap()
-                .push(kind.trim_matches('"').to_owned());
-        }
-    }
-}
-
 #[tokio::test(start_paused = true)]
 async fn appended_source_at_expiry_lock_refuses_once_without_restarting_the_clock() {
     if !isolated(concat!(
@@ -178,59 +139,6 @@ async fn appended_source_at_expiry_lock_refuses_once_without_restarting_the_cloc
     drop(clock);
     stalled.assert_adopted_at_end(Some(0)).await;
     finish(tasks).await;
-}
-
-struct DefaultFenceIo(Arc<TestIo>);
-
-impl HostIo for DefaultFenceIo {
-    type Port = <TestIo as HostIo>::Port;
-    type Lease = <TestIo as HostIo>::Lease;
-    type Alarms = <TestIo as HostIo>::Alarms;
-    type Bindings = <TestIo as HostIo>::Bindings;
-
-    fn port(&self) -> impl Future<Output = Arc<Self::Port>> + Send {
-        self.0.port()
-    }
-
-    fn lease(&self) -> Self::Lease {
-        self.0.lease()
-    }
-
-    fn alarms(&self) -> Self::Alarms {
-        self.0.alarms()
-    }
-
-    fn bindings(&self, channel: u64, provider: ShadowProvider) -> Arc<Self::Bindings> {
-        self.0.bindings(channel, provider)
-    }
-
-    fn activation_facts(
-        &self,
-        channel: u64,
-        provider: ShadowProvider,
-    ) -> impl Future<Output = Result<ActivationFacts, String>> + Send {
-        self.0.activation_facts(channel, provider)
-    }
-
-    fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String> {
-        self.0.local_custody(channel, provider)
-    }
-
-    fn legacy(&self) -> Arc<dyn LegacyView> {
-        self.0.legacy()
-    }
-
-    fn legacy_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
-        self.0.legacy_busy(channel)
-    }
-
-    fn relaying(&self, channel: u64) -> bool {
-        self.0.relaying(channel)
-    }
-
-    fn adopted(&self, channel: u64, provider: ShadowProvider) {
-        self.0.adopted(channel, provider);
-    }
 }
 
 #[tokio::test(start_paused = true)]

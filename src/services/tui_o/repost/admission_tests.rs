@@ -1,35 +1,24 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
 use std::time::Duration;
 
 use chrono::Utc;
 use sqlx::PgPool;
 
-use super::repost_probe::{absent_evidence, run};
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::services::tui_o::repost::admission::{
-    AdmittedKeys, Admitter, ApprovedRejected, BacklogReason, Candidate, OriginalGate, PriorBudget,
-    classify, posted_receipts, report_backlog,
+    AdmittedKeys, Admitter, Candidate, OriginalGate, classify,
 };
-use crate::services::tui_o::repost::identity::{PieceKey, marker, piece_of};
+use crate::services::tui_o::repost::identity::PieceKey;
 use crate::services::tui_o::repost::io::probe::evidence::EvidenceScope;
 use crate::services::tui_o::repost::io::probe::matcher::{
-    Attribution, AttributionSnapshot, ObservedMessage, RecoveryKind, match_observations,
+    Attribution, AttributionSnapshot, ObservedMessage, match_observations,
 };
 use crate::services::tui_o::repost::o_piece_attempts::{
     AttemptResult, GrantOutcome, GrantRequest, Intent, SlotGrant, attempts, grant, settle,
 };
-use crate::services::tui_o::repost::o_piece_delivery::{
-    AdmitOutcome, Receipt, ReceiptMethod, ReceiptOutcome, load, record_receipt,
-};
+use crate::services::tui_o::repost::o_piece_delivery::{AdmitOutcome, load};
 use crate::services::tui_o::repost::provenance::{ProvenanceEntry, ProvenanceLog};
-use crate::services::tui_o::repost::send::RepostIds;
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
-#[cfg(unix)]
-use crate::services::tui_o::store::ledger::{LedgerEntry, PieceDisposition};
 use crate::services::tui_o::store::ledger::{PieceOutcome, PieceRecord};
-#[cfg(unix)]
-use crate::services::tui_o::store::{Initialized, OStore, STORE_DIR_NAME, StoreConfig};
 
 pub(crate) const CHANNEL: u64 = 6325;
 pub(crate) const BOT: u64 = 900;
@@ -206,14 +195,4 @@ pub(crate) async fn admit_on(
         keys.push(original.key);
     }
     keys
-}
-
-fn attribute(
-    scope: &EvidenceScope,
-    snapshot: AttributionSnapshot,
-    seen: &ObservedMessage,
-) -> Attribution {
-    let mut into = Attribution::default();
-    match_observations(scope, &snapshot, [seen], &mut into);
-    into
 }

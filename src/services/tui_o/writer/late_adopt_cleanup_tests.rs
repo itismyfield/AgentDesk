@@ -2,7 +2,6 @@
 
 use super::late_host::{Legacy, closed, seed};
 use super::*;
-use crate::services::tui_o::writer::activation::test_hook::{self, Step};
 use crate::services::tui_o::writer::host::{ManagedWriterHandle, start_managed};
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;

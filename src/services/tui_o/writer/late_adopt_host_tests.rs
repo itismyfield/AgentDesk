@@ -3,7 +3,6 @@
 use super::*;
 use crate::config::Config;
 use crate::services::tui_o::channel_policy;
-use crate::services::tui_o::cutover::{BodyClaim, BodySend, claim_then_send, intake_route};
 use crate::services::tui_o::writer::host::{ManagedWriterHandle, start_managed};
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
@@ -124,16 +123,6 @@ impl Late {
         );
         assert_eq!(handles.len(), 1);
         handles.pop().unwrap()
-    }
-
-    fn bind_delivered(&self) -> u64 {
-        append(&self.path, &row("late-old", "old delivered payload"));
-        append(&self.path, &closed());
-        let end = std::fs::metadata(&self.path).unwrap().len();
-        self.legacy.frontier.store(end, Ordering::SeqCst);
-        let source = source_id_for("s1", &self.path).unwrap();
-        p5_log(self.harness._runtime.path(), CHANNEL, &startup(source));
-        end
     }
 
     async fn adopted(&self) {

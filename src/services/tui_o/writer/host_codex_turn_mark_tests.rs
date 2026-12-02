@@ -1,7 +1,6 @@
 //! A fresh turn's admission boundary excludes older Legacy sends without excluding its own sends.
 
 use super::*;
-use crate::services::provider::ProviderKind;
 use crate::services::tui_o::channel_policy::Candidate;
 use crate::services::tui_o::writer::binding::BindingEvents;
 
@@ -81,17 +80,4 @@ async fn r2_a_body_started_after_the_turn_mark_still_skips_the_rollout() {
         !candidate.claim_body(CODEX).owned,
         "Legacy retains the turn"
     );
-}
-
-struct ClaimLog(Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for ClaimLog {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
 }

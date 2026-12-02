@@ -202,22 +202,3 @@ mod codex_takeover;
 
 #[path = "host_claude_takeover_tests.rs"]
 mod claude_takeover;
-
-#[cfg(unix)]
-struct SettledResume {
-    _tmux: crate::services::provider_teardown::test_support::FakeTmux,
-    _env: [crate::config::TestEnvVarGuard; 2],
-    context: crate::services::tui_prompt_dedupe::binding_context::BindingContext,
-    source: SourceId,
-    _dedupe: std::sync::MutexGuard<'static, ()>,
-    _shared: crate::config::test_env_lock::SharedTestEnvLockGuard,
-}
-
-#[cfg(unix)]
-impl Drop for SettledResume {
-    fn drop(&mut self) {
-        p5::forget_channel_for_tests(self.context.channel_id.unwrap());
-        p5::set_test_root(None);
-        crate::services::tui_prompt_dedupe::reset_state_for_tests();
-    }
-}

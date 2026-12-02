@@ -1,31 +1,9 @@
 //! First adoption through the real host after a reboot renumbered a logged transcript's dev.
 
 use super::*;
-use crate::services::tui_o::shadow::capture::{renumber, same_file};
+use crate::services::tui_o::shadow::capture::renumber;
 
 const REBOOT: u64 = 1 << 40;
-
-fn line(seq: u64, old: Option<&SourceId>, new: &SourceId, cause: p5::BindingCause) -> Vec<u8> {
-    let event = p5::BindingEvent {
-        seq,
-        channel_id: CHANNEL,
-        provider: "claude".into(),
-        tmux_session: "tmux".into(),
-        execution_nonce: None,
-        old: old.cloned(),
-        new: p5::BindingTarget::Source(new.clone()),
-        cause,
-        parent_hint: None,
-        evidence: p5::BindingEvidence {
-            hook_event: None,
-            received_at: Utc::now(),
-        },
-        committed_at: Utc::now(),
-    };
-    let mut line = serde_json::to_vec(&event).unwrap();
-    line.push(b'\n');
-    line
-}
 
 fn closed_turn(id: &str, text: &str) -> Vec<u8> {
     let closed = serde_json::json!({"type":"system", "subtype":"turn_duration", "durationMs":5});

@@ -1,39 +1,26 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Duration;
 
 use chrono::Utc;
 use sqlx::PgPool;
-use tokio::time::Instant;
 
-use super::admission_tests::{BOT, CHANNEL, admit_on, sidecar};
-use super::repost_probe::{Fake, absent_evidence};
+use super::admission_tests::{BOT, CHANNEL};
+use super::repost_probe::Fake;
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::services::tui_o::ownership::OwnershipGate;
-use crate::services::tui_o::repost::admission::OriginalGate;
-use crate::services::tui_o::repost::dispatch::{
-    self, Admission, DispatchPermit, GuardReason, RepostWriter,
-};
-use crate::services::tui_o::repost::identity::{PieceKey, marker, payload_sha256, piece_of};
-use crate::services::tui_o::repost::io::probe::evidence::{
-    EvidenceScope, FIRST_PASS_AFTER, RunScope, SECOND_PASS_AFTER,
-};
-use crate::services::tui_o::repost::io::probe::matcher::{AttributionSnapshot, ObservedMessage};
-use crate::services::tui_o::repost::io::probe::{ProbeRead, ProbeSession, Progress};
-use crate::services::tui_o::repost::o_piece_attempts;
-use crate::services::tui_o::repost::o_piece_delivery::{self, DeliveryRow};
-use crate::services::tui_o::repost::provenance::{ProvenanceEntry, ProvenanceLog};
-use crate::services::tui_o::repost::runner::{
-    ChannelTurn, DispatchIntent, RepostHook, Runner, TurnWriter,
-};
+use crate::services::tui_o::repost::dispatch::{DispatchPermit, RepostWriter};
+use crate::services::tui_o::repost::io::probe::ProbeRead;
+use crate::services::tui_o::repost::io::probe::evidence::RunScope;
+use crate::services::tui_o::repost::io::probe::matcher::ObservedMessage;
+use crate::services::tui_o::repost::provenance::ProvenanceLog;
+use crate::services::tui_o::repost::runner::{ChannelTurn, RepostHook, Runner, TurnWriter};
 use crate::services::tui_o::repost::send::{
-    AttemptGuard, BoundedTransport, CreatedMessage, DispatchReport, RepostEnvelope, RepostIds,
-    WireOutcome, hand_over,
+    AttemptGuard, BoundedTransport, CreatedMessage, DispatchReport, RepostEnvelope, WireOutcome,
 };
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
-use crate::services::tui_o::store::ledger::{LedgerEntry, LedgerState, PieceRecord};
+use crate::services::tui_o::store::ledger::{LedgerEntry, LedgerState};
 use crate::services::tui_o::store::{ChannelStore, Initialized, OEra, OStore, StoreConfig};
 
 #[path = "backlog_tests.rs"]
@@ -232,14 +219,4 @@ fn run() -> RunScope {
         credentials: "creds".into(),
         evidence_generation: 1,
     }
-}
-
-#[derive(Clone, Copy)]
-enum Failure {
-    Open,
-    Activation,
-    Admission,
-    Resume,
-    Missing,
-    IdentityConflict,
 }

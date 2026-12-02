@@ -252,44 +252,6 @@ async fn childheld_already_closed_answer_retries_after_legacy_delivery_without_n
     handle.stop_and_join().await.unwrap();
 }
 
-struct DebtProbe {
-    base: Arc<Probe>,
-    old: PathBuf,
-    ack: AtomicU64,
-}
-impl LegacyView for DebtProbe {
-    fn started(&self) -> bool {
-        true
-    }
-    fn cursor(&self, tmux: &str) -> LegacyCursor {
-        self.base.cursor(tmux)
-    }
-    fn late_cursor(&self, tmux: &str) -> Result<LegacyCursor, String> {
-        self.base.late_cursor(tmux)
-    }
-    fn frontier(&self, channel: u64, tmux: &str, eof: u64) -> Option<u64> {
-        self.base.frontier(channel, tmux, eof)
-    }
-    fn historical_frontier(
-        &self,
-        binding: &BindingEvent,
-        _: Option<&LegacyTurnIdentity>,
-        _: Option<&crate::services::tui_o::writer::adoption::LegacyDelivery>,
-        _eof: u64,
-    ) -> Option<u64> {
-        let source = crate::services::tui_o::writer::rotation::bound_source_for_test(binding)?;
-        (source.path == self.old
-            && binding.execution_nonce == "binding-host"
-            && self.ack.load(Ordering::SeqCst) != 0)
-            .then_some(self.ack.load(Ordering::SeqCst))
-    }
-    fn tail_running(&self, _: &str) -> bool {
-        false
-    }
-    fn epoch(&self, channel: u64) -> LegacyEpoch {
-        self.base.epoch(channel)
-    }
-}
 async fn drove_until(mut done: impl FnMut() -> bool) -> bool {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while !done() && std::time::Instant::now() < deadline {

@@ -35,64 +35,6 @@ fn registered_input(key: &Value, frame: &str) -> Value {
     json!({"identity":key["identity"],"attempt":key["attempt"],"original":{"author_id":1},"payload":{"frame":frame}})
 }
 
-pub(super) fn ambiguous_registration(
-    path: &Path,
-    logical: &str,
-    nonce: &str,
-    frame: &str,
-) -> (history::v2::Registry, [Value; 2]) {
-    let registry = history::v2::Registry::runtime().unwrap();
-    let keys = [8817, 8818].map(|id| registration(path, logical, nonce, id, false));
-    for key in &keys {
-        registry
-            .prepare(NAMESPACE, &registered_input(key, frame))
-            .unwrap();
-    }
-    (registry, keys)
-}
-
-pub(super) fn ambiguous_receipt(
-    registry: &history::v2::Registry,
-    key: &Value,
-    path: &Path,
-    uuid: &str,
-    frame: &str,
-) {
-    assert_eq!(
-        registry.receipt(NAMESPACE, key, (path, 0, "user", Some(uuid), frame)),
-        Some(true)
-    );
-}
-
-pub(super) fn abandon_rival(registry: &history::v2::Registry, keys: &[Value; 2], frame: &str) {
-    let mut rival = registered_input(&keys[1], frame);
-    rival["phase"] = "reserved".into();
-    registry
-        .project(&json!({
-            "namespace": NAMESPACE,
-            "head_injection": registered_input(&keys[0], frame),
-            "retained_inputs": [{"input": rival, "disposition": "known_not_sent"}],
-            "terminal_identities": []
-        }))
-        .unwrap();
-}
-
-pub(super) fn ambiguous_withdraw(registry: &history::v2::Registry, keys: &[Value; 2], frame: &str) {
-    let retained: Vec<_> = keys
-        .iter()
-        .map(|key| {
-            let mut input = registered_input(key, frame);
-            input["phase"] = "reserved".into();
-            json!({"input":input,"disposition":"known_not_sent"})
-        })
-        .collect();
-    registry
-        .project(
-            &json!({"namespace":NAMESPACE,"retained_inputs":retained,"terminal_identities":[]}),
-        )
-        .unwrap();
-}
-
 impl Case {
     fn new(label: &str) -> Self {
         let guard = crate::config::TestRuntimeRootGuard::new();

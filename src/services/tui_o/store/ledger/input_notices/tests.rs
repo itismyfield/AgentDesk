@@ -1,10 +1,9 @@
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId, SourceRange, UnitKey, UnitKind};
 use crate::services::tui_o::store::ledger::input_notices::*;
-use crate::services::tui_o::store::ledger::{LedgerEntry, LedgerState, LocalRetryMark};
+use crate::services::tui_o::store::ledger::{LedgerEntry, LedgerState};
 use crate::services::tui_o::writer::input_notices::NoticeOrigin;
 use chrono::Utc;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
 
 fn evidence(uuid: &str, prompt: &str, start: u64) -> NoticeEvidence {
     let raw_record = serde_json::to_vec(&serde_json::json!({
@@ -40,22 +39,6 @@ fn evidence(uuid: &str, prompt: &str, start: u64) -> NoticeEvidence {
             binding_seq: 1,
             execution_nonce: "original".into(),
         })),
-    }
-}
-
-fn snapshot(evidence: &NoticeEvidence) -> MigrationSnapshot {
-    MigrationSnapshot {
-        sources: vec![MigrationSource {
-            source: evidence.record.source.clone(),
-            lower: 0,
-            upper: 20_000,
-            prefix_hash: "0".repeat(64),
-        }],
-        binding_checkpoint: 4,
-        history: MigrationHistory::Fixed {
-            lower: 10,
-            upper: 90,
-        },
     }
 }
 
