@@ -763,6 +763,14 @@ pub(in crate::services::discord) fn record_recovery_terminal_delivery(
 }
 
 #[cfg(test)]
+mod relay_state_contract_refs {
+    #[test]
+    fn contract_symbols_exist() {
+        let _ = super::range_committed_after_edit_failure;
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::frontier::{
         current_generation_frontier_exceeding_eof_at, reanchor_current_generation_frontier_at,
@@ -1206,6 +1214,43 @@ mod tests {
         );
         // A new answer produced AFTER the durable high watermark.
         assert!(!range_already_committed(443_200, fused));
+    }
+
+    /// #1270 generation gating: a STALE prior-generation durable frontier is
+    /// distrusted (→ `None` → fused floor stays at in-memory). This is what keeps
+    /// the fusion safe after a pane reset/respawn — a stale-high value can NEVER
+    /// over-suppress the new generation's fresh output.
+    #[test]
+    fn current_gen_durable_frontier_distrusts_stale_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, 35931);
+        write_delivered_frontier_at(
+            &path,
+            DeliveredCommit {
+                range: (0, 443_154),
+                generation_mtime_ns: 100, // written by a PRIOR generation
+                attempts: 1,
+                panel_msg_id: None,
+                panel_channel_id: None,
+            },
+        )
+        .unwrap();
+        // Current generation differs → distrust → None.
+        assert_eq!(
+            current_generation_durable_frontier_end_at(&path, 999, Some(443_154)),
+            None
+        );
+        // `current_gen == 0` (no .generation file) → also distrust.
+        assert_eq!(
+            current_generation_durable_frontier_end_at(&path, 0, Some(443_154)),
+            None
+        );
+        // Fused floor stays at in-memory (here 0) → a real range above 0 is NOT
+        // suppressed (the new generation's fresh output is relayed).
+        let fused = 0_u64.max(
+            current_generation_durable_frontier_end_at(&path, 999, Some(443_154)).unwrap_or(0),
+        );
+        assert!(!range_already_committed(422_855, fused));
     }
 
     /// #4188: `/compact` can shrink the transcript without changing the wrapper
