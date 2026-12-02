@@ -219,7 +219,10 @@ pub(super) fn watcher_fallback_edit_failure_can_delete_original_placeholder(
 
 #[cfg(test)]
 mod tests {
-    use super::{build_watcher_streaming_edit_text, first_user_prompt_text, watcher_streaming_rollover_should_skip};
+    use super::{
+        build_watcher_streaming_edit_text, first_user_prompt_text,
+        watcher_streaming_rollover_should_skip,
+    };
     use crate::services::provider::ProviderKind;
 
     const USER_COMPACT_LINE: &str =

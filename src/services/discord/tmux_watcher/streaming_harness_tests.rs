@@ -5,8 +5,8 @@ use super::super::fixture_test_support::streaming_harness_tests::{
     CLAUDE, Harness, PostRetry, field, isolated_in_module, said, stop, user,
 };
 use super::super::*;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 #[path = "o_delegated_watcher_tests.rs"]

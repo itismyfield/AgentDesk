@@ -1,16 +1,19 @@
 use super::{
-    RelaySlotGuard, RestoredWatcherTurn, SessionBoundRelayAckOutcome, WATCHER_RELAY_EMISSION_TIMEOUT,
-    WatcherTerminalKind, WatcherTerminalRewindSeedInput,
+    RelaySlotGuard, RestoredWatcherTurn, SessionBoundRelayAckOutcome,
+    WATCHER_RELAY_EMISSION_TIMEOUT, WatcherTerminalKind, WatcherTerminalRewindSeedInput,
+    committed_anchor_cleanup_is_stale_for_newer_turn,
     discard_restored_response_seed_before_no_inflight_terminal_relay, local_cmd_no_output,
     mark_watcher_terminal_delivery_committed, merge_persisted_rollover_frozen_msg_ids,
-    committed_anchor_cleanup_is_stale_for_newer_turn, reacquire_watcher_inflight_for_active_stream,
-    refresh_watcher_turn_identity, terminal_relay_decision,
+    reacquire_watcher_inflight_for_active_stream, refresh_watcher_turn_identity,
+    terminal_relay_decision, watcher_batch_contains_assistant_event,
+    watcher_batch_contains_relayable_response,
     watcher_fallback_edit_failure_can_delete_original_placeholder,
-    watcher_batch_contains_assistant_event, watcher_batch_contains_relayable_response, watcher_fresh_idle_session_bound_retry_plan,
-    watcher_handle_no_dispatch_post_work_idle_body, watcher_relay_emission_timeout_failure_plan,
-    watcher_relay_emission_with_timeout, watcher_should_direct_send_after_session_bound_ack,
-    watcher_should_reclaim_orphan_turn_placeholder, watcher_stream_seed_after_restored_seed_discard,
-    watcher_terminal_response_for_direct_send, watcher_terminal_rewind_seed,
+    watcher_fresh_idle_session_bound_retry_plan, watcher_handle_no_dispatch_post_work_idle_body,
+    watcher_relay_emission_timeout_failure_plan, watcher_relay_emission_with_timeout,
+    watcher_should_direct_send_after_session_bound_ack,
+    watcher_should_reclaim_orphan_turn_placeholder,
+    watcher_stream_seed_after_restored_seed_discard, watcher_terminal_response_for_direct_send,
+    watcher_terminal_rewind_seed,
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::InflightTurnState;
@@ -1561,7 +1564,9 @@ mod watcher_short_replace_controller {
         WatcherLongChunksLocals, apply_watcher_long_chunks_result,
         deliver_long_chunks_via_controller,
     };
-    use super::super::terminal_send::{WatcherShortReplaceResult, deliver_short_replace_via_controller};
+    use super::super::terminal_send::{
+        WatcherShortReplaceResult, deliver_short_replace_via_controller,
+    };
     use crate::services::discord::formatting::ReplaceLongMessageOutcome;
     use crate::services::discord::gateway::{GatewayFuture, TurnGateway};
     use crate::services::discord::outbound::turn_output_controller as toc;

@@ -4,7 +4,9 @@ use super::*;
 use crate::services::discord::inflight::{
     InflightTurnIdentity, load_inflight_state, save_inflight_state,
 };
-use crate::services::discord::outbound::o_delivery_evidence::tests::{Fixture, bounded, force_seam_stall};
+use crate::services::discord::outbound::o_delivery_evidence::tests::{
+    Fixture, bounded, force_seam_stall,
+};
 use std::sync::atomic::Ordering;
 
 #[tokio::test(flavor = "current_thread")]

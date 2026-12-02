@@ -1,8 +1,8 @@
 //! What main does today, losses included, for streaming turns whose row is re-acquired
 //! mid-stream and the lifecycle paths a re-acquire binding would reach.
 
-use super::*;
 use super::super::super::fixture_test_support::streaming_harness_tests::Observed;
+use super::*;
 
 fn isolated(test: &str) -> bool {
     isolated_in("streaming_baseline_tests", test, &[])

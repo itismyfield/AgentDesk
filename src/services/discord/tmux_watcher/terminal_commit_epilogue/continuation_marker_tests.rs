@@ -1,5 +1,7 @@
-pub(in crate::services::discord) use super::continuation_marker_test_support::{guard_with_stale, handle};
 use super::super::pre_emit_guard::*;
+pub(in crate::services::discord) use super::continuation_marker_test_support::{
+    guard_with_stale, handle,
+};
 use super::*;
 use crate::services::discord::{TmuxWatcherHandle, make_shared_data_for_tests};
 

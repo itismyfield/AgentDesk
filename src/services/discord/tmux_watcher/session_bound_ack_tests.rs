@@ -191,9 +191,7 @@ mod confirmed_fresh_delivery {
 /// The decision fn is PURE (no cell mutation) so the side effect is testable in
 /// isolation; the integration tests below exercise the actual `reclaim_if_expired`.
 mod inflight_sink_marker_gate {
-    use super::super::{
-        WatcherTerminalResendAction, watcher_terminal_resend_action_gated,
-    };
+    use super::super::{WatcherTerminalResendAction, watcher_terminal_resend_action_gated};
     use crate::services::discord::turn_finalizer::TurnKey;
     use crate::services::discord::{
         DeliveryLeaseCell, DeliveryLeaseKey, LeaseHolder, LeaseOutcome, LeaseSnapshot, lease_now_ms,

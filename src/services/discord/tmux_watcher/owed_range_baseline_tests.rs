@@ -107,7 +107,6 @@ impl StrandedFrontierFixture {
         assert_eq!(self.durable_end(), Some(end), "durable frontier {context}");
         assert_eq!(self.in_memory_end(), end, "in-memory frontier {context}");
     }
-
 }
 
 /// the next turn's commit carries the frontier over the dropped T31,
