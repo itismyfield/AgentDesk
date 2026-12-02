@@ -290,7 +290,7 @@ impl Tui {
             nonce: &nonce,
             text,
         };
-        inject_gated(&pane, &request, timing, true)
+        super::submit::inject_gated(&pane, &request, timing, true)
     }
 
     fn run(&self) -> Report {

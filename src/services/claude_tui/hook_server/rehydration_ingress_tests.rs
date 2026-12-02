@@ -84,7 +84,6 @@ pub(in crate::services::discord) fn rehydrate_owner_pane_for_tests(
 struct RegistrationRace {
     tmux: String,
     channel: u64,
-    h: String,
     a: String,
     b: String,
     context: BindingContext,
@@ -157,7 +156,6 @@ impl RegistrationRace {
         Self {
             tmux,
             channel,
-            h,
             a,
             b: b.clone(),
             context,
@@ -294,24 +292,6 @@ fn in_child(name: &str) -> bool {
     assert!(output.status.success(), "{stdout}\n{stderr}");
     assert!(stdout.contains("1 passed; 0 failed; 0 ignored"), "{stdout}");
     false
-}
-
-/// Legacy has started; the stalled pin never reads anything else.
-struct Started;
-
-impl crate::services::tui_o::writer::adoption::LegacyView for Started {
-    fn started(&self) -> bool {
-        true
-    }
-    fn cursor(&self, _: &str) -> crate::services::tui_o::writer::adoption::LegacyCursor {
-        crate::services::tui_o::writer::adoption::LegacyCursor::Unbound
-    }
-    fn frontier(&self, _: u64, _: &str, _: u64) -> Option<u64> {
-        None
-    }
-    fn tail_running(&self, _: &str) -> bool {
-        false
-    }
 }
 
 #[path = "../../discord/tui_prompt_relay/rehydration_pending_tests.rs"]

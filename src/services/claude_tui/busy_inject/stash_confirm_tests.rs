@@ -32,7 +32,7 @@ fn submit(tui: &Tui, park: bool, between: impl FnOnce()) -> (Outcome, Option<Rec
         nonce: &nonce,
         text: LONG,
     };
-    let report = inject_gated(&pane, &request, &CONFIRM, park);
+    let report = super::super::submit::inject_gated(&pane, &request, &CONFIRM, park);
     between();
     (report.outcome, confirm(&pane, &request, &report, &CONFIRM))
 }

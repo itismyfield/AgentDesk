@@ -106,19 +106,6 @@ impl ClearRig {
             },
         )
     }
-    fn closed(&self, native: &str) {
-        let sent = Cell::new(0);
-        let result = self.run(native, &sent);
-        assert_eq!(sent.get(), 0, "no payload or Enter for an unproved clear");
-        assert!(
-            // A launch of this run with no current source waits; it is never settled.
-            matches!(
-                result,
-                InputRun::Refused(InputRefusal::Waits(super::WaitCause::NoSource))
-            ),
-            "{result:?}"
-        );
-    }
 }
 impl Drop for ClearRig {
     fn drop(&mut self) {

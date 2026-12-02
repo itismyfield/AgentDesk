@@ -446,10 +446,6 @@ fn permission_marked(r: &Rig) {
 fn typed(r: &Rig) {
     r.append(json!({"type":"user","timestamp":Utc::now(),"message":{"role":"user","content":"typed in the pane"}}));
 }
-#[cfg(test)]
-fn marked(r: &Rig) {
-    r.append(json!({"type":"permission-mode","permissionMode":"default"}));
-}
 
 // A resumed session restarted under, before or after a closed turn of its own, takes the first input
 // once on tmux and Herdr: its start record serves only while quiet, so that turn still proves itself.
@@ -529,12 +525,6 @@ fn duplicate_stop_invalidates_proof_without_stranding_an_unsent_reservation() {
     assert!(!reservation.current());
     reservation.not_sent();
     assert!(r.ready());
-}
-
-#[cfg(test)]
-#[cfg(unix)]
-fn shell_quote(path: &Path) -> String {
-    format!("'{}'", path.display().to_string().replace('\'', "'\\''"))
 }
 
 #[cfg(unix)]

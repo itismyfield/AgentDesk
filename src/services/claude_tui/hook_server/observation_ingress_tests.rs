@@ -36,11 +36,6 @@ use crate::services::tui_prompt_dedupe::{
     reset_state_for_tests,
 };
 
-#[cfg(test)]
-/// How long a wait for something that must happen polls before failing: a hang detector, not a
-/// bound of the contract, so a slow runner only makes a broken build fail later.
-const LIVENESS: std::time::Duration = std::time::Duration::from_secs(10);
-
 /// Marks the fixture's saved pin as committed before this host booted.
 pub fn backdate_fixture_pin(channel: u64, source: &SourceId) {
     let path = log_path(channel).unwrap().unwrap();

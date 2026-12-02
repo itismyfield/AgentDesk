@@ -460,11 +460,6 @@ fn extract_search_event_id(payload: &Value) -> Option<String> {
     memento_feedback::extract_search_event_id(payload)
 }
 
-#[cfg(test)]
-fn scan_search_event_id(serialized: &str) -> Option<String> {
-    memento_feedback::scan_search_event_id(serialized)
-}
-
 fn memento_feedback_instruction(search_event_id: Option<String>) -> String {
     memento_feedback::immediate_feedback_instruction(search_event_id)
 }
@@ -891,43 +886,13 @@ mod tests {
     use super::*;
     use std::ffi::OsString;
     use std::io::Cursor;
-    use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+    use std::sync::{MutexGuard, mpsc};
     #[cfg(unix)]
     use std::time::Instant;
 
     /// How long a wait for something that must happen polls before failing: a hang detector, not a
     /// bound of the contract, so a slow runner only makes a broken build fail later.
     const LIVENESS: Duration = Duration::from_secs(10);
-
-    #[derive(Debug, Default)]
-    struct ObservableOutputState {
-        bytes: Vec<u8>,
-        flushed: bool,
-    }
-
-    #[derive(Clone)]
-    struct ObservableOutput {
-        state: Arc<Mutex<ObservableOutputState>>,
-    }
-
-    impl Write for ObservableOutput {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.state
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .bytes
-                .extend_from_slice(buf);
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            self.state
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .flushed = true;
-            Ok(())
-        }
-    }
 
     fn http_request_body_bounds(request: &[u8]) -> Option<(usize, usize)> {
         let header_end = request

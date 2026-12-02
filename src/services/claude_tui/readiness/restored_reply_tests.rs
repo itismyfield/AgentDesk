@@ -83,40 +83,6 @@ fn candidate(r: &Rig) -> Option<Proof> {
     observe_restored_reply(&r.session, Some(&r.path))
 }
 
-#[cfg(test)]
-fn repin(r: &Rig, native: &str, path: &Path) {
-    let text = path.to_str().unwrap();
-    let hook = HookSignal::from_payload(
-        "session_start",
-        &json!({"source":"clear","session_id":native,"transcript_path":text}),
-    );
-    let meta = fs::metadata(path).unwrap();
-    let id = SourceId {
-        session_id: native.into(),
-        path: path.into(),
-        dev: meta.dev(),
-        ino: meta.ino(),
-    };
-    binding_events::record_verified(
-        &Proposal {
-            channel_id: 8_222_001,
-            provider: "claude",
-            tmux_session: &r.session,
-            session_id: Some(native),
-            path: text,
-            replaced: None,
-            cause: CauseSource::Hook(BindingCause::Clear),
-            hook: Some(&hook),
-        },
-        &id,
-    )
-    .unwrap();
-    assert_eq!(
-        binding_events::pinned_source(8_222_001, &r.session).unwrap(),
-        Some(id)
-    );
-}
-
 #[test]
 fn restored_reply_recovers_without_start_or_new_activity_and_reserves_once() {
     let _root = crate::config::TestRuntimeRootGuard::new();

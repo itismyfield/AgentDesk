@@ -26,7 +26,6 @@ struct Rig {
     pane_id: String,
     renderer: PathBuf,
     trace: PathBuf,
-    fail_load: PathBuf,
     pane: Pane,
     nonce: String,
 }
@@ -113,7 +112,6 @@ impl Rig {
             pane_id,
             renderer,
             trace,
-            fail_load,
             pane,
             nonce,
         }

@@ -14,7 +14,6 @@ use crate::services::tui_prompt_dedupe::{
 enum Fate {
     Forward,
     Drop,
-    Status(u16),
 }
 
 /// `(provider, event, attempt from 1)` of a request decides its fate.
@@ -27,7 +26,7 @@ type Attempts = Arc<Mutex<Vec<(String, String, String, String, String, Fate)>>>;
 struct Retry {
     _log_root: tempfile::TempDir,
     dir: tempfile::TempDir,
-    state: HookServerState,
+    _state: HookServerState,
     receiver: ReceiverThread,
     endpoint: String,
     attempts: Attempts,
@@ -58,7 +57,7 @@ impl Retry {
         let mut retry = Self {
             _log_root: log_root,
             dir,
-            state,
+            _state: state,
             receiver,
             endpoint,
             attempts,
@@ -191,10 +190,6 @@ async fn proxy_with_rule(
                 .push((id, provider, event, published, deadline, fate));
             match fate {
                 Fate::Drop => drop(socket),
-                Fate::Status(code) => {
-                    let status = axum::http::StatusCode::from_u16(code).unwrap();
-                    answer_actual_request(&mut socket, status, b"{}").await;
-                }
                 Fate::Forward => {
                     let (status, body) = forward_read_request(&encoded, app).await;
                     answer_actual_request(&mut socket, status, &body).await;
@@ -302,37 +297,6 @@ fn a_session_start_whose_first_send_fails_is_retried_and_adopted() {
         assert_eq!(tq.markers("claude"), 0, "[H18:no_marker]");
         assert_eq!(tq.bound(), Some(b), "[H18:binding_b]");
     });
-}
-
-/// Posts `payload` through the router as the relay would, with request id `id` published at `at`.
-async fn post(
-    state: &HookServerState,
-    command: &str,
-    payload: &Value,
-    id: &str,
-    at: chrono::DateTime<Utc>,
-) -> u16 {
-    let deadline = at + chrono::Duration::hours(1);
-    let request = Request::builder()
-        .method(Method::POST)
-        .uri(format!("/hooks/claude/SessionStart?session_id={command}"))
-        .header("content-type", "application/json")
-        .header(RELAY_REQUEST_ID_HEADER, id)
-        .header(RELAY_PUBLISHED_AT_HEADER, at.to_rfc3339())
-        .header(RELAY_DEADLINE_HEADER, deadline.to_rfc3339())
-        .body(Body::from(payload.to_string()))
-        .unwrap();
-    let app = hook_receiver_router_with_state(state.clone());
-    app.oneshot(request).await.unwrap().status().as_u16()
-}
-
-/// SessionStart broadcasts under the command session; an alias copy under the payload one is
-/// the same delivery.
-fn starts(rx: &mut tokio::sync::broadcast::Receiver<HookEvent>, command: &str) -> usize {
-    let events = std::iter::from_fn(|| rx.try_recv().ok());
-    let starts =
-        events.filter(|e| e.kind == HookEventKind::SessionStart && e.session_id == command);
-    starts.count()
 }
 
 // A withheld Herdr pane's switch goes out through the real relay queue, is refused by the

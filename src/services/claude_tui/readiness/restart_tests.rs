@@ -47,19 +47,6 @@ fn a_launch_older_than_the_restart_is_ready_on_its_last_hard_terminal() {
     assert!(r.ready(), "our turn's terminal passes the floor");
 }
 
-type After = fn(&Rig);
-
-#[cfg(test)]
-fn metadata(r: &Rig, kinds: &[&str]) {
-    for kind in kinds {
-        r.append(match *kind {
-            "pr-link" | "frame-link" => json!({"type":kind,"timestamp":Utc::now()}),
-            "permission-mode" => json!({"type":kind,"permissionMode":"bypassPermissions"}),
-            _ => json!({"type":kind}),
-        });
-    }
-}
-
 #[cfg(test)]
 /// What Claude 2.1.330+ writes after a turn's end; a long idle adds the away recap.
 fn data_flow(r: &Rig) {

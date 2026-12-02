@@ -536,7 +536,6 @@ mod tests {
     const A: &str = "0a000000-0000-4000-8000-00000000000a";
     const B: &str = "0b000000-0000-4000-8000-00000000000b";
     const C: &str = "0c000000-0000-4000-8000-00000000000c";
-    const D: &str = "0d000000-0000-4000-8000-00000000000d";
 
     fn transcript(root: &Path, session: &str) -> PathBuf {
         root.join("-work-tree").join(format!("{session}.jsonl"))
@@ -603,19 +602,6 @@ mod tests {
             _ => {}
         }
         verdict
-    }
-
-    fn kind(verdict: &SourceVerdict) -> &'static str {
-        match verdict {
-            SourceVerdict::Current => "current",
-            SourceVerdict::Confirm(_) => "confirm",
-            SourceVerdict::Rotate(_) => "rotate",
-            SourceVerdict::Pending => "pending",
-            SourceVerdict::Recheck => "recheck",
-            SourceVerdict::PendingConflict => "conflict",
-            SourceVerdict::Rejected(_) => "rejected",
-            SourceVerdict::Anomaly => "anomaly",
-        }
     }
 
     fn bound_chain(root: &Path, sessions: &[&str]) -> Vec<ClaudeSource> {

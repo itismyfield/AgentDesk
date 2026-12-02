@@ -2,7 +2,7 @@
 use super::{Source, ledger};
 use chrono::Utc;
 use std::sync::Condvar;
-#[cfg(any(test, not(feature = "test-support")))]
+#[cfg(not(any(test, feature = "test-support")))]
 use std::time::Duration;
 
 pub(super) fn tick() {
@@ -12,7 +12,7 @@ pub(super) fn tick() {
 }
 
 pub(super) static CHANGED: Condvar = Condvar::new();
-#[cfg(any(test, not(feature = "test-support")))]
+#[cfg(not(any(test, feature = "test-support")))]
 const READ_EVERY: Duration = Duration::from_secs(1);
 fn visit_sources(mut read: impl FnMut(&str)) {
     let sources: Vec<Source> = ledger().entries.keys().cloned().collect();

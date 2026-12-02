@@ -198,19 +198,6 @@ fn events_in(file: &Path) -> Vec<String> {
     text.lines().map(str::to_string).collect()
 }
 
-fn request(session: &str) -> Request<'_> {
-    crate::services::claude_tui::readiness::test_support::idle_fixture(session);
-    Request {
-        session,
-        prompt: PROMPT,
-        text: PROMPT,
-        cancel: None,
-        timing: &FAST,
-        warm: false,
-        channel: None,
-    }
-}
-
 struct Authority {
     admitted: Cell<bool>,
 }

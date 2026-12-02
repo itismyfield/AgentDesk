@@ -9,10 +9,7 @@ use crate::services::claude_tui::host_input::{SpyGuard, SpyState};
 use crate::services::claude_tui::hosting::{
     ClaudeTuiWarmFollowupOutcome, try_claude_tui_warm_followup,
 };
-use crate::services::claude_tui::input::prompt_readiness_snapshot_from_capture;
 
-/// A Discord prompt AgentDesk typed whose Enter never landed, in the measured idle layout.
-const DRAFT: &str = "\n\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n\u{276f} [User: ann (ID: 7)] 남은 초안 한글\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n  \u{23f5}\u{23f5} bypass permissions on (shift+tab to cycle)";
 const EMPTY: &str = "Claude Code v2.1.141\n\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n\u{276f} \n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n  \u{23f5}\u{23f5} bypass permissions on (shift+tab to cycle)";
 const PROMPT: &str = "다음 입력";
 const SESSION_ID: &str = "0b7c4f0e-5d0b-4e57-9d55-3f3a3c1f7a10";
@@ -135,41 +132,6 @@ fn follow_up(name: &str, scenario: Scenario) -> (Ended, Vec<String>, usize) {
     });
     rx.recv_timeout(Duration::from_secs(30))
         .expect("warm follow-up never finished (composer lock taken twice?)")
-}
-
-fn keys(names: &[&str]) -> Vec<String> {
-    names.iter().map(|name| format!("keys:{name}")).collect()
-}
-
-fn read() -> Vec<String> {
-    vec!["capture".to_string(), "alive".to_string()]
-}
-
-/// The attributed read that proves the stranded draft is AgentDesk's before any clear key.
-fn owned() -> Vec<String> {
-    vec!["capture:draft".to_string()]
-}
-
-fn cleanup_read() -> Vec<String> {
-    vec!["capture:draft".to_string(), "alive".to_string()]
-}
-
-/// Keys and reads of one legacy clear attempt on a draft that stays.
-fn attempt(clear: DraftClear) -> Vec<String> {
-    let tail = prompt_readiness_snapshot_from_capture(Some(DRAFT), true).pane_tail;
-    let budget = claude_prompt_draft_backspace_budget_from_tail(&tail).unwrap();
-    let groups: &[&str] = match clear {
-        DraftClear::Strong => &["C-e+C-u", "Escape", "C-e+C-u"],
-        DraftClear::Gentle => &["C-e+C-u"],
-    };
-    let mut calls = Vec::new();
-    for group in groups {
-        calls.extend(keys(&[group]));
-        calls.extend(cleanup_read());
-    }
-    calls.extend(keys(&["C-e", &vec!["BSpace"; budget].join("+")]));
-    calls.extend(cleanup_read());
-    calls
 }
 
 /// A warm prompt held before submit ends the turn with the typed fence refusal: no payload, no

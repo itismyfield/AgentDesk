@@ -808,14 +808,6 @@ impl HostInputOutcome {
             }),
         }
     }
-
-    /// After a clear plan: a stopped plan keeps its outcome; ready reads cleared.
-    pub(crate) fn after_clear(run: &InputRun, observed: Self) -> Self {
-        Self::from_stopped_run(run).unwrap_or(match observed {
-            Self::ReadySameExecution => Self::Cleared,
-            other => other,
-        })
-    }
 }
 
 /// Readiness from one observation. A blind, truncated or failed read is never
@@ -1174,10 +1166,6 @@ mod tests {
 
     use super::spy::{Spy, SpyState, exit};
     use super::*;
-    use crate::services::session_host::{SessionTargetInput, TargetSource};
-
-    const BUSY: &str = "\u{2733} Architecting\u{2026}";
-    const DRAFT: &str = "\u{276f} 남은 초안 한글";
 
     fn run(spy: &mut Spy, gate: &dyn MutationGate, actions: &[TuiInputAction]) -> InputRun {
         let target = InputTarget::legacy_tmux("p6a1-spy-session");
@@ -1187,32 +1175,6 @@ mod tests {
     fn spy(state: SpyState) -> (Spy, std::rc::Rc<std::cell::RefCell<SpyState>>) {
         let shared = std::rc::Rc::new(std::cell::RefCell::new(state));
         (Spy(shared.clone()), shared)
-    }
-
-    struct RefuseAfter(std::cell::Cell<usize>, InputRefusal);
-
-    impl MutationGate for RefuseAfter {
-        fn admit(&self, _session: &str) -> Result<(), InputRefusal> {
-            let left = self.0.get();
-            self.0.set(left.saturating_sub(1));
-            if left == 0 { Err(self.1) } else { Ok(()) }
-        }
-    }
-
-    fn resolved(host: TargetHost) -> InputTarget {
-        InputTarget::from_session_target(&ResolvedSessionTarget {
-            input: SessionTargetInput::RawName("AgentDesk-claude-p6a1".to_string()),
-            session_key: None,
-            host,
-        })
-    }
-
-    fn known(kind: HostKind) -> TargetHost {
-        TargetHost::Known {
-            kind,
-            source: TargetSource::SessionRecord,
-            name: "AgentDesk-claude-p6a1".to_string(),
-        }
     }
 
     #[test]

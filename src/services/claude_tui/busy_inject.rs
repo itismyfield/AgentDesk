@@ -15,8 +15,6 @@ mod submit;
 pub(crate) use submit::inject;
 #[cfg(unix)]
 pub use submit::inject_owned;
-#[cfg(all(test, unix))]
-use submit::{inject_gated, inject_listed};
 pub use submit::{inject_report, inject_report_any_turn};
 
 #[derive(Clone, Copy)]

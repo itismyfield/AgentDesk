@@ -1,6 +1,5 @@
 use std::path::{Path, PathBuf};
 
-use axum::body::to_bytes;
 use serde_json::{Value, json};
 
 use super::hook_output_guard::{HookOutputGuardError, inspect_claude_transcript};
@@ -25,15 +24,6 @@ fn assistant(text: &str) -> Value {
         "type": "assistant",
         "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}
     })
-}
-
-async fn response_json(response: axum::response::Response) -> Value {
-    serde_json::from_slice(
-        &to_bytes(response.into_body(), usize::MAX)
-            .await
-            .expect("response body"),
-    )
-    .expect("response json")
 }
 
 #[test]

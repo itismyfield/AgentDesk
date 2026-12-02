@@ -1,7 +1,7 @@
 use crate::config::TestEnvVarGuard as Guard;
 use crate::services::agent_protocol::{RuntimeHandoff, RuntimeHandoffKind, StreamMessage};
 use crate::services::claude_tui::hook_server::*;
-use crate::services::codex_tui::{rollout_index, session};
+use crate::services::codex_tui::session;
 use crate::services::tui_prompt_dedupe as dedupe;
 use axum::Router;
 use chrono::Utc;
@@ -26,7 +26,7 @@ struct Harness {
         std::cell::RefCell<std::collections::HashMap<String, (axum::http::HeaderMap, String)>>,
     context: BindingContext,
     app: Router,
-    state: HookServerState,
+    _state: HookServerState,
     rt: tokio::runtime::Runtime,
     command: String,
     payload: Value,
@@ -105,7 +105,7 @@ impl Harness {
             context,
             requests: Default::default(),
             app: hook_receiver_router_with_state(state.clone()),
-            state,
+            _state: state,
             rt: tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()

@@ -235,21 +235,6 @@ pub(super) fn pane_has_foreground_busy_evidence(
     crate::services::tmux_common::tmux_capture_indicates_claude_tui_busy(&foreground_only)
 }
 
-/// Derive the timeout diagnostic from the transcript when it is conclusive.
-/// Unknown/no transcript retains the legacy pane-marker fallback.
-pub(super) fn previous_turn_still_running(
-    pane_alive: bool,
-    prompt_marker_detected: bool,
-    transcript_turn_state: Option<TuiTurnState>,
-) -> bool {
-    pane_alive
-        && match transcript_turn_state {
-            Some(TuiTurnState::Idle) => false,
-            Some(TuiTurnState::Streaming | TuiTurnState::UserSubmitted) => true,
-            Some(TuiTurnState::Unknown) | None => !prompt_marker_detected,
-        }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

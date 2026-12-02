@@ -26,17 +26,6 @@ fn text() -> String {
     frame("iMessage", "200", "ann", NONCE, "are you there?")
 }
 
-/// A v1 frame, as transcripts and composers written before the plain frame still show one.
-fn v1(source: &str, author: &str, name: &str, nonce: &str, body: &str) -> String {
-    format!("[User: {name} (ID: {author}) · 📱 v1 mode=inject source={source} · {nonce}]\n{body}")
-}
-
-// Claude draws continuation rows two columns in.
-fn screen(composer: &str, extra: &str) -> String {
-    let composer = composer.replace('\n', "\n  ");
-    format!("⏺ Working on it.\n\n{SPINNER}\n{extra}\n{BORDER}\n❯ {composer}\n{BORDER}\n{FOOTER}")
-}
-
 fn busy_empty() -> String {
     format!("⏺ Working on it.\n\n{SPINNER}\n\n{BORDER}\n❯\u{00a0}\n{BORDER}\n{FOOTER}")
 }

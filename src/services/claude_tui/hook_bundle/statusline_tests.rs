@@ -3,7 +3,7 @@ use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
 struct Fixture {
-    root: tempfile::TempDir,
+    _root: tempfile::TempDir,
     home: PathBuf,
     records: PathBuf,
 }
@@ -20,7 +20,7 @@ impl Fixture {
         std::fs::write(home.join(".claude/settings.json"), value.to_string()).unwrap();
         let records = root.path().join("records with 'quotes'");
         Self {
-            root,
+            _root: root,
             home,
             records,
         }

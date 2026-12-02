@@ -1,16 +1,7 @@
 #![cfg(unix)]
 use super::super::*;
-use crate::services::tui_turn_state::idle_compaction_tests::{compacted_tail, end_turn, tail};
+use crate::services::tui_turn_state::idle_compaction_tests::{compacted_tail, end_turn};
 use crate::services::tui_turn_state::{TuiTurnState, observe_claude_jsonl_turn_state};
-
-fn append_completion(r: &Rig, at: DateTime<Utc>) {
-    let mut reply = end_turn();
-    reply["timestamp"] = json!(at);
-    r.append(reply);
-    for record in tail() {
-        r.append(record);
-    }
-}
 
 fn publish(r: &Rig, kind: HookEventKind, at: DateTime<Utc>, continuing: bool) {
     note_hook(
