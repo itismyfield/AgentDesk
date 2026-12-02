@@ -1199,10 +1199,13 @@ async fn idle_turn_unwound(intake: &Intake, message: u64) {
                         break settlement;
                     }
                 }
-                completions
-                    .recv()
-                    .await
-                    .expect("native completion bus remains open");
+                // An already-unwound lease can acknowledge cleanup without publishing an event.
+                tokio::select! {
+                    event = completions.recv() => {
+                        event.expect("native completion bus remains open");
+                    }
+                    _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+                }
             }
         },
         crate::test_support::wait::WAIT_CAP,
