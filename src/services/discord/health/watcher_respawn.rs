@@ -105,7 +105,8 @@ pub(super) fn blocking_lock_watcher_absence_for_test() -> tokio::sync::MutexGuar
     WATCHER_ABSENCE_TEST_LOCK.blocking_lock()
 }
 
-/// #3410 reason tag for watcher respawn logs.
+/// #3410 finalizer-reason tag used when the force-clean follow-through cancels
+/// the stale mailbox token.
 const FORCE_CLEAN_FINALIZER_REASON: &str = "3410_stall_watchdog_force_clean_respawn";
 
 /// Pure decision: after a desynced force-clean, does this channel still have a
