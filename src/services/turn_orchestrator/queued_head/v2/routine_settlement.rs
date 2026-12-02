@@ -250,6 +250,7 @@ impl Owner {
         if !next.admission_receipts.contains(&receipt) {
             next.admission_receipts.push(receipt.clone());
         }
+        next.cap_receipts();
         next.routine_withdrawals.insert(
             receipt,
             RoutineWithdrawal {

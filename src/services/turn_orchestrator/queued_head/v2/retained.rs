@@ -96,6 +96,7 @@ impl Owner {
         next.prune_readiness_holds();
         super::migration::anchor_terminals(&mut next, now);
         super::source_admission::expire_binds(&mut next, now);
+        expire_retained(&mut next, now, &self.path);
         next.terminal_identities
             .retain(|terminal| now.saturating_sub(terminal.settled_at_ms) < 86_400_000);
         self.commit(next)?;
@@ -522,3 +523,37 @@ pub(super) fn remove_members(
 }
 
 pub(super) const CLEARED_NOTICE: &str = "cleared";
+
+/// Longest a retained input stays before `tick` drops it (#8519).
+pub(super) const RETAINED_MAX_AGE_MS: u64 = 7 * 86_400_000;
+
+/// When the original arrived: its kept wall time, else its Discord snowflake's; ids too small to
+/// be a real snowflake (before 2020) name no time and never age out.
+fn arrived_at_ms(original: &PendingQueueItem) -> Option<u64> {
+    original.created_at_wall_time_ms.or_else(|| {
+        let at = (original.message_id >> 22).saturating_add(1_420_070_400_000);
+        (at >= 1_577_836_800_000).then_some(at)
+    })
+}
+
+/// Drops retained inputs older than the cap, logging the targets in one line before they go.
+fn expire_retained(snapshot: &mut SnapshotV2, now: u64, path: &std::path::Path) {
+    let aged = |r: &RetainedInput| {
+        arrived_at_ms(&r.input.original)
+            .is_some_and(|at| now.saturating_sub(at) > RETAINED_MAX_AGE_MS)
+    };
+    let targets: Vec<u64> = (snapshot.retained_inputs.iter())
+        .filter(|r| aged(r))
+        .map(|r| r.input.original.message_id)
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
+    tracing::warn!(
+        queue = %path.display(),
+        count = targets.len(),
+        message_ids = ?targets,
+        "queued input v2: dropping retained inputs older than 7 days"
+    );
+    snapshot.retained_inputs.retain(|r| !aged(r));
+}

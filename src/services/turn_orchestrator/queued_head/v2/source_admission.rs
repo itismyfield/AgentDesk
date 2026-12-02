@@ -619,6 +619,26 @@ pub(super) fn settle_binds(snapshot: &mut SnapshotV2, key: &AttemptRef, now: u64
     }
 }
 
+/// Newest admission receipts a queue keeps (#8519); older unbound ones leave on the write that
+/// adds one, so the file stops growing with every admission ever made.
+pub(super) const RECEIPT_CAP: usize = 256;
+
+impl SnapshotV2 {
+    /// Drops the oldest receipts over the cap; a receipt a bind or a routine withdrawal still
+    /// names stays, since its ticket's lookup depends on it.
+    pub(super) fn cap_receipts(&mut self) {
+        let mut excess = self.admission_receipts.len().saturating_sub(RECEIPT_CAP);
+        let (binds, withdrawals) = (&self.admission_binds, &self.routine_withdrawals);
+        self.admission_receipts.retain(|r| {
+            if excess == 0 || binds.iter().any(|b| b.receipt == *r) || withdrawals.contains_key(r) {
+                return true;
+            }
+            excess -= 1;
+            false
+        });
+    }
+}
+
 /// Settled binds leave with the terminal identities, after the same window.
 pub(super) fn expire_binds(snapshot: &mut SnapshotV2, now: u64) {
     snapshot.admission_binds.retain(|b| match b.at {
@@ -639,6 +659,7 @@ impl Owner {
             .ok_or_else(|| AdmitError::NotCommitted("admission sequence exhausted".into()))?;
         if let Some(receipt) = receipt {
             next.admission_receipts.push(receipt);
+            next.cap_receipts();
         }
         self.commit(next).map_err(|error| {
             if self.pending.is_some() {

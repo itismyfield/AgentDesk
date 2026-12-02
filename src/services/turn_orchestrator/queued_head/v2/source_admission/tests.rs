@@ -1127,3 +1127,68 @@ async fn a_ticket_bind_keeps_its_attempt_and_source_through_retention_and_restar
 
 #[path = "front_tests.rs"]
 mod front_tests;
+
+/// #8519 regression: one queue file held 1,426 receipts and was rewritten whole on every write.
+#[test]
+fn admission_receipts_keep_only_the_newest_cap() {
+    let _root = TestRuntimeRootGuard::new();
+    let mut owner = owner();
+    for n in 0..RECEIPT_CAP as u64 + 4 {
+        let original = original(7_950_000 + n, &format!("receipt {n}"));
+        Custody::new(&original).advance(&mut owner).unwrap();
+    }
+    let first = (owner.snapshot.admission_receipts.first())
+        .cloned()
+        .unwrap();
+    assert_eq!(owner.snapshot.admission_receipts.len(), RECEIPT_CAP);
+    assert!(
+        first.starts_with("5:"),
+        "the four oldest receipts left first: {first}"
+    );
+    let restored = Owner::adopt(owner.path.clone(), "s3b".into()).unwrap();
+    assert_eq!(
+        restored.snapshot.admission_receipts,
+        owner.snapshot.admission_receipts
+    );
+}
+
+/// #8519 regression: retained inputs from weeks ago stayed in the queue file forever.
+#[test]
+fn retained_inputs_older_than_seven_days_leave_on_tick() {
+    let _root = TestRuntimeRootGuard::new();
+    let mut owner = owner();
+    let now = 1_800_000_000_000;
+    let mut next = owner.snapshot.clone();
+    for (id, age) in [(7_960_001, 8 * 86_400_000), (7_960_002, 86_400_000)] {
+        let mut original = original(id, "retained");
+        original.created_at_wall_time_ms = Some(now - age);
+        next.retained_inputs.push(RetainedInput {
+            input: InputAttempt {
+                identity: sources::identity(&original),
+                original,
+                phase: HeadPhase::Reserved,
+                attempt: None,
+                payload: None,
+                confirmation_deadline_ms: None,
+                resolved_source: None,
+                payload_window: None,
+                routine_delivery: None,
+                resolved_target: None,
+                preparation_hold: None,
+                legacy_attempt: None,
+            },
+            reason: RetainedReason::Unconfirmed,
+            disposition: None,
+            notice: NoticeIntent {
+                kind: "unconfirmed".into(),
+                enqueued: true,
+            },
+        });
+    }
+    owner.commit(next).unwrap();
+    owner.tick(now).unwrap();
+    let kept: Vec<u64> = (owner.snapshot.retained_inputs.iter())
+        .map(|r| r.input.original.message_id)
+        .collect();
+    assert_eq!(kept, vec![7_960_002]);
+}
