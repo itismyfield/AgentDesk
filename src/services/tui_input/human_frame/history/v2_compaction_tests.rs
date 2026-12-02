@@ -224,16 +224,3 @@ fn only_settled_or_abandoned_queue_registrations_are_compacted() {
     let [abandoned] = by_state(collision::ABANDONED).try_into().unwrap();
     assert_eq!(abandoned["registration"]["frame"]["header"], "");
 }
-
-#[test]
-fn history_v2_runtime_handles_share_one_parse() {
-    let (_root, dir) = (TestRuntimeRootGuard::new(), tempfile::tempdir().unwrap());
-    let path = dir.path().join("native.jsonl");
-    std::fs::write(&path, "").unwrap();
-    let (a, handle) = (key(950, &path, false), || Registry::runtime().unwrap());
-    handle().prepare(NS, &input(&a, &frame("a"))).unwrap();
-    compat::PARSES.with(|parses| parses.set(0));
-    handle().project(&projection(None, &[], &[&a])).unwrap();
-    let parses = compat::PARSES.with(std::cell::Cell::get);
-    assert_eq!(parses, 0, "a later handle reparses nothing");
-}

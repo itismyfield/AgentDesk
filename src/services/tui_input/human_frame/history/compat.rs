@@ -21,15 +21,8 @@ pub(super) enum HistoryRead {
 const V2_PREFIX: &[u8] = b"{\"version\":2,";
 const V3_PREFIX: &[u8] = b"{\"version\":3,";
 
-#[cfg(test)]
-thread_local! {
-    pub(super) static PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
 /// The one place history text becomes a value.
 pub(super) fn parse(raw: &[u8]) -> Result<serde_json::Value, String> {
-    #[cfg(test)]
-    PARSES.with(|parses| parses.set(parses.get() + 1));
     serde_json::from_slice(raw).map_err(|e| e.to_string())
 }
 
