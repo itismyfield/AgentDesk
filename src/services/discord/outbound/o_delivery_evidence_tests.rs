@@ -1636,10 +1636,12 @@ async fn i8529_trimmed_post_response_confirms_split_pieces() {
 async fn i8529_content_transform_alarm_only_on_real_body_change() {
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    let body = "  edge whitespace body  ";
-    for (channel, evidence, alarms) in [
-        (852902, PostEvidence::Trimmed, 0),
-        (852903, PostEvidence::Transformed, 1),
+    // Split pieces keep edge whitespace (first ends in '\n', second starts with "  - "), so a
+    // trimmed response differs from each payload only at its edges.
+    let split = format!("{}\n\n  - {}", "a".repeat(1980), "b".repeat(30));
+    for (channel, evidence, body, alarms) in [
+        (852902, PostEvidence::Trimmed, split.as_str(), 0),
+        (852903, PostEvidence::Transformed, "original body", 1),
     ] {
         let f = Fixture::new_scoped(
             channel,
@@ -1652,13 +1654,14 @@ async fn i8529_content_transform_alarm_only_on_real_body_change() {
         )
         .await;
         let plan = f.plan();
-        let [piece] = plan.pieces.as_slice() else {
-            panic!("expected one piece");
-        };
-        let stored = f.port.messages.lock().unwrap()[0].content.clone();
-        assert_ne!(stored, piece.payload);
-        if evidence == PostEvidence::Trimmed {
-            assert_eq!(stored, piece.payload.trim());
+        let stored = f.port.messages.lock().unwrap().clone();
+        assert_eq!(stored.len(), plan.pieces.len());
+        for (piece, message) in plan.pieces.iter().zip(&stored) {
+            assert_ne!(message.content, piece.payload);
+            assert_eq!(
+                message.content.trim() == piece.payload.trim(),
+                evidence == PostEvidence::Trimmed
+            );
         }
         assert_eq!(content_transforms(channel), alarms, "{channel}");
     }
