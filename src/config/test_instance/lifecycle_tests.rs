@@ -1,4 +1,4 @@
-use crate::config::test_instance::lifecycle::admit_dcserver;
+use crate::config::test_instance::lifecycle::{admit_dcserver, legacy_cleanup_if_unscoped};
 use crate::config::test_instance::{self as instance, tests as fixture};
 use serde_json::{Value, json};
 use std::fs::{File, OpenOptions};
@@ -853,4 +853,63 @@ fn dcserver_rejects_missing_lease_before_first_runtime_effect() {
             .contains(&format!("LEASE_ENTRY_TEST {}", selector(name)))
     );
     fixture.assert_sentinel();
+}
+
+#[test]
+fn legacy_cleanup_runs_only_without_requested_instance() {
+    let name = concat!(
+        module_path!(),
+        "::legacy_cleanup_runs_only_without_requested_instance"
+    );
+    if let Ok(mode) = std::env::var(MODE) {
+        let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        if mode == "invalid" {
+            assert!(instance::requested());
+            assert!(instance::current().is_err());
+        } else {
+            instance::initialize().unwrap();
+        }
+        let root = PathBuf::from(std::env::var("I3A_LEASE_ROOT").unwrap());
+        let mut calls = 0;
+        legacy_cleanup_if_unscoped(|| {
+            calls += 1;
+            std::fs::write(root.join("cleanup.effect"), b"fake cleanup executed").unwrap();
+        });
+        let expected = usize::from(mode == "normal");
+        assert_eq!(calls, expected);
+        assert_eq!(root.join("cleanup.effect").exists(), expected == 1);
+        assert_eq!(
+            std::fs::read(root.join("foreign-sentinel")).unwrap(),
+            b"untouched foreign sentinel\n"
+        );
+        return;
+    }
+    for mode in ["scoped", "invalid", "normal"] {
+        let fixture = LeaseFixture::new(true);
+        let child = if mode == "normal" {
+            Command::new(std::env::current_exe().unwrap())
+                .env_clear()
+                .args(["--exact", selector(name), "--nocapture"])
+                .env(MODE, mode)
+                .env("I3A_LEASE_ROOT", &fixture.root)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        } else {
+            let mut command = fixture::command(&fixture.root);
+            command
+                .args(["--exact", selector(name), "--nocapture"])
+                .env(MODE, mode)
+                .env("I3A_LEASE_ROOT", &fixture.root)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        fixture::assert_single_test_passed(&finish(child), selector(name));
+        fixture.assert_sentinel();
+    }
 }

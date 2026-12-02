@@ -677,7 +677,12 @@ mod tests {
             "{enabled: false, channels: []}",
             "{enabled: obsolete, channels: malformed, enabeld: true}",
         ] {
-            write(&path, &format!("{retained}  repost: {retired}\n"));
+            write(
+                &path,
+                &format!(
+                    "{retained}  repost: {retired}\n  shadow: {{enabled: true, channel_allowlist: [41]}}\n  codex_history_adoption: false\n"
+                ),
+            );
             assert!(matches!(
                 reload_from_path(&path),
                 ReloadOutcome::Applied { .. }

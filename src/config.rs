@@ -1598,6 +1598,44 @@ mod runtime_hook_registry_config_tests {
         }
     }
 
+    // Deployed YAML may still carry retired keys at several levels.
+    #[test]
+    fn retired_voice_keys_load_on_parse() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agentdesk.yaml");
+        std::fs::write(
+            &path,
+            concat!(
+                "server: {}\nvoice: {enabled: true, lobby_channel_id: '1'}\n",
+                "meeting: {channel_name: fixture, available_agents: []}\n",
+                "automation: {enabled: true, strategy_mode: direct-first}\n",
+                "escalation: {mode: scheduled, schedule: {timezone: Mars/Olympus}}\n",
+                "providers:\n  codex: {remote_ssh_enabled: true, remoteSshEnabled: true}\n",
+                "runtime:\n  relay_authority_mode: enforce\n  relay_authority_cohort_percent: 100\n",
+                "  delivery_journal_mode: authority\n  delivery_journal_cohort_percent: 100\n",
+                "  delivery_journal_internal_channel_ids: ['123']\n",
+                "  intake_delivery_settlement: enforce\n  active_session_audit_enabled: true\n",
+                "  active_session_audit_stale_secs: invalid\n  active_session_audit_max_candidates: invalid\n",
+                "  native_clear_enabled: true\n  native_clear_channels: [42]\n",
+                "  channel_ingress_shadow_enabled: true\n  channel_ingress_shadow_channels: [41, 42]\n",
+                "  tui_hook_registry_enabled: true\n  codex_rollout_index_cache_enabled: true\n",
+                "agents:\n  - id: a\n    name: A\n    aliases: [x]\n    wake_word: w\n",
+                "    voice_enabled: false\n    sensitivity_mode: conservative\n    voice: {channel_id: '2'}\n",
+                "    channels:\n      claude: {id: '41'}\n",
+            ),
+        )
+        .unwrap();
+        let loaded = load_from_path(&path).expect("retired voice keys must not fail config load");
+        assert_eq!(loaded.agents.len(), 1);
+        assert!(loaded.runtime.is_empty());
+        assert_eq!(loaded.providers["codex"], ProviderConfig::default());
+        assert!(
+            !render_config_for_path(&path, &loaded)
+                .unwrap()
+                .contains("voice")
+        );
+    }
+
     #[test]
     fn intake_delivery_sweep_cutoffs_clamp_before_chrono_conversion() {
         let runtime = RuntimeSettingsConfig {
@@ -2155,6 +2193,27 @@ mod routine_config_unit_tests {
         let config: RoutinesConfig =
             serde_json::from_str(r#"{"headless_fresh_agents":true}"#).expect("headless opt-in");
         assert!(config.headless_fresh_agents);
+    }
+
+    #[test]
+    fn routine_script_dirs_preserve_default_then_operator_order() {
+        let config = RoutinesConfig {
+            additional_dirs: vec![
+                PathBuf::from("/Users/kunkun/routines"),
+                PathBuf::from("./routines"),
+                PathBuf::from("/Volumes/ops/agentdesk-routines"),
+            ],
+            ..RoutinesConfig::default()
+        };
+
+        assert_eq!(
+            config.script_dirs(),
+            vec![
+                PathBuf::from("./routines"),
+                PathBuf::from("/Users/kunkun/routines"),
+                PathBuf::from("/Volumes/ops/agentdesk-routines")
+            ]
+        );
     }
 
     #[test]
