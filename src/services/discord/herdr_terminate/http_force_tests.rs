@@ -268,10 +268,6 @@ fn dead(ids: &[u64]) -> Vec<Option<String>> {
     ids.iter().map(|id| Some(id.to_string())).collect()
 }
 
-fn bound() -> Option<(herdr::HostedState, String)> {
-    Some((herdr::HostedState::Bound, herdr::EXECUTION.to_string()))
-}
-
 fn retired() -> Option<(herdr::HostedState, String)> {
     Some((herdr::HostedState::Retired, herdr::EXECUTION.to_string()))
 }

@@ -151,21 +151,6 @@ impl Node {
         crate::server::routes::cancel_route_test_app(config, pool, registry, holder)
     }
 
-    /// The state a direct CLI force-kill on node `holder` runs with.
-    fn state(&self, holder: &str) -> crate::app_state::AppState<HealthRegistry> {
-        let config = crate::config::Config::default();
-        let broadcast_tx = crate::eventbus::new_broadcast();
-        crate::app_state::AppState {
-            pg_pool: Some(self.pool.clone()),
-            engine: crate::ke_engine_test_host::policy_engine(&config).expect("policy engine"),
-            config: Arc::new(config),
-            batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
-            broadcast_tx,
-            health_registry: Some(self.registry.clone()),
-            cluster_instance_id: Some(holder.into()),
-        }
-    }
-
     /// A fresh database and runtime for the next case, the previous one dropped.
     async fn again_e08(previous: Self, rig: &herdr::P11TerminationRig) -> Self {
         previous.finish().await;
