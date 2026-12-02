@@ -306,7 +306,6 @@
 ["src/services/tui_input/human_frame/history/v2/read_stamp.rs", "cfg-test-statement", "# [ cfg ( test ) ] { self . reads + = 1 ; }", "site", 1]
 ["src/services/tui_o/alarm.rs", "cfg-test-item", "# [ cfg ( test ) ] fn history ( & self ) - > Vec < String >", "site", 1]
 ["src/services/tui_o/alarm.rs", "cfg-test-item", "# [ cfg ( test ) ] use super : : writer : : AlarmSink ;", "site", 1]
-["src/services/tui_o/channel_policy/adoption.rs", "cfg-test-item", "# [ cfg ( test ) ] pub ( crate ) fn bound_init_scope ( & self ) - > bool", "site", 1]
 ["src/services/tui_o/channel_policy/children.rs", "cfg-test-item", "# [ cfg ( all ( test , unix ) ) ] fn resolve_legacy ( & self , boot : & BootChannels , mut checked : impl FnMut ( u64 ) - > Result < VerifiedSurface , ( ) > , )", "site", 1]
 ["src/services/tui_o/channel_policy/children.rs", "cfg-test-statement", "# [ cfg ( test ) ] OWNER_STATE_READ . with ( | hook | { let callback = hook . borrow_mut ( ) . take ( ) ; if let Some ( callback ) = callback { callback ( ) ; } } ) ;", "site", 1]
 ["src/services/tui_o/channel_policy/children.rs", "cfg-test-statement", "# [ cfg ( test ) ] thread_local ! { pub ( crate ) static OWNER_STATE_READ : std : : cell : : RefCell < Option < Box < dyn FnOnce ( ) > > > = const { std : : cell : : RefCell : : new ( None ) } ; }", "site", 1]

@@ -1,0 +1,68 @@
+//! Each census funnel's O test re-run with its channel as a recorded thread child of a selected
+//! parent. W10 builds its own boot and keeps its child case beside it.
+
+use super::test_override::funnel_as_child;
+
+const WATCHER: &str = "services::discord::tmux::tmux_watcher::";
+const EPILOGUE: &str =
+    "services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::";
+
+fn run(prefix: &str, rest: &str) {
+    funnel_as_child(&format!("{prefix}{rest}"));
+}
+
+#[test]
+fn child_w01_watcher_turn_shows_no_body() {
+    run(
+        WATCHER,
+        "tests::streaming_harness_tests::o_delegated_watcher_tests::o_delegated_watcher_turn_shows_no_body_and_records_no_frontier",
+    );
+}
+
+#[test]
+fn child_w02_rollover_tick_writes_no_body() {
+    run(
+        WATCHER,
+        "streaming_status_tick::committed_progress_tests::o_delegated_rollover_tick_writes_no_body",
+    );
+}
+
+#[test]
+fn child_w04_single_message_footer_sends_no_body() {
+    run(
+        WATCHER,
+        "single_message_footer_tests::o_delegated_single_message_footer_completion_sends_no_body",
+    );
+}
+
+#[test]
+fn child_w11_cancelled_partial_body_is_not_replaced() {
+    run(
+        "services::discord::turn_bridge::terminal_outcome_delivery::",
+        "delivery_epilogue_tests::o_delegated_cancelled_partial_body_is_not_replaced",
+    );
+}
+
+#[test]
+fn child_w13_foreign_custody_follows_destination_membership() {
+    run(
+        EPILOGUE,
+        "rowless_receipt_tests::o_delegated_foreign_custody_follows_destination_membership",
+    );
+}
+
+#[test]
+fn child_w30_recovery_body_posts_only_the_marker() {
+    run(
+        "services::discord::recovery_engine::",
+        "o_recovery_cut_tests::o_delegated_recovery_body_posts_only_the_marker_without_evidence",
+    );
+}
+
+#[test]
+fn child_backstop_done_turn_needs_no_legacy_confirmation() {
+    run(
+        "services::discord::turn_finalizer::",
+        "watcher_backstop::tests::o_delegated_done_turn_needs_no_legacy_delivery_confirmation",
+    );
+}
