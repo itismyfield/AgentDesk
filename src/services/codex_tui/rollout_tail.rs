@@ -1124,6 +1124,33 @@ mod tests {
     }
 
     #[test]
+    fn codex_token_count_total_only_keeps_context_unknown() {
+        let payload = serde_json::json!({
+            "info": {
+                "total_token_usage": {
+                    "input_tokens": 2_300_000_u64,
+                    "cached_input_tokens": 2_200_000_u64,
+                    "output_tokens": 41_600_u64
+                }
+            }
+        });
+
+        match token_count_status(&payload).expect("total output can still emit telemetry") {
+            StreamMessage::StatusUpdate {
+                input_tokens,
+                cache_read_tokens,
+                output_tokens,
+                ..
+            } => {
+                assert_eq!(input_tokens, None);
+                assert_eq!(cache_read_tokens, None);
+                assert_eq!(output_tokens, Some(41_600));
+            }
+            other => panic!("expected StatusUpdate, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn starts_at_known_offset_to_avoid_stale_replay() {
         let stale = concat!(
             r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"stale"}]}}"#,
@@ -1523,6 +1550,77 @@ mod tests {
             messages
         );
         // Done's `result` accumulates both segments separated by blank line.
+        assert!(matches!(
+            messages.last(),
+            Some(StreamMessage::Done { result, .. })
+                if result.contains("segment1") && result.contains("segment2")
+        ));
+    }
+
+    #[test]
+    fn tool_search_pause_does_not_emit_premature_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = tempfile::tempdir().unwrap();
+        let prefix = serde_json::json!({"type": "session_meta", "payload": {"id": "tool-search-pause", "cwd": cwd.path()}}).to_string() + "\n";
+        let rollout = dir.path().join("rollout-tool-search-pause.jsonl");
+        std::fs::write(&rollout, &prefix).unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&rollout)
+            .unwrap();
+        file.write_all(
+            br#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"segment1"}]}}
+{"type":"response_item","payload":{"type":"tool_search_call","call_id":"search-1","status":"in_progress"}}
+"#,
+        )
+        .unwrap();
+        drop(file);
+
+        let (tx, rx) = mpsc::channel();
+        let tail_path = rollout.clone();
+        let handle = std::thread::spawn(move || {
+            tail_rollout_file_until_assistant_response(
+                &tail_path,
+                0,
+                None,
+                &tx,
+                None,
+                || true,
+                Duration::from_millis(150),
+                Some(Duration::from_secs(10)),
+                None,
+                true,
+                None,
+                true,
+                None,
+                None,
+            )
+        });
+
+        std::thread::sleep(Duration::from_millis(600));
+
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&rollout)
+            .unwrap();
+        file.write_all(
+            br#"{"type":"response_item","payload":{"type":"tool_search_output","call_id":"search-1","status":"completed"}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"segment2"}]}}
+"#,
+        )
+        .unwrap();
+        drop(file);
+
+        let (result, _outcome) = handle.join().unwrap().unwrap();
+        assert!(matches!(result, ReadOutputResult::Completed { .. }));
+        let messages: Vec<_> = rx.iter().collect();
+        assert!(
+            messages.iter().any(
+                |m| matches!(m, StreamMessage::Text { content } if content.trim() == "segment2")
+            ),
+            "segment2 must be emitted after the tool_search output resolves; got {:?}",
+            messages
+        );
         assert!(matches!(
             messages.last(),
             Some(StreamMessage::Done { result, .. })
