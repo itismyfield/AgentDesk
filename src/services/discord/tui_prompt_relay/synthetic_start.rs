@@ -32,7 +32,7 @@ pub(super) use stale_reclaim::release_stale_ownerless_tui_direct_mailbox_if_curr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::discord::inflight::{self, InflightTurnState, RelayOwnerKind, TurnSource};
+    use crate::services::discord::inflight::{self, InflightTurnState, TurnSource};
     use crate::services::discord::mailbox_try_start_turn_kinded;
     use crate::services::turn_orchestrator::ActiveTurnKind;
     use ::serenity::model::id::{MessageId, UserId};

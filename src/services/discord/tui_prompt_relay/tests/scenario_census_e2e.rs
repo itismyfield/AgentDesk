@@ -29,7 +29,6 @@ struct Scenario {
     id: String,
     file: String,
     coverage_class: String,
-    agent_mode: String,
     steps: Vec<Value>,
     assertions: Vec<Value>,
 }
@@ -79,8 +78,6 @@ fn load_scenarios() -> Vec<Scenario> {
                 id: text_of(&doc, "id").unwrap_or_else(|| panic!("{file} must declare id")),
                 coverage_class: text_of(&doc, "coverage_class")
                     .unwrap_or_else(|| panic!("{file} must declare coverage_class")),
-                agent_mode: text_of(&doc, "agent_mode")
-                    .unwrap_or_else(|| panic!("{file} must declare agent_mode")),
                 steps: seq_of(&doc, "steps"),
                 assertions: seq_of(&doc, "assertions"),
                 file,

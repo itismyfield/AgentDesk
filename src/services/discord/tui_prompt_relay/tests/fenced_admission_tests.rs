@@ -12,7 +12,7 @@ use axum::{Json, body::Bytes, http::Uri};
 use poise::serenity_prelude::UserId;
 use serde_json::Value;
 use std::time::Instant;
-use synthetic_start::bridge_handoff::{ADMISSION_PAUSE, PREPARE_PAUSE};
+use synthetic_start::bridge_handoff::ADMISSION_PAUSE;
 use tokio::net::TcpListener;
 
 const TMUX: &str = "c3r-fenced-admission";
@@ -199,11 +199,6 @@ impl Case {
         row.full_response = "partial body".to_string();
         self.save(&row);
         self.row().expect("dormant row saved")
-    }
-
-    async fn capture(&self, row: &InflightTurnState) -> bool {
-        let capture = crate::services::discord::tui_prompt_relay::capture_dormant_partial;
-        capture(&self.shared, row, &self.output).await.is_some()
     }
 
     async fn claim(&self, anchor: u64, tmux: &'static str) -> bool {

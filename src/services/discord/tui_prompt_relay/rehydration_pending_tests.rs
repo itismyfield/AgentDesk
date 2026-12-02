@@ -10,8 +10,7 @@ use crate::services::tui_prompt_dedupe::pending::{
     reset_restore_outcomes_for_tests,
 };
 use crate::services::tui_prompt_dedupe::{
-    claude_session_rotation_for_tmux, register_launched_tmux_runtime_binding,
-    resolve_tmux_session_name,
+    register_launched_tmux_runtime_binding, resolve_tmux_session_name,
 };
 
 /// A live pane launched on A that took a /clear to B before B's transcript existed.
