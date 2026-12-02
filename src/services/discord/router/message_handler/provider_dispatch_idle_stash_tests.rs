@@ -322,9 +322,17 @@ fn stale_episode_wrong_target_and_fence_write_failure_send_no_key() {
 }
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn held_head_new_input_and_duplicate_wakes_deliver_fifo_once() {
-    for (capped, capture_failure) in [(false, false), (true, false), (true, true)] {
-        held_fifo(capped, capture_failure).await;
-    }
+    held_fifo(false, false).await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn capped_held_head_new_input_and_duplicate_wakes_deliver_fifo_once() {
+    held_fifo(true, false).await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn capped_held_capture_failure_preserves_fifo_until_reobservation() {
+    held_fifo(true, true).await;
 }
 
 #[test]
