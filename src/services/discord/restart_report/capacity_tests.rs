@@ -119,7 +119,7 @@ mod tests {
     async fn mock_discord_with_rejection(
         channel_name: &'static str,
         rejection: StatusCode,
-        accepting_token: Option<&'static str>,
+        status_override: Option<(&'static str, StatusCode)>,
     ) -> (String, Arc<FlushMock>) {
         let mock = Arc::<FlushMock>::default();
         let app = Router::new()
@@ -140,7 +140,10 @@ mod tests {
                             let auth = headers[AUTHORIZATION].to_str().unwrap();
                             mock.posts.lock().unwrap().push((auth.to_owned(), body));
                             mock.second.store(mock.post_finishes_at.load(Relaxed), Relaxed);
-                            if accepting_token.is_some_and(|token| auth.strip_prefix("Bot ") == Some(token)) {
+                            let status = status_override
+                                .filter(|(token, _)| auth.strip_prefix("Bot ") == Some(*token))
+                                .map_or(rejection, |(_, status)| status);
+                            if status == StatusCode::OK {
                                 return (StatusCode::OK, Json(json!({
                                     "id": "123", "channel_id": "42", "content": "",
                                     "author": {"id": "1", "username": "bot", "discriminator": "0001"},
@@ -150,7 +153,7 @@ mod tests {
                                     "pinned": false, "type": 0,
                                 })));
                             }
-                            (rejection, Json(json!({"code": 0, "message": "fixture rejection"})))
+                            (status, Json(json!({"code": 0, "message": "fixture rejection"})))
                     },
                 ),
             )
@@ -293,7 +296,39 @@ mod tests {
     #[test]
     fn flush_keeps_permanent_rejection_for_sibling_bot_that_can_deliver() {
         let root = TestRuntimeRootGuard::with_isolated_config();
-        let config = root.path().join("restart-report-fixture.yaml");
+        let _config = configure_two_bots(root.path());
+
+        let (path, _) = seed_terminal_report(root.path(), "adk-cc");
+        let logs = capture_flush_logs(async {
+            let (proxy, mock) = mock_discord_with_rejection(
+                "adk-cc",
+                StatusCode::FORBIDDEN,
+                Some((SECOND_BOT_TOKEN, StatusCode::OK)),
+            )
+            .await;
+            let first_http = mock_http(&proxy, FIRST_BOT_TOKEN);
+            let first_shared = shared_for_bot(FIRST_BOT_TOKEN).await;
+            for tick in [0, 1] {
+                flush_at(&first_http, &first_shared, &mock, tick).await;
+                assert!(
+                    path.exists(),
+                    "403 must keep the sibling's report at c={tick}"
+                );
+            }
+            let after_rejections = load_report(&path).unwrap().unwrap();
+            assert_eq!(after_rejections.delivery_failure_count, 0);
+            assert!(after_rejections.next_delivery_at.is_none());
+            let second_http = mock_http(&proxy, SECOND_BOT_TOKEN);
+            let second_shared = shared_for_bot(SECOND_BOT_TOKEN).await;
+            flush_at(&second_http, &second_shared, &mock, 1).await;
+            assert_posts(&mock, &[FIRST_BOT_TOKEN, SECOND_BOT_TOKEN]);
+            assert!(!path.exists());
+        });
+        assert_eq!(warning_count(&logs, PERMANENT_WARNING), 0, "{logs}");
+    }
+
+    fn configure_two_bots(root: &Path) -> TestEnvVarGuard {
+        let config = root.join("restart-report-fixture.yaml");
         fs::write(
             &config,
             format!(
@@ -311,7 +346,7 @@ discord:
             ),
         )
         .unwrap();
-        let _config =
+        let config_guard =
             TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_CONFIG", &config);
         let configs = load_discord_bot_launch_configs();
         assert_eq!(configs.len(), 2);
@@ -320,36 +355,82 @@ discord:
                 .iter()
                 .all(|config| config.provider == ProviderKind::Claude)
         );
+        config_guard
+    }
 
+    fn assert_posts(mock: &FlushMock, expected: &[&str]) {
+        let posts = mock.posts.lock().unwrap();
+        let bots: Vec<_> = posts
+            .iter()
+            .map(|(auth, _)| auth.strip_prefix("Bot ").unwrap())
+            .collect();
+        assert_eq!(bots, expected);
+    }
+
+    #[test]
+    fn flush_multiple_candidates_stops_after_all_are_permanently_rejected() {
+        let root = TestRuntimeRootGuard::with_isolated_config();
+        let _config = configure_two_bots(root.path());
         let (path, _) = seed_terminal_report(root.path(), "adk-cc");
-        let original = fs::read(&path).unwrap();
+        let logs = capture_flush_logs(async {
+            let (proxy, mock) =
+                mock_discord_with_rejection("adk-cc", StatusCode::FORBIDDEN, None).await;
+            let first_http = mock_http(&proxy, FIRST_BOT_TOKEN);
+            let first_shared = shared_for_bot(FIRST_BOT_TOKEN).await;
+            flush_at(&first_http, &first_shared, &mock, 0).await;
+            assert!(path.exists(), "the second candidate must get a chance");
+            let second_http = mock_http(&proxy, SECOND_BOT_TOKEN);
+            let second_shared = shared_for_bot(SECOND_BOT_TOKEN).await;
+            flush_at(&second_http, &second_shared, &mock, 1).await;
+            assert_posts(&mock, &[FIRST_BOT_TOKEN, SECOND_BOT_TOKEN]);
+            let retained_after_all_rejections = path.exists();
+
+            flush_at(&first_http, &first_shared, &mock, 2).await;
+            flush_at(&second_http, &second_shared, &mock, 3).await;
+            assert_posts(&mock, &[FIRST_BOT_TOKEN, SECOND_BOT_TOKEN]);
+            assert!(!retained_after_all_rejections);
+        });
+        assert_eq!(warning_count(&logs, PERMANENT_WARNING), 1, "{logs}");
+    }
+
+    #[test]
+    fn flush_multiple_candidates_retries_transient_candidate() {
+        let root = TestRuntimeRootGuard::with_isolated_config();
+        let _config = configure_two_bots(root.path());
+        let (path, _) = seed_terminal_report(root.path(), "adk-cc");
         let logs = capture_flush_logs(async {
             let (proxy, mock) = mock_discord_with_rejection(
                 "adk-cc",
                 StatusCode::FORBIDDEN,
-                Some(SECOND_BOT_TOKEN),
+                Some((SECOND_BOT_TOKEN, StatusCode::SERVICE_UNAVAILABLE)),
             )
             .await;
             let first_http = mock_http(&proxy, FIRST_BOT_TOKEN);
             let first_shared = shared_for_bot(FIRST_BOT_TOKEN).await;
-            for tick in [0, 1] {
-                flush_at(&first_http, &first_shared, &mock, tick).await;
-                assert!(
-                    path.exists(),
-                    "403 must keep the sibling's report at c={tick}"
-                );
-            }
-            let after_rejections = fs::read(&path).unwrap();
             let second_http = mock_http(&proxy, SECOND_BOT_TOKEN);
             let second_shared = shared_for_bot(SECOND_BOT_TOKEN).await;
+
+            flush_at(&first_http, &first_shared, &mock, 0).await;
             flush_at(&second_http, &second_shared, &mock, 1).await;
-            let posts = mock.posts.lock().unwrap();
-            let bots: Vec<_> = posts.iter().map(|(auth, _)| auth.as_str()).collect();
-            let first = format!("Bot {FIRST_BOT_TOKEN}");
-            let second = format!("Bot {SECOND_BOT_TOKEN}");
-            assert_eq!(bots, [first.as_str(), first.as_str(), second.as_str()]);
-            assert_eq!(after_rejections, original);
-            assert!(!path.exists());
+            flush_at(&second_http, &second_shared, &mock, 2).await;
+            assert_posts(&mock, &[FIRST_BOT_TOKEN, SECOND_BOT_TOKEN]);
+            let report = load_report(&path).unwrap().unwrap();
+            assert_eq!(report.delivery_failure_count, 1);
+            assert_eq!(
+                report.next_delivery_at,
+                Some(mock.now() + chrono::Duration::seconds(1))
+            );
+
+            flush_at(&first_http, &first_shared, &mock, 3).await;
+            flush_at(&second_http, &second_shared, &mock, 3).await;
+            assert_posts(
+                &mock,
+                &[FIRST_BOT_TOKEN, SECOND_BOT_TOKEN, SECOND_BOT_TOKEN],
+            );
+            assert_eq!(
+                load_report(&path).unwrap().unwrap().delivery_failure_count,
+                2
+            );
         });
         assert_eq!(warning_count(&logs, PERMANENT_WARNING), 0, "{logs}");
     }
