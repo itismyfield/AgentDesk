@@ -128,7 +128,7 @@ async fn session_evidence_ambiguous_owner_and_sessions_fail_closed_pg() {
             .as_deref(),
         Some("native-selector")
     );
-    sqlx::query("UPDATE sessions SET channel_id = '1509350490461180105' WHERE session_key = 'unrelated-channel'")
+    sqlx::query("UPDATE sessions SET channel_id = '1509350490461180105', status = 'idle' WHERE session_key = 'unrelated-channel'")
         .execute(&pool).await.unwrap();
     assert_eq!(
         get(State(state), Path("evidence-agent".into()))
