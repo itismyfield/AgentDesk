@@ -451,7 +451,10 @@ fn same_owner_clear_after_bind_survives_dirty_flush() {
             } else {
                 assert_eq!(detached_current_msg_id, MessageId::new(durable_anchor.0));
             }
-            assert_eq!((local.current_msg_id, local.current_msg_len), durable_anchor);
+            assert_eq!(
+                (local.current_msg_id, local.current_msg_len),
+                durable_anchor
+            );
             let persisted =
                 load_inflight_state(&ProviderKind::Codex, channel.get()).expect("persisted row");
             assert_eq!(
