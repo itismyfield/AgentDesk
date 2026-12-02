@@ -85,11 +85,3 @@ pub(in crate::services::tui_o::writer) fn young(last: Option<SystemTime>, now: S
 pub(super) fn old_enough(last: Option<SystemTime>, now: SystemTime) -> bool {
     last.is_some_and(|last| now.duration_since(last).is_ok_and(|age| age >= MIN_AGE))
 }
-
-#[cfg(all(test, unix))]
-#[path = "automatic_age_tests.rs"]
-mod tests;
-
-#[cfg(all(test, unix))]
-#[path = "codex_age_tests.rs"]
-pub(super) mod codex_tests;

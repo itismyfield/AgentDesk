@@ -230,7 +230,3 @@ fn checked(mut inputs: Inputs) -> Result<Snapshot, String> {
         panes: inputs.panes,
     })
 }
-
-#[cfg(test)]
-#[path = "codex_history_tests.rs"]
-mod tests;

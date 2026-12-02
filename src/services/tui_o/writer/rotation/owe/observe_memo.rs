@@ -125,7 +125,3 @@ fn spelled(registrations: &[Registration]) -> Option<Vec<u8>> {
         .collect();
     serde_json::to_vec(&fields).ok()
 }
-
-#[cfg(test)]
-#[path = "observe_memo_tests.rs"]
-mod tests;

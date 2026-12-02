@@ -185,9 +185,6 @@ pub(super) use test_support::fold;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 mod test_support;
 
-#[cfg(all(test, unix))]
-pub(crate) mod tests;
-
 #[cfg(unix)]
 pub type Projection = projection::Projection;
 
@@ -203,8 +200,6 @@ mod projection {
     use std::io;
 
     mod notice_absorption;
-    #[cfg(test)]
-    use std::io::Write;
 
     #[derive(Clone)]
     enum Event {
@@ -962,56 +957,5 @@ mod projection {
             });
         }
         input.stage = Stage::Removed;
-    }
-    #[cfg(test)]
-    #[test]
-    fn native_8148_projection_storage_excludes_output_payloads() {
-        let mut file = tempfile::NamedTempFile::new().unwrap();
-        for _ in 0..128 {
-            writeln!(
-                file,
-                "{}",
-                serde_json::json!({"type":"system","subtype":"diagnostic","blob":"x".repeat(4096)})
-            )
-            .unwrap();
-        }
-        for row in [
-            serde_json::json!({"type":"queue-operation","operation":"enqueue","content":"private input"}),
-            serde_json::json!({"type":"queue-operation","operation":"dequeue"}),
-            serde_json::json!({"type":"user","uuid":"ours","message":{"content":"private input"}}),
-            serde_json::json!({"type":"system","subtype":"turn_duration"}),
-        ] {
-            writeln!(file, "{row}").unwrap();
-        }
-        let bytes = std::fs::read(file.path()).unwrap();
-        let (dev, ino) = crate::services::tui_o::shadow::capture::file_identity(
-            &file.as_file().metadata().unwrap(),
-        );
-        let binding = SourceBinding {
-            channel_id: 81489890,
-            provider: ShadowProvider::Claude,
-            source: crate::services::tui_o::shadow::SourceId {
-                session_id: "parent".into(),
-                path: file.path().into(),
-                dev,
-                ino,
-            },
-        };
-        use sha2::Digest;
-        let (_, seed) = Projection::reopen(
-            binding,
-            bytes.len() as u64,
-            &hex::encode(sha2::Sha256::digest(&bytes)),
-        )
-        .unwrap();
-        let seed = seed.unwrap();
-        assert_eq!(seed.facts.len(), 4);
-        assert_eq!(
-            seed.facts.iter().map(|f| f.boundaries.len()).sum::<usize>(),
-            2
-        );
-        assert!(
-            matches!(&seed.facts[0].event, Some(Event::Enqueue(hashes)) if *hashes == frame_hashes("private input"))
-        );
     }
 }

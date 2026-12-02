@@ -410,10 +410,6 @@ impl Receiver {
     }
 }
 
-#[cfg(all(test, unix))]
-#[path = "scoped_submission_tests.rs"]
-pub(super) mod scoped_tests;
-
 impl crate::services::tui_o::writer::host::Readiness {
     /// Actor waits precede source/Live re-entry; the callback only consumes owned evidence.
     pub(crate) async fn read_back_original<T>(

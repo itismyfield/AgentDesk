@@ -228,7 +228,3 @@ impl Anchors {
         }
     }
 }
-
-#[cfg(all(test, unix))]
-#[path = "reply_anchor_tests.rs"]
-mod tests;

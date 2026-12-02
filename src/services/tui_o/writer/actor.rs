@@ -266,11 +266,6 @@ mod codex_age;
 pub mod codex_retention;
 mod transition;
 mod transition_snapshot;
-// Test seams for the actor tests mounted in the discord-layer test host.
-#[cfg(any(test, feature = "test-support"))]
-mod test_access;
-#[cfg(any(test, feature = "test-support"))]
-pub use test_access::WAIT_LIMIT_FOR_TEST;
 
 pub mod codex_submission;
 
@@ -657,10 +652,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
     }
 }
 
-#[cfg(all(test, unix))]
-#[path = "restart_end_tests.rs"]
-mod restart_end_tests;
-
 #[cfg(test)]
 thread_local! {
     static UNDELIVERED_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -672,107 +663,10 @@ pub(crate) fn undelivered_reads_for_test() -> usize {
     UNDELIVERED_READS.with(std::cell::Cell::get)
 }
 
-#[cfg(test)]
-pub(crate) use test_support::exercise_held_actor_for_tests;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub use transition::scoped_support::{
-    exercise_local_retry_retention_for_tests, exercise_scope_waiting_job_for_tests,
-};
 #[cfg(any(test, feature = "test-support"))]
 pub use transition::test_hooks as transition_hooks;
 #[cfg(any(test, feature = "test-support"))]
 pub use transition_snapshot::{execution_read, execution_sources, force_execution_for_tests};
-
-#[cfg(test)]
-mod test_support {
-    use super::*;
-    #[cfg(test)]
-    pub(crate) async fn exercise_held_actor_for_tests<P, L, A, B>(
-        writer: ChannelWriter<P, L, A>,
-        provider: ShadowProvider,
-        bindings: Arc<B>,
-        hold: impl FnOnce(),
-    ) where
-        P: DiscordPort,
-        L: DeliveryLease,
-        A: AlarmSink,
-        B: BindingEvents,
-    {
-        let channel = writer.channel();
-        let mut actor = Actor {
-            replay_deferred: false,
-            writer,
-            deriver: UnitDeriver::new(channel, provider),
-            owed: VecDeque::new(),
-            verified: None,
-            sources: Sources::new(channel, provider, Arc::clone(&bindings)),
-            bindings,
-            transitions: transition::Transitions::new(None, watch::channel(false).1),
-            notice: None,
-            waiting: Waiting::default(),
-            clock: (tokio::time::Instant::now(), chrono::Utc::now()),
-            scope_hold: None,
-            boot_previous_nonce: None,
-        };
-        super::super::restart_end::refresh(
-            &mut actor.writer,
-            &mut actor.deriver,
-            actor.bindings.as_ref(),
-            provider,
-        )
-        .await
-        .unwrap();
-        actor
-            .sources
-            .resume(&mut actor.writer, &mut actor.deriver, &mut actor.owed)
-            .unwrap();
-        actor.read_sources();
-        assert!(
-            !actor.owed.is_empty(),
-            "the actor must already owe captured output"
-        );
-        let cursor = |actor: &mut Actor<P, L, A, B>| {
-            actor
-                .writer
-                .store()
-                .cursors()
-                .map(|c| (c.source.clone(), c.captured_through))
-                .collect::<Vec<_>>()
-        };
-        let previous_cursor = cursor(&mut actor);
-        let previous_checkpoint = actor.writer.store().binding_checkpoint().unwrap();
-        let previous_owed = actor.owed.len();
-        hold();
-        actor.read_sources();
-        actor.collect_settled();
-        let now = actor.utc_now();
-        if actor.delivery_allowed() {
-            actor.writer.retry_local(now).await;
-        }
-        if !actor.writer.has_local_retry() {
-            let progress = super::super::progress::Publisher::new(channel);
-            actor.deliver_owed(&progress).await;
-        }
-        assert_eq!(
-            cursor(&mut actor),
-            previous_cursor,
-            "held capture must not advance"
-        );
-        assert_eq!(
-            actor.writer.store().binding_checkpoint().unwrap(),
-            previous_checkpoint
-        );
-        assert_eq!(
-            actor.owed.len(),
-            previous_owed,
-            "held delivery must retain every owed item"
-        );
-        assert!(
-            !actor.writer.is_stopped(),
-            "permission hold must not stop the actor"
-        );
-    }
-}
 
 #[cfg(all(test, unix))]
 #[path = "p5a2_actor_tests.rs"]

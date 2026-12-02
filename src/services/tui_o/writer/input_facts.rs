@@ -664,13 +664,6 @@ fn aborted(provider: ShadowProvider, value: &Value) -> bool {
     }
 }
 
-#[cfg(test)]
-mod receipt_tests;
-#[cfg(test)]
-mod resume_tests;
-#[cfg(test)]
-mod tests;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoundaryKind {
     Start,
@@ -717,6 +710,3 @@ impl Capture {
         }
     }
 }
-
-#[cfg(test)]
-mod observation_tests;

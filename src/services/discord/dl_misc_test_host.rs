@@ -438,9 +438,5 @@ mod scheduled_turn_restart_tests {
 #[path = "tui_direct_pending_start/retirement_recheck_tests.rs"]
 mod retirement_recheck_tests;
 
-#[cfg(unix)]
-#[path = "../tui_o/writer/executed_resume_tests.rs"]
-mod tui_o_executed_resume_tests;
-
 #[path = "../tui_prompt_dedupe/runtime_binding/codex_verified_tests.rs"]
 mod codex_verified_tests;

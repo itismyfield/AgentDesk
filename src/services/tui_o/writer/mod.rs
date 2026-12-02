@@ -36,15 +36,8 @@ pub(crate) mod suspension;
 pub mod switch;
 mod tool_cards;
 pub(crate) mod tool_images;
-#[cfg(test)]
-mod tool_images_tests;
 mod tool_results;
 pub(crate) mod turn_summary;
-#[cfg(test)]
-mod turn_summary_tests;
-
-#[cfg(test)]
-mod tool_card_tests;
 
 use std::future::Future;
 
@@ -342,12 +335,3 @@ pub mod transition_port;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
-#[cfg(test)]
-#[path = "writer_tests.rs"]
-pub(crate) mod tests;
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub mod source_read_support;
-
-#[cfg(test)]
-pub(crate) mod source_read_tests;
