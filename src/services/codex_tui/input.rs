@@ -2223,15 +2223,8 @@ finalising response";
     // #2399 HIGH 1: post-turn handoff probe hard deadline
     // ------------------------------------------------------------------
 
-    /// Asserts that `wait_until_codex_tui_input_ready` with the
-    /// `PostTurnHandoff` budget cannot return after `1.5 × budget`,
-    /// covering the case where the legacy loop slept the full backoff
-    /// past the deadline and overshot the bridge's 250ms drain.
-    ///
-    /// The pane is alive but never shows the composer (spy transport, every
-    /// capture unavailable), so the wait must run the polling loop and its
-    /// sleep must be capped to the remaining budget (#2399 HIGH 1) until it
-    /// times out — a dead pane would short-circuit before that branch.
+    /// The live pane never shows a composer. After the 150ms hook wait, a
+    /// full 100ms polling backoff would overrun the bridge's 250ms drain.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn post_turn_handoff_wait_returns_within_one_budget_overshoot() {
         use super::host_input::spy::{SpyGuard, SpyState};
@@ -2240,7 +2233,6 @@ finalising response";
             "agentdesk-codex-tui-deadline-{}",
             uuid::Uuid::new_v4().simple()
         );
-        let budget = PromptReadinessKind::PostTurnHandoff.timeout();
         let started = Instant::now();
         let result =
             wait_until_codex_tui_input_ready(&session, PromptReadinessKind::PostTurnHandoff, None);
@@ -2251,15 +2243,12 @@ finalising response";
             "a live, not-ready pane must time out, not report session-dead: {error}"
         );
         assert!(
-            spy.calls().iter().filter(|c| c.as_str() == "alive").count() >= 2,
-            "the wait must poll the live pane past the first capture"
+            spy.calls().iter().filter(|c| c.as_str() == "alive").count() >= 4,
+            "expected pre-hook, post-hook, fallback, and timeout captures"
         );
-        // Generous ceiling: 1× budget + capture jitter. Without the #2399
-        // HIGH 1 cap the loop slept a full backoff past the deadline.
         assert!(
-            elapsed < budget + Duration::from_millis(800),
-            "post-turn-handoff wait must return inside ~budget + capture-jitter; took {:?}",
-            elapsed
+            elapsed < Duration::from_millis(250),
+            "post-turn handoff must return within the bridge drain window; took {elapsed:?}"
         );
     }
 }

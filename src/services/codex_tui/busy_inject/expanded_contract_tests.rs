@@ -105,37 +105,52 @@ fn completion_or_pane_replacement_during_preparation_cannot_open_a_new_turn() {
 #[test]
 fn final_composer_rechecks_text_changed_during_preparation() {
     let _runtime = crate::config::TestRuntimeRootGuard::new();
-    let fake = Fake::new();
-    fake.caps(&["busy_empty.ansi"]);
-    composer(&fake, "", false, 0);
-    let mut changed =
-        serde_json::json!({"text":"", "cursor":0,"queued":false,"images":0,"accepted":[]});
-    changed["text"] = "사람이 준비 중 쓴 초안".into();
-    let capture = "\n› 사람이 준비 중 쓴 초안\n\n  90% context left\n";
-    fs::write(fake.dir.path().join("cap.after"), capture).unwrap();
-    fs::write(
-        fake.dir.path().join("composer.after.json"),
-        changed.to_string(),
-    )
-    .unwrap();
-    let ledger = FakeLedger::default();
-    assert_eq!(
-        fake.run(&ledger),
-        Outcome::NotSent(Veto::DraftNavigationUnproven)
-    );
-    assert_eq!((fake.calls("paste-buffer"), fake.enters()), (0, 0));
-    assert_eq!((ledger.registered.get(), ledger.withdrawn.get()), (1, 1));
-    assert_eq!(fake.calls("delete-buffer"), 1);
-    let preserved: serde_json::Value =
-        serde_json::from_slice(&fs::read(fake.dir.path().join("composer.json")).unwrap()).unwrap();
-    assert_eq!(preserved, changed);
-    assert!(
-        crate::services::tui_input::human_frame::history::append::projection(
-            "codex",
-            &fake.session(),
-            NONCE
+    for (draft, rendered, selection, veto) in [
+        (
+            "사람이 준비 중 쓴 초안",
+            "사람이 준비 중 쓴 초안",
+            None,
+            Veto::DraftNavigationUnproven,
+        ),
+        (
+            "선택한 초안",
+            "\x1b[7m선택한 초안\x1b[0m",
+            Some([0, 6]),
+            Veto::DraftSelectionUnproven,
+        ),
+    ] {
+        let fake = Fake::new();
+        fake.caps(&["busy_empty.ansi"]);
+        composer(&fake, "", false, 0);
+        let mut changed =
+            serde_json::json!({"text":draft,"cursor":0,"queued":false,"images":0,"accepted":[]});
+        if let Some(selection) = selection {
+            changed["selection"] = serde_json::json!(selection);
+        }
+        let capture = format!("\n› {rendered}\n\n  90% context left\n");
+        fs::write(fake.dir.path().join("cap.after"), capture).unwrap();
+        fs::write(
+            fake.dir.path().join("composer.after.json"),
+            changed.to_string(),
         )
-        .is_none(),
-        "reserved entry must be withdrawn"
-    );
+        .unwrap();
+        let ledger = FakeLedger::default();
+        assert_eq!(fake.run(&ledger), Outcome::NotSent(veto), "{draft}");
+        assert_eq!((fake.calls("paste-buffer"), fake.enters()), (0, 0));
+        assert_eq!((ledger.registered.get(), ledger.withdrawn.get()), (1, 1));
+        assert_eq!(fake.calls("delete-buffer"), 1);
+        let preserved: serde_json::Value =
+            serde_json::from_slice(&fs::read(fake.dir.path().join("composer.json")).unwrap())
+                .unwrap();
+        assert_eq!(preserved, changed);
+        assert!(
+            crate::services::tui_input::human_frame::history::append::projection(
+                "codex",
+                &fake.session(),
+                NONCE
+            )
+            .is_none(),
+            "reserved entry must be withdrawn"
+        );
+    }
 }
