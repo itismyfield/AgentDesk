@@ -258,7 +258,8 @@ impl TurnEvent {
             Self::SessionResumed(_) => None,
             Self::SessionResumeFailedWithRecovery(details) => {
                 let reason = non_empty_or(&details.reason, "공급자 응답 요약이 없습니다.");
-                let recovery = match non_empty_or(&details.recovery_action, "복구 정보가 없습니다.") {
+                let recovery = match non_empty_or(&details.recovery_action, "복구 정보가 없습니다.")
+                {
                     "fresh_session_with_discord_history_context" => {
                         "최근 Discord 대화를 새 세션에 이어 붙일 예정입니다."
                     }

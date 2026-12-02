@@ -409,7 +409,10 @@ mod tests {
     #[test]
     fn compact_readiness_timeout_explains_how_to_retry() {
         let notice = prompt_ready_timeout_notice(ClaudeSlashPassthrough::Compact);
-        assert!(notice.contains("/compact 명령을 전달하지 않았습니다."), "{notice}");
+        assert!(
+            notice.contains("/compact 명령을 전달하지 않았습니다."),
+            "{notice}"
+        );
         assert!(notice.contains("자동 재시도하지 않으니"), "{notice}");
         assert!(
             notice.contains("현재 작업이 끝난 뒤 /compact 명령을 다시 실행해 주세요."),

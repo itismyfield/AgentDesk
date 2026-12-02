@@ -11,6 +11,9 @@ pub struct RoutinePresentation {
     terminal: TerminalEvidence,
     #[serde(skip_serializing_if = "Isolation::is_shared")]
     isolation: Isolation,
+    /// A routine's own turn on any provider; stored only when set so other rows keep their bytes.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    routine: bool,
 }
 
 /// A per-run turn owns no channel state: every completer and recovery reads this pin. `Shared`
@@ -58,6 +61,7 @@ impl RoutinePresentation {
         self.policy == Policy::Legacy
             && self.terminal == TerminalEvidence::Missing
             && self.isolation == Isolation::Shared
+            && !self.routine
     }
 
     /// Pins a headless routine run to its own per-run session.
@@ -82,6 +86,7 @@ impl RoutinePresentation {
             },
             terminal: TerminalEvidence::Missing,
             isolation: Isolation::Shared,
+            routine: source == Some("routine"),
         }
     }
 
@@ -90,17 +95,24 @@ impl RoutinePresentation {
     }
 
     pub fn observe_terminal(&mut self, result: &str) {
-        if !self.holds_body() {
+        if !self.holds_body() && !self.routine {
             return;
         }
         self.terminal = match self.terminal {
             TerminalEvidence::Missing if result.trim().is_empty() => TerminalEvidence::Ambiguous,
-            TerminalEvidence::Missing if is_no_reply_only(result) => {
-                TerminalEvidence::NoReply
-            }
+            TerminalEvidence::Missing if is_no_reply_only(result) => TerminalEvidence::NoReply,
             TerminalEvidence::Missing => TerminalEvidence::Full,
             _ => TerminalEvidence::Ambiguous,
         };
+    }
+
+    /// Whether the finished turn posts no body. A body that was not held is quiet only when all of
+    /// it is the no-reply token, the same judgement its run record makes.
+    pub(super) fn quiet(&self, body: &str) -> bool {
+        self.terminal_presentation() == TerminalPresentation::NoVisibleResult
+            || (self.routine
+                && self.terminal == TerminalEvidence::NoReply
+                && is_no_reply_only(body))
     }
 
     pub(super) fn terminal_presentation(&self) -> TerminalPresentation {

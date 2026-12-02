@@ -2292,7 +2292,12 @@ pub(crate) mod tests {
 
     #[test]
     fn assistant_message_accepts_only_no_reply_tokens() {
-        for message in ["NO_REPLY", "NO_REPLY NO_REPLY", "NO_REPLY\nNO_REPLY", "no_reply"] {
+        for message in [
+            "NO_REPLY",
+            "NO_REPLY NO_REPLY",
+            "NO_REPLY\nNO_REPLY",
+            "no_reply",
+        ] {
             assert!(is_no_reply_only(message), "{message:?}");
         }
         for message in ["", " \n\t", "NO_REPLY 결과", "NO_REPLYNO_REPLY"] {

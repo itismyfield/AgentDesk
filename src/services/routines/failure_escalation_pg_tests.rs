@@ -175,7 +175,10 @@ async fn headless_streak_notifies_n_times_then_one_incident_then_merged_notices_
         script_ref: attached.script_ref,
         ..outcome
     };
-    assert_eq!(logger.log_run_outcome(&store, &attention).await.status, "ok");
+    assert_eq!(
+        logger.log_run_outcome(&store, &attention).await.status,
+        "ok"
+    );
 
     let messages: Vec<(String, String)> = sqlx::query_as(
         "SELECT reason_code, content FROM message_outbox WHERE source = 'routine-runtime'",
@@ -184,10 +187,16 @@ async fn headless_streak_notifies_n_times_then_one_incident_then_merged_notices_
     .await
     .unwrap();
     assert_eq!(messages.len(), 6);
-    assert!(messages.iter().any(|(reason, _)| reason == "routine_run_attention"));
+    assert!(
+        messages
+            .iter()
+            .any(|(reason, _)| reason == "routine_run_attention")
+    );
     for (reason, content) in messages {
         assert!(
-            content.contains("대시보드의 ‘루틴’ 화면에서 해당 루틴의 실행 이력과 오류를 확인해 주세요."),
+            content.contains(
+                "대시보드의 ‘루틴’ 화면에서 해당 루틴의 실행 이력과 오류를 확인해 주세요."
+            ),
             "{content:?}"
         );
         assert!(!content.contains("](/routines)"), "{content:?}");
