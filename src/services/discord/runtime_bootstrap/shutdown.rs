@@ -19,7 +19,6 @@ pub(super) fn run_bot_spawn_sigterm_handler(
 
             // Set global shutdown flag
             shared_for_signal.restart.legacy_sigterm();
-            super::boot_sigterm::mark();
 
             let (after_initial, before_final) = boundaries;
             persist_sigterm_state_with_boundaries(
@@ -110,7 +109,8 @@ impl SigtermSource {
                 let mut sigterm = sigterm?;
                 let mut mark = super::boot_sigterm::watch();
                 tokio::select! {
-                    _ = sigterm.recv() => {}
+                    // Only a delivered OS signal marks the process; a test source never does.
+                    _ = sigterm.recv() => super::boot_sigterm::mark(),
                     () = super::boot_sigterm::signalled(&mut mark) => {}
                 }
                 Some(none())

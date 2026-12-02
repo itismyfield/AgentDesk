@@ -303,6 +303,10 @@ fn c2b_sigterm_isolation_child() {
             }
             handler.await.expect("handler join");
         });
+        assert!(
+            !*super::super::boot_sigterm::watch().borrow(),
+            "delivered={delivered}: an injected signal set the process mark"
+        );
         assert_eq!(
             disposition(),
             libc::SIG_DFL,
