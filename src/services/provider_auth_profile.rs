@@ -181,10 +181,7 @@ impl std::error::Error for AuthProfileError {}
 pub fn named_profile_requires_home(provider: &ProviderKind) -> bool {
     matches!(
         provider,
-        ProviderKind::Claude
-            | ProviderKind::Codex
-            | ProviderKind::Qwen
-            | ProviderKind::Grok
+        ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Qwen | ProviderKind::Grok
     )
 }
 
@@ -922,10 +919,7 @@ mod tests {
             )
             .unwrap();
             assert!(!overlay.env.contains_key("HOME"));
-            assert_eq!(
-                overlay.env.get(home_key),
-                Some(&home.display().to_string())
-            );
+            assert_eq!(overlay.env.get(home_key), Some(&home.display().to_string()));
         }
     }
 

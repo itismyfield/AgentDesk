@@ -658,11 +658,19 @@ agents:
             ))
             .expect(retired);
             assert_eq!(
-                schema.provider_auth_profiles.unwrap().into_keys().collect::<Vec<_>>(),
+                schema
+                    .provider_auth_profiles
+                    .unwrap()
+                    .into_keys()
+                    .collect::<Vec<_>>(),
                 ["codex-work"]
             );
             assert_eq!(
-                schema.provider_auth_primary_profiles.unwrap().into_keys().collect::<Vec<_>>(),
+                schema
+                    .provider_auth_primary_profiles
+                    .unwrap()
+                    .into_keys()
+                    .collect::<Vec<_>>(),
                 ["codex"]
             );
             assert!(schema.provider_auth_fallbacks.is_empty());

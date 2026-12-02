@@ -116,9 +116,8 @@ impl ProviderKind {
     /// A known provider, or `Unsupported` keeping a removed provider's id so a stored value
     /// never reads as another provider; `None` for any other value.
     pub fn from_str_or_retired(raw: &str) -> Option<Self> {
-        Self::from_str(raw).or_else(|| {
-            super::retired_provider_id(raw).map(|id| Self::Unsupported(id.to_string()))
-        })
+        Self::from_str(raw)
+            .or_else(|| super::retired_provider_id(raw).map(|id| Self::Unsupported(id.to_string())))
     }
 
     /// Parse a provider string, returning Unsupported for unknown providers.

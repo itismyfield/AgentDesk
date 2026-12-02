@@ -126,7 +126,9 @@ pub fn parse_org_schema(content: &str) -> Result<OrgSchema, String> {
 /// Auth entries of a removed provider are left over, not errors: they are dropped before validation.
 fn drop_retired_provider_auth(schema: &mut OrgSchema) {
     let retired = |raw: &str| crate::domain::provider::retired_provider_id(raw).is_some();
-    schema.provider_auth_fallbacks.retain(|name, _| !retired(name));
+    schema
+        .provider_auth_fallbacks
+        .retain(|name, _| !retired(name));
     if let Some(primary) = schema.provider_auth_primary_profiles.as_mut() {
         primary.retain(|name, _| !retired(name));
     }

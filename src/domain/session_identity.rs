@@ -40,7 +40,9 @@ impl SessionIdentity {
         // must instead contain every namespaced part.
         let prefix_parts: Vec<&str> = prefix.splitn(3, '/').collect();
         let (host, provider_from_key, token_hash, namespaced) = match prefix_parts.as_slice() {
-            [provider, token, host_part] if ProviderKind::from_str_or_retired(provider).is_some() => {
+            [provider, token, host_part]
+                if ProviderKind::from_str_or_retired(provider).is_some() =>
+            {
                 if provider.is_empty() || token.is_empty() || host_part.trim().is_empty() {
                     return None;
                 }
@@ -52,7 +54,8 @@ impl SessionIdentity {
                 )
             }
             [provider, ..]
-                if ProviderKind::from_str_or_retired(provider).is_some() && prefix.contains('/') =>
+                if ProviderKind::from_str_or_retired(provider).is_some()
+                    && prefix.contains('/') =>
             {
                 return None;
             }

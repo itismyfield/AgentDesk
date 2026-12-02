@@ -46,26 +46,11 @@ fn provider_catalog_names_aliases_and_cli_order_contract() {
 #[test]
 fn provider_counterpart_order_contract() {
     let expected = [
-        (
-            "claude",
-            ["codex", "antigravity", "grok", "qwen"],
-        ),
-        (
-            "codex",
-            ["claude", "antigravity", "grok", "qwen"],
-        ),
-        (
-            "qwen",
-            ["codex", "antigravity", "claude", "grok"],
-        ),
-        (
-            "grok",
-            ["codex", "antigravity", "claude", "qwen"],
-        ),
-        (
-            "antigravity",
-            ["codex", "claude", "grok", "qwen"],
-        ),
+        ("claude", ["codex", "antigravity", "grok", "qwen"]),
+        ("codex", ["claude", "antigravity", "grok", "qwen"]),
+        ("qwen", ["codex", "antigravity", "claude", "grok"]),
+        ("grok", ["codex", "antigravity", "claude", "qwen"]),
+        ("antigravity", ["codex", "claude", "grok", "qwen"]),
     ];
     for (id, counterparts) in expected {
         assert_eq!(derived_counterpart_ids(id), counterparts, "{id}");

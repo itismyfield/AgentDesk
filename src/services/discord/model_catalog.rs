@@ -605,9 +605,7 @@ pub(crate) fn known_models(provider: &ProviderKind) -> Vec<ModelCatalogEntry> {
     match provider {
         ProviderKind::Claude => claude::resolved_models(),
         ProviderKind::Codex => build_codex_model_catalog(),
-        ProviderKind::Grok
-        | ProviderKind::Antigravity
-        | ProviderKind::Qwen => Vec::new(),
+        ProviderKind::Grok | ProviderKind::Antigravity | ProviderKind::Qwen => Vec::new(),
         ProviderKind::Unsupported(_) => Vec::new(),
     }
 }

@@ -1965,7 +1965,7 @@
         }
       },
       "response": {
-        "error": "provider must be one of claude|codex|opencode|qwen"
+        "error": "provider must be one of claude|codex|qwen"
       },
       "scenario": "error",
       "status": 400
@@ -2025,7 +2025,6 @@
         "enum": [
           "claude",
           "codex",
-          "opencode",
           "qwen"
         ],
         "location": "body",
@@ -9043,7 +9042,7 @@
         "type": "integer"
       },
       "provider": {
-        "description": "Filter by provider id (claude/codex/opencode/qwen)",
+        "description": "Filter by provider id (claude/codex/qwen)",
         "location": "query",
         "required": false,
         "type": "string"
@@ -9105,7 +9104,7 @@
         "type": "integer"
       },
       "provider": {
-        "description": "Filter by provider id (claude/codex/opencode/qwen)",
+        "description": "Filter by provider id (claude/codex/qwen)",
         "location": "query",
         "required": false,
         "type": "string"
@@ -10405,7 +10404,7 @@
         "type": "string"
       },
       "provider": {
-        "description": "Provider id (claude, codex, grok, qwen, opencode)",
+        "description": "Provider id (claude, codex, grok, qwen)",
         "location": "path",
         "required": true,
         "type": "string"

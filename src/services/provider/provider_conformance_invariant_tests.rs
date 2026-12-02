@@ -175,19 +175,11 @@ fn provider_exec_registry_conformance_invariant() {
     let expected_counterparts = [
         (
             ProviderKind::Claude,
-            vec![
-                ProviderKind::Codex,
-                ProviderKind::Grok,
-                ProviderKind::Qwen,
-            ],
+            vec![ProviderKind::Codex, ProviderKind::Grok, ProviderKind::Qwen],
         ),
         (
             ProviderKind::Codex,
-            vec![
-                ProviderKind::Claude,
-                ProviderKind::Grok,
-                ProviderKind::Qwen,
-            ],
+            vec![ProviderKind::Claude, ProviderKind::Grok, ProviderKind::Qwen],
         ),
         (
             ProviderKind::Qwen,

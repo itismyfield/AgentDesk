@@ -42,9 +42,15 @@ pub fn retired_provider_refs(config: &Config) -> Vec<String> {
     let worker = capabilities.get("intake_worker");
     for (path, listed) in [
         ("providers", capabilities.get("providers")),
-        ("intake_worker.providers", worker.and_then(|w| w.get("providers"))),
+        (
+            "intake_worker.providers",
+            worker.and_then(|w| w.get("providers")),
+        ),
     ] {
-        let listed = listed.and_then(serde_json::Value::as_array).into_iter().flatten();
+        let listed = listed
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten();
         for id in listed.filter_map(|value| value.as_str().and_then(retired_provider_id)) {
             refs.push(format!("cluster.capabilities.{path}.{id}"));
         }

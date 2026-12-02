@@ -105,7 +105,9 @@ pub(crate) fn classify_degraded_reason(raw: &str) -> ClassifiedReason {
             severity: Severity::Error,
             fix_safety: FixSafety::ReadOnly,
             security_exposure: SecurityExposure::OperationalMetadata,
-            summary: format!("provider {provider} reconcile has not completed within its threshold"),
+            summary: format!(
+                "provider {provider} reconcile has not completed within its threshold"
+            ),
             next_step: format!(
                 "inspect {provider} recovery/reconcile progress in dcserver logs; deploys stay blocked until it completes"
             ),

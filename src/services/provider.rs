@@ -112,10 +112,7 @@ mod prompt_reuse_tests {
             ProviderKind::Qwen.managed_tmux_wrapper_subcommand(),
             Some("qwen-tmux-wrapper")
         );
-        assert_eq!(
-            ProviderKind::Grok.managed_tmux_wrapper_subcommand(),
-            None
-        );
+        assert_eq!(ProviderKind::Grok.managed_tmux_wrapper_subcommand(), None);
     }
 
     #[test]

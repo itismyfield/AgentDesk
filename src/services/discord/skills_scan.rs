@@ -151,10 +151,7 @@ pub fn skill_dir_fingerprint_with_projects(
 fn provider_supports_directory_skills(provider: &ProviderKind) -> bool {
     matches!(
         provider,
-        ProviderKind::Claude
-            | ProviderKind::Codex
-            | ProviderKind::Qwen
-            | ProviderKind::Grok
+        ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Qwen | ProviderKind::Grok
     )
 }
 
