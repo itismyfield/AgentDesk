@@ -431,7 +431,7 @@ mod tests {
             assert!(is_local_only_slash_command_kind(name));
         }
         assert!(!is_local_only_slash_command_kind("/loop"));
-        // #3500: Claude-native /model skips the turn lifecycle, so it cannot strand
+        // Claude-native /model skips the turn lifecycle, so it cannot strand
         // a synthetic inflight turn. Native settings also complete locally on Herdr.
         for name in ["/effort", "/fast", "/model"] {
             assert!(is_local_only_slash_command_kind(name));
