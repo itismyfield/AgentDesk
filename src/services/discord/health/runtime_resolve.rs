@@ -155,21 +155,12 @@ async fn collect_provider_runtimes(
         .collect::<Vec<_>>()
 }
 
-async fn select_direct_channel_shared(
+async fn find_direct_channel_shared(
     shared_candidates: &[(usize, Arc<SharedData>)],
     channel_id: ChannelId,
     owner_provider: &ProviderKind,
-) -> Result<(Arc<SharedData>, bool), String> {
+) -> Result<Option<(Arc<SharedData>, bool)>, String> {
     let provider_name = owner_provider.as_str();
-
-    if shared_candidates.is_empty() {
-        return Err(serde_json::json!({
-            "ok": false,
-            "error": format!("provider runtime not registered: {}", provider_name),
-        })
-        .to_string());
-    }
-
     let mut candidate_matches = Vec::with_capacity(shared_candidates.len());
     for (index, shared) in shared_candidates {
         let settings = shared.settings.read().await.clone();
@@ -211,12 +202,34 @@ async fn select_direct_channel_shared(
                 })
                 .to_string()
             })?;
-        return Ok((shared, false));
+        return Ok(Some((shared, false)));
     }
 
     if shared_candidates.len() == 1 && unbound_single_runtime_allowed(&shared_candidates[0].1).await
     {
-        return Ok((shared_candidates[0].1.clone(), true));
+        return Ok(Some((shared_candidates[0].1.clone(), true)));
+    }
+
+    Ok(None)
+}
+
+async fn select_direct_channel_shared(
+    shared_candidates: &[(usize, Arc<SharedData>)],
+    channel_id: ChannelId,
+    owner_provider: &ProviderKind,
+) -> Result<(Arc<SharedData>, bool), String> {
+    let provider_name = owner_provider.as_str();
+    if shared_candidates.is_empty() {
+        return Err(serde_json::json!({
+            "ok": false,
+            "error": format!("provider runtime not registered: {}", provider_name),
+        })
+        .to_string());
+    }
+    if let Some(selected) =
+        find_direct_channel_shared(shared_candidates, channel_id, owner_provider).await?
+    {
+        return Ok(selected);
     }
 
     Err(serde_json::json!({
@@ -287,6 +300,16 @@ pub(crate) async fn resolve_intake_worker_runtime(
     })
 }
 
+pub(super) async fn find_waiting_channel_shared(
+    registry: &HealthRegistry,
+    channel_id: ChannelId,
+    provider: &ProviderKind,
+) -> Result<Option<Arc<SharedData>>, String> {
+    let candidates = collect_provider_runtimes(registry, provider.as_str()).await;
+    let selected = find_direct_channel_shared(&candidates, channel_id, provider).await?;
+    Ok(selected.map(|(shared, _)| shared))
+}
+
 pub(super) async fn resolve_direct_channel_shared(
     registry: &HealthRegistry,
     channel_id: ChannelId,
@@ -328,88 +351,67 @@ mod direct_channel_candidate_tests {
     }
 
     #[test]
-    fn no_candidates_resolves_to_none() {
-        let selected = select_direct_channel_runtime_candidate("claude", ChannelId::new(42), &[]);
-        assert_eq!(selected, Ok(None));
-    }
-
-    #[test]
     fn single_explicit_match_wins_over_live_matches() {
-        let candidates = [candidate(0, false, true), candidate(3, true, true)];
-        let selected =
-            select_direct_channel_runtime_candidate("claude", ChannelId::new(42), &candidates);
-        assert_eq!(selected, Ok(Some(3)));
+        for (candidates, expected) in [
+            (&[][..], Ok(None)),
+            (
+                &[candidate(0, false, true), candidate(3, true, true)],
+                Ok(Some(3)),
+            ),
+            (
+                &[candidate(0, true, false), candidate(1, true, false)],
+                Err("multiple runtimes explicitly allow channel 42 for provider claude"),
+            ),
+            (
+                &[candidate(0, false, false), candidate(2, false, true)],
+                Ok(Some(2)),
+            ),
+            (
+                &[candidate(0, false, true), candidate(1, false, true)],
+                Err("multiple runtimes can handle channel 42 for provider claude"),
+            ),
+        ] {
+            let actual =
+                select_direct_channel_runtime_candidate("claude", ChannelId::new(42), candidates);
+            match expected {
+                Ok(index) => assert_eq!(actual.unwrap(), index),
+                Err(message) => {
+                    let body: serde_json::Value =
+                        serde_json::from_str(&actual.unwrap_err()).unwrap();
+                    assert_eq!(body["ok"], false);
+                    assert_eq!(body["error"], message);
+                }
+            }
+        }
     }
 
-    #[test]
-    fn multiple_explicit_matches_are_ambiguous() {
-        let candidates = [candidate(0, true, false), candidate(1, true, false)];
-        let error =
-            select_direct_channel_runtime_candidate("claude", ChannelId::new(42), &candidates)
-                .unwrap_err();
-        let body: serde_json::Value = serde_json::from_str(&error).unwrap();
-        assert_eq!(body["ok"], false);
-        assert_eq!(
-            body["error"],
-            "multiple runtimes explicitly allow channel 42 for provider claude"
-        );
-    }
-
-    #[test]
-    fn single_live_match_is_selected_without_explicit_match() {
-        let candidates = [candidate(0, false, false), candidate(2, false, true)];
-        let selected =
-            select_direct_channel_runtime_candidate("claude", ChannelId::new(42), &candidates);
-        assert_eq!(selected, Ok(Some(2)));
-    }
-
-    #[test]
-    fn multiple_live_matches_are_ambiguous() {
-        let candidates = [candidate(0, false, true), candidate(1, false, true)];
-        let error =
-            select_direct_channel_runtime_candidate("claude", ChannelId::new(42), &candidates)
-                .unwrap_err();
-        let body: serde_json::Value = serde_json::from_str(&error).unwrap();
-        assert_eq!(body["ok"], false);
-        assert_eq!(
-            body["error"],
-            "multiple runtimes can handle channel 42 for provider claude"
-        );
-    }
     #[tokio::test]
     async fn explicit_owner_does_not_wait_for_unrelated_live_probes() {
-        let result = tokio::time::timeout(
-            std::time::Duration::from_millis(100),
-            select_candidate_with_live_probe(
-                "codex",
-                ChannelId::new(42),
-                vec![candidate(0, false, false), candidate(3, true, false)],
-                |_| std::future::pending::<bool>(),
-            ),
-        )
-        .await
-        .expect("explicit ownership must not await Discord");
-        assert_eq!(result, Ok(Some(3)));
-    }
-
-    #[tokio::test]
-    async fn duplicate_explicit_owners_fail_without_live_probes() {
-        let result = tokio::time::timeout(
-            std::time::Duration::from_millis(100),
-            select_candidate_with_live_probe(
-                "codex",
-                ChannelId::new(42),
-                vec![candidate(0, true, false), candidate(3, true, false)],
-                |_| std::future::pending::<bool>(),
-            ),
-        )
-        .await
-        .expect("ambiguous configuration must not await Discord");
-        assert!(
-            result
-                .unwrap_err()
-                .contains("multiple runtimes explicitly allow")
-        );
+        for duplicate_owner in [false, true] {
+            let result = tokio::time::timeout(
+                std::time::Duration::from_millis(100),
+                select_candidate_with_live_probe(
+                    "codex",
+                    ChannelId::new(42),
+                    vec![
+                        candidate(0, duplicate_owner, false),
+                        candidate(3, true, false),
+                    ],
+                    |_| std::future::pending::<bool>(),
+                ),
+            )
+            .await
+            .expect("explicit ownership must not await Discord");
+            if duplicate_owner {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .contains("multiple runtimes explicitly allow")
+                );
+            } else {
+                assert_eq!(result.unwrap(), Some(3));
+            }
+        }
     }
 
     #[tokio::test]
@@ -433,60 +435,44 @@ mod direct_channel_candidate_tests {
     async fn worker_claimant_uses_channel_owner_credentials_without_gateway() {
         use crate::services::discord::{health::HealthRegistry, make_shared_data_for_tests};
         use std::sync::Arc;
-        let registry = Arc::new(HealthRegistry::new());
-        let mut claimant = make_shared_data_for_tests();
-        Arc::get_mut(&mut claimant).unwrap().health_registry = (&registry).into();
-        let owner = make_shared_data_for_tests();
-        claimant.settings.write().await.allowed_channel_ids = vec![41];
-        owner.settings.write().await.allowed_channel_ids = vec![42];
-        claimant
-            .http
-            .cached_bot_token
-            .set("claimant-test-token".into())
-            .unwrap();
-        owner
-            .http
-            .cached_bot_token
-            .set("owner-test-token".into())
-            .unwrap();
-        registry.register("claude".into(), claimant.clone()).await;
-        registry.register("claude".into(), owner.clone()).await;
-        let runtime = super::resolve_intake_worker_runtime(&claimant, ChannelId::new(42))
-            .await
-            .unwrap();
-        assert!(Arc::ptr_eq(&runtime.shared, &owner));
-        assert_eq!(runtime.token, "owner-test-token");
-        assert!(runtime.shared.http.cached_serenity_ctx.get().is_none());
-        claimant.settings.write().await.allowed_channel_ids.push(42);
-        assert!(
-            super::resolve_intake_worker_runtime(&claimant, ChannelId::new(42))
-                .await
-                .is_err()
-        );
-    }
-
-    #[tokio::test]
-    async fn worker_owner_without_rest_credentials_is_rejected() {
-        use crate::services::discord::{health::HealthRegistry, make_shared_data_for_tests};
-        use std::sync::Arc;
-        let registry = Arc::new(HealthRegistry::new());
-        let mut claimant = make_shared_data_for_tests();
-        Arc::get_mut(&mut claimant).unwrap().health_registry = (&registry).into();
-        let owner = make_shared_data_for_tests();
-        claimant.settings.write().await.allowed_channel_ids = vec![41];
-        owner.settings.write().await.allowed_channel_ids = vec![42];
-        claimant
-            .http
-            .cached_bot_token
-            .set("claimant-test-token".into())
-            .unwrap();
-        registry.register("claude".into(), claimant.clone()).await;
-        registry.register("claude".into(), owner).await;
-        assert!(
-            super::resolve_intake_worker_runtime(&claimant, ChannelId::new(42))
-                .await
-                .is_err()
-        );
+        for owner_has_credentials in [true, false] {
+            let registry = Arc::new(HealthRegistry::new());
+            let mut claimant = make_shared_data_for_tests();
+            Arc::get_mut(&mut claimant).unwrap().health_registry = (&registry).into();
+            let owner = make_shared_data_for_tests();
+            claimant.settings.write().await.allowed_channel_ids = vec![41];
+            owner.settings.write().await.allowed_channel_ids = vec![42];
+            claimant
+                .http
+                .cached_bot_token
+                .set("claimant-test-token".into())
+                .unwrap();
+            if owner_has_credentials {
+                owner
+                    .http
+                    .cached_bot_token
+                    .set("owner-test-token".into())
+                    .unwrap();
+            }
+            registry.register("claude".into(), claimant.clone()).await;
+            registry.register("claude".into(), owner.clone()).await;
+            let resolved =
+                super::resolve_intake_worker_runtime(&claimant, ChannelId::new(42)).await;
+            if !owner_has_credentials {
+                assert!(resolved.is_err());
+                continue;
+            }
+            let runtime = resolved.unwrap();
+            assert!(Arc::ptr_eq(&runtime.shared, &owner));
+            assert_eq!(runtime.token, "owner-test-token");
+            assert!(runtime.shared.http.cached_serenity_ctx.get().is_none());
+            claimant.settings.write().await.allowed_channel_ids.push(42);
+            assert!(
+                super::resolve_intake_worker_runtime(&claimant, ChannelId::new(42))
+                    .await
+                    .is_err()
+            );
+        }
     }
 
     #[tokio::test]

@@ -35,13 +35,16 @@ impl Capacity {
 mod tests {
     use super::super::*;
     use super::{Admission, Capacity};
-    use crate::config::TestRuntimeRootGuard;
+    use crate::config::{TestEnvVarGuard, TestRuntimeRootGuard};
     use crate::services::discord::make_shared_data_for_tests;
+    use crate::services::discord::runtime_store::bot_settings_path;
+    use crate::services::discord::settings::{load_bot_settings, load_discord_bot_launch_configs};
     use crate::services::provider::ProviderKind;
+    use crate::utils::discord::discord_token_hash;
     use axum::{
         Json, Router,
         extract::State,
-        http::StatusCode,
+        http::{HeaderMap, StatusCode, header::AUTHORIZATION},
         routing::{get, post},
     };
     use serde_json::{Value, json};
@@ -83,7 +86,7 @@ mod tests {
         second: AtomicI64,
         post_finishes_at: AtomicI64,
         gets: AtomicUsize,
-        posts: Mutex<Vec<Value>>,
+        posts: Mutex<Vec<(String, Value)>>,
     }
 
     impl FlushMock {
@@ -108,6 +111,16 @@ mod tests {
     }
 
     async fn mock_discord(channel_name: &'static str) -> (Arc<serenity::Http>, Arc<FlushMock>) {
+        let (proxy, mock) =
+            mock_discord_with_rejection(channel_name, StatusCode::SERVICE_UNAVAILABLE, None).await;
+        (mock_http(&proxy, "restart-report-fixture"), mock)
+    }
+
+    async fn mock_discord_with_rejection(
+        channel_name: &'static str,
+        rejection: StatusCode,
+        accepting_token: Option<&'static str>,
+    ) -> (String, Arc<FlushMock>) {
         let mock = Arc::<FlushMock>::default();
         let app = Router::new()
             .route(
@@ -123,25 +136,38 @@ mod tests {
             .route(
                 "/api/v10/channels/42/messages",
                 post(
-                    |State(mock): State<Arc<FlushMock>>, Json(body): Json<Value>| async move {
-                        mock.posts.lock().unwrap().push(body);
-                        mock.second
-                            .store(mock.post_finishes_at.load(Relaxed), Relaxed);
-                        (
-                            StatusCode::SERVICE_UNAVAILABLE,
-                            Json(json!({"code": 0, "message": "fixture unavailable"})),
-                        )
+                    move |State(mock): State<Arc<FlushMock>>, headers: HeaderMap, Json(body): Json<Value>| async move {
+                            let auth = headers[AUTHORIZATION].to_str().unwrap();
+                            mock.posts.lock().unwrap().push((auth.to_owned(), body));
+                            mock.second.store(mock.post_finishes_at.load(Relaxed), Relaxed);
+                            if accepting_token.is_some_and(|token| auth.strip_prefix("Bot ") == Some(token)) {
+                                return (StatusCode::OK, Json(json!({
+                                    "id": "123", "channel_id": "42", "content": "",
+                                    "author": {"id": "1", "username": "bot", "discriminator": "0001"},
+                                    "timestamp": "2026-08-01T00:00:00+00:00",
+                                    "tts": false, "mention_everyone": false, "mentions": [],
+                                    "mention_roles": [], "attachments": [], "embeds": [],
+                                    "pinned": false, "type": 0,
+                                })));
+                            }
+                            (rejection, Json(json!({"code": 0, "message": "fixture rejection"})))
                     },
                 ),
             )
             .with_state(mock.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let http = serenity::HttpBuilder::new("restart-report-fixture")
-            .proxy(format!("http://{}", listener.local_addr().unwrap()))
-            .ratelimiter_disabled(true)
-            .build();
+        let proxy = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        (Arc::new(http), mock)
+        (proxy, mock)
+    }
+
+    fn mock_http(proxy: &str, token: &str) -> Arc<serenity::Http> {
+        Arc::new(
+            serenity::HttpBuilder::new(token)
+                .proxy(proxy.to_owned())
+                .ratelimiter_disabled(true)
+                .build(),
+        )
     }
 
     fn seed_terminal_report(root: &Path, channel_name: &str) -> (PathBuf, RestartAttempt) {
@@ -202,7 +228,7 @@ mod tests {
                 assert_eq!(requests.len(), posts, "POST count at c={tick}");
                 assert_eq!(mock.gets.load(Relaxed), gets, "GET count at c={tick}");
                 assert_eq!(path.exists(), tick < 1802, "file at c={tick}");
-                for request in requests.iter() {
+                for (_, request) in requests.iter() {
                     assert_eq!(request["nonce"], nonce);
                     assert_eq!(request["enforce_nonce"], true);
                 }
@@ -213,6 +239,143 @@ mod tests {
             1,
             "{logs}"
         );
+    }
+
+    const FIRST_BOT_TOKEN: &str = "restart-report-fixture-first";
+    const SECOND_BOT_TOKEN: &str = "restart-report-fixture-second";
+    const PERMANENT_WARNING: &str = "restart report delivery permanently rejected";
+
+    fn seed_legacy_bot(key: &str) {
+        let path = bot_settings_path().unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, json!({(key): {"token": FIRST_BOT_TOKEN}}).to_string()).unwrap();
+    }
+
+    async fn shared_for_bot(token: &str) -> Arc<SharedData> {
+        let mut shared = make_shared_data_for_tests();
+        Arc::get_mut(&mut shared)
+            .unwrap()
+            .set_token_hash_for_test(&discord_token_hash(token));
+        *shared.settings.write().await = load_bot_settings(token);
+        shared
+    }
+
+    async fn flush_at(
+        http: &Arc<serenity::Http>,
+        shared: &Arc<SharedData>,
+        mock: &FlushMock,
+        tick: i64,
+    ) {
+        mock.second.store(tick, Relaxed);
+        mock.post_finishes_at.store(tick, Relaxed);
+        flush_restart_reports_with_clock(http, shared, &ProviderKind::Claude, || mock.now()).await;
+    }
+
+    #[test]
+    fn flush_drops_permanently_rejected_report_after_one_post() {
+        let root = TestRuntimeRootGuard::with_isolated_config();
+        seed_legacy_bot(&discord_token_hash(FIRST_BOT_TOKEN));
+        let (path, _) = seed_terminal_report(root.path(), "adk-cc");
+        let logs = capture_flush_logs(async {
+            let (proxy, mock) =
+                mock_discord_with_rejection("adk-cc", StatusCode::FORBIDDEN, None).await;
+            let http = mock_http(&proxy, FIRST_BOT_TOKEN);
+            let shared = shared_for_bot(FIRST_BOT_TOKEN).await;
+            flush_at(&http, &shared, &mock, 0).await;
+            assert_eq!(mock.posts.lock().unwrap().len(), 1);
+            assert!(!path.exists(), "the first 403 must consume the report");
+            flush_at(&http, &shared, &mock, 1).await;
+            assert_eq!(mock.posts.lock().unwrap().len(), 1);
+        });
+        assert_eq!(warning_count(&logs, PERMANENT_WARNING), 1, "{logs}");
+    }
+
+    #[test]
+    fn flush_keeps_permanent_rejection_for_sibling_bot_that_can_deliver() {
+        let root = TestRuntimeRootGuard::new();
+        let _isolated_config =
+            TestEnvVarGuard::remove_after_shared_test_env_lock("AGENTDESK_CONFIG");
+        let config = root.path().join("restart-report-fixture.yaml");
+        fs::write(
+            &config,
+            format!(
+                r#"server: {{}}
+agents:
+  - id: fixture
+    name: Fixture
+    channels:
+      claude: {{id: '42'}}
+discord:
+  bots:
+    claude: {{token: {FIRST_BOT_TOKEN}, provider: claude}}
+    command: {{token: {SECOND_BOT_TOKEN}, provider: claude}}
+"#
+            ),
+        )
+        .unwrap();
+        let _config =
+            TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_CONFIG", &config);
+        let configs = load_discord_bot_launch_configs();
+        assert_eq!(configs.len(), 2);
+        assert!(
+            configs
+                .iter()
+                .all(|config| config.provider == ProviderKind::Claude)
+        );
+
+        let (path, _) = seed_terminal_report(root.path(), "adk-cc");
+        let original = fs::read(&path).unwrap();
+        let logs = capture_flush_logs(async {
+            let (proxy, mock) = mock_discord_with_rejection(
+                "adk-cc",
+                StatusCode::FORBIDDEN,
+                Some(SECOND_BOT_TOKEN),
+            )
+            .await;
+            let first_http = mock_http(&proxy, FIRST_BOT_TOKEN);
+            let first_shared = shared_for_bot(FIRST_BOT_TOKEN).await;
+            for tick in [0, 1] {
+                flush_at(&first_http, &first_shared, &mock, tick).await;
+                assert!(
+                    path.exists(),
+                    "403 must keep the sibling's report at c={tick}"
+                );
+            }
+            let after_rejections = fs::read(&path).unwrap();
+            let second_http = mock_http(&proxy, SECOND_BOT_TOKEN);
+            let second_shared = shared_for_bot(SECOND_BOT_TOKEN).await;
+            flush_at(&second_http, &second_shared, &mock, 1).await;
+            let posts = mock.posts.lock().unwrap();
+            let bots: Vec<_> = posts.iter().map(|(auth, _)| auth.as_str()).collect();
+            let first = format!("Bot {FIRST_BOT_TOKEN}");
+            let second = format!("Bot {SECOND_BOT_TOKEN}");
+            assert_eq!(bots, [first.as_str(), first.as_str(), second.as_str()]);
+            assert_eq!(after_rejections, original);
+            assert!(!path.exists());
+        });
+        assert_eq!(warning_count(&logs, PERMANENT_WARNING), 0, "{logs}");
+    }
+
+    #[test]
+    fn flush_does_not_count_self_with_legacy_settings_key_as_sibling() {
+        let root = TestRuntimeRootGuard::with_isolated_config();
+        seed_legacy_bot("legacy-claude");
+        let configs = load_discord_bot_launch_configs();
+        assert_eq!(configs.len(), 1);
+        assert_eq!(configs[0].provider, ProviderKind::Claude);
+        assert_ne!(configs[0].hash_key, discord_token_hash(FIRST_BOT_TOKEN));
+
+        let (path, _) = seed_terminal_report(root.path(), "adk-cc");
+        let logs = capture_flush_logs(async {
+            let (proxy, mock) =
+                mock_discord_with_rejection("adk-cc", StatusCode::FORBIDDEN, None).await;
+            let http = mock_http(&proxy, FIRST_BOT_TOKEN);
+            let shared = shared_for_bot(FIRST_BOT_TOKEN).await;
+            flush_at(&http, &shared, &mock, 0).await;
+            assert_eq!(mock.posts.lock().unwrap().len(), 1);
+            assert!(!path.exists(), "the rejecting bot is the only owner");
+        });
+        assert_eq!(warning_count(&logs, PERMANENT_WARNING), 1, "{logs}");
     }
 
     #[test]

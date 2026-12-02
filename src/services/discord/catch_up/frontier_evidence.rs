@@ -81,12 +81,4 @@ mod tests {
         }
         assert_eq!(duplicate(None), FrontierEvidence::Open);
     }
-
-    #[test]
-    fn an_absorbed_active_turn_refusal_is_not_evidence() {
-        let open = FrontierEvidence::of_commit(Phase2EnqueueCommit::NotYetEvidenced);
-        assert_eq!(open, FrontierEvidence::Open);
-        let taken = FrontierEvidence::of_commit(Phase2EnqueueCommit::DuplicateActiveTurn);
-        assert_eq!(taken, FrontierEvidence::Dispatched);
-    }
 }

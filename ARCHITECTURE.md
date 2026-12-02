@@ -642,6 +642,7 @@ src/
 │   ├── intake_stage.rs
 │   ├── intake_timing.rs
 │   ├── intake_timing_tests.rs
+│   ├── observation.rs
 │   └── pg_census.rs
 ├── reconcile/
 │   └── boot_lease_tests.rs
@@ -876,6 +877,7 @@ src/
 │   │   ├── provider_cli_api.rs
 │   │   ├── queue_api.rs
 │   │   ├── queue_api_forwarding_tests.rs
+│   │   ├── queued_inputs_api.rs
 │   │   ├── receipt.rs
 │   │   ├── resume.rs
 │   │   ├── reviews.rs
@@ -961,7 +963,8 @@ src/
 │   │   ├── mod.rs
 │   │   ├── query.rs
 │   │   ├── serialization.rs
-│   │   └── turn.rs
+│   │   ├── turn.rs
+│   │   └── turn_active_sessions.rs
 │   ├── agy_acp/
 │   │   ├── actor.rs
 │   │   ├── child.rs
@@ -1239,6 +1242,7 @@ src/
 │   │   │   │       ├── session_start_retry_tests.rs
 │   │   │   │       ├── too_early_tests.rs
 │   │   │   │       └── tq_tests.rs
+│   │   │   ├── failure_sweep.rs
 │   │   │   ├── ordered_queue.rs
 │   │   │   ├── queue_retention.rs
 │   │   │   ├── reaping_tests.rs
@@ -2021,6 +2025,7 @@ src/
 │   │   │   ├── turn_deliver.rs
 │   │   │   ├── unbound_owners.rs
 │   │   │   ├── unpaired_active_token.rs
+│   │   │   ├── waiting_inputs.rs
 │   │   │   └── watcher_respawn.rs
 │   │   ├── herdr_terminate/
 │   │   │   ├── http_force_tests/
@@ -2055,7 +2060,8 @@ src/
 │   │   │   └── ke_tests.rs
 │   │   ├── host_liveness/
 │   │   │   ├── krx_discord_dl_tests.rs
-│   │   │   └── krx_discord_dl_unix_tests.rs
+│   │   │   ├── krx_discord_dl_unix_tests.rs
+│   │   │   └── probe_log.rs
 │   │   ├── host_teardown_gate/
 │   │   │   └── test_support.rs
 │   │   ├── inflight/
@@ -2469,7 +2475,8 @@ src/
 │   │   │   ├── transport.rs
 │   │   │   ├── turn_admission.rs
 │   │   │   ├── turn_admission_tests.rs
-│   │   │   └── v2_cold_fixture_test_support.rs
+│   │   │   ├── v2_cold_fixture_test_support.rs
+│   │   │   └── waiting_inputs.rs
 │   │   ├── queue_reactions/
 │   │   │   └── queue_status_presentation.rs
 │   │   ├── recovery_engine/
@@ -3856,7 +3863,6 @@ src/
 │   │   │   │   │   ├── retired_codex_runtime_marker_tests.rs
 │   │   │   │   │   ├── retired_unplaced_tests.rs
 │   │   │   │   │   ├── routine_owner.rs
-│   │   │   │   │   ├── routine_owner_tests.rs
 │   │   │   │   │   ├── routine_registered_receipt_tests.rs
 │   │   │   │   │   ├── session_hosts_reload_tests.rs
 │   │   │   │   │   ├── stale_binding_tests.rs

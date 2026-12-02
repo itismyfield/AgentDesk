@@ -286,75 +286,33 @@ mod tests {
             (TAIL_READ_CAP_BYTES + 1, true),
         ];
 
-        for (available, expected_truncated) in cases {
-            let path = dir.path().join(format!("transcript-{available}.jsonl"));
-            write(&path, &vec![b'x'; available as usize]);
+        // An earlier tick may have consumed bytes before this read window.
+        for consumed in [0, 10] {
+            for (available, expected_truncated) in cases {
+                let path = dir
+                    .path()
+                    .join(format!("transcript-{consumed}-{available}.jsonl"));
+                write(&path, &vec![b'x'; (consumed + available) as usize]);
 
-            let TailOutcome::Read {
-                bytes,
-                start,
-                end,
-                observed_len,
-                cap_truncated,
-            } = read_incremental(&path, cursor_at(&path, 0))
-            else {
-                panic!("expected a read for {available} available bytes");
-            };
-            let expected_read = available.min(TAIL_READ_CAP_BYTES);
-            assert_eq!(bytes.len() as u64, expected_read);
-            assert_eq!((start, end), (0, expected_read));
-            assert_eq!(observed_len, available);
-            assert_eq!(
-                cap_truncated, expected_truncated,
-                "unexpected truncation at {available} available bytes"
-            );
-        }
-    }
-
-    /// The cap bounds the UNREAD REMAINDER, not the file.
-    ///
-    /// Every case above starts at offset 0, where `len - next_offset` and `len`
-    /// are the same number, so the whole boundary is pinned in the one position
-    /// that cannot tell them apart. Measured: with the cases above as the only
-    /// coverage, reading the cap against `len` instead of `available` leaves the
-    /// suite green. A second tick — the shape every real tick after the first
-    /// has — separates them, and re-pins `>` against `>=` at that offset.
-    #[test]
-    fn the_read_cap_measures_the_unread_remainder_not_the_file_length() {
-        let dir = TempDir::new().expect("tempdir");
-        // Consumed by an earlier tick, so `len` overshoots `available` by this
-        // much in every case below.
-        const CONSUMED: u64 = 10;
-        let cases = [
-            (TAIL_READ_CAP_BYTES - 1, false),
-            (TAIL_READ_CAP_BYTES, false),
-            (TAIL_READ_CAP_BYTES + 1, true),
-        ];
-
-        for (remaining, expected_truncated) in cases {
-            let path = dir.path().join(format!("transcript-{remaining}.jsonl"));
-            write(&path, &vec![b'x'; (CONSUMED + remaining) as usize]);
-
-            let TailOutcome::Read {
-                bytes,
-                start,
-                end,
-                cap_truncated,
-                observed_len,
-            } = read_incremental(&path, cursor_at(&path, CONSUMED))
-            else {
-                panic!("expected a read with {remaining} bytes remaining");
-            };
-            let expected_read = remaining.min(TAIL_READ_CAP_BYTES);
-            assert_eq!(bytes.len() as u64, expected_read);
-            assert_eq!((start, end), (CONSUMED, CONSUMED + expected_read));
-            // The two quantities this test separates: the full file length vs
-            // the capped read window.
-            assert_eq!(observed_len, CONSUMED + remaining);
-            assert_eq!(
-                cap_truncated, expected_truncated,
-                "unexpected truncation with {remaining} bytes remaining"
-            );
+                let TailOutcome::Read {
+                    bytes,
+                    start,
+                    end,
+                    observed_len,
+                    cap_truncated,
+                } = read_incremental(&path, cursor_at(&path, consumed))
+                else {
+                    panic!("expected a read for {available} available bytes");
+                };
+                let expected_read = available.min(TAIL_READ_CAP_BYTES);
+                assert_eq!(bytes.len() as u64, expected_read);
+                assert_eq!((start, end), (consumed, consumed + expected_read));
+                assert_eq!(observed_len, consumed + available);
+                assert_eq!(
+                    cap_truncated, expected_truncated,
+                    "unexpected truncation after reading {consumed} bytes with {available} remaining"
+                );
+            }
         }
     }
 
@@ -439,23 +397,15 @@ mod tests {
         let cursor = cursor_at(&path, 0);
         fs::remove_file(&path).expect("remove fixture");
 
-        let outcome = read_incremental(&path, cursor);
-        assert_eq!(outcome, TailOutcome::Unreadable);
-        assert_eq!(
-            outcome.unknown_reason(),
-            Some(ReachabilityUnknownReason::TranscriptUnresolved)
-        );
-    }
-
-    #[test]
-    fn a_directory_is_unreadable() {
-        let dir = TempDir::new().expect("tempdir");
-        let path = dir.path().join("transcript.jsonl");
-        write(&path, b"present\n");
-        let cursor = cursor_at(&path, 0);
-
-        let as_dir = dir.path().join("dir.jsonl");
-        fs::create_dir(&as_dir).expect("mkdir");
-        assert_eq!(read_incremental(&as_dir, cursor), TailOutcome::Unreadable);
+        let directory = dir.path().join("dir.jsonl");
+        fs::create_dir(&directory).expect("mkdir");
+        for unreadable in [&path, &directory] {
+            let outcome = read_incremental(unreadable, cursor);
+            assert_eq!(outcome, TailOutcome::Unreadable);
+            assert_eq!(
+                outcome.unknown_reason(),
+                Some(ReachabilityUnknownReason::TranscriptUnresolved)
+            );
+        }
     }
 }

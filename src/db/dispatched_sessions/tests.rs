@@ -457,7 +457,7 @@ async fn retry_first_keeps_run_slot_and_cancel_later_cleans_replacement_pg() {
     .expect("load slot before cancel");
     assert_eq!(slot_owner.as_deref(), Some(run_id.as_str()));
     let completion_notifies: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM message_outbox WHERE content LIKE '자동큐 완료:%'",
+        "SELECT COUNT(*) FROM message_outbox WHERE content LIKE 'ℹ️ 자동큐 실행이 종료됐습니다.%'",
     )
     .fetch_one(&pool)
     .await

@@ -698,6 +698,10 @@ impl Owner {
                     Ok(events) => {
                         let apply = crate::services::discord::apply_queue_exit_feedback;
                         apply(&shared, channel_id, &events).await;
+                        crate::services::discord::queue_io::waiting_inputs::record_cancelled(
+                            &shared, channel_id, &events,
+                        )
+                        .await;
                         InjectAttempt::HandedBack {
                             turn_id: queued_turn,
                             veto,
