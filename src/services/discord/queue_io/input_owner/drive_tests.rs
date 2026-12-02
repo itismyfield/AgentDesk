@@ -311,6 +311,97 @@ async fn a_new_hold_outlives_the_watch_of_the_front_it_replaced() {
     assert_eq!(*handed.lock().unwrap(), ["input 0", "input 1", "input 1"]);
 }
 
+#[tokio::test(start_paused = true)]
+async fn owner_front_not_delivered_warns_once_through_an_identity_hold() {
+    use crate::services::claude_tui::busy_inject::Screen;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use tracing::{Event, Level, Subscriber, field};
+    use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+
+    struct Refusals(Arc<Mutex<Vec<Level>>>);
+
+    impl<S: Subscriber> Layer<S> for Refusals {
+        fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+            #[derive(Default)]
+            struct RefusalMessage(bool);
+
+            impl field::Visit for RefusalMessage {
+                fn record_debug(&mut self, field: &field::Field, value: &dyn std::fmt::Debug) {
+                    if field.name() == "message" {
+                        self.0 = format!("{value:?}") == "owner front not delivered";
+                    }
+                }
+            }
+
+            if event.metadata().target().ends_with("::input_owner::drive") {
+                let mut message = RefusalMessage::default();
+                event.record(&mut message);
+                if message.0 {
+                    self.0.lock().unwrap().push(*event.metadata().level());
+                }
+            }
+        }
+    }
+
+    let _root = TestRuntimeRootGuard::with_isolated_config();
+    let registry = ChannelMailboxRegistry::default();
+    let channel = 7_272_797;
+    let mailbox = owner(&registry, channel, 1).await;
+    super::test_clock::pin(channel, NOTICE_START);
+
+    let levels = Arc::new(Mutex::new(Vec::new()));
+    crate::logging::test_capture::pin_callsite_interest();
+    let subscriber = tracing_subscriber::registry().with(Refusals(levels.clone()));
+    let _capture = tracing::subscriber::set_default(subscriber);
+
+    let reads = Arc::new(AtomicUsize::new(0));
+    let count = reads.clone();
+    let held_mailbox = mailbox.clone();
+    let handoff = Arc::new(move |front: Front| {
+        let (mailbox, count) = (held_mailbox.clone(), count.clone());
+        Box::pin(async move {
+            mailbox
+                .v2_request(move |slot| {
+                    let owner = slot.as_mut().ok_or("no owner")?;
+                    owner.hold_identity(&front, "busy_identity_unproven", NOTICE_START)
+                })
+                .await
+                .expect("identity hold");
+            super::super::held_watch::arm(
+                channel,
+                Box::new(move || {
+                    count.fetch_add(1, Ordering::Relaxed);
+                    Screen::Unknown
+                }),
+            );
+            Err("NotSent(\"retire: ProviderRunning\")".into())
+        }) as Pin<Box<dyn Future<Output = Result<(), String>> + Send>>
+    });
+
+    let (pass, mut passes) = tokio::sync::mpsc::unbounded_channel();
+    wake(Arc::new(Drive {
+        mailbox: mailbox.clone(),
+        channel,
+        handoff,
+        settled: Some(Arc::new(move || {
+            pass.send(()).unwrap();
+            Box::pin(async {})
+        })),
+        notice: None,
+    }));
+    await_within(passes.recv(), WAIT_CAP).await.unwrap();
+    assert_eq!(levels.lock().unwrap().len(), 1, "after the handoff");
+    await_within(passes.recv(), WAIT_CAP).await.unwrap();
+    let after = snapshot(&mailbox).await;
+    assert_eq!(after["items"], json!([]), "identity hold expired: {after}");
+    assert_eq!(after["refused_fronts"].as_array().map(Vec::len), Some(1));
+    assert!(
+        reads.load(Ordering::Relaxed) > 0,
+        "the watch re-read the pane"
+    );
+    assert_eq!(*levels.lock().unwrap(), [Level::WARN], "after the hold");
+}
+
 /// A front refused before any key for a reason a later look may clear (a screen where Enter may not
 /// submit, a missing pane, a held lock) stays unretained and waits for its next wake, never time.
 #[tokio::test(start_paused = true)]

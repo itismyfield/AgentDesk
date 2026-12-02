@@ -921,11 +921,16 @@ fn cancel_queued_t12_clear_keeps_active_token_and_held_watch_cannot_restart() {
             .unwrap();
         let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let calls = seen.clone();
+        let rechecked = Arc::new(tokio::sync::Notify::new());
+        let done = rechecked.clone();
         let drive = Arc::new(input_owner::drive::Drive {
             notice: None,
             mailbox: handle.clone(),
             channel: channel().get(),
-            settled: None,
+            settled: Some(Arc::new(move || {
+                done.notify_one();
+                Box::pin(async {})
+            })),
             handoff: Arc::new(move |_| {
                 calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Box::pin(async { Ok(()) })
@@ -956,7 +961,10 @@ fn cancel_queued_t12_clear_keeps_active_token_and_held_watch_cannot_restart() {
             .expect("watcher verdict completion timed out")
             .expect("watcher completion closed");
         assert_eq!(observation.generation, generation);
-        assert_eq!(observation.verdict, input_owner::held_watch::Verdict::End);
+        assert_eq!(observation.verdict, input_owner::held_watch::Verdict::Wake);
+        tokio::time::timeout(Duration::from_secs(5), rechecked.notified())
+            .await
+            .expect("the drive must finish rechecking the empty queue");
         assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 0);
     });
 }
