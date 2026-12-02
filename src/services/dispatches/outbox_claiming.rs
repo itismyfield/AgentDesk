@@ -5,8 +5,7 @@
 //! claimed rows, and persists the diagnostics payload this module builds.
 
 use serde_json::{Value, json};
-use sqlx::{Connection as _, PgPool};
-use tracing::Instrument as _;
+use sqlx::PgPool;
 
 use crate::db::dispatches::outbox::{
     DispatchOutboxRow, mark_dispatch_outbox_claimed_pg, record_routing_diagnostics_pg,
@@ -30,7 +29,6 @@ pub(crate) async fn claim_pending_dispatch_outbox_batch_pg(
         .map(|config| config.cluster.clone())
         .unwrap_or_default();
     claim_pending_dispatch_outbox_batch_with_cluster_config_pg(pool, claim_owner, &cluster_config)
-        .instrument(pg_census::path(CLAIM_PATH))
         .await
 }
 
@@ -43,7 +41,6 @@ pub(crate) async fn claim_pending_dispatch_outbox_batch_with_cluster_config_pg(
         pg_census::record_outcome(CLAIM_PATH, "failed");
         Vec::new()
     };
-    let mut empty_outcome = "success_empty";
     let lease_ttl_secs = cluster_config.lease_ttl_secs.max(1);
     let mut worker_nodes = match crate::services::cluster::node_registry::list_worker_nodes(
         pool,
@@ -58,7 +55,6 @@ pub(crate) async fn claim_pending_dispatch_outbox_batch_with_cluster_config_pg(
                 error,
                 "[dispatch-outbox] failed to list worker nodes for routing"
             );
-            empty_outcome = "failed";
             Vec::new()
         }
     };
@@ -70,17 +66,12 @@ pub(crate) async fn claim_pending_dispatch_outbox_batch_with_cluster_config_pg(
     let cluster_default = cluster_default_required_capabilities(routing_config);
     let routing_engine = RoutingEngine::from_cluster_config(cluster_config);
 
-    let begin_failure = |error| {
-        tracing::warn!("[dispatch-outbox] failed to begin postgres claim transaction: {error}");
-        failure()
-    };
-    let mut conn = match pg_census::acquire(pool, CLAIM_PATH).await {
-        Ok(conn) => conn,
-        Err(error) => return begin_failure(error),
-    };
-    let mut tx = match conn.begin().await {
+    let mut tx = match pool.begin().await {
         Ok(tx) => tx,
-        Err(error) => return begin_failure(error),
+        Err(error) => {
+            tracing::warn!("[dispatch-outbox] failed to begin postgres claim transaction: {error}");
+            return failure();
+        }
     };
 
     let candidates =
@@ -243,15 +234,13 @@ pub(crate) async fn claim_pending_dispatch_outbox_batch_with_cluster_config_pg(
         }
     }
 
-    let committed = tx.commit().await;
-    drop(conn);
-    if let Err(error) = committed {
+    if let Err(error) = tx.commit().await {
         tracing::warn!("[dispatch-outbox] failed to commit postgres outbox claims: {error}");
         return failure();
     }
 
     let outcome = if pending.is_empty() {
-        empty_outcome
+        "success_empty"
     } else {
         "claimed"
     };

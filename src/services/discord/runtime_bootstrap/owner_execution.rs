@@ -6,7 +6,6 @@ use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::writer::binding::{BindingEvents, ChannelBindingLog};
 use crate::services::tui_o::{cutover, ownership::execution};
 use std::future::Future;
-use tracing::Instrument as _;
 
 struct RefreshDiagnostic {
     held_since: std::time::Instant,
@@ -74,11 +73,8 @@ async fn read_with_deadline<T, E>(
     path: &'static str,
     read: impl Future<Output = Result<T, E>>,
 ) -> Result<Result<T, E>, tokio::time::error::Elapsed> {
-    let result = tokio::time::timeout(
-        Duration::from_secs(3),
-        read.instrument(pg_census::path(path)),
-    )
-    .await;
+    // The caller's path span already attributes the SQL; only the outcome is new.
+    let result = tokio::time::timeout(Duration::from_secs(3), read).await;
     pg_census::record_outcome(
         path,
         match &result {

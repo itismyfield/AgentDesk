@@ -12,7 +12,6 @@ use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityConflictKind, SessionIdentityKind,
     resolve_session_row_pg,
 };
-use crate::logging::pg_census;
 
 #[cfg(unix)]
 #[path = "hosted_execution/http_force.rs"]
@@ -242,13 +241,6 @@ pub enum HostedLookup {
 }
 
 /// Resolve exactly one sessions row by full key or exact canonical tuple, then read its record.
-#[tracing::instrument(
-    target = "agentdesk::pg_census",
-    name = "pg_path",
-    level = "debug",
-    skip_all,
-    fields(path = "hosted_execution.load")
-)]
 pub async fn load_hosted_execution_pg(pool: &PgPool, key: HostedLookupKey<'_>) -> HostedLookup {
     let resolved = match key {
         HostedLookupKey::SessionKey(session_key) if filled(&[session_key]) => {
@@ -272,16 +264,12 @@ pub async fn load_hosted_execution_pg(pool: &PgPool, key: HostedLookupKey<'_>) -
             );
         }
     };
-    let row = async {
-        let mut conn = pg_census::acquire(pool, "hosted_execution.load").await?;
-        sqlx::query(
-            "SELECT provider, identity_kind, discord_token_hash, channel_id, hosted_execution
+    let row = sqlx::query(
+        "SELECT provider, identity_kind, discord_token_hash, channel_id, hosted_execution
          FROM sessions WHERE id = $1",
-        )
-        .bind(session_id)
-        .fetch_optional(&mut *conn)
-        .await
-    }
+    )
+    .bind(session_id)
+    .fetch_optional(pool)
     .await;
     let row = match row {
         Ok(Some(row)) => row,
