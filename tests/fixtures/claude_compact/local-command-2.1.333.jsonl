@@ -1,0 +1,21 @@
+{"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"manual"}}
+{"type":"data-flow-records"}
+{"type":"user","isCompactSummary":true,"message":{"role":"user","content":"The orchard tally is complete."}}
+{"type":"user","isMeta":true,"message":{"role":"user","content":"<local-command-caveat>Orchard notebook entry.</local-command-caveat>"}}
+{"type":"user","promptId":"orchard-control","message":{"role":"user","content":"<command-name>/compact</command-name><command-message>compact</command-message>"}}
+{"type":"user","promptId":"orchard-control","message":{"role":"user","content":"<local-command-stdout>\u001b[2mCompacted (orchard tally)\u001b[22m</local-command-stdout>"}}
+{"type":"attachment","attachment":{"type":"deferred_tools_delta"}}
+{"type":"future-record"}
+{"type":"attachment","attachment":{"type":"agent_listing_delta"}}
+{"type":"attachment","attachment":{"type":"skill_listing"}}
+{"type":"attachment","attachment":{"type":"mcp_instructions_delta"}}
+{"type":"attachment","attachment":{"type":"environment"}}
+{"type":"attachment","attachment":{"type":"model"}}
+{"type":"attachment","attachment":{"type":"language"}}
+{"type":"attachment","attachment":{"type":"hook_success","hookEvent":"SessionStart","stdout":"{\"suppressOutput\":true}"}}
+{"type":"last-prompt"}
+{"type":"ai-title"}
+{"type":"mode"}
+{"type":"permission-mode"}
+{"type":"session-owner"}
+{"type":"atis-latch"}

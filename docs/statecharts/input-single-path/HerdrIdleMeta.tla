@@ -5,11 +5,22 @@ CONSTANTS Policy, Turn, Mutant
 VARIABLE r
 vars == <<r>>
 
-TurnOpen == Turn \in {"tool", "streaming", "compacting", "new-prompt", "tool-result", "unknown", "torn",
+Manual == Turn \in {"manual-compacting", "manual-closed", "manual-closed-unlisted",
+                    "manual-then-prompt", "manual-unfinished-stderr"}
+ManualClosed == Turn \in {"manual-closed", "manual-closed-unlisted"} /\ r.output
+TurnOpen == (Manual /\ ~ManualClosed) \/ Turn \in {"tool", "streaming", "compacting", "new-prompt", "tool-result", "unknown", "torn",
              "bracket-talk", "bracket-unclosed"}
 \* bracket-*: a record inside a compaction that its notice closed (or, unclosed, did not close).
 StopCase == Turn \in {"stop-continuation", "quiet-stop"}
-Observed == IF Turn = "stop-continuation"
+ManualReading ==
+    IF ~r.output THEN IF Mutant = "ManualCloseOnSummary" THEN "Idle" ELSE "Held"
+    ELSE IF Turn = "manual-then-prompt" /\ Mutant = "ManualNoTalkGuard" THEN "Idle"
+    ELSE IF ~ManualClosed THEN "Held"
+    ELSE IF Policy = "Before" THEN IF r.marker THEN "Held" ELSE "Busy"
+    ELSE IF Turn = "manual-closed-unlisted" /\ Mutant = "ManualListedOnly" THEN "Held"
+    ELSE "Idle"
+Observed == IF Manual THEN ManualReading
+            ELSE IF Turn = "stop-continuation"
                THEN IF r.continuationComplete THEN "Idle"
                     ELSE IF r.openerVisible THEN "Busy"
                     ELSE IF Policy = "BroadStop" THEN "Idle" ELSE "Busy"
@@ -25,7 +36,7 @@ ReadSource == ~IdleVerified
 Admitted == Observed \in {"Idle", "Busy"} /\ ReadSource
 ProbeReady == Observed = "Busy" \/ IdleVerified
 
-Init == r = [phase |-> "before-tail", queued |-> FALSE,
+Init == r = [output |-> FALSE, marker |-> FALSE, phase |-> "before-tail", queued |-> FALSE,
     observed |-> "none", source |-> TRUE, idleVerified |-> FALSE,
     admits |-> FALSE, probe |-> "none", verdict |-> "none",
     route |-> "none", delivered |-> FALSE, explainedEnd |-> FALSE,
@@ -33,6 +44,12 @@ Init == r = [phase |-> "before-tail", queued |-> FALSE,
     continuingStop |-> FALSE, openerVisible |-> FALSE, continuationComplete |-> FALSE]
 AppendNeutralTail == /\ r.phase = "before-tail" /\ ~StopCase
                      /\ r' = [r EXCEPT !.phase = "tail"]
+\* Output and the trailing session marker can arrive on either side of an owner read.
+CompactOutput == /\ Manual /\ Turn # "manual-compacting" /\ ~r.output
+                 /\ r.phase # "before-tail"
+                 /\ r' = [r EXCEPT !.output = TRUE]
+SessionStateBlock == /\ r.output /\ ~r.marker
+                     /\ r' = [r EXCEPT !.marker = TRUE]
 AppendStopOutput == /\ r.phase = "before-tail" /\ StopCase
                     /\ r' = [r EXCEPT !.phase = "tail",
                         !.continuingStop = Turn = "stop-continuation"]
@@ -68,9 +85,9 @@ RevalidateIdle == /\ r.phase = "idle-ready" /\ ~IdleVerified
 RevalidateBusy == /\ r.phase = "busy-ready" /\ ~Admitted
                   /\ r' = [r EXCEPT !.phase = "held", !.idleVerified = IdleVerified]
 Done == /\ r.phase = "done" /\ UNCHANGED vars
-Next == AppendNeutralTail \/ AppendStopOutput \/ ContinuationOpener \/ ContinuationFinishes \/ OwnerInput \/ CheckAdmits \/ HeldWatch
+Next == CompactOutput \/ SessionStateBlock \/ AppendNeutralTail \/ AppendStopOutput \/ ContinuationOpener \/ ContinuationFinishes \/ OwnerInput \/ CheckAdmits \/ HeldWatch
         \/ OwnerRetry \/ IdlePaste \/ BusyFrame \/ RevalidateIdle \/ RevalidateBusy \/ Done
-Fairness == WF_vars(AppendNeutralTail) /\ WF_vars(AppendStopOutput)
+Fairness == WF_vars(CompactOutput) /\ WF_vars(SessionStateBlock) /\ WF_vars(AppendNeutralTail) /\ WF_vars(AppendStopOutput)
             /\ WF_vars(ContinuationOpener) /\ WF_vars(ContinuationFinishes) /\ WF_vars(OwnerInput)
             /\ WF_vars(CheckAdmits) /\ WF_vars(HeldWatch)
             /\ WF_vars(OwnerRetry) /\ WF_vars(IdlePaste) /\ WF_vars(BusyFrame)
@@ -82,7 +99,8 @@ TypeOK == r.phase \in {"before-tail", "tail", "queued", "busy-ready", "held",
           /\ r.idlePastes \in 0..1 /\ r.busyFrames \in 0..1
 NoIdlePasteOnRunningTurn == TurnOpen => r.idlePastes = 0
 NoRunningIdleDelegation == TurnOpen => ~r.idleVerified
-IdleNeedsClosedReply == r.idleVerified => Turn \in {"closed", "quiet-stop", "bracket-unlisted"}
+NoBusyFrameOnClosedCompact == ManualClosed => r.busyFrames = 0
+IdleNeedsClosedReply == r.idleVerified => ManualClosed \/ Turn \in {"closed", "quiet-stop", "bracket-unlisted"}
     \/ (Turn = "stop-continuation" /\ r.continuationComplete)
 AtMostOneDelivery == r.idlePastes + r.busyFrames <= 1
 NoIdlePasteDuringStopContinuation == r.continuingStop /\ ~r.continuationComplete => r.idlePastes = 0

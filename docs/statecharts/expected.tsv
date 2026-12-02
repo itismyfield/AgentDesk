@@ -690,6 +690,16 @@ input-single-path/HerdrIdleMetaBracketUnlisted.cfg	HerdrIdleMeta	-	-
 input-single-path/HerdrIdleMetaCompacting.cfg	HerdrIdleMeta	-	-
 input-single-path/HerdrIdleMetaFixed.cfg	HerdrIdleMeta	-	-
 input-single-path/HerdrIdleMetaLegacyResult.cfg	HerdrIdleMeta	-	-
+input-single-path/HerdrIdleMetaManualBefore.cfg	HerdrIdleMeta	NoBusyFrameOnClosedCompact	IdleInputEventuallyResolves
+input-single-path/HerdrIdleMetaManualCloseOnSummary.cfg	HerdrIdleMeta	IdleNeedsClosedReply,NoIdlePasteOnRunningTurn,NoRunningIdleDelegation	-
+input-single-path/HerdrIdleMetaManualClosed.cfg	HerdrIdleMeta	-	-
+input-single-path/HerdrIdleMetaManualCompacting.cfg	HerdrIdleMeta	-	-
+input-single-path/HerdrIdleMetaManualListedOnly.cfg	HerdrIdleMeta	-	IdleInputEventuallyResolves
+input-single-path/HerdrIdleMetaManualNoTalkGuard.cfg	HerdrIdleMeta	IdleNeedsClosedReply,NoIdlePasteOnRunningTurn,NoRunningIdleDelegation	-
+input-single-path/HerdrIdleMetaManualPrompt.cfg	HerdrIdleMeta	-	-
+input-single-path/HerdrIdleMetaManualStderr.cfg	HerdrIdleMeta	-	-
+input-single-path/HerdrIdleMetaManualUnlisted.cfg	HerdrIdleMeta	-	-
+input-single-path/HerdrIdleMetaManualUnlistedBefore.cfg	HerdrIdleMeta	NoBusyFrameOnClosedCompact	IdleInputEventuallyResolves
 input-single-path/HerdrIdleMetaNewPrompt.cfg	HerdrIdleMeta	-	-
 input-single-path/HerdrIdleMetaQuietStop.cfg	HerdrIdleMeta	-	-
 input-single-path/HerdrIdleMetaStopBefore.cfg	HerdrIdleMeta	IdleNeedsClosedReply,NoIdlePasteDuringStopContinuation,NoProofBeforeStopContinuationOpener	-

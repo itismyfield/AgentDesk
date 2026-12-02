@@ -39,6 +39,10 @@ struct Entry {
     revision: u64,
     start: bool,
     clear_start: bool,
+    /// Transcript length seen by the clear hook, or by a restored certificate over an empty tail.
+    cleared: Option<u64>,
+    /// Hook or restored certificate time when the clear transcript did not yet exist.
+    clear_missing_at: Option<DateTime<Utc>>,
     #[cfg(unix)]
     launch_start: Option<HookSignal>,
     pending: Option<(u64, u64)>,
@@ -268,6 +272,8 @@ fn evidence(session: &str, path: Option<&Path>, origin: Option<ProofOrigin>) -> 
     {
         entry.recovery = None;
     }
+    let clear_at = entry.clear_missing_at.filter(|_| entry.cleared.is_none());
+    let clear_floor = entry.cleared.or(clear_at.map(|_| 0));
     if let Some(tail) = &mut tail {
         let floor = entry
             .pending
@@ -276,6 +282,7 @@ fn evidence(session: &str, path: Option<&Path>, origin: Option<ProofOrigin>) -> 
             .chain(entry.recovery.map(|(floor, _)| floor))
             .chain(blocked.map(|(floor, _)| floor))
             .chain(entry.resumed.map(|(floor, _)| floor))
+            .chain(clear_floor)
             .max();
         if let Some(floor) = floor
             && tail.activity <= floor
@@ -285,7 +292,7 @@ fn evidence(session: &str, path: Option<&Path>, origin: Option<ProofOrigin>) -> 
                 floor,
                 tail.terminal,
                 &source.native,
-                blocked.map(|(_, at)| at),
+                blocked.map(|(_, at)| at).max(clear_at),
             )
         {
             (tail.activity_start, tail.activity, tail.activity_at) = activity;
@@ -311,30 +318,31 @@ fn evidence(session: &str, path: Option<&Path>, origin: Option<ProofOrigin>) -> 
             && entry.compact_ticket.is_none()
             && match &tail {
                 Some(tail) => {
-                    let recovered = entry.recovery.is_none_or(|(floor, _)| {
+                    let ends_after = |floor| {
                         tail.activity_start >= floor
                             && tail.activity > floor
                             && tail.terminal >= tail.activity
-                    });
-                    let after_pending = entry.pending.is_none_or(|(floor, _)| {
-                        tail.activity_start >= floor
-                            && tail.activity > floor
-                            && tail.terminal >= tail.activity
-                    });
+                    };
+                    let recovered = entry.recovery.is_none_or(|(floor, _)| ends_after(floor));
+                    let after_pending = entry.pending.is_none_or(|(floor, _)| ends_after(floor));
+                    let after_clear = !entry.clear_start
+                        || (clear_floor.is_some_and(ends_after)
+                            && clear_at.is_none_or(|at| tail.activity_at.is_some_and(|seen| seen > at)));
                     // Finishing an old partial row is not activity from the requested continuation.
                     let after_continuation = blocked.is_none_or(|(floor, at)| {
-                        tail.activity_start >= floor
-                            && tail.activity > floor
-                            && tail.terminal >= tail.activity
-                            && tail.activity_at.is_some_and(|seen| seen > at)
+                        ends_after(floor) && tail.activity_at.is_some_and(|seen| seen > at)
                     });
                     let terminal = matches!(tail.end, End::Hard | End::Reply)
                         || (tail.end == End::Summary
                             && final_stop.is_some_and(|floor| tail.activity <= floor));
-                    (terminal && recovered && after_pending && after_continuation)
+                    (terminal && after_clear && recovered && after_pending && after_continuation)
                         || (entry.start_open() && tail.empty && blocked.is_none())
                 }
-                None => entry.start_open() && entry.file.is_none() && !source.path.exists(),
+                None => {
+                    entry.start_open()
+                        && entry.file.is_none()
+                        && matches!(source.path.try_exists(), Ok(false))
+                }
             })
             // A resumed run's terminal is its own; the old history's never settles it.
             && entry.resumed.is_none_or(|(floor, _)| {
@@ -420,6 +428,9 @@ pub fn reserve(proof: Proof) -> Option<Reservation> {
         drop(state);
         clear::release(&proof.source, proof.clear.as_ref());
         return None;
+    }
+    if entry.clear_start && current.stamp.is_none_or(|s| s.len == 0) && entry.cleared.is_none() {
+        entry.cleared = Some(0);
     }
     entry.revision += 1;
     entry.pending = Some((proof.stamp.as_ref().map_or(0, |s| s.len), entry.revision));
@@ -614,7 +625,8 @@ pub fn note_hook(
             state.entries.retain(|old, _| {
                 old.session != source.session || old.nonce != source.nonce || old == &source
             });
-            let stamp = Stamp::read(&source.path);
+            let metadata = source.path.metadata();
+            let stamp = metadata.as_ref().ok().and_then(Stamp::of);
             let resumed = (payload["source"] == "resume")
                 .then(|| (stamp.as_ref().map_or(0, |stamp| stamp.len), ctx.created_at));
             // Recorded before the hook answers, and only for the execution its spawn marker names.
@@ -631,6 +643,10 @@ pub fn note_hook(
             entry.start = true;
             entry.resumed = resumed;
             entry.clear_start = payload["source"] == "clear";
+            entry.cleared = stamp.filter(|_| entry.clear_start).map(|stamp| stamp.len);
+            entry.clear_missing_at = (entry.clear_start
+                && metadata.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound))
+            .then_some(at);
             #[cfg(unix)]
             {
                 entry.launch_start = (payload["source"] == "startup" && ctx.launch_mode == "fresh")
