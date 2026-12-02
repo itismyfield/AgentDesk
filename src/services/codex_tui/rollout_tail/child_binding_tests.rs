@@ -3,7 +3,9 @@ use crate::config::TestEnvVarGuard;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::codex_tui::session;
 use crate::services::tui_o::shadow::ShadowProvider;
-use crate::services::tui_o::writer::binding::{BindingRecord, BindingTarget, ChannelBindingLog};
+use crate::services::tui_o::writer::binding::{
+    BindingEvents, BindingRecord, BindingTarget, ChannelBindingLog,
+};
 use crate::services::tui_prompt_dedupe as dedupe;
 
 const SESSION: &str = "codex-child-binding-test";

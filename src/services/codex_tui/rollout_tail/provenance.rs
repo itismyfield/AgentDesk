@@ -1,10 +1,5 @@
 //! Native span evidence; fixed source and byte boundaries never select a live binding.
 
-#[cfg(all(unix, test))]
-use super::{
-    Arc, CancelToken, CodexTuiTailResult, Sender, StreamMessage, discord_handoff_tail_options,
-    tail_rollout_file_until_assistant_response_with_pane_busy_probe,
-};
 use serde_json::Value;
 
 use crate::services::agent_protocol::codex_payload_turn_id;

@@ -33,8 +33,6 @@ pub use binding_access::{
     evict_tmux_mirror_if_current_under_source_authority,
 };
 pub mod codex_verified;
-#[cfg(test)]
-pub(crate) use codex_hook::SHADOW_IO_CALLS;
 pub use codex_hook::{
     codex_tail_source_retired, codex_tui_binding_is_subagent, observe_codex_herdr_hook,
     observe_codex_hook, observe_codex_shadow, publish_unless_codex_tail_retired,

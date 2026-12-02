@@ -44,12 +44,6 @@ pub(crate) mod provenance;
 pub use legacy_selection::{latest_rollout_for_cwd_since, latest_unclaimed_rollout_for_cwd_since};
 use legacy_selection::{wait_for_latest_rollout_for_cwd, wait_for_resumed_rollout_for_session};
 
-#[cfg(test)]
-use parser::{
-    join_streamed_message_boundary, observe_rollout_user_prompt, token_count_status,
-    tool_call_message, tool_result_message,
-};
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RolloutTailOutcome {
     pub rollout_path: PathBuf,
@@ -863,6 +857,7 @@ mod child_binding_tests;
 
 #[cfg(test)]
 mod tests {
+    use super::parser::{observe_rollout_user_prompt, token_count_status};
     use super::*;
     use std::io::Write;
     use std::sync::mpsc;
