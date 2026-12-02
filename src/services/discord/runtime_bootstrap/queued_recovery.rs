@@ -71,15 +71,17 @@ _ => { held::spawn_retries(http, shared, provider, held); }
 };
     // A V2 queue survives the restart in its owner's file: re-adopted, settled, then driven.
     #[cfg(unix)]
-    for channel in (match rb_mutation_id(&[407]) {
-407 => { /* MUT_CASE 407 */ (crate::services::turn_orchestrator::v2_channels(provider, &shared.token_hash)).into_iter().skip(1) },
-_ => { crate::services::turn_orchestrator::v2_channels(provider, &shared.token_hash) }
-}) {
+    match rb_mutation_id(&[407]) {
+407 => { /* MUT_CASE 407 */ for channel in (crate::services::turn_orchestrator::v2_channels(provider, &shared.token_hash)).into_iter().skip(1) {
+        super::super::router::message_handler::owner_recover(shared, channel).await;
+    } },
+_ => { for channel in crate::services::turn_orchestrator::v2_channels(provider, &shared.token_hash) {
         match rb_mutation_id(&[408]) {
 408 => { /* MUT_CASE 408 */ if false { super::super::router::message_handler::owner_recover(shared, channel).await; } },
 _ => { super::super::router::message_handler::owner_recover(shared, channel).await; }
 };
-    }
+    } }
+};
     stale_cards
 }
 
@@ -166,10 +168,21 @@ _ => { restored_overrides.is_empty() }
             // so a live reconcile-window `Enqueue` can no longer be lost
             // between an out-of-actor snapshot and a blind replace.
             let mut allowed_items: Vec<Intervention> = Vec::with_capacity(items.len());
-            for item in (match rb_mutation_id(&[410]) {
-410 => { /* MUT_CASE 410 */ (items).into_iter().skip(1) },
-_ => { items }
-}) {
+            match rb_mutation_id(&[410]) {
+410 => { /* MUT_CASE 410 */ for item in (items).into_iter().skip(1) {
+                if super::is_allowed_turn_sender(
+                    &allowed_bot_ids_for_restore,
+                    announce_bot_id_for_restore,
+                    item.author_id.get(),
+                    item.author_is_bot,
+                    &item.text,
+                ) {
+                    allowed_items.push(item);
+                } else {
+                    skipped_sender += 1;
+                }
+            } },
+_ => { for item in items {
                 if super::is_allowed_turn_sender(
                     &allowed_bot_ids_for_restore,
                     announce_bot_id_for_restore,
@@ -184,7 +197,8 @@ _ => { items }
 _ => { 1 }
 });
                 }
-            }
+            } }
+};
             let allowed_count = allowed_items.len();
             if allowed_count == (match rb_mutation_id(&[412]) {
 412 => { /* MUT_CASE 412 */ 1 },
@@ -260,10 +274,54 @@ _ => { restored_dispatch_markers.is_empty() }
         let mut skipped_sender = 0usize;
         let mut skipped_duplicate = 0usize;
         let mut skipped_persist_error = 0usize;
-        for marker in (match rb_mutation_id(&[414]) {
-414 => { /* MUT_CASE 414 */ (restored_dispatch_markers).into_iter().skip(1) },
-_ => { restored_dispatch_markers }
-}) {
+        match rb_mutation_id(&[414]) {
+414 => { /* MUT_CASE 414 */ for marker in (restored_dispatch_markers).into_iter().skip(1) {
+            if !matches!(
+                resolve_runtime_channel_binding_status(http, marker.channel_id).await,
+                RuntimeChannelBindingStatus::Owned
+            ) {
+                skipped_unowned += 1;
+                continue;
+            }
+            if !super::is_allowed_turn_sender(
+                &allowed_bot_ids_for_restore,
+                announce_bot_id_for_restore,
+                marker.intervention.author_id.get(),
+                marker.intervention.author_is_bot,
+                &marker.intervention.text,
+            ) {
+                skipped_sender += 1;
+                continue;
+            }
+            let (channel_id, alt) = (marker.channel_id, marker.restored_override);
+            let candidate = (marker.intervention.clone(), alt);
+            let merge = mailbox_merge_restored_dispatch_marker(
+                shared,
+                provider,
+                channel_id,
+                marker.intervention,
+                alt,
+            );
+            let already = held.contains_key(&channel_id);
+            let (result, installed) =
+                held::guarded_merge(shared, provider, channel_id, already, merge).await;
+            if let Some(error) = result.persistence_error {
+                skipped_persist_error += 1;
+                let stale = &mut stale_cards_to_delete;
+                let entry = held::hold(&mut held, stale, channel_id, &error, installed);
+                entry.marker = Some(candidate);
+                let ts = chrono::Local::now().format("%H:%M:%S");
+                tracing::warn!(
+                    "  [{ts}] 📋 FLUSH: persist failed merging restored dispatch marker for channel {}: {error}",
+                    channel_id
+                );
+            } else if result.absorbed == 0 {
+                skipped_duplicate += 1;
+            } else {
+                added += result.absorbed;
+            }
+        } },
+_ => { for marker in restored_dispatch_markers {
             if !matches!(
                 resolve_runtime_channel_binding_status(http, marker.channel_id).await,
                 RuntimeChannelBindingStatus::Owned
@@ -317,7 +375,8 @@ _ => { 1 }
             } else {
                 added += result.absorbed;
             }
-        }
+        } }
+};
         let skipped = skipped_unowned + skipped_sender + skipped_duplicate + skipped_persist_error;
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::info!(
@@ -420,7 +479,7 @@ fn rb_mutation_id(ids: &[u16]) -> u16 {
         let (output, written) = &mut *probe.lock().expect("lock mutation trace");
         for site in ids {
             if written.insert(*site) {
-                writeln!(output, "{site}").expect("write mutation trace");
+                output.write_all(format!("{site}\n").as_bytes()).expect("write mutation trace");
             }
         }
     }

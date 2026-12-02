@@ -111,10 +111,32 @@ pub(super) fn build_plan(rows: Vec<dlq::ClaimedDeadLetter>) -> RedeliveryPlan {
     type SpannedRows = Vec<(RowSpan, u64, dlq::ClaimedDeadLetter)>;
     let mut plan = RedeliveryPlan::default();
     let mut groups: BTreeMap<(u64, u64, String, i64), SpannedRows> = BTreeMap::new();
-    for row in (match rb_mutation_id(&[509]) {
-509 => { /* MUT_CASE 509 */ (rows).into_iter().skip(1) },
-_ => { rows }
-}) {
+    match rb_mutation_id(&[509]) {
+509 => { /* MUT_CASE 509 */ for row in (rows).into_iter().skip(1) {
+        // No channel to post in, or no placeholder to reply to: see
+        // `RedeliveryPlan::unaddressable`.
+        let (Ok(channel_id), Some(anchor)) = (
+            row.channel_id.parse::<u64>(),
+            row.message_id
+                .as_deref()
+                .and_then(|id| id.parse::<u64>().ok()),
+        ) else {
+            plan.unaddressable.push(row.id);
+            continue;
+        };
+        let Some(span) = parse_span(&row.reason, row.content.len()) else {
+            plan.unaddressable.push(row.id);
+            continue;
+        };
+        let key = (
+            channel_id,
+            anchor,
+            span.tmux_session.clone(),
+            span.generation_mtime_ns,
+        );
+        groups.entry(key).or_default().push((span, anchor, row));
+    } },
+_ => { for row in rows {
         // No channel to post in, or no placeholder to reply to: see
         // `RedeliveryPlan::unaddressable`.
         let (Ok(channel_id), Some(anchor)) = (
@@ -146,7 +168,8 @@ _ => { span.generation_mtime_ns }
 }),
         );
         groups.entry(key).or_default().push((span, anchor, row));
-    }
+    } }
+};
     for ((channel_id, _, tmux_session, _), mut group) in groups {
         group.sort_by_key(|(span, _, row)| (match rb_mutation_id(&[513]) {
 513 => { /* MUT_CASE 513 */ (span.end, span.start, row.id) },
@@ -215,7 +238,7 @@ fn rb_mutation_id(ids: &[u16]) -> u16 {
         let (output, written) = &mut *probe.lock().expect("lock mutation trace");
         for site in ids {
             if written.insert(*site) {
-                writeln!(output, "{site}").expect("write mutation trace");
+                output.write_all(format!("{site}\n").as_bytes()).expect("write mutation trace");
             }
         }
     }

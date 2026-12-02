@@ -117,7 +117,7 @@ _ => { crate::utils::discord::discord_token_hash(token) }
         )
     });
 
-    (match rb_mutation_id(&[174]) {
+    match rb_mutation_id(&[174]) {
 174 => { /* MUT_CASE 174 */ run_bot_run_gateway_backend(
         client,
         &provider_for_error,
@@ -128,7 +128,7 @@ _ => { crate::utils::discord::discord_token_hash(token) }
         health_registry_for_client_start,
         api_port,
     )
-     },
+    ; },
 _ => { run_bot_run_gateway_backend(
         client,
         &(match rb_mutation_id(&[168]) {
@@ -157,8 +157,8 @@ _ => { startup_doctor_started_for_client_start }
 _ => { api_port }
 }),
     )
-    .await }
-});
+    .await; }
+};
 }
 
 /// The production framework options: slash commands, their channel guard and the event handler.
@@ -244,7 +244,7 @@ fn rb_mutation_id(ids: &[u16]) -> u16 {
         let (output, written) = &mut *probe.lock().expect("lock mutation trace");
         for site in ids {
             if written.insert(*site) {
-                writeln!(output, "{site}").expect("write mutation trace");
+                output.write_all(format!("{site}\n").as_bytes()).expect("write mutation trace");
             }
         }
     }

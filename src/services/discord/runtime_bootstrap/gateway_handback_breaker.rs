@@ -252,12 +252,14 @@ _ => { config.enabled }
         if let Some(retry) = self.retry.take() {
             state = retry;
         } else {
-            if (match rb_mutation_id(&[98]) {
-98 => { /* MUT_CASE 98 */ !(state.pending.take().is_none()) },
-_ => { state.pending.take().is_none() }
-}) {
+            match rb_mutation_id(&[98]) {
+98 => { /* MUT_CASE 98 */ if !(state.pending.take().is_none()) {
                 return;
-            }
+            } },
+_ => { if state.pending.take().is_none() {
+                return;
+            } }
+};
             let now = (self.clock)();
             state.empty.retain(|at| now.saturating_sub(*at) < DAY_SECS);
             state
@@ -269,13 +271,14 @@ _ => { state.pending.take().is_none() }
 99 => { /* MUT_CASE 99 */ state
                     .empty
                     .iter().skip(1)
-                    .filter(|at| now.saturating_sub(**at) <= config.window_secs) },
+                    .filter(|at| now.saturating_sub(**at) <= config.window_secs)
+                    .count() },
 _ => { state
                     .empty
                     .iter()
-                    .filter(|at| now.saturating_sub(**at) <= config.window_secs) }
+                    .filter(|at| now.saturating_sub(**at) <= config.window_secs)
+                    .count() }
 })
-                    .count()
                     >= config.max_empty;
                 if (match rb_mutation_id(&[100]) {
 100 => { /* MUT_CASE 100 */ !(dense) },
@@ -317,7 +320,7 @@ fn rb_mutation_id(ids: &[u16]) -> u16 {
         let (output, written) = &mut *probe.lock().expect("lock mutation trace");
         for site in ids {
             if written.insert(*site) {
-                writeln!(output, "{site}").expect("write mutation trace");
+                output.write_all(format!("{site}\n").as_bytes()).expect("write mutation trace");
             }
         }
     }

@@ -63,7 +63,7 @@ _ => { mark_routed(ctx).await; }
     tracing::info!(channel_id = %ctx.channel_id(), provider = ctx.data().provider.as_str(), command = %ctx.command().name, "CMD-GUARD: rejecting slash command");
     match app.interaction_type {
         poise::CommandInteractionType::Autocomplete => {
-            (match rb_mutation_id(&[185]) {
+            match rb_mutation_id(&[185]) {
 185 => { /* MUT_CASE 185 */ app.interaction
                 .create_response(
                     ctx.serenity_context(),
@@ -71,7 +71,7 @@ _ => { mark_routed(ctx).await; }
                         serenity::CreateAutocompleteResponse::new(),
                     ),
                 )
-                .await.ok() },
+                .await.ok(); },
 _ => { app.interaction
                 .create_response(
                     ctx.serenity_context(),
@@ -79,8 +79,8 @@ _ => { app.interaction
                         serenity::CreateAutocompleteResponse::new(),
                     ),
                 )
-                .await? }
-});
+                .await?; }
+};
         }
         poise::CommandInteractionType::Command => {
             let content = match route {
@@ -309,14 +309,24 @@ async fn target_provider(
         return Some(fallback);
     }
     let channel = channel?;
-    for candidate in (match rb_mutation_id(&[197]) {
-197 => { /* MUT_CASE 197 */ crate::services::provider::provider_registry()
+    match rb_mutation_id(&[197]) {
+197 => { /* MUT_CASE 197 */ for candidate in crate::services::provider::provider_registry()
         .iter().skip(1)
-        .filter_map(|entry| entry.kind()) },
-_ => { crate::services::provider::provider_registry()
+        .filter_map(|entry| entry.kind())
+    {
+        if candidate != ctx.data().provider
+            && validates(&DiscordBotSettings::default(), &candidate, channel)
+            && !matches!(
+                channel_recovery_intake(&candidate, &id).await,
+                Some(RecoveryIntake::Skip)
+            )
+        {
+            return Some(candidate);
+        }
+    } },
+_ => { for candidate in crate::services::provider::provider_registry()
         .iter()
-        .filter_map(|entry| entry.kind()) }
-})
+        .filter_map(|entry| entry.kind())
     {
         if (match rb_mutation_id(&[198]) {
 198 => { /* MUT_CASE 198 */ !(candidate != ctx.data().provider) },
@@ -333,7 +343,8 @@ _ => { validates(&DiscordBotSettings::default(), &candidate, channel) }
         {
             return Some(candidate);
         }
-    }
+    } }
+};
     None
 }
 
@@ -342,15 +353,18 @@ fn guidance(ctx: Context<'_>, target: Option<ProviderKind>) -> String {
 200 => { /* MUT_CASE 200 */ ctx
         .parent_commands()
         .iter().skip(1)
-        .map(|command| command.name.as_ref()) },
+        .map(|command| command.name.as_ref())
+        .chain(std::iter::once(ctx.command().name.as_ref()))
+        .collect::<Vec<_>>()
+        .join(" ") },
 _ => { ctx
         .parent_commands()
         .iter()
-        .map(|command| command.name.as_ref()) }
-})
+        .map(|command| command.name.as_ref())
         .chain(std::iter::once(ctx.command().name.as_ref()))
         .collect::<Vec<_>>()
-        .join(" ");
+        .join(" ") }
+});
     match target {
         Some(provider) => format!(
             "이 채널에서는 `{}` 봇의 `/{command}` 명령을 선택해 주세요.",
@@ -379,7 +393,7 @@ fn rb_mutation_id(ids: &[u16]) -> u16 {
         let (output, written) = &mut *probe.lock().expect("lock mutation trace");
         for site in ids {
             if written.insert(*site) {
-                writeln!(output, "{site}").expect("write mutation trace");
+                output.write_all(format!("{site}\n").as_bytes()).expect("write mutation trace");
             }
         }
     }

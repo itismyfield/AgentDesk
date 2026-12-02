@@ -220,10 +220,8 @@ _ => { open_stamp_debt_exists(pool).await? }
         truncated_spawned: (totals.1 - spawned.len() as i64).max(0),
         ..SweepStats::default()
     };
-    for row in (match rb_mutation_id(&[252]) {
-252 => { /* MUT_CASE 252 */ (dispatched).into_iter().skip(1) },
-_ => { dispatched }
-}) {
+    match rb_mutation_id(&[252]) {
+252 => { /* MUT_CASE 252 */ for row in (dispatched).into_iter().skip(1) {
         let signal = live_signal(pool, row.id, cutoffs.heartbeat_fresh, cutoffs.dispatched).await;
         match signal {
             Ok(signal) if note_skip(&mut stats, signal, row.id) => continue,
@@ -245,11 +243,56 @@ _ => { dispatched }
                 tracing::error!(outbox_id = row.id, %error, "stale dispatched settlement failed")
             }
         }
-    }
-    for row in (match rb_mutation_id(&[253]) {
-253 => { /* MUT_CASE 253 */ (spawned).into_iter().skip(1) },
-_ => { spawned }
-}) {
+    } },
+_ => { for row in dispatched {
+        let signal = live_signal(pool, row.id, cutoffs.heartbeat_fresh, cutoffs.dispatched).await;
+        match signal {
+            Ok(signal) if note_skip(&mut stats, signal, row.id) => continue,
+            Err(error) => {
+                stats.skipped_ambiguous += 1;
+                tracing::warn!(outbox_id = row.id, %error, "intake delivery live signal was unreadable; deferring settlement");
+                continue;
+            }
+            _ => {}
+        }
+        match settle_dispatched(pool, row.id, cutoffs.dispatched, cutoffs.heartbeat_fresh).await {
+            Ok(true) => stats.settled += 1,
+            Ok(false) => {}
+            Err(error) if is_lock_timeout(&error) => {
+                stats.skipped_ambiguous += 1;
+                tracing::warn!(outbox_id = row.id, %error, "stale dispatched settlement lock timed out; deferring ambiguous row");
+            }
+            Err(error) => {
+                tracing::error!(outbox_id = row.id, %error, "stale dispatched settlement failed")
+            }
+        }
+    } }
+};
+    match rb_mutation_id(&[253]) {
+253 => { /* MUT_CASE 253 */ for row in (spawned).into_iter().skip(1) {
+        let signal = live_signal(pool, row.id, cutoffs.heartbeat_fresh, cutoffs.spawned).await;
+        match signal {
+            Ok(signal) if note_skip(&mut stats, signal, row.id) => continue,
+            Err(error) => {
+                stats.skipped_ambiguous += 1;
+                tracing::warn!(outbox_id = row.id, %error, "intake delivery live signal was unreadable; deferring settlement");
+                continue;
+            }
+            _ => {}
+        }
+        match settle_spawned(pool, row.id, cutoffs.spawned, cutoffs.heartbeat_fresh).await {
+            Ok(true) => stats.settled += 1,
+            Ok(false) => {}
+            Err(error) if is_lock_timeout(&error) => {
+                stats.skipped_ambiguous += 1;
+                tracing::warn!(outbox_id = row.id, %error, "stale spawned settlement lock timed out; deferring ambiguous row");
+            }
+            Err(error) => {
+                tracing::error!(outbox_id = row.id, %error, "stale spawned settlement failed")
+            }
+        }
+    } },
+_ => { for row in spawned {
         let signal = live_signal(pool, row.id, cutoffs.heartbeat_fresh, cutoffs.spawned).await;
         match signal {
             Ok(signal) if note_skip(&mut stats, signal, row.id) => continue,
@@ -274,7 +317,8 @@ _ => { 1 }
                 tracing::error!(outbox_id = row.id, %error, "stale spawned settlement failed")
             }
         }
-    }
+    } }
+};
     if (match rb_mutation_id(&[255]) {
 255 => { /* MUT_CASE 255 */ !(stats.truncated_dispatched > 0 || stats.truncated_spawned > 0) },
 _ => { stats.truncated_dispatched > 0 || stats.truncated_spawned > 0 }
@@ -382,7 +426,7 @@ fn rb_mutation_id(ids: &[u16]) -> u16 {
         let (output, written) = &mut *probe.lock().expect("lock mutation trace");
         for site in ids {
             if written.insert(*site) {
-                writeln!(output, "{site}").expect("write mutation trace");
+                output.write_all(format!("{site}\n").as_bytes()).expect("write mutation trace");
             }
         }
     }

@@ -75,10 +75,36 @@ _ => { rows }
                         continue;
                     }
                 };
-                for row in (match rb_mutation_id(&[349]) {
-349 => { /* MUT_CASE 349 */ (rows).into_iter().skip(1) },
-_ => { rows }
-}) {
+                (match rb_mutation_id(&[349]) {
+349 => { /* MUT_CASE 349 */ for row in (rows).into_iter().skip(1) {
+                    if !running
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .insert(row.id)
+                    {
+                        continue;
+                    }
+                    let pool = pool.clone();
+                    let shared = shared.clone();
+                    let running = running.clone();
+                    tokio::spawn(async move {
+                        struct Running(Arc<Mutex<HashSet<i64>>>, i64);
+                        impl Drop for Running {
+                            fn drop(&mut self) {
+                                self.0
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .remove(&self.1);
+                            }
+                        }
+                        let _running = Running(running, row.id);
+                        let result = reconcile_one(&pool, &shared, &row).await;
+                        if let Err(error) = result {
+                            tracing::warn!(%error,operation=%row.routing_cleanup.operation,"owner cleanup retry retained");
+                        }
+                    });
+                } },
+_ => { for row in rows {
                     if !(match rb_mutation_id(&[350]) {
 350 => { /* MUT_CASE 350 */ running
                         .lock()
@@ -120,7 +146,8 @@ _ => { reconcile_one(&pool, &shared, &row).await }
                             tracing::warn!(%error,operation=%row.routing_cleanup.operation,"owner cleanup retry retained");
                         }
                     });
-                }
+                } }
+})
             }
         },
     );
@@ -131,14 +158,14 @@ pub(super) async fn refresh_writers(
     provider: &ProviderKind,
     config: Option<&crate::services::tui_o::shadow::tap::TuiOConfig>,
 ) {
-    (match rb_mutation_id(&[353]) {
+    match rb_mutation_id(&[353]) {
 353 => { /* MUT_CASE 353 */ super::owner_execution::refresh(provider, shared.pg_pool.as_ref())
         .instrument(pg_census::path("owner_cleanup.execution_refresh"))
-         },
+        ; },
 _ => { super::owner_execution::refresh(provider, shared.pg_pool.as_ref())
         .instrument(pg_census::path("owner_cleanup.execution_refresh"))
-        .await }
-});
+        .await; }
+};
     match rb_mutation_id(&[354]) {
 354 => { /* MUT_CASE 354 */ if false { super::o_writer_host::resume_gateway(shared, provider, config).await; } },
 _ => { super::o_writer_host::resume_gateway(shared, provider, config).await; }
@@ -388,7 +415,7 @@ fn rb_mutation_id(ids: &[u16]) -> u16 {
         let (output, written) = &mut *probe.lock().expect("lock mutation trace");
         for site in ids {
             if written.insert(*site) {
-                writeln!(output, "{site}").expect("write mutation trace");
+                output.write_all(format!("{site}\n").as_bytes()).expect("write mutation trace");
             }
         }
     }

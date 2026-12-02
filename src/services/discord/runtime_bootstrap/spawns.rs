@@ -71,13 +71,14 @@ pub(super) fn run_bot_spawn_reachability_observation(
 602 => { /* MUT_CASE 602 */ shared
                 .tmux_watchers
                 .iter().skip(1)
-                .map(|entry| entry.key().clone()) },
+                .map(|entry| entry.key().clone())
+                .collect() },
 _ => { shared
                 .tmux_watchers
                 .iter()
-                .map(|entry| entry.key().clone()) }
-})
-                .collect();
+                .map(|entry| entry.key().clone())
+                .collect() }
+});
             let provider_for_tick = provider.clone();
             let shared_for_tick = shared.clone();
 
@@ -373,13 +374,14 @@ _ => { marker.exists() }
 609 => { /* MUT_CASE 609 */ shared_for_deferred
                         .last_message_ids
                         .iter().skip(1)
-                        .map(|entry| (entry.key().get(), *entry.value())) },
+                        .map(|entry| (entry.key().get(), *entry.value()))
+                        .collect() },
 _ => { shared_for_deferred
                         .last_message_ids
                         .iter()
-                        .map(|entry| (entry.key().get(), *entry.value())) }
-})
-                        .collect();
+                        .map(|entry| (entry.key().get(), *entry.value()))
+                        .collect() }
+});
                     if !ids.is_empty() {
                         runtime_store::save_all_last_message_ids(
                             provider_for_deferred.as_str(),
@@ -493,16 +495,22 @@ _ => { 30 }
                 let mut merged = scan_skills(&provider_for_skills, None);
                 let mut seen: std::collections::HashSet<String> =
                     merged.iter().map(|(n, _)| n.clone()).collect();
-                for path in (match rb_mutation_id(&[611]) {
-611 => { /* MUT_CASE 611 */ (&project_paths).into_iter().skip(1) },
-_ => { &project_paths }
-}) {
+                match rb_mutation_id(&[611]) {
+611 => { /* MUT_CASE 611 */ for path in (&project_paths).into_iter().skip(1) {
                     for skill in scan_skills(&provider_for_skills, Some(path)) {
                         if seen.insert(skill.0.clone()) {
                             merged.push(skill);
                         }
                     }
-                }
+                } },
+_ => { for path in &project_paths {
+                    for skill in scan_skills(&provider_for_skills, Some(path)) {
+                        if seen.insert(skill.0.clone()) {
+                            merged.push(skill);
+                        }
+                    }
+                } }
+};
                 merged.sort_by(|a, b| a.0.cmp(&b.0));
                 let count = merged.len();
                 *shared_for_skills.skills_cache.write().await = merged;
@@ -701,7 +709,7 @@ fn rb_mutation_id(ids: &[u16]) -> u16 {
         let (output, written) = &mut *probe.lock().expect("lock mutation trace");
         for site in ids {
             if written.insert(*site) {
-                writeln!(output, "{site}").expect("write mutation trace");
+                output.write_all(format!("{site}\n").as_bytes()).expect("write mutation trace");
             }
         }
     }

@@ -71,12 +71,13 @@ _ => { result.persistence_error.is_none() || already_held }
     let rows: Vec<_> = (match rb_mutation_id(&[442]) {
 442 => { /* MUT_CASE 442 */ rows
         .into_iter().skip(1)
-        .map(|((_, owner), card)| (owner, card)) },
+        .map(|((_, owner), card)| (owner, card))
+        .collect() },
 _ => { rows
         .into_iter()
-        .map(|((_, owner), card)| (owner, card)) }
-})
-        .collect();
+        .map(|((_, owner), card)| (owner, card))
+        .collect() }
+});
     let install = super::super::queued_placeholders::install_channel_rows_locked;
     let installed = install(shared, channel, rows, false).await;
     drop(guard);
@@ -126,10 +127,8 @@ pub(super) fn spawn_retries(
     provider: &ProviderKind,
     held: Vec<HeldRestore>,
 ) {
-    for mut restore in (match rb_mutation_id(&[445]) {
-445 => { /* MUT_CASE 445 */ (held).into_iter().skip(1) },
-_ => { held }
-}) {
+    (match rb_mutation_id(&[445]) {
+445 => { /* MUT_CASE 445 */ for mut restore in (held).into_iter().skip(1) {
         let (shared, provider) = (Arc::clone(shared), provider.clone());
         let deleter = super::super::queued_placeholders::SerenityStalePlaceholderDeleter {
             http: Arc::clone(http),
@@ -137,10 +136,58 @@ _ => { held }
         #[cfg(unix)]
         let http = Arc::clone(http);
         tokio::spawn(async move {
-            for attempt in (match rb_mutation_id(&[446]) {
-446 => { /* MUT_CASE 446 */ (0..).into_iter().skip(1) },
-_ => { 0.. }
-}) {
+            for attempt in 0.. {
+                tokio::time::sleep(backoff(attempt)).await;
+                let report = settle_once(&shared, &provider, &deleter, &mut restore).await;
+                // Boot skipped this channel's consents; replay them once its merges have landed.
+                #[cfg(unix)]
+                if restore.queue.is_none() && restore.marker.is_none() {
+                    let replay =
+                        crate::services::discord::router::herdr_consent::startup::restore_only;
+                    if let Err(error) =
+                        replay(&http, &shared, &provider, restore.channel.get()).await
+                    {
+                        tracing::warn!(%error, "held channel consent replay kept inputs held");
+                    }
+                }
+                if report.settled {
+                    break;
+                }
+                let channel_id = restore.channel.get();
+                tracing::warn!(channel_id, attempt, reason = ?restore.reason, "held restore unsettled");
+            }
+        });
+    } },
+_ => { for mut restore in held {
+        let (shared, provider) = (Arc::clone(shared), provider.clone());
+        let deleter = super::super::queued_placeholders::SerenityStalePlaceholderDeleter {
+            http: Arc::clone(http),
+        };
+        #[cfg(unix)]
+        let http = Arc::clone(http);
+        tokio::spawn(async move {
+            (match rb_mutation_id(&[446]) {
+446 => { /* MUT_CASE 446 */ for attempt in (0..).into_iter().skip(1) {
+                tokio::time::sleep(backoff(attempt)).await;
+                let report = settle_once(&shared, &provider, &deleter, &mut restore).await;
+                // Boot skipped this channel's consents; replay them once its merges have landed.
+                #[cfg(unix)]
+                if restore.queue.is_none() && restore.marker.is_none() {
+                    let replay =
+                        crate::services::discord::router::herdr_consent::startup::restore_only;
+                    if let Err(error) =
+                        replay(&http, &shared, &provider, restore.channel.get()).await
+                    {
+                        tracing::warn!(%error, "held channel consent replay kept inputs held");
+                    }
+                }
+                if report.settled {
+                    break;
+                }
+                let channel_id = restore.channel.get();
+                tracing::warn!(channel_id, attempt, reason = ?restore.reason, "held restore unsettled");
+            } },
+_ => { for attempt in 0.. {
                 match rb_mutation_id(&[447]) {
 447 => { /* MUT_CASE 447 */ if false { tokio::time::sleep(backoff(attempt)).await; } },
 _ => { tokio::time::sleep(backoff(attempt)).await; }
@@ -168,9 +215,11 @@ _ => { report.settled }
                 }
                 let channel_id = restore.channel.get();
                 tracing::warn!(channel_id, attempt, reason = ?restore.reason, "held restore unsettled");
-            }
+            } }
+})
         });
-    }
+    } }
+})
 }
 
 /// What one settle attempt did.
@@ -223,10 +272,21 @@ _ => { merge.await.persistence_error.is_some() }
     };
     let map = &shared.queued.queued_placeholders;
     let mut undecided = Vec::new();
-    for (owner, card) in (match rb_mutation_id(&[452]) {
-452 => { /* MUT_CASE 452 */ (std::mem::take(&mut restore.rows)).into_iter().skip(1) },
-_ => { std::mem::take(&mut restore.rows) }
-}) {
+    match rb_mutation_id(&[452]) {
+452 => { /* MUT_CASE 452 */ for (owner, card) in (std::mem::take(&mut restore.rows)).into_iter().skip(1) {
+        if map.get(&(channel, owner)).map(|entry| *entry) != Some(card)
+            || probe.live.contains(&owner)
+        {
+            continue;
+        }
+        if probe.undecided.contains(&owner) {
+            undecided.push((owner, card));
+            continue;
+        }
+        shared.remove_queued_placeholder_locked(channel, owner);
+        report.stale.push((channel, owner, card));
+    } },
+_ => { for (owner, card) in std::mem::take(&mut restore.rows) {
         if (match rb_mutation_id(&[453]) {
 453 => { /* MUT_CASE 453 */ !(map.get(&(channel, owner)).map(|entry| *entry) != Some(card)) },
 _ => { map.get(&(channel, owner)).map(|entry| *entry) != Some(card) }
@@ -256,7 +316,8 @@ _ => { shared.remove_queued_placeholder_locked(channel, owner); }
 458 => { /* MUT_CASE 458 */ if false { report.stale.push((channel, owner, card)); } },
 _ => { report.stale.push((channel, owner, card)); }
 };
-    }
+    } }
+};
     restore.rows = undecided;
     drop(guard);
     let delete = super::super::queued_placeholders::delete_stale_queued_placeholder_cards_with;
@@ -316,7 +377,7 @@ fn rb_mutation_id(ids: &[u16]) -> u16 {
         let (output, written) = &mut *probe.lock().expect("lock mutation trace");
         for site in ids {
             if written.insert(*site) {
-                writeln!(output, "{site}").expect("write mutation trace");
+                output.write_all(format!("{site}\n").as_bytes()).expect("write mutation trace");
             }
         }
     }

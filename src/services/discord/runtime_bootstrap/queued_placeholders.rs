@@ -236,10 +236,18 @@ pub(in crate::services::discord) async fn observe_live_queue_message_ids(
         .mailboxes
         .try_snapshot_all_observed(std::iter::empty())
         .await;
-    for (channel_id, snapshot) in (match rb_mutation_id(&[390]) {
-390 => { /* MUT_CASE 390 */ (snapshots).into_iter().skip(1) },
-_ => { snapshots }
-}) {
+    match rb_mutation_id(&[390]) {
+390 => { /* MUT_CASE 390 */ for (channel_id, snapshot) in (snapshots).into_iter().skip(1) {
+        let Ok(snapshot) = snapshot else {
+            observation.unmeasured.insert(channel_id);
+            continue;
+        };
+        let ids = queued_message_ids(&snapshot);
+        if !ids.is_empty() {
+            observation.ids.insert(channel_id, ids);
+        }
+    } },
+_ => { for (channel_id, snapshot) in snapshots {
         let Ok(snapshot) = snapshot else {
             match rb_mutation_id(&[391]) {
 391 => { /* MUT_CASE 391 */ if false { observation.unmeasured.insert(channel_id); } },
@@ -257,7 +265,8 @@ _ => { ids.is_empty() }
 _ => { observation.ids.insert(channel_id, ids); }
 };
         }
-    }
+    } }
+};
     observation
 }
 
@@ -285,31 +294,40 @@ pub(in crate::services::discord) async fn install_restored_queued_placeholders(
     channels_with_stale: &std::collections::HashSet<ChannelId>,
 ) -> Vec<(ChannelId, MessageId, MessageId)> {
     let mut by_channel = std::collections::HashMap::<_, Vec<_>>::new();
-    for ((channel, owner), card) in (match rb_mutation_id(&[394]) {
-394 => { /* MUT_CASE 394 */ (live).into_iter().skip(1) },
-_ => { live }
-}) {
+    match rb_mutation_id(&[394]) {
+394 => { /* MUT_CASE 394 */ for ((channel, owner), card) in (live).into_iter().skip(1) {
+        by_channel.entry(channel).or_default().push((owner, card));
+    } },
+_ => { for ((channel, owner), card) in live {
         match rb_mutation_id(&[395]) {
 395 => { /* MUT_CASE 395 */ if false { by_channel.entry(channel).or_default().push((owner, card)); } },
 _ => { by_channel.entry(channel).or_default().push((owner, card)); }
 };
-    }
-    for channel in (match rb_mutation_id(&[396]) {
-396 => { /* MUT_CASE 396 */ (channels_with_stale).into_iter().skip(1) },
-_ => { channels_with_stale }
-}) {
+    } }
+};
+    match rb_mutation_id(&[396]) {
+396 => { /* MUT_CASE 396 */ for channel in (channels_with_stale).into_iter().skip(1) {
         by_channel.entry(*channel).or_default();
-    }
+    } },
+_ => { for channel in channels_with_stale {
+        by_channel.entry(*channel).or_default();
+    } }
+};
     let mut uninstalled = Vec::new();
-    for (channel, rows) in (match rb_mutation_id(&[397]) {
-397 => { /* MUT_CASE 397 */ (by_channel).into_iter().skip(1) },
-_ => { by_channel }
-}) {
+    match rb_mutation_id(&[397]) {
+397 => { /* MUT_CASE 397 */ for (channel, rows) in (by_channel).into_iter().skip(1) {
         let lock = shared.queued_placeholders_persist_lock(channel);
         let _guard = lock.lock_owned().await;
         let (_, refused) = install_channel_rows_locked(shared, channel, rows, true).await;
         uninstalled.extend(refused);
-    }
+    } },
+_ => { for (channel, rows) in by_channel {
+        let lock = shared.queued_placeholders_persist_lock(channel);
+        let _guard = lock.lock_owned().await;
+        let (_, refused) = install_channel_rows_locked(shared, channel, rows, true).await;
+        uninstalled.extend(refused);
+    } }
+};
     uninstalled
 }
 
@@ -330,10 +348,37 @@ pub(in crate::services::discord) async fn install_channel_rows_locked(
         false => None,
     };
     let (mut installed, mut uninstalled) = (Vec::new(), Vec::new());
-    for (owner, card) in (match rb_mutation_id(&[398]) {
-398 => { /* MUT_CASE 398 */ (rows).into_iter().skip(1) },
-_ => { rows }
-}) {
+    match rb_mutation_id(&[398]) {
+398 => { /* MUT_CASE 398 */ for (owner, card) in (rows).into_iter().skip(1) {
+        let current = shared
+            .queued
+            .queued_placeholders
+            .get(&(channel, owner))
+            .map(|v| *v);
+        if queued
+            .as_ref()
+            .is_some_and(|ids| !ids.contains(&owner.get()))
+        {
+            uninstalled.push((channel, owner, card));
+        } else if let Some(current) = current {
+            if current != card {
+                uninstalled.push((channel, owner, card));
+            } else {
+                installed.push((owner, card));
+            }
+        } else if shared
+            .queued
+            .queued_placeholders
+            .iter()
+            .any(|entry| entry.key().0 == channel && *entry.value() == card)
+        {
+            uninstalled.push((channel, owner, card));
+        } else {
+            shared.insert_queued_placeholder_locked(channel, owner, card);
+            installed.push((owner, card));
+        }
+    } },
+_ => { for (owner, card) in rows {
         let current = shared
             .queued
             .queued_placeholders
@@ -367,7 +412,8 @@ _ => { current != card }
             shared.insert_queued_placeholder_locked(channel, owner, card);
             installed.push((owner, card));
         }
-    }
+    } }
+};
     // Also prune stale-only/conflict-only snapshots. Save remains best-effort.
     queued_placeholders_store::persist_channel_from_map(
         &shared.queued.queued_placeholders,
@@ -401,7 +447,7 @@ fn rb_mutation_id(ids: &[u16]) -> u16 {
         let (output, written) = &mut *probe.lock().expect("lock mutation trace");
         for site in ids {
             if written.insert(*site) {
-                writeln!(output, "{site}").expect("write mutation trace");
+                output.write_all(format!("{site}\n").as_bytes()).expect("write mutation trace");
             }
         }
     }

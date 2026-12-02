@@ -981,16 +981,17 @@ _ => { install_thread_lookup(shared, provider); }
             snapshot
                 .as_ref()
                 .is_some_and(|snapshot| snapshot.execution(*ch).is_some())
-        }) },
+        })
+        .collect() },
 _ => { crate::services::tui_o::cutover::boot_ownership()
         .into_iter()
         .filter(|(ch, _, _)| {
             snapshot
                 .as_ref()
                 .is_some_and(|snapshot| snapshot.execution(*ch).is_some())
-        }) }
-})
-        .collect();
+        })
+        .collect() }
+});
     let started = host::start_managed(shadow, false, owned, || parts(shared, provider, config));
     drop(host::keep_stoppable(started));
 }
@@ -1084,7 +1085,7 @@ fn rb_mutation_id(ids: &[u16]) -> u16 {
         let (output, written) = &mut *probe.lock().expect("lock mutation trace");
         for site in ids {
             if written.insert(*site) {
-                writeln!(output, "{site}").expect("write mutation trace");
+                output.write_all(format!("{site}\n").as_bytes()).expect("write mutation trace");
             }
         }
     }

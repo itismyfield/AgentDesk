@@ -13,7 +13,8 @@ pub(in crate::services::discord) fn restored_model_overrides(
                 .parse::<u64>()
                 .ok()
                 .map(|id| (ChannelId::new(id), model.clone()))
-        }) },
+        })
+        .collect() },
 _ => { bot_settings
         .channel_model_overrides
         .iter()
@@ -22,9 +23,9 @@ _ => { bot_settings
                 .parse::<u64>()
                 .ok()
                 .map(|id| (ChannelId::new(id), model.clone()))
-        }) }
+        })
+        .collect() }
 })
-        .collect()
 }
 
 /// Puts restored model overrides into the map a turn reads its model from.
@@ -32,15 +33,17 @@ pub(in crate::services::discord) fn restore_model_overrides(
     into: &dashmap::DashMap<ChannelId, String>,
     restored: &[(ChannelId, String)],
 ) {
-    for (channel_id, model) in (match rb_mutation_id(&[522]) {
-522 => { /* MUT_CASE 522 */ (restored).into_iter().skip(1) },
-_ => { restored }
-}) {
+    (match rb_mutation_id(&[522]) {
+522 => { /* MUT_CASE 522 */ for (channel_id, model) in (restored).into_iter().skip(1) {
+        into.insert(*channel_id, model.clone());
+    } },
+_ => { for (channel_id, model) in restored {
         match rb_mutation_id(&[523]) {
 523 => { /* MUT_CASE 523 */ if false { into.insert(*channel_id, model.clone()); } },
 _ => { into.insert(*channel_id, model.clone()); }
 };
-    }
+    } }
+})
 }
 
 pub(super) fn restored_fast_mode_enabled_channels_for_provider(
@@ -56,7 +59,8 @@ pub(super) fn restored_fast_mode_enabled_channels_for_provider(
                 return None;
             }
             channel_id.parse::<u64>().ok().map(ChannelId::new)
-        }) },
+        })
+        .collect() },
 _ => { bot_settings
         .channel_fast_modes
         .iter()
@@ -68,9 +72,9 @@ _ => { *enabled }
                 return None;
             }
             channel_id.parse::<u64>().ok().map(ChannelId::new)
-        }) }
-})
-        .collect();
+        })
+        .collect() }
+});
     match rb_mutation_id(&[526]) {
 526 => { /* MUT_CASE 526 */ if false { channels.sort_unstable_by_key(|channel_id| channel_id.get()); } },
 _ => { channels.sort_unstable_by_key(|channel_id| channel_id.get()); }
@@ -83,13 +87,14 @@ pub(super) fn restored_fast_mode_reset_entries(bot_settings: &DiscordBotSettings
 527 => { /* MUT_CASE 527 */ bot_settings
         .channel_fast_mode_reset_pending
         .iter().skip(1)
-        .cloned() },
+        .cloned()
+        .collect() },
 _ => { bot_settings
         .channel_fast_mode_reset_pending
         .iter()
-        .cloned() }
-})
-        .collect();
+        .cloned()
+        .collect() }
+});
     match rb_mutation_id(&[528]) {
 528 => { /* MUT_CASE 528 */ if false { entries.sort_unstable(); } },
 _ => { entries.sort_unstable(); }
@@ -110,7 +115,8 @@ pub(super) fn restored_fast_mode_reset_channels(
                 .map(|(_, channel_id)| channel_id)
                 .unwrap_or(entry.as_str());
             raw_channel_id.parse::<u64>().ok().map(ChannelId::new)
-        }) },
+        })
+        .collect() },
 _ => { bot_settings
         .channel_fast_mode_reset_pending
         .iter()
@@ -120,9 +126,9 @@ _ => { bot_settings
                 .map(|(_, channel_id)| channel_id)
                 .unwrap_or(entry.as_str());
             raw_channel_id.parse::<u64>().ok().map(ChannelId::new)
-        }) }
-})
-        .collect();
+        })
+        .collect() }
+});
     match rb_mutation_id(&[530]) {
 530 => { /* MUT_CASE 530 */ if false { channels.sort_unstable_by_key(|channel_id| channel_id.get()); } },
 _ => { channels.sort_unstable_by_key(|channel_id| channel_id.get()); }
@@ -146,7 +152,8 @@ pub(super) fn restored_codex_goals_enabled_channels(
                 return None;
             }
             channel_id.parse::<u64>().ok().map(ChannelId::new)
-        }) },
+        })
+        .collect() },
 _ => { bot_settings
         .channel_codex_goals
         .iter()
@@ -158,9 +165,9 @@ _ => { *enabled }
                 return None;
             }
             channel_id.parse::<u64>().ok().map(ChannelId::new)
-        }) }
-})
-        .collect();
+        })
+        .collect() }
+});
     match rb_mutation_id(&[534]) {
 534 => { /* MUT_CASE 534 */ if false { channels.sort_unstable_by_key(|channel_id| channel_id.get()); } },
 _ => { channels.sort_unstable_by_key(|channel_id| channel_id.get()); }
@@ -175,13 +182,14 @@ pub(super) fn restored_codex_goals_reset_channels(
 535 => { /* MUT_CASE 535 */ bot_settings
         .channel_codex_goals_reset_pending
         .iter().skip(1)
-        .filter_map(|channel_id| channel_id.parse::<u64>().ok().map(ChannelId::new)) },
+        .filter_map(|channel_id| channel_id.parse::<u64>().ok().map(ChannelId::new))
+        .collect() },
 _ => { bot_settings
         .channel_codex_goals_reset_pending
         .iter()
-        .filter_map(|channel_id| channel_id.parse::<u64>().ok().map(ChannelId::new)) }
-})
-        .collect();
+        .filter_map(|channel_id| channel_id.parse::<u64>().ok().map(ChannelId::new))
+        .collect() }
+});
     match rb_mutation_id(&[536]) {
 536 => { /* MUT_CASE 536 */ if false { channels.sort_unstable_by_key(|channel_id| channel_id.get()); } },
 _ => { channels.sort_unstable_by_key(|channel_id| channel_id.get()); }
@@ -196,24 +204,28 @@ pub(super) fn bootstrap_session_reset_pending_channels(
 ) -> dashmap::DashSet<ChannelId> {
     let _ = restored_model_overrides;
     let set = dashmap::DashSet::new();
-    for channel_id in (match rb_mutation_id(&[537]) {
-537 => { /* MUT_CASE 537 */ (restored_fast_mode_reset_channels).into_iter().skip(1) },
-_ => { restored_fast_mode_reset_channels }
-}) {
+    match rb_mutation_id(&[537]) {
+537 => { /* MUT_CASE 537 */ for channel_id in (restored_fast_mode_reset_channels).into_iter().skip(1) {
+        set.insert(*channel_id);
+    } },
+_ => { for channel_id in restored_fast_mode_reset_channels {
         match rb_mutation_id(&[538]) {
 538 => { /* MUT_CASE 538 */ if false { set.insert(*channel_id); } },
 _ => { set.insert(*channel_id); }
 };
-    }
-    for channel_id in (match rb_mutation_id(&[539]) {
-539 => { /* MUT_CASE 539 */ (restored_codex_goals_reset_channels).into_iter().skip(1) },
-_ => { restored_codex_goals_reset_channels }
-}) {
+    } }
+};
+    match rb_mutation_id(&[539]) {
+539 => { /* MUT_CASE 539 */ for channel_id in (restored_codex_goals_reset_channels).into_iter().skip(1) {
+        set.insert(*channel_id);
+    } },
+_ => { for channel_id in restored_codex_goals_reset_channels {
         match rb_mutation_id(&[540]) {
 540 => { /* MUT_CASE 540 */ if false { set.insert(*channel_id); } },
 _ => { set.insert(*channel_id); }
 };
-    }
+    } }
+};
     set
 }
 
@@ -234,7 +246,7 @@ fn rb_mutation_id(ids: &[u16]) -> u16 {
         let (output, written) = &mut *probe.lock().expect("lock mutation trace");
         for site in ids {
             if written.insert(*site) {
-                writeln!(output, "{site}").expect("write mutation trace");
+                output.write_all(format!("{site}\n").as_bytes()).expect("write mutation trace");
             }
         }
     }

@@ -35,18 +35,12 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
 _ => { s.agent.is_some() }
 })
         };
-        if (match rb_mutation_id(&[482]) {
-482 => { /* MUT_CASE 482 */ !(is_utility_bot) },
-_ => { is_utility_bot }
-}) {
-            match rb_mutation_id(&[483]) {
-483 => { /* MUT_CASE 483 */ if false { mark_reconcile_complete(&shared_for_tmux2); } },
-_ => { mark_reconcile_complete(&shared_for_tmux2); }
-};
+        match rb_mutation_id(&[486]) {
+486 => { /* MUT_CASE 486 */ if is_utility_bot {
+            mark_reconcile_complete(&shared_for_tmux2);
             let ts = chrono::Local::now().format("%H:%M:%S");
             tracing::info!("  [{ts}] ✓ Utility bot reconcile — skipped recovery");
-        } else { match rb_mutation_id(&[486]) {
-486 => { /* MUT_CASE 486 */ 
+        } else {
             // #429: Recover restart-gap messages first so new user input gets queued
             // within seconds of bot ready instead of waiting behind slower
             // Discord API-heavy inflight/thread-map recovery passes.
@@ -139,8 +133,18 @@ _ => { mark_reconcile_complete(&shared_for_tmux2); }
                 provider = %provider_for_restore.as_str(),
                 "  [{ts}] ✓ Reconcile complete — intake open"
             );
-         },
-_ => { 
+        } },
+_ => { if (match rb_mutation_id(&[482]) {
+482 => { /* MUT_CASE 482 */ !(is_utility_bot) },
+_ => { is_utility_bot }
+}) {
+            match rb_mutation_id(&[483]) {
+483 => { /* MUT_CASE 483 */ if false { mark_reconcile_complete(&shared_for_tmux2); } },
+_ => { mark_reconcile_complete(&shared_for_tmux2); }
+};
+            let ts = chrono::Local::now().format("%H:%M:%S");
+            tracing::info!("  [{ts}] ✓ Utility bot reconcile — skipped recovery");
+        } else {
             // #429: Recover restart-gap messages first so new user input gets queued
             // within seconds of bot ready instead of waiting behind slower
             // Discord API-heavy inflight/thread-map recovery passes.
@@ -175,19 +179,21 @@ _ => { gc_stale_fixed_working_sessions(&shared_for_tmux2).await; }
                     .restart
                     .recovering_channels
                     .iter().skip(1)
-                    .map(|entry| entry.key().get()) },
+                    .map(|entry| entry.key().get())
+                    .collect() },
 488 => { /* MUT_CASE 488 */ shared_for_tmux2
                     .restart
                     .recovering_channels
                     .iter()
-                    .take(0).map(|entry| entry.key().get()) },
+                    .take(0).map(|entry| entry.key().get())
+                    .collect() },
 _ => { shared_for_tmux2
                     .restart
                     .recovering_channels
                     .iter()
-                    .map(|entry| entry.key().get()) }
-})
-                    .collect();
+                    .map(|entry| entry.key().get())
+                    .collect() }
+});
                 super::tmux::store_recovery_handled_channels(&shared_for_tmux2, &recovery_channels)
                     .await;
 
@@ -195,18 +201,18 @@ _ => { shared_for_tmux2
 489 => { /* MUT_CASE 489 */ if false { restore_tmux_watchers(&http_for_tmux, &shared_for_tmux2).await; } },
 _ => { restore_tmux_watchers(&http_for_tmux, &shared_for_tmux2).await; }
 };
-                (match rb_mutation_id(&[490]) {
+                match rb_mutation_id(&[490]) {
 490 => { /* MUT_CASE 490 */ super::turn_bridge::followup_requeue::rewatch_legacy_draft_holds(
                     &shared_for_tmux2,
                     &provider_for_restore,
                 )
-                 },
+                ; },
 _ => { super::turn_bridge::followup_requeue::rewatch_legacy_draft_holds(
                     &shared_for_tmux2,
                     &provider_for_restore,
                 )
-                .await }
-});
+                .await; }
+};
                 match rb_mutation_id(&[491]) {
 491 => { /* MUT_CASE 491 */ if false { cleanup_orphan_tmux_sessions(&shared_for_tmux2).await; } },
 _ => { cleanup_orphan_tmux_sessions(&shared_for_tmux2).await; }
@@ -249,32 +255,32 @@ _ => { recover_orphan_pending_dispatches(&shared_for_restart_reports).await; }
             // owning mapping was just removed, so no future
             // dispatch / queue-exit event can reach them).
             // #5035 (A8): the helper re-decides each card through the gate.
-            (match rb_mutation_id(&[494]) {
+            match rb_mutation_id(&[494]) {
 494 => { /* MUT_CASE 494 */ delete_stale_queued_placeholder_cards(
                 &http_for_tmux,
                 &shared_for_tmux2,
                 &stale_cards_to_delete,
             )
-             },
+            ; },
 _ => { delete_stale_queued_placeholder_cards(
                 &http_for_tmux,
                 &shared_for_tmux2,
                 &stale_cards_to_delete,
             )
-            .await }
-});
+            .await; }
+};
 
             // #122: Reconcile phase complete — open intake
-            (match rb_mutation_id(&[495]) {
+            match rb_mutation_id(&[495]) {
 495 => { /* MUT_CASE 495 */ crate::services::discord::runtime_bootstrap::complete_active_reconcile(
                 &shared_for_restart_reports,
             )
-             },
+            ; },
 _ => { crate::services::discord::runtime_bootstrap::complete_active_reconcile(
                 &shared_for_restart_reports,
             )
-            .await }
-});
+            .await; }
+};
             let ts = chrono::Local::now().format("%H:%M:%S");
             // #5462 S5 §7.2-4: every provider bot prints this line, so untagged
             // it cannot say WHICH intake opened — and the reconcile-window
@@ -284,8 +290,8 @@ _ => { crate::services::discord::runtime_bootstrap::complete_active_reconcile(
                 provider = %provider_for_restore.as_str(),
                 "  [{ts}] ✓ Reconcile complete — intake open"
             );
-         }
-} } // end of !is_utility_bot recovery block
+        } }
+}; // end of !is_utility_bot recovery block
 
         // Kick off again to drain messages queued during reconcile window
         kickoff_idle_queues(
@@ -321,7 +327,7 @@ _ => { STARTUP_THREAD_MAP_VALIDATION_STARTED
         }
 
         // §7.2-4: the one arrival that IS a provider reconcile completing.
-        (match rb_mutation_id(&[498]) {
+        match rb_mutation_id(&[498]) {
 498 => { /* MUT_CASE 498 */ run_startup_diagnostic_after_reconcile_barrier_for_provider(
             &provider_for_restore,
             startup_reconcile_remaining_for_restore,
@@ -329,7 +335,7 @@ _ => { STARTUP_THREAD_MAP_VALIDATION_STARTED
             health_registry_for_startup_doctor,
             api_port,
         )
-         },
+        ; },
 _ => { run_startup_diagnostic_after_reconcile_barrier_for_provider(
             &provider_for_restore,
             startup_reconcile_remaining_for_restore,
@@ -337,27 +343,27 @@ _ => { run_startup_diagnostic_after_reconcile_barrier_for_provider(
             health_registry_for_startup_doctor,
             api_port,
         )
-        .await }
-});
+        .await; }
+};
 
         // NOW flush restart reports (recovery is done, safe to delete them)
-        (match rb_mutation_id(&[499]) {
+        match rb_mutation_id(&[499]) {
 499 => { /* MUT_CASE 499 */ flush_restart_reports(
             &http_for_restart_reports,
             &shared_for_restart_reports,
             &provider_for_restore,
         )
-         },
+        ; },
 _ => { flush_restart_reports(
             &http_for_restart_reports,
             &shared_for_restart_reports,
             &provider_for_restore,
         )
-        .await }
-});
+        .await; }
+};
         // Continue flushing in a loop for any reports created later
-        loop { match rb_mutation_id(&[500]) {
-500 => { /* MUT_CASE 500 */ 
+        match rb_mutation_id(&[500]) {
+500 => { /* MUT_CASE 500 */ loop {
             tokio::time::sleep(RESTART_REPORT_FLUSH_INTERVAL).await;
             flush_restart_reports(
                 &http_for_restart_reports,
@@ -365,8 +371,8 @@ _ => { flush_restart_reports(
                 &provider_for_restore,
             )
             .await; break;
-         },
-_ => { 
+        } },
+_ => { loop {
             tokio::time::sleep(RESTART_REPORT_FLUSH_INTERVAL).await;
             flush_restart_reports(
                 &http_for_restart_reports,
@@ -374,8 +380,8 @@ _ => {
                 &provider_for_restore,
             )
             .await;
-         }
-} }
+        } }
+};
     });
 }
 
@@ -396,7 +402,7 @@ fn rb_mutation_id(ids: &[u16]) -> u16 {
         let (output, written) = &mut *probe.lock().expect("lock mutation trace");
         for site in ids {
             if written.insert(*site) {
-                writeln!(output, "{site}").expect("write mutation trace");
+                output.write_all(format!("{site}\n").as_bytes()).expect("write mutation trace");
             }
         }
     }

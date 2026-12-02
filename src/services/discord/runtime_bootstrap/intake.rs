@@ -69,7 +69,7 @@ _ => { "{}:{}:{}" }
 }),
                     resolved_target_id, intake_worker_provider, intake_worker_shared.token_hash
                 );
-                (match rb_mutation_id(&[214]) {
+                match rb_mutation_id(&[214]) {
 214 => { /* MUT_CASE 214 */ crate::services::cluster::intake_worker::run_intake_worker_loop(
                     pool_for_intake_worker,
                     intake_worker_shared,
@@ -79,7 +79,7 @@ _ => { "{}:{}:{}" }
                     crate::services::cluster::intake_worker::IntakeWorkerConfig::default(),
                     INTAKE_TURN_PORT,
                 )
-                 },
+                ; },
 _ => { crate::services::cluster::intake_worker::run_intake_worker_loop(
                     pool_for_intake_worker,
                     intake_worker_shared,
@@ -110,8 +110,8 @@ _ => { resolved_claim_owner }
 _ => { INTAKE_TURN_PORT }
 }),
                 )
-                .await }
-});
+                .await; }
+};
             });
         } else {
             tracing::info!(
@@ -185,7 +185,7 @@ fn rb_mutation_id(ids: &[u16]) -> u16 {
         let (output, written) = &mut *probe.lock().expect("lock mutation trace");
         for site in ids {
             if written.insert(*site) {
-                writeln!(output, "{site}").expect("write mutation trace");
+                output.write_all(format!("{site}\n").as_bytes()).expect("write mutation trace");
             }
         }
     }
