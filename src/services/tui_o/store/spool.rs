@@ -16,7 +16,10 @@ use super::{
 };
 use crate::domain::file_sync::fsync_parent_dir;
 use crate::services::tui_o::shadow::capture::{FileMatch, file_identity, file_match};
-use crate::services::tui_o::shadow::{CaptureBatch, CapturedRecord, IDENTITY_VERSION, SourceId};
+use crate::services::tui_o::shadow::{
+    CaptureBatch, CapturedRecord, IDENTITY_VERSION, SourceId, THINKING_LABEL_VERSION,
+};
+use tokio::time::Instant;
 
 /// A segment takes no more appends past this size; GC removes whole segments.
 pub const SEGMENT_MAX_BYTES: u64 = 64 << 20;
@@ -166,6 +169,62 @@ fn listed(dir: &Path, suffix: &str) -> io::Result<Vec<(String, PathBuf)>> {
         }
     }
     Ok(names)
+}
+
+/// Segment versions only increase. The oldest retained segment intersecting the turn decides.
+pub(super) fn turn_version(
+    dir: &Path,
+    cursor: &Cursor,
+    (start, end): (u64, u64),
+    deadline: Instant,
+) -> Option<u32> {
+    let end = end.min(cursor.captured_through);
+    if start >= end {
+        return Some(IDENTITY_VERSION);
+    }
+    let prefix = format!("{}-", source_key(&cursor.source));
+    let mut segments = Vec::<(u64, PathBuf)>::new();
+    for entry in fs::read_dir(dir.join(SPOOL_DIR)).ok()? {
+        if Instant::now() >= deadline {
+            return None;
+        }
+        let entry = entry.ok()?;
+        let name = entry.file_name();
+        if let Some(offset) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(&prefix)?.strip_suffix(".seg"))
+        {
+            let offset = offset.parse().ok()?;
+            if offset < end {
+                segments.push((offset, entry.path()));
+            }
+        }
+    }
+    segments.sort_unstable_by_key(|(offset, _)| *offset);
+    let first = segments
+        .partition_point(|(offset, _)| *offset <= start)
+        .saturating_sub(1);
+    let Some((offset, path)) = segments.get(first) else {
+        return Some(IDENTITY_VERSION);
+    };
+    let mut header = Vec::new();
+    BufReader::new(File::open(path).ok()?)
+        .take(64 * 1024)
+        .read_until(b'\n', &mut header)
+        .ok()?;
+    let header: SegmentHeader = serde_json::from_slice(&header).ok()?;
+    if header.start_offset != *offset
+        || header.source_id != cursor.source
+        || !READABLE_IDENTITY_VERSIONS.contains(&header.identity_version)
+        || Instant::now() >= deadline
+    {
+        return None;
+    }
+    Some(if header.identity_version < THINKING_LABEL_VERSION {
+        THINKING_LABEL_VERSION - 1
+    } else {
+        IDENTITY_VERSION
+    })
 }
 
 struct SegmentScan {

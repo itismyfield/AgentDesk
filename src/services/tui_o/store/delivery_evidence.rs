@@ -27,7 +27,19 @@ pub fn json<T: DeserializeOwned>(path: &Path, cap: u64) -> Option<T> {
         .flatten()
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn source(root: &Path, channel: u64, path: &Path, file: (u64, u64)) -> Option<spool::Cursor> {
+    source_for_turn(root, channel, path, file, (0, 0), Instant::now()).map(|(cursor, _)| cursor)
+}
+
+pub fn source_for_turn(
+    root: &Path,
+    channel: u64,
+    path: &Path,
+    file: (u64, u64),
+    range: (u64, u64),
+    deadline: Instant,
+) -> Option<(spool::Cursor, u32)> {
     let store = OStore::existing(root)?;
     let dir = store.channel_dir(channel);
     let _publication = super::source_refresh::snapshot(&dir).ok()??;
@@ -52,7 +64,11 @@ pub fn source(root: &Path, channel: u64, path: &Path, file: (u64, u64)) -> Optio
             .join(format!("{}.json", spool::source_key(&source))),
         64 * 1024,
     )?;
-    (cursor.source == source).then_some(cursor)
+    if cursor.source != source {
+        return None;
+    }
+    let version = spool::turn_version(&dir, &cursor, range, deadline)?;
+    Some((cursor, version))
 }
 
 pub fn stamp(root: &Path, channel: u64) -> Option<std::time::SystemTime> {

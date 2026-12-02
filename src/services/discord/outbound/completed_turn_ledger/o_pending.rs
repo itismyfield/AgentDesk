@@ -7,7 +7,7 @@ use super::super::{
 };
 use super::*;
 use crate::services::discord::{SharedData, inflight::InflightTurnState, serenity};
-use crate::services::tui_o::{cutover, shadow::THINKING_LABEL_VERSION, store::delivery_evidence};
+use crate::services::tui_o::{cutover, store::delivery_evidence};
 use std::sync::Arc;
 use tokio::time::Instant;
 
@@ -270,39 +270,30 @@ pub async fn project(shared: &SharedData, provider: &ProviderKind, channel: u64)
         if Instant::now() >= deadline {
             break;
         }
-        let plan = if let Some(plan) = captured.manifest.clone() {
-            Some(plan)
-        } else {
-            build_from_source(provider, channel, &captured, deadline).await
+        let stored = captured.manifest.as_ref();
+        let plan = match stored {
+            Some(plan) if plan.single_layout => Some(plan.clone()),
+            _ => build_from_source(provider, channel, &captured, deadline)
+                .await
+                .filter(|current| {
+                    stored.is_none_or(|old| {
+                        current.source == old.source
+                            && current.range == old.range
+                            && current.input == old.input
+                            && current.body == old.body
+                    })
+                })
+                .or_else(|| {
+                    // A saved v8 layout still covers a turn whose transcript was archived.
+                    stored.filter(|old| old.version == 8).cloned()
+                }),
         };
         let Some(plan) = plan else {
             continue;
         };
-        let mut proof =
+        let proof =
             o_delivery_evidence::episode(&root, shared.pg_pool.as_ref(), &port, &plan, deadline)
                 .await;
-        // An old manifest can be saved before the writer spools the record under new rules.
-        if proof.is_none()
-            && matches!(plan.version, 8 | THINKING_LABEL_VERSION)
-            && let Some(current) = build_from_source(provider, channel, &captured, deadline)
-                .await
-                .filter(|current| {
-                    !current.previous_thinking_pieces.is_empty()
-                        && current.source == plan.source
-                        && current.range == plan.range
-                        && current.input == plan.input
-                        && current.body == plan.body
-                })
-        {
-            proof = o_delivery_evidence::episode(
-                &root,
-                shared.pg_pool.as_ref(),
-                &port,
-                &current,
-                deadline,
-            )
-            .await;
-        }
         let (path, provider) = (path.clone(), provider.clone());
         let publication = tokio::task::spawn_blocking(move || -> Option<()> {
             let _lock = delivery_record::lock_record_path(&path).ok()?;

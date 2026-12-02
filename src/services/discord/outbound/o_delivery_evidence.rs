@@ -4,8 +4,7 @@ use super::{
     o_delivery_manifest::{self as manifest, Manifest},
     o_writer_io::GatewayPort,
 };
-use crate::services::tui_o::shadow::identity::THINKING_LABEL;
-use crate::services::tui_o::shadow::{IDENTITY_VERSION, THINKING_LABEL_VERSION, UnitKey};
+use crate::services::tui_o::shadow::{IDENTITY_VERSION, UnitKey};
 use crate::services::tui_o::{
     repost::{o_piece_delivery::PieceKey, projection::delivery_candidates},
     store::{delivery_evidence, ledger::PieceOutcome},
@@ -150,36 +149,22 @@ async fn verify<P: DiscordPort>(
     }
     let channel = plan.pieces.first()?.key.channel_id;
 
-    let required: Vec<_> = plan
-        .all_pieces()
+    let required = plan
+        .pieces
+        .iter()
         .enumerate()
-        .filter(|(_, piece)| piece.body_end > sent)
-        .map(|(position, piece)| (position, piece.clone()))
-        .collect();
-    if required.is_empty() {
+        .filter(|(_, piece)| piece.body_end > sent);
+    let required_count = required.clone().count();
+    if required_count == 0 {
         return None;
     }
-    let mut layouts_by_unit = HashMap::<_, [Vec<_>; 2]>::new();
-    for (position, piece) in &required {
-        let layout = usize::from(*position >= plan.pieces.len());
-        layouts_by_unit.entry(piece.key.clone()).or_default()[layout].push(*position);
-    }
     let pending: Vec<_> = required
-        .into_iter()
         .filter(|(position, _)| !progress.exact.contains_key(position))
         .collect();
     let shared_reads = progress.shared.as_ref();
     let checks = pending.into_iter().map(|(position, piece)| async move {
         let recorded = local.and_then(|local| local.latest_piece(&piece.key, piece.index));
-        let unlabelled = if plan.version >= THINKING_LABEL_VERSION && piece.thinking_label {
-            piece.payload.strip_prefix(THINKING_LABEL)
-        } else {
-            None
-        };
-        let payload = recorded
-            .map(|(_, record)| record.payload.as_str())
-            .filter(|raw| Some(*raw) == unlabelled)
-            .unwrap_or(&piece.payload);
+        let payload = piece.payload.as_str();
         let proof = async {
             if let Some(local) = &local
                 && let Some((_, record)) = recorded
@@ -236,35 +221,12 @@ async fn verify<P: DiscordPort>(
             if let Some(reads) = &progress.shared {
                 reads.forget(position);
             }
-            if !plan.previous_thinking_pieces.is_empty()
-                && let Some(posted_ms) = covered_through(&layouts_by_unit, &progress.exact)
-            {
-                return Some(posted_ms);
-            }
         }
     }
-    covered_through(&layouts_by_unit, &progress.exact)
-}
-
-fn covered_through(
-    layouts_by_unit: &HashMap<UnitKey, [Vec<usize>; 2]>,
-    exact: &HashMap<usize, u64>,
-) -> Option<u64> {
-    // A unit needs a complete layout. Across units, spool versions can differ.
-    layouts_by_unit
-        .values()
-        .map(|layouts| {
-            layouts
-                .iter()
-                .filter(|pieces| !pieces.is_empty())
-                .filter_map(|pieces| {
-                    pieces.iter().try_fold(0, |latest, position| {
-                        Some(latest.max(*exact.get(position)?))
-                    })
-                })
-                .min()
-        })
-        .try_fold(0, |latest, posted| Some(latest.max(posted?)))
+    if progress.exact.len() != required_count {
+        return None;
+    }
+    progress.exact.values().copied().max()
 }
 
 async fn exact<P: DiscordPort>(
@@ -330,27 +292,11 @@ type LocalSnapshot = (
 
 fn local_keys(plan: &Manifest) -> Vec<(UnitKey, u32)> {
     let mut seen = HashSet::new();
-    let mut keys: Vec<_> = plan
-        .all_pieces()
+    plan.pieces
+        .iter()
         .filter(|piece| seen.insert((&piece.key, piece.index)))
         .map(|piece| (piece.key.clone(), piece.index))
-        .collect();
-    let cap = delivery_evidence::MAX_REQUESTED_KEYS;
-    let mut excess = keys.len().saturating_sub(cap);
-    if excess > 0 {
-        // Prefer complete earlier layouts locally. Shared lookup can still prove every piece.
-        let mut previous = HashMap::<_, u32>::new();
-        for piece in &plan.previous_thinking_pieces {
-            let last = previous.entry(&piece.key).or_default();
-            *last = (*last).max(piece.index);
-        }
-        keys.retain(|(key, index)| {
-            let omit = excess > 0 && previous.get(key).is_some_and(|last| index > last);
-            excess -= usize::from(omit);
-            !omit
-        });
-    }
-    keys
+        .collect()
 }
 
 async fn local_snapshot(
@@ -476,6 +422,7 @@ pub(in crate::services::discord) async fn tail(
         ..Verification::default()
     };
     let mut next_poll = Instant::now();
+    let keys = local_keys(&plan);
     loop {
         if Instant::now() >= deadline {
             return unavailable(
@@ -491,7 +438,7 @@ pub(in crate::services::discord) async fn tail(
         }
         local = tokio::time::timeout_at(
             deadline,
-            local_snapshot(root.clone(), channel, local_keys(&plan), deadline, local),
+            local_snapshot(root.clone(), channel, keys.clone(), deadline, local),
         )
         .await
         .ok()
