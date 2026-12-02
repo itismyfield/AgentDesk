@@ -1,9 +1,7 @@
 use super::*;
-use crate::services::tui_o::shadow::{ShadowProvider, SourceRange, UnitKind};
+use crate::services::tui_o::shadow::{ShadowProvider, UnitKind};
 use crate::services::tui_o::store::ledger::LedgerEntry;
-use crate::services::tui_o::store::ledger::input_notices::{NoticeEntry, NoticeEvidence};
-use crate::services::tui_o::writer::input_notices::NoticeOrigin;
-use sha2::{Digest, Sha256};
+use sha2::Digest;
 
 /// A growing ledger is read only past the last observation, with the answer a full replay gives;
 /// a withdrawn last line, a shorter file, an in-place rewrite and a replaced file read it whole.

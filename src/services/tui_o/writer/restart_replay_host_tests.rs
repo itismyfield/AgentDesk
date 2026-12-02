@@ -1,10 +1,9 @@
 use super::*;
-use crate::services::tui_o::shadow::CaptureBatch;
-use crate::services::tui_o::store::ledger::{LocalRetryMark, PieceDisposition};
-use crate::services::tui_o::writer::rotation::Owe;
-use crate::services::tui_o::writer::rotation::Sources;
-use crate::services::tui_o::writer::{boot, replay};
-use std::io::BufWriter;
+use crate::services::tui_o::shadow::{CaptureBatch, CapturedRecord};
+use crate::services::tui_o::store::ledger::{LedgerEntry, LocalRetryMark};
+use crate::services::tui_o::writer::boot;
+use crate::services::tui_o::writer::pieces::PieceWork;
+use std::io::{BufWriter, Write};
 use std::time::{Duration, Instant};
 
 const SETTLED: usize = 20_000;

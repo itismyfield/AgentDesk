@@ -1,17 +1,10 @@
 use super::*;
-use crate::services::tui_o::shadow::{ShadowProvider, capture::renumber};
 use crate::services::tui_o::store::ledger::LedgerEntry;
-use crate::services::tui_o::store::{InitSource, fault};
-use crate::services::tui_o::writer::actor::Actor;
-use crate::services::tui_o::writer::binding::{BindingCause, BindingRecord, BindingTarget};
 use crate::services::tui_o::writer::deliver::Step;
 use crate::services::tui_o::writer::input_facts::native::Projection;
 use crate::services::tui_o::writer::input_facts::native::tests::{Fixture, close, queue, user};
-use crate::services::tui_o::writer::pieces::{Derived, PieceWork, UnitDeriver};
-use crate::services::tui_o::writer::rotation::Sources;
-use crate::services::tui_o::writer::test_support::{
-    FakeBindings, Harness, bound, startup_log, unit,
-};
+use crate::services::tui_o::writer::pieces::{Derived, PieceWork};
+use crate::services::tui_o::writer::test_support::{Harness, unit};
 use serde_json::{Value, json};
 use sha2::Digest;
 
