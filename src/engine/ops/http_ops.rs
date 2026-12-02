@@ -364,7 +364,6 @@ mod tests {
     use rquickjs::{Context, Runtime};
     use serde_json::{Value, json};
     use std::io::{Read, Write};
-    use std::net::TcpListener;
     use std::time::{Duration, Instant};
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
