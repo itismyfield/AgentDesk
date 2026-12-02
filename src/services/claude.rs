@@ -500,6 +500,55 @@ where
     }
 }
 
+#[cfg(test)]
+mod simple_launch_env_tests {
+    use super::configure_execute_command_simple;
+    use crate::services::claude_command::ClaudeCommandBuilder;
+
+    fn claude_resolution() -> crate::services::platform::BinaryResolution {
+        crate::services::platform::BinaryResolution {
+            requested_binary: "claude".to_string(),
+            resolved_path: Some("claude".to_string()),
+            canonical_path: None,
+            source: Some("test".to_string()),
+            attempts: Vec::new(),
+            failure_kind: None,
+            exec_path: None,
+        }
+    }
+
+    fn simple_command_env() -> std::collections::HashMap<String, Option<String>> {
+        let resolution = claude_resolution();
+        let binary =
+            crate::services::claude_command::ClaudeBinary::from_tmux_wrapper_argv("claude");
+        // Route through the chokepoint exactly as the production simple `-p`
+        // spawn site does, then let `configure_execute_command_simple` add the
+        // site-specific config.
+        let mut builder = ClaudeCommandBuilder::for_simple(&binary, &resolution);
+        configure_execute_command_simple(builder.command_mut(), &[]);
+        builder
+            .into_command()
+            .unwrap()
+            .get_envs()
+            .map(|(key, value)| {
+                (
+                    key.to_string_lossy().into_owned(),
+                    value.map(|value| value.to_string_lossy().into_owned()),
+                )
+            })
+            .collect()
+    }
+
+    /// The legacy/simple `-p` spawn site receives no compact policy inputs, so
+    /// it must clear any absolute window inherited from dcserver or a parent
+    /// Claude process rather than silently reusing it.
+    #[test]
+    fn simple_command_clears_an_inherited_absolute_compact_window() {
+        let envs = simple_command_env();
+        assert_eq!(envs.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW"), Some(&None));
+    }
+}
+
 /// Execute a command using Claude CLI with streaming output
 /// If `system_prompt` is None, uses the default file manager system prompt.
 /// If `system_prompt` is Some(""), no system prompt is appended.
