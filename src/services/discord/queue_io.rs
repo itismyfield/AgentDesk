@@ -211,7 +211,8 @@ pub async fn mailbox_cancel_all_waiting(
                 .collect();
             let unconfirmed_reservations = originals
                 .iter()
-                .filter_map(|(id, original)| original.is_none().then(|| id.get()))
+                .filter(|(_, original)| original.is_none())
+                .map(|(id, _)| id.get())
                 .collect();
             let events = (originals.into_iter())
                 .filter_map(|(_, original)| original)
