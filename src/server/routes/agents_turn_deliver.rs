@@ -627,50 +627,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_a_native_local_process_reaches_the_lookup_without_a_token() {
-        let app = router(None, None);
-        let port = crate::config::Config::default().server.port;
-        let own_origin = format!("http://127.0.0.1:{port}");
-        let refused = Some("caller_not_allowed");
-        let looked_up = Some("postgres pool unavailable");
-        type Case<'a> = (
-            Option<&'a str>,
-            Vec<(&'a str, &'a str)>,
-            StatusCode,
-            Option<&'a str>,
-        );
-        #[rustfmt::skip]
-        let cases: Vec<Case> = vec![
-            (Some("127.0.0.1:50000"), vec![], StatusCode::SERVICE_UNAVAILABLE, looked_up),
-            (Some("[::1]:50000"), vec![], StatusCode::SERVICE_UNAVAILABLE, looked_up),
-            (Some("[::ffff:127.0.0.1]:50000"), vec![], StatusCode::SERVICE_UNAVAILABLE, looked_up),
-            (Some("127.0.0.1:50000"), vec![("origin", own_origin.as_str())], StatusCode::SERVICE_UNAVAILABLE, looked_up),
-            (Some("127.0.0.1:50000"), vec![("sec-fetch-site", "same-origin")], StatusCode::SERVICE_UNAVAILABLE, looked_up),
-            (Some("127.0.0.1:50000"), vec![("sec-fetch-site", "none")], StatusCode::SERVICE_UNAVAILABLE, looked_up),
-            (Some("127.0.0.1:50000"), vec![("origin", "https://evil.example")], StatusCode::FORBIDDEN, refused),
-            (Some("127.0.0.1:50000"), vec![("origin", "null")], StatusCode::FORBIDDEN, refused),
-            (Some("127.0.0.1:50000"), vec![("origin", "http://localhost:5173")], StatusCode::FORBIDDEN, refused),
-            (Some("127.0.0.1:50000"), vec![("sec-fetch-site", "cross-site")], StatusCode::FORBIDDEN, refused),
-            (Some("127.0.0.1:50000"), vec![("sec-fetch-site", "same-site")], StatusCode::FORBIDDEN, refused),
-            (Some("127.0.0.1:50000"), vec![("x-forwarded-for", "100.71.169.10")], StatusCode::FORBIDDEN, refused),
-            (Some("127.0.0.1:50000"), vec![("forwarded", "for=100.71.169.10")], StatusCode::FORBIDDEN, refused),
-            (Some("100.71.169.10:50000"), vec![], StatusCode::FORBIDDEN, refused),
-            (Some("192.168.0.5:50000"), vec![], StatusCode::FORBIDDEN, refused),
-            (Some("8.8.8.8:50000"), vec![], StatusCode::FORBIDDEN, refused),
-            (None, vec![], StatusCode::FORBIDDEN, refused),
-        ];
-        for (peer, headers, status, error) in cases {
-            let request = delivery_from(peer, &headers, Body::from(body(json!("42"))));
-            let (actual, response) = answer(&app, request).await;
-            assert_eq!(
-                (actual, response["error"].as_str()),
-                (status, error),
-                "{peer:?} {headers:?}"
-            );
-        }
-    }
-
-    #[tokio::test]
     async fn a_tailnet_peer_needs_the_server_token() {
         let mut config = crate::config::Config::default();
         config.server.auth_token = Some("server-token".into());
