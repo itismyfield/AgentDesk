@@ -813,6 +813,129 @@ mod tests {
     }
 
     #[test]
+    fn legacy_queue_help_directs_users_to_query_without_changing_compatibility_contract() {
+        let Err(error) = Cli::try_parse_from(["agentdesk", "queue", "--help"]) else {
+            panic!("queue --help must render help instead of running the command");
+        };
+        assert_eq!(error.kind(), ErrorKind::DisplayHelp);
+        assert_eq!(error.exit_code(), 0);
+
+        let help = error
+            .to_string()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(help.contains("Deprecated compatibility command."));
+        assert!(help.contains("`agentdesk query queue`"));
+        assert!(help.contains("`agentdesk query`"));
+        assert!(help.contains("legacy text and JSON output shapes"));
+    }
+
+    #[test]
+    fn legacy_flat_discord_send_help_matches_routed_send_contract() {
+        fn help_for(command: &str) -> String {
+            let Err(error) = Cli::try_parse_from(["agentdesk", command, "--help"]) else {
+                panic!("{command} --help must render help instead of running the command");
+            };
+            assert_eq!(error.kind(), ErrorKind::DisplayHelp, "{command}");
+            assert_eq!(error.exit_code(), 0, "{command}");
+            error.to_string()
+        }
+
+        fn assert_legacy_token_contract(help: &str, command: &str) -> String {
+            let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+            for required in [
+                "With `--key`",
+                "one configured bot token",
+                "without `--key`",
+                "configured bot tokens",
+                "sequentially until one succeeds",
+            ] {
+                assert!(
+                    help.contains(required),
+                    "{command} help must disclose {required}: {help}"
+                );
+            }
+            assert!(
+                !help.contains("AGENTDESK_TOKEN"),
+                "{command} must not claim an environment-token fallback it does not implement: {help}"
+            );
+            help
+        }
+
+        let command = Cli::command();
+        let send_target_help = command
+            .find_subcommand("send")
+            .expect("send subcommand")
+            .get_arguments()
+            .find(|argument| argument.get_id().as_str() == "target")
+            .and_then(|argument| argument.get_help())
+            .map(ToString::to_string);
+        assert_eq!(
+            send_target_help.as_deref(),
+            Some(crate::services::discord::outbound::send_target::SEND_TARGET_CONTRACT),
+            "Clap target help must be sourced from the resolver-owned contract"
+        );
+
+        let send = help_for("send");
+        for supported_route in ["channel:<id>", "channel:<name>", "agent:<roleId>"] {
+            assert!(
+                send.contains(supported_route),
+                "routed send help must advertise {supported_route}: {send}"
+            );
+        }
+        assert!(
+            !send.contains("user:<id>"),
+            "unsupported user route: {send}"
+        );
+        assert!(
+            !send.contains("role:<name>"),
+            "unsupported role route: {send}"
+        );
+
+        let channel = help_for("discord-sendmessage");
+        assert!(channel.contains("Deprecated"), "{channel}");
+        let channel_contract = assert_legacy_token_contract(&channel, "discord-sendmessage");
+        assert!(
+            channel_contract.contains("selects one `--bot` runtime")
+                && channel_contract.contains("does not preserve")
+                && channel_contract.contains("sequential fallback"),
+            "routed send must remain explicitly non-equivalent to legacy token fallback: {channel_contract}"
+        );
+        for migration_token in ["agentdesk", "channel:<id>", "--content"] {
+            assert!(
+                channel.contains(migration_token),
+                "channel migration must include {migration_token}: {channel}"
+            );
+        }
+        for required_caveat in ["role-map", "--bot", "--key", "compatibility"] {
+            assert!(
+                channel.contains(required_caveat),
+                "channel migration must disclose {required_caveat}: {channel}"
+            );
+        }
+
+        let dm = help_for("discord-senddm");
+        assert!(dm.contains("Deprecated"), "{dm}");
+        let dm_contract = assert_legacy_token_contract(&dm, "discord-senddm");
+        assert!(
+            dm_contract.contains("selects one configured `--bot` runtime")
+                && dm_contract.contains("does not preserve this token fallback"),
+            "routed send must not be presented as a DM token-fallback replacement: {dm_contract}"
+        );
+        for unsupported_or_gated in ["role-map", "--bot", "--key", "DM", "compatibility"] {
+            assert!(
+                dm.contains(unsupported_or_gated),
+                "DM compatibility help must disclose {unsupported_or_gated}: {dm}"
+            );
+        }
+
+        let file = help_for("discord-sendfile");
+        assert!(file.contains("Deprecated"), "{file}");
+        assert!(file.contains("attachments"), "{file}");
+    }
+
+    #[test]
     fn legacy_launchd_and_provider_value_aliases_still_parse() {
         let legacy = rewrite_legacy_args(vec![
             "agentdesk".to_string(),

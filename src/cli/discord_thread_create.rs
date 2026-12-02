@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 use std::{fs, path::PathBuf};
 
 #[cfg(all(test, unix))]
@@ -826,6 +826,168 @@ mod tests {
         assert_eq!(first["created"], true);
         assert_eq!(second["created"], false);
         assert_eq!(bodies.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    #[ignore = "helper subprocess for the cross-process file-lock test"]
+    fn thread_create_lock_child_process() {
+        let Some(name) = std::env::var_os("ADK_THREAD_LOCK_CHILD_NAME") else {
+            return;
+        };
+        let name = name.to_string_lossy();
+        // Keep the runtime alive until after the guard drops. This mirrors the
+        // one-shot CLI and catches a Windows mutex acquired on a Tokio
+        // blocking worker but incorrectly released from the caller thread.
+        let runtime = std::env::var_os("ADK_THREAD_LOCK_USE_ASYNC")
+            .map(|_| tokio::runtime::Runtime::new().expect("child Tokio runtime"));
+        let lock = match runtime.as_ref() {
+            Some(runtime) => runtime
+                .block_on(acquire_thread_create_lock_async(
+                    serenity::ChannelId::new(PARENT_ID),
+                    name.to_string(),
+                ))
+                .expect("child asynchronously acquires OS file lock"),
+            None => acquire_thread_create_lock(serenity::ChannelId::new(PARENT_ID), &name)
+                .expect("child acquires OS file lock"),
+        };
+        let acquired = PathBuf::from(
+            std::env::var_os("ADK_THREAD_LOCK_ACQUIRED").expect("acquired marker path"),
+        );
+        fs::write(&acquired, b"acquired").unwrap();
+
+        if let Some(ready) = std::env::var_os("ADK_THREAD_LOCK_READY") {
+            fs::write(ready, b"ready").unwrap();
+            let release = PathBuf::from(
+                std::env::var_os("ADK_THREAD_LOCK_RELEASE").expect("release marker path"),
+            );
+            assert!(
+                path_appears(&release, Duration::from_secs(10)),
+                "parent did not release helper lock"
+            );
+        }
+        drop(lock);
+        if let Some(released) = std::env::var_os("ADK_THREAD_LOCK_RELEASED") {
+            fs::write(released, b"released").unwrap();
+        }
+        if let Some(exit) = std::env::var_os("ADK_THREAD_LOCK_EXIT") {
+            let exit = PathBuf::from(exit);
+            assert!(
+                path_appears(&exit, Duration::from_secs(10)),
+                "parent did not let helper runtime exit"
+            );
+        }
+    }
+
+    fn wait_for_path(path: &std::path::Path, timeout: Duration) {
+        assert!(
+            path_appears(path, timeout),
+            "timed out waiting for {}",
+            path.display()
+        );
+    }
+
+    fn path_appears(path: &std::path::Path, timeout: Duration) -> bool {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(crate::test_support::wait::poll_within(
+                async || {
+                    path.exists()
+                        .then_some(())
+                        .ok_or_else(|| format!("timed out waiting for {}", path.display()))
+                },
+                timeout,
+                "lock helper marker",
+            ))
+            .is_ok()
+    }
+
+    fn wait_for_child(mut child: std::process::Child) {
+        let status = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(crate::test_support::wait::poll_within(
+                async || {
+                    child
+                        .try_wait()
+                        .unwrap()
+                        .ok_or_else(|| "timed out waiting for lock helper".into())
+                },
+                Duration::from_secs(10),
+                "lock helper exit",
+            ))
+            .expect("timed out waiting for lock helper");
+        assert!(status.success(), "lock helper failed: {status}");
+    }
+
+    #[test]
+    fn async_os_file_lock_serializes_actual_child_processes() {
+        let temp = tempfile::tempdir().unwrap();
+        let ready = temp.path().join("first-ready");
+        let release = temp.path().join("release-first");
+        let released = temp.path().join("first-released");
+        let exit = temp.path().join("exit-first-runtime");
+        let first_acquired = temp.path().join("first-acquired");
+        let second_acquired = temp.path().join("second-acquired");
+        let unique_name = format!(
+            "child-process-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let executable = std::env::current_exe().unwrap();
+        let helper = "cli::discord_thread_create::tests::thread_create_lock_child_process";
+        let first = std::process::Command::new(&executable)
+            .args(["--ignored", "--exact", helper])
+            .env("ADK_THREAD_LOCK_USE_ASYNC", "1")
+            .env("ADK_THREAD_LOCK_CHILD_NAME", &unique_name)
+            .env("ADK_THREAD_LOCK_ACQUIRED", &first_acquired)
+            .env("ADK_THREAD_LOCK_READY", &ready)
+            .env("ADK_THREAD_LOCK_RELEASE", &release)
+            .env("ADK_THREAD_LOCK_RELEASED", &released)
+            .env("ADK_THREAD_LOCK_EXIT", &exit)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        wait_for_path(&ready, Duration::from_secs(10));
+
+        let second = std::process::Command::new(&executable)
+            .args(["--ignored", "--exact", helper])
+            .env("ADK_THREAD_LOCK_USE_ASYNC", "1")
+            .env("ADK_THREAD_LOCK_CHILD_NAME", &unique_name)
+            .env("ADK_THREAD_LOCK_ACQUIRED", &second_acquired)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        assert!(
+            !path_appears(&second_acquired, Duration::from_millis(200)),
+            "second process crossed the first process's OS file lock"
+        );
+        assert!(
+            !second_acquired.exists(),
+            "second process crossed the first process's OS file lock"
+        );
+
+        fs::write(&release, b"release").unwrap();
+        wait_for_path(&released, Duration::from_secs(10));
+        let acquired_while_first_runtime_alive =
+            path_appears(&second_acquired, Duration::from_secs(2));
+        fs::write(&exit, b"exit").unwrap();
+        wait_for_child(first);
+        if !acquired_while_first_runtime_alive {
+            wait_for_path(&second_acquired, Duration::from_secs(10));
+        }
+        wait_for_child(second);
+        assert!(
+            acquired_while_first_runtime_alive,
+            "second process acquired only after the first Tokio runtime exited; the mutex was not released by its dedicated owner thread"
+        );
     }
 
     #[cfg(unix)]

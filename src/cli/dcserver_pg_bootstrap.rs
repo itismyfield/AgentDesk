@@ -367,6 +367,33 @@ mod tests {
     }
 
     #[test]
+    fn pool_timeout_diagnostic_includes_timestamp_source_and_attempt() {
+        let pool_timeout =
+            PgConnectFailure::from_sqlx("connect postgres", sqlx::Error::PoolTimedOut);
+        let diagnostic = pool_acquire_timeout_diagnostic(
+            "2026-07-14T12:34:56.789Z",
+            "cli::dcserver::postgres_startup_and_runtime",
+            Some(3),
+            &pool_timeout,
+        )
+        .expect("pool timeout diagnostic");
+
+        assert!(diagnostic.contains("[2026-07-14T12:34:56.789Z]"));
+        assert!(diagnostic.contains("event=postgres_pool_acquire_timeout"));
+        assert!(diagnostic.contains("source=cli::dcserver::postgres_startup_and_runtime"));
+        assert!(diagnostic.contains("attempt=3"));
+        assert!(
+            pool_acquire_timeout_diagnostic(
+                "2026-07-14T12:34:56.789Z",
+                "cli::dcserver::postgres_startup_and_runtime",
+                Some(1),
+                &PgConnectFailure::other("connect postgres: connection refused")
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
     fn connect_exhausts_budget_and_reports_last_error() {
         // Always fail: 6 attempts total, 5 backoff sleeps 1→2→4→8→16.
         let (result, slept, calls) = run_backoff::<u32>(vec![

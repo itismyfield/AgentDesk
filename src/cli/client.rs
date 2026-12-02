@@ -97,6 +97,26 @@ pub(crate) fn connection_error_hint(raw: &str, effective_url: &str, env_hint: &s
     )
 }
 
+#[cfg(test)]
+mod connection_hint_tests {
+    use super::*;
+
+    #[test]
+    fn monitoring_env_hint_mentions_both_vars_in_priority_order() {
+        // monitoring.rs path — its api_base() prefers ADK_API_URL over
+        // AGENTDESK_API_URL, and the hint must say so.
+        let msg = connection_error_hint(
+            "monitoring API request failed: Connection refused",
+            "http://127.0.0.1:8791",
+            "ADK_API_URL(우선) 또는 AGENTDESK_API_URL",
+        );
+        assert!(msg.contains("agentdesk doctor"));
+        assert!(msg.contains("ADK_API_URL(우선) 또는 AGENTDESK_API_URL"));
+        assert!(msg.contains("http://127.0.0.1:8791"));
+        assert!(msg.contains("아닐 수 있습니다"));
+    }
+}
+
 pub(crate) fn get_json(path: &str) -> Result<Value, String> {
     request_json("GET", path, None)
 }
@@ -1158,6 +1178,17 @@ fn activity_entry_to_json(entry: &ActivityEntry) -> Value {
         "actor": entry.actor,
         "summary": entry.summary,
     })
+}
+#[cfg(test)]
+mod activity_tests {
+    use super::*;
+    #[test]
+    fn parse_window_anchor_handles_duration_against_now() {
+        let now = chrono::Utc::now();
+        let parsed = parse_window_anchor("1h", now).unwrap();
+        let diff = (now - parsed).num_seconds();
+        assert!((3599..=3601).contains(&diff), "diff was {diff}");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2418,6 +2449,56 @@ pub fn cmd_terminations(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod health_compare_tests {
+    //! Unit tests for `cmd_health` / `cmd_machine_compare` helpers (issue
+    //! #2656). These intentionally avoid touching the live HTTP API or
+    //! the removed SQLite-only feature so they run in the default test profile.
+
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn validate_status_payload_rejects_missing_arrays() {
+        let sessions = json!({"sessions": []});
+        let queue = json!({"entries": []});
+        // Well-formed payload passes in both modes.
+        assert!(validate_status_payload(&sessions, &queue).is_ok());
+        // Missing `sessions` array → error (so `status --json` fails, exits
+        // nonzero via exit_for_json_cli, instead of masking it as zero counts).
+        let err = validate_status_payload(&json!({}), &queue).unwrap_err();
+        assert!(err.contains("dispatched-sessions"), "got: {err}");
+        // Non-array `entries` → error.
+        let err = validate_status_payload(&sessions, &json!({"entries": "nope"})).unwrap_err();
+        assert!(err.contains("queue/status"), "got: {err}");
+    }
+
+    #[test]
+    fn render_machine_compare_table_synthesises_offline_columns() {
+        // Only one machine has a live heartbeat — the other side should be
+        // rendered as `(no heartbeat)` so the diff column is meaningful.
+        let rows = vec![MachineRow {
+            label: "mac-mini".to_string(),
+            hostname: "mac-mini.local".to_string(),
+            instance_id: "mac-mini-rel-1".to_string(),
+            role: "leader".to_string(),
+            status: "online".to_string(),
+            pid: "1234".to_string(),
+            version: "0.1.2".to_string(),
+            started_at: Some("2026-05-19T00:00:00Z".to_string()),
+            last_heartbeat_at: Some("2026-05-19T00:00:00Z".to_string()),
+            active_dispatches: 3,
+        }];
+        let table = render_machine_compare_table(&rows);
+        assert!(table.contains("mac-mini"));
+        assert!(table.contains("mac-book"));
+        assert!(table.contains("(no heartbeat)"));
+        // The single-side row must still surface its pid so operators can
+        // distinguish leader-only deployments from full clusters.
+        assert!(table.contains("1234"));
+    }
 }
 
 #[cfg(test)]

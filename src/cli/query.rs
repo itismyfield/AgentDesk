@@ -376,3 +376,16 @@ fn render_phase_gate(value: &Value) {
         println!("  - {kind}: {summary}");
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_malformed_filter() {
+        let err = QueryOptions::from_raw(false, vec!["bogus".to_string()], None, 0)
+            .err()
+            .expect("should reject");
+        assert!(err.contains("invalid --filter"));
+    }
+}

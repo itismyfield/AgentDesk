@@ -3526,10 +3526,40 @@ pub fn cmd_doctor(options: DoctorOptions) -> Result<(), String> {
 #[cfg(test)]
 mod profile_filter_tests {
     use super::{
-        Check, CheckGroup, DoctorOptions, build_json_report, checksum_mismatch_evidence,
-        format_checksum_mismatches,
+        Check, CheckGroup, DoctorOptions, HealthSnapshot, build_json_report,
+        check_mailbox_consistency, checksum_mismatch_evidence, format_checksum_mismatches,
     };
     use crate::cli::doctor::contract::RunContext;
+    use serde_json::json;
+
+    #[test]
+    fn mailbox_consistency_findings_use_provider_runtime_group() {
+        let snapshot = HealthSnapshot {
+            base: "http://localhost:8787".to_string(),
+            body: Some(json!({
+                "global_active": 0,
+                "mailboxes": [{
+                    "channel_id": 42,
+                    "has_cancel_token": true,
+                    "queue_depth": 0,
+                    "watcher_attached": false,
+                    "inflight_state_present": false,
+                    "tmux_present": false,
+                    "process_present": false,
+                    "active_dispatch_present": false
+                }]
+            })),
+            error: None,
+        };
+
+        let checks = check_mailbox_consistency(&snapshot);
+
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].id, "mailbox_busy_without_active_turn");
+        assert_eq!(checks[0].fix_safety, super::FixSafety::SafeLocalRepair);
+        assert_eq!(checks[0].group, CheckGroup::ProviderRuntime);
+        assert_eq!(checks[0].subsystem, "provider_runtime");
+    }
 
     #[test]
     fn json_report_exposes_portable_readiness_sections() {

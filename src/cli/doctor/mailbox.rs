@@ -84,6 +84,27 @@ mod tests {
         })
     }
 
+    /// #5071 relay-tail S1 (I-4), design §2.3's "어디서" clause: the two
+    /// witnesses and the hypothesis reach `cli/doctor`. Before this the CLI
+    /// named none of them (r1 review, legA P1-2).
+    #[test]
+    fn doctor_evidence_carries_both_frontier_witnesses_and_the_hypothesis() {
+        let finding = classify_mailbox_snapshot(&mailbox_with_provenance(e2_provenance()))
+            .expect("a cancel token without live work is an existing finding");
+        let provenance = &finding.evidence["frontier_provenance"];
+
+        assert_eq!(provenance["coord_observation"]["kind"], "absent");
+        assert_eq!(
+            provenance["durable_observation"]["kind"],
+            "generation_unresolved"
+        );
+        assert_eq!(provenance["durable_observation"]["relayed_start"], 4_096);
+        assert_eq!(
+            provenance["hypothesis"],
+            "coord_entry_absent_with_durable_row"
+        );
+    }
+
     /// #5996 S3a: the reported shape — the mailbox still anchors a turn and the
     /// queue is not empty, with nothing else live. `queue_depth` alone used to
     /// read as live work, so `classify_mailbox_snapshot` returned `None` and

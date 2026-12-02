@@ -213,3 +213,49 @@ pub(super) fn check_data_dir(cfg: &config::Config) -> Check {
         .with_next_steps(vec!["agentdesk doctor --fix".to_string()])
     }
 }
+
+#[cfg(test)]
+mod routine_script_registration_tests {
+    use super::super::CheckStatus;
+    use super::{
+        CheckGroup, ROUTINE_SCRIPT_REGISTRATION_CHECK_ID, routine_script_registration_check,
+    };
+    use std::path::PathBuf;
+
+    #[test]
+    fn unregistered_scripts_are_reported_as_one_warn_item() {
+        let dirs = vec![PathBuf::from("/opt/adk/routines")];
+        let unregistered = vec![
+            "dependency-update-watcher.js".to_string(),
+            "nested/x.js".to_string(),
+        ];
+
+        let check = routine_script_registration_check(&dirs, 5, &unregistered);
+
+        assert_eq!(check.id, ROUTINE_SCRIPT_REGISTRATION_CHECK_ID);
+        assert_eq!(check.group, CheckGroup::Core);
+        assert_eq!(check.status, CheckStatus::Warn);
+        assert_eq!(check.subsystem, "routines");
+        assert_eq!(
+            check.detail,
+            "폴더에 있으나 미등록 2개: dependency-update-watcher.js, nested/x.js"
+        );
+        assert_eq!(check.path.as_deref(), Some("/opt/adk/routines"));
+        assert_eq!(check.actual.as_deref(), Some("discovered=5 unregistered=2"));
+        let evidence = check.evidence.expect("evidence");
+        assert_eq!(evidence["discovered"], 5);
+        assert_eq!(evidence["registered"], 3);
+        assert_eq!(
+            evidence["unregistered"],
+            serde_json::json!(["dependency-update-watcher.js", "nested/x.js"])
+        );
+        assert!(
+            check
+                .guidance
+                .as_deref()
+                .unwrap_or("")
+                .contains("POST /api/routines")
+        );
+        assert!(!check.next_steps.is_empty());
+    }
+}

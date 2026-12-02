@@ -2,6 +2,21 @@
   "schema": 1,
   "children": [
     {
+      "id": "cli::discord_thread_create::tests::thread_create_lock_child_process",
+      "source": "src/cli/discord_thread_create.rs",
+      "platform": "linux",
+      "parents": [],
+      "calls": [
+        {
+          "source": "src/cli/discord_thread_create.rs",
+          "function": "async_os_file_lock_serializes_actual_child_processes",
+          "stdout": "null",
+          "sha256": "d1bfe8447d96241b2f21bda96d5db14ccb37eba233c39f9c2606ad720347a21d",
+          "ignored_args": 2
+        }
+      ]
+    },
+    {
       "id": "db::postgres::test_db_reclaim::tests::pg_reclaim_fresh_process_child",
       "source": "src/db/postgres/test_db_reclaim.rs",
       "platform": "linux",
