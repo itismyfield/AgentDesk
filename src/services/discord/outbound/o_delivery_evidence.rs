@@ -5,6 +5,7 @@ use super::{
     o_writer_io::GatewayPort,
 };
 use crate::services::tui_o::shadow::identity::THINKING_LABEL;
+use crate::services::tui_o::shadow::{IDENTITY_VERSION, THINKING_LABEL_VERSION, UnitKey};
 use crate::services::tui_o::{
     repost::{o_piece_delivery::PieceKey, projection::delivery_candidates},
     store::{delivery_evidence, ledger::PieceOutcome},
@@ -14,7 +15,7 @@ use crate::services::{discord::SharedData, provider::ProviderKind};
 use futures::StreamExt;
 use poise::serenity_prelude::{self as serenity, ChannelId, MessageId};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::Path,
     sync::{Arc, Mutex},
 };
@@ -141,8 +142,7 @@ async fn verify<P: DiscordPort>(
     local: Option<&delivery_evidence::LocalEvidence>,
     progress: &mut Verification,
 ) -> Option<u64> {
-    let current_version = plan.version == crate::services::tui_o::shadow::IDENTITY_VERSION;
-    if !(current_version || plan.version == V8_MANIFEST_VERSION)
+    if !(V8_MANIFEST_VERSION..=IDENTITY_VERSION).contains(&plan.version)
         || !plan.body.is_char_boundary(sent)
         || sent >= plan.body.len()
     {
@@ -151,8 +151,7 @@ async fn verify<P: DiscordPort>(
     let channel = plan.pieces.first()?.key.channel_id;
 
     let required: Vec<_> = plan
-        .pieces
-        .iter()
+        .all_pieces()
         .enumerate()
         .filter(|(_, piece)| piece.body_end > sent)
         .map(|(position, piece)| (position, piece.clone()))
@@ -160,15 +159,19 @@ async fn verify<P: DiscordPort>(
     if required.is_empty() {
         return None;
     }
+    let mut layouts_by_unit = HashMap::<_, [Vec<_>; 2]>::new();
+    for (position, piece) in &required {
+        let layout = usize::from(*position >= plan.pieces.len());
+        layouts_by_unit.entry(piece.key.clone()).or_default()[layout].push(*position);
+    }
     let pending: Vec<_> = required
-        .iter()
+        .into_iter()
         .filter(|(position, _)| !progress.exact.contains_key(position))
-        .cloned()
         .collect();
     let shared_reads = progress.shared.as_ref();
     let checks = pending.into_iter().map(|(position, piece)| async move {
         let recorded = local.and_then(|local| local.latest_piece(&piece.key, piece.index));
-        let unlabelled = if current_version && piece.thinking_label {
+        let unlabelled = if plan.version >= THINKING_LABEL_VERSION && piece.thinking_label {
             piece.payload.strip_prefix(THINKING_LABEL)
         } else {
             None
@@ -233,14 +236,43 @@ async fn verify<P: DiscordPort>(
             if let Some(reads) = &progress.shared {
                 reads.forget(position);
             }
+            if !plan.previous_thinking_pieces.is_empty()
+                && let Some(posted_ms) = covered_through(&layouts_by_unit, &progress.exact)
+            {
+                return Some(posted_ms);
+            }
         }
     }
-    required
-        .iter()
-        .map(|(position, _)| progress.exact.get(position).copied())
-        .collect::<Option<Vec<_>>>()?
-        .into_iter()
-        .max()
+    covered_through(&layouts_by_unit, &progress.exact)
+}
+
+fn covered_through(
+    layouts_by_unit: &HashMap<UnitKey, [Vec<usize>; 2]>,
+    exact: &HashMap<usize, u64>,
+) -> Option<u64> {
+    // A unit needs a complete layout. Across units, spool versions can differ.
+    layouts_by_unit
+        .values()
+        .map(|layouts| {
+            layouts
+                .iter()
+                .filter(|pieces| !pieces.is_empty())
+                .filter_map(|pieces| {
+                    pieces.iter().try_fold(0, |latest, position| {
+                        Some(latest.max(*exact.get(position)?))
+                    })
+                })
+                .min()
+        })
+        .try_fold(0, |latest, posted| Some(latest.max(posted?)))
+}
+
+fn requested_keys(plan: &Manifest) -> Vec<(UnitKey, u32)> {
+    let mut seen = HashSet::new();
+    plan.all_pieces()
+        .filter(|piece| seen.insert((&piece.key, piece.index)))
+        .map(|piece| (piece.key.clone(), piece.index))
+        .collect()
 }
 
 async fn exact<P: DiscordPort>(
@@ -278,10 +310,7 @@ pub(super) async fn episode<P: DiscordPort>(
         local_snapshot(
             root.to_path_buf(),
             plan.pieces.first()?.key.channel_id,
-            plan.pieces
-                .iter()
-                .map(|p| (p.key.clone(), p.index))
-                .collect(),
+            requested_keys(plan),
             deadline,
             None,
         ),
@@ -310,7 +339,7 @@ type LocalSnapshot = (
 async fn local_snapshot(
     root: std::path::PathBuf,
     channel: u64,
-    requested: Vec<(crate::services::tui_o::shadow::UnitKey, u32)>,
+    requested: Vec<(UnitKey, u32)>,
     deadline: Instant,
     previous: Option<LocalSnapshot>,
 ) -> Option<LocalSnapshot> {
@@ -445,10 +474,7 @@ pub(in crate::services::discord) async fn tail(
             local_snapshot(
                 root.clone(),
                 channel,
-                plan.pieces
-                    .iter()
-                    .map(|p| (p.key.clone(), p.index))
-                    .collect(),
+                requested_keys(&plan),
                 deadline,
                 local,
             ),

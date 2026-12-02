@@ -3,7 +3,7 @@
 
 use serde_json::Value;
 
-use super::{ShadowProvider, UnitKind};
+use super::{ShadowProvider, THINKING_LABEL_VERSION, UnitKind};
 use crate::services::discord::response_sanitizer::is_standalone_tui_response_chrome;
 // Variant values only: the write-zero allowlist audits these two, not ProviderKind's methods.
 use crate::services::provider::ProviderKind::{Claude as ClaudeKind, Codex as CodexKind};
@@ -119,7 +119,9 @@ fn claude_blocks(record: &Value, identity_version: u32) -> Vec<RecordFact> {
             Some("thinking") if visible_assistant_block_text(block).is_some() => {
                 let content = match (identity_version, claude_body(resumed, block)) {
                     (0..=5, _) => UnitContent::Excluded("pre_v6_thinking"),
-                    (9.., UnitContent::Payload(text)) => UnitContent::Thinking(text),
+                    (THINKING_LABEL_VERSION.., UnitContent::Payload(text)) => {
+                        UnitContent::Thinking(text)
+                    }
                     (_, content) => content,
                 };
                 (UnitKind::Body, content)

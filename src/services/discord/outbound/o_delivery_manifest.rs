@@ -7,7 +7,11 @@ use crate::services::{
     tui_o::{
         shadow::capture::FileMatch,
         shadow::identity::{self, RecordFact, THINKING_LABEL},
-        shadow::{self, CapturedRecord, ShadowProvider, SourceId, UnitKey, UnitKind},
+        shadow::unit_plan::split_thinking,
+        shadow::{
+            self, CapturedRecord, ShadowProvider, SourceId, THINKING_LABEL_VERSION, UnitKey,
+            UnitKind,
+        },
         store::delivery_evidence,
         writer::pieces::{Derived, UnitDeriver},
     },
@@ -47,8 +51,16 @@ pub struct Manifest {
     pub prefix: String,
     pub body: String,
     pub pieces: Vec<Piece>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previous_thinking_pieces: Vec<Piece>,
     pub completed: bool,
     pub input: Option<String>,
+}
+
+impl Manifest {
+    pub(super) fn all_pieces(&self) -> impl Iterator<Item = &Piece> {
+        self.pieces.iter().chain(&self.previous_thinking_pieces)
+    }
 }
 
 pub(super) struct Query<'a> {
@@ -473,6 +485,7 @@ fn derive_lines(
         prefix,
         body: String::new(),
         pieces: Vec::new(),
+        previous_thinking_pieces: Vec::new(),
         completed: false,
         input: None,
     };
@@ -546,6 +559,11 @@ fn derive_lines(
                     let (unit_start, text) = unit_spans.get(&piece.unit_key)?;
                     let through = consumed.entry(piece.unit_key.clone()).or_insert(0);
                     let thinking_label = matches!(piece.reply, Some(ReplyRef::Thinking(_, true)));
+                    if thinking_label {
+                        manifest
+                            .previous_thinking_pieces
+                            .extend(previous_thinking_pieces(&piece.unit_key, *unit_start, text));
+                    }
                     let label = thinking_label.then_some(THINKING_LABEL).unwrap_or("");
                     let payload = piece.payload.strip_prefix(label).unwrap_or(&piece.payload);
                     let end = piece_end(text.trim(), *through, payload)?;
@@ -584,7 +602,10 @@ fn derive_lines(
                 return None;
             }
         }
-        if manifest.body.len() > BODY_CAP || manifest.pieces.len() > 256 {
+        if manifest.body.len() > BODY_CAP
+            || manifest.pieces.len() > 256
+            || manifest.previous_thinking_pieces.len() > 256
+        {
             return None;
         }
         offset = record.end;
@@ -594,6 +615,32 @@ fn derive_lines(
         }
     }
     (!manifest.body.trim().is_empty() && !manifest.pieces.is_empty()).then_some(manifest)
+}
+
+// Only the v9 overflow case had different boundaries. Its unlabelled pieces are also v8's.
+fn previous_thinking_pieces(key: &UnitKey, unit_start: usize, text: &str) -> Vec<Piece> {
+    let (pieces, labelled) = split_thinking(text, THINKING_LABEL_VERSION);
+    if labelled {
+        return Vec::new();
+    }
+    let body_start = unit_start + text.len() - text.trim_start().len();
+    let text = text.trim();
+    let mut through = 0;
+    let layout = pieces
+        .into_iter()
+        .enumerate()
+        .map(|(index, (payload, _))| {
+            through = piece_end(text, through, &payload)?;
+            Some(Piece {
+                key: key.clone(),
+                index: u32::try_from(index).ok()?,
+                payload,
+                body_end: body_start + through,
+                thinking_label: false,
+            })
+        })
+        .collect::<Option<Vec<_>>>();
+    layout.filter(|_| through == text.len()).unwrap_or_default()
 }
 
 /// Recover raw coverage only when the canonical piece consists of that raw prefix and fence

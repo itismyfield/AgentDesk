@@ -354,7 +354,20 @@ async fn capture_after_a_reboot_projects_against_the_older_stored_source() {
 
 const LABEL: &str = "-# 💭 생각\n";
 
+fn boundary_thought() -> String {
+    format!("```{}\n{}\n```", "a".repeat(1987), "b".repeat(8))
+}
+
 async fn recorded_v8_thinking(channel: u64, thought: &str, source_is_thinking: bool) -> Fixture {
+    recorded_thinking(channel, thought, source_is_thinking, [8, 8]).await
+}
+
+async fn recorded_thinking(
+    channel: u64,
+    thought: &str,
+    source_is_thinking: bool,
+    [first_version, rest_version]: [u32; 2],
+) -> Fixture {
     let mut fixture = bounded(
         "thinking fixture",
         Fixture::new_with_terminal(
@@ -394,10 +407,18 @@ async fn recorded_v8_thinking(channel: u64, thought: &str, source_is_thinking: b
     if !source_is_thinking {
         record.line = serde_json::to_vec(&thinking).unwrap();
     }
-    let mut deriver = UnitDeriver::new(channel, manifest::provider(&ProviderKind::Claude).unwrap());
-    for work in deriver.derive_with_version(&record, 8) {
+    let derive = |version| {
+        UnitDeriver::new(channel, manifest::provider(&ProviderKind::Claude).unwrap())
+            .derive_with_version(&record, version)
+    };
+    let mut work = derive(first_version);
+    if rest_version != first_version {
+        work.truncate(1);
+        work.extend(derive(rest_version).into_iter().skip(1));
+    }
+    for item in work {
         assert_eq!(
-            bounded("v8 thinking delivery", fixture.writer.deliver(&work)).await,
+            bounded("thinking delivery", fixture.writer.deliver(&item)).await,
             Step::Done
         );
     }
@@ -501,6 +522,53 @@ async fn v9_terminal_proves_v8_thinking_receipts_and_replays_without_posting_aga
         );
     }
     assert_eq!(fixture.port.messages.lock().unwrap().len(), posted.len());
+}
+
+#[tokio::test]
+async fn v10_boundary_manifest_proves_only_complete_thinking_layouts() {
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let thought = boundary_thought();
+    assert_eq!(thought.encode_utf16().count(), 2003);
+
+    for (channel, versions) in [
+        (854909, [8, 8]),
+        (854910, [9, 9]),
+        (854911, [10, 10]),
+        (854912, [8, 10]),
+    ] {
+        let fixture = recorded_thinking(channel, &thought, true, versions).await;
+        let deadline = Instant::now() + std::time::Duration::from_secs(2);
+        let plan = terminal(&fixture, deadline);
+        assert_eq!(plan.version, 10);
+        assert_eq!(plan.body, thought);
+        assert_eq!(plan.pieces.len(), 2);
+        assert!(plan.pieces[0].payload.starts_with(LABEL));
+
+        {
+            let posted = fixture.port.messages.lock().unwrap();
+            assert_eq!(posted.len(), 2);
+            for (index, version) in versions.into_iter().enumerate() {
+                assert_eq!(
+                    posted[index].content == plan.pieces[index].payload,
+                    version == 10,
+                    "piece {index}, versions {versions:?}",
+                );
+            }
+        }
+
+        assert_eq!(
+            bounded(
+                "boundary thinking receipt",
+                o_delivery_evidence::episode(&fixture.root, None, &*fixture.port, &plan, deadline),
+            )
+            .await
+            .is_some(),
+            versions[0] == versions[1],
+            "versions {versions:?}",
+        );
+        assert_eq!(fixture.port.messages.lock().unwrap().len(), 2);
+    }
 }
 
 #[tokio::test]
@@ -625,5 +693,48 @@ async fn persisted_v8_pending_manifest_settles_after_v9_upgrade() {
         }
         assert_eq!(fixture.sends.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert_eq!(fixture.port.messages.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn persisted_v8_and_v9_boundary_manifests_settle_with_v10_receipts() {
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let thought = boundary_thought();
+    let provider = ProviderKind::Claude;
+    for (channel, version) in [(854913, 8), (854914, 9)] {
+        let fixture = recorded_thinking(channel, &thought, true, [10, 10]).await;
+        let (_http, _guard) = bounded("pending manifest Discord fixture", fixture.http()).await;
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let _o = cutover::test_override::force_channels(&[(
+            channel,
+            crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+        )]);
+        bounded("capture pending manifest", capture(&provider, &fixture.row)).await;
+
+        let pending_path = path(&provider, channel).unwrap();
+        let mut stored = read(&pending_path).unwrap();
+        assert_eq!(stored.len(), 1);
+        let plan = stored[0].manifest.as_mut().unwrap();
+        assert_eq!(plan.version, 10);
+        assert!(plan.pieces[0].payload.starts_with(LABEL));
+        plan.version = version;
+        plan.pieces = std::mem::take(&mut plan.previous_thinking_pieces);
+        assert_eq!(plan.pieces.len(), 2);
+        assert_eq!(plan.pieces[0].payload.encode_utf16().count(), 1994);
+        save(&pending_path, &stored).unwrap();
+
+        bounded(
+            "project persisted boundary manifest",
+            project(&shared, &provider, channel),
+        )
+        .await;
+        let ledger = read_ledger(&provider, channel).unwrap_or_else(|| {
+            panic!("v{version} pending manifest did not settle from v10 receipts")
+        });
+        assert!(ledger.settled_ids().contains(&fixture.row.user_msg_id));
+        assert!(read(&pending_path).unwrap().is_empty());
+        assert_eq!(fixture.sends.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(fixture.port.messages.lock().unwrap().len(), 2);
     }
 }

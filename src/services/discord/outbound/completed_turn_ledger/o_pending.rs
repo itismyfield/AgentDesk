@@ -7,7 +7,7 @@ use super::super::{
 };
 use super::*;
 use crate::services::discord::{SharedData, inflight::InflightTurnState, serenity};
-use crate::services::tui_o::{cutover, store::delivery_evidence};
+use crate::services::tui_o::{cutover, shadow::THINKING_LABEL_VERSION, store::delivery_evidence};
 use std::sync::Arc;
 use tokio::time::Instant;
 
@@ -104,6 +104,19 @@ fn build(
         return None;
     }
     Some(plan)
+}
+
+async fn build_from_source(
+    provider: &ProviderKind,
+    channel: u64,
+    captured: &Pending,
+    deadline: Instant,
+) -> Option<Manifest> {
+    let (provider, captured) = (provider.clone(), captured.clone());
+    tokio::task::spawn_blocking(move || build(&provider, channel, &captured, deadline))
+        .await
+        .ok()
+        .flatten()
 }
 
 /// A real Discord input whose native turn was not interrupted and whose answer O posts.
@@ -260,18 +273,36 @@ pub async fn project(shared: &SharedData, provider: &ProviderKind, channel: u64)
         let plan = if let Some(plan) = captured.manifest.clone() {
             Some(plan)
         } else {
-            let (provider, captured) = (provider.clone(), captured.clone());
-            tokio::task::spawn_blocking(move || build(&provider, channel, &captured, deadline))
-                .await
-                .ok()
-                .flatten()
+            build_from_source(provider, channel, &captured, deadline).await
         };
         let Some(plan) = plan else {
             continue;
         };
-        let proof =
+        let mut proof =
             o_delivery_evidence::episode(&root, shared.pg_pool.as_ref(), &port, &plan, deadline)
                 .await;
+        // An old manifest can be saved before the writer spools the record under new rules.
+        if proof.is_none()
+            && matches!(plan.version, 8 | THINKING_LABEL_VERSION)
+            && let Some(current) = build_from_source(provider, channel, &captured, deadline)
+                .await
+                .filter(|current| {
+                    !current.previous_thinking_pieces.is_empty()
+                        && current.source == plan.source
+                        && current.range == plan.range
+                        && current.input == plan.input
+                        && current.body == plan.body
+                })
+        {
+            proof = o_delivery_evidence::episode(
+                &root,
+                shared.pg_pool.as_ref(),
+                &port,
+                &current,
+                deadline,
+            )
+            .await;
+        }
         let (path, provider) = (path.clone(), provider.clone());
         let publication = tokio::task::spawn_blocking(move || -> Option<()> {
             let _lock = delivery_record::lock_record_path(&path).ok()?;
