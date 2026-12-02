@@ -1683,7 +1683,6 @@ src/
 │   │   │   │   └── slash_clear.rs
 │   │   │   ├── config/
 │   │   │   │   ├── provider_settings/
-│   │   │   │   │   └── revision_tests.rs
 │   │   │   │   ├── allowall_tests.rs
 │   │   │   │   ├── effort.rs
 │   │   │   │   ├── effort_settings_tests.rs
@@ -1698,7 +1697,6 @@ src/
 │   │   │   │   │   │   └── successor_tests.rs
 │   │   │   │   │   ├── execution_cleanup/
 │   │   │   │   │   │   └── tests/
-│   │   │   │   │   │       ├── herdr_postlude.rs
 │   │   │   │   │   │       └── mod.rs
 │   │   │   │   │   ├── clear_end_record.rs
 │   │   │   │   │   ├── clear_end_record_tests.rs
@@ -1710,43 +1708,33 @@ src/
 │   │   │   │   │   ├── absent_launch_tests/
 │   │   │   │   │   │   ├── auxiliary_tests/
 │   │   │   │   │   │   │   ├── joint_metadata_tests.rs
-│   │   │   │   │   │   │   ├── joint_owner_tests.rs
-│   │   │   │   │   │   │   └── policy_tests.rs
+│   │   │   │   │   │   │   └── joint_owner_tests.rs
 │   │   │   │   │   │   ├── auxiliary_tests.rs
 │   │   │   │   │   │   ├── custody_tests.rs
-│   │   │   │   │   │   ├── late_tests.rs
-│   │   │   │   │   │   ├── negative_tests.rs
-│   │   │   │   │   │   └── source_boundary_tests.rs
+│   │   │   │   │   │   └── late_tests.rs
 │   │   │   │   │   └── absent_launch_tests.rs
 │   │   │   │   ├── cancel_queued.rs
 │   │   │   │   ├── clear_count_tests.rs
 │   │   │   │   ├── clear_end_tests.rs
-│   │   │   │   ├── clear_entry_tests.rs
 │   │   │   │   ├── clear_persist_failure_tests.rs
 │   │   │   │   ├── clear_report.rs
 │   │   │   │   ├── clear_teardown.rs
-│   │   │   │   ├── clear_wait_tests.rs
 │   │   │   │   ├── codex_clear_relaunch_tests.rs
 │   │   │   │   ├── codex_clear_retirement_tests.rs
 │   │   │   │   ├── codex_verified_clear_tests.rs
-│   │   │   │   ├── consent_clear_tests.rs
 │   │   │   │   ├── herdr_recovery.rs
 │   │   │   │   ├── herdr_recovery_tests.rs
-│   │   │   │   ├── herdr_report_tests.rs
 │   │   │   │   ├── managed_reset.rs
-│   │   │   │   ├── model_catalog_observation_tests.rs
 │   │   │   │   ├── native.rs
 │   │   │   │   ├── provider_reset.rs
 │   │   │   │   ├── relaunch.rs
 │   │   │   │   ├── relaunch_confirm.rs
 │   │   │   │   ├── relaunch_effort_recovery_tests.rs
 │   │   │   │   ├── relaunch_effort_restart_tests.rs
-│   │   │   │   ├── relaunch_effort_tests.rs
 │   │   │   │   ├── relaunch_model_tests.rs
 │   │   │   │   └── relaunch_tests.rs
 │   │   │   ├── diagnostics/
 │   │   │   │   ├── mod.rs
-│   │   │   │   ├── recovery_command_tests.rs
 │   │   │   │   ├── reports.rs
 │   │   │   │   └── session_details.rs
 │   │   │   ├── effort_restart/
@@ -1767,24 +1755,15 @@ src/
 │   │   │   │   ├── render_recovery.rs
 │   │   │   │   ├── render_session.rs
 │   │   │   │   └── tests.rs
-│   │   │   ├── node/
-│   │   │   │   └── home_pg_tests.rs
 │   │   │   ├── restart/
 │   │   │   │   ├── herdr.rs
-│   │   │   │   ├── host_hold_tests.rs
-│   │   │   │   ├── seed_successor_tests.rs
-│   │   │   │   └── seed_tests.rs
+│   │   │   │   └── seed_successor_tests.rs
 │   │   │   ├── session/
-│   │   │   │   ├── autocomplete.rs
-│   │   │   │   └── resume_key_tests.rs
-│   │   │   ├── skill/
-│   │   │   │   └── stop_response_tests.rs
+│   │   │   │   └── autocomplete.rs
 │   │   │   ├── system_prompt/
-│   │   │   │   ├── reconstruct.rs
-│   │   │   │   └── tests.rs
+│   │   │   │   └── reconstruct.rs
 │   │   │   ├── text_commands/
 │   │   │   │   ├── clear_http_overlap_tests.rs
-│   │   │   │   ├── clear_refusal_reply_tests.rs
 │   │   │   │   └── native_stop.rs
 │   │   │   ├── tui_passthrough/
 │   │   │   │   ├── herdr_settings.rs
@@ -1803,7 +1782,6 @@ src/
 │   │   │   ├── model_picker.rs
 │   │   │   ├── model_ui.rs
 │   │   │   ├── node.rs
-│   │   │   ├── node_snapshot_tests.rs
 │   │   │   ├── receipt.rs
 │   │   │   ├── restart.rs
 │   │   │   ├── session.rs

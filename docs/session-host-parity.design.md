@@ -336,11 +336,9 @@ src/services/discord/codex_absence.rs:30:        && !crate::services::herdr_laun
 src/services/discord/commands/config/provider_settings.rs:117:        if let Some(endpoint) = crate::config::session_hosts::herdr_endpoint(channel_id.get()) {
 src/services/discord/commands/config/provider_settings.rs:190:        && crate::config::session_hosts::herdr_endpoint(channel_id.get()).is_none()
 src/services/discord/commands/config/provider_settings.rs:326:        && crate::config::session_hosts::herdr_endpoint(runtime_channel_id.get()).is_some()
-src/services/discord/commands/config/provider_settings/revision_tests.rs:165:                    Some(crate::services::discord::admin_host_guard::ManagedReset::Applied(None))
 src/services/discord/commands/control.rs:9:use super::super::admin_host_guard::ManagedReset;
 src/services/discord/commands/control.rs:466:    crate::config::session_hosts::herdr_endpoint(channel_id.get()).is_some()
 src/services/discord/commands/control/clear_end_tests.rs:241:    assert!(crate::config::session_hosts::herdr_endpoint(channel.get()).is_some());
-src/services/discord/commands/control/clear_entry_tests.rs:14:use crate::services::discord::admin_host_guard::tests::Recorder;
 src/services/discord/commands/control/clear_teardown.rs:70:    if crate::config::session_hosts::herdr_endpoint(channel_id.get()).is_some()
 src/services/discord/commands/control/clear_teardown.rs:81:            && crate::config::session_hosts::herdr_endpoint(channel_id.get()).is_none()
 src/services/discord/commands/control/clear_teardown.rs:115:        && crate::config::session_hosts::herdr_endpoint(channel_id.get()).is_none()
@@ -357,12 +355,7 @@ src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_t
 src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests/auxiliary_tests.rs:948:    api: &crate::services::discord::admin_host_guard::tests::Recorder,
 src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests/auxiliary_tests/joint_owner_tests.rs:312:    api: &crate::services::discord::admin_host_guard::tests::Recorder,
 src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests/custody_tests.rs:201:    api: &crate::services::discord::admin_host_guard::tests::Recorder,
-src/services/discord/commands/control/codex_clear_retirement_tests.rs:387:            assert!(crate::config::session_hosts::herdr_endpoint(CANARY_CHANNEL).is_some());
-src/services/discord/commands/control/codex_clear_retirement_tests.rs:424:) -> crate::services::discord::admin_host_guard::tests::Recorder {
-src/services/discord/commands/control/codex_clear_retirement_tests.rs:425:    let api = crate::services::discord::admin_host_guard::tests::Recorder::start_with(Arc::new(
-src/services/discord/commands/control/codex_clear_retirement_tests.rs:447:        && crate::services::discord::admin_host_guard::tests::api_child(
 src/services/discord/commands/control/herdr_recovery.rs:28:    if crate::config::session_hosts::herdr_endpoint(channel.get()).is_none() {
-src/services/discord/commands/control/model_catalog_observation_tests.rs:280:        let discord = crate::services::discord::admin_host_guard::tests::Recorder::start().await;
 src/services/discord/commands/control/provider_reset.rs:16:    let refusal = crate::services::discord::admin_host_guard::managed_reset_refusal;
 src/services/discord/commands/control/relaunch_tests.rs:15:use crate::services::discord::admin_host_guard::tests::{Recorder, api_child};
 src/services/discord/commands/diagnostics/reports.rs:46:    let refusal = super::super::super::admin_host_guard::channel_refusal;
@@ -370,9 +363,7 @@ src/services/discord/commands/fast_mode.rs:108:        && crate::config::session
 src/services/discord/commands/restart.rs:5:use crate::services::discord::admin_host_guard::ManagedReset;
 src/services/discord/commands/restart.rs:218:        let refusal = super::super::admin_host_guard::managed_reset_refusal;
 src/services/discord/commands/restart.rs:363:    use crate::services::discord::admin_host_guard::tests::process;
-src/services/discord/commands/skill/stop_response_tests.rs:3:use crate::services::discord::admin_host_guard::tests::Recorder;
 src/services/discord/commands/text_commands/clear_http_overlap_tests.rs:14:use crate::services::discord::admin_host_guard::tests::Recorder;
-src/services/discord/commands/text_commands/clear_refusal_reply_tests.rs:14:use crate::services::discord::admin_host_guard::tests::{Recorder, process};
 src/services/discord/commands/tmux_recreate.rs:91:    let refusal = crate::services::discord::admin_host_guard::managed_reset_refusal;
 src/services/discord/commands/tui_passthrough.rs:128:    if crate::config::session_hosts::herdr_endpoint(channel_id.get()).is_some() {
 src/services/discord/commands/tui_passthrough.rs:176:    let refusal = super::super::admin_host_guard::channel_refusal;
@@ -572,7 +563,6 @@ src/server/routes/health_api/runtime_profile.rs:143:        live.session_hosts =
 src/server/routes/health_api/runtime_profile.rs:173:        booted.session_hosts = with_boot(|boot| boot.unwrap().config().clone());
 src/server/routes/health_api/runtime_profile/managed_herdr_tests.rs:94:    live.session_hosts = with_boot(|boot| boot.unwrap().config().clone());
 src/services/discord/commands/control/codex_clear_relaunch_tests.rs:182:            crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
-src/services/discord/commands/control/codex_clear_retirement_tests.rs:372:                crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
 src/services/discord/router/herdr_consent.rs:32:    session_hosts::with_boot(|boot| {
 src/services/discord/router/herdr_consent.rs:395:    let enabled = session_hosts::with_boot(|boot| {
 src/services/discord/router/herdr_consent/admission_tests.rs:1851:    let boot = session_hosts::with_boot(|boot| boot.cloned()).unwrap();

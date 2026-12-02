@@ -555,7 +555,7 @@ Claude binary: `/Users/itismyfield/.local/share/claude-stable/claude`, SHA256 `a
 | boot | discord/runtime_bootstrap.rs:215-216,273 | load_bot_settings→shared bot_settings |
 | audit 보존 | discord_config_audit/bot_settings.rs:59-60,93-104; legacy_bot.rs:113-130 | legacy pending/effort를 이관·보존 |
 | 기존 거절 계약 시험 | discord/commands/tui_passthrough.rs:349-355 | ultracode 제외=정적 선택지 low..max |
-| effort relaunch 시험 | discord/commands/control/relaunch_effort_tests.rs:51,114,144,183-202,209 | same-session/clear/미지원·ultracode/Codex 거절/실제 effort 확인 |
+| effort relaunch 시험 | `discord/commands/control/relaunch_effort_tests.rs` (removed) | same-session/clear/미지원·ultracode/Codex 거절/실제 effort 확인 |
 
 Codex effort 설정은 `/fast`의 candidate-save·owner·thread scope 계약을 재사용하되, 기존 Claude raw channel key의 의미를 무의식적으로 parent 상속으로 바꾸면 안 된다. 현행 feature scope가 fast/goals 존재만 검사하므로 effort-only thread override도 별도 인식하도록 설계해야 한다. 저장 문자열을 같은 map에서 재사용할 경우 provider 변경 때 이전 provider effort가 새 provider에 적용되는지 명시적으로 검증해야 한다.
 
@@ -619,7 +619,7 @@ Codex effort 설정은 `/fast`의 candidate-save·owner·thread scope 계약을 
 ## 제안 시험 계약
 
 - `truthful_effort_choices_exclude_rejected_ultracode`를 provider/model capability로 거른 choices 시험으로 대체: Claude available true→ultra 포함, false/unknown→제외, Codex Astra→ultra·Luna→max·gpt5.5→xhigh. Discord 정적 ChoiceParameter는 모델별 선택지를 못 거르므로 String autocomplete 또는 picker로 옮기고 저장 때 같은 snapshot으로 재검증한다.
-- `relaunch_effort_tests.rs:183-202`는 unknown 문자열 거절을 유지하되 `ultracode` invalid raw 값 거절과 canonical ultra·Codex 지원 계약을 나눠 고친다. raw unknown은 launch하지 않는다.
+- `relaunch_effort_tests.rs` (removed)는 unknown 문자열 거절을 유지하되 `ultracode` invalid raw 값 거절과 canonical ultra·Codex 지원 계약을 나눠 고친다. raw unknown은 launch하지 않는다.
 - 실제 CLI flag/model effort·same native ID·새 execution nonce 증거를 시험한다. ultra는 Claude effort xhigh와 동치가 아니므로 xhigh 응답으로 active 성공 판정 금지.
 - Claude launch는 기존 generated --settings JSON에 ultracode true/false를 합성한다. 단독 --settings JSON으로 기존 hooks/fastMode를 덮어쓰지 않는다. 다른 effort 선택은 explicit false를 써 inherited/stored request를 끈다.
 - Codex launch는 채널 effort > env 기본 > CLI 기본 순서. wrapper의 pinned model high fallback이 채널 effort를 덮지 않도록 시험한다.
