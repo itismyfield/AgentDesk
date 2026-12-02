@@ -165,6 +165,23 @@ async fn native_8148_control_not_sent_restores_original_without_native_boot_debt
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_rolled_back_attempt_still_proves_no_key_after_a_restart() {
+    rolled_back_attempt(ProofCase::Exact).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_boot_no_key_proof_rejects_another_attempt_and_any_key() {
+    rolled_back_attempt(ProofCase::OtherAttempt).await;
+    rolled_back_attempt(ProofCase::AnyKey).await;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProofCase {
+    Exact,
+    OtherAttempt,
+    AnyKey,
+}
+
+async fn rolled_back_attempt(case: ProofCase) {
     use crate::services::claude_tui::owner_input::{force_pre_key_hold_for_test, vetoed};
     use crate::services::discord::queue_io::input_owner::effect::{Completion, run};
     use crate::services::tui_input::human_frame::history::v2::native::{Episode, Ticket};
@@ -195,7 +212,7 @@ async fn a_rolled_back_attempt_still_proves_no_key_after_a_restart() {
         .unwrap();
     let mut attempt = fixture.ticket.key["attempt"].clone();
     attempt["target"]["root"] = json!("/test");
-    let input = mailbox
+    let mut input = mailbox
         .v2_request(move |slot| {
             let owner = slot.as_mut().unwrap();
             owner.reserve(
@@ -209,6 +226,9 @@ async fn a_rolled_back_attempt_still_proves_no_key_after_a_restart() {
         })
         .await
         .unwrap();
+    if case == ProofCase::OtherAttempt {
+        input["attempt"]["nonce"] = json!("other-attempt");
+    }
     let key = json!({"identity":input["identity"],"attempt":input["attempt"]});
     let history = Registry::at(root.join("injected_frames.json"));
     history.prepare(&namespace, &input).unwrap();
@@ -225,6 +245,9 @@ async fn a_rolled_back_attempt_still_proves_no_key_after_a_restart() {
         }),
     };
     history.prepare_native(&namespace, &ticket).unwrap();
+    if case == ProofCase::AnyKey {
+        history.note_native_any_key(&namespace, &ticket).unwrap();
+    }
     let record = history.native_boot_record(&namespace, &ticket).unwrap();
     inflight::persist_native_boot_record_off_worker(root.clone(), record)
         .await
@@ -252,15 +275,15 @@ async fn a_rolled_back_attempt_still_proves_no_key_after_a_restart() {
     );
     drop((mailbox, registry));
     let boot = BootInputs::prepare_off_worker(root, 2).await.unwrap();
-    assert!(
-        boot.inputs.is_empty(),
-        "exact owner proof opens the native boot gate"
-    );
+    let exact = case == ProofCase::Exact;
+    assert_eq!(boot.inputs.is_empty(), exact);
     assert_eq!(
         history
             .native_settlement(&namespace, &ticket)
             .unwrap()
-            .extra["not_sent"],
-        true
+            .extra
+            .get("not_sent")
+            .and_then(|value| value.as_bool()),
+        exact.then_some(true)
     );
 }

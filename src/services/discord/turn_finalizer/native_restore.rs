@@ -9,6 +9,10 @@ use crate::services::tui_input::human_frame::history::v2::{
 use crate::services::tui_o::writer::input_facts::native::Evidence;
 use serde::Deserialize;
 
+#[path = "native_restore_reprove.rs"]
+mod reprove;
+pub use reprove::retry_owner_no_key;
+
 pub struct BootInputs {
     inputs: Vec<RestoredInput>,
 }
@@ -26,6 +30,7 @@ pub enum RestoreStep {
     Register,
     Settle,
     Abstain(bool),
+    NotSent,
 }
 
 impl RestoredInput {
@@ -421,8 +426,7 @@ impl BootInputs {
     }
 
     pub async fn restore(self, shared: &Arc<SharedData>) -> Result<(), String> {
-        self.send(self.inputs.clone(), RestoreStep::Register, shared)
-            .await?;
+        Self::send(self.inputs.clone(), RestoreStep::Register, shared).await?;
         let history = Registry::runtime()?;
         // A result saved later must pass through its own recording attempt.
         let mut ready = Vec::new();
@@ -432,13 +436,12 @@ impl BootInputs {
             }
         }
         if !ready.is_empty() {
-            self.send(ready, RestoreStep::Settle, shared).await?;
+            Self::send(ready, RestoreStep::Settle, shared).await?;
         }
         Ok(())
     }
 
     async fn send(
-        &self,
         inputs: Vec<RestoredInput>,
         step: RestoreStep,
         shared: &Arc<SharedData>,
@@ -473,8 +476,7 @@ fn owner_proves_not_sent(record: &RestoredRecord) -> bool {
         token,
         None,
     );
-    settlement.outcome.is_none()
-        && settlement.extra.get("any_key") != Some(&serde_json::Value::Bool(true))
+    can_prove_not_sent(record)
         && crate::services::turn_orchestrator::v2_queue(
             &persistence,
             ChannelId::new(settlement.ticket.channel_id),
@@ -490,6 +492,12 @@ fn owner_proves_not_sent(record: &RestoredRecord) -> bool {
         })
 }
 
+fn can_prove_not_sent(record: &RestoredRecord) -> bool {
+    let settlement = &record.settlement;
+    settlement.outcome.is_none()
+        && settlement.extra.get("any_key") != Some(&serde_json::Value::Bool(true))
+}
+
 pub(super) async fn restore(
     inputs: Vec<RestoredInput>,
     step: RestoreStep,
@@ -502,6 +510,7 @@ pub(super) async fn restore(
         let result = match step {
             RestoreStep::Register => Ok(()),
             RestoreStep::Settle => input.drive(shared, &history).await,
+            RestoreStep::NotSent => input.confirm_not_sent(&history),
             RestoreStep::Abstain(_) => input.proof().and_then(|()| {
                 if input.settled
                     && input.record.settlement.outcome.is_none()
@@ -519,6 +528,9 @@ pub(super) async fn restore(
         };
         if let Err(error) = result {
             failure.get_or_insert(error);
+            if matches!(step, RestoreStep::NotSent) {
+                continue;
+            }
         }
         let key = input.key;
         let id =
@@ -561,7 +573,7 @@ pub(super) async fn restore(
                 entry.completion_admission.queue_eligible_published = true;
             }
         }
-        if released {
+        if released && !matches!(step, RestoreStep::NotSent) {
             crate::services::discord::queue_io::input_owner::closed::wake_waiting_owner(
                 shared,
                 key.channel_id,

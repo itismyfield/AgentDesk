@@ -94,9 +94,12 @@ pub use v2::actor::proves_not_sent;
 pub use v2::actor::v2_queue;
 #[cfg(unix)]
 pub use v2::claude_handoff::Held as HandoffHeld;
-pub(super) use v2::clear::clear_channel as clear_v2_channel;
+pub(super) use v2::clear_recovery::{
+    ClearSlot, finish_before as finish_clear_before, start as start_v2_clear,
+};
 pub use v2::decision::Held as DecisionHeld;
 pub use v2::origin::{Waiting, waiting_origin};
+pub use v2::origin_read::waiting_origin_confirmed;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use v2::retry_wait_test_support::assert_original_and_ticket_kept;
 pub use v2::routine_settlement::Disposition as RoutineInputSettlement;
@@ -170,7 +173,7 @@ pub(crate) struct HeadLease;
 /// The actor's copy of the channel's snapshot metadata, read from disk once per namespace.
 #[derive(Default)]
 pub(super) struct HeadLedger {
-    v2: Option<v2::Owner>,
+    pub(super) v2: Option<v2::Owner>,
     adopted: Option<(ProviderKind, String)>,
     pub(super) meta: SnapshotMeta,
     lease: Option<Arc<HeadLease>>,
@@ -288,18 +291,11 @@ pub(super) fn release_for_clear(
 
 /// Adds the submitted sources a trusted queue file records to the ledger before a clear rewrites
 /// it; an unreadable file adds none.
-pub(super) fn keep_disk_terminal(state: &mut ChannelMailboxState, path: &Path) {
-    let disk = match read_snapshot_meta(path) {
-        Ok(disk) => disk.unwrap_or_default(),
-        Err(error) => {
-            tracing::warn!(%error, "clear kept no submitted sources from an unreadable queue file");
-            return;
-        }
-    };
+pub(super) fn keep_disk_terminal(state: &mut ChannelMailboxState, disk: &SnapshotMeta) {
     let terminal = &mut state.queued_head.meta.terminal_identities;
-    for identity in disk.terminal_identities {
-        if !terminal.contains(&identity) {
-            terminal.push(identity);
+    for identity in &disk.terminal_identities {
+        if !terminal.contains(identity) {
+            terminal.push(identity.clone());
         }
     }
 }
@@ -579,11 +575,7 @@ mod claim {
         msg: HeadMsg,
     ) {
         match msg {
-            HeadMsg::V2(msg) => {
-                let v1_holds =
-                    !state.intervention_queue.is_empty() || state.pending_user_dispatch.is_some();
-                msg.run(&mut state.queued_head.v2, v1_holds)
-            }
+            HeadMsg::V2(msg) => msg.run(state, channel_id),
             HeadMsg::Claim {
                 expected,
                 persistence,

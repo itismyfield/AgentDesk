@@ -245,7 +245,11 @@ async fn discard_waiting(
     use crate::services::turn_orchestrator::QueuePersistenceContext;
     let persistence = QueuePersistenceContext::new(provider, &shared.token_hash, None);
     let mailbox = shared.mailbox(channel);
-    let discarded = mailbox.discard_waiting_or_refused(persistence).await;
+    let finish =
+        super::super::super::catch_up::retry_state::explicit_discard_completion(shared, channel);
+    let discarded = mailbox
+        .discard_explicitly_or_refused(persistence, true, finish)
+        .await;
     crate::services::discord::receipt_settle::settle_v2_drops(
         shared.pg_pool.as_ref(),
         &mailbox,
@@ -254,6 +258,10 @@ async fn discard_waiting(
     )
     .await;
     match discarded {
+        Ok(cleared) if !cleared.queue_drained || !cleared.persistence.failed.is_empty() => {
+            report.absorb(&cleared);
+            return;
+        }
         Ok(mut cleared) => {
             let mut excluded = excluded.clone();
             excluded.extend(cleared.persistence.not_waiting.iter().copied());
@@ -302,9 +310,6 @@ async fn discard_waiting(
                 shared, provider, channel, &cleared,
             );
             report.absorb(&cleared);
-            if !cleared.persistence.failed.is_empty() {
-                report.discarded = None;
-            }
             report
                 .settle_consents(shared, provider, channel, &cleared)
                 .await;
@@ -313,6 +318,7 @@ async fn discard_waiting(
         Err(_) => {
             report.discarded = None;
             report.fail("mailbox_discard", "mailbox unavailable");
+            return;
         }
     }
     let mut core = shared.core.lock().await;

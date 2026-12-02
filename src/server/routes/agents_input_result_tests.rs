@@ -602,3 +602,134 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn http_input_result_never_reports_cancelled_from_unconfirmed_clear() {
+    use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
+    use crate::services::turn_orchestrator::{ChannelMailboxRegistry, QueuePersistenceContext};
+    use poise::serenity_prelude::ChannelId;
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let id = 7_340_602;
+    let channel = ChannelId::new(id);
+    let channel_text = id.to_string();
+    crate::db::agents::insert_agent_channels_for_tests(
+        &pool,
+        "pending-clear",
+        Some(&channel_text),
+        None,
+    )
+    .await;
+    let app = router_with(crate::config::Config::default(), Some(pool.clone()));
+    let uri = "/agents/pending-clear/input-result?origin_id=G-cleared";
+    let persistence = QueuePersistenceContext::new(
+        &crate::services::provider::ProviderKind::Claude,
+        "original",
+        None,
+    );
+    let (path, namespace) =
+        crate::services::turn_orchestrator::v2_queue(&persistence, channel).unwrap();
+    let handle = ChannelMailboxRegistry::default().handle(channel);
+    handle.v2_adopt(path.clone(), namespace).await.unwrap();
+    let original = serde_json::from_value(json!({"author_id":1, "message_id":1001, "channel_id":id,"queued_generation":5,"text":"start"})).unwrap();
+    let context = json!({"origin":"headless","metadata":{"human_input":{"origin_id":"G-cleared"}}});
+    handle
+        .v2_admit_ticket_with_context(original, "ticket-1001".into(), context)
+        .await
+        .unwrap();
+    let old = std::fs::read_to_string(&path).unwrap();
+
+    let failed = Watch::new(
+        &path,
+        Plan {
+            fail: vec![Step::ParentSync],
+            ..Default::default()
+        },
+    );
+    let clear = handle.clear(persistence).await;
+    assert!(clear.discarded_message_ids.is_empty());
+    assert!(
+        failed
+            .events()
+            .iter()
+            .any(|event| event.step == Step::ParentSync && !event.ok)
+    );
+    let candidate = std::fs::read_to_string(&path).unwrap();
+    assert!(candidate.contains("G-cleared") && candidate.contains("cancelled"));
+    assert_eq!(
+        local_get(&app, uri).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+
+    // Replay copies model the observed file after a restart with no installed owner for that path.
+    let replay = path.parent().unwrap().parent().unwrap().join("replay");
+    std::fs::create_dir_all(&replay).unwrap();
+    let replay = replay.join(path.file_name().unwrap());
+    let state = |raw: &str| raw.replace("claude/original", "claude/replay");
+    std::fs::write(&replay, state(&old)).unwrap();
+    let (status, body) = local_get(&app, uri).await;
+    assert_eq!(
+        (status, body["consumption"].as_str()),
+        (StatusCode::OK, Some("accepted"))
+    );
+    std::fs::write(&replay, state(&candidate)).unwrap();
+    let replay_fault = Watch::new(
+        &replay,
+        Plan {
+            fail: vec![Step::ParentSync],
+            ..Default::default()
+        },
+    );
+    let (status, body) = local_get(&app, uri).await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Some("input_result_unavailable")
+        )
+    );
+    assert!(
+        replay_fault
+            .events()
+            .iter()
+            .any(|event| event.step == Step::ParentSync && !event.ok)
+    );
+    drop(replay_fault);
+    let (status, body) = local_get(&app, uri).await;
+    assert_eq!(
+        (status, body["terminal"]["outcome"].as_str()),
+        (StatusCode::OK, Some("cancelled"))
+    );
+
+    let receipt = crate::db::turns::TurnReceipt {
+        turn_id: &format!("discord:{id}:1002"),
+        channel_id: &channel_text,
+        agent_id: Some("pending-clear"),
+        provider: "claude",
+        session_key: None,
+        started_at: None,
+        consumed_origin_ids: &["G-cleared".into()],
+        outcome: crate::db::turns::TerminalOutcome::Completed,
+        confirmed_at: chrono::Utc::now(),
+    };
+    crate::db::turns::record_turn_receipt(&pool, &receipt)
+        .await
+        .unwrap();
+    let _replay_fault = Watch::new(
+        &replay,
+        Plan {
+            fail: vec![Step::ParentSync],
+            ..Default::default()
+        },
+    );
+    let (status, body) = local_get(&app, uri).await;
+    assert_eq!(
+        (status, body["terminal"]["outcome"].as_str()),
+        (StatusCode::OK, Some("completed"))
+    );
+    pool.close().await;
+    db.drop().await;
+}

@@ -183,36 +183,91 @@ pub(super) fn submit(
 #[cfg(test)]
 mod tests;
 
-/// A restarted owner re-adopts the channel's V2 queue, settles a head whose window passed,
-/// projects history and posts owed notices, then wakes its drive.
-pub(super) async fn recover(shared: &Shared, channel: ChannelId) {
+/// Re-adopt the queue, settle native no-key records while their exact proof remains available,
+/// and complete the existing owner recovery before handing the channel to its drive.
+pub(super) async fn recover(shared: &Shared, channel: ChannelId) -> OwnerRecovery {
+    let gate = crate::services::tui_o::ownership::gate(shared.provider.as_str());
+    let epoch = gate.current().epoch();
+    recover_guarded(shared, channel, || {
+        epoch.is_none_or(|epoch| gate.current().epoch() == Some(epoch))
+    })
+    .await
+}
+
+pub(super) async fn recover_guarded(
+    shared: &Shared,
+    channel: ChannelId,
+    wake_allowed: impl Fn() -> bool,
+) -> OwnerRecovery {
+    use std::sync::atomic::Ordering;
+    let verify_runtime = || {
+        if shared.restart.shutting_down.load(Ordering::Acquire)
+            || crate::services::discord::runtime_store::load_generation()
+                > shared.restart.current_generation
+            || !wake_allowed()
+        {
+            return Err("owner recovery runtime retired".to_owned());
+        }
+        Ok(())
+    };
+    if let Err(error) = recover_before_wake(shared, channel, verify_runtime).await {
+        return OwnerRecovery::of(error);
+    }
+    if !native_prepare::boot_ready(shared, channel).await {
+        return OwnerRecovery::Retry("native boot inputs unsettled".into());
+    }
+    if let Err(error) = verify_runtime() {
+        return OwnerRecovery::Blocked(error);
+    }
+    wake(shared, channel);
+    OwnerRecovery::Ready
+}
+
+async fn recover_before_wake(
+    shared: &Shared,
+    channel: ChannelId,
+    verify_runtime: impl Fn() -> Result<(), String>,
+) -> Result<(), String> {
     use crate::services::discord::queue_io::input_owner::recovery;
     use crate::services::tui_input::human_frame::history::v2::Registry;
     let persistence = crate::services::discord::queue_dispatch::persistence_context;
     let queue = crate::services::turn_orchestrator::v2_queue;
-    let queue = queue(&persistence(shared, &shared.provider, channel), channel);
-    let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
-    let recovered = match (queue, Registry::runtime()) {
-        (Ok(queue), Ok(history)) => {
-            let at = (shared.provider.as_str(), channel.get(), now);
-            let pool = shared.pg_pool.as_ref();
-            let namespace = queue.1.clone();
-            (recovery::recover(&shared.mailbox(channel), queue, history.clone(), pool, at).await)
-                .map(|_| (history, namespace))
-        }
-        (Err(error), _) | (_, Err(error)) => Err(error),
-    };
-    match recovered {
-        Ok((history, namespace)) => {
-            release_unkeyed_sources(shared, channel, history, namespace).await;
-            claude_handoff::recover(shared.clone(), channel);
-            crate::services::discord::commands::effort_restart::resume_owed(shared, channel).await;
-            if native_prepare::boot_ready(shared, channel).await {
-                wake(shared, channel);
+    verify_runtime()?;
+    let (path, namespace) = queue(&persistence(shared, &shared.provider, channel), channel)?;
+    let mailbox = shared.mailbox(channel);
+    mailbox
+        .v2_ensure_boot(path.clone(), namespace.clone())
+        .await?;
+    let expected = namespace.clone();
+    mailbox
+        .v2_request(move |slot| {
+            let owner = slot
+                .as_mut()
+                .ok_or("legacy backlog still holds the input owner slot")?;
+            if owner.path != path || owner.snapshot.namespace.as_deref() != Some(expected.as_str())
+            {
+                return Err("another queue file's owner holds this channel".into());
             }
-        }
-        Err(error) => tracing::warn!(channel_id = channel.get(), %error, "owner recovery held"),
-    }
+            owner.recover()
+        })
+        .await?;
+    verify_runtime()?;
+    let history = Registry::runtime()?;
+    native_prepare::retry_owner_no_key(shared, &mailbox, channel, &namespace, &history).await?;
+    verify_runtime()?;
+    let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
+    recovery::recover_installed(
+        &mailbox,
+        history.clone(),
+        shared.pg_pool.as_ref(),
+        (shared.provider.as_str(), channel.get(), now),
+    )
+    .await?;
+    release_unkeyed_sources(shared, channel, history, namespace).await?;
+    verify_runtime()?;
+    claude_handoff::recover(shared.clone(), channel);
+    crate::services::discord::commands::effort_restart::resume_owed(shared, channel).await;
+    Ok(())
 }
 
 /// A cold source pin whose attempt boot settled as no-key gets the ACK its leaf could not give;
@@ -222,21 +277,35 @@ async fn release_unkeyed_sources(
     channel: ChannelId,
     history: crate::services::tui_input::human_frame::history::v2::Registry,
     namespace: String,
-) {
+) -> Result<(), String> {
     let mailbox = shared.mailbox(channel);
-    let tickets = mailbox.v2_request(|slot| {
-        Ok(slot
-            .as_ref()
+    let tickets = mailbox.v2_read(|owner| {
+        Ok(owner
             .map(|owner| owner.source_binding_tickets())
             .unwrap_or_default())
     });
-    for ticket in tickets.await.unwrap_or_default() {
+    for ticket in tickets.await? {
         let (shared, history, namespace) = (shared.clone(), history.clone(), namespace.clone());
-        let _ = tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
+            let known_not_sent = history
+                .native_ticket(&namespace, &ticket.key)
+                .and_then(|current| history.native_settlement(&namespace, &current))
+                .is_ok_and(|saved| {
+                    saved
+                        .extra
+                        .get("not_sent")
+                        .and_then(serde_json::Value::as_bool)
+                        == Some(true)
+                });
+            if !known_not_sent {
+                return Ok(());
+            }
             tokio::runtime::Handle::current().block_on(native_prepare::release_unkeyed_source(
                 &shared, &history, &namespace, &ticket,
             ))
         })
-        .await;
+        .await
+        .map_err(|error| error.to_string())??;
     }
+    Ok(())
 }

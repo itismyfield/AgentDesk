@@ -60,7 +60,7 @@ async fn recover(channel_seed: u64, reply: Option<&str>, uploads: Vec<&str>) {
         .join(format!("{channel_id}.json"));
     let handle = fx.shared.mailbox(channel_id);
     handle
-        .v2_adopt(path.clone(), fx.shared.token_hash.clone())
+        .v2_adopt(path.clone(), format!("claude/{}", fx.shared.token_hash))
         .await
         .unwrap();
     let request = live_request(channel_id, q, reply);
@@ -800,7 +800,7 @@ async fn outside_owner_commits_and_resets_refuse_stale_intake() {
         let channel = ChannelId::new(if reset { 7_676_521 } else { 7_676_520 });
         let path = write_v2_queue(&fx, channel, id(1, 700));
         let a = fx.shared.mailbox(channel);
-        a.v2_adopt(path.clone(), fx.shared.token_hash.clone())
+        a.v2_adopt(path.clone(), format!("claude/{}", fx.shared.token_hash))
             .await
             .unwrap();
         let expected = std::fs::read(&path).unwrap();
@@ -810,7 +810,7 @@ async fn outside_owner_commits_and_resets_refuse_stale_intake() {
             let b = ChannelMailboxRegistry::default();
             let b = b.handle(channel);
             assert!(!a.same_actor(&b));
-            b.v2_adopt(path.clone(), fx.shared.token_hash.clone())
+            b.v2_adopt(path.clone(), format!("claude/{}", fx.shared.token_hash))
                 .await
                 .unwrap();
             let original = input_ingress::original(
@@ -935,4 +935,45 @@ async fn outside_owner_commits_and_resets_refuse_stale_intake() {
             }
         );
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn catch_up_unconfirmed_v2_refusal_does_not_advance_frontier() {
+    use crate::services::discord::catch_up::scan_progress::{self, Origin};
+    let fx = Fixture::new().await;
+    let channel = ChannelId::new(8_467_003);
+    let (before, held, reply) = (id(1, 600), id(2, 450), id(3, 100));
+    fx.seed_checkpoint(channel, before);
+    scan_progress::advance(
+        &fx.provider,
+        channel,
+        before.get(),
+        Origin::ObservedFrontier,
+    );
+    let path = write_v2_retained_unsent(&fx, channel, held, [], ("retained_retry_required", true));
+    let watch = Watch::new(
+        &path,
+        Plan {
+            fail: vec![Step::ParentSync],
+            ..Default::default()
+        },
+    );
+    let history = vec![human(channel, held), own_reply(channel, reply)];
+    let api = StrictApi::new(&fx.shared).with_history(channel, history);
+    fx.sweep(&api).await;
+    assert_eq!(
+        scan_progress::read(&fx.provider, channel),
+        Some(before.get())
+    );
+    assert_eq!(
+        fx.surfaces(channel),
+        (Some(before.get()), Some(before.get()))
+    );
+    assert!(api.enqueue_log().is_empty());
+    assert!(
+        watch
+            .events()
+            .iter()
+            .any(|event| event.step == Step::ParentSync && !event.ok)
+    );
 }

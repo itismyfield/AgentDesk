@@ -7,7 +7,11 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-pub(super) fn prune_stale_checkpoint_files(dir: &Path, max_checkpoint_age: Duration) -> usize {
+pub(super) fn prune_stale_checkpoint_files(
+    dir: &Path,
+    max_checkpoint_age: Duration,
+    may_prune: impl Fn(u64) -> bool,
+) -> usize {
     let now = SystemTime::now();
     let Some(cutoff) = runtime_retention::cutoff(now) else {
         return 0;
@@ -21,6 +25,7 @@ pub(super) fn prune_stale_checkpoint_files(dir: &Path, max_checkpoint_age: Durat
         .collect();
     channels
         .into_iter()
+        .filter(|channel| may_prune(*channel))
         .map(|channel| prune_channel(dir, channel, now, max_checkpoint_age, cutoff))
         .sum()
 }
@@ -127,7 +132,7 @@ mod tests {
             file
         });
 
-        prune_stale_checkpoint_files(temp.path(), Duration::from_secs(600));
+        prune_stale_checkpoint_files(temp.path(), Duration::from_secs(600), |_| true);
 
         for channel in [22, 23, 24] {
             for suffix in suffixes {

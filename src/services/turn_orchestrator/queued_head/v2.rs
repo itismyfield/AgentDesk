@@ -8,16 +8,20 @@ use std::path::PathBuf;
 pub mod actor;
 mod attempt;
 pub(crate) mod claude_handoff;
-pub(crate) mod clear;
+mod clear;
+mod clear_disk;
+pub(super) mod clear_recovery;
 #[cfg(unix)]
 mod cold_source;
 mod commit;
 pub(crate) mod control;
 pub(crate) mod decision;
 mod effort_continue;
+pub(in crate::services::turn_orchestrator) mod file;
 pub mod hold_notice;
 mod migration;
 pub mod origin;
+pub(super) mod origin_read;
 pub mod projection;
 mod readiness_hold;
 mod refused;
@@ -41,6 +45,7 @@ pub struct Owner {
     pub snapshot: SnapshotV2,
     pub path: PathBuf,
     pub bytes: Option<String>,
+    file_identity: Option<file::Identity>,
     pub pending: Option<(String, SnapshotV2)>,
     pub fault: Fault,
     /// Ticket admissions committed while their caller saw Pending, with the outcome owed to it.
@@ -186,11 +191,34 @@ impl Owner {
     }
 
     pub fn adopt(path: PathBuf, namespace: String) -> Result<Self, String> {
-        let bytes = match std::fs::read_to_string(&path) {
-            Ok(bytes) => Some(bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e.to_string()),
-        };
+        let file = file::lock(&path, true)?;
+        let observed = file.read()?;
+        Self::adopt_observed(&file, observed, namespace)
+    }
+
+    pub(super) fn adopt_existing_v2(path: PathBuf, namespace: String) -> Result<Self, String> {
+        let file = file::lock(&path, true)?;
+        let observation = file.read()?;
+        if !matches!(
+            observation
+                .bytes()
+                .map(super::compat::inspect)
+                .transpose()?,
+            Some(super::compat::SnapshotRead::ReadOnlyV2(_))
+        ) {
+            return Err("queue snapshot is not V2".into());
+        }
+        Self::adopt_observed(&file, observation, namespace)
+    }
+
+    pub(in crate::services::turn_orchestrator) fn adopt_observed(
+        file: &file::QueueFile<'_>,
+        observed: file::Observation,
+        namespace: String,
+    ) -> Result<Self, String> {
+        file.confirm(&observed)?;
+        let file_identity = observed.identity();
+        let bytes = observed.into_bytes();
         let snapshot = match bytes.as_deref() {
             Some(raw) => sources::restore(raw, &namespace)?,
             None => SnapshotV2 {
@@ -211,6 +239,7 @@ impl Owner {
                 source_bindings: Vec::new(),
                 namespace: Some(namespace),
                 owed_drop_receipts: Vec::new(),
+                clear_postprocess: None,
                 unfinished_handoff: None,
                 effort_restart: None,
                 retry: Default::default(),
@@ -219,8 +248,9 @@ impl Owner {
         };
         let mut owner = Self {
             snapshot,
-            path,
+            path: file.path().to_path_buf(),
             bytes,
+            file_identity,
             pending: None,
             fault: Fault::None,
             unacknowledged: Vec::new(),
@@ -252,7 +282,8 @@ impl Owner {
                 HeadPhase::Unknown
             };
         }
-        owner.commit(restored)?;
+        let prepared = owner.prepare(restored)?;
+        owner.commit_under_lock(file, prepared)?;
         owner.project_slots();
         Ok(owner)
     }

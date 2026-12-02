@@ -3,6 +3,10 @@
 
 use super::*;
 use crate::config::TestRuntimeRootGuard;
+use crate::services::discord::runtime_store::{
+    self,
+    durable_probe::{Gate, Plan, Step, Watch},
+};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::actor_lifetime::ActorEpoch;
 use crate::services::turn_orchestrator::{
@@ -66,7 +70,7 @@ async fn seeded(
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let handle = registry.handle(channel);
     handle
-        .v2_adopt(path.clone(), "control".into())
+        .v2_adopt(path.clone(), format!("claude/{}", ctx().token_hash))
         .await
         .unwrap();
     let rest = rest.to_vec();
@@ -276,7 +280,7 @@ fn a_closed_actor_refuses_v2_requests_and_a_successor_readopts_the_same_bytes() 
         assert_eq!(std::fs::read(&path).unwrap(), before);
         let successor = registry.handle(channel);
         successor
-            .v2_adopt(path.clone(), "control".into())
+            .v2_adopt(path.clone(), format!("claude/{}", ctx().token_hash))
             .await
             .unwrap();
         assert_eq!(
@@ -512,7 +516,7 @@ fn enqueue_keeps_one_custody_across_pending_retries() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let handle = registry.handle(channel);
         handle
-            .v2_adopt(path.clone(), "control".into())
+            .v2_adopt(path.clone(), format!("claude/{}", ctx().token_hash))
             .await
             .unwrap();
         let watch = Watch::new(
@@ -569,7 +573,7 @@ fn synthetic_inputs_sharing_an_id_are_separate_admissions() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let handle = registry.handle(channel);
         handle
-            .v2_adopt(path.clone(), "control".into())
+            .v2_adopt(path.clone(), format!("claude/{}", ctx().token_hash))
             .await
             .unwrap();
         let watch = Watch::new(
@@ -623,7 +627,7 @@ fn synthetic_inputs_sharing_an_id_are_separate_admissions() {
 }
 
 #[test]
-fn a_clear_readopts_a_valid_snapshot_changed_outside_the_owner_once() {
+fn clear_all_stale_owner_without_pending_keeps_existing_readopt() {
     let _root = TestRuntimeRootGuard::new();
     run(async {
         let registry = ChannelMailboxRegistry::default();
@@ -663,7 +667,7 @@ fn a_clear_readopts_a_valid_snapshot_changed_outside_the_owner_once() {
 }
 
 #[test]
-fn a_preserving_clear_keeps_every_protected_member_of_an_armed_head() {
+fn clear_recover_preserves_original_ids_with_protected_head() {
     let _root = TestRuntimeRootGuard::new();
     let channel = ChannelId::new(7_272_409);
     let (path, namespace) = actor::v2_queue(&ctx(), channel).unwrap();
@@ -689,15 +693,20 @@ fn a_preserving_clear_keeps_every_protected_member_of_an_armed_head() {
     let mut state = ChannelMailboxState::default();
     state.active_user_message_id = Some(MessageId::new(100));
     state.active_absorbed_source_ids = vec![MessageId::new(200)];
+    let watch = durable_watch(&owner.path, &[]);
+    watch.fail_once(Step::ParentSync);
     state.queued_head.v2 = Some(owner);
     let cleared = crate::services::turn_orchestrator::clear_channel::clear_channel_state(
         &mut state,
         channel,
         ctx(),
         crate::services::turn_orchestrator::clear_channel::ActivePolicy::Preserve,
+        Default::default(),
     );
     assert!(cleared.persistence.failed.is_empty());
     assert_eq!(cleared.discarded_message_ids, [MessageId::new(300)]);
+    assert_eq!(cleared.persistence.retried, ["queue_publish"]);
+    assert_eq!(failures(&watch, Step::ParentSync), 1);
     let owner = state.queued_head.v2.as_mut().unwrap();
     assert_eq!(
         owner
@@ -782,6 +791,10 @@ impl ChannelMailboxHandle {
 #[tokio::test]
 async fn drive_foundation_snapshot_distinguishes_empty_unadopted_and_blocked() {
     use crate::config::TestRuntimeRootGuard;
+    use crate::services::discord::runtime_store::{
+        self,
+        durable_probe::{Gate, Plan, Step, Watch},
+    };
     use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::{
         ChannelMailboxRegistry, pending_queue_persistence::pending_queue_file_path,
@@ -831,56 +844,7 @@ async fn drive_foundation_snapshot_distinguishes_empty_unadopted_and_blocked() {
     );
 }
 
-/// A clear ends ownership of a permanent refusal and of a never-attempted start failure, and their
-/// receipts stay the ones their own refusals owed.
-#[test]
-fn cleared_permanent_and_attemptless_rows_release_ownership() {
-    use crate::services::claude_tui::owner_input::{capture_scope, vetoed};
-    let _root = TestRuntimeRootGuard::new();
-    run(async {
-        let registry = ChannelMailboxRegistry::default();
-        let channel = ChannelId::new(7_272_410);
-        let handle = registry.handle(channel);
-        let (path, namespace) = actor::v2_queue(&ctx(), channel).unwrap();
-        handle.v2_adopt(path, namespace).await.unwrap();
-        for id in [100, 200] {
-            let context = json!({"metadata":{"human_input":{"origin_id":format!("o-{id}")}}});
-            let admitted =
-                handle.v2_admit_ticket_with_context(item(id), format!("t-{id}"), context);
-            assert_eq!(admitted.await, Ok(Admitted::Queued));
-        }
-        let cleared = handle.v2_request(|slot| {
-            let owner = slot.as_mut().ok_or("no owner")?;
-            let front = owner.front().ok_or("no front")?;
-            owner.grant_front(&front)?;
-            owner.claim_turn(100, &front).ok_or("no claim")?;
-            let (number, unit) = (owner.claim_number(), std::slice::from_ref(&front.1));
-            let kind = StartFailureKind::EndpointNotLocal;
-            owner.start_failed(&front, number, unit, None, kind, "refused")?;
-            let payload = json!({"frame":"frame","digest":"digest","attribution":{}});
-            let payload = serde_json::from_value(payload).map_err(|e| e.to_string())?;
-            let key = owner.reserve(attempt(200), payload)?;
-            drop(owner.arm(&key, 0)?);
-            let (_, proof) = capture_scope(
-                "codex".into(),
-                json!({"host":"none","_attempt":key}),
-                7272,
-                std::sync::Arc::new(|_| Ok(())),
-                std::sync::Arc::new(|_, _| Ok(())),
-                std::sync::Arc::new(|_| Ok(())),
-                || vetoed("InvalidInput"),
-            );
-            owner.retain_not_sent(&key, proof.ok_or("no proof")?)?;
-            let owed = owner.owed_drops();
-            assert_eq!(owner.clear_waiting()?.retained.len(), 2);
-            let told = owner.owed_drops();
-            owner.ack_owed_drops(&told)?;
-            Ok((owed, told, owner.snapshot.holds_input()))
-        });
-        let (owed, told, holds) = cleared.await.unwrap();
-        assert!(!holds, "a cleared row is no owner's input");
-        assert_eq!(told, owed, "the clear owes nothing more");
-        assert_eq!(owed.len(), 2);
-        assert!((owed.iter()).all(|o| o.outcome == TerminalOutcome::Failed));
-    });
-}
+#[path = "clear_recovery_tests.rs"]
+mod clear_recovery_tests;
+
+use clear_recovery_tests::{durable_watch, failures};

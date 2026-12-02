@@ -26,6 +26,7 @@ async fn measured_idle_is_distinct_from_unreachable_actor() {
     let live = spawn_channel_mailbox(
         ChannelId::new(6046),
         Default::default(),
+        Default::default(),
         Arc::new(RecoveryDoneSignal::new()),
     );
     assert_eq!(live.has_active_turn().await, Ok(false));
@@ -73,6 +74,7 @@ async fn fallible_queue_requests_report_an_unreachable_actor_instead_of_defaults
 fn live_mailbox(channel_id: u64) -> ChannelMailboxHandle {
     spawn_channel_mailbox(
         ChannelId::new(channel_id),
+        Default::default(),
         Default::default(),
         Arc::new(RecoveryDoneSignal::new()),
     )

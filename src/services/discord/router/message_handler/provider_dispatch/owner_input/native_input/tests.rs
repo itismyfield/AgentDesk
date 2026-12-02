@@ -286,7 +286,7 @@ async fn native_8148_b2b2_created_primary_and_follower_ack_before_key() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_8148_b2b2_no_key_keeps_original_and_disarms_native_custody() {
-    let result = no_key_round(8148963, "herdr", None, false).await;
+    let result = no_key_round(8148963, "herdr", None, false, false).await;
     assert_eq!(result, Completion::NotSent("fixture refusal".into()));
 }
 
@@ -294,7 +294,7 @@ async fn native_8148_b2b2_no_key_keeps_original_and_disarms_native_custody() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_no_key_record_outlasts_a_brief_registry_contention() {
     let hold = std::time::Duration::from_millis(200);
-    let result = no_key_round(8148964, "herdr", Some(hold), false).await;
+    let result = no_key_round(8148964, "herdr", Some(hold), false, false).await;
     assert_eq!(result, Completion::NotSent("fixture refusal".into()));
 }
 
@@ -307,12 +307,18 @@ async fn native_no_key_turn_frees_the_channel_when_its_record_stays_busy() {
         (8148966, "tmux", false),
         (8148967, "tmux", true),
     ] {
-        let result = no_key_round(channel, host, Some(WAIT_CAP), due).await;
+        let result = no_key_round(channel, host, Some(WAIT_CAP), due, false).await;
         assert!(
             matches!(&result, Completion::NotSent(r) if r.contains("busy")),
             "{result:?}"
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_boot_unconfirmed_queue_proof_cannot_persist_not_sent() {
+    let result = no_key_round(8148968, "tmux", Some(WAIT_CAP), true, true).await;
+    assert!(matches!(result, Completion::NotSent(reason) if reason.contains("busy")));
 }
 
 /// One unkeyed native turn on `host`, the registry lock held for `hold` (`WAIT_CAP`: until released
@@ -322,6 +328,7 @@ async fn no_key_round(
     host: &str,
     hold: Option<std::time::Duration>,
     due_passed: bool,
+    boot_fault: bool,
 ) -> Completion {
     let guard = crate::config::TestRuntimeRootGuard::new();
     let _binding_root = native_prepare::BindingRoot::enter(Some(guard.path()));
@@ -515,9 +522,44 @@ async fn no_key_round(
             .unwrap()
             .restart
             .current_generation = 2;
+        let fault = boot_fault.then(|| {
+            use crate::services::discord::runtime_store::durable_publish::flush_probe::{
+                Plan, Step, Watch,
+            };
+            Watch::new(
+                &queue,
+                Plan {
+                    fail: vec![Step::ParentSync],
+                    ..Default::default()
+                },
+            )
+        });
         let plan = native_prepare::BootInputs::prepare(&root, 2).unwrap();
         plan.restore(&next).await.unwrap();
-        assert!(native_prepare::boot_ready(&next, channel).await);
+        assert_eq!(
+            native_prepare::boot_ready(&next, channel).await,
+            !boot_fault
+        );
+        if let Some(fault) = fault {
+            use crate::services::discord::runtime_store::durable_publish::flush_probe::Step;
+            assert_eq!(fault.count(Step::ParentSync), 1);
+            let history = Registry::runtime().unwrap();
+            assert!(
+                !history
+                    .json()
+                    .unwrap()
+                    .to_string()
+                    .contains("\"not_sent\":true")
+            );
+            let still_pinned: serde_json::Value = serde_json::from_slice(&queue_at_crash).unwrap();
+            assert_eq!(
+                still_pinned["source_bindings"]
+                    .as_array()
+                    .map_or(0, Vec::len),
+                1
+            );
+            drop(fault);
+        }
         assert_eq!(
             std::fs::read(&queue).unwrap(),
             queue_at_crash,
@@ -532,6 +574,7 @@ async fn no_key_round(
             "a told channel still owes its source ACK"
         );
         super::recover(&next, channel).await;
+        assert!(native_prepare::boot_ready(&next, channel).await);
         let recovered = std::fs::read_to_string(&queue).unwrap();
         let recovered: serde_json::Value = serde_json::from_str(&recovered).unwrap();
         let pins = recovered["source_bindings"].as_array().map_or(0, Vec::len);

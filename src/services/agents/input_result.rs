@@ -74,7 +74,7 @@ pub async fn lookup(
     origin_id: &str,
     channels: &[OriginChannel],
 ) -> Result<Option<InputResult>, String> {
-    let waiting = queued(origin_id, channels);
+    let waiting = queued(origin_id, channels).await;
     let mut running = None;
     for channel in channels {
         if running.is_none() {
@@ -99,11 +99,22 @@ pub async fn lookup(
 }
 
 /// An origin still in an owner queue file reads accepted; one removed unrun reads its owed receipt.
-fn queued(origin_id: &str, channels: &[OriginChannel]) -> Result<Option<InputResult>, String> {
-    use crate::services::turn_orchestrator::{Waiting, waiting_origin};
+async fn queued(
+    origin_id: &str,
+    channels: &[OriginChannel],
+) -> Result<Option<InputResult>, String> {
+    use crate::services::turn_orchestrator::{Waiting, waiting_origin_confirmed};
+    let mut unavailable = None;
     for channel in channels {
         let id = channel.channel_id;
-        match waiting_origin(&channel.provider, id, origin_id)? {
+        let waiting = match waiting_origin_confirmed(&channel.provider, id, origin_id).await {
+            Ok(waiting) => waiting,
+            Err(error) => {
+                unavailable = Some(error);
+                continue;
+            }
+        };
+        match waiting {
             Some(Waiting::Accepted) => return Ok(Some(InputResult::Accepted { channel_id: id })),
             Some(Waiting::Owed(owed)) => {
                 let at = chrono::DateTime::from_timestamp_millis(owed.at_ms as i64)
@@ -118,7 +129,7 @@ fn queued(origin_id: &str, channels: &[OriginChannel]) -> Result<Option<InputRes
             None => {}
         }
     }
-    Ok(None)
+    unavailable.map_or(Ok(None), Err)
 }
 
 fn running_execution(

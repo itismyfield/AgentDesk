@@ -9,16 +9,21 @@ use poise::serenity_prelude::ChannelId;
 
 use super::{
     ChannelMailboxHandle, ChannelMailboxRegistry, ChannelMailboxState, GLOBAL_CHANNEL_MAILBOXES,
-    GLOBAL_RECOVERY_DONE_SIGNALS, RecoveryDoneSignal, claim_observation, remint_fence,
+    GLOBAL_RECOVERY_DONE_SIGNALS, RecoveryDoneSignal, claim_observation, queued_head, remint_fence,
     spawn_channel_mailbox,
 };
 
 impl ChannelMailboxState {
     /// The state a newly spawned actor starts from, sharing the channel's fence.
-    pub(super) fn spawned(channel_id: ChannelId, fence: remint_fence::FenceCell) -> Self {
+    pub(super) fn spawned(
+        channel_id: ChannelId,
+        fence: remint_fence::FenceCell,
+        pending_clear: queued_head::ClearSlot,
+    ) -> Self {
         Self {
             claim_log: claim_observation::ClaimLog::spawned(channel_id),
             remint_fence: fence,
+            pending_clear,
             ..Default::default()
         }
     }
@@ -44,8 +49,12 @@ impl ChannelMailboxRegistry {
             dashmap::mapref::entry::Entry::Occupied(entry) => entry.get().clone(),
             dashmap::mapref::entry::Entry::Vacant(entry) => {
                 let signal = Arc::new(RecoveryDoneSignal::new());
-                let handle =
-                    spawn_channel_mailbox(channel_id, self.fence_cell(channel_id), signal.clone());
+                let handle = spawn_channel_mailbox(
+                    channel_id,
+                    self.fence_cell(channel_id),
+                    self.clear_slot(channel_id),
+                    signal.clone(),
+                );
                 // Publish the signal before the handle, so a purge that can see
                 // the handle can also unlink its signal. Never displace another
                 // actor's global mirror: a recovery kickoff publishes its own.

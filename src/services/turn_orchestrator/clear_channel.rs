@@ -1,20 +1,29 @@
 //! The mailbox `Clear` arm: release the active turn, drain the queue, its head and
 //! reservation, and report every discarded inbound id.
 
-use std::path::Path;
+use std::{
+    path::Path,
+    sync::Arc,
+    time::{Instant, SystemTime},
+};
 
 use poise::serenity_prelude::{ChannelId, MessageId};
 
 use super::closed_verdict::MailboxRefusal;
 use super::pending_queue_persistence::{
-    load_channel_pending_dispatch_marker_checked, load_channel_pending_queue_checked,
-    pending_queue_file_path, remove_channel_pending_dispatch_marker,
+    load_channel_pending_dispatch_marker_checked, pending_queue_item_to_intervention,
+    remove_channel_pending_dispatch_marker,
 };
 use super::{
-    ChannelMailboxState, ClearChannelResult, QueueExitEvent, QueueExitKind,
+    ChannelMailboxState, ClearChannelResult, PendingQueueItem, QueueExitEvent, QueueExitKind,
     QueuePersistenceContext, clear_pending_user_dispatch, queued_head, release_active_turn_anchor,
 };
-use crate::services::discord::runtime_store::{AtomicWriteContext, critical_publish};
+use crate::services::discord::runtime_store::{self, AtomicWriteContext, critical_publish};
+use queued_head::{
+    SnapshotMeta,
+    compat::SnapshotRead,
+    v2::{Owner, file},
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ActivePolicy {
@@ -22,14 +31,49 @@ pub(super) enum ActivePolicy {
     Preserve,
 }
 
+type ClearMemory = Arc<dyn Fn(Option<u64>) + Send + Sync>;
+
+#[derive(Clone, Default)]
+pub(super) struct ClearPurpose(Option<ClearMemory>);
+
+impl ClearPurpose {
+    pub(super) fn explicit(finish: ClearMemory) -> Self {
+        Self(Some(finish))
+    }
+
+    pub(super) fn checkpoint(&self, discarded: &[MessageId]) -> Option<u64> {
+        self.0.as_ref()?;
+        discarded
+            .iter()
+            .map(|id| id.get())
+            .filter(|&id| {
+                crate::services::tui_input::input_key::is_real_discord_message_id_value(id)
+            })
+            .max()
+    }
+
+    pub(super) fn finish_memory(&self, checkpoint: Option<u64>) {
+        if let Some(finish) = &self.0 {
+            finish(checkpoint);
+        }
+    }
+}
+
 pub(super) fn dispatch(
     state: &mut ChannelMailboxState,
     channel_id: ChannelId,
     persistence: QueuePersistenceContext,
     active: ActivePolicy,
+    purpose: ClearPurpose,
     reply: super::closed_verdict::VerdictReply<ClearChannelResult>,
 ) {
-    let _ = reply.send(clear_and_signal(state, channel_id, persistence, active));
+    let _ = reply.send(clear_and_signal_with_purpose(
+        state,
+        channel_id,
+        persistence,
+        active,
+        purpose,
+    ));
 }
 
 /// Clears the state and frees turn-finished waiters when the active turn is released.
@@ -39,11 +83,24 @@ fn clear_and_signal(
     persistence: QueuePersistenceContext,
     active: ActivePolicy,
 ) -> ClearChannelResult {
-    let result = clear_channel_state(state, channel_id, persistence, active);
-    if active == ActivePolicy::Release
-        && !result.persistence.failed.contains(&"queue_read_only")
-        && !result.persistence.failed.contains(&"native_input")
-    {
+    clear_and_signal_with_purpose(
+        state,
+        channel_id,
+        persistence,
+        active,
+        ClearPurpose::default(),
+    )
+}
+
+fn clear_and_signal_with_purpose(
+    state: &mut ChannelMailboxState,
+    channel_id: ChannelId,
+    persistence: QueuePersistenceContext,
+    active: ActivePolicy,
+    purpose: ClearPurpose,
+) -> ClearChannelResult {
+    let result = clear_channel_state(state, channel_id, persistence, active, purpose);
+    if result.removed_token.is_some() {
         super::mark_turn_finished_signal_done(channel_id);
     }
     result
@@ -60,8 +117,11 @@ impl super::ChannelMailboxRegistry {
         let handle = match self.handles.entry(channel_id) {
             dashmap::mapref::entry::Entry::Occupied(entry) => entry.get().clone(),
             dashmap::mapref::entry::Entry::Vacant(_spawn_blocked) => {
-                let mut state =
-                    ChannelMailboxState::spawned(channel_id, self.fence_cell(channel_id));
+                let mut state = ChannelMailboxState::spawned(
+                    channel_id,
+                    self.fence_cell(channel_id),
+                    self.clear_slot(channel_id),
+                );
                 let result =
                     clear_and_signal(&mut state, channel_id, persistence, ActivePolicy::Release);
                 return Ok((result, None));
@@ -109,68 +169,228 @@ impl ClearPersistence {
     }
 }
 
-/// Discards everything in memory first, so no write can bring it back, then rewrites the files.
+fn failed(stage: &'static str, error: &str) -> ClearChannelResult {
+    tracing::warn!(stage, %error, "clear did not complete");
+    ClearChannelResult {
+        persistence: ClearPersistence {
+            failed: vec![stage],
+            count_unknown: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
 pub(super) fn clear_channel_state(
     state: &mut ChannelMailboxState,
-    channel_id: ChannelId,
+    channel: ChannelId,
     persistence: QueuePersistenceContext,
     active: ActivePolicy,
+    purpose: ClearPurpose,
 ) -> ClearChannelResult {
-    // Unknown snapshot versions stay untouched; supported V2 clears through its owner.
-    if let Some(path) =
-        pending_queue_file_path(&persistence.provider, &persistence.token_hash, channel_id)
-        && let Ok(raw) = std::fs::read_to_string(path)
-        && let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw)
-        && value.is_object()
-        && value.get("version").and_then(serde_json::Value::as_u64) != Some(1)
-        && !matches!(
-            queued_head::compat::inspect(&raw),
-            Ok(queued_head::compat::SnapshotRead::ReadOnlyV2(_))
-        )
-    {
-        return ClearChannelResult {
-            persistence: ClearPersistence {
-                failed: vec!["queue_read_only"],
-                count_unknown: true,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
+    if let Err((stage, error)) = queued_head::finish_clear_before(state, channel) {
+        return failed(stage, &error);
     }
-    if active == ActivePolicy::Release
-        && super::policy_close::admit_control(state, channel_id, false).is_err()
-    {
-        return ClearChannelResult {
-            persistence: ClearPersistence {
-                failed: vec!["native_input"],
-                count_unknown: true,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
+    let (path, namespace) = match queued_head::v2_queue(&persistence, channel) {
+        Ok(address) => address,
+        Err(error) => return failed("queue_read_only", &error),
+    };
+    let admitted = |state: &mut ChannelMailboxState| {
+        active != ActivePolicy::Release
+            || super::policy_close::admit_control(state, channel, false).is_ok()
+    };
+    if let Some(owner) = &state.queued_head.v2 {
+        if owner.path != path || owner.snapshot.namespace.as_deref() != Some(namespace.as_str()) {
+            return failed(
+                "queue_read_only",
+                "a different queue namespace holds the channel",
+            );
+        }
+        if !admitted(state) {
+            return failed("native_input", "native control refused");
+        }
+        return clear_installed(state, channel, &persistence, active, purpose);
     }
-    if let Some(result) = queued_head::clear_v2_channel(state, channel_id, &persistence, active) {
-        return result;
-    }
+    let verdict = (|| {
+        let file = file::lock(&path, true)?;
+        let observed = file.read()?;
+        let format = observed
+            .bytes()
+            .map(queued_head::compat::inspect)
+            .transpose()?;
+        match format {
+            Some(SnapshotRead::ReadOnlyV2(snapshot)) => {
+                snapshot.verify_namespace(&namespace)?;
+                if !runtime_store::durable_publish::directory_flush_supported(file.path()) {
+                    return Err("V2 queue durability unsupported on this platform".into());
+                }
+                if !admitted(state) {
+                    return Ok(failed("native_input", "native control refused"));
+                }
+                match Owner::adopt_observed(&file, observed, namespace) {
+                    Ok(owner) => state.queued_head.v2 = Some(owner),
+                    Err(error) => {
+                        return Ok(release_v2(
+                            state,
+                            channel,
+                            &persistence,
+                            active,
+                            failed("queue_publish", &error),
+                        ));
+                    }
+                }
+                drop(file);
+                Ok(clear_installed(
+                    state,
+                    channel,
+                    &persistence,
+                    active,
+                    purpose,
+                ))
+            }
+            legacy => {
+                if observed.bytes().is_none() && crate::domain::file_sync::PARENT_DIR_FSYNC_FLUSHES
+                {
+                    file.confirm(&observed)?;
+                } else {
+                    file.current(&observed)?;
+                }
+                if !admitted(state) {
+                    return Ok(failed("native_input", "native control refused"));
+                }
+                let (items, meta) = match legacy {
+                    Some(SnapshotRead::Legacy(items, meta)) => (items, meta),
+                    _ => (Vec::new(), None),
+                };
+                let result = clear_legacy(
+                    state,
+                    channel,
+                    &persistence,
+                    active,
+                    file.path(),
+                    items,
+                    meta.as_deref(),
+                );
+                drop(file);
+                if result.persistence.failed.is_empty() {
+                    let checkpoint = purpose.checkpoint(&result.discarded_message_ids);
+                    if let Some(goal) = checkpoint {
+                        runtime_store::save_last_message_id(
+                            persistence.provider.as_str(),
+                            channel.get(),
+                            goal,
+                        );
+                        runtime_store::catch_up_progress::advance(
+                            &persistence.provider,
+                            channel,
+                            goal,
+                            runtime_store::catch_up_progress::Origin::ExplicitDiscard,
+                        );
+                    }
+                    purpose.finish_memory(checkpoint);
+                }
+                Ok(result)
+            }
+        }
+    })();
+    verdict.unwrap_or_else(|error: String| failed("queue_read_only", &error))
+}
+
+fn clear_installed(
+    state: &mut ChannelMailboxState,
+    channel: ChannelId,
+    persistence: &QueuePersistenceContext,
+    active: ActivePolicy,
+    purpose: ClearPurpose,
+) -> ClearChannelResult {
     state.last_persistence = Some(persistence.clone());
-    let namespace = super::remint_fence::namespace(&persistence);
+    let cleared = (|| {
+        queued_head::finish_clear_before(state, channel)?;
+        if let Some(owner) = state.queued_head.v2.as_mut()
+            && let Err(error) = owner.recover()
+            && owner.pending.is_some()
+        {
+            return Err(("queue_publish", error));
+        }
+        let (stage, error) =
+            match queued_head::start_v2_clear(state, channel, persistence, active, purpose.clone())
+            {
+                Ok(result) => return Ok(result),
+                Err(failure) => failure,
+            };
+        if stage != "queue_publish" {
+            return Err((stage, error));
+        }
+        match error.as_str() {
+            "snapshot changed outside owner" => {
+                let (path, namespace) = queued_head::v2_queue(persistence, channel)
+                    .map_err(|error| ("queue_publish", error))?;
+                let file = file::lock(&path, false).map_err(|error| ("queue_publish", error))?;
+                let observed = file.read().map_err(|error| ("queue_publish", error))?;
+                if observed.bytes().is_none() {
+                    return Err(("queue_publish", "stale V2 queue disappeared".into()));
+                }
+                let owner = Owner::adopt_observed(&file, observed, namespace)
+                    .map_err(|error| ("queue_publish", error))?;
+                state.queued_head.v2 = Some(owner);
+            }
+            "old snapshot confirmed; transition not committed" => {}
+            _ => return Err((stage, error)),
+        }
+        queued_head::finish_clear_before(state, channel)?;
+        let mut result = queued_head::start_v2_clear(state, channel, persistence, active, purpose)?;
+        if !result.persistence.failed.contains(&"queue_publish")
+            && !result.persistence.retried.contains(&"queue_publish")
+        {
+            result.persistence.retried.push("queue_publish");
+        }
+        Ok(result)
+    })()
+    .unwrap_or_else(|(stage, error)| failed(stage, &error));
+    release_v2(state, channel, persistence, active, cleared)
+}
+
+fn release_v2(
+    state: &mut ChannelMailboxState,
+    channel: ChannelId,
+    persistence: &QueuePersistenceContext,
+    active: ActivePolicy,
+    mut result: ClearChannelResult,
+) -> ClearChannelResult {
+    if active == ActivePolicy::Release {
+        result.removed_token =
+            release_active_turn_anchor(state, channel, Some(&persistence.provider));
+    }
+    result
+}
+
+fn clear_legacy(
+    state: &mut ChannelMailboxState,
+    channel_id: ChannelId,
+    persistence: &QueuePersistenceContext,
+    active: ActivePolicy,
+    path: &Path,
+    items: Vec<PendingQueueItem>,
+    meta: Option<&SnapshotMeta>,
+) -> ClearChannelResult {
+    state.last_persistence = Some(persistence.clone());
+    let namespace = super::remint_fence::namespace(persistence);
     let disk_trusted = state.remint_fence.trusts_queue(&namespace);
     let read = (state.remint_fence.trusts_marker(&namespace))
         .then(|| dequeued_input(state, channel_id, &persistence))
         .transpose();
     let marker_unreadable = read.is_err();
     let marker = read.ok().flatten().flatten();
-    let disk = if active == ActivePolicy::Preserve && disk_trusted {
-        load_channel_pending_queue_checked(
-            &persistence.provider,
-            &persistence.token_hash,
-            channel_id,
-        )
-        .map(|(items, _)| items)
+    let disk: Vec<_> = if active == ActivePolicy::Preserve && disk_trusted {
+        let now = SystemTime::now();
+        let instant = Instant::now();
+        items
+            .into_iter()
+            .map(|item| pending_queue_item_to_intervention(item, now, instant))
+            .collect()
     } else {
-        Ok(Vec::new())
+        Vec::new()
     };
-    let queue_unreadable = disk.is_err();
     // Read before the release, which forgets the running turn's absorbed sources.
     let protected: Vec<MessageId> = state
         .active_user_message_id
@@ -193,7 +413,7 @@ pub(super) fn clear_channel_state(
     let mut waiting: Vec<_> = marker
         .into_iter()
         .chain(state.intervention_queue.drain(..))
-        .chain(disk.unwrap_or_default())
+        .chain(disk)
         .collect();
     if active == ActivePolicy::Preserve {
         let seen = std::cell::RefCell::new(
@@ -235,12 +455,16 @@ pub(super) fn clear_channel_state(
     clear_pending_user_dispatch(state);
     state.recently_valve_cleared_dispatch = None;
     // An explicit clear discards the queued head too, whatever its phase.
-    queued_head::release_for_clear(state, &persistence);
+    queued_head::release_for_clear(state, persistence);
     state.remint_fence.begin_clear();
-    let mut persistence = write_cleared_files(state, channel_id, &persistence, disk_trusted);
+    if disk_trusted && let Some(meta) = meta {
+        queued_head::keep_disk_terminal(state, meta);
+    }
+    let mut persistence = write_cleared_files(state, channel_id, persistence, path);
     persistence.not_waiting = not_waiting;
-    persistence.count_unknown = marker_unreadable || queue_unreadable || unknown_reservation;
+    persistence.count_unknown = marker_unreadable || unknown_reservation;
     ClearChannelResult {
+        queue_drained: true,
         removed_token,
         queue_exit_events,
         discarded_message_ids,
@@ -288,26 +512,19 @@ fn write_cleared_files(
     state: &mut ChannelMailboxState,
     channel_id: ChannelId,
     persistence: &QueuePersistenceContext,
-    disk_trusted: bool,
+    path: &Path,
 ) -> ClearPersistence {
     let mut report = ClearPersistence::default();
     let (provider, token_hash) = (&persistence.provider, persistence.token_hash.as_str());
-    let Some(path) = pending_queue_file_path(provider, token_hash, channel_id) else {
-        report.fail("queue_files", "pending queue root unavailable");
-        return report;
-    };
-    if disk_trusted {
-        queued_head::keep_disk_terminal(state, &path);
-    }
     let unlinked = report.attempt("queue_unlink", || {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(after) = take_fault(channel_id, Op::Queue) {
             if after {
-                let _ = std::fs::remove_file(&path);
+                let _ = std::fs::remove_file(path);
             }
             return Err(format!("injected removal failure {}", path.display()));
         }
-        unlink(&path)
+        unlink(path)
     });
     let marker_removed = report.attempt("marker_unlink", || {
         #[cfg(any(test, feature = "test-support"))]
@@ -334,7 +551,7 @@ fn write_cleared_files(
             .provider(provider.as_str())
             .token_hash(token_hash)
             .channel_id(channel_id.get());
-        critical_publish(&path, &snapshot, context)
+        critical_publish(path, &snapshot, context)
     });
     let namespace = super::remint_fence::namespace(persistence);
     if published {
@@ -396,6 +613,7 @@ impl super::ChannelMailboxRegistry {
 
 #[cfg(all(test, unix))]
 mod merge_tests {
+    use super::super::pending_queue_persistence::pending_queue_file_path;
     use super::*;
     use crate::services::provider::{CancelToken, ProviderKind};
     use crate::services::turn_orchestrator::policy_close::ControlCustody;
@@ -463,13 +681,13 @@ mod merge_tests {
             state.cancel_token = Some(actor.clone());
             state.active_user_message_id = Some(MessageId::new(100));
             if adopted_first {
-                let adopted = queued_head::clear_v2_channel(
+                let adopted = clear_channel_state(
                     &mut state,
                     channel,
-                    &context(),
+                    context(),
                     ActivePolicy::Preserve,
-                )
-                .unwrap();
+                    ClearPurpose::default(),
+                );
                 assert!(adopted.persistence.failed.is_empty());
                 std::fs::write(&path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
             }

@@ -723,3 +723,7 @@ mod conservation_tests;
 
 #[path = "owner_tests/epoch_tests.rs"]
 mod epoch_tests;
+
+#[cfg(unix)]
+#[path = "owner_tests/durability_tests.rs"]
+mod durability_tests;

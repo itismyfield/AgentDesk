@@ -130,7 +130,14 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
         let known_snapshot = mailbox_snapshot(shared, channel_id).await;
         let (mut known_arms, mut existing_ids) = recovery_known_arms_and_ids(&known_snapshot);
         let fence = crate::services::discord::queue_io::held_sources::merge_v2_held_sources;
-        fence(shared, channel_id, &mut known_arms, &mut existing_ids).await;
+        if let Err(error) = fence(shared, channel_id, &mut known_arms, &mut existing_ids).await {
+            tracing::debug!(%channel_id, %error, "catch-up queue evidence unavailable");
+            incomplete_recent_channels.insert(channel_id);
+            if let Some(retry_state) = retry_state {
+                rearm_catch_up_retry_after_fetch_failure(shared, channel_id, retry_state);
+            }
+            continue;
+        }
         // The completed-turn ledger prevents DLQ for delivered ids and restores absorbed arms.
         #[cfg(unix)]
         super::super::outbound::completed_turn_ledger::o_pending::project(

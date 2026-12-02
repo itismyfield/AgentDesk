@@ -434,10 +434,11 @@ mod startup_order {
     mod queued_recovery {
         use super::*;
 
-        pub(super) async fn restore_queued_and_inflight_work(
+        pub(super) async fn restore_and_resume_catch_up(
             http: &Arc<serenity::Http>,
             shared: &Arc<SharedData>,
             provider: &ProviderKind,
+            _: std::collections::HashSet<ChannelId>,
         ) -> Vec<(ChannelId, MessageId, MessageId)> {
             crate::services::discord::runtime_bootstrap::restore_queued_and_inflight_for_tests(
                 http, shared, provider,

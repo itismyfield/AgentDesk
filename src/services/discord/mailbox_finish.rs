@@ -361,9 +361,25 @@ pub async fn mailbox_clear_channel(
     provider: &ProviderKind,
     channel_id: ChannelId,
 ) -> ClearChannelResult {
+    mailbox_clear_with_discard(shared, provider, channel_id, None).await
+}
+
+pub async fn mailbox_clear_with_discard(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+    finish_discard: Option<Arc<dyn Fn(Option<u64>) + Send + Sync>>,
+) -> ClearChannelResult {
     let handle = shared.mailbox(channel_id);
     let persistence = queue_persistence_context(shared, provider, channel_id);
-    let cleared = handle.clear_or_refused(persistence).await;
+    let cleared = match finish_discard {
+        Some(finish) => {
+            handle
+                .discard_explicitly_or_refused(persistence, false, finish)
+                .await
+        }
+        None => handle.clear_or_refused(persistence).await,
+    };
     super::receipt_settle::settle_v2_drops(
         shared.pg_pool.as_ref(),
         &handle,
@@ -408,7 +424,7 @@ async fn settle_clear(
         }
     };
     apply_queue_exit_feedback(shared, channel_id, &result.queue_exit_events).await;
-    if result.persistence.failed.contains(&"native_input") {
+    if !result.queue_drained && result.removed_token.is_none() {
         return result;
     }
     // #2443 — `Clear` is the cancel/teardown exit path. Mark recovery_done so

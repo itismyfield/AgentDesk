@@ -27,6 +27,35 @@ pub mod previous_v2;
 pub(crate) mod retry_wait;
 pub mod rotation;
 
+pub(super) const CLEAR_PENDING_NAMESPACE: &str = "clear-pending:";
+
+impl SnapshotV2 {
+    pub(in crate::services::turn_orchestrator) fn verify_namespace(
+        &self,
+        namespace: &str,
+    ) -> Result<(), String> {
+        let Some(saved) = self.namespace.as_deref() else {
+            return if self.clear_postprocess.is_none() {
+                Ok(())
+            } else {
+                Err("queue namespace mismatch".into())
+            };
+        };
+        let effective = if self.clear_postprocess.is_some() {
+            saved
+                .strip_prefix(CLEAR_PENDING_NAMESPACE)
+                .ok_or("clear namespace fence absent")?
+        } else {
+            saved
+        };
+        if effective == namespace {
+            Ok(())
+        } else {
+            Err("queue namespace mismatch".into())
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SnapshotV2 {
     pub(crate) version: u32,
@@ -73,6 +102,24 @@ pub struct SnapshotV2 {
     pub retry: retry_wait::Waits,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation: Option<rotation::RotationIntent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) clear_postprocess: Option<ClearPostprocess>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct ClearPostprocess {
+    pub(crate) nonce: uuid::Uuid,
+    pub(crate) marker: Option<ClearMarker>,
+    pub(crate) checkpoint: Option<u64>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ClearMarker {
+    pub(crate) device: u64,
+    pub(crate) inode: u64,
+    pub(crate) digest: String,
+    pub(crate) message_id: u64,
+    pub(crate) queued_generation: u64,
 }
 
 pub(crate) const ROUTINE_DELIVERY_DEADLINE_FIELD: &str = "routine_delivery_deadline_ms";

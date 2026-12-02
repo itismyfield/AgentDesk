@@ -1,0 +1,24 @@
+---
+title: "Clear retains the original removal result"
+---
+stateDiagram-v2
+  s0: Caller requests clear
+  s1: Original removal captured
+  s2: Removal visible, sync unconfirmed
+  s3: Old queue confirmed after failed removal
+  s4: Storage available for recovery
+  s5: Original removal confirmed
+  s6: Postprocessing complete
+  s7: Caller receives original IDs
+  [*] --> s0
+  s0 --> s1: plan removal
+  s1 --> s2: publish planned removal
+  s2 --> s3: recover the old queue
+  s2 --> s4: storage recovers
+  s1 --> s0: readopt current queue after write conflict
+  s3 --> s1: plan removal
+  s4 --> s3: recover the old queue
+  s4 --> s5: confirm published bytes
+  s1 --> s3: readopt current queue after write conflict
+  s5 --> s6: publish postprocessing acknowledgement
+  s6 --> s7: confirm acknowledgement and return result

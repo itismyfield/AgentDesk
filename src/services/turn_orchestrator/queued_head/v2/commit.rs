@@ -14,7 +14,7 @@ pub enum Fault {
 }
 
 impl Owner {
-    pub(super) fn commit(&mut self, mut next: SnapshotV2) -> Result<(), String> {
+    pub(super) fn prepare(&self, mut next: SnapshotV2) -> Result<(String, SnapshotV2), String> {
         next.prune_retry_wait();
         next.mark_unkeyed_departures(&self.snapshot);
         // An uncapped hold leaves in the commit that takes its original out of the queue.
@@ -22,105 +22,153 @@ impl Owner {
             next.prune_readiness_holds();
         }
         next.prune_hold_notices();
+        let bytes = if next.clear_postprocess.is_some() {
+            let mut wire = next.clone();
+            let namespace = next
+                .namespace
+                .as_deref()
+                .ok_or("clear requires queue namespace")?;
+            // Legacy V2 readers can inspect the file, while their adoption rejects this namespace.
+            wire.namespace = Some(format!("{CLEAR_PENDING_NAMESPACE}{namespace}"));
+            serde_json::to_string_pretty(&wire)
+        } else {
+            serde_json::to_string_pretty(&next)
+        }
+        .map_err(|error| error.to_string())?;
+        Ok((bytes, next))
+    }
+
+    pub(super) fn commit(&mut self, next: SnapshotV2) -> Result<(), String> {
+        let prepared = self.prepare(next)?;
+        self.commit_prepared(prepared)
+    }
+
+    pub(super) fn commit_prepared(&mut self, prepared: (String, SnapshotV2)) -> Result<(), String> {
+        let path = self.path.clone();
+        let file = file::lock(&path, true)?;
+        self.commit_under_lock(&file, prepared)
+    }
+
+    pub(super) fn commit_under_lock(
+        &mut self,
+        file: &file::QueueFile<'_>,
+        prepared: (String, SnapshotV2),
+    ) -> Result<(), String> {
         if self.pending.is_some() {
             return Err("commit unknown: recovery required".into());
         }
-        let candidate = serde_json::to_string_pretty(&next).map_err(|e| e.to_string())?;
-        let actual = read(&self.path)?;
+        let (candidate, next) = prepared;
+        let actual = file.read()?;
         if self.last_success_sequence == 0 {
-            self.observe_snapshot(actual.as_deref(), &candidate, false);
+            self.observe_snapshot(actual.bytes(), &candidate, false);
         }
-        if actual != self.bytes {
-            self.observe_snapshot(actual.as_deref(), &candidate, true);
+        if !self.matches_base(&actual) {
+            self.observe_snapshot(actual.bytes(), &candidate, true);
             return Err("snapshot changed outside owner".into());
         }
-        if Some(&candidate) == self.bytes.as_ref() {
+        if Some(candidate.as_str()) == self.bytes.as_deref() {
             self.snapshot = next;
             self.last_success_sequence = self.last_success_sequence.saturating_add(1);
             return Ok(());
         }
-        let mut sync_unconfirmed = false;
+        let context = runtime_store::AtomicWriteContext::new("queued_input_v2");
         let result = if self.fault == Fault::Before {
             Err("before publish".into())
         } else {
             runtime_store::durable_publish::critical_publish_status(
-                &self.path,
+                file.path(),
                 &candidate,
-                runtime_store::AtomicWriteContext::new("queued_input_v2"),
+                context,
             )
-            .and_then(|status| {
-                if matches!(
-                    status,
-                    runtime_store::durable_publish::FlushStatus::SyncFailed { .. }
-                ) {
-                    sync_unconfirmed = true;
-                    return Err("directory sync unconfirmed".into());
+        };
+        match result {
+            Err(error) => Err(error),
+            Ok(status) => {
+                self.pending = Some((candidate, next));
+                file::confirm_flush(status)?;
+                if self.fault == Fault::Third {
+                    std::fs::write(file.path(), b"third state")
+                        .map_err(|error| error.to_string())?;
                 }
                 if self.fault != Fault::None {
-                    Err("after publish".into())
-                } else {
-                    Ok(())
+                    return self.recover_under_lock(file);
                 }
-            })
-        };
-        if result.is_err() {
-            if self.fault == Fault::Third {
-                std::fs::write(&self.path, b"third state").map_err(|e| e.to_string())?;
+                let published = file.read()?;
+                self.accept_candidate(&published)
             }
-            self.pending = Some((candidate, next));
-            if sync_unconfirmed {
-                return Err("directory sync unconfirmed; recover before proceeding".into());
-            }
-            return self.recover();
         }
-        self.bytes = Some(candidate);
-        self.snapshot = next;
-        self.last_success_sequence = self.last_success_sequence.saturating_add(1);
-        Ok(())
     }
 
     pub fn recover(&mut self) -> Result<(), String> {
+        if self.pending.is_none() {
+            return Ok(());
+        }
+        let path = self.path.clone();
+        self.recover_under_lock(&file::lock(&path, true)?)
+    }
+
+    fn recover_under_lock(&mut self, file: &file::QueueFile<'_>) -> Result<(), String> {
         let Some((candidate, _)) = self.pending.as_ref() else {
             return Ok(());
         };
-        let actual = if self.fault == Fault::Read {
+        if self.fault == Fault::Read {
             return Err("commit read unavailable".into());
-        } else {
-            read(&self.path)?
-        };
-        if actual.as_ref() == Some(candidate) {
+        }
+        let actual = file.read()?;
+        if actual.bytes() == Some(candidate.as_str()) {
             if self.fault == Fault::Sync {
                 return Err("candidate sync unavailable".into());
             }
-            // Flush a writable file handle; parent directories use the shared sync helper.
-            std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&self.path)
-                .and_then(|file| file.sync_all())
-                .map_err(|e| e.to_string())?;
-            let status = runtime_store::durable_publish::retry_published_status(
-                &self.path,
-                runtime_store::AtomicWriteContext::new("queued_input_v2"),
-            );
-            if matches!(
-                status,
-                runtime_store::durable_publish::FlushStatus::SyncFailed { .. }
-            ) {
-                return Err("candidate directory sync unavailable".into());
-            }
-            let (bytes, snapshot) = self.pending.take().ok_or("candidate disappeared")?;
-            self.bytes = Some(bytes);
-            self.snapshot = snapshot;
-            self.last_success_sequence = self.last_success_sequence.saturating_add(1);
+            file.confirm(&actual)?;
+            self.accept_candidate(&actual)?;
             self.project_slots();
             Ok(())
-        } else if actual == self.bytes {
+        } else if actual.bytes() == self.bytes.as_deref() {
+            file.confirm(&actual)?;
+            self.file_identity = actual.identity();
             self.pending = None;
             Err("old snapshot confirmed; transition not committed".into())
         } else {
             Err("commit unknown: preserve original and candidate; inspect storage manually".into())
         }
+    }
+
+    fn accept_candidate(&mut self, published: &file::Observation) -> Result<(), String> {
+        let Some((candidate, _)) = self.pending.as_ref() else {
+            return Err("candidate disappeared".into());
+        };
+        if published.bytes() != Some(candidate.as_str()) {
+            return Err("commit unknown: published snapshot changed".into());
+        }
+        let (bytes, snapshot) = self.pending.take().ok_or("candidate disappeared")?;
+        self.file_identity = published.identity();
+        self.bytes = Some(bytes);
+        self.snapshot = snapshot;
+        self.last_success_sequence = self.last_success_sequence.saturating_add(1);
+        Ok(())
+    }
+
+    fn matches_base(&self, actual: &file::Observation) -> bool {
+        actual.identity() == self.file_identity && actual.bytes() == self.bytes.as_deref()
+    }
+
+    pub(super) fn require_current_under_lock(
+        &self,
+        file: &file::QueueFile<'_>,
+    ) -> Result<(), String> {
+        if self.pending.is_some() {
+            return Err("queue snapshot durability unconfirmed".into());
+        }
+        if !self.matches_base(&file.read()?) {
+            return Err("snapshot changed outside owner".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn confirmed_view(&self) -> Result<&SnapshotV2, String> {
+        let file = file::lock(&self.path, false)?;
+        self.require_current_under_lock(&file)?;
+        Ok(&self.snapshot)
     }
 
     /// Correlates adoptions and conflicts without exposing queue contents or namespace/path text.
@@ -164,12 +212,4 @@ fn fingerprint(bytes: Option<&[u8]>) -> String {
         || "absent".into(),
         |bytes| hex::encode(Sha256::digest(bytes)),
     )
-}
-
-fn read(path: &std::path::Path) -> Result<Option<String>, String> {
-    match std::fs::read_to_string(path) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.to_string()),
-    }
 }

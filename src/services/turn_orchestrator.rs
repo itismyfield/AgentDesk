@@ -103,21 +103,21 @@ use pending_queue_persistence::channel_queue_files_present;
 use pending_queue_persistence::load_channel_pending_queue;
 #[cfg(any(test, feature = "test-support"))]
 pub use pending_queue_persistence::save_channel_queue;
-#[cfg(unix)]
-pub use pending_queue_persistence::v2_channels;
 pub use pending_queue_persistence::{
-    PendingQueueItem, cleanup_stale_pending_queue_tmp_files_all_tokens,
-    load_channel_pending_dispatch_marker, load_channel_pending_dispatch_marker_checked,
-    load_channel_pending_queue_checked, load_pending_dispatch_markers, load_pending_queues,
-    pending_queue_item_to_intervention, queue_holds_source,
-    remove_channel_pending_queue_files_all_tokens, save_channel_pending_dispatch_marker,
-    v2_held_sources, warn_legacy_pending_queue_files,
+    PendingQueueItem, cleanup_stale_pending_queue_tmp_files_all_tokens, clear_replay_blocked,
+    clear_replay_channels, load_channel_pending_dispatch_marker,
+    load_channel_pending_dispatch_marker_checked, load_channel_pending_queue_checked,
+    load_pending_dispatch_markers, load_pending_queues, pending_queue_item_to_intervention,
+    queue_holds_source, remove_channel_pending_queue_files_all_tokens,
+    save_channel_pending_dispatch_marker, v2_held_sources, warn_legacy_pending_queue_files,
 };
 #[cfg(test)]
 use pending_queue_persistence::{
     cleanup_stale_pending_queue_tmp_files_in_dir, cleanup_stale_pending_queue_tmp_files_under_root,
 };
 use pending_queue_persistence::{log_queue_persistence_rollback, persist_queue};
+#[cfg(unix)]
+pub use pending_queue_persistence::{v2_boot_channels, v2_channels};
 #[cfg(test)]
 use queue_cancellation::cancel_soft_intervention_by_message_id;
 pub use queue_cancellation::has_soft_intervention_at;
@@ -143,7 +143,7 @@ pub use queued_head::effort_intent;
 pub use queued_head::proves_not_sent;
 pub use queued_head::{
     DecisionHeld, OwedDrop, RESTART_SEED_SOURCE, RoutineInputSettlement, SeedStatus,
-    SeedStopAuthority, TurnBind, Waiting, v2_queue, waiting_origin,
+    SeedStopAuthority, TurnBind, Waiting, v2_queue, waiting_origin, waiting_origin_confirmed,
 };
 pub use queued_head::{HeadOutcome, HeadSettle, QueueIdentity, QueuedHeadClaim, prefix};
 #[cfg(unix)]
@@ -386,6 +386,8 @@ pub struct FinishTurnResult {
 
 #[derive(Default)]
 pub struct ClearChannelResult {
+    /// The legacy mailbox drained in memory, or V2 durably committed the removal.
+    pub queue_drained: bool,
     pub removed_token: Option<Arc<CancelToken>>,
     pub queue_exit_events: Vec<QueueExitEvent>,
     /// #6035: every inbound id this clear discarded (active, reservation, queue), read in-actor.
@@ -969,14 +971,7 @@ impl ChannelMailboxHandle {
 
     #[cfg(any(test, feature = "test-support"))]
     pub async fn clear(&self, persistence: QueuePersistenceContext) -> ClearChannelResult {
-        self.clear_or_refused(persistence)
-            .await
-            .unwrap_or(ClearChannelResult {
-                removed_token: None,
-                queue_exit_events: Vec::new(),
-                discarded_message_ids: Vec::new(),
-                persistence: Default::default(),
-            })
+        self.clear_or_refused(persistence).await.unwrap_or_default()
     }
 
     /// #2706: queue-only purge. Drains the intervention queue without
@@ -1103,6 +1098,7 @@ pub struct ChannelMailboxRegistry {
     turn_finished: Arc<dashmap::DashMap<ChannelId, Arc<TurnFinishedSignal>>>,
     /// #5951 — one re-mint fence per channel, never removed (`remint_fence.rs`).
     remint_fences: Arc<dashmap::DashMap<ChannelId, remint_fence::FenceCell>>,
+    pending_clears: Arc<dashmap::DashMap<ChannelId, queued_head::ClearSlot>>,
 }
 
 impl ChannelMailboxRegistry {
@@ -1367,6 +1363,7 @@ enum ChannelMailboxMsg {
     Clear {
         persistence: QueuePersistenceContext,
         active: clear_channel::ActivePolicy,
+        purpose: clear_channel::ClearPurpose,
         reply: closed_verdict::VerdictReply<ClearChannelResult>,
     },
     /// #2706: drain the intervention queue without touching the active
@@ -1492,6 +1489,7 @@ const PENDING_USER_DISPATCH_MAX_YIELDS: u32 = 5;
 
 #[derive(Default)]
 struct ChannelMailboxState {
+    pending_clear: queued_head::ClearSlot,
     control_custody: Option<Arc<dyn policy_close::ControlCustody>>,
     cancel_token: Option<Arc<CancelToken>>,
     active_request_owner: Option<UserId>,
@@ -1700,6 +1698,7 @@ mod turn_finished_signal_tests {
 fn spawn_channel_mailbox(
     channel_id: ChannelId,
     fence: remint_fence::FenceCell,
+    pending_clear: queued_head::ClearSlot,
     recovery_done: Arc<RecoveryDoneSignal>,
 ) -> ChannelMailboxHandle {
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -1707,7 +1706,7 @@ fn spawn_channel_mailbox(
     let retirement = actor_lifetime::RetireOnDrop(recovery_done.clone());
     tokio::spawn(async move {
         let _retirement = retirement;
-        let mut state = ChannelMailboxState::spawned(channel_id, fence);
+        let mut state = ChannelMailboxState::spawned(channel_id, fence, pending_clear);
         while let Some(msg) = rx.recv().await {
             state = input_mailbox_step(state, channel_id, msg, &own_recovery_done);
         }
@@ -2418,9 +2417,10 @@ fn input_mailbox_step(
         ChannelMailboxMsg::Clear {
             persistence,
             active,
+            purpose,
             reply,
         } => {
-            clear_channel::dispatch(&mut state, channel_id, persistence, active, reply);
+            clear_channel::dispatch(&mut state, channel_id, persistence, active, purpose, reply);
         }
         ChannelMailboxMsg::PurgeQueue {
             persistence,

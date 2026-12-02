@@ -1,7 +1,7 @@
 //! Retry budgets, exhausted holds, and per-channel sweep ownership.
 
 use std::collections::{HashMap, HashSet};
-use std::time::Instant;
+use std::{sync::Arc, time::Instant};
 
 use poise::serenity_prelude::{ChannelId, MessageId};
 
@@ -9,7 +9,7 @@ use super::super::reaction_lifecycle::is_real_discord_message_id_value;
 use super::super::recovery_known_ids::RecoveryKnownIdArm;
 use super::super::{
     SharedData, advance_last_message_checkpoint, is_synthetic_headless_message_id_raw,
-    mailbox_clear_channel,
+    mailbox_finish::mailbox_clear_with_discard,
 };
 use super::clock::CatchUpClock;
 use super::settled_frontier::RetainedBarrier;
@@ -446,13 +446,47 @@ pub(super) async fn record_exhausted_hold_expiry<A: super::api::CatchUpDiscordAp
 /// `/clear` also drops the pending retry and lifts the checkpoint past the cleared ids,
 /// so no sweep reruns them; teardown clears keep `mailbox_clear_channel` so their loss recovers.
 pub(in crate::services::discord) async fn clear_channel_discarding_catch_up_backlog(
-    shared: &SharedData,
+    shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
 ) -> ClearChannelResult {
-    let cleared = mailbox_clear_channel(shared, provider, channel_id).await;
-    discard_cleared_backlog(shared, provider, channel_id, &cleared);
-    cleared
+    let finish = explicit_discard_completion(shared, channel_id);
+    mailbox_clear_with_discard(shared, provider, channel_id, Some(finish)).await
+}
+
+pub(in crate::services::discord) fn explicit_discard_completion(
+    shared: &Arc<SharedData>,
+    channel: ChannelId,
+) -> Arc<dyn Fn(Option<u64>) + Send + Sync> {
+    let retry = shared
+        .catch_up_retry_pending
+        .get(&channel)
+        .map(|entry| *entry);
+    let scan = shared
+        .catch_up_scan_in_progress
+        .get(&channel)
+        .and_then(|entry| entry.1);
+    let shared = Arc::downgrade(shared);
+    Arc::new(move |checkpoint| {
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
+        shared
+            .catch_up_retry_pending
+            .remove_if(&channel, |_, entry| Some(*entry) == retry);
+        if let Some(mut slot) = shared.catch_up_scan_in_progress.get_mut(&channel)
+            && slot.1 == scan
+        {
+            slot.1 = None;
+        }
+        if let Some(goal) = checkpoint {
+            shared
+                .last_message_ids
+                .entry(channel)
+                .and_modify(|current| *current = (*current).max(goal))
+                .or_insert(goal);
+        }
+    })
 }
 
 pub(in crate::services::discord) fn discard_cleared_backlog(
@@ -461,10 +495,8 @@ pub(in crate::services::discord) fn discard_cleared_backlog(
     channel_id: ChannelId,
     cleared: &ClearChannelResult,
 ) {
-    // The clear discarded these ids whatever its writes did, so no sweep may run them again.
-    shared.catch_up_retry_pending.remove(&channel_id);
-    if let Some(mut slot) = shared.catch_up_scan_in_progress.get_mut(&channel_id) {
-        slot.1 = None;
+    if !cleared.queue_drained || !cleared.persistence.failed.is_empty() {
+        return;
     }
     // Only real Discord ids are cursors: a synthetic headless id would hide every later message.
     let real = |id: &u64| {

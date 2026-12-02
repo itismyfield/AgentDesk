@@ -1,4 +1,7 @@
-use super::super::queued_head::compat::{self, SnapshotRead};
+use super::super::queued_head::{
+    compat::{self, SnapshotRead},
+    v2::file,
+};
 use super::{
     ChannelId, Instant, MessageId, PendingQueueRecovery, ProviderKind, STALE_PENDING_QUEUE_TMP_AGE,
     SystemTime, cleanup_stale_pending_queue_tmp_files_in_dir, fs,
@@ -89,18 +92,69 @@ pub fn load_pending_queues_checked(
 /// boot recovery that re-adopts them. Any other file stays untouched until the channel's next input.
 #[cfg(unix)]
 pub fn v2_channels(provider: &ProviderKind, token_hash: &str) -> Vec<ChannelId> {
-    let snapshots = read_catalog(provider, token_hash).snapshots.into_iter();
     // Receipts and the admission sequence are history the untouched file keeps for that owner.
-    let v2 = snapshots.filter(|(_, snapshot)| {
-        snapshot.v2_holds_input()
-            || (*provider == ProviderKind::Claude
-                && (snapshot.unfinished_claude_handoff() || snapshot.v2_owes_source_ack()))
-    });
-    v2.map(|(channel, _)| channel).collect()
+    read_catalog(provider, token_hash)
+        .snapshots
+        .into_iter()
+        .filter_map(|(channel, snapshot)| v2_boots(provider, &snapshot).then_some(channel))
+        .collect()
 }
 
-/// Source ids a read-only V2 queue file keeps, so a binary that cannot write V2 never takes them
-/// again; a legacy, missing or unreadable file keeps none.
+#[cfg(unix)]
+fn v2_boots(provider: &ProviderKind, snapshot: &SnapshotRead) -> bool {
+    snapshot.v2_holds_input()
+        || has_clear_postprocess(snapshot)
+        || (*provider == ProviderKind::Claude
+            && (snapshot.unfinished_claude_handoff() || snapshot.v2_owes_source_ack()))
+}
+
+fn has_clear_postprocess(snapshot: &SnapshotRead) -> bool {
+    matches!(snapshot, SnapshotRead::ReadOnlyV2(v2) if v2.has_clear_postprocess())
+}
+
+pub fn clear_replay_channels(
+    provider: &ProviderKind,
+    token_hash: &str,
+) -> std::collections::HashSet<ChannelId> {
+    let catalog = read_catalog(provider, token_hash);
+    catalog
+        .snapshots
+        .into_iter()
+        .filter_map(|(channel, snapshot)| has_clear_postprocess(&snapshot).then_some(channel))
+        .chain(catalog.quarantined.into_iter().map(|(channel, _)| channel))
+        .collect()
+}
+
+/// The boot census includes unreadable files. Until they can be read, they might still owe
+/// clear replay and cannot be omitted merely because the earlier read failed.
+#[cfg(unix)]
+pub fn v2_boot_channels(provider: &ProviderKind, token_hash: &str) -> Vec<ChannelId> {
+    let catalog = read_catalog(provider, token_hash);
+    catalog
+        .snapshots
+        .into_iter()
+        .filter_map(|(channel, snapshot)| {
+            let native = *provider == ProviderKind::Claude
+                && matches!(&snapshot, SnapshotRead::ReadOnlyV2(v2) if !v2.refused_inputs.is_empty() || !v2.unkeyed_attempts.is_empty());
+            (v2_boots(provider, &snapshot) || native).then_some(channel)
+        })
+        .chain(catalog.quarantined.into_iter().map(|(channel, _)| channel))
+        .collect()
+}
+
+/// A visible obligation is enough to defer replay. A missing file has no obligation and an
+/// unreadable file cannot authorize replay. Completion still requires the owner's durable view.
+pub fn clear_replay_blocked(provider: &ProviderKind, token_hash: &str, channel: ChannelId) -> bool {
+    let Some(path) = super::pending_queue_file_path(provider, token_hash, channel) else {
+        return true;
+    };
+    match fs::read_to_string(path) {
+        Ok(raw) => compat::inspect(&raw).map_or(true, |snapshot| has_clear_postprocess(&snapshot)),
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
+    }
+}
+
+/// Source IDs supported by a confirmed V2 snapshot.
 #[derive(Default)]
 pub struct V2HeldSources {
     /// Queued, attempted or retained inputs the owner still owes a delivery.
@@ -113,12 +167,10 @@ pub fn v2_held_sources(
     provider: &ProviderKind,
     token_hash: &str,
     channel: ChannelId,
-) -> V2HeldSources {
-    let read = super::pending_queue_file_path(provider, token_hash, channel)
-        .and_then(|path| fs::read_to_string(path).ok())
-        .and_then(|content| compat::inspect(&content).ok());
-    let Some(SnapshotRead::ReadOnlyV2(snapshot)) = read else {
-        return V2HeldSources::default();
+) -> Result<V2HeldSources, String> {
+    let Some(SnapshotRead::ReadOnlyV2(snapshot)) = confirmed_queue(provider, token_hash, channel)?
+    else {
+        return Ok(V2HeldSources::default());
     };
     let ids = |item: &super::PendingQueueItem| match item.source_message_ids.as_slice() {
         [] => vec![item.message_id],
@@ -152,7 +204,7 @@ pub fn v2_held_sources(
     // An id still owed stays owed even when an earlier delivery of it settled.
     delivered.extend(settled);
     delivered.retain(|id| !owed.contains(id));
-    V2HeldSources { owed, delivered }
+    Ok(V2HeldSources { owed, delivered })
 }
 
 pub fn queue_holds_source(
@@ -161,14 +213,9 @@ pub fn queue_holds_source(
     channel: ChannelId,
     message: MessageId,
 ) -> Result<bool, String> {
-    let path = super::pending_queue_file_path(provider, token_hash, channel)
-        .ok_or_else(|| "pending queue root unavailable".to_owned())?;
-    let content = match fs::read_to_string(&path) {
-        Ok(content) => content,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(format!("read {}: {error}", path.display())),
+    let Some(snapshot) = confirmed_queue(provider, token_hash, channel)? else {
+        return Ok(false);
     };
-    let snapshot = compat::inspect(&content)?;
     Ok(match snapshot {
         SnapshotRead::Legacy(items, _) => items.iter().any(|item| {
             item.message_id == message.get() || item.source_message_ids.contains(&message.get())
@@ -177,6 +224,16 @@ pub fn queue_holds_source(
             v2.holds_input() || v2.unfinished_handoff.is_some() || !v2.source_bindings.is_empty()
         }
     })
+}
+
+fn confirmed_queue(
+    provider: &ProviderKind,
+    token_hash: &str,
+    channel: ChannelId,
+) -> Result<Option<SnapshotRead>, String> {
+    let path = super::pending_queue_file_path(provider, token_hash, channel)
+        .ok_or("pending queue root unavailable")?;
+    file::confirmed_snapshot(&path, &format!("{}/{token_hash}", provider.as_str()))
 }
 
 pub fn read_catalog(provider: &ProviderKind, token_hash: &str) -> SnapshotCatalog {

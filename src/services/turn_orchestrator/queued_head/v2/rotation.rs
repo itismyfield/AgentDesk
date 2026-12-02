@@ -1,8 +1,7 @@
 use super::super::v2_types::rotation::{Receipt, RotationIntent, StoredHandoff};
-use super::{Owner, actor};
+use super::{Owner, actor, file};
 use crate::services::turn_orchestrator::{
-    ChannelMailboxRegistry, QueuePersistenceContext,
-    queued_head::compat::{self, SnapshotRead},
+    ChannelMailboxRegistry, QueuePersistenceContext, queued_head::compat::SnapshotRead,
 };
 use chrono::{DateTime, Utc};
 use poise::serenity_prelude::ChannelId;
@@ -51,12 +50,15 @@ impl Target {
         if let Some(mailbox) = ChannelMailboxRegistry::global_handle(self.channel) {
             let (owner_path, owner_namespace) = (path.clone(), namespace.clone());
             let observed = mailbox
-                .v2_request(move |slot| {
-                    Ok(slot.as_ref().map(|owner| {
+                .v2_read(move |slot| {
+                    Ok(slot.map(|owner| {
                         if !owner.owns_rotation_path(&owner_path, &owner_namespace) {
                             return Err(HandoffError::Conflict);
                         }
-                        Ok(owner.snapshot.rotation.clone())
+                        owner
+                            .confirmed_view()
+                            .map(|view| view.rotation.clone())
+                            .map_err(|_| HandoffError::Unavailable)
                     }))
                 })
                 .await
@@ -81,17 +83,22 @@ impl Target {
         path: std::path::PathBuf,
         namespace: &str,
     ) -> Result<Option<RotationIntent>, HandoffError> {
-        let raw = match tokio::fs::read_to_string(path).await {
-            Ok(raw) => raw,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(_) => return Err(HandoffError::Unavailable),
-        };
-        let SnapshotRead::ReadOnlyV2(snapshot) =
-            compat::inspect(&raw).map_err(|_| HandoffError::Unavailable)?
-        else {
+        let namespace = namespace.to_owned();
+        let snapshot =
+            tokio::task::spawn_blocking(move || file::confirmed_snapshot(&path, &namespace))
+                .await
+                .map_err(|_| HandoffError::Unavailable)?
+                .map_err(|error| {
+                    if error == "queue namespace mismatch" {
+                        HandoffError::Conflict
+                    } else {
+                        HandoffError::Unavailable
+                    }
+                })?;
+        let Some(SnapshotRead::ReadOnlyV2(snapshot)) = snapshot else {
             return Ok(None);
         };
-        if snapshot.rotation.is_some() && snapshot.namespace.as_deref() != Some(namespace) {
+        if snapshot.rotation.is_some() && snapshot.namespace.is_none() {
             return Err(HandoffError::Conflict);
         }
         Ok(snapshot.rotation)

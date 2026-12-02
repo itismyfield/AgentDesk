@@ -2676,7 +2676,7 @@ def _mailbox_idle_evidence(mailbox: dict[str, Any]) -> dict[str, Any]:
 QUEUE_V2_KEYS = frozenset({
     "version", "items", "head_injection", "retained_inputs", "terminal_identities", "namespace",
     "admission_receipts", "admission_sequence", "admission_binds", "owed_drop_receipts",
-    "refused_inputs", "refused_fronts",
+    "refused_inputs", "refused_fronts", "clear_postprocess",
 })
 
 
@@ -2705,7 +2705,7 @@ def _queue_v2_waiting(payload: Any) -> bool | None:
     binds = payload.get("admission_binds", [])
     if not isinstance(binds, list) or not all(isinstance(b, dict) and isinstance(b.get("at"), dict) for b in binds):
         return None
-    return bool(payload["items"] or payload.get("owed_drop_receipts")
+    return bool(payload["items"] or payload.get("owed_drop_receipts") or payload.get("clear_postprocess")
                 or any(_owed_to_owner(entry) for entry in payload["retained_inputs"])
                 or payload["head_injection"] is not None
                 or not all(_refusal_told(key, entry) for key in ("refused_inputs", "refused_fronts") for entry in payload.get(key, []))

@@ -1,0 +1,24 @@
+---
+title: "Queued input boot recovery"
+---
+stateDiagram-v2
+  s0: Restart with A waiting
+  s1: Earlier live pane still pins input
+  s2: Adopt failed and retry is pending
+  s3: Storage available
+  s4: Current file confirmed
+  s5: Owner installed with native proof pending
+  s6: Earlier input confirmed unsent
+  s7: Channel ready to start A
+  s8: A first key approved
+  s9: A submitted
+  [*] --> s0
+  s0 --> s1: retain earlier input pending proof
+  s1 --> s2: first durability check fails
+  s2 --> s3: storage recovers
+  s3 --> s4: confirm current file and directories
+  s4 --> s5: install channel owner
+  s5 --> s6: settle earlier input from confirmed evidence
+  s6 --> s7: wake the channel
+  s7 --> s8: approve first key
+  s8 --> s9: submit A

@@ -12,6 +12,9 @@ mod s2a_tests;
 
 #[path = "queued_recovery_held.rs"]
 mod held;
+#[cfg(unix)]
+#[path = "queued_recovery_owner.rs"]
+mod owner;
 
 pub(super) async fn restore_worker_queues(shared: &Arc<SharedData>, provider: &ProviderKind) {
     let Some(http) = shared.serenity_http_or_token_fallback() else {
@@ -33,6 +36,15 @@ pub(super) async fn restore_queued_and_inflight_work(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
 ) -> Vec<(ChannelId, MessageId, MessageId)> {
+    restore_and_resume_catch_up(http, shared, provider, Default::default()).await
+}
+
+pub(super) async fn restore_and_resume_catch_up(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    deferred_catch_up: std::collections::HashSet<ChannelId>,
+) -> Vec<(ChannelId, MessageId, MessageId)> {
     agy_shadow::observe(http, provider).await;
     let (stale_cards, held) = restore_and_hold(http, shared, provider).await;
     #[cfg(unix)]
@@ -51,11 +63,10 @@ pub(super) async fn restore_queued_and_inflight_work(
         }
     }
     held::spawn_retries(http, shared, provider, held);
-    // A V2 queue survives the restart in its owner's file: re-adopted, settled, then driven.
     #[cfg(unix)]
-    for channel in crate::services::turn_orchestrator::v2_channels(provider, &shared.token_hash) {
-        super::super::router::message_handler::owner_recover(shared, channel).await;
-    }
+    owner::spawn_retries(http, shared, provider, deferred_catch_up);
+    #[cfg(not(unix))]
+    let _ = deferred_catch_up;
     stale_cards
 }
 
@@ -74,7 +85,14 @@ async fn restore_and_hold(
     // recreates an active turn first, the active message id can make a
     // persisted queue item look "already known" and incorrectly drop it.
     let (restored_queues, restored_overrides) = load_pending_queues(provider, &shared.token_hash);
-    let restored_dispatch_markers = load_pending_dispatch_markers(provider, &shared.token_hash);
+    let mut restored_dispatch_markers = load_pending_dispatch_markers(provider, &shared.token_hash);
+    restored_dispatch_markers.retain(|marker| {
+        !crate::services::turn_orchestrator::clear_replay_blocked(
+            provider,
+            &shared.token_hash,
+            marker.channel_id,
+        )
+    });
     let allowed_bot_ids_for_restore: Vec<u64> = {
         let settings = shared.settings.read().await;
         settings.allowed_bot_ids.clone()
@@ -334,11 +352,18 @@ mod consent_tests;
 
 /// Opens intake only after this active runtime restored its queues and inflight work.
 pub(in crate::services::discord) async fn complete_active_reconcile(shared: &Arc<SharedData>) {
+    #[cfg(unix)]
+    let wake = {
+        let channels =
+            crate::services::turn_orchestrator::v2_channels(&shared.provider, &shared.token_hash);
+        let retrying = owner::recovering_channels(shared, &channels);
+        channels
+            .into_iter()
+            .filter(move |channel| !retrying.contains(channel))
+    };
     mark_reconcile_complete(shared);
     #[cfg(unix)]
-    for channel in
-        crate::services::turn_orchestrator::v2_channels(&shared.provider, &shared.token_hash)
-    {
+    for channel in wake {
         super::super::router::wake_installed_owner(shared, channel).await;
     }
 }

@@ -35,7 +35,10 @@ async fn owner(registry: &ChannelMailboxRegistry, channel: u64) -> (ChannelMailb
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(format!("{channel}.json"));
     let handle = registry.handle(ChannelId::new(channel));
-    handle.v2_adopt(path.clone(), "owed".into()).await.unwrap();
+    handle
+        .v2_adopt(path.clone(), "claude/owed".into())
+        .await
+        .unwrap();
     (handle, path)
 }
 

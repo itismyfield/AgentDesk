@@ -8,6 +8,7 @@ use super::*;
 #[path = "native_restore.rs"]
 mod native_restore;
 use crate::services::tui_input::human_frame::history::v2::{Registry, native::Ticket};
+pub use native_restore::retry_owner_no_key;
 pub use native_restore::{BootInputs, boot_ready};
 pub(in crate::services::discord) use native_restore::{RestoreStep, RestoredInput};
 

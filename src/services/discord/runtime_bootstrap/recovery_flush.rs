@@ -40,14 +40,19 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
             // #429: Recover restart-gap messages first so new user input gets queued
             // within seconds of bot ready instead of waiting behind slower
             // Discord API-heavy inflight/thread-map recovery passes.
+            let deferred_catch_up = crate::services::turn_orchestrator::clear_replay_channels(
+                &provider_for_restore,
+                &shared_for_tmux2.token_hash,
+            );
             boot_catch_up(&http_for_tmux, &shared_for_tmux2, &provider_for_restore).await;
 
             gc_stale_fixed_working_sessions(&shared_for_tmux2).await;
 
-            let stale_cards_to_delete = super::queued_recovery::restore_queued_and_inflight_work(
+            let stale_cards_to_delete = super::queued_recovery::restore_and_resume_catch_up(
                 &http_for_tmux,
                 &shared_for_tmux2,
                 &provider_for_restore,
+                deferred_catch_up,
             )
             .await;
 

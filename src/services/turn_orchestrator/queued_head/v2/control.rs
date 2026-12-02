@@ -24,6 +24,33 @@ pub(in crate::services::turn_orchestrator) fn route(
     channel_id: ChannelId,
     msg: M,
 ) -> Option<M> {
+    if matches!(
+        msg,
+        M::CommitCapturedReadyDelivery { .. }
+            | M::TryStartTurn { .. }
+            | M::RestoreActiveTurn { .. }
+            | M::RecoveryKickoff { .. }
+            | M::PurgeQueue { .. }
+            | M::Enqueue { .. }
+            | M::TakeNextSoft { .. }
+            | M::CancelQueuedPrimaryMessage { .. }
+            | M::RestartDrain { .. }
+            | M::RequeueFront { .. }
+            | M::AbandonPendingDispatch { .. }
+            | M::HydratePendingQueueFromDisk { .. }
+            | M::MergeRestoredQueueItems { .. }
+            | M::MergeRestoredDispatchMarker { .. }
+    ) && let Err((stage, error)) = super::clear_recovery::finish_before(state, channel_id)
+    {
+        tracing::warn!(%channel_id, stage, %error, "queued mutation held by clear recovery");
+        return None;
+    }
+    #[cfg(unix)]
+    if matches!(msg, M::PurgeQueueIfUnchanged(_))
+        && super::clear_recovery::finish_before(state, channel_id).is_err()
+    {
+        return None;
+    }
     let Some(owner) = state.queued_head.v2.as_mut() else {
         return Some(msg);
     };

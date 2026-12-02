@@ -915,7 +915,7 @@ async fn t9b_clear_during_a_synthetic_active_turn_keeps_later_messages_visible()
 /// A `/clear` whose writes fail twice still discarded queued M with the released
 /// turn, so it drops the retry and lifts the checkpoint past both: no sweep reruns them.
 #[tokio::test(flavor = "current_thread")]
-async fn t9c_clear_that_fails_to_persist_drops_the_retry_and_advances_the_checkpoint() {
+async fn t9c_unreadable_clear_preserves_the_retry_and_checkpoint() {
     let fx = Fixture::new().await;
     let channel_id = ChannelId::new(4_603_525);
     let (checkpoint, m, active) = (id(1, 600), id(2, 120), id(3, 60));
@@ -926,7 +926,7 @@ async fn t9c_clear_that_fails_to_persist_drops_the_retry_and_advances_the_checkp
     assert!(discord::mailbox_try_start_turn(&fx.shared, channel_id, token, owner, active).await);
     let retry = new_retry_state(checkpoint.get());
     fx.shared.catch_up_retry_pending.insert(channel_id, retry);
-    // A directory in the queue file's place fails both the removal and the publish, twice.
+    // A directory in the queue file's place cannot be classified as a snapshot.
     let queue_file = crate::services::discord::runtime_store::discord_pending_queue_root()
         .expect("queue root")
         .join(fx.provider.as_str())
@@ -940,20 +940,17 @@ async fn t9c_clear_that_fails_to_persist_drops_the_retry_and_advances_the_checkp
 
     assert_eq!(
         super::super::scan_progress::read(&fx.provider, channel_id),
-        Some(m.get().max(active.get()))
+        None
     );
-    assert_eq!(
-        cleared.persistence.failed,
-        ["queue_unlink", "queue_publish"]
-    );
-    let newest = m.get().max(active.get());
-    let lifted = (Some(newest), Some(newest));
+    assert_eq!(cleared.persistence.failed, ["queue_read_only"]);
+    assert!(cleared.persistence.count_unknown);
+    assert!(cleared.discarded_message_ids.is_empty());
+    assert!(queue_file.is_dir());
     assert_eq!(
         fx.surfaces(channel_id),
-        lifted,
-        "the checkpoint passes M and the turn"
+        (Some(checkpoint.get()), Some(checkpoint.get()))
     );
-    assert_eq!(fx.pending(channel_id), None, "the retry is dropped");
+    assert_eq!(fx.pending(channel_id), Some(retry));
 }
 
 /// T10: without an earlier barrier, active-turn and terminal messages advance.

@@ -257,6 +257,7 @@ async fn i7441_scanner_identity_validation_monotonic_merge_and_prune() {
     super::super::super::prune_stale_checkpoint_files(
         path.parent().unwrap(),
         Duration::from_secs(600),
+        |_| true,
     );
     assert!(path.exists());
 }

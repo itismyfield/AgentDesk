@@ -12,8 +12,17 @@ pub async fn recover(
     pool: Option<&sqlx::PgPool>,
     (provider, channel, now): (&str, u64, u64),
 ) -> Result<usize, String> {
-    let pre_key_hold = crate::services::claude_tui::owner_input::pre_key_hold_enabled(channel);
     handle.v2_ensure(path, namespace).await?;
+    recover_installed(handle, history, pool, (provider, channel, now)).await
+}
+
+pub async fn recover_installed(
+    handle: &ChannelMailboxHandle,
+    history: Registry,
+    pool: Option<&sqlx::PgPool>,
+    (provider, channel, now): (&str, u64, u64),
+) -> Result<usize, String> {
+    let pre_key_hold = crate::services::claude_tui::owner_input::pre_key_hold_enabled(channel);
     handle
         .v2_request(move |slot| slot.as_mut().ok_or("no input owner")?.tick(now))
         .await?;

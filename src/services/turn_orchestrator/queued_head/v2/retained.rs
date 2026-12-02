@@ -333,16 +333,6 @@ impl RetainedInput {
                 )))
     }
 
-    /// Whether this unowned, never-attempted retention closes the opaque bind whose receipt carries
-    /// the digest of any member.
-    pub(crate) fn closes_opaque(&self, receipt: &str) -> bool {
-        let names = |member| {
-            let digest = source_admission::digest(&source_admission::canonical(member));
-            receipt.ends_with(&format!(":{digest}"))
-        };
-        !self.owed_to_owner() && self.input.attempt.is_none() && self.input.members().any(names)
-    }
-
     /// Whether this unowed retention closes an attempt bind: one of its attempt naming the input or
     /// any member it carried, matched member by member as a delivered settle would settle it.
     pub(crate) fn closes_bind(&self, identity: &QueueIdentity, attempt: &AttemptIdentity) -> bool {

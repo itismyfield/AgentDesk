@@ -115,7 +115,13 @@ fn v2_clear_purge_drain_and_restore_preserve_originals_and_marker() {
 
             let after: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
             assert_eq!(after["version"], 2);
-            // Windows accepts visible publication without a directory flush; sync failures remain errors.
+            if !crate::domain::file_sync::PARENT_DIR_FSYNC_FLUSHES {
+                assert_eq!(clear.persistence.failed, ["queue_read_only"]);
+                assert!(clear.persistence.count_unknown);
+                assert!(clear.discarded_message_ids.is_empty());
+                assert_eq!(std::fs::read(&path).unwrap(), before);
+                continue;
+            }
             assert!(clear.persistence.failed.is_empty());
             assert!(!clear.persistence.count_unknown);
             assert_eq!(clear.discarded_message_ids.len(), waiting + 1);
@@ -305,40 +311,141 @@ fn v2_metadata_only_catalog_is_visible_but_legacy_recovery_is_quarantined() {
 }
 
 #[test]
-fn v2_and_unknown_objects_refuse_legacy_mutation_before_unlink() {
+fn clear_unknown_or_malformed_snapshot_never_falls_back_to_legacy() {
     let _root = TestRuntimeRootGuard::new();
     run(async {
-        for (index, content) in ["{\"version\":3,\"items\":[]}", "{\"items\":[]}"]
-            .into_iter()
-            .enumerate()
+        for (index, content) in [
+            r#"{"version":3,"items":[]}"#,
+            r#"{"items":[]}"#,
+            r#"{"version":2,"#,
+            r#"{"version":1,"items":{}}"#,
+            "null",
+        ]
+        .into_iter()
+        .enumerate()
         {
             let channel = ChannelId::new(7_272_270 + index as u64);
             let (path, _) = seed(channel.get(), &json!([]));
             std::fs::write(&path, content).unwrap();
+            let marker = path.with_extension("dispatch");
+            std::fs::write(&marker, b"preserved marker").unwrap();
             assert!(compat::inspect(content).is_err());
-            assert!(compat::require_legacy_write(&path).is_err());
             let result = ChannelMailboxRegistry::default()
                 .handle(channel)
                 .clear(context())
                 .await;
             assert_eq!(result.persistence.failed, ["queue_read_only"]);
             assert!(result.persistence.count_unknown);
-            let after = std::fs::read_to_string(path).unwrap();
-            assert_eq!(after, content);
+            assert!(result.discarded_message_ids.is_empty());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+            assert_eq!(std::fs::read(marker).unwrap(), b"preserved marker");
         }
-        // An object that does not parse is not a snapshot to protect; /clear clears it as main does.
-        let channel = ChannelId::new(7_272_272);
-        let (path, _) = seed(channel.get(), &json!([]));
-        std::fs::write(&path, "{\"version\":2,").unwrap();
-        let cleared = ChannelMailboxRegistry::default()
-            .handle(channel)
-            .clear(context())
-            .await;
-        assert!(cleared.persistence.failed.is_empty());
-        assert_ne!(
-            std::fs::read_to_string(&path).ok().as_deref(),
-            Some("{\"version\":2,")
+        for (index, body) in [None, Some(json!([])), Some(json!({"version":1,"items":[]}))]
+            .into_iter()
+            .enumerate()
+        {
+            let channel = ChannelId::new(7_272_276 + index as u64);
+            let (path, _) = seed(channel.get(), &body.clone().unwrap_or_default());
+            if body.is_none() {
+                std::fs::remove_file(&path).unwrap();
+            }
+            let result = ChannelMailboxRegistry::default()
+                .handle(channel)
+                .clear(context())
+                .await;
+            assert!(result.persistence.failed.is_empty());
+            let written = std::fs::read_to_string(&path).unwrap();
+            assert!(matches!(
+                compat::inspect(&written).unwrap(),
+                compat::SnapshotRead::Legacy(..)
+            ));
+        }
+    });
+}
+
+#[test]
+fn release_clear_unreadable_v2_preserves_receipt_and_marker() {
+    use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
+    let _root = TestRuntimeRootGuard::new();
+    run(async {
+        for (index, fail) in [vec![Step::Read], vec![Step::Read, Step::ParentOpen]]
+            .into_iter()
+            .enumerate()
+        {
+            let channel = ChannelId::new(7_272_279 + index as u64);
+            let mut snapshot = fixture(channel.get(), 1);
+            snapshot["admission_receipts"] = json!(["tk:A:original"]);
+            let (path, before) = seed(channel.get(), &snapshot);
+            let marker = path.with_extension("dispatch");
+            std::fs::write(&marker, b"independent marker evidence").unwrap();
+            let queue = Watch::new(
+                &path,
+                Plan {
+                    fail,
+                    ..Default::default()
+                },
+            );
+            let marker_watch = Watch::new(&marker, Plan::default());
+            let result = ChannelMailboxRegistry::default()
+                .clear_without_spawn(channel, context())
+                .await
+                .unwrap()
+                .0;
+            assert_eq!(result.persistence.failed, ["queue_read_only"]);
+            assert!(result.persistence.count_unknown);
+            assert!(result.discarded_message_ids.is_empty());
+            assert_eq!(queue.count(Step::Read), 1);
+            assert_eq!(queue.count(Step::CreateTemp), 0);
+            assert!(marker_watch.events().is_empty());
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+            assert_eq!(
+                std::fs::read(&marker).unwrap(),
+                b"independent marker evidence"
+            );
+        }
+    });
+}
+
+#[test]
+fn windows_v2_clear_without_directory_flush_preserves_snapshot_and_reports_failure() {
+    use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
+    let _root = TestRuntimeRootGuard::new();
+    run(async {
+        let channel = ChannelId::new(7_272_290);
+        let (path, before) = seed(channel.get(), &fixture(channel.get(), 1));
+        let marker = path.with_extension("dispatch");
+        let marker_data = item(channel.get(), 200).to_string();
+        std::fs::write(&marker, &marker_data).unwrap();
+        let registry = ChannelMailboxRegistry::default();
+        let watch = Watch::new(
+            &path,
+            Plan {
+                fail: vec![Step::UnflushedPlatform],
+                ..Default::default()
+            },
         );
+        let result = registry
+            .clear_without_spawn(channel, context())
+            .await
+            .unwrap()
+            .0;
+        assert_eq!(result.persistence.failed, ["queue_read_only"]);
+        assert!(result.persistence.count_unknown);
+        assert!(result.discarded_message_ids.is_empty());
+        assert_eq!(watch.count(Step::CreateTemp), 0);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), marker_data);
+        drop(watch);
+        if crate::domain::file_sync::PARENT_DIR_FSYNC_FLUSHES {
+            let result = registry
+                .clear_without_spawn(channel, context())
+                .await
+                .unwrap()
+                .0;
+            assert!(result.persistence.failed.is_empty());
+            assert_eq!(result.discarded_message_ids, [100, 200].map(MessageId::new));
+            assert!(!marker.exists());
+        }
     });
 }
 
@@ -462,40 +569,9 @@ fn legacy_save_keeps_an_unreadable_snapshot_that_a_failed_clear_left() {
         assert_eq!(std::fs::read(&path).unwrap(), before, "original kept");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
         let cleared = handle.clear(context()).await;
-        assert!(cleared.persistence.failed.is_empty());
-        let replaced = std::fs::read_to_string(&path).unwrap();
-        assert!(parse_snapshot(&replaced).unwrap().0.is_empty());
+        assert_eq!(cleared.persistence.failed, ["queue_read_only"]);
+        assert!(cleared.persistence.count_unknown);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), before, "original kept");
     });
-}
-
-#[cfg(unix)]
-#[test]
-fn a_told_attemptless_row_no_longer_holds_the_file() {
-    let _root = TestRuntimeRootGuard::new();
-    let (ctx, channel) = (context(), 7_272_297);
-    let path =
-        pending_queue_file_path(&ctx.provider, &ctx.token_hash, ChannelId::new(channel)).unwrap();
-    let mut owner = v2::Owner::adopt(path.clone(), "told".into()).unwrap();
-    let original = serde_json::from_value(item(channel, 1)).unwrap();
-    let ticket = v2::Ticket::new("told-1").unwrap();
-    v2::source_admission::Custody::with_ticket(&original, ticket)
-        .advance(&mut owner)
-        .unwrap();
-    let front = owner.front().unwrap();
-    owner.grant_front(&front).unwrap();
-    owner.claim_turn(1, &front).unwrap();
-    let (number, unit) = (owner.claim_number(), std::slice::from_ref(&front.1));
-    let kind = v2_types::StartFailureKind::EndpointNotLocal;
-    owner
-        .start_failed(&front, number, unit, None, kind, "refused")
-        .unwrap();
-    let holds = || {
-        compat::inspect(&std::fs::read_to_string(&path).unwrap())
-            .unwrap()
-            .v2_holds_input()
-    };
-    assert!(holds(), "its notice is still owed");
-    let identity = owner.snapshot.retained_inputs[0].input.identity.clone();
-    owner.attemptless_notice_enqueued(identity).unwrap();
-    assert!(!holds(), "a told row and its own opaque bind are history");
 }

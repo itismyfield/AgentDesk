@@ -2247,6 +2247,9 @@ async fn a_boot_recovery_hands_the_kept_front_to_the_owner_drive() {
     assert!(handed, "the recovered owner's drive granted its kept front");
 }
 
+#[path = "owner_input_boot_retry_tests.rs"]
+mod boot_retry;
+
 /// A boot refuses a kept front whose readiness due passed while down, before its woken drive hands
 /// it on: empty queue, one body-free refusal, one notice and the origin's Failed receipt.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

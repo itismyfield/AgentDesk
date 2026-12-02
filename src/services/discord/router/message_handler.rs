@@ -78,7 +78,7 @@ pub(in crate::services::discord) use self::provider_dispatch::{
 };
 #[cfg(unix)]
 pub(in crate::services::discord) use self::provider_dispatch::{
-    owner_admit_start, owner_recover, owner_wake,
+    OwnerRecovery, owner_admit_start, owner_recover, owner_recover_guarded, owner_wake,
 };
 use self::provider_isolation::*;
 

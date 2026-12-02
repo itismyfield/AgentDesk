@@ -73,19 +73,20 @@ impl Owner {
 }
 
 pub(super) fn restore(raw: &str, namespace: &str) -> Result<SnapshotV2, String> {
-    let mut snapshot = match super::super::compat::inspect(raw)? {
+    let snapshot = match super::super::compat::inspect(raw)? {
         super::super::compat::SnapshotRead::ReadOnlyV2(snapshot) => *snapshot,
         super::super::compat::SnapshotRead::Legacy(items, meta) => {
             super::migration::legacy(items, meta)
         }
     };
-    if snapshot
-        .namespace
-        .as_deref()
-        .is_some_and(|old| old != namespace)
-    {
-        return Err("queue namespace mismatch".into());
-    }
+    restore_snapshot(snapshot, namespace)
+}
+
+pub(super) fn restore_snapshot(
+    mut snapshot: SnapshotV2,
+    namespace: &str,
+) -> Result<SnapshotV2, String> {
+    snapshot.verify_namespace(namespace)?;
     for input in snapshot
         .head_injection
         .iter()

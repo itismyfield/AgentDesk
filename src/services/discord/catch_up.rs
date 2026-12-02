@@ -410,6 +410,18 @@ pub(in crate::services::discord) async fn catch_up_missed_messages(
     catch_up_missed_messages_with_api(&api, shared, provider).await;
 }
 
+async fn catch_up_missed_messages_for_channel(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) {
+    let api = SerenityCatchUpDiscordApi { http };
+    let pending = collect_catch_up_retry_pending_channels(shared);
+    let deps = CatchUpDeps::new(&api, shared, provider).with_pending_retry_channels(&pending);
+    run_catch_up_sweep_for(deps, Some(channel)).await;
+}
+
 async fn catch_up_missed_messages_with_api<A: CatchUpDiscordApi + ?Sized>(
     api: &A,
     shared: &Arc<SharedData>,
@@ -466,6 +478,13 @@ struct SweepState {
 }
 
 async fn run_catch_up_sweep<A: CatchUpDiscordApi + ?Sized>(deps: CatchUpDeps<'_, A>) {
+    run_catch_up_sweep_for(deps, None).await;
+}
+
+async fn run_catch_up_sweep_for<A: CatchUpDiscordApi + ?Sized>(
+    deps: CatchUpDeps<'_, A>,
+    only: Option<ChannelId>,
+) {
     let CatchUpDeps {
         api,
         shared,
@@ -497,7 +516,17 @@ async fn run_catch_up_sweep<A: CatchUpDiscordApi + ?Sized>(deps: CatchUpDeps<'_,
     // max_checkpoint_age were written by sessions that ended long before this
     // restart, so catch-up is pointless and the API calls are wasted.
     let max_checkpoint_age = std::time::Duration::from_secs(600); // 10 minutes
-    let pruned = prune_stale_checkpoint_files(&dir, max_checkpoint_age);
+    let can_scan = |channel: ChannelId| {
+        only.is_none_or(|target| channel == target)
+            && !crate::services::turn_orchestrator::clear_replay_blocked(
+                provider,
+                &shared.token_hash,
+                channel,
+            )
+    };
+    let pruned = prune_stale_checkpoint_files(&dir, max_checkpoint_age, |channel| {
+        can_scan(ChannelId::new(channel))
+    });
     if pruned > 0 {
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::info!("  [{ts}] 🧹 catch-up: pruned {pruned} stale checkpoint(s) (>10min old)");
@@ -532,6 +561,7 @@ async fn run_catch_up_sweep<A: CatchUpDiscordApi + ?Sized>(deps: CatchUpDeps<'_,
                 disk_checkpoint: None,
             });
     }
+    candidates.retain(|_, candidate| can_scan(candidate.channel_id));
     if candidates.is_empty() {
         return;
     }
@@ -834,7 +864,7 @@ mod catch_up_recovery_tests {
         filetime::set_file_mtime(&checkpoint_path, old_mtime).expect("age checkpoint");
         filetime::set_file_mtime(&lock_path, old_mtime).expect("age lock sidecar");
 
-        let pruned = prune_stale_checkpoint_files(&dir, Duration::from_secs(600));
+        let pruned = prune_stale_checkpoint_files(&dir, Duration::from_secs(600), |_| true);
 
         assert_eq!(pruned, 1, "only the stale .txt checkpoint is pruned");
         assert!(

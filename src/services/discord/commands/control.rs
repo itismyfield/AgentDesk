@@ -594,12 +594,14 @@ pub(in crate::services::discord) async fn clear_channel_session_state_with_sessi
     {
         return Ok(report);
     }
-    // The clear commits here, in memory: no write below can restore what it discarded.
     let cleared = clear_channel_discarding_catch_up_backlog(shared, provider, channel_id).await;
     if cleared.removed_token.is_some() {
         saturating_decrement_global_active(shared);
     }
     report.absorb(&cleared);
+    if !cleared.queue_drained && cleared.removed_token.is_none() {
+        return Ok(report);
+    }
     #[cfg(unix)]
     report
         .settle_consents(shared, provider, channel_id, &cleared)

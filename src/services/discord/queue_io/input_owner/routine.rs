@@ -41,14 +41,6 @@ impl OwnerInputActor for RoutineInputActor {
         Box::pin(start_rejection(input, handle))
     }
 
-    fn lost<'a>(
-        &self,
-        input: &'a OwnerInput,
-        handle: &'a ChannelMailboxHandle,
-    ) -> BoxFuture<'a, Result<bool, String>> {
-        Box::pin(lost(input, handle))
-    }
-
     fn may_observe<'a>(
         &self,
         input: &'a OwnerInput,
@@ -152,32 +144,44 @@ async fn start_rejection(
     handle: &ChannelMailboxHandle,
 ) -> Result<Option<String>, String> {
     check_address(input, handle).await?;
-    let original: PendingQueueItem = serde_json::from_value(input.original.clone())
+    if !handle
+        .v2_admission_status(input.ticket.clone())
+        .await?
+        .committed()
+    {
+        return Ok(None);
+    }
+    let original = serde_json::from_value(input.original.clone())
         .map_err(|e| format!("stored original: {e}"))?;
-    let (ticket, context) = (input.ticket.clone(), input.context.clone());
+    let context = handle
+        .v2_admission_context(original, input.ticket.clone())
+        .await?;
+    if context.as_ref() != Some(&input.context) {
+        return Err("owner rejection context mismatch".into());
+    }
+    let original = input.original.clone();
     handle
         .v2_request(move |slot| {
-            let owner = slot.as_ref().ok_or("owner absent")?;
-            owner.unsent_end(&ticket, &original, &context)
+            let state = slot.as_ref().ok_or("owner absent")?.json()?;
+            Ok(state["retained_inputs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find_map(|r| {
+                    (r["input"]["original"] == original
+                        && r["input"]["attempt"].is_null()
+                        && r["disposition"] == "known_not_sent")
+                        .then(|| {
+                            r["reason"]["reason"]
+                                .as_str()
+                                .filter(|reason| reason.starts_with("start_rejected: "))
+                                .map(str::to_string)
+                        })
+                        .flatten()
+                }))
         })
         .await
 }
-
-/// Whether the owner keeps nothing that could still run the input; a pending publish still could.
-async fn lost(input: &OwnerInput, handle: &ChannelMailboxHandle) -> Result<bool, String> {
-    check_address(input, handle).await?;
-    let original = serde_json::from_value(input.original.clone())
-        .map_err(|e| format!("stored original: {e}"))?;
-    let ticket = AdmissionTicket::stored(&input.ticket);
-    Ok(
-        match admission::exact_turn(handle, &ticket, &original).await? {
-            TurnBind::Unknown => true,
-            TurnBind::Absent => admission::status(handle, &ticket).await? == AdmissionState::Absent,
-            TurnBind::Armed(_) | TurnBind::NotArmed | TurnBind::Settled(_) => false,
-        },
-    )
-}
-
 /// NotArmed only means no arm occurred; it does not guarantee automatic progress.
 async fn may_observe(
     input: &OwnerInput,

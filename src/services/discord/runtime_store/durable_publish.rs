@@ -124,8 +124,18 @@ fn write_and_rename(path: &Path, data: &str) -> Result<(), PrePublishError> {
     renamed.map_err(failed(PrePublishStage::Rename, "rename"))
 }
 
+/// Checks platform support before a writer replaces an existing recovery-critical snapshot.
+pub fn directory_flush_supported(path: &Path) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if flush_probe::unflushed_platform(path) {
+        return false;
+    }
+    let _ = path;
+    PARENT_DIR_FSYNC_FLUSHES
+}
+
 fn flush_published(root: &Path, path: &Path) -> FlushStatus {
-    if !PARENT_DIR_FSYNC_FLUSHES {
+    if !directory_flush_supported(path) {
         return FlushStatus::UnflushedPlatform;
     }
     if let Err((stage, error)) = flush_parent(path) {
@@ -300,6 +310,10 @@ pub fn critical_publish_status(
     match publish_durable(&trusted_root(&context), path, data) {
         Ok(published) => {
             log_flush_status(path, &context, &published.flush_status);
+            #[cfg(any(test, feature = "test-support"))]
+            if published.flush_status == FlushStatus::Flushed {
+                flush_probe::after_publish(path);
+            }
             Ok(published.flush_status)
         }
         Err(error) => {
@@ -377,6 +391,9 @@ pub mod flush_probe {
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Step {
+        Read,
+        ConfirmFileSync,
+        UnflushedPlatform,
         CreateTemp,
         Write,
         FileSync,
@@ -450,6 +467,8 @@ pub mod flush_probe {
         scope: PathBuf,
         plan: Plan,
         events: Vec<Event>,
+        fail_once: Vec<Step>,
+        after_publish: Option<Arc<Gate>>,
     }
 
     static WATCHED: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
@@ -466,8 +485,31 @@ pub mod flush_probe {
                     scope: scope.to_path_buf(),
                     plan,
                     events: Vec::new(),
+                    fail_once: Vec::new(),
+                    after_publish: None,
                 });
             Self(scope.to_path_buf())
+        }
+
+        pub fn pause_after_durable_publish(&self, gate: Arc<Gate>) {
+            let mut watched = WATCHED.lock().unwrap_or_else(|error| error.into_inner());
+            watched
+                .iter_mut()
+                .rev()
+                .find(|entry| entry.scope == self.0)
+                .expect("live probe watch")
+                .after_publish = Some(gate);
+        }
+
+        pub fn fail_once(&self, step: Step) {
+            let mut watched = WATCHED.lock().unwrap_or_else(|error| error.into_inner());
+            watched
+                .iter_mut()
+                .rev()
+                .find(|entry| entry.scope == self.0)
+                .expect("live probe watch")
+                .fail_once
+                .push(step);
         }
 
         pub fn events(&self) -> Vec<Event> {
@@ -513,13 +555,66 @@ pub mod flush_probe {
             .map(|entry| entry.plan.clone())
     }
 
+    pub(super) fn after_publish(target: &Path) {
+        let gate = WATCHED
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .rev()
+            .find(|entry| target.starts_with(&entry.scope))
+            .and_then(|entry| entry.after_publish.clone());
+        if let Some(gate) = gate {
+            gate.pass();
+        }
+    }
+
+    fn consume_failure(target: &Path, step: Step) -> bool {
+        let mut watched = WATCHED.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(entry) = watched
+            .iter_mut()
+            .rev()
+            .find(|entry| target.starts_with(&entry.scope))
+        else {
+            return false;
+        };
+        if let Some(index) = entry.fail_once.iter().position(|&once| once == step) {
+            entry.fail_once.remove(index);
+            true
+        } else {
+            entry.plan.fail.contains(&step)
+        }
+    }
+
+    pub(super) fn unflushed_platform(path: &Path) -> bool {
+        let unsupported =
+            plan_for(path).is_some_and(|plan| plan.fail.contains(&Step::UnflushedPlatform));
+        if unsupported {
+            push(path, Step::UnflushedPlatform, path, false);
+        }
+        unsupported
+    }
+
+    pub fn snapshot_read(path: &Path) -> std::io::Result<()> {
+        let result = inject(path, Step::Read, path);
+        if result.is_err()
+            && plan_for(path).is_some_and(|plan| plan.fail.contains(&Step::ParentOpen))
+        {
+            return Err(std::io::Error::from_raw_os_error(13));
+        }
+        result
+    }
+
+    pub fn snapshot_sync(path: &Path) -> std::io::Result<()> {
+        inject(path, Step::ConfirmFileSync, path)
+    }
+
     fn eio() -> std::io::Error {
         std::io::Error::from_raw_os_error(5)
     }
 
     /// Injected failure of a pre-publication step; every attempt is recorded.
     pub(super) fn inject(target: &Path, step: Step, tmp: &Path) -> std::io::Result<()> {
-        let fail = plan_for(target).is_some_and(|plan| plan.fail.contains(&step));
+        let fail = consume_failure(target, step);
         push(target, step, tmp, !fail);
         if fail { Err(eio()) } else { Ok(()) }
     }
@@ -543,7 +638,7 @@ pub mod flush_probe {
             other => other,
         };
         for stage in [open_stage, sync_stage] {
-            if plan.fail.contains(&Step::of(stage)) {
+            if consume_failure(target, Step::of(stage)) {
                 record(target, stage, dir, false);
                 return Decision::Fail(stage, eio());
             }

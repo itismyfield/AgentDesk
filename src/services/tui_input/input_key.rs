@@ -7,3 +7,8 @@ pub const SYNTHETIC_KEY_BASE: u64 = 8_000_000_000_000_000_000;
 pub fn is_discord_key(key: u64) -> bool {
     key != 0 && key < SYNTHETIC_KEY_BASE
 }
+
+/// Discord messages use snowflakes beyond the application-local fixture range.
+pub fn is_real_discord_message_id_value(key: u64) -> bool {
+    key >= 100_000_000_000_000 && is_discord_key(key)
+}

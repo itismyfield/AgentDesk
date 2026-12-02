@@ -1,6 +1,8 @@
 //! For these arms an empty answer reads as "nothing to do", so a [`VerdictReply`] lets callers tell
 //! a purge-closed (or dead) actor's refusal apart and stop before any follow-up.
 
+use std::sync::Arc;
+
 use poise::serenity_prelude::{ChannelId, MessageId};
 use tokio::sync::oneshot;
 
@@ -70,15 +72,39 @@ impl ChannelMailboxHandle {
         &self,
         persistence: QueuePersistenceContext,
     ) -> Result<ClearChannelResult, MailboxRefusal> {
-        self.clear_with_policy(persistence, super::clear_channel::ActivePolicy::Release)
-            .await
+        self.clear_with_policy(
+            persistence,
+            super::clear_channel::ActivePolicy::Release,
+            Default::default(),
+        )
+        .await
     }
 
     pub async fn discard_waiting_or_refused(
         &self,
         persistence: QueuePersistenceContext,
     ) -> Result<ClearChannelResult, MailboxRefusal> {
-        self.clear_with_policy(persistence, super::clear_channel::ActivePolicy::Preserve)
+        self.clear_with_policy(
+            persistence,
+            super::clear_channel::ActivePolicy::Preserve,
+            Default::default(),
+        )
+        .await
+    }
+
+    pub async fn discard_explicitly_or_refused(
+        &self,
+        persistence: QueuePersistenceContext,
+        preserve_active: bool,
+        finish_memory: Arc<dyn Fn(Option<u64>) + Send + Sync>,
+    ) -> Result<ClearChannelResult, MailboxRefusal> {
+        use super::clear_channel::{ActivePolicy, ClearPurpose};
+        let active = if preserve_active {
+            ActivePolicy::Preserve
+        } else {
+            ActivePolicy::Release
+        };
+        self.clear_with_policy(persistence, active, ClearPurpose::explicit(finish_memory))
             .await
     }
 
@@ -86,10 +112,12 @@ impl ChannelMailboxHandle {
         &self,
         persistence: QueuePersistenceContext,
         active: super::clear_channel::ActivePolicy,
+        purpose: super::clear_channel::ClearPurpose,
     ) -> Result<ClearChannelResult, MailboxRefusal> {
         self.request_verdict(|reply| ChannelMailboxMsg::Clear {
             persistence,
             active,
+            purpose,
             reply,
         })
         .await

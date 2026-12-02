@@ -5,6 +5,7 @@ pub use crate::domain::file_sync::{PARENT_DIR_FSYNC_FLUSHES, fsync_parent_dir};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub mod catch_up_progress;
 pub mod checkpoint_lock;
 pub mod completed_turn_ledger_model;
 mod durable_ancestors;
@@ -795,6 +796,79 @@ fn read_last_message_id(path: &Path) -> Option<u64> {
     fs::read_to_string(path)
         .ok()
         .and_then(|contents| contents.trim().parse::<u64>().ok())
+}
+
+fn read_checkpoint(path: &Path) -> Result<Option<String>, String> {
+    match fs::read_to_string(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn read_last_message_checked(path: &Path) -> Result<Option<u64>, String> {
+    read_checkpoint(path)?
+        .map(|bytes| {
+            bytes
+                .trim()
+                .parse::<u64>()
+                .map_err(|error| error.to_string())
+        })
+        .transpose()
+}
+
+pub fn load_last_message_id(provider: &str, channel_id: u64) -> Option<u64> {
+    let path = last_message_root()?
+        .join(provider)
+        .join(format!("{channel_id}.txt"));
+    read_last_message_id(&path)
+}
+
+pub fn confirm_last_message_id(
+    provider: &str,
+    channel_id: u64,
+    message_id: u64,
+) -> Result<(), String> {
+    let path = last_message_root()
+        .ok_or("last-message checkpoint root unavailable")?
+        .join(provider)
+        .join(format!("{channel_id}.txt"));
+    let _guard = checkpoint_lock::CheckpointLock::acquire(&last_message_id_lock_path(&path), true)
+        .map_err(|error| error.to_string())?;
+    let context = AtomicWriteContext::new("last_message")
+        .provider(provider)
+        .channel_id(channel_id);
+    if read_last_message_checked(&path)?.is_none_or(|previous| previous < message_id) {
+        let status =
+            durable_publish::critical_publish_status(&path, &message_id.to_string(), context)?;
+        require_flush(status)?;
+    } else {
+        confirm_checkpoint(&path, context)?;
+    }
+    read_last_message_checked(&path)?
+        .filter(|checkpoint| *checkpoint >= message_id)
+        .ok_or_else(|| "last-message checkpoint changed during clear".to_string())?;
+    Ok(())
+}
+
+fn require_flush(status: durable_publish::FlushStatus) -> Result<(), String> {
+    match status {
+        durable_publish::FlushStatus::Flushed => Ok(()),
+        durable_publish::FlushStatus::SyncFailed { error, .. } => Err(error),
+        durable_publish::FlushStatus::UnflushedPlatform => {
+            Err("directory flush unsupported on this platform".into())
+        }
+    }
+}
+
+fn confirm_checkpoint(path: &Path, context: AtomicWriteContext<'_>) -> Result<(), String> {
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .and_then(|file| file.sync_all())
+        .map_err(|error| error.to_string())?;
+    require_flush(durable_publish::retry_published_status(path, context))
 }
 
 /// Save the last processed message ID for a channel.

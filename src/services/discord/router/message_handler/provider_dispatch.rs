@@ -23,7 +23,8 @@ pub(in crate::services::discord) mod start_failure;
 pub(in crate::services::discord) use owner_input::hand_busy;
 #[cfg(unix)]
 pub(in crate::services::discord) use owner_input::{
-    OwnerTurn, admit_start as owner_admit_start, recover as owner_recover, wake as owner_wake,
+    OwnerRecovery, OwnerTurn, admit_start as owner_admit_start, recover as owner_recover,
+    recover_guarded as owner_recover_guarded, wake as owner_wake,
 };
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use owner_input::{

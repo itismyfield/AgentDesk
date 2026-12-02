@@ -61,6 +61,7 @@ pub(super) fn legacy(items: Vec<PendingQueueItem>, meta: Option<Box<SnapshotMeta
         effort_restart: None,
         retry: Default::default(),
         rotation: None,
+        clear_postprocess: None,
     }
 }
 

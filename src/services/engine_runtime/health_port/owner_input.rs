@@ -89,13 +89,6 @@ pub trait OwnerInputActor: Sync {
         handle: &'a ChannelMailboxHandle,
     ) -> BoxFuture<'a, Result<Option<String>, String>>;
 
-    /// Whether the owner keeps no record under which the input could still run.
-    fn lost<'a>(
-        &self,
-        input: &'a OwnerInput,
-        handle: &'a ChannelMailboxHandle,
-    ) -> BoxFuture<'a, Result<bool, String>>;
-
     fn may_observe<'a>(
         &self,
         input: &'a OwnerInput,

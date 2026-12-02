@@ -742,8 +742,51 @@ pub(in crate::services::discord) async fn admit_start(
     .await
 }
 
-pub(in crate::services::discord) async fn recover(shared: &Shared, channel: ChannelId) {
-    native_input::recover(shared, channel).await;
+pub(in crate::services::discord) enum OwnerRecovery {
+    Ready,
+    Retry(String),
+    Blocked(String),
+}
+
+impl OwnerRecovery {
+    fn of(error: String) -> Self {
+        match error.as_str() {
+            "another queue file's owner holds this channel"
+            | "queue snapshot durability unsupported"
+            | "snapshot changed outside owner"
+            | "queue namespace mismatch"
+            | "clear namespace fence absent"
+            | "queue snapshot is not V2"
+            | "owner recovery runtime retired" => Self::Blocked(error),
+            error_text if error_text.starts_with("commit unknown:") => Self::Blocked(error),
+            _ => Self::Retry(error),
+        }
+    }
+}
+
+pub(in crate::services::discord) async fn recover(
+    shared: &Shared,
+    channel: ChannelId,
+) -> OwnerRecovery {
+    report_recovery(channel, native_input::recover(shared, channel).await)
+}
+
+pub(in crate::services::discord) async fn recover_guarded(
+    shared: &Shared,
+    channel: ChannelId,
+    wake_allowed: impl Fn() -> bool,
+) -> OwnerRecovery {
+    report_recovery(
+        channel,
+        native_input::recover_guarded(shared, channel, wake_allowed).await,
+    )
+}
+
+fn report_recovery(channel: ChannelId, outcome: OwnerRecovery) -> OwnerRecovery {
+    if let OwnerRecovery::Retry(error) | OwnerRecovery::Blocked(error) = &outcome {
+        tracing::warn!(channel_id = channel.get(), %error, "owner recovery held");
+    }
+    outcome
 }
 
 mod pending_attached;

@@ -16,9 +16,12 @@ use crate::services::provider::ProviderKind;
 
 pub(super) mod queued_recovery;
 mod snapshot_io;
+pub use queued_recovery::{
+    clear_replay_blocked, clear_replay_channels, load_pending_queues_checked, queue_holds_source,
+    v2_held_sources,
+};
 #[cfg(unix)]
-pub use queued_recovery::v2_channels;
-pub use queued_recovery::{load_pending_queues_checked, queue_holds_source, v2_held_sources};
+pub use queued_recovery::{v2_boot_channels, v2_channels};
 
 const STALE_PENDING_QUEUE_TMP_AGE: Duration = Duration::from_secs(60);
 
@@ -556,6 +559,7 @@ pub fn save_channel_pending_dispatch_marker(
         .provider(provider.as_str())
         .token_hash(token_hash)
         .channel_id(channel_id.get());
+    let _lock = super::queued_head::v2::file::lock(&path, true)?;
     runtime_store::critical_publish(&path, &json, context)
 }
 
@@ -567,6 +571,7 @@ pub(super) fn remove_channel_pending_dispatch_marker(
     let Some(path) = pending_dispatch_marker_file_path(provider, token_hash, channel_id) else {
         return Ok(());
     };
+    let _lock = super::queued_head::v2::file::lock(&path, true)?;
     match fs::remove_file(&path).map(|()| runtime_store::sync_removed(&path)) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -598,11 +603,21 @@ pub fn remove_channel_pending_queue_files_all_tokens(
     let mut removed = 0;
     for entry in entries.flatten() {
         let token_dir = entry.path();
-        if !token_dir.is_dir() || super::queued_head::purge_keeps(&token_dir.join(&filenames[0])) {
+        if !token_dir.is_dir() {
             continue;
         }
-        for filename in &filenames {
-            let path = token_dir.join(filename);
+        let queue_path = token_dir.join(&filenames[0]);
+        let Ok(_queue_lock) = super::queued_head::v2::file::lock(&queue_path, false) else {
+            continue;
+        };
+        if super::queued_head::purge_keeps(&queue_path) {
+            continue;
+        }
+        let marker_path = token_dir.join(&filenames[1]);
+        let Ok(_marker_lock) = super::queued_head::v2::file::lock(&marker_path, false) else {
+            continue;
+        };
+        for path in [queue_path.clone(), marker_path.clone()] {
             if !path.is_file() {
                 continue;
             }

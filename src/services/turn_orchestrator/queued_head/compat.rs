@@ -23,6 +23,10 @@ impl SnapshotRead {
 }
 
 impl SnapshotV2 {
+    pub fn has_clear_postprocess(&self) -> bool {
+        self.clear_postprocess.is_some()
+    }
+
     /// Whether the queue holds input, including a continuation awaiting ready/admission.
     /// Settled binds and terminal identities are delivered history.
     pub(crate) fn holds_input(&self) -> bool {
@@ -33,11 +37,10 @@ impl SnapshotV2 {
         let bound = |bind: &super::v2_types::AdmissionBind| match &bind.at {
             BindAt::Queued { .. } | BindAt::Settled { .. } => false,
             BindAt::Attempt { identity, attempt } => !closed(identity, attempt),
-            BindAt::Opaque => {
-                !(self.retained_inputs.iter()).any(|entry| entry.closes_opaque(&bind.receipt))
-            }
+            BindAt::Opaque => true,
         };
-        !self.items.is_empty()
+        self.has_clear_postprocess()
+            || !self.items.is_empty()
             || self
                 .effort_restart
                 .as_ref()
@@ -64,25 +67,18 @@ pub fn inspect(content: &str) -> Result<SnapshotRead, String> {
 /// The legacy save's guard: a missing file or a legacy one saves, but a file it cannot read is
 /// kept, so the save never replaces a snapshot nobody read.
 pub fn require_legacy_write(path: &Path) -> Result<(), String> {
-    match std::fs::read(path) {
-        Ok(content) => refuse_non_legacy(path, &String::from_utf8_lossy(&content)),
+    match std::fs::read_to_string(path) {
+        Ok(content) => match inspect(&content)? {
+            SnapshotRead::Legacy(..) => Ok(()),
+            SnapshotRead::ReadOnlyV2(_) => Err(format!(
+                "read-only queue snapshot {}: legacy mutation refused; preserve the original file and use a V2-capable recovery binary for manual inspection",
+                path.display()
+            )),
+        },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(format!(
             "read {}: {error}; legacy save refused and the original file kept",
             path.display()
         )),
     }
-}
-
-fn refuse_non_legacy(path: &Path, content: &str) -> Result<(), String> {
-    if content.trim_start().starts_with('{')
-        && let Ok(value) = serde_json::from_str::<serde_json::Value>(content)
-        && value.get("version").and_then(serde_json::Value::as_u64) != Some(1)
-    {
-        return Err(format!(
-            "read-only queue snapshot {}: legacy mutation refused; preserve the original file and use a V2-capable recovery binary for manual inspection",
-            path.display()
-        ));
-    }
-    Ok(())
 }

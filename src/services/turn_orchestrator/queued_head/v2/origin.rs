@@ -1,9 +1,11 @@
 //! The origins of inputs the owner removes unrun, and the terminal receipts it owes for them until
 //! the database holds them; a reader outside the actor finds an origin still in a queue file.
-use super::super::compat::{SnapshotRead, inspect};
+use super::super::compat::SnapshotRead;
 use super::super::v2_types::{AdmissionBind, BindAt, InputAttempt, OwedDrop, SnapshotV2};
 use super::Owner;
+use super::file;
 use crate::db::turns::TerminalOutcome;
+use std::path::PathBuf;
 
 /// Wall-clock milliseconds, the instant a removal owes its receipt at.
 pub(super) fn now_ms() -> u64 {
@@ -96,54 +98,86 @@ pub enum Waiting {
     Owed(OwedDrop),
 }
 
-/// Reads `channel`'s queue file under every token of `provider`, the empty one included, without
-/// its owner; an unreadable file is an error, never an absent origin.
+/// Read-only fallback for a channel without its mailbox.
 pub fn waiting_origin(
     provider: &str,
     channel: u64,
     origin: &str,
 ) -> Result<Option<Waiting>, String> {
-    let root = crate::services::discord::runtime_store::discord_pending_queue_root();
-    let Some(dir) = root.map(|root| root.join(provider)) else {
-        return Ok(None);
-    };
-    let tokens = match std::fs::read_dir(&dir) {
-        Ok(tokens) => tokens,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("read {}: {error}", dir.display())),
-    };
+    let mut unavailable = None;
+    for (path, namespace) in queue_paths(provider, channel)? {
+        match waiting_on_disk(&path, &namespace, origin) {
+            Ok(Some(found)) => return Ok(Some(found)),
+            Ok(None) => {}
+            Err(error) => unavailable = Some(error),
+        }
+    }
+    unavailable.map_or(Ok(None), Err)
+}
+
+pub(super) fn queue_paths(provider: &str, channel: u64) -> Result<Vec<(PathBuf, String)>, String> {
+    let root = crate::services::discord::runtime_store::discord_pending_queue_root()
+        .ok_or("pending queue root unavailable")?;
+    if channel == 0
+        || provider.is_empty()
+        || provider.contains(['/', '\\'])
+        || matches!(provider, "." | "..")
+    {
+        return Err("invalid queue address".into());
+    }
+    let dir = root.join(provider);
     // An empty token hash keeps its file directly under the provider directory.
     let name = format!("{channel}.json");
-    let dirs = tokens
-        .flatten()
-        .map(|token| token.path())
-        .filter(|path| path.is_dir());
-    for path in std::iter::once(dir.join(&name)).chain(dirs.map(|token| token.join(&name))) {
-        let raw = match std::fs::read_to_string(&path) {
-            Ok(raw) => raw,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(format!("read {}: {error}", path.display())),
-        };
-        let SnapshotRead::ReadOnlyV2(snapshot) = inspect(&raw)? else {
-            continue;
-        };
-        let names = |origins: &[String]| origins.iter().any(|o| o == origin);
-        let mut owed = snapshot.owed_drop_receipts.iter();
-        if let Some(owed) = owed.find(|owed| names(&owed.origins)) {
-            return Ok(Some(Waiting::Owed(owed.clone())));
+    let mut paths = vec![(dir.join(&name), format!("{provider}/"))];
+    let tokens = match std::fs::read_dir(&dir) {
+        Ok(tokens) => tokens,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(paths),
+        Err(error) => return Err(format!("read {}: {error}", dir.display())),
+    };
+    for token in tokens {
+        let token = token.map_err(|error| error.to_string())?;
+        if token
+            .file_type()
+            .map_err(|error| error.to_string())?
+            .is_dir()
+        {
+            let token_hash = token.file_name();
+            let token_hash = token_hash.to_str().ok_or("invalid queue token path")?;
+            paths.push((token.path().join(&name), format!("{provider}/{token_hash}")));
         }
-        let len = snapshot.items.len();
-        let waits = snapshot.admission_binds.iter().any(|b| {
-            let live = match b.at {
-                BindAt::Queued { index, .. } => index < len,
+    }
+    Ok(paths)
+}
+
+pub(super) fn waiting_on_disk(
+    path: &std::path::Path,
+    namespace: &str,
+    origin: &str,
+) -> Result<Option<Waiting>, String> {
+    match file::confirmed_snapshot(path, namespace)? {
+        Some(SnapshotRead::ReadOnlyV2(snapshot)) => Ok(waiting_in(&snapshot, origin)),
+        _ => Ok(None),
+    }
+}
+
+pub(super) fn waiting_in(snapshot: &SnapshotV2, origin: &str) -> Option<Waiting> {
+    if let Some(owed) = snapshot
+        .owed_drop_receipts
+        .iter()
+        .find(|owed| owed.origins.iter().any(|name| name == origin))
+    {
+        return Some(Waiting::Owed(owed.clone()));
+    }
+    snapshot
+        .admission_binds
+        .iter()
+        .any(|bind| {
+            let live = match bind.at {
+                BindAt::Queued { index, .. } => index < snapshot.items.len(),
                 BindAt::Settled { .. } => false,
                 BindAt::Opaque | BindAt::Attempt { .. } => true,
             };
-            live && origin_of(b).as_deref() == Some(origin)
-        });
-        if waits {
-            return Ok(Some(Waiting::Accepted));
-        }
-    }
-    Ok(None)
+            live && origin_of(bind).as_deref() == Some(origin)
+        })
+        .then_some(Waiting::Accepted)
 }

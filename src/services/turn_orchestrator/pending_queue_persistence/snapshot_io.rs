@@ -17,6 +17,7 @@ pub(super) fn save_channel_queue_locked(
             channel_id.get()
         ));
     };
+    let _lock = super::super::queued_head::v2::file::lock(&path, true)?;
     super::super::queued_head::compat::require_legacy_write(&path)?;
     #[cfg(any(test, feature = "test-support"))]
     if save_fault::take(channel_id) {

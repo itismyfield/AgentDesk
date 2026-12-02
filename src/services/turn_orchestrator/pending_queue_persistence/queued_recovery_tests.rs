@@ -233,6 +233,7 @@ fn settled_history_leaves_cleared_unconfirmed_recovery_idle_without_hiding_input
         );
         assert!(
             v2_held_sources(&provider, TOKEN, channel)
+                .unwrap()
                 .delivered
                 .contains(&225)
         );
