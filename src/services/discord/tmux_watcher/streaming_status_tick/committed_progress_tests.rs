@@ -14,6 +14,7 @@ mod footer_retirement_raw_tests;
 
 const PANEL_MSG: u64 = 5_191_700;
 const CONTINUE: StreamingStatusTickOutcome = StreamingStatusTickOutcome::ContinueStreamingLoop;
+const FALLTHROUGH: StreamingStatusTickOutcome = StreamingStatusTickOutcome::Fallthrough;
 #[rustfmt::skip]
 fn msg(id: u64) -> Option<serenity::MessageId> { Some(serenity::MessageId::new(id)) }
 

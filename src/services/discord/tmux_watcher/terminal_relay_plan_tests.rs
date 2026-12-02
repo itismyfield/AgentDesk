@@ -377,6 +377,11 @@ async fn i7441d5_split_delivery_keeps_proof_before_late_receipts_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn i7441d5_late_local_receipts_precede_pending_shared_lookup_pg() {
+    bounded_terminal_cases(&[13]).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn i7441d5_successful_post_is_evidence_when_get_is_unavailable_pg() {
     bounded_terminal_cases(&[14]).await;
 }
