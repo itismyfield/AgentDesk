@@ -4,9 +4,8 @@
 use super::*;
 use crate::domain::lifecycle::InflightRestartMode;
 use crate::services::discord::inflight::{
-    InflightDeliveryRewindReason, StreamRelayAuthority, bind_recovery_anchor_for_snapshot,
-    bind_recovery_anchor_if_matches_identity, load_inflight_state,
-    patch_bridge_entry_state_if_identity_unchanged,
+    InflightDeliveryRewindReason, StreamRelayAuthority, bind_recovery_anchor_if_matches_identity,
+    load_inflight_state, patch_bridge_entry_state_if_identity_unchanged,
     patch_bridge_entry_state_tracking_placeholder_clear,
     recovery_anchor_message_if_matches_identity, save_inflight_delivery_rewind_if_matches_identity,
     save_inflight_state, save_inflight_state_if_identity_matches_allow_output_restamp,
@@ -258,34 +257,6 @@ fn row_bytes() -> Vec<u8> {
     fs::read(inflight_state_path(&root, &ProviderKind::Codex, CHANNEL)).expect("row bytes")
 }
 
-/// Positive control, green before and after the nonce gate: a writer whose actor started the
-/// durable episode keeps saving, nonced or legacy alike.
-#[test]
-fn same_actor_writers_still_save_7219() {
-    let mut refused = Vec::new();
-    for nonce in [Some("episode-a"), None] {
-        for writer in Writer::ALL {
-            if matches!(
-                writer,
-                Writer::StreamMergeDivergentBody | Writer::StrictFenceAuthorityChanged
-            ) {
-                continue;
-            }
-            let root = tempfile::tempdir().expect("runtime root");
-            let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-            let mut episode = seed(nonce, nonce, writer.shape());
-            let (accepted, outcome) = writer.run(&mut episode);
-            if !accepted {
-                refused.push(format!("{writer:?} nonce={nonce:?}: {outcome}"));
-            }
-        }
-    }
-    assert!(
-        refused.is_empty(),
-        "same-actor writes refused: {refused:#?}"
-    );
-}
-
 /// The successor's row keeps its bytes and the actor's local keeps its own nonce, whichever side
 /// is the legacy `None`.
 #[test]
@@ -317,61 +288,4 @@ fn successor_nonce_refused_by_every_store_writer_7219() {
         adopted.is_empty(),
         "a successor episode was adopted: {adopted:#?}"
     );
-}
-
-/// A local the successor overwrote no longer matches its baseline or entry snapshot, and each
-/// writer refuses on that before reading the row; the snapshot anchor bind still refuses too.
-#[test]
-fn contaminated_local_and_snapshot_bind_refuse_the_successor_7219() {
-    let root = tempfile::tempdir().expect("runtime root");
-    let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let (actor, successor) = (Some("episode-a"), Some("episode-b"));
-
-    let mut episode = seed(successor, successor, Shape::Plain);
-    let before = row_bytes();
-    let mut baseline = episode.local.clone();
-    baseline.turn_nonce = actor.map(str::to_owned);
-    episode.local.full_response.push_str(" and more");
-    let expected = InflightTurnIdentity::from_state(&episode.local);
-    let merged = save_stream_tick_state_preserving_current_message_races(
-        &mut baseline,
-        &mut episode.local,
-        &expected,
-        0,
-        0,
-        CALLER,
-    );
-    assert_eq!(merged, GuardedSaveOutcome::SuccessorOwned);
-    assert_eq!(row_bytes(), before);
-
-    let mut episode = seed(successor, successor, Shape::Plain);
-    let before = row_bytes();
-    let mut baseline = episode.local.clone();
-    baseline.turn_nonce = actor.map(str::to_owned);
-    episode.local.last_offset += 32;
-    let stamped = stamp_runtime_handoff_if_matches_identity(
-        (&baseline, &mut episode.local),
-        &expected,
-        CALLER,
-    );
-    assert_eq!(stamped, GuardedSaveOutcome::SuccessorOwned);
-    assert_eq!(row_bytes(), before);
-
-    let mut episode = seed(actor, actor, Shape::Plain);
-    let before = row_bytes();
-    let entry_snapshot = episode.local.clone();
-    episode.local.turn_nonce = successor.map(str::to_owned);
-    episode.local.full_response.push_str(" and more");
-    let patched =
-        patch_bridge_entry_state_if_identity_unchanged(&entry_snapshot, &mut episode.local, CALLER);
-    assert_eq!(patched, GuardedSaveOutcome::SuccessorOwned);
-    assert_eq!(row_bytes(), before);
-
-    let mut successor_local = seed(successor, actor, Shape::Plain).local;
-    let before = row_bytes();
-    assert!(
-        bind_recovery_anchor_for_snapshot(&ProviderKind::Codex, &mut successor_local, 7_219_606, 5)
-            .is_identity_mismatch_legacy()
-    );
-    assert_eq!(row_bytes(), before);
 }

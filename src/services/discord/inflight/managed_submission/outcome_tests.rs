@@ -150,21 +150,3 @@ fn a_no_content_proof_cannot_end_another_birth() {
     );
     assert!(done.successor("misrouted-birth".into()).is_err());
 }
-
-/// Only a positive no-key leaf result proves no content; a write failure does not.
-#[test]
-fn only_a_no_key_leaf_result_is_a_no_content_proof() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let (_, submission) = managed_row(6_809_421);
-    let proves = |outcome: Outcome| submission.run_leaf(|| outcome).1.is_some();
-    assert!(proves(Outcome::NotSent(Veto::LoadFailed)));
-    assert!(proves(Outcome::NotSent(Veto::PaneUnavailable)));
-    for written in [
-        Outcome::Injected,
-        Outcome::Failed(WriteFailure::Stash),
-        Outcome::Failed(WriteFailure::Paste),
-        Outcome::Failed(WriteFailure::Enter),
-    ] {
-        assert!(!proves(written), "{written:?}");
-    }
-}

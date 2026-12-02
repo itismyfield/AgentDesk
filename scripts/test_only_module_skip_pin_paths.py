@@ -28,8 +28,6 @@ PINNED_RESOLVER_TEST_ONLY_FILES = frozenset(
         "src/server/routes/tests/preflight_harness/types.rs",
         "src/server/routes/tests/preflight_harness/validation.rs",
         "src/services/discord/inflight/invariant_test_capture.rs",
-        "src/services/discord/inflight/stall_recovery_tests/flake_isolation_4361.rs",
-        "src/services/discord/inflight/stall_recovery_tests/flake_isolation_4422.rs",
         "src/services/discord/relay_recovery/tests/input_fence.rs",
         "src/services/discord/relay_recovery/tests/circuit_breaker_apply.rs",
         "src/services/discord/relay_recovery/tests/host_deferred.rs",
