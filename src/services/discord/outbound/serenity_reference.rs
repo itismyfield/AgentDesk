@@ -282,6 +282,9 @@ fn dispatch_post_error(error: serenity::Error) -> DispatchMessagePostError {
 
 #[cfg(test)]
 mod tests {
+    use super::referenced_lifecycle_notice_nonce;
+    use poise::serenity_prelude::{ChannelId, MessageId};
+
     #[tokio::test]
     async fn invalid_zero_destination_or_reference_fails_before_http() {
         use super::*;
@@ -330,5 +333,81 @@ mod tests {
             );
             assert!(mock.requests().is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn common_reference_posts_are_observed_once() {
+        use super::*;
+        use crate::services::discord::outbound::raw_output::tests as fixture;
+        if fixture::isolated(
+            concat!(module_path!(), "::common_reference_posts_are_observed_once")
+                .trim_start_matches(concat!(env!("CARGO_CRATE_NAME"), "::")),
+        ) {
+            return;
+        }
+        let log = fixture::journal().await;
+        let mock = fixture::Mock::start(vec![
+            fixture::message(9001),
+            fixture::message(9002),
+            fixture::message(9003),
+        ])
+        .await;
+        let client = SerenityReferenceOutboundClient {
+            http: Arc::new(fixture::client(&mock)),
+            shared: crate::services::discord::make_shared_data_for_tests_with_storage(None),
+        };
+        crate::services::legacy_body_census::request_context::census_scope(Some(serde_json::json!({"case":"reference","output_class":"LegacyBody","binding_mode":"TUI"})), async {
+            client.post_message(&fixture::CHANNEL.to_string(), "body").await.unwrap();
+            client.post_message_with_reference(&fixture::CHANNEL.to_string(), "body", &fixture::CHANNEL.to_string(), "8001").await.unwrap();
+            client.post_message_with_reference_and_nonce(&fixture::CHANNEL.to_string(), "body", &fixture::CHANNEL.to_string(), "8001", "nonce", true).await.unwrap();
+        }).await;
+        fixture::flushed().await;
+        let rows: Vec<serde_json::Value> = std::fs::read_to_string(log)
+            .unwrap()
+            .lines()
+            .map(|v| serde_json::from_str(v).unwrap())
+            .filter(|v: &serde_json::Value| v["kind"] == "target")
+            .collect();
+        assert_eq!(mock.requests().len(), 3);
+        assert_eq!(rows.len(), 6);
+        assert!(
+            rows.iter()
+                .filter(|r| r["phase"] == "result")
+                .all(|r| r["outcome"] == "confirmed")
+        );
+    }
+
+    #[test]
+    fn lifecycle_notice_nonce_is_stable_and_semantic_event_scoped() {
+        let channel_id = ChannelId::new(123);
+        let message_id = MessageId::new(456);
+        let first = referenced_lifecycle_notice_nonce(
+            channel_id,
+            message_id,
+            "intake-reaction-control:123:456",
+            "intake-reaction-control:123:456:queue_reaction_failed",
+        );
+        let retry = referenced_lifecycle_notice_nonce(
+            channel_id,
+            message_id,
+            "intake-reaction-control:123:456",
+            "intake-reaction-control:123:456:queue_reaction_failed",
+        );
+        let distinct_reason = referenced_lifecycle_notice_nonce(
+            channel_id,
+            message_id,
+            "intake-reaction-control:123:456",
+            "intake-reaction-control:123:456:queued_card_post_failed",
+        );
+
+        assert_eq!(
+            first, retry,
+            "retries across process-local dedupers need one nonce"
+        );
+        assert_ne!(
+            first, distinct_reason,
+            "different lifecycle reasons must not coalesce"
+        );
+        assert_eq!(first.len(), 16);
     }
 }

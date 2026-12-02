@@ -852,6 +852,38 @@ mod tests {
         )
     }
 
+    #[cfg(not(unix))]
+    #[test]
+    fn non_unix_generation_is_absent_so_durable_frontier_is_neither_written_nor_trusted() {
+        let _root = IsolatedRoot::new();
+        let (provider, channel, tmux) = (ProviderKind::Claude, 6_105_001, "AgentDesk-claude-6105");
+        let marker = crate::services::tmux_common::session_temp_path(tmux, "generation");
+        std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
+        std::fs::write(&marker, b"1").unwrap();
+        assert_eq!(current_generation_mtime_ns(tmux), 0);
+
+        let commit = DeliveredCommit {
+            range: (0, 42),
+            generation_mtime_ns: 100,
+            attempts: 1,
+            panel_msg_id: Some(999),
+            panel_channel_id: Some(channel),
+        };
+        assert!(write_delivered_frontier(&provider, channel, tmux, commit.clone()).is_err());
+
+        let path = record_path_or_err(&provider, channel).unwrap();
+        mutate_record_at(&path, |record| record.delivered_frontier = Some(commit)).unwrap();
+        assert_eq!(
+            delivered_frontier_end_current_generation(
+                &provider,
+                ChannelId::new(channel),
+                tmux,
+                Some(100)
+            ),
+            0
+        );
+    }
+
     // .generation marker 는 Unix 전용 tmux wrapper 만 쓰고 non-unix 의 generation 은 0(불신)이라 generation 에 묶인 durable frontier 경로가 Windows 에는 없다.
     #[cfg(unix)]
     #[test]

@@ -201,6 +201,72 @@ fn range_fresh_send_commits_and_records_durable_frontier() {
 
 #[cfg(unix)]
 #[test]
+fn no_range_fresh_send_records_fingerprint_and_retry_is_suppressed() {
+    let temp = tempfile::tempdir().expect("temp runtime root");
+    let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
+    let provider = ProviderKind::Claude;
+    let channel = ChannelId::new(40_460_102);
+    let tmux = "AgentDesk-claude-4046-norange";
+    let body = "markerless fresh answer";
+    seed_generation(tmux);
+    let controller = PlaceholderController::default();
+    let gateway = CountingGateway::new();
+
+    let first_lease = DeliveryLeaseCell::new(channel);
+    let first = futures::executor::block_on(super::deliver_turn_output(
+        &gateway,
+        ctx(
+            channel,
+            &first_lease,
+            &controller,
+            &provider,
+            tmux,
+            body,
+            None,
+        ),
+    ));
+    assert!(matches!(
+        first,
+        DeliveryOutcome::FreshDelivered {
+            committed_to: None,
+            persistence_recorded: true,
+        }
+    ));
+    assert!(delivery_record::recent_fresh_send_content_matches(
+        &provider, channel, tmux, body
+    ));
+    assert!(
+        !delivery_record::recent_delivered_content_matches(&provider, channel, tmux, body),
+        "P2-4: fresh-send retry metadata must not enter watcher suppression authority"
+    );
+
+    let retry_lease = DeliveryLeaseCell::new(channel);
+    let retry = futures::executor::block_on(super::deliver_turn_output(
+        &gateway,
+        ctx(
+            channel,
+            &retry_lease,
+            &controller,
+            &provider,
+            tmux,
+            body,
+            None,
+        ),
+    ));
+    assert!(matches!(retry, DeliveryOutcome::Skipped));
+    assert_eq!(
+        gateway.sends.load(Ordering::SeqCst),
+        1,
+        "mutation: removing the fingerprint write/check re-sends the retry"
+    );
+    assert!(
+        delivery_record::read_record(&provider, channel.get()).is_none(),
+        "F3/P2-4: NoRange must not create a watcher-shared delivery record"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn no_range_pseudo_range_lease_closes_concurrent_dedup_gap() {
     let temp = tempfile::tempdir().expect("temp runtime root");
     let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
