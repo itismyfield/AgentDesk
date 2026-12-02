@@ -816,6 +816,70 @@ mod tests {
         state
     }
 
+    #[test]
+    fn redrive_nudge_skips_healthy_advancing_backlog() {
+        for (channel, tmux_session, output_path, live_frontier) in [
+            (
+                4_178_301,
+                "AgentDesk-codex-4178-healthy-drain",
+                "/tmp/agentdesk-4178-healthy-drain.jsonl",
+                false,
+            ),
+            (
+                4_178_303,
+                "AgentDesk-codex-4178-live-frontier",
+                "/tmp/agentdesk-4178-live-frontier.jsonl",
+                true,
+            ),
+        ] {
+            let _root = crate::config::TestRuntimeRootGuard::new();
+            let provider = ProviderKind::Codex;
+            let channel_id = ChannelId::new(channel);
+            let shared = crate::services::discord::make_shared_data_for_tests();
+            let resume_offset = Arc::new(Mutex::new(None));
+            let turn_delivered = Arc::new(AtomicBool::new(true));
+            let watcher = watcher_handle(
+                tmux_session,
+                output_path,
+                resume_offset.clone(),
+                turn_delivered.clone(),
+            );
+            shared.tmux_watchers.insert(channel_id, watcher);
+            stall_liveness::clear_stall_watchdog_liveness_state(
+                &provider,
+                channel_id,
+                Some(tmux_session),
+            );
+            let capture_offset = 301_613;
+            let now = 1_800_000_000;
+            let snapshot =
+                backlog_snapshot(channel_id, tmux_session, output_path, 128, capture_offset);
+            assert!(!nudged(&shared, &snapshot, channel_id, now));
+            if live_frontier {
+                shared
+                    .tmux_relay_coord(channel_id)
+                    .confirmed_end_offset
+                    .store(256, Ordering::Release);
+
+                assert!(!nudged(&shared, &snapshot, channel_id, now + GRACE_SECS));
+            } else {
+                assert_eq!(*resume_offset.lock().unwrap(), None);
+                assert!(turn_delivered.load(Ordering::Acquire));
+                let advanced_snapshot =
+                    backlog_snapshot(channel_id, tmux_session, output_path, 256, capture_offset);
+                assert!(!nudged(&shared, &advanced_snapshot, channel_id, now + 30));
+            }
+            assert_eq!(*resume_offset.lock().unwrap(), None);
+            assert!(turn_delivered.load(Ordering::Acquire));
+
+            stall_liveness::clear_stall_watchdog_liveness_state(
+                &provider,
+                channel_id,
+                Some(tmux_session),
+            );
+        }
+    }
+
     // #4181 item-1: a relay emission still in-flight (`relay_slot` non-zero)
     // freezes the committed offset without the turn being stalled; redrive must
     // yield to it and NOT rewind the watcher over the in-flight range (which

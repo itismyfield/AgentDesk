@@ -1,4 +1,6 @@
-use super::{discord_send_caller_class, public_health_json};
+use super::{
+    RegistryPurgeDecision, discord_send_caller_class, public_health_json, registry_purge_decision,
+};
 use crate::test_support::wait::{WAIT_CAP, join_within};
 use axum::{
     body::{Body, to_bytes},
@@ -1127,6 +1129,27 @@ fn public_auto_queue_cleanup_projection_is_count_only() {
         "count-only: exactly `pending` and `dead_lettered` cross to the \
              unauthenticated shape, and a future detail field does not tag \
              along: {public}"
+    );
+}
+
+/// A partial repair's skip reason surfaces as `registry_purge_skipped_reason`.
+#[test]
+fn registry_purge_decision_gates_on_request_and_fully_applied_repair() {
+    assert_eq!(
+        registry_purge_decision(false, "applied"),
+        RegistryPurgeDecision::NotRequested
+    );
+    assert_eq!(
+        registry_purge_decision(false, "partial_repair"),
+        RegistryPurgeDecision::NotRequested
+    );
+    assert_eq!(
+        registry_purge_decision(true, "applied"),
+        RegistryPurgeDecision::Run
+    );
+    assert_eq!(
+        registry_purge_decision(true, "partial_repair"),
+        RegistryPurgeDecision::Skip("repair_not_fully_applied")
     );
 }
 

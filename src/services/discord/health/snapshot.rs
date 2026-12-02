@@ -1113,8 +1113,9 @@ mod tests {
     use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
     use super::{
-        HealthRegistry, build_health_snapshot, build_public_health_snapshot,
-        rebind_origin_inflight_is_idle, relay_active_turn_from_inflight, resolve_bound_selector,
+        HealthRegistry, authoritative_tmux_session, build_health_snapshot,
+        build_public_health_snapshot, rebind_origin_inflight_is_idle,
+        relay_active_turn_from_inflight, resolve_bound_selector,
     };
     // #5071 T4-B6: the polarity tests below name the `#[cfg(unix)]` reachability
     // tree, so they are gated with the seam they exercise. `HealthStatus` rides
@@ -1967,6 +1968,18 @@ mod tests {
         );
         // A whitespace-only session id is treated as absent, not an empty bind.
         assert!(emitted.get("bound_session_id").is_none());
+    }
+
+    #[test]
+    fn enriched_tmux_identity_precedes_mailbox_fallback() {
+        assert_eq!(
+            authoritative_tmux_session(Some("inflight-owner"), Some("token-fallback")),
+            Some("inflight-owner".to_string())
+        );
+        assert_eq!(
+            authoritative_tmux_session(None, Some("token-fallback")),
+            Some("token-fallback".to_string())
+        );
     }
 
     #[tokio::test]

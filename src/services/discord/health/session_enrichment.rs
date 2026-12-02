@@ -260,9 +260,8 @@ pub(super) struct SessionEnrichment {
     /// watcher had followed the provider-native TUI transcript while the row
     /// still named the prelaunch wrapper file. Health code was not blind to the
     /// watcher's path before this slice — `health::relay_auto_heal` reads it
-    /// straight off the handle to gate its redrive nudge, fixed by
-    /// `redrive_nudge_requires_matching_output_path`. What no enrichment field
-    /// carried was the path itself, so the snapshot health hands out could not
+    /// straight off the handle and skips the nudge when transcript paths
+    /// disagree (80d180dd5e). The enrichment field lets the health snapshot
     /// name the watcher's side of the split.
     ///
     /// `None` when the channel has no live watcher binding. Read-only: nothing
