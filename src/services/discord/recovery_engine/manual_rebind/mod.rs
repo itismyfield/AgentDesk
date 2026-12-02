@@ -1010,6 +1010,38 @@ mod post_work_evidence_tests {
         state.last_tool_summary = Some("Bash completed".to_string());
         assert!(recovery_has_post_work_ready_evidence(&state));
     }
+
+    // Force-clean respawn uses this constructor when the old inflight row is gone.
+    #[test]
+    fn synthetic_rebind_origin_row_is_watcher_owned() {
+        let state = inflight::InflightTurnState::new(
+            ProviderKind::Claude,
+            1_479_671_298_497_183_835,
+            Some("adk-cc".to_string()),
+            0, // request_owner_user_id — no originating Discord user
+            0, // user_msg_id
+            0, // current_msg_id (placeholder)
+            String::from("/api/inflight/rebind"),
+            None,
+            Some("AgentDesk-claude-adk-cc".to_string()),
+            Some("/tmp/out.jsonl".to_string()),
+            None,
+            0,
+        );
+        let state = build_external_adopted_inflight_state(state);
+
+        assert_eq!(
+            state.effective_relay_owner_kind(),
+            inflight::RelayOwnerKind::Watcher,
+            "force-clean respawn must leave the relay watcher-owned, not degraded to None",
+        );
+        assert!(
+            state.watcher_owns_live_relay,
+            "the legacy bool must agree so older deserializers also see watcher ownership",
+        );
+        // rebind_origin and watcher ownership are independent flags and must coexist.
+        assert!(state.rebind_origin);
+    }
 }
 
 #[cfg(test)]

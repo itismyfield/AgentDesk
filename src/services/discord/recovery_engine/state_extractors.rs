@@ -243,6 +243,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn structured_ready_state_skips_pane_fallback_evaluation() {
+        assert!(inflight_or_legacy_tmux_ready_from_structured_state(
+            Some(crate::services::tui_turn_state::TuiReadyState::Ready),
+            || panic!("structured readiness must not probe pane fallback"),
+        ));
+    }
+
+    #[test]
     fn claude_tui_without_runtime_output_path_stays_not_ready() {
         let mut state = inflight::InflightTurnState::new(
             ProviderKind::Claude,

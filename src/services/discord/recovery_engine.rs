@@ -40,6 +40,10 @@ mod recovery_status_panel;
 mod status_panel_completion_producer;
 use self::status_panel_completion_producer::*;
 
+#[cfg(all(test, unix))]
+#[path = "recovery_engine/legacy_restart_replay_tests.rs"]
+mod legacy_restart_replay_tests;
+
 // #3479 r8: behavior-preserving extraction of pure clusters into leaf modules.
 #[path = "recovery_engine/jsonl_extract.rs"]
 mod jsonl_extract;

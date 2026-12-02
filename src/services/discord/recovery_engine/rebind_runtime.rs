@@ -865,6 +865,17 @@ mod tests {
     }
 
     #[test]
+    fn active_usage_snapshot_is_non_renderable_in_rebind_output() {
+        let message = crate::services::agent_protocol::StreamMessage::ActiveUsageSnapshot {
+            model: Some("routed-sonnet[1m]".to_string()),
+            input_tokens: 560_000,
+            cache_create_tokens: 0,
+            cache_read_tokens: 0,
+        };
+        assert_eq!(codex_rebind_stream_message_json(message), None);
+    }
+
+    #[test]
     fn claude_terminal_is_not_normalized_into_codex_rebind_success() {
         let message = crate::services::agent_protocol::StreamMessage::ClaudeTuiTerminalDone {
             result: "answer".into(),
@@ -1198,6 +1209,36 @@ mod tests {
         let relay = std::fs::read_to_string(&relay_path).expect("read relay");
         assert!(!relay.contains("stale old response"));
         assert!(relay.contains("current response"));
+    }
+
+    #[test]
+    fn codex_rebind_stream_messages_start_new_line_after_torn_append_tail() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let relay_path = tmp.path().join("relay.jsonl");
+        std::fs::write(&relay_path, "{\"type\":\"assistant\"").expect("write torn relay tail");
+        let (sender, receiver) = std::sync::mpsc::channel();
+        sender
+            .send(crate::services::agent_protocol::StreamMessage::Text {
+                content: "fresh".to_string(),
+            })
+            .expect("send text");
+        drop(sender);
+
+        write_codex_rebind_normalized_stream(&relay_path, receiver, String::new(), Vec::new())
+            .expect("write relay stream");
+
+        let relay = std::fs::read_to_string(&relay_path).expect("read relay");
+        let lines: Vec<&str> = relay.lines().collect();
+        assert_eq!(
+            lines.len(),
+            2,
+            "fresh event must not be concatenated onto a torn JSONL tail: {relay}"
+        );
+        let fresh: serde_json::Value = serde_json::from_str(lines[1]).expect("fresh json line");
+        assert_eq!(
+            fresh["message"]["content"][0]["text"].as_str(),
+            Some("fresh")
+        );
     }
 
     #[test]

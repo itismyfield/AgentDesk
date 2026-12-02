@@ -667,6 +667,8 @@ mod tests {
         Operator,
         /// A live turn appends these bytes after the rebind's stat, just before custody reads.
         Grow(&'static str),
+        /// A headless turn: same synthetic owner, but a bridge-owned Managed turn.
+        Headless,
     }
 
     /// Drives `rebind_inflight_for_channel` for a TUI-direct row resting at `turn_start_offset`
@@ -677,13 +679,14 @@ mod tests {
         use crate::services::tui_prompt_dedupe as dedupe;
         use std::sync::atomic::Ordering::SeqCst;
         let (mut lease_turn_id, mut grow) = (None, None);
-        let (mut custody, mut operator) = (false, false);
+        let (mut custody, mut operator, mut headless) = (false, false, false);
         for knob in knobs {
             match *knob {
                 Knob::Lease(turn_id) => lease_turn_id = Some(turn_id),
                 Knob::Custody => custody = true,
                 Knob::Operator => operator = true,
                 Knob::Grow(tail) => grow = Some(tail),
+                Knob::Headless => headless = true,
             }
         }
         let _lock = crate::config::shared_test_env_lock()
@@ -714,7 +717,10 @@ mod tests {
         std::fs::create_dir_all(transcript.parent().unwrap()).expect("projects dir");
         let eof = write_transcript(&transcript, &"BACKLOG_BODY_6159 ".repeat(512));
         let path = transcript.to_str().unwrap();
-        let row = tui_direct_row(channel_id, &session, path);
+        let mut row = tui_direct_row(channel_id, &session, path);
+        if headless {
+            row.turn_source = inflight::TurnSource::Managed;
+        }
         assert!(inflight::save_inflight_state_if_absent(&row).expect("persist row"));
         if let Some(turn_id) = lease_turn_id {
             let mut lease = dedupe::ExternalInputRelayLease::unassigned(Some(channel_id));
@@ -804,6 +810,33 @@ mod tests {
             &format!("{dropped}바이트"),
         ];
         assert_one_fence_forward(&rebind.events, channel_id, &needles);
+    }
+
+    /// A headless turn's watcher respawn has no lease either, but its bridge owns the turn: the
+    /// rebind resumes from the row instead of fencing it forward and raising the invariant.
+    #[cfg(unix)]
+    #[test]
+    fn rebind_resumes_a_headless_turn_row_without_a_fence_forward() {
+        let channel_id = 6_304_000_010_u64;
+        let knobs = [Knob::Headless, Knob::Custody];
+        let Some(rebind) = rebind_tui_direct_row(channel_id, "headless", &knobs) else {
+            return;
+        };
+        assert!(rebind.eof > 4_096, "the unread range is not empty");
+        assert_eq!(
+            rebind.initial.ok(),
+            Some(4_096),
+            "the unread range is not skipped"
+        );
+        assert!(fence_forwards(channel_id).is_empty(), "nothing was fenced");
+        let violations = rebind.events.iter().filter(|event| {
+            event.event_type == "invariant_violation"
+                && event
+                    .payload
+                    .to_string()
+                    .contains(ADOPT_FENCE_FORWARD_INVARIANT)
+        });
+        assert_eq!(violations.count(), 0);
     }
 
     #[cfg(unix)]

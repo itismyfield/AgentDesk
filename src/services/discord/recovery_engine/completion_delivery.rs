@@ -766,6 +766,10 @@ mod recovery_dispatch_gate_tests {
 }
 
 #[cfg(test)]
+#[path = "recovery_completion_outcome_tests.rs"]
+mod recovery_completion_outcome_tests;
+
+#[cfg(test)]
 mod no_anchored_placeholder_recovery_tests {
     //! Regression coverage for the msgid-0 panic class: a TUI-direct / recovery
     //! inflight legitimately carries `current_msg_id == 0` (never anchored a
