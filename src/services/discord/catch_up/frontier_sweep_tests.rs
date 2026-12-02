@@ -20,6 +20,8 @@ mod scanner_progress_tests;
 
 #[derive(Clone, Copy)]
 enum Hook {
+    /// Another producer queues the id between the scan snapshot and the enqueue.
+    PreQueue,
     Defer,
     /// #6035: the given primary's merged head absorbs the id and claims its
     /// turn between the scan snapshot and the enqueue.
@@ -188,6 +190,10 @@ impl CatchUpDiscordApi for StrictApi {
                 persistence_error: None,
                 owner_pending: false,
             },
+            Some(Hook::PreQueue) => {
+                queue(shared, provider, channel_id, message_id).await;
+                enqueue(intervention).await
+            }
             Some(Hook::AbsorbInto(primary)) => {
                 let absorbed = [message_id];
                 absorbed_active_tests::absorb_and_claim(
@@ -533,6 +539,8 @@ impl Write for LogWriter {
 mod absorbed_active_tests;
 #[path = "claim_cas_tests.rs"]
 mod claim_cas_tests;
+#[path = "duplicate_race_tests.rs"]
+mod duplicate_race_tests;
 
 #[path = "merged_alias_tests.rs"]
 mod merged_alias_tests;
@@ -1005,6 +1013,50 @@ pub(super) mod exhausted_recovery_tests {
         assert_eq!(fx.surfaces(channel_id), (Some(b.get()), Some(b.get())));
         assert!(fx.pending(channel_id).is_none());
         assert!(logs.finish().contains("exhausted hold expired at 24h TTL"));
+        pool.close().await;
+        db.drop().await;
+    }
+
+    pub(in super::super) async fn assert_exhausted_recovery_sender_authorization_pg(phase2: bool) {
+        let (fx, db, pool) = recovery_pg_fixture("exhausted hold sender authorization").await;
+        let clock = RecoveryClock::new();
+        let channel_id = ChannelId::new(6_813_260 + u64::from(phase2));
+        let (a, b) = (clock.message_id(1, 600), clock.message_id(2, 30));
+        exhaust_actual_failures(&fx, &clock, channel_id, a, &[b], phase2).await;
+        {
+            let mut settings = fx.shared.settings.write().await;
+            settings.allow_all_users = false;
+            settings.allowed_user_ids.clear();
+        }
+        assert!(
+            !crate::services::discord::discord_io::author_authorized(&fx.shared, HUMAN_ID).await,
+            "B's sender loses authorization after the nine real persistence failures"
+        );
+        clock.advance(24 * 60 * 60 - 480);
+        for offset in 0..=1 {
+            clock.advance(offset);
+            let scan = api(&fx.shared, channel_id, a, &[b], phase2, true);
+            periodic_sweep(&scan, &fx.shared, &fx.provider, &clock).await;
+            if offset == 0 {
+                assert!(
+                    scan.strict
+                        .fetch_log()
+                        .iter()
+                        .any(|(_, _, ids)| ids.contains(&b.get())),
+                    "the actual TTL sweep reads unauthorized B"
+                );
+            }
+            assert!(scan.outcomes.lock().unwrap().is_empty());
+            assert!(scan.dead_letters.lock().unwrap().is_empty());
+            assert_eq!(dead_letter_count(&pool, b).await, 0);
+            assert_eq!(scan.accepted(b), 0);
+            assert!(
+                discord::mailbox_snapshot(&fx.shared, channel_id)
+                    .await
+                    .intervention_queue
+                    .is_empty()
+            );
+        }
         pool.close().await;
         db.drop().await;
     }

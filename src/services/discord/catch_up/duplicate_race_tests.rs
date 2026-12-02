@@ -1,0 +1,50 @@
+//! Phase-2 duplicate commits raced in after the scan snapshot; the snapshot
+//! membership path is covered in `classification_order_tests`.
+
+use super::*;
+
+/// Only the checkpoint reply is on the phase-1 page; `ids` reach phase 2 alone.
+fn phase2_only(fx: &Fixture, channel_id: ChannelId, ids: &[MessageId]) -> StrictApi {
+    let checkpoint = MessageId::new(*fx.shared.last_message_ids.get(&channel_id).unwrap());
+    let api = StrictApi::new(&fx.shared)
+        .with_history(channel_id, vec![own_reply(channel_id, checkpoint)]);
+    ids.iter()
+        .fold(api, |api, id| api.arriving_at(1, human(channel_id, *id)))
+}
+
+/// Phase 1 reads nothing past B; `m` and `n` reach the phase-2 page alone.
+fn assert_phase2_page(api: &StrictApi, b: MessageId, page: &[MessageId]) {
+    let reads: Vec<_> = (api.fetch_log().into_iter())
+        .map(|(_, request, returned)| (request, returned))
+        .collect();
+    let page = page.iter().map(|id| id.get()).collect();
+    let phase2 = (CatchUpFetchRequest::new(20), page);
+    assert_eq!(reads, [(after(b), Vec::new()), phase2]);
+}
+
+/// T14: M is queued after the phase-2 snapshot, so the real enqueue refuses it
+/// as `SourceIdAlreadyQueued`; N's defer must retry from B itself, not M − 1.
+#[tokio::test(flavor = "current_thread")]
+async fn t14_phase2_queued_race_refusal_keeps_the_retry_at_b() {
+    let fx = Fixture::new().await;
+    let channel_id = ChannelId::new(4_605_114);
+    let (b, m, n) = (id(1, 400), id(2, 150), id(3, 130));
+    fx.seed_checkpoint(channel_id, b);
+    let api = phase2_only(&fx, channel_id, &[m, n])
+        .with_hooks(m, &[Hook::PreQueue])
+        .with_hooks(n, &[Hook::Defer]);
+
+    fx.sweep(&api).await;
+
+    assert_phase2_page(&api, b, &[n, m, b]);
+    let queued = (
+        m.get(),
+        false,
+        Some(EnqueueRefusalReason::SourceIdAlreadyQueued),
+    );
+    let deferred = (n.get(), false, Some(EnqueueRefusalReason::ActorUnreachable));
+    assert_eq!(api.enqueue_log(), [queued, deferred]);
+    assert_eq!(fx.surfaces(channel_id), (Some(b.get()), Some(b.get())));
+    let retry = fx.pending(channel_id).expect("the deferred N arms a retry");
+    assert_eq!(retry.checkpoint, b.get(), "retry must stay at B (M = {m})");
+}

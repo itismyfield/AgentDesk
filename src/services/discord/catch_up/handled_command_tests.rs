@@ -89,3 +89,39 @@ async fn sweep_skips_replied_commands_and_recovers_everything_else() {
     );
     assert!(!shared.catch_up_retry_pending.contains_key(&channel_id));
 }
+
+/// Without this bot's identity a reply cannot be recognized, so the command
+/// is neither replayed nor skipped: the frontier stops before it and retries.
+#[tokio::test(flavor = "current_thread")]
+async fn sweep_defers_a_command_when_own_identity_is_unknown() {
+    let root = scoped_runtime_root();
+    let shared = discord::make_shared_data_for_tests();
+    authorize(&shared).await;
+    let provider = ProviderKind::Codex;
+    let channel_id = ChannelId::new(4_655_302);
+    let id = |sequence: u64, age: u64| message_id_with_age(sequence, Duration::from_secs(age));
+    let (plain, clear, cleared, later) = (id(1, 90), id(2, 80), id(3, 79), id(4, 70));
+    write_checkpoint(root.path(), &provider, channel_id, plain.get() - 1);
+
+    let mut api = TestCatchUpApi::new(vec![
+        discord_message(channel_id, plain, HUMAN_ID, false, "먼저 이것"),
+        discord_message(channel_id, clear, HUMAN_ID, false, "!clear"),
+        reply_to(channel_id, cleared, clear, "세션을 초기화했어요."),
+        discord_message(channel_id, later, HUMAN_ID, false, "그 다음"),
+    ]);
+    api.current_user_id = None;
+
+    run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
+
+    assert_eq!(queued_sources(&shared, channel_id).await, vec![plain]);
+    assert_eq!(
+        shared.last_message_ids.get(&channel_id).map(|id| *id),
+        Some(plain.get()),
+        "the checkpoint must stay before the undecided command"
+    );
+    let pending = shared
+        .catch_up_retry_pending
+        .get(&channel_id)
+        .map(|state| state.checkpoint);
+    assert_eq!(pending, Some(plain.get()));
+}

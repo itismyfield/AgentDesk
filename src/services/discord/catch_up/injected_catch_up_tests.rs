@@ -4,6 +4,7 @@
 use super::*;
 use crate::services::discord;
 use crate::services::discord::inject_disposition::{self, InjectionOutcome};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 async fn authorize(shared: &discord::SharedData) {
     let mut settings = shared.settings.write().await;
@@ -212,4 +213,60 @@ async fn provisional_tenure_defers_catch_up_until_the_preferred_node_is_offline_
     pool.close().await;
     fixture.drop().await;
     assert_eq!((held, after), (Vec::new(), vec![message]));
+}
+
+struct SweepAt {
+    wall: chrono::DateTime<chrono::Utc>,
+    instant: std::time::Instant,
+    samples: AtomicUsize,
+}
+
+impl crate::services::discord::catch_up::clock::CatchUpClock for SweepAt {
+    fn sample(&self) -> (chrono::DateTime<chrono::Utc>, std::time::Instant) {
+        self.samples.fetch_add(1, Ordering::Relaxed);
+        (self.wall, self.instant)
+    }
+}
+
+/// One message, swept when the tenure first refuses and again 150 s later when it settles: 240 s
+/// old at the refusal it is recovered, 310 s old it still ages out.
+#[tokio::test(flavor = "current_thread")]
+async fn tenure_wait_does_not_age_out_a_message_recoverable_when_it_began_pg() {
+    let root = scoped_runtime_root();
+    let (fixture, pool) = preferred_node_pg().await;
+    let provider = ProviderKind::Claude;
+    let mut observed = Vec::new();
+    for (n, age) in [240, 310].into_iter().enumerate() {
+        let shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        authorize(&shared).await;
+        super::super::tenure_gate::begin(&shared, Some("tenure-preferred"));
+        let channel_id = ChannelId::new(8_518_031 + n as u64);
+        let message = message_id_with_age(1, Duration::from_secs(age));
+        write_checkpoint(root.path(), &provider, channel_id, message.get() - 1);
+        let text = "sent while the preferred node was down";
+        let api = TestCatchUpApi::new(vec![discord_message(
+            channel_id, message, HUMAN_ID, false, text,
+        )]);
+        let (wall, instant) = (chrono::Utc::now(), std::time::Instant::now());
+        let mut sweeps = Vec::new();
+        for later in [0, 150] {
+            let at = SweepAt {
+                wall: wall + chrono::Duration::seconds(later),
+                instant: instant + Duration::from_secs(later as u64),
+                samples: AtomicUsize::new(0),
+            };
+            run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider).with_clock(&at)).await;
+            sweeps.push((
+                at.samples.load(Ordering::Relaxed),
+                queued_sources(&shared, channel_id).await == vec![message],
+            ));
+        }
+        observed.push(sweeps);
+    }
+    pool.close().await;
+    fixture.drop().await;
+    assert_eq!(
+        observed,
+        [[(1, false), (1, true)], [(1, false), (1, false)]]
+    );
 }

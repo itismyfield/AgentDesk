@@ -412,6 +412,16 @@ impl TestCatchUpApi {
         self
     }
 
+    fn with_utility_bot_resolutions(
+        mut self,
+        announce_resolution: UtilityBotUserIdResolution,
+        notify_resolution: UtilityBotUserIdResolution,
+    ) -> Self {
+        self.announce_resolution = announce_resolution;
+        self.notify_resolution = notify_resolution;
+        self
+    }
+
     fn with_phase2_messages(mut self, messages: Vec<serenity::Message>) -> Self {
         self.phase2_messages = Some(messages);
         self
@@ -495,6 +505,82 @@ impl CatchUpDiscordApi for TestCatchUpApi {
     ) -> (UtilityBotUserIdResolution, UtilityBotUserIdResolution) {
         (self.announce_resolution, self.notify_resolution)
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn production_two_scan_retries_unavailable_announce_then_recovers() {
+    let root = scoped_runtime_root();
+    let shared = super::super::make_shared_data_for_tests();
+    let provider = ProviderKind::Claude;
+    let channel_id = ChannelId::new(4_453_007);
+    let announce_message_id = message_id_with_age(1, Duration::from_secs(30));
+    let initial_checkpoint = announce_message_id.get() - 1;
+    write_checkpoint(root.path(), &provider, channel_id, initial_checkpoint);
+    shared.settings.write().await.allowed_bot_ids = vec![ANNOUNCE_BOT_ID];
+    let message = discord_message(
+        channel_id,
+        announce_message_id,
+        ANNOUNCE_BOT_ID,
+        true,
+        "PM triage: inspect the stalled workflow",
+    );
+
+    let first_api = TestCatchUpApi::new(vec![message.clone()]);
+    let first_api = first_api.with_utility_bot_resolutions(
+        UtilityBotUserIdResolution::Unavailable,
+        UtilityBotUserIdResolution::Unconfigured,
+    );
+    run_catch_up_sweep(CatchUpDeps::new(&first_api, &shared, &provider)).await;
+
+    assert!(
+        shared
+            .last_message_ids
+            .get(&channel_id)
+            .is_none_or(|checkpoint| *checkpoint < announce_message_id.get()),
+        "an ambiguous markerless announce message must remain beyond the durable frontier"
+    );
+    let first_retry = shared
+        .catch_up_retry_pending
+        .get(&channel_id)
+        .expect("identity uncertainty must preserve a bounded retry");
+    assert_eq!(first_retry.checkpoint, initial_checkpoint);
+    drop(first_retry);
+    assert!(
+        super::super::mailbox_snapshot(&shared, channel_id)
+            .await
+            .intervention_queue
+            .is_empty(),
+        "the unavailable scan must neither lose nor prematurely enqueue the message"
+    );
+
+    let pending_retry_channels = HashSet::from([channel_id]);
+    let second_api = TestCatchUpApi::new(vec![message]);
+    let second_api = second_api.with_utility_bot_resolutions(
+        UtilityBotUserIdResolution::Resolved(ANNOUNCE_BOT_ID),
+        UtilityBotUserIdResolution::Unconfigured,
+    );
+    run_catch_up_sweep(
+        CatchUpDeps::new(&second_api, &shared, &provider)
+            .with_pending_retry_channels(&pending_retry_channels),
+    )
+    .await;
+
+    let mailbox = super::super::mailbox_snapshot(&shared, channel_id).await;
+    assert_eq!(
+        mailbox
+            .intervention_queue
+            .iter()
+            .map(|intervention| intervention.message_id)
+            .collect::<Vec<_>>(),
+        vec![announce_message_id],
+        "the resolved scan must recover the exact markerless announce trigger"
+    );
+    assert!(!mailbox.intervention_queue[0].preserve_on_cancel());
+    assert_eq!(
+        shared.last_message_ids.get(&channel_id).map(|id| *id),
+        Some(announce_message_id.get())
+    );
+    assert!(!shared.catch_up_retry_pending.contains_key(&channel_id));
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1093,3 +1179,6 @@ mod handled_command_tests;
 
 #[path = "injected_catch_up_tests.rs"]
 pub(in crate::services::discord) mod injected_catch_up_tests;
+
+#[path = "slash_message_tests.rs"]
+mod slash_message_tests;

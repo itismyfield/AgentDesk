@@ -292,3 +292,51 @@ async fn t18_consumed_deferred_origin_recovers_at_raw_age_650() {
         650
     );
 }
+
+fn assert_too_old_warn(logs: &str, channel_id: ChannelId, message_id: MessageId) {
+    let mut events = logs
+        .lines()
+        .filter(|line| line.contains("WARN") && line.contains("catch_up_age_out"));
+    let event = events.next().expect("actual structured phase2 age WARN");
+    assert!(events.next().is_none(), "one WARN per age-out handling");
+    for field in [
+        "phase=\"phase2\"".to_owned(),
+        format!("channel_id={}", channel_id.get()),
+        format!("message_id={}", message_id.get()),
+        "age_secs=601".to_owned(),
+        "max_age_secs=600".to_owned(),
+        "reason=\"catch_up_age_out\"".to_owned(),
+    ] {
+        assert!(event.contains(&field), "missing {field}: {event}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn t21b_601_seconds_without_retry_keeps_checkpoint_and_warns() {
+    let fx = Fixture::new().await;
+    let clock = FakeClock::fixed();
+    let wall = clock.pair().0;
+    let channel_id = ChannelId::new(4_604_332);
+    let (b, m) = (at(wall, 1, 900), at(wall, 2, 601));
+    fx.seed_checkpoint(channel_id, b);
+    let sentinel = "AGE_WARN_BODY_SENTINEL_6043";
+    let strict = StrictApi::new(&fx.shared)
+        .with_history(channel_id, vec![own_reply(channel_id, b)])
+        .arriving_at(1, discord_message(channel_id, m, HUMAN_ID, false, sentinel));
+    let api = AgeApi::new(strict, &clock);
+    let logs = LogWriter::capture();
+
+    sweep(&fx, &api, None).await;
+
+    let logs = logs.finish();
+    api.assert_phase2_only(b, m);
+    assert!(api.strict.enqueue_log().is_empty());
+    assert_eq!(fx.surfaces(channel_id), (Some(b.get()), Some(b.get())));
+    assert_eq!(fx.pending(channel_id), None);
+    assert_eq!(clock.samples(), 1);
+    assert_too_old_warn(&logs, channel_id, m);
+    assert!(
+        !logs.contains(sentinel),
+        "WARN must exclude message body: {logs}"
+    );
+}

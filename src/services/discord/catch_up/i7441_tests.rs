@@ -1,5 +1,5 @@
 use super::*;
-use crate::db::relay_dead_letter::{self as dlq};
+use crate::db::relay_dead_letter::{self as dlq, RelayDeadLetterRecord};
 use crate::services::discord::outbound::completed_turn_ledger;
 
 pub(in crate::services::discord) async fn assert_aged_delivery_settled(
@@ -163,4 +163,57 @@ pub(in crate::services::discord) async fn assert_aged_o_unsettled(
         !completed_turn_ledger::settled_user_msg_ids(&ProviderKind::Claude, channel.get())
             .contains(&input.get())
     );
+}
+
+fn record(channel: u64, message: u64) -> RelayDeadLetterRecord {
+    RelayDeadLetterRecord {
+        kind: dlq::KIND_CATCH_UP_TOO_OLD.into(),
+        channel_id: channel.to_string(),
+        author_id: Some(HUMAN_ID.to_string()),
+        message_id: Some(message.to_string()),
+        content: "unanswered input".into(),
+        reason: "age_secs=400 > max_age_secs=300".into(),
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn i7441_awaited_too_old_existing_prunes_retention_pg() {
+    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        "i7441_retention",
+        "awaited retention",
+    )
+    .await;
+    let pool = db.connect_and_migrate().await;
+    let row = record(7441, 1);
+    dlq::insert(&pool, &row).await.unwrap();
+    let mut old = row.clone();
+    old.kind = dlq::KIND_QUEUE_OVERFLOW.into();
+    dlq::insert(&pool, &old).await.unwrap();
+    sqlx::query("UPDATE relay_dead_letter SET created_at=NOW()-INTERVAL '31 days' WHERE kind=$1")
+        .bind(dlq::KIND_QUEUE_OVERFLOW)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        dlq::record_too_old(Some(&pool), row.clone()).await,
+        Some(dlq::TooOldRecordOutcome::Existing)
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let count: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM relay_dead_letter WHERE kind=$1")
+                    .bind(dlq::KIND_QUEUE_OVERFLOW)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            if count == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("awaited duplicate recording must still run retention");
+    pool.close().await;
+    db.drop().await;
 }

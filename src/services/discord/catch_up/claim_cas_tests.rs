@@ -3,6 +3,7 @@
 
 use super::absorbed_active_tests::absorb_and_claim;
 use super::*;
+use crate::services::turn_orchestrator::registry_purge::MailboxPurgeOutcome;
 
 const CLAIMED: Option<EnqueueRefusalReason> = Some(EnqueueRefusalReason::ClaimedSinceObservation);
 
@@ -166,4 +167,53 @@ async fn t_f2b_undelivered_race_is_recovered_from_a_fresh_snapshot_case(
 #[tokio::test(flavor = "current_thread")]
 async fn t_f2b_undelivered_race_is_recovered_from_a_fresh_snapshot() {
     t_f2b_undelivered_race_is_recovered_from_a_fresh_snapshot_case(false).await;
+}
+
+async fn purge(shared: &Arc<SharedData>, channel_id: ChannelId) {
+    let outcome = shared.mailboxes.remove_idle_entry(channel_id).await;
+    assert!(
+        matches!(outcome, MailboxPurgeOutcome::Removed),
+        "{outcome:?}"
+    );
+}
+
+async fn observed(fx: &Fixture, channel_id: ChannelId) -> ClaimObservation {
+    discord::mailbox_snapshot(&fx.shared, channel_id)
+        .await
+        .claim_observation
+}
+
+async fn enqueue_seen(
+    fx: &Fixture,
+    channel_id: ChannelId,
+    message_id: MessageId,
+    seen: ClaimObservation,
+) -> Option<EnqueueRefusalReason> {
+    let intervention = queued_intervention(message_id, 7);
+    let outcome = observed_enqueue(
+        &fx.shared,
+        &fx.provider,
+        channel_id,
+        intervention,
+        Some(seen),
+    );
+    let outcome = outcome.await;
+    assert_eq!(outcome.enqueued, outcome.refusal_reason.is_none());
+    outcome.refusal_reason
+}
+
+/// A snapshot that saw no actor trusts any actor minted after it — unless a
+/// purge on the channel means an intermediate actor may have claimed.
+#[tokio::test(flavor = "current_thread")]
+async fn no_actor_observation_refuses_across_a_purge() {
+    let fx = Fixture::new().await;
+    let channel_id = ChannelId::new(4_603_564);
+    let (h, p, x) = (id(2, 200), id(3, 120), id(4, 100));
+    let seen = observed(&fx, channel_id).await;
+    absorb_and_end(&fx.shared, &fx.provider, channel_id, h, p, true).await;
+    purge(&fx.shared, channel_id).await;
+
+    assert_eq!(enqueue_seen(&fx, channel_id, x, seen).await, CLAIMED);
+    let fresh = observed(&fx, channel_id).await;
+    assert_eq!(enqueue_seen(&fx, channel_id, x, fresh).await, None);
 }

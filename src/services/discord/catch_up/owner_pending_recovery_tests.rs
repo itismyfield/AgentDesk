@@ -671,3 +671,191 @@ fn existing_v2_boots_twice_and_commits_live_and_catch_up_inputs() {
         eprintln!("{line}");
     }
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn catch_up_frontier_keeps_owed_retained_input_open() {
+    use crate::services::discord::catch_up::scan_progress::{self, Origin};
+    let fx = Fixture::new().await;
+    let channel = ChannelId::new(8_467_002);
+    let (before, held, reply) = (id(1, 600), id(2, 150), id(3, 100));
+    fx.seed_checkpoint(channel, before);
+    scan_progress::advance(
+        &fx.provider,
+        channel,
+        before.get(),
+        Origin::ObservedFrontier,
+    );
+    let versions = [
+        (("retained_retry_required", false), false),
+        (("cleared", true), false),
+        (("retained_retry_required", true), true),
+    ];
+    for (notice, queued) in versions {
+        if queued {
+            write_v2_retained_unsent(&fx, channel, held, [held], notice);
+        } else {
+            write_v2_retained_unsent(&fx, channel, held, [], notice);
+        }
+        let history = vec![human(channel, held), own_reply(channel, reply)];
+        let api = StrictApi::new(&fx.shared).with_history(channel, history);
+        fx.sweep(&api).await;
+
+        assert_phase1_read(&api, after(before), &[held, reply]);
+        assert_eq!(
+            scan_progress::read(&fx.provider, channel),
+            Some(before.get()),
+            "{notice:?}"
+        );
+        assert!(api.enqueue_log().is_empty(), "{notice:?}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn outside_owner_commits_and_resets_refuse_stale_intake() {
+    use crate::services::turn_orchestrator::ChannelMailboxRegistry;
+    use sha2::{Digest, Sha256};
+    let fx = Fixture::new().await;
+    let generation = crate::services::discord::runtime_store::generation_path().unwrap();
+    std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
+    std::fs::write(generation, "7").unwrap();
+    for reset in [false, true] {
+        let logs = LogWriter::capture();
+        let channel = ChannelId::new(if reset { 7_676_521 } else { 7_676_520 });
+        let path = write_v2_queue(&fx, channel, id(1, 700));
+        let a = fx.shared.mailbox(channel);
+        a.v2_adopt(path.clone(), fx.shared.token_hash.clone())
+            .await
+            .unwrap();
+        let expected = std::fs::read(&path).unwrap();
+        if reset {
+            std::fs::write(&path, "[]").unwrap();
+        } else {
+            let b = ChannelMailboxRegistry::default();
+            let b = b.handle(channel);
+            assert!(!a.same_actor(&b));
+            b.v2_adopt(path.clone(), fx.shared.token_hash.clone())
+                .await
+                .unwrap();
+            let original = input_ingress::original(
+                &fx.provider,
+                channel,
+                None,
+                &queued_intervention(id(2, 500), 0),
+            )
+            .unwrap();
+            let admitted = original.admit(&b).await;
+            assert!(
+                matches!(
+                    admitted,
+                    crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(
+                        _
+                    )
+                ),
+                "{admitted:?}"
+            );
+        }
+        let actual = std::fs::read(&path).unwrap();
+        assert_ne!(actual, expected);
+        let request = live_request(channel, id(3, 150), None);
+        let refused =
+            input_ingress::intake(&fx.shared, &fx.provider, &request, vec![], false, false).await;
+        assert!(
+            matches!(refused, Some(Intake::Rejected(ref error))
+            if error.contains("snapshot changed outside owner")),
+            "{refused:?}"
+        );
+        let (checkpoint, q) = (id(4, 300), id(5, 150));
+        fx.seed_checkpoint(channel, checkpoint);
+        let api = StrictApi::new(&fx.shared).with_history(
+            channel,
+            vec![own_reply(channel, checkpoint), human(channel, q)],
+        );
+        fx.sweep(&api).await;
+        assert_eq!(api.enqueue_log(), vec![(q.get(), false, None); 2]);
+        assert_eq!(
+            fx.surfaces(channel),
+            (Some(checkpoint.get()), Some(checkpoint.get()))
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), actual);
+        let captured = logs.finish();
+        let diagnostics: Vec<_> = captured
+            .lines()
+            .filter(|line| line.contains("queued input owner snapshot observation"))
+            .collect();
+        let adoptions: Vec<_> = diagnostics
+            .iter()
+            .filter(|line| line.contains("observation=\"adopt\""))
+            .map(|line| {
+                line.split_whitespace()
+                    .find_map(|field| field.strip_prefix("owner_incarnation="))
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(adoptions.len(), if reset { 1 } else { 2 });
+        assert_eq!(
+            adoptions.iter().collect::<HashSet<_>>().len(),
+            adoptions.len()
+        );
+        let conflicts: Vec<_> = diagnostics
+            .iter()
+            .filter(|line| line.contains("observation=\"cas_mismatch\""))
+            .collect();
+        assert_eq!(
+            conflicts.len(),
+            3,
+            "live and both catch-up phases refuse the stale owner"
+        );
+        for line in conflicts {
+            let fields: HashMap<_, _> = line
+                .split_whitespace()
+                .filter_map(|field| field.split_once('='))
+                .collect();
+            assert_eq!(
+                fields["namespace_sha256"],
+                hex::encode(Sha256::digest(fx.shared.token_hash.as_bytes()))
+            );
+            assert_eq!(
+                fields["path_sha256"],
+                hex::encode(Sha256::digest(path.as_os_str().as_encoded_bytes()))
+            );
+            assert_eq!(fields["owner_pid"], std::process::id().to_string());
+            assert_eq!(fields["owner_incarnation"], adoptions[0]);
+            uuid::Uuid::parse_str(fields["owner_incarnation"]).unwrap();
+            assert!(fields["last_success_sequence"].parse::<u64>().unwrap() > 0);
+            assert_eq!(
+                fields["expected_sha256"],
+                hex::encode(Sha256::digest(&expected))
+            );
+            assert_eq!(
+                fields["actual_sha256"],
+                hex::encode(Sha256::digest(&actual))
+            );
+            assert_eq!(fields["candidate_sha256"].len(), 64);
+            assert!(
+                fields["candidate_sha256"]
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit())
+            );
+            assert_eq!(fields["expected_bytes"], expected.len().to_string());
+            assert_eq!(fields["actual_bytes"], actual.len().to_string());
+            assert!(fields["candidate_bytes"].parse::<usize>().unwrap() > 0);
+            assert!(!line.contains(path.to_str().unwrap()));
+            assert!(!line.contains(&fx.shared.token_hash));
+            assert!(!line.contains("already queued") && !line.contains("request "));
+        }
+        for line in diagnostics {
+            eprintln!("{line}");
+        }
+        eprintln!(
+            "REPRO_{} expected_sha256={} actual_sha256={} writer={}",
+            if reset { "C" } else { "B" },
+            hex::encode(Sha256::digest(expected)),
+            hex::encode(Sha256::digest(actual)),
+            if reset {
+                "test std::fs::write([])"
+            } else {
+                "registry B Owner::commit"
+            }
+        );
+    }
+}

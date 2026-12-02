@@ -64,3 +64,13 @@ async fn phase_one_recovery_reuses_this_bots_notice_reply_to_the_message() {
     );
     assert_eq!(posts, 0, "its notice is already in the channel");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_notice_reply_to_another_message_does_not_silence_the_recovered_one() {
+    let channel_id = ChannelId::new(7_800_103);
+    let (checkpoint, q, posted) = (id(1, 400), id(2, 120), id(3, 100));
+    let seen = vec![human(channel_id, q), notice(channel_id, posted, checkpoint)];
+    let (posts, enqueued, _) = sweep(channel_id, checkpoint, seen, vec![]).await;
+    assert_eq!(enqueued, [(q.get(), true, None)]);
+    assert_eq!(posts, 1, "the notice answers another message");
+}
