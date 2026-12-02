@@ -1,6 +1,5 @@
 use super::*;
 use crate::config::TestRuntimeRootGuard;
-#[cfg(unix)]
 use crate::services::provider::ProviderKind;
 #[cfg(unix)]
 use crate::services::turn_orchestrator::queued_head::{
