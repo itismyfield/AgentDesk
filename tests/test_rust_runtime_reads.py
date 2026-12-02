@@ -70,12 +70,12 @@ class RepositoryTests(unittest.TestCase):
         pin = readers.PARSE_ONLY_READERS[readers.SCENARIO_READER]
         source = (ROOT / readers.SCENARIO_READER).read_bytes()
         assert hashlib.sha256(source).hexdigest() == pin.sha256, (
-            "scenario_census_e2e.rs changed: re-verify parse-only shape (lines 70-90) "
+            "scenario_census_e2e.rs changed: re-verify parse-only shape (lines 56-76) "
             "and update PARSE_ONLY_READERS sha256 in scripts/ci/rust_runtime_reads.py"
         )
         lines = source.decode().splitlines()
-        assert "std::fs::read_dir(&dir)" in lines[69]
-        assert 'extension == "yaml"' in lines[74]
+        assert "std::fs::read_dir(&dir)" in lines[55]
+        assert 'extension == "yaml"' in lines[60]
         assert "std::fs::read_to_string(path)" in lines[pin.read_line - 1]
         assert "serde_yaml::from_str(&raw)" in lines[pin.parse_line - 1]
         assert lines[pin.read_line:pin.parse_line - 1] == [
