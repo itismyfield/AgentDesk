@@ -171,7 +171,7 @@ async fn pressure_window_uses_null_until_first_completed_drain() {
     field(&events[4], "claim_count=0");
 }
 
-/// #8470 regression: production pressure flapped every 5-15s and logged a
+/// Production pressure once flapped every 5-15s and logged a
 /// WARN + "cleared" INFO pair per flap (46 of each in 17 minutes).
 #[test]
 fn flapping_pressure_logs_one_warning_and_one_sustained_clear() {
