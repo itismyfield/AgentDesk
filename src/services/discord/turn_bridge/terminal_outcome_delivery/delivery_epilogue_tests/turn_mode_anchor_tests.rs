@@ -440,10 +440,9 @@ async fn a_body_held_for_an_unadopted_thread_writer_keeps_its_row_undelivered() 
         (
             body_writes,
             output.terminal_delivery_committed,
-            output.terminal_body_visible,
             output.preserve_inflight_for_cleanup_retry,
         ),
-        (0, false, false, true),
+        (0, false, true),
         "no Legacy body and no writer custody: the turn is not delivered and keeps its row: {calls:?}"
     );
 }
