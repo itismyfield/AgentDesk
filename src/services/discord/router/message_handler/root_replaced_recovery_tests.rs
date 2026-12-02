@@ -127,7 +127,8 @@ struct Case {
 
 impl Case {
     fn launched(tag: &str) -> Self {
-        let mut fx = Fixture::new(tag, None);
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let mut fx = Fixture::with_root(tag, None, root);
         let _: &crate::db::auto_queue::test_support::TestPostgresDb = fx
             .db
             .as_ref()
