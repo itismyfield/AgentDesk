@@ -10,6 +10,8 @@ const MAX_POLL: Duration = Duration::from_secs(5);
 pub(super) struct OutboxPressure {
     poll_interval: Duration,
     under_pressure: Option<bool>,
+    /// First idle tick of a pending clear; the clear counts only after it holds.
+    clear_since: Option<Instant>,
     window_started: Instant,
     skip_count: u64,
     drain_attempt_count: u64,
@@ -22,6 +24,7 @@ impl OutboxPressure {
         Self {
             poll_interval: FAST_POLL,
             under_pressure: None,
+            clear_since: None,
             window_started: now,
             skip_count: 0,
             drain_attempt_count: 0,
@@ -41,17 +44,31 @@ impl OutboxPressure {
         now: Instant,
     ) -> bool {
         let busy = snapshot.should_yield();
-        let change = observation::record(&mut self.under_pressure, busy);
         if !busy {
-            if change == Change::Changed {
+            // Pressure that flaps back within the hold is one episode: only a
+            // clear sustained for BACKPRESSURE_LOG_THROTTLE is a state change.
+            if self.under_pressure == Some(true) {
+                let since = *self.clear_since.get_or_insert(now);
+                if now.saturating_duration_since(since) < BACKPRESSURE_LOG_THROTTLE {
+                    return false;
+                }
+            }
+            self.clear_since = None;
+            if observation::record(&mut self.under_pressure, false) == Change::Changed {
                 tracing::info!(
                     target: "agentdesk::services::dispatches::outbox_queue",
                     claim_owner,
+                    skip_count = self.skip_count,
+                    drain_attempt_count = self.drain_attempt_count,
+                    claim_count = self.claim_count,
+                    window_elapsed_ms = elapsed_ms(now, self.window_started),
                     "[dispatch-outbox] foreground pool pressure cleared; drain admitted"
                 );
             }
             return false;
         }
+        self.clear_since = None;
+        let change = observation::record(&mut self.under_pressure, true);
         self.skip_count = self.skip_count.saturating_add(1);
         let last_completed_drain_elapsed_ms = self
             .last_completed_drain
