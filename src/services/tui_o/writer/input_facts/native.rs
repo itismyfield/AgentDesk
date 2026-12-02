@@ -959,3 +959,6 @@ mod projection {
         input.stage = Stage::Removed;
     }
 }
+
+#[cfg(all(test, unix))]
+pub(crate) mod tests;

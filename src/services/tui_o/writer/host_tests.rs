@@ -37,3 +37,18 @@ mod receipt_projection;
 fn abort(tasks: Vec<tokio::task::JoinHandle<()>>) {
     tasks.iter().for_each(tokio::task::JoinHandle::abort);
 }
+
+#[path = "deferred_tests.rs"]
+pub(crate) mod deferred;
+#[path = "herdr_resume_tests.rs"]
+mod herdr_resume;
+#[path = "readers_host_tests.rs"]
+mod readers_host;
+#[path = "reclaim_tests.rs"]
+mod reclaim;
+#[path = "host_renumber_tests.rs"]
+mod renumber;
+#[path = "resume_tests.rs"]
+mod resume;
+#[path = "s2a_actor_tests.rs"]
+mod s2a;

@@ -1,8 +1,11 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::test_support::{Bindings, Port, Writer, opened, owed_writer, payload, switched_on};
+use super::test_support::{
+    Bindings, Port, Writer, header, opened, owed_writer, payload, switched_on,
+};
 use super::*;
+use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_o::store::STORE_DIR_NAME;
 use crate::services::tui_o::store::codex_provenance::{CODEX_PROVENANCE_FILE, CodexProvenance};
 use crate::services::tui_o::writer::WriterAlarm;
@@ -60,3 +63,17 @@ fn present(store: &ChannelStore) -> CodexProvenance {
 
 #[path = "verified_delivery_tests.rs"]
 pub(crate) mod verified;
+
+fn transcript(beside: &Path, name: &str, session: &str, lines: &[String]) -> SourceId {
+    let path = beside.with_file_name(name);
+    std::fs::write(
+        &path,
+        [header(session)]
+            .iter()
+            .chain(lines)
+            .cloned()
+            .collect::<String>(),
+    )
+    .unwrap();
+    source_id_for(session, &path).unwrap()
+}

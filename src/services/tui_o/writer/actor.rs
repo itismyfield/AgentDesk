@@ -674,3 +674,10 @@ pub(crate) mod p5a2_tests;
 
 #[cfg(test)]
 mod transition_pending_tests;
+
+#[cfg(all(test, unix))]
+#[path = "restart_end_tests.rs"]
+mod restart_end_tests;
+
+#[cfg(any(test, feature = "test-support"))]
+mod test_access;

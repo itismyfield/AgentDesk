@@ -11,11 +11,11 @@ use tokio::sync::{Notify, watch};
 use crate::services::tui_o::repost::dispatch::RepostWriter;
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_o::store::InitSource;
-use crate::services::tui_o::store::ledger::{PieceOutcome, PieceRecord};
+use crate::services::tui_o::store::ledger::{LedgerEntry, PieceOutcome, PieceRecord};
 use crate::services::tui_o::writer::deliver::{ChannelWriter, Step};
 use crate::services::tui_o::writer::test_support::{
-    BOT, CHANNEL, FakePort, Harness, Writer, ledger_path, outcome, piece, spawn, switched_over,
-    unit,
+    BOT, CHANNEL, FakePort, Harness, Writer, append, halt, ledger_path, outcome, piece, row, spawn,
+    switched_over, unit,
 };
 use crate::services::tui_o::writer::{DiscordPort, PostOutcome, SeenMessage, WriterAlarm, deliver};
 use chrono::Utc;
@@ -29,7 +29,9 @@ use crate::services::tui_o::repost::io::probe::ProbeRead;
 use crate::services::tui_o::repost::io::probe::evidence::{EvidenceScope, RunScope};
 use crate::services::tui_o::repost::io::probe::matcher::ObservedMessage;
 use crate::services::tui_o::repost::o_piece_attempts::{AttemptResult, attempts};
-use crate::services::tui_o::repost::o_piece_delivery::load;
+use crate::services::tui_o::repost::o_piece_delivery::{
+    Receipt, ReceiptMethod, ReceiptOutcome, load, record_receipt,
+};
 use crate::services::tui_o::repost::provenance::ProvenanceLog;
 use crate::services::tui_o::repost::runner::{
     ChannelTurn, DispatchIntent, RepostHook, Runner, TurnWriter, Turned,
@@ -249,3 +251,99 @@ async fn results(pool: &PgPool, key: &PieceKey) -> Vec<Option<AttemptResult>> {
 
 #[path = "../repost/writer_activation_tests.rs"]
 mod activation;
+
+#[path = "reply_repost_tests.rs"]
+mod reply_repost;
+
+/// Whether message `id` already is `key`'s receipt, read back by recording it once more.
+async fn is_receipt(pool: &PgPool, key: &PieceKey, id: u64) -> bool {
+    let receipt = Receipt::for_test(key.clone(), id, BOT, None, ReceiptMethod::PostResponse);
+    let outcome = record_receipt(pool, &receipt).await.unwrap();
+    outcome == ReceiptOutcome::Known
+}
+
+/// An operator resume, an ordinary piece and an Auto re-post of one channel never overlap their
+/// POSTs; the re-post goes once at the gate's epoch, and an excluded unit gets no slot.
+#[tokio::test]
+async fn f6_general_auto_and_resume_never_overlap_posts_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let excluded = admitted(&pool, "f6-excluded", "excluded piece").await;
+    let (harness, path, _) = switched_over(b"");
+    let epoch = harness.gate.acquired();
+    let mut channel = harness.channel();
+    let resumed = LedgerEntry::Prepared {
+        reply_to: None,
+        notice_origin: None,
+        local_retry: None,
+        serial: 0,
+        unit_key: unit("resumed"),
+        piece_index: 0,
+        payload: "resumed payload".into(),
+        anchor_id: 100,
+        epoch,
+    };
+    channel.append_ledger(resumed).unwrap();
+    let refused = LedgerEntry::Rejected {
+        serial: 0,
+        status: 403,
+    };
+    channel.append_ledger(refused).unwrap();
+    let excluding = LedgerEntry::Excluded {
+        unit_key: excluded.unit_for_test().clone(),
+        reason: "operator".into(),
+    };
+    channel.append_ledger(excluding).unwrap();
+    drop(channel);
+    let resume = harness
+        .store
+        .record_operator_resume(CHANNEL, 0, "operator", "restored");
+    resume.unwrap();
+    let io = Io::over(&harness.port);
+    io.hold.store(true, Ordering::SeqCst);
+    let overlaps = Arc::new(AtomicUsize::new(0));
+    let (active, seen) = (Arc::clone(&io.active), Arc::clone(&overlaps));
+    let on_post = move || {
+        if active.load(Ordering::SeqCst) > 0 {
+            seen.fetch_add(1, Ordering::SeqCst);
+        }
+    };
+    *harness.port.on_post.lock().unwrap() = Some(Box::new(on_post));
+    let hook = turn(&harness, pool.clone(), &io);
+    let (stop, task) = spawn(harness.writer().with_repost(Some(Box::new(hook))));
+    // Admitted later, so the excluded piece's evidence comes first, alone.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let auto = admitted(&pool, "f6-auto", "auto piece").await;
+    // Two probe passes, 10 s and then 20 s apart, come before any re-post.
+    let waiting = tokio::time::timeout(Duration::from_secs(60), io.waiting.notified());
+    waiting.await.expect("the re-post leaves");
+    assert_eq!(harness.port.posts(), ["resumed payload"]);
+    append(&path, &row("m1", "ordinary"));
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(harness.port.posts(), ["resumed payload"], "it waits");
+    io.release.notify_one();
+    for _ in 0..50 {
+        if harness.port.posts().len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    halt(stop, task).await;
+    assert_eq!(harness.port.posts(), ["resumed payload", "ordinary"]);
+    assert_eq!((overlaps.load(Ordering::SeqCst), io.wire()), (0, 1));
+    let channel = harness.channel();
+    let ledger = channel.ledger();
+    assert!(ledger.violation().is_none());
+    let (_, latest) = ledger.latest_piece(auto.unit_for_test(), 0).unwrap();
+    let history = harness.port.history.lock().unwrap().clone();
+    let reposted = history.iter().find(|seen| seen.content == "auto piece");
+    let reposted = reposted.unwrap().id;
+    let posted = Some(PieceOutcome::Posted(reposted));
+    assert_eq!((latest.epoch, &latest.outcome), (epoch, &posted));
+    let created = [Some(AttemptResult::Uncertain), Some(AttemptResult::Created)];
+    assert_eq!(results(&pool, &auto).await, created);
+    assert!(is_receipt(&pool, &auto, reposted).await);
+    assert_eq!(results(&pool, &excluded).await.len(), 1);
+    pool.close().await;
+    db.drop().await;
+}

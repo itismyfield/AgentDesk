@@ -1,13 +1,17 @@
 #![cfg(unix)]
 
 use super::binding::{BindingCause, BindingTarget};
+use super::confirm::{self, Verdict};
 use super::deliver::Step;
 use super::pieces::Derived;
-use super::test_support::{FakeBindings, Harness, bound, piece, switched_over_on};
+use super::test_support::{
+    BOT, CHANNEL, FakeBindings, FakePort, Harness, Reply, bound, outcome, piece, switched_over_on,
+};
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::store::fault::{self, Keep, Step as At};
 use crate::services::tui_o::store::ledger::PieceOutcome;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 #[path = "actor_tests.rs"]
@@ -108,3 +112,94 @@ async fn a_restarted_writer_recovers_the_newest_post_from_its_ledger() {
     let _writer = harness.writer();
     assert_eq!(last_posted(channel), Some(1000));
 }
+
+#[tokio::test(start_paused = true)]
+async fn settlement_stays_ambiguous_or_unresolved_when_history_cannot_single_out_the_post() {
+    let port = FakePort::default();
+    port.say(BOT, "same");
+    port.say(BOT, "same");
+    let proof = [1001];
+    assert_eq!(
+        confirm::settle(&port, CHANNEL, 0, "same", false, &proof).await,
+        Verdict::Ambiguous(vec![1000, 1001])
+    );
+    assert_eq!(
+        confirm::settle(&port, CHANNEL, 1000, "same", true, &proof).await,
+        Verdict::Ambiguous(vec![1001])
+    );
+    assert_eq!(
+        confirm::settle(&port, CHANNEL, 1000, "same", false, &proof).await,
+        Verdict::Posted(1001)
+    );
+    assert_eq!(
+        confirm::settle(&port, CHANNEL, 1001, "same", false, &proof).await,
+        Verdict::NotFound
+    );
+    assert!(
+        matches!(
+            confirm::settle(&port, CHANNEL, 1001, "same", false, &[]).await,
+            Verdict::Unresolved(_)
+        ),
+        "an empty page with no own post read back proves nothing"
+    );
+    assert!(
+        matches!(
+            confirm::settle(&port, CHANNEL, 1001, "same", false, &[4242]).await,
+            Verdict::Unresolved(_)
+        ),
+        "an own post gone with a 404 proves nothing"
+    );
+    port.unreadable.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        confirm::settle(&port, CHANNEL, 1001, "same", false, &proof).await,
+        Verdict::Unresolved(_)
+    ));
+    port.unreadable.store(false, Ordering::SeqCst);
+    port.say(BOT + 1, "someone else");
+    assert_eq!(
+        confirm::settle(&port, CHANNEL, 1001, "same", false, &[]).await,
+        Verdict::NotFound,
+        "a listed message shows the history readable"
+    );
+    let pages = confirm::HISTORY_PAGE * confirm::MAX_PAGES;
+    for _ in 0..pages {
+        port.say(7, "chatter");
+    }
+    assert!(matches!(
+        confirm::settle(&port, CHANNEL, 0, "same", false, &proof).await,
+        Verdict::Unresolved(_)
+    ));
+    assert_eq!(confirm::judge(&[5], false), Some(Verdict::Posted(5)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unclear_post_sharing_an_earlier_unsettled_payload_stays_ambiguous() {
+    let harness = Harness::new();
+    harness.gate.acquired();
+    let mut writer = harness.writer();
+    harness
+        .port
+        .replies
+        .lock()
+        .unwrap()
+        .extend([Reply::Unsent, Reply::CreatedUnseen]);
+    writer.deliver(&piece("m1", "ok")).await;
+    writer.deliver(&piece("m2", "ok")).await;
+    // No post of this bot yet proves the empty history readable.
+    assert!(matches!(
+        outcome(&mut writer, "m1"),
+        Some(PieceOutcome::Unresolved(_))
+    ));
+    assert_eq!(
+        outcome(&mut writer, "m2"),
+        Some(PieceOutcome::Ambiguous(vec![1000]))
+    );
+    assert_eq!(writer.store().ledger().anchor(), 100);
+}
+
+#[path = "tool_card_replay_tests.rs"]
+mod tool_card_replay;
+#[path = "tool_result_tests.rs"]
+mod tool_result_tests;
+#[path = "turn_summary_replay_tests.rs"]
+mod turn_summary_replay;

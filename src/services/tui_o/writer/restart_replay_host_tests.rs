@@ -3,6 +3,7 @@ use crate::services::tui_o::shadow::CaptureBatch;
 use crate::services::tui_o::store::ledger::LocalRetryMark;
 use crate::services::tui_o::writer::boot;
 use std::io::BufWriter;
+use std::time::Duration;
 
 const REPLAY_CHANNEL: u64 = 960_125_808;
 
@@ -139,4 +140,49 @@ async fn restart_replay_host_refilters_after_unmarked_open_history_settlement() 
         .collect();
     assert_eq!(refilters.len(), 1);
     assert_eq!(refilters[0].details.replay.posted, 2);
+}
+
+#[tokio::test]
+async fn restart_replay_cooperative_drain_observes_stop_before_a_fresh_backlog_finishes() {
+    let _selected = test_override::force_candidates(&[(REPLAY_CHANNEL, ClaudeTui)]);
+    let (harness, _, _) = fixture_records(128, None);
+    let ledger = harness
+        ._runtime
+        .path()
+        .join("o_store")
+        .join(REPLAY_CHANNEL.to_string())
+        .join("ledger.jsonl");
+    std::fs::write(&ledger, b"").unwrap();
+    harness.gate.acquired();
+    let (io, ready) = (TestIo::over(&harness), Arc::new(Readiness::default()));
+    let (send, receive) = tokio::sync::oneshot::channel();
+    let send = Mutex::new(Some(send));
+    *harness.port.on_post.lock().unwrap() = Some(Box::new(move || {
+        if let Some(send) = send.lock().unwrap().take() {
+            send.send(()).unwrap();
+        }
+    }));
+    let mut handles = managed(&harness, &io, &ready);
+    assert_eq!(handles.len(), 1);
+    let handle = handles.pop().unwrap();
+    let stopper = tokio::spawn(async move {
+        receive.await.unwrap();
+        handle.stop_and_join().await.unwrap();
+    });
+    tokio::time::timeout(Duration::from_secs(5), stopper)
+        .await
+        .unwrap()
+        .unwrap();
+    p5::set_test_root(None);
+    let posted = harness.port.posts();
+    assert!(!posted.is_empty());
+    assert!(
+        posted.len() < 129,
+        "drain never yielded to its stop: {}",
+        posted.len()
+    );
+    assert_eq!(
+        harness.channel().ledger().next_serial(),
+        posted.len() as u64
+    );
 }

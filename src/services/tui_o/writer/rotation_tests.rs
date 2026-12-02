@@ -70,3 +70,10 @@ fn codex_line(value: serde_json::Value) -> Vec<u8> {
     line.push(b'\n');
     line
 }
+
+#[path = "archive_boot_tests.rs"]
+mod archive_boot;
+#[path = "fork_mask_tests.rs"]
+mod fork_mask_tests;
+#[path = "recovery_tests.rs"]
+mod recovery_tests;

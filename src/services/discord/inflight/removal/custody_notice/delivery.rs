@@ -59,7 +59,13 @@ fn notice_action(notice: &Notice, wanted: bool, warning: &str, already_verified:
             Action::Keep
         };
     }
-    if notice.kind.is_some() || notice.input_executed || previous == WarningKind::Output {
+    if notice.kind.is_none() && notice.input_executed {
+        return match previous {
+            WarningKind::Input => Action::Cancel,
+            WarningKind::Output => Action::Unresolved,
+        };
+    }
+    if notice.kind.is_some() || previous == WarningKind::Output {
         Action::Cancel
     } else {
         Action::Unresolved
@@ -185,9 +191,13 @@ pub async fn fence_custody_notice(
 ) -> Result<DeliveryFenceOutcome, sqlx::Error> {
     let notice = if let Some(root) = runtime_store::runtime_root() {
         let (target, session) = (target.to_owned(), session.to_owned());
-        tokio::task::spawn_blocking(move || find_notice(&root, &target, &session))
-            .await
-            .map_err(|error| sqlx::Error::Protocol(error.to_string()))?
+        tokio::task::spawn_blocking(move || {
+            let mut notice = find_notice(&root, &target, &session)?;
+            super::input_evidence::drop_delivered_input(&mut notice, &root, &mut None);
+            Some(notice)
+        })
+        .await
+        .map_err(|error| sqlx::Error::Protocol(error.to_string()))?
     } else {
         None
     };

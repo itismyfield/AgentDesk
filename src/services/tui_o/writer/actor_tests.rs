@@ -66,3 +66,8 @@ async fn local_retry_survives_actor_restart_and_keeps_following_work_behind_it()
         .collect();
     assert_eq!(delivered, ["보존할 본문 ```code```", "following"]);
 }
+
+#[path = "drain_projection_tests.rs"]
+mod drain_projection;
+#[path = "recap_tests.rs"]
+mod recap;

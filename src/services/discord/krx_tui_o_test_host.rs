@@ -41,3 +41,17 @@ mod runner_tests;
 #[cfg(unix)]
 #[path = "../tui_o/writer/input_notice_transport_tests.rs"]
 pub(crate) mod input_notice_transport;
+
+#[cfg(all(test, unix))]
+#[path = "../tui_o/writer/input_notices/admission_tests.rs"]
+pub(crate) mod admission;
+#[cfg(test)]
+#[cfg(unix)]
+#[path = "../tui_o/writer/canary_policy_tests.rs"]
+mod canary_policy;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[path = "../tui_o/writer/deferred_fixture_test_support.rs"]
+pub mod host_deferred_support;
+#[cfg(all(test, unix))]
+#[path = "../tui_o/writer/actor/notice_work_tests.rs"]
+mod notice_work;

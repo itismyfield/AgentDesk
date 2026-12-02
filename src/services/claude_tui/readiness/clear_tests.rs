@@ -430,3 +430,104 @@ fn authenticated_pending_after_restart_needs_no_volatile_binding_and_sends_once(
         "{result:?}"
     );
 }
+
+#[test]
+fn a_restored_clear_cannot_use_a_transcript_end_without_the_clear_offset() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let r = ClearRig::new();
+    let native = uuid::Uuid::new_v4().to_string();
+    let path = r.path(&native);
+    r.pending(&native, r.channel, &path);
+    r.start(&native, "clear");
+    tui_prompt_dedupe::clear_tmux_runtime_binding(&r.rig.session);
+    super::forget_session(&r.rig.session);
+
+    let end = json!({"type":"system","subtype":"turn_duration","sessionId":native});
+    fs::write(&path, format!("{end}\n")).unwrap();
+    let source = Source::current(&r.rig.session, Some(&path)).unwrap();
+    assert_eq!(source.native, native);
+    assert!(ledger().entries.get(&source).unwrap().clear_start);
+    assert_eq!(evidence::read(&path).unwrap().end, End::Hard);
+    assert!(observe(&r.rig.session, Some(&path)).is_none());
+}
+
+/// A restored clear over an init-only or absent transcript keeps its offset for the turns after it.
+#[cfg(test)]
+fn restored_clear(init: bool) -> (ClearRig, PathBuf, impl Fn()) {
+    let r = ClearRig::new();
+    let native = uuid::Uuid::new_v4().to_string();
+    let path = r.path(&native);
+    r.pending(&native, r.channel, &path);
+    r.start(&native, "clear");
+    let at = path.clone();
+    let row = move |kind: &str, extra: Value| {
+        let mut value = json!({"type":kind,"sessionId":native,"timestamp":Utc::now()});
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&at)
+            .unwrap();
+        writeln!(file, "{value}").unwrap();
+    };
+    if init {
+        row("system", json!({"subtype":"init"}));
+    }
+    tui_prompt_dedupe::clear_tmux_runtime_binding(&r.rig.session);
+    super::forget_session(&r.rig.session);
+    assert!(
+        observe(&r.rig.session, Some(&path)).is_some(),
+        "restored open start"
+    );
+    let turn = move || {
+        row(
+            "user",
+            json!({"message":{"role":"user","content":"the next question"}}),
+        );
+        let reply = json!({"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"answer"}]});
+        row("assistant", json!({"message":reply}));
+        row("system", json!({"subtype":"turn_duration"}));
+    };
+    (r, path, turn)
+}
+
+#[test]
+fn a_restored_clear_admits_the_input_after_its_sent_turn_ends() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let (r, path, turn) = restored_clear(true);
+    reserve(observe(&r.rig.session, Some(&path)).unwrap())
+        .unwrap()
+        .sent();
+    turn();
+    // The relay binds the new transcript once its first input is written.
+    let binding = TuiRuntimeBinding {
+        runtime_kind: RuntimeHandoffKind::ClaudeTui,
+        output_path: path.display().to_string(),
+        relay_output_path: None,
+        input_fifo_path: None,
+        session_id: path.file_stem().and_then(|s| s.to_str()).map(Into::into),
+        last_offset: 0,
+        relay_last_offset: None,
+    };
+    tui_prompt_dedupe::register_tmux_runtime_binding(&r.rig.session, binding);
+    assert!(
+        observe(&r.rig.session, Some(&path)).is_some(),
+        "the sent turn ended"
+    );
+}
+
+#[test]
+fn a_restored_clear_admits_the_input_after_a_pane_typed_turn_ends() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    for init in [true, false] {
+        let (r, path, turn) = restored_clear(init);
+        turn();
+        assert!(
+            observe(&r.rig.session, Some(&path)).is_some(),
+            "init={init}"
+        );
+    }
+}

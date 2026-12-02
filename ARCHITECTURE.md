@@ -2093,6 +2093,7 @@ src/
 │   │   │   ├── removal/
 │   │   │   │   ├── custody_notice/
 │   │   │   │   │   ├── delivery.rs
+│   │   │   │   │   ├── input_evidence.rs
 │   │   │   │   │   └── retention.rs
 │   │   │   │   ├── boot_custody.rs
 │   │   │   │   ├── boot_custody_tests.rs
@@ -4881,6 +4882,7 @@ src/
 │   │   │   │   │   ├── native_barrier.rs
 │   │   │   │   │   ├── native_binding.rs
 │   │   │   │   │   ├── native_control.rs
+│   │   │   │   │   ├── native_delivery.rs
 │   │   │   │   │   ├── native_receipt.rs
 │   │   │   │   │   ├── native_support.rs
 │   │   │   │   │   ├── native_tests.rs
@@ -5076,9 +5078,13 @@ src/
 │   │   │   │   ├── fresh_resume.rs
 │   │   │   │   ├── idle.rs
 │   │   │   │   ├── native_input.rs
+│   │   │   │   ├── notice_activation_tests.rs
+│   │   │   │   ├── notice_owner_tests.rs
 │   │   │   │   ├── notice_settlement.rs
 │   │   │   │   ├── notice_work.rs
+│   │   │   │   ├── notice_work_tests.rs
 │   │   │   │   ├── publishing.rs
+│   │   │   │   ├── test_access.rs
 │   │   │   │   ├── transition.rs
 │   │   │   │   ├── transition_pending_tests.rs
 │   │   │   │   └── transition_snapshot.rs
@@ -5104,6 +5110,8 @@ src/
 │   │   │   │   ├── test_access.rs
 │   │   │   │   └── usage_footer.rs
 │   │   │   ├── host/
+│   │   │   │   ├── agy_host/
+│   │   │   │   │   └── tests.rs
 │   │   │   │   ├── activation_io.rs
 │   │   │   │   ├── agy_host.rs
 │   │   │   │   ├── child_retirement.rs
@@ -5120,13 +5128,15 @@ src/
 │   │   │   │   │   │   └── notice_absorption.rs
 │   │   │   │   │   ├── receipt.rs
 │   │   │   │   │   ├── terminal.rs
-│   │   │   │   │   └── test_support.rs
+│   │   │   │   │   ├── test_support.rs
+│   │   │   │   │   └── tests.rs
 │   │   │   │   ├── native.rs
 │   │   │   │   ├── queued.rs
 │   │   │   │   └── reactions.rs
 │   │   │   ├── input_notices/
 │   │   │   │   ├── absorption.rs
 │   │   │   │   ├── admission.rs
+│   │   │   │   ├── admission_tests.rs
 │   │   │   │   ├── evidence.rs
 │   │   │   │   ├── migration.rs
 │   │   │   │   └── retry.rs
@@ -5173,22 +5183,36 @@ src/
 │   │   │   ├── actor_tests.rs
 │   │   │   ├── adoption.rs
 │   │   │   ├── adoption_terminal_tests.rs
+│   │   │   ├── archive_boot_tests.rs
 │   │   │   ├── binding.rs
 │   │   │   ├── boot.rs
+│   │   │   ├── canary_policy_tests.rs
 │   │   │   ├── codex_adoption.rs
 │   │   │   ├── codex_end_proof_tests.rs
 │   │   │   ├── codex_snapshot.rs
 │   │   │   ├── confirm.rs
+│   │   │   ├── current_host_tests.rs
 │   │   │   ├── deferred.rs
+│   │   │   ├── deferred_fixture_test_support.rs
+│   │   │   ├── deferred_pg_tests.rs
+│   │   │   ├── deferred_tests.rs
 │   │   │   ├── deliver.rs
+│   │   │   ├── drain_projection_tests.rs
 │   │   │   ├── executed_resume_tests.rs
 │   │   │   ├── fork_lineage.rs
+│   │   │   ├── fork_mask_tests.rs
+│   │   │   ├── fresh_resume_tests.rs
+│   │   │   ├── herdr_resume_tests.rs
 │   │   │   ├── historical_hops.rs
 │   │   │   ├── host.rs
+│   │   │   ├── host_claude_takeover_tests.rs
+│   │   │   ├── host_codex_first_proof_tests.rs
+│   │   │   ├── host_codex_takeover_tests.rs
 │   │   │   ├── host_first_init_tests.rs
 │   │   │   ├── host_fixture_test_support.rs
 │   │   │   ├── host_io_tests.rs
 │   │   │   ├── host_managed_tests.rs
+│   │   │   ├── host_renumber_tests.rs
 │   │   │   ├── host_tests.rs
 │   │   │   ├── input_facts.rs
 │   │   │   ├── input_notice_transport_tests.rs
@@ -5202,34 +5226,53 @@ src/
 │   │   │   ├── past_bind.rs
 │   │   │   ├── pieces.rs
 │   │   │   ├── progress.rs
+│   │   │   ├── readers_host_tests.rs
+│   │   │   ├── recap_tests.rs
+│   │   │   ├── reclaim_tests.rs
+│   │   │   ├── recovery_tests.rs
 │   │   │   ├── renumbered.rs
 │   │   │   ├── replay.rs
 │   │   │   ├── replay_metadata_tests.rs
 │   │   │   ├── reply_anchor.rs
+│   │   │   ├── reply_anchor_tests.rs
+│   │   │   ├── reply_repost_tests.rs
 │   │   │   ├── repost_turn_tests.rs
 │   │   │   ├── restart_end.rs
+│   │   │   ├── restart_end_tests.rs
 │   │   │   ├── restart_notice.rs
 │   │   │   ├── restart_notice_actor_tests.rs
 │   │   │   ├── restart_replay_host_tests.rs
 │   │   │   ├── resume.rs
+│   │   │   ├── resume_tests.rs
 │   │   │   ├── retire_tests.rs
 │   │   │   ├── rotation.rs
 │   │   │   ├── rotation_tests.rs
 │   │   │   ├── round_trip.rs
+│   │   │   ├── s2a_actor_tests.rs
 │   │   │   ├── source_read_support.rs
+│   │   │   ├── stall_handoff_tests.rs
+│   │   │   ├── stall_tests.rs
 │   │   │   ├── suspension.rs
 │   │   │   ├── switch.rs
 │   │   │   ├── switch_tests.rs
 │   │   │   ├── test_support.rs
+│   │   │   ├── tool_card_codex_tests.rs
 │   │   │   ├── tool_card_provenance_tests.rs
+│   │   │   ├── tool_card_replay_tests.rs
 │   │   │   ├── tool_cards.rs
 │   │   │   ├── tool_images.rs
+│   │   │   ├── tool_result_tests.rs
 │   │   │   ├── tool_results.rs
+│   │   │   ├── transition_apply_tests.rs
 │   │   │   ├── transition_cleanup.rs
+│   │   │   ├── transition_host_tests.rs
 │   │   │   ├── transition_observe.rs
 │   │   │   ├── transition_port.rs
+│   │   │   ├── transition_route_tests.rs
 │   │   │   ├── transition_scope.rs
 │   │   │   ├── turn_summary.rs
+│   │   │   ├── turn_summary_codex_verified_tests.rs
+│   │   │   ├── turn_summary_replay_tests.rs
 │   │   │   ├── verified_delivery_tests.rs
 │   │   │   └── writer_tests.rs
 │   │   ├── alarm.rs
@@ -5693,6 +5736,7 @@ src/
 ├── krx_db_tests.rs
 ├── krx_services_tests.rs
 ├── krx_session_host_tests.rs
+├── krx_tui_o_tests.rs
 ├── krx_tui_o_unix_tests.rs
 ├── launch.rs
 ├── lib.rs
@@ -5773,6 +5817,7 @@ This table is generated from the current `src/` root and fails CI when a new top
 | `src/krx_db_tests.rs` | Test-only host that declares KRX db tests calling root-crate items, so they leave the KRX crate. |
 | `src/krx_services_tests.rs` | Test-only host that declares KRX services tests (cluster) calling root-crate items, so they leave the KRX crate. |
 | `src/krx_session_host_tests.rs` | Test-only host that declares KRX session_host tests calling root-crate items, so they leave the KRX crate. |
+| `src/krx_tui_o_tests.rs` | Test-only host that declares KRX tui_o tests calling root-crate items, so they leave the KRX crate. |
 | `src/krx_tui_o_unix_tests.rs` | Test-only host for KRX tui_o tests originally gated on `cfg(all(test, unix))` that call root-crate items. |
 | `src/launch.rs` | Starts the Tokio runtime and hands off to server boot. |
 | `src/lib.rs` | Library crate boundary that exposes the server/CLI modules for the slim binary entry point and tests. |

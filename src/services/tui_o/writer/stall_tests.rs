@@ -1,0 +1,152 @@
+//! A deferred channel whose Legacy stays behind, driven through the real host: O starts at the
+//! source's end after delivery stops progressing; marker and capture activity do not reset it.
+
+use super::test_override::ChannelsGuard;
+use super::*;
+use crate::services::tui_o::writer::adoption::LegacyEpoch;
+
+const MINUTE: Duration = Duration::from_secs(60);
+
+/// Legacy's relay with a cursor, frontier and redrive epoch the test moves.
+struct Behind {
+    path: PathBuf,
+    cursor: Mutex<LegacyCursor>,
+    frontier: Mutex<Option<u64>>,
+    reconnects: AtomicU64,
+    tail: AtomicBool,
+}
+
+impl Behind {
+    fn at(&self, offset: u64) {
+        let path = self.path.clone();
+        *self.cursor.lock().unwrap() = LegacyCursor::Bound { path, offset };
+    }
+}
+
+impl LegacyView for Behind {
+    fn started(&self) -> bool {
+        true
+    }
+
+    fn cursor(&self, _: &str) -> LegacyCursor {
+        self.cursor.lock().unwrap().clone()
+    }
+
+    fn frontier(&self, _: u64, _: &str, _: u64) -> Option<u64> {
+        *self.frontier.lock().unwrap()
+    }
+
+    fn tail_running(&self, _: &str) -> bool {
+        self.tail.load(Ordering::SeqCst)
+    }
+
+    fn epoch(&self, _: u64) -> LegacyEpoch {
+        let reconnects = self.reconnects.load(Ordering::SeqCst);
+        LegacyEpoch {
+            reconnects,
+            ..LegacyEpoch::default()
+        }
+    }
+}
+
+/// A selected channel whose transcript holds `body` and whose Legacy reads it from `cursor` with
+/// its delivered frontier at `frontier`; the gateway reports `custody`.
+struct Stalled {
+    harness: Harness,
+    path: PathBuf,
+    io: Arc<TestIo>,
+    legacy: Arc<Behind>,
+    ready: Arc<Readiness>,
+    _selected: ChannelsGuard,
+}
+
+impl Stalled {
+    fn new(body: &[u8], cursor: u64, frontier: Option<u64>, custody: Custody) -> Self {
+        let (harness, path) = fresh(startup);
+        append(&path, body);
+        harness.gate.acquired();
+        let selected = test_override::force_candidates(&[(CHANNEL, ClaudeTui)]);
+        let io = TestIo::over(&harness);
+        let legacy = Arc::new(Behind {
+            path: path.clone(),
+            cursor: Mutex::new(LegacyCursor::Unbound),
+            frontier: Mutex::new(frontier),
+            reconnects: AtomicU64::default(),
+            tail: AtomicBool::default(),
+        });
+        legacy.at(cursor);
+        *io.legacy.lock().unwrap() = Some(Arc::clone(&legacy) as Arc<dyn LegacyView>);
+        *io.custody.lock().unwrap() = Ok(custody);
+        let ready = Arc::new(Readiness::default());
+        Self {
+            harness,
+            path,
+            io,
+            legacy,
+            ready,
+            _selected: selected,
+        }
+    }
+
+    /// A closed turn Legacy never delivered, behind an inflight row; Legacy read all of it.
+    fn dead_tail() -> Self {
+        let body = [row("m0", "undelivered"), closed()].concat();
+        Self::new(&body, body.len() as u64, Some(0), Custody::Row)
+    }
+
+    fn start(&self) -> Vec<tokio::task::JoinHandle<()>> {
+        start_host(&self.harness, &self.io, &self.ready)
+    }
+
+    fn len(&self) -> u64 {
+        std::fs::metadata(&self.path).unwrap().len()
+    }
+
+    fn alarms(&self) -> Vec<(u64, WriterAlarm)> {
+        self.io.alarms.0.lock().unwrap().clone()
+    }
+
+    fn assert_waiting(&self, why: &str) {
+        assert_eq!(adoption(CHANNEL), Adoption::Deferred, "{why}");
+        assert!(!self.harness.store.has_channel_dir(CHANNEL), "{why}");
+        assert_eq!(self.alarms(), [], "{why}");
+    }
+
+    /// Committed at the source's end with `abandoned` reported once, and the next unit posted once.
+    async fn assert_adopted_at_end(&self, abandoned: Option<u64>) {
+        assert_eq!(
+            adoption(CHANNEL),
+            Adoption::Committed,
+            "{:?}",
+            self.alarms()
+        );
+        let init = self.harness.store.read_init(CHANNEL).unwrap().unwrap();
+        let starts: Vec<_> = init.sources.iter().map(|s| s.delivery_start).collect();
+        assert_eq!(starts, [self.len()], "O starts at the source's end");
+        let source = init.sources[0].source_id.clone();
+        let to = self.len();
+        let reported = abandoned.map(|from| WriterAlarm::Abandoned { source, from, to });
+        let reported: Vec<_> = reported.into_iter().map(|alarm| (CHANNEL, alarm)).collect();
+        assert_eq!(self.alarms(), reported);
+        append(&self.path, &row("m9", "next"));
+        polls(3).await;
+        assert_eq!(self.harness.port.posts(), ["next"]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_inflight_row_alone_does_not_keep_legacy_busy_but_an_active_custody_does() {
+    let open = Open::new();
+    let _tasks = open.start().await;
+    *open.io.custody.lock().unwrap() = Ok(Custody::Active);
+    open.close();
+    retried().await;
+    retried().await;
+    open.assert_waiting("a pending start or terminal custody");
+    *open.io.custody.lock().unwrap() = Ok(Custody::Row);
+    retried().await;
+    open.assert_adopted().await;
+}
+
+#[path = "stall_handoff_tests.rs"]
+mod handoff;
