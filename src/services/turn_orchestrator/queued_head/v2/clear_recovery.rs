@@ -64,6 +64,7 @@ struct ClearPlan {
 
 impl ClearPlan {
     fn apply(&self, state: &mut ChannelMailboxState, owner: &mut Owner) {
+        // The parked owner cannot receive a replacement grant before this plan completes.
         owner.revoke_front();
         owner.held = None;
         owner.unacknowledged.clear();
@@ -124,7 +125,12 @@ fn plan(
         .map(|source| MessageId::new(source.message_id))
         .collect();
     let marker = clear_disk::capture_marker(&owner.path.with_extension("dispatch"), channel)
-        .map_err(|error| ("marker_read", error))?;
+        .map_err(|error| ("marker_read", error))?
+        .filter(|(_, item)| {
+            std::iter::once(item.message_id)
+                .chain(item.source_message_ids.iter().copied())
+                .any(|id| !keep.contains(&MessageId::new(id)))
+        });
     if let Some((_, item)) = &marker {
         discarded.extend(
             std::iter::once(item.message_id)

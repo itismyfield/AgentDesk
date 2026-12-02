@@ -320,17 +320,18 @@ impl Owner {
 
 impl RetainedInput {
     /// An enqueued notice ends ownership for retry-required known/opaque unsent, disposition-free
-    /// unconfirmed, and every cleared input; other inputs remain owed.
+    /// unconfirmed, or cleared disposition-free unconfirmed evidence; other inputs remain owed.
     pub(crate) fn owed_to_owner(&self) -> bool {
         !(self.notice.enqueued
-            && (self.notice.kind == CLEARED_NOTICE
-                || matches!(
-                    (&self.disposition, self.notice.kind.as_str()),
-                    (
-                        Some(RetainedDisposition::KnownNotSent | RetainedDisposition::OpaqueUnsent),
-                        "retained_retry_required"
-                    ) | (None, "unconfirmed")
-                )))
+            && (matches!(
+                (&self.disposition, self.notice.kind.as_str()),
+                (
+                    Some(RetainedDisposition::KnownNotSent | RetainedDisposition::OpaqueUnsent),
+                    "retained_retry_required"
+                ) | (None, "unconfirmed")
+            ) || (self.disposition.is_none()
+                && self.notice.kind == CLEARED_NOTICE
+                && matches!(self.reason, RetainedReason::Unconfirmed))))
     }
 
     /// Whether this unowed retention closes an attempt bind: one of its attempt naming the input or

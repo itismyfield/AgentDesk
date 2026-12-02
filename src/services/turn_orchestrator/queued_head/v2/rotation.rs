@@ -154,7 +154,8 @@ impl Owner {
     ) -> Result<Receipt, HandoffError> {
         let digest = sha256(handoff.body.as_bytes());
         let intent = self
-            .snapshot
+            .confirmed_view()
+            .map_err(|_| HandoffError::Unavailable)?
             .rotation
             .as_ref()
             .ok_or(HandoffError::Conflict)?;

@@ -196,19 +196,29 @@ impl Owner {
         Self::adopt_observed(&file, observed, namespace)
     }
 
-    pub(super) fn adopt_existing_v2(path: PathBuf, namespace: String) -> Result<Self, String> {
-        let file = file::lock(&path, true)?;
-        let observation = file.read()?;
-        if !matches!(
-            observation
-                .bytes()
-                .map(super::compat::inspect)
-                .transpose()?,
-            Some(super::compat::SnapshotRead::ReadOnlyV2(_))
-        ) {
+    pub(in crate::services::turn_orchestrator) fn adopt_existing_v2(
+        path: PathBuf,
+        namespace: String,
+    ) -> Result<Self, String> {
+        let file = file::lock(&path, false)?;
+        let observed = file.read()?;
+        let Some(super::compat::SnapshotRead::ReadOnlyV2(snapshot)) =
+            observed.bytes().map(super::compat::inspect).transpose()?
+        else {
             return Err("queue snapshot is not V2".into());
-        }
-        Self::adopt_observed(&file, observation, namespace)
+        };
+        Self::adopt_observed_v2(&file, observed, *snapshot, &namespace)
+    }
+
+    pub(in crate::services::turn_orchestrator) fn adopt_observed_v2(
+        file: &file::QueueFile<'_>,
+        observed: file::Observation,
+        snapshot: SnapshotV2,
+        namespace: &str,
+    ) -> Result<Self, String> {
+        file.confirm(&observed)?;
+        let snapshot = sources::restore_snapshot(snapshot, namespace)?;
+        Self::from_confirmed_snapshot(file, observed, snapshot)
     }
 
     pub(in crate::services::turn_orchestrator) fn adopt_observed(
@@ -217,9 +227,7 @@ impl Owner {
         namespace: String,
     ) -> Result<Self, String> {
         file.confirm(&observed)?;
-        let file_identity = observed.identity();
-        let bytes = observed.into_bytes();
-        let snapshot = match bytes.as_deref() {
+        let snapshot = match observed.bytes() {
             Some(raw) => sources::restore(raw, &namespace)?,
             None => SnapshotV2 {
                 version: 2,
@@ -246,10 +254,19 @@ impl Owner {
                 rotation: None,
             },
         };
+        Self::from_confirmed_snapshot(file, observed, snapshot)
+    }
+
+    fn from_confirmed_snapshot(
+        file: &file::QueueFile<'_>,
+        observed: file::Observation,
+        snapshot: SnapshotV2,
+    ) -> Result<Self, String> {
+        let file_identity = observed.identity();
         let mut owner = Self {
             snapshot,
             path: file.path().to_path_buf(),
-            bytes,
+            bytes: observed.into_bytes(),
             file_identity,
             pending: None,
             fault: Fault::None,

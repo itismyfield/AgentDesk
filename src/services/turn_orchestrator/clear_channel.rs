@@ -227,7 +227,7 @@ pub(super) fn clear_channel_state(
                 if !admitted(state) {
                     return Ok(failed("native_input", "native control refused"));
                 }
-                match Owner::adopt_observed(&file, observed, namespace) {
+                match Owner::adopt_observed_v2(&file, observed, *snapshot, &namespace) {
                     Ok(owner) => state.queued_head.v2 = Some(owner),
                     Err(error) => {
                         return Ok(release_v2(
@@ -325,12 +325,7 @@ fn clear_installed(
             "snapshot changed outside owner" => {
                 let (path, namespace) = queued_head::v2_queue(persistence, channel)
                     .map_err(|error| ("queue_publish", error))?;
-                let file = file::lock(&path, false).map_err(|error| ("queue_publish", error))?;
-                let observed = file.read().map_err(|error| ("queue_publish", error))?;
-                if observed.bytes().is_none() {
-                    return Err(("queue_publish", "stale V2 queue disappeared".into()));
-                }
-                let owner = Owner::adopt_observed(&file, observed, namespace)
+                let owner = Owner::adopt_existing_v2(path, namespace)
                     .map_err(|error| ("queue_publish", error))?;
                 state.queued_head.v2 = Some(owner);
             }

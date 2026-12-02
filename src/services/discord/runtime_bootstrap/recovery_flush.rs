@@ -1,5 +1,19 @@
 use super::*;
 
+pub(in crate::services::discord) async fn restore_gateway_queues(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+) -> Vec<(ChannelId, MessageId, MessageId)> {
+    // Recover restart-gap inputs early while channels with unfinished clears wait for their owner.
+    let deferred_catch_up =
+        crate::services::turn_orchestrator::clear_replay_channels(provider, &shared.token_hash);
+    boot_catch_up(http, shared, provider).await;
+    gc_stale_fixed_working_sessions(shared).await;
+    super::queued_recovery::restore_and_resume_catch_up(http, shared, provider, deferred_catch_up)
+        .await
+}
+
 /// Restore inflight turns FIRST, then flush restart reports (leader-only).
 /// Recovery skips channels that have a pending restart report, so the report
 /// must still be on disk when recovery runs. After recovery completes, the
@@ -37,24 +51,9 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
             let ts = chrono::Local::now().format("%H:%M:%S");
             tracing::info!("  [{ts}] ✓ Utility bot reconcile — skipped recovery");
         } else {
-            // #429: Recover restart-gap messages first so new user input gets queued
-            // within seconds of bot ready instead of waiting behind slower
-            // Discord API-heavy inflight/thread-map recovery passes.
-            let deferred_catch_up = crate::services::turn_orchestrator::clear_replay_channels(
-                &provider_for_restore,
-                &shared_for_tmux2.token_hash,
-            );
-            boot_catch_up(&http_for_tmux, &shared_for_tmux2, &provider_for_restore).await;
-
-            gc_stale_fixed_working_sessions(&shared_for_tmux2).await;
-
-            let stale_cards_to_delete = super::queued_recovery::restore_and_resume_catch_up(
-                &http_for_tmux,
-                &shared_for_tmux2,
-                &provider_for_restore,
-                deferred_catch_up,
-            )
-            .await;
+            let stale_cards_to_delete =
+                restore_gateway_queues(&http_for_tmux, &shared_for_tmux2, &provider_for_restore)
+                    .await;
 
             // #226: Collect channels that recovery already handled (spawned + ended watchers).
             // restore_tmux_watchers must skip these to prevent duplicate watcher creation.

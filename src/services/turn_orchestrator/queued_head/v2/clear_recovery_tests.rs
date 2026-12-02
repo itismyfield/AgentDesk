@@ -10,7 +10,7 @@ pub(super) fn durable_watch(path: &Path, fail: &[Step]) -> Watch {
     )
 }
 
-fn publish_marker(channel: ChannelId, id: u64) {
+pub(super) fn publish_marker(channel: ChannelId, id: u64) {
     let ctx = ctx();
     crate::services::turn_orchestrator::save_channel_pending_dispatch_marker(
         &ctx.provider,
@@ -273,6 +273,16 @@ fn clear_marker_unlink_sync_failure_keeps_marker_untrusted_on_enoent_retry() {
         assert_eq!(failures(&watch, Step::ParentSync), 3);
         assert!(!fence.trusts_marker(&namespace));
         drop(watch);
+
+        let ack_watch = durable_watch(&path, &[Step::ParentSync]);
+        assert!(!handle.enqueue(intervention(300), ctx()).await.enqueued);
+        assert_eq!(failures(&ack_watch, Step::ParentSync), 1);
+        assert!(fence.trusts_marker(&namespace));
+        assert!(!handle.enqueue(intervention(300), ctx()).await.enqueued);
+        assert_eq!(failures(&ack_watch, Step::ParentSync), 2);
+        assert_eq!(ack_watch.count(Step::CreateTemp), 1);
+        drop(ack_watch);
+
         assert!(handle.enqueue(intervention(300), ctx()).await.enqueued);
         assert!(fence.trusts_marker(&namespace));
     });
@@ -353,9 +363,16 @@ fn restart_storage(channel: ChannelId) -> (PathBuf, PathBuf, PathBuf) {
 }
 
 async fn clear_process_stage(channel: ChannelId, stage: &str) {
+    use crate::services::turn_orchestrator::clear_replay_blocked;
+
     let (path, checkpoint, scan) = restart_storage(channel);
     let (_, namespace) = actor::v2_queue(&ctx(), channel).unwrap();
     if stage == "recover" {
+        assert!(clear_replay_blocked(
+            &ctx().provider,
+            &ctx().token_hash,
+            channel
+        ));
         let prior: crate::services::turn_orchestrator::queued_head::v2_types::previous_v2::SnapshotV2 =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).expect("previous V2 reader can inspect");
         assert_eq!(prior.version, 2);
@@ -369,6 +386,11 @@ async fn clear_process_stage(channel: ChannelId, stage: &str) {
     let handle = ChannelMailboxRegistry::default().handle(channel);
     handle.v2_ensure(path.clone(), namespace).await.unwrap();
     if stage == "recover" {
+        assert!(!clear_replay_blocked(
+            &ctx().provider,
+            &ctx().token_hash,
+            channel
+        ));
         assert!(ids(&v2(&handle).await).is_empty());
         assert!(!path.with_extension("dispatch").exists());
         assert_eq!(

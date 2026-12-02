@@ -172,6 +172,12 @@ pub fn v2_held_sources(
     else {
         return Ok(V2HeldSources::default());
     };
+    Ok(v2_held_sources_in(&snapshot))
+}
+
+pub fn v2_held_sources_in(
+    snapshot: &super::super::queued_head::v2_types::SnapshotV2,
+) -> V2HeldSources {
     let ids = |item: &super::PendingQueueItem| match item.source_message_ids.as_slice() {
         [] => vec![item.message_id],
         ids => ids.to_vec(),
@@ -204,7 +210,7 @@ pub fn v2_held_sources(
     // An id still owed stays owed even when an earlier delivery of it settled.
     delivered.extend(settled);
     delivered.retain(|id| !owed.contains(id));
-    Ok(V2HeldSources { owed, delivered })
+    V2HeldSources { owed, delivered }
 }
 
 pub fn queue_holds_source(
@@ -213,17 +219,22 @@ pub fn queue_holds_source(
     channel: ChannelId,
     message: MessageId,
 ) -> Result<bool, String> {
-    let Some(snapshot) = confirmed_queue(provider, token_hash, channel)? else {
-        return Ok(false);
-    };
+    let snapshot = confirmed_queue(provider, token_hash, channel)?;
     Ok(match snapshot {
-        SnapshotRead::Legacy(items, _) => items.iter().any(|item| {
+        Some(SnapshotRead::Legacy(items, _)) => items.iter().any(|item| {
             item.message_id == message.get() || item.source_message_ids.contains(&message.get())
         }),
-        SnapshotRead::ReadOnlyV2(v2) => {
-            v2.holds_input() || v2.unfinished_handoff.is_some() || !v2.source_bindings.is_empty()
-        }
+        Some(SnapshotRead::ReadOnlyV2(v2)) => v2_source_held(&v2),
+        None => false,
     })
+}
+
+pub(in crate::services::turn_orchestrator) fn v2_source_held(
+    snapshot: &super::super::queued_head::v2_types::SnapshotV2,
+) -> bool {
+    snapshot.holds_input()
+        || snapshot.unfinished_handoff.is_some()
+        || !snapshot.source_bindings.is_empty()
 }
 
 fn confirmed_queue(

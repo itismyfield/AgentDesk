@@ -255,7 +255,7 @@ fn v2_told_retained_evidence_survives_readoption_and_late_settle() {
         );
         checked += 1;
     }
-    assert_eq!(checked, 10);
+    assert_eq!(checked, 8);
 }
 
 #[test]
