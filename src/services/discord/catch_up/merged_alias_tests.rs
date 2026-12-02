@@ -3,11 +3,6 @@
 
 use super::absorbed_active_tests::absorb_and_claim;
 use super::*;
-use crate::services::discord::catch_up::settled_ledger_consult;
-use crate::services::discord::recovery_known_ids::{
-    RecoveryKnownIdArm, recovery_known_arms_and_ids,
-};
-use crate::services::provider::CancelToken;
 
 fn history(channel_id: ChannelId, ids: [MessageId; 3]) -> Vec<serenity::Message> {
     let [checkpoint, h, p] = ids;
@@ -111,87 +106,4 @@ async fn t_s1_a_delivered_episode_settles_what_it_absorbed() {
 #[tokio::test(flavor = "current_thread")]
 async fn t_s1_a_restart_without_the_ledger_recovers_h_and_p() {
     assert_restart_after_delivered_episode(ChannelId::new(4_603_560), false, false).await;
-}
-
-/// P's delivered episode n1 row, appended before or after the alias, cannot
-/// certify the undelivered episode n2 that absorbed H, so H is recovered.
-async fn assert_other_episode_row_does_not_settle(
-    channel_id: ChannelId,
-    delayed: bool,
-    with_dispatch_evidence: bool,
-) {
-    let fx = Fixture::new().await;
-    // Isolate delivery-ledger evidence; missing dispatch proof must still rescan.
-    let _failure = (!with_dispatch_evidence).then(|| {
-        crate::services::discord::inject_disposition::dispatched::fail_writes_for_tests(
-            &fx.provider,
-            channel_id,
-        )
-    });
-    let (checkpoint, h, p) = (id(1, 600), id(2, 150), id(3, 120));
-    fx.seed_checkpoint(channel_id, checkpoint);
-    let token = Arc::new(CancelToken::new());
-    let first = token.turn_nonce().expect("live nonce").to_owned();
-    let owner = serenity::UserId::new(HUMAN_ID);
-    assert!(discord::mailbox_try_start_turn(&fx.shared, channel_id, token, owner, p).await);
-    if !delayed {
-        append_episode(&fx, channel_id, p, &first);
-    }
-    discord::mailbox_finish_turn(&fx.shared, &fx.provider, channel_id).await;
-    let second = absorb_and_claim(&fx.shared, &fx.provider, channel_id, &[h], p).await;
-    assert_ne!(first, second);
-    if delayed {
-        append_episode(&fx, channel_id, p, &first);
-    }
-    discord::mailbox_finish_turn(&fx.shared, &fx.provider, channel_id).await;
-
-    let api = StrictApi::new(&fx.shared)
-        .with_history(channel_id, history(channel_id, [checkpoint, h, p]));
-    fx.sweep(&api).await;
-
-    if with_dispatch_evidence {
-        assert_eq!(accepted(&api), Vec::<u64>::new());
-    } else {
-        assert!(accepted(&api).contains(&h.get()), "{:?}", api.enqueue_log());
-    }
-    assert!(
-        !completed_turn_ledger::settled_user_msg_ids(&fx.provider, channel_id.get())
-            .contains(&h.get())
-    );
-}
-
-/// The alias lives on the claim channel's ledger and a split delivery on
-/// another's, so H is duplicated, never settled.
-async fn t_s7_a_split_channel_delivery_duplicates_but_never_settles_case(
-    with_dispatch_evidence: bool,
-) {
-    let fx = Fixture::new().await;
-    let (channel_id, delivery) = (ChannelId::new(4_603_555), ChannelId::new(4_603_556));
-    let _failure = (!with_dispatch_evidence).then(|| {
-        crate::services::discord::inject_disposition::dispatched::fail_writes_for_tests(
-            &fx.provider,
-            channel_id,
-        )
-    });
-    let (checkpoint, h, p) = (id(1, 600), id(2, 150), id(3, 120));
-    fx.seed_checkpoint(channel_id, checkpoint);
-    let nonce = absorb_and_claim(&fx.shared, &fx.provider, channel_id, &[h], p).await;
-    append_episode(&fx, delivery, p, &nonce);
-    discord::mailbox_finish_turn(&fx.shared, &fx.provider, channel_id).await;
-
-    let api = StrictApi::new(&fx.shared)
-        .with_history(channel_id, history(channel_id, [checkpoint, h, p]));
-    fx.sweep(&api).await;
-
-    if with_dispatch_evidence {
-        assert_eq!(accepted(&api), Vec::<u64>::new());
-    } else {
-        assert!(accepted(&api).contains(&h.get()), "{:?}", api.enqueue_log());
-    }
-    let ledger = completed_turn_ledger::read_ledger(&fx.provider, delivery.get());
-    let settled = ledger.expect("delivery ledger").settled_ids();
-    assert!(
-        !settled.contains(&h.get()),
-        "the delivery channel never settles H"
-    );
 }

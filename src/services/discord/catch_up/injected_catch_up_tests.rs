@@ -1,12 +1,9 @@
 //! Neither catch-up phase replays a message an injection already put into a pane, from the
 //! process table or the provider file; a channel that never injected scans as before.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use super::*;
 use crate::services::discord;
-use crate::services::discord::inject_disposition::{self, InjectionOutcome, test_support};
-use crate::services::turn_orchestrator::{InjectionSettlement, ReserveOutcome};
+use crate::services::discord::inject_disposition::{self, InjectionOutcome};
 
 async fn authorize(shared: &discord::SharedData) {
     let mut settings = shared.settings.write().await;
@@ -162,21 +159,6 @@ async fn phase2_passes_an_injected_message_unless_the_queue_also_holds_it() {
     );
 }
 
-const VIRGIN_CHILD: &str = "ADK_INJECTED_VIRGIN_SCAN_CHILD";
-
-struct CaptureWriter(Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for CaptureWriter {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 /// One unanswered human message after the checkpoint, swept through the tenure gate.
 pub(in crate::services::discord) async fn history_sweep_for_tests(
     root: &std::path::Path,
@@ -230,37 +212,4 @@ async fn provisional_tenure_defers_catch_up_until_the_preferred_node_is_offline_
     pool.close().await;
     fixture.drop().await;
     assert_eq!((held, after), (Vec::new(), vec![message]));
-}
-
-async fn drain_retry(
-    shared: &Arc<discord::SharedData>,
-    provider: &ProviderKind,
-) -> (bool, bool, bool) {
-    let channel_id = ChannelId::new(8_518_021);
-    let (_log, _rest) = discord::shared_state::test_rest::recording_mock(1, channel_id.get()).await;
-    let retry = crate::services::discord::catch_up::CatchUpRetryState::new_at(
-        message_id_with_age(1, Duration::from_secs(60)).get(),
-        std::time::Instant::now(),
-    );
-    shared.catch_up_retry_pending.insert(channel_id, retry);
-    let took =
-        discord::maybe_schedule_catch_up_retry_after_queue_drain(shared, provider, channel_id, 0);
-    (
-        took,
-        shared.catch_up_retry_pending.contains_key(&channel_id),
-        shared.catch_up_scan_in_progress.contains_key(&channel_id),
-    )
-}
-
-struct SweepAt {
-    wall: chrono::DateTime<chrono::Utc>,
-    instant: std::time::Instant,
-    samples: AtomicUsize,
-}
-
-impl crate::services::discord::catch_up::clock::CatchUpClock for SweepAt {
-    fn sample(&self) -> (chrono::DateTime<chrono::Utc>, std::time::Instant) {
-        self.samples.fetch_add(1, Ordering::Relaxed);
-        (self.wall, self.instant)
-    }
 }

@@ -1,17 +1,6 @@
 use super::*;
-use crate::db::relay_dead_letter::{self as dlq, RelayDeadLetterRecord};
-use crate::services::discord::outbound::{completed_turn_ledger, delivery_record};
-
-fn record(channel: u64, message: u64) -> RelayDeadLetterRecord {
-    RelayDeadLetterRecord {
-        kind: dlq::KIND_CATCH_UP_TOO_OLD.into(),
-        channel_id: channel.to_string(),
-        author_id: Some(HUMAN_ID.to_string()),
-        message_id: Some(message.to_string()),
-        content: "unanswered input".into(),
-        reason: "age_secs=400 > max_age_secs=300".into(),
-    }
-}
+use crate::db::relay_dead_letter::{self as dlq};
+use crate::services::discord::outbound::completed_turn_ledger;
 
 pub(in crate::services::discord) async fn assert_aged_delivery_settled(
     root: &std::path::Path,

@@ -90,14 +90,14 @@ use classification::{classify_catch_up_message, is_restart_gap_notice};
 use clock::SystemClock;
 use deps::CatchUpDeps;
 use handled_command::{TextCommandEvidence, defer_unrecognized_command};
+#[cfg(test)]
+use phase2::catch_up_enqueue_accepted;
 use phase2::{
     Phase2EnqueueCommit, Phase2Frontier, Phase2PreGate, Phase2RecoveryStats,
     advance_phase2_checkpoint, catch_up_last_item_dedup_is_checkpoint_safe,
     catch_up_remaining_queue_capacity, classify_phase2_enqueue_commit,
     log_catch_up_enqueue_not_accepted, log_catch_up_phase2_age_out, phase2_pre_gate,
 };
-#[cfg(test)]
-use phase2::{catch_up_enqueue_accepted, phase2_retry_after_checkpoint};
 #[cfg(test)]
 use retry_state::arm_catch_up_retry_state;
 use retry_state::{
@@ -112,11 +112,6 @@ use settled_frontier::{RetainedBarrier, SettledFrontier};
 #[cfg(test)]
 fn new_retry_state(checkpoint: u64) -> CatchUpRetryState {
     CatchUpRetryState::new_at(checkpoint, Instant::now())
-}
-
-#[cfg(test)]
-fn arm_catch_up_retry_pending(shared: &SharedData, channel_id: ChannelId, retry_after: u64) -> u64 {
-    arm_catch_up_retry_state(shared, channel_id, new_retry_state(retry_after)).checkpoint
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -600,24 +595,18 @@ mod catch_up_recovery_tests {
     };
     use super::retry_state::merge_catch_up_retry_checkpoint;
     use super::{
-        CATCH_UP_RECENT_MAX_PAGES, CATCH_UP_RETRY_DEFERRED_REARM_LIMIT,
-        CATCH_UP_RETRY_FETCH_FAILURE_LIMIT, CATCH_UP_SCAN_PACE_DEFAULT_MS, CatchUpClassification,
+        CATCH_UP_RECENT_MAX_PAGES, CATCH_UP_RETRY_DEFERRED_REARM_LIMIT, CatchUpClassification,
         CatchUpDeps, CatchUpDiscordApi, CatchUpFetchMode, CatchUpMessageView,
-        CatchUpRetryScanDecision, CatchUpRetryState, ChannelId, MessageId, Phase2EnqueueCommit,
-        ProviderKind, RecentPageDecision, RuntimeChannelBindingStatus, SystemClock,
-        advance_phase2_checkpoint, arm_catch_up_retry_pending, catch_up_enqueue_accepted,
-        catch_up_fetch_mode_for_scan, catch_up_intervention_created_at,
-        catch_up_last_item_dedup_is_checkpoint_safe, catch_up_message_age_reference_time,
-        catch_up_remaining_queue_capacity, classify_catch_up_message,
-        classify_phase2_enqueue_commit, collect_catch_up_retry_pending_channels,
-        consume_catch_up_retry_state_for_scan, insert_configured_catch_up_candidate,
-        is_restart_gap_notice, parse_catch_up_scan_pace, phase2_retry_after_checkpoint,
-        prune_stale_checkpoint_files, rearm_catch_up_retry_after_defer,
-        rearm_catch_up_retry_after_fetch_failure, recent_page_decision, run_catch_up_sweep,
-        should_pace_before_scan, take_catch_up_retry_checkpoint_after_queue_drain,
+        CatchUpRetryScanDecision, CatchUpRetryState, ChannelId, MessageId, ProviderKind,
+        RecentPageDecision, RuntimeChannelBindingStatus, SystemClock, advance_phase2_checkpoint,
+        catch_up_enqueue_accepted, catch_up_fetch_mode_for_scan, classify_catch_up_message,
+        collect_catch_up_retry_pending_channels, consume_catch_up_retry_state_for_scan,
+        insert_configured_catch_up_candidate, is_restart_gap_notice, prune_stale_checkpoint_files,
+        rearm_catch_up_retry_after_defer, recent_page_decision, run_catch_up_sweep,
+        take_catch_up_retry_checkpoint_after_queue_drain,
     };
     use crate::services::turn_orchestrator::{
-        EnqueueRefusalReason, Intervention, InterventionMode, MAX_INTERVENTIONS_PER_CHANNEL,
+        Intervention, InterventionMode, MAX_INTERVENTIONS_PER_CHANNEL,
     };
     use poise::serenity_prelude as serenity;
     use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1365,5 +1354,4 @@ mod catch_up_recovery_tests {
         assert_eq!(advance_phase2_checkpoint(Some(100), 99), Some(100));
         assert_eq!(advance_phase2_checkpoint(Some(100), 101), Some(101));
     }
-
 }

@@ -15,13 +15,11 @@ use poise::serenity_prelude as serenity;
 use super::api::{CatchUpFetchCursor, CatchUpFetchRequest};
 #[path = "i7441_tests.rs"]
 pub(in crate::services::discord) mod i7441_tests;
-use super::settled_frontier::SettledFrontier;
 use super::{
-    CATCH_UP_RETRY_DEFERRED_REARM_LIMIT, CatchUpClassification, CatchUpClassificationDecision,
-    CatchUpDeps, CatchUpDiscordApi, CatchUpMessageView, ChannelId, MessageId, ProviderKind,
-    RuntimeChannelBindingStatus, catch_up_intervention_text, catch_up_source_generation,
-    classify_catch_up_message, classify_catch_up_message_with_utility_resolution,
-    collect_catch_up_retry_pending_channels, run_catch_up_sweep, too_old_is_actionable,
+    CatchUpClassification, CatchUpClassificationDecision, CatchUpDeps, CatchUpDiscordApi,
+    CatchUpMessageView, ChannelId, MessageId, ProviderKind, RuntimeChannelBindingStatus,
+    catch_up_intervention_text, catch_up_source_generation, classify_catch_up_message,
+    classify_catch_up_message_with_utility_resolution, run_catch_up_sweep, too_old_is_actionable,
 };
 use crate::services::discord::health::UtilityBotUserIdResolution;
 use crate::services::turn_orchestrator::{
@@ -293,13 +291,6 @@ fn provider_background_subtext_never_recovers_or_becomes_actionable_too_old() {
     }
 }
 
-/// A lone skipped message with no membership arm, as the sweep records it.
-fn settled_alone(message_id: u64, outcome: CatchUpClassification) -> Option<u64> {
-    let mut frontier = SettledFrontier::default();
-    frontier.record_skipped(message_id, outcome, None);
-    frontier.newest()
-}
-
 type ScopedRuntimeRoot = crate::config::TestRuntimeRootGuard;
 
 pub(super) fn scoped_runtime_root() -> ScopedRuntimeRoot {
@@ -418,16 +409,6 @@ impl TestCatchUpApi {
             UtilityBotUserIdResolution::Unconfigured,
             UtilityBotUserIdResolution::Resolved,
         );
-        self
-    }
-
-    fn with_utility_bot_resolutions(
-        mut self,
-        announce_resolution: UtilityBotUserIdResolution,
-        notify_resolution: UtilityBotUserIdResolution,
-    ) -> Self {
-        self.announce_resolution = announce_resolution;
-        self.notify_resolution = notify_resolution;
         self
     }
 
@@ -1027,58 +1008,6 @@ async fn phase1_owner_gate_sweep(
     }
 }
 
-async fn phase2_owner_gate_sweep(
-    channel_id: ChannelId,
-    grant: OwnerlessGrant,
-    owner: Option<u64>,
-) -> OwnerGateSweep {
-    let root = scoped_runtime_root();
-    let shared = super::super::make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let bot_id = message_id_with_age(1, Duration::from_secs(300));
-    let human_message_id = message_id_with_age(2, Duration::from_secs(30));
-    // Phase 1 takes fetch call 0 (the empty list) and phase 2 takes call 1.
-    write_checkpoint(root.path(), &provider, channel_id, bot_id.get());
-    grant_human(&shared, grant, owner).await;
-
-    let api = TestCatchUpApi::new(Vec::new());
-    let api = api
-        .with_utility_bot_ids(Some(ANNOUNCE_BOT_ID), Some(NOTIFY_BOT_ID))
-        .with_phase2_messages(vec![
-            discord_message(
-                channel_id,
-                human_message_id,
-                HUMAN_ID,
-                false,
-                "owner 미설정 구성의 phase 2 요청",
-            ),
-            discord_message(
-                channel_id,
-                bot_id,
-                CURRENT_BOT_ID,
-                true,
-                "previous bot response",
-            ),
-        ]);
-    run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
-    assert!(
-        api.fetch_calls.load(Ordering::Relaxed) >= 2,
-        "phase 2 must have run its own fetch"
-    );
-
-    let mailbox = super::super::mailbox_snapshot(&shared, channel_id).await;
-    OwnerGateSweep {
-        human_message_id,
-        queued: mailbox
-            .intervention_queue
-            .iter()
-            .map(|intervention| intervention.message_id)
-            .collect(),
-        last_message_id: shared.last_message_ids.get(&channel_id).map(|id| *id),
-        retry_pending: shared.catch_up_retry_pending.contains_key(&channel_id),
-    }
-}
-
 async fn assert_phase1_owner_gate(grant: OwnerlessGrant, channel_id: u64) {
     let refused = phase1_owner_gate_sweep(ChannelId::new(channel_id), grant, None).await;
     assert!(
@@ -1103,23 +1032,6 @@ async fn assert_phase1_owner_gate(grant: OwnerlessGrant, channel_id: u64) {
         control.queued,
         vec![control.human_message_id],
         "{grant:?} with only the owner added must recover the same message in phase 1"
-    );
-}
-
-async fn assert_phase2_owner_gate(grant: OwnerlessGrant, channel_id: u64) {
-    let refused = phase2_owner_gate_sweep(ChannelId::new(channel_id), grant, None).await;
-    assert!(
-        refused.queued.is_empty(),
-        "{grant:?} without an owner must not become phase-2 recovery work, got {:?}",
-        refused.queued
-    );
-
-    let control =
-        phase2_owner_gate_sweep(ChannelId::new(channel_id + 1), grant, Some(OWNER_ID)).await;
-    assert_eq!(
-        control.queued,
-        vec![control.human_message_id],
-        "{grant:?} with only the owner added must recover the same message in phase 2"
     );
 }
 

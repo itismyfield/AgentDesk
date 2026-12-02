@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::discord::catch_up::scan_progress::{self as progress, Origin};
+use crate::services::discord::catch_up::scan_progress::{self as progress};
 
 #[tokio::test(flavor = "current_thread")]
 async fn phase1_open_retry_pages_past_terminal_noise_to_new_inputs() {

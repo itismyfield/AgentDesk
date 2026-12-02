@@ -20,8 +20,6 @@ mod scanner_progress_tests;
 
 #[derive(Clone, Copy)]
 enum Hook {
-    /// Another producer queues the id between the scan snapshot and the enqueue.
-    PreQueue,
     Defer,
     /// #6035: the given primary's merged head absorbs the id and claims its
     /// turn between the scan snapshot and the enqueue.
@@ -32,12 +30,7 @@ enum Hook {
         primary: MessageId,
         delivered: bool,
     },
-    /// The channel's actor is purged first, so a fresh actor runs
-    /// the undelivered `AbsorbAndEnd`.
-    PurgeAbsorbAndEnd(MessageId),
     AbsorbAndDeliverEpisode(MessageId),
-    /// The id's own text-intake turn is claimed between the scan snapshot and the enqueue.
-    StartTurn,
 }
 
 #[derive(Debug)]
@@ -45,8 +38,6 @@ struct FetchRecord {
     channel_id: ChannelId,
     request: CatchUpFetchRequest,
     returned: Vec<u64>,
-    /// Published retry cursors at the moment this fetch ran.
-    pending: HashMap<ChannelId, u64>,
 }
 
 type EnqueueRecord = (u64, bool, Option<EnqueueRefusalReason>);
@@ -158,14 +149,10 @@ impl CatchUpDiscordApi for StrictApi {
                 .collect(),
             None => visible.into_iter().take(limit).collect(),
         };
-        let pending = (self.shared.catch_up_retry_pending.iter())
-            .map(|entry| (*entry.key(), entry.value().checkpoint))
-            .collect();
         fetches.push(FetchRecord {
             channel_id,
             request,
             returned: page.iter().map(|message| message.id.get()).collect(),
-            pending,
         });
         Ok(page)
     }
@@ -201,10 +188,6 @@ impl CatchUpDiscordApi for StrictApi {
                 persistence_error: None,
                 owner_pending: false,
             },
-            Some(Hook::PreQueue) => {
-                queue(shared, provider, channel_id, message_id).await;
-                enqueue(intervention).await
-            }
             Some(Hook::AbsorbInto(primary)) => {
                 let absorbed = [message_id];
                 absorbed_active_tests::absorb_and_claim(
@@ -234,21 +217,6 @@ impl CatchUpDiscordApi for StrictApi {
                     Some(&nonce),
                 );
                 discord::mailbox_finish_turn(shared, provider, channel_id).await;
-                enqueue(intervention).await
-            }
-            Some(Hook::PurgeAbsorbAndEnd(primary)) => {
-                claim_cas_tests::purge(shared, channel_id).await;
-                let end = claim_cas_tests::absorb_and_end;
-                end(shared, provider, channel_id, message_id, primary, false).await;
-                enqueue(intervention).await
-            }
-            Some(Hook::StartTurn) => {
-                let token = Arc::new(crate::services::provider::CancelToken::new());
-                let owner = serenity::UserId::new(HUMAN_ID);
-                // The Discord text-intake claim: it waits behind anything already queued.
-                let start = discord::queue_io::mailbox_try_start_turn_behind_queue;
-                let started = start(shared, channel_id, token, owner, message_id, None);
-                assert!(started.await, "{message_id} claims its turn");
                 enqueue(intervention).await
             }
             None => enqueue(intervention).await,
@@ -443,146 +411,36 @@ async fn t2_later_terminal_and_accepted_messages_do_not_leap_m() {
     );
 }
 
-#[derive(Clone, Copy, Debug)]
-enum Resolution {
-    /// Teardown/recovery clear: an unintended loss, so M is recovered again.
-    LeftQueueUnprocessed,
-    BecameActiveTurn,
-    /// M is the newest primary of a merged head that also carries older H. H is
-    /// held while M's turn runs, then settled by M's delivered episode.
-    MergedHeadClaimed,
-    /// `/clear`: the user discarded M, so neither sweep may run it again.
-    IntentionallyCleared,
-    /// `/clear` while M sits in an orphaned dequeue→claim reservation.
-    OrphanedReservationCleared,
-}
-
-/// T9: once M's membership resolves, the next sweep either re-recovers M or
-/// settles it, runs nothing already run or cleared, and leaves no barrier.
-async fn t9_case(channel_id: ChannelId, resolution: Resolution) {
-    let fx = Fixture::new().await;
-    let (checkpoint, h, m) = (id(1, 600), id(2, 150), id(3, 120));
-    fx.seed_checkpoint(channel_id, checkpoint);
-    let mut history = vec![own_reply(channel_id, checkpoint)];
-    if let Resolution::MergedHeadClaimed = resolution {
-        let mut head = queued_intervention(m, 0);
-        head.source_message_ids = vec![h, m];
-        let queued =
-            discord::mailbox_enqueue_intervention(&fx.shared, &fx.provider, channel_id, head);
-        assert!(super::super::catch_up_enqueue_accepted(&queued.await));
-        history.push(human(channel_id, h));
-    } else {
-        fx.queue(channel_id, m).await;
-    }
-    history.push(human(channel_id, m));
-    let first = StrictApi::new(&fx.shared).with_history(channel_id, history.clone());
-    fx.sweep(&first).await;
-    let held = fx.pending(channel_id).expect("barrier kept a retry");
-    assert_eq!(held.checkpoint, checkpoint.get(), "{resolution:?}");
-
-    let token = Arc::new(crate::services::provider::CancelToken::new());
-    let turn_nonce = token.turn_nonce().map(str::to_owned);
-    let owner = serenity::UserId::new(HUMAN_ID);
-    match resolution {
-        Resolution::LeftQueueUnprocessed => {
-            discord::mailbox_clear_channel(&fx.shared, &fx.provider, channel_id).await;
-        }
-        Resolution::IntentionallyCleared => {
-            let discard = super::super::retry_state::clear_channel_discarding_catch_up_backlog;
-            discard(&fx.shared, &fx.provider, channel_id).await;
-            assert_eq!(fx.pending(channel_id), None, "/clear drops the retry");
-        }
-        Resolution::OrphanedReservationCleared => {
-            let taken =
-                discord::mailbox_take_next_soft_intervention(&fx.shared, &fx.provider, channel_id);
-            drop(taken.await.into_intervention().expect("head taken"));
-            let orphaned =
-                crate::services::turn_orchestrator::PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER;
-            let mailbox = fx.shared.mailbox(channel_id);
-            mailbox
-                .age_inbound_waits_for_test(orphaned + Duration::from_secs(60))
-                .await;
-            let snapshot = discord::mailbox_snapshot(&fx.shared, channel_id).await;
-            assert_eq!(
-                snapshot.pending_user_dispatch,
-                Some(m),
-                "M is only reserved"
-            );
-            assert!(
-                !discord::recovery_known_arms_and_ids(&snapshot)
-                    .1
-                    .contains(&m.get())
-            );
-            let discard = super::super::retry_state::clear_channel_discarding_catch_up_backlog;
-            discard(&fx.shared, &fx.provider, channel_id).await;
-        }
-        Resolution::BecameActiveTurn => {
-            let started =
-                discord::mailbox_try_start_turn(&fx.shared, channel_id, token, owner, m).await;
-            assert!(started, "{resolution:?}");
-        }
-        Resolution::MergedHeadClaimed => {
-            let taken =
-                discord::mailbox_take_next_soft_intervention(&fx.shared, &fx.provider, channel_id);
-            let (_head, _, _lease) = taken.await.into_intervention().expect("head taken");
-            let started =
-                discord::mailbox_try_start_turn(&fx.shared, channel_id, token, owner, m).await;
-            assert!(started, "{resolution:?}");
-        }
-    }
-    let mut second = StrictApi::new(&fx.shared).with_history(channel_id, history.clone());
-    if let Resolution::IntentionallyCleared | Resolution::OrphanedReservationCleared = resolution {
-        fx.sweep(&second).await;
-        assert_phase1_read(&second, after(m), &[]);
-    } else {
-        fx.retry_sweep(&second, channel_id).await;
-        if let Resolution::MergedHeadClaimed = resolution {
-            // The absorbing turn is not evidence: H is neither offered nor leapt.
-            assert_eq!(accepted(&second), Vec::<u64>::new(), "{resolution:?}");
-            let held = (Some(checkpoint.get()), Some(checkpoint.get()));
-            assert_eq!(fx.surfaces(channel_id), held, "{resolution:?}");
-            let retry = fx.pending(channel_id).expect("H keeps the barrier retry");
-            assert_eq!(retry.checkpoint, checkpoint.get(), "{resolution:?}");
-            // M's episode is delivered, so its durable alias settles H.
-            let (provider, nonce) = (&fx.provider, turn_nonce.as_deref());
-            completed_turn_ledger::append_completed_episode(
-                provider,
-                channel_id.get(),
-                m.get(),
-                nonce,
-            );
-            discord::mailbox_finish_turn(&fx.shared, &fx.provider, channel_id).await;
-            second = StrictApi::new(&fx.shared).with_history(channel_id, history);
-            fx.retry_sweep(&second, channel_id).await;
-        }
-        assert_phase1_read(&second, after(checkpoint), &[m]);
-    }
-    let rerun = accepted(&second);
-    let expected_rerun = match resolution {
-        Resolution::LeftQueueUnprocessed => vec![m.get()],
-        Resolution::MergedHeadClaimed
-        | Resolution::BecameActiveTurn
-        | Resolution::IntentionallyCleared
-        | Resolution::OrphanedReservationCleared => Vec::new(),
-    };
-    assert_eq!(rerun, expected_rerun, "{resolution:?}");
-    let expected = (Some(m.get()), Some(m.get()));
-    assert_eq!(fx.surfaces(channel_id), expected, "{resolution:?}");
-    assert_eq!(
-        fx.pending(channel_id),
-        None,
-        "{resolution:?}: no residual barrier"
-    );
-}
-
 fn accepted(api: &StrictApi) -> Vec<u64> {
     let log = api.enqueue_log().into_iter();
     log.filter(|(_, ok, _)| *ok).map(|(id, ..)| id).collect()
 }
 
+/// T9: `/clear` discards queued M, so the next sweep neither recovers M nor
+/// keeps the barrier retry.
 #[tokio::test(flavor = "current_thread")]
 async fn t9_m_discarded_by_clear_is_not_recovered() {
-    t9_case(ChannelId::new(4_603_522), Resolution::IntentionallyCleared).await;
+    let channel_id = ChannelId::new(4_603_522);
+    let fx = Fixture::new().await;
+    let (checkpoint, m) = (id(1, 600), id(3, 120));
+    fx.seed_checkpoint(channel_id, checkpoint);
+    fx.queue(channel_id, m).await;
+    let history = vec![own_reply(channel_id, checkpoint), human(channel_id, m)];
+    let first = StrictApi::new(&fx.shared).with_history(channel_id, history.clone());
+    fx.sweep(&first).await;
+    let held = fx.pending(channel_id).expect("barrier kept a retry");
+    assert_eq!(held.checkpoint, checkpoint.get());
+
+    let discard = super::super::retry_state::clear_channel_discarding_catch_up_backlog;
+    discard(&fx.shared, &fx.provider, channel_id).await;
+    assert_eq!(fx.pending(channel_id), None, "/clear drops the retry");
+
+    let second = StrictApi::new(&fx.shared).with_history(channel_id, history);
+    fx.sweep(&second).await;
+    assert_phase1_read(&second, after(m), &[]);
+    assert_eq!(accepted(&second), Vec::<u64>::new());
+    assert_eq!(fx.surfaces(channel_id), (Some(m.get()), Some(m.get())));
+    assert_eq!(fx.pending(channel_id), None, "no residual barrier");
 }
 
 /// A `/clear` whose writes fail twice still discarded queued M with the released
@@ -690,9 +548,6 @@ pub(super) mod exhausted_recovery_tests {
     use super::super::super::clock::CatchUpClock;
     use super::super::too_old_drop_pg_tests::{StoredDeadLetter, stored_dead_letters};
     use super::*;
-    use crate::services::turn_orchestrator::{
-        QueuePersistenceContext, test_support::load_channel_pending_queue_checked,
-    };
 
     struct RecoveryClock(Mutex<(chrono::DateTime<chrono::Utc>, Instant)>);
 
@@ -888,13 +743,6 @@ pub(super) mod exhausted_recovery_tests {
         RecordingApi::new(strict)
     }
 
-    fn sources(items: &[Intervention]) -> Vec<MessageId> {
-        items
-            .iter()
-            .flat_map(|item| item.source_message_ids.iter().copied())
-            .collect()
-    }
-
     async fn periodic_sweep(
         api: &RecordingApi,
         shared: &Arc<SharedData>,
@@ -904,187 +752,6 @@ pub(super) mod exhausted_recovery_tests {
         let pending = super::super::super::collect_catch_up_retry_pending_channels(shared);
         let deps = CatchUpDeps::new(api, shared, provider).with_clock(clock);
         run_catch_up_sweep(deps.with_pending_retry_channels(&pending)).await;
-    }
-
-    async fn assert_exhausted_recovery(phase2: bool) {
-        let fx = Fixture::new().await;
-        let clock = RecoveryClock::new();
-        let channel_id = ChannelId::new(6_813_200 + u64::from(phase2));
-        let (a, b) = (clock.message_id(1, 600), clock.message_id(2, 30));
-        fx.seed_checkpoint(channel_id, a);
-        let queue_file = discord::runtime_store::discord_pending_queue_root()
-            .expect("queue root")
-            .join(fx.provider.as_str())
-            .join(&fx.shared.token_hash)
-            .join(format!("{}.json", channel_id.get()));
-        std::fs::create_dir_all(&queue_file).expect("directory blocks the durable queue file");
-        let logs = LogWriter::capture();
-        let mut messages = vec![b];
-        let mut origin = None;
-        for attempt in 1..=9 {
-            if attempt > 1 {
-                clock.advance(60);
-            }
-            if attempt == 8 {
-                messages.push(clock.message_id(3, 90));
-            } else if attempt == 9 {
-                messages.push(clock.message_id(4, 60));
-            }
-            let scan = api(&fx.shared, channel_id, a, &messages, phase2, true);
-            periodic_sweep(&scan, &fx.shared, &fx.provider, &clock).await;
-            assert_eq!(
-                *scan.outcomes.lock().unwrap(),
-                [(b.get(), false, true)],
-                "attempt {attempt} must actually fail B's durable enqueue"
-            );
-            assert_eq!(fx.surfaces(channel_id), (Some(a.get()), Some(a.get())));
-            assert!(
-                discord::mailbox_snapshot(&fx.shared, channel_id)
-                    .await
-                    .intervention_queue
-                    .is_empty()
-            );
-            if attempt <= 8 {
-                let pending = fx.pending(channel_id).expect("bounded retry remains armed");
-                assert_eq!(pending.deferred_rearms, attempt);
-                assert_eq!(pending.checkpoint, a.get());
-                assert_eq!(pending.fetch_failures, 0);
-                assert_eq!(pending.armed_at, *origin.get_or_insert(pending.armed_at));
-            }
-        }
-        clock.advance(60);
-        let before_repair = api(&fx.shared, channel_id, a, &messages, phase2, true);
-        periodic_sweep(&before_repair, &fx.shared, &fx.provider, &clock).await;
-        assert_eq!(fx.surfaces(channel_id), (Some(a.get()), Some(a.get())));
-        assert!(
-            before_repair.dead_letters.lock().unwrap().is_empty(),
-            "held B never ages into DLQ"
-        );
-        assert_eq!(
-            *before_repair.outcomes.lock().unwrap(),
-            [(b.get(), false, true)]
-        );
-        let hold = fx
-            .pending(channel_id)
-            .expect("exhausted B stays held until repaired");
-        assert!(
-            hold.deferred_rearms > 8,
-            "hold carries no fresh retry budget"
-        );
-        assert_eq!(hold.armed_at, origin.unwrap());
-        assert_eq!(hold.checkpoint, a.get());
-        assert_hold_excluded(&fx, channel_id);
-        let checkpoint_file = checkpoint_path(fx.root.path(), &fx.provider, channel_id);
-        let times = std::fs::FileTimes::new()
-            .set_modified(std::time::SystemTime::now() - Duration::from_secs(11 * 60));
-        // Windows needs a writable handle to change file times.
-        std::fs::File::options()
-            .write(true)
-            .open(&checkpoint_file)
-            .unwrap()
-            .set_times(times)
-            .unwrap();
-        clock.advance(60);
-        let pruned = api(&fx.shared, channel_id, a, &messages, phase2, true);
-        periodic_sweep(&pruned, &fx.shared, &fx.provider, &clock).await;
-        assert_eq!(fx.surfaces(channel_id), (Some(a.get()), None));
-        assert_eq!(*pruned.outcomes.lock().unwrap(), [(b.get(), false, true)]);
-        assert!(pruned.dead_letters.lock().unwrap().is_empty());
-        assert!(fx.pending(channel_id).unwrap().deferred_rearms > 8);
-        assert!(
-            queue_file.is_dir(),
-            "failed writes preserve the broken path"
-        );
-        std::fs::remove_dir(&queue_file).expect("repair the enqueue persistence failure");
-        let barrier = Arc::new(tokio::sync::Barrier::new(2));
-        let mut first = api(&fx.shared, channel_id, a, &messages, phase2, false);
-        let mut second = api(&fx.shared, channel_id, a, &messages, phase2, false);
-        first.entry_barrier = Some(Arc::clone(&barrier));
-        second.entry_barrier = Some(barrier);
-        let rescan = periodic_sweep;
-        clock.advance(60);
-        tokio::join!(
-            rescan(&first, &fx.shared, &fx.provider, &clock),
-            rescan(&second, &fx.shared, &fx.provider, &clock)
-        );
-        let mut reread_b = false;
-        for scan in [&first, &second] {
-            if scan
-                .strict
-                .fetch_log()
-                .first()
-                .is_some_and(|(_, request, _)| *request == after(a))
-            {
-                assert_phase1_read(&scan.strict, after(a), &messages);
-                reread_b = true;
-            }
-        }
-        assert!(
-            reread_b,
-            "a real recovery fetch sees B behind the held cursor"
-        );
-        assert_eq!(first.accepted(b) + second.accepted(b), 1);
-        assert!(
-            fx.pending(channel_id).is_none(),
-            "a completed held scan releases its hold"
-        );
-        let snapshot = discord::mailbox_snapshot(&fx.shared, channel_id).await;
-        assert_eq!(sources(&snapshot.intervention_queue), messages);
-        let read_disk = || {
-            load_channel_pending_queue_checked(&fx.provider, &fx.shared.token_hash, channel_id)
-                .expect("durable queue reader succeeds")
-                .0
-        };
-        assert_eq!(sources(&read_disk()), messages);
-        assert_eq!(
-            sources(&read_disk()).iter().filter(|id| **id == b).count(),
-            1
-        );
-        let extra = api(&fx.shared, channel_id, a, &messages, phase2, false);
-        rescan(&extra, &fx.shared, &fx.provider, &clock).await;
-        assert_eq!(extra.accepted(b), 0);
-        assert_eq!(sources(&read_disk()), messages);
-
-        // A fresh actor restores the durable sources, with no retry state and a plain old cursor.
-        write_checkpoint(fx.root.path(), &fx.provider, channel_id, a.get());
-        let restarted = discord::make_shared_data_for_tests();
-        {
-            let mut settings = restarted.settings.write().await;
-            settings.owner_user_id = Some(OWNER_ID);
-            settings.allow_all_users = true;
-        }
-        assert!(restarted.catch_up_retry_pending.is_empty());
-        let persistence = QueuePersistenceContext::new(&fx.provider, &restarted.token_hash, None);
-        let hydrated = restarted
-            .mailbox(channel_id)
-            .hydrate_pending_queue_from_disk(persistence)
-            .await;
-        assert!(hydrated.persistence_error.is_none());
-        let restored = discord::mailbox_snapshot(&restarted, channel_id).await;
-        assert_eq!(sources(&restored.intervention_queue), messages);
-        let restart_scan = api(&restarted, channel_id, a, &messages, phase2, false);
-        rescan(&restart_scan, &restarted, &fx.provider, &clock).await;
-        assert_phase1_read(&restart_scan.strict, after(a), &messages);
-        assert_eq!(restart_scan.accepted(b), 0);
-        assert_eq!(sources(&read_disk()), messages);
-
-        let logs = logs.finish();
-        assert_eq!(
-            logs.lines()
-                .filter(|line| line.contains("giving up after 8 re-arm(s)"))
-                .count(),
-            1,
-            "repeated Deferred holds emit no new exhaustion warning"
-        );
-        let exhausted = logs
-            .lines()
-            .find(|line| line.contains("giving up after 8 re-arm(s)"))
-            .expect("the actual exhausted path emits its WARN");
-        assert!(exhausted.contains("repair the cause"), "{exhausted}");
-        assert!(exhausted.contains("next periodic sweep"), "{exhausted}");
-        assert!(exhausted.contains("in-process"), "{exhausted}");
-        assert!(exhausted.contains("restart"), "{exhausted}");
-        assert!(exhausted.contains("TooOld DLQ"), "{exhausted}");
     }
 
     fn assert_hold_excluded(fx: &Fixture, channel_id: ChannelId) {
@@ -1342,443 +1009,6 @@ pub(super) mod exhausted_recovery_tests {
         db.drop().await;
     }
 
-    pub(in super::super) async fn assert_exhausted_recovery_sender_authorization_pg(phase2: bool) {
-        let (fx, db, pool) = recovery_pg_fixture("exhausted hold sender authorization").await;
-        let clock = RecoveryClock::new();
-        let channel_id = ChannelId::new(6_813_260 + u64::from(phase2));
-        let (a, b) = (clock.message_id(1, 600), clock.message_id(2, 30));
-        exhaust_actual_failures(&fx, &clock, channel_id, a, &[b], phase2).await;
-        {
-            let mut settings = fx.shared.settings.write().await;
-            settings.allow_all_users = false;
-            settings.allowed_user_ids.clear();
-        }
-        assert!(
-            !crate::services::discord::discord_io::author_authorized(&fx.shared, HUMAN_ID).await,
-            "B's sender loses authorization after the nine real persistence failures"
-        );
-        clock.advance(24 * 60 * 60 - 480);
-        for offset in 0..=1 {
-            clock.advance(offset);
-            let scan = api(&fx.shared, channel_id, a, &[b], phase2, true);
-            periodic_sweep(&scan, &fx.shared, &fx.provider, &clock).await;
-            if offset == 0 {
-                assert!(
-                    scan.strict
-                        .fetch_log()
-                        .iter()
-                        .any(|(_, _, ids)| ids.contains(&b.get())),
-                    "the actual TTL sweep reads unauthorized B"
-                );
-            }
-            assert!(scan.outcomes.lock().unwrap().is_empty());
-            assert!(scan.dead_letters.lock().unwrap().is_empty());
-            assert_eq!(dead_letter_count(&pool, b).await, 0);
-            assert_eq!(scan.accepted(b), 0);
-            assert!(
-                discord::mailbox_snapshot(&fx.shared, channel_id)
-                    .await
-                    .intervention_queue
-                    .is_empty()
-            );
-        }
-        pool.close().await;
-        db.drop().await;
-    }
-
-    fn unresolved_dispatch_api(
-        shared: &Arc<SharedData>,
-        channel_id: ChannelId,
-        a: MessageId,
-        b: MessageId,
-        phase2: bool,
-    ) -> RecordingApi {
-        let mut strict = StrictApi::new(shared);
-        if phase2 {
-            strict = strict.with_history(channel_id, vec![own_reply(channel_id, a)]);
-        }
-        strict = strict.arriving_at(
-            usize::from(phase2),
-            discord_message(
-                channel_id,
-                b,
-                INFO_BOT_ID,
-                true,
-                "DISPATCH:6813-unresolved-announce",
-            ),
-        );
-        let mut api = RecordingApi::new(strict);
-        api.utility_ids = Some((
-            UtilityBotUserIdResolution::Unavailable,
-            UtilityBotUserIdResolution::Unconfigured,
-        ));
-        api
-    }
-
-    pub(in super::super) async fn assert_exhausted_recovery_unresolved_dispatch_ttl_pg(
-        phase2: bool,
-    ) {
-        let (fx, db, pool) =
-            recovery_pg_fixture("exhausted unresolved announce DISPATCH TTL").await;
-        let clock = RecoveryClock::new();
-        let channel_id = ChannelId::new(6_813_300 + u64::from(phase2));
-        let (a, b) = (clock.message_id(1, 600), clock.message_id(2, 30));
-        fx.seed_checkpoint(channel_id, a);
-        {
-            let mut settings = fx.shared.settings.write().await;
-            assert!(!settings.allowed_bot_ids.contains(&INFO_BOT_ID));
-            settings.allow_all_users = false;
-            settings.allowed_user_ids.clear();
-        }
-        let mut origin = None;
-        for attempt in 1..=9 {
-            if attempt > 1 {
-                clock.advance(60);
-            }
-            let scan = unresolved_dispatch_api(&fx.shared, channel_id, a, b, phase2);
-            periodic_sweep(&scan, &fx.shared, &fx.provider, &clock).await;
-            assert!(
-                scan.strict
-                    .fetch_log()
-                    .iter()
-                    .any(|(_, _, ids)| ids.contains(&b.get()))
-            );
-            assert!(
-                scan.outcomes.lock().unwrap().is_empty(),
-                "identity uncertainty defers before enqueue"
-            );
-            assert!(scan.dead_letters.lock().unwrap().is_empty());
-            assert_eq!(fx.surfaces(channel_id), (Some(a.get()), Some(a.get())));
-            let pending = fx
-                .pending(channel_id)
-                .expect("ambiguous DISPATCH stays retryable");
-            assert_eq!(pending.deferred_rearms, attempt);
-            assert_eq!(pending.armed_at, *origin.get_or_insert(pending.armed_at));
-        }
-        assert_hold_excluded(&fx, channel_id);
-        assert_eq!(dead_letter_count(&pool, b).await, 0);
-        clock.advance(24 * 60 * 60 - 480 - 1);
-        let before = unresolved_dispatch_api(&fx.shared, channel_id, a, b, phase2);
-        periodic_sweep(&before, &fx.shared, &fx.provider, &clock).await;
-        assert!(
-            before
-                .strict
-                .fetch_log()
-                .iter()
-                .any(|(_, _, ids)| ids.contains(&b.get()))
-        );
-        assert!(before.outcomes.lock().unwrap().is_empty());
-        assert_hold_excluded(&fx, channel_id);
-        assert!(before.dead_letters.lock().unwrap().is_empty());
-        assert_eq!(fx.pending(channel_id).unwrap().armed_at, origin.unwrap());
-        assert_eq!(fx.surfaces(channel_id), (Some(a.get()), Some(a.get())));
-        clock.advance(1);
-        let expired = unresolved_dispatch_api(&fx.shared, channel_id, a, b, phase2);
-        periodic_sweep(&expired, &fx.shared, &fx.provider, &clock).await;
-        assert!(
-            expired
-                .strict
-                .fetch_log()
-                .iter()
-                .any(|(_, _, ids)| ids.contains(&b.get()))
-        );
-        assert_eq!(expired.dead_letters.lock().unwrap().len(), 1);
-        assert_eq!(dead_letter_count(&pool, b).await, 1);
-        let row = stored_dead_letter(&pool, b).await;
-        assert_eq!(
-            row,
-            (
-                crate::db::relay_dead_letter::KIND_CATCH_UP_TOO_OLD.to_owned(),
-                channel_id.to_string(),
-                Some(INFO_BOT_ID.to_string()),
-                Some(b.to_string()),
-                "DISPATCH:6813-unresolved-announce".to_owned(),
-                "exhausted catch-up hold expired at 24h TTL".to_owned(),
-            )
-        );
-        assert!(expired.outcomes.lock().unwrap().is_empty());
-        assert_eq!(fx.surfaces(channel_id), (Some(b.get()), Some(b.get())));
-        assert!(fx.pending(channel_id).is_none());
-        clock.advance(1);
-        let after = unresolved_dispatch_api(&fx.shared, channel_id, a, b, phase2);
-        periodic_sweep(&after, &fx.shared, &fx.provider, &clock).await;
-        assert!(after.dead_letters.lock().unwrap().is_empty());
-        assert_eq!(after.accepted(b), 0);
-        assert_eq!(dead_letter_count(&pool, b).await, 1);
-        pool.close().await;
-        db.drop().await;
-    }
-
-    pub(in super::super) async fn assert_exhausted_recovery_fresh_dispatch_ttl_pg(phase2: bool) {
-        let (fx, db, pool) =
-            recovery_pg_fixture("exhausted hold does not authorize fresh DISPATCH").await;
-        let clock = RecoveryClock::new();
-        let channel_id = ChannelId::new(6_813_320 + u64::from(phase2));
-        let (a, b) = (clock.message_id(1, 600), clock.message_id(2, 30));
-        fx.seed_checkpoint(channel_id, a);
-        {
-            let mut settings = fx.shared.settings.write().await;
-            assert!(!settings.allowed_bot_ids.contains(&INFO_BOT_ID));
-            settings.allow_all_users = false;
-            settings.allowed_user_ids.clear();
-        }
-        for attempt in 1..=9 {
-            if attempt > 1 {
-                clock.advance(60);
-            }
-            let scan = unresolved_dispatch_api(&fx.shared, channel_id, a, b, phase2);
-            periodic_sweep(&scan, &fx.shared, &fx.provider, &clock).await;
-            assert!(scan.outcomes.lock().unwrap().is_empty());
-            assert_eq!(fx.pending(channel_id).unwrap().deferred_rearms, attempt);
-        }
-        let hold = fx.pending(channel_id).unwrap();
-        clock.advance(24 * 60 * 60 - 480);
-        let c = clock.message_id(3, 30);
-        // The next page exposes only fresh C, so the expired arm must not authorize it.
-        let fresh = unresolved_dispatch_api(&fx.shared, channel_id, a, c, phase2);
-        periodic_sweep(&fresh, &fx.shared, &fx.provider, &clock).await;
-        assert!(
-            fresh
-                .strict
-                .fetch_log()
-                .iter()
-                .any(|(_, _, ids)| ids.contains(&c.get()))
-        );
-        assert!(
-            fresh.outcomes.lock().unwrap().is_empty(),
-            "fresh unresolved C never reaches enqueue"
-        );
-        assert!(fresh.dead_letters.lock().unwrap().is_empty());
-        assert_eq!(dead_letter_count(&pool, c).await, 0);
-        assert_eq!(dead_letter_count(&pool, b).await, 0);
-        assert_eq!(fx.pending(channel_id), Some(hold));
-        assert_eq!(fx.surfaces(channel_id), (Some(a.get()), Some(a.get())));
-        assert!(
-            discord::mailbox_snapshot(&fx.shared, channel_id)
-                .await
-                .intervention_queue
-                .is_empty()
-        );
-        pool.close().await;
-        db.drop().await;
-    }
-
-    async fn assert_drained_retry_handoff(phase2: bool) {
-        let fx = Fixture::new().await;
-        let clock = RecoveryClock::new();
-        let channel_id = ChannelId::new(6_813_280 + u64::from(phase2));
-        let (a, b) = (clock.message_id(1, 600), clock.message_id(2, 30));
-        let path = fail_actual_queue_writes(&fx, &clock, channel_id, a, &[b], phase2, 8).await;
-        let armed = fx.pending(channel_id).unwrap();
-        let drained = take_catch_up_retry_checkpoint_after_queue_drain(&fx.shared, channel_id, 0)
-            .expect("the real drain consumes the bounded eighth arm");
-        assert_eq!(drained, armed);
-        assert_eq!(drained.deferred_rearms, 8);
-        assert!(fx.pending(channel_id).is_none());
-        assert_eq!(
-            fx.shared
-                .catch_up_scan_in_progress
-                .get(&channel_id)
-                .map(|entry| *entry),
-            Some((false, Some(drained))),
-            "drain atomically reserves the original arm"
-        );
-        clock.advance(240);
-        assert!(
-            clock
-                .sample()
-                .0
-                .signed_duration_since(*b.created_at())
-                .num_seconds()
-                > 600
-        );
-        let entered = Arc::new(tokio::sync::Notify::new());
-        let resume = Arc::new(tokio::sync::Notify::new());
-        let mut owner = api(&fx.shared, channel_id, a, &[b], phase2, true);
-        owner.resumable_fetch = Some((0, Arc::clone(&entered), Arc::clone(&resume)));
-        let mut running = Box::pin(periodic_sweep(&owner, &fx.shared, &fx.provider, &clock));
-        tokio::time::timeout(Duration::from_secs(5), async {
-            tokio::select! {
-                _ = &mut running => panic!("periodic owner must park before reading B"),
-                _ = entered.notified() => {}
-            }
-        })
-        .await
-        .expect("periodic owner acquires its channel lease");
-        assert_eq!(
-            fx.shared
-                .catch_up_scan_in_progress
-                .get(&channel_id)
-                .map(|entry| *entry),
-            Some((true, None)),
-            "the periodic owner inherits the reserved arm without explicit retry input"
-        );
-        let drain = api(&fx.shared, channel_id, a, &[b], phase2, true);
-        let handed = HashMap::from([(channel_id, drained)]);
-        let deps = CatchUpDeps::new(&drain, &fx.shared, &fx.provider).with_clock(&clock);
-        run_catch_up_sweep(deps.with_retry_checkpoints(&handed)).await;
-        assert!(drain.strict.fetch_log().is_empty());
-        assert_eq!(
-            fx.shared
-                .catch_up_scan_in_progress
-                .get(&channel_id)
-                .map(|entry| *entry),
-            Some((true, Some(drained))),
-            "the busy drain publishes its actual state8 handoff"
-        );
-        resume.notify_one();
-        tokio::time::timeout(Duration::from_secs(5), running)
-            .await
-            .expect("owner resumes");
-        assert!(
-            owner
-                .strict
-                .fetch_log()
-                .iter()
-                .any(|(_, _, ids)| ids.contains(&b.get()))
-        );
-        assert_eq!(*owner.outcomes.lock().unwrap(), [(b.get(), false, true)]);
-        assert!(owner.dead_letters.lock().unwrap().is_empty());
-        assert!(drain.dead_letters.lock().unwrap().is_empty());
-        assert_eq!(fx.surfaces(channel_id), (Some(a.get()), Some(a.get())));
-        let hold = fx
-            .pending(channel_id)
-            .expect("the handed eighth arm becomes an exhausted hold");
-        assert_eq!(hold.deferred_rearms, 9);
-        assert_eq!(hold.checkpoint, a.get());
-        assert_eq!(hold.armed_at, drained.armed_at);
-        assert_hold_excluded(&fx, channel_id);
-        assert!(
-            !fx.shared
-                .catch_up_scan_in_progress
-                .contains_key(&channel_id)
-        );
-        std::fs::remove_dir(path).expect("repair the actual durable enqueue path");
-        clock.advance(60);
-        let recovery = api(&fx.shared, channel_id, a, &[b], phase2, true);
-        periodic_sweep(&recovery, &fx.shared, &fx.provider, &clock).await;
-        assert_eq!(recovery.accepted(b), 1);
-        assert!(recovery.dead_letters.lock().unwrap().is_empty());
-        assert!(fx.pending(channel_id).is_none());
-        let stored =
-            load_channel_pending_queue_checked(&fx.provider, &fx.shared.token_hash, channel_id)
-                .expect("read the recovered durable queue")
-                .0;
-        assert_eq!(sources(&stored), [b]);
-        assert_eq!(fx.surfaces(channel_id), (Some(b.get()), Some(b.get())));
-        let again = api(&fx.shared, channel_id, a, &[b], phase2, true);
-        periodic_sweep(&again, &fx.shared, &fx.provider, &clock).await;
-        assert_eq!(again.accepted(b), 0);
-    }
-
-    // A reply after B hides B from phase 2's unanswered slice, while phase 1 still owes B.
-    async fn assert_phase2_successor_cannot_release_unsettled_hold(active_successor: bool) {
-        let fx = Fixture::new().await;
-        let clock = RecoveryClock::new();
-        let channel_id = ChannelId::new(6_813_290 + u64::from(active_successor));
-        let (a, b) = (clock.message_id(1, 600), clock.message_id(2, 30));
-        let (r, successor_id) = (clock.message_id(3, 20), clock.message_id(4, 10));
-        fx.seed_checkpoint(channel_id, a);
-        if active_successor {
-            let token = Arc::new(crate::services::provider::CancelToken::new());
-            assert!(
-                discord::mailbox_try_start_turn(
-                    &fx.shared,
-                    channel_id,
-                    token,
-                    serenity::UserId::new(HUMAN_ID),
-                    successor_id,
-                )
-                .await
-            );
-        }
-        let successor = if active_successor {
-            human(channel_id, successor_id)
-        } else {
-            foreign_bot(channel_id, successor_id)
-        };
-        let queue_file = discord::runtime_store::discord_pending_queue_root()
-            .expect("queue root")
-            .join(fx.provider.as_str())
-            .join(&fx.shared.token_hash)
-            .join(format!("{}.json", channel_id.get()));
-        std::fs::create_dir_all(&queue_file).expect("directory blocks durable enqueue");
-        let build = || {
-            RecordingApi::new(StrictApi::new(&fx.shared).with_history(
-                channel_id,
-                vec![
-                    human(channel_id, b),
-                    own_reply(channel_id, r),
-                    successor.clone(),
-                ],
-            ))
-        };
-        let mut origin = None;
-        for attempt in 1..=9 {
-            if attempt > 1 {
-                clock.advance(60);
-            }
-            let scan = build();
-            periodic_sweep(&scan, &fx.shared, &fx.provider, &clock).await;
-            assert_phase1_read(&scan.strict, after(a), &[b, r, successor_id]);
-            let fetches = scan.strict.fetch_log();
-            assert_eq!(fetches.len(), 2, "the same sweep actually runs both phases");
-            assert_eq!(
-                fetches[1],
-                (
-                    channel_id,
-                    CatchUpFetchRequest::new(20),
-                    vec![successor_id.get(), r.get(), b.get()]
-                )
-            );
-            assert_eq!(*scan.outcomes.lock().unwrap(), [(b.get(), false, true)]);
-            assert!(scan.dead_letters.lock().unwrap().is_empty());
-            assert_eq!(fx.surfaces(channel_id), (Some(a.get()), Some(a.get())));
-            let snapshot = discord::mailbox_snapshot(&fx.shared, channel_id).await;
-            assert!(snapshot.intervention_queue.is_empty());
-            assert_eq!(
-                snapshot.active_user_message_id,
-                active_successor.then_some(successor_id)
-            );
-            let state = fx
-                .pending(channel_id)
-                .expect("B's retry survives its sweep");
-            assert_eq!(state.deferred_rearms, attempt);
-            assert_eq!(state.checkpoint, a.get());
-            assert_eq!(state.armed_at, *origin.get_or_insert(state.armed_at));
-        }
-        assert_hold_excluded(&fx, channel_id);
-        clock.advance(60);
-        std::fs::remove_dir(&queue_file).expect("repair the actual durable enqueue path");
-        let repaired = build();
-        periodic_sweep(&repaired, &fx.shared, &fx.provider, &clock).await;
-        assert_phase1_read(&repaired.strict, after(a), &[b, r, successor_id]);
-        assert_eq!(
-            repaired.accepted(b),
-            1,
-            "B is recovered after repair within 24h"
-        );
-        assert_eq!(*repaired.outcomes.lock().unwrap(), [(b.get(), true, false)]);
-        assert!(repaired.dead_letters.lock().unwrap().is_empty());
-        assert!(fx.pending(channel_id).is_none());
-        let (memory, disk) = fx.surfaces(channel_id);
-        assert_eq!(memory, disk);
-        assert!(memory.is_some_and(|checkpoint| checkpoint >= b.get()));
-        let stored = || {
-            load_channel_pending_queue_checked(&fx.provider, &fx.shared.token_hash, channel_id)
-                .expect("read the actual durable recovered queue")
-                .0
-        };
-        assert_eq!(sources(&stored()), [b]);
-        clock.advance(60);
-        let again = build();
-        periodic_sweep(&again, &fx.shared, &fx.provider, &clock).await;
-        assert_eq!(again.accepted(b), 0);
-        assert!(again.dead_letters.lock().unwrap().is_empty());
-        assert_eq!(sources(&stored()), [b]);
-    }
-
-
     // A failed held-gap read cannot let a later recent page prove progress over B.
     async fn assert_failed_phase1_keeps_hold_without_phase2(binding_unknown: bool) {
         let fx = Fixture::new().await;
@@ -1850,5 +1080,4 @@ pub(super) mod exhausted_recovery_tests {
         assert_failed_phase1_keeps_hold_without_phase2(false).await;
         assert_failed_phase1_keeps_hold_without_phase2(true).await;
     }
-
 }
