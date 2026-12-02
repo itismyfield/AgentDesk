@@ -3858,7 +3858,6 @@ src/
 │   │   │   │   │   ├── retired_codex_runtime_marker_tests.rs
 │   │   │   │   │   ├── retired_unplaced_tests.rs
 │   │   │   │   │   ├── routine_owner.rs
-│   │   │   │   │   ├── routine_owner_tests.rs
 │   │   │   │   │   ├── routine_registered_receipt_tests.rs
 │   │   │   │   │   ├── session_hosts_reload_tests.rs
 │   │   │   │   │   ├── stale_binding_tests.rs
