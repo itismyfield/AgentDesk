@@ -6,7 +6,7 @@ use crate::services::tui_prompt_dedupe::{self as dedupe, binding_events};
 use binding_context::BindingContext;
 use binding_events::{BindingEvent, BindingTarget};
 use chrono::{DateTime, Utc};
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 #[cfg(any(test, feature = "test-support"))]
@@ -237,6 +237,14 @@ fn restore_verified(proof: Certified, source: Source) -> Option<Source> {
         let entry = state.entries.entry(source.clone()).or_default();
         entry.start = true;
         entry.clear_start = true;
+        // The clear hook's offsets from the file as restored: an empty tail's length, or the
+        // certificate time while absent. Any other content keeps the clear fenced.
+        let missing =
+            std::fs::metadata(&source.path).is_err_and(|e| e.kind() == ErrorKind::NotFound);
+        entry.cleared = super::super::evidence::read(&source.path)
+            .filter(|tail| tail.empty)
+            .map(|tail| tail.stamp.len);
+        entry.clear_missing_at = missing.then_some(proof.published);
         entry.recovery = None;
         entry.revision += 1;
         changed(&mut state);
