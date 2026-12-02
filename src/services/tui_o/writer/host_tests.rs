@@ -23,7 +23,7 @@ use crate::services::tui_o::writer::deliver::{ChannelWriter, Step};
 use crate::services::tui_o::writer::pieces::{Derived, UnitDeriver};
 use crate::services::tui_o::writer::test_support::*;
 use crate::services::tui_o::writer::test_support::{
-    CHANNEL, FakeLease, FakePort, Harness, Writer, outcome, piece, unit,
+    CHANNEL, FakeLease, FakePort, Harness, Writer, outcome, piece,
 };
 use crate::services::tui_o::writer::{WriterAlarm, WriterConfig, deliver};
 use chrono::Utc;

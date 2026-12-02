@@ -5,7 +5,6 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use super::*;
-use crate::services::tui_o::cutover::o_owns_tui_output_for_channel_reserving;
 use crate::services::tui_o::store::no_channel_store;
 use crate::services::tui_o::writer::activation::test_hook::{self, Step};
 

@@ -8,10 +8,6 @@ use crate::services::tui_o::repost::admission::{
     AdmittedKeys, Admitter, Candidate, OriginalGate, classify,
 };
 use crate::services::tui_o::repost::identity::PieceKey;
-use crate::services::tui_o::repost::io::probe::evidence::EvidenceScope;
-use crate::services::tui_o::repost::io::probe::matcher::{
-    Attribution, AttributionSnapshot, ObservedMessage, match_observations,
-};
 use crate::services::tui_o::repost::o_piece_attempts::{
     AttemptResult, GrantOutcome, GrantRequest, Intent, SlotGrant, attempts, grant, settle,
 };

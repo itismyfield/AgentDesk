@@ -93,7 +93,7 @@ async fn exercise(case: Case) {
     assert!(dedupe::clear_relaunch::fresh_scope_eligible(CANARY_CHANNEL));
     let harness = old_harness(&old);
     let old_cursor = harness.channel().cursor(&old).unwrap().clone();
-    let mut old_bytes = std::fs::read(&old.path).unwrap();
+    let old_bytes = std::fs::read(&old.path).unwrap();
     match case {
         Case::PendingWarm => {
             let next = next_context(root.path(), "verified");

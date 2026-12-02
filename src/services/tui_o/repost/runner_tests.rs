@@ -2,29 +2,22 @@ use std::future::Future;
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Duration;
 
 use sqlx::PgPool;
-use tokio::sync::Notify;
 
-use super::admission_tests::{BOT, CHANNEL, admit_on, sidecar};
+use super::admission_tests::{BOT, admit_on, sidecar};
 use super::repost_probe::absent_evidence;
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::services::tui_o::ownership::OwnershipGate;
-use crate::services::tui_o::repost::admission::ApprovedRejected;
 use crate::services::tui_o::repost::dispatch::{Admission, DispatchPermit, RepostWriter};
-use crate::services::tui_o::repost::identity::{PieceKey, marker};
+use crate::services::tui_o::repost::identity::PieceKey;
 use crate::services::tui_o::repost::io::probe::evidence::{
     EvidenceScope, NotFoundEvidence, RunScope,
 };
-use crate::services::tui_o::repost::io::probe::matcher::ObservedMessage;
 use crate::services::tui_o::repost::o_piece_attempts::{AttemptResult, attempts};
 use crate::services::tui_o::repost::o_piece_delivery::load;
-use crate::services::tui_o::repost::runner::{ApprovalCheck, DispatchIntent, Runner};
-use crate::services::tui_o::repost::send::{
-    AttemptGuard, BoundedTransport, CreatedMessage, DispatchReport, RepostEnvelope, RepostIds,
-    WireOutcome,
-};
+use crate::services::tui_o::repost::runner::{DispatchIntent, Runner};
+use crate::services::tui_o::repost::send::{BoundedTransport, DispatchReport};
 
 /// Holds the lease while alive; the writer's `held` counts live holds.
 #[derive(Debug)]
@@ -165,8 +158,4 @@ async fn f5_t01_lost_commit_reply_never_recreates_a_permit_pg() {
     assert_eq!(writer.held.load(Ordering::SeqCst), 0);
     pool.close().await;
     db.drop().await;
-}
-
-fn live() -> Arc<dyn Fn() -> bool + Send + Sync> {
-    Arc::new(|| true)
 }
