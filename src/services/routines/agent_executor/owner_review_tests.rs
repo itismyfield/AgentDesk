@@ -250,10 +250,7 @@ enum SettlementBoundary {
     HerdrIdle,
 }
 
-async fn settlement_boundary(
-    boundary: SettlementBoundary,
-    recover: bool,
-) -> (String, bool, bool, i32) {
+async fn settlement_boundary(boundary: SettlementBoundary) -> (String, bool, bool, i32) {
     let (db, pool, store, executor, run, old_handle) = accepted_fixture().await;
     let mut input = OwnerInput::restore(run.result_json.unwrap()["owner_input"].clone()).unwrap();
     let deadline = u64::try_from(Utc::now().timestamp_millis()).unwrap();
@@ -297,11 +294,6 @@ async fn settlement_boundary(
                     drop(owner.arm_bootstrap(&key, 0)?);
                     if matches!(boundary, SettlementBoundary::Approved) {
                         owner.approve_first_key(&key, &|| 0)?;
-                    } else if !recover {
-                        assert_eq!(
-                            owner.approve_first_key(&key, &|| deadline),
-                            Err("routine_delivery_deadline".into())
-                        );
                     }
                     Ok(())
                 })
@@ -320,7 +312,7 @@ async fn settlement_boundary(
         }
     }
 
-    let handle = if recover && matches!(boundary, SettlementBoundary::Claimed) {
+    let handle = if matches!(boundary, SettlementBoundary::Claimed) {
         let restarted =
             ChannelMailboxRegistry::default().handle(poise::serenity_prelude::ChannelId::new(7272));
         restarted
@@ -342,17 +334,10 @@ async fn settlement_boundary(
     .execute(&pool)
     .await
     .unwrap();
-    if recover {
-        OWNER
-            .scope(handle.clone(), executor.recover_stale_running_runs(&store))
-            .await
-            .unwrap();
-    } else {
-        OWNER
-            .scope(handle.clone(), executor.poll_agent_runs(&store, 10, false))
-            .await
-            .unwrap();
-    }
+    OWNER
+        .scope(handle.clone(), executor.recover_stale_running_runs(&store))
+        .await
+        .unwrap();
 
     let (status, retries, projection): (String, i32, String) = sqlx::query_as(
         "SELECT status,retry_count,result_json->>'status' FROM routine_runs WHERE id=$1",
@@ -410,10 +395,9 @@ async fn settlement_boundary(
     }
     pool.close().await;
     db.drop().await;
-    let expected_projection = match (boundary, recover) {
-        (SettlementBoundary::Approved, _) => "completion_unconfirmed",
-        (_, true) => "interrupted",
-        (_, false) => "channel_input_unavailable",
+    let expected_projection = match boundary {
+        SettlementBoundary::Approved => "completion_unconfirmed",
+        _ => "interrupted",
     };
     assert_eq!(projection, expected_projection);
     (status, empty, payload_started, retries)
@@ -429,7 +413,7 @@ async fn e0_recovery_settles_all_owner_boundaries_pg() {
         SettlementBoundary::HerdrIdle,
     ] {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        outcomes.push(settlement_boundary(boundary, true).await);
+        outcomes.push(settlement_boundary(boundary).await);
     }
     assert_eq!(
         outcomes,
