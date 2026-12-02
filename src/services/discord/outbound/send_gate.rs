@@ -518,6 +518,53 @@ mod send_source_tests {
         ));
     }
 
+    fn dashboard_can_use_dashboard_or_known_agent_role_labels() {
+        assert!(is_allowed_send_source_for(
+            "dashboard",
+            SendCallerClass::Dashboard
+        ));
+
+        let _lock = crate::config::shared_test_env_lock()
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let temp = tempfile::tempdir().unwrap(); // agentdesk-audit: allow-unwrap — test setup in #[cfg(test)] mod
+        std::fs::create_dir_all(temp.path().join("config")).unwrap(); // agentdesk-audit: allow-unwrap — test setup in #[cfg(test)] mod
+        std::fs::write(
+            temp.path().join("config/agentdesk.yaml"),
+            r#"
+server: {}
+agents:
+  - id: project-agentdesk
+    name: AgentDesk
+    provider: codex
+    channels:
+      codex:
+        id: "123"
+        prompt_file: "/tmp/project-agentdesk.md"
+        workspace: "/tmp"
+        provider: codex
+"#,
+        )
+        .unwrap(); // agentdesk-audit: allow-unwrap — test setup in #[cfg(test)] mod
+        let _root_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
+            temp.path(),
+        );
+        checkpoint(&[("AGENTDESK_ROOT_DIR", temp.path().as_os_str())]);
+
+        assert!(is_allowed_send_source_for(
+            "project-agentdesk",
+            SendCallerClass::Dashboard
+        ));
+    }
+
+    use crate::config::test_env::panic_probe::{assert_root_restored, checkpoint};
+
+    #[test]
+    fn dashboard_role_labels_restores_env_after_panic_present() {
+        assert_root_restored(true, dashboard_can_use_dashboard_or_known_agent_role_labels);
+    }
+
     #[test]
     fn unknown_caller_class_only_allows_known_agents() {
         // Without a verified caller class we still let messages through when

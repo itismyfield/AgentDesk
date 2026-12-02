@@ -1150,6 +1150,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn v3_cancelled_before_delivery_skips_without_posting() {
+        let client = MockClient::default();
+        let dedup = OutboundDeduper::new();
+        let token = CancelToken::new();
+        token.cancelled.store(true, Ordering::Relaxed);
+        let message = DiscordOutboundMessage::new(
+            "dispatch:cancelled",
+            "dispatch:cancelled:notify",
+            "hello",
+            OutboundTarget::Channel(ChannelId::new(123)),
+            DiscordOutboundPolicy::dispatch_outbox(),
+        );
+
+        let result = deliver_outbound(&client, &dedup, message, Some(&token)).await;
+
+        assert!(matches!(result, DeliveryResult::Skip { reason } if reason == "cancelled"));
+        assert!(client.posts().is_empty());
+    }
+
+    #[tokio::test]
     async fn v3_split_delivery_stops_between_chunks_when_cancelled() {
         let client = MockClient::default();
         let dedup = OutboundDeduper::new();
