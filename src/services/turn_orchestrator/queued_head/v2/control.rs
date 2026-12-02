@@ -295,6 +295,7 @@ pub struct ClearedWaiting {
     pub retained: Vec<PendingQueueItem>,
     pub uncertain: usize,
     pub kept: usize,
+    pub continuation_cancelled: bool,
 }
 
 impl Owner {
@@ -375,11 +376,11 @@ impl Owner {
         Ok(())
     }
 
-    /// Whether `clear_waiting` takes anything: an item behind the head, or a retained entry no clear
-    /// has answered yet (a proven-unsent one moves into the items first, so it counts either way).
+    /// Whether `clear_waiting` takes an item or retained entry, or closes a pending continuation.
     pub fn clears_anything(&self) -> bool {
         self.snapshot.items.len() > untried(self)
             || self.snapshot.retained_inputs.iter().any(clears_retained)
+            || super::effort_continue::unqueued_continuation(&self.snapshot).is_some()
     }
 
     /// Clears waiting inputs in one commit; in-flight evidence remains available to late settlement.
@@ -413,7 +414,8 @@ impl Owner {
         for input in owed {
             next.owe_attempt(&input, TerminalOutcome::Cancelled, at);
         }
-        super::effort_continue::close_dropped(&mut next, super::effort_continue::Dropped::All);
+        let continuation_cancelled =
+            super::effort_continue::close_dropped(&mut next, super::effort_continue::Dropped::All);
         self.commit(next)?;
         self.project_slots();
         Ok(ClearedWaiting {
@@ -421,6 +423,7 @@ impl Owner {
             retained,
             uncertain,
             kept: first,
+            continuation_cancelled,
         })
     }
 }

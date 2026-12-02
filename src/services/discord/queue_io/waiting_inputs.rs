@@ -83,9 +83,8 @@ pub async fn load_waiting_queue(
     provider: &ProviderKind,
     channel_id: ChannelId,
 ) -> Result<ChannelMailboxHandle, String> {
-    let mailbox = shared.mailbox(channel_id);
-    let persistence = queue_persistence_context(shared, provider, channel_id);
-    if mailbox.v2_adopt_kept_file(&persistence, channel_id).await? {
+    let (mailbox, adopted) = adopt_waiting_queue(shared, provider, channel_id).await?;
+    if adopted {
         return Ok(mailbox);
     }
     let hydrated = crate::services::discord::mailbox_ops::mailbox_hydrate_pending_queue_from_disk(
@@ -95,6 +94,18 @@ pub async fn load_waiting_queue(
         Ok(result) => result.persistence_error.map_or(Ok(mailbox), Err),
         Err(refusal) => Err(format!("mailbox: {refusal:?}")),
     }
+}
+
+/// Adopts any V2 owner without replaying the V1 queue or its dispatch marker.
+pub async fn adopt_waiting_queue(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+) -> Result<(ChannelMailboxHandle, bool), String> {
+    let mailbox = shared.mailbox(channel_id);
+    let persistence = queue_persistence_context(shared, provider, channel_id);
+    let adopted = mailbox.v2_adopt_kept_file(&persistence, channel_id).await?;
+    Ok((mailbox, adopted))
 }
 
 /// The waiting inputs `/cancel-queued` and the HTTP API offer, read after `load_waiting_queue`.
@@ -128,11 +139,11 @@ pub(super) fn original(removed: &[Intervention], id: MessageId) -> Option<Interv
 }
 
 /// Leaves a `cancel_queue_discard` row for every input a queued-input cancel removed.
-pub(super) async fn record_cancelled(
+pub async fn record_cancelled(
     shared: &SharedData,
     channel_id: ChannelId,
     events: &[QueueExitEvent],
-) {
+) -> Vec<u64> {
     let removed: Vec<&Intervention> = (events.iter())
         .filter(|event| event.kind == QueueExitKind::Cancelled)
         .map(|event| &event.intervention)
@@ -144,5 +155,5 @@ pub(super) async fn record_cancelled(
         &removed,
         "cancel_queued",
     )
-    .await;
+    .await
 }

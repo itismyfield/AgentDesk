@@ -1560,6 +1560,7 @@ async fn waiting_input_clear_audits_a_named_v1_handback_after_a_paste_veto_pg() 
     let channel = 7_849_848;
     let registry = Arc::new(HealthRegistry::new());
     let shared = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
+    let _ = shared.http.cached_bot_token.set("Bot test-token".into());
     let pane = InjectPane::new(channel, "external");
     pane.menu();
     pane.set("hold", "");
@@ -1628,6 +1629,12 @@ async fn waiting_input_clear_audits_a_named_v1_handback_after_a_paste_veto_pg() 
     .await
     .unwrap();
     assert_eq!(rows, [message.get().to_string()]);
+    assert!(shared.turn_view_reconciler.ops().iter().any(|op| {
+        op.target.channel_id == ChannelId::new(channel)
+            && op.target.message_id == message
+            && op.add
+            && op.emoji == '🚫'
+    }));
     pool.close().await;
     db.drop().await;
 }

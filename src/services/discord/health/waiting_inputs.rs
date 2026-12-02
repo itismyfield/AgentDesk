@@ -1,9 +1,13 @@
+use super::runtime_resolve::find_waiting_channel_shared;
 use super::{Arc, ChannelId, HealthRegistry, ProviderKind, SharedData};
 use crate::services::discord::queue_io::waiting_inputs::{
-    WaitingInput, load_waiting_queue, loaded_waiting_inputs,
+    WaitingInput, adopt_waiting_queue, loaded_waiting_inputs,
 };
 use crate::services::discord::queue_io::{
-    CancelledInput, mailbox_cancel_all_waiting, mailbox_cancel_queued_primary_message,
+    CancelledInput, cancel_queued_primary_message_with_audit, mailbox_cancel_all_waiting,
+};
+use crate::services::turn_orchestrator::pending_queue_persistence::{
+    load_channel_pending_dispatch_marker_checked, load_channel_pending_queue_checked,
 };
 use poise::serenity_prelude::MessageId;
 
@@ -28,30 +32,39 @@ async fn holds_waiting_state(shared: &SharedData, channel_id: ChannelId) -> bool
     !matches!(inputs, Ok(inputs) if inputs.is_empty())
 }
 
-/// Whether a clear of the channel takes anything, judged as the clear judges it: the V2 owner's
-/// own clear targets, else the queue and dispatch reservation a `Preserve` clear discards.
+/// A V1 clear considers the saved queue and dispatch marker even when restoration defers them.
 async fn holds_clear_targets(shared: &SharedData, channel_id: ChannelId) -> bool {
     if nothing_kept(shared, channel_id) {
         return false;
     }
-    let Ok(mailbox) = load_waiting_queue(shared, &shared.provider, channel_id).await else {
+    let Ok((mailbox, adopted)) = adopt_waiting_queue(shared, &shared.provider, channel_id).await
+    else {
         return true;
     };
-    let owner = mailbox.v2_request(|slot| Ok(slot.as_ref().map(|owner| owner.clears_anything())));
-    match owner.await {
-        Ok(Some(takes)) => takes,
-        Ok(None) => {
-            let snapshot = mailbox.try_snapshot().await;
-            !matches!(snapshot, Ok(snapshot) if !snapshot.preserve_clear_takes_anything())
-        }
-        Err(_) => true,
+    if adopted {
+        let owner =
+            mailbox.v2_request(|slot| Ok(slot.as_ref().map(|owner| owner.clears_anything())));
+        return !matches!(owner.await, Ok(Some(false)));
     }
+    let snapshot = mailbox.try_snapshot().await;
+    if !matches!(snapshot, Ok(snapshot) if !snapshot.preserve_clear_takes_anything()) {
+        return true;
+    }
+    let (provider, token) = (&shared.provider, &shared.token_hash);
+    !matches!(
+        load_channel_pending_dispatch_marker_checked(provider, token, channel_id),
+        Ok(None)
+    ) || !matches!(
+        load_channel_pending_queue_checked(provider, token, channel_id),
+        Ok((items, _)) if items.is_empty()
+    )
 }
 
 /// Why no single runtime answered for a channel's waiting inputs.
 pub(crate) enum WaitingInputsError {
     /// Several providers hold waiting state for the channel; the caller names one by provider.
     Ambiguous(Vec<String>),
+    RuntimeConflict(String),
     Unreadable(String),
 }
 
@@ -63,6 +76,9 @@ pub(crate) struct WaitingCancelReport {
     pub(crate) provider: Option<String>,
     pub(crate) removed: Vec<WaitingInput>,
     pub(crate) removed_count: usize,
+    pub(crate) audit_missing: Vec<String>,
+    pub(crate) continuation_cancelled: bool,
+    pub(crate) unconfirmed_reservations: Vec<String>,
     /// Waiting inputs read after the cancel and a load of any queue kept only on disk; `None` when
     /// the queue could not be read.
     pub(crate) remaining: Option<usize>,
@@ -92,7 +108,10 @@ impl HealthRegistry {
             let Some(kind) = ProviderKind::from_str(&name) else {
                 continue;
             };
-            let Some(shared) = self.shared_for_provider_on_channel(&kind, channel_id).await else {
+            let shared = find_waiting_channel_shared(self, channel_id, &kind)
+                .await
+                .map_err(|_| WaitingInputsError::RuntimeConflict(name.clone()))?;
+            let Some(shared) = shared else {
                 continue;
             };
             let holds = if clear_all {
@@ -151,8 +170,9 @@ impl HealthRegistry {
         let mut report = WaitingCancelReport::default();
         match target {
             Some(id) => {
-                let result = mailbox_cancel_queued_primary_message(&shared, &kind, channel_id, id);
-                let result = result.await;
+                let (result, audit_missing) =
+                    cancel_queued_primary_message_with_audit(&shared, &kind, channel_id, id).await;
+                report.audit_missing = audit_missing.iter().map(u64::to_string).collect();
                 report.error = result.persistence_error;
                 report.removed = (result.removed.into_iter())
                     .map(|item| {
@@ -166,10 +186,21 @@ impl HealthRegistry {
                 let input = |item: CancelledInput, retained| {
                     WaitingInput::new((item.author, item.bot), item.id, None, item.text, retained)
                 };
-                report.removed = (cleared.queued.into_iter().map(|item| input(item, false)))
+                report.removed = cleared
+                    .queued
+                    .into_iter()
+                    .filter(|item| !cleared.unconfirmed_reservations.contains(&item.id))
+                    .map(|item| input(item, false))
                     .chain(cleared.retained.into_iter().map(|item| input(item, true)))
                     .collect();
                 report.kept = cleared.kept;
+                report.audit_missing = cleared.audit_missing.iter().map(u64::to_string).collect();
+                report.continuation_cancelled = cleared.continuation_cancelled;
+                report.unconfirmed_reservations = cleared
+                    .unconfirmed_reservations
+                    .iter()
+                    .map(u64::to_string)
+                    .collect();
                 report.error = cleared.error.or_else(|| {
                     (cleared.count_unknown).then(|| "waiting input count is unknown".to_owned())
                 });
@@ -178,7 +209,7 @@ impl HealthRegistry {
         report.removed_count = report.removed.len();
         report.outcome = match (&report.error, report.removed_count) {
             (Some(_), _) => "unconfirmed",
-            (None, 0) => "not_waiting",
+            (None, 0) if !report.continuation_cancelled => "not_waiting",
             (None, _) => "cancelled",
         };
         let remaining = loaded_waiting_inputs(&shared, &kind, channel_id).await;

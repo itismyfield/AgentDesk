@@ -387,13 +387,16 @@ pub(super) fn settle(
             return SettleOutcome::Committed { queue_exit_events };
         }
     };
-    if ticket.lease.0.load(Ordering::Acquire) || super::clear_fence::refuses(state, &intervention) {
+    let reservation_cleared = ticket.lease.0.load(Ordering::Acquire);
+    if reservation_cleared || super::clear_fence::refuses(state, &intervention) {
+        let kind = if reservation_cleared && ticket.message.is_some() {
+            QueueExitKind::Cancelled
+        } else {
+            QueueExitKind::Superseded
+        };
         release(state, &ticket);
         return SettleOutcome::Committed {
-            queue_exit_events: vec![QueueExitEvent::new(
-                *intervention,
-                QueueExitKind::Superseded,
-            )],
+            queue_exit_events: vec![QueueExitEvent::new(*intervention, kind)],
         };
     }
     if let Some(error) = absorb_disk_queue_error(state, channel_id, persistence) {

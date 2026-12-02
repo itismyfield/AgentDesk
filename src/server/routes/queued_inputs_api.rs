@@ -67,6 +67,13 @@ fn runtime_error(error: WaitingInputsError) -> Reply {
                 "providers": providers,
             })),
         ),
+        WaitingInputsError::RuntimeConflict(provider) => (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "several runtimes of this provider claim the channel",
+                "provider": provider,
+            })),
+        ),
         WaitingInputsError::Unreadable(error) => refusal(StatusCode::SERVICE_UNAVAILABLE, error),
     }
 }
@@ -132,11 +139,53 @@ pub async fn cancel_queued_inputs(
         }
     };
     let provider = body.provider.as_deref();
+    let mut owner_lookup_failed = false;
+    if let (Some(pool), Some(local)) = (&state.pg_pool, state.cluster_instance_id.as_deref()) {
+        let channel = channel_id.get().to_string();
+        let owner =
+            crate::services::session_forwarding::load_cancel_turn_session(pool, &channel).await;
+        match owner {
+            Ok(session) => {
+                let owner = session.and_then(|session| {
+                    let matches_provider = provider.is_none_or(|requested| {
+                        session
+                            .provider_name
+                            .as_deref()
+                            .is_none_or(|active| active.eq_ignore_ascii_case(requested))
+                    });
+                    session.owner_instance_id.filter(|_| matches_provider)
+                });
+                if let Some(owner) = owner
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|owner| !owner.is_empty() && *owner != local.trim())
+                {
+                    return (
+                        StatusCode::CONFLICT,
+                        Json(json!({
+                            "error": "cancel waiting inputs on the node owning the channel's active turn",
+                            "owner_instance_id": owner,
+                        })),
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%channel_id, %error, "queued-input cancel owner lookup failed");
+                owner_lookup_failed = true;
+            }
+        }
+    }
     match registry
         .cancel_waiting_inputs(channel_id, provider, target)
         .await
     {
         Ok(report) => {
+            if owner_lookup_failed && report.outcome == "not_waiting" {
+                return refusal(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "channel owner lookup unavailable",
+                );
+            }
             let status = match report.error {
                 Some(_) => StatusCode::INTERNAL_SERVER_ERROR,
                 None => StatusCode::OK,

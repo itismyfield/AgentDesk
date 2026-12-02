@@ -1984,6 +1984,7 @@ mod waiting_input_cancel {
     async fn hand_back_late(
         rig: &Rig,
         reserved: crate::services::turn_orchestrator::ReserveOutcome,
+        named: bool,
     ) {
         use crate::services::turn_orchestrator::{
             InjectionSettlement, ReserveOutcome, SettleOutcome,
@@ -2008,7 +2009,12 @@ mod waiting_input_cancel {
             panic!("a superseded handback ends without retrying")
         };
         let kinds: Vec<_> = queue_exit_events.iter().map(|event| event.kind).collect();
-        assert_eq!(kinds, [QueueExitKind::Superseded]);
+        let expected = if named {
+            QueueExitKind::Cancelled
+        } else {
+            QueueExitKind::Superseded
+        };
+        assert_eq!(kinds, [expected]);
         assert!(handle.snapshot().await.intervention_queue.is_empty());
     }
 
@@ -2050,8 +2056,8 @@ mod waiting_input_cancel {
         db.drop().await;
     }
 
-    /// A busy-injection reservation is all the mailbox holds: the HTTP clear discards it as the
-    /// slash clear does (one ID when named, an unknown count when not) and a late handback stays out.
+    /// HTTP and slash both release a busy-injection reservation. A named reservation stays
+    /// unconfirmed in the HTTP response until the paste settles.
     #[tokio::test(flavor = "current_thread")]
     async fn http_clear_takes_a_busy_injection_reservation_like_the_slash_clear_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
@@ -2074,12 +2080,16 @@ mod waiting_input_cancel {
                     (status, &body["outcome"], &body["removed_count"]),
                     (
                         StatusCode::OK,
-                        &serde_json::json!("cancelled"),
-                        &serde_json::json!(1)
+                        &serde_json::json!("not_waiting"),
+                        &serde_json::json!(0)
                     ),
                     "{body}"
                 );
-                assert_eq!(removed_ids(&body), [INJECTED]);
+                assert!(removed_ids(&body).is_empty());
+                assert_eq!(
+                    body["unconfirmed_reservations"],
+                    serde_json::json!([INJECTED.to_string()])
+                );
                 assert_eq!((slash_ids, cleared.count_unknown), (vec![INJECTED], false));
             } else {
                 assert_eq!(
@@ -2094,8 +2104,8 @@ mod waiting_input_cancel {
                 assert_eq!(body["error"], "waiting input count is unknown");
                 assert_eq!((slash_ids, cleared.count_unknown), (Vec::new(), true));
             }
-            hand_back_late(&api, api_reserved).await;
-            hand_back_late(&slash, slash_reserved).await;
+            hand_back_late(&api, api_reserved, message.is_some()).await;
+            hand_back_late(&slash, slash_reserved, message.is_some()).await;
             assert_eq!(api.banned(), slash.banned());
             assert_eq!(
                 api.discarded_rows(&pool).await,

@@ -60,14 +60,28 @@ pub async fn mailbox_cancel_queued_primary_message(
     channel_id: ChannelId,
     message_id: MessageId,
 ) -> CancelQueuedMessageResult {
+    cancel_queued_primary_message_with_audit(shared, provider, channel_id, message_id)
+        .await
+        .0
+}
+
+pub async fn cancel_queued_primary_message_with_audit(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+    message_id: MessageId,
+) -> (CancelQueuedMessageResult, Vec<u64>) {
     let mailbox = match waiting_inputs::load_waiting_queue(shared, provider, channel_id).await {
         Ok(mailbox) => mailbox,
         Err(error) => {
-            return CancelQueuedMessageResult {
-                removed: None,
-                queue_exit_events: Vec::new(),
-                persistence_error: Some(error),
-            };
+            return (
+                CancelQueuedMessageResult {
+                    removed: None,
+                    queue_exit_events: Vec::new(),
+                    persistence_error: Some(error),
+                },
+                Vec::new(),
+            );
         }
     };
     let result: CancelQueuedMessageResult = mailbox
@@ -84,8 +98,9 @@ pub async fn mailbox_cancel_queued_primary_message(
     )
     .await;
     apply_queue_exit_feedback(shared, channel_id, &result.queue_exit_events).await;
-    waiting_inputs::record_cancelled(shared, channel_id, &result.queue_exit_events).await;
-    result
+    let audit_missing =
+        waiting_inputs::record_cancelled(shared, channel_id, &result.queue_exit_events).await;
+    (result, audit_missing)
 }
 
 pub struct CancelledInput {
@@ -103,6 +118,10 @@ pub struct CancelAllReport {
     pub kept: usize,
     pub error: Option<String>,
     pub count_unknown: bool,
+    pub audit_missing: Vec<u64>,
+    /// Named injection reservations without an original input to confirm or audit yet.
+    pub unconfirmed_reservations: Vec<u64>,
+    pub continuation_cancelled: bool,
 }
 
 pub async fn mailbox_cancel_all_waiting(
@@ -111,8 +130,9 @@ pub async fn mailbox_cancel_all_waiting(
     channel_id: ChannelId,
 ) -> CancelAllReport {
     // An unadopted V2 file is adopted first so its waiting inputs clear like an adopted queue's.
-    let mailbox = match waiting_inputs::load_waiting_queue(shared, provider, channel_id).await {
-        Ok(mailbox) => mailbox,
+    let (mailbox, _) = match waiting_inputs::adopt_waiting_queue(shared, provider, channel_id).await
+    {
+        Ok(adopted) => adopted,
         Err(error) => {
             return CancelAllReport {
                 error: Some(error),
@@ -124,7 +144,7 @@ pub async fn mailbox_cancel_all_waiting(
     let cleared = mailbox
         .v2_request(|slot| slot.as_mut().map(|owner| owner.clear_waiting()).transpose())
         .await;
-    let (report, events) = match cleared {
+    let (mut report, events) = match cleared {
         Ok(Some(result)) => {
             let (now, instant) = (std::time::SystemTime::now(), std::time::Instant::now());
             let events = result
@@ -153,6 +173,7 @@ pub async fn mailbox_cancel_all_waiting(
                     retained: result.retained.into_iter().map(input).collect(),
                     uncertain: result.uncertain,
                     kept: result.kept,
+                    continuation_cancelled: result.continuation_cancelled,
                     ..Default::default()
                 },
                 events,
@@ -188,6 +209,10 @@ pub async fn mailbox_cancel_all_waiting(
                         .map_or_else(|| "전달 직전 입력(본문 없음)".into(), |i| i.text.clone()),
                 })
                 .collect();
+            let unconfirmed_reservations = originals
+                .iter()
+                .filter_map(|(id, original)| original.is_none().then(|| id.get()))
+                .collect();
             let events = (originals.into_iter())
                 .filter_map(|(_, original)| original)
                 .map(|intervention| QueueExitEvent {
@@ -209,6 +234,7 @@ pub async fn mailbox_cancel_all_waiting(
                     error: (!failed.is_empty())
                         .then(|| format!("저장 실패: {}", failed.join(", "))),
                     count_unknown: result.persistence.count_unknown,
+                    unconfirmed_reservations,
                     ..Default::default()
                 },
                 events,
@@ -230,7 +256,7 @@ pub async fn mailbox_cancel_all_waiting(
     )
     .await;
     apply_queue_exit_feedback(shared, channel_id, &events).await;
-    waiting_inputs::record_cancelled(shared, channel_id, &events).await;
+    report.audit_missing = waiting_inputs::record_cancelled(shared, channel_id, &events).await;
     report
 }
 

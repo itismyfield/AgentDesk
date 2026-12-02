@@ -8721,7 +8721,7 @@
   },
   {
     "category": "queue",
-    "description": "Cancel waiting mailbox inputs through the same functions /cancel-queued calls: one input by message_id, or every waiting input when message_id is absent. The running turn and its session are left alone. Removed inputs get the 🚫 reaction and a cancel_queue_discard record; outcome is cancelled, not_waiting (nothing removed: unknown ID or already delivered) or unconfirmed (HTTP 500, persistence unproven).",
+    "description": "Cancel waiting mailbox inputs through the same functions /cancel-queued calls: one input by message_id, or every waiting input when message_id is absent. The running turn and its session are left alone. Confirmed removals get the 🚫 reaction. audit_missing lists message IDs whose cancel_queue_discard record failed; the cancellation still returns HTTP 200. A named V1 injection awaiting settlement appears in unconfirmed_reservations; a later unsent handback is audited when it settles. Outcome is cancelled (including when continuation_cancelled is true), not_waiting (no confirmed removal), or unconfirmed (HTTP 500, persistence unproven). HTTP 409 reports conflicting runtimes or provides owner_instance_id when the active turn belongs to another node.",
     "example": {
       "request": {
         "body": {
@@ -8732,7 +8732,9 @@
         }
       },
       "response": {
+        "audit_missing": [],
         "channel_id": "example-id-19d-03",
+        "continuation_cancelled": false,
         "error": null,
         "kept": 0,
         "outcome": "cancelled",
@@ -8748,7 +8750,8 @@
             "text": "announce: build finished"
           }
         ],
-        "removed_count": 1
+        "removed_count": 1,
+        "unconfirmed_reservations": []
       },
       "scenario": "happy",
       "status": 200
