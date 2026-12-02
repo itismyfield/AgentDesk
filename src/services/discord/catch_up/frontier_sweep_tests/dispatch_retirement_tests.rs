@@ -1,5 +1,99 @@
 use super::*;
+use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
 use crate::services::discord::catch_up::scan_progress::{self as progress, Origin};
+
+async fn shared_completion_prevents_requeue(phase2: bool) {
+    let root = scoped_runtime_root();
+    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        "catch_up_shared_completion",
+        "cross-node catch-up completion",
+    )
+    .await;
+    let pool = db.connect_and_migrate().await;
+    let provider = ProviderKind::Claude;
+    let channel = ChannelId::new(8_518_041);
+    let (checkpoint, pending, completed) = (id(1, 120), id(2, 60), id(3, 30));
+    {
+        let primary_root = tempfile::tempdir().unwrap();
+        let _primary_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
+            primary_root.path(),
+        );
+        let primary = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let primary_pool = primary.pg_pool.as_ref().unwrap();
+        record_turn_receipt(
+            primary_pool,
+            &TurnReceipt {
+                turn_id: &format!("discord:{channel}:{completed}"),
+                channel_id: &channel.to_string(),
+                agent_id: None,
+                provider: provider.as_str(),
+                session_key: None,
+                started_at: None,
+                consumed_origin_ids: &[],
+                outcome: TerminalOutcome::Completed,
+                confirmed_at: chrono::Utc::now(),
+            },
+        )
+        .await
+        .unwrap();
+        completed_turn_ledger::append_completed_turn(&provider, channel.get(), completed.get());
+        assert!(
+            completed_turn_ledger::settled_user_msg_ids(&provider, channel.get())
+                .contains(&completed.get())
+        );
+        sqlx::query("INSERT INTO worker_nodes(instance_id, status, last_heartbeat_at, capabilities) VALUES ('preferred', 'offline', NOW() - INTERVAL '200 seconds', '{}')")
+            .execute(primary_pool)
+            .await
+            .unwrap();
+    }
+
+    let shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    {
+        let mut settings = shared.settings.write().await;
+        settings.owner_user_id = Some(OWNER_ID);
+        settings.allowed_user_ids = vec![HUMAN_ID];
+    }
+    let fx = Fixture {
+        root,
+        shared,
+        provider,
+    };
+    assert!(completed_turn_ledger::settled_user_msg_ids(&fx.provider, channel.get()).is_empty());
+    fx.seed_checkpoint(channel, checkpoint);
+    super::super::super::tenure_gate::begin(&fx.shared, Some("preferred"));
+    let api =
+        StrictApi::new(&fx.shared).with_history(channel, vec![own_reply(channel, checkpoint)]);
+    let visible_from = usize::from(phase2);
+    let api = api
+        .arriving_at(visible_from, human(channel, pending))
+        .arriving_at(visible_from, human(channel, completed));
+    fx.sweep(&api).await;
+
+    let fetches = api.fetch_log();
+    assert_eq!(fetches[0].1, after(checkpoint));
+    assert_eq!(fetches[1].1, CatchUpFetchRequest::new(20));
+    assert_eq!(fetches[0].2.contains(&completed.get()), !phase2);
+    assert!(fetches[visible_from].2.contains(&completed.get()));
+    assert_eq!(api.enqueue_log(), [(pending.get(), true, None)]);
+    assert_eq!(
+        fx.surfaces(channel),
+        (Some(completed.get()), Some(completed.get()))
+    );
+    assert!(fx.pending(channel).is_none());
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn phase1_shared_completion_prevents_requeue_pg() {
+    shared_completion_prevents_requeue(false).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn phase2_shared_completion_prevents_requeue_pg() {
+    shared_completion_prevents_requeue(true).await;
+}
 
 async fn ended_dispatch(case: &str) {
     let mut fx = Fixture::new().await;
