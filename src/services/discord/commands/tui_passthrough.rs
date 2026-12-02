@@ -431,29 +431,13 @@ mod tests {
             assert!(is_local_only_slash_command_kind(name));
         }
         assert!(!is_local_only_slash_command_kind("/loop"));
-        // #3500: `/model` is local-only (observation-only, Claude-native) but is
-        // intentionally NOT a pass-through variant, so it must stay OUT of
-        // LOCAL_ONLY_SLASH_COMMANDS (the variant-pinned set) — see the dedicated
-        // test below for its local-only behavior.
-        assert!(!LOCAL_ONLY_SLASH_COMMANDS.contains(&"/model"));
-        // Native settings complete locally, including those sent to a Herdr pane.
-        for name in ["/effort", "/fast"] {
+        // #3500: Claude-native /model skips the turn lifecycle, so it cannot strand
+        // a synthetic inflight turn. Native settings also complete locally on Herdr.
+        for name in ["/effort", "/fast", "/model"] {
             assert!(is_local_only_slash_command_kind(name));
             assert!(OBSERVATION_ONLY_LOCAL_SLASH_COMMANDS.contains(&name));
             assert!(!LOCAL_ONLY_SLASH_COMMANDS.contains(&name));
         }
-    }
-
-    /// #3500: `/model` (Claude-native model change, no model turn) must be treated
-    /// as local-only so the idle relay SKIPS the turn lifecycle — otherwise it
-    /// strands a synthetic inflight that queues the next real message.
-    #[test]
-    fn model_command_is_observation_only_local() {
-        assert!(is_local_only_slash_command_kind("/model"));
-        assert!(OBSERVATION_ONLY_LOCAL_SLASH_COMMANDS.contains(&"/model"));
-        // Intentionally not a pass-through variant (no handler) → stays out of the
-        // variant-pinned LOCAL_ONLY_SLASH_COMMANDS set.
-        assert!(!LOCAL_ONLY_SLASH_COMMANDS.contains(&"/model"));
     }
 }
 

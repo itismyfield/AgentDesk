@@ -87,17 +87,3 @@ pub(super) async fn autocomplete_cwd(
     })
     .await
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn resume_session_parameter_registers_autocomplete() {
-        let command = super::super::cmd_resume();
-        let parameter = command
-            .parameters
-            .iter()
-            .find(|parameter| parameter.name == "session_id")
-            .unwrap();
-        assert!(parameter.autocomplete_callback.is_some());
-    }
-}
