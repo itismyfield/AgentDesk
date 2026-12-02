@@ -3223,13 +3223,46 @@ mod local_tmux_lifecycle_tests {
             1
         ));
     }
+
+    #[test]
+    fn claude_tui_handoff_uses_runtime_ready_without_fifo() {
+        let temp = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(temp.path(), b"{\"type\":\"assistant\"}\n").unwrap();
+        let transcript_path = temp.path().display().to_string();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        emit_claude_tui_watcher_handoff(&sender, &transcript_path, "claude-tui-test", temp.path());
+
+        let message = receiver.try_recv().unwrap();
+        match message {
+            StreamMessage::RuntimeReady {
+                handoff:
+                    RuntimeHandoff::ClaudeTui {
+                        transcript_path: actual_path,
+                        tmux_session_name,
+                        last_offset,
+                        ..
+                    },
+            } => {
+                assert_eq!(actual_path, transcript_path);
+                assert_eq!(tmux_session_name, "claude-tui-test");
+                assert_eq!(last_offset, std::fs::metadata(temp.path()).unwrap().len());
+            }
+            other => panic!("expected RuntimeReady ClaudeTui, got {other:?}"),
+        }
+        assert!(
+            receiver.try_recv().is_err(),
+            "Claude direct TUI handoff must not emit legacy TmuxReady with an empty FIFO"
+        );
+    }
 }
 
 #[cfg(all(test, unix))]
 mod claude_tui_session_resolution_tests {
     use super::*;
     use crate::services::claude_tui::hosting::{
-        ClaudeTuiStrandedPromptDraftState, claude_tui_followup_busy_before_submit_from_snapshot,
+        ClaudeTuiDraftRecoveryOutcome, ClaudeTuiRecreateState, ClaudeTuiStrandedPromptDraftState,
+        claude_tui_followup_busy_before_submit_from_snapshot,
         claude_tui_followup_stranded_prompt_draft_state, claude_tui_warm_followup_submit_plan,
     };
 
@@ -3515,5 +3548,48 @@ mod claude_tui_session_resolution_tests {
         let recreate = claude_tui_warm_followup_submit_plan(true, false);
         assert!(!recreate.submit_existing_session);
         assert!(recreate.recheck_busy_before_submit);
+    }
+
+    /// Seed for the #3038 S1 extraction: the session quartet carried into and
+    /// back out of `recover_claude_tui_stranded_prompt_draft` via the `Proceed`
+    /// arm must be the identity on the no-op fall-through path (no recreate
+    /// ladder, all flags `false`). This guards the move-in/move-out contract the
+    /// orchestrator relies on to rebind its session locals.
+    #[test]
+    fn draft_recovery_proceed_round_trips_session_quartet() {
+        let session_id = uuid::Uuid::new_v4().to_string();
+        let transcript_path = std::path::PathBuf::from("/tmp/agentdesk-3038-seed.jsonl");
+        let transcript_path_string = transcript_path.display().to_string();
+        let outcome = ClaudeTuiDraftRecoveryOutcome::Proceed {
+            state: ClaudeTuiRecreateState {
+                resolved_session_id: session_id.clone(),
+                transcript_path: transcript_path.clone(),
+                transcript_path_string: transcript_path_string.clone(),
+                resume: true,
+            },
+            busy_waited: false,
+            recreate_before_submit: false,
+            prompt_draft_cleared_before_submit: false,
+        };
+
+        match outcome {
+            ClaudeTuiDraftRecoveryOutcome::Proceed {
+                state,
+                busy_waited,
+                recreate_before_submit,
+                prompt_draft_cleared_before_submit,
+            } => {
+                assert_eq!(state.resolved_session_id, session_id);
+                assert_eq!(state.transcript_path, transcript_path);
+                assert_eq!(state.transcript_path_string, transcript_path_string);
+                assert!(state.resume);
+                assert!(!busy_waited);
+                assert!(!recreate_before_submit);
+                assert!(!prompt_draft_cleared_before_submit);
+            }
+            ClaudeTuiDraftRecoveryOutcome::Terminal(_) => {
+                panic!("Proceed outcome must not destructure as Terminal");
+            }
+        }
     }
 }

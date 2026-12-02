@@ -147,13 +147,6 @@ fn a_test_turn_reaches_the_host_tmux_only_on_an_isolated_socket() {
     }
 }
 
-fn take_calls(dir: &tempfile::TempDir) -> Vec<String> {
-    let log = dir.path().join("calls");
-    let calls = std::fs::read_to_string(&log).unwrap_or_default();
-    let _ = std::fs::remove_file(log);
-    calls.lines().map(str::to_string).collect()
-}
-
 // A failed presence probe while tmux has a server, or its socket cannot be read, keeps every
 // runtime file and starts nothing; with no server socket the fresh path runs as before.
 #[test]

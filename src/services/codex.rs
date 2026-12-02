@@ -951,6 +951,27 @@ where
     }
 }
 
+#[cfg(test)]
+mod simple_timeout_2387_tests {
+    use super::execute_command_simple_with_timeout_worker;
+    use std::time::Duration;
+
+    #[test]
+    fn timeout_drain_prefers_late_result_when_child_pid_snapshot_is_none() {
+        let result = execute_command_simple_with_timeout_worker(
+            Duration::from_millis(10),
+            "codex 2387 regression",
+            "codex",
+            |_cancel_token| {
+                std::thread::sleep(Duration::from_millis(40));
+                Ok("codex natural completion".to_string())
+            },
+        );
+
+        assert_eq!(result.unwrap(), "codex natural completion");
+    }
+}
+
 /// One headless `codex exec` call that returns the text answer. Blocking: call from spawn_blocking.
 pub fn execute_command_simple_cancellable(
     prompt: &str,
@@ -2023,9 +2044,13 @@ mod tui_hosting_tests {
     }
 
     use super::{
-        append_codex_config_overrides, base_tui_args, codex_resume_help_mentions_hook_trust_bypass,
-        codex_tui_idle_relay_binding, should_preserve_live_reused_provider_session,
+        CodexRuntimeKind, append_codex_config_overrides, base_tui_args,
+        codex_resume_help_mentions_hook_trust_bypass, codex_tui_idle_relay_binding,
+        render_codex_tui_tmux_script, should_preserve_live_reused_provider_session,
+        should_reuse_existing_provider_session,
     };
+    #[cfg(unix)]
+    use super::{codex_tui_existing_session_termination_reason, codex_tui_session_turn_lock};
     use crate::services::provider::ReadOutputResult;
 
     #[test]
@@ -2154,6 +2179,98 @@ mod tui_hosting_tests {
             None, true, false
         ));
     }
+
+    #[test]
+    fn codex_tui_tmux_script_launches_codex_directly_without_wrapper() {
+        let args = base_tui_args(
+            None,
+            "hello from tui",
+            Some("gpt-5-codex"),
+            Some("medium"),
+            false,
+            Some(true),
+            Some(false),
+        );
+        let script = render_codex_tui_tmux_script("unset CLAUDECODE\n", "/opt/bin/codex", &args);
+
+        assert!(script.contains("exec '/opt/bin/codex' "));
+        assert!(!script.contains("codex-tmux-wrapper"));
+        assert!(!script.contains("'resume'"));
+        assert!(script.contains("'-m' 'gpt-5-codex'"));
+        assert!(script.contains("--dangerously-bypass-approvals-and-sandbox"));
+        assert!(script.contains("'--' 'hello from tui'"));
+    }
+
+    #[test]
+    fn codex_tui_config_overrides_are_inserted_before_prompt_delimiter() {
+        let mut args = base_tui_args(
+            None,
+            "hello from tui",
+            Some("gpt-5-codex"),
+            None,
+            false,
+            None,
+            None,
+        );
+
+        append_codex_config_overrides(&mut args, vec!["features.hooks=true".to_string()]);
+
+        let override_index = args
+            .windows(2)
+            .position(|pair| pair[0] == "-c" && pair[1] == "features.hooks=true")
+            .expect("expected hook feature override");
+        let delimiter_index = args
+            .iter()
+            .position(|arg| arg == "--")
+            .expect("expected prompt delimiter");
+        assert!(override_index < delimiter_index);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_tui_turn_lock_is_shared_only_by_the_same_tmux_session() {
+        let first = codex_tui_session_turn_lock("codex-warm-lock-shared");
+        let second = codex_tui_session_turn_lock("codex-warm-lock-shared");
+        let other = codex_tui_session_turn_lock("codex-warm-lock-other");
+
+        assert!(std::sync::Arc::ptr_eq(&first, &second));
+        assert!(!std::sync::Arc::ptr_eq(&first, &other));
+    }
+
+    #[test]
+    fn codex_runtime_kind_records_exec_json_policy() {
+        assert!(!CodexRuntimeKind::DirectTui.uses_codex_exec_json());
+        assert!(CodexRuntimeKind::LegacyWrapperFallback.uses_codex_exec_json());
+        assert!(CodexRuntimeKind::ProcessBackend.uses_codex_exec_json());
+        assert!(!CodexRuntimeKind::RemoteTmux.uses_codex_exec_json());
+        assert!(CodexRuntimeKind::DirectHeadless.uses_codex_exec_json());
+        assert!(CodexRuntimeKind::SimpleHeadless.uses_codex_exec_json());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_tui_existing_session_audit_reasons_match_cleanup_paths() {
+        assert_eq!(
+            codex_tui_existing_session_termination_reason(true, true).reason_code,
+            "fresh_provider_session_requested"
+        );
+        assert_eq!(
+            codex_tui_existing_session_termination_reason(false, true).reason_code,
+            "session_restart_before_direct_launch"
+        );
+        assert_eq!(
+            codex_tui_existing_session_termination_reason(false, false).reason_code,
+            "stale_session_recreate"
+        );
+    }
+
+    #[test]
+    fn codex_provider_session_reuse_decision_honors_explicit_fresh_flag() {
+        assert!(should_reuse_existing_provider_session(true, false));
+        assert!(!should_reuse_existing_provider_session(true, true));
+        assert!(!should_reuse_existing_provider_session(false, false));
+        assert!(!should_reuse_existing_provider_session(false, true));
+    }
 }
 
 #[cfg(test)]
@@ -2206,6 +2323,95 @@ mod codex_fifo_followup_transport_tests {
         assert!(received.ends_with('\n'));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod remote_dispatch_gate_tests {
+    //! `execute_command_streaming` refuses every remote profile synchronously, before any SSH
+    //! attempt, even with the removed `remote_ssh_enabled: true` key still in the yaml.
+
+    use crate::services::remote_stub::{RemoteAuth, RemoteProfile};
+    use std::sync::Mutex;
+
+    static GATE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn fixture_profile() -> RemoteProfile {
+        RemoteProfile {
+            name: "test-mac-mini".to_string(),
+            host: "mac-mini.local".to_string(),
+            port: 22,
+            user: "operator".to_string(),
+            auth: RemoteAuth::KeyFile {
+                path: "/dev/null".to_string(),
+                passphrase: None,
+            },
+            default_path: "/tmp".to_string(),
+            claude_path: None,
+        }
+    }
+
+    fn run_dispatch(
+        tmux_session_name: Option<&str>,
+        remote_tmux_env: Option<&str>,
+    ) -> Result<(), String> {
+        // Lock so the AGENTDESK_CODEX_REMOTE_TMUX env mutation and the
+        // provider_hosting runtime cell can't race with other tests.
+        let _guard = GATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+
+        // An operator may leave the removed gate key on; it must not open any remote path.
+        let mut yaml = serde_yaml::to_string(&crate::config::Config::default()).unwrap();
+        yaml.push_str("providers:\n  codex:\n    remote_ssh_enabled: true\n");
+        let config: crate::config::Config =
+            serde_yaml::from_str(&yaml).expect("retired remote SSH key parses as an ignored key");
+        crate::services::provider_hosting::install_provider_hosting_config(&config);
+
+        // Manipulate the env var the dispatch path reads.
+        match remote_tmux_env {
+            Some(v) => unsafe { std::env::set_var("AGENTDESK_CODEX_REMOTE_TMUX", v) },
+            None => unsafe { std::env::remove_var("AGENTDESK_CODEX_REMOTE_TMUX") },
+        }
+
+        let profile = fixture_profile();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let result = super::execute_command_streaming(
+            "ignored prompt",
+            None,
+            "/tmp",
+            tx,
+            None,
+            None,
+            None,
+            Some(&profile),
+            tmux_session_name,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+        );
+
+        // Clean up the env var so we don't leak state.
+        unsafe { std::env::remove_var("AGENTDESK_CODEX_REMOTE_TMUX") };
+
+        result
+    }
+
+    /// Direct remote SSH dispatch is refused even when the yaml still says `remote_ssh_enabled: true`.
+    #[test]
+    fn remote_direct_is_refused_with_retired_gate_key_on() {
+        let err =
+            run_dispatch(None, None).expect_err("remote SSH must be refused with the old key on");
+        assert!(
+            err.contains("disabled by policy"),
+            "expected policy refusal, got: {err}"
+        );
+        assert!(err.contains("#2193"), "refusal must cite the issue: {err}");
     }
 }
 
