@@ -7,6 +7,8 @@
 # Scoped rows cover only that platform; after landing they require its absence and coverage elsewhere.
 # Unscoped rows keep the existing whole-test rules; a loss with no matching reason fails.
 # Rows that match no loss or continuing platform exclusion warn on every platform.
+adk-discord services::discord::queue_io::input_owner::held_watch::tests::a_look_ends_only_on_a_gone_pane_or_a_moved_front | removed | renamed to a_look_rechecks_a_moved_front_and_ends_on_a_gone_pane_or_failed_probe: a moved front now rechecks instead of ending the look (#8457)
+adk-runtime services::claude_tui::readiness::tests::compact_tests::compact_completion_preserves_root_continuation_and_rejects_unowned_commands | removed | renamed to compact_completion_preserves_root_continuation_and_accepts_unowned_manual_completion: a manual /compact completion without an owned reservation now makes the session ready (#8335)
 agentdesk cli::dcserver::replay_recovery::tests::p5_singleton_requires_exclusive_ownership_across_processes | removed | relocated to services::dcserver_singleton::tests::p5_singleton_requires_exclusive_ownership_across_processes
 agentdesk cli::dcserver::tests::lock_pid_write_removes_stale_suffix | removed | relocated to services::dcserver_singleton::tests::lock_pid_write_removes_stale_suffix
 agentdesk cli::migrate::apply_config_tests::migrate_apply_keeps_disk_secrets_and_adds_the_imported_agent | removed | #8466 A removes the import command and its config write path.

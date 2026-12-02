@@ -398,15 +398,8 @@ fn rewrite_insert_conflict(sql: &str, mode: ConflictMode) -> Result<Option<Strin
 }
 
 fn strip_prefix_ci<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
-    let prefix_len = prefix.len();
-    if value.len() < prefix_len {
-        return None;
-    }
-    if value[..prefix_len].eq_ignore_ascii_case(prefix) {
-        Some(&value[prefix_len..])
-    } else {
-        None
-    }
+    let (head, rest) = value.split_at_checked(prefix.len())?;
+    head.eq_ignore_ascii_case(prefix).then_some(rest)
 }
 
 fn scan_double_quoted_identifier(sql: &str, start: usize) -> Option<(&str, String, usize)> {
@@ -1430,6 +1423,26 @@ mod tests {
             "INSERT INTO kanban_cards (id, title) VALUES ($1, $2) ON CONFLICT DO NOTHING"
         );
         assert_eq!(prepared.params, vec![json!("card-1"), json!("Title")]);
+    }
+
+    #[test]
+    fn prepare_policy_sql_for_pg_preserves_korean_at_ignore_prefix_boundary() {
+        let sql = "SELECT 'xx안녕하세요' AS greeting";
+        assert!(!sql.is_char_boundary("INSERT OR IGNORE INTO".len()));
+        assert!(sql.is_char_boundary("INSERT OR REPLACE INTO".len()));
+
+        let prepared = prepare_policy_sql_for_pg(sql, &[]).expect("render Korean literal");
+        assert_eq!(prepared.sql, sql);
+    }
+
+    #[test]
+    fn prepare_policy_sql_for_pg_preserves_korean_at_replace_prefix_boundary() {
+        let sql = "SELECT 'x안녕하세요' AS greeting";
+        assert!(sql.is_char_boundary("INSERT OR IGNORE INTO".len()));
+        assert!(!sql.is_char_boundary("INSERT OR REPLACE INTO".len()));
+
+        let prepared = prepare_policy_sql_for_pg(sql, &[]).expect("render Korean literal");
+        assert_eq!(prepared.sql, sql);
     }
 
     #[test]
