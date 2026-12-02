@@ -12,6 +12,7 @@ pub mod auto_queue;
 pub mod intake_stage;
 pub mod intake_timing;
 pub mod pg_census;
+pub(crate) mod pg_pool_health;
 
 const DEFAULT_DCSERVER_LOG_MAX_BYTES: u64 = 100 * 1024 * 1024;
 const DEFAULT_DCSERVER_LOG_MAX_FILES: usize = 10;
@@ -237,6 +238,7 @@ fn init_dcserver_tracing_once() -> Result<()> {
         )
         .with(intake_timing::layer())
         .with(pg_census::layer())
+        .with(pg_pool_health::layer())
         .try_init()
         .map_err(|error| {
             anyhow::anyhow!("Failed to initialize dcserver tracing subscriber: {error}")

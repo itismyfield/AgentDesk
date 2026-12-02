@@ -4,10 +4,11 @@ use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
 use serde_json::Value;
-use sqlx::{PgPool, Row};
+use sqlx::{ConnectOptions, PgPool, Row};
 
 use crate::config::{ClusterConfig, ClusterRole, Config};
 use crate::db::postgres::AdvisoryLockLease;
+use crate::logging::pg_pool_health::observe_idle_ping;
 use crate::services::cluster::dispatch_hooks::DispatchQueueHooks;
 use crate::services::cluster::session_routing::worker_api_base_url_from_capabilities;
 use crate::services::observability::record_db_connection;
@@ -320,12 +321,21 @@ fn observe_db_connection(
     }
 }
 
-fn heartbeat_connection_failed(pool: &PgPool, error: &sqlx::Error) -> bool {
+async fn heartbeat_connection_failed(pool: &PgPool, error: &sqlx::Error) -> bool {
+    if !matches!(error, sqlx::Error::PoolTimedOut) {
+        return is_db_connection_failure(error);
+    }
+    // A direct probe distinguishes an unreachable endpoint from a busy pool.
+    match tokio::time::timeout(Duration::from_secs(2), pool.connect_options().connect()).await {
+        Ok(Ok(_)) => false,
+        Ok(Err(error)) => is_db_connection_failure(&error),
+        Err(_) => true,
+    }
+}
+
+fn is_db_connection_failure(error: &sqlx::Error) -> bool {
     match error {
         sqlx::Error::Io(_) | sqlx::Error::Tls(_) => true,
-        // SQLx retries refused connections until the acquire deadline. A pool
-        // with a live checkout may instead have timed out waiting for a slot.
-        sqlx::Error::PoolTimedOut => pool.size() == 0,
         sqlx::Error::Database(error) => error.code().is_some_and(|code| {
             code.starts_with("08") || matches!(code.as_ref(), "57P01" | "57P02" | "57P03")
         }),
@@ -418,7 +428,7 @@ fn spawn_heartbeat_loop(
                 ClusterRole::Runner
             };
             let capabilities = capabilities_with_runtime_state(&base_capabilities);
-            match upsert_worker_node(
+            let (result, idle_ping_failed) = observe_idle_ping(upsert_worker_node(
                 &pool,
                 &instance_id,
                 &hostname,
@@ -427,12 +437,20 @@ fn spawn_heartbeat_loop(
                 current_effective_role,
                 &labels,
                 &capabilities,
-            )
-            .await
-            {
+            ))
+            .await;
+            if idle_ping_failed {
+                observe_db_connection(
+                    &mut heartbeat_db_connected,
+                    false,
+                    &instance_id,
+                    "heartbeat",
+                );
+            }
+            match result {
                 Err(error) => {
                     tracing::warn!("[cluster] heartbeat failed: upsert worker_nodes: {error}");
-                    if heartbeat_connection_failed(&pool, &error) {
+                    if heartbeat_db_connected && heartbeat_connection_failed(&pool, &error).await {
                         observe_db_connection(
                             &mut heartbeat_db_connected,
                             false,
@@ -1329,6 +1347,144 @@ mod tests {
         assert!(heartbeat.await.unwrap_err().is_cancelled());
         pool.close().await;
         admin.close().await;
+        fixture.drop().await;
+    }
+
+    #[tokio::test]
+    async fn node_registry_runner_observes_pool_reconnect_pg() {
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        use crate::services::observability::events;
+        use crate::test_support::wait::poll_within;
+
+        let _observability = crate::services::observability::lock_env_then_runtime();
+        crate::logging::test_capture::pin_callsite_interest();
+        let _subscriber = tracing::subscriber::set_default(
+            tracing_subscriber::registry().with(crate::logging::pg_pool_health::layer()),
+        );
+        let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let admin = fixture.connect_and_migrate().await;
+        let instance = format!("runner-reconnect-{}", uuid::Uuid::new_v4());
+        let options = admin
+            .connect_options()
+            .as_ref()
+            .clone()
+            .application_name(&instance);
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .test_before_acquire(true)
+            .connect_with(options)
+            .await
+            .unwrap();
+        let heartbeat = super::spawn_heartbeat_loop(
+            pool.clone(),
+            instance.clone(),
+            "test-host".to_owned(),
+            4242,
+            ClusterRole::Runner,
+            json!([]),
+            json!({}),
+            1,
+            3,
+            Arc::new(AtomicBool::new(false)),
+            None,
+            false,
+        );
+        let last_heartbeat = || {
+            sqlx::query_scalar::<_, chrono::DateTime<chrono::Utc>>(
+                "SELECT last_heartbeat_at FROM worker_nodes WHERE instance_id = $1",
+            )
+            .bind(&instance)
+            .fetch_optional(&admin)
+        };
+        let before = poll_within(
+            async || {
+                let last = last_heartbeat().await.map_err(|error| error.to_string())?;
+                last.filter(|_| pool.num_idle() == 1).ok_or_else(|| {
+                    "initial heartbeat and idle pooled session are pending".to_owned()
+                })
+            },
+            Duration::from_secs(10),
+            "initial runner heartbeat",
+        )
+        .await
+        .unwrap();
+        let (terminated_pid, terminated): (i32, bool) = sqlx::query_as(
+            "SELECT pid, pg_terminate_backend(pid, 5000) FROM pg_stat_activity
+             WHERE datname = current_database() AND application_name = $1",
+        )
+        .bind(&instance)
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+        assert!(terminated, "terminate the idle runner session");
+
+        poll_within(
+            async || {
+                let reconnected = sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                     WHERE datname = current_database() AND application_name = $1 AND pid <> $2)",
+                )
+                .bind(&instance)
+                .bind(terminated_pid)
+                .fetch_one(&admin)
+                .await
+                .map_err(|error| error.to_string())?;
+                let last = last_heartbeat().await.map_err(|error| error.to_string())?;
+                last.filter(|last| reconnected && *last > before && pool.num_idle() == 1)
+                    .ok_or_else(|| {
+                        "runner heartbeat through the replacement session is pending".to_owned()
+                    })
+            },
+            Duration::from_secs(10),
+            "runner heartbeat after reconnect",
+        )
+        .await
+        .unwrap();
+        let kinds: Vec<_> = events::recent(1000)
+            .into_iter()
+            .filter(|event| {
+                event.payload["component"] == "node_registry"
+                    && event.payload["details"]["instance_id"] == instance
+                    && event.payload["details"]["scope"] == "heartbeat"
+            })
+            .map(|event| event.event_type)
+            .collect();
+
+        heartbeat.abort();
+        assert!(heartbeat.await.unwrap_err().is_cancelled());
+        pool.close().await;
+        admin.close().await;
+        fixture.drop().await;
+        assert_eq!(kinds, ["db_disconnected", "db_recovered"]);
+    }
+
+    #[tokio::test]
+    async fn node_registry_distinguishes_pool_pressure_from_db_unavailability_pg() {
+        let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let proxy =
+            crate::db::pg_wire_proxy::PgWireProxy::start(&fixture.database_url, Duration::ZERO)
+                .await;
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(1))
+            .connect_lazy_with(proxy.connect_options());
+        let held = pool
+            .acquire()
+            .await
+            .expect("initial checkout through proxy");
+        let error = pool.acquire().await.unwrap_err();
+        assert!(matches!(error, sqlx::Error::PoolTimedOut));
+        assert!(!super::heartbeat_connection_failed(&pool, &error).await);
+
+        drop(proxy);
+        let error = pool.acquire().await.unwrap_err();
+        assert!(matches!(error, sqlx::Error::PoolTimedOut));
+        assert_eq!(pool.size(), 1, "checkout still occupies the only slot");
+        assert!(super::heartbeat_connection_failed(&pool, &error).await);
+
+        drop(held);
+        pool.close().await;
         fixture.drop().await;
     }
 }
