@@ -523,7 +523,8 @@ fn resumed_channel(
     }
 }
 
-fn run(scenario: impl FnOnce(PathBuf) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>) {
+// A function pointer keeps the runtime and test environment setup in one compiled runner.
+fn run(scenario: fn(PathBuf) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>) {
     let _ = tracing_subscriber::fmt()
         .with_test_writer()
         .with_max_level(tracing::Level::DEBUG)
