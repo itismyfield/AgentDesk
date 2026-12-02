@@ -517,7 +517,11 @@ fn the_owner_due_times_a_first_attempt_from_its_grant() {
             execution: Some(routine),
         }),
     });
-    assert_eq!(owner.settle_due(), None, "a machine's original");
+    assert_eq!(
+        owner.settle_due(),
+        Some(601_000),
+        "a machine's original: only the cap"
+    );
     assert_eq!(owner.claim_hold_notice(200_000).unwrap(), None);
 }
 
