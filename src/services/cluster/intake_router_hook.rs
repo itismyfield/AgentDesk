@@ -31,8 +31,6 @@ mod attachment_tests;
 #[cfg(test)]
 mod edge_case_tests;
 pub mod o_input;
-#[cfg(any(test, feature = "test-support"))]
-pub use o_input::ENTERED;
 pub mod owner_record;
 mod session_owner;
 

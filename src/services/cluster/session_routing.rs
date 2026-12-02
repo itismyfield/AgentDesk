@@ -227,36 +227,8 @@ pub fn summarize_session_owner_routing(sessions: &[Value]) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        attach_active_session_counts_to_worker_nodes, cluster_capabilities_with_worker_api,
-        session_owner_routing_status, summarize_session_owner_routing,
-        worker_api_base_url_from_capabilities,
-    };
+    use super::{cluster_capabilities_with_worker_api, worker_api_base_url_from_capabilities};
     use crate::config::ClusterConfig;
-    use serde_json::json;
-
-    struct EnvRestore {
-        previous: Option<String>,
-    }
-
-    impl EnvRestore {
-        fn new() -> Self {
-            Self {
-                previous: std::env::var("AGENTDESK_CLUSTER_API_BASE_URL").ok(),
-            }
-        }
-    }
-
-    impl Drop for EnvRestore {
-        fn drop(&mut self) {
-            match self.previous.as_deref() {
-                Some(value) => unsafe {
-                    std::env::set_var("AGENTDESK_CLUSTER_API_BASE_URL", value)
-                },
-                None => unsafe { std::env::remove_var("AGENTDESK_CLUSTER_API_BASE_URL") },
-            }
-        }
-    }
 
     #[test]
     fn configured_api_base_url_is_published_as_worker_metadata_and_validates_scheme() {

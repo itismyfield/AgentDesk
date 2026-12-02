@@ -46,24 +46,6 @@ fn active(channel: &str) -> impl FnOnce(&mut crate::config::ClusterIntakeRouting
         routing.input_fallback_pair_instance_ids = vec!["mac-a".into(), "mac-b".into()];
     }
 }
-fn entered(channel: &str) -> usize {
-    crate::services::cluster::intake_router_hook::ENTERED
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|c| *c == channel)
-        .count()
-}
-fn shape(decision: &IntakeRouterDecision) -> String {
-    match decision {
-        IntakeRouterDecision::Forwarded {
-            target_instance_id,
-            basis,
-            ..
-        } => format!("forwarded:{target_instance_id}:{basis:?}"),
-        other => format!("{other:?}"),
-    }
-}
 
 async fn offline(f: &Fixture, instance: &str) {
     sqlx::query("UPDATE worker_nodes SET last_heartbeat_at=NOW()-INTERVAL '10 minutes' WHERE instance_id=$1")

@@ -349,12 +349,7 @@ pub fn match_session_offline(
 #[allow(dead_code)] // audit wrapper produced by match_session_offline; exercised only by #[cfg(test)] tests
 pub struct MatchedChannelAudit(MatchedChannel);
 
-impl MatchedChannelAudit {
-    #[allow(dead_code)] // exercised only by #[cfg(test)] tests
-    pub fn binding(&self) -> &MatchedChannel {
-        &self.0
-    }
-}
+impl MatchedChannelAudit {}
 
 /// Pure function with diagnostic detail. `pane_current_command = None` is the
 /// audit-only path and never produces [`MatchRejection::PaneProviderMismatch`]

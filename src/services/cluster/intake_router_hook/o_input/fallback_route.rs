@@ -5,9 +5,6 @@ use crate::services::cluster::intake_router_hook::owner_record::{
 };
 use crate::services::cluster::intake_router_hook::*;
 
-#[cfg(any(test, feature = "test-support"))]
-pub static ENTERED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-
 /// `None` keeps the existing placement path: fallback off, out of scope, or an unadopted session.
 pub(super) async fn route(
     pool: &PgPool,
@@ -18,11 +15,6 @@ pub(super) async fn route(
         .pair_for(ctx.channel_id, ctx.policy_channel_id)
         .cloned();
     let pair = pair?;
-    #[cfg(any(test, feature = "test-support"))]
-    ENTERED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push(ctx.channel_id.to_owned());
     let timeout = super::super::switch_timeout();
     match switch(pool, ctx, pair, timeout).await {
         Ok(decision) => decision,

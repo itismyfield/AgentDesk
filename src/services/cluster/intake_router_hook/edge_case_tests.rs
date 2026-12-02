@@ -32,20 +32,6 @@ async fn fixture(channel: &str) -> (TestPostgresDb, PgPool) {
     (fixture, pool)
 }
 
-fn forwarded(decision: IntakeRouterDecision, target: &str) -> i64 {
-    match decision {
-        IntakeRouterDecision::Forwarded {
-            target_instance_id,
-            outbox_id,
-            ..
-        } => {
-            assert_eq!(target_instance_id, target);
-            outbox_id
-        }
-        other => panic!("expected {target}, got {other:?}"),
-    }
-}
-
 async fn complete(pool: &PgPool, id: i64) {
     sqlx::query("UPDATE intake_outbox SET status='done', completed_at=now() WHERE id=$1")
         .bind(id)

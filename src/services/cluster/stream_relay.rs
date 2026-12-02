@@ -921,19 +921,6 @@ mod tests {
         }
     }
 
-    struct SequenceOutcomeSink;
-
-    #[async_trait]
-    impl RelaySink for SequenceOutcomeSink {
-        async fn deliver(&self, frame: &StreamFrame) -> Result<RelaySinkOutcome, RelaySinkError> {
-            Ok(match frame.sequence {
-                0 => RelaySinkOutcome::FrameAccepted,
-                1 => RelaySinkOutcome::TerminalNotDelivered,
-                _ => RelaySinkOutcome::TerminalDelivered,
-            })
-        }
-    }
-
     struct FreshOutcomeSink {
         committed_to: Option<u64>,
         persistence_recorded: bool,
@@ -1248,15 +1235,5 @@ mod tests {
             assert_eq!(snapshot.terminal_commits, 1);
             handle.shutdown().await;
         }
-    }
-
-    // #3089 A0 — characterization of `RelaySinkOutcome` / `RelaySinkError`
-    // (design §5 A0 item 3, signals #2 and #4 of 5). ONLY `TerminalDelivered`
-    // is a delegation success; `TerminalNotDelivered`/`TerminalUnknown` route
-    // the watcher through reconciliation (no blind skip/re-send); `FrameAccepted`
-    // is non-terminal; `RelaySinkError::Transient` is retryable. Pinned inline
-    // in this `#[cfg(test)] mod tests` block => ZERO production LoC.
-    mod a0_characterization_tests {
-        use super::super::{RelaySinkError, RelaySinkOutcome};
     }
 }

@@ -420,3 +420,213 @@ pub(crate) fn evaluate_target_preflight(
         failures,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn policy() -> TargetPreflightPolicy {
+        TargetPreflightPolicy {
+            provider: "claude".to_string(),
+            source_release_sha: "abc123".to_string(),
+            source_config_schema: "7".to_string(),
+            source_provider_binary_version: "2.1.0".to_string(),
+            expected_workspace_head: "abc123".to_string(),
+            expected_workspace_branch: "main".to_string(),
+            minimum_disk_free_bytes: 100,
+            minimum_memory_available_bytes: 200,
+            maximum_recent_db_pool_errors: 1,
+        }
+    }
+
+    fn ready_node() -> Value {
+        json!({
+            "instance_id": "mac-mini-release",
+            "status": "online",
+            "capabilities": {
+                "intake_worker": {"enabled": true, "providers": ["claude"]},
+                "intake_preflight": {
+                    "release_sha": "abc123",
+                    "config_schema": "7",
+                    "provider_binary_version": "2.1.0",
+                    "credentials_valid": true,
+                    "quota_available": true,
+                    "token_rest_access": true,
+                    "workspace_exists": true,
+                    "workspace_head": "abc123",
+                    "workspace_branch": "main",
+                    "workspace_clean": true,
+                    "disk_free_bytes": 100,
+                    "memory_available_bytes": 200,
+                    "recent_db_pool_errors": 1,
+                    "worker_poller_ready": true,
+                    "terminal_relay_ready": true,
+                    "standby_relay_ready": true,
+                    "intake_outbox_operator_ready": true,
+                    "attachments": "text_only_pilot"
+                }
+            }
+        })
+    }
+
+    type NodeMutation = (&'static str, PreflightReasonCode, Box<dyn Fn(&mut Value)>);
+
+    fn required_failure_mutations() -> Vec<NodeMutation> {
+        vec![
+            (
+                "offline",
+                PreflightReasonCode::TargetOffline,
+                Box::new(|n| n["status"] = json!("offline")),
+            ),
+            (
+                "provider",
+                PreflightReasonCode::ProviderIntakeUnavailable,
+                Box::new(|n| n["capabilities"]["intake_worker"]["providers"] = json!(["codex"])),
+            ),
+            (
+                "poller",
+                PreflightReasonCode::WorkerPollerUnavailable,
+                Box::new(|n| {
+                    n["capabilities"]["intake_preflight"]["worker_poller_ready"] = json!(false)
+                }),
+            ),
+            (
+                "sha",
+                PreflightReasonCode::ReleaseShaMismatch,
+                Box::new(|n| n["capabilities"]["intake_preflight"]["release_sha"] = json!("wrong")),
+            ),
+            (
+                "schema",
+                PreflightReasonCode::ConfigSchemaMismatch,
+                Box::new(|n| {
+                    n["capabilities"]["intake_preflight"]["config_schema"] = json!("wrong")
+                }),
+            ),
+            (
+                "binary",
+                PreflightReasonCode::ProviderBinaryVersionMismatch,
+                Box::new(|n| {
+                    n["capabilities"]["intake_preflight"]["provider_binary_version"] =
+                        json!("wrong")
+                }),
+            ),
+            (
+                "credentials",
+                PreflightReasonCode::ProviderCredentialsInvalid,
+                Box::new(|n| {
+                    n["capabilities"]["intake_preflight"]["credentials_valid"] = json!(false)
+                }),
+            ),
+            (
+                "quota",
+                PreflightReasonCode::ProviderQuotaUnavailable,
+                Box::new(|n| {
+                    n["capabilities"]["intake_preflight"]["quota_available"] = json!(false)
+                }),
+            ),
+            (
+                "access",
+                PreflightReasonCode::ProviderAccessProbeFailed,
+                Box::new(|n| {
+                    n["capabilities"]["intake_preflight"]["token_rest_access"] = json!(false)
+                }),
+            ),
+            (
+                "workspace",
+                PreflightReasonCode::WorkspaceMissing,
+                Box::new(|n| {
+                    n["capabilities"]["intake_preflight"]["workspace_exists"] = json!(false)
+                }),
+            ),
+            (
+                "head",
+                PreflightReasonCode::WorkspaceHeadMismatch,
+                Box::new(|n| {
+                    n["capabilities"]["intake_preflight"]["workspace_head"] = json!("wrong")
+                }),
+            ),
+            (
+                "branch",
+                PreflightReasonCode::WorkspaceBranchMismatch,
+                Box::new(|n| {
+                    n["capabilities"]["intake_preflight"]["workspace_branch"] = json!("wrong")
+                }),
+            ),
+            (
+                "dirty",
+                PreflightReasonCode::WorkspaceDirty,
+                Box::new(|n| {
+                    n["capabilities"]["intake_preflight"]["workspace_clean"] = json!(false)
+                }),
+            ),
+            (
+                "disk",
+                PreflightReasonCode::InsufficientDisk,
+                Box::new(|n| n["capabilities"]["intake_preflight"]["disk_free_bytes"] = json!(99)),
+            ),
+            (
+                "memory",
+                PreflightReasonCode::InsufficientMemory,
+                Box::new(|n| {
+                    n["capabilities"]["intake_preflight"]["memory_available_bytes"] = json!(199)
+                }),
+            ),
+            (
+                "db",
+                PreflightReasonCode::DbPoolErrorThresholdExceeded,
+                Box::new(|n| {
+                    n["capabilities"]["intake_preflight"]["recent_db_pool_errors"] = json!(2)
+                }),
+            ),
+            (
+                "terminal_relay",
+                PreflightReasonCode::TerminalRelayUnavailable,
+                Box::new(|n| {
+                    n["capabilities"]["intake_preflight"]["terminal_relay_ready"] = json!(false)
+                }),
+            ),
+            (
+                "standby_relay",
+                PreflightReasonCode::StandbyRelayUnavailable,
+                Box::new(|n| {
+                    n["capabilities"]["intake_preflight"]["standby_relay_ready"] = json!(false)
+                }),
+            ),
+            (
+                "outbox",
+                PreflightReasonCode::IntakeOutboxOperatorUnavailable,
+                Box::new(|n| {
+                    n["capabilities"]["intake_preflight"]["intake_outbox_operator_ready"] =
+                        json!(false)
+                }),
+            ),
+            (
+                "attachments",
+                PreflightReasonCode::AttachmentsUnsupported,
+                Box::new(|n| {
+                    n["capabilities"]["intake_preflight"]["attachments"] = json!("unsupported")
+                }),
+            ),
+        ]
+    }
+
+    #[test]
+    fn each_required_failure_is_independently_fail_closed() {
+        for (name, expected_reason, mutate) in required_failure_mutations() {
+            let mut node = ready_node();
+            mutate(&mut node);
+            let report = evaluate_target_preflight(&node, &policy());
+            assert!(
+                report.require_ready().is_err(),
+                "{name} unexpectedly passed"
+            );
+            assert_eq!(
+                report.failures.len(),
+                1,
+                "{name} did not fail independently"
+            );
+            assert_eq!(report.failures[0].code, expected_reason, "{name} reason");
+        }
+    }
+}

@@ -397,7 +397,6 @@ pub async fn run_watcher_supervisor_loop_with_registry_and_producers(
 mod tests {
     use super::*;
     use crate::services::cluster::session_matcher::expected_rollout_path_for;
-    use crate::services::cluster::session_registry::SessionRegistry;
     use crate::services::cluster::stream_relay::{
         RelaySink, RelaySinkError, RelaySinkOutcome, StreamFrame,
     };
@@ -422,17 +421,6 @@ mod tests {
     #[derive(Default)]
     struct CountingSink {
         per_session: Mutex<HashMap<String, Vec<StreamFrame>>>,
-    }
-
-    impl CountingSink {
-        fn count(&self, session: &str) -> usize {
-            self.per_session
-                .lock()
-                .unwrap()
-                .get(session)
-                .map(|v| v.len())
-                .unwrap_or_default()
-        }
     }
 
     #[async_trait]
@@ -507,55 +495,5 @@ mod tests {
             handle.shutdown().await;
         }
         let _ = wait_for(|| true, "noop").await;
-    }
-
-    #[derive(Clone, Default)]
-    struct ShutdownCapture(Arc<Mutex<Vec<u8>>>);
-
-    impl std::io::Write for ShutdownCapture {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for ShutdownCapture {
-        type Writer = Self;
-        fn make_writer(&'a self) -> Self {
-            self.clone()
-        }
-    }
-    impl ShutdownCapture {
-        fn subscriber(&self) -> impl tracing::Subscriber + Send + Sync + 'static {
-            use tracing_subscriber::prelude::*;
-            tracing_subscriber::registry()
-                .with(
-                    tracing_subscriber::fmt::layer()
-                        .without_time()
-                        .with_ansi(false)
-                        .with_writer(self.clone()),
-                )
-                .with(tracing_subscriber::filter::dynamic_filter_fn(
-                    |metadata, _| *metadata.level() <= tracing::Level::INFO,
-                ))
-        }
-        fn events(&self) -> Vec<(String, String)> {
-            let text = String::from_utf8(self.0.lock().unwrap().clone()).unwrap();
-            text.lines().filter(|line| line.contains("watcher-supervisor relay shutdown observed; not a delivery acknowledgement"))
-                .map(|line| {
-                    let field = |key: &str| line.split_whitespace()
-                        .find_map(|part| part.strip_prefix(key))
-                        .expect("structured shutdown field").trim_matches('"').to_owned();
-                    (field("site="), field("outcome="))
-                }).collect()
-        }
-    }
-    struct AbortSupervisor(tokio::task::AbortHandle);
-    impl Drop for AbortSupervisor {
-        fn drop(&mut self) {
-            self.0.abort();
-        }
     }
 }

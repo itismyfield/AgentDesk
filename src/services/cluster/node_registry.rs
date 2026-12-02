@@ -820,10 +820,8 @@ pub async fn list_worker_nodes(
 mod tests {
     use super::{
         ClusterRole, ClusterRuntime, auto_node_can_attempt_leadership, current_intake_retry_config,
-        explain_capability_match, resolve_instance_id, select_capability_route,
-        should_wake_wait_queue_after_node_join,
     };
-    use crate::config::{ClusterConfig, Config};
+    use crate::config::Config;
     use serde_json::json;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};

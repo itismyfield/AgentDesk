@@ -3,7 +3,6 @@ use crate::services::cluster::intake_router_hook::owner_record::event::*;
 use crate::services::cluster::intake_router_hook::owner_record::{
     self, custody, snapshot::tests::Fixture,
 };
-use crate::services::message_outbox::OutboxMessage;
 
 fn description() -> Description<'static> {
     Description {
@@ -75,34 +74,9 @@ async fn switched(
     tx.commit().await.unwrap();
     reserved
 }
-async fn general(f: &Fixture, content: &str) -> i64 {
-    let mut tx = f.pool.begin().await.unwrap();
-    let id = crate::services::message_outbox::enqueue_outbox_pg_on_tx(
-        &mut tx,
-        OutboxMessage {
-            target: "channel:72280700",
-            content,
-            bot: "notify",
-            source: "lifecycle_notifier",
-            reason_code: Some("runtime_started"),
-            session_key: None,
-        },
-    )
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-    id
-}
 async fn cursor(f: &Fixture, outbox: i64) -> (String, Option<String>, bool) {
     sqlx::query_as("SELECT routing_notice_delivery_state,routing_notice_message_id,routing_notice_started_at IS NOT NULL FROM intake_session_owners WHERE routing_notice_outbox_id=$1")
         .bind(outbox).fetch_one(&f.pool).await.unwrap()
-}
-async fn outbox_status(f: &Fixture, outbox: i64) -> String {
-    sqlx::query_scalar("SELECT status FROM message_outbox WHERE id=$1")
-        .bind(outbox)
-        .fetch_one(&f.pool)
-        .await
-        .unwrap()
 }
 async fn drain(
     f: &Fixture,
@@ -116,10 +90,6 @@ async fn drain(
     .await
 }
 
-async fn retry_delay(f: &Fixture, outbox: i64) -> f64 {
-    sqlx::query_scalar("SELECT EXTRACT(EPOCH FROM next_attempt_at-NOW())::FLOAT8 FROM message_outbox WHERE id=$1 AND status='pending'")
-        .bind(outbox).fetch_one(&f.pool).await.unwrap()
-}
 /// Moves both clocks back as if `seconds` had elapsed since the interrupted attempt.
 async fn elapse(f: &Fixture, outbox: i64, seconds: i32) {
     sqlx::query("UPDATE message_outbox SET next_attempt_at=LEAST(next_attempt_at,NOW()),claimed_at=claimed_at-make_interval(secs=>$2::DOUBLE PRECISION) WHERE id=$1")

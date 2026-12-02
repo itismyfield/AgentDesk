@@ -118,7 +118,7 @@ pub(super) async fn wired_interfaces() -> HashSet<String> {
     HashSet::new()
 }
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 fn parse_hardware_ports(raw: &str) -> HashSet<String> {
     raw.split("\n\n")
         .filter_map(|block| {

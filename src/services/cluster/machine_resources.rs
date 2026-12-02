@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 
 mod command;
 mod gpu;
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 mod memory;
 mod network;
 mod sampler;

@@ -1,11 +1,11 @@
 use super::{GpuResources, command::run as command};
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 mod macos;
 #[cfg(not(target_os = "macos"))]
 mod other;
 
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(not(target_os = "macos"))]
 const MIB_BYTES: f64 = 1024.0 * 1024.0;
 
 #[derive(Default)]
@@ -32,7 +32,7 @@ impl GpuSampler {
     }
 }
 
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(not(target_os = "macos"))]
 pub(super) fn nvidia_rows(raw: &str) -> Vec<GpuResources> {
     raw.lines()
         .filter_map(|line| {

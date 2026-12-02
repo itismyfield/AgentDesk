@@ -725,15 +725,6 @@ mod tests {
     use super::*;
     use crate::services::cluster::session_matcher::expected_session_name_for;
 
-    fn binding(channel: &str, agent: &str, provider: ProviderKind) -> ChannelBinding {
-        ChannelBinding {
-            channel_id: channel.to_string(),
-            agent_id: agent.to_string(),
-            provider,
-            tmux_segment: None,
-        }
-    }
-
     fn binding_named(
         channel_id: &str,
         channel_name: &str,
