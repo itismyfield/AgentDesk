@@ -739,6 +739,34 @@ mod tests {
 
     // -------- REQ-001: keying --------
 
+    #[test]
+    fn cross_provider_same_session_id_is_isolated() {
+        // TEST: send Stop(claude, ABC) and Stop(codex, ABC); confirm separate
+        // keys and no cross-leak into the other's claim (mustFix #5).
+        let reg = registry();
+        let claude_key = key("claude", "ABC");
+        let codex_key = key("codex", "ABC");
+
+        reg.deliver(
+            claude_key.clone(),
+            event("claude", "ABC", HookEventKind::Stop, json!({})),
+        );
+        reg.deliver(
+            codex_key.clone(),
+            event("codex", "ABC", HookEventKind::Stop, json!({})),
+        );
+
+        let claude_events = reg.claim(claude_key.clone());
+        assert_eq!(claude_events.len(), 1);
+        assert_eq!(claude_events[0].provider, "claude");
+
+        let codex_events = reg.claim(codex_key);
+        assert_eq!(codex_events.len(), 1);
+        assert_eq!(codex_events[0].provider, "codex");
+        // Re-claiming claude returns nothing — the codex deliver did not leak.
+        assert!(reg.claim(claude_key).is_empty());
+    }
+
     // -------- REQ-002: claim replays fresh events once --------
 
     #[test]

@@ -363,3 +363,64 @@ fn a_shown_stash_is_never_overwritten_by_parking_a_new_draft() {
 #[cfg(test)]
 #[path = "stash_confirm_tests.rs"]
 mod confirm_tests;
+
+#[cfg(test)]
+mod environment_tests {
+    use super::*;
+    #[test]
+    fn production_environment_initialization_selects_only_the_listed_channel() {
+        const CHILD: &str = "ADK_BUSY_INJECT_STASH_CONFIG_SUBPROCESS";
+        if std::env::var_os(CHILD).is_none() {
+            let test = format!(
+                "{}::production_environment_initialization_selects_only_the_listed_channel",
+                module_path!().split_once("::").unwrap().1
+            );
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &test, "--nocapture"])
+                .env(CHILD, "1")
+                .env("ADK_BUSY_INJECT_STASH_CHANNELS", "invalid, 6245, , 6245")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            return;
+        }
+        let _runtime = crate::config::TestRuntimeRootGuard::new();
+        USE_PRODUCTION_CHANNELS.set(true);
+        for channel in [Some(6245), Some(6246), None] {
+            let tui = Tui::new("human draft A");
+            tui.put("attached", "4");
+            let session = tui.session();
+            let pane = Pane::with_program(
+                &session,
+                crate::services::platform::tmux::session_identity_tests::managed_fixture_program(
+                    tui.dir.path().join("tmux"),
+                ),
+            )
+            .expect("managed scripted pane");
+            let nonce = tui.next_nonce();
+            let request = Request {
+                session: &session,
+                transcript: &tui.transcript,
+                source: "iMessage",
+                author: "200",
+                name: "ann",
+                nonce: &nonce,
+                text: TEXT,
+            };
+            assert_eq!(
+                inject_report(&pane, &request, channel, &FAST).outcome,
+                Outcome::Injected
+            );
+            let expected = if channel == Some(6245) {
+                vec!["C-s", "paste", "Enter"]
+            } else {
+                vec!["paste", "Enter"]
+            };
+            assert_eq!(tui.applied(), expected);
+        }
+    }
+}
