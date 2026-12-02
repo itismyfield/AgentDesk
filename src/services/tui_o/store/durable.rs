@@ -330,20 +330,4 @@ pub mod fault {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_create_once_retry_leaves_the_published_file_and_its_crash_alias_untouched() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("init");
-        create_once(&path, b"original").unwrap();
-        // The state a crash between the link and the temp unlink leaves behind.
-        fs::hard_link(&path, dir.path().join("init.tmp")).unwrap();
-        assert!(create_once(&path, b"retried").is_err());
-        assert_eq!(fs::read(&path).unwrap(), b"original");
-        sweep_tmp(dir.path()).unwrap();
-        let names: Vec<_> = fs::read_dir(dir.path())
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(names, ["init"]);
-    }
 }

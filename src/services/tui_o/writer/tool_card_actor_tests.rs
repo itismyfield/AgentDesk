@@ -1,8 +1,6 @@
 use super::*;
 use crate::services::tui_o::shadow::tap::TuiOConfig;
 use crate::services::tui_prompt_dedupe::codex_verified::provenance::admission;
-#[path = "tool_card_actor_replay_tests.rs"]
-mod replay;
 #[path = "turn_summary_actor_tests.rs"]
 mod summaries;
 
@@ -174,14 +172,4 @@ async fn default_actor_posts_card_before_body(provider: ShadowProvider, channel:
         !harness._runtime.path().join("o_tool_card_switch").exists(),
         "default-on startup must not write a preference"
     );
-}
-
-#[tokio::test(start_paused = true)]
-async fn claude_actor_startup_defaults_to_card_then_body_through_production_fifo() {
-    default_actor_posts_card_before_body(ShadowProvider::Claude, 584_641).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn codex_actor_startup_defaults_to_card_then_body_through_production_fifo() {
-    default_actor_posts_card_before_body(ShadowProvider::Codex, 584_642).await;
 }

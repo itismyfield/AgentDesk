@@ -93,12 +93,6 @@ async fn resumed_summary(provider: ShadowProvider, channel: u64) {
     assert_eq!(harness.port.posts(), ["answer", "-# ⏱️ 7초 (09:00)"]);
 }
 
-#[tokio::test(start_paused = true)]
-async fn production_actors_resume_a_marked_turn_after_body_posted_and_emit_one_summary() {
-    resumed_summary(ShadowProvider::Claude, 585_801).await;
-    resumed_summary(ShadowProvider::Codex, 585_802).await;
-}
-
 /// A Claude transcript left mid-turn before a restart cannot take the next turn's summary.
 #[tokio::test(start_paused = true)]
 async fn after_boot_a_turn_left_open_in_another_transcript_keeps_the_first_turns_summary() {

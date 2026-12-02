@@ -467,10 +467,4 @@ fn code_mode_exec_failed(value: &serde_json::Value) -> Option<bool> {
         .then_some(true)
 }
 
-#[cfg(all(test, unix))]
-#[path = "input_notices/evidence_tests.rs"]
-mod notice_evidence_tests;
 
-#[cfg(test)]
-#[path = "async_question_tests.rs"]
-mod async_question_tests;

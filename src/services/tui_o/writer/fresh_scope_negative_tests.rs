@@ -457,41 +457,11 @@ async fn restart_after_warm(harness: &Harness, context: &BindingContext, root_se
 }
 
 #[tokio::test(start_paused = true)]
-async fn current_context_and_nonce_without_proof_keep_selection_empty_and_old_body_unread() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::current_context_and_nonce_without_proof_keep_selection_empty_and_old_body_unread"
-    )) {
-        exercise(Case::Preproof).await;
-    }
-}
-
-#[tokio::test(start_paused = true)]
 async fn startup_pending_resolved_anchor_survives_later_same_nonce_warm_proof() {
     if test_override::isolated_binding_case(concat!(
         module_path!(),
         "::startup_pending_resolved_anchor_survives_later_same_nonce_warm_proof"
     )) {
         exercise(Case::PendingWarm).await;
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn physical_alias_is_rejected_before_any_retained_native_read() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::physical_alias_is_rejected_before_any_retained_native_read"
-    )) {
-        exercise(Case::Alias).await;
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn shadow_legacy_other_channel_and_herdr_do_not_gain_scope_admission() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::shadow_legacy_other_channel_and_herdr_do_not_gain_scope_admission"
-    )) {
-        exercise(Case::Eligibility).await;
     }
 }

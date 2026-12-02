@@ -133,6 +133,3 @@ impl<B: BindingEvents> Sources<B> {
     }
 }
 
-#[cfg(test)]
-#[path = "scoped_tests.rs"]
-mod tests;

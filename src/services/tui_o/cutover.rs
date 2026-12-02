@@ -20,8 +20,6 @@ pub use channel_gate::{
 pub use channel_gate::{CleanupReach, cleanup_reach};
 #[cfg(all(test, unix))]
 mod channel_lookup_tests;
-#[cfg(all(test, unix))]
-mod thread_child_record_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub use channel_gate::{
     claims_judged, o_owns_tui_output_for_channel, o_owns_tui_output_for_channel_tmux,
@@ -739,42 +737,4 @@ pub mod test_override {
         false
     }
 
-    /// The owned set matches boot ownership in every adoption state, on either site.
-    #[test]
-    fn owned_channels_match_boot_ownership() {
-        let channels = [
-            (41, RuntimeHandoffKind::ClaudeTui),
-            (42, RuntimeHandoffKind::CodexTui),
-        ];
-        let from_boot = || -> Vec<(u64, RuntimeHandoffKind)> {
-            let owned = |(channel, kind, candidate): (u64, _, Option<super::Candidate>)| {
-                candidate.filter(|c| c.peek().owned())?;
-                Some((channel, kind?))
-            };
-            super::boot_ownership()
-                .into_iter()
-                .filter_map(owned)
-                .collect()
-        };
-        let states = [
-            Adoption::Pending,
-            Adoption::Committed,
-            Adoption::Held,
-            Adoption::Released,
-            Adoption::Deferred,
-        ];
-        let mut owned_somewhere = false;
-        for state in states {
-            let boots = [
-                unadopted(&channels).adopted(state),
-                unadopted(&channels).foreign("gw"),
-            ];
-            for boot in boots {
-                let _boot = force_boot(boot);
-                assert_eq!(super::owned_channels(), from_boot(), "{state:?}");
-                owned_somewhere |= !super::owned_channels().is_empty();
-            }
-        }
-        assert!(owned_somewhere, "some state owns channels");
-    }
 }

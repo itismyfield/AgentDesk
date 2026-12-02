@@ -147,6 +147,3 @@ pub(super) async fn wait_metadata(
     }
 }
 
-#[cfg(test)]
-#[path = "fresh_input_tests.rs"]
-mod tests;

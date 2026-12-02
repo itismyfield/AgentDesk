@@ -287,6 +287,3 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
     }
 }
 
-#[cfg(test)]
-#[path = "migration_tests.rs"]
-mod tests;

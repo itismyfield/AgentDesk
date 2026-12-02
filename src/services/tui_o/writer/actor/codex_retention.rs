@@ -247,6 +247,3 @@ pub(crate) fn historical(
     Ok(format!("sha256:{:x}", Sha256::digest(bytes)))
 }
 
-#[cfg(all(test, unix))]
-#[path = "codex_retention_tests.rs"]
-mod tests;

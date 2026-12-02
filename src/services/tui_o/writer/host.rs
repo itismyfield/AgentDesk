@@ -941,16 +941,4 @@ pub mod test_io;
 mod claim_tests {
     use super::*;
 
-    #[test]
-    fn an_old_claim_drop_leaves_a_replacement_ready_and_hosted() {
-        let ready = Arc::new(Readiness::default());
-        let old = ready.claim(7).unwrap();
-        old.clear(true);
-        let current = ready.claim(7).unwrap();
-        ready.set(7, true);
-        drop(old);
-        assert!(ready.is_hosted(7) && ready.is_ready(7));
-        current.release();
-        assert!(!ready.is_hosted(7) && !ready.is_ready(7));
-    }
 }

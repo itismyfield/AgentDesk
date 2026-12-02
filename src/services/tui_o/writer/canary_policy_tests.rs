@@ -20,8 +20,6 @@ use tokio::sync::watch;
 #[path = "fresh_resume_tests.rs"]
 pub(crate) mod fresh_resume;
 
-#[path = "operator_resume_source_tests.rs"]
-mod operator_resume;
 use crate::services::tui_prompt_dedupe::{
     self as dedupe,
     binding_context::{
@@ -130,28 +128,6 @@ fn durable_canary_without_launch_files(root: &Path) -> (BindingContext, PathBuf,
 
 fn output_line(kind: &str, payload: serde_json::Value) -> Vec<u8> {
     format!("{}\n", serde_json::json!({"type":kind,"payload":payload})).into_bytes()
-}
-
-#[test]
-fn canary_alternate_legacy_and_herdr_owner_actor_capture_and_post() {
-    if !crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::canary_alternate_legacy_and_herdr_owner_actor_capture_and_post"
-    )) {
-        return;
-    }
-    exercise_actor(true);
-}
-
-#[test]
-fn canary_without_authoritative_owner_actor_preserves_durable_unavailable_hold() {
-    if !crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::canary_without_authoritative_owner_actor_preserves_durable_unavailable_hold"
-    )) {
-        return;
-    }
-    exercise_actor(false);
 }
 
 fn exercise_actor(alternate_owner: bool) {

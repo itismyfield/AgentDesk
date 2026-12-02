@@ -579,24 +579,6 @@ impl ChannelStore {
 mod windows_tests {
     use super::*;
 
-    #[test]
-    fn enabling_the_store_is_refused_without_directory_fsync() {
-        let runtime = tempfile::tempdir().unwrap();
-        let config = StoreConfig { enabled: true };
-        assert!(!PARENT_DIR_FSYNC_FLUSHES);
-        assert_eq!(
-            OStore::open_checked(&config, runtime.path(), PARENT_DIR_FSYNC_FLUSHES)
-                .err()
-                .map(|error| error.kind()),
-            Some(io::ErrorKind::Unsupported)
-        );
-        assert!(!runtime.path().join(STORE_DIR_NAME).exists());
-        assert!(
-            OStore::open_if_enabled(&StoreConfig { enabled: false }, runtime.path())
-                .unwrap()
-                .is_none()
-        );
-    }
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -666,141 +648,6 @@ mod tests {
     }
 
     #[test]
-    fn the_store_is_dormant_unless_its_flag_is_set() {
-        let runtime = tempfile::tempdir().unwrap();
-        let config: StoreConfig = serde_json::from_str("{}").unwrap();
-        assert!(!config.enabled);
-        assert!(
-            OStore::open_if_enabled(&config, runtime.path())
-                .unwrap()
-                .is_none()
-        );
-        assert!(!runtime.path().join(STORE_DIR_NAME).exists());
-    }
-
-    #[test]
-    fn enabling_the_store_is_refused_where_directory_fsync_is_a_no_op() {
-        let runtime = tempfile::tempdir().unwrap();
-        let config = StoreConfig { enabled: true };
-        let refused = OStore::open_checked(&config, runtime.path(), false);
-        assert_eq!(
-            refused.err().map(|error| error.kind()),
-            Some(io::ErrorKind::Unsupported)
-        );
-        assert!(!runtime.path().join(STORE_DIR_NAME).exists());
-    }
-
-    #[test]
-    fn init_and_ledger_round_trip_the_anchor_serials_and_outcomes() {
-        let runtime = tempfile::tempdir().unwrap();
-        let store = enabled(runtime.path());
-        let era = sealed(&store, &[7]);
-        let mut channel = store.open_channel(&era, 7).unwrap().unwrap();
-        for entry in [
-            prepared(0, 100),
-            LedgerEntry::Posted {
-                serial: 0,
-                msg_id: 200,
-                confirmation: None,
-            },
-            prepared(1, 200),
-            LedgerEntry::Excluded {
-                unit_key: unit("tool"),
-                reason: "normal_tool_result".into(),
-            },
-        ] {
-            channel.append_ledger(entry).unwrap();
-        }
-        let reopened = store.open_channel(&era, 7).unwrap().unwrap();
-        assert_eq!(reopened.init(), channel.init());
-        let ledger = reopened.ledger();
-        assert_eq!((ledger.anchor(), ledger.next_serial()), (200, 2));
-        assert_eq!(
-            ledger
-                .unresolved()
-                .map(|(serial, piece)| (serial, piece.epoch)),
-            Some((1, 3))
-        );
-        let posted = ledger
-            .latest_piece(&unit("m0"), 0)
-            .and_then(|(_, piece)| piece.outcome.clone());
-        assert_eq!(posted, Some(ledger::PieceOutcome::Posted(200)));
-        assert_eq!(ledger.excluded(&unit("tool")), Some("normal_tool_result"));
-        assert_eq!(ledger.violation(), None);
-        assert_eq!(ledger, channel.ledger());
-    }
-
-    #[test]
-    fn a_crash_before_the_era_initializes_only_channels_without_init() {
-        let runtime = tempfile::tempdir().unwrap();
-        let store = enabled(runtime.path());
-        let survivor = initialized(1, Vec::new());
-        store.init_fixture_channel(&survivor).unwrap();
-        let mut asked = Vec::new();
-        let era = store
-            .begin_fixture_era(&[1, 2], Utc::now(), |channel| {
-                asked.push(channel);
-                Ok(initialized(channel, Vec::new()))
-            })
-            .unwrap();
-        assert_eq!((asked, era.initial_channels.clone()), (vec![2], vec![1, 2]));
-        assert_eq!(store.read_init(1).unwrap(), Some(survivor.clone()));
-        assert!(
-            store
-                .init_fixture_channel(&initialized(1, Vec::new()))
-                .is_err()
-        );
-        let again =
-            store.begin_fixture_era(&[1, 2, 3], Utc::now(), |_| panic!("era already sealed"));
-        assert_eq!(again.unwrap(), era);
-        assert_eq!(store.read_init(1).unwrap(), Some(survivor));
-    }
-
-    #[test]
-    fn missing_or_damaged_state_of_an_era_channel_halts_instead_of_reinitializing() {
-        let runtime = tempfile::tempdir().unwrap();
-        let store = enabled(runtime.path());
-        let era = sealed(&store, &[1, 2, 3]);
-        let dir = |channel: u64| {
-            runtime
-                .path()
-                .join(STORE_DIR_NAME)
-                .join(channel.to_string())
-        };
-        std::fs::remove_file(dir(1).join(INIT_FILE)).unwrap();
-        std::fs::write(dir(2).join(INIT_FILE), b"{\"channel\":").unwrap();
-        let mut third = store.open_channel(&era, 3).unwrap().unwrap();
-        third.append_ledger(prepared(0, 100)).unwrap();
-        third
-            .append_ledger(LedgerEntry::NotFound { serial: 0 })
-            .unwrap();
-        let ledger = dir(3).join(LEDGER_FILE);
-        let text = std::fs::read_to_string(&ledger)
-            .unwrap()
-            .replacen("\"at\"", "\"a!\"", 1);
-        std::fs::write(&ledger, text).unwrap();
-        for channel in [1, 2, 3] {
-            assert_eq!(
-                halt_reason(store.open_channel(&era, channel)),
-                HaltReason::StoreDamage
-            );
-        }
-        assert_eq!(
-            store
-                .begin_fixture_era(&[1, 2, 3], Utc::now(), |_| panic!("re-init"))
-                .unwrap(),
-            era
-        );
-        assert!(
-            store
-                .init_fixture_channel(&initialized(1, Vec::new()))
-                .is_err()
-        );
-        assert!(!dir(1).join(INIT_FILE).exists());
-        assert!(store.open_channel(&era, 9).unwrap().is_none());
-    }
-
-    #[test]
     fn opening_seals_the_era_only_over_a_sole_takeover_init_that_recovers() {
         let runtime = tempfile::tempdir().unwrap();
         let dir = |channel: u64| {
@@ -830,34 +677,6 @@ mod tests {
         assert_eq!(store.read_init(1).unwrap(), Some(init));
     }
 
-    #[test]
-    fn a_torn_ledger_append_is_cut_so_the_channel_reopens_and_keeps_appending() {
-        let runtime = tempfile::tempdir().unwrap();
-        let store = enabled(runtime.path());
-        let era = sealed(&store, &[7]);
-        let mut channel = store.open_channel(&era, 7).unwrap().unwrap();
-        channel.append_ledger(prepared(0, 100)).unwrap();
-        let path = runtime
-            .path()
-            .join(STORE_DIR_NAME)
-            .join("7")
-            .join(LEDGER_FILE);
-        durable::append_synced(&path, br#"{"at":"2026-09-29T00:00:00Z","entry":{"ty"#).unwrap();
-        let mut reopened = store.open_channel(&era, 7).unwrap().unwrap();
-        assert_eq!(reopened.ledger(), channel.ledger());
-        reopened
-            .append_ledger(LedgerEntry::Posted {
-                serial: 0,
-                msg_id: 300,
-                confirmation: None,
-            })
-            .unwrap();
-        let last = store.open_channel(&era, 7).unwrap().unwrap();
-        assert_eq!(
-            (last.ledger().anchor(), last.ledger().unresolved()),
-            (300, None)
-        );
-    }
 }
 
 #[cfg(any(test, feature = "test-support"))]

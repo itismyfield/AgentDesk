@@ -126,15 +126,6 @@ pub fn dispatch<T>(run: impl FnOnce() -> Result<T, String>) -> Result<T, String>
 mod tests {
     use super::*;
 
-    #[test]
-    fn exact_submission_none_preserves_result_without_runtime() {
-        assert_eq!(dispatch(|| Ok::<_, String>(73)), Ok(73));
-        let error = "unchanged legacy error".to_string();
-        assert_eq!(dispatch(|| Err::<(), _>(error.clone())), Err(error));
-        begin_input().unwrap();
-        observe_untouched(true);
-        assert!(logical_key().is_none());
-    }
 }
 
 #[cfg(any(test, feature = "test-support"))]

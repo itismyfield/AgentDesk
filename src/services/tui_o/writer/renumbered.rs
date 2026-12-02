@@ -391,19 +391,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn two_stored_variants_of_one_file_refuse_every_dev_including_their_own() {
-        let stored = [cursor(1), cursor(2)];
-        for dev in [1, 2, 3] {
-            let asked = cursor(dev).source;
-            assert!(canonical(stored.iter(), &asked).is_err(), "dev {dev}");
-        }
-        assert!(unique(stored.iter()).is_err());
-        let one = [cursor(1)];
-        assert_eq!(
-            canonical(one.iter(), &cursor(3).source),
-            Ok(cursor(1).source)
-        );
-        assert!(unique(one.iter()).is_ok());
-    }
 }

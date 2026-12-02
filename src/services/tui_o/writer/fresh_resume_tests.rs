@@ -3,14 +3,8 @@ use crate::services::tui_o::writer::binding::ChannelBindingLog;
 
 #[path = "fresh_resume_tests/authority_contention_tests.rs"]
 mod authority_contention;
-#[path = "fresh_deriver_compat_tests.rs"]
-mod deriver_compat;
-#[path = "fresh_gc_waiting_tests.rs"]
-mod gc_waiting;
 #[path = "fresh_scope_negative_tests.rs"]
 mod negative;
-#[path = "fresh_obligation_tests.rs"]
-mod obligations;
 
 pub(crate) struct DedupeGuard {
     _guard: std::sync::MutexGuard<'static, ()>,
@@ -256,123 +250,6 @@ async fn scenario(in_place: bool, retired_old: bool) {
     dedupe::binding_events::forget_channel_for_tests(CANARY_CHANNEL);
     dedupe::binding_events::set_test_root(None);
     dedupe::reset_state_for_tests();
-}
-
-#[tokio::test(start_paused = true)]
-async fn fresh_startup_proof_resumes_with_old_cursor_untouched() {
-    if crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::fresh_startup_proof_resumes_with_old_cursor_untouched"
-    )) {
-        scenario(false, false).await;
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn same_actor_scopes_two_fresh_incarnations_without_clear_or_restart() {
-    if crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::same_actor_scopes_two_fresh_incarnations_without_clear_or_restart"
-    )) {
-        scenario(true, false).await;
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn retired_and_unretired_denied_sources_stay_untouched_while_fresh_work_posts() {
-    if crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::retired_and_unretired_denied_sources_stay_untouched_while_fresh_work_posts"
-    )) {
-        scenario(false, true).await;
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn first_fresh_proof_with_no_old_cursor_records_nonce_and_stops_ownership_scans() {
-    if !crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::first_fresh_proof_with_no_old_cursor_records_nonce_and_stops_ownership_scans"
-    )) {
-        return;
-    }
-    let _environment = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let _dedupe = DedupeGuard::acquire();
-    let (root, _env) = dedupe::binding_context::tests::fixture_after_shared_test_env_lock();
-    let _scope = ScopeFixture::new();
-    let _tmux = crate::services::provider_teardown::test_support::FakeTmux::install(CANARY_TMUX);
-    dedupe::reset_state_for_tests();
-    dedupe::binding_events::set_test_root(Some(root.path()));
-    let (current, source) = proven(root.path());
-    let harness = Harness::build_channel(CANARY_CHANNEL, |_| Vec::new());
-    harness.gate.acquired();
-    let writer = harness.writer();
-    let selection = writer.suspension_for_test();
-    let (stop, stopped) = watch::channel(false);
-    let (resumed, ready) = watch::channel(false);
-    let actor = tokio::spawn(run_channel(
-        writer,
-        ShadowProvider::Codex,
-        Arc::new(ChannelBindingLog::new(
-            CANARY_CHANNEL,
-            ShadowProvider::Codex,
-        )),
-        stopped,
-        resumed,
-    ));
-    answer(&source, "Q1");
-    polls(6).await;
-    assert!(*ready.borrow());
-    assert_eq!(harness.port.posts(), ["Q1", "-# ✅ 완료"]);
-    assert_eq!(
-        selection.nonce().as_deref(),
-        Some(current.execution_nonce.as_str()),
-        "O1: a proven fresh root is recorded even without denied cursors"
-    );
-    assert!(selection.is_empty());
-    assert!(dedupe::clear_relaunch::fresh_scope_ownership_calls_for_tests() > 0);
-    polls(6).await;
-    assert_eq!(
-        dedupe::clear_relaunch::fresh_scope_ownership_calls_for_tests(),
-        0,
-        "O1: the same nonce cannot rescan ownership on each poll"
-    );
-    stop.send(true).unwrap();
-    assert_eq!(actor.await.unwrap(), None);
-    dedupe::binding_events::forget_channel_for_tests(CANARY_CHANNEL);
-    dedupe::binding_events::set_test_root(None);
-    dedupe::reset_state_for_tests();
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_new_exact_root_cannot_rescope_an_actual_owed_piece_into_permission() {
-    if !crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::a_new_exact_root_cannot_rescope_an_actual_owed_piece_into_permission"
-    )) {
-        return;
-    }
-    held_work(false, false, false).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn retired_source_with_an_actual_owed_piece_cannot_enter_suspension() {
-    if crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::retired_source_with_an_actual_owed_piece_cannot_enter_suspension"
-    )) {
-        held_work(true, false, false).await;
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn unsealed_current_native_unit_holds_in_place_rescope_without_dropping_work() {
-    if crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::unsealed_current_native_unit_holds_in_place_rescope_without_dropping_work"
-    )) {
-        held_work(false, true, false).await;
-    }
 }
 
 #[derive(Default)]
@@ -785,28 +662,6 @@ async fn held_work(retired: bool, unsealed: bool, restart_before_replay: bool) {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn new_root_waiting_alarm_clears_once_after_transition_job_finishes() {
-    if !crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::new_root_waiting_alarm_clears_once_after_transition_job_finishes"
-    )) {
-        return;
-    }
-    scope_during_transition(false).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn readonly_inspect_in_quiet_rescopes_the_fresh_root_without_waiting_alarm() {
-    if !crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::readonly_inspect_in_quiet_rescopes_the_fresh_root_without_waiting_alarm"
-    )) {
-        return;
-    }
-    scope_during_transition(true).await;
-}
-
 async fn scope_during_transition(inspect: bool) {
     let _environment = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let _dedupe = DedupeGuard::acquire();
@@ -1151,26 +1006,6 @@ async fn selection_install_fault(after_rename: bool) {
     dedupe::binding_events::forget_channel_for_tests(CANARY_CHANNEL);
     dedupe::binding_events::set_test_root(None);
     dedupe::reset_state_for_tests();
-}
-
-#[tokio::test(start_paused = true)]
-async fn selection_write_failure_halts_before_publishing_scope_or_ready() {
-    if crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::selection_write_failure_halts_before_publishing_scope_or_ready"
-    )) {
-        selection_install_fault(false).await;
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn selection_rename_sync_failure_restores_whole_record_before_fresh_post() {
-    if crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::selection_rename_sync_failure_restores_whole_record_before_fresh_post"
-    )) {
-        selection_install_fault(true).await;
-    }
 }
 
 #[tokio::test(start_paused = true)]

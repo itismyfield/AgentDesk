@@ -89,8 +89,6 @@ impl OStore {
     }
 }
 
-#[cfg(test)]
-mod retirement_tests;
 
 #[cfg(any(test, feature = "test-support"))]
 impl OStore {

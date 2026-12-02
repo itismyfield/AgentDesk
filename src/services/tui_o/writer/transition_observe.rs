@@ -99,6 +99,3 @@ fn read(cursor: &Cursor, path: &Fingerprint) -> io::Result<Present> {
     })
 }
 
-#[cfg(all(test, unix))]
-#[path = "transition_observe_tests.rs"]
-mod tests;

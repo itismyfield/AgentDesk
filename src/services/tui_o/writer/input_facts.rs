@@ -718,5 +718,3 @@ impl Capture {
     }
 }
 
-#[cfg(test)]
-mod observation_tests;

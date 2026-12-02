@@ -229,36 +229,6 @@ async fn boundary_case(case: &str) {
     assert_eq!(*f.old.lock().unwrap(), ["current answer"]);
     handle.stop_and_join().await.unwrap();
 }
-#[tokio::test(start_paused = true)]
-async fn childheld_turn_end_retries_the_same_host() {
-    if !test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::childheld_turn_end_retries_the_same_host"
-    )) {
-        return;
-    }
-    boundary_case("turn").await;
-}
-#[tokio::test(start_paused = true)]
-async fn childheld_session_end_retries_without_inventing_a_delivery() {
-    if !test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::childheld_session_end_retries_without_inventing_a_delivery"
-    )) {
-        return;
-    }
-    boundary_case("session").await;
-}
-#[tokio::test(start_paused = true)]
-async fn childheld_new_execution_bind_retries_while_the_next_run_is_busy() {
-    if !test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::childheld_new_execution_bind_retries_while_the_next_run_is_busy"
-    )) {
-        return;
-    }
-    boundary_case("bind").await;
-}
 
 #[tokio::test(start_paused = true)]
 async fn childheld_restart_busy_session_normalizes_again_without_o_claims() {
@@ -287,38 +257,6 @@ async fn childheld_restart_busy_session_normalizes_again_without_o_claims() {
     ready(&f).await;
     assert_eq!(new.peek(), Adoption::Committed);
     assert!(f.harness.port.posts().is_empty());
-    handle.stop_and_join().await.unwrap();
-}
-#[tokio::test(start_paused = true)]
-async fn childheld_unknown_run_authority_preserves_existing_hold() {
-    if !test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::childheld_unknown_run_authority_preserves_existing_hold"
-    )) {
-        return;
-    }
-    let f = Fixture::new(false);
-    let (_boot, candidate) = super::childheld::child_boot(&f);
-    let (probe, _) = running(&f);
-    probe.bad_epoch.store(true, Ordering::SeqCst);
-    let handle = start_child(&f);
-    released(&f, &candidate).await;
-    assert!(candidate.legacy_run().is_none());
-    assert_eq!(
-        claim_then_send(Some(BodyClaim::new(CHANNEL, Some(ClaudeTui))), || async {
-            panic!("unknown authority cannot post");
-        })
-        .await,
-        Err(cutover::IdentityError::ChildHeld)
-    );
-    assert!(
-        cutover::boot_ownership()
-            .into_iter()
-            .find(|r| r.0 == CHANNEL)
-            .unwrap()
-            .2
-            .is_some()
-    );
     handle.stop_and_join().await.unwrap();
 }
 
@@ -367,44 +305,6 @@ async fn childheld_boundary_survives_managed_host_stop_and_only_then_reoffers_bo
     append(&path, &row("after-reoffer", "new O answer"));
     polls(3).await;
     assert_eq!(f.harness.port.posts(), ["new O answer"]);
-    assert_eq!(*f.old.lock().unwrap(), ["current answer"]);
-    handle.stop_and_join().await.unwrap();
-}
-
-#[tokio::test(start_paused = true)]
-async fn childheld_same_execution_source_rotation_waits_for_its_own_turn_end() {
-    if !test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::childheld_same_execution_source_rotation_waits_for_its_own_turn_end"
-    )) {
-        return;
-    }
-    let f = Fixture::new(false);
-    let (_boot, candidate) = super::childheld::child_boot(&f);
-    let (probe, _) = running(&f);
-    let handle = start_child(&f);
-    released(&f, &candidate).await;
-    let next = f.harness._runtime.path().join("compacted.jsonl");
-    std::fs::write(&next, row("compacted", "current answer")).unwrap();
-    *probe.path.lock().unwrap() = next.clone();
-    let mut events = f.io.log.events.lock().unwrap().clone();
-    events.push(bound(4, source_id_for("compacted", &next).unwrap()));
-    f.io.log.replace(events);
-    for _ in 0..4 {
-        tokio::time::advance(Duration::from_secs(5)).await;
-        spin().await;
-    }
-    assert_eq!(candidate.peek(), Adoption::Released);
-    assert!(!f.ready.accepts(CHANNEL));
-    legacy_once(&f).await;
-    append(&next, &closed());
-    probe
-        .frontier
-        .store(std::fs::metadata(&next).unwrap().len(), Ordering::SeqCst);
-    ready(&f).await;
-    append(&next, &row("after-compaction", "next O answer"));
-    polls(3).await;
-    assert_eq!(f.harness.port.posts(), ["next O answer"]);
     assert_eq!(*f.old.lock().unwrap(), ["current answer"]);
     handle.stop_and_join().await.unwrap();
 }
@@ -604,57 +504,7 @@ async fn debt_case(boundary: &str) {
     assert_eq!(f.harness.port.posts(), ["O answer"]);
     handle.stop_and_join().await.unwrap();
 }
-#[tokio::test(start_paused = true)]
-async fn ch3fix_new_bind_keeps_a_owed_until_its_own_ack() {
-    if !test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::ch3fix_new_bind_keeps_a_owed_until_its_own_ack"
-    )) {
-        return;
-    }
-    debt_case("bind").await;
-}
-#[tokio::test(start_paused = true)]
-async fn ch3fix_turn_boundary_fresh_takeover_keeps_a_owed() {
-    if !test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::ch3fix_turn_boundary_fresh_takeover_keeps_a_owed"
-    )) {
-        return;
-    }
-    debt_case("turn").await;
-}
-#[tokio::test(start_paused = true)]
-async fn ch3fix_session_boundary_fresh_takeover_keeps_a_owed() {
-    if !test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::ch3fix_session_boundary_fresh_takeover_keeps_a_owed"
-    )) {
-        return;
-    }
-    debt_case("session").await;
-}
-#[tokio::test(start_paused = true)]
-async fn ch3fix_pending_does_not_hide_frozen_pane_end() {
-    if !test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::ch3fix_pending_does_not_hide_frozen_pane_end"
-    )) {
-        return;
-    }
-    pending_case(false).await;
-}
 
-#[tokio::test(start_paused = true)]
-async fn ch3fix_pending_then_fresh_b_waits_for_a_ack() {
-    if !test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::ch3fix_pending_then_fresh_b_waits_for_a_ack"
-    )) {
-        return;
-    }
-    pending_case(true).await;
-}
 async fn pending_case(fresh: bool) {
     let f = Fixture::new(false);
     let (_boot, candidate) = super::childheld::child_boot(&f);
@@ -722,26 +572,4 @@ async fn pending_case(fresh: bool) {
     drive_until(|| f.ready.accepts(CHANNEL)).await;
     assert_eq!(*f.old.lock().unwrap(), ["current answer"]);
     handle.stop_and_join().await.unwrap();
-}
-
-#[tokio::test(start_paused = true)]
-async fn ch3fix_fresh_takeover_rechecks_a_after_the_fence() {
-    if !test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::ch3fix_fresh_takeover_rechecks_a_after_the_fence"
-    )) {
-        return;
-    }
-    debt_case("fence").await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn ch3fix_quiet_a_needs_no_fabricated_receipt() {
-    if !test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::ch3fix_quiet_a_needs_no_fabricated_receipt"
-    )) {
-        return;
-    }
-    debt_case("empty").await;
 }

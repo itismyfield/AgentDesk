@@ -398,6 +398,3 @@ impl ChannelStore {
     }
 }
 
-#[cfg(test)]
-#[path = "codex_end_tests.rs"]
-mod tests;

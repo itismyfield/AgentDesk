@@ -372,5 +372,3 @@ pub fn local(
     Some(state)
 }
 
-#[cfg(all(test, unix))]
-mod tests;

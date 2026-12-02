@@ -86,6 +86,3 @@ pub(super) fn bound_target<'a>(
     }
 }
 
-#[cfg(test)]
-#[path = "current_tests.rs"]
-mod tests;

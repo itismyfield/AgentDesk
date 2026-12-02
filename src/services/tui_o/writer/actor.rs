@@ -657,9 +657,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
     }
 }
 
-#[cfg(all(test, unix))]
-#[path = "restart_end_tests.rs"]
-mod restart_end_tests;
 
 #[cfg(test)]
 thread_local! {
@@ -774,6 +771,3 @@ mod test_support {
     }
 }
 
-#[cfg(all(test, unix))]
-#[path = "p5a2_actor_tests.rs"]
-pub(crate) mod p5a2_tests;

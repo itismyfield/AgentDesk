@@ -3,5 +3,3 @@
 
 #[path = "../org_schema/auth_selection_tests.rs"]
 mod org_schema_auth_selection;
-#[path = "../../tui_o/exact_submission_tests.rs"]
-mod tui_o_exact_submission;

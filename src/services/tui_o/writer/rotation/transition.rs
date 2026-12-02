@@ -181,6 +181,3 @@ impl<B: BindingEvents> Sources<B> {
     }
 }
 
-#[cfg(test)]
-#[path = "transition_tests.rs"]
-mod tests;

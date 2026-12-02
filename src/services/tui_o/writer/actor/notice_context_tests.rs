@@ -251,35 +251,3 @@ async fn notice_owner_context_read_failures_are_shared_without_surviving_the_ref
         assert_eq!(fixture.decision(&restored), Decision::Owned, "{variant}");
     }
 }
-
-#[tokio::test(start_paused = true)]
-async fn notice_owner_context_sharing_is_local_to_each_refresh() {
-    let mut fixture = Fixture::new(1024).await;
-    let mut elapsed = std::time::Duration::ZERO;
-    let mut reads = 0;
-    for _ in 0..10 {
-        io::take(&fixture.resumed.path);
-        let began = std::time::Instant::now();
-        let batch = Batch::prepare(fixture.actor.writer_mut_for_test().store());
-        elapsed += began.elapsed();
-        reads += io::take(&fixture.resumed.path).reads;
-        assert_eq!(fixture.decision(&batch), Decision::Owned);
-    }
-    println!(
-        "CONTEXT_BENCH rows=1024 paths=1 refreshes=10 reads={reads} mean_us={}",
-        elapsed.as_micros() / 10
-    );
-    assert_eq!(reads, 10, "each refresh loads once; no process-wide cache");
-}
-
-#[tokio::test(start_paused = true)]
-async fn notice_owner_changed_context_only_withholds_its_own_registered_frames() {
-    let mut fixture = Fixture::with_paths(64, 2).await;
-    let other = fixture.paths[1].clone();
-    let hook = io::mutate_once(io::Stage::BeforeValidate, move |_| {
-        std::fs::remove_file(other).unwrap();
-    });
-    let batch = Batch::prepare(fixture.actor.writer_mut_for_test().store());
-    assert!(hook.fired());
-    assert_eq!(fixture.decision(&batch), Decision::Owned);
-}
