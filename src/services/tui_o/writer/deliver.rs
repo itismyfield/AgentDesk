@@ -218,6 +218,7 @@ pub struct ChannelWriter<P, L, A> {
     pub(super) suspension: super::suspension::Suspension,
     channel: u64,
     store: ChannelStore,
+    pub(super) retry_cycle: Option<super::local_retry::RetryCycle>,
     pub(super) gate: Arc<OwnershipGate>,
     port: Arc<P>,
     lease: L,
@@ -282,6 +283,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             suspension: super::suspension::Suspension::default(),
             channel,
             store,
+            retry_cycle: None,
             gate,
             port,
             lease,
@@ -385,6 +387,12 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
 
     pub fn store(&mut self) -> &mut ChannelStore {
         &mut self.store
+    }
+
+    pub(super) fn retry_state(
+        &mut self,
+    ) -> (&ChannelStore, Option<&mut super::local_retry::RetryCycle>) {
+        (&self.store, self.retry_cycle.as_mut())
     }
 
     /// The ledger's approved retries less those a shared receipt already settled.
@@ -550,12 +558,13 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         let boot = self.boot.clone();
         let owners = &self.notice_owners;
         let store = &mut self.store;
+        let retry_cycle = &mut self.retry_cycle;
         // The first poll of the request runs under the gate, so no request starts after a
         // transition; the rest runs outside the lock.
         let admitted = poll_fn(|cx| {
             Poll::Ready(gate.admit(|epoch| {
                 if stops.iter().any(|stop| *stop.borrow())
-                    || !super::local_retry::may_prepare(store.ledger(), piece, local_retry.as_ref())
+                    || !super::local_retry::may_prepare(store, retry_cycle.as_mut(), piece, local_retry.as_ref())
                 {
                     return Err(Refusal::Later);
                 }
