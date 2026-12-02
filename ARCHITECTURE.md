@@ -235,7 +235,6 @@ src/
 │   │   ├── hosted_execution/
 │   │   │   ├── http_force.rs
 │   │   │   ├── legacy_return.rs
-│   │   │   ├── legacy_return_tests.rs
 │   │   │   └── test_support.rs
 │   │   ├── provider_resume_fence/
 │   │   │   └── tests.rs
@@ -243,7 +242,6 @@ src/
 │   │   ├── canonical_identity_pg_tests.rs
 │   │   ├── force_kill.rs
 │   │   ├── hosted_execution.rs
-│   │   ├── hosted_execution_tests.rs
 │   │   ├── key_promotion.rs
 │   │   ├── key_promotion_pg_tests.rs
 │   │   ├── listing.rs
@@ -2397,8 +2395,6 @@ src/
 │   │   │   │   │       ├── actual_close_tests.rs
 │   │   │   │   │       ├── custody_tests.rs
 │   │   │   │   │       └── left_herdr_tests.rs
-│   │   │   │   ├── drive/
-│   │   │   │   │   └── hold_episode_tests.rs
 │   │   │   │   ├── drive_tests/
 │   │   │   │   │   ├── claimed_followers_tests.rs
 │   │   │   │   │   └── retry_wait_tests.rs
@@ -4225,7 +4221,6 @@ src/
 │   │   ├── notify_recovery.rs
 │   │   ├── outbox_claiming.rs
 │   │   ├── outbox_pressure.rs
-│   │   ├── outbox_pressure_tests.rs
 │   │   ├── outbox_queue.rs
 │   │   ├── outbox_queue_replay_tests.rs
 │   │   ├── outbox_route.rs
