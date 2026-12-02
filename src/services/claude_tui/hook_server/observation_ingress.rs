@@ -135,14 +135,6 @@ pub(crate) fn set_discovery_pending_for_tests(pending: bool) {
     TEST_DISCOVERY_CLOCK.set((!pending, Duration::ZERO));
 }
 
-#[cfg(test)]
-pub(crate) fn ingress_counters_for_tests() -> (u64, u64) {
-    (
-        UNMAPPED_COMMAND_SESSIONS.load(Ordering::Acquire),
-        LEGACY_NOT_DURABLE.load(Ordering::Acquire),
-    )
-}
-
 /// The one binding judgment of a hook; only `Unavailable` and `NotDurable` refuse it.
 pub fn observe_binding_hook(
     provider: &str,
