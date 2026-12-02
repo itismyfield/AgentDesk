@@ -328,7 +328,7 @@ type LocalSnapshot = (
     Option<Arc<delivery_evidence::LocalEvidence>>,
 );
 
-fn local_keys(plan: &Manifest) -> Option<Vec<(UnitKey, u32)>> {
+fn local_keys(plan: &Manifest) -> Vec<(UnitKey, u32)> {
     let mut seen = HashSet::new();
     let mut keys: Vec<_> = plan
         .all_pieces()
@@ -350,19 +350,19 @@ fn local_keys(plan: &Manifest) -> Option<Vec<(UnitKey, u32)>> {
             !omit
         });
     }
-    (keys.len() <= cap).then_some(keys)
+    keys
 }
 
 async fn local_snapshot(
     root: std::path::PathBuf,
     channel: u64,
-    requested: Option<Vec<(UnitKey, u32)>>,
+    requested: Vec<(UnitKey, u32)>,
     deadline: Instant,
     previous: Option<LocalSnapshot>,
 ) -> Option<LocalSnapshot> {
-    let Some(requested) = requested else {
+    if requested.len() > delivery_evidence::MAX_REQUESTED_KEYS {
         return Some((None, None));
-    };
+    }
     tokio::task::spawn_blocking(move || {
         let stamp = delivery_evidence::stamp(&root, channel);
         if let Some(previous) = previous
