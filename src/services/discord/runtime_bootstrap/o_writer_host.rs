@@ -524,13 +524,14 @@ _ => { Some(&self.turn) }
 _ => { vec![channel] }
 })) }
 });
+            let singleton = [channel];
             super::super::turn_presence::supervisor::register(&(match rb_mutation_id(&[315, 316, 317]) {
 315 => { /* MUT_CASE 315 */ ProviderKind::Claude },
 316 => { /* MUT_CASE 316 */ ProviderKind::Codex },
 317 => { /* MUT_CASE 317 */ ProviderKind::Antigravity },
 _ => { kind }
 }), (match rb_mutation_id(&[314, 318]) {
-314 => { /* MUT_CASE 314 */ &[channel] as &[u64] },
+314 => { /* MUT_CASE 314 */ &singleton as &[u64] },
 318 => { /* MUT_CASE 318 */ &[] },
 _ => { &confirmed }
 }));
