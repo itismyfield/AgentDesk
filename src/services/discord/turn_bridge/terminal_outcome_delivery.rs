@@ -477,8 +477,10 @@ pub async fn run_terminal_outcome_delivery(
         } else if o_body_cut.is_err() || silent_turn_handled {
             // #8118: a reserved thread writer's plan posts a held body from its source, so no
             // row is its copy; one kept would refuse the next input. It commits no delivery.
-            body_held_for_child_writer = o_body_cut == Err(cutover::IdentityError::ChildDeliveryHeld);
-            preserve_inflight_for_cleanup_retry |= o_body_cut.is_err() && !body_held_for_child_writer;
+            body_held_for_child_writer =
+                o_body_cut == Err(cutover::IdentityError::ChildDeliveryHeld);
+            preserve_inflight_for_cleanup_retry |=
+                o_body_cut.is_err() && !body_held_for_child_writer;
         } else if delivery_response.trim().is_empty() {
             if empty_sink_commits_fully_consumed_response(&full_response, response_sent_offset) {
                 if o_body_cut == Ok(true)
