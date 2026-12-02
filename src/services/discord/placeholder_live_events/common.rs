@@ -25,11 +25,6 @@ pub(super) const SESSION_PANEL_LINE_MAX_CHARS: usize = 100;
 pub(super) const TASK_PANEL_LINE_MAX_CHARS: usize = 140;
 pub(super) const CONTEXT_PANEL_LINE_MAX_CHARS: usize = 120;
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn sanitize_for_code_fence(raw: &str) -> String {
-    raw.replace('`', "")
-}
-
 pub(super) fn first_json_string<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
     keys.iter()
         .find_map(|key| value.get(*key).and_then(Value::as_str))

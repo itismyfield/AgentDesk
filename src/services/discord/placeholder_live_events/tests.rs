@@ -1,7 +1,36 @@
-use super::common::{STATUS_PANEL_MAX_CHARS, STATUS_PANEL_SUBAGENT_LIMIT};
+use super::common::{
+    EVENT_LINE_MAX_CHARS, STATUS_PANEL_MAX_CHARS, STATUS_PANEL_SUBAGENT_LIMIT, truncate_chars,
+};
 use super::*;
 use crate::config::ToolActivityDisplay::Class;
 use serde_json::json;
+
+fn sanitize_for_code_fence(raw: &str) -> String {
+    raw.replace('`', "")
+}
+
+impl RecentPlaceholderEvent {
+    fn render_line(&self) -> String {
+        // The summary may span several lines. Keep the prefix on the first line
+        // and indent continuation lines, sanitizing and clamping each line.
+        let mut lines = self.summary.lines();
+        let first = lines.next().unwrap_or("");
+        let head = truncate_chars(
+            &sanitize_for_code_fence(format!("{} {first}", self.prefix).trim()),
+            EVENT_LINE_MAX_CHARS,
+        );
+        let mut out = head;
+        for cont in lines {
+            let cont = truncate_chars(&sanitize_for_code_fence(cont.trim()), EVENT_LINE_MAX_CHARS);
+            if cont.is_empty() {
+                continue;
+            }
+            out.push_str("\n  ");
+            out.push_str(&cont);
+        }
+        out
+    }
+}
 
 #[test]
 fn raw_codex_exec_command_reaches_single_message_footer_as_bash() {
