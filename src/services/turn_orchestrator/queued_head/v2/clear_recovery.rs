@@ -1,14 +1,15 @@
 //! Channel-scoped custody of a clear from preparation through its deferred effects.
-use super::{ClearPostprocess, Owner, SnapshotV2, clear_disk};
+use super::{ClearPostprocess, Owner, QueueIdentity, SnapshotV2, clear_disk};
 use crate::services::turn_orchestrator::{
-    ChannelMailboxRegistry, ChannelMailboxState, ClearChannelResult, QueuePersistenceContext,
-    clear_channel::{ActivePolicy, ClearPurpose},
-    clear_pending_user_dispatch, queued_head, remint_fence,
+    ChannelMailboxRegistry, ChannelMailboxState, ClearChannelResult, Intervention,
+    QueuePersistenceContext,
+    clear_channel::{ActivePolicy, ClearPurpose, running_turn_ids},
+    clear_pending_user_dispatch, pending_queue_item_to_intervention, queued_head, remint_fence,
 };
 use poise::serenity_prelude::{ChannelId, MessageId};
 use std::{
     sync::{Arc, Mutex},
-    time::Instant,
+    time::{Instant, SystemTime},
 };
 
 type Failure = (&'static str, String);
@@ -53,6 +54,7 @@ struct ClearPlan {
     persistence: QueuePersistenceContext,
     active: ActivePolicy,
     discarded: Vec<MessageId>,
+    removed_inputs: Vec<Intervention>,
     not_waiting: Vec<MessageId>,
     intervention: Vec<ItemStamp>,
     dispatch: (Option<MessageId>, Option<Instant>),
@@ -100,17 +102,27 @@ fn plan(
     active: ActivePolicy,
     purpose: ClearPurpose,
 ) -> Result<(ClearPlan, (String, SnapshotV2)), Failure> {
-    let protected: Vec<_> = state
-        .active_user_message_id
-        .into_iter()
-        .chain(state.active_absorbed_source_ids.iter().copied())
-        .collect();
+    let protected = running_turn_ids(
+        state.active_user_message_id,
+        &state.active_absorbed_source_ids,
+    );
     let keep = if active == ActivePolicy::Preserve {
         protected.as_slice()
     } else {
         &[]
     };
-    let (mut next, mut discarded) = owner.plan_clear(keep, active);
+    let (mut next, removed) = owner.plan_clear(keep, active);
+    let (now, instant) = (SystemTime::now(), Instant::now());
+    let mut removed_inputs: Vec<_> = removed
+        .into_iter()
+        .map(|item| pending_queue_item_to_intervention(item, now, instant))
+        .collect();
+    let mut discarded: Vec<_> = removed_inputs
+        .iter()
+        .map(QueueIdentity::of)
+        .flat_map(|identity| identity.sources)
+        .map(|source| MessageId::new(source.message_id))
+        .collect();
     let marker = clear_disk::capture_marker(&owner.path.with_extension("dispatch"), channel)
         .map_err(|error| ("marker_read", error))?;
     if let Some((_, item)) = &marker {
@@ -119,10 +131,16 @@ fn plan(
                 .chain(item.source_message_ids.iter().copied())
                 .map(MessageId::new),
         );
+        removed_inputs.push(pending_queue_item_to_intervention(
+            item.clone(),
+            now,
+            instant,
+        ));
     }
     let mut intervention = Vec::new();
     for item in &state.intervention_queue {
         intervention.push((item.message_id, item.queued_generation, item.created_at));
+        removed_inputs.push(item.clone());
         discarded.extend(
             std::iter::once(item.message_id).chain(item.source_message_ids.iter().copied()),
         );
@@ -139,6 +157,11 @@ fn plan(
     if active == ActivePolicy::Preserve {
         discarded.retain(|id| !not_waiting.contains(id));
     }
+    removed_inputs.retain(|item| {
+        std::iter::once(&item.message_id)
+            .chain(&item.source_message_ids)
+            .any(|id| discarded.binary_search(id).is_ok())
+    });
     let checkpoint = purpose.checkpoint(&discarded);
     if marker.is_some() || checkpoint.is_some() {
         next.clear_postprocess = Some(ClearPostprocess {
@@ -152,6 +175,7 @@ fn plan(
         persistence: persistence.clone(),
         active,
         discarded,
+        removed_inputs,
         not_waiting,
         intervention,
         dispatch: (
@@ -179,7 +203,7 @@ pub(in crate::services::turn_orchestrator) fn start(
         .v2
         .as_ref()
         .ok_or(("queue_publish", "no V2 owner".into()))?;
-    let (plan, candidate) = plan(state, owner, channel, persistence, active, purpose)?;
+    let (mut plan, candidate) = plan(state, owner, channel, persistence, active, purpose)?;
     let slot = state.pending_clear.clone();
     let mut guard = slot.0.lock().unwrap_or_else(|error| error.into_inner());
     let owner = state
@@ -189,6 +213,7 @@ pub(in crate::services::turn_orchestrator) fn start(
         .expect("clear owner just checked");
     let original = plan.discarded.clone();
     let not_waiting = plan.not_waiting.clone();
+    let removed_inputs = std::mem::take(&mut plan.removed_inputs);
     *guard = Some(PendingClear {
         owner,
         plan,
@@ -217,6 +242,7 @@ pub(in crate::services::turn_orchestrator) fn start(
         Ok(true) => {
             result.queue_drained = true;
             result.discarded_message_ids = original;
+            result.removed_inputs = removed_inputs;
             if commit.is_err() {
                 result.persistence.retried.push("queue_publish");
             }
@@ -236,6 +262,7 @@ pub(in crate::services::turn_orchestrator) fn start(
             {
                 result.queue_drained = true;
                 result.discarded_message_ids = original;
+                result.removed_inputs = removed_inputs;
             } else {
                 result.persistence.count_unknown = true;
             }

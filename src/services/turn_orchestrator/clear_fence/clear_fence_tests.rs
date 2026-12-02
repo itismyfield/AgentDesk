@@ -379,10 +379,15 @@ fn clear_consumes_late_injection_handbacks_and_reports_an_unnamed_reservation() 
                 )
                 .await;
             let injected_inputs::SettleOutcome::Committed { queue_exit_events } = settled else {
-                panic!("a superseded handback must end without retrying")
+                panic!("a cleared handback must end without retrying")
             };
             assert_eq!(queue_exit_events.len(), 1);
-            assert_eq!(queue_exit_events[0].kind, QueueExitKind::Superseded);
+            let expected = if message.is_some() {
+                QueueExitKind::Cancelled
+            } else {
+                QueueExitKind::Superseded
+            };
+            assert_eq!(queue_exit_events[0].kind, expected);
             assert!(handle.snapshot().await.intervention_queue.is_empty());
             if message.is_some() {
                 assert!(matches!(

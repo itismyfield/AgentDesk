@@ -44,6 +44,14 @@ fn clear_recover_committed_candidate_returns_original_discarded_ids() {
         assert_eq!(clear.persistence.retried, ["queue_publish"]);
         assert!(clear.persistence.failed.is_empty());
         assert_eq!(clear.discarded_message_ids, [100, 200].map(MessageId::new));
+        assert_eq!(
+            clear
+                .removed_inputs
+                .iter()
+                .map(|item| item.message_id.get())
+                .collect::<Vec<_>>(),
+            [100, 200]
+        );
         assert!(handle.clear(ctx()).await.discarded_message_ids.is_empty());
     });
 }

@@ -9,7 +9,7 @@ impl Owner {
         &self,
         protected: &[MessageId],
         active: ActivePolicy,
-    ) -> (SnapshotV2, Vec<MessageId>) {
+    ) -> (SnapshotV2, Vec<PendingQueueItem>) {
         let mut next = self.snapshot.clone();
         let at = origin::now_ms();
         let head = next.head_injection.take().filter(|head| {
@@ -44,7 +44,7 @@ impl Owner {
         for input in inputs {
             next.owe_attempt(&input, TerminalOutcome::Cancelled, at);
         }
-        let mut discarded: Vec<_> = next
+        let mut removed: Vec<_> = next
             .items
             .iter()
             .skip(kept)
@@ -53,14 +53,14 @@ impl Owner {
                     .iter()
                     .flat_map(|entry| entry.input.members()),
             )
-            .map(sources::identity)
+            .cloned()
             .collect();
         if let Some(pending) = next
             .effort_restart
             .as_ref()
             .and_then(|intent| intent.pending())
         {
-            discarded.push(sources::identity(&pending.original));
+            removed.push(pending.original.clone());
         }
         // An armed, protected input keeps all members and their exact attempt for late settlement.
         next.items.truncate(kept);
@@ -87,13 +87,6 @@ impl Owner {
             }
             _ => false,
         });
-        (
-            next,
-            discarded
-                .into_iter()
-                .flat_map(|identity| identity.sources)
-                .map(|source| MessageId::new(source.message_id))
-                .collect(),
-        )
+        (next, removed)
     }
 }

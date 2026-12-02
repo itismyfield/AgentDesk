@@ -1548,6 +1548,97 @@ pub(crate) async fn send_meanwhile(
     assert!(sent.enqueued, "{:?}", sent.refusal_reason);
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn waiting_input_clear_audits_a_named_v1_handback_after_a_paste_veto_pg() {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = 7_849_848;
+    let registry = Arc::new(HealthRegistry::new());
+    let shared = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
+    let _ = shared.http.cached_bot_token.set("Bot test-token".into());
+    let pane = InjectPane::new(channel, "external");
+    pane.menu();
+    pane.set("hold", "");
+    let message = MessageId::new(1_000_000_000_000_849_748);
+    let provider = ProviderKind::Claude;
+    let guard = crate::services::discord::inject_disposition::claim_source(
+        &provider,
+        message,
+        std::time::Instant::now(),
+    )
+    .unwrap();
+    let mut entry = queued(message.get());
+    entry.author_id = UserId::new(200);
+    entry.text = "cancel this before the paste".into();
+    let request = HumanInputRequest {
+        channel_id: ChannelId::new(channel),
+        provider,
+        text: entry.text.clone(),
+        author_id: 200,
+        source: "discord".into(),
+        metadata: None,
+        channel_name_hint: None,
+    };
+    let origin = inject::Origin::Discord {
+        message,
+        handback: Box::new((entry, format!("discord:{channel}:{message}"))),
+        guard,
+        name: "fixture".into(),
+    };
+    let delivery = tokio::spawn({
+        let shared = shared.clone();
+        async move { inject::attempt(&shared, &request, origin).await }
+    });
+    let parked = async {
+        while !pane.path("at_hold").exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), parked)
+        .await
+        .unwrap();
+
+    let app =
+        crate::server::routes::herdr_terminate_test_app(None, Some(registry), Some(pool.clone()));
+    let peer = "127.0.0.1:1".parse::<std::net::SocketAddr>().unwrap();
+    let cancel = Request::post(format!("/channels/{channel}/queued-inputs/cancel"))
+        .extension(axum::extract::ConnectInfo(peer))
+        .body(Body::empty())
+        .unwrap();
+    let reply = app.oneshot(cancel).await.unwrap();
+    assert_eq!(reply.status(), StatusCode::OK);
+    pane.set("go", "");
+    let result = delivery.await.unwrap();
+    assert!(
+        matches!(result, inject::InjectAttempt::HandedBack { .. }),
+        "{result:?}"
+    );
+    assert!(queue_texts(&shared, channel).await.is_empty());
+    assert!(pane.keys().is_empty());
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT message_id FROM relay_dead_letter
+         WHERE channel_id = $1 AND kind = 'cancel_queue_discard'",
+    )
+    .bind(channel.to_string())
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows, [message.get().to_string()]);
+    assert!(shared.turn_view_reconciler.ops().iter().any(|op| {
+        op.target.channel_id == ChannelId::new(channel)
+            && op.target.message_id == message
+            && op.add
+            && op.emoji == '🚫'
+    }));
+    pool.close().await;
+    db.drop().await;
+}
+
 /// A paste vetoed after the reservation hands the input back ahead of input sent meanwhile,
 /// also when the first handback write does not land; nothing reaches the pane.
 #[tokio::test(flavor = "current_thread")]

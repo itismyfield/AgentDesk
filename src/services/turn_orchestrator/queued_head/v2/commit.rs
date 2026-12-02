@@ -171,6 +171,11 @@ impl Owner {
         Ok(&self.snapshot)
     }
 
+    /// A confirmed reader can use this owner's state if the same durable snapshot still holds.
+    pub fn require_confirmed_snapshot(&self) -> Result<(), String> {
+        self.confirmed_view().map(drop)
+    }
+
     /// Correlates adoptions and conflicts without exposing queue contents or namespace/path text.
     fn observe_snapshot(&self, actual: Option<&str>, candidate: &str, mismatch: bool) {
         let expected = self.bytes.as_deref();

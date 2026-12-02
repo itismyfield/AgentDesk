@@ -85,6 +85,48 @@ impl ChannelMailboxHandle {
         self.v2_ensure(path, namespace).await
     }
 
+    /// Adopts a confirmed V2 queue without creating a queue or migrating a legacy snapshot.
+    pub async fn v2_adopt_kept_file(
+        &self,
+        persistence: &crate::services::turn_orchestrator::QueuePersistenceContext,
+        channel: ChannelId,
+    ) -> Result<bool, String> {
+        let (path, namespace) = v2_queue(persistence, channel)?;
+        self.v2_turn(move |slot, v1_holds| {
+            if let Some(owner) = slot.as_ref() {
+                return if owner.path == path
+                    && owner.snapshot.namespace.as_deref() == Some(namespace.as_str())
+                {
+                    Ok(true)
+                } else {
+                    Err("another queue file's owner holds this channel".into())
+                };
+            }
+            if v1_holds {
+                return Ok(false);
+            }
+            let file = file::lock(&path, true)?;
+            let observed = file.read()?;
+            let Some(raw) = observed.bytes() else {
+                if crate::domain::file_sync::PARENT_DIR_FSYNC_FLUSHES {
+                    file.confirm(&observed)?;
+                } else {
+                    file.current(&observed)?;
+                }
+                return Ok(false);
+            };
+            if matches!(
+                super::super::compat::inspect(raw)?,
+                super::super::compat::SnapshotRead::Legacy(..)
+            ) {
+                return Ok(false);
+            }
+            *slot = Some(Owner::adopt_observed(&file, observed, namespace)?);
+            Ok(true)
+        })
+        .await
+    }
+
     /// The caller can inspect the owner without resolving or publishing any pending change.
     pub async fn v2_read<T: Send + 'static>(
         &self,
