@@ -378,22 +378,18 @@ class FastCheckCiWiringTests(unittest.TestCase):
         job = jobs["lint"]
 
         self.assertEqual(job["name"], "Lint runner")
-        # Same trusted-event routing as rust_build, on the separate lint runner.
-        self.assertEqual(job["runs-on"], jobs["rust_build"]["runs-on"].replace("adk-wsl-rust", "adk-wsl-lint"))
+        self.assertEqual(job["runs-on"], "ubuntu-latest")
         self.assertEqual(job["if"], _LINT_FILTER)
         # Clippy compiles every target with the explicit CI feature set.
         self.assertEqual(
             [line.strip() for step in job["steps"] if step.get("name") not in RUNNER_MEMORY_OBSERVER_NAMES
              for line in str(step.get("run", "")).splitlines() if line.strip()],
             [
-                'bash scripts/ci/preinstalled-tool.sh "$TOOL"',
-                "printf 'RUSTC_WRAPPER=\\nSCCACHE_GHA_ENABLED=\\nADK_CARGO_PRIORITY=1\\n' >> \"$GITHUB_ENV\"",
                 "just fmt-check",
                 "npm run test:policies",
                 "set -o pipefail",
                 "mkdir -p target/clippy-observation",
                 "cargo clippy --workspace --all-targets --features adk-base/test-support --message-format=json -- -W clippy::all | tee target/clippy-observation/diagnostics.jsonl",
-                "${{ runner.environment == 'self-hosted' && 'ADK_CARGO_SLOT_HELD=1 ' || '' }}"
                 'python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref "$CLIPPY_BASE_REF"',
                 "sccache --show-stats || true",
             ],
@@ -608,8 +604,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
                     path.chmod(0o755)
                 env = {**os.environ, **job["env"], **step.get("env", {}),
                        "PATH": f"{temp}:{os.environ['PATH']}", "LIMIT_LOG": str(Path(temp) / "limit")}
-                run = re.sub(r"\$\{\{ [^{}]+ \}\}", lambda m: eval_expression(m[0], {"runner.environment": "self-hosted"}), step["run"])
-                result = subprocess.run(["bash", "-e", "-c", run], cwd=temp, env=env,
+                result = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=temp, env=env,
                                         text=True, capture_output=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual((Path(temp) / "limit").read_text(), "2\n")
@@ -944,14 +939,11 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 if line.strip()
             ],
             [
-                'bash scripts/ci/preinstalled-tool.sh "$TOOL"',
-                "printf 'RUSTC_WRAPPER=\\nSCCACHE_GHA_ENABLED=\\nADK_CARGO_PRIORITY=1\\n' >> \"$GITHUB_ENV\"",
                 "npm run test:policies",
                 "just fmt-check",
                 "set -o pipefail",
                 "mkdir -p target/clippy-observation",
                 "cargo clippy --workspace --all-targets --features adk-base/test-support --message-format=json -- -W clippy::all | tee target/clippy-observation/diagnostics.jsonl",
-                "${{ runner.environment == 'self-hosted' && 'ADK_CARGO_SLOT_HELD=1 ' || '' }}"
                 "python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref HEAD^1",
                 *non_lib,
                 "sccache --show-stats || true",

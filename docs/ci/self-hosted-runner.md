@@ -1,13 +1,10 @@
 # Self-hosted Rust CI runner
 
-The **Rust tests build and plan** job and the lint jobs (**Lint runner** in PRs,
-**Main lint and non-lib tests** on main) use self-hosted runners for pushes to
-main, manual dispatches, and pull requests from branches in this repository.
-The workflow routes fork pull requests to `ubuntu-latest`. The test workers
-stay on GitHub-hosted runners and consume the nextest archive.
-
-Two WSL runners split the work: label `adk-wsl-rust` takes the test build and
-label `adk-wsl-lint` takes lint, so a lint run never queues the test build.
+The **Rust tests build and plan** job uses the self-hosted `adk-wsl-rust` label
+for pushes to main, manual dispatches, and pull requests from branches in this
+repository. The workflow routes fork pull requests to `ubuntu-latest`.
+Test workers consume the nextest archive on GitHub-hosted runners. **Lint runner**
+in PRs and **Main lint and non-lib tests** on main also use `ubuntu-latest`.
 
 ## Fork workflow approval
 
