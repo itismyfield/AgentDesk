@@ -372,7 +372,7 @@ fn a_front_behind_a_long_turn_is_delivered_untold_and_unretained() {
                         .is_ok()
                 );
             }
-            None => owner.enqueue_fixture(&original).unwrap(),
+            None => drop(owner.enqueue_fixture(&original).unwrap()),
         }
         let front = owner.front().unwrap();
         owner
