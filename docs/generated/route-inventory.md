@@ -238,7 +238,7 @@
 | `GET` | `/api/queue/history` | `auto_queue::history` | `src/server/routes/auto_queue.rs:46` | `src/server/routes/domains/ops.rs:227` |
 | `POST` | `/api/queue/pause` | `auto_queue::pause` | `src/server/routes/auto_queue.rs:120` | `src/server/routes/domains/ops.rs:254` |
 | `GET` | `/api/queue/phase-gates/catalog` | `auto_queue::phase_gate_catalog` | `src/server/routes/auto_queue.rs:194` | `src/server/routes/domains/ops.rs:217` |
-| `GET` | `/api/queue/phase-gates/violations` | `auto_queue::phase_gate_violations` | `src/server/routes/auto_queue.rs:204` | `src/server/routes/domains/ops.rs:221` |
+| `GET` | `/api/queue/phase-gates/violations` | `auto_queue::phase_gate_violations` | `src/server/routes/auto_queue.rs:203` | `src/server/routes/domains/ops.rs:221` |
 | `PATCH` | `/api/queue/reorder` | `auto_queue::reorder` | `src/server/routes/auto_queue.rs:171` | `src/server/routes/domains/ops.rs:243` |
 | `POST` | `/api/queue/reset` | `auto_queue::reset` | `src/server/routes/auto_queue.rs:106` | `src/server/routes/domains/ops.rs:252` |
 | `POST` | `/api/queue/reset-global` | `auto_queue::reset_global` | `src/server/routes/auto_queue.rs:113` | `src/server/routes/domains/ops.rs:253` |

@@ -1,5 +1,5 @@
 //! Stable, machine-readable JSON projections for the CLI commands that
-//! historically emitted human-only text (issue #4224: `status`, `advance`).
+//! historically emitted human-only text (`status`, `advance`).
 //!
 //! These are **pure** `Value -> Value` transformers. The caller
 //! (`super::client`) owns HTTP fetching and stdout emission, which keeps this

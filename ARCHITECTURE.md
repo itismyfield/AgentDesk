@@ -35,7 +35,6 @@ src/
 │   ├── dev_instance/
 │   │   └── tests.rs
 │   ├── direct/
-│   │   ├── auto_queue_add.rs
 │   │   └── create_from_issue_pg_tests.rs
 │   ├── doctor/
 │   │   ├── health/

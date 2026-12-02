@@ -228,7 +228,7 @@ async fn build_app_state(with_health_registry: bool) -> Result<AppState, String>
     // One-shot CLI invocations don't benefit from filesystem-watch policy
     // hot-reload: the process is gone before any reload could matter. Keep
     // it disabled so we don't spawn a background watcher thread that holds
-    // a QuickJS Context clone during CLI shutdown (#2200 sub-fix 2).
+    // a QuickJS Context clone during CLI shutdown.
     // The engine drop path is now leak-safe regardless, but keeping this off
     // for the CLI removes an entire class of teardown-ordering hazards.
     config.policies.hot_reload = false;

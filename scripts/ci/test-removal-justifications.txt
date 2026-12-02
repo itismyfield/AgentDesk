@@ -7,8 +7,16 @@
 # Scoped rows cover only that platform; after landing they require its absence and coverage elsewhere.
 # Unscoped rows keep the existing whole-test rules; a loss with no matching reason fails.
 # Rows that match no loss or continuing platform exclusion warn on every platform.
+agentdesk cli::args::tests::global_json_reaches_text_only_commands | removed | Renamed to global_json_is_accepted_for_advance after removing the cards, queue, and terminations CLI commands.
+agentdesk cli::args::tests::legacy_queue_help_directs_users_to_query_without_changing_compatibility_contract | removed | Removed with the legacy top-level queue CLI command.
 agentdesk cli::dcserver::replay_recovery::tests::p5_singleton_requires_exclusive_ownership_across_processes | removed | relocated to services::dcserver_singleton::tests::p5_singleton_requires_exclusive_ownership_across_processes
 agentdesk cli::dcserver::tests::lock_pid_write_removes_stale_suffix | removed | relocated to services::dcserver_singleton::tests::lock_pid_write_removes_stale_suffix
+agentdesk cli::json_output::tests::cards_empty_is_empty_array | removed | Removed with the cards CLI command and its JSON projection.
+agentdesk cli::json_output::tests::cards_projects_columns_with_agent_fallback | removed | Removed with the cards CLI command and its JSON projection.
+agentdesk cli::json_output::tests::queue_defaults_when_run_missing | removed | Removed with the queue CLI command and its JSON projection.
+agentdesk cli::json_output::tests::queue_projects_run_and_entries | removed | Removed with the queue CLI command and its JSON projection.
+agentdesk cli::json_output::tests::terminations_empty_is_empty_array | removed | Removed with the terminations CLI command and its JSON projection.
+agentdesk cli::json_output::tests::terminations_projects_events_with_bool_alive | removed | Removed with the terminations CLI command and its JSON projection.
 agentdesk cli::migrate::apply_config_tests::migrate_apply_keeps_disk_secrets_and_adds_the_imported_agent | removed | #8466 A removes the import command and its config write path.
 agentdesk cli::migrate::apply_config_tests::migrate_plan_refuses_gemini_agents_without_remapping_them | removed | #8466 A removes the import command and its provider mapping plan.
 agentdesk config::config_path::tests::bypass_scan_skips_test_items_and_follows_test_modules | removed | #7867 S7e: config 경로 우회 스캐너의 자기시험이다(정책 8 tests of tests). 운영 동작을 보지 않는다. 스캐너를 쓰는 가드 config_file_paths_are_built_only_by_the_resolver는 허용 목록에 남는다.
@@ -86,6 +94,7 @@ agentdesk engine::ops::timeouts_ops::host_repair::tests::key_promotion_current_p
 agentdesk engine::ops::turn_ops::tests::turn_start_dispatches_on_durable_runtime_with_live_registry | removed | relocated to engine::ops::turn_ops::test_support::registry_tests::turn_start_dispatches_on_durable_runtime_with_live_registry
 agentdesk engine::ops::turn_ops::tests::turn_start_returns_error_without_registry | removed | relocated to engine::ops::turn_ops::test_support::registry_tests::turn_start_returns_error_without_registry
 agentdesk engine::ops::unsent_notify_tests::auto_queue_thresholds_belong_to_notify_owner | removed | #7344 S2a: ✘ 임계값 상수 이름이 reconcile.rs에 없음을 소스 텍스트로 고정한다. 두 상수는 notify_recovery.rs의 private const라 가시성이 밖의 사용을 막는다. policy_delegates_unsent_decisions_and_effects_to_native_owner_pg 동작 시험을 유지한다.
+agentdesk krx_db_b_tests::run_admission_pg::new_cli_run_is_published_with_its_first_entry_pg | removed | Removed with the auto-queue CLI command and its direct auto_queue_add module.
 agentdesk logging::tests::default_agentdesk_filter_keeps_observability_targets_and_drops_policy_target | removed | relocated to services::krx_config_tests::logging_filter_tests::default_agentdesk_filter_keeps_observability_targets_and_drops_policy_target
 agentdesk reconcile::dispatch_delivery_reconcile_tests::boot_reconcile_keeps_non_expired_processing_row_owned_by_peer_pg | removed | relocated to launch::ke_engine_tests::reconcile_boot_lease::boot_reconcile_keeps_non_expired_processing_row_owned_by_peer_pg
 agentdesk runtime_layout::config_merge::config_secret_tests::role_map_merge_keeps_disk_secrets | removed | JSON-to-YAML migration retired; replacement verifies setup ignores the legacy file and cannot rewrite YAML secrets
