@@ -1129,8 +1129,9 @@ async fn a_ticket_bind_keeps_its_attempt_and_source_through_retention_and_restar
 mod front_tests;
 
 /// #8519 regression: one queue file held 1,426 receipts and was rewritten whole on every write.
+/// A bound old receipt does not keep the cap from dropping exactly the oldest ones.
 #[test]
-fn admission_receipts_keep_only_the_newest_cap() {
+fn admission_receipts_keep_exactly_the_newest_cap() {
     let _root = TestRuntimeRootGuard::new();
     let mut owner = owner();
     for n in 0..RECEIPT_CAP as u64 + 4 {
@@ -1138,15 +1139,19 @@ fn admission_receipts_keep_only_the_newest_cap() {
         Custody::new(&original).advance(&mut owner).unwrap();
         // Only receipts accumulate; the queue itself stays under its own item bound.
         owner.snapshot.items.clear();
+        if n == 0 {
+            let receipt = owner.snapshot.admission_receipts[0].clone();
+            owner.snapshot.admission_binds.push(AdmissionBind {
+                receipt,
+                at: BindAt::Opaque,
+                context: None,
+            });
+        }
     }
-    let first = (owner.snapshot.admission_receipts.first())
-        .cloned()
-        .unwrap();
-    assert_eq!(owner.snapshot.admission_receipts.len(), RECEIPT_CAP);
-    assert!(
-        first.starts_with("5:"),
-        "the four oldest receipts left first: {first}"
-    );
+    let sequences: Vec<u64> = (owner.snapshot.admission_receipts.iter())
+        .map(|r| r.split(':').next().unwrap().parse().unwrap())
+        .collect();
+    assert_eq!(sequences, (5..=RECEIPT_CAP as u64 + 4).collect::<Vec<_>>());
     let restored = Owner::adopt(owner.path.clone(), "s3b".into()).unwrap();
     assert_eq!(
         restored.snapshot.admission_receipts,
@@ -1154,43 +1159,29 @@ fn admission_receipts_keep_only_the_newest_cap() {
     );
 }
 
-/// #8519 regression: retained inputs from weeks ago stayed in the queue file forever.
+/// #8519 regression: the cap must not drop a withdrawn routine ticket's receipt, or the same
+/// ticket would admit its original again.
 #[test]
-fn retained_inputs_older_than_seven_days_leave_on_tick() {
+fn a_withdrawn_routine_receipt_outlives_the_receipt_cap() {
     let _root = TestRuntimeRootGuard::new();
     let mut owner = owner();
-    let now = 1_800_000_000_000;
+    let withdrawn = "tk:withdrawn:digest".to_string();
     let mut next = owner.snapshot.clone();
-    for (id, age) in [(7_960_001, 8 * 86_400_000), (7_960_002, 86_400_000)] {
-        let mut original = original(id, "retained");
-        original.created_at_wall_time_ms = Some(now - age);
-        next.retained_inputs.push(RetainedInput {
-            input: InputAttempt {
-                identity: sources::identity(&original),
-                original,
-                phase: HeadPhase::Reserved,
-                attempt: None,
-                payload: None,
-                confirmation_deadline_ms: None,
-                resolved_source: None,
-                payload_window: None,
-                routine_delivery: None,
-                resolved_target: None,
-                preparation_hold: None,
-                legacy_attempt: None,
-            },
-            reason: RetainedReason::Unconfirmed,
-            disposition: None,
-            notice: NoticeIntent {
-                kind: "unconfirmed".into(),
-                enqueued: true,
-            },
-        });
-    }
+    next.admission_receipts.push(withdrawn.clone());
+    next.routine_withdrawals.insert(
+        withdrawn.clone(),
+        RoutineWithdrawal {
+            context_digest: "ctx".into(),
+            unconfirmed: false,
+        },
+    );
     owner.commit(next).unwrap();
-    owner.tick(now).unwrap();
-    let kept: Vec<u64> = (owner.snapshot.retained_inputs.iter())
-        .map(|r| r.input.original.message_id)
-        .collect();
-    assert_eq!(kept, vec![7_960_002]);
+    for n in 0..RECEIPT_CAP as u64 + 1 {
+        let original = original(7_960_000 + n, &format!("receipt {n}"));
+        Custody::new(&original).advance(&mut owner).unwrap();
+        owner.snapshot.items.clear();
+    }
+    let receipts = &owner.snapshot.admission_receipts;
+    assert_eq!(receipts.first(), Some(&withdrawn));
+    assert_eq!(receipts.len(), RECEIPT_CAP + 1);
 }

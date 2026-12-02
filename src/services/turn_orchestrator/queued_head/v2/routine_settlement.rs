@@ -250,7 +250,6 @@ impl Owner {
         if !next.admission_receipts.contains(&receipt) {
             next.admission_receipts.push(receipt.clone());
         }
-        next.cap_receipts();
         next.routine_withdrawals.insert(
             receipt,
             RoutineWithdrawal {
@@ -258,6 +257,7 @@ impl Owner {
                 unconfirmed,
             },
         );
+        next.cap_receipts(&self.path);
         self.commit(next)?;
         if revoke {
             self.revoke_front();
