@@ -613,6 +613,16 @@ impl OwnerTurn {
         let _ = self.settled.send(done.await);
     }
 
+    /// Another node owns the channel: this node's queue is dropped and the drive goes on.
+    pub(in crate::services::discord) async fn drop_for_foreign_owner(self, channel: u64, owner_node: String) {
+        let claimed = (self.claim.front().clone(), self.claim.number());
+        let done = self.mailbox.v2_request(move |slot| {
+            let owner = slot.as_mut().ok_or("V2 not adopted")?;
+            owner.drop_for_foreign_owner((&claimed.0, claimed.1), channel, &owner_node)
+        });
+        let _ = self.settled.send(done.await.map(drop));
+    }
+
     /// A pane running a turn AgentDesk did not start takes the claimed front now, through the busy
     /// entry; the row the input produces decides who answers, and the drive hears its settlement.
     pub(in crate::services::discord) async fn into_busy_pane(

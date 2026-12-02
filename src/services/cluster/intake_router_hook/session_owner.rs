@@ -23,6 +23,17 @@ pub enum SessionOwnerResolution {
     },
 }
 
+impl SessionOwnerResolution {
+    /// The one live node other than this one that owns the channel, when that is confirmed.
+    pub fn foreign_owner(&self) -> Option<&str> {
+        match self {
+            Self::LiveForeign { instance_id, .. }
+            | Self::LiveForeignIncompatible { instance_id, .. } => Some(instance_id),
+            _ => None,
+        }
+    }
+}
+
 /// Resolve the durable tmux owner for one Discord intake identity.
 ///
 /// Session heartbeats are deliberately not used as a lease: an idle tmux may

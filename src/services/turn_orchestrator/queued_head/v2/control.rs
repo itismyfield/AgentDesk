@@ -352,6 +352,20 @@ impl Owner {
         self.take_claimed(claimed, followers, TerminalOutcome::Failed)
     }
 
+    /// Another live node owns the claimed front's channel and nodes keep no shared conversation,
+    /// so every input queued here is dropped, never handed over.
+    pub fn drop_for_foreign_owner(
+        &mut self,
+        claimed: (&Front, u64),
+        channel: u64,
+        owner_node: &str,
+    ) -> Result<usize, String> {
+        let dropped = self.snapshot.items.len();
+        self.take_claimed(claimed, usize::MAX, TerminalOutcome::Failed)?;
+        tracing::info!(channel_id = channel, dropped, owner_node, "non-owner queue dropped");
+        Ok(dropped)
+    }
+
     fn take_claimed(
         &mut self,
         (front, number): (&Front, u64),
@@ -365,7 +379,7 @@ impl Owner {
             return Err("NotSent(\"front_not_granted\")".into());
         }
         let mut next = self.snapshot.clone();
-        let taken = (1 + followers).min(next.items.len());
+        let taken = followers.saturating_add(1).min(next.items.len());
         next.owe_queued(0..taken, outcome, super::origin::now_ms());
         for _ in 0..taken {
             next.items.remove(0);
