@@ -76,7 +76,7 @@ fn staged(drive: &Drive) -> bool {
 }
 
 /// The owner's wall clock in milliseconds; a test pins it to its paused Tokio clock.
-fn wall_ms(channel: u64) -> u64 {
+pub(super) fn wall_ms(channel: u64) -> u64 {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(now) = test_clock::now(channel) {
         return now;

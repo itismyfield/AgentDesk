@@ -367,7 +367,9 @@ impl IntakeRig {
             let settled = settled.clone();
             let result = result.lock().unwrap_or_else(|p| p.into_inner()).take();
             Box::pin(async move {
-                let _ = settled.send(result.expect("the real intake handoff ran"));
+                if let Some(result) = result {
+                    let _ = settled.send(result);
+                }
             })
         }));
         (drive, receiver)

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
-use super::drive::{Drive, wake};
+use super::drive::{Drive, arm_deadline, wake, wall_ms};
 use crate::services::claude_tui::busy_inject::Screen;
 
 #[path = "held_watch/readiness.rs"]
@@ -122,7 +122,7 @@ pub fn watch(drive: Arc<Drive>, message: u64) {
             };
             let read = tokio::task::spawn_blocking(move || (probe(), probe)).await;
             let (read, probe) = read.map_or((None, None), |(read, p)| (Some(read), Some(p)));
-            let look = verdict(read, leads(&drive, message).await);
+            let look = verdict(read, observe_front(&drive, generation, message, read).await);
             let mut all = watches();
             let Some(watch) = all.get_mut(&channel) else {
                 break;
@@ -158,13 +158,42 @@ pub fn watch(drive: Arc<Drive>, message: u64) {
     });
 }
 
-/// Whether `message` is still the owner's unattempted front; `Err` when the queue was not read.
-async fn leads(drive: &Drive, message: u64) -> Result<bool, String> {
-    let front = drive.mailbox.v2_request(|slot| {
-        let front = slot.as_ref().and_then(|owner| owner.front());
-        Ok(front.map(|front| front.1.message_id))
+/// Rechecks the watched front and adjusts its delay clock to the pane's current evidence.
+async fn observe_front(
+    drive: &Arc<Drive>,
+    generation: u64,
+    message: u64,
+    read: Option<Screen>,
+) -> Result<bool, String> {
+    let channel = drive.channel;
+    let observed = drive.mailbox.v2_request(move |slot| {
+        let Some(owner) = slot.as_mut() else {
+            return Ok((false, false));
+        };
+        let Some(front) = owner.front().filter(|front| front.1.message_id == message) else {
+            return Ok((false, false));
+        };
+        if crate::services::claude_tui::owner_input::pre_key_hold_enabled(channel)
+            && watches()
+                .get(&channel)
+                .is_some_and(|watch| watch.generation == generation)
+        {
+            match read {
+                Some(Screen::ActiveTurn) => owner.end_episode_for_turn(&front)?,
+                Some(Screen::Unknown) if owner.front_hold().is_none() => {
+                    owner.keep_episode(&front, wall_ms(channel))?;
+                    return Ok((true, true));
+                }
+                _ => {}
+            }
+        }
+        Ok((true, false))
     });
-    Ok(front.await? == Some(message))
+    let (leads, arm) = observed.await?;
+    if arm {
+        arm_deadline(Arc::clone(drive));
+    }
+    Ok(leads)
 }
 
 #[cfg(test)]

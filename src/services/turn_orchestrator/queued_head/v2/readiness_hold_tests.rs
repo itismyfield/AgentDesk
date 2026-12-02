@@ -256,12 +256,20 @@ fn a_legacy_readiness_hold_without_members_can_only_refuse_its_front() {
     assert_eq!(recovered.snapshot.refused_fronts[0].members.len(), 1);
 }
 
-// Under the staged policy no tick, boot, first key or payload takes a held front out at its due,
-// and the hold leaves with its delivered original; off, the 10 s due still refuses the front.
+// Under the staged policy the 10-minute cap counts from the original's first hold across a restart
+// and a later grant; there the unit is retained unsent with one notice. Off, the 10 s due refuses.
 #[test]
-fn the_owner_never_takes_a_held_front_out_by_its_due() {
+fn a_staged_hold_retains_its_front_at_the_ten_minute_cap() {
     use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
     let _root = crate::config::TestRuntimeRootGuard::new();
+    let left = |o: &Owner| {
+        let s = &o.snapshot;
+        (
+            s.items.len(),
+            s.refused_fronts.len(),
+            s.retained_inputs.len(),
+        )
+    };
     for (channel, on) in [(8_459_241_u64, true), (8_459_242, false)] {
         let _switch = on.then(|| force_pre_key_hold_for_test(channel));
         let dir = queue_dir();
@@ -281,30 +289,91 @@ fn the_owner_never_takes_a_held_front_out_by_its_due() {
         for now in [11_000, 32_000, 121_000] {
             owner.tick(now).unwrap();
         }
-        drop(owner);
-        let mut owner = Owner::adopt(dir.path().join("q.json"), "readiness".into()).unwrap();
-        owner.tick(661_000).unwrap();
-        let kept = &owner.snapshot;
-        let left = (
-            kept.items.len(),
-            kept.refused_fronts.len(),
-            kept.retained_inputs.len(),
-        );
-        assert_eq!(left, if on { (1, 0, 0) } else { (0, 1, 0) }, "on={on}");
         if !on {
+            assert_eq!(left(&owner), (0, 1, 0));
             continue;
         }
-        let started = owner.front_hold().map(|hold| hold.started_at_ms);
-        // No deadline takes it out; only its first delay notice, 30 s from the start, is due.
-        let due = (owner.deadline_due(), owner.settle_due());
-        assert_eq!((started, due), (Some(1_000), (None, Some(31_000))));
+        drop(owner);
+        let mut owner = Owner::adopt(dir.path().join("q.json"), "readiness".into()).unwrap();
         let claimed = claim(&mut owner);
+        owner.open_episode(&claimed.0, 300_000);
+        owner.keep_episode(&claimed.0, 300_000).unwrap();
+        owner.tick(600_999).unwrap();
+        assert_eq!(
+            (left(&owner), owner.deadline_due()),
+            ((1, 0, 0), Some(601_000))
+        );
+        owner.tick(601_000).unwrap();
+        assert_eq!(left(&owner), (0, 0, 1));
+        assert!(
+            reserve(&mut owner, &claimed).is_err(),
+            "no key after the cap"
+        );
+        let kept = owner.snapshot.retained_inputs[0].clone();
+        assert!(
+            matches!(&kept.reason, RetainedReason::Rejected { reason, .. }
+            if reason == "readiness_cap: identity")
+        );
+        assert!(kept.input.attempt.is_none() && !kept.notice.enqueued);
+        owner
+            .attemptless_notice_enqueued(kept.input.identity)
+            .unwrap();
+        assert!(
+            owner.snapshot.retained_inputs[0].notice.enqueued,
+            "told once"
+        );
+    }
+}
+
+#[test]
+fn enabling_the_policy_uses_the_cap_from_the_existing_hold_start() {
+    use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channel = 8_459_256;
+    let dir = queue_dir();
+    let (mut owner, front) = held_owner(&dir, channel, 58);
+    assert_eq!(owner.deadline_due(), Some(11_000));
+
+    let _switch = force_pre_key_hold_for_test(channel);
+    owner.tick(11_000).unwrap();
+    assert!(owner.front().is_some_and(|now| is_front(&now, &front)));
+    assert_eq!(owner.deadline_due(), Some(601_000));
+    owner.tick(600_999).unwrap();
+    assert!(owner.snapshot.retained_inputs.is_empty());
+    owner.tick(601_000).unwrap();
+    owner.tick(601_001).unwrap();
+    assert!(owner.front().is_none());
+    assert!(owner.snapshot.refused_fronts.is_empty());
+    assert_eq!(owner.snapshot.retained_inputs.len(), 1);
+}
+
+// A live turn read ends the episode: twenty minutes behind it the front, a person's or a
+// machine's, is neither told nor retained, and the next grant delivers it on a fresh clock.
+#[test]
+fn a_front_behind_a_long_turn_is_delivered_untold_and_unretained() {
+    use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
+    use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channel = 8_459_255;
+    let _switch = force_pre_key_hold_for_test(channel);
+    for id in [57, SYNTHETIC_KEY_BASE + 57] {
+        let dir = queue_dir();
+        let (mut owner, front) = held_owner(&dir, channel, id);
+        owner.end_episode_for_turn(&front).unwrap();
+        for now in [31_000, 601_000, 1_201_000] {
+            owner.tick(now).unwrap();
+            assert_eq!(owner.claim_hold_notice(now).unwrap(), None, "{id} {now}");
+        }
+        let claimed = claim(&mut owner);
+        owner.open_episode(&claimed.0, 1_201_000);
         let key = reserve(&mut owner, &claimed).unwrap();
-        drop(owner.arm_bootstrap(&key, 661_000).unwrap());
-        owner.payload_started(&key, 661_000).unwrap();
-        owner.approve_first_key(&key, &|| 661_000).unwrap();
-        owner.settle(&key, true, 661_001).unwrap();
-        assert!(owner.snapshot.readiness_holds.is_empty(), "left with it");
+        drop(owner.arm_bootstrap(&key, 1_201_000).unwrap());
+        owner.payload_started(&key, 1_201_000).unwrap();
+        owner.approve_first_key(&key, &|| 1_201_000).unwrap();
+        owner.settle(&key, true, 1_201_001).unwrap();
+        let s = &owner.snapshot;
+        let left = (s.items.len(), s.retained_inputs.len(), s.hold_notices.len());
+        assert_eq!(left, (0, 0, 0), "{id}");
     }
 }
 
@@ -391,7 +460,11 @@ fn the_owner_due_names_the_pending_retry_or_the_next_unclaimed_stage() {
     assert_eq!((second.stage, second.edit), (2, Some(900)));
     assert_eq!(owner.settle_due(), Some(140_000));
     assert!(owner.finish_hold_notice(&second, None).unwrap());
-    assert_eq!(owner.settle_due(), None, "both stages told");
+    assert_eq!(
+        owner.settle_due(),
+        Some(601_000),
+        "both stages told: only the cap"
+    );
     for now in [200_000, 661_000] {
         assert_eq!(owner.claim_hold_notice(now).unwrap(), None);
     }
@@ -469,7 +542,11 @@ fn the_owner_due_times_a_first_attempt_from_its_grant() {
             execution: Some(routine),
         }),
     });
-    assert_eq!(owner.settle_due(), None, "a machine's original");
+    assert_eq!(
+        owner.settle_due(),
+        Some(601_000),
+        "a machine's original: only the cap"
+    );
     assert_eq!(owner.claim_hold_notice(200_000).unwrap(), None);
 }
 

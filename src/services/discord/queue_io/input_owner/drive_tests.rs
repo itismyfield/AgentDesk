@@ -1374,3 +1374,42 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
     at(channel, start, 35_100).await;
     assert_eq!(posts(&calls), [format!("{start}:1")]);
 }
+
+/// A front held behind a person's screen stops its delay clock: twenty minutes of its watch's
+/// `Blocked` reads neither restart nor cap it, so it stays queued, untimed and unretained.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_front_held_behind_a_persons_screen_is_never_timed_by_its_watch() {
+    use crate::services::claude_tui::busy_inject::Screen;
+    let _root = TestRuntimeRootGuard::new();
+    let registry = ChannelMailboxRegistry::default();
+    let channel = 7_272_795;
+    let _on = owner_input::force_pre_key_hold_for_test(channel);
+    let mailbox = owner(&registry, channel, 1).await;
+    super::test_clock::pin(channel, NOTICE_START);
+    let reads = Arc::new(AtomicUsize::new(0));
+    let seen = reads.clone();
+    let answer = move |_: &str| {
+        let seen = seen.clone();
+        let probe = move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+            Screen::Blocked
+        };
+        super::super::held_watch::arm(channel, Box::new(probe));
+        Completion::Held(MODAL.into())
+    };
+    let before = |_: &Front| Box::pin(async {}) as Pin<Box<dyn Future<Output = ()> + Send>>;
+    let drive = Arc::new(Drive {
+        notice: None,
+        mailbox: mailbox.clone(),
+        channel,
+        handoff: handoff(mailbox.clone(), channel, before, answer),
+        settled: None,
+    });
+    wake(drive);
+    at(channel, NOTICE_START, 1_200_000).await;
+    let after = snapshot(&mailbox).await;
+    assert!(reads.load(Ordering::SeqCst) > 500, "watched throughout: {after}");
+    assert_eq!(after["items"].as_array().map(Vec::len), Some(1), "{after}");
+    assert!(after["readiness_holds"].is_null(), "untimed: {after}");
+    assert_eq!(after["retained_inputs"], json!([]), "unretained: {after}");
+}
