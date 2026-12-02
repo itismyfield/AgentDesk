@@ -881,31 +881,96 @@ pub(super) fn is_dcserver_restart_command(name: &str, input: &str) -> bool {
             (?:agentdesk[\x20\t]+restart[-]dcserver
               |(?:(?:bash|sh|zsh)[\x20\t]+(?:[^\s'";&|<>\x23]+/)?)?(?:restart_agentdesk\.sh|agentdesk-discord-smoke\.sh(?:[\x20\t]+[^\s'";&|<>]+)*[\x20\t]+--deploy-live)
               |launchctl[\x20\t]+(?:kickstart|bootstrap|bootout)(?:[\x20\t]+(?:'[^']*'|"[^"]*"|[^\s'";&|<>]+))*[\x20\t]+['"]?(?:[^\s'";&|<>\x23]+/)?com\.agentdesk\.dcserver(?:\.plist)?['"]?)(?:$|[\x20\t;&|<>])
-          | (?:(?:\A|\n|&&|\|\||;)[\x20\t]*(?<cat>cat)[\x20\t]*(?:>[\x20\t]*(?<before>'[^'\n]+'|"[^"\n]+"|[^\s'";&|<>]+)[\x20\t]*)?)?
-            <<-?[\x20\t]*(?<delimiter>'[^'\n]*'|"[^"\n]*"|[^\s'";&|<>]+)(?:[\x20\t]*>[\x20\t]*(?<after>'[^'\n]+'|"[^"\n]+"|[^\s'";&|<>]+))?(?<extra>[^\n]*)\n)
-        | <<< | (?:\A|\n|&&|\|\||;)[\x20\t]*(?:(?:[^\s'";&|<>\x23]+/)?(?:sh|bash|zsh)[\x20\t]+(?<script>'[^'\n]+'|"[^"\n]+"|[^-\s'";&|<>][^\s'";&|<>]*)|(?<file>[^\s'";&|<>\x23]*/[^\s'";&|<>]+))
+          | (?:(?:\A|\n|&&|\|\||;)[\x20\t]*(?<cat>cat)[\x20\t]*(?:>(?<app1>>)?[\x20\t]*(?<before>'[^'\n]+'|"[^"\n]+"|[^\s'";&|<>]+)[\x20\t]*)?)?
+            <<(?<strip>-)?[\x20\t]*(?<delimiter>'[^'\n]*'|"[^"\n]*"|[^\s'";&|<>]+)(?:[\x20\t]*>(?<app2>>)?[\x20\t]*(?<after>'[^'\n]+'|"[^"\n]+"|[^\s'";&|<>]+))?(?<extra>[^\n]*)\n)
+        | <<< | (?:\A|\n|&&|\|\||;)[\x20\t]*(?:(?:[^\s'";&|<>\x23]+/)?(?:sh|bash|zsh)[\x20\t]+(?<script>'[^'\n]+'|"[^"\n]+"|[^-\s'";&|<>][^\s'";&|<>]*)|(?<file>'[^'\n]*/[^'\n]+'|"[^"\n]*/[^'\n]+"|[^\s'";&|<>\x23]*/[^\s'";&|<>]+))
         | '[^']*(?:'|\z) | "(?:\\(?s:.)|[^"\\])*(?:"|\z) | \\(?s:.) | \#[^\n]*"#).expect("shell invocation grammar")
     });
     let wrapper = SHELL.captures(shell).and_then(|m| m.name("wrapped"));
     let shell = wrapper.map_or(shell, |m| &shell[m.start() + 1..m.end() - 1]);
-    let find = |text, path| {
-        SHELL.captures_iter(text).find(|m| {
-            let file = m.name("script").or(m.name("file"));
-            m.name("action").is_some() || file.is_some_and(|m| Some(m.as_str()) == path)
-        })
-    };
-    let runs = |text, path| find(text, path).is_some_and(|m| m.name("delimiter").is_none());
-    find(shell, None).is_some_and(|m| match m.name("delimiter") {
-        None => true,
-        Some(delimiter) => {
-            let end = format!("\n{}\n", delimiter.as_str().trim_matches(['\'', '"']));
-            let rest = &shell[m.get(0).unwrap().end() - 1..];
-            let (body, tail) = rest.split_once(&end).unwrap_or_default();
-            let path = m.name("before").or(m.name("after")).map(|m| m.as_str());
-            let writes_script = m.name("cat").is_some() && m["extra"].trim().is_empty();
-            runs(tail, None) || writes_script && runs(body, None) && runs(tail, path)
+    runs_restart_shell(&SHELL, shell, &[])
+}
+
+fn unquote_shell_token(token: &str) -> &str {
+    token
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+        .or_else(|| token.strip_prefix('"').and_then(|s| s.strip_suffix('"')))
+        .unwrap_or(token)
+}
+
+fn split_heredoc<'a>(rest: &'a str, delim: &str, strip_tabs: bool) -> (&'a str, &'a str) {
+    let mut offset = 0;
+    while offset < rest.len() {
+        let slice = &rest[offset..];
+        let (line, next) = match slice.find('\n') {
+            Some(idx) => (&slice[..idx], offset + idx + 1),
+            None => (slice, rest.len()),
+        };
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let candidate = if strip_tabs {
+            line.trim_start_matches('\t')
+        } else {
+            line
+        };
+        if candidate == delim {
+            return (&rest[..offset], &rest[next..]);
         }
-    })
+        offset = next;
+    }
+    ("", "")
+}
+
+fn runs_restart_shell<'a>(re: &regex::Regex, mut rest: &'a str, inherited: &[&'a str]) -> bool {
+    let mut scripts = inherited.to_vec();
+    while let Some(m) = re.captures_iter(rest).find(|m| {
+        m.name("action").is_some()
+            || m.name("script").or(m.name("file")).is_some_and(|f| {
+                rest[f.end()..].as_bytes().first().is_none_or(|b| {
+                    matches!(
+                        b,
+                        b' ' | b'\t' | b'\r' | b'\n' | b';' | b'&' | b'|' | b'<' | b'>'
+                    )
+                }) && scripts.contains(&unquote_shell_token(f.as_str()))
+            })
+    }) {
+        let Some(delimiter) = m.name("delimiter") else {
+            return true;
+        };
+        let after = rest
+            .get(m.get(0).map_or(rest.len(), |f| f.end())..)
+            .unwrap_or("");
+        let strip_tabs = m.name("strip").is_some();
+        let (body, tail) =
+            split_heredoc(after, unquote_shell_token(delimiter.as_str()), strip_tabs);
+        let extra = m.name("extra").map_or("", |e| e.as_str()).trim();
+        let has_sep = extra.starts_with("&&") || extra.starts_with("||") || extra.starts_with(';');
+        let path = m
+            .name("before")
+            .or(m.name("after"))
+            .map(|p| unquote_shell_token(p.as_str()));
+        if let Some(p) = path.filter(|_| m.name("cat").is_some() && (extra.is_empty() || has_sep)) {
+            let body_runs = if strip_tabs {
+                let stripped: String = body
+                    .split_inclusive('\n')
+                    .map(|l| l.trim_start_matches('\t'))
+                    .collect();
+                runs_restart_shell(re, &stripped, &[])
+            } else {
+                runs_restart_shell(re, body, &[])
+            };
+            if body_runs {
+                scripts.push(p);
+            } else if m.name("app1").or(m.name("app2")).is_none() {
+                scripts.retain(|s| *s != p);
+            }
+        }
+        if has_sep && runs_restart_shell(re, extra, &scripts) {
+            return true;
+        }
+        rest = tail;
+    }
+    false
 }
 
 /// Serializes tests that read the process-wide SIGINT record.

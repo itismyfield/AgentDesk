@@ -8,7 +8,7 @@ fn dcserver_tool_input(command: &str) -> String {
 #[test]
 fn dcserver_restart_detects_executed_commands() {
     let subcommand = concat!("restart", "-dcserver");
-    for (tool, command) in [
+    let cases = [
         ("Bash", format!("agentdesk {subcommand}")),
         (
             "bash",
@@ -44,17 +44,66 @@ fn dcserver_restart_detects_executed_commands() {
             "Bash",
             format!("cat <<'RUN' > ./turn-script\nagentdesk {subcommand}\nRUN\nchmod +x ./turn-script && ./turn-script"),
         ),
-    ] {
-        let input = if tool == "exec_command" {
-            serde_json::json!({ "cmd": command }).to_string()
-        } else {
-            dcserver_tool_input(&command)
-        };
-        assert!(
-            is_dcserver_restart_command(tool, &input),
-            "{tool}: {command}"
-        );
-    }
+        (
+            "Bash",
+            format!(
+                "cat > /tmp/turn-meta <<'META'\nmeta\nMETA\ncat > /tmp/turn-script <<'RUN'\nagentdesk {subcommand}\nRUN\nbash /tmp/turn-script"
+            ),
+        ),
+        (
+            "Bash",
+            format!("cat > /tmp/a <<'A'\na\nA\ncat > /tmp/b <<'B'\nb\nB\nagentdesk {subcommand}"),
+        ),
+        (
+            "Bash",
+            format!(
+                "cat > /tmp/turn-script <<'RUN'\nagentdesk {subcommand}\nRUN\ncat > /tmp/turn-meta <<'META'\nmeta\nMETA\nbash /tmp/turn-script"
+            ),
+        ),
+        (
+            "Bash",
+            format!(
+                "cat > \"/tmp/turn-script\" <<'RUN'\nagentdesk {subcommand}\nRUN\nbash /tmp/turn-script"
+            ),
+        ),
+        (
+            "Bash",
+            format!(
+                "cat > /tmp/turn-script <<'RUN'\nagentdesk {subcommand}\nRUN\nbash \"/tmp/turn-script\""
+            ),
+        ),
+        (
+            "Bash",
+            format!(
+                "cat > '/tmp/turn-script' <<'RUN'\nagentdesk {subcommand}\nRUN\nchmod +x /tmp/turn-script && \"/tmp/turn-script\""
+            ),
+        ),
+        (
+            "Bash",
+            format!(
+                "cat > /tmp/turn-script <<-'RUN'\n\tagentdesk {subcommand}\n\tRUN\nbash /tmp/turn-script"
+            ),
+        ),
+        (
+            "Bash",
+            format!(
+                "cat > /tmp/turn-script <<'RUN' && bash /tmp/turn-script\nagentdesk {subcommand}\nRUN"
+            ),
+        ),
+        ("Bash", format!("./other-script;agentdesk {subcommand}")),
+    ];
+    let missed: Vec<_> = cases
+        .into_iter()
+        .filter(|(tool, command)| {
+            let input = if *tool == "exec_command" {
+                serde_json::json!({ "cmd": command }).to_string()
+            } else {
+                dcserver_tool_input(command)
+            };
+            !is_dcserver_restart_command(tool, &input)
+        })
+        .collect();
+    assert!(missed.is_empty(), "{missed:?}");
 }
 
 #[test]
@@ -79,13 +128,26 @@ fn dcserver_restart_ignores_shell_text() {
 #[test]
 fn dcserver_restart_ignores_heredoc_without_execution() {
     let command = format!("agentdesk {}", concat!("restart", "-dcserver"));
-    for tail in ["", "\nbash /tmp/other-script"] {
-        let shell = format!("cat > /tmp/turn-script <<'RUN'\n{command}\nRUN{tail}");
-        assert!(
-            !is_dcserver_restart_command("Bash", &dcserver_tool_input(&shell)),
-            "{shell}"
-        );
-    }
+    let cases = [
+        format!("cat > /tmp/turn-script <<'RUN'\n{command}\nRUN"),
+        format!("cat > /tmp/turn-script <<'RUN'\n{command}\nRUN\nbash /tmp/other-script"),
+        format!(
+            "cat > /tmp/turn-meta <<'META'\nmeta\nMETA\ncat > /tmp/turn-script <<'RUN'\n{command}\nRUN"
+        ),
+        format!("cat > /tmp/a <<'A'\n{command}\nA\ncat > /tmp/b <<'B'\n{command}\nB\necho done"),
+        format!("cat > \"/tmp/turn-script\" <<'RUN'\n{command}\nRUN\nbash \"/tmp/other-script\""),
+        format!(
+            "cat > \"/tmp/turn-script\" <<'RUN'\n{command}\nRUN\nbash \"/tmp/turn-script\".bak"
+        ),
+        format!("cat > /tmp/turn-script <<-'RUN'\n\t{command}\n\tRUN"),
+        format!("cat > /tmp/notes <<'RUN'\n\tRUN\n{command}\nRUN"),
+        format!("cat > /tmp/notes <<-'RUN'\n  RUN\n{command}\n\tRUN"),
+    ];
+    let false_positives: Vec<_> = cases
+        .into_iter()
+        .filter(|shell| is_dcserver_restart_command("Bash", &dcserver_tool_input(shell)))
+        .collect();
+    assert!(false_positives.is_empty(), "{false_positives:?}");
 }
 
 #[test]
