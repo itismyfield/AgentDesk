@@ -1,6 +1,9 @@
 use super::*;
 use crate::services::tui_o::writer::binding::ChannelBindingLog;
 
+#[path = "fresh_obligation_tests.rs"]
+mod obligations;
+
 pub(crate) struct DedupeGuard {
     _guard: std::sync::MutexGuard<'static, ()>,
 }

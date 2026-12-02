@@ -12,7 +12,7 @@ use crate::services::discord::krx_tui_o_test_host::host_start_support::{
 };
 use crate::services::message_outbox::{OutboxMessage, enqueue_outbox_pg_returning_id_with_ttl};
 use crate::services::tui_o::channel_policy::Adoption;
-use crate::services::tui_o::cutover::{BodyClaim, BodySend, claim_then_send};
+use crate::services::tui_o::cutover::{BodyClaim, BodySend, claim_then_send, test_override};
 use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::writer::WriterAlarm;
 use crate::services::tui_o::writer::activation::ActivationFacts;
@@ -703,6 +703,150 @@ async fn queued_headless_pending_and_processing_block_expired_handoff_until_work
     case.stop().await;
     server.abort();
     let _ = server.await;
+    drop(clock);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn normal_deferred_rejects_headless_enqueue_completed_after_fence_from_a_preexisting_reservation_pg()
+ {
+    if !isolated(concat!(
+        module_path!(),
+        "::normal_deferred_rejects_headless_enqueue_completed_after_fence_from_a_preexisting_reservation_pg"
+    )) {
+        return;
+    }
+    struct Producer {
+        release: std::sync::mpsc::Sender<()>,
+        thread: std::thread::JoinHandle<i64>,
+    }
+
+    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let temp = tempfile::tempdir().unwrap();
+    let _root_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        temp.path(),
+    );
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let mut case = PgCase::new(pool.clone(), false);
+    let clock = Clock::paused();
+    case.start().await;
+    let candidate =
+        test_override::with_channels(|boot| boot.unwrap().candidate(CHANNEL).unwrap().clone());
+    assert_eq!(candidate.sends(), (0, 0));
+    let before_candidate = candidate.clone();
+    let after_candidate = candidate.clone();
+    let shared = test_override::shared_channels();
+    let url = db.database_url.clone();
+    let producer: Arc<Mutex<Option<Producer>>> = Arc::new(Mutex::new(None));
+    let held = Arc::clone(&producer);
+    let before = hook_reached(Step::BeforeFence, move || {
+        let (entered, at_transport) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let _selected = shared();
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async move {
+                    let independent = independent_pool(&url).await;
+                    let target = format!("channel:{CHANNEL}");
+                    let sent =
+                        claim_then_send(Some(BodyClaim::new(CHANNEL, Some(ClaudeTui))), || async {
+                            entered.send(()).unwrap();
+                            released.recv_timeout(Duration::from_secs(10)).unwrap();
+                            enqueue_outbox_pg_returning_id_with_ttl(
+                                &independent,
+                                OutboxMessage {
+                                    target: &target,
+                                    content: "preexisting reservation enqueued after fence",
+                                    bot: "notify",
+                                    source: "headless_turn",
+                                    reason_code: Some("headless.delivery"),
+                                    session_key: None,
+                                },
+                                0,
+                            )
+                            .await
+                        })
+                        .await;
+                    let id = match sent {
+                        Ok(BodySend::Sent(Ok(Some(id)))) => id,
+                        other => panic!("preexisting Legacy enqueue must complete: {other:?}"),
+                    };
+                    independent.close().await;
+                    id
+                })
+        });
+        *held.lock().unwrap() = Some(Producer { release, thread });
+        at_transport.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(
+            before_candidate.sends(),
+            (1, 0),
+            "actual reservation is held before the fence samples sends"
+        );
+    });
+    let completed_id = Arc::new(Mutex::new(None));
+    let recorded = Arc::clone(&completed_id);
+    let after = hook_reached(Step::AfterFence, move || {
+        assert_eq!(after_candidate.sends(), (1, 0));
+        let producer = producer.lock().unwrap().take().unwrap();
+        producer.release.send(()).unwrap();
+        let id = join_within(producer.thread, WAIT_CAP);
+        assert_eq!(
+            after_candidate.sends(),
+            (1, 1),
+            "the same reservation finished its canonical enqueue after the fence"
+        );
+        *recorded.lock().unwrap() = Some(id);
+    });
+
+    case.eligible(&clock).await;
+    assert!(
+        before.load(Ordering::SeqCst),
+        "actual BeforeFence transport barrier reached"
+    );
+    assert!(
+        after.load(Ordering::SeqCst),
+        "actual AfterFence released and joined the producer"
+    );
+    let id = completed_id
+        .lock()
+        .unwrap()
+        .expect("actual producer returned its row id");
+    let samples = case.samples();
+    assert_eq!(samples.first(), Some(&(0, 0)));
+    assert!(samples[1..].iter().all(|sample| *sample == (0, 1)));
+    assert_eq!(
+        candidate.sends(),
+        (1, 1),
+        "started is unchanged while finished advanced"
+    );
+    assert_eq!(outbox_status(&pool, id).await, "pending");
+    let pending: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM message_outbox
+         WHERE id = $1 AND target = $2 AND source = 'headless_turn' AND status = 'pending'",
+    )
+    .bind(id)
+    .bind(format!("channel:{CHANNEL}"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        pending, 1,
+        "one actual queued headless body survives the completed reservation"
+    );
+    assert_eq!(
+        crate::services::tui_o::cutover::claims_judged(CHANNEL),
+        [false]
+    );
+    case.assert_waiting();
+    assert!(!case.init_path().exists());
+    assert!(case.open.harness.port.posts().is_empty());
+    case.stop().await;
     drop(clock);
     pool.close().await;
     db.drop().await;

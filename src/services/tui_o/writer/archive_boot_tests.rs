@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+#[path = "archive_boot_compat_tests.rs"]
+mod compatibility;
+
 fn codex_body(id: &str, text: &str) -> Vec<u8> {
     let value = serde_json::json!({"type":"response_item", "payload":{
         "type":"message", "role":"assistant", "id":id, "phase":"final_answer",

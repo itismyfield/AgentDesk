@@ -1,4 +1,5 @@
 use crate::services::tmux_common as tc;
+use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId, SourceRange, UnitKey, UnitKind};
 use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_o::store::ledger::LedgerEntry;
@@ -79,6 +80,12 @@ fn bind_as(
     BindingRoot(previous)
 }
 
+fn fixture_source(runtime: &Path, session: &str) -> SourceId {
+    let path = runtime.join(format!("{session}.jsonl"));
+    std::fs::write(&path, b"{}\n").unwrap();
+    source_id_for(session, &path).unwrap()
+}
+
 struct Fixture {
     _guard: crate::config::TestRuntimeRootGuard,
     _bindings: BindingRoot,
@@ -89,6 +96,10 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_binding(LOGICAL, NONCE, false)
+    }
+
+    fn with_binding(logical: &str, nonce: &str, foreign_source: bool) -> Self {
         let guard = crate::config::TestRuntimeRootGuard::new();
         let runtime = tempfile::tempdir().unwrap();
         let prompt = "terminal input";
@@ -99,16 +110,13 @@ impl Fixture {
         let mut bytes = raw.clone();
         bytes.push(b'\n');
         std::fs::write(&path, bytes).unwrap();
-        let (dev, ino) = crate::services::tui_o::shadow::capture::file_identity(
-            &std::fs::metadata(&path).unwrap(),
-        );
-        let source = SourceId {
-            session_id: "native".into(),
-            path,
-            dev,
-            ino,
+        let source = source_id_for("native", &path).unwrap();
+        let attached = if foreign_source {
+            fixture_source(runtime.path(), "foreign")
+        } else {
+            source.clone()
         };
-        let bindings = bind(runtime.path(), CHANNEL, &source, LOGICAL, NONCE);
+        let bindings = bind(runtime.path(), CHANNEL, &attached, logical, nonce);
         let o = OStore::open_if_enabled(&StoreConfig { enabled: true }, runtime.path())
             .unwrap()
             .unwrap();
@@ -177,6 +185,10 @@ impl Fixture {
 
     fn clear(&self) {
         let origin = self.piece.notice_origin.as_ref().unwrap();
+        self.clear_at(origin.record.source.clone(), NONCE, origin.binding_seq);
+    }
+
+    fn clear_at(&self, source: SourceId, nonce: &str, binding_seq: u64) {
         assert_eq!(
             clear_end::append(
                 self.runtime.path(),
@@ -184,9 +196,9 @@ impl Fixture {
                     channel: CHANNEL,
                     provider: "claude".into(),
                     tmux_session: LOGICAL.into(),
-                    execution_nonce: NONCE.into(),
-                    source: origin.record.source.clone(),
-                    binding_seq: 1,
+                    execution_nonce: nonce.into(),
+                    source,
+                    binding_seq,
                     host: None,
                     ended_at: Utc::now(),
                     basis: "confirmed_clear".into(),
@@ -240,13 +252,6 @@ fn missing_provenance_and_unreadable_or_foreign_binding_never_start() {
             .set(called.get() + 1)),
         Err(NoticeRefusal::Withheld(_))
     ));
-    let mut foreign = f.piece.clone();
-    foreign.notice_origin.as_mut().unwrap().binding_seq = 999;
-    assert!(matches!(
-        admit_notice_for_test(&foreign, &mut f.store, None, |_| called
-            .set(called.get() + 1)),
-        Err(NoticeRefusal::Withheld(_))
-    ));
     std::fs::write(
         f.runtime
             .path()
@@ -262,4 +267,78 @@ fn missing_provenance_and_unreadable_or_foreign_binding_never_start() {
     ));
     assert_eq!(called.get(), 0);
     assert_eq!(f.store.ledger().next_serial(), 0);
+    drop(f);
+
+    for (logical, nonce, foreign_source) in [
+        ("foreign-admission-pane", NONCE, false),
+        (LOGICAL, "73320000000000000000000000000002", false),
+        (LOGICAL, NONCE, true),
+    ] {
+        let mut f = Fixture::with_binding(logical, nonce, foreign_source);
+        assert_eq!(
+            admit_notice_for_test(&f.piece, &mut f.store, None, |_| called
+                .set(called.get() + 1)),
+            Err(NoticeRefusal::Withheld(
+                "input notice original binding changed".into()
+            ))
+        );
+        assert_eq!(called.get(), 0);
+        assert_eq!(f.store.ledger().next_serial(), 0);
+        assert!(f.store.ledger().excluded(&f.piece.unit_key).is_none());
+    }
+}
+
+#[test]
+fn descendant_clear_excludes_original_input_across_normal_resume() {
+    for native in [false, true] {
+        let mut f = Fixture::new();
+        let descendant = fixture_source(f.runtime.path(), "resumed");
+        let nonce = "73320000000000000000000000000002";
+        let _resume = bind_as(
+            f.runtime.path(),
+            CHANNEL,
+            &descendant,
+            LOGICAL,
+            nonce,
+            p5::BindingCause::Resume,
+        );
+        let called = Cell::new(0);
+        assert_eq!(
+            admit_notice_for_test(&f.piece, &mut f.store, None, |_| called
+                .set(called.get() + 1)),
+            Ok(())
+        );
+        assert_eq!(called.get(), 1);
+        assert!(f.store.ledger().excluded(&f.piece.unit_key).is_none());
+
+        if native {
+            let next = fixture_source(f.runtime.path(), "cleared");
+            let _clear = bind_as(
+                f.runtime.path(),
+                CHANNEL,
+                &next,
+                LOGICAL,
+                nonce,
+                p5::BindingCause::Clear,
+            );
+        } else {
+            f.clear_at(descendant, nonce, 2);
+        }
+        assert_eq!(
+            admit_notice_for_test(&f.piece, &mut f.store, None, |_| called
+                .set(called.get() + 1)),
+            Err(NoticeRefusal::Withheld("input_notice_clear".into()))
+        );
+        assert_eq!(called.get(), 1);
+        assert_eq!(f.store.ledger().next_serial(), 0);
+        let o = OStore::existing(f.runtime.path()).unwrap();
+        let reopened = o
+            .open_channel(&o.read_era().unwrap().unwrap(), CHANNEL)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            reopened.ledger().excluded(&f.piece.unit_key),
+            Some("input_notice_clear")
+        );
+    }
 }

@@ -5072,6 +5072,7 @@ src/
 │   │   │   │   ├── automatic.rs
 │   │   │   │   ├── automatic_age.rs
 │   │   │   │   ├── codex_age.rs
+│   │   │   │   ├── codex_age_tests.rs
 │   │   │   │   ├── codex_history.rs
 │   │   │   │   ├── codex_history_tests.rs
 │   │   │   │   ├── codex_retention.rs
@@ -5186,6 +5187,7 @@ src/
 │   │   │   ├── adoption.rs
 │   │   │   ├── adoption_terminal_tests.rs
 │   │   │   ├── adoption_tests.rs
+│   │   │   ├── archive_boot_compat_tests.rs
 │   │   │   ├── archive_boot_tests.rs
 │   │   │   ├── binding.rs
 │   │   │   ├── boot.rs
@@ -5204,6 +5206,7 @@ src/
 │   │   │   ├── executed_resume_tests.rs
 │   │   │   ├── fork_lineage.rs
 │   │   │   ├── fork_mask_tests.rs
+│   │   │   ├── fresh_obligation_tests.rs
 │   │   │   ├── fresh_resume_tests.rs
 │   │   │   ├── herdr_resume_tests.rs
 │   │   │   ├── historical_hops.rs

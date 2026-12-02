@@ -290,7 +290,11 @@ async fn retired_before_the_deploy(back: Return) {
     }
     append(
         &path,
-        &stamped("back", "input on the transcript taken up again", later()),
+        &[
+            stamped("old-direct", "direct input before the freeze", past()),
+            stamped("back", "input on the transcript taken up again", later()),
+        ]
+        .concat(),
     );
     settle(&port, 3).await;
     finish(run).await;
@@ -303,6 +307,14 @@ async fn retired_before_the_deploy(back: Return) {
         *port.posts.lock().unwrap(),
         expected,
         "a retired source's retained input is not announced again"
+    );
+    let store = o
+        .open_channel(&o.read_era().unwrap().unwrap(), CHANNEL)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        store.ledger().excluded(&input_key("old-direct")),
+        Some("input_notice_migration_floor")
     );
 
     let again = spawn(&o, port.clone());

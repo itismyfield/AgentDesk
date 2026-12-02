@@ -443,3 +443,26 @@ fn a_fenced_queued_body_refuses_the_proved_first_init() {
     assert!(f.store.read_init(f.channel).unwrap().is_none());
     assert_eq!(f.candidate.peek(), Adoption::Deferred);
 }
+
+#[test]
+fn a_later_admission_wins_when_binding_reads_publish_in_reverse_order() {
+    let candidate = Candidate::reserved_late();
+    for older_result in [Ok(10), Err("older binding read failed".into())] {
+        let mut newer_admission = None;
+        let mut newer_mark = None;
+        let older_admission = candidate.admit_first(8_165_107, "older", "hi", "fresh", || {
+            assert!(!candidate.locked_for_test());
+            assert!(candidate.first_mark().is_none());
+            newer_admission = candidate.admit_first(8_165_107, "newer", "hi", "fresh", || Ok(20));
+            assert!(newer_admission.is_some());
+            newer_mark = candidate.first_mark();
+            older_result
+        });
+
+        assert!(older_admission.is_none());
+        assert_eq!(newer_mark.unwrap().seq, 20);
+        assert_eq!(candidate.first_mark(), newer_mark);
+        assert_eq!(candidate.turn_mark(), newer_mark);
+        assert!(candidate.first_ready());
+    }
+}
