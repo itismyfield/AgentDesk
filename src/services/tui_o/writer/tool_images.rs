@@ -185,3 +185,6 @@ fn inline(media_type: Option<&str>, data: Option<&str>) -> ImageBody {
         Err(_) => omitted(OmitReason::UnsupportedType),
     }
 }
+
+#[cfg(test)]
+mod turns_tests;

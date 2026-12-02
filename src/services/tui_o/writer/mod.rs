@@ -335,3 +335,10 @@ pub mod transition_port;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
+
+#[cfg(test)]
+#[path = "writer_tests.rs"]
+pub(crate) mod tests;
+
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub mod source_read_support;

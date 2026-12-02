@@ -36,3 +36,8 @@ mod runner_activation;
 #[cfg(test)]
 #[path = "../tui_o/repost/runner_tests.rs"]
 mod runner_tests;
+
+#[cfg(test)]
+#[cfg(unix)]
+#[path = "../tui_o/writer/input_notice_transport_tests.rs"]
+pub(crate) mod input_notice_transport;

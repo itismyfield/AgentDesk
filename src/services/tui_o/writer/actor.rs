@@ -671,3 +671,6 @@ pub use transition_snapshot::{execution_read, execution_sources, force_execution
 #[cfg(all(test, unix))]
 #[path = "p5a2_actor_tests.rs"]
 pub(crate) mod p5a2_tests;
+
+#[cfg(test)]
+mod transition_pending_tests;

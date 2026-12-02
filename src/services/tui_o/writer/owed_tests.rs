@@ -1,13 +1,20 @@
-//! Shared fixture for verified Codex source recovery.
-
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::test_support::{Bindings, Writer};
-use super::{OwedLog, ShadowProvider};
+use super::test_support::{Bindings, Port, Writer, opened, owed_writer, payload, switched_on};
+use super::*;
+use crate::services::tui_o::store::STORE_DIR_NAME;
+use crate::services::tui_o::store::codex_provenance::{CODEX_PROVENANCE_FILE, CodexProvenance};
 use crate::services::tui_o::writer::WriterAlarm;
-use crate::services::tui_o::writer::{pieces::UnitDeriver, rotation::Sources};
+use crate::services::tui_o::writer::binding::BindingCause;
+use crate::services::tui_o::writer::pieces::UnitDeriver;
+use crate::services::tui_o::writer::rotation::Sources;
+use crate::services::tui_prompt_dedupe::codex_verified::provenance::CodexEpisodeSpan;
 
+/// One actor's Codex sources and deriver, owing into the verified collector.
 pub(crate) struct Collector {
+    sources: Sources<Bindings>,
+    deriver: UnitDeriver,
     pub log: OwedLog,
 }
 
@@ -17,11 +24,20 @@ impl Collector {
         bindings: &Arc<Bindings>,
     ) -> Result<Self, WriterAlarm> {
         let (channel, codex) = (writer.channel(), ShadowProvider::Codex);
-        let mut sources = Sources::new(channel, codex, Arc::clone(bindings));
-        let mut deriver = UnitDeriver::new(channel, codex);
-        let mut log = OwedLog::new(channel, codex);
-        sources.resume(writer, &mut deriver, &mut log)?;
-        Ok(Self { log })
+        let mut collector = Self {
+            sources: Sources::new(channel, codex, Arc::clone(bindings)),
+            deriver: UnitDeriver::new(channel, codex),
+            log: OwedLog::new(channel, codex),
+        };
+        let (deriver, log) = (&mut collector.deriver, &mut collector.log);
+        collector.sources.resume(writer, deriver, log)?;
+        Ok(collector)
+    }
+
+    /// One actor read pass: binds past the checkpoint, then capture.
+    fn read(&mut self, writer: &mut Writer) -> Result<(), WriterAlarm> {
+        self.sources.follow(writer)?;
+        (self.sources).capture(writer, &mut self.deriver, &mut self.log)
     }
 }
 
@@ -29,3 +45,18 @@ impl Collector {
 pub(crate) fn kept<T>(result: Result<T, WriterAlarm>, step: &str) -> T {
     result.unwrap_or_else(|alarm| panic!("{step} halted the writer: {alarm:?}"))
 }
+
+fn channel_file_on(runtime: &tempfile::TempDir, channel: u64, file: &str) -> PathBuf {
+    let dir = runtime.path().join(STORE_DIR_NAME);
+    dir.join(channel.to_string()).join(file)
+}
+
+fn present(store: &ChannelStore) -> CodexProvenance {
+    match store.codex_provenance() {
+        Sidecar::Present(read) => read.raw().clone(),
+        other => panic!("sidecar not present: {other:?}"),
+    }
+}
+
+#[path = "verified_delivery_tests.rs"]
+pub(crate) mod verified;
