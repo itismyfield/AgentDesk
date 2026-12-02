@@ -142,7 +142,8 @@ async fn session_evidence_ambiguous_owner_and_sessions_fail_closed_pg() {
 }
 
 // Category ① (#8519 RED→GREEN): a disconnected legacy key on the bound channel made every
-// GET 409; ended rows are history, while two live rows still conflict.
+// GET 409, and once every row ended the newest legacy key resurfaced; ended rows are
+// never evidence (all ended → null identity), while two live rows still conflict.
 #[tokio::test]
 async fn session_evidence_ended_legacy_key_is_not_ambiguous_pg() {
     let (db, pool) = postgres().await;
@@ -160,8 +161,18 @@ async fn session_evidence_ended_legacy_key_is_not_ambiguous_pg() {
             Some("native-selector")
         );
     }
-    sqlx::query("UPDATE sessions SET status = 'idle' WHERE session_key = 'host:AgentDesk-claude-evidence-legacy'")
+    // Stopping the live turn must not resurrect the ended legacy key's native ID.
+    sqlx::query("UPDATE sessions SET status = 'disconnected', raw_provider_session_id = NULL WHERE session_key = 'claude/evidence/host:AgentDesk-claude-evidence'")
         .execute(&pool).await.unwrap();
+    let body = get(State(state.clone()), Path("evidence-agent".into()))
+        .await
+        .unwrap()
+        .0;
+    assert!(body.session_key.is_none() && body.raw_provider_session_id.is_none());
+    sqlx::query("UPDATE sessions SET status = 'idle'")
+        .execute(&pool)
+        .await
+        .unwrap();
     assert_eq!(
         get(State(state), Path("evidence-agent".into()))
             .await
