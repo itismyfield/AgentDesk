@@ -533,3 +533,112 @@ pub mod compact_tests;
 
 #[path = "restored_reply_tests.rs"]
 mod restored_reply_tests;
+
+#[cfg(test)]
+#[cfg(unix)]
+fn shell_quote(path: &Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\'', "'\\''"))
+}
+
+#[cfg(unix)]
+#[test]
+fn late_startup_picker_enters_once_before_start_and_then_submits_one_original() {
+    use super::super::input::{
+        self, PromptReadinessKind,
+        submission::tests::{ScriptedTmux, view},
+    };
+    use std::io::{Read, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let r = Rig::new();
+    {
+        let mut state = ledger();
+        state
+            .entries
+            .retain(|source, _| source.session != r.session);
+        state.starts.retain(|(session, _), _| session != &r.session);
+    }
+    let tmux = ScriptedTmux::new("Claude is booting…");
+    tmux.set_dead(false);
+    fs::write(
+        tmux.directory().join("next_screen"),
+        "Resume from summary\n❯ 1. Resume from summary\nEnter to confirm",
+    )
+    .unwrap();
+    let socket = tmux.directory().join("dialog.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let script = format!(
+        "if [ \"$1\" = Enter ] && [ ! -f {done} ]; then\n touch {done}\n python3 -c \"import socket; s=socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect({socket}); s.sendall(b'D'); assert s.recv(1)==b'1'\"\nfi\n",
+        done = shell_quote(&tmux.directory().join("dialog_done")),
+        socket = shell_quote(&socket)
+    );
+    fs::write(tmux.directory().join("on_key"), script).unwrap();
+    let screen = tmux.directory().join("screen");
+    let sends = tmux.directory().join("sends");
+    let session = r.session.clone();
+    let path = r.path.clone();
+    let ctx = r.ctx.clone();
+    let controller = std::thread::spawn(move || {
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut tag = [0];
+        peer.read_exact(&mut tag).unwrap();
+        if tag == [b'C'] {
+            return false;
+        }
+        assert_eq!(
+            fs::read_to_string(&sends).unwrap(),
+            "Enter\n",
+            "dialog key precedes every payload"
+        );
+        assert!(
+            observe(&session, Some(&path)).is_none(),
+            "no Start evidence yet"
+        );
+        fs::write(screen, view("", false)).unwrap();
+        peer.write_all(b"1").unwrap();
+        std::thread::sleep(Duration::from_millis(800));
+        assert_eq!(
+            fs::read_to_string(&sends).unwrap(),
+            "Enter\n",
+            "empty screen alone must not admit payload before Start"
+        );
+        note_hook(
+            "claude",
+            &HookEventKind::SessionStart,
+            &session,
+            &json!({"session_id":ctx.expected_native_session_id,"transcript_path":path,"source":"startup"}),
+            Some(&ctx),
+            Some(Utc::now()),
+            false,
+        );
+        true
+    });
+    let token = std::sync::Arc::new(crate::services::provider::CancelToken::new());
+    let (done, wait) = std::sync::mpsc::channel();
+    let timeout = token.clone();
+    let timer = std::thread::spawn(move || {
+        if wait.recv_timeout(Duration::from_secs(5)).is_err() {
+            timeout
+                .cancelled
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    let result = input::send_prompt_with_readiness(
+        &r.session,
+        "one original",
+        PromptReadinessKind::FreshTurn,
+        Some(&token),
+    );
+    let _ = done.send(());
+    if result.is_err() {
+        if let Ok(mut peer) = UnixStream::connect(&socket) {
+            let _ = peer.write_all(b"C");
+        }
+    }
+    crate::test_support::wait::join_within(timer, Duration::from_secs(6));
+    let handled = crate::test_support::wait::join_within(controller, Duration::from_secs(6));
+    assert_eq!(result, Ok(()));
+    assert!(handled);
+    assert_eq!(tmux.sends(), ["Enter", "load", "paste", "Enter"]);
+}

@@ -1116,6 +1116,25 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"published");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn atomic_publication_syncs_the_parent_directory_it_renamed_into() {
+        use crate::services::discord::runtime_store::parent_sync_probe::SYNCED;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("destination");
+        std::fs::write(&path, b"old").unwrap();
+        SYNCED.with(|synced| *synced.borrow_mut() = Some(Vec::new()));
+        let result = publish_atomic_file(&path, b"published", "ordered hook relay request");
+        let synced = SYNCED.with(|synced| synced.borrow_mut().take()).unwrap();
+        result.unwrap();
+        assert_eq!(
+            synced,
+            vec![dir.path().to_path_buf()],
+            "the parent directory handle itself is synced"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"published");
+    }
+
     const LOCK_HOLDER_PATH_ENV: &str = "AGENTDESK_RELAY_TEST_LOCK_HOLDER_PATH";
     const LOCK_HOLDER_READY_ENV: &str = "AGENTDESK_RELAY_TEST_LOCK_HOLDER_READY";
     const LOCK_HOLDER_RELEASE_ENV: &str = "AGENTDESK_RELAY_TEST_LOCK_HOLDER_RELEASE";

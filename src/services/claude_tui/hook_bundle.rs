@@ -863,6 +863,45 @@ mod tests {
         assert!(command.contains("--session-id 01234567-89ab-cdef-0123-456789abcdef"));
     }
 
+    // U-19 #2647: For the Codex provider, changing the AgentDesk executable
+    // path or the relay endpoint must still alter the trust hash — the
+    // session-id stabilization must not also collapse legitimate command
+    // identity changes that the operator should be re-asked to trust.
+    #[test]
+    fn codex_hook_trust_hash_still_diverges_when_relay_command_identity_changes() {
+        let hash = |config: &HookBundleConfig| {
+            codex_hook_trust_hash_with_matcher(config, "Stop", codex_event_matchers("Stop")[0])
+        };
+        let mut config = sample_config();
+        config.provider = "codex".to_string();
+        let baseline = hash(&config);
+
+        config.session_id.push_str("-new");
+        assert_eq!(
+            baseline,
+            hash(&config),
+            "a new session id must keep the trust hash"
+        );
+
+        config = sample_config();
+        config.provider = "codex".to_string();
+        config.agentdesk_exe = "/opt/agentdesk/bin/agentdesk-next".to_string();
+        let new_exe = hash(&config);
+        assert_ne!(
+            baseline, new_exe,
+            "swapping the AgentDesk relay binary path should bust the trust hash"
+        );
+
+        config = sample_config();
+        config.provider = "codex".to_string();
+        config.endpoint = "http://127.0.0.1:9999".to_string();
+        let new_endpoint = hash(&config);
+        assert_ne!(
+            baseline, new_endpoint,
+            "swapping the relay endpoint should bust the trust hash"
+        );
+    }
+
     // ---------------------------------------------------------------------
     // #2259: integration test that exercises a real Codex CLI to assert
     // AgentDesk's rendered hook bundle parses and is accepted by the actual

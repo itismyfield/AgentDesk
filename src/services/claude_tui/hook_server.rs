@@ -804,6 +804,58 @@ pub(crate) mod tests {
     /// bound of the contract, so a slow runner only makes a broken build fail later.
     const LIVENESS: std::time::Duration = std::time::Duration::from_secs(10);
 
+    /// Issue #2665: a non-Stop hook with an informationally-empty body must
+    /// NOT be published on the broadcast bus. The HTTP response stays 202 so
+    /// the relay CLI cannot observe the drop (fire-and-forget contract). We
+    /// use a short receive timeout because the broadcast channel has no
+    /// natural sentinel — silence is the success signal.
+    #[tokio::test]
+    async fn receiver_drops_empty_payload_for_non_stop_event() {
+        let state = HookServerState::new();
+        let mut rx = state.subscribe();
+        let app = hook_receiver_router_with_state(state);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    // UserPromptSubmit is the canonical 1531-attachment offender
+                    // — Claude TUI fires it every turn with an essentially empty
+                    // body.
+                    .uri("/hooks/claude/UserPromptSubmit?session_id=sess-empty")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"session_id":"sess-empty"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+
+        // The broadcast must NOT see this event. Two acceptable terminal
+        // shapes:
+        //   * `Err(_)` from tokio::time::timeout (no event arrived within
+        //     150ms — the silence indicates a drop).
+        //   * `Ok(Err(RecvError::Closed))` (the only HookServerState was
+        //     dropped when `app.oneshot` consumed its router state; the
+        //     sender end closed without ever firing the event we're
+        //     watching for).
+        // Both prove the event was dropped at the broadcast boundary. The
+        // critical assertion is the *negative*: `Ok(Ok(_))` would prove the
+        // event escaped the filter.
+        let result = tokio::time::timeout(std::time::Duration::from_millis(150), rx.recv()).await;
+        match result {
+            Err(_) => {}
+            Ok(Err(broadcast::error::RecvError::Closed)) => {}
+            Ok(Err(broadcast::error::RecvError::Lagged(_))) => {
+                panic!("unexpected lag — channel saw events before close: {result:?}")
+            }
+            Ok(Ok(event)) => {
+                panic!("empty UserPromptSubmit must be dropped, but broadcast received: {event:?}")
+            }
+        }
+    }
+
     /// The Stop / SubagentStop exemption is load-bearing — `codex_completion_
     /// hook_matches` uses the broadcast event as a turn-completion signal and
     /// Claude TUI sends Stop with an empty body in the common case. This test

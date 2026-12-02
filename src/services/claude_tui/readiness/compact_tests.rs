@@ -61,3 +61,27 @@ fn compact_completion_reads_past_idle_metadata_after_its_output() {
     assert_eq!(poll(&mut pending, &r.session), Outcome::Completed);
     assert!(r.ready());
 }
+
+#[test]
+fn compact_completed_prefix_cannot_hide_a_new_native_turn_or_require_its_submit_hook() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let r = Rig::new();
+    r.assistant("done");
+    r.terminal();
+    let tmux = pane();
+    let mut pending = Pending::capture(&r.session).unwrap();
+    assert_eq!(poll(&mut pending, &r.session), Outcome::Submitted);
+    compact_records(&r, false);
+    r.append(json!({"type":"user","message":{"content":"a new busy original"}}));
+    r.assistant("new turn still running");
+    assert_eq!(poll(&mut pending, &r.session), Outcome::Completed);
+    assert!(!r.ready());
+    assert_eq!(tmux.sends(), ["/compact", "Enter"]);
+    r.terminal();
+    tmux.show(&view("", false));
+    assert_eq!(r.send(), Ok(()));
+    assert_eq!(
+        tmux.sends(),
+        ["/compact", "Enter", "load", "paste", "Enter"]
+    );
+}

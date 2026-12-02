@@ -244,6 +244,32 @@ fn scanner_ignores_nonprompt_evidence_and_incomplete_or_prior_records() {
     );
 }
 
+/// The current frame recorded with an extra non-text block is still this attempt's submission.
+#[test]
+fn the_current_frame_beside_an_image_is_its_own_mixed_receipt() {
+    use crate::services::tui_input::human_frame::history;
+    use serde_json::json;
+    let _runtime = crate::config::TestRuntimeRootGuard::new();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("native.jsonl");
+    std::fs::write(&path, "").unwrap();
+    let session = format!("receipt-image-{}", uuid::Uuid::new_v4());
+    let text = frame("discord", "720205", "ann", "ca720281", "그림과 함께");
+    history::register(("claude", &session, "ca720281", "720205"), &path, 0, &text).unwrap();
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    let content = json!([{"type": "text", "text": text},
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": ""}}]);
+    let record = json!({"type": "user", "message": {"content": content}});
+    writeln!(file, "{record}").unwrap();
+    assert_eq!(
+        transcript_submission(&path, 0, "ca720281", Some(&text)),
+        Some(false)
+    );
+}
+
 #[test]
 fn actual_write_failures_stop_without_retrying_enter() {
     let _runtime = crate::config::TestRuntimeRootGuard::new();
