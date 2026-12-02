@@ -298,7 +298,7 @@ const INVARIANT_WARN_DOWNGRADE_SUFFIX: &str = "(downgraded to WARN)";
 
 // Keep the tracing call and its deterministic test witness together.
 macro_rules! emit_invariant_log {
-    ($level:ident, $severity:ident, $invariant:expr, $violation:expr) => {{
+    ($level:ident, $severity:ident, $invariant:expr, $violation:expr $(, $path:expr)?) => {{
         tracing::$level!(
             invariant = %$invariant,
             provider = $violation.provider.unwrap_or_default(),
@@ -307,6 +307,7 @@ macro_rules! emit_invariant_log {
             session_key = $violation.session_key.unwrap_or_default(),
             turn_id = $violation.turn_id.unwrap_or_default(),
             code_location = $violation.code_location,
+            $(path = $path,)?
             response_offset = $violation.details.get("response_offset").map(tracing::field::display),
             "[invariant] {}",
             $violation.message
@@ -422,7 +423,16 @@ pub fn record_invariant_check_with_severity(
     match severity {
         InvariantSeverity::Error => emit_invariant_log!(error, Error, invariant, violation),
         InvariantSeverity::Warn => emit_invariant_log!(warn, invariant, violation),
-        InvariantSeverity::Debug => emit_invariant_log!(debug, Debug, invariant, violation),
+        InvariantSeverity::Debug => emit_invariant_log!(
+            debug,
+            Debug,
+            invariant,
+            violation,
+            violation
+                .details
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+        ),
     }
 
     emit_event(

@@ -530,12 +530,16 @@ fn validate_inflight_state_for_save_with_offset_inputs(
         last_offset_monotonic,
         is_legitimate_delivery_rewind,
     );
-    let warn_downgrade_selected = enforce_skips_backward_write || is_legitimate_delivery_rewind;
-    let offset_monotonic_severity = offset_monotonic_invariant_severity(warn_downgrade_selected);
+    const STALE_OFFSET_MESSAGE: &str = "Skipped stale inflight offset write";
+    let offset_monotonic_severity = if enforce_skips_backward_write {
+        ObsSeverity::Debug
+    } else {
+        offset_monotonic_invariant_severity(is_legitimate_delivery_rewind)
+    };
 
     if !monotonic_offset {
         let (message, severity) = if enforce_skips_backward_write {
-            ("Skipped stale inflight offset write", ObsSeverity::Debug)
+            (STALE_OFFSET_MESSAGE, offset_monotonic_severity)
         } else if is_legitimate_full_reset {
             ("Reset legacy inflight body and offset", ObsSeverity::Debug)
         } else {
@@ -575,19 +579,22 @@ fn validate_inflight_state_for_save_with_offset_inputs(
         "inflight response_sent_offset must not move backwards for the same turn identity"
     );
 
+    let last_offset_message = if enforce_skips_backward_write && monotonic_offset {
+        STALE_OFFSET_MESSAGE
+    } else {
+        "inflight last_offset must not move backwards for the same turn identity"
+    };
     record_inflight_invariant_with_severity(
         last_offset_monotonic,
         state,
         "last_offset_monotonic",
         code_location,
-        "inflight last_offset must not move backwards for the same turn identity",
+        last_offset_message,
         serde_json::json!({
             "previous": existing.last_offset,
             "next": state.last_offset,
             "same_turn_identity": same_turn_identity,
             "path": path.display().to_string(),
-            // A reasoned delivery rewind requires a monotonic last_offset,
-            // so either the full reset or the skip guard explains a WARN here.
             "full_reset_signature_matched": is_legitimate_full_reset,
             "enforce_skips_backward_write": enforce_skips_backward_write,
         }),
@@ -615,14 +622,7 @@ fn validate_inflight_state_for_save_with_offset_inputs(
         }),
     );
 
-    if enforce_skips_backward_write {
-        tracing::warn!(
-            "#3416 enforce: skipped backward inflight write at {}",
-            path.display()
-        );
-        return false;
-    }
-    true
+    !enforce_skips_backward_write
 }
 
 /// Reads + deserializes the inflight row at `path` while the caller holds the
