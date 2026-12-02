@@ -846,6 +846,10 @@ pub mod workspace_record {
         pub name: String,
     }
 
+    fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, String> {
+        serde_json::from_value(value).map_err(|error| error.to_string())
+    }
+
     fn owner_value(owner: &HostedOwner) -> Result<Value, String> {
         serde_json::to_value(owner).map_err(|error| format!("encode owner: {error}"))
     }
@@ -935,7 +939,6 @@ pub mod workspace_record {
         .await
         .map_err(|error| format!("list herdr displays: {error}"))?;
         let due = |row: &sqlx::postgres::PgRow| -> Result<DisplayDue, String> {
-            let decode = |value: Value| serde_json::from_value(value).map_err(|e| e.to_string());
             Ok(DisplayDue {
                 nonce: row.try_get("execution_nonce").map_err(|e| e.to_string())?,
                 owner: decode(row.try_get("owner").map_err(|e| e.to_string())?)?,
