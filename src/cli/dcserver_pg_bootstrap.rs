@@ -425,6 +425,61 @@ mod tests {
         );
     }
 
+    /// Writes `bytes` beside `path` and renames it over, as the deploy does.
+    fn rename_over(path: &Path, bytes: &[u8]) {
+        let staged = path.with_extension("staged");
+        std::fs::write(&staged, bytes).expect("write staged binary");
+        // The metadata-only fallback needs an observable change even within one filesystem tick.
+        filetime::set_file_mtime(
+            &staged,
+            filetime::FileTime::from_unix_time(1_600_000_002, 0),
+        )
+        .expect("set replacement timestamp");
+        std::fs::rename(&staged, path).expect("rename staged binary over the install path");
+    }
+
+    fn initial_binary(path: &Path) {
+        std::fs::write(path, b"old-binary").expect("write binary");
+        filetime::set_file_mtime(path, filetime::FileTime::from_unix_time(1_600_000_000, 0))
+            .expect("set initial timestamp");
+    }
+
+    async fn hold_returns_within_an_hour(watch: &BinaryWatch) -> bool {
+        tokio::time::timeout(
+            Duration::from_secs(3600),
+            hold_while_schema_ahead(watch, "ahead", BinaryIdentity::of, tokio::time::sleep),
+        )
+        .await
+        .is_ok()
+    }
+
+    /// The hold survives an unchanged file and a missing path, and ends when a
+    /// same-sized file is renamed over the install path.
+    #[tokio::test(start_paused = true)]
+    async fn hold_ends_only_when_the_install_path_holds_a_new_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("agentdesk");
+        initial_binary(&path);
+        let watch = BinaryWatch::capture(path.clone()).expect("capture");
+
+        assert!(
+            !hold_returns_within_an_hour(&watch).await,
+            "unchanged file must keep holding"
+        );
+
+        std::fs::remove_file(&path).expect("remove binary");
+        assert!(
+            !hold_returns_within_an_hour(&watch).await,
+            "a missing path is not a replacement"
+        );
+
+        rename_over(&path, b"new-binary");
+        assert!(
+            hold_returns_within_an_hour(&watch).await,
+            "a renamed-in binary ends the hold"
+        );
+    }
+
     /// A migration newer than this binary is SchemaAhead; an unknown version below
     /// the latest stays an ordinary failure.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

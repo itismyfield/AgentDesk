@@ -392,4 +392,26 @@ mod tests {
             1
         );
     }
+
+    #[test]
+    fn s5b_legacy_fixed_index_is_not_terminal_proof() {
+        let root = tempfile::tempdir().unwrap();
+        let marker = create_quick_restart_marker(root.path(), "test").unwrap();
+        fs::write(
+            root.path().join("restart_persisted"),
+            format!("nonce={}\n", marker.nonce()),
+        )
+        .unwrap();
+        let recorder = Recorder::default();
+        let result = wait_for_created_marker(root.path(), &marker, &recorder);
+        assert_eq!(result, WaitTermination::TimeoutWithoutProof);
+        assert!(marker.path().exists());
+
+        write_terminal(root.path(), "restart_cancelled", marker.nonce());
+        assert_eq!(
+            terminal_proof(root.path(), marker.nonce()),
+            RestartTerminalProof::Pending,
+            "a legacy persisted index suppresses cancellation without becoming success proof"
+        );
+    }
 }

@@ -760,6 +760,31 @@ mod tests {
         assert!(bodies.lock().unwrap().is_empty());
     }
 
+    #[tokio::test]
+    async fn active_miss_archived_hit_is_idempotent() {
+        let mut state = mock_state(serenity::ChannelType::Forum);
+        state.parent_flags = serenity::ChannelFlags::REQUIRE_TAG.bits();
+        state.archived_pages = vec![ArchivedMockPage::ok(
+            None,
+            vec![archived_channel_json(
+                THREAD_ID,
+                "already-archived",
+                "2026-07-12T00:00:00.000Z",
+            )],
+            false,
+        )];
+        let bodies = state.post_bodies.clone();
+        let (http, server) = mock_http(state).await;
+
+        let result = create(&http, "100", "already-archived", None, &[99], 1440)
+            .await
+            .expect("archived hit succeeds");
+        server.abort();
+
+        assert_eq!(result["created"], false);
+        assert!(bodies.lock().unwrap().is_empty());
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn os_file_lock_serializes_lookup_and_create_interleaving() {
         let mut state = mock_state(serenity::ChannelType::Text);

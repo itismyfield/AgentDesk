@@ -1,5 +1,5 @@
 use super::*;
-use CheckStatus::Fail;
+use CheckStatus::{Fail, Warn};
 use stale_mailbox_repair::apply_stale_mailbox_fixes_with_post;
 
 fn fixture() -> Value {
@@ -489,4 +489,62 @@ async fn doctor_session_lookup_timeout_never_posts_repair() {
     seed.close().await;
     drop(proxy);
     db.drop().await;
+}
+
+/// A session lookup the deadline never let start is a warning with no repair; one that failed,
+/// was cut after starting, or names no cause (an older dcserver) still fails without repair.
+#[test]
+fn session_lookup_not_started_is_a_warning_without_repair() {
+    let lookup_error = |cause: Option<&str>| {
+        let mut error = json!({"safety_gate": "measurement_unavailable",
+            "fix_safety": "not_fixable", "message": "health deadline elapsed"});
+        if let Some(cause) = cause {
+            error["cause"] = json!(cause);
+        }
+        error
+    };
+    for (error, expected, expected_posts) in [
+        (None, (Fail, "mailbox_busy_without_active_turn"), 1),
+        (
+            Some(lookup_error(Some("not_started"))),
+            (Warn, "mailbox_session_lookup_not_started"),
+            0,
+        ),
+        (
+            Some(lookup_error(None)),
+            (Fail, "mailbox_measurement_unavailable"),
+            0,
+        ),
+        (
+            Some(lookup_error(Some("future_cause"))),
+            (Fail, "mailbox_measurement_unavailable"),
+            0,
+        ),
+        (
+            Some(json!("query channel sessions: pool timed out")),
+            (Fail, "mailbox_measurement_unavailable"),
+            0,
+        ),
+    ] {
+        let mut body = fixture();
+        if let Some(error) = error {
+            body["mailboxes"][0]["session_lookup_error"] = error;
+        }
+        let checks = check_mailbox_consistency(&snapshot(body.clone()));
+        let actual: Vec<_> = checks
+            .iter()
+            .map(|check| (check.status, check.id))
+            .collect();
+        assert_eq!(actual, vec![expected], "{body}");
+        let mut posts = 0;
+        apply_stale_mailbox_fixes_with_post(
+            &snapshot(body.clone()),
+            &repair_response_options(RunContext::ManualCli),
+            |_, _| {
+                posts += 1;
+                Ok(json!({"status": "applied"}))
+            },
+        );
+        assert_eq!(posts, expected_posts, "{body}");
+    }
 }
