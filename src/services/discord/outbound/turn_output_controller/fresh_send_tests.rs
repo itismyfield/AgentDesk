@@ -244,7 +244,9 @@ fn no_range_fresh_send_records_fingerprint_and_retry_is_suppressed() {
     let inflight_root = inflight_runtime_root().expect("inflight runtime root");
     let reaper_entry = inflight_state_path(&inflight_root, &provider, channel.get());
     assert!(
-        !reaper_entry.try_exists().expect("inspect boot reaper entry"),
+        !reaper_entry
+            .try_exists()
+            .expect("inspect boot reaper entry"),
         "NoRange retry metadata must stay outside the boot reaper scan"
     );
 
