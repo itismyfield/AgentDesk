@@ -151,6 +151,7 @@ async fn sync_dispatch_rate_limits_loop(pg_pool: &PgPool) {
 async fn sync_antigravity_rate_limits_loop(pg_pool: &PgPool) {
     let mut interval = tokio::time::interval(backoff::RATE_LIMIT_SYNC_BASE_INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut warned_of_failure = false;
     loop {
         interval.tick().await;
         let result = async {
@@ -158,7 +159,14 @@ async fn sync_antigravity_rate_limits_loop(pg_pool: &PgPool) {
             fetch_antigravity_usage(command, ANTIGRAVITY_USAGE_TIMEOUT).await
         }
         .await;
-        cache_antigravity_usage(pg_pool, result).await;
+        match cache_antigravity_usage(pg_pool, result).await {
+            Ok(()) => warned_of_failure = false,
+            Err(error) if !warned_of_failure => {
+                tracing::warn!("[rate-limit-sync] Antigravity rate_limit fetch failed: {error:#}");
+                warned_of_failure = true;
+            }
+            Err(_) => {}
+        }
     }
 }
 
@@ -243,15 +251,11 @@ fn parse_antigravity_usage(stdout: &[u8]) -> anyhow::Result<Buckets> {
     Ok(buckets)
 }
 
-async fn cache_antigravity_usage(pg_pool: &PgPool, result: anyhow::Result<Buckets>) {
-    let buckets = match result {
-        Ok(buckets) => buckets,
-        Err(error) => {
-            tracing::warn!("[rate-limit-sync] Antigravity rate_limit fetch failed: {error:#}");
-            // The home card renders an empty bucket list as unknown.
-            Vec::new()
-        }
-    };
+async fn cache_antigravity_usage(
+    pg_pool: &PgPool,
+    result: anyhow::Result<Buckets>,
+) -> anyhow::Result<()> {
+    let buckets = result?;
     let data = serde_json::json!({ "buckets": buckets }).to_string();
     upsert_rate_limit_cache_entry(
         pg_pool,
@@ -261,6 +265,7 @@ async fn cache_antigravity_usage(pg_pool: &PgPool, result: anyhow::Result<Bucket
         chrono::Utc::now().timestamp(),
     )
     .await;
+    Ok(())
 }
 
 async fn sync_claude_rate_limit_cache_once_serialized(
@@ -498,7 +503,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn antigravity_cli_failures_only_mark_antigravity_unknown_pg() {
+    async fn antigravity_cli_errors_preserve_cached_usage_pg() {
         use super::{cache_antigravity_usage, fetch_antigravity_usage};
         use crate::db::auto_queue::test_support::TestPostgresDb;
         use std::process::Command;
@@ -509,7 +514,8 @@ mod tests {
             r#"{"buckets":[{"name":"5h","limit":100,"used":20,"remaining":80,"reset":2000}]}"#;
         sqlx::query(
             "INSERT INTO rate_limit_cache (provider, profile_id, data, fetched_at)
-                     VALUES ('claude', 'default', $1, 1000), ('codex', 'default', $1, 1000)",
+             VALUES ('antigravity', 'default', $1, 1000),
+                    ('claude', 'default', $1, 1000), ('codex', 'default', $1, 1000)",
         )
         .bind(cached)
         .execute(&pool)
@@ -526,31 +532,66 @@ mod tests {
         for (command, timeout, expected_error) in [
             (missing, secs(5), "could not execute agy usage"),
             (shell("exit 2"), secs(5), "agy usage exited with"),
+            (shell("printf invalid"), secs(5), "invalid agy usage JSON"),
             (
                 shell("exec sleep 60"),
                 Duration::from_millis(50),
                 "agy usage timed out",
             ),
         ] {
-            let bucket = serde_json::json!({"name":"5h Gemini","limit":100,"used":90,"remaining":10,"reset":2000});
-            cache_antigravity_usage(&pool, Ok(vec![bucket])).await;
-
             let error = fetch_antigravity_usage(command, timeout).await.unwrap_err();
             assert!(error.to_string().contains(expected_error), "{error:#}");
-            cache_antigravity_usage(&pool, Err(error)).await;
+            assert!(cache_antigravity_usage(&pool, Err(error)).await.is_err());
 
-            let rows: Vec<(String, String, i64)> = sqlx::query_as(
-                "SELECT provider, data, fetched_at FROM rate_limit_cache ORDER BY provider",
+            let rows: Vec<(String, String, String, i64)> = sqlx::query_as(
+                "SELECT provider, profile_id, data, fetched_at FROM rate_limit_cache
+                 ORDER BY provider, profile_id",
             )
             .fetch_all(&pool)
             .await
             .unwrap();
-            assert_eq!(rows.len(), 3);
-            assert_eq!(rows[0].0, "antigravity");
-            assert_eq!(rows[0].1, r#"{"buckets":[]}"#);
-            assert_eq!(rows[1], ("claude".into(), cached.into(), 1000));
-            assert_eq!(rows[2], ("codex".into(), cached.into(), 1000));
+            let expected: [(String, String, String, i64); 3] = ["antigravity", "claude", "codex"]
+                .map(|provider| (provider.into(), "default".into(), cached.into(), 1000));
+            assert_eq!(rows, expected, "{expected_error}");
         }
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn antigravity_success_updates_cached_usage_pg() {
+        use super::cache_antigravity_usage;
+        use crate::db::auto_queue::test_support::TestPostgresDb;
+
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        sqlx::query(
+            "INSERT INTO rate_limit_cache (provider, profile_id, data, fetched_at)
+             VALUES ('antigravity', 'default', $1, 1000)",
+        )
+        .bind(r#"{"buckets":[]}"#)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let buckets = vec![serde_json::json!({
+            "name": "5h Gemini", "limit": 100, "used": 90, "remaining": 10, "reset": 2000,
+        })];
+        let expected = serde_json::json!({"buckets": buckets});
+        cache_antigravity_usage(&pool, Ok(buckets)).await.unwrap();
+
+        let (data, fetched_at): (String, i64) = sqlx::query_as(
+            "SELECT data, fetched_at FROM rate_limit_cache
+             WHERE provider = 'antigravity' AND profile_id = 'default'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&data).unwrap(),
+            expected
+        );
+        assert!(fetched_at > 1000);
         pool.close().await;
         db.drop().await;
     }
