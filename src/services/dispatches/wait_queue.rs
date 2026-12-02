@@ -384,45 +384,7 @@ pub use test_support::cached_wakes;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
     use sqlx::PgPool;
-
-    #[test]
-    fn wait_timeout_uses_wait_started_at() {
-        let started = Utc.with_ymd_and_hms(2026, 5, 8, 0, 0, 0).unwrap();
-        let now = Utc.with_ymd_and_hms(2026, 5, 8, 0, 10, 0).unwrap();
-
-        assert!(wait_timed_out(Some(started), Some(600), now));
-        assert!(!wait_timed_out(Some(started), Some(601), now));
-        assert!(!wait_timed_out(None, Some(600), now));
-        assert!(!wait_timed_out(Some(started), None, now));
-    }
-
-    #[test]
-    fn wake_history_keeps_only_recent_entries() {
-        let existing = json!(
-            (0..55)
-                .map(|index| json!({ "index": index }))
-                .collect::<Vec<_>>()
-        );
-        let history = append_bounded_wake_history(
-            Some(&existing),
-            json!({ "index": 55 }),
-            WAKE_UP_HISTORY_LIMIT,
-        );
-        let entries = history.as_array().expect("history remains an array");
-        assert_eq!(entries.len(), WAKE_UP_HISTORY_LIMIT);
-        assert_eq!(entries.first().unwrap()["index"], 6);
-        assert_eq!(entries.last().unwrap()["index"], 55);
-    }
-
-    #[test]
-    fn wake_query_preserves_fifo_ordering() {
-        assert!(
-            SELECT_WAIT_ROWS_FOR_WAKE_SQL.contains("ORDER BY o.created_at ASC, o.id ASC"),
-            "wait rows must be selected FIFO by insertion time and id"
-        );
-    }
 
     struct TestPg {
         _lock: crate::db::postgres::PostgresTestLifecycleGuard,

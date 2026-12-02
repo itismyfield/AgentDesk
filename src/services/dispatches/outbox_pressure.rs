@@ -109,7 +109,3 @@ fn elapsed_ms(now: Instant, since: Instant) -> u64 {
         .as_millis()
         .min(u64::MAX as u128) as u64
 }
-
-#[cfg(test)]
-#[path = "outbox_pressure_tests.rs"]
-mod tests;

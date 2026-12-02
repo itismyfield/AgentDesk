@@ -99,15 +99,6 @@ pub fn ended(record: &HostedExecution) -> RetiredEnd {
     .unwrap()
 }
 
-pub fn provider_alive(record: &HostedExecution) -> Result<RetiredEnd, ReturnEndRefusal> {
-    RetiredEnd::observe_with_os(
-        &endpoint(),
-        Arc::new(MissingPane),
-        record,
-        Arc::new(Os(Ok(true))),
-    )
-}
-
 #[test]
 fn legacy_return_end_requires_both_observations() {
     let r = retired_record();
