@@ -487,6 +487,7 @@ EXPECTED_GATES: dict[str, tuple[str, ...]] = {
     ),
     "src/services/discord/turn_bridge/terminal_outcome_delivery.rs": (
         "run_terminal_outcome_delivery:peek",
+        "run_terminal_outcome_delivery:peek",
     ),
     "src/services/discord/turn_bridge/terminal_outcome_delivery/cancel_prompt_replace.rs": (
         "handle_cancel_prompt_replace:peek",

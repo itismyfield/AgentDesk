@@ -292,7 +292,9 @@ mod tests {
 
     #[test]
     fn flush_keeps_permanent_rejection_for_sibling_bot_that_can_deliver() {
-        let root = TestRuntimeRootGuard::with_isolated_config();
+        let root = TestRuntimeRootGuard::new();
+        let _isolated_config =
+            TestEnvVarGuard::remove_after_shared_test_env_lock("AGENTDESK_CONFIG");
         let config = root.path().join("restart-report-fixture.yaml");
         fs::write(
             &config,
