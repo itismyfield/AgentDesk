@@ -355,7 +355,7 @@ async fn consecutive_failure_alert_fires_once_per_streak_pg() {
     .unwrap();
     assert!(
         content.contains(&routine.name)
-            && content.contains("/routines")
+            && content.contains("대시보드의 ‘루틴’ 화면")
             && !content.contains("provider down"),
         "{content}"
     );

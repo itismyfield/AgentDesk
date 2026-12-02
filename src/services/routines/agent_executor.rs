@@ -24,6 +24,7 @@ use crate::domain::bot_role::UtilityBotRole;
 use crate::services::engine_runtime::health_port::{OwnerInputRuntimePort, RoutineProcessPort};
 use crate::services::provider::ProviderKind;
 use crate::services::provider_error_transcript::is_strong_provider_error_transcript;
+use crate::utils::format::is_no_reply_only;
 
 use super::discord_port::{
     RoutineBotHttpPort, RoutineFailureAdmissionPort, resolve_routine_thread_http,
@@ -1793,10 +1794,6 @@ fn completion_last_result(completion: &AgentTurnCompletion) -> String {
     }
 }
 
-fn assistant_message_is_no_reply(message: &str) -> bool {
-    message.trim().eq_ignore_ascii_case("NO_REPLY")
-}
-
 fn terminal_completion_from_quality_event(
     terminal: AgentQualityCompletionRow,
 ) -> Option<AgentTurnCompletion> {
@@ -2291,6 +2288,21 @@ pub(crate) mod tests {
         let completion = completion_with_evidence(AgentTurnCompletionEvidence::NoReplyTranscript);
 
         assert_eq!(completion_last_result(&completion), "NO_REPLY");
+    }
+
+    #[test]
+    fn assistant_message_accepts_only_no_reply_tokens() {
+        for message in [
+            "NO_REPLY",
+            "NO_REPLY NO_REPLY",
+            "NO_REPLY\nNO_REPLY",
+            "no_reply",
+        ] {
+            assert!(is_no_reply_only(message), "{message:?}");
+        }
+        for message in ["", " \n\t", "NO_REPLY 결과", "NO_REPLYNO_REPLY"] {
+            assert!(!is_no_reply_only(message), "{message:?}");
+        }
     }
 
     #[test]
