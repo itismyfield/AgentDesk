@@ -241,40 +241,42 @@ pub(super) enum Dropped<'a> {
     Only(&'a [PendingQueueItem]),
 }
 
-/// Closes the unsubmitted continuation `next` no longer holds where it could still run, in the
-/// commit that dropped it. One still queued (an attempted head stays queued) or in doubt stays owned.
-pub(super) fn close_dropped(next: &mut SnapshotV2, dropped: Dropped<'_>) {
-    let Some(intent) = next.effort_restart.as_ref() else {
-        return;
-    };
-    let Some(c) = intent.pending() else {
-        return;
-    };
-    let named = match dropped {
-        Dropped::All => true,
-        Dropped::Only(items) => items
-            .iter()
-            .any(|item| source_admission::same_original(item, &c.original)),
-    };
-    let identity = sources::identity(&c.original);
-    let queued = next
+/// The pending continuation that no queued or possibly delivered original still owns.
+pub(super) fn unqueued_continuation(
+    snapshot: &SnapshotV2,
+) -> Option<&Continuation<PendingQueueItem>> {
+    let continuation = snapshot.effort_restart.as_ref()?.pending()?;
+    let identity = sources::identity(&continuation.original);
+    let queued = snapshot
         .items
         .iter()
         .any(|item| sources::identity(item) == identity);
-    let in_doubt = (next.retained_inputs.iter()).any(|entry| {
+    let in_doubt = snapshot.retained_inputs.iter().any(|entry| {
         matches!(entry.reason, RetainedReason::Unconfirmed)
             && entry
                 .input
                 .members()
                 .any(|item| sources::identity(item) == identity)
     });
-    if named
-        && !queued
-        && !in_doubt
-        && let Some(intent) = next.effort_restart.as_mut()
-    {
+    (!queued && !in_doubt).then_some(continuation)
+}
+
+/// Closes the unsubmitted continuation in the commit that dropped it.
+pub(super) fn close_dropped(next: &mut SnapshotV2, dropped: Dropped<'_>) -> bool {
+    let Some(continuation) = unqueued_continuation(next) else {
+        return false;
+    };
+    let named = match dropped {
+        Dropped::All => true,
+        Dropped::Only(items) => items
+            .iter()
+            .any(|item| source_admission::same_original(item, &continuation.original)),
+    };
+    if named && let Some(intent) = next.effort_restart.as_mut() {
         intent.cancelled = true;
+        return true;
     }
+    false
 }
 
 pub(super) fn prepend(next: &mut SnapshotV2) {

@@ -33,6 +33,7 @@ pub mod transport;
 mod turn_admission;
 #[cfg(all(unix, any(test, feature = "test-support")))]
 pub mod v2_cold_fixture_test_support;
+pub mod waiting_inputs;
 use queue_dispatch::kickoff::{KickoffLane, kickoff_queue_channel};
 use transport::QueueTransport;
 pub use turn_admission::{
@@ -59,7 +60,30 @@ pub async fn mailbox_cancel_queued_primary_message(
     channel_id: ChannelId,
     message_id: MessageId,
 ) -> CancelQueuedMessageResult {
-    let mailbox = shared.mailbox(channel_id);
+    cancel_queued_primary_message_with_audit(shared, provider, channel_id, message_id)
+        .await
+        .0
+}
+
+pub async fn cancel_queued_primary_message_with_audit(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+    message_id: MessageId,
+) -> (CancelQueuedMessageResult, Vec<u64>) {
+    let mailbox = match waiting_inputs::load_waiting_queue(shared, provider, channel_id).await {
+        Ok(mailbox) => mailbox,
+        Err(error) => {
+            return (
+                CancelQueuedMessageResult {
+                    removed: None,
+                    queue_exit_events: Vec::new(),
+                    persistence_error: Some(error),
+                },
+                Vec::new(),
+            );
+        }
+    };
     let result: CancelQueuedMessageResult = mailbox
         .cancel_queued_primary_message(
             crate::services::turn_orchestrator::QueuedCancelTarget::SingleSelection(message_id),
@@ -74,11 +98,14 @@ pub async fn mailbox_cancel_queued_primary_message(
     )
     .await;
     apply_queue_exit_feedback(shared, channel_id, &result.queue_exit_events).await;
-    result
+    let audit_missing =
+        waiting_inputs::record_cancelled(shared, channel_id, &result.queue_exit_events).await;
+    (result, audit_missing)
 }
 
 pub struct CancelledInput {
     pub author: u64,
+    pub bot: bool,
     pub id: u64,
     pub text: String,
 }
@@ -91,6 +118,10 @@ pub struct CancelAllReport {
     pub kept: usize,
     pub error: Option<String>,
     pub count_unknown: bool,
+    pub audit_missing: Vec<u64>,
+    /// Named injection reservations without an original input to confirm or audit yet.
+    pub unconfirmed_reservations: Vec<u64>,
+    pub continuation_cancelled: bool,
 }
 
 pub async fn mailbox_cancel_all_waiting(
@@ -98,11 +129,22 @@ pub async fn mailbox_cancel_all_waiting(
     provider: &ProviderKind,
     channel_id: ChannelId,
 ) -> CancelAllReport {
-    let mailbox = shared.mailbox(channel_id);
+    // An unadopted V2 file is adopted first so its waiting inputs clear like an adopted queue's.
+    let (mailbox, _) = match waiting_inputs::adopt_waiting_queue(shared, provider, channel_id).await
+    {
+        Ok(adopted) => adopted,
+        Err(error) => {
+            return CancelAllReport {
+                error: Some(error),
+                count_unknown: true,
+                ..Default::default()
+            };
+        }
+    };
     let cleared = mailbox
         .v2_request(|slot| slot.as_mut().map(|owner| owner.clear_waiting()).transpose())
         .await;
-    let (report, events) = match cleared {
+    let (mut report, events) = match cleared {
         Ok(Some(result)) => {
             let (now, instant) = (std::time::SystemTime::now(), std::time::Instant::now());
             let events = result
@@ -121,6 +163,7 @@ pub async fn mailbox_cancel_all_waiting(
             let input =
                 |item: crate::services::turn_orchestrator::PendingQueueItem| CancelledInput {
                     author: item.author_id,
+                    bot: item.author_is_bot,
                     id: item.message_id,
                     text: item.text,
                 };
@@ -130,6 +173,7 @@ pub async fn mailbox_cancel_all_waiting(
                     retained: result.retained.into_iter().map(input).collect(),
                     uncertain: result.uncertain,
                     kept: result.kept,
+                    continuation_cancelled: result.continuation_cancelled,
                     ..Default::default()
                 },
                 events,
@@ -152,27 +196,28 @@ pub async fn mailbox_cancel_all_waiting(
             let mut ids = result.discarded_message_ids;
             ids.sort_unstable();
             ids.dedup();
-            let queued = ids
-                .into_iter()
-                .map(|id| {
-                    let original = result
-                        .queue_exit_events
-                        .iter()
-                        .map(|e| &e.intervention)
-                        .find(|i| i.message_id == id || i.source_message_ids.contains(&id));
-                    CancelledInput {
-                        author: original.map_or(0, |i| i.author_id.get()),
-                        id: id.get(),
-                        text: original.map_or_else(
-                            || "전달 직전 입력(본문 없음)".into(),
-                            |i| {
-                                i.source_text_segments()
-                                    .into_iter()
-                                    .find(|segment| segment.message_id == id)
-                                    .map_or_else(|| i.text.clone(), |segment| segment.text)
-                            },
-                        ),
-                    }
+            let originals: Vec<_> = (ids.iter())
+                .map(|id| (*id, waiting_inputs::original(&result.removed_inputs, *id)))
+                .collect();
+            let queued = (originals.iter())
+                .map(|(id, original)| CancelledInput {
+                    author: original.as_ref().map_or(0, |i| i.author_id.get()),
+                    bot: original.as_ref().is_some_and(|i| i.author_is_bot),
+                    id: id.get(),
+                    text: original
+                        .as_ref()
+                        .map_or_else(|| "전달 직전 입력(본문 없음)".into(), |i| i.text.clone()),
+                })
+                .collect();
+            let unconfirmed_reservations = originals
+                .iter()
+                .filter_map(|(id, original)| original.is_none().then(|| id.get()))
+                .collect();
+            let events = (originals.into_iter())
+                .filter_map(|(_, original)| original)
+                .map(|intervention| QueueExitEvent {
+                    intervention,
+                    kind: QueueExitKind::Cancelled,
                 })
                 .collect();
             let failed = &result.persistence.failed;
@@ -189,9 +234,10 @@ pub async fn mailbox_cancel_all_waiting(
                     error: (!failed.is_empty())
                         .then(|| format!("저장 실패: {}", failed.join(", "))),
                     count_unknown: result.persistence.count_unknown,
+                    unconfirmed_reservations,
                     ..Default::default()
                 },
-                result.queue_exit_events,
+                events,
             )
         }
         Err(error) => {
@@ -210,6 +256,7 @@ pub async fn mailbox_cancel_all_waiting(
     )
     .await;
     apply_queue_exit_feedback(shared, channel_id, &events).await;
+    report.audit_missing = waiting_inputs::record_cancelled(shared, channel_id, &events).await;
     report
 }
 
