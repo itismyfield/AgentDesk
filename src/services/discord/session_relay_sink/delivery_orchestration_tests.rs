@@ -29,6 +29,52 @@ async fn fenced_terminal_without_parser_delivery_is_terminal_not_delivered() {
     assert_eq!(outcome, RelaySinkOutcome::TerminalNotDelivered);
 }
 
+// Kills M8: transport errors must escape instead of folding into NotDelivered.
+#[tokio::test]
+async fn relay_deliver_propagates_injected_transport_error() {
+    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    let temp = tempfile::tempdir().expect("temp runtime root");
+    let _root = crate::config::set_agentdesk_root_for_test(temp.path());
+    let channel_id = 44_002;
+    let binding = matched(&channel_id.to_string());
+    let session = &binding.expected_session_name;
+    let generation_path = crate::services::tmux_common::session_temp_path(session, "generation");
+    std::fs::create_dir_all(
+        std::path::Path::new(&generation_path)
+            .parent()
+            .expect("generation parent"),
+    )
+    .expect("generation directory");
+    std::fs::write(&generation_path, b"transport-error").expect("generation marker");
+    let started_at = "2026-08-03T00:00:01Z";
+    let mut inflight = inflight_with_identity_offset(channel_id, session, 700, started_at, Some(0));
+    inflight.set_relay_owner_kind(RelayOwnerKind::SessionBoundRelay);
+    inflight.current_msg_id = 88_002;
+    crate::services::discord::inflight::save_inflight_state(&inflight).expect("persist inflight");
+    let registry = Arc::new(HealthRegistry::new());
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    registry
+        .register(ProviderKind::Claude.as_str().to_string(), shared)
+        .await;
+    let gateway = Arc::new(RelayContractFakeGateway::failing("fake transport failure"));
+    let mut sink = SessionBoundDiscordRelaySink::new(registry);
+    sink.test_gateway = Some(gateway.clone());
+    let payload = concat!(
+        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"answer\"}]}}\n",
+        "{\"type\":\"result\",\"result\":\"answer\"}\n"
+    );
+    let terminal = terminal_frame_offset(&binding, payload, 1, 256, 700, started_at, Some(0));
+
+    let error = sink
+        .deliver(&terminal)
+        .await
+        .expect_err("transport failure must escape RelaySink::deliver");
+
+    assert!(matches!(error, RelaySinkError::Transient(_)), "{error:?}");
+    assert_eq!(gateway.replace_calls.load(Ordering::Acquire), 1);
+    crate::services::discord::inflight::clear_inflight_state(&ProviderKind::Claude, channel_id);
+}
+
 // Kills M10 and anchor-drop: persisted proof stays Delivered and records the tail anchor.
 #[tokio::test]
 async fn relay_deliver_preserves_tail_anchor_and_observes_persisted_proof() {
@@ -769,6 +815,7 @@ async fn o_delegated_idle_range_is_consumed_once_without_transport_or_evidence()
 }
 
 struct RelayContractFakeGateway {
+    transport_error: Option<String>,
     sent_message_id: MessageId,
     replace_calls: AtomicU64,
     send_calls: AtomicU64,
@@ -780,12 +827,19 @@ struct RelayContractFakeGateway {
 impl RelayContractFakeGateway {
     fn edited() -> Self {
         Self {
+            transport_error: None,
             sent_message_id: MessageId::new(91_001),
             replace_calls: AtomicU64::new(0),
             send_calls: AtomicU64::new(0),
             sent_contents: Mutex::new(Vec::new()),
             check: std::sync::OnceLock::new(),
         }
+    }
+
+    fn failing(message: &str) -> Self {
+        let mut gateway = Self::edited();
+        gateway.transport_error = Some(message.to_string());
+        gateway
     }
 }
 
@@ -801,7 +855,10 @@ impl crate::services::discord::gateway::TurnGateway for RelayContractFakeGateway
             }
             self.send_calls.fetch_add(1, Ordering::AcqRel);
             self.sent_contents.lock().unwrap().push(content.to_string());
-            Ok(self.sent_message_id)
+            match &self.transport_error {
+                Some(error) => Err(error.clone()),
+                None => Ok(self.sent_message_id),
+            }
         })
     }
 
@@ -828,7 +885,10 @@ impl crate::services::discord::gateway::TurnGateway for RelayContractFakeGateway
                 check.sink(channel_id.get(), SinkOp::Patch, _content);
             }
             self.replace_calls.fetch_add(1, Ordering::AcqRel);
-            Ok(ReplaceLongMessageOutcome::EditedOriginal)
+            match &self.transport_error {
+                Some(error) => Err(error.clone()),
+                None => Ok(ReplaceLongMessageOutcome::EditedOriginal),
+            }
         })
     }
 
