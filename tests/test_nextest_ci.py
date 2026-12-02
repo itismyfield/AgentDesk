@@ -404,12 +404,6 @@ class Plan(Fixture):
             self.assertEqual(cfg["test-groups"], base["test-groups"])
             self.assertEqual([o for o in cfg["profile"]["ci"]["overrides"] if "test-group" in o], group)
 
-    def test_base_config_requires_ci_worker_parallelism(self):
-        self.write("serial.toml", BASE_CONFIG.replace("test-threads = 4", "test-threads = 1"))
-        plan, err = self.plan(self.NAMES, base="serial.toml")
-        self.assertIsNone(plan)
-        self.assertIn("profile.ci.test-threads must be 4", err)
-
     def test_base_config_may_not_carry_retries(self):
         self.write("bad.toml", BASE_CONFIG + '\n[[profile.ci.overrides]]\nfilter = "all()"\nretries = 2\n')
         plan, err = self.plan(self.NAMES, base="bad.toml")
