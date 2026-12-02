@@ -368,15 +368,31 @@ async fn recorded_thinking(
     source_is_thinking: bool,
     versions: [u32; 2],
 ) -> Fixture {
-    recorded_thinking_and_text(channel, thought, None, source_is_thinking, versions).await
+    let thinking = thinking_row("thought", thought, None);
+    let mut source_row = thinking.clone();
+    if !source_is_thinking {
+        source_row["message"]["content"][0] =
+            json!({"type":"text","text":format!("{LABEL}{thought}")});
+    }
+    recorded_rows(channel, vec![(source_row, thinking, versions)]).await
 }
 
-async fn recorded_thinking_and_text(
+fn thinking_row(id: &str, thought: &str, text: Option<&str>) -> serde_json::Value {
+    let mut row = json!({"type":"assistant","uuid":id,"apiBlockIndex":0,
+        "message":{"id":id,"content":[{"type":"thinking","thinking":thought}]}});
+    if let Some(text) = text {
+        row["message"]["content"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type":"text","text":text}));
+    }
+    row
+}
+
+/// Each row is (source line, line the writer derives from, [first piece version, rest version]).
+async fn recorded_rows(
     channel: u64,
-    thought: &str,
-    text: Option<&str>,
-    source_is_thinking: bool,
-    [first_version, rest_version]: [u32; 2],
+    rows: Vec<(serde_json::Value, serde_json::Value, [u32; 2])>,
 ) -> Fixture {
     let mut fixture = bounded(
         "thinking fixture",
@@ -389,25 +405,15 @@ async fn recorded_thinking_and_text(
         ),
     )
     .await;
-    let mut thinking = json!({"type":"assistant","uuid":"thought","apiBlockIndex":0,
-        "message":{"id":"thought","content":[{"type":"thinking","thinking":thought}]}});
-    if let Some(text) = text {
-        thinking["message"]["content"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"type":"text","text":text}));
-    }
-    let mut source_row = thinking.clone();
-    if !source_is_thinking {
-        source_row["message"]["content"][0] =
-            json!({"type":"text","text":format!("{LABEL}{thought}")});
-    }
     let terminal = json!({"type":"result","result":""});
     let mut file = std::fs::OpenOptions::new()
         .append(true)
         .open(&fixture.source.path)
         .unwrap();
-    write!(file, "{source_row}\n{terminal}\n").unwrap();
+    for (source_row, _, _) in &rows {
+        writeln!(file, "{source_row}").unwrap();
+    }
+    writeln!(file, "{terminal}").unwrap();
     drop(file);
     let mut capture = SourceCapture::open(fixture.source.clone(), fixture.row.last_offset).unwrap();
     let CaptureOutcome::Batch(batch) = capture.poll(1024 * 1024) else {
@@ -419,24 +425,25 @@ async fn recorded_thinking_and_text(
         .append_spool(&batch, &capture.prefix_hash())
         .unwrap();
     fixture.row.last_offset = batch.captured_through;
-    let mut record = batch.records[0].clone();
-    if !source_is_thinking {
-        record.line = serde_json::to_vec(&thinking).unwrap();
-    }
-    let derive = |version| {
-        UnitDeriver::new(channel, manifest::provider(&ProviderKind::Claude).unwrap())
-            .derive_with_version(&record, version)
-    };
-    let mut work = derive(first_version);
-    if rest_version != first_version {
-        work.truncate(1);
-        work.extend(derive(rest_version).into_iter().skip(1));
-    }
-    for item in work {
-        assert_eq!(
-            bounded("thinking delivery", fixture.writer.deliver(&item)).await,
-            Step::Done
-        );
+    for (mut record, (_, derived, [first_version, rest_version])) in
+        batch.records.iter().cloned().zip(rows)
+    {
+        record.line = serde_json::to_vec(&derived).unwrap();
+        let derive = |version| {
+            UnitDeriver::new(channel, manifest::provider(&ProviderKind::Claude).unwrap())
+                .derive_with_version(&record, version)
+        };
+        let mut work = derive(first_version);
+        if rest_version != first_version {
+            work.truncate(1);
+            work.extend(derive(rest_version).into_iter().skip(1));
+        }
+        for item in work {
+            assert_eq!(
+                bounded("thinking delivery", fixture.writer.deliver(&item)).await,
+                Step::Done
+            );
+        }
     }
     fixture
 }
@@ -593,23 +600,42 @@ async fn v8_receipts_stay_provable_when_the_v10_layout_exceeds_the_piece_cap() {
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
     // v8 splits the thought at the newline at 1988 (2 pieces); v10's smaller first piece moves
     // that split back to the opener (3 pieces). With 254 text pieces: 256 vs 257.
-    let thought = format!("```\n{}\n{}\n```", "a".repeat(1984), "b".repeat(8));
-    let text = vec!["x".repeat(1980); 254].join("\n");
-    let fixture = recorded_thinking_and_text(854915, &thought, Some(&text), true, [8, 8]).await;
-    let posted = fixture.port.messages.lock().unwrap().len();
-    assert_eq!(posted, 256);
+    let grows = format!("```\n{}\n{}\n```", "a".repeat(1984), "b".repeat(8));
+    // v10's third piece takes the real closing fence as its synthetic one; its fourth maps nothing.
+    let unmapped = format!("```\n{}\n{}\n```", "a".repeat(1984), "b".repeat(1979));
+    let text = |pieces| vec!["x".repeat(1980); pieces].join("\n");
+    let single = |thought: &str| {
+        let row = thinking_row("thought", thought, Some(&text(254)));
+        vec![(row.clone(), row, [8, 8])]
+    };
+    // A v10 receipt for another block stays provable while only the growing block falls back.
+    let v8 = thinking_row("thought", &grows, None);
+    let v10 = thinking_row("thought-b", &boundary_thought(), Some(&text(252)));
+    for (channel, rows) in [
+        (854915, single(&grows)),
+        (854916, single(&unmapped)),
+        (
+            854917,
+            vec![(v8.clone(), v8, [8, 8]), (v10.clone(), v10, [10, 10])],
+        ),
+    ] {
+        let fixture = recorded_rows(channel, rows).await;
+        let posted = fixture.port.messages.lock().unwrap().len();
+        assert_eq!(posted, 256, "channel {channel}");
 
-    let deadline = Instant::now() + std::time::Duration::from_secs(5);
-    let plan = terminal(&fixture, deadline);
-    assert!(
-        bounded(
-            "v8 receipts past the v10 piece cap",
-            o_delivery_evidence::episode(&fixture.root, None, &*fixture.port, &plan, deadline),
-        )
-        .await
-        .is_some()
-    );
-    assert_eq!(fixture.port.messages.lock().unwrap().len(), posted);
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        let plan = terminal(&fixture, deadline);
+        assert!(
+            bounded(
+                "v8 receipts past the v10 piece cap",
+                o_delivery_evidence::episode(&fixture.root, None, &*fixture.port, &plan, deadline),
+            )
+            .await
+            .is_some(),
+            "channel {channel}",
+        );
+        assert_eq!(fixture.port.messages.lock().unwrap().len(), posted);
+    }
 }
 
 #[tokio::test]
