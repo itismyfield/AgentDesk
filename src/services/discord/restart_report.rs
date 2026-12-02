@@ -484,7 +484,11 @@ where
             .insert(token_hash.to_owned());
         match delivery_candidates(&report, is_dm) {
             DeliveryCandidates::AllRejected => return reject_report_delivery(path, &report),
-            DeliveryCandidates::Remaining => return save_report(path, &report),
+            DeliveryCandidates::Remaining => {
+                // Starts the expiry window without a backoff that would also hold back siblings.
+                report.first_delivery_failure_at.get_or_insert(now());
+                return save_report(path, &report);
+            }
             DeliveryCandidates::Unconfirmed => {}
         }
     }
