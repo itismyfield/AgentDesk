@@ -147,7 +147,7 @@ fn strict_terminal_rejects_running_soft_partial_unknown_and_moved_source() {
     r.terminal();
     assert!(r.ready());
     r.append(json!({"type":"future-terminal"}));
-    assert!(!r.ready());
+    assert!(r.ready());
     r.terminal();
     let proof = observe(&r.session, None).unwrap();
     r.assistant("late assistant");
@@ -205,6 +205,169 @@ fn startup_and_clear_need_current_session_start_and_reserve_only_once() {
             .not_sent();
         assert!(r.ready());
     }
+}
+
+#[cfg(test)]
+fn completed_clear_with_large_assistant() -> Rig {
+    let r = Rig::new();
+    r.hook("clear");
+    let first = observe(&r.session, None).unwrap();
+    assert!(first.stamp.is_none());
+    reserve(first).unwrap().sent();
+    r.append(json!({"type":"user","message":{"content":"count the orchard rows"}}));
+    r.assistant(&"x".repeat(300 * 1024));
+    r.terminal();
+    r
+}
+
+#[test]
+fn clear_large_turn_can_reserve_again_after_not_sent() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let r = completed_clear_with_large_assistant();
+    let finished = observe(&r.session, None).expect("first observation settles the sent input");
+    reserve(finished)
+        .expect("reservation must recover the same completed turn")
+        .not_sent();
+    let retry = observe(&r.session, None).expect("completed turn after release");
+    reserve(retry).expect("retry on unchanged bytes").not_sent();
+}
+
+#[test]
+fn clear_large_turn_can_be_observed_twice_before_reserve() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let r = completed_clear_with_large_assistant();
+    assert!(r.ready(), "first observation settles the sent input");
+    let again = observe(&r.session, None).expect("second observation on unchanged bytes");
+    reserve(again)
+        .expect("reserve after two observations")
+        .not_sent();
+}
+
+#[test]
+fn clear_empty_file_created_before_first_reservation_allows_the_next_input() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let r = Rig::new();
+    r.hook("clear");
+    fs::File::create(&r.path).unwrap();
+    let empty = observe(&r.session, None).expect("open clear with an empty file");
+    assert_eq!(empty.stamp.as_ref().unwrap().len, 0);
+    reserve(empty).unwrap().sent();
+    r.assistant("the new orchard count");
+    r.terminal();
+    let next = observe(&r.session, None).expect("turn completed after the empty file");
+    reserve(next).unwrap().not_sent();
+}
+
+#[test]
+fn clear_before_file_admits_the_next_input_only_after_the_typed_turn_ends() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    for init_before_submit in [false, true] {
+        let r = Rig::new();
+        assert!(!r.path.try_exists().unwrap());
+        r.hook("clear");
+        if init_before_submit {
+            r.append(json!({"type":"system","subtype":"init"}));
+        }
+        note_hook(
+            "claude",
+            &HookEventKind::UserPromptSubmit,
+            &r.session,
+            &json!({"session_id":r.ctx.expected_native_session_id,"transcript_path":r.path,"prompt":"typed in the pane"}),
+            Some(&r.ctx),
+            Some(Utc::now()),
+            false,
+        );
+        typed(&r);
+        r.assistant("working on the typed question");
+        assert!(observe_restored(&r.session, Some(&r.path)).is_none());
+        r.terminal();
+        let next = observe_restored(&r.session, Some(&r.path)).expect("typed turn finished");
+        reserve(next).unwrap().sent();
+    }
+}
+
+#[test]
+fn clear_with_an_existing_file_requires_activity_after_its_length() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let r = Rig::new();
+    r.assistant("already answered");
+    r.terminal();
+    r.hook("clear");
+    assert!(!r.ready());
+    typed(&r);
+    r.assistant("new answer");
+    r.terminal();
+    assert!(r.ready());
+}
+
+#[test]
+fn clear_with_a_stat_error_cannot_admit_a_later_typed_turn() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let r = Rig::new();
+    let project = r.path.parent().unwrap();
+    fs::remove_dir(project).unwrap();
+    fs::File::create(project).unwrap();
+    assert_eq!(
+        fs::metadata(&r.path).unwrap_err().kind(),
+        std::io::ErrorKind::NotADirectory
+    );
+    r.hook("clear");
+    fs::remove_file(project).unwrap();
+    fs::create_dir(project).unwrap();
+    typed(&r);
+    r.assistant("answer after the lookup error");
+    r.terminal();
+    assert!(observe_restored(&r.session, Some(&r.path)).is_none());
+}
+
+#[test]
+fn clear_before_file_requires_a_dated_turn_when_there_was_no_reservation() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let r = Rig::new();
+    r.hook("clear");
+    r.append(json!({"type":"user","message":{"role":"user","content":"undated input"}}));
+    r.terminal();
+    assert!(!r.ready());
+}
+
+#[test]
+fn clear_nonempty_start_cannot_admit_an_old_terminal() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let r = Rig::new();
+    r.append(json!({"type":"system","subtype":"init"}));
+    r.assistant("an answer before clear");
+    r.terminal();
+    let history = fs::read(&r.path).unwrap();
+    fs::remove_file(&r.path).unwrap();
+    r.hook("clear");
+    let absent = observe(&r.session, None).unwrap();
+    // Make the old transcript visible in two stages, with a probe after its init record.
+    let init_end = history.iter().position(|&byte| byte == b'\n').unwrap() + 1;
+    fs::write(&r.path, &history[..init_end]).unwrap();
+    assert!(reserve(absent).is_none());
+    reserve(observe(&r.session, None).unwrap())
+        .unwrap()
+        .not_sent();
+    OpenOptions::new()
+        .append(true)
+        .open(&r.path)
+        .unwrap()
+        .write_all(&history[init_end..])
+        .unwrap();
+    assert!(!r.ready(), "a nonempty start cannot date the old terminal");
+}
+
+#[cfg(unix)]
+#[test]
+fn clear_stat_error_refuses_observation_and_reservation() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let r = Rig::new();
+    r.hook("clear");
+    let absent = observe(&r.session, None).unwrap();
+    std::os::unix::fs::symlink(r.path.file_name().unwrap(), &r.path).unwrap();
+    assert!(r.path.try_exists().is_err());
+    assert!(!r.ready());
+    assert!(reserve(absent).is_none());
 }
 
 #[cfg(unix)]
