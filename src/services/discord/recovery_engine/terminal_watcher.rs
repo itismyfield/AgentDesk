@@ -231,6 +231,7 @@ mod restart_report_tests {
 #[cfg(test)]
 mod tests {
     use super::recovery_watcher_start_offset;
+    use std::io::Write;
 
     fn temp_file_with_len(len: usize) -> tempfile::NamedTempFile {
         let mut file = tempfile::NamedTempFile::new().expect("temp file");

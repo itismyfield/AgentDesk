@@ -3,7 +3,6 @@ use std::sync::{
     LazyLock, Mutex, Weak,
     atomic::{AtomicU64, Ordering},
 };
-use std::time::Duration;
 
 pub(in crate::services::discord) type EpilogueObservers = HashMap<(u64, String), Weak<AtomicU64>>;
 pub static EPILOGUES: LazyLock<Mutex<EpilogueObservers>> =

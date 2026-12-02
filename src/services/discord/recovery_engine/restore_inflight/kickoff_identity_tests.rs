@@ -1,13 +1,14 @@
 #![cfg(unix)]
 
 use super::kickoff_identity::*;
+use super::ready_without_output_fixture_tests::recovery_state;
 use super::*;
 use crate::services::discord::{Intervention, InterventionMode, mailbox_snapshot};
 use crate::services::platform::tmux::PaneLiveness;
 
 fn reacquired_row(channel: u64) -> inflight::InflightTurnState {
     crate::services::discord::tmux::tmux_watcher::liveness::build_watcher_reacquire_inflight_state(
-        super::tests::recovery_state(ProviderKind::Claude, channel),
+        recovery_state(ProviderKind::Claude, channel),
     )
 }
 
@@ -28,7 +29,7 @@ async fn recovery_kickoff_is_released_by_the_rows_finalizer() {
     );
     let shared = super::super::make_shared_data_for_tests_with_storage(None);
     for (channel, user_msg_id) in [(6_029_002, 2), (6_029_012, 0)] {
-        let mut state = super::tests::recovery_state(ProviderKind::Claude, channel);
+        let mut state = recovery_state(ProviderKind::Claude, channel);
         state.user_msg_id = user_msg_id;
         state.turn_nonce = Some(format!("kickoff-{channel}"));
         let identity = recovery_kickoff_identity(&state).expect("owned row kicks off");
