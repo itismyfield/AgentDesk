@@ -80,7 +80,7 @@ pub mod test_support {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::test_support::{ResetHosting, fixture, write_config};
-    use crate::config::{AgentChannel, AgentChannelConfig, Config};
+    use crate::config::{AgentChannel, AgentChannelConfig};
     use crate::services::provider::ProviderKind;
     use crate::services::provider_hosting::{self, ProviderSessionDriver};
 
