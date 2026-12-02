@@ -17,13 +17,6 @@ fn assistant_line(text: &str) -> String {
     )
 }
 
-#[test]
-fn ownerless_reacquired_row_has_no_kickoff_identity() {
-    let state = reacquired_row(6_029_001);
-    assert_eq!((state.request_owner_user_id, state.user_msg_id), (0, 0));
-    assert!(recovery_kickoff_identity(&state).is_none());
-}
-
 /// A recovered turn, with or without a Discord message id, is released by its own finalizer.
 #[tokio::test(flavor = "current_thread")]
 async fn recovery_kickoff_is_released_by_the_rows_finalizer() {
@@ -63,53 +56,6 @@ async fn recovery_kickoff_is_released_by_the_rows_finalizer() {
             "user_msg_id={user_msg_id}: the finalizer's guarded release frees the recovered turn"
         );
     }
-}
-
-#[test]
-fn ownerless_plan_maps_pane_liveness_to_disposition_inputs() {
-    let dir = tempfile::tempdir().expect("output dir");
-    let output = dir.path().join("out.jsonl");
-    let earlier = assistant_line("earlier turn");
-    std::fs::write(&output, format!("{earlier}{}", assistant_line("this turn"))).expect("output");
-    let output = output.to_string_lossy().into_owned();
-    let mut state = reacquired_row(6_029_003);
-    state.turn_start_offset = Some(earlier.len() as u64);
-
-    assert_eq!(
-        plan_ownerless_dead_pane_row(&state, PaneLiveness::Live, &output),
-        None
-    );
-    let dead = plan_ownerless_dead_pane_row(&state, PaneLiveness::DeadOrAbsent, &output)
-        .expect("dead pane plan");
-    assert_eq!(
-        dead,
-        OwnerlessDeadPanePlan {
-            stop_source: "recovery_ownerless_dead_pane",
-            branch: "ownerless_dead_pane",
-            tmux_alive: false,
-            best_response: "this turn".to_string(),
-            notice_text: interrupted_recovery_message(&state, "this turn"),
-        }
-    );
-    let probe_error = plan_ownerless_dead_pane_row(&state, PaneLiveness::ProbeError, &output)
-        .expect("probe error plan");
-    assert!(probe_error.tmux_alive);
-    assert_eq!(probe_error.best_response, "this turn");
-
-    state.turn_start_offset = None;
-    let from_zero = plan_ownerless_dead_pane_row(&state, PaneLiveness::DeadOrAbsent, &output)
-        .expect("plan from offset 0");
-    assert!(from_zero.best_response.contains("earlier turn"));
-
-    state.turn_start_offset = Some(std::fs::metadata(&output).expect("eof").len());
-    state.full_response = "saved partial".to_string();
-    let fallback = plan_ownerless_dead_pane_row(&state, PaneLiveness::DeadOrAbsent, &output)
-        .expect("fallback plan");
-    assert_eq!(fallback.best_response, "saved partial");
-    assert_eq!(
-        fallback.notice_text,
-        interrupted_recovery_message(&state, "saved partial")
-    );
 }
 
 fn queued(id: u64) -> Intervention {

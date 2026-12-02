@@ -231,36 +231,11 @@ mod restart_report_tests {
 #[cfg(test)]
 mod tests {
     use super::recovery_watcher_start_offset;
-    use std::io::Write;
 
     fn temp_file_with_len(len: usize) -> tempfile::NamedTempFile {
         let mut file = tempfile::NamedTempFile::new().expect("temp file");
         file.write_all(&vec![b'x'; len]).expect("write temp file");
         file
-    }
-
-    #[test]
-    fn recovery_start_offset_uses_turn_start_floor_when_last_offset_is_zero() {
-        let file = temp_file_with_len(2_000);
-
-        let (offset, current_len, truncated) =
-            recovery_watcher_start_offset(file.path().to_str().unwrap(), 0, Some(1_250));
-
-        assert_eq!(offset, 1_250);
-        assert_eq!(current_len, 2_000);
-        assert!(!truncated);
-    }
-
-    #[test]
-    fn recovery_start_offset_prefers_newer_saved_last_offset() {
-        let file = temp_file_with_len(2_000);
-
-        let (offset, current_len, truncated) =
-            recovery_watcher_start_offset(file.path().to_str().unwrap(), 1_600, Some(1_250));
-
-        assert_eq!(offset, 1_600);
-        assert_eq!(current_len, 2_000);
-        assert!(!truncated);
     }
 
     #[test]

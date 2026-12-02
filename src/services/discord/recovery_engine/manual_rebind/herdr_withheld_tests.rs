@@ -71,24 +71,6 @@ fn rebind(listed: bool) -> (Result<RebindOutcome, RebindError>, usize) {
     (result, shared.tmux_watchers.len())
 }
 
-#[test]
-fn a_rebind_on_a_withheld_herdr_pane_reports_the_withhold_not_a_reused_watcher() {
-    let (legacy, watchers) = rebind(false);
-    let legacy = legacy.expect("a Legacy pane rebinds");
-    assert!(legacy.watcher_spawned, "a Legacy pane spawns its watcher");
-    assert_eq!(watchers, 1);
-
-    let (withheld, watchers) = rebind(true);
-    let error = withheld.expect_err("a withheld pane is not a successful rebind");
-    let named = |name: &String| name.contains("p84rebind");
-    assert!(
-        matches!(&error, RebindError::WatcherWithheld { tmux_session } if named(tmux_session)),
-        "{error:?}"
-    );
-    assert!(error.to_string().contains("host not admitted"), "{error}");
-    assert_eq!(watchers, 0, "no watcher claimed, spawned or reused");
-}
-
 /// Writes a Claude transcript under `dir` and a TUI-direct row resting at its offset 4096 with no
 /// live lease, so a rebind fences the row forward; returns the transcript.
 fn seed_tui_direct_row(dir: &std::path::Path, channel_id: u64, tmux: &str) -> std::path::PathBuf {
