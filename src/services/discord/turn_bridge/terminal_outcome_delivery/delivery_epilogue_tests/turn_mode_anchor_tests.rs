@@ -362,6 +362,9 @@ async fn explicitly_off_writer_holds_tui_bodies_and_keeps_legacy_for_other_chann
 #[cfg(unix)]
 #[tokio::test]
 async fn a_body_held_for_an_unadopted_thread_writer_is_undelivered_and_frees_the_next_input() {
+    use super::super::rowless_receipt_test_support::run_postlude;
+    use crate::services::discord::inflight;
+    use crate::services::observability::events::test_capture;
     use crate::services::session_host::surface_policy::VerifiedSurface;
     use crate::services::tui_o::cutover::{BodyClaim, IdentityError, claude_thread, test_override};
     use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
@@ -436,32 +439,27 @@ async fn a_body_held_for_an_unadopted_thread_writer_is_undelivered_and_frees_the
             )
         })
         .count();
-    // The postlude's row fork, then the thread's second input creating its row.
-    use crate::services::discord::inflight;
-    let first = &driver.inflight;
-    if super::super::super::terminal_delivery::bridge_epilogue_clears_inflight(
-        output.preserve_inflight_for_cleanup_retry,
-        false,
-        false,
-    ) {
-        let identity = inflight::InflightTurnIdentity::from_state(first);
-        let nonce = first.turn_nonce.as_deref();
-        inflight::clear_inflight_state_for_captured_episode(
-            &first.provider_kind().unwrap(),
-            first.channel_id,
-            &identity,
-            nonce,
-        );
-    }
-    let mut second = first.clone();
-    (second.user_msg_id, second.turn_nonce) = (first.user_msg_id + 1, Some("second".into()));
+    let committed = output.terminal_delivery_committed;
+    let (finished, _) = test_capture::capture_async(async {
+        run_postlude(&driver, output, false, false).await;
+        test_capture::one("turn_finished")
+    })
+    .await;
+    let mut second = driver.inflight.clone();
+    second.user_msg_id += 1;
+    second.turn_nonce = Some("second".into());
     assert_eq!(
         (
             body_writes,
-            output.terminal_delivery_committed,
+            committed,
             inflight::save_inflight_state_create_new(&second).is_ok(),
         ),
         (0, false, true),
         "no Legacy body, no committed delivery, and the next input starts: {calls:?}"
+    );
+    assert_eq!(
+        finished.payload["status"].as_str(),
+        Some("delivery_unresolved"),
+        "the held answer must not count as an SLO success"
     );
 }
