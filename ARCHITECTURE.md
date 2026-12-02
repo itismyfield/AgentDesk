@@ -5150,6 +5150,7 @@ src/
 │   │   │   ├── input_facts/
 │   │   │   │   ├── native/
 │   │   │   │   │   ├── projection/
+│   │   │   │   │   │   ├── fold.rs
 │   │   │   │   │   │   ├── membership.rs
 │   │   │   │   │   │   └── notice_absorption.rs
 │   │   │   │   │   ├── tests/
