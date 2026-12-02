@@ -449,7 +449,7 @@ fn yields_only_to_a_preferred_node_that_wants_this_gateway() {
         "claude"
     ));
 
-    // #4351: a heartbeat alone cannot justify handing the gateway to a peer.
+    // A heartbeat alone cannot justify handing the gateway to a peer.
     for ineligible in [
         vec![json!({"instance_id": "mac-book-release", "status": "online"})],
         vec![waiting_node("mac-book-release", "online", &[])],

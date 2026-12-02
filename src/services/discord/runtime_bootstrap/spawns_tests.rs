@@ -371,7 +371,7 @@ fn cancellation_guard_rolls_back_consumed_slot_when_cancel_arrives_after_finish(
             .expect("publish cancellation after finish");
 
         if last {
-            // #5254 D4③: cancellation at the commit decision must leave no staged artifacts.
+            // Cancellation at the commit decision must leave no staged artifacts.
             assert!(
                 !commit_deferred_restart_sentinel(root.path(), &ProviderKind::Codex, nonce, &guard)
                     .expect("cancellation is decided, not raised")
