@@ -191,6 +191,8 @@ async fn queued_input_routes_are_mounted_and_documented() {
     }
 }
 
+// The inject runtime helpers are unix-only (health::turn_deliver::inject_tests).
+#[cfg(unix)]
 #[tokio::test]
 async fn waiting_input_cancel_refuses_the_non_owner_node_pg() {
     use crate::services::discord::health::{HealthRegistry, register_inject_runtime};
