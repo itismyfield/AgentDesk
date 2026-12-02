@@ -244,15 +244,22 @@ impl Owner {
     }
 
     /// Ends the current front if its hold expired: refused, or retained at an uncapped hold's cap.
-    /// `tick` and the boot recovery call it before any drive looks at the front.
-    pub(super) fn refuse_expired_front(&mut self, now: u64) -> Result<(), String> {
-        let (Some(hold), Some(due)) = (self.front_hold().cloned(), self.front_due()) else {
+    /// `tick` and the boot recovery call it first; one policy read never mixes OFF's due into ON.
+    pub(super) fn refuse_expired_front(&mut self, now: u64, boot: bool) -> Result<(), String> {
+        let Some(hold) = self.front_hold().cloned() else {
             return Ok(());
         };
-        if now < due && now >= hold.started_at_ms {
-            return Ok(());
-        }
         match self.snapshot.items.first().is_some_and(uncapped) {
+            // A clock gone back is a wait, not a cap: only `now` past start + cap ends it.
+            true if now < hold.started_at_ms.saturating_add(HOLD_DEADLINE_MS) => Ok(()),
+            // No pane was read while down: boot ends the episode for the drive's first read.
+            true if boot => {
+                let mut next = self.snapshot.clone();
+                match next.end_episode(&refused::refused_member(&self.snapshot.items[0])) {
+                    true => self.commit(next),
+                    false => Ok(()),
+                }
+            }
             true => self.retain_capped_front(&hold, now),
             false => self.refuse_readiness_front(&hold, now).map(drop),
         }

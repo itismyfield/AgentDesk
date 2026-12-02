@@ -547,7 +547,8 @@ async fn codex_start_behind_pane_turn(channel: u64, lose_rollout: bool) {
             &rig.transcript.with_extension("away"),
             &answer_for("native-turn", "the pane turn finished"),
         );
-        tokio::time::sleep(Duration::from_secs(4)).await;
+        // Two unreadable looks in a row reopen the clock.
+        tokio::time::sleep(Duration::from_secs(7)).await;
 
         let unreadable = rig.state().await;
         let read_at = &unreadable["readiness_holds"][0]["started_at_ms"];

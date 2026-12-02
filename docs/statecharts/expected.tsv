@@ -1435,6 +1435,7 @@ input-single-path/OwnerInputBusySplitTargetTuiDrop.cfg	OwnerInputBusySplit	NoSil
 input-single-path/PersonOriginQueue.cfg	PersonOriginQueue	-
 input-single-path/PersonOriginQueueSplitBinds.cfg	PersonOriginQueue	AtomicBinds
 input-single-path/PreKeyHoldCapAfter.cfg	PreKeyHoldCap	-	-
+input-single-path/PreKeyHoldCapBootSplit.cfg	PreKeyHoldCap	RetainOnlyAtCap,RetainNotInTurn	-
 input-single-path/PreKeyHoldCapBefore.cfg	PreKeyHoldCap	-	HeldFrontLeaves
 input-single-path/PreKeyHoldCapNoRevoke.cfg	PreKeyHoldCap	NoSendAfterRetain	-
 input-single-path/PreKeyHoldCapTurnRuns.cfg	PreKeyHoldCap	ClockCountsOnlyAbnormal,RetainOnlyAtCap	-

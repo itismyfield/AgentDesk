@@ -37,19 +37,30 @@ CapRetain == /\ Cap /\ Queued /\ clock >= CapT /\ input' = "retained"
              /\ UNCHANGED <<session, clock, run, told, sends>>
 Tell == /\ input = "retained" /\ told = 0 /\ told' = 1
         /\ UNCHANGED <<input, session, clock, run, grant, sends>>
-\* A restart drops the in-memory grant; the stored hold keeps its start.
-Restart == /\ Queued /\ grant' = FALSE /\ UNCHANGED <<input, session, clock, run, told, sends>>
+\* A restart drops the grant; the hold keeps its start. Down time no read saw may pass the cap
+\* behind a turn: boot ends that episode (boot_tick), so the drive's first read restarts it.
+Restart == /\ Queued /\ grant' = FALSE
+           /\ session' \in {session, IF session = "unproven" THEN "turn" ELSE session}
+           /\ \E c \in clock..CapT : clock' = (IF c = CapT THEN 0 ELSE c) /\ run' = clock'
+           /\ UNCHANGED <<input, told, sends>>
+\* Mutants only: boot retains past the cap, or a tick takes OFF's 10 s due into ON's retain.
+BootRetain == /\ Queued /\ session' = "turn" /\ clock' = CapT /\ run' = CapT
+              /\ UNCHANGED <<input, told, grant, sends>>
+SplitRetain == /\ Queued /\ clock >= 1 /\ input' = "retained" /\ grant' = FALSE
+               /\ UNCHANGED <<session, clock, run, told, sends>>
 Next == Tick \/ TurnTick \/ TurnStarts \/ TurnEnds \/ Proven \/ Grant \/ Deliver
         \/ CapRetain \/ Tell \/ Restart
 Spec == Init /\ [][Next]_vars /\ WF_vars(Tick) /\ WF_vars(CapRetain) /\ WF_vars(Tell)
         /\ WF_vars(Grant) /\ SF_vars(Deliver)
+SpecBug == Init /\ [][Next \/ BootRetain \/ SplitRetain]_vars /\ WF_vars(Tick)
 TypeOK == /\ input \in {"queued", "delivered", "retained"}
           /\ session \in {"unproven", "turn", "ready"} /\ clock \in 0..CapT /\ run \in 0..CapT
 OneDelivery == sends <= 1
 NoSendAfterRetain == ~(input = "retained" /\ sends > 0)
 ClockCountsOnlyAbnormal == clock <= run
 RetainOnlyAtCap == input = "retained" => run >= CapT
-HeldFrontLeaves == (<>[](session = "unproven")) => <>(input # "queued")
+RetainNotInTurn == input = "retained" => session # "turn"
+HeldFrontLeaves == (<>[](session = "unproven") /\ <>[][~Restart]_vars) => <>(input # "queued")
 RetainedIsTold == (input = "retained") ~> (told = 1)
 ReadyDelivers == (Queued /\ session = "ready") ~> (input # "queued")
 =============================================================================

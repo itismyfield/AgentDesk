@@ -348,7 +348,8 @@ fn enabling_the_policy_uses_the_cap_from_the_existing_hold_start() {
 }
 
 // A live turn read ends the episode: twenty minutes behind it the front, a person's or a
-// machine's, is neither told nor retained, and the next grant delivers it on a fresh clock.
+// machine's (its execution context stored as `admit_synthetic` stores it), is neither told nor
+// retained; an unproven read after the turn opens a fresh 10-minute clock, and the grant delivers.
 #[test]
 fn a_front_behind_a_long_turn_is_delivered_untold_and_unretained() {
     use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
@@ -356,16 +357,37 @@ fn a_front_behind_a_long_turn_is_delivered_untold_and_unretained() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = 8_459_255;
     let _switch = force_pre_key_hold_for_test(channel);
-    for id in [57, SYNTHETIC_KEY_BASE + 57] {
+    let routine = json!({"origin":"headless","source":"routine","metadata":{"routine_id":"r"}});
+    for (id, execution) in [(57, None), (SYNTHETIC_KEY_BASE + 57, Some(routine))] {
         let dir = queue_dir();
-        let (mut owner, front) = held_owner(&dir, channel, id);
+        let mut owner = owner(&dir, &[]);
+        let mut original = item(id, 7);
+        original.channel_id = Some(channel);
+        match execution {
+            Some(execution) => {
+                let ticket = Ticket::new("routine-57").unwrap();
+                assert!(
+                    owner
+                        .admit_with_context(&original, ticket, execution)
+                        .is_ok()
+                );
+            }
+            None => owner.enqueue_fixture(&original).unwrap(),
+        }
+        let front = owner.front().unwrap();
+        owner
+            .hold_readiness(&front, "idle_evidence_pending", 1_000)
+            .unwrap();
         owner.end_episode_for_turn(&front).unwrap();
         for now in [31_000, 601_000, 1_201_000] {
             owner.tick(now).unwrap();
             assert_eq!(owner.claim_hold_notice(now).unwrap(), None, "{id} {now}");
         }
+        assert_eq!(owner.snapshot.items.len(), 1, "{id}");
         let claimed = claim(&mut owner);
         owner.open_episode(&claimed.0, 1_201_000);
+        owner.keep_episode(&claimed.0, 1_201_000).unwrap();
+        assert_eq!(owner.deadline_due(), Some(1_801_000), "{id}: a fresh cap");
         let key = reserve(&mut owner, &claimed).unwrap();
         drop(owner.arm_bootstrap(&key, 1_201_000).unwrap());
         owner.payload_started(&key, 1_201_000).unwrap();

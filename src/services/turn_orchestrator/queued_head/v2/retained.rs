@@ -70,7 +70,16 @@ impl Owner {
     }
 
     pub fn tick(&mut self, now: u64) -> Result<(), String> {
-        self.refuse_expired_front(now)?;
+        self.tick_at(now, false)
+    }
+
+    /// The boot recovery's tick: an uncapped hold past its cap ends its episode, not its input.
+    pub fn boot_tick(&mut self, now: u64) -> Result<(), String> {
+        self.tick_at(now, true)
+    }
+
+    fn tick_at(&mut self, now: u64, boot: bool) -> Result<(), String> {
+        self.refuse_expired_front(now, boot)?;
         let mut next = self.snapshot.clone();
         next.consume_retry_due(now);
         if self.head_due().is_some_and(|due| now >= due) {

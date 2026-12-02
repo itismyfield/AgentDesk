@@ -112,6 +112,7 @@ pub fn watch(drive: Arc<Drive>, message: u64) {
     }
     tokio::spawn(async move {
         let channel = drive.channel;
+        let mut last = None;
         loop {
             tokio::time::sleep(LOOK).await;
             let taken = watches()
@@ -122,7 +123,11 @@ pub fn watch(drive: Arc<Drive>, message: u64) {
             };
             let read = tokio::task::spawn_blocking(move || (probe(), probe)).await;
             let (read, probe) = read.map_or((None, None), |(read, p)| (Some(read), Some(p)));
-            let look = verdict(read, observe_front(&drive, generation, message, read).await);
+            // One failed read between reads of a person's screen opens no clock; two in a row do.
+            let unproven = read == Some(Screen::Unknown) && last == Some((generation, read));
+            last = Some((generation, read));
+            let observed = observe_front(&drive, generation, message, read, unproven).await;
+            let look = verdict(read, observed);
             let mut all = watches();
             let Some(watch) = all.get_mut(&channel) else {
                 break;
@@ -164,6 +169,7 @@ async fn observe_front(
     generation: u64,
     message: u64,
     read: Option<Screen>,
+    unproven: bool,
 ) -> Result<bool, String> {
     let channel = drive.channel;
     let observed = drive.mailbox.v2_request(move |slot| {
@@ -180,7 +186,7 @@ async fn observe_front(
         {
             match read {
                 Some(Screen::ActiveTurn) => owner.end_episode_for_turn(&front)?,
-                Some(Screen::Unknown) if owner.front_hold().is_none() => {
+                Some(Screen::Unknown) if unproven && owner.front_hold().is_none() => {
                     owner.keep_episode(&front, wall_ms(channel))?;
                     return Ok((true, true));
                 }
