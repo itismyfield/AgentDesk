@@ -47,3 +47,7 @@ impl Harness {
         Self::on_shared(case, seed, shared).await
     }
 }
+
+#[cfg(test)]
+#[path = "streaming_baseline_tests.rs"]
+mod streaming_baseline_tests;

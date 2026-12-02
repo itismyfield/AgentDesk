@@ -4,7 +4,7 @@ use super::{
     discard_restored_response_seed_before_no_inflight_terminal_relay, local_cmd_no_output,
     mark_watcher_terminal_delivery_committed, merge_persisted_rollover_frozen_msg_ids,
     reacquire_watcher_inflight_for_active_stream, terminal_relay_decision,
-    watcher_batch_contains_assistant_event, watcher_fresh_idle_session_bound_retry_plan,
+    watcher_batch_contains_assistant_event, watcher_batch_contains_relayable_response, watcher_fresh_idle_session_bound_retry_plan,
     watcher_handle_no_dispatch_post_work_idle_body, watcher_relay_emission_timeout_failure_plan,
     watcher_relay_emission_with_timeout, watcher_should_direct_send_after_session_bound_ack,
     watcher_should_reclaim_orphan_turn_placeholder, watcher_stream_seed_after_restored_seed_discard,
@@ -1567,7 +1567,7 @@ mod watcher_short_replace_controller {
         WatcherSendFailureClass, watcher_send_failure_classified_message,
     };
     use crate::services::discord::turn_finalizer::TurnKey;
-    use crate::services::discord::{DeliveryLeaseCell, DeliveryLeaseKey, LeaseHolder};
+    use crate::services::discord::{DeliveryLeaseCell, DeliveryLeaseKey};
     use crate::services::provider::ProviderKind;
     use serenity::all::{ChannelId, Http, MessageId};
     use std::sync::Arc;
@@ -1783,11 +1783,6 @@ mod watcher_short_replace_controller {
     }
     fn lease_key() -> DeliveryLeaseKey {
         DeliveryLeaseKey::from(turn())
-    }
-    fn watcher() -> LeaseHolder {
-        LeaseHolder::Watcher {
-            instance_id: INSTANCE,
-        }
     }
     fn gateway(outcome: ReplaceLongMessageOutcome, ok: bool) -> ShortReplaceFakeGateway {
         gateway_with_failure_class(outcome, ok, WatcherSendFailureClass::Transient)
@@ -2128,5 +2123,39 @@ mod s2a1_frontier_tests {
             )
         );
         tc::cleanup_session_temp_files(session);
+    }
+}
+
+#[test]
+fn legacy_wrapper_prompt_observation_accepts_spaced_json_type_forms() {
+    assert!(watcher_batch_contains_relayable_response(
+        br#"{"type": "assistant","message":{"content":[{"text":"ok"}]}}"#
+    ));
+    assert!(watcher_batch_contains_relayable_response(
+        br#"{"type": "result","result":"ok"}"#
+    ));
+}
+
+#[test]
+fn orphan_reclaim_preserves_actual_panel_footer_answers() {
+    use crate::services::discord::single_message_panel::compose_footer_status_block as compose;
+    let multiline =
+        crate::services::discord::placeholder_live_events::multiline_panels_for_probe_tests()
+            .into_iter()
+            .map(|panel| format!("실제 답변\n{}", compose("⠸", &panel)));
+    for answer in
+        crate::services::discord::placeholder_live_events::rendered_answers_for_probe_tests()
+            .into_iter()
+            .chain(multiline)
+    {
+        assert!(
+            !watcher_should_reclaim_orphan_turn_placeholder(
+                true,
+                Some(MessageId::new(5305)),
+                false,
+                &answer
+            ),
+            "real answer must not authorize placeholder deletion: {answer:?}"
+        );
     }
 }

@@ -666,3 +666,38 @@ pub(in crate::services::discord) fn apply_watcher_short_replace_result(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use poise::serenity_prelude::ChannelId;
+
+    /// Legacy test name retained: an invalid/missing captured generation is a
+    /// complete no-op; durable authority fails closed on identity.
+    #[test]
+    fn watcher_long_chunk_delivery_off_is_noop_3610d() {
+        let temp = tempfile::TempDir::new().expect("temp runtime root");
+        let _root_guard = crate::config::set_agentdesk_root_for_test(temp.path());
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let channel = ChannelId::new(556_677_889);
+        // Does not panic; missing generation → writes nothing.
+        super::super::terminal_long_chunks::record_watcher_terminal_delivery(
+            crate::services::discord::tmux::WatcherDeliveryTarget {
+                shared: &shared,
+                provider: &ProviderKind::Claude,
+                channel_id: channel,
+                tmux_session_name: "AgentDesk-claude-watcher-off-noop",
+            },
+            super::super::terminal_long_chunks::WatcherDeliveryIdentity {
+                generation_mtime_ns: 0,
+                lease_reset_incarnation: 0,
+                ledger_user_msg_id: None,
+            },
+            (0, 8192),
+            Some(912_345_678),
+            "",
+        );
+        // No durable record was created under the test root for this channel.
+        assert!(dr::read_record(&ProviderKind::Claude, channel.get()).is_none());
+    }
+}

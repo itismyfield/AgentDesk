@@ -661,3 +661,20 @@ fn silent_turn_suppression_watermark_stops_before_co_read_followup_turn() {
         "document the regression: advancing to raw batch end would falsely skip turn B"
     );
 }
+
+#[test]
+fn jsonl_terminal_completion_accepts_session_bound_watcher_owned_placeholder() {
+    let mut state = state_for_matched_session(
+        ProviderKind::Claude,
+        "AgentDesk-claude-watcher-owned",
+        "/tmp/watcher-owned.jsonl",
+    );
+    state.current_msg_id = state.user_msg_id + 1;
+    state.status_message_id = Some(state.current_msg_id + 1);
+    state.set_relay_owner_kind(crate::services::discord::inflight::RelayOwnerKind::Watcher);
+
+    assert!(
+        jsonl_terminal_can_confirm_completion(Some(&state)),
+        "session-bound watcher-owned terminal envelopes should finish cleanup even with a placeholder/status panel"
+    );
+}

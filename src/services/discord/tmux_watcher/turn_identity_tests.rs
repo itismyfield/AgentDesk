@@ -716,3 +716,132 @@ fn readopted_finish_mark_refuses_a_live_id0_newer_turn() {
     // An id!=0 newer turn trips both predicates and is likewise refused.
     assert!(!readopted_finish_mark_allowed(true, true));
 }
+
+#[test]
+fn watcher_identity_refreshes_for_next_turn_on_same_long_lived_session() {
+    let first = state_for_turn(100, "AgentDesk-codex-adk-cdx");
+    let second = state_for_turn(200, "AgentDesk-codex-adk-cdx");
+    let mut identity = matching_watcher_turn_identity(Some(&first), "AgentDesk-codex-adk-cdx");
+    assert_eq!(identity.as_ref().unwrap().user_msg_id, 100);
+
+    identity = matching_watcher_turn_identity(Some(&second), "AgentDesk-codex-adk-cdx");
+
+    assert_eq!(identity.unwrap().user_msg_id, 200);
+}
+
+#[test]
+fn pinned_delivery_lease_key_id0_without_offset_acquires_and_commits_delivery() {
+    let temp = tempfile::TempDir::new().expect("temp runtime root");
+    let _root_guard = crate::config::set_agentdesk_root_for_test(temp.path());
+
+    let session = "AgentDesk-codex-adk-cdx";
+    let channel_id = poise::serenity_prelude::ChannelId::new(7_204);
+    let mut state = state_with_offsets(0, session, None, 0);
+    state.started_at = "2026-07-03T06:00:00Z".to_string();
+
+    let key = pinned_delivery_lease_key(channel_id, 33, Some(&state), session, 50, 0);
+    let cell = crate::services::discord::DeliveryLeaseCell::new(channel_id);
+    let holder = crate::services::discord::LeaseHolder::Watcher { instance_id: 77 };
+    let acquired = cell.try_acquire(
+        key.clone(),
+        holder,
+        0,
+        50,
+        crate::services::discord::lease_now_ms().saturating_add(1_000),
+    );
+    let watcher_will_direct_send = true;
+    let cutover_short_replace = false;
+    let watcher_lease_b2_skip =
+        watcher_will_direct_send && 50 > 0 && !acquired && !cutover_short_replace;
+
+    assert!(
+        acquired,
+        "degenerate id-0 watcher key must acquire instead of fail-closing"
+    );
+    assert!(
+        !watcher_lease_b2_skip,
+        "B2-skip must stay false when this watcher acquired the degenerate residual id-0 key"
+    );
+    assert!(
+        cell.commit(
+            holder,
+            key.clone(),
+            0,
+            50,
+            crate::services::discord::LeaseOutcome::Delivered,
+        ),
+        "acquired watcher path can commit the delivered range"
+    );
+    assert!(cell.release(holder, key, 0, 50));
+}
+
+// #3099: a TUI-injected task-notification turn completes with an inflight
+// whose `user_msg_id == 0`; the `⏳ → ✅` reaction block skips it (no real
+// anchored user message), so it must route to the anchor-lifecycle cleanup
+// that removes `⏳` from the injected notify-bot message itself.
+#[test]
+fn watcher_external_input_user_msg_zero_needs_anchor_cleanup() {
+    let mut external = state_for_turn(0, "AgentDesk-claude-adk-cc");
+    external.turn_source = crate::services::discord::inflight::TurnSource::ExternalInput;
+    assert!(watcher_inflight_needs_anchor_lifecycle_cleanup(&external));
+
+    // A rebind_origin synthetic (also user_msg_id == 0) likewise needs it.
+    let mut rebind = state_for_turn(0, "AgentDesk-claude-adk-cc");
+    rebind.turn_source = crate::services::discord::inflight::TurnSource::ExternalInput;
+    rebind.rebind_origin = true;
+    assert!(watcher_inflight_needs_anchor_lifecycle_cleanup(&rebind));
+}
+
+#[test]
+fn watcher_does_not_adopt_synthetic_headless_persisted_panel() {
+    // #3003 codex P2 r3: a synthetic headless id must not be adopted as a
+    // real Discord message (>= 8e18 is the synthetic range).
+    let mut state = state_for_turn(0, "AgentDesk-codex-adk-cdx");
+    state.status_message_id = Some(8_000_000_000_000_000_001);
+    assert_eq!(
+        watcher_persisted_status_panel_msg_id(Some(&state), "AgentDesk-codex-adk-cdx"),
+        None
+    );
+}
+
+// status-panel-v2: the synthetic monitor/self-paced-loop turn
+// (`TurnSource::MonitorTriggered`, made watcher-relay-owned by
+// `ensure_monitor_auto_turn_inflight`) must be panel-eligible for its own
+// tmux session — but only when the watcher owns the relay and the session
+// matches, mirroring the external-input guard.
+#[test]
+fn watcher_panel_eligible_for_session_includes_monitor_turn() {
+    let mut monitor = state_for_turn(0, "AgentDesk-claude-monitor-relay");
+    monitor.turn_source = crate::services::discord::inflight::TurnSource::MonitorTriggered;
+    monitor.set_relay_owner_kind(crate::services::discord::inflight::RelayOwnerKind::Watcher);
+    assert!(watcher_inflight_is_panel_eligible_for_session(
+        Some(&monitor),
+        "AgentDesk-claude-monitor-relay"
+    ));
+
+    // relay_owner=None (the pre-fix synthetic shape) is NOT watcher-owned, so
+    // the panel guard rejects it.
+    let mut owner_none = state_for_turn(0, "AgentDesk-claude-monitor-relay");
+    owner_none.turn_source = crate::services::discord::inflight::TurnSource::MonitorTriggered;
+    owner_none.set_relay_owner_kind(
+        crate::services::discord::inflight::RelayOwnerKind::SessionBoundRelay,
+    );
+    assert!(!watcher_inflight_is_panel_eligible_for_session(
+        Some(&owner_none),
+        "AgentDesk-claude-monitor-relay"
+    ));
+
+    // Wrong session must not adopt the monitor panel.
+    assert!(!watcher_inflight_is_panel_eligible_for_session(
+        Some(&monitor),
+        "AgentDesk-claude-monitor-relay-other"
+    ));
+
+    // A plain managed turn is never panel-eligible via this path.
+    let mut managed = state_for_turn(100, "AgentDesk-claude-monitor-relay");
+    managed.set_relay_owner_kind(crate::services::discord::inflight::RelayOwnerKind::Watcher);
+    assert!(!watcher_inflight_is_panel_eligible_for_session(
+        Some(&managed),
+        "AgentDesk-claude-monitor-relay"
+    ));
+}

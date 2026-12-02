@@ -219,8 +219,11 @@ pub(super) fn watcher_fallback_edit_failure_can_delete_original_placeholder(
 
 #[cfg(test)]
 mod tests {
-    use super::{build_watcher_streaming_edit_text, watcher_streaming_rollover_should_skip};
+    use super::{build_watcher_streaming_edit_text, first_user_prompt_text, watcher_streaming_rollover_should_skip};
     use crate::services::provider::ProviderKind;
+
+    const USER_COMPACT_LINE: &str =
+        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"/compact\"}}";
 
     #[test]
     fn rollover_skips_subagent_notification_then_sanitizes_edit_3818() {
@@ -272,6 +275,41 @@ mod tests {
         assert!(!rendered.contains("</subagent_notification>"));
         assert!(!rendered.contains("agent_path"));
         assert!(!rendered.contains("/tmp/adk-issue-3818-subagent-xml"));
+    }
+
+    // Both reacquire callers need a streaming pane, which a Herdr snapshot never reads: no row.
+    #[test]
+    fn a_herdr_snapshot_never_reads_a_streaming_pane_so_no_reacquire_runs() {
+        use crate::services::discord::tmux::{HostSnapshot, WatchHost};
+        let herdr = HostSnapshot::new(WatchHost::Herdr);
+        let name = "AgentDesk-claude-herdr-reacquire";
+        assert!(!super::watcher_pane_actively_streaming(name, &herdr));
+    }
+
+    #[test]
+    fn first_user_prompt_text_never_inspects_second_line_4336() {
+        // (a) A non-`user` head line returns None even though line 2 is a valid
+        //     user prompt — proving the scan stops at the first non-empty line.
+        let non_user_then_user = format!(
+            "{{\"type\":\"assistant\",\"message\":{{\"role\":\"assistant\",\"content\":\"noise\"}}}}\n{USER_COMPACT_LINE}\n",
+        );
+        assert_eq!(first_user_prompt_text(&non_user_then_user), None);
+
+        // (b) A malformed head line returns None even though line 2 is a valid
+        //     user prompt — the `.ok()?` on the FIRST line exits the function.
+        let garbage_then_user = format!("not-json\n{USER_COMPACT_LINE}\n");
+        assert_eq!(first_user_prompt_text(&garbage_then_user), None);
+
+        // (c) A valid `user` head line returns Some even when line 2 is
+        //     un-parseable garbage — proving line 2 is never touched.
+        let user_then_garbage = concat!(
+            "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"first-only\"}}\n",
+            "}{ not json at all\n",
+        );
+        assert_eq!(
+            first_user_prompt_text(user_then_garbage).as_deref(),
+            Some("first-only"),
+        );
     }
 }
 

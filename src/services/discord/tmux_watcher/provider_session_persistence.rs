@@ -111,3 +111,19 @@ pub(super) async fn persist_watcher_provider_session_id(
 #[cfg(test)]
 #[path = "provider_session_persistence_tests.rs"]
 mod isolation_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_persistable_provider_session_id;
+
+    // #3095 core fix: a resume turn whose TUI output did NOT re-emit a session id
+    // must still persist the durable in-memory selector so the DB row is kept in
+    // sync and resume survives idle-expiry / dcserver restart.
+    #[test]
+    fn persistable_provider_session_falls_back_to_cached_selector_on_resume_turn() {
+        assert_eq!(
+            resolve_persistable_provider_session_id(None, Some("cached-sid")),
+            Some("cached-sid".to_string())
+        );
+    }
+}

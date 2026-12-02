@@ -344,3 +344,35 @@ fn korean_answer_under_the_character_limit_stays_one_message() {
     assert!(should_send(true, &overflowing));
     assert!(!should_send(false, &overflowing));
 }
+
+/// #3579: the `NotAttempted` vs `MissingTarget` sentinel split. `NotAttempted`
+/// is the watcher-owned NON-attempt (the ack-wait block was skipped); it must
+/// stay DISTINCT from the genuine `MissingTarget` failure (the ack-wait ran but
+/// had no target) so the flight recorder / metrics can exclude the former as
+/// benign — yet both must fold to the SAME resend decision so delivery behavior
+/// is unchanged.
+mod not_attempted_sentinel {
+    use super::super::SessionBoundRelayAckOutcome;
+
+    /// The watcher-owned non-attempt sentinel is a DISTINCT enum value from the
+    /// real `MissingTarget` failure — they must never compare equal, or the
+    /// recorder's benign-vs-failure classification collapses (#3579 regression).
+    #[test]
+    fn not_attempted_is_distinct_from_missing_target() {
+        assert_ne!(
+            SessionBoundRelayAckOutcome::NotAttempted,
+            SessionBoundRelayAckOutcome::MissingTarget,
+            "the benign non-attempt must not equal the real target-none failure"
+        );
+        // The Debug labels the flight recorder logs as `frame_ack_outcome` must
+        // also differ, so log-grep / audit aggregation can tell them apart.
+        assert_ne!(
+            format!("{:?}", SessionBoundRelayAckOutcome::NotAttempted),
+            format!("{:?}", SessionBoundRelayAckOutcome::MissingTarget),
+        );
+        assert_eq!(
+            format!("{:?}", SessionBoundRelayAckOutcome::NotAttempted),
+            "NotAttempted"
+        );
+    }
+}
