@@ -1196,7 +1196,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
             rejected = self.run_hardening_fixture(mutated)
             self.assertNotEqual(rejected.returncode, 0, key)
         main = MAIN_WORKFLOW.read_text()
-        for job_id in ("scripts", "scripts_guards", "scripts_census", "scripts_contracts"):
+        for job_id in ("scripts", "scripts_guards", "scripts_census", "scripts_contracts", "scripts_contracts2"):
             block = job_block(main, job_id)
             for key in ("GFP_REF", "GFP_REF_PROTECTED"):
                 with self.subTest(main_shard=job_id, key=key):
@@ -1448,6 +1448,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         cross_os = "${{ !github.event.pull_request.draft && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}"
         expected_if = {
             "changes": "${{ !github.event.pull_request.draft }}", "required_contexts": JUDGE_IF, "scripts": MIRROR_IF, "scripts_guards": MIRROR_IF, "scripts_census": MIRROR_IF, "scripts_contracts": MIRROR_IF,
+            "scripts_contracts2": MIRROR_IF,
             "rust_build": rust_gate, "pg15_owner_proof": n_gate, "base_compare": n_gate, "test_evidence": MIRROR_IF,
             "rust_scope": built + " && needs.rust_build.outputs.scope_workers != '[]' }}",
             "rust_tests": (built + " && (needs.rust_scope.result == 'success' || "
