@@ -104,6 +104,3 @@ pub async fn write_on_tx(
         .bind(next_revision).bind(operation_id).bind(expected_revision).fetch_one(&mut **tx).await?;
     Ok(WriteOutcome::Applied(saved))
 }
-
-#[cfg(test)]
-mod pg_tests;

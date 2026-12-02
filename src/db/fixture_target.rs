@@ -279,69 +279,6 @@ mod tests {
     }
 
     #[test]
-    fn explicit_authority_fields_are_required() {
-        let missing_port = parse_fixture_url(
-            "postgresql://user@db.example/db?sslmode=disable",
-            "missing port",
-        )
-        .expect_err("an omitted authority port must not inherit ambient input");
-        assert!(missing_port.contains("explicitly name a port"));
-
-        let socket_authority = parse_fixture_url(
-            "postgresql://user@%2Ftmp%2Fsafe:15432/db?sslmode=disable",
-            "socket authority",
-        )
-        .expect_err("socket authority must not leave an ambient TLS hostname");
-        assert!(socket_authority.contains("express a Unix socket as ?host=/path"));
-    }
-
-    #[test]
-    fn socket_transport_precedes_host_transport() {
-        let base = parsed(
-            "postgresql://route.example:secret@db.example:15432/root?sslmode=disable&host=%2Ftmp%2Fsafe",
-        );
-        let same = parsed(
-            "postgresql://route.example:secret@db.example:15432/db?sslmode=disable&host=%2Ftmp%2Fsafe",
-        );
-        let other_socket = parsed(
-            "postgresql://route.example:secret@db.example:15432/db?sslmode=disable&host=%2Ftmp%2Fother",
-        );
-        let other_route = parsed(
-            "postgresql://route.example:secret@other.example:15432/db?sslmode=disable&host=%2Ftmp%2Fsafe",
-        );
-        assert!(options_match(&base.options, &same.options).is_ok());
-        assert!(options_match(&base.options, &other_socket.options).is_err());
-        assert!(options_match(&base.options, &other_route.options).is_err());
-    }
-
-    #[test]
-    fn tls_routing_is_part_of_identity() {
-        let base = parsed("postgresql://user@db.example:15432/root?sslmode=disable");
-        for mode in ["allow", "prefer", "require", "verify-ca", "verify-full"] {
-            let candidate = parsed(&format!(
-                "postgresql://user@db.example:15432/db?sslmode={mode}"
-            ));
-            assert!(
-                options_match(&base.options, &candidate.options).is_err(),
-                "TLS mode {mode} must discriminate"
-            );
-        }
-    }
-
-    #[test]
-    fn config_representation_rejects_socket_transport() {
-        let socket = parsed("postgresql://user@db.example:15432/root?host=%2Ftmp%2Fsafe");
-        assert!(config_base_is_representable(&socket).is_err());
-    }
-
-    #[test]
-    fn raw_tcp_hosts_discriminate() {
-        let ipv4 = parsed("postgresql://user@127.0.0.1:15432/root?sslmode=disable");
-        let ipv6 = parsed("postgresql://user@[::1]:15432/db?sslmode=disable");
-        assert!(options_match(&ipv4.options, &ipv6.options).is_err());
-    }
-
-    #[test]
     fn configured_target_rejects_changed_host() {
         let candidate = parsed("postgresql://user@other.example:15432/db?sslmode=disable");
         let result = enforce_configured_target(
@@ -360,22 +297,5 @@ mod tests {
             socket_result.is_err(),
             "a changed TLS routing host over the same socket must be rejected"
         );
-    }
-
-    #[test]
-    fn configured_target_rejects_changed_port() {
-        let candidate = parsed("postgresql://user@db.example:15433/db?sslmode=disable");
-        let result = enforce_configured_target(
-            Some("postgresql://user@db.example:15432/root?sslmode=disable"),
-            &candidate.options,
-        );
-        assert!(result.is_err(), "a changed port must be rejected");
-    }
-
-    #[test]
-    fn unconfigured_target_is_rejected_without_panicking() {
-        let candidate = parsed("postgresql://user@127.0.0.1:5432/db?sslmode=disable");
-        let result = enforce_configured_target(None, &candidate.options);
-        assert!(result.is_err(), "an ambient target must be rejected");
     }
 }

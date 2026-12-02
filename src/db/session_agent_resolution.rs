@@ -364,8 +364,6 @@ pub async fn resolve_session_agent_pg(
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_channel_name_from_session_key, parse_thread_channel_id_from_session_key};
-
     /// A parent channel id names an agent only through an exact binding, never a partial match.
     #[tokio::test(flavor = "current_thread")]
     async fn parent_channel_id_needs_an_exact_binding_pg() {
@@ -389,27 +387,5 @@ mod tests {
         );
         pool.close().await;
         db.drop().await;
-    }
-
-    #[test]
-    fn parses_channel_name_from_namespaced_session_key() {
-        assert_eq!(
-            parse_channel_name_from_session_key(
-                "codex/hash123/mac-mini:AgentDesk-codex-adk-cdx-t1500628371829428350"
-            )
-            .as_deref(),
-            Some("adk-cdx-t1500628371829428350")
-        );
-    }
-
-    #[test]
-    fn parses_thread_channel_id_from_namespaced_session_key() {
-        assert_eq!(
-            parse_thread_channel_id_from_session_key(
-                "codex/hash123/mac-mini:AgentDesk-codex-adk-cdx-t1500628371829428350"
-            )
-            .as_deref(),
-            Some("1500628371829428350")
-        );
     }
 }

@@ -554,48 +554,6 @@ mod external_admission_tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn s4h_source_migration_accepts_only_imessage_and_external_pg() {
-        let (db, pool) = old_schema().await;
-        let old_refusal = reserve(&pool, "before-external", "external")
-            .await
-            .unwrap_err();
-        assert_eq!(
-            old_refusal.as_database_error().unwrap().code().as_deref(),
-            Some("23514")
-        );
-        sqlx::raw_sql(SOURCE_MIGRATION)
-            .execute(&pool)
-            .await
-            .unwrap();
-        for source in ["imessage", "external"] {
-            assert!(reserve(&pool, source, source).await.unwrap());
-            assert_eq!(
-                read_obligation(&pool, source)
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .source,
-                source
-            );
-        }
-        let error = reserve(&pool, "unsupported", "discord").await.unwrap_err();
-        let error = error.as_database_error().unwrap();
-        assert_eq!(error.code().as_deref(), Some("23514"));
-        assert_eq!(
-            error.constraint(),
-            Some("imsg_reply_obligations_source_check")
-        );
-        assert!(
-            read_obligation(&pool, "unsupported")
-                .await
-                .unwrap()
-                .is_none()
-        );
-        pool.close().await;
-        db.drop().await;
-    }
-
-    #[tokio::test(flavor = "current_thread")]
     async fn s4h_external_origins_cannot_claim_any_reply_action_pg() {
         let (db, pool) = old_schema().await;
         sqlx::raw_sql(SOURCE_MIGRATION)

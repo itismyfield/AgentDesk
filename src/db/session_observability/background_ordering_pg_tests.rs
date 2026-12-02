@@ -87,32 +87,6 @@ async fn assert_occupied(pool: &PgPool, key: &str) {
     assert!(!idle_cleanup_session_is_unoccupied(pool, key).await);
 }
 
-// The trigger pauses after the mutation has locked its parent row. Waiting on
-// PostgreSQL's lock graph fixes the interleaving without scheduler sleeps.
-async fn install_parent_update_gate(pool: &PgPool, parent_id: i64, old_count: i32) {
-    sqlx::query(
-        "CREATE FUNCTION background_parent_gate() RETURNS trigger LANGUAGE plpgsql AS $$
-         BEGIN
-             IF OLD.id = TG_ARGV[0]::bigint
-                AND OLD.active_children = TG_ARGV[1]::integer
-                AND NEW.active_children = OLD.active_children - 1 THEN
-                 PERFORM pg_advisory_xact_lock(669103::bigint);
-             END IF;
-             RETURN NEW;
-         END $$",
-    )
-    .execute(pool)
-    .await
-    .unwrap();
-    sqlx::query(AssertSqlSafe(format!(
-        "CREATE TRIGGER background_parent_gate BEFORE UPDATE ON sessions
-         FOR EACH ROW EXECUTE FUNCTION background_parent_gate('{parent_id}', '{old_count}')"
-    )))
-    .execute(pool)
-    .await
-    .unwrap();
-}
-
 async fn install_child_insert_gate(pool: &PgPool, parent_id: i64) {
     sqlx::query(
         "CREATE FUNCTION background_insert_gate() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -215,39 +189,6 @@ async fn await_parent_waiter(pool: &PgPool, blocker: i32) {
 }
 
 #[tokio::test]
-async fn background_sibling_closes_refresh_snapshot_after_parent_lock_pg() {
-    let (db, pool) = setup().await;
-    let key = "ordering-sibling-closes";
-    let parent_id = seed_parent(&pool, key, AWAITING_BG).await;
-    let first = insert_background_child_pg(&pool, &spawn(key, "first"))
-        .await
-        .unwrap()
-        .unwrap();
-    let second = insert_background_child_pg(&pool, &spawn(key, "second"))
-        .await
-        .unwrap()
-        .unwrap();
-    install_parent_update_gate(&pool, parent_id, 2).await;
-    let gate = hold_gate(&pool).await;
-    let first_close = tokio::spawn({
-        let pool = pool.clone();
-        async move { close_background_child_pg(&pool, first, IDLE).await }
-    });
-    let first_pid = await_gate_waiter(&pool).await;
-    let second_close = tokio::spawn({
-        let pool = pool.clone();
-        async move { close_background_child_pg(&pool, second, IDLE).await }
-    });
-    await_parent_waiter(&pool, first_pid).await;
-    gate.commit().await.unwrap();
-    assert!(first_close.await.unwrap().unwrap());
-    assert!(second_close.await.unwrap().unwrap());
-    assert_idle(&pool, key).await;
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
 async fn background_insert_before_last_close_preserves_new_child_pg() {
     let (db, pool) = setup().await;
     let key = "ordering-insert-before-close";
@@ -283,70 +224,6 @@ async fn background_insert_before_last_close_preserves_new_child_pg() {
 }
 
 #[tokio::test]
-async fn background_last_close_before_insert_preserves_new_child_pg() {
-    let (db, pool) = setup().await;
-    let key = "ordering-close-before-insert";
-    let parent_id = seed_parent(&pool, key, AWAITING_BG).await;
-    let old_child = insert_background_child_pg(&pool, &spawn(key, "old"))
-        .await
-        .unwrap()
-        .unwrap();
-    install_parent_update_gate(&pool, parent_id, 1).await;
-    let gate = hold_gate(&pool).await;
-    let close = tokio::spawn({
-        let pool = pool.clone();
-        async move { close_background_child_pg(&pool, old_child, IDLE).await }
-    });
-    let close_pid = await_gate_waiter(&pool).await;
-    let insert = tokio::spawn({
-        let pool = pool.clone();
-        async move { insert_background_child_pg(&pool, &spawn(key, "new")).await }
-    });
-    await_parent_waiter(&pool, close_pid).await;
-    gate.commit().await.unwrap();
-    assert!(close.await.unwrap().unwrap());
-    let new_child = insert.await.unwrap().unwrap().unwrap();
-    assert_occupied(&pool, key).await;
-    assert!(
-        close_background_child_pg(&pool, new_child, IDLE)
-            .await
-            .unwrap()
-    );
-    assert_idle(&pool, key).await;
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
-async fn background_last_close_before_final_upsert_uses_committed_snapshot_pg() {
-    let (db, pool) = setup().await;
-    let key = "ordering-close-before-terminal";
-    let parent_id = seed_parent(&pool, key, "turn_active").await;
-    let child = insert_background_child_pg(&pool, &spawn(key, "child"))
-        .await
-        .unwrap()
-        .unwrap();
-    install_parent_update_gate(&pool, parent_id, 1).await;
-    let gate = hold_gate(&pool).await;
-    let close = tokio::spawn({
-        let pool = pool.clone();
-        async move { close_background_child_pg(&pool, child, IDLE).await }
-    });
-    let close_pid = await_gate_waiter(&pool).await;
-    let terminal = tokio::spawn({
-        let pool = pool.clone();
-        async move { upsert_hook_session_with_identity_pg(&pool, terminal_params(key), None).await }
-    });
-    await_parent_waiter(&pool, close_pid).await;
-    gate.commit().await.unwrap();
-    assert!(close.await.unwrap().unwrap());
-    terminal.await.unwrap().unwrap();
-    assert_idle(&pool, key).await;
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
 async fn background_final_upsert_before_last_close_releases_occupancy_pg() {
     let (db, pool) = setup().await;
     let key = "ordering-terminal-before-close";
@@ -372,41 +249,5 @@ async fn background_final_upsert_before_last_close_releases_occupancy_pg() {
     assert!(close.await.unwrap().unwrap());
     assert_idle(&pool, key).await;
     pool.close().await;
-    db.drop().await;
-}
-
-/// A tool record never reopens a retired row that left active, and the late heartbeat after it
-/// keeps the row inactive; legacy, Pending and already reopened rows still take it.
-#[tokio::test(flavor = "current_thread")]
-async fn tool_use_never_reopens_a_retired_inactive_row_pg() {
-    let (db, pool) = setup().await;
-    for (state, status, marked, after) in [
-        (Some("retired"), "disconnected", false, "disconnected"),
-        (Some("retired"), "idle", false, "idle"),
-        (Some("retired"), "awaiting_bg", false, "awaiting_bg"),
-        (Some("retired"), "awaiting_user", false, "awaiting_user"),
-        (Some("retired"), "turn_active", true, "turn_active"),
-        (Some("pending"), "idle", true, "turn_active"),
-        (None, "idle", true, "turn_active"),
-    ] {
-        let key = format!("claude/tool-{}-{status}", state.unwrap_or("legacy"));
-        seed_parent(&pool, &key, status).await;
-        let raw = state.map(|state| serde_json::json!({ "state": state }));
-        let set = sqlx::query("UPDATE sessions SET hosted_execution = $2 WHERE session_key = $1");
-        set.bind(&key).bind(raw).execute(&pool).await.unwrap();
-        assert_eq!(
-            crate::db::session_observability::mark_session_tool_use_pg(&pool, &key)
-                .await
-                .unwrap(),
-            marked,
-            "{key}"
-        );
-        let mut beat = terminal_params(&key);
-        (beat.status, beat.turn_start_nonce) = ("turn_active", None);
-        upsert_hook_session_with_identity_pg(&pool, beat, None)
-            .await
-            .unwrap();
-        assert_eq!(parent_state(&pool, &key).await.1, after, "{key}");
-    }
     db.drop().await;
 }

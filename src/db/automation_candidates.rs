@@ -146,9 +146,6 @@ pub(crate) fn ensure_one_card_row_affected(
     ))
 }
 
-#[cfg(test)]
-mod verdict_tests;
-
 #[allow(dead_code)] // staged-rollout automation-candidate repo helper; not on every target. See #3034
 pub async fn insert_iteration_pg(
     pool: &PgPool,

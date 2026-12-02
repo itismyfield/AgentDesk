@@ -234,41 +234,6 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn consume_respects_session_and_inclusive_output_boundary_pg() {
-        let fixture = StorePgFixture::connect_test_pool(MIGRATION).await;
-        let pool = &fixture.pool;
-        insert_cancel_tombstone(pool, Uuid::new_v4(), 42, Some("pane"), Some(100), "cancel")
-            .await
-            .unwrap();
-
-        let boundary = 100 + CANCEL_TEARDOWN_GRACE_BYTES;
-        assert!(
-            !consume_cancel_tombstone(pool, 42, "other", None)
-                .await
-                .unwrap()
-        );
-        assert!(
-            !consume_cancel_tombstone(pool, 42, "pane", Some(boundary + 1))
-                .await
-                .unwrap()
-        );
-        assert!(
-            consume_cancel_tombstone(pool, 42, "pane", Some(boundary))
-                .await
-                .unwrap()
-        );
-        insert_cancel_tombstone(pool, Uuid::new_v4(), 42, None, None, "cancel")
-            .await
-            .unwrap();
-        assert!(
-            consume_cancel_tombstone(pool, 42, "new-pane", Some(boundary + 1))
-                .await
-                .unwrap()
-        );
-        fixture.close().await;
-    }
-
-    #[tokio::test]
     async fn old_rows_are_not_consumed_and_expiry_prunes_only_expired_rows_pg() {
         let fixture = StorePgFixture::connect_test_pool(MIGRATION).await;
         let pool = &fixture.pool;

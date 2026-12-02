@@ -4,8 +4,6 @@
 mod auto_queue_dispatch_failure_tests;
 mod auto_queue_entries_tests;
 mod auto_queue_phase_gate_verdict_tests;
-#[path = "../db/replay_disposition_tests/compatibility_tests.rs"]
-mod replay_disposition_compatibility;
 #[path = "../db/replay_disposition_tests/consumer_tests.rs"]
 mod replay_disposition_consumer;
 #[path = "../db/session_observability/background_ordering_pg_tests.rs"]

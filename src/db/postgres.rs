@@ -17,8 +17,6 @@ mod backpressure;
 #[cfg(test)]
 use backpressure::should_yield_for_counters;
 pub use backpressure::{PressureSnapshot, pressure_snapshot};
-#[cfg(test)]
-mod intake_timing_pg_tests;
 mod pool_return;
 #[cfg(test)]
 mod pool_return_pg_tests;

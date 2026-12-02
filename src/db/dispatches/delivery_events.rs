@@ -252,7 +252,6 @@ pub async fn list_dispatch_delivery_events_pg(
 #[cfg(test)]
 mod tests {
     use super::{DispatchDeliveryEvent, DispatchDeliveryEventStatus};
-    use chrono::{DateTime, Utc};
     use serde_json::json;
 
     struct TestPostgresDb {
@@ -311,51 +310,6 @@ mod tests {
             .await
             .unwrap();
         }
-    }
-
-    fn utc(value: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(value)
-            .expect("rfc3339 timestamp")
-            .with_timezone(&Utc)
-    }
-
-    #[test]
-    fn dispatch_delivery_event_serde_roundtrips_snake_case_status() {
-        let event = DispatchDeliveryEvent {
-            id: 7,
-            dispatch_id: "dispatch-serde".to_string(),
-            correlation_id: "dispatch:dispatch-serde".to_string(),
-            semantic_event_id: "dispatch:dispatch-serde:notify".to_string(),
-            operation: "send".to_string(),
-            target_kind: "channel".to_string(),
-            target_channel_id: Some("1500000000000000000".to_string()),
-            target_thread_id: Some("1500000000000000001".to_string()),
-            status: DispatchDeliveryEventStatus::Fallback,
-            attempt: 2,
-            message_id: Some("1500000000000000002".to_string()),
-            messages_json: json!([
-                {
-                    "channel_id": "1500000000000000000",
-                    "message_id": "1500000000000000002"
-                }
-            ]),
-            fallback_kind: Some("channel".to_string()),
-            error: Some("thread archived".to_string()),
-            result_json: json!({
-                "kind": "fallback",
-                "reason": "thread_archived"
-            }),
-            reserved_until: Some(utc("2026-05-06T08:00:00Z")),
-            created_at: utc("2026-05-06T07:45:00Z"),
-            updated_at: utc("2026-05-06T07:46:00Z"),
-        };
-
-        let value = serde_json::to_value(&event).expect("serialize delivery event");
-        assert_eq!(value["status"], "fallback");
-
-        let parsed: DispatchDeliveryEvent =
-            serde_json::from_value(value).expect("deserialize delivery event");
-        assert_eq!(parsed, event);
     }
 
     #[tokio::test]

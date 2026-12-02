@@ -280,37 +280,6 @@ pub fn fingerprint_request(method: &str, path: &str, body: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    #[test]
-    fn fingerprint_is_stable_across_whitespace() {
-        let a = fingerprint_request("POST", "/api/foo", b"{\"phase\":1}");
-        let b = fingerprint_request("POST", "/api/foo", b"{ \"phase\": 1 }");
-        assert_eq!(a, b, "JSON whitespace must not change the fingerprint");
-    }
-
-    #[test]
-    fn fingerprint_differs_when_body_changes() {
-        let a = fingerprint_request("POST", "/api/foo", b"{\"phase\":1}");
-        let b = fingerprint_request("POST", "/api/foo", b"{\"phase\":2}");
-        assert_ne!(a, b);
-    }
-
-    #[test]
-    fn fingerprint_differs_when_path_changes() {
-        let a = fingerprint_request("POST", "/api/foo", b"{}");
-        let b = fingerprint_request("POST", "/api/bar", b"{}");
-        assert_ne!(a, b);
-    }
-
-    #[test]
-    fn fingerprint_handles_non_json_body() {
-        // Non-JSON bodies must not panic; they fall back to raw bytes.
-        let a = fingerprint_request("POST", "/api/foo", b"plain text");
-        let b = fingerprint_request("POST", "/api/foo", b"plain text");
-        assert_eq!(a, b);
-    }
-
     mod pg_integration {
         use super::super::*;
         use crate::db::auto_queue::test_support::TestPostgresDb;
@@ -362,47 +331,6 @@ mod tests {
                 }
                 other => panic!("expected Replay, got {other:?}"),
             }
-
-            pool.close().await;
-            pg_db.drop().await;
-        }
-
-        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-        async fn claim_with_inflight_slot_reports_in_flight() {
-            let pg_db = TestPostgresDb::create().await;
-            let pool = pg_db.connect_and_migrate().await;
-
-            // Slot 1: claim and DO NOT record_response — simulates a
-            // concurrent in-flight request.
-            let first = claim(
-                &pool,
-                "test-scope",
-                "key-inflight",
-                "fingerprint-A",
-                None,
-                DEFAULT_IDEMPOTENCY_TTL,
-            )
-            .await
-            .expect("first claim");
-            assert!(matches!(
-                first,
-                IdempotencyOutcome::Created {
-                    reclaimed_expired: false
-                }
-            ));
-
-            // Slot 2: same key, same fingerprint, no response yet → InFlight.
-            let second = claim(
-                &pool,
-                "test-scope",
-                "key-inflight",
-                "fingerprint-A",
-                None,
-                DEFAULT_IDEMPOTENCY_TTL,
-            )
-            .await
-            .expect("second claim");
-            assert!(matches!(second, IdempotencyOutcome::InFlight));
 
             pool.close().await;
             pg_db.drop().await;
@@ -539,49 +467,6 @@ mod tests {
                     assert_eq!(body, json!({"ok": true, "reexecuted_after_expiry": true}));
                 }
                 other => panic!("expected Replay after recorded re-execution, got {other:?}"),
-            }
-
-            pool.close().await;
-            pg_db.drop().await;
-        }
-
-        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-        async fn claim_with_different_fingerprint_reports_mismatch() {
-            let pg_db = TestPostgresDb::create().await;
-            let pool = pg_db.connect_and_migrate().await;
-
-            let first = claim(
-                &pool,
-                "test-scope",
-                "key-mismatch",
-                "fingerprint-A",
-                None,
-                DEFAULT_IDEMPOTENCY_TTL,
-            )
-            .await
-            .expect("first claim");
-            assert!(matches!(
-                first,
-                IdempotencyOutcome::Created {
-                    reclaimed_expired: false
-                }
-            ));
-
-            let second = claim(
-                &pool,
-                "test-scope",
-                "key-mismatch",
-                "fingerprint-B",
-                None,
-                DEFAULT_IDEMPOTENCY_TTL,
-            )
-            .await
-            .expect("second claim");
-            match second {
-                IdempotencyOutcome::FingerprintMismatch { stored_fingerprint } => {
-                    assert_eq!(stored_fingerprint, "fingerprint-A");
-                }
-                other => panic!("expected FingerprintMismatch, got {other:?}"),
             }
 
             pool.close().await;

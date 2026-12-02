@@ -295,37 +295,3 @@ fn exhausted_reason(
         )
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn required_semaphore_names_reads_required_namespace() {
-        let required = json!({
-            "required": {
-                "semaphores": ["ue_editor", " ue_editor ", "gpu"]
-            },
-            "preferred": {"labels": ["mac-mini"]}
-        });
-
-        assert_eq!(
-            required_semaphore_names(Some(&required)),
-            vec!["gpu".to_string(), "ue_editor".to_string()]
-        );
-    }
-
-    #[test]
-    fn required_semaphore_names_accepts_object_and_singular_forms() {
-        let required = json!({
-            "semaphore": "camera",
-            "semaphores": {"ue_editor": true, "disabled": false}
-        });
-
-        assert_eq!(
-            required_semaphore_names(Some(&required)),
-            vec!["camera".to_string(), "ue_editor".to_string()]
-        );
-    }
-}

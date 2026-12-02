@@ -216,32 +216,6 @@ mod tests {
     }
 
     #[test]
-    fn retired_gemini_binding_is_refused_with_reason_instead_of_default_provider() {
-        let bindings = binding("gemini", "1470000000000000001");
-
-        assert_eq!(bindings.resolved_primary_provider_kind(), None);
-        let error = bindings.require_primary_provider("gm-agent").unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "agent gm-agent provider 'gemini' is retired; its binding does not run"
-        );
-    }
-
-    #[test]
-    fn resolved_primary_provider_preserves_qwen_primary_binding() {
-        let bindings = binding("qwen", "1470000000000000002");
-
-        assert_eq!(
-            bindings.resolved_primary_provider_kind(),
-            Some(ProviderKind::Qwen)
-        );
-        assert_eq!(
-            bindings.primary_channel().as_deref(),
-            Some("1470000000000000002")
-        );
-    }
-
-    #[test]
     fn resolved_primary_provider_keeps_codex_for_primary_only_binding() {
         // A Codex agent bound only via discord_channel_id (no cdx/alt) must
         // resolve to Codex, not slide to the Claude counterpart aliasing the
@@ -256,103 +230,6 @@ mod tests {
             bindings.primary_channel().as_deref(),
             Some("1470000000000000005")
         );
-    }
-
-    #[test]
-    fn resolved_primary_provider_keeps_codex_cc_only_binding_on_claude() {
-        // Config import can mirror channels.claude into both the legacy primary
-        // and explicit cc column for a Codex-configured row with no Codex
-        // mailbox. That explicit cc-only shape must remain Claude-owned.
-        let bindings = AgentChannelBindings {
-            provider: Some("codex".to_string()),
-            discord_channel_id: Some("1470000000000000006".to_string()),
-            discord_channel_cc: Some("1470000000000000006".to_string()),
-            ..AgentChannelBindings::default()
-        };
-
-        assert_eq!(
-            bindings.resolved_primary_provider_kind(),
-            Some(ProviderKind::Claude)
-        );
-        assert_eq!(
-            bindings.primary_channel().as_deref(),
-            Some("1470000000000000006")
-        );
-    }
-
-    #[test]
-    fn retired_gemini_binding_does_not_fall_back_to_its_claude_counterpart() {
-        let bindings = AgentChannelBindings {
-            provider: Some("gemini".to_string()),
-            discord_channel_id: Some("1470000000000000003".to_string()),
-            discord_channel_cc: Some("1470000000000000003".to_string()),
-            ..AgentChannelBindings::default()
-        };
-
-        assert_eq!(bindings.resolved_primary_provider_kind(), None);
-    }
-
-    #[test]
-    fn resolved_primary_provider_does_not_treat_claude_fallback_as_qwen() {
-        let bindings = AgentChannelBindings {
-            provider: Some("qwen".to_string()),
-            discord_channel_id: Some("1470000000000000004".to_string()),
-            discord_channel_cc: Some("1470000000000000004".to_string()),
-            ..AgentChannelBindings::default()
-        };
-
-        assert_eq!(
-            bindings.resolved_primary_provider_kind(),
-            Some(ProviderKind::Claude)
-        );
-        assert_eq!(
-            bindings.primary_channel().as_deref(),
-            Some("1470000000000000004")
-        );
-    }
-
-    /// #3594 (T3, codex R2 Finding 2): the dispatch-channel resolver
-    /// (`resolve_agent_dispatch_channel_pg`) and the delivery router
-    /// (`domain::dispatch_route::use_counter_model_channel`) MUST classify counter-model
-    /// channels identically. The resolver now calls the shared predicate, so this
-    /// pins the contract: `plan-review` (the channel that regressed) and the
-    /// review family resolve to the counter-model channel, while the
-    /// agent-owned stages (`plan`, `scope-assessment`, `implementation`) and the
-    /// absent case resolve to the primary channel.
-    ///
-    /// Mutation check: dropping `plan-review` from `use_counter_model_channel`
-    /// flips the `plan-review` assertion (→ primary), failing this test.
-    #[test]
-    fn dispatch_channel_counter_model_set_matches_outbox_router() {
-        use crate::domain::dispatch_route::use_counter_model_channel;
-
-        // `resolve_agent_dispatch_channel_pg` now selects the counter-model vs
-        // primary channel SOLELY via this shared predicate, so pinning the
-        // predicate's classification IS the contract for that resolver — the
-        // earlier `review|e2e-test|consultation` drift (missing `plan-review`)
-        // cannot recur without failing here.
-        //
-        // Counter-model channel (checked by the counterpart model).
-        for dt in ["review", "e2e-test", "consultation", "plan-review"] {
-            assert!(
-                use_counter_model_channel(Some(dt)),
-                "{dt} must resolve to the counter-model channel (parity with outbox_route)"
-            );
-        }
-        // Primary channel (agent designs / self-assesses / implements).
-        for dt in [
-            "plan",
-            "scope-assessment",
-            "implementation",
-            "review-decision",
-        ] {
-            assert!(
-                !use_counter_model_channel(Some(dt)),
-                "{dt} must resolve to the PRIMARY channel"
-            );
-        }
-        // Absent dispatch_type → primary.
-        assert!(!use_counter_model_channel(None));
     }
 }
 

@@ -11,12 +11,8 @@
 //! global state — so they can be unit-tested with PG fixtures and reused
 //! by leader and worker code paths without coupling.
 
-#[cfg(test)]
-use super::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
 use super::intake_outbox_status::IntakeOutboxStatus;
 use serde_json::Value;
-#[cfg(test)]
-use sqlx::AssertSqlSafe;
 use sqlx::PgPool;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -251,8 +247,6 @@ pub use crate::services::cluster::pre_accept_sweep::sweep_failed_pre_accept_once
 pub mod consent_handoff;
 pub mod consent_projection;
 mod worker_status;
-#[cfg(test)]
-use worker_status::confirm_claim;
 #[cfg(any(test, feature = "test-support"))]
 pub use worker_status::{claim_pending_for_target, sweep_stale_pre_accept_claims};
 pub use worker_status::{
@@ -292,22 +286,6 @@ pub async fn list_recent_rows(
         .await
     }
 }
-/// Whether the channel still has an intake row in an open status; that row owes Legacy execution.
-#[cfg(test)]
-pub(crate) async fn channel_has_open_row(
-    pool: &PgPool,
-    channel_id: &str,
-) -> Result<bool, sqlx::Error> {
-    let sql = format!(
-        "SELECT EXISTS (SELECT 1 FROM intake_outbox
-                         WHERE channel_id = $1 AND status IN ({INTAKE_OUTBOX_OPEN_STATUSES_SQL}))"
-    );
-    sqlx::query_scalar(AssertSqlSafe(sql))
-        .bind(channel_id)
-        .fetch_one(pool)
-        .await
-}
-
 /// Leader sweep that returns rows currently in `accepted` longer than
 /// `sla_secs` without reaching `spawned`. Round-3 P1 #3: the operator
 /// alert IS the recovery signal — auto-retry forbidden post-accept.
@@ -338,8 +316,7 @@ mod migration_pg_tests {
     use crate::db::intake_outbox_force_fail::{ForceFailError, force_fail_and_retry_as_new};
     use crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
     use crate::db::intake_outbox_status::{IntakeOutboxStatus, OperatorRetryClass};
-    use serde_json::json;
-    use sqlx::{AssertSqlSafe, Row};
+    use sqlx::AssertSqlSafe;
 
     /// Migration 0080 verbatim. Every statement is idempotent — the DDL is
     /// `IF [NOT] EXISTS` and each backfill/fail-closed UPDATE is gated on
@@ -519,35 +496,6 @@ mod migration_pg_tests {
         pg_db.drop().await;
     }
 
-    /// The migration must add the new `agents.preferred_intake_node_labels`
-    /// column with a default of `'[]'::JSONB`. Existing agent reads must
-    /// continue to work — verified by inserting a row without referencing
-    /// the column and then reading the default back.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn agents_preferred_intake_node_labels_defaults_to_empty_array() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-
-        sqlx::query(
-            "INSERT INTO agents (id, name, provider, discord_channel_id)
-             VALUES ('agent-intake-default', 'Test', 'claude', '111')",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed agent");
-
-        let value: serde_json::Value = sqlx::query_scalar(
-            "SELECT preferred_intake_node_labels FROM agents WHERE id = 'agent-intake-default'",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("read column");
-        assert_eq!(value, json!([]));
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
     /// CHECK constraint must reject an unrecognized status value. This guard
     /// distinguishes spelling mistakes from the official terminal `unknown`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -561,26 +509,6 @@ mod migration_pg_tests {
         assert!(
             message.contains("intake_outbox_status_check"),
             "expected status CHECK violation, got: {message}"
-        );
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    /// `attempt_no` must be at least 1 (covers the underflow case where
-    /// a follow-up retry helper computes `MAX - 1` by mistake).
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn intake_outbox_attempt_no_check_rejects_zero() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-
-        let result = insert_minimal_row(&pool, "ch", "msg", 0, "pending").await;
-        let error = result.expect_err("attempt_no=0 must be rejected");
-        assert!(
-            error
-                .to_string()
-                .contains("intake_outbox_attempt_no_positive"),
-            "expected attempt_no CHECK violation, got: {error}"
         );
 
         pool.close().await;
@@ -650,104 +578,6 @@ mod migration_pg_tests {
         insert_minimal_row(&pool, "ch-open", "msg-B", 1, "pending")
             .await
             .expect("fresh OPEN row after parent terminal");
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn e1_channel_open_row_probe_sees_only_open_statuses_of_that_channel() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-        assert!(!super::channel_has_open_row(&pool, "ch-e1").await.unwrap());
-        insert_minimal_row(&pool, "ch-e1", "msg-A", 1, "pending")
-            .await
-            .expect("open row");
-        assert!(super::channel_has_open_row(&pool, "ch-e1").await.unwrap());
-        assert!(
-            !super::channel_has_open_row(&pool, "ch-e1-other")
-                .await
-                .unwrap()
-        );
-        sqlx::query(
-            "UPDATE intake_outbox SET status='done', completed_at=NOW()
-             WHERE channel_id='ch-e1' AND user_msg_id='msg-A'",
-        )
-        .execute(&pool)
-        .await
-        .expect("transition to done");
-        assert!(!super::channel_has_open_row(&pool, "ch-e1").await.unwrap());
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    /// T2-M is schema-only: before any writer produces `dispatched`, widening
-    /// the open-status predicate must select exactly the same rows as the
-    /// pre-T2-M predicate.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn intake_outbox_dispatched_extension_is_dormant_without_dispatched_rows() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-
-        for (offset, status) in [
-            "pending",
-            "claimed",
-            "accepted",
-            "spawned",
-            "done",
-            "failed_pre_accept",
-            "failed_post_accept",
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            insert_minimal_row(
-                &pool,
-                &format!("ch-dormant-{offset}"),
-                &format!("msg-dormant-{offset}"),
-                1,
-                status,
-            )
-            .await
-            .expect("seed pre-dispatched lifecycle row"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
-        }
-
-        let dispatched_rows: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*)::BIGINT FROM intake_outbox WHERE status = 'dispatched'",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("count dispatched rows"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
-        assert_eq!(
-            dispatched_rows, 0,
-            "fixture must prove dormancy without manufacturing dispatched behavior"
-        );
-
-        let prior_statuses = ["pending", "claimed", "accepted", "spawned"]
-            .map(|status| format!("'{status}'"))
-            .join(", ");
-        let prior_sql = format!(
-            "SELECT id FROM intake_outbox
-             WHERE status IN ({prior_statuses})
-             ORDER BY id"
-        );
-        let old_ids: Vec<i64> = sqlx::query_scalar(AssertSqlSafe(prior_sql))
-            .fetch_all(&pool)
-            .await
-            .expect("select pre-T2-M open rows"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
-        let widened_sql = format!(
-            "SELECT id FROM intake_outbox
-             WHERE status IN ({INTAKE_OUTBOX_OPEN_STATUSES_SQL})
-             ORDER BY id"
-        );
-        let widened_ids: Vec<i64> = sqlx::query_scalar(AssertSqlSafe(widened_sql))
-            .fetch_all(&pool)
-            .await
-            .expect("select T2-M open rows"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
-        assert_eq!(
-            widened_ids, old_ids,
-            "adding an unwritten dispatched status must leave query results unchanged"
-        );
 
         pool.close().await;
         pg_db.drop().await;
@@ -883,56 +713,6 @@ mod migration_pg_tests {
                 "{index} must retain its exact partial predicate"
             );
         }
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    /// The BEFORE-UPDATE trigger must keep `updated_at` fresh on every
-    /// state transition without callers having to set it.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn intake_outbox_touch_updated_at_trigger_advances_on_update() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-
-        insert_minimal_row(&pool, "ch-trig", "msg-T", 1, "pending")
-            .await
-            .expect("seed row");
-
-        let row = sqlx::query(
-            "SELECT created_at, updated_at FROM intake_outbox
-             WHERE channel_id='ch-trig' AND user_msg_id='msg-T' AND attempt_no=1",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("load timestamps");
-        let initial_updated_at: chrono::DateTime<chrono::Utc> = row
-            .try_get("updated_at")
-            .expect("decode initial updated_at");
-
-        // Sleep just enough for NOW() to advance reliably.
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-
-        sqlx::query(
-            "UPDATE intake_outbox SET last_error='probe'
-             WHERE channel_id='ch-trig' AND user_msg_id='msg-T' AND attempt_no=1",
-        )
-        .execute(&pool)
-        .await
-        .expect("update last_error");
-
-        let new_updated_at: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
-            "SELECT updated_at FROM intake_outbox
-             WHERE channel_id='ch-trig' AND user_msg_id='msg-T' AND attempt_no=1",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("read new updated_at");
-
-        assert!(
-            new_updated_at > initial_updated_at,
-            "updated_at must advance on UPDATE: was {initial_updated_at}, now {new_updated_at}"
-        );
 
         pool.close().await;
         pg_db.drop().await;

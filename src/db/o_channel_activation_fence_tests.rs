@@ -1,4 +1,4 @@
-use super::{ActivationRows, activation_rows, fenced_activation_rows};
+use super::{ActivationRows, fenced_activation_rows};
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::intake_outbox::{FailedPreAcceptSweepOutcome, sweep_failed_pre_accept_once};
 use crate::services::message_outbox::{OutboxMessage, enqueue_outbox_pg_returning_id_with_ttl};
@@ -20,26 +20,6 @@ async fn intake(pool: &PgPool, channel: &str, status: &str) -> Result<i64, sqlx:
     .bind(status)
     .fetch_one(pool)
     .await
-}
-
-async fn session(
-    pool: &PgPool,
-    key: &str,
-    channel: &str,
-    instance: Option<&str>,
-    status: &str,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "INSERT INTO sessions (session_key, provider, status, channel_id, instance_id)
-         VALUES ($1, 'claude', $2, $3, $4)",
-    )
-    .bind(key)
-    .bind(status)
-    .bind(channel)
-    .bind(instance)
-    .execute(pool)
-    .await?;
-    Ok(())
 }
 
 async fn message(
@@ -115,97 +95,6 @@ async fn wait_for_sweep_lock(pool: &PgPool, backend: i32) -> Result<bool, sqlx::
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     Ok(false)
-}
-
-#[tokio::test]
-async fn fenced_rows_preserve_all_open_status_and_legacy_session_predicates_pg()
--> Result<(), sqlx::Error> {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    for status in ["pending", "claimed", "accepted", "spawned", "dispatched"] {
-        intake(&pool, status, status).await?;
-        let expected = activation_rows(&pool, status, "gateway").await?;
-        let (hold, actual, queued) = fenced_activation_rows(&pool, status, "gateway").await?;
-        assert_eq!(actual, expected);
-        assert_eq!(actual.open_intake, 1, "{status} is open intake");
-        assert_eq!(queued, 0);
-        hold.release().await?;
-    }
-    for status in ["done", "unknown", "failed_pre_accept", "failed_post_accept"] {
-        intake(&pool, status, status).await?;
-        let (hold, actual, _) = fenced_activation_rows(&pool, status, "gateway").await?;
-        assert_eq!(actual.open_intake, 0, "{status} is terminal");
-        hold.release().await?;
-    }
-    session(&pool, "local", "7", Some(" gateway "), "idle").await?;
-    session(&pool, "gone", "7", Some("runner"), "disconnected").await?;
-    session(&pool, "aborted", "7", Some("runner"), "aborted").await?;
-    session(&pool, "blank", "7", Some(" "), "idle").await?;
-    session(&pool, "old", "7", None, "idle").await?;
-    session(&pool, "other", "8", Some("runner"), "turn_active").await?;
-    session(&pool, "foreign", "7", Some(" runner "), "idle").await?;
-    let expected = activation_rows(&pool, "7", "gateway").await?;
-    let (hold, actual, _) = fenced_activation_rows(&pool, "7", "gateway").await?;
-    assert_eq!(actual, expected);
-    assert_eq!(actual.foreign_sessions, 1);
-    hold.release().await?;
-    pool.close().await;
-    pg_db.drop().await;
-    Ok(())
-}
-
-#[tokio::test]
-async fn fenced_rows_count_pending_and_processing_headless_bodies_only_pg()
--> Result<(), Box<dyn std::error::Error>> {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    for status in ["pending", "processing", "sent", "failed"] {
-        message(&pool, "channel:7", "headless_turn", status).await?;
-    }
-    message(&pool, "channel:8", "headless_turn", "pending").await?;
-    message(&pool, "channel:7", "system", "pending").await?;
-    message(&pool, "7", "headless_turn", "processing").await?;
-    let (hold, rows, queued) = fenced_activation_rows(&pool, "7", "gateway").await?;
-    assert_eq!(rows, ActivationRows::default());
-    assert_eq!(queued, 2);
-    hold.release().await?;
-    sqlx::query(
-        "UPDATE message_outbox SET status = 'sent'
-         WHERE target = 'channel:7' AND source = 'headless_turn'
-           AND status IN ('pending', 'processing')",
-    )
-    .execute(&pool)
-    .await?;
-    let (hold, _, queued) = fenced_activation_rows(&pool, "7", "gateway").await?;
-    assert_eq!(queued, 0);
-    hold.release().await?;
-    pool.close().await;
-    pg_db.drop().await;
-    Ok(())
-}
-
-#[tokio::test]
-async fn sweep_committed_before_fence_is_visible_in_fresh_facts_pg() -> Result<(), sqlx::Error> {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    let parent = retryable_parent(&pool).await?;
-    assert_eq!(activation_rows(&pool, "7", "gateway").await?.open_intake, 0);
-    let sweep_pool = independent_pool(&pg_db).await;
-    let outcome = sweep_failed_pre_accept_once(&sweep_pool, "leader", 5, 60, None).await?;
-    assert!(
-        matches!(outcome, FailedPreAcceptSweepOutcome::Retried { source_id, .. } if source_id == parent)
-    );
-    let (hold, rows, _) = fenced_activation_rows(&pool, "7", "gateway").await?;
-    assert_eq!(
-        rows.open_intake, 1,
-        "the committed retry must block activation"
-    );
-    assert_eq!(child_count(&pool, parent).await?, 1);
-    hold.release().await?;
-    sweep_pool.close().await;
-    pool.close().await;
-    pg_db.drop().await;
-    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

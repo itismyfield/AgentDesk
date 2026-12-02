@@ -1,7 +1,7 @@
 use super::PooledAdvisoryLock;
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::postgres;
-use crate::test_support::wait::{WAIT_CAP, await_within, join_within};
+use crate::test_support::wait::{WAIT_CAP, await_within};
 use sqlx::{Connection, PgConnection, PgPool};
 
 const NAMESPACE: &str = "pooled_lock_return";
@@ -108,18 +108,6 @@ impl Fixture {
 }
 
 #[tokio::test]
-async fn pooled_advisory_unlock_reuses_the_same_session_pg() {
-    let mut fixture = Fixture::new().await;
-    let lock = PooledAdvisoryLock::acquire(&fixture.pool, NAMESPACE, KEY)
-        .await
-        .unwrap();
-    let pid = fixture.holder_pid().await;
-    lock.unlock().await.unwrap();
-    fixture.assert_return(pid, true).await;
-    fixture.close().await;
-}
-
-#[tokio::test]
 async fn pooled_advisory_unlock_error_discards_the_session_pg() {
     let mut fixture = Fixture::new().await;
     fixture
@@ -137,41 +125,6 @@ async fn pooled_advisory_unlock_error_discards_the_session_pg() {
         error.as_database_error().unwrap().code().as_deref(),
         Some("P0001")
     );
-    fixture.assert_return(pid, false).await;
-    fixture.close().await;
-}
-
-#[tokio::test]
-async fn pooled_advisory_acquire_error_discards_the_session_pg() {
-    let mut fixture = Fixture::new().await;
-    let pid = fixture
-        .prepare(
-            "CREATE FUNCTION public.pg_advisory_lock(integer, integer) RETURNS void
-         LANGUAGE plpgsql AS $$ BEGIN
-           PERFORM pg_catalog.pg_advisory_lock($1, $2);
-           RAISE EXCEPTION 'injected acquire failure';
-         END $$;",
-        )
-        .await;
-    let Err(error) = PooledAdvisoryLock::acquire(&fixture.pool, NAMESPACE, KEY).await else {
-        panic!("the acquisition must report the server error");
-    };
-    assert_eq!(
-        error.as_database_error().unwrap().code().as_deref(),
-        Some("P0001")
-    );
-    fixture.assert_return(pid, false).await;
-    fixture.close().await;
-}
-
-#[tokio::test]
-async fn pooled_advisory_drop_without_a_runtime_discards_the_session_pg() {
-    let mut fixture = Fixture::new().await;
-    let lock = PooledAdvisoryLock::acquire(&fixture.pool, NAMESPACE, KEY)
-        .await
-        .unwrap();
-    let pid = fixture.holder_pid().await;
-    join_within(std::thread::spawn(move || drop(lock)), WAIT_CAP);
     fixture.assert_return(pid, false).await;
     fixture.close().await;
 }

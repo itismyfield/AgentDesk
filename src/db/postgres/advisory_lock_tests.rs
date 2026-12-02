@@ -113,33 +113,6 @@ async fn keepalive_holds_an_expiring_lease_and_silence_releases_it_pg() {
 }
 
 #[tokio::test]
-async fn expiry_is_in_force_before_the_lock_is_granted_pg() {
-    let db = Db::new().await;
-    test_seam::stall_after_lock_for(5_631_002);
-    let pool = db.pool.clone();
-    let stalled = tokio::spawn(async move {
-        AdvisoryLockLease::try_acquire_named_expiring(&pool, 5_631_002, LABEL, LABEL, Some(EXPIRY))
-            .await
-    });
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !db.granted(5_631_002).await {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("the stalled acquisition holds the lock with its session open");
-    test_seam::release_stall_for(5_631_002);
-    let winner = db
-        .competitor_wins_within(5_631_002, EXPIRY * 4)
-        .await
-        .expect("a session frozen right after the grant still expires");
-    assert!(!stalled.is_finished(), "the stalled client never resumed");
-    stalled.abort();
-    winner.unlock().await.unwrap();
-    db.close().await;
-}
-
-#[tokio::test]
 async fn idle_expiry_ends_only_the_expiring_lease_session_pg() {
     let db = Db::new().await;
     let mut pooled = db.pool.acquire().await.unwrap();

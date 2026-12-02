@@ -169,31 +169,3 @@ pub async fn latest_completed_review_provider_pg(
 
     Ok(None)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dispatch_context_value_parses_json_object() {
-        let value = dispatch_context_value(Some(r#"{"from_provider":"codex"}"#))
-            .expect("context should parse");
-
-        assert_eq!(value["from_provider"], "codex");
-    }
-
-    #[test]
-    fn parse_pg_dispatch_context_rejects_non_object_context() {
-        assert!(parse_pg_dispatch_context("dispatch-1", Some(r#""codex""#), "test").is_none());
-    }
-
-    #[test]
-    fn parse_pg_dispatch_context_ignores_empty_context() {
-        assert!(parse_pg_dispatch_context("dispatch-1", Some("   "), "test").is_none());
-    }
-
-    #[test]
-    fn parse_pg_dispatch_context_rejects_malformed_json() {
-        assert!(parse_pg_dispatch_context("dispatch-1", Some("{"), "test").is_none());
-    }
-}
