@@ -118,12 +118,6 @@ impl Drop for TestConfirmation {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-}
-
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_tick {
     static TICK: std::sync::Mutex<Option<(u64, tokio::sync::oneshot::Sender<()>)>> =

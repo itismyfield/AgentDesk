@@ -287,7 +287,6 @@ fn undelivered_reports_notice_debt_once_across_queue_and_evidence() {
     );
 }
 
-
 fn era(o: &OStore, source: &crate::services::tui_o::shadow::SourceId) {
     o.begin_fixture_era(&[CHANNEL], chrono::Utc::now(), |channel| {
         Ok(Initialized {

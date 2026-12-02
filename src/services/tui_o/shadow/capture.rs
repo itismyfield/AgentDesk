@@ -473,7 +473,7 @@ impl CaptureSource for SourceCapture {
 mod tests {
     use super::super::{MAX_READ_BYTES as MAX, binding_reader::source_id_for};
     use super::*;
-    use std::io::Write;
+
     use std::path::PathBuf;
 
     const FIXTURE: &[u8] =
@@ -520,8 +520,6 @@ mod tests {
         let polled = poll(&mut capture, MAX).map(|records| records.len());
         assert_eq!(polled, Ok(line_ends().len()), "a renumbered dev");
     }
-
-
 }
 
 pub mod observation;

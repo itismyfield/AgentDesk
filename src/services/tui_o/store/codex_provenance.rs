@@ -180,7 +180,6 @@ fn valid(channel: u64, next: &CodexProvenance) -> bool {
         })
 }
 
-
 pub(super) fn known_fields(read: &serde_json::Value, model: &serde_json::Value) -> bool {
     use serde_json::Value::{Array, Object};
     match (read, model) {

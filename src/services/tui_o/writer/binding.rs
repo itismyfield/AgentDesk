@@ -241,7 +241,6 @@ fn judged_from_p5(
     })
 }
 
-
 fn bound(event: &p5::BindingEvent, reclaims: bool, new: BindingTarget) -> BindingRecord {
     let cause = match event.cause {
         p5::BindingCause::Startup => BindingCause::Startup,
@@ -266,3 +265,7 @@ fn bound(event: &p5::BindingEvent, reclaims: bool, new: BindingTarget) -> Bindin
         evidence,
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "binding/terminal_tests.rs"]
+pub(crate) mod terminal_tests;

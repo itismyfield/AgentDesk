@@ -705,5 +705,4 @@ pub mod test_override {
         assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed; 0 ignored;"));
         false
     }
-
 }

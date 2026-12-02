@@ -163,7 +163,6 @@ pub struct Candidate {
 }
 
 impl Candidate {
-
     pub(crate) fn with_init_scope(
         mut self,
         scope: Arc<crate::services::session_host::surface_policy::InitScope>,

@@ -895,5 +895,4 @@ mod postgres_tests {
         pool.close().await;
         db.drop().await;
     }
-
 }

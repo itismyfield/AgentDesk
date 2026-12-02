@@ -230,4 +230,3 @@ async fn an_out_of_space_spool_append_halts_then_resumes_in_process_and_posts_ea
         out_of_space(keep).await;
     }
 }
-

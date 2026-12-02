@@ -4,19 +4,13 @@ use crate::services::provider::CancelToken;
 use crate::services::tui_o::shadow::{SourceId, binding_reader::source_id_for};
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 use crate::services::tui_prompt_dedupe::{self as dedupe, TuiRuntimeBinding};
-use crate::test_support::wait::{WAIT_CAP, await_within};
 // Publication tests need an enabled store, which Windows refuses without a directory fsync;
 // the store's own Windows test holds that refusal.
 #[cfg(unix)]
 use {
     crate::services::tui_o::store::{InitOrigin, InitSource, OStore, StoreConfig},
-    crate::services::tui_o::writer::activation::{
-        self, ActivationFacts,
-        test_hook::{self, Step},
-    },
-    crate::test_support::wait::{join_within, recv_within},
+    crate::services::tui_o::writer::activation::{self, ActivationFacts},
     sha2::Digest,
-    std::sync::mpsc,
 };
 
 /// An admitted first turn with its incarnation, source and binding; it opens no store.

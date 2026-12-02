@@ -4,9 +4,7 @@ use super::*;
 use crate::services::tui_o::shadow::capture::SourceCapture;
 use crate::services::tui_o::shadow::{CaptureOutcome, CaptureSource};
 use crate::services::tui_o::store::tests::{enabled, initialized};
-use crate::services::tui_prompt_dedupe::codex_verified::provenance::decisions::{
-    CheckpointReason, PersistenceReason as P,
-};
+use crate::services::tui_prompt_dedupe::codex_verified::provenance::decisions::PersistenceReason as P;
 
 struct Fixture {
     root: tempfile::TempDir,

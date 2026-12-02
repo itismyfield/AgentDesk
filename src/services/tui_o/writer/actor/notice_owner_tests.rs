@@ -205,7 +205,6 @@ impl Case {
         assert_eq!(self.notices(), 0);
         assert_eq!(actor.notice_debt_extra_for_test(), 0);
     }
-
 }
 
 #[tokio::test(start_paused = true)]

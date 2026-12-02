@@ -369,26 +369,3 @@ fn halted(detail: impl Into<String>) -> WriterAlarm {
     let detail = detail.into();
     WriterAlarm::Halted { detail }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn cursor(dev: u64) -> Cursor {
-        let source = SourceId {
-            session_id: "s".into(),
-            path: "/t.jsonl".into(),
-            dev,
-            ino: 9,
-        };
-        let (captured_through, prefix_hash, retired) = (0, String::new(), false);
-        Cursor {
-            source,
-            captured_through,
-            prefix_hash,
-            retired,
-            transition_cleanup: None,
-        }
-    }
-
-}

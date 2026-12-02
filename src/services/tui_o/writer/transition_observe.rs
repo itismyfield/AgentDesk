@@ -98,4 +98,3 @@ fn read(cursor: &Cursor, path: &Fingerprint) -> io::Result<Present> {
         steady,
     })
 }
-

@@ -233,3 +233,5 @@ pub fn validate_local(
     Ok(())
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod tests;

@@ -167,4 +167,3 @@ impl Candidate {
         true
     }
 }
-

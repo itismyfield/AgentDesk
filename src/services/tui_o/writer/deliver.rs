@@ -979,4 +979,3 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> TurnWriter for ChannelWrite
         self.repost_live.0.store(live, Ordering::SeqCst);
     }
 }
-

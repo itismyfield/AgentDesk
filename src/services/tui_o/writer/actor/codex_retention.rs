@@ -246,4 +246,3 @@ pub(crate) fn historical(
     let bytes = serde_json::to_vec(&old).map_err(|_| "codex_retention_old_context_unavailable")?;
     Ok(format!("sha256:{:x}", Sha256::digest(bytes)))
 }
-

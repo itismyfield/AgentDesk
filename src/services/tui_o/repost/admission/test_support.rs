@@ -1,4 +1,4 @@
-use super::{AdmitOutcome, Admitter, ApprovedRejected, LedgerError, PieceKey, PriorBudget};
+use super::{ApprovedRejected, PieceKey};
 
 impl ApprovedRejected {
     pub fn for_test(rejected_serial: u64, key: PieceKey, payload: String, anchor: u64) -> Self {
@@ -14,4 +14,3 @@ impl ApprovedRejected {
         &self.key
     }
 }
-

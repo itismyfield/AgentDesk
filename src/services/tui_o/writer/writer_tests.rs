@@ -8,15 +8,14 @@ use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
 
-use super::confirm::{self, Verdict};
+use super::confirm::{self};
 use super::deliver::{self, ChannelWriter, Step};
 use super::pieces::{self, Derived, PieceWork, UnitDeriver};
 use super::test_support::*;
 use super::*;
-use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, UnitKey, UnitKind};
+use crate::services::tui_o::store::InitSource;
 use crate::services::tui_o::store::ledger::{LedgerEntry, PieceOutcome};
-use crate::services::tui_o::store::{ChannelStore, InitSource, Initialized, OStore, StoreConfig};
 
 #[tokio::test(start_paused = true)]
 async fn a_piece_is_prepared_under_ownership_then_posted_once() {

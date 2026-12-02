@@ -411,4 +411,3 @@ async fn an_adopted_resume_holds_its_rows_until_an_operator_resolves() {
     assert_eq!(harness.port.posts(), ["b out"], "[R5:resume_resolved]");
     halt(stop, task).await;
 }
-

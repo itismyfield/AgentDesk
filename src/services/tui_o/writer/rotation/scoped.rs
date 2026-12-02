@@ -132,4 +132,3 @@ impl<B: BindingEvents> Sources<B> {
         Ok(())
     }
 }
-

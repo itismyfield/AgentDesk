@@ -158,4 +158,3 @@ fn test_point(point: TestPoint) {
         }
     });
 }
-

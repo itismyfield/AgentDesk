@@ -326,6 +326,5 @@ async fn late_adopt_binding_legacy_send_while_the_boundary_reads_custody_keeps_t
     handle.stop_and_join().await.unwrap();
 }
 
-
 #[path = "late_adopt_child_boundary_tests.rs"]
 mod child_boundaries;

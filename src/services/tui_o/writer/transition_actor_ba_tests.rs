@@ -300,7 +300,6 @@ async fn targeted(chain: &Chain, run: &Run, observer: &HostObservation) -> (Requ
     (request, digest)
 }
 
-
 fn regrowth_row(id: &str, body: &str) -> Vec<u8> {
     codex_line(
         serde_json::json!({"type":"response_item","timestamp":Utc::now().to_rfc3339(),"payload":{

@@ -397,4 +397,3 @@ impl ChannelStore {
         read_durable(self.codex_end_root()?, self.init.channel)
     }
 }
-

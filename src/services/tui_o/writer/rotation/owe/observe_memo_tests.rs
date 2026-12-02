@@ -1,15 +1,10 @@
 use super::*;
-use crate::services::tui_o::shadow::capture::{Fingerprint, file_identity};
+use crate::services::tui_o::shadow::capture::file_identity;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId, SourceRange};
 use crate::services::tui_o::store::spool::Cursor;
 use crate::services::tui_o::writer::actor::native_input::Snapshot;
-use crate::services::tui_o::writer::input_facts::native::terminal::Tail;
-use crate::services::tui_o::writer::input_facts::native::tests::terminal_tests::{
-    MARK, owned, stop, stored,
-};
 use crate::services::tui_o::writer::input_facts::native::tests::{Fixture, close, queue, user};
 use crate::services::tui_o::writer::input_notices::NoticeOrigin;
-use serde_json::json;
 use sha2::Digest;
 
 /// The seed authenticated over the transcript's first `through` bytes.

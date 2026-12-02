@@ -61,7 +61,6 @@ pub enum Progress {
 }
 
 impl Progress {
-
     /// Whether the last pass read its whole range; found ids stand either way.
     pub(crate) fn covered(&self) -> bool {
         matches!(

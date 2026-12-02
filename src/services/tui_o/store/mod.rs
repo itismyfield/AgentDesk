@@ -553,13 +553,6 @@ impl ChannelStore {
     }
 }
 
-#[cfg(test)]
-#[cfg(windows)]
-mod windows_tests {
-    use super::*;
-
-}
-
 #[cfg(all(any(test, feature = "test-support"), unix))]
 mod test_support;
 
@@ -655,7 +648,6 @@ mod tests {
         assert_eq!((era.switch_at, era.initial_channels), (init.at, vec![1]));
         assert_eq!(store.read_init(1).unwrap(), Some(init));
     }
-
 }
 
 #[cfg(any(test, feature = "test-support"))]

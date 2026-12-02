@@ -61,4 +61,3 @@ fn publish_nonce(context: &BindingContext) {
 fn output_line(kind: &str, payload: serde_json::Value) -> Vec<u8> {
     format!("{}\n", serde_json::json!({"type":kind,"payload":payload})).into_bytes()
 }
-

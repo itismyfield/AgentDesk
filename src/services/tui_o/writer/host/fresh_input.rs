@@ -146,4 +146,3 @@ pub(super) async fn wait_metadata(
         wait = (wait * 2).min(resume::FIRST_WAIT);
     }
 }
-

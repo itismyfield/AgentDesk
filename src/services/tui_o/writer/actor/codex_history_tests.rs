@@ -260,5 +260,4 @@ mod companions {
             unknown(fixture.input().unwrap());
         }
     }
-
 }

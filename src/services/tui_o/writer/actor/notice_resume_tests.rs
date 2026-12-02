@@ -73,4 +73,3 @@ fn register_current(c: &Case, frame: &str) -> Value {
         .unwrap();
     key
 }
-

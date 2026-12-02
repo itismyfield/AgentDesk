@@ -525,4 +525,3 @@ mod terminal {
 pub(crate) use terminal::{DbTarget, TerminalDisposition, TerminalIntent};
 #[cfg(any(test, feature = "test-support"))]
 pub use terminal::{DbTarget, TerminalDisposition, TerminalIntent};
-

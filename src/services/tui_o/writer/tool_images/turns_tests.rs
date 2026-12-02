@@ -8,13 +8,12 @@ use serde_json::{Value, json};
 
 use super::turns::{ImageTurns, TurnEdge};
 use super::{NativeTurn, image_native_key};
-use crate::services::tui_o::shadow::identity::{RecordFact, classify};
+use crate::services::tui_o::shadow::identity::RecordFact;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId, UnitKey, UnitKind};
 use crate::services::tui_o::store::ledger::tool_images::{
     ImageEntry, ImageObligation, ImageStep, OpenObligation, Waiting,
 };
 use crate::services::tui_o::store::ledger::{LedgerEntry, LedgerState};
-use crate::services::tui_o::store::spool::source_key;
 
 fn source() -> SourceId {
     SourceId {
@@ -212,4 +211,3 @@ fn late_image_call_turn_survives_closed_opener_gc_and_restart() {
 fn codex_event(kind: &str, turn_id: &str) -> Value {
     json!({"type": "event_msg", "payload": {"type": kind, "turn_id": turn_id}})
 }
-

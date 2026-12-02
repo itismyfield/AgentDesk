@@ -168,7 +168,6 @@ impl OwnershipGate {
         let state = self.locked();
         state.ownership.epoch().map(hand_off)
     }
-
 }
 
 static GATES: LazyLock<Mutex<HashMap<String, Arc<OwnershipGate>>>> = LazyLock::new(Mutex::default);

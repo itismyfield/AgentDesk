@@ -657,7 +657,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
     }
 }
 
-
 #[cfg(test)]
 thread_local! {
     static UNDELIVERED_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -669,8 +668,6 @@ pub(crate) fn undelivered_reads_for_test() -> usize {
     UNDELIVERED_READS.with(std::cell::Cell::get)
 }
 
-#[cfg(test)]
-pub(crate) use test_support::exercise_held_actor_for_tests;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use transition::scoped_support::{
     exercise_local_retry_retention_for_tests, exercise_scope_waiting_job_for_tests,
@@ -771,3 +768,6 @@ mod test_support {
     }
 }
 
+#[cfg(all(test, unix))]
+#[path = "p5a2_actor_tests.rs"]
+pub(crate) mod p5a2_tests;

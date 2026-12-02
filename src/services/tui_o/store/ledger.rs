@@ -872,7 +872,6 @@ fn replay(
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1018,6 +1017,4 @@ mod tests {
         let len = std::fs::metadata(&path).unwrap().len();
         (path, len)
     }
-
 }
-

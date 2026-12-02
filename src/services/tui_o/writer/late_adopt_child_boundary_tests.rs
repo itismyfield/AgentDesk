@@ -299,4 +299,3 @@ async fn drove_until(mut done: impl FnMut() -> bool) -> bool {
     }
     done()
 }
-

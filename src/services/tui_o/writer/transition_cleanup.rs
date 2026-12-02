@@ -591,4 +591,3 @@ fn at_end(cursor: &Cursor, present: &Present) -> Result<(), Verdict> {
     };
     Err(Verdict::Refused(refusal))
 }
-

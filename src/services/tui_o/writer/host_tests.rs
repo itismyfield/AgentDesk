@@ -235,7 +235,6 @@ mod rotation_unsettled;
 #[path = "host_first_init_tests.rs"]
 mod first_init;
 
-
 #[cfg(unix)]
 #[path = "host_renumber_tests.rs"]
 mod renumber;
@@ -247,7 +246,6 @@ mod readers_host;
 #[cfg(unix)]
 #[path = "s2a_actor_tests.rs"]
 mod s2a;
-
 
 #[tokio::test(start_paused = true)]
 async fn an_unregistered_member_starts_no_writer_and_rebinding_resumes_its_store() {

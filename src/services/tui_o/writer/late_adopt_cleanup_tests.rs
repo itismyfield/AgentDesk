@@ -106,7 +106,6 @@ impl Fixture {
         polls(3).await;
         assert_eq!(self.harness.port.posts(), ["cleanup unique new payload"]);
     }
-
 }
 
 #[tokio::test(start_paused = true)]

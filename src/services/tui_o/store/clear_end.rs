@@ -125,7 +125,6 @@ pub fn append(runtime_root: &Path, record: ClearEnd) -> Result<Appended, String>
     Ok(appended)
 }
 
-
 impl ChannelStore {
     /// The clear ends of this channel, read beside the store under the same runtime root.
     pub(crate) fn clear_ends(&self) -> Result<Vec<ClearEnd>, String> {

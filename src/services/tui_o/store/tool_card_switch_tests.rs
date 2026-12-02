@@ -1,9 +1,5 @@
-use std::io::ErrorKind;
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use super::*;
-use crate::services::tui_o::shadow::tap::{ToolCardsConfig, TuiOConfig};
-use crate::services::tui_o::store::fault::{self, Step};
+use crate::services::tui_o::shadow::tap::ToolCardsConfig;
 
 fn reader(root: &Path) -> Arc<dyn Fn() -> bool + Send + Sync> {
     ToolCardSwitch::for_root(root, 123, Arc::new(|| true))

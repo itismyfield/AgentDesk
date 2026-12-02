@@ -466,5 +466,3 @@ fn code_mode_exec_failed(value: &serde_json::Value) -> Option<bool> {
         && output.lines().next()? == "Script failed")
         .then_some(true)
 }
-
-

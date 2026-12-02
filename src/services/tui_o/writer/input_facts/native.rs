@@ -203,8 +203,6 @@ mod projection {
     use std::io;
 
     mod notice_absorption;
-    #[cfg(test)]
-    use std::io::Write;
 
     #[derive(Clone)]
     enum Event {

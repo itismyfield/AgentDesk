@@ -1,8 +1,7 @@
 use super::*;
 use crate::services::tui_o::shadow::{CaptureOutcome, CaptureSource, UnitKind};
-use crate::services::tui_o::writer::pieces::{TOOL_CALL_CARD, ToolCardInputs};
+use crate::services::tui_o::writer::pieces::ToolCardInputs;
 use crate::services::tui_o::writer::rotation::Owe;
-use std::sync::atomic::AtomicBool;
 
 fn tool(id: &str) -> String {
     let value = serde_json::json!({"type":"response_item", "payload": {

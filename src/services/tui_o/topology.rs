@@ -47,9 +47,3 @@ pub fn gateway_only_channels(
         });
     Some(owned.count())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-}

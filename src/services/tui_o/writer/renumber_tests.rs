@@ -5,7 +5,6 @@ use std::io::{Seek, SeekFrom};
 
 use super::*;
 use crate::services::tui_o::shadow::capture::{renumber, same_file};
-use crate::services::tui_o::store::spool::source_key;
 
 const REBOOT: u64 = 1 << 40;
 const SECOND_REBOOT: u64 = 1 << 41;

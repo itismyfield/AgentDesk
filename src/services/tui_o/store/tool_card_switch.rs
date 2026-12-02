@@ -94,7 +94,6 @@ pub fn effective(global: bool, value: &Value) -> bool {
 pub struct ToolCardSwitch;
 
 impl ToolCardSwitch {
-
     /// Only constructing a reader performs file I/O; each decision reads live config and watch.
     pub(crate) fn for_channel(channel: u64) -> Arc<dyn Fn() -> bool + Send + Sync> {
         let Some(root) = crate::config::runtime_root() else {
@@ -154,4 +153,3 @@ pub fn set(root: &Path, channel: u64, enabled: bool, by: u64) -> Result<Publishe
 #[cfg(test)]
 #[path = "tool_card_switch_tests.rs"]
 mod tests;
-

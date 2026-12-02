@@ -10,7 +10,6 @@ pub(super) fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<u
 }
 
 impl LedgerState {
-
     pub(crate) fn reply_to(&self, serial: u64) -> Option<u64> {
         self.reply_tos.get(&serial).copied()
     }

@@ -55,4 +55,3 @@ fn native_records(provider: ShadowProvider) -> (Vec<Vec<u8>>, &'static str) {
         ShadowProvider::Antigravity => unreachable!("pane fixture"),
     }
 }
-

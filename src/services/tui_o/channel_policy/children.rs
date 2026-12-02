@@ -347,7 +347,6 @@ pub(super) fn seeded_from_store(
 }
 
 impl BootChannels {
-
     pub(crate) fn init_scope_view(
         &self,
     ) -> Arc<crate::services::session_host::surface_policy::InitScope> {

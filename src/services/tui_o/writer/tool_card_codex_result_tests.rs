@@ -1,6 +1,6 @@
 use super::super::pieces::UnitDeriver;
 use super::*;
-use crate::services::tui_o::shadow::{CapturedRecord, UnitKind};
+use crate::services::tui_o::shadow::CapturedRecord;
 use serde_json::json;
 
 fn record(value: Value) -> CapturedRecord {

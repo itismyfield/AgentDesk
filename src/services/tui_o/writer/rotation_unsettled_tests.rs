@@ -60,4 +60,3 @@ async fn a_cleared_source_stays_unsettled_until_retired_and_its_tail_posts_once(
     assert_eq!(harness.port.posts(), ["first", "old tail", "new first"]);
     halt(stop, task).await;
 }
-

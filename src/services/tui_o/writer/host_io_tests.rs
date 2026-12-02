@@ -256,4 +256,3 @@ impl HostIo for TestHost {
         self.relaying.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
-

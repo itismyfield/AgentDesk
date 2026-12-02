@@ -5,7 +5,7 @@ use crate::services::tui_o::shadow::capture::SourceCapture;
 #[cfg(test)]
 use crate::services::tui_o::shadow::{CaptureOutcome, CaptureSource};
 #[cfg(test)]
-use crate::services::tui_o::store::codex_provenance::{CODEX_PROVENANCE_FILE, SIDECAR_IO, Sidecar};
+use crate::services::tui_o::store::codex_provenance::{CODEX_PROVENANCE_FILE, Sidecar};
 #[cfg(test)]
 use crate::services::tui_o::store::tests::{enabled, initialized};
 #[cfg(test)]

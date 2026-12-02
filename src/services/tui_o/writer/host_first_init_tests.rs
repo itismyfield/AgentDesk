@@ -221,4 +221,3 @@ impl Drop for SettledResume {
         crate::services::tui_prompt_dedupe::reset_state_for_tests();
     }
 }
-

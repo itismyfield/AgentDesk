@@ -286,4 +286,3 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         Ok(planned.ready)
     }
 }
-

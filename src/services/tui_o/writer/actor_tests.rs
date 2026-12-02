@@ -6,20 +6,18 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 #[path = "tool_card_actor_tests.rs"]
 mod tool_cards;
-use super::super::actor::{POLL_INTERVAL, spawn_if_enabled};
+use super::super::actor::POLL_INTERVAL;
 use super::super::binding::{
     BindingCause, BindingEvent, BindingEvents, BindingRecord, BindingTarget,
 };
-use super::super::round_trip::{RoundTrip, cases, round_trip};
 use super::*;
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_o::shadow::capture::SourceCapture;
 use crate::services::tui_o::shadow::{CaptureOutcome, CaptureSource, MAX_READ_BYTES, SourceId};
 use crate::services::tui_o::writer::test_support::{
-    Actor, FakeBindings, append, bound, event, halt, polls, row, spawn, spawn_as, spawn_with,
-    startup_log, switched_over, switched_over_on, writer_over,
+    Actor, FakeBindings, append, bound, halt, polls, row, spawn, spawn_as, spawn_with, startup_log,
+    switched_over, switched_over_on,
 };
-use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 

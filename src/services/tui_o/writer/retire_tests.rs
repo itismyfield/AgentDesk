@@ -418,4 +418,3 @@ async fn reader_cleanup_25h(restart: bool) {
     assert!(writer.store().cursor(&old).unwrap().retired);
     assert_eq!(harness.port.posts(), ["latest continues"]);
 }
-

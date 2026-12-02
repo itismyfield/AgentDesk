@@ -217,4 +217,3 @@ fn attribute(
     match_observations(scope, &snapshot, [seen], &mut into);
     into
 }
-

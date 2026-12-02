@@ -90,7 +90,6 @@ pub(crate) use prepared::Prepared;
 pub use prepared::Prepared;
 
 impl Prepared {
-
     pub(crate) fn floor(&self) -> &NativeFloor {
         &self.floor
     }
@@ -112,7 +111,6 @@ pub(crate) use closed::Closed;
 pub use closed::Closed;
 
 impl Closed {
-
     pub(crate) fn span(&self) -> &CodexEpisodeSpan {
         self.durable.span()
     }
@@ -391,7 +389,6 @@ impl Receiver {
         let _ = request.reply.send(reply);
     }
 }
-
 
 impl crate::services::tui_o::writer::host::Readiness {
     /// Actor waits precede source/Live re-entry; the callback only consumes owned evidence.

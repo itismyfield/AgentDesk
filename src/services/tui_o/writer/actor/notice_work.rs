@@ -645,5 +645,4 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
     pub fn notice_debt_extra_for_test(&mut self) -> usize {
         self.notice_debt_extra()
     }
-
 }

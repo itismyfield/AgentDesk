@@ -130,7 +130,6 @@ pub struct Attribution {
 }
 
 impl Attribution {
-
     /// Nothing seen could be this piece.
     pub(crate) fn is_clear(&self) -> bool {
         self.found.is_empty()

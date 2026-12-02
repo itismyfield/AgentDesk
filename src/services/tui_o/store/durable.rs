@@ -325,9 +325,3 @@ pub mod fault {
         watched.for_each(|(.., withdrawn)| *withdrawn += 1);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-}

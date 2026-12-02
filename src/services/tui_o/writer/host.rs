@@ -936,9 +936,3 @@ async fn publish(
 #[cfg(any(test, feature = "test-support"))]
 #[path = "host_io_tests.rs"]
 pub mod test_io;
-
-#[cfg(test)]
-mod claim_tests {
-    use super::*;
-
-}

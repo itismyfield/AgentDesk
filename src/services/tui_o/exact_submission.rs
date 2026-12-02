@@ -107,12 +107,6 @@ pub fn dispatch<T>(run: impl FnOnce() -> Result<T, String>) -> Result<T, String>
     result
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-}
-
 #[cfg(any(test, feature = "test-support"))]
 pub use commit_barrier::{COMMIT_BARRIER, CommitBarrier, before_commit};
 #[cfg(any(test, feature = "test-support"))]

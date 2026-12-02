@@ -396,4 +396,3 @@ pub fn outcomes(reply: &Reply) -> BTreeMap<String, Outcome> {
     let outcome = |hop: &transition_port::Hop| (hop.judged.key.clone(), hop.outcome.clone());
     reply.hops.iter().map(outcome).collect()
 }
-

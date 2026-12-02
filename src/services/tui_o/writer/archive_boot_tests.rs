@@ -1,7 +1,6 @@
 use super::*;
 use crate::services::tui_o::writer::{ReaderConfig, rotation::Sources};
 
-
 fn codex_body(id: &str, text: &str) -> Vec<u8> {
     let value = serde_json::json!({"type":"response_item", "payload":{
         "type":"message", "role":"assistant", "id":id, "phase":"final_answer",

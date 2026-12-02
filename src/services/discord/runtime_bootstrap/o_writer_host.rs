@@ -786,7 +786,6 @@ mod fence_tests {
     }
 }
 
-
 #[cfg(test)]
 mod repost_tests {
     use super::*;

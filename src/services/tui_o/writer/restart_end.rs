@@ -161,7 +161,6 @@ thread_local! {
     static AFTER_HASH: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
-
 /// Called on a worker before folding native records; the current resume nonce may be newer.
 pub fn validated(
     ends: Vec<RestartEnd>,
@@ -463,90 +462,4 @@ pub(super) fn finish(
             owed.owe(&ended.source, &ended.record, derived);
         }
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::super::binding::{BindingCause, BindingEvidence};
-    use super::*;
-    use crate::services::tui_o::shadow::UnitKind;
-    use crate::services::tui_o::shadow::binding_reader::source_id_for;
-    use crate::services::tui_o::store::spool::Cursor;
-    use serde_json::json;
-
-    pub(super) fn record(start: u64, value: serde_json::Value) -> CapturedRecord {
-        let line = serde_json::to_vec(&value).unwrap();
-        CapturedRecord {
-            start,
-            end: start + line.len() as u64 + 1,
-            line,
-        }
-    }
-
-    pub(super) fn prompt(start: u64, id: &str) -> CapturedRecord {
-        record(
-            start,
-            json!({"type":"user","uuid":id,"message":{"role":"user","content":"work"}}),
-        )
-    }
-
-    pub(super) fn tool(start: u64) -> CapturedRecord {
-        record(
-            start,
-            json!({"type":"assistant","uuid":"tool-row","apiBlockIndex":0,
-            "message":{"id":"shared-tool","role":"assistant","content":[
-                {"type":"tool_use","id":"call-shared","name":"Read","input":{"file_path":"fixture"}}
-            ]}}),
-        )
-    }
-
-    pub(super) fn append_record(bytes: &mut Vec<u8>, record: &CapturedRecord) {
-        bytes.extend_from_slice(&record.line);
-        bytes.push(b'\n');
-    }
-
-    pub(super) fn end(
-        binding: &SourceBinding,
-        opener: &CapturedRecord,
-        last: &CapturedRecord,
-        bytes: &[u8],
-    ) -> RestartEnd {
-        RestartEnd {
-            end_id: "physical-old-end".into(),
-            channel: binding.channel_id,
-            provider: binding.provider,
-            tmux_session: "fixture-pane".into(),
-            execution_nonce: "a".repeat(32),
-            binding_seq: 1,
-            source: binding.source.clone(),
-            cutoff: last.end,
-            prefix_hash: hex::encode(Sha256::digest(&bytes[..last.end as usize])),
-            open_after: opener.end,
-            native_turn_id: Some("old-open".into()),
-        }
-    }
-
-    pub(super) fn history(end: &RestartEnd) -> Vec<BindingEvent> {
-        let now = chrono::Utc::now();
-        vec![BindingEvent {
-            seq: end.binding_seq,
-            channel_id: end.channel,
-            provider: end.provider,
-            tmux_session: end.tmux_session.clone(),
-            execution_nonce: end.execution_nonce.clone(),
-            record: BindingRecord::Bound {
-                old: None,
-                new: BindingTarget::Source(end.source.clone()),
-                cause: BindingCause::Startup,
-                parent_hint: None,
-                evidence: BindingEvidence {
-                    hook_event: "SessionStart".into(),
-                    received_at: now,
-                    reclaims: false,
-                },
-            },
-            committed_at: now,
-        }]
-    }
-
 }

@@ -371,4 +371,3 @@ pub fn local(
     }
     Some(state)
 }
-

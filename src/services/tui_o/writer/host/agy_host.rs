@@ -226,4 +226,3 @@ fn numeric_children(dir: &Path) -> io::Result<Vec<u64>> {
     children.sort_unstable();
     Ok(children)
 }
-
