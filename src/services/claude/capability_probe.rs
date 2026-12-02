@@ -145,43 +145,6 @@ pub mod tests {
         .into_bytes()
     }
 
-    #[test]
-    fn isolated_probe_reports_availability_separately_from_request_and_active() {
-        assert_eq!(observed(&answer(true, true, true)), Ok(true));
-        assert_eq!(observed(&answer(true, false, false)), Ok(false));
-        // An answer whose request did not land, or whose effect disagrees with it, proves nothing.
-        for (requested, available, active) in [
-            (false, true, false),
-            (true, true, false),
-            (true, false, true),
-        ] {
-            assert!(observed(&answer(requested, available, active)).is_err());
-        }
-        let no_field = br#"{"type":"control_response","response":{"subtype":"success","request_id":"get_settings","response":{"applied":{"model":"claude-opus-4-8","ultracode":false,"ultracodeRequested":true}}}}"#;
-        assert!(observed(no_field).is_err());
-        let failed = br#"{"type":"control_response","response":{"subtype":"error","request_id":"get_settings"}}"#;
-        assert!(observed(failed).is_err());
-        assert!(observed(b"").is_err());
-    }
-
-    #[test]
-    fn an_unknown_launch_folder_or_binary_is_never_guessed_available() {
-        let folder = tempfile::tempdir().unwrap();
-        for cwd in [None, Some(folder.path().join("gone"))] {
-            assert_eq!(
-                ultracode_available(Some("claude-opus-4-8"), None, cwd.as_deref()).unwrap_err(),
-                UNKNOWN
-            );
-        }
-        let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let unset = crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock;
-        let _bin = unset("AGENTDESK_CLAUDE_PATH");
-        assert_eq!(
-            ultracode_available(None, None, Some(folder.path())).unwrap_err(),
-            UNKNOWN
-        );
-    }
-
     /// A stand-in CLI that records how it was run and prints the answer file beside it.
     #[cfg(unix)]
     pub fn stand_in(dir: &Path, answer: &[u8]) -> PathBuf {

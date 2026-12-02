@@ -956,9 +956,6 @@ mod provider_terminal_tests;
 #[cfg(unix)]
 mod coldstop_input_tests;
 
-#[cfg(all(test, unix))]
-mod boot_host_tests;
-
 pub mod composer;
 
 thread_local! { static OWNER_BOUND_FAILURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }

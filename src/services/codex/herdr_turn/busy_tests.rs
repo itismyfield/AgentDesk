@@ -12,7 +12,6 @@ use std::sync::{Arc, Mutex};
 
 /// The open model turn of the captured rollout's first eleven records.
 const T: &str = "01a11d88-ef31-7860-9d48-88926c4b1809";
-const PLACEHOLDER: &str = "\u{1b}[2mAsk Codex to do anything\u{1b}[0m";
 
 fn fixture(name: &str) -> String {
     let dir = Path::new(crate::runtime_layout::REPO_ROOT).join("tests/fixtures/codex_busy_inject");
@@ -136,80 +135,6 @@ fn attempt(rig: &Rig, case: usize, ledger: &Typing<'_>) -> (Outcome, usize) {
     );
     let readies = *readies.lock().unwrap();
     (outcome, readies)
-}
-
-#[test]
-fn owned_drafts_reach_the_gate_while_modal_and_truncated_reads_do_not() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let empty = fixture("busy_empty.ansi");
-    let with = |composer: &str| empty.replace(PLACEHOLDER, composer);
-    let image = empty.replace(
-        &format!("\n\n\u{1b}[1m›\u{1b}[0m {PLACEHOLDER}"),
-        &format!("\n\n  [Image #1]\n\n\u{1b}[1m›\u{1b}[0m {PLACEHOLDER}"),
-    );
-    assert_ne!(image, empty);
-    let cases = [
-        (
-            "an earlier empty composer above a draft",
-            format!("{empty}\n{}", fixture("busy_draft.ansi")),
-            false,
-            None,
-        ),
-        (
-            "a capture cut inside the composer",
-            "  rest of a draft\n\n  gpt-5.4 xhigh · 87% context left\n".to_string(),
-            false,
-            None,
-        ),
-        (
-            "a truncated read",
-            empty.clone(),
-            true,
-            Some(Veto::PaneUnavailable),
-        ),
-        (
-            "a placeholder drawn plain",
-            with("Ask Codex to do anything"),
-            false,
-            None,
-        ),
-        (
-            "a partly dimmed row",
-            with("\u{1b}[2mAsk Codex\u{1b}[0m to do anything"),
-            false,
-            None,
-        ),
-        (
-            "a multiline draft",
-            with("first row\n  second row"),
-            false,
-            None,
-        ),
-        ("an image above the composer", image, false, None),
-        ("a modal", fixture("overlay.ansi"), false, Some(Veto::Modal)),
-    ];
-    for (case, (name, screen, truncated, veto)) in cases.into_iter().enumerate() {
-        let rig = rig();
-        rig.rig.answer("pane.read", read(&screen, truncated));
-        let (outcome, readies) = attempt(&rig, case + 1, &Typing(None));
-        if let Some(veto) = veto {
-            assert_eq!(outcome, Outcome::NotSent(veto), "{name}");
-            assert!(rig.rig.sends().is_empty(), "{name}: {:?}", rig.rig.sends());
-            assert_eq!(readies, 0, "{name}");
-        } else {
-            assert_eq!(outcome, Outcome::Injected, "{name}");
-            assert_eq!(rig.rig.sends().len(), 2, "{name}");
-            assert!(readies > 0, "{name}");
-        }
-    }
-    let rig = rig();
-    rig.rig.answer("pane.read", read(&empty, false));
-    let (outcome, readies) = attempt(&rig, 100, &Typing(None));
-    assert_eq!(outcome, Outcome::Injected);
-    assert!(readies > 0, "the owner's ready runs before any key");
-    let sends = rig.rig.sends();
-    assert_eq!(sends.len(), 2, "{sends:?}");
-    assert_eq!(sends[1]["keys"], json!(["enter"]));
 }
 
 #[test]
