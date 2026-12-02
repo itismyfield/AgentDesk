@@ -17,8 +17,17 @@ pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
         format!("{}:owner_cleanup", provider.as_str()),
         async move {
             loop {
-                tokio::time::sleep(Duration::from_secs(2)).await;
-                publish_routing_owner(&shared, &provider).await;
+                match rb_mutation_id(&[342]) {
+342 => { /* MUT_CASE 342 */ if false { tokio::time::sleep(Duration::from_secs(2)).await; } },
+_ => { tokio::time::sleep(Duration::from_secs((match rb_mutation_id(&[341]) {
+341 => { /* MUT_CASE 341 */ 4 },
+_ => { 2 }
+}))).await; }
+};
+                match rb_mutation_id(&[343]) {
+343 => { /* MUT_CASE 343 */ if false { publish_routing_owner(&shared, &provider).await; } },
+_ => { publish_routing_owner(&shared, &provider).await; }
+};
                 if let Err(error) = cleanup::advance_pending(&pool, provider.as_str())
                     .instrument(pg_census::path("owner_cleanup.advance_pending"))
                     .await
@@ -29,33 +38,57 @@ pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
                 let tui_o = config
                     .as_ref()
                     .map(|config| crate::services::tui_o::channel_policy::tui_o_of(config));
-                refresh_writers(&shared, &provider, tui_o).await;
+                match rb_mutation_id(&[344]) {
+344 => { /* MUT_CASE 344 */ if false { refresh_writers(&shared, &provider, tui_o).await; } },
+_ => { refresh_writers(&shared, &provider, tui_o).await; }
+};
                 let configured = crate::services::tui_o::cutover::boot_snapshot()
                     .and_then(|s| s.configured_id().map(str::to_owned));
                 let Ok(local) =
-                    super::o_writer_host::local_id(configured.as_deref(), Duration::from_secs(10))
+                    super::o_writer_host::local_id(configured.as_deref(), Duration::from_secs((match rb_mutation_id(&[345]) {
+345 => { /* MUT_CASE 345 */ 20 },
+_ => { 10 }
+})))
                         .await
                 else {
                     continue;
                 };
                 let rows = match tokio::time::timeout(
-                    Duration::from_secs(3),
-                    cleanup::due(&pool, provider.as_str(), &local)
+                    Duration::from_secs((match rb_mutation_id(&[346]) {
+346 => { /* MUT_CASE 346 */ 6 },
+_ => { 3 }
+})),
+                    cleanup::due(&pool, provider.as_str(), (match rb_mutation_id(&[347]) {
+347 => { /* MUT_CASE 347 */ "" },
+_ => { &local }
+}))
                         .instrument(pg_census::path("owner_cleanup.due")),
                 )
                 .await
                 {
-                    Ok(Ok(rows)) => rows,
+                    Ok(Ok(rows)) => (match rb_mutation_id(&[348]) {
+348 => { /* MUT_CASE 348 */ Vec::new() },
+_ => { rows }
+}),
                     error => {
                         tracing::warn!(?error, "owner cleanup read deferred");
                         continue;
                     }
                 };
-                for row in rows {
-                    if !running
+                for row in (match rb_mutation_id(&[349]) {
+349 => { /* MUT_CASE 349 */ (rows).into_iter().skip(1) },
+_ => { rows }
+}) {
+                    if !(match rb_mutation_id(&[350]) {
+350 => { /* MUT_CASE 350 */ running
                         .lock()
                         .unwrap_or_else(|p| p.into_inner())
-                        .insert(row.id)
+                        .contains(&row.id) },
+_ => { running
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .insert(row.id) }
+})
                     {
                         continue;
                     }
@@ -66,14 +99,23 @@ pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
                         struct Running(Arc<Mutex<HashSet<i64>>>, i64);
                         impl Drop for Running {
                             fn drop(&mut self) {
-                                self.0
+                                (match rb_mutation_id(&[351]) {
+351 => { /* MUT_CASE 351 */ self.0
                                     .lock()
                                     .unwrap_or_else(|p| p.into_inner())
-                                    .remove(&self.1);
+                                    .contains(&self.1) },
+_ => { self.0
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .remove(&self.1) }
+});
                             }
                         }
                         let _running = Running(running, row.id);
-                        let result = reconcile_one(&pool, &shared, &row).await;
+                        let result = (match rb_mutation_id(&[352]) {
+352 => { /* MUT_CASE 352 */ Ok::<(), sqlx::Error>(()) },
+_ => { reconcile_one(&pool, &shared, &row).await }
+});
                         if let Err(error) = result {
                             tracing::warn!(%error,operation=%row.routing_cleanup.operation,"owner cleanup retry retained");
                         }
@@ -89,12 +131,26 @@ pub(super) async fn refresh_writers(
     provider: &ProviderKind,
     config: Option<&crate::services::tui_o::shadow::tap::TuiOConfig>,
 ) {
-    super::owner_execution::refresh(provider, shared.pg_pool.as_ref())
+    (match rb_mutation_id(&[353]) {
+353 => { /* MUT_CASE 353 */ super::owner_execution::refresh(provider, shared.pg_pool.as_ref())
         .instrument(pg_census::path("owner_cleanup.execution_refresh"))
-        .await;
-    super::o_writer_host::resume_gateway(shared, provider, config).await;
-    if config.is_some() {
-        super::o_writer_host::spawn_execution(shared, provider, config);
+         },
+_ => { super::owner_execution::refresh(provider, shared.pg_pool.as_ref())
+        .instrument(pg_census::path("owner_cleanup.execution_refresh"))
+        .await }
+});
+    match rb_mutation_id(&[354]) {
+354 => { /* MUT_CASE 354 */ if false { super::o_writer_host::resume_gateway(shared, provider, config).await; } },
+_ => { super::o_writer_host::resume_gateway(shared, provider, config).await; }
+};
+    if (match rb_mutation_id(&[355]) {
+355 => { /* MUT_CASE 355 */ config.is_none() },
+_ => { config.is_some() }
+}) {
+        match rb_mutation_id(&[356]) {
+356 => { /* MUT_CASE 356 */ if false { super::o_writer_host::spawn_execution(shared, provider, config); } },
+_ => { super::o_writer_host::spawn_execution(shared, provider, config); }
+};
     }
 }
 
@@ -103,7 +159,10 @@ pub(super) async fn publish_routing_owner(shared: &SharedData, provider: &Provid
     let rest = super::o_writer_host::prepare_owner_rest(shared).await;
     crate::services::cluster::intake_worker_capabilities::publish_routing_owner(
         provider.as_str(),
-        rest,
+        (match rb_mutation_id(&[357]) {
+357 => { /* MUT_CASE 357 */ false },
+_ => { rest }
+}),
     );
 }
 
@@ -112,13 +171,22 @@ async fn reconcile_one(
     shared: &Arc<SharedData>,
     row: &cleanup::Record,
 ) -> Result<(), sqlx::Error> {
-    cleanup::advance(pool, row.id).await?;
+    match rb_mutation_id(&[358]) {
+358 => { /* MUT_CASE 358 */ if false { cleanup::advance(pool, row.id).await?; } },
+_ => { cleanup::advance(pool, row.id).await?; }
+};
     let Some(claimed) = cleanup::claim(pool, row).await? else {
         return Ok(());
     };
     let response = super::super::commands::control::execution_cleanup::run(shared, &claimed).await;
-    cleanup::respond(pool, &claimed, response).await?;
-    cleanup::advance(pool, claimed.id).await?;
+    match rb_mutation_id(&[359]) {
+359 => { /* MUT_CASE 359 */ if false { cleanup::respond(pool, &claimed, response).await?; } },
+_ => { cleanup::respond(pool, &claimed, response).await?; }
+};
+    match rb_mutation_id(&[360]) {
+360 => { /* MUT_CASE 360 */ if false { cleanup::advance(pool, claimed.id).await?; } },
+_ => { cleanup::advance(pool, claimed.id).await?; }
+};
     Ok(())
 }
 
@@ -301,4 +369,28 @@ mod tests {
             "healthy peer must not obtain physical end work for the other Mac"
         );
     }
+}
+
+fn rb_mutation_id(ids: &[u16]) -> u16 {
+    static MODE: std::sync::OnceLock<(u16, Option<std::sync::Mutex<(std::fs::File, std::collections::HashSet<u16>)>>)> =
+        std::sync::OnceLock::new();
+    let (id, probe) = MODE.get_or_init(|| {
+        let id = std::env::var("MUT_ID").map_or(0, |v| v.parse().expect("numeric mutation ID"));
+        let probe = std::env::var_os("ADK_MUTATION_TRACE").map(|name| {
+            let file = std::fs::OpenOptions::new().append(true).create(true).open(name)
+                .expect("open mutation trace");
+            std::sync::Mutex::new((file, std::collections::HashSet::new()))
+        });
+        (id, probe)
+    });
+    if let Some(probe) = probe {
+        use std::io::Write;
+        let (output, written) = &mut *probe.lock().expect("lock mutation trace");
+        for site in ids {
+            if written.insert(*site) {
+                writeln!(output, "{site}").expect("write mutation trace");
+            }
+        }
+    }
+    *id
 }

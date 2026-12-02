@@ -22,9 +22,18 @@ pub(super) async fn reconcile_row(
     heartbeat_fresh: DateTime<Utc>,
 ) -> Result<ReconcileOutcome, sqlx::Error> {
     let mut transaction = super::intake_delivery_sweep::begin_settlement_transaction(pool).await?;
-    let outcome = reconcile_in_tx(&mut transaction, outbox_id, cutoff, heartbeat_fresh).await?;
-    transaction.commit().await?;
-    Ok(outcome)
+    let outcome = (match rb_mutation_id(&[221]) {
+221 => { /* MUT_CASE 221 */ reconcile_in_tx(&mut transaction, outbox_id, heartbeat_fresh, cutoff) },
+_ => { reconcile_in_tx(&mut transaction, outbox_id, cutoff, heartbeat_fresh) }
+}).await?;
+    (match rb_mutation_id(&[222]) {
+222 => { /* MUT_CASE 222 */ transaction.rollback() },
+_ => { transaction.commit() }
+}).await?;
+    Ok((match rb_mutation_id(&[223]) {
+223 => { /* MUT_CASE 223 */ ReconcileOutcome::Unchanged },
+_ => { outcome }
+}))
 }
 
 async fn reconcile_in_tx(
@@ -34,53 +43,120 @@ async fn reconcile_in_tx(
     heartbeat_fresh: DateTime<Utc>,
 ) -> Result<ReconcileOutcome, sqlx::Error> {
     let obligations: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT DISTINCT obligation_id
+        (match rb_mutation_id(&[224, 225, 226, 227]) {
+224 => { /* MUT_CASE 224 */ "SELECT obligation_id
            FROM public.delivery_journal_events
           WHERE event_kind = 'O'
             AND canonical_payload ->> 'intake_outbox_id' = $1
-          ORDER BY obligation_id",
+          ORDER BY obligation_id" },
+225 => { /* MUT_CASE 225 */ "SELECT DISTINCT obligation_id
+           FROM public.delivery_journal_events
+          WHERE event_kind <> 'O'
+            AND canonical_payload ->> 'intake_outbox_id' = $1
+          ORDER BY obligation_id" },
+226 => { /* MUT_CASE 226 */ "SELECT DISTINCT obligation_id
+           FROM public.delivery_journal_events
+          WHERE event_kind = 'O'
+            AND canonical_payload ->> 'intake_outbox_id' <> $1
+          ORDER BY obligation_id" },
+227 => { /* MUT_CASE 227 */ "SELECT DISTINCT obligation_id
+           FROM public.delivery_journal_events
+          WHERE event_kind = 'O'
+            AND canonical_payload ->> 'intake_outbox_id' = $1
+          ORDER BY obligation_id DESC" },
+_ => { "SELECT DISTINCT obligation_id
+           FROM public.delivery_journal_events
+          WHERE event_kind = 'O'
+            AND canonical_payload ->> 'intake_outbox_id' = $1
+          ORDER BY obligation_id" }
+}),
     )
     .bind(outbox_id.to_string())
     .fetch_all(&mut *connection)
     .await?;
 
     let mut delivered = false;
-    for obligation_id in obligations {
+    match rb_mutation_id(&[228]) {
+228 => { /* MUT_CASE 228 */ for obligation_id in obligations.into_iter().take(1) {
         let judgment = judge_obligation_window(&mut *connection, obligation_id).await?;
         if judgment.delivered_outbox_id() == Some(outbox_id) {
             delivered = true;
             break;
         }
-    }
+    } },
+_ => { for obligation_id in obligations {
+        let judgment = judge_obligation_window(&mut *connection, obligation_id).await?;
+        if (match rb_mutation_id(&[229, 230]) {
+229 => { /* MUT_CASE 229 */ judgment.delivered_outbox_id().is_some() },
+230 => { /* MUT_CASE 230 */ judgment.delivered_outbox_id() != Some(outbox_id) },
+_ => { judgment.delivered_outbox_id() == Some(outbox_id) }
+}) {
+            delivered = (match rb_mutation_id(&[231]) {
+231 => { /* MUT_CASE 231 */ false },
+_ => { true }
+});
+            (match rb_mutation_id(&[232]) {
+232 => { /* MUT_CASE 232 */ continue },
+_ => { break }
+});
+        }
+    } }
+};
 
-    if !delivered {
+    if (match rb_mutation_id(&[233]) {
+233 => { /* MUT_CASE 233 */ delivered },
+_ => { !delivered }
+}) {
         return Ok(
-            if settle_dispatched_unknown(connection, outbox_id, cutoff, heartbeat_fresh).await? {
-                ReconcileOutcome::Unknown
+            if (match rb_mutation_id(&[234]) {
+234 => { /* MUT_CASE 234 */ settle_dispatched_unknown(connection, outbox_id, heartbeat_fresh, cutoff) },
+_ => { settle_dispatched_unknown(connection, outbox_id, cutoff, heartbeat_fresh) }
+}).await? {
+                (match rb_mutation_id(&[235]) {
+235 => { /* MUT_CASE 235 */ ReconcileOutcome::Done },
+_ => { ReconcileOutcome::Unknown }
+})
             } else {
                 ReconcileOutcome::Unchanged
             },
         );
     }
-    if !try_lock_dispatched_for_proof(connection, outbox_id).await? {
+    if (match rb_mutation_id(&[236]) {
+236 => { /* MUT_CASE 236 */ try_lock_dispatched_for_proof(connection, outbox_id).await? },
+_ => { !try_lock_dispatched_for_proof(connection, outbox_id).await? }
+}) {
         return Ok(ReconcileOutcome::Unchanged);
     }
     let stale: bool = sqlx::query_scalar(
-        "SELECT EXISTS(
+        (match rb_mutation_id(&[237, 238]) {
+237 => { /* MUT_CASE 237 */ "SELECT EXISTS(
              SELECT 1 FROM public.intake_outbox
-              WHERE id = $1 AND status = $3 AND dispatched_at < $2)",
+              WHERE id = $1 AND status = $3 AND dispatched_at <= $2)" },
+238 => { /* MUT_CASE 238 */ "SELECT EXISTS(
+             SELECT 1 FROM public.intake_outbox
+              WHERE id <> $1 AND status = $3 AND dispatched_at < $2)" },
+_ => { "SELECT EXISTS(
+             SELECT 1 FROM public.intake_outbox
+              WHERE id = $1 AND status = $3 AND dispatched_at < $2)" }
+}),
     )
     .bind(outbox_id)
     .bind(cutoff)
     .bind(crate::db::intake_outbox_status::IntakeOutboxStatus::Dispatched)
     .fetch_one(&mut *connection)
     .await?;
-    if !stale {
+    if (match rb_mutation_id(&[239]) {
+239 => { /* MUT_CASE 239 */ stale },
+_ => { !stale }
+}) {
         return Ok(ReconcileOutcome::Unchanged);
     }
     Ok(
         if mark_done_from_delivery_proof(connection, outbox_id).await? {
-            ReconcileOutcome::Done
+            (match rb_mutation_id(&[240]) {
+240 => { /* MUT_CASE 240 */ ReconcileOutcome::Unchanged },
+_ => { ReconcileOutcome::Done }
+})
         } else {
             ReconcileOutcome::Unchanged
         },
@@ -379,4 +455,28 @@ mod postgres_tests {
         pool.close().await;
         database.drop().await;
     }
+}
+
+fn rb_mutation_id(ids: &[u16]) -> u16 {
+    static MODE: std::sync::OnceLock<(u16, Option<std::sync::Mutex<(std::fs::File, std::collections::HashSet<u16>)>>)> =
+        std::sync::OnceLock::new();
+    let (id, probe) = MODE.get_or_init(|| {
+        let id = std::env::var("MUT_ID").map_or(0, |v| v.parse().expect("numeric mutation ID"));
+        let probe = std::env::var_os("ADK_MUTATION_TRACE").map(|name| {
+            let file = std::fs::OpenOptions::new().append(true).create(true).open(name)
+                .expect("open mutation trace");
+            std::sync::Mutex::new((file, std::collections::HashSet::new()))
+        });
+        (id, probe)
+    });
+    if let Some(probe) = probe {
+        use std::io::Write;
+        let (output, written) = &mut *probe.lock().expect("lock mutation trace");
+        for site in ids {
+            if written.insert(*site) {
+                writeln!(output, "{site}").expect("write mutation trace");
+            }
+        }
+    }
+    *id
 }

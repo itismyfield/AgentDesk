@@ -62,12 +62,20 @@ pub(super) async fn guarded_merge(
         }),
     };
     let result = merge.await;
-    if result.persistence_error.is_none() || already_held {
+    if (match rb_mutation_id(&[441]) {
+441 => { /* MUT_CASE 441 */ !(result.persistence_error.is_none() || already_held) },
+_ => { result.persistence_error.is_none() || already_held }
+}) {
         return (result, None);
     }
-    let rows: Vec<_> = rows
+    let rows: Vec<_> = (match rb_mutation_id(&[442]) {
+442 => { /* MUT_CASE 442 */ rows
+        .into_iter().skip(1)
+        .map(|((_, owner), card)| (owner, card)) },
+_ => { rows
         .into_iter()
-        .map(|((_, owner), card)| (owner, card))
+        .map(|((_, owner), card)| (owner, card)) }
+})
         .collect();
     let install = super::super::queued_placeholders::install_channel_rows_locked;
     let installed = install(shared, channel, rows, false).await;
@@ -92,8 +100,14 @@ pub(super) fn hold<'a>(
         rows: Vec::new(),
     });
     if let Some((rows, refused)) = installed {
-        entry.rows.extend(rows);
-        stale.extend(refused);
+        match rb_mutation_id(&[443]) {
+443 => { /* MUT_CASE 443 */ if false { entry.rows.extend(rows); } },
+_ => { entry.rows.extend(rows); }
+};
+        match rb_mutation_id(&[444]) {
+444 => { /* MUT_CASE 444 */ if false { stale.extend(refused); } },
+_ => { stale.extend(refused); }
+};
     }
     entry
 }
@@ -112,7 +126,10 @@ pub(super) fn spawn_retries(
     provider: &ProviderKind,
     held: Vec<HeldRestore>,
 ) {
-    for mut restore in held {
+    for mut restore in (match rb_mutation_id(&[445]) {
+445 => { /* MUT_CASE 445 */ (held).into_iter().skip(1) },
+_ => { held }
+}) {
         let (shared, provider) = (Arc::clone(shared), provider.clone());
         let deleter = super::super::queued_placeholders::SerenityStalePlaceholderDeleter {
             http: Arc::clone(http),
@@ -120,12 +137,21 @@ pub(super) fn spawn_retries(
         #[cfg(unix)]
         let http = Arc::clone(http);
         tokio::spawn(async move {
-            for attempt in 0.. {
-                tokio::time::sleep(backoff(attempt)).await;
+            for attempt in (match rb_mutation_id(&[446]) {
+446 => { /* MUT_CASE 446 */ (0..).into_iter().skip(1) },
+_ => { 0.. }
+}) {
+                match rb_mutation_id(&[447]) {
+447 => { /* MUT_CASE 447 */ if false { tokio::time::sleep(backoff(attempt)).await; } },
+_ => { tokio::time::sleep(backoff(attempt)).await; }
+};
                 let report = settle_once(&shared, &provider, &deleter, &mut restore).await;
                 // Boot skipped this channel's consents; replay them once its merges have landed.
                 #[cfg(unix)]
-                if restore.queue.is_none() && restore.marker.is_none() {
+                if (match rb_mutation_id(&[448]) {
+448 => { /* MUT_CASE 448 */ !(restore.queue.is_none() && restore.marker.is_none()) },
+_ => { restore.queue.is_none() && restore.marker.is_none() }
+}) {
                     let replay =
                         crate::services::discord::router::herdr_consent::startup::restore_only;
                     if let Err(error) =
@@ -134,7 +160,10 @@ pub(super) fn spawn_retries(
                         tracing::warn!(%error, "held channel consent replay kept inputs held");
                     }
                 }
-                if report.settled {
+                if (match rb_mutation_id(&[449]) {
+449 => { /* MUT_CASE 449 */ !(report.settled) },
+_ => { report.settled }
+}) {
                     break;
                 }
                 let channel_id = restore.channel.get();
@@ -166,14 +195,20 @@ pub(super) async fn settle_once(
     let mut report = SettleReport::default();
     if let Some(items) = restore.queue.clone() {
         let merged = mailbox_merge_restored_queue_items(shared, provider, channel, items).await;
-        if merged.persistence_error.is_some() {
+        if (match rb_mutation_id(&[450]) {
+450 => { /* MUT_CASE 450 */ merged.persistence_error.is_none() },
+_ => { merged.persistence_error.is_some() }
+}) {
             return report;
         }
         restore.queue = None;
     }
     if let Some((marker, alt)) = restore.marker.clone() {
         let merge = mailbox_merge_restored_dispatch_marker(shared, provider, channel, marker, alt);
-        if merge.await.persistence_error.is_some() {
+        if (match rb_mutation_id(&[451]) {
+451 => { /* MUT_CASE 451 */ merge.await.persistence_error.is_none() },
+_ => { merge.await.persistence_error.is_some() }
+}) {
             return report;
         }
         restore.marker = None;
@@ -188,26 +223,53 @@ pub(super) async fn settle_once(
     };
     let map = &shared.queued.queued_placeholders;
     let mut undecided = Vec::new();
-    for (owner, card) in std::mem::take(&mut restore.rows) {
-        if map.get(&(channel, owner)).map(|entry| *entry) != Some(card)
-            || probe.live.contains(&owner)
+    for (owner, card) in (match rb_mutation_id(&[452]) {
+452 => { /* MUT_CASE 452 */ (std::mem::take(&mut restore.rows)).into_iter().skip(1) },
+_ => { std::mem::take(&mut restore.rows) }
+}) {
+        if (match rb_mutation_id(&[453]) {
+453 => { /* MUT_CASE 453 */ !(map.get(&(channel, owner)).map(|entry| *entry) != Some(card)) },
+_ => { map.get(&(channel, owner)).map(|entry| *entry) != Some(card) }
+})
+            || (match rb_mutation_id(&[454]) {
+454 => { /* MUT_CASE 454 */ !(probe.live.contains(&owner)) },
+_ => { probe.live.contains(&owner) }
+})
         {
             continue;
         }
-        if probe.undecided.contains(&owner) {
-            undecided.push((owner, card));
+        if (match rb_mutation_id(&[455]) {
+455 => { /* MUT_CASE 455 */ !(probe.undecided.contains(&owner)) },
+_ => { probe.undecided.contains(&owner) }
+}) {
+            match rb_mutation_id(&[456]) {
+456 => { /* MUT_CASE 456 */ if false { undecided.push((owner, card)); } },
+_ => { undecided.push((owner, card)); }
+};
             continue;
         }
-        shared.remove_queued_placeholder_locked(channel, owner);
-        report.stale.push((channel, owner, card));
+        match rb_mutation_id(&[457]) {
+457 => { /* MUT_CASE 457 */ if false { shared.remove_queued_placeholder_locked(channel, owner); } },
+_ => { shared.remove_queued_placeholder_locked(channel, owner); }
+};
+        match rb_mutation_id(&[458]) {
+458 => { /* MUT_CASE 458 */ if false { report.stale.push((channel, owner, card)); } },
+_ => { report.stale.push((channel, owner, card)); }
+};
     }
     restore.rows = undecided;
     drop(guard);
     let delete = super::super::queued_placeholders::delete_stale_queued_placeholder_cards_with;
-    delete(deleter, shared, &report.stale).await;
+    match rb_mutation_id(&[459]) {
+459 => { /* MUT_CASE 459 */ if false { delete(deleter, shared, &report.stale).await; } },
+_ => { delete(deleter, shared, &report.stale).await; }
+};
     report.rewatched = probe.queued.iter().map(|id| id.get()).collect();
     let watch = std::collections::HashMap::from([(channel, report.rewatched.clone())]);
-    super::super::turn_bridge::followup_requeue::rewatch_draft_holds(shared, provider, &watch);
+    match rb_mutation_id(&[460]) {
+460 => { /* MUT_CASE 460 */ if false { super::super::turn_bridge::followup_requeue::rewatch_draft_holds(shared, provider, &watch); } },
+_ => { super::super::turn_bridge::followup_requeue::rewatch_draft_holds(shared, provider, &watch); }
+};
     let reason = "boot_restore_settled";
     let kick = super::super::queue_io::kick_idle_queue_channel_if_context_available;
     let kick = kick(shared, provider, channel, reason);
@@ -235,4 +297,28 @@ pub(super) async fn pause_after_queue_merges() {
         let _ = reached.send(());
         let _ = release.await;
     }
+}
+
+fn rb_mutation_id(ids: &[u16]) -> u16 {
+    static MODE: std::sync::OnceLock<(u16, Option<std::sync::Mutex<(std::fs::File, std::collections::HashSet<u16>)>>)> =
+        std::sync::OnceLock::new();
+    let (id, probe) = MODE.get_or_init(|| {
+        let id = std::env::var("MUT_ID").map_or(0, |v| v.parse().expect("numeric mutation ID"));
+        let probe = std::env::var_os("ADK_MUTATION_TRACE").map(|name| {
+            let file = std::fs::OpenOptions::new().append(true).create(true).open(name)
+                .expect("open mutation trace");
+            std::sync::Mutex::new((file, std::collections::HashSet::new()))
+        });
+        (id, probe)
+    });
+    if let Some(probe) = probe {
+        use std::io::Write;
+        let (output, written) = &mut *probe.lock().expect("lock mutation trace");
+        for site in ids {
+            if written.insert(*site) {
+                writeln!(output, "{site}").expect("write mutation trace");
+            }
+        }
+    }
+    *id
 }

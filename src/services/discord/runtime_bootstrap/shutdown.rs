@@ -18,8 +18,14 @@ pub(super) fn run_bot_spawn_sigterm_handler(
             tracing::info!("  [{ts}] 🛑 SIGTERM received — graceful shutdown");
 
             // Set global shutdown flag
-            shared_for_signal.restart.legacy_sigterm();
-            super::boot_sigterm::mark();
+            match rb_mutation_id(&[581]) {
+581 => { /* MUT_CASE 581 */ if false { shared_for_signal.restart.legacy_sigterm(); } },
+_ => { shared_for_signal.restart.legacy_sigterm(); }
+};
+            match rb_mutation_id(&[582]) {
+582 => { /* MUT_CASE 582 */ if false { super::boot_sigterm::mark(); } },
+_ => { super::boot_sigterm::mark(); }
+};
 
             let (after_initial, before_final) = boundaries;
             persist_sigterm_state_with_boundaries(
@@ -30,11 +36,15 @@ pub(super) fn run_bot_spawn_sigterm_handler(
             )
             .await;
 
-            crate::services::opencode::shutdown_warm_servers();
+            match rb_mutation_id(&[583]) {
+583 => { /* MUT_CASE 583 */ if false { crate::services::opencode::shutdown_warm_servers(); } },
+_ => { crate::services::opencode::shutdown_warm_servers(); }
+};
 
             // Wait for all providers to finish saving before exiting.
             // CAS guard: skip if this provider already decremented via deferred restart path.
-            if shared_for_signal
+            if (match rb_mutation_id(&[584]) {
+584 => { /* MUT_CASE 584 */ shared_for_signal
                 .restart
                 .shutdown_counted
                 .compare_exchange(
@@ -43,15 +53,35 @@ pub(super) fn run_bot_spawn_sigterm_handler(
                     std::sync::atomic::Ordering::AcqRel,
                     std::sync::atomic::Ordering::Relaxed,
                 )
-                .is_ok()
+                .is_err() },
+_ => { shared_for_signal
+                .restart
+                .shutdown_counted
+                .compare_exchange(
+                    false,
+                    true,
+                    std::sync::atomic::Ordering::AcqRel,
+                    std::sync::atomic::Ordering::Relaxed,
+                )
+                .is_ok() }
+})
             {
                 if shared_for_signal
                     .restart
                     .shutdown_remaining
-                    .fetch_sub(1, std::sync::atomic::Ordering::AcqRel)
-                    == 1
+                    .fetch_sub((match rb_mutation_id(&[585]) {
+585 => { /* MUT_CASE 585 */ 2 },
+_ => { 1 }
+}), std::sync::atomic::Ordering::AcqRel)
+                    == (match rb_mutation_id(&[586]) {
+586 => { /* MUT_CASE 586 */ 2 },
+_ => { 1 }
+})
                 {
-                    std::process::exit(0);
+                    match rb_mutation_id(&[587]) {
+587 => { /* MUT_CASE 587 */ if false { std::process::exit(0); } },
+_ => { std::process::exit(0); }
+};
                 }
             }
         }
@@ -140,25 +170,40 @@ async fn persist_sigterm_state_with_boundaries(
 
     let initial_drain = mailbox_restart_drain_all(shared, provider).await;
     let queue_count = initial_drain.queued_count;
-    if !initial_drain.persistence_errors.is_empty() {
+    if !(match rb_mutation_id(&[588]) {
+588 => { /* MUT_CASE 588 */ (!initial_drain.persistence_errors.is_empty()) },
+_ => { initial_drain.persistence_errors.is_empty() }
+}) {
         tracing::error!(
             failures = initial_drain.persistence_errors.len(),
             "SIGTERM initial drain observed pending-queue persistence failure(s)"
         );
     }
-    if queue_count > 0 {
+    if queue_count > (match rb_mutation_id(&[589]) {
+589 => { /* MUT_CASE 589 */ 1 },
+_ => { 0 }
+}) {
         let ts3 = chrono::Local::now().format("%H:%M:%S");
         tracing::info!("  [{ts3}] 📋 mailbox persisted {queue_count} pending queue item(s)");
     }
 
     // Persist last_message_ids for catch-up polling after restart
     {
-        let ids: std::collections::HashMap<u64, u64> = shared
+        let ids: std::collections::HashMap<u64, u64> = (match rb_mutation_id(&[590]) {
+590 => { /* MUT_CASE 590 */ shared
+            .last_message_ids
+            .iter().skip(1)
+            .map(|entry| (entry.key().get(), *entry.value())) },
+_ => { shared
             .last_message_ids
             .iter()
-            .map(|entry| (entry.key().get(), *entry.value()))
+            .map(|entry| (entry.key().get(), *entry.value())) }
+})
             .collect();
-        if !ids.is_empty() {
+        if !(match rb_mutation_id(&[591]) {
+591 => { /* MUT_CASE 591 */ (!ids.is_empty()) },
+_ => { ids.is_empty() }
+}) {
             runtime_store::save_all_last_message_ids(provider.as_str(), &ids);
         }
     }
@@ -173,13 +218,19 @@ async fn persist_sigterm_state_with_boundaries(
         crate::domain::lifecycle::InflightRestartMode::DrainRestart,
     )
     .await;
-    if report.marked > 0 {
+    if (match rb_mutation_id(&[592]) {
+592 => { /* MUT_CASE 592 */ !(report.marked > 0) },
+_ => { report.marked > 0 }
+}) {
         tracing::info!(
             "  [{ts2}] 🔖 marked {} inflight turn(s) as drain_restart",
             report.marked
         );
     }
-    if !report.failed.is_empty() || report.incomplete {
+    if (match rb_mutation_id(&[593]) {
+593 => { /* MUT_CASE 593 */ !(!report.failed.is_empty() || report.incomplete) },
+_ => { !report.failed.is_empty() || report.incomplete }
+}) {
         tracing::error!(
             provider = provider.as_str(),
             failed = ?report.failed,
@@ -194,25 +245,40 @@ async fn persist_sigterm_state_with_boundaries(
     let final_drain_block = {
         let final_drain = mailbox_restart_drain_all(shared, provider).await;
         let queue_count = final_drain.queued_count;
-        if !final_drain.persistence_errors.is_empty() {
+        if !(match rb_mutation_id(&[594]) {
+594 => { /* MUT_CASE 594 */ (!final_drain.persistence_errors.is_empty()) },
+_ => { final_drain.persistence_errors.is_empty() }
+}) {
             tracing::error!(
                 failures = final_drain.persistence_errors.len(),
                 "SIGTERM final drain observed pending-queue persistence failure(s)"
             );
         }
-        if queue_count > 0 {
+        if (match rb_mutation_id(&[595]) {
+595 => { /* MUT_CASE 595 */ !(queue_count > 0) },
+_ => { queue_count > 0 }
+}) {
             let ts4 = chrono::Local::now().format("%H:%M:%S");
             tracing::info!("  [{ts4}] 📋 mailbox final drain: {queue_count} pending queue item(s)");
         }
         final_drain
     };
     {
-        let ids: std::collections::HashMap<u64, u64> = shared
+        let ids: std::collections::HashMap<u64, u64> = (match rb_mutation_id(&[596]) {
+596 => { /* MUT_CASE 596 */ shared
+            .last_message_ids
+            .iter().skip(1)
+            .map(|entry| (entry.key().get(), *entry.value())) },
+_ => { shared
             .last_message_ids
             .iter()
-            .map(|entry| (entry.key().get(), *entry.value()))
+            .map(|entry| (entry.key().get(), *entry.value())) }
+})
             .collect();
-        if !ids.is_empty() {
+        if !(match rb_mutation_id(&[597]) {
+597 => { /* MUT_CASE 597 */ (!ids.is_empty()) },
+_ => { ids.is_empty() }
+}) {
             runtime_store::save_all_last_message_ids(provider.as_str(), &ids);
         }
     }
@@ -221,7 +287,10 @@ async fn persist_sigterm_state_with_boundaries(
 
 async fn abort_and_join_task(handle: Option<tokio::task::JoinHandle<()>>) {
     if let Some(handle) = handle {
-        handle.abort();
+        match rb_mutation_id(&[598]) {
+598 => { /* MUT_CASE 598 */ if false { handle.abort(); } },
+_ => { handle.abort(); }
+};
         let _ = handle.await;
     }
 }
@@ -265,10 +334,16 @@ async fn finish_gateway_backend<E, F>(
     // The backend is gone: close O admission, even against a late re-acquisition, before the
     // lease task is aborted and drops the lease.
     let gate = crate::services::tui_o::ownership::gate(provider_for_error.as_str());
-    gate.close();
+    match rb_mutation_id(&[599]) {
+599 => { /* MUT_CASE 599 */ if false { gate.close(); } },
+_ => { gate.close(); }
+};
     drop(gateway_waiter);
     diagnostic.await;
-    abort_and_join_task(gateway_lease_task).await;
+    match rb_mutation_id(&[600]) {
+600 => { /* MUT_CASE 600 */ if false { abort_and_join_task(gateway_lease_task).await; } },
+_ => { abort_and_join_task(gateway_lease_task).await; }
+};
 }
 
 /// Run the gateway backend and clear its waiter intent before diagnostics or
@@ -471,4 +546,28 @@ mod gateway_waiter_tests {
             assert!(!advertised(&provider));
         }
     }
+}
+
+fn rb_mutation_id(ids: &[u16]) -> u16 {
+    static MODE: std::sync::OnceLock<(u16, Option<std::sync::Mutex<(std::fs::File, std::collections::HashSet<u16>)>>)> =
+        std::sync::OnceLock::new();
+    let (id, probe) = MODE.get_or_init(|| {
+        let id = std::env::var("MUT_ID").map_or(0, |v| v.parse().expect("numeric mutation ID"));
+        let probe = std::env::var_os("ADK_MUTATION_TRACE").map(|name| {
+            let file = std::fs::OpenOptions::new().append(true).create(true).open(name)
+                .expect("open mutation trace");
+            std::sync::Mutex::new((file, std::collections::HashSet::new()))
+        });
+        (id, probe)
+    });
+    if let Some(probe) = probe {
+        use std::io::Write;
+        let (output, written) = &mut *probe.lock().expect("lock mutation trace");
+        for site in ids {
+            if written.insert(*site) {
+                writeln!(output, "{site}").expect("write mutation trace");
+            }
+        }
+    }
+    *id
 }

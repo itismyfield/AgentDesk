@@ -80,7 +80,10 @@ pub(super) fn run_bot_build_shared_data(
         pg_pool,
         engine,
     } = services;
-    crate::services::discord::health::runtime_registry::publish_runtime_registry(&health_registry);
+    match rb_mutation_id(&[561]) {
+561 => { /* MUT_CASE 561 */ if false { crate::services::discord::health::runtime_registry::publish_runtime_registry(&health_registry); } },
+_ => { crate::services::discord::health::runtime_registry::publish_runtime_registry(&health_registry); }
+};
     let ProcessLifecycleCounters {
         global_active,
         global_finalizing,
@@ -104,8 +107,14 @@ pub(super) fn run_bot_build_shared_data(
     let engine_runtime = EngineRuntime::new(
         provider.clone(),
         api_port,
-        pg_pool,
-        PolicyRuntime { engine },
+        (match rb_mutation_id(&[562]) {
+562 => { /* MUT_CASE 562 */ None },
+_ => { pg_pool }
+}),
+        (match rb_mutation_id(&[563]) {
+563 => { /* MUT_CASE 563 */ PolicyRuntime { engine: None } },
+_ => { PolicyRuntime { engine } }
+}),
         initial_skills,
         || {
             let core = Mutex::new(CoreState {
@@ -134,7 +143,21 @@ pub(super) fn run_bot_build_shared_data(
         tmux_relay_coords,
         // #3038 S4: wrapped verbatim at the first-member position
         // (evaluation-order preserved).
-        ui: PlaceholderState {
+        ui: (match rb_mutation_id(&[564]) {
+564 => { /* MUT_CASE 564 */ PlaceholderState {
+            placeholder_cleanup: Arc::new(
+                crate::services::discord::placeholder_cleanup::PlaceholderCleanupRegistry::default(
+                ),
+            ),
+            placeholder_controller: Arc::new(
+                crate::services::discord::placeholder_controller::PlaceholderController::default(),
+            ),
+            placeholder_live_events: Arc::new(
+                crate::services::discord::placeholder_live_events::PlaceholderLiveEvents::with_tool_activity_display(crate::config::runtime_config().placeholder.tool_activity_display),
+            ),
+            two_message_panel_enabled: !two_message_panel_enabled,
+        } },
+_ => { PlaceholderState {
             placeholder_cleanup: Arc::new(
                 crate::services::discord::placeholder_cleanup::PlaceholderCleanupRegistry::default(
                 ),
@@ -146,7 +169,8 @@ pub(super) fn run_bot_build_shared_data(
                 crate::services::discord::placeholder_live_events::PlaceholderLiveEvents::with_tool_activity_display(crate::config::runtime_config().placeholder.tool_activity_display),
             ),
             two_message_panel_enabled,
-        },
+        } }
+}),
         // #3038 S1: wrapped verbatim at the first-member position (evaluation-order preserved).
         queued: QueuedPlaceholderState {
             queued_placeholders: dashmap::DashMap::new(),
@@ -176,7 +200,8 @@ pub(super) fn run_bot_build_shared_data(
         // (`load_queue_exit_placeholder_clears` ↔ `process_generation` ↔
         // `Instant::now` ↔ `TurnFinalizer::spawn` ↔ `broadcast::channel`) is
         // preserved.
-        restart: RestartLifecycle {
+        restart: (match rb_mutation_id(&[569]) {
+569 => { /* MUT_CASE 569 */ RestartLifecycle {
             replay_restart: std::sync::OnceLock::new(),
             recovering_channels: dashmap::DashMap::new(),
             shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -192,13 +217,55 @@ pub(super) fn run_bot_build_shared_data(
             recovery_duration_ms: std::sync::atomic::AtomicU64::new(0),
             global_active,
             global_finalizing,
-            shutdown_remaining,
+            shutdown_remaining: Arc::new(std::sync::atomic::AtomicUsize::new(1)),
             shutdown_counted: std::sync::atomic::AtomicBool::new(false),
             shutdown_slot_consumed: std::sync::atomic::AtomicBool::new(false),
             gateway_waiter_cancellation: std::sync::Mutex::new(None),
             gateway_lease_diagnostics: Default::default(),
             gateway_handback_health: Arc::default(),
-        },
+        } },
+_ => { RestartLifecycle {
+            replay_restart: std::sync::OnceLock::new(),
+            recovering_channels: dashmap::DashMap::new(),
+            shutting_down: Arc::new(std::sync::atomic::AtomicBool::new((match rb_mutation_id(&[565]) {
+565 => { /* MUT_CASE 565 */ true },
+_ => { false }
+}))),
+            intake_worker_lifecycle:
+                crate::services::cluster::intake_worker::IntakeWorkerLifecycle::default(),
+            finalizing_turns: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            current_generation: (match rb_mutation_id(&[566]) {
+566 => { /* MUT_CASE 566 */ 0 },
+_ => { process_generation }
+}),
+            restart_pending: Arc::new(std::sync::atomic::AtomicBool::new((match rb_mutation_id(&[567]) {
+567 => { /* MUT_CASE 567 */ true },
+_ => { false }
+}))),
+            reconcile_done: Arc::new(std::sync::atomic::AtomicBool::new((match rb_mutation_id(&[568]) {
+568 => { /* MUT_CASE 568 */ true },
+_ => { false }
+}))),
+            deferred_hook_backlog: std::sync::atomic::AtomicUsize::new(0),
+            deferred_hook_channels: dashmap::DashMap::new(),
+            recovery_started_at: std::time::Instant::now(),
+            recovery_duration_ms: std::sync::atomic::AtomicU64::new(0),
+            global_active,
+            global_finalizing,
+            shutdown_remaining,
+            shutdown_counted: std::sync::atomic::AtomicBool::new((match rb_mutation_id(&[570]) {
+570 => { /* MUT_CASE 570 */ true },
+_ => { false }
+})),
+            shutdown_slot_consumed: std::sync::atomic::AtomicBool::new((match rb_mutation_id(&[571]) {
+571 => { /* MUT_CASE 571 */ true },
+_ => { false }
+})),
+            gateway_waiter_cancellation: std::sync::Mutex::new(None),
+            gateway_lease_diagnostics: Default::default(),
+            gateway_handback_health: Arc::default(),
+        } }
+}),
         turn_finalizer: crate::services::discord::turn_finalizer::TurnFinalizer::spawn(),
         // #3479 Item 3: dispatch intake/routing cluster. All three members are
         // side-effect-free `DashMap::new()` inits, so grouping them at this
@@ -219,45 +286,73 @@ pub(super) fn run_bot_build_shared_data(
             },
             fast_mode_channels: {
                 let set = dashmap::DashSet::new();
-                for channel_id in restored_fast_mode_channels {
+                for channel_id in (match rb_mutation_id(&[572]) {
+572 => { /* MUT_CASE 572 */ (restored_fast_mode_channels).into_iter().skip(1) },
+_ => { restored_fast_mode_channels }
+}) {
                     set.insert(*channel_id);
                 }
                 set
             },
             fast_mode_session_reset_pending: {
                 let set = dashmap::DashSet::new();
-                for entry in restored_fast_mode_reset_entries {
-                    set.insert(entry.clone());
+                for entry in (match rb_mutation_id(&[573]) {
+573 => { /* MUT_CASE 573 */ (restored_fast_mode_reset_entries).into_iter().skip(1) },
+_ => { restored_fast_mode_reset_entries }
+}) {
+                    match rb_mutation_id(&[574]) {
+574 => { /* MUT_CASE 574 */ if false { set.insert(entry.clone()); } },
+_ => { set.insert(entry.clone()); }
+};
                 }
                 set
             },
             codex_goals_channels: {
                 let set = dashmap::DashSet::new();
-                for channel_id in restored_codex_goals_channels {
+                for channel_id in (match rb_mutation_id(&[575]) {
+575 => { /* MUT_CASE 575 */ (restored_codex_goals_channels).into_iter().skip(1) },
+_ => { restored_codex_goals_channels }
+}) {
                     set.insert(*channel_id);
                 }
                 set
             },
             codex_goals_session_reset_pending: {
                 let set = dashmap::DashSet::new();
-                for channel_id in restored_codex_goals_reset_channels {
-                    set.insert(*channel_id);
+                for channel_id in (match rb_mutation_id(&[576]) {
+576 => { /* MUT_CASE 576 */ (restored_codex_goals_reset_channels).into_iter().skip(1) },
+_ => { restored_codex_goals_reset_channels }
+}) {
+                    match rb_mutation_id(&[577]) {
+577 => { /* MUT_CASE 577 */ if false { set.insert(*channel_id); } },
+_ => { set.insert(*channel_id); }
+};
                 }
                 set
             },
             node_overrides: {
                 let map = dashmap::DashMap::new();
                 for (channel_id, instance_id) in restored_node_overrides {
-                    map.insert(*channel_id, instance_id.clone());
+                    match rb_mutation_id(&[578]) {
+578 => { /* MUT_CASE 578 */ if false { map.insert(*channel_id, instance_id.clone()); } },
+_ => { map.insert(*channel_id, instance_id.clone()); }
+};
                 }
                 map
             },
             model_session_reset_pending: dashmap::DashSet::new(),
-            session_reset_pending: bootstrap_session_reset_pending_channels(
+            session_reset_pending: (match rb_mutation_id(&[579]) {
+579 => { /* MUT_CASE 579 */ (|_, _, _| dashmap::DashSet::new())(
                 restored_model_overrides,
                 restored_fast_mode_reset_channels,
                 restored_codex_goals_reset_channels,
-            ),
+            ) },
+_ => { bootstrap_session_reset_pending_channels(
+                restored_model_overrides,
+                restored_fast_mode_reset_channels,
+                restored_codex_goals_reset_channels,
+            ) }
+}),
             model_picker_pending: dashmap::DashMap::new(),
         },
         last_message_ids: dashmap::DashMap::new(),
@@ -275,7 +370,10 @@ pub(super) fn run_bot_build_shared_data(
         // #2448: capacity 256 gives ~hundreds of in-flight turns headroom
         // before a slow listener triggers `RecvError::Lagged`. The standby
         // relay subscriber falls back to file polling on lag.
-        inflight_signals: tokio::sync::broadcast::channel(256).0,
+        inflight_signals: tokio::sync::broadcast::channel((match rb_mutation_id(&[580]) {
+580 => { /* MUT_CASE 580 */ 1 },
+_ => { 256 }
+})).0,
         turn_completion_events: tokio::sync::broadcast::channel(
             crate::services::discord::turn_completion_events::TURN_COMPLETION_EVENT_BUS_CAPACITY,
         )
@@ -793,4 +891,28 @@ mod tests {
         drop(restore);
         drop(root);
     }
+}
+
+fn rb_mutation_id(ids: &[u16]) -> u16 {
+    static MODE: std::sync::OnceLock<(u16, Option<std::sync::Mutex<(std::fs::File, std::collections::HashSet<u16>)>>)> =
+        std::sync::OnceLock::new();
+    let (id, probe) = MODE.get_or_init(|| {
+        let id = std::env::var("MUT_ID").map_or(0, |v| v.parse().expect("numeric mutation ID"));
+        let probe = std::env::var_os("ADK_MUTATION_TRACE").map(|name| {
+            let file = std::fs::OpenOptions::new().append(true).create(true).open(name)
+                .expect("open mutation trace");
+            std::sync::Mutex::new((file, std::collections::HashSet::new()))
+        });
+        (id, probe)
+    });
+    if let Some(probe) = probe {
+        use std::io::Write;
+        let (output, written) = &mut *probe.lock().expect("lock mutation trace");
+        for site in ids {
+            if written.insert(*site) {
+                writeln!(output, "{site}").expect("write mutation trace");
+            }
+        }
+    }
+    *id
 }

@@ -73,6 +73,7 @@ fn b2b_real_sigterm_provider_persists_then_exits_its_original_process() {
         .unwrap_or(selector);
     let child = std::process::Command::new(std::env::current_exe().unwrap())
         .env_clear()
+        .envs(std::env::vars_os().filter(|(k, _)| k == "MUT_ID" || k == "ADK_MUTATION_TRACE"))
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", root.join("home"))
         .env("TMPDIR", &root)

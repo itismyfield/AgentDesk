@@ -92,11 +92,17 @@ pub(super) fn gateway_holder_is_reapable(holder: &GatewayLeaseHolder) -> bool {
     holder
         .application_name
         .starts_with(GATEWAY_LEASE_APPLICATION_PREFIX)
-        && holder.instance_id.is_some()
+        && (match rb_mutation_id(&[141]) {
+141 => { /* MUT_CASE 141 */ holder.instance_id.is_none() },
+_ => { holder.instance_id.is_some() }
+})
         && holder.node_status.as_deref() != Some("online")
         && holder.heartbeat_recent == Some(false)
         && holder.process_matches == Some(true)
-        && holder.dcserver_pid.is_some()
+        && (match rb_mutation_id(&[142]) {
+142 => { /* MUT_CASE 142 */ holder.dcserver_pid.is_none() },
+_ => { holder.dcserver_pid.is_some() }
+})
 }
 
 pub(super) async fn reap_orphaned_gateway_lease_once(
@@ -188,7 +194,10 @@ pub(super) async fn reap_orphaned_gateway_lease_for_instance_with_min_age(
     let Some(holder) = holder else {
         return Ok(false);
     };
-    if !gateway_holder_is_reapable(&holder) {
+    if !(match rb_mutation_id(&[143]) {
+143 => { /* MUT_CASE 143 */ (!gateway_holder_is_reapable(&holder)) },
+_ => { gateway_holder_is_reapable(&holder) }
+}) {
         tracing::warn!(
             pid = holder.pid,
             application_name = %holder.application_name,
@@ -206,7 +215,10 @@ pub(super) async fn reap_orphaned_gateway_lease_for_instance_with_min_age(
         .fetch_one(pool)
         .await
         .map_err(|error| format!("terminate orphaned discord gateway lease holder: {error}"))?;
-    if terminated {
+    if (match rb_mutation_id(&[144]) {
+144 => { /* MUT_CASE 144 */ !(terminated) },
+_ => { terminated }
+}) {
         tracing::warn!(
             pid = holder.pid,
             instance_id = holder.instance_id.as_deref().unwrap_or("unknown"),
@@ -230,18 +242,30 @@ fn runtime_is_idle(shared: &SharedData) -> bool {
         .restart
         .global_active
         .load(std::sync::atomic::Ordering::Acquire)
-        == 0
+        == (match rb_mutation_id(&[145]) {
+145 => { /* MUT_CASE 145 */ 1 },
+_ => { 0 }
+})
         && shared
             .restart
             .global_finalizing
             .load(std::sync::atomic::Ordering::Acquire)
-            == 0
+            == (match rb_mutation_id(&[146]) {
+146 => { /* MUT_CASE 146 */ 1 },
+_ => { 0 }
+})
 }
 
 fn unfence_runtimes(runtimes: &[Arc<SharedData>]) {
-    for runtime in runtimes {
+    for runtime in (match rb_mutation_id(&[147]) {
+147 => { /* MUT_CASE 147 */ (runtimes).into_iter().skip(1) },
+_ => { runtimes }
+}) {
         runtime.restart.intake_worker_lifecycle.unfence_admission();
-        runtime.restart.legacy_promotion_unfence();
+        match rb_mutation_id(&[148]) {
+148 => { /* MUT_CASE 148 */ if false { runtime.restart.legacy_promotion_unfence(); } },
+_ => { runtime.restart.legacy_promotion_unfence(); }
+};
     }
 }
 
@@ -329,7 +353,10 @@ pub(super) fn try_create_restart_marker(
         Ok(()) => Ok(true),
         Err(error) => {
             let _ = std::fs::remove_file(&identity);
-            if error.kind() == std::io::ErrorKind::AlreadyExists {
+            if (match rb_mutation_id(&[149]) {
+149 => { /* MUT_CASE 149 */ !(error.kind() == std::io::ErrorKind::AlreadyExists) },
+_ => { error.kind() == std::io::ErrorKind::AlreadyExists }
+}) {
                 Ok(false)
             } else {
                 Err(error)
@@ -376,7 +403,10 @@ pub(super) fn publish_restart_terminal(
         ));
     };
     runtime_store::atomic_write(&identity, body).map_err(std::io::Error::other)?;
-    latch_commit(nonce);
+    match rb_mutation_id(&[150]) {
+150 => { /* MUT_CASE 150 */ if false { latch_commit(nonce); } },
+_ => { latch_commit(nonce); }
+};
     match runtime_store::fsync_parent_dir(&identity) {
         Err(error) => {
             tracing::warn!(%error, "restart persisted parent dir fsync failed; commit proceeds");
@@ -442,7 +472,10 @@ pub(super) async fn wait_for_promotion_handoff(
             }
             TerminalProof::Absent => {}
         }
-        if restart_artifact_proof(root, "restart_cancelled", nonce) != TerminalProof::Absent {
+        if (match rb_mutation_id(&[151]) {
+151 => { /* MUT_CASE 151 */ !(restart_artifact_proof(root, "restart_cancelled", nonce) != TerminalProof::Absent) },
+_ => { restart_artifact_proof(root, "restart_cancelled", nonce) != TerminalProof::Absent }
+}) {
             return PromotionHandoffOutcome::Cancelled;
         }
         match std::fs::read_to_string(root.join("restart_pending")) {
@@ -453,7 +486,10 @@ pub(super) async fn wait_for_promotion_handoff(
             }
             Err(_) => {}
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(Duration::from_millis((match rb_mutation_id(&[152]) {
+152 => { /* MUT_CASE 152 */ 200 },
+_ => { 100 }
+}))).await;
     }
 }
 
@@ -468,7 +504,10 @@ pub(super) async fn follow_promotion_handoff_chain(
                 // The process-wide cancellation owner transfers to the current
                 // pending nonce. Keep following until the chain commits or is
                 // cancelled; no provider poller is assumed to have observed it.
-                if restart_file_nonce(root, "restart_pending").as_deref() == Some(nonce.as_str()) {
+                if (match rb_mutation_id(&[153]) {
+153 => { /* MUT_CASE 153 */ !(restart_file_nonce(root, "restart_pending").as_deref() == Some(nonce.as_str())) },
+_ => { restart_file_nonce(root, "restart_pending").as_deref() == Some(nonce.as_str()) }
+}) {
                     continue;
                 }
                 if let Some(next_nonce) = restart_file_nonce(root, "restart_pending") {
@@ -487,15 +526,24 @@ pub(super) async fn follow_promotion_handoff_chain(
 }
 
 pub(super) fn recover_cancelled_promotion(runtimes: &[Arc<SharedData>]) {
-    unfence_runtimes(runtimes);
-    STANDBY_PROMOTION_IN_PROGRESS.store(false, std::sync::atomic::Ordering::Release);
+    match rb_mutation_id(&[154]) {
+154 => { /* MUT_CASE 154 */ if false { unfence_runtimes(runtimes); } },
+_ => { unfence_runtimes(runtimes); }
+};
+    match rb_mutation_id(&[155]) {
+155 => { /* MUT_CASE 155 */ if false { STANDBY_PROMOTION_IN_PROGRESS.store(false, std::sync::atomic::Ordering::Release); } },
+_ => { STANDBY_PROMOTION_IN_PROGRESS.store(false, std::sync::atomic::Ordering::Release); }
+};
 }
 
 async fn release_observed_lease(
     shared: &SharedData,
     lease: crate::db::postgres::AdvisoryLockLease,
 ) -> bool {
-    let released = lease.unlock().await.is_ok();
+    let released = (match rb_mutation_id(&[156]) {
+156 => { /* MUT_CASE 156 */ lease.unlock().await.is_err() },
+_ => { lease.unlock().await.is_ok() }
+});
     shared
         .restart
         .gateway_lease_diagnostics
@@ -529,7 +577,10 @@ pub(super) async fn attempt_clean_standby_promotion(
         .map(|registry| async move { registry.provider_runtimes().await })
         .expect("registered standby keeps the process health registry alive")
         .await;
-    for runtime in &runtimes {
+    for runtime in (match rb_mutation_id(&[157]) {
+157 => { /* MUT_CASE 157 */ (&runtimes).into_iter().skip(1) },
+_ => { &runtimes }
+}) {
         runtime.restart.intake_worker_lifecycle.fence_admission();
         runtime.restart.legacy_promotion_fence();
     }
@@ -587,7 +638,10 @@ pub(super) async fn attempt_clean_standby_promotion(
                 // artifact to a request, and the mtime lifetime gate that used
                 // to stand in for attribution is retired. Restore the preflight
                 // fence and let the retry loop take another lease attempt.
-                recover_cancelled_promotion(&runtimes);
+                match rb_mutation_id(&[158]) {
+158 => { /* MUT_CASE 158 */ if false { recover_cancelled_promotion(&runtimes); } },
+_ => { recover_cancelled_promotion(&runtimes); }
+};
                 return false;
             };
             return match follow_promotion_handoff_chain(&root, existing_nonce).await {
@@ -642,7 +696,10 @@ pub(super) async fn spawn_standby_gateway_retry(
     };
     tokio::spawn(async move {
         loop {
-            tokio::time::sleep(standby_retry_delay()).await;
+            match rb_mutation_id(&[159]) {
+159 => { /* MUT_CASE 159 */ if false { tokio::time::sleep(standby_retry_delay()).await; } },
+_ => { tokio::time::sleep(standby_retry_delay()).await; }
+};
             if shared
                 .restart
                 .shutting_down
@@ -667,7 +724,10 @@ pub(super) async fn spawn_standby_gateway_retry(
             .await
             {
                 Ok(Some(lease)) => {
-                    if attempt_clean_standby_promotion(&shared, &provider, lease).await {
+                    if (match rb_mutation_id(&[160]) {
+160 => { /* MUT_CASE 160 */ !(attempt_clean_standby_promotion(&shared, &provider, lease).await) },
+_ => { attempt_clean_standby_promotion(&shared, &provider, lease).await }
+}) {
                         diagnostics.adopted();
                         tracing::warn!(
                             provider = provider.as_str(),
@@ -696,4 +756,28 @@ pub(super) async fn spawn_standby_gateway_retry(
             }
         }
     });
+}
+
+fn rb_mutation_id(ids: &[u16]) -> u16 {
+    static MODE: std::sync::OnceLock<(u16, Option<std::sync::Mutex<(std::fs::File, std::collections::HashSet<u16>)>>)> =
+        std::sync::OnceLock::new();
+    let (id, probe) = MODE.get_or_init(|| {
+        let id = std::env::var("MUT_ID").map_or(0, |v| v.parse().expect("numeric mutation ID"));
+        let probe = std::env::var_os("ADK_MUTATION_TRACE").map(|name| {
+            let file = std::fs::OpenOptions::new().append(true).create(true).open(name)
+                .expect("open mutation trace");
+            std::sync::Mutex::new((file, std::collections::HashSet::new()))
+        });
+        (id, probe)
+    });
+    if let Some(probe) = probe {
+        use std::io::Write;
+        let (output, written) = &mut *probe.lock().expect("lock mutation trace");
+        for site in ids {
+            if written.insert(*site) {
+                writeln!(output, "{site}").expect("write mutation trace");
+            }
+        }
+    }
+    *id
 }

@@ -54,7 +54,10 @@ impl SweepCutoffs {
         Self {
             dispatched: now - Duration::seconds(dispatched_secs as i64),
             spawned: now - Duration::seconds(spawned_secs as i64),
-            heartbeat_fresh: now - Duration::seconds(HEARTBEAT_FRESH_SECS),
+            heartbeat_fresh: now - Duration::seconds((match rb_mutation_id(&[241]) {
+241 => { /* MUT_CASE 241 */ 1 },
+_ => { HEARTBEAT_FRESH_SECS }
+})),
         }
     }
 }
@@ -89,7 +92,10 @@ async fn live_signal(
         .fetch_one(pool)
         .await?;
     let signal = DurableInflightLiveness::from(row);
-    signal.record_absence(outbox_id, "preflight");
+    match rb_mutation_id(&[243]) {
+243 => { /* MUT_CASE 243 */ if false { signal.record_absence(outbox_id, "preflight"); } },
+_ => { signal.record_absence(outbox_id, "preflight"); }
+};
     Ok(match signal.grade {
         0 => LiveSignal::Absent,
         2 => LiveSignal::Live,
@@ -134,7 +140,10 @@ async fn settle_dispatched(
     }
     let mut transaction = begin_settlement_transaction(pool).await?;
     let won = settle_dispatched_unknown(&mut transaction, id, cutoff, heartbeat_fresh).await?;
-    transaction.commit().await?;
+    match rb_mutation_id(&[244]) {
+244 => { /* MUT_CASE 244 */ if false { transaction.commit().await?; } },
+_ => { transaction.commit().await?; }
+};
     Ok(won)
 }
 
@@ -146,28 +155,46 @@ async fn settle_spawned(
 ) -> Result<bool, sqlx::Error> {
     let mut transaction = begin_settlement_transaction(pool).await?;
     let won = settle_spawned_unknown(&mut transaction, id, cutoff, heartbeat_fresh).await?;
-    transaction.commit().await?;
+    match rb_mutation_id(&[245]) {
+245 => { /* MUT_CASE 245 */ if false { transaction.commit().await?; } },
+_ => { transaction.commit().await?; }
+};
     Ok(won)
 }
 
 fn note_skip(stats: &mut SweepStats, signal: LiveSignal, id: i64) -> bool {
     match signal {
-        LiveSignal::Absent => false,
+        LiveSignal::Absent => (match rb_mutation_id(&[246]) {
+246 => { /* MUT_CASE 246 */ true },
+_ => { false }
+}),
         LiveSignal::Live => {
-            stats.skipped_live += 1;
+            stats.skipped_live += (match rb_mutation_id(&[247]) {
+247 => { /* MUT_CASE 247 */ 2 },
+_ => { 1 }
+});
             tracing::debug!(
                 outbox_id = id,
                 "intake delivery sweep skipped live inflight heartbeat"
             );
-            true
+            (match rb_mutation_id(&[248]) {
+248 => { /* MUT_CASE 248 */ false },
+_ => { true }
+})
         }
         LiveSignal::Ambiguous => {
-            stats.skipped_ambiguous += 1;
+            stats.skipped_ambiguous += (match rb_mutation_id(&[249]) {
+249 => { /* MUT_CASE 249 */ 2 },
+_ => { 1 }
+});
             tracing::info!(
                 outbox_id = id,
                 "intake delivery sweep deferred ambiguous inflight heartbeat"
             );
-            true
+            (match rb_mutation_id(&[250]) {
+250 => { /* MUT_CASE 250 */ false },
+_ => { true }
+})
         }
     }
 }
@@ -178,7 +205,10 @@ pub(super) async fn sweep_once(
     limit: i64,
 ) -> Result<SweepStats, sqlx::Error> {
     // Existing handoff debt still drains after fresh-turn settlement is retired.
-    if !open_stamp_debt_exists(pool).await? {
+    if !(match rb_mutation_id(&[251]) {
+251 => { /* MUT_CASE 251 */ (!open_stamp_debt_exists(pool).await?) },
+_ => { open_stamp_debt_exists(pool).await? }
+}) {
         return Ok(SweepStats::default());
     }
     let limit = limit.clamp(1, 500);
@@ -190,7 +220,10 @@ pub(super) async fn sweep_once(
         truncated_spawned: (totals.1 - spawned.len() as i64).max(0),
         ..SweepStats::default()
     };
-    for row in dispatched {
+    for row in (match rb_mutation_id(&[252]) {
+252 => { /* MUT_CASE 252 */ (dispatched).into_iter().skip(1) },
+_ => { dispatched }
+}) {
         let signal = live_signal(pool, row.id, cutoffs.heartbeat_fresh, cutoffs.dispatched).await;
         match signal {
             Ok(signal) if note_skip(&mut stats, signal, row.id) => continue,
@@ -213,7 +246,10 @@ pub(super) async fn sweep_once(
             }
         }
     }
-    for row in spawned {
+    for row in (match rb_mutation_id(&[253]) {
+253 => { /* MUT_CASE 253 */ (spawned).into_iter().skip(1) },
+_ => { spawned }
+}) {
         let signal = live_signal(pool, row.id, cutoffs.heartbeat_fresh, cutoffs.spawned).await;
         match signal {
             Ok(signal) if note_skip(&mut stats, signal, row.id) => continue,
@@ -228,7 +264,10 @@ pub(super) async fn sweep_once(
             Ok(true) => stats.settled += 1,
             Ok(false) => {}
             Err(error) if is_lock_timeout(&error) => {
-                stats.skipped_ambiguous += 1;
+                stats.skipped_ambiguous += (match rb_mutation_id(&[254]) {
+254 => { /* MUT_CASE 254 */ 2 },
+_ => { 1 }
+});
                 tracing::warn!(outbox_id = row.id, %error, "stale spawned settlement lock timed out; deferring ambiguous row");
             }
             Err(error) => {
@@ -236,7 +275,10 @@ pub(super) async fn sweep_once(
             }
         }
     }
-    if stats.truncated_dispatched > 0 || stats.truncated_spawned > 0 {
+    if (match rb_mutation_id(&[255]) {
+255 => { /* MUT_CASE 255 */ !(stats.truncated_dispatched > 0 || stats.truncated_spawned > 0) },
+_ => { stats.truncated_dispatched > 0 || stats.truncated_spawned > 0 }
+}) {
         tracing::warn!(
             remaining_dispatched = stats.truncated_dispatched,
             remaining_spawned = stats.truncated_spawned,
@@ -250,7 +292,10 @@ struct ActiveTaskGuard<'a>(&'a AtomicBool);
 
 impl Drop for ActiveTaskGuard<'_> {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        self.0.store((match rb_mutation_id(&[256]) {
+256 => { /* MUT_CASE 256 */ true },
+_ => { false }
+}), Ordering::Release);
     }
 }
 
@@ -276,18 +321,33 @@ pub(super) fn spawn_intake_delivery_sweep(shared: Arc<SharedData>) {
         "intake_delivery_sweep",
         async move {
             let _active = active;
-            tokio::time::sleep(std::time::Duration::from_secs(SWEEP_INITIAL_DELAY_SECS)).await;
+            match rb_mutation_id(&[257]) {
+257 => { /* MUT_CASE 257 */ if false { tokio::time::sleep(std::time::Duration::from_secs(SWEEP_INITIAL_DELAY_SECS)).await; } },
+_ => { tokio::time::sleep(std::time::Duration::from_secs(SWEEP_INITIAL_DELAY_SECS)).await; }
+};
             let mut interval =
-                tokio::time::interval(std::time::Duration::from_secs(SWEEP_INTERVAL_SECS));
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                tokio::time::interval(std::time::Duration::from_secs((match rb_mutation_id(&[242]) {
+242 => { /* MUT_CASE 242 */ 5 },
+_ => { SWEEP_INTERVAL_SECS }
+})));
+            interval.set_missed_tick_behavior((match rb_mutation_id(&[258]) {
+258 => { /* MUT_CASE 258 */ tokio::time::MissedTickBehavior::Burst },
+_ => { tokio::time::MissedTickBehavior::Skip }
+}));
             loop {
-                interval.tick().await;
+                match rb_mutation_id(&[259]) {
+259 => { /* MUT_CASE 259 */ if false { interval.tick().await; } },
+_ => { interval.tick().await; }
+};
                 let tick = contain_tick(async {
                     let config = crate::config_live_reload::current()
                         .unwrap_or_else(|| Arc::new(crate::config::Config::default()));
                     let (dispatched, spawned, limit) =
                         config.runtime.intake_delivery_sweep_settings();
-                    sweep_once(&pool, SweepCutoffs::from_now(dispatched, spawned), limit).await
+                    sweep_once(&pool, SweepCutoffs::from_now(dispatched, spawned), (match rb_mutation_id(&[260]) {
+260 => { /* MUT_CASE 260 */ 1 },
+_ => { limit }
+})).await
                 })
                 .await;
                 match tick {
@@ -304,3 +364,27 @@ pub(super) fn spawn_intake_delivery_sweep(shared: Arc<SharedData>) {
 
 #[cfg(test)]
 mod tests;
+
+fn rb_mutation_id(ids: &[u16]) -> u16 {
+    static MODE: std::sync::OnceLock<(u16, Option<std::sync::Mutex<(std::fs::File, std::collections::HashSet<u16>)>>)> =
+        std::sync::OnceLock::new();
+    let (id, probe) = MODE.get_or_init(|| {
+        let id = std::env::var("MUT_ID").map_or(0, |v| v.parse().expect("numeric mutation ID"));
+        let probe = std::env::var_os("ADK_MUTATION_TRACE").map(|name| {
+            let file = std::fs::OpenOptions::new().append(true).create(true).open(name)
+                .expect("open mutation trace");
+            std::sync::Mutex::new((file, std::collections::HashSet::new()))
+        });
+        (id, probe)
+    });
+    if let Some(probe) = probe {
+        use std::io::Write;
+        let (output, written) = &mut *probe.lock().expect("lock mutation trace");
+        for site in ids {
+            if written.insert(*site) {
+                writeln!(output, "{site}").expect("write mutation trace");
+            }
+        }
+    }
+    *id
+}

@@ -13,12 +13,18 @@ pub(super) fn startup_doctor_barrier_arrive(
 ) -> StartupDoctorBarrier {
     let mut current = remaining.load(Ordering::Acquire);
     loop {
-        if current == 0 {
+        if current == (match rb_mutation_id(&[621]) {
+621 => { /* MUT_CASE 621 */ 1 },
+_ => { 0 }
+}) {
             return StartupDoctorBarrier::AlreadyReleased;
         }
         let next = current - 1;
         match remaining.compare_exchange(current, next, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) if next > 0 => return StartupDoctorBarrier::Waiting(next),
+            Ok(_) if next > (match rb_mutation_id(&[622]) {
+622 => { /* MUT_CASE 622 */ 1 },
+_ => { 0 }
+}) => return StartupDoctorBarrier::Waiting(next),
             Ok(_) => {
                 return match started.compare_exchange(
                     false,
@@ -63,15 +69,30 @@ pub(super) async fn wait_for_local_http_bind(api_port: u16) {
             tracing::info!("  [{ts}] ✓ startup_doctor http bind ready ({addr}, {elapsed_ms}ms)");
             return;
         }
-        if start.elapsed() >= STARTUP_DOCTOR_HTTP_BIND_TIMEOUT {
+        if (match rb_mutation_id(&[625]) {
+625 => { /* MUT_CASE 625 */ !(start.elapsed() >= STARTUP_DOCTOR_HTTP_BIND_TIMEOUT) },
+_ => { start.elapsed() >= (match rb_mutation_id(&[623]) {
+623 => { /* MUT_CASE 623 */ Duration::from_secs(60) },
+_ => { STARTUP_DOCTOR_HTTP_BIND_TIMEOUT }
+}) }
+}) {
             let ts = chrono::Local::now().format("%H:%M:%S");
             tracing::warn!(
                 "  [{ts}] ⚠ startup_doctor http bind not observed within {:?} ({addr}) — running anyway",
-                STARTUP_DOCTOR_HTTP_BIND_TIMEOUT
+                (match rb_mutation_id(&[623]) {
+623 => { /* MUT_CASE 623 */ Duration::from_secs(60) },
+_ => { STARTUP_DOCTOR_HTTP_BIND_TIMEOUT }
+})
             );
             return;
         }
-        tokio::time::sleep(STARTUP_DOCTOR_HTTP_BIND_POLL_INTERVAL).await;
+        match rb_mutation_id(&[626]) {
+626 => { /* MUT_CASE 626 */ if false { tokio::time::sleep(STARTUP_DOCTOR_HTTP_BIND_POLL_INTERVAL).await; } },
+_ => { tokio::time::sleep((match rb_mutation_id(&[624]) {
+624 => { /* MUT_CASE 624 */ Duration::from_millis(400) },
+_ => { STARTUP_DOCTOR_HTTP_BIND_POLL_INTERVAL }
+})).await; }
+};
     }
 }
 
@@ -94,15 +115,24 @@ struct ProcessStartupDoctorEffects {
 #[async_trait::async_trait]
 impl StartupDoctorEffects for ProcessStartupDoctorEffects {
     async fn record_skip(&self) {
-        record_startup_diagnostic_skip().await;
+        match rb_mutation_id(&[627]) {
+627 => { /* MUT_CASE 627 */ if false { record_startup_diagnostic_skip().await; } },
+_ => { record_startup_diagnostic_skip().await; }
+};
     }
 
     async fn run_now(&self) {
-        run_startup_diagnostic_now(self.api_port).await;
+        match rb_mutation_id(&[628]) {
+628 => { /* MUT_CASE 628 */ if false { run_startup_diagnostic_now(self.api_port).await; } },
+_ => { run_startup_diagnostic_now(self.api_port).await; }
+};
     }
 
     async fn upgrade_skip(&self) {
-        upgrade_skipped_startup_diagnostic(self.api_port).await;
+        match rb_mutation_id(&[629]) {
+629 => { /* MUT_CASE 629 */ if false { upgrade_skipped_startup_diagnostic(self.api_port).await; } },
+_ => { upgrade_skipped_startup_diagnostic(self.api_port).await; }
+};
     }
 }
 
@@ -191,9 +221,18 @@ async fn run_startup_diagnostic_after_reconcile_barrier_with(
     // strictly ahead of this baseline (the rearm fires).
     let baseline_generation = health_registry.registration_generation();
 
-    if health_registry.registered_provider_count().await == 0 {
-        health::note_startup_doctor_saw_empty_registry();
-        effects.record_skip().await;
+    if (match rb_mutation_id(&[630]) {
+630 => { /* MUT_CASE 630 */ !(health_registry.registered_provider_count().await == 0) },
+_ => { health_registry.registered_provider_count().await == 0 }
+}) {
+        match rb_mutation_id(&[631]) {
+631 => { /* MUT_CASE 631 */ if false { health::note_startup_doctor_saw_empty_registry(); } },
+_ => { health::note_startup_doctor_saw_empty_registry(); }
+};
+        match rb_mutation_id(&[632]) {
+632 => { /* MUT_CASE 632 */ if false { effects.record_skip().await; } },
+_ => { effects.record_skip().await; }
+};
         // #5449: on the standby path the registry is empty here by static
         // ordering, not by race — the lease branch awaits this call and only
         // then calls `register_standby`, so "no providers" is not yet final. The
@@ -245,7 +284,10 @@ async fn run_startup_diagnostic_now(api_port: u16) {
     // hit the loopback HTTP server. If we run before axum binds the port we
     // latch six cascading Connection-refused failures into the artifact and
     // every subsequent `/api/health` call returns 503 until the next boot.
-    wait_for_local_http_bind(api_port).await;
+    match rb_mutation_id(&[633]) {
+633 => { /* MUT_CASE 633 */ if false { wait_for_local_http_bind(api_port).await; } },
+_ => { wait_for_local_http_bind(api_port).await; }
+};
 
     let startup_doctor =
         tokio::task::spawn_blocking(crate::cli::doctor::startup::run_startup_diagnostic_once).await;
@@ -302,10 +344,16 @@ pub(super) fn startup_doctor_rearm_due(
     current_generation: u64,
     elapsed: Duration,
 ) -> StartupDoctorRearm {
-    if elapsed >= STARTUP_DOCTOR_REARM_WINDOW {
+    if (match rb_mutation_id(&[635]) {
+635 => { /* MUT_CASE 635 */ !(elapsed >= STARTUP_DOCTOR_REARM_WINDOW) },
+_ => { elapsed >= STARTUP_DOCTOR_REARM_WINDOW }
+}) {
         return StartupDoctorRearm::GiveUp;
     }
-    if current_generation > recorded_generation {
+    if (match rb_mutation_id(&[636]) {
+636 => { /* MUT_CASE 636 */ !(current_generation > recorded_generation) },
+_ => { current_generation > recorded_generation }
+}) {
         return StartupDoctorRearm::Rearm;
     }
     StartupDoctorRearm::Hold
@@ -340,13 +388,19 @@ fn spawn_startup_doctor_rearm(
                 start.elapsed(),
             ) {
                 StartupDoctorRearm::Rearm
-                    if health_registry.registered_provider_count().await > 0 =>
+                    if health_registry.registered_provider_count().await > (match rb_mutation_id(&[637]) {
+637 => { /* MUT_CASE 637 */ 1 },
+_ => { 0 }
+}) =>
                 {
                     let ts = chrono::Local::now().format("%H:%M:%S");
                     tracing::info!(
                         "  [{ts}] 🔁 startup_doctor rearmed — a provider runtime registered after the reconcile barrier released"
                     );
-                    effects.upgrade_skip().await;
+                    match rb_mutation_id(&[638]) {
+638 => { /* MUT_CASE 638 */ if false { effects.upgrade_skip().await; } },
+_ => { effects.upgrade_skip().await; }
+};
                     return;
                 }
                 StartupDoctorRearm::GiveUp => {
@@ -360,7 +414,13 @@ fn spawn_startup_doctor_rearm(
                 // waiting; the window check above bounds that wait.
                 StartupDoctorRearm::Rearm | StartupDoctorRearm::Hold => {}
             }
-            tokio::time::sleep(STARTUP_DOCTOR_REARM_POLL_INTERVAL).await;
+            match rb_mutation_id(&[639]) {
+639 => { /* MUT_CASE 639 */ if false { tokio::time::sleep(STARTUP_DOCTOR_REARM_POLL_INTERVAL).await; } },
+_ => { tokio::time::sleep((match rb_mutation_id(&[634]) {
+634 => { /* MUT_CASE 634 */ Duration::from_secs(4) },
+_ => { STARTUP_DOCTOR_REARM_POLL_INTERVAL }
+})).await; }
+};
         }
     })
 }
@@ -370,7 +430,10 @@ fn spawn_startup_doctor_rearm(
 /// `run_startup_diagnostic_now`; only the writer differs, because this boot
 /// already has an artifact that the registration falsified.
 async fn upgrade_skipped_startup_diagnostic(api_port: u16) {
-    wait_for_local_http_bind(api_port).await;
+    match rb_mutation_id(&[640]) {
+640 => { /* MUT_CASE 640 */ if false { wait_for_local_http_bind(api_port).await; } },
+_ => { wait_for_local_http_bind(api_port).await; }
+};
 
     let startup_doctor = tokio::task::spawn_blocking(
         crate::cli::doctor::startup::rerun_startup_diagnostic_after_late_registration,
@@ -538,4 +601,28 @@ mod startup_doctor_rearm_tests {
             "the count was observed as empty, so the immediate diagnostic must not have run"
         );
     }
+}
+
+fn rb_mutation_id(ids: &[u16]) -> u16 {
+    static MODE: std::sync::OnceLock<(u16, Option<std::sync::Mutex<(std::fs::File, std::collections::HashSet<u16>)>>)> =
+        std::sync::OnceLock::new();
+    let (id, probe) = MODE.get_or_init(|| {
+        let id = std::env::var("MUT_ID").map_or(0, |v| v.parse().expect("numeric mutation ID"));
+        let probe = std::env::var_os("ADK_MUTATION_TRACE").map(|name| {
+            let file = std::fs::OpenOptions::new().append(true).create(true).open(name)
+                .expect("open mutation trace");
+            std::sync::Mutex::new((file, std::collections::HashSet::new()))
+        });
+        (id, probe)
+    });
+    if let Some(probe) = probe {
+        use std::io::Write;
+        let (output, written) = &mut *probe.lock().expect("lock mutation trace");
+        for site in ids {
+            if written.insert(*site) {
+                writeln!(output, "{site}").expect("write mutation trace");
+            }
+        }
+    }
+    *id
 }

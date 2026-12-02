@@ -36,7 +36,10 @@ fn record_retirement(provider: &str, channel: u64, outcome: &'static str) {
         };
         prior.retirement.replace(outcome) != Some(outcome)
     };
-    if changed {
+    if (match rb_mutation_id(&[361]) {
+361 => { /* MUT_CASE 361 */ !(changed) },
+_ => { changed }
+}) {
         tracing::info!(
             provider,
             channel_id = channel,
@@ -76,23 +79,41 @@ pub(super) async fn prepare(provider: &ProviderKind, pool: Option<&sqlx::PgPool>
         ProviderKind::Codex => (ShadowProvider::Codex, RuntimeHandoffKind::CodexTui),
         _ => return,
     };
-    let channels: Vec<_> = snapshot
+    let channels: Vec<_> = (match rb_mutation_id(&[362]) {
+362 => { /* MUT_CASE 362 */ snapshot
+        .proactive_channels()
+        .into_iter().skip(1)
+        .filter(|ch| snapshot.kind(*ch) == Some(kind)) },
+_ => { snapshot
         .proactive_channels()
         .into_iter()
-        .filter(|ch| snapshot.kind(*ch) == Some(kind))
+        .filter(|ch| snapshot.kind(*ch) == Some(kind)) }
+})
         .collect();
-    if channels.is_empty() {
+    if (match rb_mutation_id(&[363]) {
+363 => { /* MUT_CASE 363 */ !(channels.is_empty()) },
+_ => { channels.is_empty() }
+}) {
         return;
     }
     let local =
-        super::o_writer_host::local_id(snapshot.configured_id(), Duration::from_secs(10)).await;
-    for channel in channels {
+        super::o_writer_host::local_id(snapshot.configured_id(), Duration::from_secs((match rb_mutation_id(&[364]) {
+364 => { /* MUT_CASE 364 */ 20 },
+_ => { 10 }
+}))).await;
+    for channel in (match rb_mutation_id(&[365]) {
+365 => { /* MUT_CASE 365 */ (channels).into_iter().skip(1) },
+_ => { channels }
+}) {
         let result = match (pool, &local) {
             (Some(pool), Ok(local)) => {
                 let read = execution::read(pool, provider.as_str(), channel, local, || {
                     legacy_present(provider, channel, shadow)
                 });
-                tokio::time::timeout(Duration::from_secs(3), read)
+                tokio::time::timeout(Duration::from_secs((match rb_mutation_id(&[366]) {
+366 => { /* MUT_CASE 366 */ 6 },
+_ => { 3 }
+})), read)
                     .await
                     .map_err(|_| "execution owner PG read timed out".to_owned())
                     .and_then(|r| r)
@@ -104,12 +125,18 @@ pub(super) async fn prepare(provider: &ProviderKind, pool: Option<&sqlx::PgPool>
             Ok(None) => None,
             Ok(Some(permit)) => Some(Ok(permit)),
             Err(reason) => {
-                record_hold(provider.as_str(), channel);
+                match rb_mutation_id(&[367]) {
+367 => { /* MUT_CASE 367 */ if false { record_hold(provider.as_str(), channel); } },
+_ => { record_hold(provider.as_str(), channel); }
+};
                 tracing::warn!(provider=provider.as_str(),channel_id=channel,%reason,"execution restore held");
                 Some(Err(reason))
             }
         };
-        snapshot.install_execution(channel, view);
+        match rb_mutation_id(&[368]) {
+368 => { /* MUT_CASE 368 */ if false { snapshot.install_execution(channel, view); } },
+_ => { snapshot.install_execution(channel, view); }
+};
     }
 }
 
@@ -120,7 +147,10 @@ mod tests;
 
 /// Transport restart fences Legacy; PG execution owners and their native sessions stay intact.
 pub(super) fn gateway_transport_lost(shared: &SharedData) {
-    shared.restart.legacy_lease_lost();
+    match rb_mutation_id(&[369]) {
+369 => { /* MUT_CASE 369 */ if false { shared.restart.legacy_lease_lost(); } },
+_ => { shared.restart.legacy_lease_lost(); }
+};
 }
 
 fn legacy_present(
@@ -129,7 +159,10 @@ fn legacy_present(
     shadow: ShadowProvider,
 ) -> Result<bool, String> {
     use crate::services::tui_prompt_dedupe::binding_context::{self, SpawnNonceMarker};
-    if super::super::inflight::inflight_state_file_exists(provider, channel) {
+    if (match rb_mutation_id(&[370]) {
+370 => { /* MUT_CASE 370 */ !(super::super::inflight::inflight_state_file_exists(provider, channel)) },
+_ => { super::super::inflight::inflight_state_file_exists(provider, channel) }
+}) {
         return Ok(true);
     }
     let events = ChannelBindingLog::new(channel, shadow).binding_events_since(channel, 0)?;
@@ -155,14 +188,23 @@ pub(super) async fn refresh(provider: &ProviderKind, pool: Option<&sqlx::PgPool>
         _ => return,
     };
     let local =
-        super::o_writer_host::local_id(snapshot.configured_id(), Duration::from_secs(10)).await;
-    for channel in snapshot.proactive_channels() {
+        super::o_writer_host::local_id(snapshot.configured_id(), Duration::from_secs((match rb_mutation_id(&[371]) {
+371 => { /* MUT_CASE 371 */ 20 },
+_ => { 10 }
+}))).await;
+    for channel in (match rb_mutation_id(&[372]) {
+372 => { /* MUT_CASE 372 */ (snapshot.proactive_channels()).into_iter().skip(1) },
+_ => { snapshot.proactive_channels() }
+}) {
         if snapshot.kind(channel) != Some(kind) {
             continue;
         }
         let result = match (pool, &local) {
             (Some(pool), Ok(local)) => tokio::time::timeout(
-                Duration::from_secs(3),
+                Duration::from_secs((match rb_mutation_id(&[373]) {
+373 => { /* MUT_CASE 373 */ 6 },
+_ => { 3 }
+})),
                 execution::read_observation(pool, provider.as_str(), channel, local, || {
                     legacy_present(provider, channel, shadow)
                 }),
@@ -182,7 +224,10 @@ pub(super) async fn refresh(provider: &ProviderKind, pool: Option<&sqlx::PgPool>
                 let held = snapshot
                     .execution(channel)
                     .and_then(|view| view.permit.err());
-                if held.as_deref() != Some(error.reason.as_str()) {
+                if (match rb_mutation_id(&[374]) {
+374 => { /* MUT_CASE 374 */ !(held.as_deref() != Some(error.reason.as_str())) },
+_ => { held.as_deref() != Some(error.reason.as_str()) }
+}) {
                     tracing::warn!(
                         provider = provider.as_str(),
                         channel_id = channel,
@@ -197,13 +242,19 @@ pub(super) async fn refresh(provider: &ProviderKind, pool: Option<&sqlx::PgPool>
             Ok(permit) => permit,
         };
         if snapshot.resume_execution(channel, permit.as_ref()) {
-            record_readmission(provider.as_str(), channel);
+            match rb_mutation_id(&[375]) {
+375 => { /* MUT_CASE 375 */ if false { record_readmission(provider.as_str(), channel); } },
+_ => { record_readmission(provider.as_str(), channel); }
+};
             continue;
         }
         if let Some(view) = snapshot.execution(channel) {
             record_hold(provider.as_str(), channel);
             const CHANGED: &str = "execution identity changed";
-            if view.permit.as_ref().err().map(String::as_str) != Some(CHANGED) {
+            if (match rb_mutation_id(&[376]) {
+376 => { /* MUT_CASE 376 */ !(view.permit.as_ref().err().map(String::as_str) != Some(CHANGED)) },
+_ => { view.permit.as_ref().err().map(String::as_str) != Some(CHANGED) }
+}) {
                 tracing::warn!(
                     provider = provider.as_str(),
                     channel_id = channel,
@@ -218,15 +269,33 @@ pub(super) async fn refresh(provider: &ProviderKind, pool: Option<&sqlx::PgPool>
             let lease = crate::services::tui_o::ownership::gate(provider.as_str());
             if readiness.hosted_under(channel, &lease) {
                 record_retirement(provider.as_str(), channel, "lease_host_install");
-            } else if tokio::time::timeout(Duration::from_secs(3), async {
+            } else if (match rb_mutation_id(&[379]) {
+379 => { /* MUT_CASE 379 */ tokio::time::timeout(Duration::from_secs(3), async {
                 while readiness.is_hosted(channel) {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             })
             .await
-            .is_err()
+            .is_ok() },
+_ => { tokio::time::timeout(Duration::from_secs((match rb_mutation_id(&[377]) {
+377 => { /* MUT_CASE 377 */ 6 },
+_ => { 3 }
+})), async {
+                while readiness.is_hosted(channel) {
+                    match rb_mutation_id(&[378]) {
+378 => { /* MUT_CASE 378 */ if false { tokio::time::sleep(Duration::from_millis(10)).await; } },
+_ => { tokio::time::sleep(Duration::from_millis(10)).await; }
+};
+                }
+            })
+            .await
+            .is_err() }
+})
             {
-                record_retirement(provider.as_str(), channel, "wait_timeout_continue");
+                match rb_mutation_id(&[380]) {
+380 => { /* MUT_CASE 380 */ if false { record_retirement(provider.as_str(), channel, "wait_timeout_continue"); } },
+_ => { record_retirement(provider.as_str(), channel, "wait_timeout_continue"); }
+};
                 continue;
             } else {
                 record_retirement(provider.as_str(), channel, "retired_host_install");
@@ -235,4 +304,28 @@ pub(super) async fn refresh(provider: &ProviderKind, pool: Option<&sqlx::PgPool>
         snapshot.install_execution(channel, permit.map(Ok));
         record_readmission(provider.as_str(), channel);
     }
+}
+
+fn rb_mutation_id(ids: &[u16]) -> u16 {
+    static MODE: std::sync::OnceLock<(u16, Option<std::sync::Mutex<(std::fs::File, std::collections::HashSet<u16>)>>)> =
+        std::sync::OnceLock::new();
+    let (id, probe) = MODE.get_or_init(|| {
+        let id = std::env::var("MUT_ID").map_or(0, |v| v.parse().expect("numeric mutation ID"));
+        let probe = std::env::var_os("ADK_MUTATION_TRACE").map(|name| {
+            let file = std::fs::OpenOptions::new().append(true).create(true).open(name)
+                .expect("open mutation trace");
+            std::sync::Mutex::new((file, std::collections::HashSet::new()))
+        });
+        (id, probe)
+    });
+    if let Some(probe) = probe {
+        use std::io::Write;
+        let (output, written) = &mut *probe.lock().expect("lock mutation trace");
+        for site in ids {
+            if written.insert(*site) {
+                writeln!(output, "{site}").expect("write mutation trace");
+            }
+        }
+    }
+    *id
 }

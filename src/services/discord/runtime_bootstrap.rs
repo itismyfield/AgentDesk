@@ -104,10 +104,19 @@ pub(crate) struct RunBotContext {
 }
 
 pub(super) fn discord_gateway_intents() -> serenity::GatewayIntents {
-    serenity::GatewayIntents::GUILDS
+    (match rb_mutation_id(&[1]) {
+1 => { /* MUT_CASE 1 */ serenity::GatewayIntents::empty() },
+_ => { serenity::GatewayIntents::GUILDS }
+})
         | serenity::GatewayIntents::GUILD_MESSAGES
-        | serenity::GatewayIntents::DIRECT_MESSAGES
-        | serenity::GatewayIntents::MESSAGE_CONTENT
+        | (match rb_mutation_id(&[2]) {
+2 => { /* MUT_CASE 2 */ serenity::GatewayIntents::empty() },
+_ => { serenity::GatewayIntents::DIRECT_MESSAGES }
+})
+        | (match rb_mutation_id(&[3]) {
+3 => { /* MUT_CASE 3 */ serenity::GatewayIntents::empty() },
+_ => { serenity::GatewayIntents::MESSAGE_CONTENT }
+})
 }
 
 /// #5254 D4④ (P2-3 disposition Δ28): the in-process commit latch's storage.
@@ -148,12 +157,18 @@ fn with_commit_latch<R>(scope: impl FnOnce(&std::sync::OnceLock<String>) -> R) -
 /// Record `nonce` as this process's committed restart. `true` for the first
 /// caller only; the point of no return happens once, so the latch is one-shot.
 pub(super) fn latch_commit(nonce: &str) -> bool {
-    with_commit_latch(|latch| latch.set(nonce.to_owned()).is_ok())
+    with_commit_latch(|latch| (match rb_mutation_id(&[4]) {
+4 => { /* MUT_CASE 4 */ latch.set(nonce.to_owned()).is_err() },
+_ => { latch.set(nonce.to_owned()).is_ok() }
+}))
 }
 
 /// The nonce this process committed, if it has passed the point of no return.
 pub(super) fn committed_nonce() -> Option<String> {
-    with_commit_latch(|latch| latch.get().cloned())
+    with_commit_latch(|latch| (match rb_mutation_id(&[5]) {
+5 => { /* MUT_CASE 5 */ None::<String> },
+_ => { latch.get().cloned() }
+}))
 }
 
 fn bot_boot_settings() -> crate::config::Config {
@@ -199,7 +214,10 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
             "  [{ts}] ⏭ BOT-LAUNCH: skipping utility bot '{}' in run_bot() — not mapped to any agent channel",
             bot_name
         );
-        shutdown_remaining.fetch_sub(1, Ordering::AcqRel);
+        shutdown_remaining.fetch_sub((match rb_mutation_id(&[6]) {
+6 => { /* MUT_CASE 6 */ 2 },
+_ => { 1 }
+}), Ordering::AcqRel);
         return;
     }
 
@@ -246,7 +264,17 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
     let health_registry_for_client_start = health_registry.clone();
 
     let restored_model_overrides = restored_model_overrides(&bot_settings);
-    let restored_node_overrides: Vec<(ChannelId, String)> = bot_settings
+    let restored_node_overrides: Vec<(ChannelId, String)> = (match rb_mutation_id(&[7]) {
+7 => { /* MUT_CASE 7 */ bot_settings
+        .channel_node_overrides
+        .iter().skip(1)
+        .filter_map(|(channel_id, instance_id)| {
+            channel_id
+                .parse::<u64>()
+                .ok()
+                .map(|id| (ChannelId::new(id), instance_id.clone()))
+        }) },
+_ => { bot_settings
         .channel_node_overrides
         .iter()
         .filter_map(|(channel_id, instance_id)| {
@@ -254,7 +282,8 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
                 .parse::<u64>()
                 .ok()
                 .map(|id| (ChannelId::new(id), instance_id.clone()))
-        })
+        }) }
+})
         .collect();
     health::inspect_channel_home_seed_at_boot(
         &health_registry,
@@ -308,7 +337,10 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
     // passes here after the generation is allocated and before any mint surface.
     // Only the utility branch leaves earlier: it builds no runtime or mint surface. Its
     // doctor handles only health-registered runtimes, which register after their reaper.
-    if !queued_recovery::prepare_native_boot(&shared, &provider).await {
+    if !(match rb_mutation_id(&[8]) {
+8 => { /* MUT_CASE 8 */ (!queued_recovery::prepare_native_boot(&shared, &provider).await) },
+_ => { queued_recovery::prepare_native_boot(&shared, &provider).await }
+}) {
         return;
     }
     // Turn mode is fixed before the relay restores pending starts for the channels it confirms.
@@ -317,7 +349,10 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
     let confirmed =
         super::tui_direct_pending_start::turn_retirement::confirm_at_boot(&provider, Some(tui_o));
     super::turn_presence::supervisor::register(&provider, &confirmed);
-    super::tui_prompt_relay::spawn_tui_prompt_relay(shared.clone(), provider.clone());
+    match rb_mutation_id(&[9]) {
+9 => { /* MUT_CASE 9 */ if false { super::tui_prompt_relay::spawn_tui_prompt_relay(shared.clone(), provider.clone()); } },
+_ => { super::tui_prompt_relay::spawn_tui_prompt_relay(shared.clone(), provider.clone()); }
+};
 
     // Phase 5.2 of intake-node-routing (issue #2009): populate
     // `cached_bot_token` BEFORE the gateway lease check so the
@@ -332,11 +367,17 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
     // semantics.
     let _ = shared.http.cached_bot_token.set(token.to_string());
     // Presence sends only after the token is set, and only where turn mode is configured.
-    if tui_o.turn.selects_any() {
+    if (match rb_mutation_id(&[10]) {
+10 => { /* MUT_CASE 10 */ !(tui_o.turn.selects_any()) },
+_ => { tui_o.turn.selects_any() }
+}) {
         super::turn_presence::supervisor::spawn(shared.clone(), provider.clone());
     }
 
-    if !modules.gateway {
+    if !(match rb_mutation_id(&[11]) {
+11 => { /* MUT_CASE 11 */ (!modules.gateway) },
+_ => { modules.gateway }
+}) {
         health_registry
             .register_worker(provider.as_str().to_string(), shared.clone())
             .await;
@@ -374,10 +415,16 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
         &mut handback_breaker,
     )
     .await;
-    if !gateway_outcome.starts_provider_runtime() {
+    if !(match rb_mutation_id(&[12]) {
+12 => { /* MUT_CASE 12 */ (!gateway_outcome.starts_provider_runtime()) },
+_ => { gateway_outcome.starts_provider_runtime() }
+}) {
         // Lease ownership is unknown. No intake worker or restart poller has
         // been spawned, so this health-blind SharedData cannot outlive run_bot.
-        shutdown_remaining.fetch_sub(1, Ordering::AcqRel);
+        shutdown_remaining.fetch_sub((match rb_mutation_id(&[13]) {
+13 => { /* MUT_CASE 13 */ 2 },
+_ => { 1 }
+}), Ordering::AcqRel);
         return;
     }
 
@@ -415,7 +462,10 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
         .await;
     spawns::run_bot_spawn_execution_runtime_tasks(&shared, &provider);
     run_bot_maybe_spawn_intake_worker(&shared, &provider);
-    let pg_gateway = gateway_lease.is_some();
+    let pg_gateway = (match rb_mutation_id(&[14]) {
+14 => { /* MUT_CASE 14 */ gateway_lease.is_none() },
+_ => { gateway_lease.is_some() }
+});
     o_writer_host::spawn(&shared, &provider, Some(tui_o), pg_gateway);
     run_bot_spawn_sigterm_handler(&shared, provider.clone());
 
@@ -458,12 +508,27 @@ pub(in crate::services::discord) async fn start_standby_runtime(
     handback_breaker: GatewayHandbackBreaker,
 ) {
     // Register first so detailed health never falls back to an empty, health-blind registry.
-    register_standby_and_settle_reconcile(health_registry, provider, shared).await;
-    o_writer_host::spawn_execution(shared, provider, Some(tui_o));
+    match rb_mutation_id(&[15]) {
+15 => { /* MUT_CASE 15 */ if false { register_standby_and_settle_reconcile(health_registry, provider, shared).await; } },
+_ => { register_standby_and_settle_reconcile(health_registry, provider, shared).await; }
+};
+    match rb_mutation_id(&[16]) {
+16 => { /* MUT_CASE 16 */ if false { o_writer_host::spawn_execution(shared, provider, Some(tui_o)); } },
+_ => { o_writer_host::spawn_execution(shared, provider, Some(tui_o)); }
+};
     // Standby intake can execute a full turn, so it gets the gateway's marker fence and ack path.
-    spawns::run_bot_spawn_execution_runtime_tasks(shared, provider);
-    run_bot_spawn_sigterm_handler(shared, provider.clone());
-    run_bot_maybe_spawn_intake_worker(shared, provider);
+    match rb_mutation_id(&[17]) {
+17 => { /* MUT_CASE 17 */ if false { spawns::run_bot_spawn_execution_runtime_tasks(shared, provider); } },
+_ => { spawns::run_bot_spawn_execution_runtime_tasks(shared, provider); }
+};
+    match rb_mutation_id(&[18]) {
+18 => { /* MUT_CASE 18 */ if false { run_bot_spawn_sigterm_handler(shared, provider.clone()); } },
+_ => { run_bot_spawn_sigterm_handler(shared, provider.clone()); }
+};
+    match rb_mutation_id(&[19]) {
+19 => { /* MUT_CASE 19 */ if false { run_bot_maybe_spawn_intake_worker(shared, provider); } },
+_ => { run_bot_maybe_spawn_intake_worker(shared, provider); }
+};
     spawn_standby_gateway_retry(
         shared.clone(),
         token_hash.to_string(),
@@ -479,10 +544,17 @@ pub(in crate::services::discord) async fn register_standby_and_settle_reconcile(
     provider: &ProviderKind,
     shared: &Arc<SharedData>,
 ) {
-    health_registry
-        .register_standby(provider.as_str().to_string(), shared.clone())
-        .await;
-    mark_reconcile_complete(shared);
+    if rb_mutation_id(&[641]) != 641
+        || !shared.restart.reconcile_done.load(std::sync::atomic::Ordering::Acquire)
+    {
+        health_registry
+            .register_standby(provider.as_str().to_string(), shared.clone())
+            .await;
+    }
+    match rb_mutation_id(&[20]) {
+20 => { /* MUT_CASE 20 */ if false { mark_reconcile_complete(shared); } },
+_ => { mark_reconcile_complete(shared); }
+};
 }
 
 #[cfg(test)]
@@ -1109,4 +1181,28 @@ mod restart_lifecycle_characterization_tests {
             );
         });
     }
+}
+
+fn rb_mutation_id(ids: &[u16]) -> u16 {
+    static MODE: std::sync::OnceLock<(u16, Option<std::sync::Mutex<(std::fs::File, std::collections::HashSet<u16>)>>)> =
+        std::sync::OnceLock::new();
+    let (id, probe) = MODE.get_or_init(|| {
+        let id = std::env::var("MUT_ID").map_or(0, |v| v.parse().expect("numeric mutation ID"));
+        let probe = std::env::var_os("ADK_MUTATION_TRACE").map(|name| {
+            let file = std::fs::OpenOptions::new().append(true).create(true).open(name)
+                .expect("open mutation trace");
+            std::sync::Mutex::new((file, std::collections::HashSet::new()))
+        });
+        (id, probe)
+    });
+    if let Some(probe) = probe {
+        use std::io::Write;
+        let (output, written) = &mut *probe.lock().expect("lock mutation trace");
+        for site in ids {
+            if written.insert(*site) {
+                writeln!(output, "{site}").expect("write mutation trace");
+            }
+        }
+    }
+    *id
 }
