@@ -115,7 +115,6 @@
 ["src/services/claude_tui/hook_server/observation_ingress.rs", "cfg-test-statement", "# [ cfg ( test ) ] crate : : services : : tui_prompt_dedupe : : before_authority ( command ) ;", "site", 1]
 ["src/services/claude_tui/hosting/mod.rs", "cfg-test-item", "# [ cfg ( test ) ] pub ( crate ) use followup_support : : { ClaudeTuiStrandedPromptDraftState , claude_tui_followup_busy_before_submit_from_snapshot , claude_tui_followup_stranded_prompt_draft_state , claude_tui_unknown_transcript_draft_recreate_allowed , claude_tui_warm_followup_submit_plan , }", "site", 1]
 ["src/services/claude_tui/hosting/mod.rs", "cfg-test-item", "# [ cfg ( test ) ] pub ( crate ) use warm_followup : : { ClaudeTuiDraftRecoveryOutcome , ClaudeTuiRecreateState }", "site", 1]
-["src/services/claude_tui/session.rs", "cfg-test-item", "# [ cfg ( test ) ] use crate : : services : : claude_tui : : hook_bundle : : write_claude_hook_settings ;", "site", 1]
 ["src/services/claude_tui/source_verify.rs", "cfg-test-item", "# [ cfg ( all ( test , unix ) ) ] pub ( crate ) fn from_payload ( payload : & Value ) - > Option < Self >", "site", 1]
 ["src/services/claude_tui/source_verify.rs", "cfg-test-item", "# [ cfg ( test ) ] pub ( crate ) use renumber : : boot_time_for_tests ;", "site", 1]
 ["src/services/claude_tui/source_verify/renumber.rs", "cfg-test-item", "# [ cfg ( test ) ] impl Drop for TestBootGuard", "site", 1]
