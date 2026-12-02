@@ -46,14 +46,6 @@ fn spanned(binding: &MatchedChannel, payload: &str, sequence: u64, start: u64) -
     }
 }
 
-/// A producer that cannot name a range — every pre-#5948 sender.
-fn unspanned(binding: &MatchedChannel, payload: &str, sequence: u64) -> StreamFrame {
-    StreamFrame {
-        source_span: None,
-        ..spanned(binding, payload, sequence, 0)
-    }
-}
-
 fn terminal_spanned(
     binding: &MatchedChannel,
     payload: &str,
