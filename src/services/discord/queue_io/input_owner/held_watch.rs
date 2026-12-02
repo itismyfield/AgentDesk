@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
-use super::drive::{Drive, wake};
+use super::drive::{Drive, arm_deadline, wake, wall_ms};
 use crate::services::claude_tui::busy_inject::Screen;
 
 #[path = "held_watch/readiness.rs"]
@@ -158,32 +158,42 @@ pub fn watch(drive: Arc<Drive>, message: u64) {
     });
 }
 
-/// Rechecks the unattempted front and stops its delay clock when the watch proves an active turn.
+/// Rechecks the watched front and adjusts its delay clock to the pane's current evidence.
 async fn observe_front(
-    drive: &Drive,
+    drive: &Arc<Drive>,
     generation: u64,
     message: u64,
     read: Option<Screen>,
 ) -> Result<bool, String> {
     let channel = drive.channel;
-    (drive.mailbox.v2_request(move |slot| {
+    let observed = drive.mailbox.v2_request(move |slot| {
         let Some(owner) = slot.as_mut() else {
-            return Ok(false);
+            return Ok((false, false));
         };
         let Some(front) = owner.front().filter(|front| front.1.message_id == message) else {
-            return Ok(false);
+            return Ok((false, false));
         };
-        if read == Some(Screen::ActiveTurn)
-            && crate::services::claude_tui::owner_input::pre_key_hold_enabled(channel)
+        if crate::services::claude_tui::owner_input::pre_key_hold_enabled(channel)
             && watches()
                 .get(&channel)
                 .is_some_and(|watch| watch.generation == generation)
         {
-            owner.end_episode_for_turn(&front)?;
+            match read {
+                Some(Screen::ActiveTurn) => owner.end_episode_for_turn(&front)?,
+                Some(Screen::Unknown | Screen::Blocked) if owner.front_hold().is_none() => {
+                    owner.keep_episode(&front, wall_ms(channel))?;
+                    return Ok((true, true));
+                }
+                _ => {}
+            }
         }
-        Ok(true)
-    }))
-    .await
+        Ok((true, false))
+    });
+    let (leads, arm) = observed.await?;
+    if arm {
+        arm_deadline(Arc::clone(drive));
+    }
+    Ok(leads)
 }
 
 #[cfg(test)]

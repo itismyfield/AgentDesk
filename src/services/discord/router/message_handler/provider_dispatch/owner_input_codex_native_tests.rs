@@ -445,16 +445,29 @@ fn bridge_probe(rig: &IntakeRig) -> tokio::sync::oneshot::Receiver<()> {
 
 #[tokio::test]
 async fn a_held_codex_start_waits_twenty_minutes_behind_a_pane_turn() {
-    use crate::services::discord::queue_io::input_owner::drive;
-
-    if !creator_child(concat!(
+    if creator_child(concat!(
         "services::discord::router::message_handler::provider_dispatch::owner_input::tests::",
         "rollback::native_read::codex::a_held_codex_start_waits_twenty_minutes_behind_a_pane_turn"
     )) {
-        return;
+        codex_start_behind_pane_turn(7_772_221, false).await;
     }
+}
+
+#[tokio::test]
+async fn a_held_codex_start_is_retained_when_its_rollout_becomes_unreadable_after_a_pane_turn() {
+    if creator_child(concat!(
+        "services::discord::router::message_handler::provider_dispatch::owner_input::tests::",
+        "rollback::native_read::codex::",
+        "a_held_codex_start_is_retained_when_its_rollout_becomes_unreadable_after_a_pane_turn"
+    )) {
+        codex_start_behind_pane_turn(7_772_222, true).await;
+    }
+}
+
+async fn codex_start_behind_pane_turn(channel: u64, lose_rollout: bool) {
+    use crate::services::discord::queue_io::input_owner::drive;
+
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let channel = 7_772_221;
     let rig = IntakeRig::build(
         channel,
         false,
@@ -466,15 +479,15 @@ async fn a_held_codex_start_waits_twenty_minutes_behind_a_pane_turn() {
     );
     let rig = rig.await;
     let _switch = crate::services::claude_tui::owner_input::force_pre_key_hold_for_test(channel);
-    drive::test_clock::pin(channel, 1_800_000_000_000);
+    let epoch = 1_800_000_000_000;
+    let pinned = tokio::time::Instant::now();
+    drive::test_clock::pin(channel, epoch);
 
-    let append = |rows: &str| {
-        let mut file = fs::OpenOptions::new()
-            .append(true)
-            .open(&rig.transcript)
-            .unwrap();
+    let append_at = |path: &Path, rows: &str| {
+        let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
         std::io::Write::write_all(&mut file, rows.as_bytes()).unwrap();
     };
+    let append = |rows: &str| append_at(&rig.transcript, rows);
     let delay_notices = || {
         rig.mock
             .written_texts()
@@ -519,6 +532,57 @@ async fn a_held_codex_start_waits_twenty_minutes_behind_a_pane_turn() {
         (held["items"].clone(), json!([]), vec![], vec![]),
         "the active pane turn keeps the input queued: {waiting}"
     );
+
+    if lose_rollout {
+        assert_eq!(
+            next_settle(&mut settled, &rig.trace).await,
+            Err(START_WAITS.into())
+        );
+        let due = rig
+            .mailbox
+            .v2_request(|slot| Ok(slot.as_ref().unwrap().settle_due()));
+        assert_eq!(due.await.unwrap(), None, "the previous deadline is spent");
+        let _restore = bend(&rig, channel, Rollout::BoundMissing);
+        append_at(
+            &rig.transcript.with_extension("away"),
+            &answer_for("native-turn", "the pane turn finished"),
+        );
+        tokio::time::sleep(Duration::from_secs(4)).await;
+
+        let unreadable = rig.state().await;
+        let read_at = &unreadable["readiness_holds"][0]["started_at_ms"];
+        let started = read_at
+            .as_u64()
+            .map_or_else(tokio::time::Instant::now, |ms| {
+                pinned + Duration::from_millis(ms - epoch)
+            });
+        tokio::time::pause();
+        let advance_to = |seconds| async move {
+            let target = started + Duration::from_secs(seconds);
+            tokio::time::advance(target.saturating_duration_since(tokio::time::Instant::now()))
+                .await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        advance_to(599).await;
+        let before_cap = rig.state().await;
+        assert_eq!(before_cap["items"], held["items"], "{before_cap}");
+        assert_eq!(before_cap["retained_inputs"], json!([]), "{before_cap}");
+        assert_eq!(&before_cap["readiness_holds"][0]["started_at_ms"], read_at);
+        advance_to(600).await;
+        let capped = rig.state().await;
+        assert_eq!(
+            capped["retained_inputs"].as_array().unwrap().len(),
+            1,
+            "{capped}"
+        );
+        assert_eq!(capped["items"], json!([]), "{capped}");
+        assert_eq!(
+            capped["retained_inputs"][0]["input"]["original"]["message_id"],
+            held["items"][0]["message_id"]
+        );
+        assert!(events(&rig.renderer).is_empty());
+        return;
+    }
 
     while settled.try_recv().is_ok() {}
     let bridge = bridge_probe(&rig);
