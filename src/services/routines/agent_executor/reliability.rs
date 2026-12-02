@@ -291,3 +291,33 @@ fn recorded_channel_id(value: Option<&Value>) -> Option<u64> {
         None => value.as_u64(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_support::running_run;
+    use super::*;
+    use chrono::{DateTime, Duration, Utc};
+    use serde_json::json;
+
+    #[test]
+    fn fresh_provider_session_probe_waits_for_grace_period() {
+        let mut run = running_run(None);
+        run.turn_id = Some("discord:123:456".to_string());
+        run.started_at = DateTime::parse_from_rfc3339("2026-08-30T04:00:00Z")
+            .expect("valid start")
+            .with_timezone(&Utc);
+        run.attempts = json!([{
+            "event": "started",
+            "at": "2026-08-30T04:00:00Z"
+        }]);
+
+        assert!(!fresh_provider_session_probe_allowed(
+            &run,
+            run.started_at + Duration::seconds(FRESH_PROVIDER_SESSION_LIVENESS_GRACE_SECS - 1)
+        ));
+        assert!(fresh_provider_session_probe_allowed(
+            &run,
+            run.started_at + Duration::seconds(FRESH_PROVIDER_SESSION_LIVENESS_GRACE_SECS)
+        ));
+    }
+}

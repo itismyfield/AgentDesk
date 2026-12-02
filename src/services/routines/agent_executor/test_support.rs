@@ -1,5 +1,7 @@
 use chrono::Utc;
 
+#[cfg(unix)]
+use super::RoutineAgentExecutor;
 use super::RunningAgentRoutineRun;
 
 pub fn running_run(timeout_secs: Option<i32>) -> RunningAgentRoutineRun {
@@ -21,4 +23,12 @@ pub fn running_run(timeout_secs: Option<i32>) -> RunningAgentRoutineRun {
         started_at: Utc::now(),
         timeout_secs,
     }
+}
+
+#[cfg(unix)]
+pub async fn fresh_provider_session_failure_for_test(
+    executor: &RoutineAgentExecutor,
+    run: &RunningAgentRoutineRun,
+) -> Option<String> {
+    executor.fresh_provider_session_failure(run).await
 }

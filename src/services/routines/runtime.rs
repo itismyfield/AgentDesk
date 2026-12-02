@@ -915,7 +915,10 @@ async fn teardown_fresh_session_for_close(
 mod tests {
     use serde_json::json;
 
-    use super::{RoutineRunOutcome, public_tick_failure};
+    use chrono::Utc;
+
+    use super::{RoutineRunOutcome, public_tick_failure, validate_claimed_migrated_launchd_run};
+    use crate::services::routines::{RoutineScriptLoader, store::ClaimedRoutineRun};
 
     #[test]
     fn compact_json_objects_respect_utf8_byte_budget() {
@@ -968,5 +971,53 @@ mod tests {
         assert!(api_json.contains("routine_tick_exception"), "{api_json}");
         assert!(!api_json.contains("sk-live-secret"), "{api_json}");
         assert!(!api_json.contains(diagnostic), "{api_json}");
+    }
+
+    #[test]
+    fn claimed_migrated_due_run_reuses_activation_validation() {
+        let temp = tempfile::tempdir().unwrap();
+        let routines_dir = temp.path().join("routines");
+        let script_dir = routines_dir.join("migrated-launchd");
+        std::fs::create_dir_all(&script_dir).unwrap();
+        let script_path = script_dir.join("missing-entrypoint.js");
+        std::fs::write(
+            &script_path,
+            r#"
+            agentdesk.routines.register({
+              name: "Missing entrypoint",
+              metadata: {
+                migrated_launchd: {
+                  entrypoint: "scripts/launchd-migrated/missing-entrypoint.sh"
+                }
+              },
+              tick(ctx) {
+                return { action: "complete", result: { ok: true } };
+              }
+            });
+            "#,
+        )
+        .unwrap();
+
+        let loader = RoutineScriptLoader::new().unwrap();
+        let script_ref = loader.load_script(&routines_dir, &script_path).unwrap();
+        let claimed = ClaimedRoutineRun {
+            run_id: "run-1".to_string(),
+            routine_id: "routine-1".to_string(),
+            agent_id: None,
+            fallback_agent_id: None,
+            max_retries: 0,
+            script_ref,
+            name: "Missing entrypoint".to_string(),
+            execution_strategy: "script".to_string(),
+            checkpoint: None,
+            discord_thread_id: None,
+            timeout_secs: None,
+            lease_expires_at: Utc::now(),
+        };
+
+        let error = validate_claimed_migrated_launchd_run(&loader, &claimed, &[routines_dir])
+            .expect_err("missing migrated entrypoint must block scheduled execution");
+
+        assert!(error.to_string().contains("shell entrypoint not found"));
     }
 }

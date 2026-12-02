@@ -1845,6 +1845,21 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn retry_next_at_uses_exponential_backoff() {
+        let before = Utc::now();
+        let first = retry_next_at(0);
+        let second = retry_next_at(1);
+
+        assert!(first >= before + chrono::Duration::seconds(59));
+        assert!(first <= before + chrono::Duration::seconds(61));
+        assert!(second >= before + chrono::Duration::seconds(119));
+        assert!(second <= before + chrono::Duration::seconds(121));
+        let capped = retry_next_at(5);
+        assert!(capped >= before + chrono::Duration::seconds(899));
+        assert!(capped <= before + chrono::Duration::seconds(901));
+    }
+
     fn quality_completion_row(
         event_type: &str,
         outcome: Option<&str>,
