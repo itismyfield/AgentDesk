@@ -233,16 +233,6 @@ pub(crate) async fn admit_text_intake(
     deps: &IntakeDeps<'_>,
     submission: &IntakeSubmission,
 ) -> IntakeAdmission {
-    admit_intake(deps, submission, false).await
-}
-
-/// `drop_foreign`: an owner front, whose confirmed foreign owner is answered with
-/// `ForeignOwnedQueue` from the routing lookup itself, before any outbox row.
-pub(crate) async fn admit_intake(
-    deps: &IntakeDeps<'_>,
-    submission: &IntakeSubmission,
-    drop_foreign: bool,
-) -> IntakeAdmission {
     #[cfg(unix)]
     if let Some(hold) =
         super::herdr_consent::admission::check(deps, &submission.provider, &submission.request)
@@ -449,7 +439,6 @@ pub(crate) async fn admit_intake(
                 .iter()
                 .any(|upload| upload.is_local()),
         attachment_refs: &attachment_refs,
-        drop_foreign_queue: drop_foreign.then_some(deps.shared.token_hash.as_str()),
     };
 
     let decision = try_route_intake(pool, &ctx).await;

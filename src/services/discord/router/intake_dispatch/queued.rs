@@ -4,7 +4,6 @@ use super::{
     IntakeAdmission, IntakeOrigin, IntakeSubmission, LocalAdmissionPermit, admit_text_intake,
     finish_admitted_local,
 };
-use crate::services::cluster::intake_router_hook::IntakeBlockedReason;
 use crate::services::discord::Intervention;
 use crate::services::discord::decision_drain::queued as decision_queue;
 use crate::services::imsg_reply::agy_input::{self, ClaimedInput};
@@ -329,21 +328,28 @@ pub(crate) async fn start_owner_front(
         owner.complete_locally().await;
         return Ok(super::super::IntakeExecution::Executed);
     }
+    // A person's Discord front whose conversation another live node owns is dropped, not routed.
+    if let Some(pool) = deps
+        .shared
+        .pg_pool
+        .as_ref()
+        .filter(|_| !intervention.author_is_bot)
+    {
+        let local =
+            crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+        let (channel, hash) = (channel_id.get().to_string(), &deps.shared.token_hash);
+        let confirm = crate::services::cluster::intake_router_hook::confirmed_foreign_owner;
+        if let Some(node) = confirm(pool, provider.as_str(), &channel, hash, &local).await {
+            owner.drop_for_foreign_owner(channel_id.get(), node).await;
+            return Ok(super::super::IntakeExecution::Executed);
+        }
+    }
     let at = (intervention.author_id, request_owner_name);
     let mut submission = queued_submission(provider, channel_id, intervention, at, (false, false));
-    // One routing lookup decides: a confirmed foreign owner drops the queue before any outbox row.
-    match super::admit_intake(deps, &submission, true).await {
+    match admit_text_intake(deps, &submission).await {
         IntakeAdmission::Local(permit) => {
             submission.owner = Some(owner);
             finish_admitted_local(deps, permit, submission).await
-        }
-        IntakeAdmission::Blocked {
-            reason: IntakeBlockedReason::ForeignOwnedQueue { owner_instance_id },
-        } => {
-            owner
-                .drop_for_foreign_owner(channel_id.get(), owner_instance_id)
-                .await;
-            Ok(super::super::IntakeExecution::Executed)
         }
         IntakeAdmission::DeferredWriterBoot(_) => Err(super::WRITER_HELD.into()),
         IntakeAdmission::DeferredTurnMode(_) => Err(super::TURN_MODE_AWAITED.into()),

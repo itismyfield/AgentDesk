@@ -265,32 +265,6 @@ async fn input_fallback_unadopted_live_session_keeps_existing_placement_pg() {
         (0, 0, 0),
         "a remote session is never adopted or replaced from the gateway"
     );
-    // P1 rv-nonowner-queue-drop-9162d7a: an owner front drops its queue only for the channel's
-    // ordinary conversation row, decided in the routing lookup before any outbox row.
-    ctx.drop_foreign_queue = Some("token");
-    let outbox = || sqlx::query_scalar::<sqlx::Postgres, i64>("SELECT COUNT(*) FROM intake_outbox");
-    ctx.user_msg_id = "7336940302";
-    let routine = try_route_intake(&f.pool, &ctx).await;
-    assert!(
-        !format!("{routine:?}").contains("ForeignOwnedQueue"),
-        "a routine's labelled row never drops: {routine:?}"
-    );
-    sqlx::query("UPDATE sessions SET identity_kind='discord_channel',discord_token_hash='token'")
-        .execute(&f.pool)
-        .await
-        .unwrap();
-    let before = outbox().fetch_one(&f.pool).await.unwrap();
-    ctx.user_msg_id = "7336940303";
-    let decision = try_route_intake(&f.pool, &ctx).await;
-    let dropped = IntakeBlockedReason::ForeignOwnedQueue {
-        owner_instance_id: "mac-b".into(),
-    };
-    assert_eq!(decision, IntakeRouterDecision::Blocked { reason: dropped });
-    assert_eq!(
-        outbox().fetch_one(&f.pool).await.unwrap(),
-        before,
-        "a dropped front writes no outbox row"
-    );
     f.finish().await;
 }
 
@@ -686,28 +660,6 @@ async fn input_fallback_same_target_keeps_pg_owner_over_stale_session_pg() {
         .unwrap();
     assert_eq!(owners, 1, "same-owner admission keeps its generation");
     assert_eq!(notices(&f).await, 0, "same-owner input is not a transition");
-    // P1 rv-nonowner-queue-drop-9162d7a: A comes back with its old conversation row, but the
-    // current owner generation is B, so B's owner front keeps its queue.
-    sqlx::query("UPDATE worker_nodes SET last_heartbeat_at=NOW() WHERE instance_id='mac-a'")
-        .execute(&f.pool)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE sessions SET identity_kind='discord_channel',discord_token_hash='token'")
-        .execute(&f.pool)
-        .await
-        .unwrap();
-    (ctx.drop_foreign_queue, ctx.user_msg_id) = (Some("token"), "7336941102");
-    let decision = try_route_intake(&f.pool, &ctx).await;
-    assert!(
-        !format!("{decision:?}").contains("ForeignOwnedQueue"),
-        "{decision:?}"
-    );
-    let confirm = confirmed_foreign_owner(&f.pool, "claude", CHANNEL, "token", "mac-b");
-    assert_eq!(
-        confirm.await,
-        None,
-        "the headless start reads the same owner generation"
-    );
     f.finish().await;
 }
 

@@ -613,18 +613,18 @@ impl OwnerTurn {
         let _ = self.settled.send(done.await);
     }
 
-    /// Another node owns the channel: this node's queue is dropped and the drive goes on.
+    /// Another node owns the channel's conversation: this node's queue is dropped, drive goes on.
     pub(in crate::services::discord) async fn drop_for_foreign_owner(
         self,
         channel: u64,
-        owner_node: String,
+        node: String,
     ) {
         let claimed = (self.claim.front().clone(), self.claim.number());
         let done = self.mailbox.v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
-            owner.drop_for_foreign_owner((&claimed.0, claimed.1), channel, &owner_node)
+            owner.drop_for_foreign_owner((&claimed.0, claimed.1), channel, &node)
         });
-        let _ = self.settled.send(done.await.map(drop));
+        let _ = self.settled.send(done.await);
     }
 
     /// A pane running a turn AgentDesk did not start takes the claimed front now, through the busy
@@ -1049,35 +1049,19 @@ async fn start_idle(
     let owner_name = crate::services::discord::queue_dispatch::kickoff::queued_owner_name;
     let name = owner_name(deps.http, intervention.author_id).await;
     let at = (shared.provider.clone(), channel);
-    // A person's headless start (an iMessage) is never routed, so its owner check runs here,
-    // ahead of the split; the routed start decides in its own admission lookup.
-    let confirm = crate::services::cluster::intake_router_hook::confirmed_foreign_owner;
-    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
-    let person = InputOrigin::from_context(kept.as_ref()).is_person();
-    let foreign = match (&kept, shared.pg_pool.as_ref()) {
-        (Some(_), Some(pool)) if person => {
-            let channel = channel.get().to_string();
-            confirm(pool, at.0.as_str(), &channel, &shared.token_hash, &local).await
-        }
-        _ => None,
-    };
-    let started = match (foreign, &kept, deps.ctx_for_chained_dispatch) {
-        (Some(node), ..) => {
-            owner.drop_for_foreign_owner(channel.get(), node).await;
-            Ok(())
-        }
+    let started = match (&kept, deps.ctx_for_chained_dispatch) {
         // Its session key, role, workspace and fresh boundary resolve as its legacy start's do.
-        (None, Some(context), Some(ctx)) => {
+        (Some(context), Some(ctx)) => {
             let start = super::super::headless_turn::start_owner_headless;
             let at = (ctx, &shared, deps.token);
             let started = start(at, channel, (&intervention.text, context), owner).await;
             started.map(drop).map_err(|error| error.to_string())
         }
-        (None, Some(_), None) => {
+        (Some(_), None) => {
             drop(owner);
             Err("discord_unavailable".to_string())
         }
-        (None, None, _) => {
+        (None, _) => {
             let start = crate::services::discord::router::start_owner_front;
             let started = start(&deps, at, &intervention, name, owner).await;
             started.map(drop).map_err(|error| error.to_string())

@@ -125,15 +125,6 @@ async fn switch(
             ))));
         }
     };
-    // An owner front drops its queue only when the current owner generation is that foreign target.
-    let current = shared.owner.as_ref().filter(|o| o.status == "active");
-    if let (Some(hash), Some(owner)) = (ctx.drop_foreign_queue, current)
-        && owner.owner_instance_id == target
-        && target != ctx.leader_instance_id
-        && let Some(decision) = foreign_queue_drop(pool, ctx, hash, &target).await
-    {
-        return Ok(Some(decision));
-    }
     // A managed channel keeps its PG owner even for the same target; placement never re-picks it.
     // A local file on its own owner (or unowned home) runs here as before, after earlier input.
     if ctx.has_nonportable_uploads

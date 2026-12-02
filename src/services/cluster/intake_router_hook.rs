@@ -44,9 +44,7 @@ mod o_route_tests;
 pub mod owner_record;
 mod session_owner;
 
-pub use session_owner::{
-    SessionOwnerResolution, confirmed_foreign_owner, owns_conversation, resolve_session_owner,
-};
+pub use session_owner::{SessionOwnerResolution, confirmed_foreign_owner, resolve_session_owner};
 
 pub use super::intake_routing_config::{
     EffectiveIntakeRoutingConfig, IntakeRoutingMode, effective_intake_routing_config,
@@ -222,13 +220,6 @@ async fn route_intake(pool: &PgPool, ctx: &IntakeRouterContext<'_>) -> IntakeRou
         }
     };
 
-    // An owner front drops its queue on this same lookup, before any outbox row exists.
-    if let (Some(hash), Some(node)) = (ctx.drop_foreign_queue, owner.foreign_owner())
-        && let Some(decision) = foreign_queue_drop(pool, ctx, hash, node).await
-    {
-        return decision;
-    }
-
     // Owner-safety failures outrank the open-route ordering fence. In
     // particular, a live attachment ingress must receive the explicit blocked
     // outcome instead of being silently deferred into a queue whose foreign
@@ -395,21 +386,6 @@ async fn route_intake(pool: &PgPool, ctx: &IntakeRouterContext<'_>) -> IntakeRou
             }
         }
     }
-}
-
-/// Drops only a confirmed conversation owner's queue; an unread confirmation keeps it.
-pub(crate) async fn foreign_queue_drop(
-    pool: &PgPool,
-    ctx: &IntakeRouterContext<'_>,
-    hash: &str,
-    node: &str,
-) -> Option<IntakeRouterDecision> {
-    let owns = owns_conversation(pool, ctx.provider, ctx.channel_id, hash, node).await;
-    owns.ok()?.then(|| IntakeRouterDecision::Blocked {
-        reason: IntakeBlockedReason::ForeignOwnedQueue {
-            owner_instance_id: node.to_owned(),
-        },
-    })
 }
 
 fn log_shadowed_owner_state(
@@ -900,7 +876,6 @@ pub mod pg_tests {
             node_override_instance_id: None,
             has_nonportable_uploads: false,
             attachment_refs: &[],
-            drop_foreign_queue: None,
         }
     }
 

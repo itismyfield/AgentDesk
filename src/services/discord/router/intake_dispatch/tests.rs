@@ -860,7 +860,6 @@ async fn dispatched_open_route_never_uses_stale_local_recovery_pg() {
         node_override_instance_id: None,
         has_nonportable_uploads: false,
         attachment_refs: &[],
-        drop_foreign_queue: None,
     };
     let decision = try_route_intake(&pool, &ctx).await;
     assert!(matches!(

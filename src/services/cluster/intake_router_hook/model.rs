@@ -83,7 +83,6 @@ pub enum ObservedIntakeOutcome {
     },
 }
 
-/// `ForeignOwnedQueue`: an owner front's confirmed foreign owner; its queue is dropped, unrouted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IntakeBlockedReason {
     OwnerLookupFailed { detail: String },
@@ -95,7 +94,6 @@ pub enum IntakeBlockedReason {
     NonPortableAttachmentRoutedTarget { target_instance_id: String },
     AttachmentUnavailable { detail: String },
     RoutingDependencyFailed { detail: String },
-    ForeignOwnedQueue { owner_instance_id: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,8 +156,6 @@ pub struct IntakeRouterContext<'a> {
     pub node_override_instance_id: Option<&'a str>,
     pub has_nonportable_uploads: bool,
     pub attachment_refs: &'a [crate::services::cluster::attachment_transfer::uploads::BundleRef],
-    /// An owner front's bot token hash: a confirmed foreign owner drops the queue, unrouted.
-    pub drop_foreign_queue: Option<&'a str>,
 }
 
 pub(super) fn build_payload_for_insert(

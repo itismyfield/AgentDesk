@@ -456,3 +456,52 @@ async fn an_unreadable_receipt_starts_the_front_as_before_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+/// A person's front on a channel whose conversation another live node holds, under `mode`.
+async fn foreign_owned_front(mode: &str) -> (Result<(), String>, Vec<String>, Vec<u64>) {
+    let _env = env();
+    let _mode = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+        "ADK_INTAKE_ROUTING_MODE",
+        mode.as_ref(),
+    );
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = ChannelId::new(CHANNEL);
+    let previous = set_owner_wake_for_tests(channel, Some(Arc::new(|| {})));
+    let _site = standby_site();
+    let (_posts, _rest) = rest().await;
+    let standby = node(&pool).await;
+    catch_up_enqueue(&standby, &arrival(MESSAGE, 343_742_347, false, false)).await;
+    let caps = json!({"intake_worker":{"enabled":true,"providers":["claude"]}});
+    sqlx::query("INSERT INTO worker_nodes(instance_id,status,last_heartbeat_at,capabilities) VALUES('foreign-mac','online',NOW(),$1)")
+        .bind(caps).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO sessions(session_key,provider,channel_id,instance_id,status,identity_kind,discord_token_hash) VALUES('claude/foreign/foreign-mac:conversation','claude',$1,'foreign-mac','idle','discord_channel',$2)")
+        .bind(CHANNEL.to_string()).bind(&standby.token_hash).execute(&pool).await.unwrap();
+    let (result, dropped) = start_front_logging(&standby, "non-owner queue dropped").await;
+    let kept = items(&standby).await;
+    set_owner_wake_for_tests(channel, previous);
+    pool.close().await;
+    db.drop().await;
+    (result, dropped, kept)
+}
+
+/// Category 1/2: a non-owner node's queued person input is dropped, never handed to the owner.
+#[tokio::test(flavor = "current_thread")]
+async fn an_enforced_foreign_owned_front_drops_the_queue_pg() {
+    let (result, dropped, kept) = foreign_owned_front("enforce").await;
+    assert_eq!(result, Ok(()), "the dropped front settles its drive");
+    assert!(kept.is_empty(), "{kept:?}");
+    assert_eq!(dropped.len(), 1, "{dropped:?}");
+    assert!(
+        dropped[0].contains("INFO") && dropped[0].contains("foreign-mac"),
+        "{dropped:?}"
+    );
+}
+
+/// Category 2: observe mode only logs routing, so the same front keeps its queue.
+#[tokio::test(flavor = "current_thread")]
+async fn an_observed_foreign_owned_front_keeps_the_queue_pg() {
+    let (_result, dropped, kept) = foreign_owned_front("observe").await;
+    assert!(dropped.is_empty(), "{dropped:?}");
+    assert_eq!(kept, [MESSAGE]);
+}

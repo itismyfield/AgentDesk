@@ -143,7 +143,6 @@ fn blocked_reason_code(reason: &IntakeBlockedReason) -> IntakeRoutingReasonCode 
         IntakeBlockedReason::NonPortableAttachmentForeignOwner { .. } => {
             IntakeRoutingReasonCode::NonPortableAttachmentForeignOwner
         }
-        IntakeBlockedReason::ForeignOwnedQueue { .. } => IntakeRoutingReasonCode::LiveOwnerForeign,
         IntakeBlockedReason::NonPortableAttachmentRoutedTarget { .. } => {
             IntakeRoutingReasonCode::NonPortableAttachmentRoutedTarget
         }
@@ -332,8 +331,9 @@ fn blocked_telemetry(reason: &IntakeBlockedReason) -> IntakeRoutingTelemetry<'_>
             OwnerResolutionCode::Conflicting
         }
         IntakeBlockedReason::OwnerProtocolIncompatible { .. } => OwnerResolutionCode::Incompatible,
-        IntakeBlockedReason::NonPortableAttachmentForeignOwner { .. }
-        | IntakeBlockedReason::ForeignOwnedQueue { .. } => OwnerResolutionCode::LiveForeign,
+        IntakeBlockedReason::NonPortableAttachmentForeignOwner { .. } => {
+            OwnerResolutionCode::LiveForeign
+        }
         IntakeBlockedReason::OverrideUnavailable { .. }
         | IntakeBlockedReason::NonPortableAttachmentRoutedTarget { .. }
         | IntakeBlockedReason::AttachmentUnavailable { .. }
