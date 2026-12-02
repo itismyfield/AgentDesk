@@ -295,34 +295,13 @@ pub(crate) fn shared_data_without_policy_for_tests(
     pg_pool: Option<sqlx::PgPool>,
     #[cfg(unix)] owner_wake: Option<fn(&Arc<SharedData>, ChannelId)>,
 ) -> Arc<SharedData> {
-    let shared = run_bot_build_shared_data(
-        DiscordBotSettings::default(),
+    let shared = test_fixture::build_shared_data(
         &ProviderKind::Claude,
-        RuntimeServices {
-            initial_skills: Vec::new(),
-            token_hash: "registry-bootstrap".to_owned(),
-            api_port: 9,
-            health_registry: registry.clone(),
-            pg_pool,
-            engine: None,
-        },
-        ProcessLifecycleCounters {
-            global_active: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            global_finalizing: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            shutdown_remaining: Arc::new(std::sync::atomic::AtomicUsize::new(1)),
-        },
-        UiFeatureFlags {
-            two_message_panel_enabled: false,
-        },
-        RestoredSessionState {
-            model_overrides: &[],
-            node_overrides: &[],
-            fast_mode_channels: &[],
-            fast_mode_reset_entries: &[],
-            fast_mode_reset_channels: &[],
-            codex_goals_channels: &[],
-            codex_goals_reset_channels: &[],
-        },
+        "registry-bootstrap",
+        registry.clone(),
+        pg_pool,
+        None,
+        Arc::new(std::sync::atomic::AtomicUsize::new(1)),
     );
     #[cfg(unix)]
     let mut shared = shared;
@@ -340,6 +319,51 @@ pub(in crate::services::discord) mod test_fixture {
     use crate::services::discord::router::ROUTER_PORTS;
     use crate::services::discord::shared_data::make_shared_data_for_tests_with_ports;
     use std::sync::{Arc, atomic::AtomicUsize};
+
+    pub(in crate::services::discord::runtime_bootstrap) fn build_shared_data(
+        provider: &super::ProviderKind,
+        token_hash: &str,
+        health_registry: Arc<super::health::HealthRegistry>,
+        pg_pool: Option<sqlx::PgPool>,
+        engine: Option<crate::engine::PolicyEngine>,
+        shutdown_remaining: Arc<AtomicUsize>,
+    ) -> Arc<SharedData> {
+        use super::{
+            ProcessLifecycleCounters, RestoredSessionState, RuntimeServices, UiFeatureFlags,
+            run_bot_build_shared_data,
+        };
+        use crate::services::discord::runtime_bootstrap::DiscordBotSettings;
+
+        run_bot_build_shared_data(
+            DiscordBotSettings::default(),
+            provider,
+            RuntimeServices {
+                initial_skills: Vec::new(),
+                token_hash: token_hash.to_owned(),
+                api_port: 9,
+                health_registry,
+                pg_pool,
+                engine,
+            },
+            ProcessLifecycleCounters {
+                global_active: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                global_finalizing: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                shutdown_remaining,
+            },
+            UiFeatureFlags {
+                two_message_panel_enabled: false,
+            },
+            RestoredSessionState {
+                model_overrides: &[],
+                node_overrides: &[],
+                fast_mode_channels: &[],
+                fast_mode_reset_entries: &[],
+                fast_mode_reset_channels: &[],
+                codex_goals_channels: &[],
+                codex_goals_reset_channels: &[],
+            },
+        )
+    }
 
     pub(crate) fn make_shared_data_for_tests() -> Arc<SharedData> {
         make_shared_data_for_tests_with_storage(None)
@@ -705,6 +729,14 @@ mod tests {
         );
         let observed = through_engine.snapshot().await;
         assert!(Arc::ptr_eq(observed.cancel_token.as_ref().unwrap(), &token));
+        let snapshots = shared.engine.mailboxes.snapshot_all().await;
+        assert_eq!(snapshots.len(), 1);
+        let snapshot = snapshots.get(&channel).unwrap();
+        assert!(Arc::ptr_eq(snapshot.cancel_token.as_ref().unwrap(), &token));
+        assert_eq!(
+            snapshot.active_user_message_id,
+            Some(MessageId::new(8192101))
+        );
         let retained = shared.engine.clone();
         drop(shared);
         let core = retained.core.lock().await;
@@ -723,36 +755,6 @@ mod tests {
         drop(root);
     }
 
-    #[tokio::test]
-    async fn mailboxes_keep_one_registry_and_the_live_actor() {
-        let root = crate::config::TestRuntimeRootGuard::new();
-        let restore =
-            RestoreRegistry(crate::services::discord::health::runtime_registry::runtime_registry());
-        let shared = make_shared_data_for_tests_with_storage(None);
-        assert!(std::ptr::eq(&shared.mailboxes, &shared.engine.mailboxes));
-        assert!(shared.engine.mailboxes.snapshot_all().await.is_empty());
-        let channel = ChannelId::new(8_192_102);
-        let original = shared.mailboxes.handle(channel);
-        let engine_view = shared.engine.mailboxes.handle(channel);
-        assert!(original.same_actor(&engine_view));
-        let token = Arc::new(crate::services::provider::CancelToken::new());
-        assert!(
-            original
-                .try_start_turn(token.clone(), UserId::new(8192), MessageId::new(8192102),)
-                .await
-        );
-        let snapshots = shared.engine.mailboxes.snapshot_all().await;
-        assert_eq!(snapshots.len(), 1);
-        let snapshot = snapshots.get(&channel).unwrap();
-        assert!(Arc::ptr_eq(snapshot.cancel_token.as_ref().unwrap(), &token));
-        assert_eq!(
-            snapshot.active_user_message_id,
-            Some(MessageId::new(8192102))
-        );
-        assert!(engine_view.hard_stop().await.removed_token.is_some());
-        drop(restore);
-        drop(root);
-    }
     #[tokio::test]
     async fn watcher_registry_and_lease_keep_one_engine_identity() {
         let root = crate::config::TestRuntimeRootGuard::new();

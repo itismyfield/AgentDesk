@@ -35,31 +35,15 @@ enum Pending {
 
 #[tokio::test(flavor = "current_thread")]
 async fn ordinary_canary_restart_with_operator_approval_hosts_and_sends_once_pg() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::ordinary_canary_restart_with_operator_approval_hosts_and_sends_once_pg"
-    )) {
-        ordinary_restart(Pending::Approval).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn ordinary_canary_restart_settles_prepared_once_without_duplicate_post_pg() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::ordinary_canary_restart_settles_prepared_once_without_duplicate_post_pg"
-    )) {
-        ordinary_restart(Pending::Prepared).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn ordinary_canary_restart_with_not_found_local_retry_registers_live_pg() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::ordinary_canary_restart_with_not_found_local_retry_registers_live_pg"
-    )) {
-        ordinary_restart(Pending::LocalRetry).await;
+    let cases = [Pending::Approval, Pending::Prepared, Pending::LocalRetry];
+    if let Some(pending) = isolated_binding_cases(
+        concat!(
+            module_path!(),
+            "::ordinary_canary_restart_with_operator_approval_hosts_and_sends_once_pg"
+        ),
+        cases,
+    ) {
+        ordinary_restart(pending).await;
     }
 }
 

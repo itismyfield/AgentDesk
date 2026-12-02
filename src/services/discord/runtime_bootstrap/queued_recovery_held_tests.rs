@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::services::discord::make_shared_data_for_tests;
+use crate::services::discord::runtime_bootstrap::bootstrap_tests::RecordingStalePlaceholderDeleter;
 use crate::services::turn_orchestrator::{
     ChannelMailboxRegistry, Intervention, InterventionMode, save_channel_pending_dispatch_marker,
     save_channel_queue,
@@ -118,26 +119,6 @@ async fn boot<F: std::future::Future<Output = ()>>(
     between.await;
     drop(settings);
     restore.await.unwrap()
-}
-
-#[derive(Default)]
-struct Recorder(std::sync::Mutex<Vec<MessageId>>);
-
-impl super::super::super::queued_placeholders::StalePlaceholderDeleter for Recorder {
-    fn delete<'a>(
-        &'a self,
-        _channel_id: ChannelId,
-        card: MessageId,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
-        self.0.lock().unwrap().push(card);
-        Box::pin(async { Ok(()) })
-    }
-}
-
-impl Recorder {
-    fn deleted(&self) -> Vec<MessageId> {
-        self.0.lock().unwrap().clone()
-    }
 }
 
 #[test]
@@ -374,7 +355,7 @@ fn a_cleared_held_queue_settles_and_cleans_its_card() {
     std::fs::create_dir_all(queue_path(&shared, c, "json").parent().unwrap()).unwrap();
     std::fs::write(queue_path(&shared, c, "json"), TORN).unwrap();
     let mut restore = held(&shared, c, q, p);
-    let recorder = Recorder::default();
+    let recorder = RecordingStalePlaceholderDeleter::default();
     runtime().block_on(async {
         shared.mailbox(c).clear(context(&shared, c)).await;
         let report = settle_once(&shared, &ProviderKind::Claude, &recorder, &mut restore).await;
@@ -393,7 +374,7 @@ fn a_healed_held_queue_settles_and_keeps_its_card() {
     let (c, q, p) = ids(2);
     save_queue(&shared, c, &[item(q.get())]);
     let mut restore = held(&shared, c, q, p);
-    let recorder = Recorder::default();
+    let recorder = RecordingStalePlaceholderDeleter::default();
     runtime().block_on(async {
         let report = settle_once(&shared, &ProviderKind::Claude, &recorder, &mut restore).await;
         assert!(report.settled);
@@ -412,7 +393,7 @@ fn a_still_unreadable_or_refused_purge_queue_stays_held() {
     save_queue(&shared, c, &[item(q.get())]);
     std::fs::write(queue_path(&shared, c, "json"), TORN).unwrap();
     let mut restore = held(&shared, c, q, p);
-    let recorder = Recorder::default();
+    let recorder = RecordingStalePlaceholderDeleter::default();
     runtime().block_on(async {
         let purged = shared
             .mailbox(c)
@@ -441,43 +422,31 @@ async fn orphan(shared: &SharedData, channel: ChannelId) {
 #[test]
 fn an_orphaned_reservation_with_its_marker_settles_with_the_card_kept() {
     let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let root = root(&[]);
-    let shared = root.shared.clone();
-    let (c, q, p) = ids(4);
-    save_queue(&shared, c, &[item(q.get())]);
-    let mut restore = held(&shared, c, q, p);
-    let recorder = Recorder::default();
-    runtime().block_on(async {
-        orphan(&shared, c).await;
-        let report = settle_once(&shared, &ProviderKind::Claude, &recorder, &mut restore).await;
-        assert!(
-            report.settled,
-            "the orphan is cleared and its marker restored"
-        );
-        assert_eq!(mapped(&shared, c, q), Some(p));
-        assert!(recorder.deleted().is_empty());
-        let queue = shared.mailbox(c).snapshot().await.intervention_queue;
-        assert_eq!(queue.first().map(|item| item.message_id), Some(q));
-    });
-}
-
-#[test]
-fn an_orphaned_reservation_without_a_marker_settles_with_the_card_cleaned() {
-    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let root = root(&[]);
-    let shared = root.shared.clone();
-    let (c, q, p) = ids(5);
-    save_queue(&shared, c, &[item(q.get())]);
-    let mut restore = held(&shared, c, q, p);
-    let recorder = Recorder::default();
-    runtime().block_on(async {
-        orphan(&shared, c).await;
-        std::fs::remove_file(queue_path(&shared, c, "dispatch")).unwrap();
-        let report = settle_once(&shared, &ProviderKind::Claude, &recorder, &mut restore).await;
-        assert!(report.settled, "no new input or clear is needed");
-        assert_eq!(recorder.deleted(), [p]);
-        assert_eq!(mapped(&shared, c, q), None);
-    });
+    for (case, keep_marker) in [(4, true), (5, false)] {
+        let root = root(&[]);
+        let shared = root.shared.clone();
+        let (c, q, p) = ids(case);
+        save_queue(&shared, c, &[item(q.get())]);
+        let mut restore = held(&shared, c, q, p);
+        let recorder = RecordingStalePlaceholderDeleter::default();
+        runtime().block_on(async {
+            orphan(&shared, c).await;
+            if !keep_marker {
+                std::fs::remove_file(queue_path(&shared, c, "dispatch")).unwrap();
+            }
+            let report = settle_once(&shared, &ProviderKind::Claude, &recorder, &mut restore).await;
+            assert!(report.settled, "keep_marker={keep_marker}");
+            if keep_marker {
+                assert_eq!(mapped(&shared, c, q), Some(p));
+                assert!(recorder.deleted().is_empty());
+                let queue = shared.mailbox(c).snapshot().await.intervention_queue;
+                assert_eq!(queue.first().map(|item| item.message_id), Some(q));
+            } else {
+                assert_eq!(recorder.deleted(), [p]);
+                assert_eq!(mapped(&shared, c, q), None);
+            }
+        });
+    }
 }
 
 #[test]
@@ -488,7 +457,7 @@ fn a_settle_kicks_and_arms_the_backstop_when_nothing_starts() {
     let (c, q, p) = ids(6);
     save_queue(&shared, c, &[item(q.get())]);
     let mut restore = held(&shared, c, q, p);
-    let recorder = Recorder::default();
+    let recorder = RecordingStalePlaceholderDeleter::default();
     let kicked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let seen = kicked.clone();
     let _hook = super::super::super::queue_io::set_idle_queue_kick_hook_for_tests(Arc::new(
@@ -516,7 +485,7 @@ fn a_marker_its_clear_could_not_remove_decides_nothing() {
     let root = root(&[]);
     let shared = root.shared.clone();
     let (cleared, kept) = (ids(7), ids(8));
-    let recorder = Recorder::default();
+    let recorder = RecordingStalePlaceholderDeleter::default();
     for (c, q, _) in [cleared, kept] {
         std::fs::create_dir_all(queue_path(&shared, c, "json").parent().unwrap()).unwrap();
         std::fs::write(queue_path(&shared, c, "json"), TORN).unwrap();
@@ -569,7 +538,7 @@ fn a_settle_rewatches_the_whole_restored_queue() {
     let mut restore = held(&shared, c, q, p);
     restore.queue = None;
     restore.marker = Some((marker, None));
-    let recorder = Recorder::default();
+    let recorder = RecordingStalePlaceholderDeleter::default();
     runtime().block_on(async {
         let report = settle_once(&shared, &ProviderKind::Claude, &recorder, &mut restore).await;
         assert!(report.settled);
@@ -615,7 +584,7 @@ fn uninstalled_restored_cards_reach_cleanup_and_a_live_owner_keeps_its_card() {
     runtime().block_on(async {
         let (stale, held) = boot(&shared, async {}).await;
         assert_eq!(held.len(), 0, "both queue files merge");
-        let recorder = Recorder::default();
+        let recorder = RecordingStalePlaceholderDeleter::default();
         let delete =
             super::super::super::queued_placeholders::delete_stale_queued_placeholder_cards_with;
         delete(&recorder, &shared, &stale).await;

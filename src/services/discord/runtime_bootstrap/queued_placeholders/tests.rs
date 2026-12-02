@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::discord::runtime_bootstrap::bootstrap_tests::RecordingStalePlaceholderDeleter;
 use crate::services::discord::{
     make_shared_data_for_tests, queue_dispatch, queued_placeholders_store,
 };
@@ -47,21 +48,6 @@ fn assert_disk(shared: &SharedData) {
         .collect();
     assert_eq!(disk, map);
 }
-#[derive(Default)]
-struct Recorder(std::sync::Mutex<Vec<MessageId>>);
-impl StalePlaceholderDeleter for Recorder {
-    fn delete<'a>(
-        &'a self,
-        _: ChannelId,
-        card: MessageId,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
-        Box::pin(async move {
-            self.0.lock().unwrap().push(card);
-            Ok(())
-        })
-    }
-}
-
 #[tokio::test]
 async fn restore_rows_and_cleanup_preserve_current_owners() {
     let root = tempfile::tempdir().unwrap();
@@ -155,12 +141,9 @@ async fn restore_rows_and_cleanup_preserve_current_owners() {
             }
             _ => unreachable!(),
         }
-        let recorder = Recorder::default();
+        let recorder = RecordingStalePlaceholderDeleter::default();
         delete_stale_queued_placeholder_cards_with(&recorder, &shared, &late).await;
-        assert_eq!(
-            *recorder.0.lock().unwrap(),
-            if case == 5 { vec![x] } else { vec![] }
-        );
+        assert_eq!(recorder.deleted(), if case == 5 { vec![x] } else { vec![] });
         if case == 6 {
             assert_eq!(get(u), Some(y));
             assert_eq!(get(v), Some(x));

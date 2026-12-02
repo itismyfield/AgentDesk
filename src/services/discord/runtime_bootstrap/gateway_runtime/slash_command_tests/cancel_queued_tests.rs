@@ -130,17 +130,11 @@ async fn ambiguous_cancel(retained: bool) {
 #[test]
 fn cancel_queued_p2_1_queued_choices_reject_ambiguous_primary() {
     isolated(ambiguous_choice(false));
-}
-#[test]
-fn cancel_queued_p2_1_retained_choices_reject_ambiguous_primary() {
     isolated(ambiguous_choice(true));
 }
 #[test]
 fn cancel_queued_p2_1_queued_direct_cancel_preserves_both_originals() {
     isolated(ambiguous_cancel(false));
-}
-#[test]
-fn cancel_queued_p2_1_retained_direct_cancel_preserves_both_originals() {
     isolated(ambiguous_cancel(true));
 }
 async fn seeded(data: &Data) -> (ChannelMailboxHandle, PathBuf) {
@@ -226,14 +220,6 @@ fn feedback(data: &Data, id: u64) {
                     )),
         "cancel feedback for {id}"
     );
-}
-#[test]
-fn cancel_queued_t1_registration() {
-    let commands = run_bot_build_slash_commands();
-    let c = commands.iter().find(|c| c.name == "cancel-queued").unwrap();
-    let v = serde_json::to_value(c.create_as_slash_command().unwrap()).unwrap();
-    assert_eq!(v["options"][0]["required"], false);
-    assert_eq!(v["options"][0]["autocomplete"], true);
 }
 #[test]
 fn cancel_queued_live_delivered_and_cleared_items_are_absent() {

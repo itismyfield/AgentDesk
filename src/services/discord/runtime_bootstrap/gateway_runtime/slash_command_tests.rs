@@ -544,10 +544,6 @@ fn registered_cwd_autocomplete_only_shows_the_authorized_current_channel() {
 #[test]
 fn registered_session_autocomplete_reads_scoped_transcripts_and_caps_results_pg() {
     isolated(session_catalog_fixture(Network::default(), false));
-}
-
-#[test]
-fn slow_session_discovery_returns_partial_results_before_the_shared_deadline_pg() {
     isolated(session_catalog_fixture(
         Network {
             delay: Duration::from_millis(400),
@@ -748,12 +744,9 @@ fn registered_choices_cover_every_fixed_slash_parameter() {
         assert_eq!(names, expected, "{command}");
         assert!(names.len() <= 25 && names.iter().all(|name| name.chars().count() <= 100));
     }
-}
 
-#[test]
-fn usage_footer_registers_optional_on_off_choices() {
-    let command = run_bot_build_slash_commands()
-        .into_iter()
+    let command = commands
+        .iter()
         .find(|command| command.name == "usage-footer")
         .expect("usage-footer slash command must be registered");
     let registered = serde_json::to_value(command.create_as_slash_command().unwrap()).unwrap();
@@ -768,6 +761,11 @@ fn usage_footer_registers_optional_on_off_choices() {
         .map(|choice| choice["name"].as_str().unwrap())
         .collect();
     assert_eq!(choices, ["on", "off"]);
+
+    let c = commands.iter().find(|c| c.name == "cancel-queued").unwrap();
+    let v = serde_json::to_value(c.create_as_slash_command().unwrap()).unwrap();
+    assert_eq!(v["options"][0]["required"], false);
+    assert_eq!(v["options"][0]["autocomplete"], true);
 }
 
 #[path = "slash_command_tests/usage_footer_tests.rs"]
@@ -1057,26 +1055,38 @@ fn slow_thread_guidance_keeps_provider_name_within_the_shared_deadline() {
 
 #[test]
 fn slow_thread_autocomplete_uses_remaining_time_instead_of_a_fixed_guard_cutoff() {
-    isolated(async {
-        let rig = Rig::network(
-            "example-cc",
-            Network {
-                delay: Duration::from_millis(300),
-                thread: true,
-                ..Default::default()
-            },
-        )
-        .await;
-        let data = data(ProviderKind::Claude);
-        data.shared.settings.write().await.owner_user_id = Some(42);
-        let result = tokio::time::timeout(
-            Duration::from_millis(2750),
-            rig.invoke(&data, "skill", Some(("skill", "health"))),
-        )
-        .await
-        .unwrap();
-        assert_eq!(result["choices"][0]["value"], "health");
-    });
+    for busy in [false, true] {
+        isolated(async {
+            let rig = Rig::network(
+                "example-cc",
+                Network {
+                    delay: Duration::from_millis(300),
+                    thread: true,
+                    ..Default::default()
+                },
+            )
+            .await;
+            let data = data(ProviderKind::Claude);
+            data.shared.settings.write().await.owner_user_id = Some(42);
+            let _cache_lock = if busy {
+                Some(data.shared.skills_cache.write().await)
+            } else {
+                None
+            };
+            let query = if busy { "" } else { "health" };
+            let result = tokio::time::timeout(
+                Duration::from_millis(2750),
+                rig.invoke(&data, "skill", Some(("skill", query))),
+            )
+            .await
+            .expect("guard and completion must consume the same deadline");
+            if busy {
+                assert_eq!(result["choices"], json!([]));
+            } else {
+                assert_eq!(result["choices"][0]["value"], "health");
+            }
+        });
+    }
 }
 
 #[test]
@@ -1281,31 +1291,6 @@ fn census_guard_rejects_an_uncovered_registered_string_parameter() {
         .is_err(),
         "census guard accepted a STRING without completion"
     );
-}
-
-#[test]
-fn one_deadline_is_not_renewed_between_guard_and_completion() {
-    isolated(async {
-        let rig = Rig::network(
-            "example-cc",
-            Network {
-                delay: Duration::from_millis(300),
-                thread: true,
-                ..Default::default()
-            },
-        )
-        .await;
-        let data = data(ProviderKind::Claude);
-        data.shared.settings.write().await.owner_user_id = Some(42);
-        let _busy = data.shared.skills_cache.write().await;
-        let result = tokio::time::timeout(
-            Duration::from_millis(2750),
-            rig.invoke(&data, "skill", Some(("skill", ""))),
-        )
-        .await
-        .expect("guard and completion must consume the same deadline");
-        assert_eq!(result["choices"], json!([]));
-    });
 }
 
 #[test]

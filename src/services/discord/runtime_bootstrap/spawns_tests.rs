@@ -343,45 +343,71 @@ async fn standby_marker_fences_intake_exposes_ack_and_counts_shutdown_once() {
 
 #[test]
 fn cancellation_guard_rolls_back_consumed_slot_when_cancel_arrives_after_finish() {
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    shared.restart.shutdown_remaining.store(2, Ordering::SeqCst);
-    let root = tempfile::tempdir().expect("runtime root");
-    let nonce = "timeout-during-await";
-    std::fs::write(
-        root.path().join("restart_pending"),
-        format!("nonce={nonce}\n"),
-    )
-    .expect("restart request");
-
-    let permit = begin_deferred_restart(&shared).expect("restart permit");
-    assert!(!finish_deferred_restart(&shared, permit));
-    assert_eq!(shared.restart.shutdown_remaining.load(Ordering::Acquire), 1);
-
-    let guard = DeferredRestartCancellationGuard::new(
-        shared.clone(),
-        root.path().to_path_buf(),
-        nonce.to_owned(),
-    );
-    // Cancellation publication precedes request removal, so Drop can
-    // always distinguish the cancellation handoff from a new request.
-    std::fs::write(
-        root.path().join("restart_cancelled"),
-        format!("nonce={nonce}\n"),
-    )
-    .expect("publish cancellation during persistence await");
-    std::fs::remove_file(root.path().join("restart_pending")).expect("remove request");
-    drop(guard);
-
-    assert_eq!(shared.restart.shutdown_remaining.load(Ordering::Acquire), 2);
-    assert!(
-        !shared
+    for (remaining, nonce) in [(2, "timeout-during-await"), (1, "rename-boundary")] {
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        shared
             .restart
-            .intake_worker_lifecycle
-            .admission_is_fenced_for_test()
-    );
-    assert!(!shared.restart.shutting_down.load(Ordering::Acquire));
-    assert!(!shared.restart.restart_pending.load(Ordering::Acquire));
-    assert!(!shared.restart.shutdown_counted.load(Ordering::Acquire));
+            .shutdown_remaining
+            .store(remaining, Ordering::SeqCst);
+        let root = tempfile::tempdir().expect("runtime root");
+        let marker = format!("nonce={nonce}\n");
+        let request = root.path().join("restart_pending");
+        std::fs::write(&request, &marker).expect("restart request");
+
+        let permit = begin_deferred_restart(&shared).expect("restart permit");
+        let last = remaining == 1;
+        assert_eq!(finish_deferred_restart(&shared, permit), last);
+        assert_eq!(
+            shared.restart.shutdown_remaining.load(Ordering::Acquire),
+            remaining - 1
+        );
+
+        let guard = DeferredRestartCancellationGuard::new(
+            shared.clone(),
+            root.path().to_path_buf(),
+            nonce.to_owned(),
+        );
+        std::fs::write(root.path().join("restart_cancelled"), &marker)
+            .expect("publish cancellation after finish");
+
+        if last {
+            // Cancellation at the commit decision must leave no staged artifacts.
+            assert!(
+                !commit_deferred_restart_sentinel(root.path(), &ProviderKind::Codex, nonce, &guard)
+                    .expect("cancellation is decided, not raised")
+            );
+            assert_eq!(
+                std::fs::read_dir(root.path())
+                    .expect("runtime root listing")
+                    .filter_map(Result::ok)
+                    .filter(|entry| {
+                        entry.file_name() != "restart_pending"
+                            && entry.file_name() != "restart_cancelled"
+                    })
+                    .count(),
+                0,
+                "no identity, no index, not even a tmp file is written on this path"
+            );
+        } else {
+            // Cancellation is published before the request disappears.
+            std::fs::remove_file(request).expect("remove request");
+        }
+        drop(guard);
+
+        assert_eq!(
+            shared.restart.shutdown_remaining.load(Ordering::Acquire),
+            remaining
+        );
+        assert!(
+            !shared
+                .restart
+                .intake_worker_lifecycle
+                .admission_is_fenced_for_test()
+        );
+        assert!(!shared.restart.shutting_down.load(Ordering::Acquire));
+        assert!(!shared.restart.restart_pending.load(Ordering::Acquire));
+        assert!(!shared.restart.shutdown_counted.load(Ordering::Acquire));
+    }
 }
 
 #[tokio::test]
@@ -427,61 +453,6 @@ async fn cancellation_during_prepare_drain_drops_guard_and_restores_admission() 
     assert!(!shared.restart.shutting_down.load(Ordering::Acquire));
     assert!(!shared.restart.restart_pending.load(Ordering::Acquire));
     assert!(!shared.restart.shutdown_counted.load(Ordering::Acquire));
-}
-
-/// #5254 D4③ (S2): the commit helper decides cancellation before it writes any
-/// tmp file, so there is no "sentinel staged, rename pending" window left to
-/// model — the contract this covers is that a cancellation present at the
-/// decision point publishes nothing at all and still rolls back.
-#[test]
-fn cancellation_before_any_staging_publishes_nothing_and_rolls_back() {
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    shared.restart.shutdown_remaining.store(1, Ordering::SeqCst);
-    let root = tempfile::tempdir().expect("runtime root");
-    let nonce = "rename-boundary";
-    std::fs::write(
-        root.path().join("restart_pending"),
-        format!("nonce={nonce}\n"),
-    )
-    .expect("restart request");
-    let permit = begin_deferred_restart(&shared).expect("restart permit");
-    assert!(finish_deferred_restart(&shared, permit));
-    let guard = DeferredRestartCancellationGuard::new(
-        shared.clone(),
-        root.path().to_path_buf(),
-        nonce.to_owned(),
-    );
-    // Timeout publication reaching the runtime before the commit decision. The
-    // production helper reads it at the closest practical point ahead of any
-    // staging, so nothing — not even a tmp file — is written on this path.
-    std::fs::write(
-        root.path().join("restart_cancelled"),
-        format!("nonce={nonce}\n"),
-    )
-    .expect("cancel before the commit decision");
-    assert!(
-        !commit_deferred_restart_sentinel(root.path(), &ProviderKind::Codex, nonce, &guard,)
-            .expect("cancellation is decided, not raised")
-    );
-    assert_eq!(
-        std::fs::read_dir(root.path())
-            .expect("runtime root listing")
-            .filter_map(Result::ok)
-            .filter(|entry| {
-                entry.file_name() != "restart_pending" && entry.file_name() != "restart_cancelled"
-            })
-            .count(),
-        0,
-        "no identity, no index, not even a tmp file is written on this path"
-    );
-    drop(guard);
-    assert_eq!(shared.restart.shutdown_remaining.load(Ordering::Acquire), 1);
-    assert!(
-        !shared
-            .restart
-            .intake_worker_lifecycle
-            .admission_is_fenced_for_test()
-    );
 }
 
 #[test]

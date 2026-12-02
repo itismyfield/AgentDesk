@@ -198,12 +198,27 @@ fn s3act_b1_scoped_probe_requires_complete_read_and_backfill() {
         !inflight::load_inflight_probe_scoped(&provider, channel).complete,
         "unreadable target must not become a complete empty scan"
     );
+    let write_old_row = |channel| {
+        let path = write_row(&row(channel));
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        json.as_object_mut().unwrap().remove("finalizer_turn_id");
+        fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+        path
+    };
+    let old_channel = 5340122;
+    let path = write_old_row(old_channel);
+    let loaded = inflight::load_inflight_probe_scoped(&provider, old_channel);
+    assert!(loaded.complete);
+    assert_eq!(loaded.states.len(), 1);
+    assert_eq!(loaded.states[0].channel_id, old_channel);
+    let persisted: inflight::InflightTurnState =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(persisted.finalizer_turn_id, 11);
+    assert!(path.with_extension("json.lock").exists());
+
     let channel = channel + 100;
-    let state = row(channel);
-    let path = write_row(&state);
-    let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    json.as_object_mut().unwrap().remove("finalizer_turn_id");
-    fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+    let path = write_old_row(channel);
     fs::create_dir(path.with_extension("json.lock")).unwrap();
     assert!(
         !inflight::load_inflight_probe_scoped(&provider, channel).complete,
@@ -229,25 +244,6 @@ fn s3act_b1_scoped_probe_requires_complete_read_and_backfill() {
         !inflight::load_inflight_probe_scoped(&provider, channel).complete,
         "filename and row channel must agree before installation"
     );
-}
-
-#[test]
-fn scoped_probe_backfills_old_rows_under_the_sidecar_lock() {
-    let root = tempfile::tempdir().unwrap();
-    let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let channel = 5340122;
-    let path = write_row(&row(channel));
-    let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    json.as_object_mut().unwrap().remove("finalizer_turn_id");
-    fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
-    let loaded = inflight::load_inflight_probe_scoped(&ProviderKind::Claude, channel);
-    assert!(loaded.complete);
-    assert_eq!(loaded.states.len(), 1);
-    assert_eq!(loaded.states[0].channel_id, channel);
-    let persisted: inflight::InflightTurnState =
-        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(persisted.finalizer_turn_id, 11);
-    assert!(path.with_extension("json.lock").exists());
 }
 
 #[cfg(unix)]

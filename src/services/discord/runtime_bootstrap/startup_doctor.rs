@@ -432,23 +432,16 @@ mod startup_doctor_rearm_tests {
     }
 
     #[test]
-    fn unchanged_generation_inside_the_window_holds() {
-        assert_eq!(
-            startup_doctor_rearm_due(3, 3, STARTUP_DOCTOR_REARM_WINDOW - Duration::from_secs(1)),
-            StartupDoctorRearm::Hold
-        );
-    }
-
-    #[test]
     fn closed_window_gives_up_even_while_the_generation_moves() {
-        assert_eq!(
-            startup_doctor_rearm_due(3, 3, STARTUP_DOCTOR_REARM_WINDOW),
-            StartupDoctorRearm::GiveUp
-        );
-        assert_eq!(
-            startup_doctor_rearm_due(3, 9, STARTUP_DOCTOR_REARM_WINDOW),
-            StartupDoctorRearm::GiveUp
-        );
+        use StartupDoctorRearm::{GiveUp, Hold};
+        let window = STARTUP_DOCTOR_REARM_WINDOW;
+        for (generation, elapsed, expected) in [
+            (3, window - Duration::from_secs(1), Hold),
+            (3, window, GiveUp),
+            (9, window, GiveUp),
+        ] {
+            assert_eq!(startup_doctor_rearm_due(3, generation, elapsed), expected);
+        }
     }
 
     /// Fake effects that park inside the skip write. `record_skip` announces that

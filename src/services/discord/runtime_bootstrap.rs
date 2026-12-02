@@ -531,54 +531,36 @@ mod bootstrap_tests {
 
     #[test]
     fn startup_doctor_barrier_arrive_decrements_once_until_release() {
-        let remaining = std::sync::atomic::AtomicUsize::new(2);
-        let started = std::sync::atomic::AtomicBool::new(false);
+        use StartupDoctorBarrier::{AlreadyReleased, Released, Waiting};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-        assert_eq!(
-            startup_doctor_barrier_arrive(&remaining, &started),
-            StartupDoctorBarrier::Waiting(1)
-        );
-        assert_eq!(remaining.load(std::sync::atomic::Ordering::Acquire), 1);
-        assert!(!started.load(std::sync::atomic::Ordering::Acquire));
-
-        assert_eq!(
-            startup_doctor_barrier_arrive(&remaining, &started),
-            StartupDoctorBarrier::Released
-        );
-        assert_eq!(remaining.load(std::sync::atomic::Ordering::Acquire), 0);
-        assert!(started.load(std::sync::atomic::Ordering::Acquire));
-
-        assert_eq!(
-            startup_doctor_barrier_arrive(&remaining, &started),
-            StartupDoctorBarrier::AlreadyReleased
-        );
-        assert_eq!(
-            remaining.load(std::sync::atomic::Ordering::Acquire),
-            0,
-            "arriving after release must not decrement below zero"
-        );
-    }
-
-    #[test]
-    fn startup_doctor_barrier_arrive_handles_prestarted_release_once() {
-        let remaining = std::sync::atomic::AtomicUsize::new(1);
-        let started = std::sync::atomic::AtomicBool::new(true);
-
-        assert_eq!(
-            startup_doctor_barrier_arrive(&remaining, &started),
-            StartupDoctorBarrier::AlreadyReleased
-        );
-        assert_eq!(
-            remaining.load(std::sync::atomic::Ordering::Acquire),
-            0,
-            "the final waiter still consumes exactly one remaining slot"
-        );
-
-        assert_eq!(
-            startup_doctor_barrier_arrive(&remaining, &started),
-            StartupDoctorBarrier::AlreadyReleased
-        );
-        assert_eq!(remaining.load(std::sync::atomic::Ordering::Acquire), 0);
+        for (slots, prestarted, arrivals) in [
+            (
+                2,
+                false,
+                &[
+                    (Waiting(1), 1, false),
+                    (Released, 0, true),
+                    (AlreadyReleased, 0, true),
+                ][..],
+            ),
+            (
+                1,
+                true,
+                &[(AlreadyReleased, 0, true), (AlreadyReleased, 0, true)][..],
+            ),
+        ] {
+            let remaining = AtomicUsize::new(slots);
+            let started = AtomicBool::new(prestarted);
+            for (expected, slots_left, has_started) in arrivals {
+                assert_eq!(
+                    &startup_doctor_barrier_arrive(&remaining, &started),
+                    expected
+                );
+                assert_eq!(remaining.load(Ordering::Acquire), *slots_left);
+                assert_eq!(started.load(Ordering::Acquire), *has_started);
+            }
+        }
     }
 
     #[test]
@@ -686,15 +668,6 @@ mod bootstrap_tests {
     #[test]
     fn reaction_status_removal_cannot_cancel_gateway_contract() {
         let intents = discord_gateway_intents();
-        assert!(
-            !intents.contains(serenity::GatewayIntents::GUILD_MESSAGE_REACTIONS),
-            "guild reaction events must stay unsubscribed so status removal cannot cancel work"
-        );
-        assert!(
-            !intents.contains(serenity::GatewayIntents::DIRECT_MESSAGE_REACTIONS),
-            "DM reaction events must stay unsubscribed so status removal cannot cancel work"
-        );
-
         let expected = serenity::GatewayIntents::GUILDS
             | serenity::GatewayIntents::GUILD_MESSAGES
             | serenity::GatewayIntents::DIRECT_MESSAGES
@@ -702,12 +675,20 @@ mod bootstrap_tests {
         assert_eq!(intents, expected);
     }
 
-    struct RecordingStalePlaceholderDeleter {
+    #[derive(Default)]
+    pub(super) struct RecordingStalePlaceholderDeleter {
         calls: std::sync::Mutex<Vec<(u64, u64)>>,
         results: std::sync::Mutex<VecDeque<Result<(), String>>>,
     }
 
     impl RecordingStalePlaceholderDeleter {
+        pub(super) fn deleted(&self) -> Vec<MessageId> {
+            self.calls()
+                .into_iter()
+                .map(|(_, card)| MessageId::new(card))
+                .collect()
+        }
+
         fn new(results: impl IntoIterator<Item = Result<(), String>>) -> Self {
             Self {
                 calls: std::sync::Mutex::new(Vec::new()),
@@ -816,23 +797,8 @@ mod bootstrap_tests {
 
     #[test]
     fn legacy_durable_handoff_cleanup_removes_retired_json_tree() {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let previous_root = std::env::var_os("AGENTDESK_ROOT_DIR");
-        struct EnvReset(Option<std::ffi::OsString>);
-        impl Drop for EnvReset {
-            fn drop(&mut self) {
-                match self.0.take() {
-                    Some(value) => unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", value) },
-                    None => unsafe { std::env::remove_var("AGENTDESK_ROOT_DIR") },
-                }
-            }
-        }
-        let _reset = EnvReset(previous_root);
-
         let tmp = tempfile::tempdir().unwrap();
-        unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", tmp.path()) };
+        let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", tmp.path());
         let handoff_root = tmp
             .path()
             .join("runtime")
@@ -865,7 +831,10 @@ mod bootstrap_tests {
             .reconcile_done
             .store(false, Ordering::Release);
 
+        let before = registry.registration_generation();
         register_standby_and_settle_reconcile(&registry, &ProviderKind::Codex, &shared).await;
+
+        let after_first = registry.registration_generation();
 
         assert!(
             shared.restart.reconcile_done.load(Ordering::Acquire),
@@ -885,24 +854,19 @@ mod bootstrap_tests {
             .filter(|reason| !reason.starts_with("tui_o:"))
             .collect();
         assert_eq!(reasons, ["provider:codex:gateway_standby"]);
-    }
-
-    /// The startup doctor observes the registration through the registry's
-    /// generation counter, which is what lets a boot that already released the
-    /// barrier notice this late registration (#5449).
-    #[tokio::test]
-    async fn standby_registration_advances_the_observable_generation() {
-        let registry = Arc::new(health::HealthRegistry::new());
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let before = registry.registration_generation();
-
-        register_standby_and_settle_reconcile(&registry, &ProviderKind::Codex, &shared).await;
-        let after_first = registry.registration_generation();
-        // Duplicate registration of the same SharedData is ignored, so it must
-        // not advertise a registration the registry did not accept.
-        register_standby_and_settle_reconcile(&registry, &ProviderKind::Codex, &shared).await;
-
+        // The startup doctor observes late standby registrations through this generation.
         assert_eq!(after_first, before + 1);
+        register_standby_and_settle_reconcile(&registry, &ProviderKind::Codex, &shared).await;
+        assert_eq!(registry.registration_generation(), after_first);
+
+        let registry = Arc::new(health::HealthRegistry::new());
+        let settled = crate::services::discord::make_shared_data_for_tests();
+        assert!(settled.restart.reconcile_done.load(Ordering::Acquire));
+        let before = registry.registration_generation();
+        register_standby_and_settle_reconcile(&registry, &ProviderKind::Codex, &settled).await;
+        let after_first = registry.registration_generation();
+        assert_eq!(after_first, before + 1);
+        register_standby_and_settle_reconcile(&registry, &ProviderKind::Codex, &settled).await;
         assert_eq!(registry.registration_generation(), after_first);
     }
 }
@@ -970,40 +934,18 @@ mod restart_lifecycle_characterization_tests {
     fn build_shared_with_injected_shutdown_remaining(
         shutdown_remaining: &Arc<AtomicUsize>,
     ) -> Arc<SharedData> {
-        let health_registry = Arc::new(health::HealthRegistry::new());
-        run_bot_build_shared_data(
-            DiscordBotSettings::default(),
+        crate::services::discord::runtime_bootstrap::test_fixture::build_shared_data(
             &ProviderKind::Claude,
-            RuntimeServices {
-                initial_skills: Vec::new(),
-                token_hash: "s3-restart-characterization-token-hash".to_string(),
-                api_port: 9,
-                health_registry,
-                pg_pool: None,
-                engine: None,
-            },
-            ProcessLifecycleCounters {
-                global_active: Arc::new(AtomicUsize::new(0)),
-                global_finalizing: Arc::new(AtomicUsize::new(0)),
-                shutdown_remaining: shutdown_remaining.clone(),
-            },
-            UiFeatureFlags {
-                two_message_panel_enabled: false,
-            },
-            RestoredSessionState {
-                model_overrides: &[],
-                node_overrides: &[],
-                fast_mode_channels: &[],
-                fast_mode_reset_entries: &[],
-                fast_mode_reset_channels: &[],
-                codex_goals_channels: &[],
-                codex_goals_reset_channels: &[],
-            },
+            "s3-restart-characterization-token-hash",
+            Arc::new(health::HealthRegistry::new()),
+            None,
+            None,
+            shutdown_remaining.clone(),
         )
     }
 
     // Current-thread runtime driven from a synchronous `#[test]` so the
-    // `test_support` env lock is never held across an `.await` inside an
+    // shared test env lock is never held across an `.await` inside an
     // async context (await_holding_lock ratchet stays flat — S1/S2 pattern).
     // `start_paused` auto-advance fast-forwards the 10s deferred-restart
     // poll interval instead of sleeping through it in real time.
@@ -1016,39 +958,26 @@ mod restart_lifecycle_characterization_tests {
     }
 
     #[test]
-    fn check_deferred_restart_is_noop_without_restart_pending() {
-        // #3167 B3: serialize process-global env mutation via the single
-        // crate-wide `test_support` lock (no local per-module Mutex).
-        let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = isolate_runtime_root(tmp.path());
-        let rt = paused_rt();
-        rt.block_on(async {
-            let shutdown_remaining = Arc::new(AtomicUsize::new(5));
-            let shared = build_shared_with_injected_shutdown_remaining(&shutdown_remaining);
-
-            // Decision matrix row 1: no restart pending — the helper must
-            // return before touching the shutdown token or the barrier.
-            check_deferred_restart(&shared);
-            assert_eq!(
-                shutdown_remaining.load(Ordering::Acquire),
-                5,
-                "without restart_pending, check_deferred_restart must not consume the shutdown token"
-            );
-
-            // Idempotent: a second poll-loop tick is still a no-op.
-            check_deferred_restart(&shared);
-            assert_eq!(shutdown_remaining.load(Ordering::Acquire), 5);
-        });
-    }
-
-    #[test]
     fn deferred_restart_poller_consumes_marker_token_and_decrements_exactly_once() {
-        let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
+        let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let _env_guard = isolate_runtime_root(tmp.path());
+            paused_rt().block_on(async {
+                let shutdown_remaining = Arc::new(AtomicUsize::new(5));
+                let shared = build_shared_with_injected_shutdown_remaining(&shutdown_remaining);
+
+                // With no request, neither poll consumes the shutdown token.
+                for _ in 0..2 {
+                    check_deferred_restart(&shared);
+                    assert_eq!(shutdown_remaining.load(Ordering::Acquire), 5);
+                }
+            });
+        }
+
         let tmp = tempfile::tempdir().unwrap();
         let _env_guard = isolate_runtime_root(tmp.path());
-        let rt = paused_rt();
-        rt.block_on(async {
+        paused_rt().block_on(async {
             // Three providers outstanding: this provider's quick-exit pass
             // must take the count 3 → 2 and stop there (the exit(0) arm is
             // only reachable for the LAST provider, remaining == 1).

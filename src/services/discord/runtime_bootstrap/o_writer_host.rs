@@ -602,6 +602,39 @@ pub(super) mod test_host {
 #[cfg(test)]
 mod fence_tests {
     use super::*;
+
+    // Binding fixtures reset process-global state. Each row gets a fresh test process.
+    #[cfg(unix)]
+    fn isolated_binding_cases<T, const N: usize>(name: &str, cases: [T; N]) -> Option<T> {
+        const CHILD: &str = "ADK_TEST_O_BINDING_CASE";
+        const CASE: &str = "ADK_TEST_O_BOOTSTRAP_CASE";
+        if std::env::var(CHILD).as_deref() == Ok(name) {
+            let index = std::env::var(CASE)
+                .expect("child case")
+                .parse()
+                .expect("case index");
+            return Some(cases.into_iter().nth(index).expect("case in test table"));
+        }
+
+        let (_, qualified) = name.split_once("::").unwrap();
+        for index in 0..N {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", qualified, "--nocapture"])
+                .env(CHILD, name)
+                .env(CASE, index.to_string())
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed; 0 failed; 0 ignored;"),
+                "{qualified} case {index}: {:?}\n{stdout}\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        None
+    }
+
     static SUPERSEDED_PRODUCERS: std::sync::LazyLock<
         std::sync::Mutex<std::collections::BTreeSet<u64>>,
     > = std::sync::LazyLock::new(Default::default);
