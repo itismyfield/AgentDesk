@@ -1,9 +1,10 @@
 //! Cumulative SQLx event counts across all pools. A simple-query batch is one event.
 
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::{Duration, Instant};
+
+use crate::db::postgres::PressureSnapshot;
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -20,11 +21,10 @@ use tracing_subscriber::registry::LookupSpan;
 const QUERY_TARGET: &str = "sqlx::query";
 const ACQUIRE_TARGET: &str = "sqlx::pool::acquire";
 const PATH_TARGET: &str = "agentdesk::pg_census";
-const CONN_TARGET: &str = "agentdesk::pg_census::conn";
-// Hooks derive the same creation instant within microseconds; distinct connections are further apart.
-const CONN_MATCH_NS: u64 = 1_000_000;
 const MAX_FINGERPRINTS: usize = 4_096;
 const MAX_SUMMARY_BYTES: usize = 128;
+// One sample per outbox tick (0.5-5s apart).
+const MAX_SAMPLES: usize = 240;
 
 static PRODUCTION: OnceLock<Census> = OnceLock::new();
 
@@ -43,25 +43,14 @@ pub fn record_outcome(path: &'static str, outcome: &'static str) {
         .or_default() += 1;
 }
 
-// SQLx gives every pool hook the connection's age, so its creation instant names the connection.
-fn conn_key(age: Duration) -> u64 {
-    static EPOCH: OnceLock<Instant> = OnceLock::new();
-    let epoch = *EPOCH.get_or_init(Instant::now);
-    let created = Instant::now().checked_sub(age).unwrap_or(epoch);
-    created.saturating_duration_since(epoch).as_nanos() as u64
+/// Called on every outbox tick with the runtime pool's snapshot. SQLx 0.9 exposes no waiter count.
+pub fn sample_pool(pool: &PgPool, snapshot: PressureSnapshot) {
+    production().sample(pool_key(pool), snapshot);
 }
 
-/// Pool checkout hook. SQLx runs it inside acquire, so the event lands in the caller's path span.
-pub(crate) fn checkout(age: Duration, max_lifetime: Option<Duration>) {
-    let key = conn_key(age);
-    // SQLx closes a connection returned past max_lifetime without calling after_release.
-    let expires = max_lifetime.map_or(u64::MAX, |life| key.saturating_add(life.as_nanos() as u64));
-    tracing::debug!(target: CONN_TARGET, checkout = key, expires);
-}
-
-/// Pool return hook (after_release).
-pub(crate) fn checkin(age: Duration) {
-    tracing::debug!(target: CONN_TARGET, checkin = conn_key(age));
+// Clones of one pool share its connect options; a separately opened pool does not.
+fn pool_key(pool: &PgPool) -> usize {
+    Arc::as_ptr(&pool.connect_options()) as usize
 }
 
 fn production() -> &'static Census {
@@ -76,7 +65,10 @@ where
 }
 
 pub fn health_json(pool: Option<&PgPool>) -> Value {
-    let census = PRODUCTION.get();
+    census_json(PRODUCTION.get(), pool)
+}
+
+fn census_json(census: Option<&Census>, pool: Option<&PgPool>) -> Value {
     let counts = census.map(Census::snapshot);
     let sql = counts.as_ref().map(|counts| {
         counts
@@ -92,6 +84,9 @@ pub fn health_json(pool: Option<&PgPool>) -> Value {
             .map(|(path, row)| (path.as_ref(), row))
             .collect::<BTreeMap<_, _>>()
     });
+    let sampled = counts
+        .as_ref()
+        .filter(|c| Some(c.sampled_pool) == pool.map(pool_key));
     let pressure = pool
         .map(crate::db::postgres::pressure_snapshot)
         .map(|snapshot| {
@@ -109,6 +104,8 @@ pub fn health_json(pool: Option<&PgPool>) -> Value {
         "paths": paths,
         "overflow_events": counts.as_ref().map(|counts| counts.overflow_events),
         "pressure_snapshot": pressure,
+        "pool_samples": sampled.map(|counts| &counts.samples),
+        "last_yield": sampled.and_then(|counts| counts.last_yield.as_ref()),
     })
 }
 
@@ -129,8 +126,13 @@ struct Counts {
     sql: HashMap<u64, SqlCounts>,
     paths: HashMap<Arc<str>, PathCounts>,
     overflow_events: u64,
-    // Checked-out connections by creation key: (holder path, checked out at, expiry key).
-    held: BTreeMap<u64, (Arc<str>, Instant, u64)>,
+    // Live pg_path spans per path: callers that are waiting for or using a connection.
+    open: HashMap<Arc<str>, u64>,
+    // Samples and the yield stack belong to this pool; health drops them for any other pool.
+    sampled_pool: usize,
+    samples: VecDeque<Value>,
+    yielding: bool,
+    last_yield: Option<Value>,
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -148,9 +150,6 @@ struct PathCounts {
     acquires: u64,
     // SQLx measures the complete successful acquire, including a ping or a new connection.
     acquire_wait_us: u64,
-    // Pool connections this path holds now, and total hold time of the returned ones.
-    holding: u64,
-    hold_us: u64,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     outcomes: BTreeMap<&'static str, u64>,
 }
@@ -176,7 +175,7 @@ impl Census {
                 meta.target() == PATH_TARGET && meta.name() == "pg_path"
             } else {
                 // SQLx probes its query target with enabled! before emitting the event.
-                matches!(meta.target(), QUERY_TARGET | ACQUIRE_TARGET | CONN_TARGET)
+                matches!(meta.target(), QUERY_TARGET | ACQUIRE_TARGET)
             }
         }))
     }
@@ -186,6 +185,36 @@ impl Census {
             .counts
             .lock()
             .unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn sample(&self, pool: usize, snapshot: PressureSnapshot) {
+        let mut counts = self.counts();
+        if counts.sampled_pool != pool {
+            (counts.sampled_pool, counts.yielding, counts.last_yield) = (pool, false, None);
+            counts.samples.clear();
+        }
+        let yielding = snapshot.should_yield();
+        if yielding && !counts.yielding {
+            let open = counts.open.iter().filter(|(_, open)| **open > 0);
+            let mut open_paths: Vec<_> = open.map(|(path, &n)| (path.clone(), n)).collect();
+            open_paths.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            // Process-wide live caller paths, most open first.
+            counts.last_yield = Some(json!({
+                "sampled_at": Utc::now(),
+                "in_flight": snapshot.in_flight(),
+                "open_paths": open_paths,
+            }));
+        }
+        counts.yielding = yielding;
+        if counts.samples.len() == MAX_SAMPLES {
+            counts.samples.pop_front();
+        }
+        counts.samples.push_back(json!({
+            "sampled_at": Utc::now(),
+            "size": snapshot.pool_size,
+            "idle": snapshot.pool_idle,
+            "max": snapshot.pool_max,
+        }));
     }
 
     fn snapshot(&self) -> Counts {
@@ -216,9 +245,6 @@ struct SqlxFields {
     rows_returned: u64,
     elapsed_us: u64,
     acquire_wait_us: u64,
-    checkout: Option<u64>,
-    checkin: Option<u64>,
-    expires: u64,
 }
 
 impl Visit for SqlxFields {
@@ -236,9 +262,6 @@ impl Visit for SqlxFields {
         match field.name() {
             "rows_affected" => self.rows_affected = value,
             "rows_returned" => self.rows_returned = value,
-            "checkout" => self.checkout = Some(value),
-            "checkin" => self.checkin = Some(value),
-            "expires" => self.expires = value,
             _ => {}
         }
     }
@@ -290,7 +313,19 @@ where
         let mut path = PathField::default();
         attrs.record(&mut path);
         if let (Some(path), Some(span)) = (path.0, ctx.span(id)) {
+            *self.counts().open.entry(path.0.clone()).or_default() += 1;
             span.extensions_mut().insert(path);
+        }
+    }
+
+    fn on_close(&self, id: Id, ctx: Context<'_, S>) {
+        let Some(span) = ctx.span(&id) else { return };
+        if let Some(PgPath(path)) = span.extensions().get::<PgPath>() {
+            let mut counts = self.counts();
+            counts
+                .open
+                .entry(path.clone())
+                .and_modify(|open| *open -= 1);
         }
     }
 
@@ -302,41 +337,6 @@ where
         let mut fields = SqlxFields::default();
         event.record(&mut fields);
         let mut counts = self.counts();
-        if event.metadata().target() == CONN_TARGET {
-            let Counts { paths, held, .. } = &mut *counts;
-            let now = conn_key(Duration::ZERO);
-            held.retain(|_, (path, _, expires)| {
-                let live = *expires > now;
-                if !live {
-                    let row = paths.entry(path.clone()).or_default();
-                    row.holding = row.holding.saturating_sub(1);
-                }
-                live
-            });
-            if let Some(key) = fields.checkout {
-                // A key already held is a checkout whose return was never seen.
-                if let Some((stale, ..)) =
-                    held.insert(key, (path.clone(), Instant::now(), fields.expires))
-                {
-                    let row = paths.entry(stale).or_default();
-                    row.holding = row.holding.saturating_sub(1);
-                }
-                paths.entry(path).or_default().holding += 1;
-            } else if let Some(key) = fields.checkin {
-                let nearest = held
-                    .range(key.saturating_sub(CONN_MATCH_NS)..=key.saturating_add(CONN_MATCH_NS))
-                    .min_by_key(|(held, _)| held.abs_diff(key))
-                    .map(|(held, _)| *held);
-                if let Some((path, since, _)) = nearest.and_then(|key| held.remove(&key)) {
-                    let row = paths.entry(path).or_default();
-                    row.holding = row.holding.saturating_sub(1);
-                    row.hold_us = row
-                        .hold_us
-                        .saturating_add(since.elapsed().as_micros() as u64);
-                }
-            }
-            return;
-        }
         let path = counts.paths.entry(path).or_default();
 
         if event.metadata().target() == ACQUIRE_TARGET {
@@ -503,51 +503,55 @@ pub(crate) mod tests {
         assert!(!output.contains("sqlx::pool::acquire"), "{output}");
     }
 
-    // #8468 review P1-1/P1-2: every pool checkout, not just wrapped ones, names its holder path,
-    // and hosted lookups keep their caller's path.
+    // Health output contract: pool samples and the yield stack cover only the pool health reads.
     #[tokio::test(flavor = "current_thread")]
-    async fn census_attributes_plain_pool_checkouts_to_the_caller_path() {
-        use crate::db::dispatched_sessions::hosted_execution::{
-            HostedLookupKey, load_hosted_execution_pg,
-        };
-        let db = TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate_with_max_connections(2).await;
-        let census = Census::new(4_096);
+    async fn census_health_reports_runtime_pool_samples_and_yield_stack() {
+        let census = Census::new(16);
         test_capture::pin_callsite_interest();
-        let default =
+        let _default =
             tracing::subscriber::set_default(tracing_subscriber::registry().with(census.layer()));
-        let row = |path: &str| serde_json::to_value(census.snapshot().paths.get(path)).unwrap();
+        let lazy = || {
+            PgPoolOptions::new()
+                .max_connections(2)
+                .connect_lazy("postgres://localhost/census")
+                .unwrap()
+        };
+        let (runtime, bridge) = (lazy(), lazy());
+        let _holder = path("test.holder");
+        let snapshot = |pool_idle| PressureSnapshot {
+            pool_size: 2,
+            pool_idle,
+            pool_max: 2,
+            effective_reserve: 1,
+        };
+        census.sample(pool_key(&bridge), snapshot(2));
+        census.sample(pool_key(&runtime), snapshot(0));
 
-        let held = pool
-            .acquire()
-            .instrument(path("test.holder"))
-            .await
-            .unwrap();
-        let holding = row("test.holder")["holding"].clone();
-        drop(held);
-        let returned = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while row("test.holder")["holding"] != json!(0) {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .is_ok();
-
-        load_hosted_execution_pg(&pool, HostedLookupKey::SessionKey("missing"))
-            .instrument(path("test.caller"))
-            .await;
-        let hosted_row = census
-            .snapshot()
-            .paths
-            .contains_key("hosted_execution.load");
-        let caller = row("test.caller")["statements"].as_u64().unwrap_or(0) > 0;
+        let json = census_json(Some(&census), Some(&runtime));
+        let sample = &json["pool_samples"][0];
         assert_eq!(
-            (holding, returned, hosted_row, caller),
-            (json!(1), true, false, true)
+            (
+                json["pool_samples"].as_array().map(Vec::len),
+                [&sample["size"], &sample["idle"], &sample["max"]],
+                sample["sampled_at"].is_string(),
+                &json["last_yield"]["in_flight"],
+                &json["last_yield"]["open_paths"],
+                json["last_yield"]["sampled_at"].is_string(),
+            ),
+            (
+                Some(1),
+                [&json!(2), &json!(0), &json!(2)],
+                true,
+                &json!(2),
+                &json!([["test.holder", 1]]),
+                true,
+            )
         );
-        drop(default);
-        pool.close().await;
-        db.drop().await;
+        let other = census_json(Some(&census), Some(&bridge));
+        assert_eq!(
+            (&other["pool_samples"], &other["last_yield"]),
+            (&Value::Null, &Value::Null)
+        );
     }
 
     #[test]

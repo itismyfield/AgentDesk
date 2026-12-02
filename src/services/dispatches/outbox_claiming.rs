@@ -242,7 +242,7 @@ pub(crate) async fn claim_pending_dispatch_outbox_batch_with_cluster_config_pg(
     let outcome = if pending.is_empty() {
         "success_empty"
     } else {
-        "claimed"
+        "claimed_batch"
     };
     pg_census::record_outcome(CLAIM_PATH, outcome);
     pending.sort_by_key(|row| row.0);

@@ -439,6 +439,7 @@ pub async fn dispatch_outbox_loop(
         // ingestion never goes through this loop, so backing off never delays a
         // turn relay.
         let snapshot = crate::db::postgres::pressure_snapshot(notifier.pg_pool.as_ref());
+        crate::logging::pg_census::sample_pool(notifier.pg_pool.as_ref(), snapshot);
         if pressure.yield_tick(snapshot, &claim_owner, Instant::now()) {
             continue;
         }
