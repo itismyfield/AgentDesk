@@ -113,3 +113,25 @@ fn m6_actual_preflight_commands_require_the_exact_head() {
         Err(PreflightError::Checkout)
     ));
 }
+
+#[test]
+fn m6_source_scan_cannot_pass_zero_selected_readers() {
+    let checkout = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let target = fixture_checkout(checkout.path());
+    let deadline = Utc::now() + chrono::TimeDelta::seconds(30);
+    let checks = tools(
+        bin.path(),
+        "SOURCE_SCAN modules=1 passed=0 failed=0 pg_not_run=0 ledger_known=0 cargo_rc=0",
+    );
+    assert!(matches!(
+        checks.run(
+            checkout.path(),
+            "host",
+            &target,
+            PreflightMode::PreTlc,
+            deadline
+        ),
+        Err(PreflightError::Check("source scan results"))
+    ));
+}

@@ -226,3 +226,7 @@ impl AdkResources {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "adk_resources_tests.rs"]
+mod tests;
