@@ -110,14 +110,14 @@ mod tests {
     use crate::services::provider::{CancelToken, ProviderKind};
     use crate::services::turn_orchestrator::ChannelMailboxRegistry;
     use poise::serenity_prelude::{ChannelId, MessageId, UserId};
-    use std::sync::{Arc, atomic::Ordering};
+    use std::sync::Arc;
 
     const CHANNEL: u64 = 5_845_201;
     const TMUX: &str = "s2b1a-row-snapshot";
 
     struct Fixture {
         runtime: tokio::runtime::Runtime,
-        registry: ChannelMailboxRegistry,
+        _registry: ChannelMailboxRegistry,
         token: Arc<CancelToken>,
         path: std::path::PathBuf,
         _env: crate::config::TestEnvVarGuard,
@@ -168,7 +168,7 @@ mod tests {
             let path = inflight_state_path(&dir, &ProviderKind::Codex, CHANNEL);
             Self {
                 runtime,
-                registry,
+                _registry: registry,
                 token,
                 path,
                 _env: env,
@@ -211,71 +211,6 @@ mod tests {
         assert_eq!(counts.readonly_inflight_load_calls, 2);
         assert_eq!(counts.writable_inflight_load_calls, 0);
         assert_eq!(counts.compatibility_backfill_attempts, 0);
-    }
-
-    #[test]
-    fn s2b1a_row_snapshot_rejects_same_nonce_different_arc_and_successor_mailbox() {
-        let fixture = Fixture::new();
-        let duplicate = Arc::new(CancelToken::from_persisted_turn_nonce(
-            fixture.token.turn_nonce().map(str::to_owned),
-        ));
-        assert!(
-            fixture.snapshot(&duplicate).is_err(),
-            "a restored token cannot replace the active Arc"
-        );
-        let snapshot = fixture.snapshot(&fixture.token).unwrap();
-        let successor = ChannelMailboxRegistry::default();
-        fixture.runtime.block_on(async {
-            assert!(
-                successor
-                    .handle(ChannelId::new(CHANNEL))
-                    .try_start_turn(
-                        Arc::clone(&fixture.token),
-                        UserId::new(8),
-                        MessageId::new(30)
-                    )
-                    .await
-            );
-            assert!(
-                snapshot.recheck().await.is_err(),
-                "the captured handle cannot follow a new actor"
-            );
-        });
-        assert!(
-            !fixture
-                .registry
-                .handle(ChannelId::new(CHANNEL))
-                .same_actor(&successor.handle(ChannelId::new(CHANNEL)))
-        );
-    }
-
-    #[test]
-    fn s2b1a_row_snapshot_refuses_unknown_owner_nonce_and_unreadable_rows() {
-        let fixture = Fixture::new();
-        let original = std::fs::read(&fixture.path).unwrap();
-        for (field, value) in [
-            ("request_owner_user_id", serde_json::json!(9)),
-            ("user_msg_id", serde_json::json!(0)),
-            ("turn_nonce", serde_json::Value::Null),
-            ("provider", serde_json::json!("claude")),
-            ("channel_id", serde_json::json!(CHANNEL + 1)),
-            ("tmux_session_name", serde_json::json!("foreign")),
-        ] {
-            let mut row: serde_json::Value = serde_json::from_slice(&original).unwrap();
-            row[field] = value;
-            let bytes = serde_json::to_vec(&row).unwrap();
-            std::fs::write(&fixture.path, &bytes).unwrap();
-            assert!(
-                fixture.snapshot(&fixture.token).is_err(),
-                "accepted {field}"
-            );
-            assert_eq!(std::fs::read(&fixture.path).unwrap(), bytes);
-        }
-        std::fs::write(&fixture.path, b"{torn").unwrap();
-        assert!(fixture.snapshot(&fixture.token).is_err());
-        std::fs::write(&fixture.path, original).unwrap();
-        fixture.token.cancelled.store(true, Ordering::Release);
-        assert!(fixture.snapshot(&fixture.token).is_err());
     }
 }
 

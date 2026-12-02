@@ -609,6 +609,9 @@ pub fn ownerless_external_input_inflight_is_stale(state: &InflightTurnState) -> 
     ownerless_external_input_inflight_is_stale_at(state, now_unix())
 }
 
+#[cfg(test)]
+mod tests;
+
 #[cfg(any(test, feature = "test-support"))]
 mod probe_hooks {
     use super::*;
@@ -647,6 +650,3 @@ mod probe_hooks {
         })
     }
 }
-
-#[cfg(test)]
-mod tests;
