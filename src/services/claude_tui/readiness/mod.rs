@@ -39,9 +39,9 @@ struct Entry {
     revision: u64,
     start: bool,
     clear_start: bool,
-    /// Transcript length observed by the clear hook. A restored certificate has no offset.
+    /// Transcript length seen by the clear hook, or by a restored certificate over an empty tail.
     cleared: Option<u64>,
-    /// Hook time when the clear transcript did not yet exist.
+    /// Hook or restored certificate time when the clear transcript did not yet exist.
     clear_missing_at: Option<DateTime<Utc>>,
     #[cfg(unix)]
     launch_start: Option<HookSignal>,
