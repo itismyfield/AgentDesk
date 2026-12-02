@@ -58,7 +58,36 @@ pub fn watch(provider: &ProviderKind, channel: u64) -> Result<Option<Watch>, Str
     watches.push(Arc::downgrade(&observed));
     Ok(Some(Watch(observed)))
 }
-// Callers retain their existing guards; an unreadable identity never authorizes a closing wake.
+
+#[cfg(unix)]
+type ChannelWaits = dashmap::DashMap<std::path::PathBuf, tokio::sync::oneshot::Sender<()>>;
+#[cfg(unix)]
+static CHANNEL_WAITS: std::sync::LazyLock<ChannelWaits> =
+    std::sync::LazyLock::new(Default::default);
+
+/// One scheduling waiter per row path. Recheck the hold while registering so a concurrent unlink
+/// either signals the waiter or is already visible. A new judgement supersedes the old waiter.
+#[cfg(unix)]
+pub fn when_channel_row_clears(
+    provider: &ProviderKind,
+    channel: u64,
+    held: impl FnOnce() -> bool,
+) -> Option<tokio::sync::oneshot::Receiver<()>> {
+    let path = inflight_state_path(&inflight_runtime_root()?, provider, channel);
+    let entry = CHANNEL_WAITS.entry(path);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    if held() {
+        entry.insert(tx);
+    } else {
+        if let dashmap::mapref::entry::Entry::Occupied(previous) = entry {
+            previous.remove();
+        }
+        let _ = tx.send(());
+    }
+    Some(rx)
+}
+
+// An exact-episode cleanup still needs its identity, even when a channel-level recheck is due.
 #[cfg(unix)]
 pub(super) fn capture(path: &Path) -> Option<InflightEpisodePin> {
     let bytes = fs::read_to_string(path).ok()?;
@@ -67,6 +96,9 @@ pub(super) fn capture(path: &Path) -> Option<InflightEpisodePin> {
 }
 #[cfg(unix)]
 pub(super) fn removed(path: &Path, pin: Option<InflightEpisodePin>) {
+    if let Some((_, tx)) = CHANNEL_WAITS.remove(path) {
+        let _ = tx.send(());
+    }
     let Some(pin) = pin else { return };
     let mut watches = watches().lock().unwrap_or_else(|e| e.into_inner());
     watches.retain(|weak| {

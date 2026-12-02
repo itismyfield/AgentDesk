@@ -9,6 +9,7 @@
 # Rows that match no loss or continuing platform exclusion warn on every platform.
 agentdesk cli::args::tests::global_json_reaches_text_only_commands | removed | Renamed to global_json_is_accepted_for_advance after removing the cards, queue, and terminations CLI commands.
 agentdesk cli::args::tests::legacy_queue_help_directs_users_to_query_without_changing_compatibility_contract | removed | Removed with the legacy top-level queue CLI command.
+adk-discord services::discord::queue_io::input_owner::held_watch::tests::a_look_ends_only_on_a_gone_pane_or_a_moved_front | removed | renamed to a_look_rechecks_a_moved_front_and_ends_on_a_gone_pane_or_failed_probe: a moved front now rechecks instead of ending the look (#8457)
 agentdesk cli::dcserver::replay_recovery::tests::p5_singleton_requires_exclusive_ownership_across_processes | removed | relocated to services::dcserver_singleton::tests::p5_singleton_requires_exclusive_ownership_across_processes
 agentdesk cli::dcserver::tests::lock_pid_write_removes_stale_suffix | removed | relocated to services::dcserver_singleton::tests::lock_pid_write_removes_stale_suffix
 agentdesk cli::json_output::tests::cards_empty_is_empty_array | removed | Removed with the cards CLI command and its JSON projection.
