@@ -1581,6 +1581,8 @@ mod waiting_input_cancel {
 
         let _root = crate::config::TestRuntimeRootGuard::new();
         let rig = legacy_rig(7_849_843, None).await;
+        let queued_before = rig.ids().await;
+        assert!(!queued_before.is_empty());
         let path =
             pending_queue_file_path(&rig.shared.provider, &rig.shared.token_hash, rig.channel);
         let path = path.unwrap();
@@ -1590,7 +1592,7 @@ mod waiting_input_cancel {
         assert!(cleared.error.is_some());
         assert!(cleared.count_unknown);
         assert!(cleared.queued.is_empty() && cleared.retained.is_empty());
-        assert!(rig.queued().await.is_empty());
+        assert_eq!(rig.ids().await, queued_before);
         assert_eq!(std::fs::read(path).unwrap(), b"[{");
     }
 
