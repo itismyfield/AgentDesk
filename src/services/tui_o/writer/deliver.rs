@@ -428,7 +428,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         self.alarms.reconcile_reader_count(self.channel, count);
     }
 
-    pub fn reconcile_retained_readers(&self, reading: usize, retained: &[String]) {
+    pub fn reconcile_retained_readers(&self, reading: usize, retained: &[super::RetainedReader]) {
         self.alarms
             .reconcile_retained_readers(self.channel, reading, retained);
     }

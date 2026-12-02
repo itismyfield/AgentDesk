@@ -562,9 +562,15 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn retained_reader_pressure_has_a_grace_boundary_reset_and_one_operator_notice() {
+        use super::super::writer::RetainedReaderReason::*;
+
         let (router, recorder, health) = router(Some(ALERT));
         let reason = format!("tui_o:reader_retention_stalled:{FAILING}");
-        let old = ["a".into(), "b".into()];
+        let old = [
+            ("a".into(), AgeEligible),
+            ("b".into(), AgeUnverified),
+            ("c".into(), AgeUnknown),
+        ];
         router.reconcile_retained_readers(FAILING, 3, &old);
         tokio::time::advance(Duration::from_secs(7199)).await;
         router.reconcile_retained_readers(FAILING, 3, &old);
@@ -576,6 +582,13 @@ mod tests {
         assert!(health.current_at(Instant::now()).contains(&reason));
         let notices = sent(&recorder);
         assert_eq!(notices.len(), 1);
+        for source in [
+            r#"("a", AgeEligible)"#,
+            r#"("b", AgeUnverified)"#,
+            r#"("c", AgeUnknown)"#,
+        ] {
+            assert!(notices[0].1.contains(source));
+        }
         assert!(
             notices[0]
                 .1
@@ -588,9 +601,15 @@ mod tests {
         tokio::time::advance(Duration::from_secs(7199)).await;
         router.reconcile_retained_readers(FAILING, 3, &old[1..]);
         assert!(!health.current_at(Instant::now()).contains(&reason));
-        let many = ["a".into(), "b".into(), "c".into(), "d".into()];
-        router.reconcile_retained_readers(FAILING, 4, &many[..3]);
+        let mut many = [
+            old[0].clone(),
+            old[1].clone(),
+            old[2].clone(),
+            ("d".into(), AgeScanPending),
+        ];
+        router.reconcile_retained_readers(FAILING, 5, &many);
         assert!(!health.current_at(Instant::now()).contains(&reason));
+        many[3].1 = AgeUnverified;
         router.reconcile_retained_readers(FAILING, 5, &many);
         assert!(health.current_at(Instant::now()).contains(&reason));
         assert_eq!(sent(&recorder), notices);
@@ -599,17 +618,27 @@ mod tests {
     }
     #[tokio::test(start_paused = true)]
     async fn retained_reader_age_follows_the_source_instead_of_a_constant_count() {
+        use super::super::writer::RetainedReaderReason::{AgeEligible, AgeScanPending, AgeUnknown};
+
         let (router, _, health) = router(Some(ALERT));
         let reason = format!("tui_o:reader_retention_stalled:{FAILING}");
-        router.reconcile_retained_readers(FAILING, 3, &["a".into(), "b".into()]);
+        router.reconcile_retained_readers(
+            FAILING,
+            3,
+            &[("a".into(), AgeEligible), ("b".into(), AgeEligible)],
+        );
         tokio::time::advance(Duration::from_secs(7199)).await;
-        let rotated = ["c".into(), "d".into()];
+        let rotated = [("c".into(), AgeScanPending), ("d".into(), AgeEligible)];
         router.reconcile_retained_readers(FAILING, 3, &rotated);
         tokio::time::advance(Duration::from_secs(1)).await;
         router.reconcile_retained_readers(FAILING, 3, &rotated);
         assert!(!health.current_at(Instant::now()).contains(&reason));
         tokio::time::advance(Duration::from_secs(7199)).await;
-        router.reconcile_retained_readers(FAILING, 3, &["c".into(), "e".into()]);
+        router.reconcile_retained_readers(
+            FAILING,
+            3,
+            &[("c".into(), AgeUnknown), ("e".into(), AgeEligible)],
+        );
         assert!(
             health.current_at(Instant::now()).contains(&reason),
             "c remained stuck while d retired"

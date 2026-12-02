@@ -78,7 +78,7 @@ fn automatic_age_keeps_sources_without_dialogue_or_a_complete_tail() {
 }
 
 #[test]
-fn automatic_age_requires_the_captured_file_identity_prefix_and_end_within_budget() {
+fn automatic_age_requires_the_captured_file_identity_prefix_and_end() {
     let bytes = b"{\"type\":\"user\",\"timestamp\":\"2026-09-27T00:00:00Z\"}\n";
     let dir = tempfile::tempdir().unwrap();
     let original = cursor(dir.path(), bytes);
@@ -88,31 +88,30 @@ fn automatic_age_requires_the_captured_file_identity_prefix_and_end_within_budge
     changed = original.clone();
     changed.prefix_hash = "wrong".into();
     assert_eq!(last_dialogue(&changed), None, "prefix changed");
-    changed = original.clone();
+    changed = original;
     changed.source.ino = changed.source.ino.wrapping_add(1);
     assert_eq!(last_dialogue(&changed), None, "inode changed");
-    changed = original;
-    changed.captured_through = MAX_BYTES + 1;
-    File::options()
-        .write(true)
-        .open(&changed.source.path)
-        .unwrap()
-        .set_len(changed.captured_through)
-        .unwrap();
-    assert_eq!(last_dialogue(&changed), None, "over the read budget");
 }
 
 #[test]
-fn automatic_age_reads_dialogue_up_to_exactly_the_byte_budget() {
-    let row = b"{\"type\":\"user\",\"timestamp\":\"2026-09-27T00:00:00Z\"}";
-    let mut bytes = row.to_vec();
-    bytes.resize(MAX_BYTES as usize, b' ');
-    bytes.push(b'\n');
+fn automatic_age_reads_large_claude_sources_and_rejects_unreadable_dialogue() {
+    let metadata = serde_json::json!({"type": "queue-operation", "content": "x".repeat(128 << 10)});
+    let metadata = format!("{metadata}\n");
+    let mut bytes = metadata
+        .repeat((32 << 20) / metadata.len() + 1)
+        .into_bytes();
+    bytes.extend_from_slice(
+        b"{\"type\":\"assistant\",\"timestamp\":\"2026-09-27T00:00:00Z\"}\n\
+          {\"type\":\"user\",\"timestamp\":\"2026-09-28T00:00:00Z\"}\n\
+          {\"type\":\"queue-operation\",\"timestamp\":\"2026-10-02T00:00:00Z\"}\n",
+    );
     let dir = tempfile::tempdir().unwrap();
-    let over = last_dialogue(&cursor(dir.path(), &bytes));
-    bytes.remove(row.len());
-    let at = last_dialogue(&cursor(dir.path(), &bytes));
-    assert_eq!((over, at), (None, Some(timestamp("2026-09-27T00:00:00Z"))));
+    assert_eq!(
+        last_dialogue(&cursor(dir.path(), &bytes)),
+        Some(timestamp("2026-09-28T00:00:00Z")),
+    );
+    bytes.extend_from_slice(b"{\"type\":\"assistant\"}\n");
+    assert_eq!(last_dialogue(&cursor(dir.path(), &bytes)), None);
 }
 
 #[test]
