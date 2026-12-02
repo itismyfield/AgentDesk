@@ -141,6 +141,38 @@ async fn session_evidence_ambiguous_owner_and_sessions_fail_closed_pg() {
     db.drop().await;
 }
 
+// Category ① (#8519 RED→GREEN): a disconnected legacy key on the bound channel made every
+// GET 409; ended rows are history, while two live rows still conflict.
+#[tokio::test]
+async fn session_evidence_ended_legacy_key_is_not_ambiguous_pg() {
+    let (db, pool) = postgres().await;
+    seed(&pool).await;
+    let state = state(pool.clone());
+    sqlx::query("INSERT INTO sessions (agent_id, provider, session_key, channel_id, status, raw_provider_session_id) VALUES ('evidence-agent', 'claude', 'host:AgentDesk-claude-evidence-legacy', '1509350490461180105', 'disconnected', 'legacy-native')")
+        .execute(&pool).await.unwrap();
+    for identifier in ["evidence-agent", "1509350490461180105"] {
+        let body = get(State(state.clone()), Path(identifier.into()))
+            .await
+            .unwrap()
+            .0;
+        assert_eq!(
+            body.raw_provider_session_id.as_deref(),
+            Some("native-selector")
+        );
+    }
+    sqlx::query("UPDATE sessions SET status = 'idle' WHERE session_key = 'host:AgentDesk-claude-evidence-legacy'")
+        .execute(&pool).await.unwrap();
+    assert_eq!(
+        get(State(state), Path("evidence-agent".into()))
+            .await
+            .unwrap_err()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    pool.close().await;
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn session_evidence_provider_channels_ignore_unbound_history_pg() {
     let (db, pool) = postgres().await;
