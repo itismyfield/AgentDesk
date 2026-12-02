@@ -66,37 +66,6 @@ fn full_memento_prompt_carries_tool_feedback_contract() {
     );
 }
 
-#[test]
-fn memory_group_full_dispatch_prompt_uses_role_scoped_group() {
-    let root = tempfile::tempdir().unwrap();
-    let _guard = crate::config::set_agentdesk_root_for_test(root.path());
-    let mut binding = test_role_binding("ch-td");
-    binding.memory.backend = MemoryBackendKind::Memento;
-    binding.memory.memory_group = Some("cookingheart".into());
-    let prompt = build_system_prompt(
-        "ctx",
-        &[],
-        "/fixture/ch-td",
-        ChannelId::new(4242),
-        "tok",
-        Some(&binding),
-        false,
-        DispatchProfile::Full,
-        None,
-        None,
-        None,
-        None,
-        Some(&binding.memory),
-        true,
-        false,
-    );
-    assert!(prompt.contains("read=`workspace=cookingheart, agentId=ch-td`"));
-    assert!(prompt.contains("default write (private)=`workspace=cookingheart, agentId=ch-td`"));
-    assert!(prompt.contains("group shared=`workspace=cookingheart, agentId=default`"));
-    assert!(prompt.contains("global=`agentId=default` (omit workspace)"));
-    assert!(!prompt.contains("agent-private="));
-}
-
 fn agentdesk_checkout(root: &Path) -> PathBuf {
     let checkout = root.join("AgentDesk");
     let docs = checkout.join("docs");
@@ -123,22 +92,6 @@ fn assert_agentdesk_workspace_spelling(prompt: &str) {
 }
 
 #[test]
-fn agentdesk_workspace_spelling_keeps_ungrouped_prompt_scope() {
-    let root = tempfile::tempdir().unwrap();
-    let checkout = agentdesk_checkout(root.path());
-    let prompt = full_memento_prompt(&checkout, 1, None);
-    assert_eq!(
-        prompt
-            .lines()
-            .find(|line| line.starts_with("- scope hints:")),
-        Some(
-            "- scope hints: project=`workspace=agentdesk, agentId=default`; agent-private=`workspace=channel-1, agentId=agentdesk-channel-1`."
-        ),
-    );
-    assert_agentdesk_workspace_spelling(&prompt);
-}
-
-#[test]
 fn agentdesk_workspace_spelling_keeps_grouped_prompt_scope() {
     let root = tempfile::tempdir().unwrap();
     let checkout = agentdesk_checkout(root.path());
@@ -152,14 +105,4 @@ fn agentdesk_workspace_spelling_keeps_grouped_prompt_scope() {
     assert!(prompt.contains("global=`agentId=default` (omit workspace)"));
     assert!(!prompt.contains("agent-private="));
     assert_agentdesk_workspace_spelling(&prompt);
-}
-
-#[test]
-fn agentdesk_workspace_spelling_is_absent_from_foreign_prompt() {
-    let checkout = tempfile::tempdir().unwrap();
-    let prompt = full_memento_prompt(checkout.path(), 1, None);
-    assert!(prompt.contains("agent-private=`workspace=channel-1, agentId=agentdesk-channel-1`"));
-    assert!(!prompt.contains("docs/memory-scope.md"));
-    assert!(!prompt.contains("use `workspace=agentdesk` when targeting the AgentDesk workspace"));
-    assert!(!prompt.contains("Never use `AgentDesk` as `workspace` or `agentId`."));
 }

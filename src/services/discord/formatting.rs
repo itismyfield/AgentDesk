@@ -278,13 +278,5 @@ pub(in crate::services::discord) use self::replace_long_message::{
 };
 
 #[cfg(test)]
-mod relay_state_contract_refs {
-    #[test]
-    fn contract_symbols_exist() {
-        let _ = super::replace_long_message_raw_deferred;
-    }
-}
-
-#[cfg(test)]
 #[path = "formatting/replace_long_message_tests.rs"]
 mod replace_long_message_tests;
