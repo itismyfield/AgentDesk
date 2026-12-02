@@ -180,6 +180,8 @@ struct RotationRefusalLadder {
     last_term: Option<RotationBusyTerm>,
     warned: bool,
     errored: bool,
+    /// A provider-owned file's low-disk alarm has fired; re-armed once space recovers.
+    low_disk_alarmed: bool,
 }
 
 static ROTATION_REFUSAL_LADDERS: LazyLock<Mutex<HashMap<String, RotationRefusalLadder>>> =
@@ -245,12 +247,51 @@ fn advance_rotation_refusal_ladder(
     })
 }
 
+/// Free share of the file's volume under which a provider-owned jsonl is worth an alarm.
+const NOT_OWNED_LOW_DISK_FREE_PERCENT: u64 = 10;
+
+/// A `NotOwned` refusal is the correct outcome (the provider owns that transcript),
+/// not a cap left unenforced, so it climbs no rung. The only thing worth an operator
+/// is the volume running out: alarm once when free space drops under 10% (#8472).
+fn advance_not_owned_refusal(
+    ladder: &mut RotationRefusalLadder,
+    disk: Option<crate::services::disk_monitor::DiskSpaceSnapshot>,
+) -> Option<crate::services::disk_monitor::DiskSpaceSnapshot> {
+    let low = disk.filter(|d| {
+        d.free_bytes.saturating_mul(100)
+            < d.total_bytes
+                .saturating_mul(NOT_OWNED_LOW_DISK_FREE_PERCENT)
+    });
+    let fire = low.is_some() && !ladder.low_disk_alarmed;
+    ladder.low_disk_alarmed = low.is_some();
+    low.filter(|_| fire)
+}
+
 /// Count one refusal against `output_path` and log whichever rung it reaches.
 ///
 /// `std::fs::metadata` size feeds only the ladder's threshold/log field — no
 /// rotation coordinate is derived from it (every byte coordinate stays off the
 /// opened fd).
 pub(super) fn record_rotation_refusal(output_path: &str, term: RotationBusyTerm) {
+    if term == RotationBusyTerm::NotOwned {
+        let disk = crate::services::disk_monitor::probe(std::path::Path::new(output_path));
+        let low = ROTATION_REFUSAL_LADDERS
+            .lock()
+            .ok()
+            .and_then(|mut ladders| {
+                advance_not_owned_refusal(ladders.entry(output_path.to_string()).or_default(), disk)
+            });
+        if let Some(disk) = low {
+            let ts = chrono::Local::now().format("%H:%M:%S");
+            tracing::error!(
+                output_path,
+                free_bytes = disk.free_bytes,
+                total_bytes = disk.total_bytes,
+                "  [{ts}] 🚨 provider-owned jsonl (not rotated by AgentDesk) sits on a volume under {NOT_OWNED_LOW_DISK_FREE_PERCENT}% free"
+            );
+        }
+        return;
+    }
     let size_cap_bytes = crate::services::tmux_common::JSONL_SIZE_CAP_BYTES;
     let Ok(size_bytes) = std::fs::metadata(output_path).map(|metadata| metadata.len()) else {
         return;

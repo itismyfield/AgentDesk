@@ -355,6 +355,49 @@ fn crossing_both_rungs_at_once_reports_only_the_error() {
     );
 }
 
+/// #8472 (category ①): a Claude Code-owned transcript at 105 MB refused 63 times as
+/// `not_owned` raised the 5x-cap ERROR. AgentDesk is right not to rotate it, so with
+/// ample disk nothing fires; only a volume under 10% free is worth an alarm.
+#[test]
+fn not_owned_refusals_alarm_only_on_low_disk() {
+    use crate::services::disk_monitor::DiskSpaceSnapshot;
+    let path = std::env::temp_dir().join("adk-8472-not-owned-transcript.jsonl");
+    let path = path.to_str().expect("utf-8 temp path");
+    std::fs::File::create(path)
+        .and_then(|file| file.set_len(CAP * 5 + 1))
+        .expect("sparse 5x-cap transcript");
+    let ample = DiskSpaceSnapshot {
+        free_bytes: 50,
+        total_bytes: 100,
+    };
+    let low = DiskSpaceSnapshot {
+        free_bytes: 9,
+        total_bytes: 100,
+    };
+    let mut ladder = RotationRefusalLadder::default();
+    for _ in 0..63 {
+        assert_eq!(advance_not_owned_refusal(&mut ladder, Some(ample)), None);
+        record_rotation_refusal(path, RotationBusyTerm::NotOwned);
+    }
+    let recorded = ROTATION_REFUSAL_LADDERS
+        .lock()
+        .unwrap()
+        .remove(path)
+        .unwrap();
+    let _ = std::fs::remove_file(path);
+    assert_eq!(
+        (recorded.consecutive, recorded.errored),
+        (0, false),
+        "not_owned refusals climb no cap rung"
+    );
+    assert_eq!(advance_not_owned_refusal(&mut ladder, Some(low)), Some(low));
+    assert_eq!(
+        advance_not_owned_refusal(&mut ladder, Some(low)),
+        None,
+        "once per low-disk run"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn s2a1_rotation_rename_reset_gap_refusal_cancel_retry_and_old_fd_are_fenced() {
