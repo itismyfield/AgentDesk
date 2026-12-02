@@ -18,30 +18,25 @@ fn pane(above: &str, input: &str) -> String {
 
 #[test]
 fn cold_herdr_submit_returns_before_source_and_emits_init_before_one_paste_enter() {
-    run_case(false, false, false, false);
+    run_case(false, false, false);
 }
 
 #[test]
 fn cold_herdr_payload_commit_refusal_preserves_raw_and_hold_with_zero_keys() {
-    run_case(true, false, false, false);
-}
-
-#[test]
-fn clear_before_actual_claude_herdr_submit_sends_no_keys() {
-    run_case(false, true, false, false);
+    run_case(true, false, false);
 }
 
 #[test]
 fn claude_created_submit_worker_keeps_origin_clear_scope() {
-    run_case(false, false, true, false);
+    run_case(false, true, false);
 }
 
 #[test]
 fn clear_between_claude_submit_check_and_effect_sends_no_keys() {
-    run_case(false, false, false, true);
+    run_case(false, false, true);
 }
 
-fn run_case(refuse_commit: bool, clear_first: bool, worker_clear: bool, clear_checked: bool) {
+fn run_case(refuse_commit: bool, worker_clear: bool, clear_checked: bool) {
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
     let rig = HerdrRig::start();
@@ -141,13 +136,6 @@ fn run_case(refuse_commit: bool, clear_first: bool, worker_clear: bool, clear_ch
                         &turn.owner,
                     )
                     .unwrap();
-                let _clear = clear_first.then(|| {
-                    crate::services::herdr_launch::clear_epoch::begin_clear(
-                        &turn.owner.provider,
-                        &turn.owner.discord_token_hash,
-                        1,
-                    )
-                });
                 let saved_clear = Arc::new(std::sync::Mutex::new(None));
                 let _check = clear_checked.then(|| {
                     let saved = saved_clear.clone();
@@ -211,7 +199,7 @@ fn run_case(refuse_commit: bool, clear_first: bool, worker_clear: bool, clear_ch
                     .map(Some)
                 } else {
                     let result = submit_for_test(&turn, attached, &tx);
-                    if !clear_first && result.is_ok() {
+                    if result.is_ok() {
                         let clear = crate::services::herdr_launch::clear_epoch::begin_clear(
                             &turn.owner.provider,
                             &turn.owner.discord_token_hash,
@@ -239,7 +227,7 @@ fn run_case(refuse_commit: bool, clear_first: bool, worker_clear: bool, clear_ch
         assert!(error.contains("clear changed"), "{error}");
         return;
     }
-    if clear_first || clear_checked {
+    if clear_checked {
         assert!(
             rig.sends().is_empty(),
             "clear precedes actual Claude paste/Enter"

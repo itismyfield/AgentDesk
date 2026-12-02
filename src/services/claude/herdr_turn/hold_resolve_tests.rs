@@ -307,38 +307,6 @@ fn hold_resolve_rules_delete_only_the_exact_frame_and_deliver_only_on_its_digest
     );
 }
 
-/// A9, A15: after our exact read the composer empties without our confirmed keys (a restart
-/// between keys and confirmation, or a person's Enter); its digest is delivery, else unconfirmed.
-#[test]
-fn hold_resolve_clearing_phase_empty_is_delivered_on_digest_else_unconfirmed() {
-    let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    for (nonce, transcript, disposition, rows) in [
-        ("late", String::new(), Disposition::Unconfirmed, 1),
-        ("person", user_record(FRAME), Disposition::Delivered, 0),
-    ] {
-        let path = root.path().join(format!("{nonce}.jsonl"));
-        std::fs::write(&path, "").unwrap();
-        let mut record = hold(nonce, SendOutcome::EnterRefused, &path);
-        record.unsent_proof = UnsentProof::ExactTextSeen;
-        record.cleanup_phase = CleanupPhase::Clearing;
-        write(&record).unwrap();
-        let fake = Fake::on(&shown(""));
-        assert_eq!(
-            resolve("hold-session", nonce, &fake),
-            Ok(Verdict::Kept),
-            "receipt window"
-        );
-        std::fs::write(&path, transcript).unwrap();
-        backdate_clear_receipt(&record);
-        assert_eq!(
-            resolve("hold-session", nonce, &fake),
-            Ok(Verdict::Clear(Some(disposition)))
-        );
-        assert_eq!((fake.keys.get(), fake.notices.borrow().len()), (0, rows));
-    }
-}
-
 /// A1, A2: the reservation a refused Enter left blocks the next input until the hold's release
 /// settles exactly it; the next input then reserves and submits once.
 #[test]

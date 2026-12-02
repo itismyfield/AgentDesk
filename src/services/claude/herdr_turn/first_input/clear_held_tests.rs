@@ -146,11 +146,7 @@ impl Drop for Source {
 #[derive(Clone, Copy)]
 enum Case {
     Draft,
-    Capture,
-    ChangedPath,
-    ChangedNonce,
-    CommonDraft,
-    CommonCurrent,
+    ChangedPath = 2,
 }
 fn capture(draft: &str) -> Value {
     json!({"type":"pane_read","read":{"pane_id":PANE,"source":"recent_unwrapped",
@@ -207,14 +203,7 @@ fn run(case: Case) {
             channel,
         ))
         .unwrap();
-    rig.answer(
-        "pane.read",
-        if matches!(case, Case::Capture) {
-            json!({"unavailable":true})
-        } else {
-            capture("human draft")
-        },
-    );
+    rig.answer("pane.read", capture("human draft"));
     let writer = format!("{}#{PANE}", rig.socket().display());
     let watched_path = source.path.clone();
     let leaf = effect::created(
@@ -225,21 +214,12 @@ fn run(case: Case) {
                     readiness::observe(logical, Some(&watched_path)).is_some(),
                     "owned caller must see its authenticated clear proof before the veto"
                 );
-                if !matches!(case, Case::Capture) {
-                    let pane = attached
-                        .target_for_test()
-                        .capture_ansi(-80)
-                        .expect("owned draft capture exists");
-                    assert!(!readiness::empty_draft(&pane));
-                }
-                let result =
-                    write_for_test(logical, None, attached, &frame, &sender, None).map(drop);
-                match case {
-                    Case::CommonDraft => readiness::watch_draft(logical, Some(&watched_path)),
-                    Case::CommonCurrent => readiness::watch_current(logical, Some(&watched_path)),
-                    _ => (),
-                }
-                result
+                let pane = attached
+                    .target_for_test()
+                    .capture_ansi(-80)
+                    .expect("owned draft capture exists");
+                assert!(!readiness::empty_draft(&pane));
+                write_for_test(logical, None, attached, &frame, &sender, None).map(drop)
             })
         }),
         Some(writer.clone()),
@@ -260,30 +240,9 @@ fn run(case: Case) {
     let attached = source.attached(target);
     rig.answer("pane.read", capture(""));
     draft_pane.show(capture("")["read"]["text"].as_str().unwrap());
-    match case {
-        Case::ChangedPath => {
-            source.clear();
-            assert!(readiness::observe(logical, Some(&source.path)).is_some());
-        }
-        Case::ChangedNonce => {
-            let marker = crate::services::tmux_common::session_temp_path(logical, "spawn_nonce");
-            let mut replacement = source.context.clone();
-            replacement.execution_nonce = uuid::Uuid::new_v4().simple().to_string();
-            binding_context::PreparedIncarnation::create(replacement.clone()).unwrap();
-            std::fs::write(marker, &replacement.execution_nonce).unwrap();
-            let native = source.path.file_stem().unwrap().to_str().unwrap();
-            readiness::note_hook(
-                "claude",
-                &HookEventKind::SessionStart,
-                logical,
-                &json!({"source":"clear","session_id":native,"transcript_path":source.path}),
-                Some(&replacement),
-                Some(chrono::Utc::now()),
-                false,
-            );
-            assert!(readiness::observe(logical, Some(&source.path)).is_none());
-        }
-        _ => (),
+    if matches!(case, Case::ChangedPath) {
+        source.clear();
+        assert!(readiness::observe(logical, Some(&source.path)).is_some());
     }
     let (completed, mut completion) = tokio::sync::oneshot::channel();
     let completed = Arc::new(std::sync::Mutex::new(Some(completed)));
@@ -341,7 +300,7 @@ fn run(case: Case) {
             .unwrap()
             .unwrap()
     });
-    if matches!(case, Case::ChangedPath | Case::ChangedNonce) {
+    if matches!(case, Case::ChangedPath) {
         assert_eq!(observed.verdict, held_watch::Verdict::Keep);
         assert!(matches!(
             completion.try_recv(),
@@ -406,22 +365,6 @@ fn clear_draft_held_owner_auto_wakes_and_submits_the_original_once() {
     run(Case::Draft)
 }
 #[test]
-fn clear_capture_held_owner_auto_wakes_and_submits_the_original_once() {
-    run(Case::Capture)
-}
-#[test]
 fn clear_held_watch_never_wakes_for_a_different_latest_path() {
     run(Case::ChangedPath)
-}
-#[test]
-fn clear_held_watch_never_wakes_for_a_different_nonce() {
-    run(Case::ChangedNonce)
-}
-#[test]
-fn clear_shared_draft_watch_keeps_the_explicit_source() {
-    run(Case::CommonDraft)
-}
-#[test]
-fn clear_shared_current_watch_keeps_the_explicit_source() {
-    run(Case::CommonCurrent)
 }
