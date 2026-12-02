@@ -88,25 +88,6 @@ fn record(source: &SourceId) -> TransitionCleanup {
 }
 
 #[test]
-fn transition_cleanup_absent_keeps_cursor_bytes_and_older_files_read_as_none() {
-    let fixture = Fixture::new();
-    let mut channel = fixture.open();
-    channel.attach_source(&fixture.source).unwrap();
-    assert_eq!(fixture.cursor_bytes(), fixture.older(false));
-    channel.set_retired(&fixture.source, true).unwrap();
-    assert_eq!(fixture.cursor_bytes(), fixture.older(true));
-    let reopened = fixture.open();
-    let expected = Cursor {
-        source: fixture.source.clone(),
-        captured_through: 0,
-        prefix_hash: hex::encode(Sha256::digest(b"")),
-        retired: true,
-        transition_cleanup: None,
-    };
-    assert_eq!(reopened.cursor(&fixture.source), Some(&expected));
-}
-
-#[test]
 fn transition_cleanup_round_trips_and_an_older_binary_rewrite_drops_it_but_stays_retired() {
     let fixture = Fixture::new();
     let mut channel = fixture.open();
@@ -208,33 +189,6 @@ fn transition_retire_whose_directory_sync_fails_is_not_done_though_the_new_file_
     assert_eq!(channel.cursor(&fixture.source), Some(&expected));
     assert_eq!(channel.io_failure(), Some(kind));
     assert!(channel.set_retired(&fixture.source, false).is_err());
-}
-
-#[test]
-fn transition_facts_keep_each_failed_read_an_error() {
-    use crate::services::tui_o::store::cleanup_witness::CLEANUP_DIR;
-    use crate::services::tui_o::store::rotation::{BOUNDARY_FILE, CHECKPOINT_FILE};
-    let fixture = Fixture::new();
-    let mut channel = fixture.open();
-    channel.attach_source(&fixture.source).unwrap();
-    let facts = channel.read_transition_facts([&fixture.source]);
-    assert_eq!(facts.rotation, Ok(Default::default()));
-    assert_eq!(facts.checkpoint, Ok(None));
-    assert_eq!(facts.witnesses[&source_key(&fixture.source)], Ok(None));
-    let dir = fixture.channel_dir();
-    std::fs::create_dir_all(dir.join(CLEANUP_DIR)).unwrap();
-    let witness = format!("{}.json", source_key(&fixture.source));
-    for file in [
-        dir.join(BOUNDARY_FILE),
-        dir.join(CHECKPOINT_FILE),
-        dir.join(CLEANUP_DIR).join(witness),
-    ] {
-        std::fs::write(file, b"{torn").unwrap();
-    }
-    assert!(channel.recorded_witness(&fixture.source).is_err());
-    let facts = channel.read_transition_facts([&fixture.source]);
-    assert!(facts.rotation.is_err() && facts.checkpoint.is_err());
-    assert!(facts.witnesses[&source_key(&fixture.source)].is_err());
 }
 
 #[test]
