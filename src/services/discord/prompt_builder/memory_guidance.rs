@@ -232,5 +232,4 @@ mod tests {
         assert!(guidance.contains("Do not copy canonical configuration or policy text"));
         assert!(!guidance.contains("only for confirmed decisions, root causes, or config changes"));
     }
-
 }

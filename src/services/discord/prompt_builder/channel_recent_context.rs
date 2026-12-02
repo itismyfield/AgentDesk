@@ -363,5 +363,4 @@ mod tests {
             "/goal fresh and fresh routines must seal the channel transcript continuity path"
         );
     }
-
 }

@@ -260,5 +260,4 @@ mod a0_characterization_tests {
         );
         assert_eq!(char_count(&plan.frozen_chunk), plan.split_at);
     }
-
 }
