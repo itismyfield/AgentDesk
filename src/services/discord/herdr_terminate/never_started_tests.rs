@@ -14,6 +14,7 @@ use crate::services::tui_prompt_dedupe::{binding_context, binding_events as even
 use crate::services::turn_orchestrator::{
     PendingQueueItem, RetryWaitCause, assert_original_and_ticket_kept, v2_queue,
 };
+use futures::FutureExt;
 use herdr::HostedState::{Pending, Retired};
 use poise::serenity_prelude::ChannelId;
 use std::sync::Mutex;

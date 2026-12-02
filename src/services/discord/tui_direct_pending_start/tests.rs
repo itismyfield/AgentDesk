@@ -2522,6 +2522,19 @@ fn generalized_helper_records_marker_for_watcher_lease_and_own_row() {
     assert_eq!(markers[0].covered_at_ms, None);
 }
 
+#[test]
+fn anchor_slot_rig_teardown_preserves_present_root() {
+    let _worker = worker_test_lock();
+    crate::config::test_env::teardown_probe::assert_isolated(
+        concat!(
+            module_path!(),
+            "::anchor_slot_rig_teardown_preserves_present_root"
+        ),
+        AnchorSlotRig::new,
+        true,
+    );
+}
+
 mod headless_row_tests;
 #[cfg(unix)]
 mod restarted_herdr_sweep_tests;

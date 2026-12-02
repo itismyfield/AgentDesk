@@ -34,6 +34,9 @@ mod tui_o_exact_pg_tests;
 #[path = "tmux_restart_handoff_mailbox_tests.rs"]
 mod tmux_restart_handoff_mailbox_tests;
 
+#[path = "tui_direct_abort_marker/retirement_census_tests.rs"]
+mod abort_marker_retirement_census_tests;
+
 #[path = "../../engine/ops/timeouts_ops/key_promotion_tests.rs"]
 mod timeouts_key_promotion_tests;
 
