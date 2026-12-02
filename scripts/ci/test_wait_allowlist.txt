@@ -38,7 +38,6 @@ src/services/claude_tui/input.rs
 src/services/claude_tui/input/first_key_gate_tests.rs
 src/services/claude_tui/input/submission_tests.rs
 src/services/claude_tui/memento_writer_hook.rs
-src/services/claude_tui/owner_input_tests.rs
 src/services/claude_tui/tui_relay.rs
 src/services/claude.rs
 src/services/claude/herdr_turn/provider_terminal_tests.rs
