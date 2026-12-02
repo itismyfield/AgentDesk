@@ -123,8 +123,9 @@ pub fn watch(drive: Arc<Drive>, message: u64) {
             };
             let read = tokio::task::spawn_blocking(move || (probe(), probe)).await;
             let (read, probe) = read.map_or((None, None), |(read, p)| (Some(read), Some(p)));
-            // One failed read between reads of a person's screen opens no clock; two in a row do.
-            let unproven = read == Some(Screen::Unknown) && last == Some((generation, read));
+            // A failed read opens a clock only if the next look is also unreadable or the pane is gone.
+            let unproven = matches!(read, Some(Screen::Unknown | Screen::Gone))
+                && last == Some((generation, Some(Screen::Unknown)));
             last = Some((generation, read));
             let observed = observe_front(&drive, generation, message, read, unproven).await;
             let look = verdict(read, observed);
@@ -186,7 +187,9 @@ async fn observe_front(
         {
             match read {
                 Some(Screen::ActiveTurn) => owner.end_episode_for_turn(&front)?,
-                Some(Screen::Unknown) if unproven && owner.front_hold().is_none() => {
+                Some(Screen::Unknown | Screen::Gone)
+                    if unproven && owner.front_hold().is_none() =>
+                {
                     owner.keep_episode(&front, wall_ms(channel))?;
                     return Ok((true, true));
                 }

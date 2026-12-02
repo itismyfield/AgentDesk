@@ -771,7 +771,7 @@ async fn a_requeue_beside_a_live_head_keeps_every_ticket_through_its_hold() {
     };
     let before = |_: &Front| Box::pin(async {}) as Pin<Box<dyn Future<Output = ()> + Send>>;
     let handoff = handoff(mailbox.clone(), channel, before, answer);
-    let front = grant(
+    let (front, _) = grant(
         &Drive {
             notice: None,
             mailbox: mailbox.clone(),
@@ -886,9 +886,9 @@ async fn both_tickets_of_an_equal_copy_settle_with_the_attempt_that_submits_it()
         handoff: handoff.clone(),
         settled: None,
     };
-    let front = grant(&drive, false).await.unwrap();
+    let (front, _) = grant(&drive, false).await.unwrap();
     assert_eq!(handoff(front).await, Err("NotSent(\"Modal\")".into()));
-    let front = grant(&drive, false).await.unwrap();
+    let (front, _) = grant(&drive, false).await.unwrap();
     assert_eq!(front.1.message_id, original(channel, 1).message_id);
     assert_eq!(handoff(front).await, Ok(()));
     let bind = |ticket: &str| mailbox.v2_exact_turn(original(channel, 1), ticket.to_string());
@@ -921,7 +921,7 @@ async fn a_told_inputs_equal_queued_copy_is_never_submitted() {
         settled: None,
     };
     for _ in 0..4 {
-        let Some(front) = grant(&drive, false).await else {
+        let Some((front, _)) = grant(&drive, false).await else {
             break;
         };
         assert_eq!(handoff(front).await, Ok(()));
