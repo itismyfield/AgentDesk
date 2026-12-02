@@ -437,12 +437,4 @@ mod tests {
             "the probe blocked the only worker"
         );
     }
-
-    fn row(provider: ProviderKind, name: &str) -> InflightTurnState {
-        let text = "restart probe fixture".to_string();
-        let name = Some(name.to_string());
-        InflightTurnState::new(
-            provider, 5340, None, 1, 2, 3, text, None, name, None, None, 0,
-        )
-    }
 }
