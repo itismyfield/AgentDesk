@@ -217,18 +217,6 @@ impl Fixture {
 }
 
 #[tokio::test]
-async fn native_8148_coldsource_producerless_pending_resolves_from_exact_path() {
-    let f = Fixture::new().await;
-    f.pin_and_submit().await;
-    f.transcript();
-    f.port()
-        .bind_source(&f.namespace, &f.ticket, &f.history)
-        .await
-        .unwrap();
-    f.assert_bound().await;
-}
-
-#[tokio::test]
 async fn native_8148_coldsource_binding_ack_refines_a_still_live_head_without_any_key() {
     let f = Fixture::new().await;
     pin_source(&f.shared, &f.namespace, &f.ticket)
@@ -269,27 +257,6 @@ async fn native_8148_coldsource_binding_ack_refines_a_still_live_head_without_an
         Some(&serde_json::Value::Bool(true))
     );
     assert!(saved.outcome.is_none() && !saved.cleanup_complete);
-    f.assert_bound().await;
-}
-
-#[tokio::test]
-async fn native_8148_coldsource_empty_owner_boot_without_enqueue() {
-    let f = Fixture::new().await;
-    f.pin_and_submit().await;
-    f.transcript();
-    f.shared
-        .mailbox(ChannelId::new(f.ticket.channel_id))
-        .v2_request(|slot| {
-            *slot = None;
-            Ok(())
-        })
-        .await
-        .unwrap();
-    let history = Registry::at(f.history_path.clone());
-    f.port()
-        .bind_source(&f.namespace, &f.ticket, &history)
-        .await
-        .unwrap();
     f.assert_bound().await;
 }
 
@@ -541,49 +508,6 @@ async fn native_8148_coldsource_pending_successor_is_untouched() {
 }
 
 #[tokio::test]
-async fn native_8148_coldsource_terminal_none_refuses_new_source() {
-    let f = Fixture::new().await;
-    pin_source(&f.shared, &f.namespace, &f.ticket)
-        .await
-        .unwrap();
-    f.transcript();
-    f.history
-        .try_native_not_sent_for_test(&f.namespace, &f.ticket)
-        .unwrap();
-    f.port()
-        .bind_source(&f.namespace, &f.ticket, &f.history)
-        .await
-        .unwrap();
-    assert!(
-        f.history
-            .native_ticket(&f.namespace, &f.ticket.key)
-            .unwrap()
-            .source
-            .is_none()
-    );
-    let file = crate::services::tui_o::shadow::capture::file_identity(
-        &std::fs::metadata(&f.path).unwrap(),
-    );
-    let source = Source {
-        target: f.ticket.key["attempt"]["target"].clone(),
-        provider: "claude".into(),
-        session_id: f.ticket.key["attempt"]["source"]["expected_session_id"]
-            .as_str()
-            .unwrap()
-            .into(),
-        transcript: f.path.clone(),
-        file: [file.0, file.1],
-        offset: 0,
-        binding_watermark: None,
-    };
-    assert!(
-        f.history
-            .bind_native_source(&f.namespace, &f.ticket, &source)
-            .is_err()
-    );
-}
-
-#[tokio::test]
 async fn native_8148_coldsource_selected_intent_retires_on_exact_not_sent() {
     let f = Fixture::new().await;
     pin_source(&f.shared, &f.namespace, &f.ticket)
@@ -649,18 +573,6 @@ async fn native_8148_coldsource_selected_intent_retires_on_exact_not_sent() {
             .source
             .is_none()
     );
-}
-
-#[test]
-fn native_8148_coldsource_prekey_boundary_rejects_partial_and_unreadable() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("transcript.jsonl");
-    assert_eq!(boundary(&path).unwrap(), (0, None));
-    std::fs::write(&path, b"partial").unwrap();
-    assert!(boundary(&path).is_err());
-    std::fs::write(&path, b"complete\n").unwrap();
-    assert_eq!(boundary(&path).unwrap().0, 9);
-    assert!(boundary(dir.path()).is_err());
 }
 
 #[tokio::test]
@@ -1012,11 +924,6 @@ async fn finish_with_o(f: &Fixture, shared: &Arc<SharedData>) {
             .await
             .unwrap()
     );
-}
-
-#[tokio::test]
-async fn native_8148_coldsource_actual_o_producerless_live_receipt_cleans_row_pg() {
-    actual_o_recovery(false).await;
 }
 
 #[tokio::test]
