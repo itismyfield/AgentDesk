@@ -140,7 +140,7 @@ pub async fn row_end_pass(shared: &Arc<SharedData>, provider: &ProviderKind) {
 /// Who asks for an end: a queued input, which may start the channel's server, or a sweep that
 /// only reads the row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum RowEndAsk {
+pub enum RowEndAsk {
     Input,
     Sweep,
 }
@@ -148,7 +148,7 @@ pub(in crate::services::discord) enum RowEndAsk {
 /// Asks for the channel's end task at once, as a hold on its queue found the row: the task waits
 /// for the asker's transition to drop, then reads the row as a pass would. An input's task first
 /// waits for the channel's server, before the transition lock.
-pub(in crate::services::discord) fn request_row_end(
+pub fn request_row_end(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,

@@ -115,8 +115,8 @@ Restart ==
     /\ stage' = "idle" /\ holdAt' = "none" /\ watch' = "none"
     /\ UNCHANGED <<q, pState, sDone, futile, cancels>>
 
-\* Cancel, Terminate, clear or stop removes a queued input; a removed front ends its watch
-\* (held_watch.rs:173-183 leads false).
+\* Cancel, Terminate, clear or stop removes a queued input; a removed front releases its watch so the drive
+\* judges the current queue (held_watch.rs:65-69, 142-151).
 Remove ==
     /\ cancels < CancelBudget /\ q # <<>> /\ cancels' = cancels + 1
     /\ \E i \in 1..Len(q) :

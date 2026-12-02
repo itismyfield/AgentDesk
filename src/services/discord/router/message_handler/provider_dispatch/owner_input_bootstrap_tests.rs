@@ -628,9 +628,11 @@ async fn held_snapshot_front_waits_on_its_own_key_and_lets_a_later_person_bootst
         vec![
             (snapshot_id, None),
             (snapshot_id, None),
+            (person, Some(Ok(true))),
+            // The held snapshot's watch sees the front moved and wakes the drive exactly once.
             (person, Some(Ok(true)))
         ],
-        "the snapshot once per real wake, then the person with the bootstrap plan, each once"
+        "the snapshot once per real wake, then the person at its ingress and at the watch's one recheck"
     );
     assert_eq!(
         queued_texts(&path),

@@ -67,7 +67,7 @@ START_WAITS를 돌려주는 곳은 R1·R2·R3·R4·R5 다섯 곳이다(정의 ow
 | B2 | owned_busy.rs:208-301 | **#8212** 사람 입력 `recover_or_discard` | 소유자·endpoint 9항 일치 + `root_replaced::current` + B1(Scope::Missing) + hold 해제 + 재판정 | 호출 전 `has_active_turn()==Ok(false)`(owned_busy.rs:161) |
 | B3 | herdr_reader.rs:449-458 | 부팅 재연결 Missing | `HostReconcile::Missing` + B1(Scope::Missing) | 부팅 전 |
 | B4 | cli/herdr.rs:224 | CLI `agentdesk herdr retire` | B1(Scope::Ended) | 운영자 판단 |
-| B5 | herdr_terminate.rs:414-441, 229-250 | `terminate_explicit_herdr` → `terminate_scoped` → `retire_confirmed` | close 전송 + `read_end` + CAS. 끝에 RetiredWake(retired_wake.rs:46-61) | `capture_turn`(herdr_terminate.rs:151-190)으로 잡아 정산 |
+| B5 | herdr_terminate.rs:414-441, 229-250 | `terminate_explicit_herdr` → `terminate_scoped` → `retire_confirmed` | close 전송 + `read_end` + CAS. 끝에 RetiredWake(retired_wake.rs:46-52) | `capture_turn`(herdr_terminate.rs:151-190)으로 잡아 정산 |
 | B6 | herdr_terminate.rs:710, server/routes/herdr_terminate.rs:92-94 | 운영자 terminate 라우트 | B5 | B5 |
 | B7 | commands/control/clear_teardown.rs:210, clear_teardown/execution_cleanup.rs:123 | `/clear`·`!clear` | B5 | B5 |
 | B8 | herdr_terminate/http_force.rs:18 | HTTP force cancel | B5 경유 | B5 |
@@ -87,7 +87,7 @@ inflight 행이 없는 채널의 Bound 행을, 사람 입력 없이 자동으로
 |---|---|---|---|
 | C1 | held_watch.rs:65-71, 149 | watch 판독 Ready → `wake` | **안 온다**(Unknown Keep) |
 | C2 | held_watch.rs:67 | Gone → End(**wake 없음**) | 와도 깨우지 않는다 → 후보 ① 단독은 무효 |
-| C3 | herdr_terminate/retired_wake.rs:46-61 | B5 계열이 행을 바꾸고 queue가 남았을 때 owner_wake | 운영자·clear·HTTP force가 있을 때만(수동) |
+| C3 | herdr_terminate/retired_wake.rs:46-52 | B5 계열이 행을 바꾸고 queue가 남았을 때 owner_wake | 운영자·clear·HTTP force가 있을 때만(수동) |
 | C4 | turn_presence/supervisor.rs:691-701, 873-877 | owned 채널의 busy→idle(`turned_idle`) → WakeOwner | herdr 죽은 Bound는 idle 전환이 없다 |
 | C5 | queue_io/input_owner/ingress.rs:463-466 | 새 입력 Accepted → owner_wake | 새 입력이 오면 다시 같은 판정(정체 반복) |
 | C6 | queue_dispatch/kickoff.rs:120-127; queue_io.rs:381-384; backstop.rs:428, 834 | idle kickoff·writer ready·backstop | 같은 판정 반복 |
