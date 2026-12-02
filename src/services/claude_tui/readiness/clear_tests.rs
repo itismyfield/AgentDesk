@@ -450,3 +450,73 @@ fn a_restored_clear_cannot_use_a_transcript_end_without_the_clear_offset() {
     assert_eq!(evidence::read(&path).unwrap().end, End::Hard);
     assert!(observe(&r.rig.session, Some(&path)).is_none());
 }
+
+/// A restored clear whose transcript is init-only or absent keeps its offset, so turns after it settle.
+#[cfg(test)]
+fn restored_clear(init: bool) -> (ClearRig, PathBuf, impl Fn()) {
+    let r = ClearRig::new();
+    let native = uuid::Uuid::new_v4().to_string();
+    let path = r.path(&native);
+    r.pending(&native, r.channel, &path);
+    r.start(&native, "clear");
+    let at = path.clone();
+    let row = move |kind: &str, extra: Value| {
+        let mut value = json!({"type":kind,"sessionId":native,"timestamp":Utc::now()});
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&at)
+            .unwrap();
+        writeln!(file, "{value}").unwrap();
+    };
+    if init {
+        row("system", json!({"subtype":"init"}));
+    }
+    tui_prompt_dedupe::clear_tmux_runtime_binding(&r.rig.session);
+    super::forget_session(&r.rig.session);
+    assert!(
+        observe(&r.rig.session, Some(&path)).is_some(),
+        "restored open start"
+    );
+    let turn = move || {
+        row(
+            "user",
+            json!({"message":{"role":"user","content":"the next question"}}),
+        );
+        let reply = json!({"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"answer"}]});
+        row("assistant", json!({"message":reply}));
+        row("system", json!({"subtype":"turn_duration"}));
+    };
+    (r, path, turn)
+}
+
+#[test]
+fn a_restored_clear_admits_the_input_after_its_sent_turn_ends() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let (r, path, turn) = restored_clear(true);
+    reserve(observe(&r.rig.session, Some(&path)).unwrap())
+        .unwrap()
+        .sent();
+    turn();
+    assert!(
+        observe(&r.rig.session, Some(&path)).is_some(),
+        "the sent turn ended"
+    );
+}
+
+#[test]
+fn a_restored_clear_admits_the_input_after_a_pane_typed_turn_ends() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    for init in [true, false] {
+        let (r, path, turn) = restored_clear(init);
+        turn();
+        assert!(
+            observe(&r.rig.session, Some(&path)).is_some(),
+            "init={init}"
+        );
+    }
+}
