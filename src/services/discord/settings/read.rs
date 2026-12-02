@@ -373,12 +373,9 @@ pub fn confirmed_restart_report_candidates(
     }
     let legacy = read_legacy_bot_settings_json().ok()?;
     if configured.is_empty()
-        && legacy.as_ref().is_some_and(|entries| {
-            entries
-                .values()
-                .filter_map(|entry| entry.get("token"))
-                .any(|token| token.as_str().is_none_or(|value| value.trim().is_empty()))
-        })
+        && legacy
+            .as_ref()
+            .is_some_and(legacy_has_unavailable_bot_token)
     {
         return None;
     }
@@ -399,6 +396,31 @@ pub fn confirmed_restart_report_candidates(
         }
     }
     (!candidates.is_empty()).then_some(candidates)
+}
+
+fn legacy_has_unavailable_bot_token(entries: &LegacyBotSettingsJson) -> bool {
+    entries.iter().any(|(key, entry)| {
+        if key == "suffix_map" {
+            return false;
+        }
+        match entry.get("token") {
+            Some(token) => token.as_str().is_none_or(|value| value.trim().is_empty()),
+            // Runtime-only rows share bot keys but carry no launch or authorization fields.
+            None => [
+                "provider",
+                "agent",
+                "allowed_tools",
+                "allowed_channel_ids",
+                "require_mention_channel_ids",
+                "owner_user_id",
+                "allowed_user_ids",
+                "allow_all_users",
+                "allowed_bot_ids",
+            ]
+            .into_iter()
+            .any(|field| entry.get(field).is_some()),
+        }
+    })
 }
 
 fn bot_launch_inputs(

@@ -249,9 +249,13 @@ mod tests {
     const PERMANENT_WARNING: &str = "restart report delivery permanently rejected";
 
     fn seed_legacy_bot(key: &str) {
+        write_legacy_settings(&json!({(key): {"token": FIRST_BOT_TOKEN}}));
+    }
+
+    fn write_legacy_settings(settings: &Value) {
         let path = bot_settings_path().unwrap();
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, json!({(key): {"token": FIRST_BOT_TOKEN}}).to_string()).unwrap();
+        fs::write(path, settings.to_string()).unwrap();
     }
 
     async fn shared_for_bot(token: &str) -> Arc<SharedData> {
@@ -277,7 +281,11 @@ mod tests {
     #[test]
     fn flush_drops_permanently_rejected_report_after_one_post() {
         let root = TestRuntimeRootGuard::with_isolated_config();
-        seed_legacy_bot(&discord_token_hash(FIRST_BOT_TOKEN));
+        write_legacy_settings(&json!({
+            (discord_token_hash(FIRST_BOT_TOKEN)): {"token": FIRST_BOT_TOKEN},
+            (discord_token_hash(SECOND_BOT_TOKEN)): {"channel_model_overrides": {"42": "opus"}},
+            "suffix_map": {"-cc": "claude"},
+        }));
         let (path, _) = seed_terminal_report(root.path(), "adk-cc");
         let logs = capture_flush_logs(async {
             let (proxy, mock) =
@@ -492,6 +500,63 @@ discord:
             );
 
             fs::write(&credential, SECOND_BOT_TOKEN).unwrap();
+            assert_eq!(load_discord_bot_launch_configs().len(), 2);
+            let (proxy, recovered) =
+                mock_discord_with_rejection("adk-cc", StatusCode::OK, None).await;
+            let second_http = mock_http(&proxy, SECOND_BOT_TOKEN);
+            flush_at(&second_http, &second_shared, &recovered, 67).await;
+            assert_posts(&recovered, &[SECOND_BOT_TOKEN]);
+            assert!(!path.exists());
+        });
+        assert_eq!(warning_count(&logs, PERMANENT_WARNING), 0, "{logs}");
+    }
+
+    #[test]
+    fn flush_retains_report_when_legacy_sibling_token_field_is_missing() {
+        let root = TestRuntimeRootGuard::with_isolated_config();
+        let mut settings = json!({
+            "first": {"token": FIRST_BOT_TOKEN, "provider": "claude"},
+            "second": {"token": SECOND_BOT_TOKEN, "provider": "claude"},
+        });
+        write_legacy_settings(&settings);
+        assert_eq!(load_discord_bot_launch_configs().len(), 2);
+        let (path, _) = seed_terminal_report(root.path(), "adk-cc");
+
+        let logs = capture_flush_logs(async {
+            let (proxy, mock) = mock_discord_with_rejection(
+                "adk-cc",
+                StatusCode::FORBIDDEN,
+                Some((SECOND_BOT_TOKEN, StatusCode::SERVICE_UNAVAILABLE)),
+            )
+            .await;
+            let first_http = mock_http(&proxy, FIRST_BOT_TOKEN);
+            let first_shared = shared_for_bot(FIRST_BOT_TOKEN).await;
+            let second_http = mock_http(&proxy, SECOND_BOT_TOKEN);
+            let second_shared = shared_for_bot(SECOND_BOT_TOKEN).await;
+            flush_at(&second_http, &second_shared, &mock, 0).await;
+            let first_failure = load_report(&path)
+                .unwrap()
+                .unwrap()
+                .first_delivery_failure_at;
+            assert_eq!(first_failure, Some(mock.now()));
+
+            settings["second"].as_object_mut().unwrap().remove("token");
+            write_legacy_settings(&settings);
+            assert_eq!(load_discord_bot_launch_configs().len(), 1);
+            flush_at(&first_http, &first_shared, &mock, 2).await;
+            assert_posts(&mock, &[SECOND_BOT_TOKEN, FIRST_BOT_TOKEN]);
+            let retained = load_report(&path)
+                .unwrap()
+                .expect("a missing legacy sibling token field must preserve the report");
+            assert_eq!(retained.first_delivery_failure_at, first_failure);
+            assert!(
+                retained
+                    .permanently_rejected_bot_hashes
+                    .contains(&discord_token_hash(FIRST_BOT_TOKEN))
+            );
+
+            settings["second"]["token"] = json!(SECOND_BOT_TOKEN);
+            write_legacy_settings(&settings);
             assert_eq!(load_discord_bot_launch_configs().len(), 2);
             let (proxy, recovered) =
                 mock_discord_with_rejection("adk-cc", StatusCode::OK, None).await;
