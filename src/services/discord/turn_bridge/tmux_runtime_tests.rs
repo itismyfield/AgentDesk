@@ -97,6 +97,26 @@ fn dcserver_restart_ignores_shell_text() {
 }
 
 #[test]
+fn dcserver_restart_checks_only_printf_format() {
+    let subcommand = concat!("restart", "-dcserver");
+    let cases = [
+        (format!("printf '%n%s' written '{subcommand}'"), true),
+        (format!("printf -- '-%n%s' written '{subcommand}'"), true),
+        (format!("printf '%%%n%s' written '{subcommand}'"), true),
+        (format!("printf '%s' '%n {subcommand}'"), false),
+        (format!("printf '%s' '-v' '{subcommand}'"), false),
+        (format!("printf '%%n %s' '{subcommand}'"), false),
+    ];
+    for (shell, expected) in cases {
+        assert_eq!(
+            is_dcserver_restart_command("Bash", &dcserver_tool_input(&shell)),
+            expected,
+            "{shell}"
+        );
+    }
+}
+
+#[test]
 fn dcserver_restart_ignores_edit_tool_input() {
     let command = format!("agentdesk {}", concat!("restart", "-dcserver"));
     let edit_input = serde_json::json!({ "new_string": command }).to_string();

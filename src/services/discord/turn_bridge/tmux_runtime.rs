@@ -952,15 +952,29 @@ fn is_read_only_cmd(words: &[&str], sed_re: &regex::Regex) -> bool {
         "rg" => a
             .iter()
             .all(|t| !t.starts_with("--pre") && !t.starts_with("--hostname-bin")),
-        "printf" => a.iter().all(|t| {
-            // Bash's %n conversion writes to a shell variable.
-            let writes_variable = t.split('%').skip(1).any(|conversion| {
-                conversion
+        "printf" => {
+            // Only a leading -- is safe to skip. In particular, -v writes a variable.
+            let mut format = match a.as_slice() {
+                [end, format, ..] if end == "--" => format.as_str(),
+                [format, ..] if format == "-" || !format.starts_with('-') => format.as_str(),
+                _ => return false,
+            };
+            while let Some((_, conversion)) = format.split_once('%') {
+                if let Some(rest) = conversion.strip_prefix('%') {
+                    format = rest;
+                    continue;
+                }
+                // Bash's %n conversion writes to a shell variable.
+                if conversion
                     .trim_start_matches(|c: char| c.is_ascii_digit() || "#'-+ .*hjlLtz".contains(c))
                     .starts_with('n')
-            });
-            !t.starts_with("-v") && !writes_variable
-        }),
+                {
+                    return false;
+                }
+                format = conversion;
+            }
+            true
+        }
         "sort" => a.iter().all(|t| match t.strip_prefix("--") {
             Some(l) => matches!(
                 l,
