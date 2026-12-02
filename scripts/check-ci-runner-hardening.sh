@@ -30,7 +30,7 @@ if command -v ruby >/dev/null 2>&1 && mkfifo "$ruby_dir/req" "$ruby_dir/resp"; t
       puts($?.exited? ? $?.exitstatus : 1)
     end
   ' <"$ruby_dir/req" >"$ruby_dir/resp" &
-  exec {ruby_req}>"$ruby_dir/req" {ruby_resp}<"$ruby_dir/resp"
+  exec 8>"$ruby_dir/req" 9<"$ruby_dir/resp"
   ruby_server=1
 fi
 
@@ -46,8 +46,8 @@ run_ruby() {
     ruby "$script" "$@"
     return
   fi
-  printf '%s\0' "$PWD" "$script" "$ruby_dir/out" "$#" "$@" >&"$ruby_req"
-  IFS= read -r status <&"$ruby_resp" || status=1
+  printf '%s\0' "$PWD" "$script" "$ruby_dir/out" "$#" "$@" >&8
+  IFS= read -r status <&9 || status=1
   cat "$ruby_dir/out"
   return "$status"
 }
