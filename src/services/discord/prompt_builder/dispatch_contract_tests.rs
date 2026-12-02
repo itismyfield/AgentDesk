@@ -704,6 +704,60 @@ fn fresh_codex_turn_receives_provider_portable_memento_contract() {
     );
 }
 
+#[test]
+fn review_lite_and_lite_prompts_omit_tool_feedback_contract() {
+    // #4306: the tool_feedback contract lives inside the Full-only Proactive
+    // Memory Guidance block. ReviewLite/Lite must show zero output change — the
+    // whole block (and thus the contract) stays absent even with the memento
+    // backend selected and the MCP available. #5168: the compact
+    // recall-ownership override that used to survive on these profiles is gone
+    // with path A, so these profiles now carry no memory block at all.
+    let settings = ResolvedMemorySettings {
+        backend: MemoryBackendKind::Memento,
+        ..ResolvedMemorySettings::default()
+    };
+
+    for profile in [DispatchProfile::ReviewLite, DispatchProfile::Lite] {
+        let dispatch_type = match profile {
+            DispatchProfile::ReviewLite => Some("review"),
+            _ => None,
+        };
+        let prompt = build_system_prompt(
+            "ctx",
+            &[],
+            "/tmp/agentdesk",
+            ChannelId::new(1),
+            "tok",
+            None,
+            false,
+            profile,
+            dispatch_type,
+            None,
+            None,
+            None,
+            Some(&settings),
+            true,
+            true,
+        );
+        assert!(
+            !prompt.contains("[Proactive Memory Guidance]"),
+            "{profile:?} prompt must not include the proactive memory guidance block, got: {prompt}"
+        );
+        assert!(
+            !prompt.contains("mcp__memento__tool_feedback"),
+            "{profile:?} prompt must not carry the tool_feedback contract, got: {prompt}"
+        );
+        assert!(
+            !prompt.contains("[Memory Recall Ownership]"),
+            "#5168: AgentDesk no longer claims ownership of automatic recall, got: {prompt}"
+        );
+        assert!(
+            !prompt.contains("Do not call `context` or `recall`"),
+            "#5168: the do-not-call-context instruction must be gone, got: {prompt}"
+        );
+    }
+}
+
 fn build_shared_prompt_profile_for_test(
     binding: &RoleBinding,
     profile: DispatchProfile,
