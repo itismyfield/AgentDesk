@@ -385,8 +385,8 @@ mod tests {
     fn a_provider_without_a_tui_runtime_arms_nothing() {
         assert!(
             routable_unwatched_sessions(
-                &ProviderKind::OpenCode,
-                &[session("AgentDesk-opencode-adk-cc")],
+                &ProviderKind::Grok,
+                &[session("AgentDesk-grok-adk-cc")],
                 |_| Some(RuntimeHandoffKind::ClaudeTui),
                 |_| Some(ChannelId::new(ADK_CC_CHANNEL)),
                 |_| false,

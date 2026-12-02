@@ -839,7 +839,6 @@ mod tests {
         for (provider, channel) in [
             (ProviderKind::Claude, "agent-cc"),
             (ProviderKind::Codex, "dev-cdx"),
-            (ProviderKind::OpenCode, "sandbox-oc"),
             (ProviderKind::Qwen, "sandbox-qw"),
         ] {
             let session = expected_session_name_for(None, &provider, channel);

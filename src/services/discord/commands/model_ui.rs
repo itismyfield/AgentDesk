@@ -14,7 +14,6 @@ pub(super) fn provider_card_color(provider: &ProviderKind) -> u32 {
     match provider {
         ProviderKind::Claude => 0xD97706,
         ProviderKind::Codex => 0x10B981,
-        ProviderKind::OpenCode => 0x8B5CF6,
         ProviderKind::Qwen => 0x0EA5A4,
         ProviderKind::Grok => 0x111827,
         ProviderKind::Antigravity => 0x7C3AED,
@@ -344,7 +343,7 @@ mod tests {
     fn invariant_model_picker_empty_catalog_keeps_default_before_valid_unavailable_override() {
         let selected = "custom-provider/custom-model";
         let options = build_model_picker_option_specs(
-            &ProviderKind::OpenCode,
+            &ProviderKind::Grok,
             None,
             Some(selected),
             "default",
@@ -371,7 +370,7 @@ mod tests {
         assert!(capped_model_picker_explicit_entries(&entries, Some(&invalid)).is_empty());
 
         let options = build_model_picker_option_specs(
-            &ProviderKind::OpenCode,
+            &ProviderKind::Grok,
             None,
             Some(&invalid),
             "default",

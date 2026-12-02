@@ -1043,7 +1043,7 @@ fn owner_refusals_before_a_pane_need_no_session() {
             "remote_placement",
         ),
         (
-            ProviderKind::OpenCode,
+            ProviderKind::Grok,
             target::Phase::Busy,
             Execution::LocalTui,
             "provider_unsupported",

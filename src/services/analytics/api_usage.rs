@@ -5,10 +5,6 @@ use std::collections::HashSet;
 
 const UNSUPPORTED_RATE_LIMIT_PROVIDERS: &[(&str, &str)] = &[
     (
-        "opencode",
-        "No OpenCode rate-limit telemetry source is implemented yet.",
-    ),
-    (
         "qwen",
         "No Qwen rate-limit telemetry source is implemented yet.",
     ),

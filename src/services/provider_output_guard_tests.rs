@@ -101,7 +101,7 @@ fn invariant_4371_claude_fingerprints_do_not_apply_to_other_providers() {
     for provider in [
         ProviderKind::Codex,
         ProviderKind::Qwen,
-        ProviderKind::OpenCode,
+        ProviderKind::Grok,
     ] {
         assert_eq!(
             inspect_provider_output(&provider, INCIDENT_TASK_LEAK_4371),

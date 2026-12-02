@@ -94,7 +94,6 @@ pub use adk_engine::services::queue;
 pub use adk_engine::services::qwen;
 pub use adk_engine::services::qwen_tmux_wrapper;
 pub(crate) use adk_runtime::services::legacy_body_census;
-pub use adk_runtime::services::opencode;
 pub(crate) use adk_runtime::services::org_catalog;
 pub use adk_runtime::services::pipeline_override;
 pub use adk_runtime::services::pipeline_routes;

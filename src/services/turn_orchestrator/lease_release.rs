@@ -361,7 +361,7 @@ mod lease_release_identity_tests {
             );
             let cleared = handle
                 .clear(QueuePersistenceContext::new(
-                    &ProviderKind::OpenCode,
+                    &ProviderKind::Grok,
                     "l1-clear",
                     None,
                 ))
@@ -374,7 +374,7 @@ mod lease_release_identity_tests {
             "the Clear arm must name the channel it retires: {logs}"
         );
         assert!(
-            logs.contains("provider=\"opencode\""),
+            logs.contains("provider=\"grok\""),
             "the Clear arm carries the provider its message named: {logs}"
         );
         assert!(

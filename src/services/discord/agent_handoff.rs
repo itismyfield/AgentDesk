@@ -933,17 +933,17 @@ mod tests {
     }
 
     #[test]
-    fn handoff_turn_target_reaches_opencode_mailbox() {
-        // opencode/gemini/qwen agents expose neither cc nor cdx; their mailbox
+    fn handoff_turn_target_reaches_grok_mailbox() {
+        // grok/qwen agents expose neither cc nor cdx; their mailbox
         // is discord_channel_id. Any requested kind must resolve there with the
-        // agent's real provider so monitoring (opencode) stays reachable.
-        let opencode = AgentChannelBindings {
-            provider: Some("opencode".to_string()),
+        // agent's real provider so monitoring (grok) stays reachable.
+        let grok = AgentChannelBindings {
+            provider: Some("grok".to_string()),
             discord_channel_id: Some("1495040912361914398".to_string()),
             ..AgentChannelBindings::default()
         };
         let target = resolve_agent_handoff_turn_target(
-            &opencode,
+            &grok,
             "from",
             "monitoring",
             "prompt",
@@ -952,9 +952,9 @@ mod tests {
             None,
             ReplyRoute::Mailbox,
         )
-        .expect("opencode mailbox resolves via primary channel");
+        .expect("grok mailbox resolves via primary channel");
         assert_eq!(target.channel_id, "1495040912361914398");
-        assert_eq!(target.provider, ProviderKind::OpenCode);
+        assert_eq!(target.provider, ProviderKind::Grok);
     }
 
     #[test]

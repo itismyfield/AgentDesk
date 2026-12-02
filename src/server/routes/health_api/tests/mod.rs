@@ -752,11 +752,7 @@ fn public_health_json_omits_opencode_warm_server_array() {
         }
     }));
 
-    let opencode = public.get("opencode").expect("opencode summary present");
-    assert_eq!(opencode["warm_server_count"], 2);
-    assert_eq!(opencode["warm_server_active_sessions"], 3);
-    assert_eq!(opencode["warm_server_suspicious_count"], 1);
-    assert!(opencode.get("warm_servers").is_none());
+    assert!(public.get("opencode").is_none());
     let text = public.to_string();
     assert!(!text.contains("12345"));
     assert!(!text.contains("54321"));
@@ -765,7 +761,7 @@ fn public_health_json_omits_opencode_warm_server_array() {
     assert!(!text.contains("abcdef0123456789"));
 }
 
-/// A warm-pool reason degrades status, and the projection must turn that into `ok: false`.
+/// A degraded reason degrades status, and the projection must turn that into `ok: false`.
 #[test]
 fn public_health_json_degraded_status_reports_not_ok() {
     let public = public_health_json(json!({
@@ -774,7 +770,7 @@ fn public_health_json_degraded_status_reports_not_ok() {
         "db": true,
         "dashboard": true,
         "server_up": true,
-        "degraded_reasons": ["opencode_warm_server:stopped_resident:1"],
+        "degraded_reasons": ["db_slow"],
     }));
     assert_eq!(public["status"], json!("degraded"));
     assert_eq!(public["ok"], json!(false));

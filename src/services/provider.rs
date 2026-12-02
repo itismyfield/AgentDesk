@@ -113,7 +113,7 @@ mod prompt_reuse_tests {
             Some("qwen-tmux-wrapper")
         );
         assert_eq!(
-            ProviderKind::OpenCode.managed_tmux_wrapper_subcommand(),
+            ProviderKind::Grok.managed_tmux_wrapper_subcommand(),
             None
         );
     }
@@ -686,10 +686,6 @@ pub fn tmux_capture_indicates_ready_for_input(capture: &str, provider: &Provider
                 || tmux_capture_contains_wrapper_ready_marker(capture, provider)
         }
         ProviderReadinessAdapter::Qwen => {
-            crate::services::tmux_common::tmux_capture_indicates_generic_ready_banner(capture)
-                || tmux_capture_contains_wrapper_ready_marker(capture, provider)
-        }
-        ProviderReadinessAdapter::OpenCode => {
             crate::services::tmux_common::tmux_capture_indicates_generic_ready_banner(capture)
                 || tmux_capture_contains_wrapper_ready_marker(capture, provider)
         }
