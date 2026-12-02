@@ -457,6 +457,13 @@ impl ChannelMailboxState {
             pending_user_dispatch: self.pending_user_dispatch,
             pending_user_dispatch_source_ids: self.pending_user_dispatch_source_ids.clone(),
             active_absorbed_source_ids: self.active_absorbed_source_ids.clone(),
+            clear_takes_injection_reservation: super::injected_inputs::clear_discards_reservation(
+                self,
+                &super::clear_channel::running_turn_ids(
+                    self.active_user_message_id,
+                    &self.active_absorbed_source_ids,
+                ),
+            ),
             claim_observation: self.claim_log.observation(),
             pending_user_dispatch_since: self.pending_user_dispatch_since,
             pending_user_dispatch_lease_held_by_caller: self
