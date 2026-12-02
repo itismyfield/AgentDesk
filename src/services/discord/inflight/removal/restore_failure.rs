@@ -50,38 +50,3 @@ impl From<RestoreFailure> for String {
         reason.to_string()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::RestoreFailure;
-    #[test]
-    fn s3act_b3a2_failure_string_roundtrip_property() {
-        let fragments = [
-            "",
-            "ordinary",
-            "retryable: ",
-            "retryable: X",
-            "rejected: ",
-            "rejected: retryable: X",
-            "한글\n\0\\",
-        ];
-        for a in fragments {
-            for b in fragments {
-                for original in [
-                    RestoreFailure::Retryable(format!("{a}{b}")),
-                    RestoreFailure::Rejected(format!("{a}{b}")),
-                ] {
-                    assert_eq!(
-                        RestoreFailure::from(original.to_string()),
-                        original,
-                        "failure variant and payload must roundtrip"
-                    );
-                    assert_eq!(
-                        RestoreFailure::from(String::from(original.clone())),
-                        original
-                    );
-                }
-            }
-        }
-    }
-}

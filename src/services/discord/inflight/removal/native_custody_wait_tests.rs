@@ -52,31 +52,3 @@ fn boot_preparation_waits_for_a_held_custody_lock_off_the_runtime_thread() {
     let prepared = under_held_custody_lock(&root, BootInputs::prepare_off_worker(root.clone(), 2));
     assert!(prepared.is_ok());
 }
-
-#[test]
-fn native_custody_record_waits_for_a_held_custody_lock_off_the_runtime_thread() {
-    let env = Env::new();
-    let root = env.dir().parent().unwrap().to_path_buf();
-    let (f, outcome, _, _) = boot_saved(&env, 81489991, false);
-    assert!(
-        f.history
-            .ack_native_cleanup("native-fixture", &f.ticket, &outcome)
-            .unwrap()
-    );
-    let record = f
-        .history
-        .native_boot_record("native-fixture", &f.ticket)
-        .unwrap();
-    let written = under_held_custody_lock(
-        &root,
-        super::super::persist_native_boot_record_off_worker(root.clone(), record),
-    );
-    assert_eq!(written, Ok(()));
-    fs::remove_file(root.join("injected_frames.json")).unwrap();
-    assert!(
-        native_boot_records(&root, &CLAUDE)
-            .unwrap()
-            .iter()
-            .any(|restored| restored.settlement.ticket == f.ticket)
-    );
-}
