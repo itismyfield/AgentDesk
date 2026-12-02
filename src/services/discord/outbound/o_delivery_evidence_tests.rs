@@ -83,8 +83,21 @@ impl DeliveryLease for Lease {
     }
 }
 pub struct Alarms;
+/// Channels of every `ContentTransform` raised by fixture writers, so tests can count per channel.
+static CONTENT_TRANSFORMS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+fn content_transforms(channel: u64) -> usize {
+    CONTENT_TRANSFORMS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|&&seen| seen == channel)
+        .count()
+}
 impl AlarmSink for Alarms {
-    fn raise(&self, _: u64, alarm: WriterAlarm) {
+    fn raise(&self, channel: u64, alarm: WriterAlarm) {
+        if matches!(alarm, WriterAlarm::ContentTransform { .. }) {
+            CONTENT_TRANSFORMS.lock().unwrap().push(channel);
+        }
         if !matches!(
             alarm,
             WriterAlarm::Unresolved { .. } | WriterAlarm::ContentTransform { .. }
@@ -1614,6 +1627,41 @@ async fn i8529_trimmed_post_response_confirms_split_pieces() {
     );
     assert_eq!(f.port.reads.load(Ordering::SeqCst), 0);
     assert_eq!(f.get_calls.load(Ordering::SeqCst), 0);
+}
+
+/// #8529 DoD 3: a POST response differing only in edge whitespace raises no
+/// `content_transform`; a response whose body actually changed raises exactly one.
+#[cfg(test)]
+#[tokio::test]
+async fn i8529_content_transform_alarm_only_on_real_body_change() {
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let body = "  edge whitespace body  ";
+    for (channel, evidence, alarms) in [
+        (852902, PostEvidence::Trimmed, 0),
+        (852903, PostEvidence::Transformed, 1),
+    ] {
+        let f = Fixture::new_scoped(
+            channel,
+            ProviderKind::Claude,
+            &[body],
+            0,
+            None,
+            None,
+            (0, false, false, evidence),
+        )
+        .await;
+        let plan = f.plan();
+        let [piece] = plan.pieces.as_slice() else {
+            panic!("expected one piece");
+        };
+        let stored = f.port.messages.lock().unwrap()[0].content.clone();
+        assert_ne!(stored, piece.payload);
+        if evidence == PostEvidence::Trimmed {
+            assert_eq!(stored, piece.payload.trim());
+        }
+        assert_eq!(content_transforms(channel), alarms, "{channel}");
+    }
 }
 
 #[cfg(test)]
