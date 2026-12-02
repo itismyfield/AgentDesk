@@ -1136,6 +1136,8 @@ fn admission_receipts_keep_only_the_newest_cap() {
     for n in 0..RECEIPT_CAP as u64 + 4 {
         let original = original(7_950_000 + n, &format!("receipt {n}"));
         Custody::new(&original).advance(&mut owner).unwrap();
+        // Only receipts accumulate; the queue itself stays under its own item bound.
+        owner.snapshot.items.clear();
     }
     let first = (owner.snapshot.admission_receipts.first())
         .cloned()
