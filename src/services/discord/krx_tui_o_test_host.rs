@@ -53,3 +53,8 @@ mod runner_activation;
 #[cfg(test)]
 #[path = "../tui_o/repost/runner_tests.rs"]
 mod runner_tests;
+
+#[cfg(test)]
+#[cfg(unix)]
+#[path = "../tui_o/writer/repost_turn_tests.rs"]
+mod repost_turn;

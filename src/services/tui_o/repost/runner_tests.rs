@@ -17,7 +17,7 @@ use crate::services::tui_o::repost::io::probe::evidence::{
 use crate::services::tui_o::repost::o_piece_attempts::{AttemptResult, attempts};
 use crate::services::tui_o::repost::o_piece_delivery::load;
 use crate::services::tui_o::repost::runner::{DispatchIntent, Runner};
-use crate::services::tui_o::repost::send::{BoundedTransport, DispatchReport};
+use crate::services::tui_o::repost::send::DispatchReport;
 
 /// Holds the lease while alive; the writer's `held` counts live holds.
 #[derive(Debug)]

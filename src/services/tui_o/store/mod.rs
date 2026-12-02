@@ -648,6 +648,18 @@ mod tests {
         assert_eq!((era.switch_at, era.initial_channels), (init.at, vec![1]));
         assert_eq!(store.read_init(1).unwrap(), Some(init));
     }
+
+    #[test]
+    fn enabling_the_store_is_refused_where_directory_fsync_is_a_no_op() {
+        let runtime = tempfile::tempdir().unwrap();
+        let config = StoreConfig { enabled: true };
+        let refused = OStore::open_checked(&config, runtime.path(), false);
+        assert_eq!(
+            refused.err().map(|error| error.kind()),
+            Some(io::ErrorKind::Unsupported)
+        );
+        assert!(!runtime.path().join(STORE_DIR_NAME).exists());
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]

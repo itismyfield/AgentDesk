@@ -1018,3 +1018,7 @@ mod tests {
         (path, len)
     }
 }
+
+#[cfg(test)]
+#[path = "ledger_lock_tests.rs"]
+mod lock_tests;

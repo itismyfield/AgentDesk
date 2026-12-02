@@ -8,7 +8,6 @@ mod current_host;
 use crate::services::tui_o::channel_policy;
 use crate::services::tui_o::store::rotation::{Boundary, SourceLink};
 use crate::services::tui_o::store::spool::source_key;
-use sha2::Digest;
 
 fn child_case(name: &str) -> bool {
     const CHILD: &str = "ADK_TEST_READERS_HOST_BOOT_CHILD";

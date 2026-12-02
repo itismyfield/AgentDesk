@@ -2,7 +2,6 @@ pub(crate) use super::host_start_support::*;
 use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
 use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
 use crate::services::tui_o::cutover::{self, test_override};
-use crate::services::tui_o::repost::runner::RepostHook;
 use crate::services::tui_o::writer::activation::ActivationFacts;
 use crate::services::tui_o::writer::adoption::{LegacyCursor, LegacyView};
 use crate::services::tui_o::writer::binding::ChannelBindingLog;
@@ -29,7 +28,6 @@ use crate::services::tui_o::writer::{WriterAlarm, WriterConfig, deliver};
 use chrono::Utc;
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -300,3 +298,6 @@ async fn an_unregistered_member_starts_no_writer_and_rebinding_resumes_its_store
         polls(2).await;
     }
 }
+
+#[path = "host_managed_tests.rs"]
+mod managed;

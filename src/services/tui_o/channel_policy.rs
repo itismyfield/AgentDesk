@@ -399,11 +399,6 @@ impl BootChannels {
         &self.channels
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn selected_for_test(&self) -> &BTreeSet<u64> {
-        self.selected()
-    }
-
     /// The channels the boot config selected, for restart-required comparison.
     pub(crate) fn selected(&self) -> &BTreeSet<u64> {
         &self.selected

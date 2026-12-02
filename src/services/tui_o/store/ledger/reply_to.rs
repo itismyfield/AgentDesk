@@ -10,6 +10,11 @@ pub(super) fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<u
 }
 
 impl LedgerState {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn reply_to_for_test(&self, serial: u64) -> Option<u64> {
+        self.reply_to(serial)
+    }
+
     pub(crate) fn reply_to(&self, serial: u64) -> Option<u64> {
         self.reply_tos.get(&serial).copied()
     }

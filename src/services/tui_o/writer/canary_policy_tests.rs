@@ -1,4 +1,4 @@
-use crate::services::tui_o::shadow::{CaptureSource, ShadowProvider, SourceId};
+use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::store::InitSource;
 use crate::services::tui_o::writer::actor::run_channel;
 use crate::services::tui_o::writer::deliver::ChannelWriter;
