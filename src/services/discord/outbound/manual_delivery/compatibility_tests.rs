@@ -2,6 +2,21 @@ use super::*;
 
 use super::discord_units_tests::MockManualOutboundClient;
 
+#[test]
+fn synthetic_routine_pair_is_complete_and_message_id_deterministic() {
+    let first =
+        synthetic_routine_pair(42, "message-7", "posted briefing", Some("morning-briefing"));
+    let retry =
+        synthetic_routine_pair(42, "message-7", "posted briefing", Some("morning-briefing"));
+
+    assert_eq!(first.0, "manual-discord:42:message-7");
+    assert_eq!(first.0, retry.0);
+    assert_eq!(first.1, "(routine morning-briefing posted)");
+    assert!(!first.1.trim().is_empty());
+    assert_eq!(first.2, "posted briefing");
+    assert!(!first.2.trim().is_empty());
+}
+
 // Contract: a custody notice for a DM under a long runtime root is one post from the provider
 // bot that keeps the fixed line, the episode id and the failed-copy line.
 #[tokio::test]

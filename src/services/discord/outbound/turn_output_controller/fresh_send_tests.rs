@@ -8,6 +8,8 @@ use super::*;
 use crate::services::discord::formatting::ReplaceLongMessageOutcome;
 use crate::services::discord::gateway::{GatewayFuture, TurnGateway};
 use crate::services::discord::inflight::RelayOwnerKind;
+#[cfg(unix)]
+use crate::services::discord::inflight::{inflight_runtime_root, inflight_state_path};
 use crate::services::discord::outbound::delivery_record;
 use crate::services::discord::placeholder_controller::PlaceholderController;
 use crate::services::discord::turn_finalizer::TurnKey;
@@ -238,6 +240,12 @@ fn no_range_fresh_send_records_fingerprint_and_retry_is_suppressed() {
     assert!(
         !delivery_record::recent_delivered_content_matches(&provider, channel, tmux, body),
         "P2-4: fresh-send retry metadata must not enter watcher suppression authority"
+    );
+    let inflight_root = inflight_runtime_root().expect("inflight runtime root");
+    let reaper_entry = inflight_state_path(&inflight_root, &provider, channel.get());
+    assert!(
+        !reaper_entry.try_exists().expect("inspect boot reaper entry"),
+        "NoRange retry metadata must stay outside the boot reaper scan"
     );
 
     let retry_lease = DeliveryLeaseCell::new(channel);

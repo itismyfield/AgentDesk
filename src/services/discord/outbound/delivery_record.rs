@@ -1140,6 +1140,49 @@ mod tests {
         );
     }
 
+    #[test]
+    fn rollout_health_ignores_retired_delivery_record_env() {
+        const CHILD: &str = "ADK_TEST_DELIVERY_RECORD_ROLLOUT_CHILD";
+        const SHADOW: &str = "AGENTDESK_DELIVERY_RECORD_SHADOW";
+        const AUTHORITY: &str = "AGENTDESK_DELIVERY_RECORD_AUTHORITY";
+        let expected = serde_json::json!({
+            "shadow_enabled": false,
+            "authority_enabled": true,
+            "mode": "authority_only",
+            "dedup_authority": "durable_delivery_record_frontier",
+            "same_turn_backward_write_enforcement": "enforcing",
+            "flag_source": {"shadow": "compiled_default", "authority": "compiled_default"},
+            "warning_count": 0,
+            "configuration_warnings": [],
+        });
+        if std::env::var_os(CHILD).is_some() {
+            assert_eq!(delivery_record_rollout_health_json(), expected);
+            return;
+        }
+        let qualified = format!(
+            "{}::rollout_health_ignores_retired_delivery_record_env",
+            module_path!().split_once("::").unwrap().1
+        );
+        for env in [None, Some(("1", "0")), Some(("0", "1"))] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args(["--exact", &qualified, "--nocapture"])
+                .env(CHILD, "1")
+                .env_remove(SHADOW)
+                .env_remove(AUTHORITY);
+            if let Some((shadow, authority)) = env {
+                child.env(SHADOW, shadow).env(AUTHORITY, authority);
+            }
+            let output = child.output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{env:?}: {stdout}");
+            assert!(
+                stdout.contains("1 passed; 0 failed; 0 ignored;"),
+                "{stdout}"
+            );
+        }
+    }
+
     // ---- #3089 B1 shadow-write ----------------------------------------------
 
     #[test]

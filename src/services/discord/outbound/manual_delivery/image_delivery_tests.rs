@@ -218,6 +218,36 @@ async fn binary_wire_nonce_dedupes_retries_across_process_memory_loss() {
 }
 
 #[tokio::test]
+async fn image_without_durable_identity_never_falls_back_to_text() {
+    let client = super::discord_units_tests::MockManualOutboundClient::default();
+    let data = b"image";
+    let result = deliver_manual_notification(
+        &client,
+        &OutboundDeduper::new(),
+        ManualNotification {
+            channel_id: "7001",
+            content: "text",
+            bot: "notify",
+            source: "scheduled_message",
+            summary: None,
+            delivery_id: None,
+            headless_nonce_enabled: false,
+            attachment: Some(crate::services::message_outbox::OutboxAttachment {
+                filename: "image.png",
+                content_type: "image/png",
+                data,
+            }),
+        },
+    )
+    .await;
+    assert!(matches!(result, ManualDeliveryOutcome::Failed { .. }));
+    assert!(
+        client.posts.lock().unwrap().is_empty(),
+        "invalid image identity must make zero text sends"
+    );
+}
+
+#[tokio::test]
 async fn lost_binary_receipt_retries_with_same_nonce_and_reservation() {
     let (state, client, task) = client().await;
     state
