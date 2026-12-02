@@ -23,19 +23,13 @@ const V3_PREFIX: &[u8] = b"{\"version\":3,";
 
 #[cfg(test)]
 thread_local! {
-    /// (full-document parses, prefix bytes read, envelope inspections) on this thread, for the
-    /// cost tests.
-    pub(super) static COST: std::cell::Cell<(usize, usize, usize)> =
-        const { std::cell::Cell::new((0, 0, 0)) };
+    pub(super) static PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The one place history text becomes a value.
 pub(super) fn parse(raw: &[u8]) -> Result<serde_json::Value, String> {
     #[cfg(test)]
-    COST.with(|cost| {
-        let (parses, bytes, inspects) = cost.get();
-        cost.set((parses + 1, bytes, inspects));
-    });
+    PARSES.with(|parses| parses.set(parses.get() + 1));
     serde_json::from_slice(raw).map_err(|e| e.to_string())
 }
 
@@ -55,11 +49,6 @@ pub(super) fn envelope(value: &serde_json::Value) -> Result<bool, String> {
 }
 
 pub(super) fn inspect(raw: &[u8]) -> Result<HistoryRead, String> {
-    #[cfg(test)]
-    COST.with(|cost| {
-        let (parses, bytes, inspects) = cost.get();
-        cost.set((parses, bytes, inspects + 1));
-    });
     let value = parse(raw)?;
     if envelope(&value)? {
         let snapshot: HistoryV2 = serde_json::from_value(value).map_err(|e| e.to_string())?;
@@ -85,11 +74,6 @@ pub(super) fn v2_prefix(path: &Path) -> std::io::Result<bool> {
             Err(e) => return Err(e),
         }
     }
-    #[cfg(test)]
-    COST.with(|cost| {
-        let (parses, bytes, inspects) = cost.get();
-        cost.set((parses, bytes + filled, inspects));
-    });
     Ok(v2_head(&head[..filled]))
 }
 
