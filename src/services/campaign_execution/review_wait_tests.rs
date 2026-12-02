@@ -1,8 +1,6 @@
 use super::*;
 use crate::services::campaign_execution::{
-    control::test_support as domain,
-    review_dispatch::WebGptReply,
-    stage_fsm::test_support as fsm,
+    control::test_support as domain, review_dispatch::WebGptReply, stage_fsm::test_support as fsm,
 };
 
 fn fixture() -> (CampaignState, String, ReviewRequest) {

@@ -3,10 +3,7 @@ use std::collections::BTreeMap;
 use super::test_support::{REPO, a1_finish, claim, workspace};
 use crate::domain::campaign::evidence_gate::*;
 use crate::domain::campaign::{
-    candidate_seal::CandidateSeal,
-    model::*,
-    profile::*,
-    verification_run::*,
+    candidate_seal::CandidateSeal, model::*, profile::*, verification_run::*,
 };
 use crate::services::campaign_execution::{
     control::test_support as domain, verification_run::test_support as a1,
