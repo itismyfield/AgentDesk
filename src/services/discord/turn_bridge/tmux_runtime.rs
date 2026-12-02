@@ -944,15 +944,28 @@ fn is_read_only_cmd(words: &[&str], sed_re: &regex::Regex) -> bool {
         return true;
     }
     let a: Vec<String> = raw.iter().copied().map(unquote_shell_word).collect();
-    let mut opts = a.iter().take_while(|t| *t != "--");
     let short = |t: &str, ok: &str| {
         t.len() > 1 && t.starts_with('-') && t[1..].chars().all(|c| ok.contains(c))
     };
     match cmd {
-        "rg" => opts.all(|t| !t.starts_with("--pre") && !t.starts_with("--hostname-bin")),
-        "printf" => opts.all(|t| !t.starts_with("-v")),
-        "sort" => opts.all(|t| match t.strip_prefix("--") {
-            Some(l) => matches!(l, "unique" | "reverse" | "numeric-sort" | "ignore-case"),
+        // A preceding option can consume `--` as its value.
+        "rg" => a
+            .iter()
+            .all(|t| !t.starts_with("--pre") && !t.starts_with("--hostname-bin")),
+        "printf" => a.iter().all(|t| {
+            // Bash's %n conversion writes to a shell variable.
+            let writes_variable = t.split('%').skip(1).any(|conversion| {
+                conversion
+                    .trim_start_matches(|c: char| c.is_ascii_digit() || "#'-+ .*hjlLtz".contains(c))
+                    .starts_with('n')
+            });
+            !t.starts_with("-v") && !writes_variable
+        }),
+        "sort" => a.iter().all(|t| match t.strip_prefix("--") {
+            Some(l) => matches!(
+                l,
+                "" | "unique" | "reverse" | "numeric-sort" | "ignore-case"
+            ),
             None => !t.strip_prefix('-').is_some_and(|s| s.contains('o')),
         }),
         "uniq" => {
