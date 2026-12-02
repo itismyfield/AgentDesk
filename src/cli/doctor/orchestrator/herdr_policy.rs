@@ -107,3 +107,7 @@ fn user_default_check(cfg: &config::Config, snapshot: &HealthSnapshot) -> Option
             .with_evidence(evidence),
     )
 }
+
+#[cfg(test)]
+#[path = "herdr_policy_tests.rs"]
+mod tests;

@@ -246,3 +246,121 @@ pub fn handle_discord_senddm(message: &str, user_id: u64, hash_key: Option<&str>
         token_selection: LegacyDiscordTokenSelection::OptionalHash(hash_key),
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use super::{LegacyDiscordDestination, LegacyDiscordPayload, LegacyDiscordSender};
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum RecordedSend {
+        File {
+            token: String,
+            channel_id: u64,
+            path: String,
+        },
+        ChannelMessage {
+            token: String,
+            channel_id: u64,
+            message: String,
+        },
+        UserMessage {
+            token: String,
+            user_id: u64,
+            message: String,
+        },
+    }
+
+    #[derive(Default)]
+    struct RecordingSender {
+        sends: RefCell<Vec<RecordedSend>>,
+    }
+
+    impl LegacyDiscordSender for RecordingSender {
+        async fn send_file(
+            &self,
+            token: &str,
+            channel_id: u64,
+            path: &str,
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            self.sends.borrow_mut().push(RecordedSend::File {
+                token: token.to_string(),
+                channel_id,
+                path: path.to_string(),
+            });
+            Ok(())
+        }
+
+        async fn send_channel_message(
+            &self,
+            token: &str,
+            channel_id: u64,
+            message: &str,
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            self.sends.borrow_mut().push(RecordedSend::ChannelMessage {
+                token: token.to_string(),
+                channel_id,
+                message: message.to_string(),
+            });
+            Ok(())
+        }
+
+        async fn send_user_message(
+            &self,
+            token: &str,
+            user_id: u64,
+            message: &str,
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            self.sends.borrow_mut().push(RecordedSend::UserMessage {
+                token: token.to_string(),
+                user_id,
+                message: message.to_string(),
+            });
+            Ok(())
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn payload_dispatches_to_the_matching_low_level_sender() {
+        let sender = RecordingSender::default();
+
+        LegacyDiscordPayload::File("/tmp/report.txt")
+            .send(&sender, "file-token", LegacyDiscordDestination::Channel(42))
+            .await
+            .expect("file dispatch should succeed");
+        LegacyDiscordPayload::Message("channel body")
+            .send(
+                &sender,
+                "channel-token",
+                LegacyDiscordDestination::Channel(43),
+            )
+            .await
+            .expect("channel message dispatch should succeed");
+        LegacyDiscordPayload::Message("dm body")
+            .send(&sender, "dm-token", LegacyDiscordDestination::User(44))
+            .await
+            .expect("user message dispatch should succeed");
+
+        assert_eq!(
+            *sender.sends.borrow(),
+            vec![
+                RecordedSend::File {
+                    token: "file-token".to_string(),
+                    channel_id: 42,
+                    path: "/tmp/report.txt".to_string(),
+                },
+                RecordedSend::ChannelMessage {
+                    token: "channel-token".to_string(),
+                    channel_id: 43,
+                    message: "channel body".to_string(),
+                },
+                RecordedSend::UserMessage {
+                    token: "dm-token".to_string(),
+                    user_id: 44,
+                    message: "dm body".to_string(),
+                },
+            ]
+        );
+    }
+}

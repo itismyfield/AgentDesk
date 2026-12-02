@@ -52,6 +52,7 @@ src/
 │   │   │   ├── fd_usage.rs
 │   │   │   ├── health_snapshot.rs
 │   │   │   ├── herdr_policy.rs
+│   │   │   ├── herdr_policy_tests.rs
 │   │   │   ├── managed_herdr_config.rs
 │   │   │   ├── observation_checks.rs
 │   │   │   ├── observation_tests.rs

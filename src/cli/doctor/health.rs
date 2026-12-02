@@ -328,7 +328,55 @@ mod health_classification_tests {
     use serde_json::json;
 
     use super::super::contract::Severity;
-    use super::{classify_degraded_reason, reasons_evidence};
+    use super::{LATEST_STARTUP_DOCTOR_ENDPOINT, classify_degraded_reason, reasons_evidence};
+    use crate::domain::fix_safety::FixSafety;
+
+    #[test]
+    fn startup_doctor_reasons_point_to_latest_report_endpoint() {
+        let expected_next_step =
+            format!("inspect the startup doctor report via {LATEST_STARTUP_DOCTOR_ENDPOINT}");
+
+        let failed = classify_degraded_reason("startup_doctor_failed:2");
+        assert_eq!(failed.subsystem, "startup_doctor");
+        assert_eq!(failed.summary, "startup doctor reported 2 failure(s)");
+        assert_eq!(failed.next_step.as_str(), expected_next_step.as_str());
+
+        let warned = classify_degraded_reason("startup_doctor_warned:3");
+        assert_eq!(warned.subsystem, "startup_doctor");
+        assert_eq!(warned.summary, "startup doctor reported 3 warning(s)");
+        assert_eq!(warned.next_step.as_str(), expected_next_step.as_str());
+    }
+
+    #[test]
+    fn worker_recovery_reason_codes_classify() {
+        // #4515 PR2: budget exhaustion is a fatal, restart-required error.
+        let exhausted =
+            classify_degraded_reason("worker_local_restart_budget_exhausted:dispatch_outbox");
+        assert_eq!(exhausted.subsystem, "worker_recovery");
+        assert_eq!(exhausted.severity, Severity::Error);
+        assert_eq!(exhausted.fix_safety, FixSafety::ExplicitRestartRequired);
+        assert!(exhausted.summary.contains("dispatch_outbox"));
+        assert_ne!(exhausted.summary, exhausted.raw);
+
+        // An un-migrated LoopOwned worker death is a warning needing a restart.
+        let terminated =
+            classify_degraded_reason("worker_local_loop_owned_terminated:watcher_supervisor");
+        assert_eq!(terminated.subsystem, "worker_recovery");
+        assert_eq!(terminated.severity, Severity::Warning);
+        assert_eq!(terminated.fix_safety, FixSafety::ExplicitRestartRequired);
+        assert!(terminated.summary.contains("watcher_supervisor"));
+        assert_ne!(terminated.summary, terminated.raw);
+
+        // Flapping is read-only informational.
+        let flapping =
+            classify_degraded_reason("worker_local_restart_flapping:session_discovery:3");
+        assert_eq!(flapping.subsystem, "worker_recovery");
+        assert_eq!(flapping.severity, Severity::Warning);
+        assert_eq!(flapping.fix_safety, FixSafety::ReadOnly);
+        assert!(flapping.summary.contains("session_discovery"));
+        assert!(flapping.summary.contains('3'));
+        assert_ne!(flapping.summary, flapping.raw);
+    }
 
     /// The writer-channel restriction is classified with standby, not left to the catch-all.
     #[test]

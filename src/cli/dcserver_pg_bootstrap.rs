@@ -394,6 +394,46 @@ mod tests {
     }
 
     #[test]
+    fn slow_startup_timeout_exhausts_retries_and_reports_the_exit_line() {
+        // #5993: with the Discord DB-down alert retired, the exhaustion line is
+        // the dcserver-side DB-down signal. It must name the attempt count and
+        // carry the final error so the stderr log alone explains the exit.
+        let calls = Rc::new(RefCell::new(0usize));
+        let calls_c = calls.clone();
+
+        let failure = futures::executor::block_on(connect_with_backoff(
+            move || {
+                *calls_c.borrow_mut() += 1;
+                async {
+                    Err::<Option<u32>, _>(PgConnectFailure::from_sqlx(
+                        "connect postgres startup/migrate pool",
+                        sqlx::Error::PoolTimedOut,
+                    ))
+                }
+            },
+            |_delay| async {},
+            || true,
+            "cli::dcserver::postgres_startup_and_runtime",
+        ))
+        .unwrap_err();
+
+        assert_eq!(
+            *calls.borrow(),
+            6,
+            "slow startup uses the full retry budget"
+        );
+        let line = failure.exhaustion_line();
+        assert!(
+            line.starts_with("PostgreSQL connect failed after 6 attempt(s): "),
+            "stable exit-line prefix, got: {line}"
+        );
+        assert!(
+            line.contains("connect postgres startup/migrate pool"),
+            "exit line carries the final error, got: {line}"
+        );
+    }
+
+    #[test]
     fn connect_exhausts_budget_and_reports_last_error() {
         // Always fail: 6 attempts total, 5 backoff sleeps 1→2→4→8→16.
         let (result, slept, calls) = run_backoff::<u32>(vec![
