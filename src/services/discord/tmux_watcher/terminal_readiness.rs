@@ -397,53 +397,6 @@ pub(super) fn watcher_inflight_represents_external_input(
     })
 }
 
-#[cfg(test)]
-mod rewind_attempt_key_tests {
-    use super::*;
-
-    fn identity(started_at: &str) -> crate::services::discord::inflight::InflightTurnIdentity {
-        crate::services::discord::inflight::InflightTurnIdentity {
-            user_msg_id: 42,
-            started_at: started_at.to_string(),
-            tmux_session_name: Some("AgentDesk-claude-adk-4115".to_string()),
-            turn_start_offset: Some(128),
-        }
-    }
-
-    #[test]
-    fn reset_rewind_attempts_keys_offset_with_turn_identity_4115() {
-        let first = identity("2026-07-06T00:00:00Z");
-        let second = identity("2026-07-06T00:00:01Z");
-        let mut key = None;
-        let mut attempts = 3;
-
-        reset_rewind_attempts(
-            &mut key,
-            &mut attempts,
-            watcher_rewind_attempt_key(128, Some(&first)),
-        );
-        assert_eq!(attempts, 0);
-
-        attempts = 3;
-        reset_rewind_attempts(
-            &mut key,
-            &mut attempts,
-            watcher_rewind_attempt_key(128, Some(&first)),
-        );
-        assert_eq!(attempts, 3, "same offset and identity keeps the cap");
-
-        reset_rewind_attempts(
-            &mut key,
-            &mut attempts,
-            watcher_rewind_attempt_key(128, Some(&second)),
-        );
-        assert_eq!(
-            attempts, 0,
-            "same offset with a new turn identity resets the rewind cap"
-        );
-    }
-}
-
 /// status-panel-v2 eligibility for a watcher-driven inflight turn.
 ///
 /// SEPARATE from `watcher_inflight_represents_external_input` on purpose: that

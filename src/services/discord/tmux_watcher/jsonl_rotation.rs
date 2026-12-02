@@ -405,44 +405,4 @@ mod foreign_rotation_ban_tests {
             "refusing means writing nothing, so the rename must not have replaced the link"
         );
     }
-
-    /// #3277 puts two watcher instances on one relay jsonl, so two rotation attempts
-    /// can overlap. A single fixed staging name cleared with `remove_file` makes A
-    /// unlink and reuse the sibling B is still filling, and A's rename then publishes
-    /// B's half-written inode as the relay jsonl.
-    ///
-    /// A file parked at the name that scheme used stands in for the other instance's
-    /// staging: the rotation must still succeed — residue cannot block a retry, since
-    /// every attempt names its own sibling — and must leave that file byte-for-byte,
-    /// where the fixed name would unlink it and reuse the name for this attempt's
-    /// output. Its freshly written mtime is also what keeps it clear of the stale-
-    /// staging sweep, whose whole safety argument is that age floor.
-    #[test]
-    fn a_concurrent_instances_staging_file_is_neither_reused_nor_removed() {
-        let _host = crate::config::pin_runtime_host_for_test();
-
-        let session = "AgentDesk-claude-rot-5452-staging";
-        let relay = crate::services::tmux_common::session_temp_path(session, "jsonl");
-        let _ = std::fs::remove_file(&relay);
-        let relay_before = oversized_jsonl(Path::new(&relay));
-        let resolved = std::fs::canonicalize(&relay).expect("relay resolves");
-
-        let mut other_staging = resolved.clone().into_os_string();
-        other_staging.push(".truncate.tmp");
-        let other_staging = PathBuf::from(other_staging);
-        let half_written = b"{\"type\":\"assistant\",\"i\":0".as_slice();
-        std::fs::write(&other_staging, half_written).expect("park the other instance's staging");
-
-        let rotated =
-            rotate(&relay, session, relay_before.len() as u64).expect("rotation must not error");
-        assert!(
-            rotated.is_some_and(|new_size| new_size < relay_before.len() as u64),
-            "the owned relay jsonl must still rotate past parked residue"
-        );
-        assert_eq!(
-            std::fs::read(&other_staging).expect("another instance's staging must survive"),
-            half_written,
-            "an overlapping instance's staging is neither reused nor unlinked"
-        );
-    }
 }

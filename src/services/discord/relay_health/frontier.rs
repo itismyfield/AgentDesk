@@ -172,15 +172,6 @@ impl TmuxRelayCoord {
         )
     }
     #[cfg(all(unix, any(test, feature = "test-support")))]
-    pub fn certificate_prefix_is_current_for_tests(&self) -> bool {
-        let certificate = self
-            .reset_state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .certificate_for_tests();
-        certificate.is_some_and(|certificate| certificate.prefix_is_current())
-    }
-    #[cfg(all(unix, any(test, feature = "test-support")))]
     pub fn before_generation_for_tests(&self, hook: impl FnOnce() + 'static) {
         BEFORE_GENERATION.with_borrow_mut(|slot| *slot = Some(Box::new(hook)));
     }

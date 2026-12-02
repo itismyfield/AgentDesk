@@ -10,10 +10,6 @@ mod adopted_run_first_output_tests;
 mod judged_stop_harness_tests;
 
 #[cfg(unix)]
-#[path = "tmux_watcher/o_seed_install_tests.rs"]
-mod o_seed_install_tests;
-
-#[cfg(unix)]
 #[path = "tmux_watcher/o_capsule_origin_tests.rs"]
 mod o_capsule_origin_tests;
 

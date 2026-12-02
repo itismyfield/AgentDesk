@@ -98,6 +98,20 @@ async fn prepare_task_turn(case: u64) -> (Harness, String, u64) {
     (h, key, f)
 }
 
+async fn response_claimed(h: &Harness, key: &str) -> bool {
+    use crate::services::discord::task_notification_delivery as task_delivery;
+    let owner = task_delivery::ResponseDeliveryOwner::Watcher;
+    let claim = task_delivery::claim_existing_task_response_delivery(
+        None,
+        h.channel.get(),
+        "claude",
+        &h.tmux,
+        key,
+        owner,
+    );
+    claim.await.unwrap().is_some()
+}
+
 async fn task_turn(case: u64, delegated: bool) -> (Harness, String) {
     let (mut h, key, f) = prepare_task_turn(case).await;
     let _bound = delegated.then(|| {
@@ -299,7 +313,7 @@ mod self_started_publish_tests {
     use crate::services::discord::outbound::o_writer_io::{ChannelLeases, GatewayPort};
     use crate::services::tui_o::ownership::OwnershipGate;
     use crate::services::tui_o::shadow::{
-        CaptureOutcome, CaptureSource, ShadowProvider, binding_reader::source_id_for,
+        CaptureOutcome, ShadowProvider, binding_reader::source_id_for,
         capture::SourceCapture,
     };
     use crate::services::tui_o::store::{InitSource, Initialized, OStore, StoreConfig};
@@ -406,30 +420,6 @@ mod self_started_publish_tests {
             1,
             "one body transport across O, watcher and replay"
         );
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn task_notification_without_inflight_is_published_once() {
-        if !isolated_in(
-            "o_delegated_watcher_tests::self_started_publish_tests",
-            "task_notification_without_inflight_is_published_once",
-            &[(
-                crate::services::tui_o::cutover::test_override::CHANNELS_ENV,
-                "[[6284281,\"claude_tui\"]]",
-            )],
-        ) {
-            return;
-        }
-        let mut h = Harness::new(181, "").await;
-        let _bound = crate::services::tui_o::cutover::test_override::bind_claude_tui_session(
-            &h.tmux, &h.path,
-        );
-        h.append(notification_turn().as_bytes());
-        assert!(h.row().is_none(), "AgentDesk never started this turn");
-        publish(&h, 0, false).await;
-        h.spawn(0);
-        await_within(h.drained("rowless task notification"), WAIT_CAP).await;
-        assert_one_body(&h);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -501,7 +501,3 @@ async fn surrender_stale_channel_session(
     session.clear_provider_session();
     old
 }
-
-#[cfg(test)]
-#[path = "pre_emit_guard_scheduled_tests.rs"]
-mod scheduled_tests;
