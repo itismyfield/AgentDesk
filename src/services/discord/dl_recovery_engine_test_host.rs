@@ -940,7 +940,12 @@ mod custody_notice_drain_tests {
         assert_eq!(entry.6, "sent");
         assert_eq!(entry.5, output.text);
         assert_eq!(posts.len(), 1);
-        assert!(posts[0].1["content"].as_str().unwrap().contains(output_warning));
+        assert!(
+            posts[0].1["content"]
+                .as_str()
+                .unwrap()
+                .contains(output_warning)
+        );
     }
 
     // Contract: once a follower delivers a message, its kept refused copy raises no input notice and a
