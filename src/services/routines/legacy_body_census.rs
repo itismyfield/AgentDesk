@@ -72,16 +72,6 @@ async fn fetch(
             return Err("HOST_REGISTRY_INVALID");
         }
         let origin = node["api_base_url"].as_str().ok_or("HOST_ORIGIN_MISSING")?;
-        #[cfg(all(any(test, feature = "test-support"), unix))]
-        let loopback = TEST_INPUT
-            .try_with(|_| {
-                origin
-                    .strip_prefix("http://")
-                    .and_then(|raw| raw.parse().ok())
-                    .map(session_forwarding::loopback_seam::allow_loopback_for_test)
-            })
-            .ok()
-            .flatten();
         let target = session_forwarding::build_trusted_target(
             &context.config.cluster,
             id,
@@ -90,8 +80,6 @@ async fn fetch(
             &node["capabilities"],
         )
         .await;
-        #[cfg(all(any(test, feature = "test-support"), unix))]
-        drop(loopback);
         let target = target.map_err(|_| "HOST_TRUST_REJECTED")?;
         let request = session_forwarding::trusted_request(
             context,
