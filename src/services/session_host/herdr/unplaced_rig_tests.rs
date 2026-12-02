@@ -571,9 +571,7 @@ async fn a_lost_create_reply_leaves_one_shell_that_is_removed_before_one_fresh_l
 
     let fresh = rig.launch(&host).await;
     let Ok(HerdrLaunchOutcome::Launched {
-        execution_nonce: m,
-        evidence: Ok(()),
-        ..
+        evidence: Ok(()), ..
     }) = fresh
     else {
         panic!("{fresh:?}");
