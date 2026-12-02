@@ -28,13 +28,21 @@ use crate::services::tui_prompt_dedupe::binding_events::{
     APPEND_FAULT, BindingEvent, BindingTarget, SourceId, binding_events_since,
     forget_channel_for_tests, log_path, set_test_root,
 };
-#[cfg(test)]
-use crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session;
 use crate::services::tui_prompt_dedupe::{
     TEST_LOCK, TuiRuntimeBinding, lock_claude_session_rotations_for_tests,
     register_provider_session, register_tmux_channel, register_tmux_runtime_binding,
     reset_state_for_tests,
 };
+#[cfg(test)]
+use crate::services::tui_prompt_dedupe::{
+    clear_claude_session_rotation, register_rehydrated_tmux_runtime_binding,
+    runtime_binding_for_tmux_session,
+};
+
+#[cfg(test)]
+/// How long a wait for something that must happen polls before failing: a hang detector, not a
+/// bound of the contract, so a slow runner only makes a broken build fail later.
+const LIVENESS: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Marks the fixture's saved pin as committed before this host booted.
 pub fn backdate_fixture_pin(channel: u64, source: &SourceId) {
@@ -101,6 +109,10 @@ impl Ingress {
             _rotations: rotations,
             _state: state_lock,
         }
+    }
+
+    pub fn pending_feedback(&self, session: &str) -> usize {
+        self.state.memento_feedback.pending_count(session)
     }
 
     pub fn hold_discovery(&self) {
@@ -277,6 +289,21 @@ pub fn pending_lines(channel: u64, session: &str) -> usize {
     events(channel).iter().filter(|e| is_pending(e)).count()
 }
 
+#[cfg(test)]
+fn session_lines(channel: u64, session: &str) -> Vec<u64> {
+    let names = |e: &BindingEvent| match &e.new {
+        BindingTarget::Source(source) | BindingTarget::Resolved { source, .. } => {
+            source.session_id == session
+        }
+        _ => false,
+    };
+    events(channel)
+        .into_iter()
+        .filter(|e| names(e))
+        .map(|e| e.seq)
+        .collect()
+}
+
 pub fn buffered(session: &str) -> usize {
     let key = RegistryKey::new("claude", Some(session), None).unwrap();
     hook_registry::global().buffered_len(&key)
@@ -341,4 +368,469 @@ fn check_refused_until_durable(fault: &'static str) {
 #[test]
 fn a_pending_write_failure_is_refused_and_the_same_request_is_acknowledged_once_logged() {
     check_refused_until_durable("write");
+}
+
+#[test]
+fn a_pending_fsync_failure_is_refused_and_leaves_no_line() {
+    check_refused_until_durable("sync");
+}
+
+#[test]
+fn a_refused_hook_has_no_effect_until_its_resend_is_acknowledged() {
+    let ingress = Ingress::new();
+    let (channel, tmux) = (7_410, "ingress-effects");
+    let (a, b, request_id) = (uuid(), uuid(), uuid());
+    ingress.pane(tmux, channel, &a);
+    ingress.seed_feedback(&a);
+    let base = buffered(&a);
+    let mut rx = ingress.state.subscribe();
+    let clear = ingress.payload(&b, Some("clear"));
+
+    APPEND_FAULT.with(|slot| slot.set(Some("write")));
+    assert_eq!(
+        ingress.claude_hook("SessionStart", &a, &clear, Some(&request_id)),
+        425
+    );
+    let refused = (buffered(&a) - base, buffered(&b), drain(&mut rx));
+    assert_eq!(
+        refused,
+        (0, 0, 0),
+        "refused hook reached registry or broadcast"
+    );
+    let pending = ingress.state.memento_feedback.pending_count(&a);
+    assert_eq!(pending, 1, "refused hook changed memento state");
+
+    APPEND_FAULT.with(|slot| slot.set(None));
+    assert_eq!(
+        ingress.claude_hook("SessionStart", &a, &clear, Some(&request_id)),
+        202
+    );
+    let accepted = (buffered(&a) - base, buffered(&b), drain(&mut rx));
+    assert_eq!(accepted, (1, 0, 1), "accepted hook delivered exactly once");
+    assert_eq!(ingress.state.memento_feedback.pending_count(&a), 0);
+}
+
+#[test]
+fn a_codex_session_switch_is_not_adopted_as_claude() {
+    let ingress = Ingress::new();
+    let (channel, tmux) = (7_420, "ingress-codex");
+    let (a, b) = (uuid(), uuid());
+    ingress.pane(tmux, channel, &a);
+    ingress.transcript(&b);
+    let before = (
+        events(channel).len(),
+        runtime_binding_for_tmux_session(tmux),
+    );
+    let uri = format!("/hooks/codex/SessionStart?session_id={a}");
+    let (status, _) = ingress.send(&uri, &ingress.payload(&b, Some("clear")), Some(&uuid()));
+    assert_eq!(status, 202);
+    let after = (
+        events(channel).len(),
+        runtime_binding_for_tmux_session(tmux),
+    );
+    assert_eq!(
+        after, before,
+        "codex hook changed the Claude log or binding"
+    );
+}
+
+#[test]
+fn a_repeat_hook_of_a_recorded_source_waiting_for_its_rotation_is_acknowledged() {
+    let ingress = Ingress::new();
+    let (channel, tmux) = (7_430, "ingress-repeat");
+    let (a, b) = (uuid(), uuid());
+    ingress.pane(tmux, channel, &a);
+    ingress.transcript(&b);
+    APPEND_FAULT.with(|slot| slot.set(Some("write")));
+    let clear = ingress.payload(&b, Some("clear"));
+    assert_eq!(
+        ingress.claude_hook("SessionStart", &a, &clear, Some(&uuid())),
+        425
+    );
+    APPEND_FAULT.with(|slot| slot.set(None));
+    retry_deferred_claude_adoptions();
+    assert_eq!(deferred_adoption_count(), 1, "B held until A→B settles");
+    let logged = events(channel).len();
+
+    let stop = ingress.payload(&b, None);
+    assert_eq!(
+        ingress.claude_hook("Stop", &a, &stop, Some(&uuid())),
+        202,
+        "status == 202"
+    );
+    assert_eq!(events(channel).len(), logged, "repeat adds no record");
+}
+
+#[test]
+fn a_hook_behind_an_unlogged_front_is_refused_until_its_own_source_is_logged() {
+    let ingress = Ingress::new();
+    let (channel, tmux) = (7_440, "ingress-behind");
+    let (a, b, c, r_id) = (uuid(), uuid(), uuid(), uuid());
+    ingress.pane(tmux, channel, &a);
+    let (b_path, c_path) = (ingress.transcript(&b), ingress.transcript(&c));
+    filetime::set_file_mtime(&b_path, filetime::FileTime::from_unix_time(20, 0)).unwrap();
+    filetime::set_file_mtime(&c_path, filetime::FileTime::from_unix_time(30, 0)).unwrap();
+    let (front, r) = (
+        ingress.payload(&b, Some("clear")),
+        // A start of C could not show it is newer than B's hooked move; C's prompt can.
+        ingress.payload(&c, None),
+    );
+
+    APPEND_FAULT.with(|slot| slot.set(Some("write")));
+    assert_eq!(
+        ingress.claude_hook("SessionStart", &a, &front, Some(&uuid())),
+        425
+    );
+    let uri = format!("/hooks/claude/UserPromptSubmit?session_id={a}");
+    let (status, body) = ingress.send(&uri, &r, Some(&r_id));
+    assert_eq!(
+        (status, &body["reason"]),
+        (425, &json!("NotDurable(QueuedBehind)"))
+    );
+    assert!(session_lines(channel, &c).is_empty());
+
+    APPEND_FAULT.with(|slot| slot.set(None));
+    retry_deferred_claude_adoptions();
+    assert_eq!(
+        session_lines(channel, &b).len(),
+        1,
+        "front logged, rotation pending"
+    );
+    let resend = ingress.claude_hook("UserPromptSubmit", &a, &r, Some(&r_id));
+    assert!(
+        resend == 425 && session_lines(channel, &c).is_empty(),
+        "status == 425 && no R record while the front's rotation is pending (got {resend})"
+    );
+
+    assert!(clear_claude_session_rotation(tmux));
+    retry_deferred_claude_adoptions();
+    assert_eq!(
+        ingress.claude_hook("UserPromptSubmit", &a, &r, Some(&r_id)),
+        202
+    );
+    let (b_seq, c_seq) = (session_lines(channel, &b)[0], session_lines(channel, &c)[0]);
+    assert!(b_seq < c_seq, "front record precedes R record");
+}
+
+#[test]
+fn an_unmapped_hook_is_refused_until_the_first_discovery_pass_finishes() {
+    let ingress = Ingress::new();
+    let (x, y, request_id) = (uuid(), uuid(), uuid());
+    let payload = ingress.payload(&y, Some("clear"));
+    let before = ingress_counters_for_tests().0;
+    set_discovery_pending_for_tests(true);
+    let (status, body) = ingress.send(
+        &format!("/hooks/claude/SessionStart?session_id={x}"),
+        &payload,
+        Some(&request_id),
+    );
+    assert_eq!(status, 425, "first status == 425: {body}");
+    mark_boot_discovery_complete();
+    let resend = ingress.claude_hook("SessionStart", &x, &payload, Some(&request_id));
+    assert_eq!(resend, 202);
+    assert_eq!(
+        ingress_counters_for_tests().0,
+        before + 1,
+        "UnmappedCommandSession counted"
+    );
+}
+
+#[test]
+fn a_legacy_hook_that_cannot_be_logged_is_refused_and_counted() {
+    let ingress = Ingress::new();
+    let (channel, tmux) = (7_450, "ingress-legacy");
+    let (a, b) = (uuid(), uuid());
+    ingress.pane(tmux, channel, &a);
+    let before = ingress_counters_for_tests().1;
+    APPEND_FAULT.with(|slot| slot.set(Some("write")));
+    let status = ingress.claude_hook("SessionStart", &a, &ingress.payload(&b, Some("fork")), None);
+    assert_eq!(status, 425, "legacy status == 425");
+    assert_eq!(
+        ingress_counters_for_tests().1,
+        before + 1,
+        "legacy_not_durable == 1"
+    );
+}
+
+#[test]
+fn a_pane_whose_boot_registration_failed_stays_refused_after_discovery() {
+    let ingress = Ingress::new();
+    let (channel, tmux) = (7_460, "ingress-boot-failure");
+    let (a, b, request_id) = (uuid(), uuid(), uuid());
+    let a_path = ingress.transcript(&a);
+    let mut rx = ingress.state.subscribe();
+
+    // The pass: a live pane with a channel and a launch transcript whose first append fails.
+    APPEND_FAULT.with(|slot| slot.set(Some("write")));
+    let registered =
+        register_rehydrated_tmux_runtime_binding("claude", tmux, channel, claude(&a_path, &a));
+    assert!(!registered);
+    note_claude_pane_registration(tmux, Some(&a), registered);
+    mark_boot_discovery_complete();
+    APPEND_FAULT.with(|slot| slot.set(None));
+
+    let clear = ingress.payload(&b, Some("clear"));
+    let uri = format!("/hooks/claude/SessionStart?session_id={a}");
+    let (status, body) = ingress.send(&uri, &clear, Some(&request_id));
+    assert_eq!(status, 425, "failed pane status == 425: {body}");
+    assert_eq!((buffered(&a), buffered(&b), drain(&mut rx)), (0, 0, 0));
+    assert!(events(channel).is_empty());
+
+    let registered =
+        register_rehydrated_tmux_runtime_binding("claude", tmux, channel, claude(&a_path, &a));
+    assert!(registered);
+    note_claude_pane_registration(tmux, Some(&a), registered);
+    let resend = ingress.claude_hook("SessionStart", &a, &clear, Some(&request_id));
+    assert_eq!(
+        resend, 202,
+        "the abandoned receipt lets the same id through"
+    );
+    assert_eq!(pending_lines(channel, &b), 1);
+}
+
+#[test]
+fn a_poll_over_a_front_that_cannot_be_logged_returns() {
+    let ingress = Ingress::new();
+    let (channel, tmux) = (7_470, "ingress-poll-returns");
+    let (a, b) = (uuid(), uuid());
+    ingress.pane(tmux, channel, &a);
+    ingress.transcript(&b);
+    APPEND_FAULT.with(|slot| slot.set(Some("write")));
+    let clear = ingress.payload(&b, Some("clear"));
+    assert_eq!(
+        ingress.claude_hook("SessionStart", &a, &clear, Some(&uuid())),
+        425
+    );
+    assert_eq!(deferred_adoption_count(), 1);
+
+    // The poll runs where the log still fails; a Hold must end it instead of settling again.
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let root = ingress._root.path().to_path_buf();
+    std::thread::spawn(move || {
+        set_test_root(Some(&root));
+        APPEND_FAULT.with(|slot| slot.set(Some("write")));
+        retry_deferred_claude_adoptions();
+        let _ = done_tx.send(());
+    });
+    done_rx.recv_timeout(LIVENESS).expect("poll returned");
+    assert_eq!(
+        deferred_adoption_count(),
+        1,
+        "the unlogged front stays queued"
+    );
+}
+
+#[test]
+fn discovery_grace_uses_the_production_sixty_second_boundary() {
+    let ingress = Ingress::new();
+    let (a, b) = (uuid(), uuid());
+    let payload = ingress.payload(&b, Some("clear"));
+    TEST_DISCOVERY_CLOCK.set((false, Duration::from_secs(60) - Duration::from_nanos(1)));
+    assert_eq!(
+        ingress.claude_hook("SessionStart", &a, &payload, Some(&uuid())),
+        425
+    );
+    TEST_DISCOVERY_CLOCK.set((false, Duration::from_secs(60)));
+    assert_eq!(
+        ingress.claude_hook("SessionStart", &a, &payload, Some(&uuid())),
+        202
+    );
+    note_claude_pane_registration("ingress-grace-failure", Some(&a), false);
+    assert_eq!(
+        ingress.claude_hook("SessionStart", &a, &payload, Some(&uuid())),
+        425,
+        "grace never clears pane failure"
+    );
+}
+
+#[test]
+fn a_launched_pane_stays_refused_past_the_grace_until_a_pass_lists_tmux() {
+    use crate::services::tui_prompt_dedupe::binding_context::*;
+    let (_root, _env) = crate::services::tui_prompt_dedupe::binding_context::tests::fixture();
+    let ingress = Ingress::new();
+    let (tmux, a, b) = (format!("ingress-grace-{}", uuid()), uuid(), uuid());
+    let prepared = PreparedIncarnation::prepare("claude", &tmux, Some(7_495), None, false).unwrap();
+    let marker = crate::services::tmux_common::session_temp_path(&tmux, "spawn_nonce");
+    fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
+    fs::write(marker, &prepared.context.execution_nonce).unwrap();
+    let encode = |context: BindingContext| {
+        let context = CapturedContext::Captured(context.into());
+        let observed = Default::default();
+        HookBindingEnvelope { context, observed }.encode().unwrap()
+    };
+    let launched = encode(prepared.context.clone());
+    let foreign = encode(BindingContext {
+        owner_runtime_root: "/another/runtime".into(),
+        ..prepared.context.clone()
+    });
+    let payload = ingress.payload(&b, Some("clear"));
+    let uri = format!("/hooks/claude/SessionStart?session_id={a}");
+    let send = |envelope: Option<&str>| {
+        let (status, body) = ingress.send_envelope(&uri, &payload, Some(&uuid()), envelope);
+        assert!(
+            events(7_495).is_empty(),
+            "nothing logged for an unmapped pane"
+        );
+        (status, body["reason"].as_str().map(str::to_owned))
+    };
+    TEST_DISCOVERY_CLOCK.set((false, Duration::from_secs(61)));
+    let restore = Some("Unavailable(RestoreNotReady)".to_owned());
+    assert_eq!(send(Some(&launched)), (425, restore), "launched pane");
+    assert_eq!(
+        send(None).0,
+        202,
+        "a pane without an envelope keeps the grace"
+    );
+    assert_eq!(send(Some(&foreign)).0, 202, "another runtime's pane");
+    mark_boot_discovery_complete();
+    assert_eq!(
+        send(Some(&launched)).0,
+        202,
+        "a pass that listed tmux ends it"
+    );
+}
+
+#[test]
+fn a_legacy_command_alias_is_kept_until_its_mapping_is_ready() {
+    let ingress = Ingress::new();
+    let (a, h, b, id) = (uuid(), uuid(), uuid(), uuid());
+    let (tmux, channel) = ("ingress-old-alias", 7491);
+    let path = ingress.pane(tmux, channel, &a);
+    register_provider_session("claude", &uuid(), tmux);
+    register_provider_session("claude", &h, tmux);
+    note_claude_pane_registration(tmux, Some(&a), false);
+    reset_state_for_tests();
+    let payload = ingress.payload(&b, Some("clear"));
+    assert_eq!(
+        ingress.claude_hook("SessionStart", &h, &payload, Some(&id)),
+        425,
+        "old alias status == 425"
+    );
+    assert!(register_rehydrated_tmux_runtime_binding(
+        "claude",
+        tmux,
+        channel,
+        claude(&path, &a)
+    ));
+    note_claude_pane_registration(tmux, Some(&a), true);
+    assert_eq!(
+        crate::services::tui_prompt_dedupe::provider_session_for_tmux("claude", tmux).as_deref(),
+        Some(h.as_str()),
+        "newest legacy command remains the wait key among multiple aliases"
+    );
+    assert_eq!(
+        ingress.claude_hook("SessionStart", &h, &payload, Some(&id)),
+        202
+    );
+    assert_eq!(pending_lines(channel, &b), 1);
+}
+
+// With no Herdr pane listed a tmux pane's switch never looks the hold up, so the hook path takes
+// no lock it did not take before Herdr existed.
+#[test]
+fn a_tmux_pane_switch_never_looks_up_the_herdr_hold() {
+    use crate::services::tui_prompt_dedupe::HERDR_HOLD_LOOKUPS;
+    let ingress = Ingress::new();
+    let (channel, tmux) = (7_430, "ingress-herdr-off");
+    let (a, b) = (uuid(), uuid());
+    ingress.pane(tmux, channel, &a);
+    ingress.transcript(&b);
+    let switch = ingress.payload(&b, None);
+    let status = ingress.claude_hook("UserPromptSubmit", &a, &switch, Some(&uuid()));
+    assert_eq!(status, 202);
+    let bound = runtime_binding_for_tmux_session(tmux).unwrap().session_id;
+    assert_eq!(bound.as_deref(), Some(b.as_str()));
+    assert_eq!(HERDR_HOLD_LOOKUPS.with(std::cell::Cell::get), 0);
+}
+
+// A Herdr hold follows the execution it names: an unnamed refusal holds no unlisted pane, an older
+// execution's refusal or admission leaves the listed one alone, and that one holds until admitted.
+#[test]
+fn a_herdr_hold_follows_only_the_execution_it_names() {
+    use crate::services::tui_prompt_dedupe::{admit_herdr_execution, withhold_herdr_execution};
+    let ingress = Ingress::new();
+    let (channel, tmux) = (7_431, "ingress-herdr-hold");
+    let (a, b, c, d) = (uuid(), uuid(), uuid(), uuid());
+    ingress.pane(tmux, channel, &a);
+    let bound = || runtime_binding_for_tmux_session(tmux).unwrap().session_id;
+    let switch = |next: &str, id: &str| {
+        ingress.transcript(next);
+        let payload = ingress.payload(next, None);
+        ingress.claude_hook("UserPromptSubmit", &a, &payload, Some(id))
+    };
+    withhold_herdr_execution(tmux, None);
+    assert_eq!(switch(&b, &uuid()), 202);
+    assert_eq!(bound().as_deref(), Some(b.as_str()));
+    clear_claude_session_rotation(tmux);
+
+    admit_herdr_execution(tmux, "n2");
+    withhold_herdr_execution(tmux, Some("n1"));
+    assert_eq!(switch(&c, &uuid()), 202);
+    assert_eq!(bound().as_deref(), Some(c.as_str()));
+    clear_claude_session_rotation(tmux);
+
+    withhold_herdr_execution(tmux, Some("n2"));
+    admit_herdr_execution(tmux, "n1");
+    let (id, lines) = (uuid(), events(channel).len());
+    assert_eq!(switch(&d, &id), 425);
+    withhold_herdr_execution(tmux, None);
+    assert_eq!(switch(&d, &id), 425);
+    assert_eq!((bound(), events(channel).len()), (Some(c.clone()), lines));
+    admit_herdr_execution(tmux, "n2");
+    assert_eq!(switch(&d, &id), 202);
+    assert_eq!(bound().as_deref(), Some(d.as_str()));
+}
+
+// A refusal that lands while a hook is past its check returns only after that hook commits, so
+// no switch follows the refusal's return.
+#[test]
+fn a_herdr_refusal_waits_for_a_hook_already_past_its_check() {
+    use crate::services::tui_prompt_dedupe::{AFTER_CHECK, admit_herdr_execution};
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::sync::{Arc, Mutex};
+    let env_guard = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let ingress = Ingress::new();
+    let (channel, tmux) = (7_432, "ingress-herdr-race");
+    let (a, b, c) = (uuid(), uuid(), uuid());
+    ingress.pane(tmux, channel, &a);
+    admit_herdr_execution(tmux, "n1");
+    let (returned, early) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let refusal = Arc::new(Mutex::new(None));
+    let (done, seen, slot) = (returned.clone(), early.clone(), refusal.clone());
+    AFTER_CHECK.with_borrow_mut(|after| {
+        *after = Some(Box::new(move || {
+            let worker = std::thread::spawn(move || {
+                crate::services::tui_prompt_dedupe::withhold_herdr_execution(tmux, Some("n1"));
+                done.store(true, SeqCst);
+            });
+            std::thread::sleep(Duration::from_millis(300));
+            seen.store(returned.load(SeqCst), SeqCst);
+            *slot.lock().unwrap() = Some(worker);
+        }))
+    });
+    ingress.transcript(&b);
+    let payload = ingress.payload(&b, None);
+    assert_eq!(
+        ingress.claude_hook("UserPromptSubmit", &a, &payload, Some(&uuid())),
+        202
+    );
+    refusal.lock().unwrap().take().unwrap().join().unwrap();
+    assert!(
+        !early.load(SeqCst),
+        "the refusal returned while the hook was committing"
+    );
+    clear_claude_session_rotation(tmux);
+    ingress.transcript(&c);
+    let payload = ingress.payload(&c, None);
+    assert_eq!(
+        ingress.claude_hook("UserPromptSubmit", &a, &payload, Some(&uuid())),
+        425
+    );
+    let bound = runtime_binding_for_tmux_session(tmux).unwrap().session_id;
+    assert_eq!(bound.as_deref(), Some(b.as_str()));
+    drop(ingress);
+    drop(env_guard);
 }

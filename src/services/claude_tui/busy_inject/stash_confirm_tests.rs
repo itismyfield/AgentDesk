@@ -60,6 +60,31 @@ fn an_ignored_enter_is_finished_once_on_its_own_paste() {
     }
 }
 
+/// A parked draft that a late first Enter would hand back, a draft already handed back, and a
+/// draft the paste went behind each keep the second Enter off.
+#[test]
+fn a_person_draft_never_takes_the_finishing_enter() {
+    let _runtime = crate::config::TestRuntimeRootGuard::new();
+    let draft = "사람 초안";
+    for (case, park, fault) in [
+        ("parked", true, "drop.Enter"),
+        ("handed back", true, "mute"),
+        ("behind", false, "drop.Enter"),
+    ] {
+        let tui = if park { folded(draft) } else { Tui::new(draft) };
+        tui.put("attached", "4");
+        tui.put(fault, "1");
+        assert_eq!(submit(&tui, park, || {}), MISSING, "{case}");
+        let keys = if park {
+            vec!["C-s", "paste", "Enter"]
+        } else {
+            vec!["paste", "Enter"]
+        };
+        assert_eq!(tui.applied(), keys, "{case}");
+        assert!(tui.records().is_empty(), "{case}");
+    }
+}
+
 /// A record late past the first window, one never written, and one landing just as the still
 /// shown paste is read: none of them takes a second Enter.
 #[test]

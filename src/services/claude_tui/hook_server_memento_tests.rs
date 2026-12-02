@@ -102,3 +102,62 @@ async fn first_stop_then_next_prompt_retries_once_and_records_terminal_drop() {
         .unwrap_or(0);
     assert!(after >= before.saturating_add(1));
 }
+
+#[tokio::test]
+async fn stop_hook_active_suppresses_memento_flush() {
+    let state = HookServerState::new();
+    let app = hook_receiver_router_with_state(state);
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/hooks/claude/PostToolUse?session_id=sess-active")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "tool_name": "mcp__memento__recall",
+                        "tool_response": {"_meta":{"searchEventId":"45"}}
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/hooks/claude/Stop?session_id=sess-active")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"stop_hook_active":true}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = response_json(response).await;
+
+    assert!(body.get("memento_tool_feedback_flush").is_none());
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/hooks/claude/Stop?session_id=sess-active")
+                .header("content-type", "application/json")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = response_json(response).await;
+    assert_eq!(
+        body["memento_tool_feedback_flush"]["search_event_ids"],
+        json!(["45"])
+    );
+}

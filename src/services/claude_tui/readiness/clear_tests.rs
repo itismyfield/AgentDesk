@@ -249,3 +249,16 @@ fn a_restored_clear_admits_the_input_after_its_sent_turn_ends() {
         "the sent turn ended"
     );
 }
+
+#[test]
+fn a_restored_clear_admits_the_input_after_a_pane_typed_turn_ends() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    for init in [true, false] {
+        let (r, path, turn) = restored_clear(init);
+        turn();
+        assert!(
+            observe(&r.rig.session, Some(&path)).is_some(),
+            "init={init}"
+        );
+    }
+}

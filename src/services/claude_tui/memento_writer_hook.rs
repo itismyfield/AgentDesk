@@ -385,6 +385,49 @@ mod tests {
     }
 
     #[test]
+    fn mutations_invalidate_old_and_in_flight_confirmations_and_always_pass() {
+        for tool in [
+            "mcp__memento__amend",
+            "mcp__memento__forget",
+            "mcp__memento__memory_consolidate",
+            "mcp__memento__session_rotate",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut first = payload("first", "Family meal is at 18:00.");
+            run(dir.path(), "PreToolUse", &first);
+            first["tool_response"] = json!({"success":true});
+            run(dir.path(), "PostToolUse", &first);
+            assert!(
+                run(
+                    dir.path(),
+                    "PreToolUse",
+                    &payload("duplicate", "Family meal is at 18:00.")
+                )
+                .is_some()
+            );
+            // Mutation events need neither parsable args nor a success response:
+            // they are never denied, and uncertainty must invalidate receipts.
+            let mutation = json!({"tool_name":tool});
+            assert!(run(dir.path(), "PreToolUse", &mutation).is_none());
+            let mut during = payload("during-mutation", "Family meal is at 18:00.");
+            assert!(run(dir.path(), "PreToolUse", &during).is_none());
+            during["tool_response"] = json!({"success":true});
+            run(dir.path(), "PostToolUse", &during);
+            assert!(run(dir.path(), "PostToolUse", &mutation).is_none());
+            // A delayed old completion cannot make a newer generation stale.
+            run(dir.path(), "PostToolUse", &first);
+            assert!(
+                run(
+                    dir.path(),
+                    "PreToolUse",
+                    &payload("after-mutation", "Family meal is at 18:00.")
+                )
+                .is_none()
+            );
+        }
+    }
+
+    #[test]
     fn uncertain_results_and_unrelated_posts_never_claim_success_or_block_new_facts() {
         let dir = tempfile::tempdir().unwrap();
         let first = payload("one", "New fact");

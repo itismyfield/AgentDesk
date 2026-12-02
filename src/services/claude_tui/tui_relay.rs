@@ -698,6 +698,31 @@ mod tests {
         );
     }
 
+    #[test]
+    fn handle_send_records_not_before_for_followup_waits() {
+        let mut req = send_request("hello", true);
+        req.session_name = "not-before-session".to_string();
+        let (status, body) = handle_send_with_backend(req, &FakeSendBackend);
+
+        assert_eq!(status, StatusCode::OK);
+        let recorded = body.0["not_before"]
+            .as_str()
+            .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+            .map(|value| value.with_timezone(&Utc))
+            .expect("send response should include not_before");
+        assert_eq!(
+            resolve_wait_not_before("not-before-session", None),
+            Some(recorded)
+        );
+
+        let explicit = recorded + chrono::Duration::seconds(5);
+        assert_eq!(
+            resolve_wait_not_before("not-before-session", Some(explicit)),
+            Some(explicit),
+            "caller-supplied not_before must override the remembered send boundary"
+        );
+    }
+
     /// F1 mutation guard: `/tui/send` must hold the per-pane composer mutation
     /// lock across its paste + Enter, so it cannot interleave key sends with a
     /// busy-pane auto `/compact`. While a simulated `/compact` holds the composer
@@ -1065,6 +1090,59 @@ mod tests {
         assert!(
             stop_hit.is_some(),
             "unmatched token wait must not discard the buffered Stop"
+        );
+    }
+
+    #[test]
+    fn try_claim_registry_match_token_ignores_prompt_submit_payload() {
+        use crate::services::claude_tui::hook_registry::{RegistryKey, global};
+        let provider = "claude";
+        let session = "wait-token-prompt-submit";
+        if let Some(k) = RegistryKey::new(provider, Some(session), None) {
+            let _ = global().claim_once(k);
+        }
+        let key = RegistryKey::new(provider, Some(session), None).unwrap();
+        global().deliver(
+            key.clone(),
+            make_event(
+                provider,
+                session,
+                HookEventKind::UserPromptSubmit,
+                json!({ "prompt": "marker-from-user-prompt" }),
+            ),
+        );
+        global().deliver(
+            key,
+            make_event(
+                provider,
+                session,
+                HookEventKind::Notification,
+                json!({ "text": "marker-from-assistant" }),
+            ),
+        );
+
+        let prompt_submit = try_claim_registry_match(
+            Some(provider),
+            Some(session),
+            "token",
+            Some("marker-from-user-prompt"),
+            replay_lower_bound(),
+        );
+        assert!(
+            prompt_submit.is_none(),
+            "registry replay must not satisfy token waits from prompt-submit echo"
+        );
+
+        let assistant_token = try_claim_registry_match(
+            Some(provider),
+            Some(session),
+            "token",
+            Some("marker-from-assistant"),
+            replay_lower_bound(),
+        );
+        assert!(
+            assistant_token.is_some(),
+            "non-prompt-submit token payload remains claimable"
         );
     }
 }
