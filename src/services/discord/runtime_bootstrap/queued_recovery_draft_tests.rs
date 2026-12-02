@@ -61,9 +61,8 @@ async fn restored_draft_hold(held_record: HeldRecord) {
         MessageId::new(channel.get() + 1),
         MessageId::new(channel.get() + 2),
     );
-    let config = tmp.path().join("draft-fixture.yaml");
-    let _config =
-        crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_CONFIG", &config);
+    let config = crate::runtime_layout::config_file_path(tmp.path());
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
     let agent = format!(
         "  - id: draft-6897\n    name: \"draft\"\n    provider: claude\n    channels:\n      claude:\n        id: \"{channel}\"\n        name: \"draft-6897\"\n"
     );
@@ -184,12 +183,7 @@ async fn restored_draft_hold(held_record: HeldRecord) {
             })
         },
     ));
-    let http = Arc::new(
-        serenity::HttpBuilder::new("test-token")
-            .proxy("http://127.0.0.1:0")
-            .ratelimiter_disabled(true)
-            .build(),
-    );
+    let http = Arc::new(serenity::Http::new("Bot test-token"));
     let budget = |id: MessageId| retries::load(&provider, channel.get(), id.get()).unwrap();
     let mut held_before = budget(held_id);
     let busy_before = budget(busy_id);
