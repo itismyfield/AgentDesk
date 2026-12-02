@@ -1,6 +1,7 @@
 use super::*;
 
 use crate::services::tui_o::turn_mode::TestConfirmation;
+use crate::services::tui_prompt_dedupe::binding_events as p5;
 
 type Run = tokio::task::JoinHandle<Option<crate::services::tui_o::writer::deliver::StopCause>>;
 
@@ -176,4 +177,150 @@ async fn first_activation_freezes_the_gap_before_resume_and_notices_each_new_inp
         Some(&snapshot),
         "a later boot keeps the first frozen cohort"
     );
+}
+
+/// A native input row written at `at`, as Claude stamps each transcript row.
+fn stamped(id: &str, prompt: &str, at: chrono::DateTime<chrono::Utc>) -> Vec<u8> {
+    let mut b = serde_json::to_vec(&serde_json::json!({
+        "type":"user","uuid":id,"timestamp":at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        "message":{"role":"user","content":prompt}
+    }))
+    .unwrap();
+    b.push(b'\n');
+    b
+}
+
+fn past() -> chrono::DateTime<chrono::Utc> {
+    "2026-10-19T06:57:08.000Z".parse().unwrap()
+}
+
+/// After the deploy, past the instant the writer froze its cohort.
+fn later() -> chrono::DateTime<chrono::Utc> {
+    chrono::Utc::now() + chrono::TimeDelta::seconds(1)
+}
+
+/// Records what the hook proposes for `path` in `logical`: a Pending until its file exists.
+fn propose(path: &std::path::Path, logical: &str, cause: p5::BindingCause) {
+    let proposal = p5::Proposal {
+        channel_id: CHANNEL,
+        provider: "claude",
+        tmux_session: logical,
+        session_id: Some("native"),
+        path: path.to_str().unwrap(),
+        replaced: None,
+        cause: p5::CauseSource::Hook(cause),
+        hook: None,
+    };
+    assert_eq!(
+        p5::record_source(&proposal).unwrap(),
+        p5::Committed::Appended
+    );
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Return {
+    Regrow,
+    Resume,
+}
+
+/// The released build froze a cohort that left the already-retired source out.
+async fn retired_before_the_deploy(back: Return) {
+    let _turns = TURNS.lock().await;
+    let _guard = crate::config::TestRuntimeRootGuard::new();
+    let runtime = tempfile::tempdir().unwrap();
+    let path = runtime.path().join("native.jsonl");
+    let old = [
+        stamped(
+            "old",
+            "[User: ann (ID: 1479017284805722200)] old discord input",
+            past(),
+        ),
+        body("old-body", "old answer"),
+    ];
+    std::fs::write(&path, old.concat()).unwrap();
+    let (o, _binding) = begin(runtime.path(), &path, "retired-pane");
+    let port = Arc::new(Port::default());
+    old_build(&o, &port).await;
+    let next = runtime.path().join("next.jsonl");
+    std::fs::write(&next, b"").unwrap();
+    let _next_binding = bind(
+        runtime.path(),
+        CHANNEL,
+        &source_of(&next),
+        "retired-pane-next",
+        "73320000000000000000000000000097",
+    );
+    let mut actor = host(&o, port.clone(), Alarms::default(), u64::MAX);
+    *actor.deriver_mut_for_test() = UnitDeriver::new(CHANNEL, ShadowProvider::Claude);
+    resume(&mut actor);
+    actor.read_sources_for_test();
+    (actor.writer_mut_for_test().store())
+        .set_retired(&source_of(&path), true)
+        .unwrap();
+    let snapshot = MigrationSnapshot {
+        sources: vec![MigrationSource {
+            source: source_of(&next),
+            lower: 0,
+            upper: 0,
+            prefix_hash: hex::encode(Sha256::digest(b"")),
+        }],
+        binding_checkpoint: 2,
+        history: MigrationHistory::Fixed {
+            lower: 10,
+            upper: 10,
+        },
+    };
+    let entry = Box::new(NoticeEntry::MigrationStarted { snapshot });
+    actor
+        .writer_mut_for_test()
+        .record_for_test(LedgerEntry::InputNotice { entry })
+        .unwrap();
+    drop(actor);
+
+    let _confirmed = TestConfirmation::new(CHANNEL);
+    let run = spawn(&o, port.clone());
+    settle(&port, 1).await;
+    append(
+        &next,
+        &stamped("after", "terminal input after the deploy", later()),
+    );
+    settle(&port, 2).await;
+    if back == Return::Resume {
+        propose(&path, "retired-pane-next", p5::BindingCause::Resume);
+    }
+    append(
+        &path,
+        &stamped("back", "input on the transcript taken up again", later()),
+    );
+    settle(&port, 3).await;
+    finish(run).await;
+    let expected = [
+        "old answer".to_string(),
+        notice("terminal input after the deploy"),
+        notice("input on the transcript taken up again"),
+    ];
+    assert_eq!(
+        *port.posts.lock().unwrap(),
+        expected,
+        "a retired source's retained input is not announced again"
+    );
+
+    let again = spawn(&o, port.clone());
+    settle(&port, expected.len() + 1).await;
+    finish(again).await;
+    assert_eq!(
+        *port.posts.lock().unwrap(),
+        expected,
+        "a restart posts nothing"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cohort_the_released_build_froze_without_a_retired_source_still_floors_it() {
+    retired_before_the_deploy(Return::Regrow).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_source_the_released_build_left_out_announces_new_input_after_a_resume() {
+    retired_before_the_deploy(Return::Resume).await;
 }

@@ -228,3 +228,38 @@ fn notice_start_holds_source_authority_and_later_clear_prevents_a_second_start()
     assert!(matches!(result, Err(NoticeRefusal::Withheld(_))));
     assert_eq!(called.get(), 1);
 }
+
+#[test]
+fn missing_provenance_and_unreadable_or_foreign_binding_never_start() {
+    let mut f = Fixture::new();
+    let called = Cell::new(0);
+    let mut missing = f.piece.clone();
+    missing.notice_origin = None;
+    assert!(matches!(
+        admit_notice_for_test(&missing, &mut f.store, None, |_| called
+            .set(called.get() + 1)),
+        Err(NoticeRefusal::Withheld(_))
+    ));
+    let mut foreign = f.piece.clone();
+    foreign.notice_origin.as_mut().unwrap().binding_seq = 999;
+    assert!(matches!(
+        admit_notice_for_test(&foreign, &mut f.store, None, |_| called
+            .set(called.get() + 1)),
+        Err(NoticeRefusal::Withheld(_))
+    ));
+    std::fs::write(
+        f.runtime
+            .path()
+            .join("binding_events")
+            .join(format!("{CHANNEL}.log")),
+        b"broken\n",
+    )
+    .unwrap();
+    assert!(matches!(
+        admit_notice_for_test(&f.piece, &mut f.store, None, |_| called
+            .set(called.get() + 1)),
+        Err(NoticeRefusal::Withheld(_))
+    ));
+    assert_eq!(called.get(), 0);
+    assert_eq!(f.store.ledger().next_serial(), 0);
+}

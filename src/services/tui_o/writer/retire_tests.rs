@@ -77,3 +77,6 @@ async fn a_b_c_hops_with_both_old_tails_unread_post_every_row_once_in_order_acro
     let states = [&a, &b, &c].map(|source| retired(&harness, source));
     assert_eq!(states, [true, true, false], "[T2:retired]");
 }
+
+#[path = "transition_actor_tests.rs"]
+mod transition_actor_tests;

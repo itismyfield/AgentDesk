@@ -5073,6 +5073,7 @@ src/
 │   │   │   │   ├── automatic_age.rs
 │   │   │   │   ├── codex_age.rs
 │   │   │   │   ├── codex_history.rs
+│   │   │   │   ├── codex_history_tests.rs
 │   │   │   │   ├── codex_retention.rs
 │   │   │   │   ├── codex_submission.rs
 │   │   │   │   ├── fresh_resume.rs
@@ -5156,6 +5157,7 @@ src/
 │   │   │   │   ├── owe/
 │   │   │   │   │   └── observe_memo.rs
 │   │   │   │   ├── archive_eof.rs
+│   │   │   │   ├── archive_eof_tests.rs
 │   │   │   │   ├── claude_boundary.rs
 │   │   │   │   ├── clear_end.rs
 │   │   │   │   ├── codex_end.rs
@@ -5183,6 +5185,7 @@ src/
 │   │   │   ├── actor_tests.rs
 │   │   │   ├── adoption.rs
 │   │   │   ├── adoption_terminal_tests.rs
+│   │   │   ├── adoption_tests.rs
 │   │   │   ├── archive_boot_tests.rs
 │   │   │   ├── binding.rs
 │   │   │   ├── boot.rs
@@ -5230,6 +5233,7 @@ src/
 │   │   │   ├── recap_tests.rs
 │   │   │   ├── reclaim_tests.rs
 │   │   │   ├── recovery_tests.rs
+│   │   │   ├── renumber_tests.rs
 │   │   │   ├── renumbered.rs
 │   │   │   ├── replay.rs
 │   │   │   ├── replay_metadata_tests.rs
@@ -5238,6 +5242,7 @@ src/
 │   │   │   ├── reply_repost_tests.rs
 │   │   │   ├── repost_turn_tests.rs
 │   │   │   ├── restart_end.rs
+│   │   │   ├── restart_end_repair_tests.rs
 │   │   │   ├── restart_end_tests.rs
 │   │   │   ├── restart_notice.rs
 │   │   │   ├── restart_notice_actor_tests.rs
@@ -5261,8 +5266,10 @@ src/
 │   │   │   ├── tool_card_replay_tests.rs
 │   │   │   ├── tool_cards.rs
 │   │   │   ├── tool_images.rs
+│   │   │   ├── tool_result_repost_tests.rs
 │   │   │   ├── tool_result_tests.rs
 │   │   │   ├── tool_results.rs
+│   │   │   ├── transition_actor_tests.rs
 │   │   │   ├── transition_apply_tests.rs
 │   │   │   ├── transition_cleanup.rs
 │   │   │   ├── transition_host_tests.rs

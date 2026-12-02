@@ -7,12 +7,15 @@ use super::pieces::Derived;
 use super::test_support::{
     BOT, CHANNEL, FakeBindings, FakePort, Harness, Reply, bound, outcome, piece, switched_over_on,
 };
+use super::{DiscordPort, PostOutcome, SeenMessage};
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::store::fault::{self, Keep, Step as At};
 use crate::services::tui_o::store::ledger::PieceOutcome;
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 #[path = "actor_tests.rs"]
 pub(crate) mod actor;
@@ -114,6 +117,27 @@ async fn a_restarted_writer_recovers_the_newest_post_from_its_ledger() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_created_reply_by_another_author_is_settled_from_history_rather_than_trusted() {
+    let harness = Harness::new();
+    harness.gate.acquired();
+    let mut writer = harness.writer();
+    harness
+        .port
+        .replies
+        .lock()
+        .unwrap()
+        .push_back(Reply::CreatedByOther);
+    assert_eq!(writer.deliver(&piece("m1", "first")).await, Step::Done);
+    assert_eq!(outcome(&mut writer, "m1"), Some(PieceOutcome::NotFound));
+    assert_eq!(harness.port.posts(), ["first"]);
+    assert!(harness.port.history_reads.load(Ordering::SeqCst) > 0);
+    let history = harness.port.history.lock().unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].author_id, BOT + 1);
+    assert_eq!(history[0].content, "first");
+}
+
+#[tokio::test(start_paused = true)]
 async fn settlement_stays_ambiguous_or_unresolved_when_history_cannot_single_out_the_post() {
     let port = FakePort::default();
     port.say(BOT, "same");
@@ -170,6 +194,46 @@ async fn settlement_stays_ambiguous_or_unresolved_when_history_cannot_single_out
         Verdict::Unresolved(_)
     ));
     assert_eq!(confirm::judge(&[5], false), Some(Verdict::Posted(5)));
+}
+
+struct SlowPages;
+
+impl DiscordPort for SlowPages {
+    fn bot_id(&self) -> u64 {
+        BOT
+    }
+
+    fn post(&self, _: u64, _: String) -> impl Future<Output = PostOutcome> + Send + 'static {
+        std::future::pending()
+    }
+
+    async fn history_after(&self, _: u64, after: u64) -> Result<Vec<SeenMessage>, String> {
+        let just_inside = confirm::READ_TIMEOUT - Duration::from_millis(100);
+        tokio::time::sleep(just_inside).await;
+        Ok((1..=confirm::HISTORY_PAGE as u64)
+            .map(|offset| SeenMessage {
+                id: after + offset,
+                author_id: BOT + 1,
+                content: "chatter".into(),
+            })
+            .collect())
+    }
+
+    async fn message(&self, _: u64, _: u64) -> Result<Option<SeenMessage>, String> {
+        Ok(None)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_settlement_ends_at_its_deadline_however_slowly_full_pages_arrive() {
+    let started = tokio::time::Instant::now();
+    let verdict = confirm::settle(&SlowPages, CHANNEL, 0, "same", false, &[]).await;
+    let deadline = Duration::from_secs(110);
+    assert_eq!(
+        verdict,
+        Verdict::Unresolved(format!("settlement exceeded {deadline:?}"))
+    );
+    assert_eq!(started.elapsed(), deadline);
 }
 
 #[tokio::test(start_paused = true)]

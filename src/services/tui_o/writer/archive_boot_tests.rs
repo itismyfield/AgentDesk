@@ -4,9 +4,12 @@ use crate::services::tui_o::shadow::{CaptureOutcome, CaptureSource, MAX_READ_BYT
 use crate::services::tui_o::writer::pieces::UnitDeriver;
 use crate::services::tui_o::writer::test_support::{CHANNEL, FakeBindings, switched_over};
 use crate::services::tui_o::writer::{ReaderConfig, rotation::Sources};
+use std::cell::Cell;
 use std::collections::VecDeque;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 fn codex_body(id: &str, text: &str) -> Vec<u8> {
     let value = serde_json::json!({"type":"response_item", "payload":{
@@ -193,5 +196,64 @@ fn archive_boot_rejects_unread_and_corrupt_archives_without_cursor_mutation() {
             assert_eq!(writer.store().cursor(&source), Some(&before), "{case}");
             assert!(h.port.posts().is_empty());
         }
+    }
+}
+
+#[test]
+fn archive_boot_preserves_the_cursor_when_eof_proof_changes_before_commit() {
+    let bytes = codex_body("answer", "already captured");
+    for source_reappears in [true, false] {
+        let (h, path, source, bindings) = fixture(&bytes);
+        let parked = path.with_extension("parked");
+        std::fs::hard_link(&path, &parked).unwrap();
+        let archive = compress_missing(&path, &bytes);
+        let replacement = path.with_extension("replacement.zst");
+        let compressed = std::fs::read(&archive).unwrap();
+        std::fs::write(&replacement, &compressed).unwrap();
+        assert_ne!(
+            std::fs::metadata(&archive).unwrap().ino(),
+            std::fs::metadata(&replacement).unwrap().ino()
+        );
+        let before = h.channel().cursor(&source).unwrap().clone();
+        let clock_reads = Cell::new(0);
+        let now = SystemTime::now();
+        let check_clock = || {
+            let count = clock_reads.get() + 1;
+            clock_reads.set(count);
+            if count == 2 {
+                if source_reappears {
+                    std::fs::rename(&parked, &path).unwrap();
+                } else {
+                    std::fs::rename(&replacement, &archive).unwrap();
+                }
+            }
+            now
+        };
+        let mut writer = h.writer();
+        let result = sources(bindings, true, true).resume_with_clock(
+            &mut writer,
+            &mut UnitDeriver::new(CHANNEL, ShadowProvider::Codex),
+            &mut VecDeque::new(),
+            now,
+            &check_clock,
+        );
+        assert_eq!(clock_reads.get(), 2);
+        if source_reappears {
+            assert!(
+                matches!(result, Err(WriterAlarm::Halted { ref detail })
+                    if detail.contains("archive boot commit: source reappeared")),
+                "{result:?}"
+            );
+        } else {
+            assert!(
+                matches!(result, Err(WriterAlarm::HaltedMissingSource { ref detail, .. })
+                    if detail.contains("archive boot commit: archive changed")),
+                "{result:?}"
+            );
+            assert_eq!(std::fs::read(&archive).unwrap(), compressed);
+        }
+        assert_eq!(writer.store().cursor(&source), Some(&before));
+        assert_eq!(h.channel().cursor(&source), Some(&before));
+        assert!(h.port.posts().is_empty());
     }
 }

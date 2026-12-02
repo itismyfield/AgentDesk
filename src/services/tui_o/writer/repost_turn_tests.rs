@@ -255,6 +255,9 @@ mod activation;
 #[path = "reply_repost_tests.rs"]
 mod reply_repost;
 
+#[path = "tool_result_repost_tests.rs"]
+mod tool_result;
+
 /// Whether message `id` already is `key`'s receipt, read back by recording it once more.
 async fn is_receipt(pool: &PgPool, key: &PieceKey, id: u64) -> bool {
     let receipt = Receipt::for_test(key.clone(), id, BOT, None, ReceiptMethod::PostResponse);
@@ -344,6 +347,59 @@ async fn f6_general_auto_and_resume_never_overlap_posts_pg() {
     assert_eq!(results(&pool, &auto).await, created);
     assert!(is_receipt(&pool, &auto, reposted).await);
     assert_eq!(results(&pool, &excluded).await.len(), 1);
+    pool.close().await;
+    db.drop().await;
+}
+
+/// A Prepared the channel left open is settled from history before Auto takes a slot, so the
+/// re-post's Prepared is never a second open one.
+#[tokio::test]
+async fn f6_t09_open_prepared_blocks_every_sender_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let key = admitted(&pool, "f6-t09", "piece").await;
+    let harness = Harness::new();
+    let epoch = harness.gate.acquired();
+    let open = LedgerEntry::Prepared {
+        reply_to: None,
+        notice_origin: None,
+        local_retry: None,
+        serial: 0,
+        unit_key: unit("left-open"),
+        piece_index: 0,
+        payload: "left open".into(),
+        anchor_id: 100,
+        epoch,
+    };
+    harness.channel().append_ledger(open).unwrap();
+    let landed = harness.port.say(BOT, "left open").id;
+    let mut writer = harness.writer();
+    writer.set_live(true);
+    let io = Io::over(&harness.port);
+    let mut runner = Runner::new(pool.clone(), BOT, run_scope());
+    let intent = evidence(&pool, &key).await;
+    let admitted = runner.try_next_dispatch(&mut writer, intent);
+    let Admission::Granted { permit, lease } = admitted.await.unwrap() else {
+        panic!("granted once the open one is settled");
+    };
+    let ledger = TurnWriter::ledger(&mut writer);
+    assert_eq!(
+        ledger.piece(0).unwrap().outcome,
+        Some(PieceOutcome::Posted(landed)),
+        "Auto must settle the existing Prepared from history before granting"
+    );
+    assert_eq!(ledger.next_serial(), 1);
+    assert_eq!(io.wire(), 0);
+    let started = dispatch::start(&mut writer, permit, lease, &*io).await;
+    started.finish(&mut writer, &pool).await.unwrap();
+    assert!(!writer.is_stopped());
+    let ledger = TurnWriter::ledger(&mut writer);
+    let (serial, latest) = ledger.latest_piece(key.unit_for_test(), 0).unwrap();
+    assert_eq!(
+        (serial, &latest.outcome),
+        (1, &Some(PieceOutcome::Posted(landed + 1)))
+    );
+    assert_eq!(io.wire(), 1);
     pool.close().await;
     db.drop().await;
 }

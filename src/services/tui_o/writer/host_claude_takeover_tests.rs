@@ -329,10 +329,12 @@ impl LegacyView for Legacy {
 #[cfg(unix)]
 #[tokio::test]
 async fn existing_tmux_thread_holds_buffered_body_until_previous_sources_are_proven_pg() {
+    use crate::services::claude::tui_session_launch::ResumePane;
     use crate::services::provider::ProviderKind;
     use crate::services::tui_o::cutover::{
         BodyClaim, BodySend, BodySite, IdentityError, claim_then_send_at,
     };
+    use crate::services::tui_o::writer::activation::test_hook::{self, Step};
     use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
     use crate::services::turn_host::{self, TurnHost};
 
@@ -341,6 +343,7 @@ async fn existing_tmux_thread_holds_buffered_body_until_previous_sources_are_pro
     const KEY: &str = "test-node:claude-takeover-fixture-8118132";
     const OLD: &str = "c1a0de00-0000-4000-8000-000000007619";
     let _root = crate::config::TestRuntimeRootGuard::new();
+    crate::services::discord::terminal_delivery_custody::install_dl_ports_for_tests();
     let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id) VALUES ($1, 'claude', 'disconnected', 'discord_channel', '0123456789abcdef', $2)")
@@ -358,23 +361,34 @@ async fn existing_tmux_thread_holds_buffered_body_until_previous_sources_are_pro
     tokio::time::pause();
     let mut f = reserved_for(CH, Some(PARENT), |h, binds| {
         let root = h._runtime.path();
-        for (name, nonce) in [("old-source", "old"), ("middle-source", "middle")] {
-            let path = root.join(name);
-            std::fs::write(
-                &path,
-                record(serde_json::json!({"type": "mode", "sessionId": OLD})),
-            )
-            .unwrap();
-            let source = source_id_for(OLD, &path).unwrap();
-            binds.bind(root, nonce, p5::BindingTarget::Source(source));
-        }
-        root.join("middle-source")
+        let path = root.join("old-source");
+        let old_body = [
+            prompt_in(OLD, "previous-prompt"),
+            answer_in(OLD, "msg_1", "already delivered by Legacy"),
+            turn_end_in(OLD),
+        ]
+        .concat();
+        std::fs::write(&path, old_body).unwrap();
+        let old = source_id_for(OLD, &path).unwrap();
+        binds.bind(root, "old", p5::BindingTarget::Source(old.clone()));
+        binds.append(
+            root,
+            "old",
+            Some(old.clone()),
+            p5::BindingTarget::Source(old),
+            p5::BindingCause::SameSessionVerified,
+        );
+        path
     })
     .await;
     let missing = f.root().join("old-source");
     let aside = f.root().join("old-source-aside");
+    let old = source_id_for(OLD, &missing).unwrap();
+    let old_end = missing.metadata().unwrap().len();
+    cutover::claude_thread::reserve_resume(CH, &f.binds.tmux, OLD, &missing, ResumePane::Cold)
+        .unwrap();
     std::fs::rename(&missing, &aside).unwrap();
-    *f.io.custody.lock().unwrap() = Ok(Custody::Active);
+    *f.io.intake_pool.lock().unwrap() = Some(pool.clone());
     let policy = cutover::claude_thread::launch_policy(CH);
     assert!(policy.is_some());
     let launch = PreparedIncarnation::prepare_pinned(
@@ -415,7 +429,14 @@ async fn existing_tmux_thread_holds_buffered_body_until_previous_sources_are_pro
         ]
         .concat(),
     );
-    let source = f.binds.source(f.root(), nonce, &path);
+    let source = source_id_for(SESSION, &path).unwrap();
+    f.binds.append(
+        f.root(),
+        nonce,
+        Some(old.clone()),
+        p5::BindingTarget::Source(source.clone()),
+        p5::BindingCause::Startup,
+    );
     f.binds.append(
         f.root(),
         nonce,
@@ -423,8 +444,22 @@ async fn existing_tmux_thread_holds_buffered_body_until_previous_sources_are_pro
         p5::BindingTarget::Source(source.clone()),
         p5::BindingCause::SameSessionVerified,
     );
-    settle().await;
+    let fenced = || {
+        let (reached, fence) = tokio::sync::oneshot::channel();
+        test_hook::set(CH, Step::AfterFence, move || {
+            reached.send(()).unwrap();
+            Ok(())
+        });
+        fence
+    };
+    let first = fenced();
+    tokio::time::resume();
+    tokio::time::timeout(std::time::Duration::from_secs(15), first)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(reserved_adoption(CH), Adoption::Deferred);
+    assert!(f.harness.store.read_init(CH).unwrap().is_none());
     assert!(f.harness.port.posts().is_empty());
     assert_eq!(
         claim_then_send_at(BodySite::WatcherStreaming, Some(claim), send).await,
@@ -438,15 +473,20 @@ async fn existing_tmux_thread_holds_buffered_body_until_previous_sources_are_pro
     assert_eq!(claim.peek(), Err(IdentityError::ChildDeliveryHeld));
     cutover::claude_thread::record_restored(&thread_for(CH, PARENT), &f.binds.tmux);
     assert_eq!(reserved_adoption(CH), Adoption::Deferred);
+    let after_restart = fenced();
+    tokio::time::pause();
     f.start_host();
     tokio::time::advance(std::time::Duration::from_secs(81 * 60)).await;
-    settle().await;
+    tokio::time::resume();
+    tokio::time::timeout(std::time::Duration::from_secs(15), after_restart)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(claim.peek(), Err(IdentityError::ChildDeliveryHeld));
     assert_eq!(reserved_adoption(CH), Adoption::Deferred);
+    assert!(f.harness.store.read_init(CH).unwrap().is_none());
     assert!(f.harness.port.posts().is_empty());
-    *f.io.custody.lock().unwrap() = Ok(Custody::Free);
-    *f.io.intake_pool.lock().unwrap() = Some(pool.clone());
-    tokio::time::resume();
+    std::fs::rename(&aside, &missing).unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(15), async {
         while f.body_posts().is_empty() {
             tokio::task::yield_now().await;
@@ -455,7 +495,7 @@ async fn existing_tmux_thread_holds_buffered_body_until_previous_sources_are_pro
     .await
     .unwrap();
     assert_eq!(reserved_adoption(CH), Adoption::Committed);
-    assert_eq!(f.init(), [(source, 0)]);
+    assert_eq!(f.init(), [(old, old_end), (source, 0)]);
     assert_eq!(f.body_posts(), ["buffered child answer"]);
     assert_eq!(
         claim_then_send_at(BodySite::WatcherStreaming, Some(claim), send).await,

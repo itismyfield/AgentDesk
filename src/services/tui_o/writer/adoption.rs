@@ -856,6 +856,10 @@ impl LegacyView for NoLegacy {
     }
 }
 
+#[cfg(test)]
+#[path = "adoption_tests.rs"]
+mod tests;
+
 #[cfg(all(test, unix))]
 #[path = "adoption_terminal_tests.rs"]
 mod terminal_tests;

@@ -77,3 +77,6 @@ mod archive_boot;
 mod fork_mask_tests;
 #[path = "recovery_tests.rs"]
 mod recovery_tests;
+
+#[path = "renumber_tests.rs"]
+mod renumber_tests;

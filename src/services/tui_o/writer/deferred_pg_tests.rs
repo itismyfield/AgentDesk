@@ -3,11 +3,16 @@
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::intake_outbox::{FailedPreAcceptSweepOutcome, sweep_failed_pre_accept_once};
 use crate::db::o_channel_activation::{activation_rows, fenced_activation_rows};
+use crate::domain::bot_role::UtilityBotRole;
+use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::krx_tui_o_test_host::host_deferred_support::*;
 use crate::services::discord::krx_tui_o_test_host::host_start_support::{
     Raised, TestIo, adoption, init_path, root,
 };
+use crate::services::message_outbox::{OutboxMessage, enqueue_outbox_pg_returning_id_with_ttl};
 use crate::services::tui_o::channel_policy::Adoption;
+use crate::services::tui_o::cutover::{BodyClaim, BodySend, claim_then_send};
 use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::writer::WriterAlarm;
 use crate::services::tui_o::writer::activation::ActivationFacts;
@@ -18,9 +23,10 @@ use crate::services::tui_o::writer::host::FencedFacts;
 use crate::services::tui_o::writer::host::{Custody, HostIo, HostParts, start};
 use crate::services::tui_o::writer::test_support::{CHANNEL, FakeLease, FakePort, append, row};
 use crate::services::tui_prompt_dedupe::binding_events as p5;
+use crate::test_support::wait::{WAIT_CAP, join_within};
 use sqlx::PgPool;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -431,7 +437,7 @@ async fn fence_first(expired: bool) {
             at_write_init.exists(),
             "init has been published while fence remains held"
         );
-        std::thread::spawn(move || {
+        let observer = std::thread::spawn(move || {
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -459,9 +465,8 @@ async fn fence_first(expired: bool) {
                     );
                     observer.close().await;
                 });
-        })
-        .join()
-        .unwrap();
+        });
+        join_within(observer, WAIT_CAP);
     });
     case.eligible(&clock).await;
     wait_until("AfterFence actual sweep lock proof completed", || {
@@ -475,7 +480,7 @@ async fn fence_first(expired: bool) {
     case.adopted(&clock).await;
     let sweep = sweep.lock().unwrap().take().unwrap();
     assert!(
-        sweep.task.join().unwrap(),
+        join_within(sweep.task, WAIT_CAP),
         "actual child only committed after init publication"
     );
     assert_eq!(child_count(&pool, parent).await, 1);
@@ -503,4 +508,202 @@ async fn expired_handoff_fence_blocks_actual_sweep_until_init_published_pg() {
     )) {
         fence_first(true).await;
     }
+}
+
+type Posts = Arc<Mutex<Vec<(String, String, serde_json::Value)>>>;
+
+async fn mock_headless_post() -> (
+    Arc<poise::serenity_prelude::Http>,
+    Posts,
+    Arc<AtomicBool>,
+    tokio::sync::oneshot::Sender<()>,
+    tokio::task::JoinHandle<()>,
+) {
+    use axum::body::Body;
+    use axum::http::{Method, Request, StatusCode};
+    use axum::response::IntoResponse;
+    let posts: Posts = Arc::default();
+    let reached = Arc::new(AtomicBool::new(false));
+    let (release, released) = tokio::sync::oneshot::channel();
+    let held = Arc::new(Mutex::new(Some(released)));
+    let record = Arc::clone(&posts);
+    let at_post = Arc::clone(&reached);
+    let app = axum::Router::new().fallback(move |request: Request<Body>| {
+        let record = Arc::clone(&record);
+        let at_post = Arc::clone(&at_post);
+        let held = Arc::clone(&held);
+        async move {
+            let method = request.method().clone();
+            let path = request.uri().path().to_string();
+            let auth = request
+                .headers()
+                .get("authorization")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default()
+                .to_string();
+            let body = axum::body::to_bytes(request.into_body(), 1024 * 1024)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            let channel = format!("/api/v10/channels/{CHANNEL}");
+            if method == Method::GET && path == channel {
+                axum::Json(serde_json::json!({
+                    "id": CHANNEL.to_string(), "type": 0, "name": "deferred-headless",
+                    "guild_id": "6737000000", "position": 0, "permission_overwrites": [],
+                    "nsfw": false, "parent_id": null
+                }))
+                .into_response()
+            } else if method == Method::POST && path == format!("{channel}/messages") {
+                record.lock().unwrap().push((path, auth, body.clone()));
+                let released = held.lock().unwrap().take().unwrap();
+                at_post.store(true, Ordering::SeqCst);
+                released.await.unwrap();
+                axum::Json(message_json(body["content"].as_str().unwrap())).into_response()
+            } else {
+                StatusCode::NOT_FOUND.into_response()
+            }
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let http = poise::serenity_prelude::HttpBuilder::new("deferred-headless-token")
+        .proxy(proxy)
+        .ratelimiter_disabled(true)
+        .build();
+    (Arc::new(http), posts, reached, release, server)
+}
+
+fn message_json(content: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": "6737000099", "channel_id": CHANNEL.to_string(),
+        "author": {
+            "id": "6737000098", "username": "deferred-headless", "discriminator": "0001",
+            "global_name": null, "avatar": null, "bot": true, "system": false, "public_flags": 0
+        },
+        "content": content, "timestamp": "2026-10-10T00:00:00.000000+00:00",
+        "edited_timestamp": null, "tts": false, "mention_everyone": false, "mentions": [],
+        "mention_roles": [], "attachments": [], "embeds": [], "nonce": null, "pinned": false,
+        "type": 0, "flags": 0
+    })
+}
+
+async fn outbox_status(pool: &PgPool, id: i64) -> String {
+    sqlx::query_scalar("SELECT status FROM message_outbox WHERE id = $1")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn queued_headless_pending_and_processing_block_expired_handoff_until_worker_sent_pg() {
+    if !isolated(concat!(
+        module_path!(),
+        "::queued_headless_pending_and_processing_block_expired_handoff_until_worker_sent_pg"
+    )) {
+        return;
+    }
+    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let temp = tempfile::tempdir().unwrap();
+    let _root_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        temp.path(),
+    );
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let mut case = PgCase::new(pool.clone(), true);
+    let clock = Clock::paused();
+    case.start().await;
+    let target = format!("channel:{CHANNEL}");
+    let enqueued = claim_then_send(Some(BodyClaim::new(CHANNEL, Some(ClaudeTui))), || async {
+        enqueue_outbox_pg_returning_id_with_ttl(
+            &pool,
+            OutboxMessage {
+                target: &target,
+                content: "legacy headless",
+                bot: "notify",
+                source: "headless_turn",
+                reason_code: Some("headless.delivery"),
+                session_key: None,
+            },
+            0,
+        )
+        .await
+    })
+    .await;
+    let id = match enqueued {
+        Ok(BodySend::Sent(Ok(Some(id)))) => id,
+        other => panic!("actual Legacy reservation must enqueue one validated row: {other:?}"),
+    };
+    assert_eq!(outbox_status(&pool, id).await, "pending");
+    case.eligible(&clock).await;
+    wait_until("pending headless row reached fresh fence", || {
+        !case.samples().is_empty()
+    })
+    .await;
+    assert_eq!(case.samples().last(), Some(&(0, 1)));
+    case.assert_waiting();
+
+    let (http, posts, at_post, release, server) = mock_headless_post().await;
+    let registry = Arc::new(HealthRegistry::new());
+    registry
+        .set_utility_bot_http_for_tests(UtilityBotRole::Notify, http)
+        .await;
+    let worker_pool = Arc::new(pool.clone());
+    let worker = tokio::spawn(async move {
+        crate::server::outbox_worker::drain_message_outbox_once(
+            &worker_pool,
+            &registry,
+            "deferred-headless-worker",
+        )
+        .await
+    });
+    wait_until("actual worker reached its POST barrier", || {
+        at_post.load(Ordering::SeqCst)
+    })
+    .await;
+    assert_eq!(outbox_status(&pool, id).await, "processing");
+    let before = case.samples().len();
+    clock.tick().await;
+    wait_until("processing headless row reached a new fresh fence", || {
+        case.samples().len() > before
+    })
+    .await;
+    assert_eq!(case.samples().last(), Some(&(0, 1)));
+    case.assert_waiting();
+    assert!(
+        !worker.is_finished(),
+        "actual worker stays inside its pending POST"
+    );
+
+    release.send(()).unwrap();
+    wait_until("actual worker settled its POST and sent CAS", || {
+        worker.is_finished()
+    })
+    .await;
+    assert_eq!(worker.await.unwrap(), 1, "actual worker claimed one row");
+    assert_eq!(outbox_status(&pool, id).await, "sent");
+    clock.tick().await;
+    case.adopted(&clock).await;
+    let posts = posts.lock().unwrap().clone();
+    assert_eq!(posts.len(), 1, "one actual Legacy HTTP POST");
+    assert_eq!(posts[0].0, format!("/api/v10/channels/{CHANNEL}/messages"));
+    assert_eq!(posts[0].1, "Bot deferred-headless-token");
+    assert_eq!(posts[0].2["content"], "legacy headless");
+    let second_enqueue = AtomicBool::new(false);
+    let judged = claim_then_send(Some(BodyClaim::new(CHANNEL, Some(ClaudeTui))), || async {
+        second_enqueue.store(true, Ordering::SeqCst);
+    })
+    .await;
+    assert!(matches!(judged, Ok(BodySend::OwnedByO)));
+    assert!(!second_enqueue.load(Ordering::SeqCst));
+    case.stop().await;
+    server.abort();
+    let _ = server.await;
+    drop(clock);
+    pool.close().await;
+    db.drop().await;
 }

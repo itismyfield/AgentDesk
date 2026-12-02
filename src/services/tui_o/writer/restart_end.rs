@@ -463,3 +463,7 @@ pub(super) fn finish(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "restart_end_repair_tests.rs"]
+mod repair_tests;

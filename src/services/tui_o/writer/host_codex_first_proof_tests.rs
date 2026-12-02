@@ -374,3 +374,14 @@ fn buffered_first_proof_is_invalidated_at_every_lifecycle_boundary() {
         }
     }
 }
+
+#[test]
+fn a_checked_buffered_prefix_rejects_foreign_growth_and_rewritten_known_bytes() {
+    for point in ["unsafe", "rewrite"] {
+        let root = crate::config::TestRuntimeRootGuard::new();
+        dedupe::run_serial_test(async {
+            scenario(Some(Step::BeforeLock), "unsafe-output", Some(point), None).await;
+        });
+        drop(root);
+    }
+}

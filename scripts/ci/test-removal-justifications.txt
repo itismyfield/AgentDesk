@@ -20,9 +20,11 @@
 #   src/services/tui_o/writer/host_first_init_tests.rs::a_close_racing_the_first_init_returns_only_after_its_write
 #   src/services/tui_o/writer/host_first_init_tests.rs::a_gate_closed_before_the_held_write_creates_nothing_until_owned_again
 # [04] 버퍼에 든 Codex 첫 출력의 인계
+#   src/services/tui_o/writer/host_codex_first_proof_tests.rs::a_checked_buffered_prefix_rejects_foreign_growth_and_rewritten_known_bytes
 #   src/services/tui_o/writer/host_codex_first_proof_tests.rs::buffered_first_output_at_every_adoption_boundary_is_replayed_once
 #   src/services/tui_o/writer/host_codex_first_proof_tests.rs::buffered_first_proof_is_invalidated_at_every_lifecycle_boundary
 # [05] Deferred PG fence가 init 게시까지 유지
+#   src/services/tui_o/writer/deferred_pg_tests.rs::queued_headless_pending_and_processing_block_expired_handoff_until_worker_sent_pg
 #   src/services/tui_o/writer/deferred_pg_tests.rs::normal_deferred_fence_blocks_actual_sweep_until_init_published_pg
 #   src/services/tui_o/writer/deferred_pg_tests.rs::expired_handoff_fence_blocks_actual_sweep_until_init_published_pg
 #   src/db/o_channel_activation_fence_tests.rs::sweep_committed_before_fence_is_visible_in_fresh_facts_pg
@@ -33,6 +35,7 @@
 #   src/services/discord/session_relay_sink/o_adoption_e2e_tests.rs::an_inflight_row_left_over_delivered_history_does_not_keep_the_channel_from_o
 #   src/services/discord/session_relay_sink/o_adoption_e2e_tests.rs::a_tail_legacy_never_delivers_is_abandoned_once_after_the_stall_and_never_posted
 # [07] Fence 중 lease 재획득 시 이전 관측 폐기
+#   src/services/tui_o/writer/stall_handoff_tests.rs::frontier_decrease_restarts_the_hard_clock_despite_epoch_churn
 #   src/services/tui_o/writer/stall_handoff_tests.rs::renewed_owned_epoch_between_fence_and_admit_refuses_both_commit_paths
 # [08] Managed stop 취소·panic에서 claim 보존
 #   src/services/tui_o/writer/host_managed_tests.rs::a_cancelled_stop_frees_the_channel_only_after_its_post_in_flight_settled
@@ -48,18 +51,23 @@
 #   src/services/tui_o/writer/host/agy_host/tests.rs::agy_shadow_missing_known_spool_is_debt_after_restart
 #   src/services/tui_o/channel_policy/tests.rs::agy_shadow_child_inherits_verified_parent_without_claiming_legacy_body
 # [13] 재부팅 dev 번호 변경 뒤 첫 채택
+#   src/services/tui_o/writer/renumber_tests.rs::a_store_holding_two_dev_variants_of_one_file_halts_before_reading_either
 #   src/services/tui_o/writer/host_renumber_tests.rs::a_file_logged_before_and_after_a_renumber_is_adopted_as_one_source
 #   src/services/tui_o/store/spool.rs::a_renumbered_source_settles_its_spool_tail_unless_its_bytes_changed
 # [14] Reader 설정별 실제 FD 수명
 #   src/services/tui_o/writer/readers_host_tests.rs::readers_s1b_host_default_off_keeps_fds_across_both_restarts
 #   src/services/tui_o/writer/readers_host_tests.rs::readers_s1b_host_installed_on_closes_fds_across_both_restarts
 # [15] 압축 아카이브의 EOF와 cursor 보존
+#   src/services/tui_o/writer/rotation/archive_eof_tests.rs::archive_replacement_is_rejected_at_open_decode_and_commit_boundaries
+#   src/services/tui_o/writer/rotation/archive_eof_tests.rs::future_mtime_and_source_reappearance_are_rejected
+#   src/services/tui_o/writer/archive_boot_tests.rs::archive_boot_preserves_the_cursor_when_eof_proof_changes_before_commit
 #   src/services/tui_o/writer/archive_boot_tests.rs::archive_boot_observed_small_eof_retires_and_replays_posted_once
 #   src/services/tui_o/writer/archive_boot_tests.rs::archive_boot_rejects_unread_and_corrupt_archives_without_cursor_mutation
 # [16] Fork의 부모 게시물 마스킹
 #   src/services/tui_o/writer/fork_mask_tests.rs::posted_parent_rows_are_masked_live_and_on_resume_at_the_exact_boundary
 #   src/services/tui_o/writer/fork_mask_tests.rs::parent_spool_gc_preserves_reconstructed_mask_evidence
 # [17] 재시작의 물리 end 증거 적용 순서
+#   src/services/tui_o/writer/restart_end_repair_tests.rs::rewrite_and_append_after_hash_cannot_pair_an_old_digest_with_a_new_snapshot
 #   src/services/tui_o/writer/restart_end_tests.rs::an_end_published_during_post_precedes_the_next_live_capture
 #   src/services/tui_o/writer/restart_end_tests.rs::a_warm_actor_keeps_readiness_while_restart_storage_blocks_capture
 # [18] 구버전 spool과 게시 원장 통합 재생
@@ -69,10 +77,14 @@
 #   src/services/tui_o/writer/transition_host_tests.rs::transition_port_of_a_restarted_run_refuses_the_old_runs_requests_and_replies
 #   src/services/tui_o/writer/s2a_actor_tests.rs::s2b1a_same_claim_restart_rejects_delayed_typed_prepare_before_submit
 # [20] 수동 전환 정리의 승인 범위
+#   src/services/tui_o/writer/transition_actor_tests.rs::transition_apply_keeps_what_it_retired_before_a_failed_write_and_resumes_the_rest
 #   src/services/tui_o/writer/transition_route_tests.rs::transition_apply_retires_only_the_scope_its_inspect_approved_pg
 #   src/services/tui_o/writer/transition_apply_tests.rs::transition_apply_holds_the_rest_once_its_scope_changes_after_admission
 #   src/services/tui_o/store/spool_transition_tests.rs::transition_retire_writes_retired_and_its_audit_in_one_cursor_over_the_expected_one_only
 # [21] 같은 actor의 새 Codex root 재선택
+#   src/services/tui_o/writer/fresh_resume_tests.rs::selection_rename_sync_failure_restores_whole_record_before_fresh_post
+#   src/services/tui_o/writer/fresh_resume_tests.rs::selection_write_failure_halts_before_publishing_scope_or_ready
+#   src/services/tui_o/writer/fresh_resume_tests.rs::unsealed_current_native_unit_holds_in_place_rescope_without_dropping_work
 #   src/services/tui_o/writer/fresh_resume_tests.rs::same_actor_scopes_two_fresh_incarnations_without_clear_or_restart
 #   src/services/tui_o/writer/fresh_resume_tests.rs::a_new_exact_root_cannot_rescope_an_actual_owed_piece_into_permission
 # [22] 누락 source의 현재성 판단
@@ -85,6 +97,8 @@
 #   src/services/tui_o/writer/reply_anchor_tests.rs::each_joined_input_gets_one_reply
 #   src/services/tui_o/writer/reply_anchor_tests.rs::restart_recovers_the_same_anchor_before_and_after_its_record
 # [26] 첫 입력 알림 인수 시 gap 확정
+#   src/services/tui_o/writer/actor/notice_activation_tests.rs::a_cohort_the_released_build_froze_without_a_retired_source_still_floors_it
+#   src/services/tui_o/writer/actor/notice_activation_tests.rs::a_source_the_released_build_left_out_announces_new_input_after_a_resume
 #   src/services/tui_o/writer/actor/notice_activation_tests.rs::first_activation_freezes_the_gap_before_resume_and_notices_each_new_input_once
 #   src/services/tui_o/store/ledger/input_notices/tests.rs::frozen_cohort_does_not_expand_or_import_outside_evidence_and_history
 # [27] 보류 알림의 채무와 후속 본문
@@ -96,13 +110,17 @@
 #   src/services/discord/turn_finalizer/native_input_tests.rs::native_8148_supply_same_o_capture_late_receipt_closes_once_before_foreign_typed_runs_pg
 #   src/services/discord/turn_finalizer/native_input_tests.rs::native_8148_receipt_actual_o_capture_settles_without_fixture_receipt_pg
 # [29] Clear와 알림 POST 시작의 경합
+#   src/services/tui_o/writer/input_notices/admission_tests.rs::missing_provenance_and_unreadable_or_foreign_binding_never_start
 #   src/services/tui_o/writer/input_notice_transport_tests.rs::original_retry_and_approved_notice_share_clear_first_without_preparing_or_posting
 #   src/services/tui_o/writer/input_notices/admission_tests.rs::notice_start_holds_source_authority_and_later_clear_prevents_a_second_start
 # [31] 일반 본문 history 후보가 모호할 때 정산 보류
+#   src/services/tui_o/writer/writer_tests.rs::a_created_reply_by_another_author_is_settled_from_history_rather_than_trusted
+#   src/services/tui_o/writer/writer_tests.rs::a_settlement_ends_at_its_deadline_however_slowly_full_pages_arrive
 #   src/services/tui_o/writer/writer_tests.rs::settlement_stays_ambiguous_or_unresolved_when_history_cannot_single_out_the_post
 #   src/services/tui_o/writer/writer_tests.rs::an_unclear_post_sharing_an_earlier_unsettled_payload_stays_ambiguous
 #   src/services/tui_o/writer/writer_tests.rs::a_posted_piece_with_a_failed_receipt_append_is_settled_once_before_the_next_post
 # [32] 일반·Auto·운영자 복원의 wire 직렬화
+#   src/services/tui_o/writer/repost_turn_tests.rs::f6_t09_open_prepared_blocks_every_sender_pg
 #   src/services/tui_o/writer/repost_turn_tests.rs::f6_general_auto_and_resume_never_overlap_posts_pg
 #   src/services/tui_o/repost/runner_tests.rs::f5_t18_t19_operator_and_auto_share_the_three_post_budget_pg
 # [33] 등록된 iMessage와 동일한 직접 입력의 귀속
@@ -122,6 +140,7 @@
 #   src/services/tui_o/writer/tool_card_replay_tests.rs::a_folded_run_is_reconstructed_once_at_every_durable_crash_boundary
 #   src/services/tui_o/writer/tool_card_replay_tests.rs::a_durable_card_disposition_survives_channel_off_before_restart
 # [37] 원시 tool result의 외부 게시 차단
+#   src/services/tui_o/writer/tool_result_repost_tests.rs::shared_tool_result_without_local_history_is_excluded_before_repost_pg
 #   src/services/tui_o/writer/tool_result_tests.rs::tool_results_are_excluded_durably_for_strings_arrays_success_and_replay
 #   src/services/tui_o/writer/tool_card_replay_tests.rs::secret_corpus_672_actual_card_posts_hide_sentinels_and_error_result_bodies
 # [38] Codex 카드의 구성원별 출처와 exact permit
@@ -131,12 +150,14 @@
 #   src/services/tui_o/writer/turn_summary_replay_tests.rs::summary_recovery_is_once_across_marker_body_prepared_and_posted_crashes
 #   src/services/tui_o/writer/turn_summary_codex_verified_tests.rs::a_codex_summary_cannot_borrow_another_episodes_permit
 # [40] Claude away recap의 replay·fork·다음 턴 격리
+#   src/services/tui_o/writer/adoption_tests.rs::recap_is_undelivered_output_without_reopening_adoption_turn
 #   src/services/tui_o/writer/recap_tests.rs::recap_uuid_survives_replay_restart_and_fork
 #   src/services/tui_o/writer/recap_tests.rs::recap_survives_next_prompt_without_turn_side_effects
 # [agy-wire] AGY receipt recovery and suffix delivery
 #   src/services/tui_o/writer/agy_delivery/agy_delivery_tests.rs::receipt_write_rejection_recovers_the_exact_post
 #   src/services/tui_o/writer/agy_delivery/agy_delivery_tests.rs::repeated_done_keeps_two_receipts_and_posts_only_the_suffix
 # [auto-retention] Codex automatic retirement requires a complete census and actor-owned proof
+#   src/services/tui_o/writer/actor/codex_history_tests.rs::codex_observation_pending_must_resolve_the_exact_original_claim
 #   src/services/discord/health/o_transition/codex_retention_e2e_tests.rs::codex_native_legacy_sweep_retires_only_aged_backlog_and_records_atomic_audit
 #   src/services/discord/health/o_transition/codex_retention_e2e_tests.rs::codex_twenty_readers_survive_watcher_and_pane_census_skips
 # [body-receipt] Body ledger recovers an accepted POST once and retains latest message identity
@@ -217,7 +238,6 @@
 adk-discord services::discord::krx_tui_o_test_host::admission::body_bypasses_notice_authority_and_unreadable_binding_history | removed | TUI O writer contract [29].
 adk-discord services::discord::krx_tui_o_test_host::admission::clear_first_excludes_before_start_and_survives_reopening | removed | TUI O writer contract [29].
 adk-discord services::discord::krx_tui_o_test_host::admission::descendant_clear_excludes_original_input_across_normal_resume | removed | TUI O writer contract [29].
-adk-discord services::discord::krx_tui_o_test_host::admission::missing_provenance_and_unreadable_or_foreign_binding_never_start | removed | TUI O writer contract [29].
 adk-discord services::discord::krx_tui_o_test_host::admission::native_clear_pending_excludes_before_new_transcript_resolves | removed | TUI O writer contract [29].
 adk-discord services::discord::krx_tui_o_test_host::admission::source_contention_yields_before_start_without_a_blocking_lock | removed | TUI O writer contract [29].
 adk-discord services::discord::krx_tui_o_test_host::canary_policy::fresh_resume::authority_contention::codex_writer_yields_during_source_authority_io | removed | TUI O writer contract [21].
@@ -239,9 +259,6 @@ adk-discord services::discord::krx_tui_o_test_host::canary_policy::fresh_resume:
 adk-discord services::discord::krx_tui_o_test_host::canary_policy::fresh_resume::readonly_inspect_in_quiet_rescopes_the_fresh_root_without_waiting_alarm | removed | TUI O writer contract [21].
 adk-discord services::discord::krx_tui_o_test_host::canary_policy::fresh_resume::retired_and_unretired_denied_sources_stay_untouched_while_fresh_work_posts | removed | TUI O writer contract [21].
 adk-discord services::discord::krx_tui_o_test_host::canary_policy::fresh_resume::retired_source_with_an_actual_owed_piece_cannot_enter_suspension | removed | TUI O writer contract [21].
-adk-discord services::discord::krx_tui_o_test_host::canary_policy::fresh_resume::selection_rename_sync_failure_restores_whole_record_before_fresh_post | removed | TUI O writer contract [21].
-adk-discord services::discord::krx_tui_o_test_host::canary_policy::fresh_resume::selection_write_failure_halts_before_publishing_scope_or_ready | removed | TUI O writer contract [21].
-adk-discord services::discord::krx_tui_o_test_host::canary_policy::fresh_resume::unsealed_current_native_unit_holds_in_place_rescope_without_dropping_work | removed | TUI O writer contract [21].
 adk-discord services::discord::krx_tui_o_test_host::canary_policy::operator_resume::local_retry_managed_verified_host_drains_budget_before_following_exact_work | removed | TUI O writer contract [local-retry].
 adk-discord services::discord::krx_tui_o_test_host::canary_policy::operator_resume::local_retry_retired_source_stays_held_when_only_the_new_source_is_allowed | removed | TUI O writer contract [local-retry].
 adk-discord services::discord::krx_tui_o_test_host::canary_policy::operator_resume::operator_resume_verified_source_hold_preserves_approval_cursor_and_post_count | removed | TUI O writer contract [local-retry].
@@ -300,7 +317,6 @@ adk-discord services::discord::krx_tui_o_test_host::host_start::deferred::stall:
 adk-discord services::discord::krx_tui_o_test_host::host_start::deferred::stall::handoff::expired_intake_queue_and_fence_errors_block_without_restarting_the_clocks | removed | TUI O writer contract [06].
 adk-discord services::discord::krx_tui_o_test_host::host_start::deferred::stall::handoff::expired_rotation_is_released_before_an_unchanged_open_turn_refusal | removed | TUI O writer contract [06].
 adk-discord services::discord::krx_tui_o_test_host::host_start::deferred::stall::handoff::frontier_at_expiry_lock_refuses_and_restarts_delivery_clocks | removed | TUI O writer contract [06].
-adk-discord services::discord::krx_tui_o_test_host::host_start::deferred::stall::handoff::frontier_decrease_restarts_the_hard_clock_despite_epoch_churn | removed | TUI O writer contract [07].
 adk-discord services::discord::krx_tui_o_test_host::host_start::deferred::stall::handoff::frontier_lost_or_misaligned_after_deferral_never_initializes_for_120_minutes | removed | TUI O writer contract [06].
 adk-discord services::discord::krx_tui_o_test_host::host_start::deferred::stall::handoff::frontier_progress_restarts_both_clocks_at_the_observed_tick | removed | TUI O writer contract [06].
 adk-discord services::discord::krx_tui_o_test_host::host_start::deferred::stall::handoff::normal_deferred_commit_holds_ownership_until_init_publication | removed | TUI O writer contract [06].
@@ -334,7 +350,6 @@ adk-discord services::discord::krx_tui_o_test_host::host_start::first_init::code
 adk-discord services::discord::krx_tui_o_test_host::host_start::first_init::codex_takeover::a_new_rollout_before_any_output_commits_and_o_posts_its_answer_once | removed | TUI O writer contract [04].
 adk-discord services::discord::krx_tui_o_test_host::host_start::first_init::codex_takeover::a_takeover_cut_off_before_its_era_seal_recovers_its_store_on_the_next_start | removed | TUI O writer contract [04].
 adk-discord services::discord::krx_tui_o_test_host::host_start::first_init::codex_takeover::first_proof::a_binding_must_name_the_admitted_execution_not_a_legacy_or_old_one | removed | TUI O writer contract [04].
-adk-discord services::discord::krx_tui_o_test_host::host_start::first_init::codex_takeover::first_proof::a_checked_buffered_prefix_rejects_foreign_growth_and_rewritten_known_bytes | removed | TUI O writer contract [04].
 adk-discord services::discord::krx_tui_o_test_host::host_start::first_init::codex_takeover::first_proof::a_short_native_turn_binds_before_output_commits_and_posts_once | removed | TUI O writer contract [04].
 adk-discord services::discord::krx_tui_o_test_host::host_start::first_init::codex_takeover::first_proof::buffered_output_arriving_while_the_real_intake_fence_waits_pg | removed | TUI O writer contract [04].
 adk-discord services::discord::krx_tui_o_test_host::host_start::first_init::codex_takeover::first_proof::invalidation_at_each_fence_boundary_prevents_a_stale_first_init | removed | TUI O writer contract [04].
@@ -497,12 +512,10 @@ adk-discord services::discord::krx_tui_o_test_host::local_retry_tests::local_ret
 adk-discord services::discord::krx_tui_o_test_host::local_retry_tests::local_retry_original_rejections_keep_operator_resume_for_budget_and_unmarked_rows | removed | TUI O writer contract [local-retry].
 adk-discord services::discord::krx_tui_o_test_host::local_retry_tests::local_retry_real_deliver_consumes_once_and_children_never_receive_a_budget | removed | TUI O writer contract [local-retry].
 adk-discord services::discord::krx_tui_o_test_host::local_retry_tests::local_retry_unreadable_root_or_child_has_no_further_post | removed | TUI O writer contract [local-retry].
-adk-discord services::discord::krx_tui_o_test_host::notice_work::activation::a_cohort_the_released_build_froze_without_a_retired_source_still_floors_it | removed | TUI O writer contract [26].
 adk-discord services::discord::krx_tui_o_test_host::notice_work::activation::a_frozen_input_matching_only_an_older_inputs_notice_stays_debt_and_keeps_its_body | removed | TUI O writer contract [26].
 adk-discord services::discord::krx_tui_o_test_host::notice_work::activation::a_source_bound_before_the_freeze_joins_the_cohort_before_its_first_capture | removed | TUI O writer contract [26].
 adk-discord services::discord::krx_tui_o_test_host::notice_work::activation::a_source_pending_at_the_freeze_and_resolved_after_it_announces_its_input | removed | TUI O writer contract [26].
 adk-discord services::discord::krx_tui_o_test_host::notice_work::activation::a_source_the_old_build_retired_never_backfills_its_retained_inputs_as_notices | removed | TUI O writer contract [26].
-adk-discord services::discord::krx_tui_o_test_host::notice_work::activation::a_source_the_released_build_left_out_announces_new_input_after_a_resume | removed | TUI O writer contract [26].
 adk-discord services::discord::krx_tui_o_test_host::notice_work::activation::abandoned_ambiguous_frozen_ownership_takes_ordinary_legacy_judgment | removed | TUI O writer contract [26].
 adk-discord services::discord::krx_tui_o_test_host::notice_work::activation::absorbed::absorbed_remove_without_command_posts_once_across_restart | removed | TUI O writer contract [26].
 adk-discord services::discord::krx_tui_o_test_host::notice_work::activation::absorbed_human_command_posts_one_writer_notice_across_restart | removed | TUI O writer contract [26].
@@ -589,14 +602,12 @@ adk-discord services::discord::krx_tui_o_test_host::repost_turn::bo_post::bo_leg
 adk-discord services::discord::krx_tui_o_test_host::repost_turn::bo_post::bo_legacy_hosted_repost_counter_survives_writer_recreation_pg | removed | TUI O writer contract [repost-receipt].
 adk-discord services::discord::krx_tui_o_test_host::repost_turn::f6_a_dropped_writer_never_lets_its_repost_send_again_pg | removed | TUI O writer contract [32].
 adk-discord services::discord::krx_tui_o_test_host::repost_turn::f6_t07_all_writer_guards_block_auto_pg | removed | TUI O writer contract [32].
-adk-discord services::discord::krx_tui_o_test_host::repost_turn::f6_t09_open_prepared_blocks_every_sender_pg | removed | TUI O writer contract [32].
 adk-discord services::discord::krx_tui_o_test_host::repost_turn::f6_t10_recovered_admitted_piece_never_becomes_new_original_pg | removed | TUI O writer contract [32].
 adk-discord services::discord::krx_tui_o_test_host::repost_turn::f6_t11_pre_activation_backlog_never_posts_pg | removed | TUI O writer contract [32].
 adk-discord services::discord::krx_tui_o_test_host::repost_turn::local_retry::local_retry_not_found_poll_holds_ready_pg_and_following_ordinary_work_pg | removed | TUI O writer contract [local-retry].
 adk-discord services::discord::krx_tui_o_test_host::repost_turn::local_retry::local_retry_real_hook_durable_intent_returns_to_repost_owner_pg | removed | TUI O writer contract [local-retry].
 adk-discord services::discord::krx_tui_o_test_host::repost_turn::residual_home_row_does_not_change_writer_or_turn_host_pg | removed | TUI O writer contract [32].
 adk-discord services::discord::krx_tui_o_test_host::repost_turn::scoped::scoped_full_resume_blocks_actual_repost_before_sidecar_activation_pg | removed | TUI O writer contract [repost-receipt].
-adk-discord services::discord::krx_tui_o_test_host::repost_turn::tool_result::shared_tool_result_without_local_history_is_excluded_before_repost_pg | removed | TUI O writer contract [37].
 adk-discord services::discord::queue_io::input_owner::held_watch::tests::a_look_ends_only_on_a_gone_pane_or_a_moved_front | removed | renamed to a_look_rechecks_a_moved_front_and_ends_on_a_gone_pane_or_failed_probe: a moved front now rechecks instead of ending the look (#8457)
 adk-runtime services::claude_tui::readiness::tests::compact_tests::compact_completion_preserves_root_continuation_and_rejects_unowned_commands | removed | renamed to compact_completion_preserves_root_continuation_and_accepts_unowned_manual_completion: a manual /compact completion without an owned reservation now makes the session ready (#8335)
 adk-runtime services::tui_o::writer::actor::automatic_age::codex_tests::automatic_codex_age_native_dialogue_formats_and_legacy_are_timestamped | removed | TUI O writer contract [auto-retention].
@@ -633,7 +644,6 @@ adk-runtime services::tui_o::writer::actor::transition_snapshot::codex_history::
 adk-runtime services::tui_o::writer::actor::transition_snapshot::codex_history::tests::codex_observation_full_channel_tail_and_census_survive_the_fold | removed | TUI O writer contract [auto-retention].
 adk-runtime services::tui_o::writer::actor::transition_snapshot::codex_history::tests::codex_observation_herdr_and_legacy_keep_separate_context_policies | removed | TUI O writer contract [auto-retention].
 adk-runtime services::tui_o::writer::actor::transition_snapshot::codex_history::tests::codex_observation_incomplete_or_additional_live_census_is_unknown | removed | TUI O writer contract [auto-retention].
-adk-runtime services::tui_o::writer::actor::transition_snapshot::codex_history::tests::codex_observation_pending_must_resolve_the_exact_original_claim | removed | TUI O writer contract [auto-retention].
 adk-runtime services::tui_o::writer::actor::transition_snapshot::codex_history::tests::codex_observation_preserves_the_full_immutable_context | removed | TUI O writer contract [auto-retention].
 adk-runtime services::tui_o::writer::actor::transition_snapshot::codex_history::tests::codex_observation_resume_holds_the_expected_source_and_later_visits | removed | TUI O writer contract [auto-retention].
 adk-runtime services::tui_o::writer::actor::transition_snapshot::codex_history::tests::codex_observation_same_source_resume_needs_no_current_nonce_record | removed | TUI O writer contract [auto-retention].
@@ -678,7 +688,6 @@ adk-runtime services::tui_o::writer::adoption::tests::past_stall::a_past_stall_r
 adk-runtime services::tui_o::writer::adoption::tests::past_stall::a_past_stall_recheck_relaxes_only_the_running_tail | removed | TUI O writer contract [06].
 adk-runtime services::tui_o::writer::adoption::tests::past_stall::a_pending_body_claim_preserves_the_already_released_refusal | removed | TUI O writer contract [06].
 adk-runtime services::tui_o::writer::adoption::tests::past_stall::body_start_is_published_while_the_candidate_lock_is_held | removed | TUI O writer contract [06].
-adk-runtime services::tui_o::writer::adoption::tests::recap_is_undelivered_output_without_reopening_adoption_turn | removed | TUI O writer contract [40].
 adk-runtime services::tui_o::writer::agy_delivery::agy_delivery_tests::canonical_split_retains_line_breaks_and_fences_within_utf16_budget | removed | TUI O writer contract [agy-wire].
 adk-runtime services::tui_o::writer::agy_delivery::agy_delivery_tests::end_cas_and_projection_resume_across_both_write_boundaries | removed | TUI O writer contract [agy-wire].
 adk-runtime services::tui_o::writer::agy_delivery::agy_delivery_tests::lease_revision_and_concurrent_writer_cannot_reopen_the_same_turn | removed | TUI O writer contract [agy-wire].
@@ -874,17 +883,14 @@ adk-runtime services::tui_o::writer::reply_anchor::tests::source_rekey_moves_the
 adk-runtime services::tui_o::writer::reply_anchor::tests::untagged_opener_keeps_the_reply_when_its_answer_arrives_first | removed | TUI O writer contract [24].
 adk-runtime services::tui_o::writer::restart_end::repair_tests::an_unreadable_native_source_does_not_poison_healthy_ends | removed | TUI O writer contract [17].
 adk-runtime services::tui_o::writer::restart_end::repair_tests::anonymous_codex_native_close_cannot_be_closed_again_by_a_physical_end | removed | TUI O writer contract [17].
-adk-runtime services::tui_o::writer::restart_end::repair_tests::rewrite_and_append_after_hash_cannot_pair_an_old_digest_with_a_new_snapshot | removed | TUI O writer contract [17].
 adk-runtime services::tui_o::writer::restart_end::repair_tests::scope_rejection_and_a_crossed_cutoff_log_identity_once | removed | TUI O writer contract [17].
 adk-runtime services::tui_o::writer::restart_end::repair_tests::suffix_append_during_prefix_verification_preserves_the_exact_cutoff | removed | TUI O writer contract [17].
 adk-runtime services::tui_o::writer::restart_end::repair_tests::wrong_opener_id_nonce_or_cutoff_never_releases_writer_keys | removed | TUI O writer contract [17].
 adk-runtime services::tui_o::writer::restart_end::tests::exact_end_keeps_another_sources_shared_tool_key_out_of_release | removed | TUI O writer contract [17].
 adk-runtime services::tui_o::writer::restart_end::tests::retained_prefix_snapshot_closes_old_open_after_capture_advances | removed | TUI O writer contract [17].
-adk-runtime services::tui_o::writer::rotation::archive_eof::tests::archive_replacement_is_rejected_at_open_decode_and_commit_boundaries | removed | TUI O writer contract [15].
 adk-runtime services::tui_o::writer::rotation::archive_eof::tests::concatenated_and_skippable_frames_are_read_through_real_eof | removed | TUI O writer contract [15].
 adk-runtime services::tui_o::writer::rotation::archive_eof::tests::corrupt_truncated_checksum_and_large_window_frames_are_rejected | removed | TUI O writer contract [15].
 adk-runtime services::tui_o::writer::rotation::archive_eof::tests::exact_eof_and_empty_frames_prove_only_the_unchanged_cursor | removed | TUI O writer contract [15].
-adk-runtime services::tui_o::writer::rotation::archive_eof::tests::future_mtime_and_source_reappearance_are_rejected | removed | TUI O writer contract [15].
 adk-runtime services::tui_o::writer::rotation::archive_eof::tests::length_hash_and_partial_tail_never_become_eof_proofs | removed | TUI O writer contract [15].
 adk-runtime services::tui_o::writer::rotation::archive_eof::tests::provider_path_retired_and_overflow_guards_are_enforced | removed | TUI O writer contract [15].
 adk-runtime services::tui_o::writer::rotation::archive_eof::tests::symlink_archives_and_dangling_source_entries_are_not_missing_candidates | removed | TUI O writer contract [15].
@@ -928,13 +934,11 @@ adk-runtime services::tui_o::writer::source_read_tests::source_read_transition_m
 adk-runtime services::tui_o::writer::source_read_tests::source_read_unknown_hook_posts_and_follows_descriptor_compact_resume | removed | TUI O writer contract [14].
 adk-runtime services::tui_o::writer::source_read_tests::source_read_wrong_nonce_or_uuid_never_posts_newer_same_cwd_source | removed | TUI O writer contract [14].
 adk-runtime services::tui_o::writer::tests::a_blocked_record_or_a_ledger_violation_stops_the_channel_before_any_post | removed | TUI O writer contract [post-refusal].
-adk-runtime services::tui_o::writer::tests::a_created_reply_by_another_author_is_settled_from_history_rather_than_trusted | removed | TUI O writer contract [31].
 adk-runtime services::tui_o::writer::tests::a_gateway_return_ends_the_pause_in_process_health | removed | TUI O writer contract [35].
 adk-runtime services::tui_o::writer::tests::a_piece_is_prepared_under_ownership_then_posted_once | removed | TUI O writer contract [03].
 adk-runtime services::tui_o::writer::tests::a_post_whose_id_trails_the_previous_one_keeps_the_writer_running | removed | TUI O writer contract [body-receipt].
 adk-runtime services::tui_o::writer::tests::a_prepared_left_by_a_crash_is_settled_before_the_next_post | removed | TUI O writer contract [body-receipt].
 adk-runtime services::tui_o::writer::tests::a_refused_post_blocks_the_channel_even_after_reopening | removed | TUI O writer contract [post-refusal].
-adk-runtime services::tui_o::writer::tests::a_settlement_ends_at_its_deadline_however_slowly_full_pages_arrive | removed | TUI O writer contract [31].
 adk-runtime services::tui_o::writer::tests::a_stop_keeps_its_store_error_and_names_a_prepared_only_while_nothing_posted_it | removed | TUI O writer contract [body-receipt].
 adk-runtime services::tui_o::writer::tests::a_tool_call_is_left_to_the_panel_and_only_the_body_posts | removed | TUI O writer contract [tool-switch].
 adk-runtime services::tui_o::writer::tests::a_violation_recorded_while_running_stops_the_writer_before_the_next_post | removed | TUI O writer contract [body-receipt].
@@ -1057,7 +1061,6 @@ adk-runtime services::tui_o::writer::tests::actor::rotation::renumber_tests::a_c
 adk-runtime services::tui_o::writer::tests::actor::rotation::renumber_tests::a_renumbered_source_replaced_shrunk_or_rewritten_still_halts_the_restart | removed | TUI O writer contract [13].
 adk-runtime services::tui_o::writer::tests::actor::rotation::renumber_tests::a_renumbered_source_replaced_while_it_is_read_halts_on_the_next_poll | removed | TUI O writer contract [13].
 adk-runtime services::tui_o::writer::tests::actor::rotation::renumber_tests::a_retired_renumbered_source_whose_bytes_changed_still_halts | removed | TUI O writer contract [13].
-adk-runtime services::tui_o::writer::tests::actor::rotation::renumber_tests::a_store_holding_two_dev_variants_of_one_file_halts_before_reading_either | removed | TUI O writer contract [13].
 adk-runtime services::tui_o::writer::tests::actor::rotation::renumber_tests::a_writer_restarted_after_the_volume_renumbered_continues_from_its_cursor | removed | TUI O writer contract [13].
 adk-runtime services::tui_o::writer::tests::actor::rotation::renumber_tests::dev_variants_of_a_file_first_bound_in_one_batch_share_one_cursor | removed | TUI O writer contract [13].
 adk-runtime services::tui_o::writer::tests::actor::rotation::retire_tests::a_legacy_hop_is_proven_only_by_evidence_from_the_pane_the_log_names | removed | TUI O writer contract [rotation].
@@ -1151,7 +1154,6 @@ adk-runtime services::tui_o::writer::tests::actor::rotation::retire_tests::trans
 adk-runtime services::tui_o::writer::tests::actor::rotation::retire_tests::transition_actor_tests::bo::bo_codex_inspect_returns_complete_but_automatic_apply_keeps_the_backlog | removed | TUI O writer contract [20].
 adk-runtime services::tui_o::writer::tests::actor::rotation::retire_tests::transition_actor_tests::codex_observation_real_not_found_retry_is_owed_before_due_and_after_restore | removed | TUI O writer contract [20].
 adk-runtime services::tui_o::writer::tests::actor::rotation::retire_tests::transition_actor_tests::transition_apply_holds_a_source_whose_inputs_changed_after_its_probes | removed | TUI O writer contract [20].
-adk-runtime services::tui_o::writer::tests::actor::rotation::retire_tests::transition_actor_tests::transition_apply_keeps_what_it_retired_before_a_failed_write_and_resumes_the_rest | removed | TUI O writer contract [20].
 adk-runtime services::tui_o::writer::tests::actor::rotation::retire_tests::transition_actor_tests::transition_apply_retires_each_old_hop_with_its_audit_once_both_probes_held | removed | TUI O writer contract [20].
 adk-runtime services::tui_o::writer::tests::actor::rotation::retire_tests::transition_actor_tests::transition_apply_settles_all_fifty_nine_hops_of_both_fixtures | removed | TUI O writer contract [20].
 adk-runtime services::tui_o::writer::tests::actor::rotation::retire_tests::transition_actor_tests::transition_apply_that_finds_its_file_grown_after_the_write_reports_it_read_again | removed | TUI O writer contract [20].
@@ -1439,7 +1441,6 @@ agentdesk krx_tui_o_tests::apply_tests::transition_scope_keeps_every_hop_past_th
 agentdesk krx_tui_o_tests::apply_tests::transition_scope_keeps_its_digest_when_another_job_retires_its_hops | removed | TUI O writer contract [20].
 agentdesk krx_tui_o_tests::deferred_pg::normal_deferred_rejects_headless_enqueue_completed_after_fence_from_a_preexisting_reservation_pg | removed | TUI O writer contract [05].
 agentdesk krx_tui_o_tests::deferred_pg::normal_deferred_rejects_headless_enqueue_completed_after_fence_pg | removed | TUI O writer contract [05].
-agentdesk krx_tui_o_tests::deferred_pg::queued_headless_pending_and_processing_block_expired_handoff_until_worker_sent_pg | removed | TUI O writer contract [05].
 agentdesk krx_tui_o_tests::deferred_pg::sweep_before_expired_handoff_fence_observes_fresh_child_pg | removed | TUI O writer contract [05].
 agentdesk krx_tui_o_tests::deferred_pg::sweep_before_normal_deferred_fence_observes_fresh_child_pg | removed | TUI O writer contract [05].
 agentdesk krx_tui_o_tests::progress_drain_actor::a_drain_held_on_a_busy_lease_for_300_s_is_a_delivery_stall | removed | TUI O writer contract [35].

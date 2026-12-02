@@ -206,7 +206,6 @@ src/services/tui_o/ownership/execution/tests/mod.rs
 src/services/tui_o/shadow/capture/observation/observation_tests.rs
 src/services/tui_o/store/codex_end_tests.rs
 src/services/tui_o/turn_mode.rs
-src/services/tui_o/writer/deferred_pg_tests.rs
 src/services/tui_o/writer/host_first_init_tests.rs
 src/services/tui_prompt_dedupe/binding_context.rs
 src/services/tui_prompt_dedupe/binding_events/lane_tests.rs

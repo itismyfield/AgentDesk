@@ -236,3 +236,70 @@ async fn renewed_owned_epoch_between_fence_and_admit_refuses_both_commit_paths()
         finish(tasks).await;
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn frontier_decrease_restarts_the_hard_clock_despite_epoch_churn() {
+    if !isolated(concat!(
+        module_path!(),
+        "::frontier_decrease_restarts_the_hard_clock_despite_epoch_churn"
+    )) {
+        return;
+    }
+    let first = row("m0", "previously delivered");
+    let body = [first.clone(), row("m1", "undelivered"), closed()].concat();
+    let stalled = Stalled::new(
+        &body,
+        body.len() as u64,
+        Some(first.len() as u64),
+        Custody::Row,
+    );
+    let clock = Clock::new();
+    let tasks = stalled.start();
+    clock.started().await;
+    assert_eq!(
+        *stalled.legacy.frontier.lock().unwrap(),
+        Some(first.len() as u64)
+    );
+    clock.to(30 * MINUTE).await;
+    *stalled.legacy.frontier.lock().unwrap() = Some(0);
+    // The following tick observes the decrease; both clocks restart at that tick.
+    clock.to(30 * MINUTE + TICK).await;
+    stalled.assert_waiting("frontier decrease is delivery progress");
+    for minute in [40, 50, 60, 70] {
+        clock.to(minute * MINUTE).await;
+        stalled.legacy.reconnects.fetch_add(1, Ordering::SeqCst);
+        clock.to(minute * MINUTE + TICK).await;
+        stalled.assert_waiting("epoch churn prevents soft expiry only");
+    }
+    clock.to(HARD - Duration::from_nanos(1)).await;
+    stalled.assert_waiting("the original hard deadline is one nanosecond short");
+    clock.to(HARD).await;
+    stalled.assert_waiting("frontier decrease restarted the original hard deadline");
+    clock.to(HARD + Duration::from_nanos(1)).await;
+    stalled.assert_waiting("the original hard deadline remains superseded");
+    for minute in [80, 90, 100] {
+        clock.to(minute * MINUTE + TICK).await;
+        stalled.legacy.reconnects.fetch_add(1, Ordering::SeqCst);
+        clock.to(minute * MINUTE + 2 * TICK).await;
+        stalled.assert_waiting("epoch churn cannot restart the hard clock");
+    }
+    let restarted_hard = 110 * MINUTE + TICK;
+    clock.to(restarted_hard - Duration::from_nanos(1)).await;
+    stalled.assert_waiting("the restarted hard deadline is one nanosecond short");
+    clock.to(restarted_hard).await;
+    assert_eq!(
+        adoption(CHANNEL),
+        Adoption::Committed,
+        "the exact hard deadline follows the observed frontier decrease"
+    );
+    assert_eq!(*stalled.legacy.frontier.lock().unwrap(), Some(0));
+    assert_eq!(stalled.legacy.reconnects.load(Ordering::SeqCst), 7);
+    assert_eq!(candidate().sends(), (0, 0));
+    assert_eq!(fence_calls(&stalled.io), 1);
+    clock.to(restarted_hard + Duration::from_nanos(1)).await;
+    assert_eq!(adoption(CHANNEL), Adoption::Committed);
+    assert_eq!(fence_calls(&stalled.io), 1, "the handoff commits once");
+    drop(clock);
+    stalled.assert_adopted_at_end(Some(0)).await;
+    finish(tasks).await;
+}

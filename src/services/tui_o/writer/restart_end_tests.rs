@@ -373,6 +373,8 @@ async fn a_warm_actor_keeps_readiness_while_restart_storage_blocks_capture() {
         channel, false,
     );
     let harness = Harness::build(channel);
+    let native = harness.runtime.path().join("native.jsonl");
+    let before_append = std::fs::metadata(&native).unwrap().len();
     let publish = harness.port.after_post.lock().unwrap().take().unwrap();
     let runtime = harness.runtime.path().to_owned();
     *harness.port.after_post.lock().unwrap() = Some(Box::new(move || {
@@ -417,7 +419,18 @@ async fn a_warm_actor_keeps_readiness_while_restart_storage_blocks_capture() {
     assert_eq!(
         posted,
         [OLD_BODY],
-        "unverified new native records stay uncaptured"
+        "unverified new native records stay unpublished"
     );
-    assert_eq!(harness.channel().ledger().next_serial(), 1);
+    assert!(std::fs::metadata(native).unwrap().len() > before_append);
+    let restored = harness.channel();
+    let captured: Vec<_> = restored
+        .cursors()
+        .map(|cursor| cursor.captured_through)
+        .collect();
+    assert_eq!(
+        captured,
+        [before_append],
+        "unverified new native records stay out of the spool"
+    );
+    assert_eq!(restored.ledger().next_serial(), 1);
 }
