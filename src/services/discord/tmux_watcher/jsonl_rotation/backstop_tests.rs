@@ -360,7 +360,7 @@ fn crossing_both_rungs_at_once_reports_only_the_error() {
 /// ample disk nothing fires; only a volume under 10% free is worth an alarm.
 #[test]
 fn not_owned_refusals_alarm_only_on_low_disk() {
-    use crate::services::disk_monitor::DiskSpaceSnapshot;
+    use adk_runtime::services::disk_monitor::DiskSpaceSnapshot;
     let path = std::env::temp_dir().join("adk-8472-not-owned-transcript.jsonl");
     let path = path.to_str().expect("utf-8 temp path");
     std::fs::File::create(path)

@@ -255,8 +255,8 @@ const NOT_OWNED_LOW_DISK_FREE_PERCENT: u64 = 10;
 /// is the volume running out: alarm once when free space drops under 10% (#8472).
 fn advance_not_owned_refusal(
     ladder: &mut RotationRefusalLadder,
-    disk: Option<crate::services::disk_monitor::DiskSpaceSnapshot>,
-) -> Option<crate::services::disk_monitor::DiskSpaceSnapshot> {
+    disk: Option<adk_runtime::services::disk_monitor::DiskSpaceSnapshot>,
+) -> Option<adk_runtime::services::disk_monitor::DiskSpaceSnapshot> {
     let low = disk.filter(|d| {
         d.free_bytes.saturating_mul(100)
             < d.total_bytes
@@ -274,7 +274,7 @@ fn advance_not_owned_refusal(
 /// opened fd).
 pub(super) fn record_rotation_refusal(output_path: &str, term: RotationBusyTerm) {
     if term == RotationBusyTerm::NotOwned {
-        let disk = crate::services::disk_monitor::probe(std::path::Path::new(output_path));
+        let disk = adk_runtime::services::disk_monitor::probe(std::path::Path::new(output_path));
         let low = ROTATION_REFUSAL_LADDERS
             .lock()
             .ok()
