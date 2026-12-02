@@ -132,7 +132,7 @@ pub enum LedgerEntry {
     },
 }
 
-/// The exact POST response, bound to the Prepared piece in the same durable Posted line.
+/// A matching POST response, bound to the Prepared piece in the same durable Posted line.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PostConfirmation {
     version: u8,
