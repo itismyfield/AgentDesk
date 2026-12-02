@@ -747,7 +747,7 @@ mod tests {
     use crate::services::discord::outbound::policy::DiscordOutboundPolicy;
     use crate::services::provider::CancelToken;
     use serenity::model::id::MessageId;
-    use std::sync::atomic::Ordering;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
 
     #[derive(Clone, Default)]
@@ -757,10 +757,15 @@ mod tests {
         referenced_nonce_posts: Arc<Mutex<Vec<(String, String, String, String, String, bool)>>>,
         length_failures_remaining: Arc<Mutex<usize>>,
         send_failures_remaining: Arc<Mutex<usize>>,
+        post_delay_ms: Arc<AtomicU64>,
         cancel_after_post_count: Arc<Mutex<Option<(usize, Arc<CancelToken>)>>>,
     }
 
     impl MockClient {
+        fn set_post_delay_ms(&self, delay_ms: u64) {
+            self.post_delay_ms.store(delay_ms, Ordering::SeqCst);
+        }
+
         fn fail_next_with_length(&self) {
             *self.length_failures_remaining.lock().unwrap() += 1;
         }
@@ -801,6 +806,10 @@ mod tests {
                 && post_count >= *threshold
             {
                 token.cancelled.store(true, Ordering::Relaxed);
+            }
+            let post_delay_ms = self.post_delay_ms.load(Ordering::SeqCst);
+            if post_delay_ms > 0 {
+                tokio::time::sleep(Duration::from_millis(post_delay_ms)).await;
             }
             let mut failures = self.length_failures_remaining.lock().unwrap();
             if *failures > 0 {
