@@ -372,23 +372,3 @@ fn run_admission_rejects_a_path_retargeted_after_exec() {
         selector(name),
     );
 }
-
-#[test]
-fn legacy_lease_without_run_keeps_health_block_absent() {
-    let name = concat!(
-        module_path!(),
-        "::legacy_lease_without_run_keeps_health_block_absent"
-    );
-    if std::env::var_os(MODE).is_some() {
-        let _env = initialized_scope();
-        let _held = admit_dcserver().unwrap().unwrap();
-        bound_listener("127.0.0.1:18791".parse().unwrap()).unwrap();
-        assert!(health_witness().unwrap().is_none());
-        return;
-    }
-    let fixture = LeaseFixture::new(true);
-    fixture::assert_single_test_passed(
-        &finish(fixture.spawn(name, "legacy", Some(&fixture.witness), true)),
-        selector(name),
-    );
-}

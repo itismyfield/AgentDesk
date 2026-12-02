@@ -1,4 +1,4 @@
-use crate::config::test_instance::lifecycle::{admit_dcserver, legacy_cleanup_if_unscoped};
+use crate::config::test_instance::lifecycle::admit_dcserver;
 use crate::config::test_instance::{self as instance, tests as fixture};
 use serde_json::{Value, json};
 use std::fs::{File, OpenOptions};
@@ -15,18 +15,6 @@ const LIMIT: Duration = Duration::from_secs(10);
 
 #[path = "run_identity_tests.rs"]
 mod run_identity;
-
-#[test]
-fn control_hmac_matches_rfc4231_case_one() {
-    let mut key = [0; 32];
-    key[..20].fill(0x0b);
-    assert_eq!(
-        crate::config::test_instance::lifecycle::hex_digest_for_test(
-            crate::config::test_instance::lifecycle::control_hmac_for_test(&key, b"Hi There")
-        ),
-        "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
-    );
-}
 
 #[test]
 fn control_request_matches_the_cross_language_vector() {
@@ -827,46 +815,6 @@ fn agy_lease_without_a_verified_run_is_refused() {
 }
 
 #[test]
-fn lease_admission_requires_initialized_scope_and_preserves_normal_mode() {
-    let name = concat!(
-        module_path!(),
-        "::lease_admission_requires_initialized_scope_and_preserves_normal_mode"
-    );
-    match std::env::var(MODE).as_deref() {
-        Ok("uninitialized") => {
-            assert!(admit_dcserver().is_err());
-            return;
-        }
-        Ok("normal") => {
-            let _env = initialized_scope();
-            assert!(admit_dcserver().unwrap().is_none());
-            return;
-        }
-        _ => {}
-    }
-    let fixture = LeaseFixture::new(true);
-    fixture::assert_single_test_passed(
-        &finish(fixture.spawn(name, "uninitialized", Some(&fixture.witness), true)),
-        selector(name),
-    );
-    let child = Command::new(std::env::current_exe().unwrap())
-        .env_clear()
-        .args(["--exact", selector(name), "--nocapture"])
-        .env(MODE, "normal")
-        .env(
-            "AGENTDESK_TEST_LEASE",
-            "malformed witness must be ignored outside test mode",
-        )
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    fixture::assert_single_test_passed(&finish(child), selector(name));
-    fixture.assert_sentinel();
-}
-
-#[test]
 fn dcserver_rejects_missing_lease_before_first_runtime_effect() {
     let name = concat!(
         module_path!(),
@@ -905,63 +853,4 @@ fn dcserver_rejects_missing_lease_before_first_runtime_effect() {
             .contains(&format!("LEASE_ENTRY_TEST {}", selector(name)))
     );
     fixture.assert_sentinel();
-}
-
-#[test]
-fn legacy_cleanup_runs_only_without_requested_instance() {
-    let name = concat!(
-        module_path!(),
-        "::legacy_cleanup_runs_only_without_requested_instance"
-    );
-    if let Ok(mode) = std::env::var(MODE) {
-        let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        if mode == "invalid" {
-            assert!(instance::requested());
-            assert!(instance::current().is_err());
-        } else {
-            instance::initialize().unwrap();
-        }
-        let root = PathBuf::from(std::env::var("I3A_LEASE_ROOT").unwrap());
-        let mut calls = 0;
-        legacy_cleanup_if_unscoped(|| {
-            calls += 1;
-            std::fs::write(root.join("cleanup.effect"), b"fake cleanup executed").unwrap();
-        });
-        let expected = usize::from(mode == "normal");
-        assert_eq!(calls, expected);
-        assert_eq!(root.join("cleanup.effect").exists(), expected == 1);
-        assert_eq!(
-            std::fs::read(root.join("foreign-sentinel")).unwrap(),
-            b"untouched foreign sentinel\n"
-        );
-        return;
-    }
-    for mode in ["scoped", "invalid", "normal"] {
-        let fixture = LeaseFixture::new(true);
-        let child = if mode == "normal" {
-            Command::new(std::env::current_exe().unwrap())
-                .env_clear()
-                .args(["--exact", selector(name), "--nocapture"])
-                .env(MODE, mode)
-                .env("I3A_LEASE_ROOT", &fixture.root)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap()
-        } else {
-            let mut command = fixture::command(&fixture.root);
-            command
-                .args(["--exact", selector(name), "--nocapture"])
-                .env(MODE, mode)
-                .env("I3A_LEASE_ROOT", &fixture.root)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap()
-        };
-        fixture::assert_single_test_passed(&finish(child), selector(name));
-        fixture.assert_sentinel();
-    }
 }

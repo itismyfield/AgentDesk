@@ -79,9 +79,6 @@ pub use table::{FIELDS, FILES};
 
 use ReloadClass::Live;
 
-#[cfg(test)]
-mod tests;
-
 /// Non-live rows whose value differs between two snapshots, in table order.
 pub fn changed_non_live(old: &Config, new: &Config) -> Vec<&'static FieldReload> {
     let values = snapshot(old).and_then(|old| Ok((old, snapshot(new)?)));

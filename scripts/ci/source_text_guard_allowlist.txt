@@ -1,6 +1,5 @@
 # Source-text guards kept on purpose: test-policy rule 2 exception. Rows only leave.
 # <crate> <module path>::<test> | <tool: lexer|direct|include_str|scanner> | <why no behavior test gives the same guarantee>
-adk-runtime config::config_path::tests::config_file_paths_are_built_only_by_the_resolver | lexer | "no production code builds a config path except the resolver" is a closed-world absence over every file; a behavior test drives only the resolver, and a string join like .join("agentdesk.yaml") cannot be hidden by visibility
 agentdesk server::database_fixture_invariant_tests::tests::cluster_fixtures_never_hardcode_a_database_server_address | lexer | proving a fixture never connects to a server the lane did not configure needs no server listening, which a lane cannot schedule
 agentdesk server::database_fixture_invariant_tests::tests::fixture_sources_never_hardcode_a_database_server_address | lexer | the same no-connection proof for about 30 module-private fixtures needs an absent server and each private constructor called directly
 agentdesk server::database_fixture_invariant_tests::tests::fixture_constructor_sources_are_registered | direct | keeps the fixture lists the other checks read complete; an unlisted private constructor has no behavior to observe until it connects to the wrong server

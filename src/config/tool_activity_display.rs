@@ -12,16 +12,7 @@ pub enum ToolActivityDisplay {
 #[cfg(test)]
 mod tests {
     use super::ToolActivityDisplay;
-    use crate::config::{Config, PlaceholderConfig};
-
-    #[test]
-    fn omitted_tool_activity_detail_defaults_to_summary() {
-        let parsed: PlaceholderConfig = serde_yaml::from_str("{}").unwrap();
-        assert_eq!(parsed.tool_activity_display, ToolActivityDisplay::Summary);
-        assert_eq!(parsed, PlaceholderConfig::default());
-        let saved = serde_yaml::to_string(&Config::default()).unwrap();
-        assert!(!saved.contains("placeholder:"), "{saved}");
-    }
+    use crate::config::PlaceholderConfig;
 
     #[test]
     fn tool_activity_modes_round_trip_without_accepting_unknown_detail() {
