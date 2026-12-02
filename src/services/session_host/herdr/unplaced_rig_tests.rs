@@ -690,7 +690,10 @@ async fn clear_drains_or_invalidates_display_effect_pg() {
     let rig = Rig::new().await;
     let (release, held) = mpsc::channel();
     rig.state().hold_rename = Some(held);
+    let launching = clear_epoch::Launching::enter_for_test(&rig.owner).unwrap();
     let (nonce, location) = rig.launched().await;
+    // The turn's first input is done, so only the display's own permit can hold the clear.
+    launching.scope_for_test().finish_start_for_test();
     while rig.state().hold_rename.is_some() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
