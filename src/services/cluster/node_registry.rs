@@ -317,7 +317,7 @@ fn spawn_heartbeat_loop(
     leader_active: Arc<AtomicBool>,
     mut leader_lease: Option<AdvisoryLockLease>,
     leader_eligible: bool,
-) {
+) -> tokio::task::JoinHandle<()> {
     let interval_secs = heartbeat_interval_secs.max(1);
     let stale_threshold_secs = lease_ttl_secs.max(interval_secs * 3);
     let leader_eligible =
@@ -437,7 +437,15 @@ fn spawn_heartbeat_loop(
                 }
             }
         }
-    });
+    })
+}
+
+async fn run_db_probe(
+    _options: sqlx::postgres::PgConnectOptions,
+    _instance_id: String,
+    _every: Duration,
+) {
+    std::future::pending::<()>().await
 }
 
 fn spawn_stale_claim_owner_reassignment_loop(
@@ -1154,6 +1162,135 @@ mod tests {
             .unwrap();
         register().await.unwrap();
         assert_eq!(boot_row(&pool).await.1, boot.started_at_ms);
+        pool.close().await;
+        fixture.drop().await;
+    }
+    fn cluster_events(event_type: &str, instance_id: &str) -> Vec<serde_json::Value> {
+        crate::services::observability::events::recent(usize::MAX)
+            .into_iter()
+            .filter(|event| {
+                event.event_type == event_type && event.payload["instance_id"] == instance_id
+            })
+            .map(|event| event.payload)
+            .collect()
+    }
+
+    async fn terminate(pool: &sqlx::PgPool, pid: i32) {
+        sqlx::query("SELECT pg_terminate_backend($1)")
+            .bind(pid)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn db_probe_reports_disconnect_and_recovery_pg() {
+        let _events = crate::services::observability::test_runtime_lock();
+        let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = fixture.connect_and_migrate().await;
+        let id = format!("probe-{}", uuid::Uuid::new_v4().simple());
+        let probe = tokio::spawn(super::run_db_probe(
+            (*pool.connect_options()).clone(),
+            id.clone(),
+            Duration::from_millis(100),
+        ));
+        let probe_pid = || async {
+            sqlx::query_scalar::<_, i32>("SELECT pid FROM pg_stat_activity WHERE application_name='agentdesk-db-probe' AND datname=current_database()")
+                .fetch_optional(&pool)
+                .await
+                .unwrap()
+        };
+        let pid = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(pid) = probe_pid().await {
+                    break pid;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the probe opens its own session");
+        terminate(&pool, pid).await;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while cluster_events("db_recovered", &id).is_empty() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("a cut probe session is reported down, then up again");
+        let lost = cluster_events("db_disconnected", &id);
+        let back = cluster_events("db_recovered", &id);
+        assert_eq!((lost.len(), back.len()), (1, 1));
+        assert!(back[0]["down_ms"].is_u64(), "{back:?}");
+        assert_ne!(probe_pid().await, Some(pid), "the probe reconnects");
+        probe.abort();
+        pool.close().await;
+        fixture.drop().await;
+    }
+
+    #[tokio::test]
+    async fn leader_lease_loss_records_one_self_fence_pg() {
+        let _events = crate::services::observability::test_runtime_lock();
+        let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = fixture.connect_and_migrate().await;
+        let id = format!("leader-{}", uuid::Uuid::new_v4().simple());
+        let lease = crate::db::postgres::AdvisoryLockLease::try_acquire(
+            &pool,
+            super::CLUSTER_LEADER_ADVISORY_LOCK_ID,
+            "cluster-leader",
+        )
+        .await
+        .unwrap()
+        .expect("fresh database grants the leader lock");
+        let pid = lease.session().pid;
+        let leader_active = Arc::new(AtomicBool::new(true));
+        let heartbeat = super::spawn_heartbeat_loop(
+            pool.clone(),
+            id.clone(),
+            "host".into(),
+            1,
+            ClusterRole::Hub,
+            json!([]),
+            json!({}),
+            1,
+            30,
+            leader_active.clone(),
+            Some(lease),
+            true,
+        );
+        terminate(&pool, pid).await;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while cluster_events("self_fence", &id).is_empty() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("losing the leader session is recorded");
+        // Two more heartbeats: the re-acquired lease survives its next keepalive without a second record.
+        let beat = || async {
+            sqlx::query_scalar::<_, chrono::DateTime<chrono::Utc>>(
+                "SELECT last_heartbeat_at FROM worker_nodes WHERE instance_id=$1",
+            )
+            .bind(&id)
+            .fetch_optional(&pool)
+            .await
+            .unwrap()
+        };
+        for _ in 0..2 {
+            let seen = beat().await;
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while beat().await == seen {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .expect("heartbeat keeps ticking");
+        }
+        let fences = cluster_events("self_fence", &id);
+        assert_eq!(fences.len(), 1, "{fences:?}");
+        assert_eq!(fences[0]["component"], "cluster_leader");
+        assert!(leader_active.load(Ordering::Acquire), "failover re-acquires the free lock");
+        heartbeat.abort();
         pool.close().await;
         fixture.drop().await;
     }

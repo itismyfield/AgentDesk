@@ -45,7 +45,7 @@ pub use emit::{
     emit_intake_placeholder_post_failed, emit_recovery_fired, emit_relay_delete,
     emit_relay_delete_result, emit_relay_delivery, emit_turn_cancelled,
     emit_turn_finished_with_dispatch_kind, emit_turn_started, emit_watcher_replaced,
-    record_invariant_check, record_invariant_check_with_severity,
+    record_cluster_event, record_invariant_check, record_invariant_check_with_severity,
 };
 // #3561 — operator relay-loss signal monitor. Driven by the hourly
 // `RelaySignalAlerterJob` maintenance job (see `server::maintenance`). #5993:

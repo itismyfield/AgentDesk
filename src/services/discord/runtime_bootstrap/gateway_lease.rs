@@ -549,7 +549,7 @@ pub(super) async fn run_bot_acquire_gateway_lease(
             };
             match acquired {
                 Ok(Some(lease)) => {
-                    diagnostics.adopted();
+                    diagnostics.adopted(Some(lease.lease.session()));
                     tenure_gate::begin(
                         shared,
                         preference
@@ -886,7 +886,10 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                     );
                     tenure_gate::restart(&shared_for_lease);
                     gate.reacquired();
-                    shared_for_lease.restart.gateway_lease_diagnostics.adopted();
+                    shared_for_lease
+                        .restart
+                        .gateway_lease_diagnostics
+                        .adopted(Some(new_lease.session()));
                     current_lease = Some(new_lease);
                 }
                 Err(error) => {

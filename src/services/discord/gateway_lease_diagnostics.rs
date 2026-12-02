@@ -138,11 +138,13 @@ impl Diagnostics {
         }
     }
 
-    pub fn adopted(&self) {
+    pub fn adopted(&self, _session: Option<&crate::db::postgres::LeaseSession>) {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         state.failure_result = None;
         state.pending = false;
     }
+
+    pub fn lease_lost(&self) {}
 
     fn reserve(&self, now: Instant, result: LeaseResult) -> Option<(u64, String, bool)> {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
