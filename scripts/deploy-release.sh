@@ -4730,6 +4730,7 @@ _post_deploy_smoke_run_turn_scenario() {
     local relay_log="$POST_DEPLOY_SMOKE_TMP_DIR/relay-${scenario}.log"
     local excerpt="$POST_DEPLOY_SMOKE_TMP_DIR/dcserver-${scenario}.log"
     local idle start_stat start_size="" head_bytes=0 start_head="" log_replaced=""
+    local start_inode="" held_log="" held_inode current_stat current_inode
     local verdict rc=0 judge_rc=0 streak
     local run_id="${POST_DEPLOY_SMOKE_STAMP}-${scenario}-${cell}"
     # Consecutive deploys that skipped this cell as not proven idle; PASS/FAIL resets it.
@@ -4766,7 +4767,24 @@ _post_deploy_smoke_run_turn_scenario() {
     _post_deploy_smoke_note \
         "relay ${scenario} cell=${cell} channel=${channel_id} deadline=${deadline_s}s output=${output}" \
         || return 1
+    # Hold the start log open (fd 7) so a rotation mid-run still leaves its run bytes
+    # readable; only the very file the watermark measured counts.
+    read -r start_inode _ <<< "$start_stat" || true
+    if [ -n "$start_head" ] && { exec 7<"$POST_DEPLOY_SMOKE_LOG_PATH"; } 2>/dev/null; then
+        # /dev/fd/7 identity: Linux follows the proc link, macOS stats the fd itself.
+        if [ "$(uname -s)" = "Darwin" ]; then
+            held_inode=$(stat -L -f '%i' /dev/fd/7 2>/dev/null) || held_inode=""
+        else
+            held_inode=$(stat -L -c '%i' /dev/fd/7 2>/dev/null) || held_inode=""
+        fi
+        if [ -n "$start_inode" ] && [ "$held_inode" = "$start_inode" ]; then
+            held_log=1
+        else
+            exec 7<&-
+        fi
+    fi
     (
+        exec 7<&-
         cd "$REPO" || exit 1
         python3 scripts/e2e/run_tui_relay.py \
             --base-url "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}" \
@@ -4779,15 +4797,31 @@ _post_deploy_smoke_run_turn_scenario() {
     ) > "$relay_log" 2>&1 || rc=$?
     tail -n 20 "$relay_log" >> "$POST_DEPLOY_SMOKE_EVIDENCE" 2>/dev/null || true
     # Judge only bytes appended since the run started. Rotation can reuse the inode
-    # (ext4 does), so the start head fingerprint decides. A mismatch leaves no excerpt: the
-    # judge reports its log counters unobserved, not FAIL. No start watermark stays a FAIL.
+    # (ext4 does), so the start head fingerprint decides. No start watermark is a FAIL.
+    # A mismatch means the log was replaced mid-run: the excerpt is the run bytes the held
+    # start file gained before it was rotated away plus the whole replacement (written after
+    # the run started). Failure counters there stay a FAIL; clean ones are only partial
+    # evidence, which the judge reports unobserved.
     if [ -z "$start_head" ]; then
         excerpt=""
     elif [ "$(_post_deploy_smoke_log_head_fingerprint "$POST_DEPLOY_SMOKE_LOG_PATH" "$head_bytes" 2>/dev/null)" != "$start_head" ]; then
-        excerpt=""
         log_replaced=1
+        : > "$excerpt" || excerpt=""
+        current_stat=$(_post_deploy_smoke_log_identity_and_size "$POST_DEPLOY_SMOKE_LOG_PATH" 2>/dev/null) || current_stat=""
+        read -r current_inode _ <<< "$current_stat" || current_inode=""
+        # The held fd keeps the start inode alive, so a different current inode is a new
+        # file; the same one was rewritten in place and is read once, below.
+        if [ -n "$excerpt" ] && [ -n "$held_log" ] && [ "$current_inode" != "$start_inode" ]; then
+            tail -c "+$((start_size + 1))" <&7 >> "$excerpt" 2>/dev/null || true
+        fi
+        if [ -n "$excerpt" ] && [ -n "$current_stat" ]; then
+            cat "$POST_DEPLOY_SMOKE_LOG_PATH" >> "$excerpt" 2>/dev/null || true
+        fi
     elif ! tail -c "+$((start_size + 1))" "$POST_DEPLOY_SMOKE_LOG_PATH" > "$excerpt"; then
         excerpt=""
+    fi
+    if [ -n "$held_log" ]; then
+        exec 7<&-
     fi
     local config_path
     config_path="$(_release_config_path)" || return 1
