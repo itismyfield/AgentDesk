@@ -302,6 +302,20 @@ class Driver(Fixture):
                 report, prompts, _ = self.drive(detail_fields=degraded_detail(reason))
                 self.assertEqual((report["status"], prompts, report["real_provider_contacted"]), ("UNEVALUABLE", [], False))
 
+    def test_release_herdr_policy_allows_other_channel_tui_o_writer_alarms(self):
+        report, prompts, _ = self.drive(detail_fields=degraded_detail(
+            "tui_o:content_transform:30", "tui_o:waiting_too_long:31"))
+        self.assertEqual((report["status"], len(prompts), report["native_turns"]), ("PASS", 3, 3))
+
+    def test_release_herdr_policy_refuses_target_tui_o_writer_alarms(self):
+        for reason in ("tui_o:content_transform:20", "tui_o:waiting_too_long:20", "tui_o:spool_full:unattributed"):
+            with self.subTest(reason=reason):
+                report, prompts, _ = self.drive(detail_fields=degraded_detail(reason, "tui_o:waiting_too_long:31"))
+                self.assertEqual((report["status"], prompts, report["real_provider_contacted"]), ("UNEVALUABLE", [], False))
+                self.assertIn({"code": "tui_o", "scope": "target" if reason.endswith(":20") else "unknown"},
+                              report["preflight_failure"]["reasons"])
+                self.assertIn({"code": "tui_o", "scope": "foreign"}, report["preflight_failure"]["reasons"])
+
     def test_release_herdr_policy_revalidates_after_initial_foreign_reason(self):
         def target_appears(detail):
             detail["degraded_reasons"] = [TARGET_RETENTION]

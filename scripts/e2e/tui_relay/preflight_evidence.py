@@ -6,7 +6,7 @@ from . import health_readiness
 STAGES = ("health_read", "detail_readiness", "herdr_readiness", "herdr_status",
           "writer_not_ready", "busy", "reset_state", "preflight")
 STATUSES = ("healthy", "degraded", "unhealthy")
-CODES = ("turn_presence_unknown", "tui_o:reader_retention_stalled", "relay_verdict_unknown", "herdr", "unclassified")
+CODES = ("turn_presence_unknown", "tui_o:reader_retention_stalled", "tui_o", "relay_verdict_unknown", "herdr", "unclassified")
 SCOPES = ("target", "foreign", "unknown")
 
 

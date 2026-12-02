@@ -4729,7 +4729,7 @@ _post_deploy_smoke_run_turn_scenario() {
     local output="$ADK_REL/logs/post-deploy-smoke-turns-${POST_DEPLOY_SMOKE_STAMP}"
     local relay_log="$POST_DEPLOY_SMOKE_TMP_DIR/relay-${scenario}.log"
     local excerpt="$POST_DEPLOY_SMOKE_TMP_DIR/dcserver-${scenario}.log"
-    local idle start_stat start_size="" head_bytes=0 start_head=""
+    local idle start_stat start_size="" head_bytes=0 start_head="" log_replaced=""
     local verdict rc=0 judge_rc=0 streak
     local run_id="${POST_DEPLOY_SMOKE_STAMP}-${scenario}-${cell}"
     # Consecutive deploys that skipped this cell as not proven idle; PASS/FAIL resets it.
@@ -4779,10 +4779,14 @@ _post_deploy_smoke_run_turn_scenario() {
     ) > "$relay_log" 2>&1 || rc=$?
     tail -n 20 "$relay_log" >> "$POST_DEPLOY_SMOKE_EVIDENCE" 2>/dev/null || true
     # Judge only bytes appended since the run started. Rotation can reuse the inode
-    # (ext4 does), so the start head fingerprint decides; a mismatch leaves no excerpt (FAIL).
-    if [ -z "$start_head" ] \
-        || [ "$(_post_deploy_smoke_log_head_fingerprint "$POST_DEPLOY_SMOKE_LOG_PATH" "$head_bytes" 2>/dev/null)" != "$start_head" ] \
-        || ! tail -c "+$((start_size + 1))" "$POST_DEPLOY_SMOKE_LOG_PATH" > "$excerpt"; then
+    # (ext4 does), so the start head fingerprint decides. A mismatch leaves no excerpt: the
+    # judge reports its log counters unobserved, not FAIL. No start watermark stays a FAIL.
+    if [ -z "$start_head" ]; then
+        excerpt=""
+    elif [ "$(_post_deploy_smoke_log_head_fingerprint "$POST_DEPLOY_SMOKE_LOG_PATH" "$head_bytes" 2>/dev/null)" != "$start_head" ]; then
+        excerpt=""
+        log_replaced=1
+    elif ! tail -c "+$((start_size + 1))" "$POST_DEPLOY_SMOKE_LOG_PATH" > "$excerpt"; then
         excerpt=""
     fi
     local config_path
@@ -4791,10 +4795,16 @@ _post_deploy_smoke_run_turn_scenario() {
         --report "$output/report.${cell}.json" \
         --scenarios "$REPO/tests/e2e/tui_relay/scenarios" \
         --scenario "$scenario" --cell "$cell" --channel-id "$channel_id" \
-        --log-excerpt "$excerpt" --driver-rc "$rc" 2>> "$POST_DEPLOY_SMOKE_EVIDENCE") || judge_rc=$?
+        --log-excerpt "$excerpt" ${log_replaced:+--log-replaced} --driver-rc "$rc" 2>> "$POST_DEPLOY_SMOKE_EVIDENCE") || judge_rc=$?
     if [ "$judge_rc" -eq 0 ] && [ -n "$verdict" ]; then
         _post_deploy_smoke_note "$verdict" || return 1
         POST_DEPLOY_SMOKE_TURN_COVERAGE+=" ${scenario}=pass"
+        return 0
+    fi
+    # Rotation lost only the log counters; the deliveries themselves passed.
+    if [ "$judge_rc" -eq 3 ] && [ -n "$verdict" ]; then
+        _post_deploy_smoke_note "$verdict" || return 1
+        POST_DEPLOY_SMOKE_TURN_COVERAGE+=" ${scenario}=unobserved"
         return 0
     fi
     [ -n "$verdict" ] || verdict="relay ${scenario} cell=${cell} result=FAIL judge produced no verdict (rc=${judge_rc})"

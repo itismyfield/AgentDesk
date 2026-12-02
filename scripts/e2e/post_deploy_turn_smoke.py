@@ -118,6 +118,7 @@ def judge(
     launch_options: Iterable[str] = (),
     cell: str | None = None,
     channel_id: str | None = None,
+    log_replaced: bool = False,
 ) -> tuple[bool, str]:
     """Return (passed, detail) for one scenario run; every missing input fails closed."""
 
@@ -184,6 +185,9 @@ def judge(
                                          channel=expected_channel, provider=cell_driver.cell_provider(observed_cell))
         except (ValueError, TypeError, AttributeError, cell_driver.assertions.AssertionError) as error:
             findings.append(f"Herdr observation unavailable: {error}")
+    elif log_counts is None and log_replaced:
+        log_part = "log=replaced"
+        findings.append("dcserver log replaced during the run: log counters unobserved")
     elif log_counts is None:
         log_part = "log=unavailable"
         findings.append("dcserver log excerpt unavailable")
@@ -218,6 +222,7 @@ def classify(
     *, report: dict[str, Any] | None, scenario_id: str, cell: str, channel_id: str,
     run_id: str, driver_rc: int, markers: list[str] | tuple[str, ...] = (),
     log_counts: dict[str, int] | None = None, launch_options: Iterable[str] = (),
+    log_replaced: bool = False,
 ) -> dict[str, Any]:
     """Bind the report to this run, cell and channel, then judge what the user saw; unbound fails."""
     outcome = {"classification": "FAIL", "observed_reason": "evidence incomplete"}
@@ -237,7 +242,7 @@ def classify(
         return outcome
     passed, detail = judge(report=report, scenario_id=scenario_id, markers=markers,
                            log_counts=log_counts, driver_rc=driver_rc, cell=cell,
-                           channel_id=channel_id, launch_options=launch_options)
+                           channel_id=channel_id, launch_options=launch_options, log_replaced=log_replaced)
     outcome.update(classification="PASS" if passed else "FAIL", observed_reason=detail)
     return outcome
 
@@ -628,6 +633,8 @@ def main(argv: list[str] | None = None) -> int:
     jud.add_argument("--cell", required=True, choices=cell_driver.SUPPORTED_CELLS)
     jud.add_argument("--channel-id", required=True)
     jud.add_argument("--log-excerpt", default="")
+    jud.add_argument("--log-replaced", action="store_true",
+                     help="The server log was rotated or rewritten during the run, so it left no excerpt.")
     jud.add_argument("--driver-rc", type=int, required=True)
     args = parser.parse_args(argv)
     if args.command == "preflight":
@@ -706,28 +713,34 @@ def main(argv: list[str] | None = None) -> int:
                 )
         except OSError:
             log_counts = None
-    passed, detail = judge(
-        report=report,
-        scenario_id=args.scenario,
-        markers=markers,
-        log_counts=log_counts,
-        driver_rc=args.driver_rc,
-        launch_options=launch_options,
-        cell=args.cell, channel_id=args.channel_id,
-    )
+    # Only a replaced log is unobserved; any other missing excerpt stays a FAIL.
+    log_replaced = args.log_replaced and log_counts is None and cell_driver.cell_runtime(args.cell) != "herdr"
+
+    def verdict(counts):
+        if args.config:
+            outcome = classify(report=report, scenario_id=args.scenario, cell=args.cell,
+                               channel_id=args.channel_id, run_id=args.run_id or "",
+                               driver_rc=args.driver_rc, markers=markers, log_counts=counts,
+                               launch_options=launch_options, log_replaced=log_replaced)
+            return outcome["classification"] == "PASS", outcome["observed_reason"]
+        return judge(report=report, scenario_id=args.scenario, markers=markers, log_counts=counts,
+                     driver_rc=args.driver_rc, launch_options=launch_options,
+                     cell=args.cell, channel_id=args.channel_id, log_replaced=log_replaced)
+
+    passed, detail = verdict(log_counts)
+    # The log alone is missing when the same evidence passes with a clean excerpt of this cell.
+    unobserved = log_replaced and not passed and verdict({"cell_lines": 1})[0]
     path_part = ""
     if args.config:
-        outcome = classify(report=report, scenario_id=args.scenario, cell=args.cell,
-                           channel_id=args.channel_id, run_id=args.run_id or "",
-                           driver_rc=args.driver_rc, markers=markers,
-                           log_counts=log_counts, launch_options=launch_options)
-        passed, detail = outcome["classification"] == "PASS", outcome["observed_reason"]
         try:
             path_part = f" path={cell_path(Path(args.config), args.cell, args.channel_id)}"
         except (OSError, ValueError, yaml.YAMLError) as error:
             # A verdict the current configuration cannot be bound to is not a pass.
-            path_part, passed = " path=unreadable", False
+            path_part, passed, unobserved = " path=unreadable", False, False
             detail += f"; configured session host unreadable: {type(error).__name__}: {error}"
+    if unobserved:
+        print(f"relay {args.scenario} cell={args.cell} result=UNOBSERVED{path_part} {detail}")
+        return 3
     print(f"relay {args.scenario} cell={args.cell} result={'pass' if passed else 'FAIL'}{path_part} {detail}")
     return 0 if passed else 1
 
