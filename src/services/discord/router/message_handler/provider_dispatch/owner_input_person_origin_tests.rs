@@ -550,6 +550,9 @@ async fn idle_imessage_front_on_a_foreign_owned_channel_is_dropped_not_started_p
     let generation = discord::runtime_store::generation_path().unwrap();
     fs::create_dir_all(generation.parent().unwrap()).unwrap();
     fs::write(generation, "1").unwrap();
+    let persistence =
+        QueuePersistenceContext::new(&ProviderKind::Claude, &rig.shared.token_hash, None);
+    rig.mailbox.clear(persistence).await;
     let caps = json!({"intake_worker":{"enabled":true,"providers":["claude"]}});
     sqlx::query("INSERT INTO worker_nodes(instance_id,status,last_heartbeat_at,capabilities) VALUES('foreign-mac','online',NOW(),$1)")
         .bind(caps).execute(&pool).await.unwrap();
