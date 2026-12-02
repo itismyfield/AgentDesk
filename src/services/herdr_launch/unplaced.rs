@@ -536,6 +536,25 @@ pub mod display {
         tokio::spawn(async move { show(&pool, &host, &due, scope).await });
     }
 
+    /// Records `target` for the display of `nonce`, only while `name` is still asked for.
+    async fn admit(
+        pool: &PgPool,
+        nonce: &str,
+        name: &str,
+        target: &DisplayTarget,
+    ) -> Result<(), String> {
+        let witness = &target.witness;
+        let witness = serde_json::json!({
+            "socket": witness.socket,
+            "pid": witness.pid,
+            "start": format!("{:?}", witness.start),
+        });
+        match admit_display_pg(pool, nonce, name, &target.workspace_id, witness).await? {
+            true => Ok(()),
+            false => Err("the display is no longer asked for".to_string()),
+        }
+    }
+
     /// Retries `due`'s name outside any launch, under a clear scope of its own.
     pub async fn retry(
         pool: &PgPool,
@@ -572,28 +591,36 @@ pub mod display {
             pane_id: location.pane_id.clone(),
             name: due.name.clone(),
         };
-        let (runtime, db) = (tokio::runtime::Handle::current(), pool.clone());
-        let shown = on_blocking_thread(host, move |host| {
+        // The worker hands its target over and waits for this task's admission; a dropped task
+        // drops the sender, so the worker never blocks on a runtime that is gone.
+        let (target_tx, target_rx) = tokio::sync::oneshot::channel::<DisplayTarget>();
+        let (admit_tx, admit_rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
+        let (nonce, name) = (request.nonce.clone(), request.name.clone());
+        let worker = on_blocking_thread(host, move |host| {
             let _permit = permit;
+            let mut handoff = Some((target_tx, admit_rx));
             let mut admit = |target: &DisplayTarget| {
                 scope.check_epoch()?;
-                let witness = &target.witness;
-                let witness = serde_json::json!({
-                    "socket": witness.socket,
-                    "pid": witness.pid,
-                    "start": format!("{:?}", witness.start),
-                });
-                let (nonce, name) = (&request.nonce, &request.name);
-                let admitted = admit_display_pg(&db, nonce, name, &target.workspace_id, witness);
-                match runtime.block_on(admitted)? {
-                    true => Ok(()),
-                    false => Err("the display is no longer asked for".to_string()),
-                }
+                let (target_tx, admit_rx) = handoff.take().ok_or("admitted twice")?;
+                let gone = |_| "the display task is gone".to_string();
+                target_tx.send(target.clone()).map_err(gone)?;
+                admit_rx
+                    .blocking_recv()
+                    .map_err(|_| "the display task is gone")?
             };
             host.show_name(&endpoint, &request, &mut admit)
-        })
-        .await
-        .unwrap_or_else(|| Err("display worker panicked".into()));
+        });
+        tokio::pin!(worker);
+        let shown = tokio::select! {
+            shown = &mut worker => shown,
+            target = target_rx => {
+                if let Ok(target) = target {
+                    let _ = admit_tx.send(admit(pool, &nonce, &name, &target).await);
+                }
+                worker.await
+            }
+        };
+        let shown = shown.unwrap_or_else(|| Err("display worker panicked".into()));
         match &shown {
             Ok(label) => {
                 let state = if *label == due.name { "shown" } else { "kept" };
