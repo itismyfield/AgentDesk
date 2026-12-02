@@ -207,3 +207,21 @@ pub async fn violations_route<R>(
         Err(e) => Err(AppError::internal(e).with_code(ErrorCode::AutoQueue)),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_serializes_with_zero_violations() {
+        let snap = PhaseGateSnapshot {
+            violations: vec![],
+            runs_scanned: 3,
+            complete: true,
+        };
+        let value = serde_json::to_value(&snap).unwrap();
+        assert_eq!(value["runs_scanned"], 3);
+        assert_eq!(value["complete"], true);
+        assert!(value["violations"].as_array().unwrap().is_empty());
+    }
+}

@@ -4,6 +4,7 @@ use crate::services::auto_queue::route::command::force_pause_with_pg;
 use crate::services::auto_queue::route::fsm::attempt_restore_dispatch;
 use crate::services::auto_queue::route::planning::record_entry_dispatch_failure;
 use crate::services::auto_queue::route::view::{RestoreDispatchCandidate, RestoreEntryRecord};
+use crate::services::settings::clamp_retry_limit;
 use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
 use sqlx::{Connection, PgConnection, PgPool};
 use std::sync::Arc;
@@ -792,4 +793,20 @@ async fn reopen_and_force_pause_share_multi_run_advisory_order_pg() {
     drop(holder);
     pool.close().await;
     db.drop().await;
+}
+
+#[test]
+fn clamp_retry_limit_bounds() {
+    // Minimum boundary: 0 should be clamped to 1
+    assert_eq!(clamp_retry_limit(0), 1);
+
+    // Normal values should remain unchanged
+    assert_eq!(clamp_retry_limit(1), 1);
+    assert_eq!(clamp_retry_limit(3), 3);
+    assert_eq!(clamp_retry_limit(10), 10);
+
+    // Maximum boundary: > i64::MAX should be clamped to i64::MAX
+    assert_eq!(clamp_retry_limit(i64::MAX as u64), i64::MAX);
+    assert_eq!(clamp_retry_limit(i64::MAX as u64 + 10), i64::MAX);
+    assert_eq!(clamp_retry_limit(u64::MAX), i64::MAX);
 }

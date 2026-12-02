@@ -1,3 +1,4 @@
+use crate::db::auto_queue::phase_gate_verdict::{VerdictResolution, resolve_verdict};
 use crate::db::auto_queue::phase_gates::{
     PhaseGateReconciliation, PhaseGateRepairOptions, PhaseGateStateWrite, save_phase_gate_state_on_pg,
 };
@@ -875,4 +876,76 @@ async fn status_only_completion_uses_persisted_result_for_pass() {
 
     pool.close().await;
     pg_db.drop().await;
+}
+
+/// #1980 + #699: legacy / checks-only results have all required checks
+/// passing but no explicit `verdict` / `decision`. The Rust reconciler
+/// must mirror the JS hook's inference and treat these as a pass.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn checks_only_pass_without_explicit_verdict_is_inferred() {
+    let pg_db = TestPostgresDb::create().await;
+    let pool = pg_db.connect_and_migrate().await;
+    fixture(&pool).await;
+
+    let context = gate_context();
+    let result = json!({
+        "checks": {
+            "merge_verified": { "status": "pass" },
+            "issue_closed": "passed",
+            "build_passed": "pass",
+        }
+    });
+
+    insert_dispatch(
+        &pool,
+        "dsp-checks-only",
+        "completed",
+        context.clone(),
+        Some(result.clone()),
+    )
+    .await;
+    save_phase_gate_state_on_pg(
+        &pool,
+        "run-pg-test",
+        0,
+        &PhaseGateStateWrite {
+            status: "pending".into(),
+            pass_verdict: "phase_gate_passed".into(),
+            dispatch_ids: vec!["dsp-checks-only".into()],
+            next_phase: Some(1),
+            final_phase: false,
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("seed gate state");
+
+    let outcome = run_reconcile(&pool, "dsp-checks-only", "completed", context, Some(result)).await;
+    assert!(
+        matches!(outcome, PhaseGateReconciliation::Cleared { .. }),
+        "checks-only pass should infer phase_gate_passed and clear: got {outcome:?}"
+    );
+    assert_eq!(gate_count(&pool, "run-pg-test", 0).await, 0);
+
+    pool.close().await;
+    pg_db.drop().await;
+}
+
+/// Preserve the pre-#4884 finalize contract: non-string explicit fields are
+/// ignored and passing declared checks may still infer the pass verdict.
+#[test]
+fn non_string_explicit_verdict_preserves_checks_inference() {
+    let context = gate_context();
+    let result = json!({
+        "verdict": 1,
+        "checks": {
+            "merge_verified": "pass",
+            "issue_closed": "pass",
+            "build_passed": "pass"
+        },
+    });
+    assert_eq!(
+        resolve_verdict(Some(&context), &result),
+        VerdictResolution::Inferred("phase_gate_passed".to_string())
+    );
 }
