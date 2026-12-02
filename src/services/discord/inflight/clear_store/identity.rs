@@ -736,4 +736,17 @@ mod tests {
             fixture.assert_preserved(&bytes);
         }
     }
+
+    #[test]
+    fn captured_episode_preserves_a_foreign_nonce() {
+        let fixture = Fixture::new();
+        let mut successor = fixture.row.clone();
+        successor.turn_nonce = Some("episode-b".into());
+        let bytes = fixture.seed(&successor);
+        assert_eq!(
+            fixture.captured_clear(Some("episode-a")),
+            GuardedClearOutcome::UserMsgMismatch
+        );
+        fixture.assert_preserved(&bytes);
+    }
 }

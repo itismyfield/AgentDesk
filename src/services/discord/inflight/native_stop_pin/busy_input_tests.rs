@@ -205,3 +205,16 @@ fn busy_native_input_never_changes_a_successor_birth_episode() {
     assert_eq!(std::fs::read(&path).unwrap(), before);
     assert!(f.stored().native_stop_user_pin.is_none());
 }
+
+#[test]
+fn busy_native_input_requires_successfully_settled_write() {
+    let f = Fixture::new(780_710_102, ATTEMPT);
+    let proof = f.proof();
+    let offset = f.user("native-A");
+    proof.adopt(offset);
+    assert!(f.stored().native_stop_user_pin.is_none());
+    assert!(
+        f.token.native_stop.receipt_sink().observed().is_none(),
+        "uncertain or failed writes cannot adopt"
+    );
+}

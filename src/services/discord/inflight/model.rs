@@ -751,6 +751,36 @@ mod turn_source_tests {
         );
         assert!(legacy.unwrap().source_message_ids.is_empty());
     }
+
+    #[test]
+    fn watcher_owner_channel_id_defaults_absent_legacy_rows_to_none() {
+        let state: InflightTurnState = serde_json::from_value(serde_json::json!({
+            "version": 9,
+            "provider": "codex",
+            "channel_id": 42,
+            "channel_name": "adk-cdx",
+            "request_owner_user_id": 7,
+            "user_msg_id": 8,
+            "current_msg_id": 9,
+            "current_msg_len": 0,
+            "user_text": "hello",
+            "source": "text",
+            "session_id": null,
+            "tmux_session_name": "AgentDesk-codex-adk-cdx",
+            "output_path": "/tmp/out.jsonl",
+            "input_fifo_path": null,
+            "last_offset": 0,
+            "full_response": "",
+            "response_sent_offset": 0,
+            "started_at": "2026-06-28 10:00:00",
+            "updated_at": "2026-06-28 10:00:00",
+            "watcher_owns_live_relay": false
+        }))
+        .expect("legacy row without owner channel should deserialize");
+
+        assert_eq!(state.watcher_owner_channel_id, None);
+        assert_eq!(state.delivery_record_owner_channel_id(), 42);
+    }
 }
 
 impl InflightTurnState {

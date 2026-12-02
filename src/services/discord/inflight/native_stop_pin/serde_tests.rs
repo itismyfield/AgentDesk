@@ -83,3 +83,42 @@ fn f6_corrupt_native_pin_keeps_remaining_inflight_row() {
         assert_eq!(serde_json::to_value(loaded).unwrap(), expected);
     }
 }
+
+#[test]
+fn f6_native_pin_round_trip_legacy_and_successor_keep_owner_boundary() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let row = fixture();
+    let mut encoded = serde_json::to_value(&row).unwrap();
+    let pin = valid_pin(&row);
+    encoded["native_stop_user_pin"] = pin.clone();
+    write_raw(&row, &encoded);
+    let loaded = load_inflight_state(&ProviderKind::Claude, row.channel_id).unwrap();
+    assert_eq!(serde_json::to_value(&loaded).unwrap(), encoded);
+
+    let mut successor = loaded;
+    successor.turn_nonce = Some("next-episode".into());
+    successor.user_msg_id += 1;
+    save_inflight_state(&successor).unwrap();
+    let successor = load_inflight_state(&ProviderKind::Claude, row.channel_id).unwrap();
+    assert!(successor.native_stop_user_pin.is_none());
+
+    for legacy_pin in [None, Some(Value::Null)] {
+        let mut legacy = encoded.clone();
+        match legacy_pin {
+            Some(value) => legacy["native_stop_user_pin"] = value,
+            None => {
+                legacy
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("native_stop_user_pin");
+            }
+        }
+        write_raw(&row, &legacy);
+        let loaded = load_inflight_state(&ProviderKind::Claude, row.channel_id).unwrap();
+        assert!(loaded.native_stop_user_pin.is_none());
+        assert_eq!(
+            serde_json::to_value(loaded).unwrap(),
+            serde_json::to_value(&row).unwrap()
+        );
+    }
+}

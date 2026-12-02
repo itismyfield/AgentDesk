@@ -1,4 +1,6 @@
 use super::*;
+use serde_json::json;
+
 const CHANNEL: u64 = 7787992;
 fn seed() -> (std::path::PathBuf, InflightTurnState) {
     let root = inflight_runtime_root().unwrap();
@@ -69,4 +71,42 @@ async fn removal_before_wait_is_latched_and_duplicates_cannot_add_wakes() {
             .await
             .is_err()
     );
+}
+
+#[test]
+fn mismatch_io_protected_and_other_birth_keep_notification_pending() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    crate::services::discord::install_engine_probes();
+    let (path, mut row) = seed();
+    let observed = watch(&ProviderKind::Claude, CHANNEL).unwrap().unwrap();
+    let mut other = row.clone();
+    other.turn_nonce = Some("successor".into());
+    assert_ne!(
+        crate::services::discord::inflight::clear_inflight_state_for_snapshot(
+            &ProviderKind::Claude,
+            &other
+        ),
+        GuardedClearOutcome::Cleared
+    );
+    assert!(!observed.0.removed.load(Ordering::Acquire));
+    let lock = lock_inflight_state_path(&path).unwrap();
+    assert_eq!(js_remove()["reason"], "Busy");
+    assert!(!observed.0.removed.load(Ordering::Acquire));
+    drop(lock);
+    let bytes = fs::read(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(unlink(&path, || fs::remove_file(&path)).is_err());
+    assert!(!observed.0.removed.load(Ordering::Acquire));
+    fs::remove_dir(&path).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    let mut protected: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    protected["herdr_before_start_stop"] = json!({"protocol":1});
+    fs::write(&path, serde_json::to_vec(&protected).unwrap()).unwrap();
+    assert_eq!(js_remove()["reason"], "ProtectedReceipt");
+    assert!(!observed.0.removed.load(Ordering::Acquire));
+    row.turn_nonce = Some("other".into());
+    fs::write(&path, serde_json::to_vec(&row).unwrap()).unwrap();
+    assert_eq!(js_remove()["ok"], true);
+    assert!(!observed.0.removed.load(Ordering::Acquire));
 }

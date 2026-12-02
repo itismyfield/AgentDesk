@@ -167,3 +167,24 @@ fn rewind_observes_owner_after_lock_contention() {
     );
     assert_eq!(fs::read(&f.path).unwrap(), before);
 }
+
+#[test]
+fn rewind_rejects_rebind_owner_without_writing() {
+    let f = Fixture::new(RelayOwnerKind::None);
+    let desired = f.desired();
+    let mut rebound = f.row.clone();
+    rebound.set_relay_owner_kind(RelayOwnerKind::Watcher);
+    let before = f.seed(&rebound);
+
+    assert!(
+        !save_inflight_delivery_rewind_if_matches_identity_in_root(
+            &f.root,
+            &desired,
+            StreamRelayAuthority::from_state(&f.row),
+            InflightDeliveryRewindReason::TerminalErrorReset,
+        )
+        .unwrap(),
+        "a same-identity rebind must reject the stale bridge rewind"
+    );
+    assert_eq!(fs::read(&f.path).unwrap(), before);
+}

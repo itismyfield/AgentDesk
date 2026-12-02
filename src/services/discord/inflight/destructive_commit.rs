@@ -234,4 +234,50 @@ mod tests {
         );
         assert!(!cancel.load(Ordering::Acquire));
     }
+
+    #[test]
+    fn typed_outcomes_cover_commit_and_every_pin_field() {
+        let root = tempfile::tempdir().expect("root");
+        let path = root.path().join("row.json");
+        let baseline = state();
+        write(&path, &baseline);
+        assert_eq!(
+            commit(&path, &baseline, |_| Ok(CommitEvidence::CancelledWatcher)),
+            DestructiveCancelCommitOutcome::CommittedCancelled
+        );
+        assert_eq!(
+            commit(&path, &baseline, |_| Ok(CommitEvidence::NoWatcher)),
+            DestructiveCancelCommitOutcome::CommittedNoWatcher
+        );
+
+        let mut changed = baseline.clone();
+        changed.user_msg_id += 1;
+        write(&path, &changed);
+        assert_eq!(
+            commit(&path, &baseline, |_| Ok(CommitEvidence::CancelledWatcher)),
+            DestructiveCancelCommitOutcome::PinMismatch {
+                field: DestructiveCancelPinField::Identity
+            }
+        );
+
+        let mut changed = baseline.clone();
+        changed.updated_at.push('1');
+        write(&path, &changed);
+        assert_eq!(
+            commit(&path, &baseline, |_| Ok(CommitEvidence::CancelledWatcher)),
+            DestructiveCancelCommitOutcome::PinMismatch {
+                field: DestructiveCancelPinField::UpdatedAt
+            }
+        );
+
+        let mut changed = baseline.clone();
+        changed.save_generation += 1;
+        write(&path, &changed);
+        assert_eq!(
+            commit(&path, &baseline, |_| Ok(CommitEvidence::CancelledWatcher)),
+            DestructiveCancelCommitOutcome::PinMismatch {
+                field: DestructiveCancelPinField::SaveGeneration
+            }
+        );
+    }
 }

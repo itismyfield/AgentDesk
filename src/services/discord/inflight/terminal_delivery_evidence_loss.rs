@@ -144,4 +144,24 @@ mod tests {
             "logs={logs}"
         );
     }
+
+    #[test]
+    fn identity_mismatch_bridge_outcome_emits_lost_evidence_warn() {
+        let logs = capture_warn(|| {
+            warn_for_bridge_terminal_mirror_outcome(
+                GuardedSaveOutcome::SuccessorOwned,
+                BridgeEvidenceLossContext {
+                    provider: &ProviderKind::Claude,
+                    channel_id: ChannelId::new(5025),
+                    current_msg_id: MessageId::new(5026),
+                    response_sent_offset: 128,
+                },
+            );
+        });
+
+        assert!(
+            logs.contains("turn bridge delivered the terminal answer but could not mirror terminal_delivery_committed"),
+            "logs={logs}"
+        );
+    }
 }

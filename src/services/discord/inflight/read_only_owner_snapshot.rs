@@ -212,6 +212,42 @@ mod tests {
         assert_eq!(counts.writable_inflight_load_calls, 0);
         assert_eq!(counts.compatibility_backfill_attempts, 0);
     }
+
+    #[test]
+    fn s2b1a_row_snapshot_rejects_same_nonce_different_arc_and_successor_mailbox() {
+        let fixture = Fixture::new();
+        let duplicate = Arc::new(CancelToken::from_persisted_turn_nonce(
+            fixture.token.turn_nonce().map(str::to_owned),
+        ));
+        assert!(
+            fixture.snapshot(&duplicate).is_err(),
+            "a restored token cannot replace the active Arc"
+        );
+        let snapshot = fixture.snapshot(&fixture.token).unwrap();
+        let successor = ChannelMailboxRegistry::default();
+        fixture.runtime.block_on(async {
+            assert!(
+                successor
+                    .handle(ChannelId::new(CHANNEL))
+                    .try_start_turn(
+                        Arc::clone(&fixture.token),
+                        UserId::new(8),
+                        MessageId::new(30)
+                    )
+                    .await
+            );
+            assert!(
+                snapshot.recheck().await.is_err(),
+                "the captured handle cannot follow a new actor"
+            );
+        });
+        assert!(
+            !fixture
+                .registry
+                .handle(ChannelId::new(CHANNEL))
+                .same_actor(&successor.handle(ChannelId::new(CHANNEL)))
+        );
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]

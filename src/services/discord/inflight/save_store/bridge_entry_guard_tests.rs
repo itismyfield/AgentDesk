@@ -113,3 +113,36 @@ fn bridge_entry_patch_persists_owned_fields_and_preserves_same_owner_watcher_pro
     assert_eq!(after.current_tool_line, durable.current_tool_line);
     assert_eq!(after.status_message_id, durable.status_message_id);
 }
+
+#[test]
+fn bridge_entry_guarded_save_preserves_newer_owner_bytes_on_identity_mismatch() {
+    let temp = tempfile::TempDir::new().expect("runtime root");
+    let mut stale_owner = bridge_entry_state(4_259_402, 77_010);
+    save_inflight_state_in_root(temp.path(), &stale_owner).expect("seed original owner row");
+    let before = stale_owner.clone();
+
+    let mut newer_owner = bridge_entry_state(stale_owner.channel_id, 99_999);
+    newer_owner.full_response = "newer owner bytes".to_string();
+    newer_owner.last_offset = 8_192;
+    save_inflight_state_in_root(temp.path(), &newer_owner)
+        .expect("replace disk row with newer owner");
+    let path = state_path(temp.path(), stale_owner.channel_id);
+    let newer_owner_bytes = fs::read(&path).expect("read newer owner bytes");
+
+    stale_owner.current_msg_id = 42;
+    stale_owner.full_response = "stale owner overwrite".to_string();
+    assert!(
+        patch_bridge_entry_state_if_identity_unchanged_in_root(
+            temp.path(),
+            &before,
+            &mut stale_owner,
+            BRIDGE_ENTRY_CALLER,
+        )
+        .is_identity_mismatch_legacy()
+    );
+    assert_eq!(
+        fs::read(&path).expect("read row after declined stale save"),
+        newer_owner_bytes,
+        "identity mismatch must leave the newer owner's serialized row byte-for-byte unchanged"
+    );
+}

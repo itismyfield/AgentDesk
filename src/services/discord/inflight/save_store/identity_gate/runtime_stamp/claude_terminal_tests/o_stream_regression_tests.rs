@@ -450,3 +450,14 @@ async fn i7453_restart_keeps_unflushed_local_suffix() {
     }
     crash_then_restore().await;
 }
+
+#[tokio::test]
+async fn i7453_native_unclear_preserves_body_frontier() {
+    let name = concat!(
+        module_path!(),
+        "::i7453_native_unclear_preserves_body_frontier"
+    );
+    if isolated(name, "held") {
+        case("held", false).await;
+    }
+}

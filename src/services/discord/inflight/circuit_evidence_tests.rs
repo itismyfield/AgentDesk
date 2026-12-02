@@ -285,3 +285,29 @@ fn alpha_origin_and_range_survive_path_reuse() {
         CircuitCoordinateBinding::Unresolved
     );
 }
+
+#[test]
+fn alpha_no_retroactive_binding() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("runtime/discord_inflight");
+    let (row, mut evidence) = seed(&root, 57152);
+    evidence["origin"]
+        .as_object_mut()
+        .unwrap()
+        .remove("binding");
+    let path = inflight_state_path(&root, &ProviderKind::Claude, row.channel_id);
+    let mut value = serde_json::to_value(&row).unwrap();
+    value["pending_circuit_evidence"] = json!([evidence]);
+    fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+    fs::write(
+        temp.path().join("beta-current-token.json"),
+        r#"{"token":"00000000-0000-4000-8000-000000005715"}"#,
+    )
+    .unwrap();
+    let restored = load_inflight_state_unlocked(&path).unwrap();
+    let restored = serde_json::to_value(restored).unwrap();
+    assert_eq!(
+        restored["pending_circuit_evidence"][0]["origin"]["binding"], "Unresolved",
+        "legacy/alpha evidence must never inherit the current beta token"
+    );
+}

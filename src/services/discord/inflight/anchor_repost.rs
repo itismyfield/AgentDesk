@@ -412,4 +412,49 @@ mod tests {
             "a blocked (mismatched) send must not consume the live turn's budget"
         );
     }
+
+    /// The residual Discord-accept→marker-write crash window is BUDGET-bounded:
+    /// repeated pre-send attempts WITHOUT a recorded marker (each boot crashes
+    /// before the marker lands) are refused once the budget is reached, so the
+    /// duplication can never be UNBOUNDED.
+    #[test]
+    fn pre_send_attempts_are_budget_bounded_without_a_marker() {
+        let temp = TempDir::new().unwrap();
+        let state = make_state(391_802);
+        save_inflight_state_in_root(temp.path(), &state).expect("seed");
+        let identity = InflightTurnIdentity::from_state(&state);
+
+        for attempt in 1..=BUDGET {
+            let row = read_row(temp.path(), state.channel_id).expect("row persists");
+            assert!(
+                anchor_repost_send_new_permitted(
+                    row.anchor_reposted,
+                    row.anchor_repost_attempts,
+                    BUDGET
+                ),
+                "attempt {attempt} must still be permitted while under budget"
+            );
+            assert_eq!(
+                bump_anchor_repost_attempts_if_matches_identity_in_root(
+                    temp.path(),
+                    &ProviderKind::Codex,
+                    state.channel_id,
+                    &identity,
+                    state.turn_start_offset,
+                ),
+                GuardedSaveOutcome::Saved,
+            );
+        }
+
+        let row = read_row(temp.path(), state.channel_id).expect("row persists");
+        assert_eq!(row.anchor_repost_attempts, BUDGET);
+        assert!(
+            !anchor_repost_send_new_permitted(
+                row.anchor_reposted,
+                row.anchor_repost_attempts,
+                BUDGET
+            ),
+            "once the pre-send attempt budget is reached the repost MUST stop — bounded"
+        );
+    }
 }

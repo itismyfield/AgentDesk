@@ -564,6 +564,50 @@ mod tests {
             if conditional_wrote { 77_000 } else { 77_208 }
         );
     }
+
+    #[test]
+    fn restart_full_response_patch_saves_when_cleaning_keeps_relayed_prefix() {
+        let _lock = crate::config::shared_test_env_lock()
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let temp = tempfile::TempDir::new().expect("runtime root");
+        let _env_reset = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
+            temp.path(),
+        );
+        let (raw, cleaned) = api_friction_response_pair();
+        let response_sent_offset = raw.find("API_FRICTION:").expect("marker offset");
+        assert!(response_sent_offset > 0);
+        assert_eq!(
+            &raw.as_bytes()[..response_sent_offset],
+            &cleaned.as_bytes()[..response_sent_offset]
+        );
+
+        let mut state =
+            state_with_full_response(44_088, &raw, "AgentDesk-codex-restart-prefix-save-4185");
+        state.set_restart_mode(InflightRestartMode::DrainRestart);
+        state.response_sent_offset = response_sent_offset;
+        save_inflight_state(&state).expect("seed raw restart-preserved row");
+
+        let mut cleaned_snapshot = state.clone();
+        cleaned_snapshot.full_response = cleaned.clone();
+        assert_eq!(
+            patch_restart_full_response_if_identity_unchanged(
+                &cleaned_snapshot,
+                "test::restart_cleaned_patch_prefix_saves",
+            ),
+            GuardedSaveOutcome::Saved
+        );
+
+        let persisted = super::super::load_inflight_state(&ProviderKind::Codex, state.channel_id)
+            .expect("persisted restart row");
+        assert_eq!(persisted.full_response, cleaned);
+        assert_eq!(persisted.response_sent_offset, response_sent_offset);
+        assert_eq!(
+            persisted.restart_mode,
+            Some(InflightRestartMode::DrainRestart)
+        );
+    }
 }
 
 pub fn is_synthetic_create_state(state: &InflightTurnState) -> bool {

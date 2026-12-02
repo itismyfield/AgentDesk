@@ -169,4 +169,40 @@ mod tests {
         assert_eq!(events[0].invariant, "turn_start_offset_monotonic");
         assert_eq!(events[0].severity, ObsSeverity::Warn);
     }
+
+    #[test]
+    fn path_switch_is_silent_and_same_path_alias_warns() {
+        let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+        let temp = tempfile::tempdir().unwrap();
+        let first = temp.path().join("first.jsonl");
+        let second = temp.path().join("second.jsonl");
+        write_bytes(&first, b'a', 512);
+        write_bytes(&second, b'a', 512);
+        test_seams::clear(ProviderKind::Codex, 54_900_002);
+        observe_successful_real_create(&state(54_900_002, &first, 256));
+        let (_, switched) = invariant_test_capture::capture(|| {
+            observe_successful_real_create(&state(54_900_002, &second, 128));
+        });
+        assert!(switched.is_empty());
+        assert_eq!(
+            test_seams::offset(ProviderKind::Codex, 54_900_002),
+            Some(128)
+        );
+        let (_, alias) = invariant_test_capture::capture(|| {
+            observe_successful_real_create(&state(54_900_002, &second, 64));
+        });
+        assert_eq!(alias.len(), 1);
+
+        test_seams::clear(ProviderKind::Codex, 54_900_002);
+        observe_successful_real_create(&state(54_900_002, &first, 256));
+        let (_, unobservable_switch) = invariant_test_capture::capture(|| {
+            observe_successful_real_create(&state(54_900_002, &second, 0));
+        });
+        assert!(unobservable_switch.is_empty());
+        assert_eq!(test_seams::offset(ProviderKind::Codex, 54_900_002), None);
+        let (_, return_to_first) = invariant_test_capture::capture(|| {
+            observe_successful_real_create(&state(54_900_002, &first, 128));
+        });
+        assert!(return_to_first.is_empty());
+    }
 }

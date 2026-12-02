@@ -192,3 +192,44 @@ fn terminal_before_input_or_from_previous_turn_is_held() {
     let saved = load_inflight_state(&provider, row.channel_id).unwrap();
     assert_eq!(saved.herdr_turn_start, None);
 }
+
+/// A cold start's file is pinned at the turn's first own record and no later save unpins or moves
+/// it; only its own terminal in that file ends the turn.
+#[tokio::test(flavor = "current_thread")]
+async fn cold_start_file_is_pinned_at_its_first_own_record_pg() {
+    let (_temp, _env, root) = setup();
+    let (db, shared) = pg_shared().await;
+    install_turn_start_sink();
+    let at = chrono::Utc::now();
+    let turn = claude_turn(at + chrono::Duration::seconds(1));
+    let prompt = turn.lines().next().unwrap().to_owned() + "\n";
+    for (n, replaced) in [false, true].into_iter().enumerate() {
+        let (provider, channel) = (ProviderKind::Claude, 8_399_230 + n as u64);
+        let (path, stale, _token, state) = begun(&shared, &root, &provider, channel, "").await;
+        std::fs::remove_file(&path).unwrap();
+        let nonce = stale.hosted_execution_nonce.as_deref().unwrap();
+        assert!(state.record_turn_start(HerdrTurnStart::at_end_of(nonce, &path, Some(at))));
+        let unpinned = load_inflight_state(&provider, channel).unwrap();
+        std::fs::write(&path, &prompt).unwrap();
+        state.source_observed_for_test(identity(&path));
+        // A stale unpinned snapshot and one naming another file both keep the first pin.
+        let mut other = load_inflight_state(&provider, channel).unwrap();
+        other.herdr_turn_start.as_mut().unwrap().start.file = Some((0, 0));
+        for snapshot in [unpinned, other] {
+            save_inflight_state_in_root(&root, &snapshot).unwrap();
+        }
+        if replaced {
+            std::fs::rename(&path, path.with_extension("first")).unwrap();
+        }
+        std::fs::write(&path, &turn).unwrap();
+        let restored = load_inflight_state(&provider, channel);
+        let signal =
+            herdr_fresh_idle_signal(&shared, &provider, restored.as_ref(), LOGICAL, PausedLive);
+        assert_eq!(
+            signal.await,
+            if replaced { PausedLive } else { Done },
+            "replaced={replaced}"
+        );
+    }
+    db.drop().await;
+}

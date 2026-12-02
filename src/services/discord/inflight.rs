@@ -972,7 +972,10 @@ mod stall_recovery_tests {
         refresh_inflight_last_offset_if_matches_identity_in_root, save_inflight_state_in_root,
         validate_inflight_state_for_save,
     };
-    use super::{INFLIGHT_STALENESS_THRESHOLD_SECS, inflight_state_is_stale};
+    use super::{
+        INFLIGHT_STALENESS_THRESHOLD_SECS, inflight_state_is_stale,
+        ownerless_external_input_inflight_is_stale_at,
+    };
     use crate::services::agent_protocol::RuntimeHandoffKind;
     use crate::services::provider::ProviderKind;
     use chrono::TimeZone;
@@ -2693,6 +2696,249 @@ mod stall_recovery_tests {
             "the current process's named live row must survive"
         );
     }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn load_inflight_states_revalidates_malformed_row_under_lock() {
+        use super::lock_inflight_state_path;
+        use super::store::boot_observation::Probe;
+        use crate::test_support::wait::{WAIT_CAP, join_within, poll_within};
+
+        let temp = TempDir::new().unwrap();
+        let path = inflight_state_path(temp.path(), &ProviderKind::Codex, 18_001);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "{ definitely not valid json").unwrap();
+        let lock = lock_inflight_state_path(&path).unwrap();
+        let root = temp.path().to_path_buf();
+        let (_release, latch) = tokio::sync::oneshot::channel();
+        let probe = Probe::new(root.clone(), latch);
+
+        let loader =
+            std::thread::spawn(move || load_inflight_states_from_root(&root, &ProviderKind::Codex));
+
+        poll_within(
+            async || match probe.counts().sources.get(&path) {
+                Some([locks, _, _]) if *locks > 0 => Ok(()),
+                _ => Err("loader has not reached the malformed row's sidecar".into()),
+            },
+            WAIT_CAP,
+            "malformed row recheck",
+        )
+        .await
+        .unwrap();
+        let fresh = build_inflight_for_guard_tests(ProviderKind::Codex, 18_001, 88_001);
+        std::fs::write(&path, serde_json::to_string_pretty(&fresh).unwrap()).unwrap();
+        drop(lock);
+
+        let states = join_within(loader, WAIT_CAP);
+        assert_eq!(states.len(), 1);
+        assert_eq!(states[0].user_msg_id, 88_001);
+        assert_eq!(
+            load_inflight_states_from_root(temp.path(), &ProviderKind::Codex).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn tmux_response_guard_preserves_new_turn_with_different_response() {
+        let temp = TempDir::new().unwrap();
+        let mut state = build_inflight_for_guard_tests(ProviderKind::Claude, 321, 101);
+        state.full_response = String::new();
+        save_inflight_state_in_root(temp.path(), &state).unwrap();
+
+        let outcome = clear_inflight_state_if_matches_tmux_response_in_root(
+            temp.path(),
+            &ProviderKind::Claude,
+            321,
+            "AgentDesk-claude-adk",
+            "previous idle relay response",
+        );
+
+        assert_eq!(outcome, GuardedClearOutcome::UserMsgMismatch);
+        let still_there = load_inflight_states_from_root(temp.path(), &ProviderKind::Claude);
+        assert_eq!(still_there.len(), 1);
+        assert_eq!(still_there[0].user_msg_id, 101);
+    }
+
+    #[test]
+    fn existing_rebind_adoption_persists_paths_for_planned_restart() {
+        let _lock = crate::config::shared_test_env_lock()
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let temp = TempDir::new().unwrap();
+        let _env_reset = set_agentdesk_root_for_test(temp.path());
+        let mut on_disk = build_inflight_for_guard_tests(ProviderKind::Claude, 321, 777);
+        on_disk.current_msg_id = 778;
+        on_disk.set_restart_mode(InflightRestartMode::DrainRestart);
+        save_inflight_state_in_root(temp.path(), &on_disk).unwrap();
+
+        let expected = InflightTurnIdentity::from_state(&on_disk);
+        let mut adopted = on_disk.clone();
+        adopted.tmux_session_name = Some("AgentDesk-claude-adk-restored".to_string());
+        adopted.output_path = Some("/tmp/restored-output.jsonl".to_string());
+        adopted.input_fifo_path = Some("/tmp/restored-input.fifo".to_string());
+        adopted.set_relay_owner_kind(RelayOwnerKind::Watcher);
+
+        let outcome = save_existing_inflight_rebind_adoption_if_matches_identity_in_root(
+            temp.path(),
+            &adopted,
+            &expected,
+            on_disk.turn_start_offset,
+        );
+
+        assert_eq!(outcome, GuardedSaveOutcome::Saved);
+        let rows = load_inflight_states_from_root(temp.path(), &ProviderKind::Claude);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].tmux_session_name.as_deref(),
+            Some("AgentDesk-claude-adk-restored")
+        );
+        assert_eq!(
+            rows[0].output_path.as_deref(),
+            Some("/tmp/restored-output.jsonl")
+        );
+        assert_eq!(
+            rows[0].input_fifo_path.as_deref(),
+            Some("/tmp/restored-input.fifo")
+        );
+        assert_eq!(
+            rows[0].effective_relay_owner_kind(),
+            RelayOwnerKind::Watcher
+        );
+        assert_eq!(
+            rows[0].restart_mode,
+            Some(InflightRestartMode::DrainRestart)
+        );
+    }
+
+    /// After a same-turn full reset (full_response="", response_sent_offset=0),
+    /// a streaming write that itself
+    /// carries the reset (empty body) must NOT pull the offset back up via any
+    /// blanket max-merge — the patched value is preserved exactly and stays
+    /// in-bounds.
+    #[test]
+    fn watcher_stream_progress_preserves_same_turn_full_reset() {
+        let temp = TempDir::new().unwrap();
+        let channel_id = 35_580_005;
+        let session = "AgentDesk-claude-3558-e";
+        let mut state =
+            seed_watcher_stream_state(temp.path(), channel_id, session, "first attempt", 100);
+        let identity = InflightTurnIdentity::from_state(&state);
+
+        // Legitimate same-turn full reset. A reset lowers full_response/offset to 0 on purpose for the SAME turn
+        // identity — the bridge persists it; seed it via a direct write so the
+        // intentional backward reset does not trip the test-only monotonic
+        // tripwire (the production save records it OBSERVE-ONLY, never skips).
+        state.full_response = String::new();
+        state.response_sent_offset = 0;
+        force_write_state(temp.path(), &state);
+
+        // Watcher streams the retried turn from empty; the patch carries the
+        // post-reset body. No blanket max-merge: the offset follows the patch.
+        let outcome = persist_watcher_stream_progress_locked_in_root(
+            temp.path(),
+            &ProviderKind::Claude,
+            channel_id,
+            Some(&identity),
+            session,
+            WatcherStreamProgressPatch {
+                current_msg_id: Some(43),
+                full_response: "retry body".to_string(),
+                response_sent_offset: 10,
+                current_tool_line: None,
+                prev_tool_status: None,
+                task_notification_kind: None,
+                any_tool_used: false,
+                has_post_tool_text: false,
+                streaming_rollover_frozen_msg_ids: Vec::new(),
+            },
+        );
+        assert_eq!(outcome, WatcherProgressOutcome::Saved);
+
+        let persisted = loaded_row(temp.path(), channel_id);
+        assert_eq!(persisted.full_response, "retry body");
+        assert_eq!(
+            persisted.response_sent_offset, 10,
+            "post-reset offset must follow the patch, not be pulled back up to the pre-reset value"
+        );
+        assert!(
+            persisted.response_sent_offset <= persisted.full_response.len(),
+            "response_sent_offset must stay in bounds after a retry reset"
+        );
+    }
+
+    #[test]
+    fn ownerless_external_input_stale_only_for_unowned_pre_placeholder_synthetic_rows() {
+        let now_unix = chrono::Utc::now().timestamp();
+        let stale_unix = now_unix - (INFLIGHT_STALENESS_THRESHOLD_SECS as i64) - 1;
+        let fresh_unix = now_unix - 5;
+        let to_local = |unix: i64| {
+            chrono::Local
+                .timestamp_opt(unix, 0)
+                .single()
+                .expect("valid local time")
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string()
+        };
+        let mut state: InflightTurnState = serde_json::from_value(serde_json::json!({
+            "version": 9,
+            "provider": "codex",
+            "channel_id": 42,
+            "channel_name": "adk-cdx",
+            "request_owner_user_id": 7,
+            "user_msg_id": 8,
+            "current_msg_id": 0,
+            "current_msg_len": 3,
+            "user_text": "typed in TUI",
+            "source": "text",
+            "session_id": null,
+            "tmux_session_name": "AgentDesk-codex-adk-cdx",
+            "output_path": "/tmp/rollout.jsonl",
+            "input_fifo_path": null,
+            "last_offset": 0,
+            "full_response": "",
+            "response_sent_offset": 0,
+            "started_at": to_local(stale_unix),
+            "updated_at": to_local(stale_unix),
+            "terminal_delivery_committed": false,
+            "relay_owner_kind": "none",
+            "turn_source": "external_input",
+            "injected_prompt_message_id": 8
+        }))
+        .expect("deserialize external-input inflight row");
+
+        assert!(
+            ownerless_external_input_inflight_is_stale_at(&state, now_unix),
+            "stale bridge-owned synthetic claim without a response placeholder is not live evidence"
+        );
+
+        state.updated_at = to_local(fresh_unix);
+        assert!(
+            !ownerless_external_input_inflight_is_stale_at(&state, now_unix),
+            "fresh synthetic rows still block to protect live turns"
+        );
+
+        state.restart_mode = Some(InflightRestartMode::DrainRestart);
+        assert!(
+            ownerless_external_input_inflight_is_stale_at(&state, now_unix),
+            "planned-restart rows use started_at because updated_at is rewritten during boot"
+        );
+
+        state.restart_mode = None;
+        state.updated_at = to_local(stale_unix);
+        state.set_relay_owner_kind(RelayOwnerKind::Watcher);
+        assert!(
+            !ownerless_external_input_inflight_is_stale_at(&state, now_unix),
+            "watcher-owned TUI-direct rows have a live relay owner"
+        );
+
+        state.set_relay_owner_kind(RelayOwnerKind::None);
+        state.current_msg_id = 9002;
+        assert!(
+            !ownerless_external_input_inflight_is_stale_at(&state, now_unix),
+            "rows that already created a Discord response placeholder use terminal recovery paths"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -2815,6 +3061,41 @@ mod wave_a_cleanup_tests {
         let after = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
         assert_eq!(after.len(), 1);
         assert!(after[0].restart_mode.is_some());
+    }
+
+    #[test]
+    fn invalidate_stale_generation_preserves_rebind_origin_rows() {
+        let temp = TempDir::new().unwrap();
+
+        let mut rebind = make_state(701, 44);
+        rebind.rebind_origin = true;
+        rebind.restart_generation = Some(1);
+        save_inflight_state_in_root(temp.path(), &rebind).expect("save");
+
+        let removed = invalidate_stale_generation_in_root(temp.path(), &ProviderKind::Codex, 9);
+        assert!(removed.is_empty());
+        let after = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
+        assert_eq!(after.len(), 1);
+        assert!(after[0].rebind_origin);
+    }
+
+    #[test]
+    fn invalidate_stale_generation_preserves_unstamped_rows() {
+        // Codex review HIGH on PR #2460: normal `InflightTurnState::new`
+        // sets `restart_generation = None`. Evicting unstamped rows here
+        // would clear every healthy current-generation row at boot.
+        // Unstamped rows are preserved; the intake-time staleness threshold
+        // path is what bounds genuinely abandoned legacy rows.
+        let temp = TempDir::new().unwrap();
+
+        let unstamped = make_state(901, 66);
+        assert!(unstamped.restart_generation.is_none());
+        save_inflight_state_in_root(temp.path(), &unstamped).expect("save");
+
+        let removed = invalidate_stale_generation_in_root(temp.path(), &ProviderKind::Codex, 4);
+        assert!(removed.is_empty());
+        let after = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
+        assert_eq!(after.len(), 1);
     }
 }
 
@@ -3319,3 +3600,11 @@ pub fn reap_abandoned_rebind_origin_for_test(
 ) -> RebindReapOutcome {
     reap_abandoned_rebind_origin_locked_in_root(root, provider, row, generation)
 }
+
+#[cfg(all(test, unix))]
+#[path = "inflight/native_stop_busy_tests.rs"]
+mod native_stop_busy_tests;
+
+#[cfg(test)]
+#[path = "inflight/o_seed_observation_tests.rs"]
+mod o_seed_observation_tests;

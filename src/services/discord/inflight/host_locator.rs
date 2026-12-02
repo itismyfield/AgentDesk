@@ -107,3 +107,67 @@ impl InflightTurnState {
             .for_tmux_session(session)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::agent_protocol::RuntimeHandoffKind;
+    use serde_json::{Value, json};
+
+    fn row(runtime_kind: Option<RuntimeHandoffKind>) -> InflightTurnState {
+        let mut state = InflightTurnState::new(
+            ProviderKind::Codex,
+            CHANNEL,
+            Some("adk-codex".to_string()),
+            222,
+            333,
+            444,
+            "hello".to_string(),
+            None,
+            Some("AgentDesk-codex-adk-codex".to_string()),
+            Some("/tmp/out.jsonl".to_string()),
+            None,
+            0,
+        );
+        state.runtime_kind = runtime_kind;
+        state
+    }
+
+    #[test]
+    fn rows_without_a_locator_keep_their_exact_bytes_for_every_runtime_kind() {
+        let kinds = [
+            RuntimeHandoffKind::LegacyTmuxWrapper,
+            RuntimeHandoffKind::ClaudeTui,
+            RuntimeHandoffKind::CodexTui,
+            RuntimeHandoffKind::ProcessBackend,
+        ];
+        let literals = [
+            "legacy_tmux_wrapper",
+            "claude_tui",
+            "codex_tui",
+            "process_backend",
+        ];
+        for (kind, literal) in kinds
+            .into_iter()
+            .map(Some)
+            .zip(literals.map(Some))
+            .chain([(None, None)])
+        {
+            let written = serde_json::to_string_pretty(&row(kind)).unwrap();
+            if let Some(literal) = literal {
+                assert!(written.contains(&format!("\"runtime_kind\": \"{literal}\"")));
+            }
+            assert!(
+                !written.contains("host_locator"),
+                "{kind:?}: a row without a locator must not gain the key"
+            );
+            let restored: InflightTurnState = serde_json::from_str(&written).unwrap();
+            assert_eq!(restored.host_locator, None, "{kind:?}");
+            assert_eq!(
+                serde_json::to_string_pretty(&restored).unwrap(),
+                written,
+                "{kind:?}: an old row must re-serialize byte-identically"
+            );
+        }
+    }
+}

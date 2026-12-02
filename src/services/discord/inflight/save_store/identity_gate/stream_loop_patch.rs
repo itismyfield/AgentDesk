@@ -881,5 +881,14 @@ mod tests {
                 assert_fields(fields, "response_sent_offset_in_bounds", 3, false);
             }
         }
+
+        #[test]
+        fn stream_save_logs_monotonic_warn_offset_inputs() {
+            let mut logs = stream_save_logs(0);
+            assert_eq!(logs.len(), 1);
+            let (level, fields) = logs.pop().unwrap();
+            assert_eq!(level, Level::WARN);
+            assert_fields(fields, "response_sent_offset_monotonic", 0, true);
+        }
     }
 }

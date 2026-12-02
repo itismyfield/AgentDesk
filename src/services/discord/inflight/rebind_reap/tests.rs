@@ -56,3 +56,12 @@ fn runtime_watcher_proven_dead_preserves_probe_error() {
 }
 
 // The warm sweeper's dead-watcher reap reads the stored rows before it unlinks: a found legacy
+
+#[test]
+fn runtime_watcher_proven_dead_skips_probes_without_session() {
+    for session in [None, Some(""), Some(" \t\r\n"), Some("\u{2003}")] {
+        let (dead, calls) = probe_runtime_watcher(session, PaneLiveness::DeadOrAbsent, false);
+        assert!(calls.is_empty(), "session {session:?}: {calls:?}");
+        assert!(!dead, "session {session:?}");
+    }
+}

@@ -831,3 +831,38 @@ async fn custody_lock_contention_preserves_pending_recovery_pg() {
     );
     finish(db, pool).await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn pending_notify_readdresses_when_custody_copy_identifies_provider_bot_pg() {
+    let (env, db, pool) = harness("pending custody bot")
+        .await
+        .expect("mandatory PostgreSQL fixture");
+    let root = custody(&env);
+    for (channel, name) in [(6_325_870_020, "a-first"), (6_325_870_021, "b-second")] {
+        old_notice(&root, channel, name, false);
+    }
+    assert_eq!(
+        enqueue_custody_notices(&root, &CLAUDE, Some(&pool)).await,
+        2
+    );
+    assert!(rows(&pool).await.iter().all(|row| row.1 == "notify"));
+    for (channel, name) in [(6_325_870_020, "a-first"), (6_325_870_021, "b-second")] {
+        let dir = root.join(name).join("rev-0000");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("0-row.json"),
+            serde_json::to_vec(&row(channel, Some("AgentDesk-claude-dm-343742347"))).unwrap(),
+        )
+        .unwrap();
+    }
+    let before = snapshot(&root);
+    assert_eq!(
+        enqueue_custody_notices(&root, &CLAUDE, Some(&pool)).await,
+        2
+    );
+    assert_eq!(snapshot(&root), before);
+    let actual = rows(&pool).await;
+    assert_eq!(actual.len(), 2);
+    assert_eq!((&*actual[0].1, &*actual[1].1), ("claude", "claude"));
+    finish(db, pool).await;
+}
