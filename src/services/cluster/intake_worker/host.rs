@@ -62,3 +62,7 @@ impl<S> Clone for IntakeTurnPort<S> {
     }
 }
 impl<S> Copy for IntakeTurnPort<S> {}
+
+#[cfg(test)]
+#[path = "host_tests.rs"]
+mod tests;
