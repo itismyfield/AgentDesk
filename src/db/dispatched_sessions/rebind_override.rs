@@ -44,17 +44,16 @@ pub async fn upsert_rebind_session_override_pg(
         return Err("rebind session override locator has divergent evidence".to_string());
     }
 
-    let disconnected_row = if let Some((resolved_session_key, owner_provider)) =
-        targets.into_iter().next()
-    {
-        if owner_provider
-            .as_deref()
-            .is_some_and(|owner| owner != provider)
-        {
-            return Err("rebind session override provider ownership mismatch".to_string());
-        }
-        sqlx::query_scalar::<_, Option<i64>>(
-            "UPDATE sessions
+    let disconnected_row =
+        if let Some((resolved_session_key, owner_provider)) = targets.into_iter().next() {
+            if owner_provider
+                .as_deref()
+                .is_some_and(|owner| owner != provider)
+            {
+                return Err("rebind session override provider ownership mismatch".to_string());
+            }
+            sqlx::query_scalar::<_, Option<i64>>(
+                "UPDATE sessions
              SET claude_session_id = COALESCE($2, claude_session_id),
                  claude_session_id_recorded_at = CASE
                    WHEN $2 IS NULL THEN claude_session_id_recorded_at
@@ -65,33 +64,33 @@ pub async fn upsert_rebind_session_override_pg(
                  last_heartbeat = NOW()
              WHERE session_key = $1
              RETURNING CASE WHEN status = 'disconnected' THEN id END",
-        )
-        .bind(resolved_session_key)
-        .bind(claude_session_id)
-        .bind(session_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|error| format!("update rebind session override: {error}"))?
-        .flatten()
-    } else {
-        sqlx::query(
-            "INSERT INTO sessions (
+            )
+            .bind(resolved_session_key)
+            .bind(claude_session_id)
+            .bind(session_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|error| format!("update rebind session override: {error}"))?
+            .flatten()
+        } else {
+            sqlx::query(
+                "INSERT INTO sessions (
                 session_key, provider, status, claude_session_id,
                 raw_provider_session_id, claude_session_id_recorded_at, last_heartbeat
              ) VALUES (
                 $1, $2, 'idle', $3, $4,
                 CASE WHEN $3 IS NOT NULL THEN NOW() ELSE NULL END, NOW()
              )",
-        )
-        .bind(session_key)
-        .bind(provider)
-        .bind(claude_session_id)
-        .bind(session_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| format!("insert rebind session override: {error}"))?;
-        None
-    };
+            )
+            .bind(session_key)
+            .bind(provider)
+            .bind(claude_session_id)
+            .bind(session_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| format!("insert rebind session override: {error}"))?;
+            None
+        };
 
     tx.commit()
         .await
