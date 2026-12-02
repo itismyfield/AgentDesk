@@ -314,34 +314,6 @@ async fn imessage_handoff_echoes_one_input_notice_line_pg() {
     f.close().await;
 }
 
-fn metadata_objects(value: &Value, found: &mut Vec<Value>) {
-    match value {
-        Value::Object(fields) => {
-            if let Some(metadata) = fields.get("metadata")
-                && metadata.get("kept").is_some()
-            {
-                found.push(metadata.clone());
-            }
-            for value in fields.values() {
-                metadata_objects(value, found);
-            }
-        }
-        Value::Array(values) => {
-            for value in values {
-                metadata_objects(value, found);
-            }
-        }
-        Value::String(text) => {
-            if text.starts_with('{')
-                && let Ok(value) = serde_json::from_str::<Value>(text)
-            {
-                metadata_objects(&value, found);
-            }
-        }
-        _ => {}
-    }
-}
-
 type BackendResult = Result<
     crate::services::discord::health::HumanInputDelivery,
     crate::services::discord::health::HumanInputError,

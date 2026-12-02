@@ -56,7 +56,6 @@ mod tests {
     use axum::http::StatusCode;
 
     use super::super::tests::{docs_router, request_docs_json};
-    use super::*;
 
     #[tokio::test]
     async fn colliding_group_paths_advertise_resolvable_category_details() {
