@@ -850,7 +850,7 @@ pub mod workspace_record {
         serde_json::to_value(owner).map_err(|error| format!("encode owner: {error}"))
     }
 
-    /// Asks to show `name` for execution `nonce` of `owner`; only a record not asked before takes it.
+    /// Asks to show `name` for execution `nonce` of `owner`; only a record never asked takes it.
     pub async fn request_display_pg(
         pool: &PgPool,
         owner: &HostedOwner,
@@ -871,8 +871,8 @@ pub mod workspace_record {
         Ok(updated.rows_affected() == 1)
     }
 
-    /// Records the workspace that shows execution `nonce`'s marker, only while `name` is still asked
-    /// for and the execution's sessions row holds it, live, with launch evidence.
+    /// Records the workspace that shows execution `nonce`'s marker, only while `name` is still
+    /// asked for and the execution's sessions row holds it, live, with launch evidence.
     pub async fn admit_display_pg(
         pool: &PgPool,
         nonce: &str,

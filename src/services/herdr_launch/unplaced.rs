@@ -497,8 +497,8 @@ pub mod display {
         pub witness: ServerWitness,
     }
 
-    /// The channel name `owner`'s logical key was built from; a key its own provider would not build
-    /// from that name gives none.
+    /// The channel name `owner`'s logical key was built from; a key its own provider would not
+    /// build from that name gives none.
     fn channel_name(owner: &HostedOwner) -> Option<String> {
         let (provider, name) = parse_provider_and_channel_from_tmux_name(&owner.logical_key)?;
         let own = provider.as_str() == owner.provider
@@ -506,7 +506,7 @@ pub mod display {
         (own && !name.is_empty()).then_some(name)
     }
 
-    /// Asks for the channel name as soon as the execution's Pending commits; a failure keeps the marker.
+    /// Asks for the channel name once the execution's Pending commits; a failure keeps the marker.
     pub(crate) async fn request(pool: &PgPool, owner: &HostedOwner, nonce: &str) {
         let Some(name) = channel_name(owner) else {
             return;
@@ -536,8 +536,9 @@ pub mod display {
         tokio::spawn(async move { show(&pool, &host, &due, scope).await });
     }
 
-    /// Shows `due`'s name under `scope`'s clear epoch (a new scope when `None`). The effect permit is
-    /// held until the rename is read back; the epoch and the row are checked again before it is sent.
+    /// Shows `due`'s name under `scope`'s clear epoch (a new scope when `None`). The effect permit
+    /// is held until the rename is read back; the epoch and the row are checked again before it
+    /// is sent.
     pub(crate) async fn show(
         pool: &PgPool,
         host: &Arc<dyn HerdrLaunchHost>,
