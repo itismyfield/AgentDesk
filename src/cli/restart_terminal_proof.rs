@@ -97,11 +97,3 @@ pub(crate) fn terminal_proof(root: &Path, nonce: &str) -> RestartTerminalProof {
         || artifact_proof(root, "restart_cancelled", nonce),
     )
 }
-
-#[cfg(test)]
-pub(crate) fn terminal_proof_with_test_readers(
-    read_persisted: impl FnMut() -> TerminalProof,
-    read_cancelled: impl FnMut() -> TerminalProof,
-) -> RestartTerminalProof {
-    terminal_proof_with_readers(read_persisted, read_cancelled)
-}
