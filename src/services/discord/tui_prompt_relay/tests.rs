@@ -1131,7 +1131,7 @@ fn classify_provider_reuse_user_prefixed_subagent_stays_subagent_event_3777() {
 The prior authoritative Discord, role, and tool instructions already present in this \
 Codex thread still apply. Treat only this turn's user request, reply context, uploaded \
 files, and memory recall below as new actionable input.\n\n\
-[User: 0hbujang (ID: 343742347365974026)] \
+[User: 0hbujang (ID: 42)] \
 <subagent_notification>{\"agent_path\":\"/tmp/private\",\"status\":{\"completed\":\"Review complete.\"}}</subagent_notification>";
 
     assert_eq!(
@@ -1154,7 +1154,7 @@ The prior authoritative Discord, role, and tool instructions already present in 
 Codex thread still apply. Treat only this turn's user request, reply context, uploaded \
 files, and memory recall below as new actionable input.\n\n\
 No response requested.\n\
-[User: 0hbujang (ID: 343742347365974026)] \
+[User: 0hbujang (ID: 42)] \
 <subagent_notification>{\"agent_path\":\"/tmp/private\",\"status\":{\"completed\":\"Review complete.\"}}</subagent_notification>";
 
     assert_eq!(
