@@ -328,9 +328,23 @@ mod tests {
     }
 
     fn configure_two_bots(root: &Path) -> TestEnvVarGuard {
-        let config = root.join("restart-report-fixture.yaml");
+        let (_, config_guard) = configure_bots(
+            root,
+            &format!("    command: {{token: {SECOND_BOT_TOKEN}, provider: claude}}"),
+        );
+        let configs = load_discord_bot_launch_configs();
+        assert_eq!(configs.len(), 2);
+        assert!(
+            configs
+                .iter()
+                .all(|config| config.provider == ProviderKind::Claude)
+        );
+        config_guard
+    }
+
+    fn write_bot_config(path: &Path, extra_bots: &str) {
         fs::write(
-            &config,
+            path,
             format!(
                 r#"server: {{}}
 agents:
@@ -341,21 +355,19 @@ agents:
 discord:
   bots:
     claude: {{token: {FIRST_BOT_TOKEN}, provider: claude}}
-    command: {{token: {SECOND_BOT_TOKEN}, provider: claude}}
+{extra_bots}
 "#
             ),
         )
         .unwrap();
+    }
+
+    fn configure_bots(root: &Path, extra_bots: &str) -> (PathBuf, TestEnvVarGuard) {
+        let config = root.join("restart-report-fixture.yaml");
+        write_bot_config(&config, extra_bots);
         let config_guard =
             TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_CONFIG", &config);
-        let configs = load_discord_bot_launch_configs();
-        assert_eq!(configs.len(), 2);
-        assert!(
-            configs
-                .iter()
-                .all(|config| config.provider == ProviderKind::Claude)
-        );
-        config_guard
+        (config, config_guard)
     }
 
     fn assert_posts(mock: &FlushMock, expected: &[&str]) {
@@ -433,6 +445,144 @@ discord:
             );
         });
         assert_eq!(warning_count(&logs, PERMANENT_WARNING), 0, "{logs}");
+    }
+
+    #[test]
+    fn flush_retains_report_when_sibling_credential_is_temporarily_unavailable() {
+        let root = TestRuntimeRootGuard::with_isolated_config();
+        let (_, _config) = configure_bots(root.path(), "    command: {provider: claude}");
+        let credential = crate::runtime_layout::credential_token_path(root.path(), "command");
+        fs::create_dir_all(credential.parent().unwrap()).unwrap();
+        fs::write(&credential, SECOND_BOT_TOKEN).unwrap();
+        assert_eq!(load_discord_bot_launch_configs().len(), 2);
+        let (path, _) = seed_terminal_report(root.path(), "adk-cc");
+
+        let logs = capture_flush_logs(async {
+            let (proxy, mock) = mock_discord_with_rejection(
+                "adk-cc",
+                StatusCode::FORBIDDEN,
+                Some((SECOND_BOT_TOKEN, StatusCode::SERVICE_UNAVAILABLE)),
+            )
+            .await;
+            let first_http = mock_http(&proxy, FIRST_BOT_TOKEN);
+            let first_shared = shared_for_bot(FIRST_BOT_TOKEN).await;
+            let second_http = mock_http(&proxy, SECOND_BOT_TOKEN);
+            let second_shared = shared_for_bot(SECOND_BOT_TOKEN).await;
+            flush_at(&second_http, &second_shared, &mock, 0).await;
+            let first_failure = load_report(&path)
+                .unwrap()
+                .unwrap()
+                .first_delivery_failure_at;
+            assert_eq!(first_failure, Some(mock.now()));
+
+            fs::remove_file(&credential).unwrap();
+            let configs = load_discord_bot_launch_configs();
+            assert_eq!(configs.len(), 1);
+            assert_eq!(configs[0].token, FIRST_BOT_TOKEN);
+            flush_at(&first_http, &first_shared, &mock, 2).await;
+            assert_posts(&mock, &[SECOND_BOT_TOKEN, FIRST_BOT_TOKEN]);
+            let retained = load_report(&path)
+                .unwrap()
+                .expect("a temporarily missing sibling credential must preserve the report");
+            assert_eq!(retained.first_delivery_failure_at, first_failure);
+            assert!(
+                retained
+                    .permanently_rejected_bot_hashes
+                    .contains(&discord_token_hash(FIRST_BOT_TOKEN))
+            );
+
+            fs::write(&credential, SECOND_BOT_TOKEN).unwrap();
+            assert_eq!(load_discord_bot_launch_configs().len(), 2);
+            let (proxy, recovered) =
+                mock_discord_with_rejection("adk-cc", StatusCode::OK, None).await;
+            let second_http = mock_http(&proxy, SECOND_BOT_TOKEN);
+            flush_at(&second_http, &second_shared, &recovered, 67).await;
+            assert_posts(&recovered, &[SECOND_BOT_TOKEN]);
+            assert!(!path.exists());
+        });
+        assert_eq!(warning_count(&logs, PERMANENT_WARNING), 0, "{logs}");
+    }
+
+    #[test]
+    fn flush_settles_stored_rejection_after_candidate_is_removed() {
+        let root = TestRuntimeRootGuard::with_isolated_config();
+        let (config_path, _config) = configure_bots(
+            root.path(),
+            &format!("    command: {{token: {SECOND_BOT_TOKEN}, provider: claude}}"),
+        );
+        assert_eq!(load_discord_bot_launch_configs().len(), 2);
+        let (path, _) = seed_terminal_report(root.path(), "adk-cc");
+
+        let logs = capture_flush_logs(async {
+            let (proxy, mock) =
+                mock_discord_with_rejection("adk-cc", StatusCode::FORBIDDEN, None).await;
+            let http = mock_http(&proxy, FIRST_BOT_TOKEN);
+            let shared = shared_for_bot(FIRST_BOT_TOKEN).await;
+            flush_at(&http, &shared, &mock, 0).await;
+            assert_posts(&mock, &[FIRST_BOT_TOKEN]);
+            let saved = load_report(&path).unwrap().unwrap();
+            assert!(saved.first_delivery_failure_at.is_none());
+            assert_eq!(
+                saved.permanently_rejected_bot_hashes,
+                std::collections::BTreeSet::from([discord_token_hash(FIRST_BOT_TOKEN)])
+            );
+
+            write_bot_config(&config_path, "");
+            let configs = load_discord_bot_launch_configs();
+            assert_eq!(configs.len(), 1);
+            assert_eq!(configs[0].token, FIRST_BOT_TOKEN);
+            drop(shared);
+            let restarted = shared_for_bot(FIRST_BOT_TOKEN).await;
+            flush_at(&http, &restarted, &mock, 1).await;
+            assert_posts(&mock, &[FIRST_BOT_TOKEN]);
+            assert!(
+                !path.exists(),
+                "the remaining candidate already rejected delivery"
+            );
+            flush_at(&http, &restarted, &mock, 2).await;
+            assert_posts(&mock, &[FIRST_BOT_TOKEN]);
+        });
+        assert_eq!(warning_count(&logs, PERMANENT_WARNING), 1, "{logs}");
+    }
+
+    #[test]
+    fn flush_expires_report_when_candidates_cannot_be_confirmed() {
+        let partial_legacy = json!({
+            "first": {"token": FIRST_BOT_TOKEN},
+            "second": {"token": null},
+        })
+        .to_string();
+        for legacy_settings in [None, Some("{}"), Some("["), Some(partial_legacy.as_str())] {
+            let root = TestRuntimeRootGuard::with_isolated_config();
+            if let Some(settings) = legacy_settings {
+                let path = bot_settings_path().unwrap();
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, settings).unwrap();
+            }
+            let (path, _) = seed_terminal_report(root.path(), "adk-cc");
+            let logs = capture_flush_logs(async {
+                let (proxy, mock) =
+                    mock_discord_with_rejection("adk-cc", StatusCode::FORBIDDEN, None).await;
+                let http = mock_http(&proxy, FIRST_BOT_TOKEN);
+                let shared = shared_for_bot(FIRST_BOT_TOKEN).await;
+                flush_at(&http, &shared, &mock, 0).await;
+                let report = load_report(&path).unwrap().unwrap();
+                assert_eq!(report.first_delivery_failure_at, Some(mock.now()));
+                assert_eq!(report.delivery_failure_count, 1);
+
+                flush_at(&http, &shared, &mock, 1799).await;
+                assert!(path.exists());
+                flush_at(&http, &shared, &mock, 1800).await;
+                assert!(!path.exists());
+                assert_posts(&mock, &[FIRST_BOT_TOKEN]);
+            });
+            assert_eq!(warning_count(&logs, PERMANENT_WARNING), 0, "{logs}");
+            assert_eq!(
+                warning_count(&logs, "restart report delivery retry window expired"),
+                1,
+                "{logs}"
+            );
+        }
     }
 
     #[test]
@@ -535,7 +685,7 @@ discord:
             &http,
             &second_bot,
             &path,
-            serenity::ChannelId::new(42),
+            false,
             "restart report",
             &stale,
             &|| mock.now(),

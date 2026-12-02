@@ -127,6 +127,7 @@ fn broken_canonical_file_is_an_error_not_a_legacy_fallback() {
     let _root = set_env("AGENTDESK_ROOT_DIR", Some(root.path().as_os_str()));
     let _explicit = set_env(EXPLICIT_ENV, None);
     assert!(load_runtime_config_file().is_none());
+    assert!(load_runtime_config_file_checked().is_err());
 }
 
 #[test]
