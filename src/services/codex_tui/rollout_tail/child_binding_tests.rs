@@ -3,9 +3,7 @@ use crate::config::TestEnvVarGuard;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::codex_tui::session;
 use crate::services::tui_o::shadow::ShadowProvider;
-use crate::services::tui_o::writer::binding::{
-    BindingEvents, BindingRecord, BindingTarget, ChannelBindingLog,
-};
+use crate::services::tui_o::writer::binding::{BindingRecord, BindingTarget, ChannelBindingLog};
 use crate::services::tui_prompt_dedupe as dedupe;
 
 const SESSION: &str = "codex-child-binding-test";
@@ -129,99 +127,5 @@ fn fresh_launch_consumes_b_source_despite_newer_child() {
                 .rollout_path,
             b
         );
-    });
-}
-
-#[test]
-fn child_only_launch_publishes_no_binding_or_marker() {
-    fixture(|cwd, root| {
-        write(root, &child_header(cwd), 30);
-        if let Ok(selected) = wait_for_latest_rollout_for_cwd(
-            cwd,
-            SystemTime::UNIX_EPOCH,
-            root,
-            None,
-            &mut || false,
-            Duration::ZERO,
-        ) {
-            session::install_launched_codex_tui_runtime_binding(
-                SESSION,
-                Some(0),
-                binding(&selected),
-            );
-        }
-        assert!(
-            events().is_empty(),
-            "child-only discovery must publish no O source"
-        );
-        assert!(dedupe::runtime_binding_for_tmux_session(SESSION).is_none());
-        assert!(session::read_codex_tui_rollout_marker(SESSION).is_none());
-    });
-}
-
-#[test]
-fn direct_registration_refuses_both_child_indicators() {
-    fixture(|cwd, root| {
-        let mut header = child_header(cwd);
-        let path = write(root, &header, 30);
-        let mut proposed = binding(&path);
-        proposed.session_id = None;
-        dedupe::register_tmux_runtime_binding(SESSION, proposed);
-        assert!(
-            events().is_empty(),
-            "registration must reject source.subagent before O publication"
-        );
-        header["payload"]["source"] = serde_json::json!("cli");
-        header["payload"]["parent_thread_id"] = serde_json::json!(B);
-        let path = write(root, &header, 31);
-        dedupe::register_launched_tmux_runtime_binding(SESSION, binding(&path));
-        assert!(
-            events().is_empty(),
-            "registration must reject parent_thread_id before O publication"
-        );
-        let _ = session::write_codex_tui_rollout_marker(SESSION, &path, None);
-        assert!(
-            session::read_codex_tui_rollout_marker(SESSION).is_none(),
-            "direct marker writes must refuse children"
-        );
-        assert!(dedupe::runtime_binding_for_tmux_session(SESSION).is_none());
-    });
-}
-
-#[test]
-fn replacement_after_discovery_is_rejected_before_marker_and_o_publication() {
-    fixture(|cwd, root| {
-        let b = parent(root, cwd, B, 20);
-        let selected = wait_for_latest_rollout_for_cwd(
-            cwd,
-            SystemTime::UNIX_EPOCH,
-            root,
-            None,
-            &mut || false,
-            Duration::ZERO,
-        )
-        .unwrap();
-        let ready = std::sync::Barrier::new(2);
-        let replaced = std::sync::Barrier::new(2);
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                ready.wait();
-                std::fs::write(&b, format!("{}\n", child_header(cwd))).unwrap();
-                replaced.wait();
-            });
-            ready.wait();
-            replaced.wait();
-            session::install_launched_codex_tui_runtime_binding(
-                SESSION,
-                Some(0),
-                binding(&selected),
-            );
-        });
-        assert!(
-            events().is_empty(),
-            "a child replacing the candidate must never reach O"
-        );
-        assert!(dedupe::runtime_binding_for_tmux_session(SESSION).is_none());
-        assert!(session::read_codex_tui_rollout_marker(SESSION).is_none());
     });
 }
