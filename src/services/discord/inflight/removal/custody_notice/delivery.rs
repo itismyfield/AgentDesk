@@ -35,6 +35,12 @@ enum Action {
     Unresolved,
 }
 
+struct LocalCustody {
+    notice: Option<Notice>,
+    input_absent: bool,
+    _guard: fs::File,
+}
+
 fn notice_action(notice: &Notice, wanted: bool, warning: &str, already_verified: bool) -> Action {
     let previous = if warning == INPUT_NOT_SENT_WARNING {
         WarningKind::Input
@@ -189,20 +195,22 @@ pub async fn fence_custody_notice(
     session: &str,
     lease: (&str, DateTime<Utc>),
 ) -> Result<DeliveryFenceOutcome, sqlx::Error> {
-    let notice = if let Some(root) = runtime_store::runtime_root() {
+    let local = if let Some(root) = runtime_store::runtime_root() {
         let (target, session) = (target.to_owned(), session.to_owned());
         tokio::task::spawn_blocking(move || {
-            let mut notice = find_notice(&root, &target, &session)?;
-            super::input_evidence::drop_delivered_input(&mut notice, &root, &mut None);
-            Some(notice)
+            let mut local = find_local_custody(&root, &target, &session)?;
+            if let Some(notice) = &mut local.notice {
+                super::input_evidence::drop_delivered_input(notice, &root, &mut None);
+            }
+            Some(local)
         })
         .await
         .map_err(|error| sqlx::Error::Protocol(error.to_string()))?
     } else {
         None
     };
-    let verdict = match notice {
-        Some(notice) => reconcile(pool, &notice, Some(id))
+    let verdict = match local.as_ref().and_then(|local| local.notice.as_ref()) {
+        Some(notice) => reconcile(pool, notice, Some(id))
             .await
             .map_err(|error| match error {
                 OutboxEnqueueError::Database(error) => error,
@@ -213,8 +221,12 @@ pub async fn fence_custody_notice(
     let allowed = match verdict {
         Verdict::Ready(approved_id) => approved_id == id,
         Verdict::Ineligible => false,
-        Verdict::Unresolved => validate_shared_claim(pool, id, target, session, lease).await?,
+        Verdict::Unresolved => {
+            let input_absent = local.as_ref().is_some_and(|local| local.input_absent);
+            validate_shared_claim(pool, id, target, session, lease, input_absent).await?
+        }
     };
+    drop(local);
     if allowed {
         fence_claimed_delivery(pool, id, lease.0, lease.1).await
     } else {
@@ -228,6 +240,7 @@ async fn validate_shared_claim(
     target: &str,
     session: &str,
     lease: (&str, DateTime<Utc>),
+    input_absent: bool,
 ) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let Some((verified, input_notice)) = sqlx::query_as::<_, (bool, bool)>(
@@ -250,8 +263,7 @@ async fn validate_shared_claim(
     else {
         return Ok(false);
     };
-    if input_notice {
-        // Shared validation cannot authorize an input notice without local custody evidence.
+    if input_notice && input_absent {
         sqlx::query(
             "UPDATE message_outbox
                 SET status='cancelled', cancelled_at=NOW(),
@@ -264,7 +276,7 @@ async fn validate_shared_claim(
         .bind(id)
         .execute(&mut *tx)
         .await?;
-    } else if !verified {
+    } else if !input_notice && !verified {
         // Use the existing held-row GC, measured from the original enqueue.
         sqlx::query(
             "UPDATE message_outbox
@@ -282,19 +294,15 @@ async fn validate_shared_claim(
     Ok(verified && !input_notice)
 }
 
-fn find_notice(root: &Path, target: &str, session: &str) -> Option<Notice> {
+fn find_local_custody(root: &Path, target: &str, session: &str) -> Option<LocalCustody> {
     let channel: u64 = target.strip_prefix("channel:")?.parse().ok()?;
     let (provider, turn) = session.strip_prefix("boot_custody/")?.split_once('/')?;
     let provider = ProviderKind::from_str(provider)?;
-    let custody = root.join("discord_custody");
-    let regular_dir = |path: &Path| fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
-    if !regular_dir(&custody) {
-        return None;
-    }
-    let custody = custody.join(provider.as_str());
-    if !regular_dir(&custody) {
-        return None;
-    }
+    let custody = root.join("discord_custody").join(provider.as_str());
+    // Keep the lookup and any absence-based cancellation atomic with local publication.
+    let guard = super::retention::lock(&custody, true)
+        .inspect_err(|error| tracing::warn!(dir = %custody.display(), %error, "custody delivery lock failed"))
+        .ok()?;
     let matching = |dir: &Path, marker: &serde_json::Value| {
         if marker["episode"]["channel_id"] != channel {
             return None;
@@ -302,16 +310,31 @@ fn find_notice(root: &Path, target: &str, session: &str) -> Option<Notice> {
         notice_or_warn(dir, &provider, marker)
             .filter(|notice| notice.target == target && notice.session == session)
     };
-    if turn.len() == 64 && turn.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        let dir = custody.join(turn);
-        if regular_dir(&dir)
-            && let Ok(marker) = read_episode_marker(&dir)
-            && let Some(notice) = matching(&dir, &marker)
-        {
-            return Some(notice);
-        }
-    }
-    episode_markers(&custody, &provider)
-        .into_iter()
-        .find_map(|(dir, marker)| matching(&dir, &marker))
+    // Native input episodes are anchored and their session suffix is the directory digest.
+    let (notice, episode_missing) =
+        if turn.len() == 64 && turn.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let dir = custody.join(turn);
+            match fs::symlink_metadata(&dir) {
+                Ok(meta) if meta.is_dir() => (
+                    read_episode_marker(&dir)
+                        .ok()
+                        .and_then(|marker| matching(&dir, &marker)),
+                    false,
+                ),
+                Err(error) => (None, error.kind() == std::io::ErrorKind::NotFound),
+                _ => (None, false),
+            }
+        } else {
+            (None, false)
+        };
+    let notice = notice.or_else(|| {
+        episode_markers(&custody, &provider)
+            .into_iter()
+            .find_map(|(dir, marker)| matching(&dir, &marker))
+    });
+    Some(LocalCustody {
+        input_absent: notice.is_none() && episode_missing,
+        notice,
+        _guard: guard,
+    })
 }
