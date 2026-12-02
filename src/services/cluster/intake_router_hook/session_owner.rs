@@ -23,50 +23,6 @@ pub enum SessionOwnerResolution {
     },
 }
 
-/// The live foreign node that, under `Enforce` routing, holds this channel's ordinary Discord
-/// conversation row for this bot (a routine's labelled row never does) and, when an owner
-/// generation is recorded, is its active owner. Any other mode, read failure or doubt is `None`.
-pub async fn confirmed_foreign_owner(
-    pool: &PgPool,
-    provider: &str,
-    channel_id: &str,
-    token_hash: &str,
-    local_instance_id: &str,
-) -> Option<String> {
-    use super::{IntakeRoutingMode, effective_intake_routing_config};
-    if effective_intake_routing_config().mode != IntakeRoutingMode::Enforce {
-        return None;
-    }
-    let ttl = crate::config::runtime_config()
-        .cluster
-        .lease_ttl_secs
-        .max(1);
-    let owner = resolve_session_owner(pool, provider, channel_id, local_instance_id, ttl, false);
-    let SessionOwnerResolution::LiveForeign { instance_id, .. } = owner.await.ok()? else {
-        return None;
-    };
-    let id = crate::domain::intake_identity::OwnerIdentity::new(provider, channel_id);
-    let owns: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM sessions
-                 WHERE identity_kind = 'discord_channel' AND discord_token_hash = $3
-                   AND LOWER(BTRIM(provider)) = $1 AND channel_id = $2
-                   AND BTRIM(instance_id) = $4
-                   AND COALESCE(LOWER(BTRIM(status)), '') NOT IN ('disconnected', 'aborted'))
-            AND COALESCE((SELECT status = 'active' AND owner_instance_id = $4
-                            FROM intake_session_owners
-                           WHERE provider = $1 AND raw_channel_id = $2
-                           ORDER BY generation DESC LIMIT 1), TRUE)",
-    )
-    .bind(id.provider())
-    .bind(id.raw_channel_id())
-    .bind(token_hash)
-    .bind(&instance_id)
-    .fetch_one(pool)
-    .await
-    .ok()?;
-    owns.then_some(instance_id)
-}
-
 /// Resolve the durable tmux owner for one Discord intake identity.
 ///
 /// Session heartbeats are deliberately not used as a lease: an idle tmux may

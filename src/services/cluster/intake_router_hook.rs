@@ -44,7 +44,7 @@ mod o_route_tests;
 pub mod owner_record;
 mod session_owner;
 
-pub use session_owner::{SessionOwnerResolution, confirmed_foreign_owner, resolve_session_owner};
+pub use session_owner::{SessionOwnerResolution, resolve_session_owner};
 
 pub use super::intake_routing_config::{
     EffectiveIntakeRoutingConfig, IntakeRoutingMode, effective_intake_routing_config,
