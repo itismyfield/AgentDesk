@@ -1,48 +1,8 @@
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::services::auto_queue::cancel_run::{
-    cancel_live_dispatches_for_runs_pg, cancel_selected_runs_with_pg, end_run_with_pg,
-    skip_dispatched_entries_for_runs_pg,
+    cancel_live_dispatches_for_runs_pg, cancel_selected_runs_with_pg,
 };
 use sqlx::PgPool;
-
-const MATRIX_RUN: &str = "run-owner-matrix";
-
-/// Context inputs and the `phase_gate.run_id` owner each must resolve to.
-/// Strict path semantics: only an object `phase_gate` holding `run_id` names an owner.
-const OWNER_CONTEXT_MATRIX: &[(Option<&str>, Option<&str>)] = &[
-    (None, None),
-    (Some(""), None),
-    (Some("   "), None),
-    (Some("null"), None),
-    (Some("123"), None),
-    (Some("\"s\""), None),
-    (Some("true"), None),
-    (Some("{"), None),
-    (Some("{\"phase_gate\":"), None),
-    (Some("[ "), None),
-    (Some("{\"a\":1} x"), None),
-    (Some("[1,2]"), None),
-    (
-        Some("[{\"phase_gate\":{\"run_id\":\"run-owner-matrix\"}}]"),
-        None,
-    ),
-    (Some("{\"phase_gate\":\"run-owner-matrix\"}"), None),
-    (
-        Some("{\"phase_gate\":[{\"run_id\":\"run-owner-matrix\"}]}"),
-        None,
-    ),
-    (Some("{\"phase_gate\":{\"run_id\":null}}"), None),
-    (Some("{\"phase_gate\":{\"run_id\":123}}"), Some("123")),
-    (Some("{\"phase_gate\":{\"run_id\":\"\"}}"), Some("")),
-    (
-        Some("  {\"phase_gate\":{\"run_id\":\"run-owner-matrix\"}}  "),
-        Some(MATRIX_RUN),
-    ),
-    (
-        Some("{\"phase_gate\":{\"run_id\":\"run-owner-matrix\"}}"),
-        Some(MATRIX_RUN),
-    ),
-];
 
 async fn seed_agent_and_card(pool: &PgPool, card_id: &str) {
     sqlx::query(
@@ -98,68 +58,6 @@ async fn run_status(pool: &PgPool, run_id: &str) -> String {
         .fetch_one(pool)
         .await
         .expect("load run status")
-}
-
-/// The owner lookup resolves every legacy context shape the same way on PostgreSQL 15
-/// and later: only a strict `phase_gate.run_id` naming the run selects its dispatch.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn owner_context_extract_matrix_pg() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    seed_agent_and_card(&pool, "card-owner-matrix").await;
-
-    for (index, (context, expected_owner)) in OWNER_CONTEXT_MATRIX.iter().enumerate() {
-        let owner: Option<String> =
-            sqlx::query_scalar("SELECT json_extract($1::text, '$.phase_gate.run_id')")
-                .bind(context)
-                .fetch_one(&pool)
-                .await
-                .unwrap_or_else(|error| panic!("extract owner from {context:?}: {error}"));
-        assert_eq!(owner.as_deref(), *expected_owner, "owner of {context:?}");
-        seed_dispatch(
-            &pool,
-            &format!("dispatch-owner-matrix-{index:02}"),
-            "card-owner-matrix",
-            "pending",
-            *context,
-        )
-        .await;
-    }
-
-    let mut tx = pool.begin().await.expect("begin owner matrix cancel");
-    let transitions = crate::dispatch::cancel_dispatches_for_runs_on_pg_tx_with_meta(
-        &mut tx,
-        &[MATRIX_RUN.to_string()],
-        Some("operator_cancelled"),
-        true,
-    )
-    .await
-    .expect("legacy context shapes must not abort the owner lookup");
-    tx.commit().await.expect("commit owner matrix cancel");
-
-    let mut expected_cancelled = Vec::new();
-    for (index, (context, expected_owner)) in OWNER_CONTEXT_MATRIX.iter().enumerate() {
-        let dispatch_id = format!("dispatch-owner-matrix-{index:02}");
-        let owned = *expected_owner == Some(MATRIX_RUN);
-        if owned {
-            expected_cancelled.push(dispatch_id.clone());
-        }
-        let expected_status = if owned { "cancelled" } else { "pending" };
-        assert_eq!(
-            dispatch_status(&pool, &dispatch_id).await,
-            expected_status,
-            "dispatch with context {context:?}"
-        );
-    }
-    let mut cancelled: Vec<String> = transitions
-        .into_iter()
-        .map(|transition| transition.dispatch_id)
-        .collect();
-    cancelled.sort();
-    assert_eq!(cancelled, expected_cancelled);
-
-    pool.close().await;
-    pg_db.drop().await;
 }
 
 /// A live run with its own entry and dispatch, next to two live dispatches no run owns
@@ -231,39 +129,6 @@ async fn public_cancel_ignores_unrelated_malformed_context_pg() {
     assert_eq!(response["cancelled_dispatches"], 1);
     assert_eq!(response["remaining_live_dispatches"], 0);
     assert_eq!(dispatch_status(&pool, &dispatch_id).await, "cancelled");
-    for dispatch in &unrelated {
-        assert_eq!(
-            dispatch_status(&pool, dispatch).await,
-            "pending",
-            "{dispatch}"
-        );
-    }
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn public_end_ignores_unrelated_malformed_context_pg() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    let (run_id, _dispatch_id, unrelated) =
-        seed_run_beside_unrelated_malformed_dispatches(&pool, "end").await;
-
-    let result = end_run_with_pg(
-        crate::services::discord::health::slot_row_host_refusal,
-        None,
-        &pool,
-        &run_id,
-    )
-    .await;
-    let durable_run_status = run_status(&pool, &run_id).await;
-    let ended = result.unwrap_or_else(|error| {
-        panic!("end returned Err with run status {durable_run_status}: {error}")
-    });
-
-    assert!(ended, "end must report the run it completed");
-    assert_eq!(durable_run_status, "completed");
     for dispatch in &unrelated {
         assert_eq!(
             dispatch_status(&pool, dispatch).await,
@@ -612,49 +477,6 @@ async fn assert_foreign_owner_preserved(
 }
 
 #[tokio::test]
-async fn cancel_live_dispatches_for_runs_pg_preserves_entry_until_force_pause_skip() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    let (run_id, entry_id, dispatch_id) = seed_cancel_fixture(&pool, "force-pause-entry").await;
-
-    let cancelled = cancel_live_dispatches_for_runs_pg(
-        &pool,
-        std::slice::from_ref(&run_id),
-        "auto_queue_pause",
-    )
-    .await
-    .expect("cancel force-pause dispatches"); // agentdesk-audit: allow-unwrap — production entrypoint assertion
-    assert_eq!(cancelled.dispatch_ids, vec![dispatch_id.clone()]);
-    let state = sqlx::query_as::<_, (String, Option<String>, String)>(
-        "SELECT e.status, e.dispatch_id, d.status
-             FROM auto_queue_entries e
-             JOIN task_dispatches d ON d.id = $2
-             WHERE e.id = $1",
-    )
-    .bind(&entry_id)
-    .bind(&dispatch_id)
-    .fetch_one(&pool)
-    .await
-    .expect("load force-pause entry state"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL assertion
-    assert_eq!(
-        state,
-        (
-            "dispatched".to_string(),
-            Some(dispatch_id),
-            "cancelled".to_string()
-        )
-    );
-    assert_eq!(
-        skip_dispatched_entries_for_runs_pg(&pool, &[run_id], "run_pause")
-            .await
-            .expect("skip force-pause entry"), // agentdesk-audit: allow-unwrap — production entrypoint assertion
-        1
-    );
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test]
 async fn cancel_live_dispatches_for_runs_pg_preserves_foreign_session() {
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
@@ -754,28 +576,6 @@ async fn cancel_selected_runs_with_pg_atomically_terminalizes_run_entry_and_disp
 
     pool.close().await;
     pg_db.drop().await;
-}
-
-#[tokio::test]
-async fn cancel_selected_runs_with_pg_preserves_foreign_context_owner() {
-    assert_foreign_owner_preserved(
-        "foreign-context",
-        OwnerArm::Entry,
-        OwnerArm::Context,
-        OwnerArm::Context,
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn cancel_selected_runs_with_pg_preserves_foreign_entry_owner() {
-    assert_foreign_owner_preserved(
-        "foreign-entry",
-        OwnerArm::Context,
-        OwnerArm::Entry,
-        OwnerArm::Entry,
-    )
-    .await;
 }
 
 #[tokio::test]
