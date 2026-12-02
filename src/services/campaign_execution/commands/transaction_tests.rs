@@ -1,6 +1,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use adk_test_support::test_support::wait::{await_within, poll_within};
 use sqlx::PgPool;
 
 use crate::db::auto_queue::test_support::TestPostgresDb;
@@ -10,7 +11,6 @@ use crate::db::server_campaigns::{
 };
 use crate::domain::campaign::model::{Command, CommandEnvelope};
 use crate::services::campaign_execution::control::test_support as domain;
-use crate::test_support::wait::{await_within, poll_within};
 
 fn render(outcome: &CommandOutcome) -> StoreResult<ReceiptResponse> {
     Ok(ReceiptResponse {
