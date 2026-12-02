@@ -5553,14 +5553,9 @@ src/
 │   │   │   │   ├── owner_tests/
 │   │   │   │   │   ├── fixtures/
 │   │   │   │   │   │   └── previous_v2_reader.rs
-│   │   │   │   │   ├── conservation_tests.rs
-│   │   │   │   │   ├── epoch_tests.rs
-│   │   │   │   │   └── pg_tests.rs
+│   │   │   │   │   └── conservation_tests.rs
 │   │   │   │   ├── source_admission/
-│   │   │   │   │   ├── tests/
-│   │   │   │   │   │   └── pg_tests.rs
 │   │   │   │   │   ├── context_tests.rs
-│   │   │   │   │   ├── front_tests.rs
 │   │   │   │   │   ├── restart_seed.rs
 │   │   │   │   │   ├── restart_seed_tests.rs
 │   │   │   │   │   └── tests.rs
@@ -5581,7 +5576,6 @@ src/
 │   │   │   │   ├── origin_tests.rs
 │   │   │   │   ├── owner_tests.rs
 │   │   │   │   ├── projection.rs
-│   │   │   │   ├── projection_tests.rs
 │   │   │   │   ├── readiness_hold.rs
 │   │   │   │   ├── readiness_hold_tests.rs
 │   │   │   │   ├── refused.rs
@@ -5658,7 +5652,6 @@ src/
 │   │   ├── remint_fence.rs
 │   │   ├── reply_results.rs
 │   │   ├── restart_operation.rs
-│   │   ├── restart_operation_tests.rs
 │   │   ├── retired_exclusion.rs
 │   │   ├── retry_prompt_codec.rs
 │   │   ├── source_generation.rs
