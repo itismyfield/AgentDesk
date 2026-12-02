@@ -451,7 +451,7 @@ fn a_restored_clear_cannot_use_a_transcript_end_without_the_clear_offset() {
     assert!(observe(&r.rig.session, Some(&path)).is_none());
 }
 
-/// A restored clear whose transcript is init-only or absent keeps its offset, so turns after it settle.
+/// A restored clear over an init-only or absent transcript keeps its offset for the turns after it.
 #[cfg(test)]
 fn restored_clear(init: bool) -> (ClearRig, PathBuf, impl Fn()) {
     let r = ClearRig::new();
