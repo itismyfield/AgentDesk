@@ -439,7 +439,7 @@ fn owner_marks(shared: &crate::services::discord::SharedData, message: u64) -> V
     visible.into_iter().collect()
 }
 
-async fn owner_busy_receipts() {
+async fn owner_busy_receipts(active: bool) {
     let busy = owner_fixture().await;
     let rt = &busy.rt;
     let _path = owner_tmux(&busy.pane, &rt.h._env_lock);
@@ -462,7 +462,7 @@ async fn owner_busy_receipts() {
         .is_busy(),
         "the native busy fixture must have an open transcript turn"
     );
-    owner_install(rt, &busy.pane, false).await;
+    owner_install(rt, &busy.pane, active).await;
     let events = tempfile::tempdir().unwrap();
     let _events = BindingRoot::enter(events.path());
     let session = busy.pane.session();
@@ -516,13 +516,13 @@ async fn owner_busy_receipts() {
         1,
         "the front claim must contain the second original as a merging follower"
     );
-    assert!(
-        !rt.h
-            .shared
+    assert_eq!(
+        rt.h.shared
             .mailbox(ChannelId::new(CHANNEL_ID))
             .has_active_turn()
             .await
-            .unwrap()
+            .unwrap(),
+        active
     );
     drop(pause);
     crate::services::discord::router::message_handler::owner_wake(
@@ -570,7 +570,7 @@ async fn owner_busy_receipts() {
         reads.contains("list-panes") && reads.contains("#{pid} #{session_id}"),
         "the owner must observe the live execution and physical pane"
     );
-    {
+    if !active {
         assert!(
             !rt.h
                 .shared
@@ -639,8 +639,13 @@ async fn owner_busy_receipts() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reg_7832_owner_active_busy_observed_marks_front_and_follower_pg() {
+    owner_busy_receipts(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reg_7832_owner_native_busy_observed_marks_front_and_follower_pg() {
-    owner_busy_receipts().await;
+    owner_busy_receipts(false).await;
 }
 
 async fn owner_refused_receipt(case: &'static str) {
