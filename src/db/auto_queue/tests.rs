@@ -46,7 +46,7 @@ mod dispatch_terminal_sync_pg_tests {
     };
     use crate::test_support::wait::poll_within;
     use chrono::{DateTime, Utc};
-    use sqlx::{Connection, PgConnection, PgPool};
+    use sqlx::{Connection, PgConnection, PgPool, Row};
 
     async fn setup_pool(pg_db: &TestPostgresDb) -> PgPool {
         // #2048 F3 needs >=2 concurrent connections (advisory-lock conn +
