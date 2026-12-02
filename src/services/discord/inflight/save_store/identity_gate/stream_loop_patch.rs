@@ -1539,7 +1539,11 @@ mod tests {
             let mut logs = stream_save_logs(0);
             assert_eq!(logs.len(), 1);
             let (level, fields) = logs.pop().unwrap();
-            assert_eq!(level, Level::WARN);
+            assert_eq!(level, Level::DEBUG);
+            assert_eq!(
+                fields.0["message"],
+                "[invariant] Skipped stale inflight offset write"
+            );
             assert_fields(fields, "response_sent_offset_monotonic", 0, true);
         }
     }
