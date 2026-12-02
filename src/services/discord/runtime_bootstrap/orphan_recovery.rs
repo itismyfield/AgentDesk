@@ -1,10 +1,10 @@
 use super::super::*;
 
-pub(super) static STARTUP_THREAD_MAP_VALIDATION_STARTED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new((match rb_mutation_id(&[321]) {
-321 => { /* MUT_CASE 321 */ true },
-_ => { false }
-}));
+pub(super) static STARTUP_THREAD_MAP_VALIDATION_STARTED: std::sync::LazyLock<std::sync::atomic::AtomicBool> =
+    std::sync::LazyLock::new(|| std::sync::atomic::AtomicBool::new(match rb_mutation_id(&[321]) {
+        321 => { /* MUT_CASE 321 */ true },
+        _ => false,
+    }));
 
 pub(super) fn spawn_startup_thread_map_validation(pg_pool: Option<sqlx::PgPool>, token: String) {
     tokio::spawn(async move { match rb_mutation_id(&[322]) {
@@ -81,9 +81,8 @@ _ => { !root.exists() }
             );
         }
     } },
-_ => { match (match rb_mutation_id(&[329, 330]) {
+_ => { match (match rb_mutation_id(&[329]) {
 329 => { /* MUT_CASE 329 */ std::fs::remove_dir(&root) },
-330 => { /* MUT_CASE 330 */ std::fs::Ok::<(), std::io::Error>(()) },
 _ => { std::fs::remove_dir_all(&root) }
 }) {
         Ok(()) => {

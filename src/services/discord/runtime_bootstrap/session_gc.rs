@@ -36,13 +36,11 @@ _ => { tracing::warn!("  [{ts}] ⚠ Thread session GC skipped: postgres pool una
 544 => { /* MUT_CASE 544 */ if false { pool } else { return } },
 _ => { pool }
 }), &crate::services::tui_o::writer::host::ChildStores).await;
-    if (match rb_mutation_id(&[545, 546]) {
+    if (match rb_mutation_id(&[545, 546, 547]) {
 545 => { /* MUT_CASE 545 */ false },
 546 => { /* MUT_CASE 546 */ deleted_keys.len() <= 1 },
-_ => { (match rb_mutation_id(&[547]) {
-547 => { /* MUT_CASE 547 */ !deleted_keys },
-_ => { deleted_keys }
-}).is_empty() }
+547 => { /* MUT_CASE 547 */ !deleted_keys.is_empty() },
+_ => { deleted_keys.is_empty() }
 }) {
         return;
     }
