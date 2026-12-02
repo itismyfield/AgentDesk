@@ -15,7 +15,7 @@ use crate::services::{discord::SharedData, provider::ProviderKind};
 use futures::StreamExt;
 use poise::serenity_prelude::{self as serenity, ChannelId, MessageId};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     path::Path,
     sync::{Arc, Mutex},
 };
@@ -267,14 +267,6 @@ fn covered_through(
         .try_fold(0, |latest, posted| Some(latest.max(posted?)))
 }
 
-fn requested_keys(plan: &Manifest) -> Vec<(UnitKey, u32)> {
-    let mut seen = HashSet::new();
-    plan.all_pieces()
-        .filter(|piece| seen.insert((&piece.key, piece.index)))
-        .map(|piece| (piece.key.clone(), piece.index))
-        .collect()
-}
-
 async fn exact<P: DiscordPort>(
     port: &P,
     channel: u64,
@@ -310,7 +302,7 @@ pub(super) async fn episode<P: DiscordPort>(
         local_snapshot(
             root.to_path_buf(),
             plan.pieces.first()?.key.channel_id,
-            requested_keys(plan),
+            plan.requested_keys(),
             deadline,
             None,
         ),
@@ -474,7 +466,7 @@ pub(in crate::services::discord) async fn tail(
             local_snapshot(
                 root.clone(),
                 channel,
-                requested_keys(&plan),
+                plan.requested_keys(),
                 deadline,
                 local,
             ),

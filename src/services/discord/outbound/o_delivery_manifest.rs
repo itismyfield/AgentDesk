@@ -18,7 +18,7 @@ use crate::services::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::{
     fs::File,
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
@@ -60,6 +60,15 @@ pub struct Manifest {
 impl Manifest {
     pub(super) fn all_pieces(&self) -> impl Iterator<Item = &Piece> {
         self.pieces.iter().chain(&self.previous_thinking_pieces)
+    }
+
+    /// Receipt lookup asks for each (unit, index) once across both thinking layouts.
+    pub(super) fn requested_keys(&self) -> Vec<(UnitKey, u32)> {
+        let mut seen = HashSet::new();
+        self.all_pieces()
+            .filter(|piece| seen.insert((&piece.key, piece.index)))
+            .map(|piece| (piece.key.clone(), piece.index))
+            .collect()
     }
 }
 
@@ -615,10 +624,7 @@ fn derive_lines(
             }
         }
         fall_back_to_previous_layouts(&mut manifest, &unmapped);
-        if manifest.body.len() > BODY_CAP
-            || manifest.pieces.len() > 256
-            || manifest.previous_thinking_pieces.len() > 256
-        {
+        if manifest.body.len() > BODY_CAP || manifest.requested_keys().len() > 256 {
             return None;
         }
         offset = record.end;
@@ -631,8 +637,8 @@ fn derive_lines(
 }
 
 /// Prove a unit by its earlier thinking layout alone when the current one does not map, or when the
-/// re-split pushes the turn past the piece cap and that unit's earlier layout is shorter. Other
-/// units keep both layouts, so their current-layout receipts stay provable.
+/// re-split pushes the turn's receipt keys past the cap and that unit's earlier layout is shorter.
+/// Other units keep both layouts, so their current-layout receipts stay provable.
 fn fall_back_to_previous_layouts(manifest: &mut Manifest, unmapped: &[UnitKey]) {
     let mut keys: Vec<UnitKey> = Vec::new();
     for old in &manifest.previous_thinking_pieces {
@@ -645,7 +651,8 @@ fn fall_back_to_previous_layouts(manifest: &mut Manifest, unmapped: &[UnitKey]) 
         let count = |pieces: &[Piece]| pieces.iter().filter(|piece| piece.key == key).count();
         let current = count(&manifest.pieces);
         let previous = count(&manifest.previous_thinking_pieces);
-        if unmapped.contains(&key) || (manifest.pieces.len() > 256 && previous < current) {
+        if unmapped.contains(&key) || (manifest.requested_keys().len() > 256 && previous < current)
+        {
             manifest.pieces.retain(|piece| piece.key != key);
             let (old, rest): (Vec<_>, _) = std::mem::take(&mut manifest.previous_thinking_pieces)
                 .into_iter()

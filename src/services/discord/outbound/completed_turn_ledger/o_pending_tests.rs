@@ -611,6 +611,22 @@ async fn v8_receipts_stay_provable_when_the_v10_layout_exceeds_the_piece_cap() {
     // A v10 receipt for another block stays provable while only the growing block falls back.
     let v8 = thinking_row("thought", &grows, None);
     let v10 = thinking_row("thought-b", &boundary_thought(), Some(&text(252)));
+    // v8 splits this block after the opener (3 pieces) and v10 before it (2): its keys stay 3.
+    let fenced = format!(
+        "{}\n```{}\n{}\n ```",
+        "a".repeat(1970),
+        "q".repeat(14),
+        "b".repeat(1967)
+    );
+    let rows = [
+        ("f", fenced.as_str(), None),
+        ("g", &grows, None),
+        ("h", &grows, Some(text(249))),
+    ];
+    let shrinks = rows.map(|(id, thought, text)| {
+        let row = thinking_row(id, thought, text.as_deref());
+        (row.clone(), row, [8, 8])
+    });
     for (channel, rows) in [
         (854915, single(&grows)),
         (854916, single(&unmapped)),
@@ -618,6 +634,7 @@ async fn v8_receipts_stay_provable_when_the_v10_layout_exceeds_the_piece_cap() {
             854917,
             vec![(v8.clone(), v8, [8, 8]), (v10.clone(), v10, [10, 10])],
         ),
+        (854918, shrinks.to_vec()),
     ] {
         let fixture = recorded_rows(channel, rows).await;
         let posted = fixture.port.messages.lock().unwrap().len();
