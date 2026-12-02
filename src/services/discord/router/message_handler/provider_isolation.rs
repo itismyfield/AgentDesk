@@ -882,6 +882,7 @@ mod seed_save_tests;
 #[cfg(test)]
 mod thread_role_inheritance_tests {
     use super::*;
+    use crate::config::snapshot_reader_support::isolated;
 
     #[test]
     fn prelaunch_claude_tui_seed_omits_wrapper_output_but_preserves_fifo() {
@@ -1105,140 +1106,152 @@ mod thread_role_inheritance_tests {
     }
     #[test]
     fn thread_inherits_parent_role_workspace_and_memory_scope_by_default() {
-        let root = tempfile::tempdir().unwrap();
-        let _env = crate::config::set_agentdesk_root_for_test(root.path());
-        let prompt = root.path().join("parent-role.md");
-        let workspace = root.path().join("parent-memory-workspace");
-        std::fs::write(&prompt, "PARENT ROLE PROMPT").unwrap();
-        std::fs::create_dir(&workspace).unwrap();
-        let child = ChannelId::new(43_170_101);
-        let parent = (ChannelId::new(43_170_102), Some("parent".to_string()));
-        bind_parent(root.path(), parent.0, &prompt, &workspace, None);
-        let resolved = resolve_thread_role_binding(child, Some("thread"), Some(&parent));
-        let binding = resolved.role_binding.as_ref().expect("parent role");
-        assert_eq!(binding.role_id, "parent-role");
-        assert_eq!(
-            resolve_thread_workspace(child, Some("thread"), Some(&parent)).as_deref(),
-            workspace.to_str()
-        );
-        assert_eq!(resolved.memory_channel_id(child), parent.0);
-        let memory = crate::domain::memory::ResolvedMemorySettings {
-            backend: crate::domain::memory::MemoryBackendKind::Memento,
-            ..Default::default()
-        };
-        let built = super::super::super::super::prompt_builder::build_system_prompt_with_manifest(
-            "discord",
-            &[],
-            workspace.to_str().unwrap(),
-            child,
-            parent.0,
-            "token",
-            Some(binding),
-            false,
-            super::super::super::super::prompt_builder::PromptProfiles::foreground(
-                DispatchProfile::Full,
-            ),
-            None,
-            None,
-            None,
-            None,
-            Some(&memory),
-            true,
-            true,
-            None,
-            None,
-            None,
-        );
-        assert!(built.system_prompt.contains("PARENT ROLE PROMPT"));
-        assert!(
-            built
-                .system_prompt
-                .contains("workspace=agentdesk-parent-memory-workspace")
-        );
-        let unbound_parent = (ChannelId::new(43_170_103), Some("unbound".to_string()));
-        let unbound = resolve_thread_role_binding(child, Some("thread"), Some(&unbound_parent));
-        assert!(unbound.role_binding.is_none());
-        assert_eq!(unbound.memory_channel_id(child), child);
+        isolated(|| {
+            let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+            let prompt = root.path().join("parent-role.md");
+            let workspace = root.path().join("parent-memory-workspace");
+            std::fs::write(&prompt, "PARENT ROLE PROMPT").unwrap();
+            std::fs::create_dir(&workspace).unwrap();
+            let child = ChannelId::new(43_170_101);
+            let parent = (ChannelId::new(43_170_102), Some("parent".to_string()));
+            bind_parent(root.path(), parent.0, &prompt, &workspace, None);
+            let resolved = resolve_thread_role_binding(child, Some("thread"), Some(&parent));
+            let binding = resolved.role_binding.as_ref().expect("parent role");
+            assert_eq!(binding.role_id, "parent-role");
+            assert_eq!(
+                resolve_thread_workspace(child, Some("thread"), Some(&parent)).as_deref(),
+                workspace.to_str()
+            );
+            assert_eq!(resolved.memory_channel_id(child), parent.0);
+            let memory = crate::domain::memory::ResolvedMemorySettings {
+                backend: crate::domain::memory::MemoryBackendKind::Memento,
+                ..Default::default()
+            };
+            let built =
+                super::super::super::super::prompt_builder::build_system_prompt_with_manifest(
+                    "discord",
+                    &[],
+                    workspace.to_str().unwrap(),
+                    child,
+                    parent.0,
+                    "token",
+                    Some(binding),
+                    false,
+                    super::super::super::super::prompt_builder::PromptProfiles::foreground(
+                        DispatchProfile::Full,
+                    ),
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(&memory),
+                    true,
+                    true,
+                    None,
+                    None,
+                    None,
+                );
+            assert!(built.system_prompt.contains("PARENT ROLE PROMPT"));
+            assert!(
+                built
+                    .system_prompt
+                    .contains("workspace=agentdesk-parent-memory-workspace")
+            );
+            let unbound_parent = (ChannelId::new(43_170_103), Some("unbound".to_string()));
+            let unbound = resolve_thread_role_binding(child, Some("thread"), Some(&unbound_parent));
+            assert!(unbound.role_binding.is_none());
+            assert_eq!(unbound.memory_channel_id(child), child);
+        });
     }
     #[test]
     fn thread_inherit_false_opts_out() {
-        let root = tempfile::tempdir().unwrap();
-        let _env = crate::config::set_agentdesk_root_for_test(root.path());
-        let prompt = std::path::Path::new("/tmp/parent-role.md");
-        let workspace = std::path::Path::new("/tmp/parent-workspace");
-        let child = ChannelId::new(43_170_201);
-        let parent = (ChannelId::new(43_170_202), Some("parent".to_string()));
-        bind_parent(root.path(), parent.0, prompt, workspace, Some(false));
+        isolated(|| {
+            let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+            let prompt = std::path::Path::new("/tmp/parent-role.md");
+            let workspace = std::path::Path::new("/tmp/parent-workspace");
+            let child = ChannelId::new(43_170_201);
+            let parent = (ChannelId::new(43_170_202), Some("parent".to_string()));
+            bind_parent(root.path(), parent.0, prompt, workspace, Some(false));
 
-        let resolved = resolve_thread_role_binding(child, Some("thread"), Some(&parent));
-        assert!(resolved.role_binding.is_none());
-        assert!(resolve_thread_workspace(child, Some("thread"), Some(&parent)).is_none());
-        assert_eq!(resolved.memory_channel_id(child), child);
+            let resolved = resolve_thread_role_binding(child, Some("thread"), Some(&parent));
+            assert!(resolved.role_binding.is_none());
+            assert!(resolve_thread_workspace(child, Some("thread"), Some(&parent)).is_none());
+            assert_eq!(resolved.memory_channel_id(child), child);
+        });
     }
 
     #[test]
     fn non_thread_resolution_is_unchanged() {
-        let root = tempfile::tempdir().unwrap();
-        let _env = crate::config::set_agentdesk_root_for_test(root.path());
-        let prompt = std::path::Path::new("/tmp/child-role.md");
-        let workspace = std::path::Path::new("/tmp/child-workspace");
-        let child = ChannelId::new(43_170_301);
-        bind_parent(root.path(), child, prompt, workspace, Some(false));
+        isolated(|| {
+            let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+            let prompt = std::path::Path::new("/tmp/child-role.md");
+            let workspace = std::path::Path::new("/tmp/child-workspace");
+            let child = ChannelId::new(43_170_301);
+            bind_parent(root.path(), child, prompt, workspace, Some(false));
 
-        let resolved = resolve_thread_role_binding(child, Some("channel"), None);
-        let binding = resolved.role_binding.as_ref().expect("direct child role");
-        assert_eq!(binding.role_id, "parent-role");
-        assert_eq!(
-            resolve_thread_workspace(child, Some("channel"), None).as_deref(),
-            workspace.to_str()
-        );
-        assert_eq!(resolved.memory_channel_id(child), child);
+            let resolved = resolve_thread_role_binding(child, Some("channel"), None);
+            let binding = resolved.role_binding.as_ref().expect("direct child role");
+            assert_eq!(binding.role_id, "parent-role");
+            assert_eq!(
+                resolve_thread_workspace(child, Some("channel"), None).as_deref(),
+                workspace.to_str()
+            );
+            assert_eq!(resolved.memory_channel_id(child), child);
+        });
     }
 
     #[test]
     fn redirect_uses_final_parent_for_inheritance_and_fast_mode_key() {
-        let root = tempfile::tempdir().unwrap();
-        let _env = crate::config::set_agentdesk_root_for_test(root.path());
-        let prompt = std::path::Path::new("/tmp/final-parent-role.md");
-        let workspace = std::path::Path::new("/tmp/final-parent-workspace");
-        let incoming_channel = ChannelId::new(43_170_401);
-        let final_thread = ChannelId::new(43_170_402);
-        let final_parent = (ChannelId::new(43_170_403), Some("final-parent".to_string()));
-        bind_parent(root.path(), final_parent.0, prompt, workspace, None);
+        isolated(|| {
+            let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+            let prompt = std::path::Path::new("/tmp/final-parent-role.md");
+            let workspace = std::path::Path::new("/tmp/final-parent-workspace");
+            let incoming_channel = ChannelId::new(43_170_401);
+            let final_thread = ChannelId::new(43_170_402);
+            let final_parent = (ChannelId::new(43_170_403), Some("final-parent".to_string()));
+            bind_parent(root.path(), final_parent.0, prompt, workspace, None);
 
-        let resolved =
-            resolve_thread_role_binding(final_thread, Some("dispatch-thread"), Some(&final_parent));
-        assert_eq!(
-            resolved
-                .role_binding
-                .as_ref()
-                .map(|binding| binding.role_id.as_str()),
-            Some("parent-role")
-        );
-        assert_eq!(resolved.memory_channel_id(final_thread), final_parent.0);
-        assert_eq!(
-            resolve_thread_workspace(final_thread, Some("dispatch-thread"), Some(&final_parent))
+            let resolved = resolve_thread_role_binding(
+                final_thread,
+                Some("dispatch-thread"),
+                Some(&final_parent),
+            );
+            assert_eq!(
+                resolved
+                    .role_binding
+                    .as_ref()
+                    .map(|binding| binding.role_id.as_str()),
+                Some("parent-role")
+            );
+            assert_eq!(resolved.memory_channel_id(final_thread), final_parent.0);
+            assert_eq!(
+                resolve_thread_workspace(
+                    final_thread,
+                    Some("dispatch-thread"),
+                    Some(&final_parent)
+                )
                 .as_deref(),
-            workspace.to_str()
-        );
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let fast_mode_key = rt.block_on(feature_key(
-            &shared,
-            &ProviderKind::Claude,
-            final_thread,
-            Some(&final_parent),
-        ));
-        assert_eq!(fast_mode_key, final_parent.0);
-        assert_ne!(fast_mode_key, incoming_channel);
-        let workspace = workspace.to_str();
-        let inherited = select_final_path("/default", workspace, false);
-        assert_eq!(inherited, workspace.unwrap());
-        let should_update = dispatch_session_path_should_update;
-        assert!(should_update(true, None, false, false, "/in", inherited));
-        assert_eq!(select_final_path("/explicit", workspace, true), "/explicit");
+                workspace.to_str()
+            );
+            let shared = crate::services::discord::make_shared_data_for_tests();
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let fast_mode_key = rt.block_on(feature_key(
+                &shared,
+                &ProviderKind::Claude,
+                final_thread,
+                Some(&final_parent),
+            ));
+            assert_eq!(fast_mode_key, final_parent.0);
+            assert_ne!(fast_mode_key, incoming_channel);
+            let workspace = workspace.to_str();
+            let inherited = select_final_path("/default", workspace, false);
+            assert_eq!(inherited, workspace.unwrap());
+            let should_update = dispatch_session_path_should_update;
+            assert!(should_update(true, None, false, false, "/in", inherited));
+            assert_eq!(select_final_path("/explicit", workspace, true), "/explicit");
+        });
     }
 }
