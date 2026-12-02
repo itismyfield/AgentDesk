@@ -19,25 +19,14 @@ fn failed(id: &str, reason: &str) -> Value {
     json!({"host":id,"errors":[reason]})
 }
 
-#[cfg(any(test, feature = "test-support"))]
-tokio::task_local! {
-    pub static TEST_INPUT: (session_forwarding::ForwardCallerContext, Value, i64);
-}
-
 pub(super) async fn observation(store: &RoutineStore) -> Value {
     let context =
         session_forwarding::ForwardCallerContext::from_live_globals(Some(store.pool().clone()));
     let identity = census::detail_json();
-    #[cfg(any(test, feature = "test-support"))]
-    let (context, identity) = TEST_INPUT
-        .try_with(|(context, identity, _)| (context.clone(), identity.clone()))
-        .unwrap_or((context, identity));
     let inputs = tokio::time::timeout(TICK_TIMEOUT, collect(store, &context))
         .await
         .unwrap_or_else(|_| HOSTS.map(|id| failed(id, "TICK_TIMEOUT")));
     let now = chrono::Utc::now().timestamp_millis();
-    #[cfg(any(test, feature = "test-support"))]
-    let now = TEST_INPUT.try_with(|(_, _, now)| *now).unwrap_or(now);
     let report = census::evaluate(
         HOSTS,
         &inputs,

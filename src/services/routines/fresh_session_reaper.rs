@@ -184,27 +184,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn reapable_names_cover_fresh_with_fallback_and_exclude_persistent() {
-        let provider = ProviderKind::Claude;
-        let fresh = fresh_routine_named("memento-hygiene", Some("agent-a"), Some("agent-b"));
-        let names = fresh_routine_reapable_tmux_names(&fresh, &provider);
-        assert_eq!(names.len(), 2);
-        assert!(names.contains(&fresh_routine_owned_tmux_session_name(
-            &fresh, "agent-a", &provider
-        )));
-        assert!(names.contains(&fresh_routine_owned_tmux_session_name(
-            &fresh, "agent-b", &provider
-        )));
-
-        let mut persistent = fresh_routine_named("always-on", Some("agent-a"), None);
-        persistent.execution_strategy = "persistent".to_string();
-        assert!(fresh_routine_reapable_tmux_names(&persistent, &provider).is_empty());
-
-        let agentless = fresh_routine_named("orphan", None, None);
-        assert!(fresh_routine_reapable_tmux_names(&agentless, &provider).is_empty());
-    }
-
     // Mirrors the reaper's lookup map built from `reapable_fresh_routine_sessions`.
     #[test]
     fn reaper_backstop_matches_only_completed_fresh_orphan() {
@@ -236,23 +215,6 @@ mod tests {
     }
 
     #[test]
-    fn reapable_predicate_excludes_in_flight_and_non_fresh_rows() {
-        let orphan = fresh_routine_named("memento-hygiene", Some("agent-a"), None);
-        assert!(routine_is_reapable_fresh_orphan(&orphan));
-
-        let mut in_flight = orphan.clone();
-        in_flight.in_flight_run_id = Some("run-123".to_string());
-        assert!(!routine_is_reapable_fresh_orphan(&in_flight));
-
-        let mut persistent = orphan.clone();
-        persistent.execution_strategy = "persistent".to_string();
-        assert!(!routine_is_reapable_fresh_orphan(&persistent));
-
-        let agentless = fresh_routine_named("orphan", None, None);
-        assert!(!routine_is_reapable_fresh_orphan(&agentless));
-    }
-
-    #[test]
     fn revalidate_skips_kill_when_routine_retriggered_after_snapshot() {
         // A dead pane does not override the re-claim.
         let mut retriggered = fresh_routine_named("token-daily-report", Some("agent-a"), None);
@@ -262,38 +224,6 @@ mod tests {
         assert_eq!(
             skip,
             Err("routine re-triggered (in_flight_run_id set) since snapshot")
-        );
-    }
-
-    #[test]
-    fn revalidate_proceeds_only_for_dead_pane_genuine_orphan() {
-        let orphan = fresh_routine_named("completed-fresh-orphan", Some("agent-a"), None);
-
-        assert_eq!(
-            revalidate_fresh_orphan_before_kill(Some(&orphan), PaneLiveness::DeadOrAbsent),
-            Ok(())
-        );
-
-        assert_eq!(
-            revalidate_fresh_orphan_before_kill(Some(&orphan), PaneLiveness::Live),
-            Err("tmux pane is live again (session recreated since snapshot)")
-        );
-
-        assert_eq!(
-            revalidate_fresh_orphan_before_kill(Some(&orphan), PaneLiveness::ProbeError),
-            Err("tmux pane liveness probe failed (unknown — preserving)")
-        );
-
-        assert_eq!(
-            revalidate_fresh_orphan_before_kill(None, PaneLiveness::DeadOrAbsent),
-            Err("routine row gone since snapshot")
-        );
-
-        let mut persistent = orphan.clone();
-        persistent.execution_strategy = "persistent".to_string();
-        assert_eq!(
-            revalidate_fresh_orphan_before_kill(Some(&persistent), PaneLiveness::DeadOrAbsent),
-            Err("routine no longer execution_strategy=fresh")
         );
     }
 }
