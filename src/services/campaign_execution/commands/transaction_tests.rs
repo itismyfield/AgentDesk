@@ -1,12 +1,10 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
 
 use sqlx::PgPool;
 
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::server_campaigns::{
     self as store, CommandOutcome, ReceiptResponse, StoreError, StoreResult,
-    command_transaction::StoreRequest,
 };
 use crate::domain::campaign::model::{Command, CommandEnvelope};
 use crate::services::campaign_execution::control::test_support as domain;
@@ -63,25 +61,6 @@ impl Harness {
         self.pool.close().await;
         self.fixture.drop().await;
     }
-}
-
-async fn wait_for_blocker(pool: &PgPool, waiter: i32, blocker: i32) {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let waiting: bool = sqlx::query_scalar("SELECT $1 = ANY(pg_blocking_pids($2))")
-                .bind(blocker)
-                .bind(waiter)
-                .fetch_one(pool)
-                .await
-                .unwrap();
-            if waiting {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("the second command must reach the held campaign lock");
 }
 
 static RENDER_CALLS: AtomicUsize = AtomicUsize::new(0);

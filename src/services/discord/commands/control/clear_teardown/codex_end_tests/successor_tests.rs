@@ -145,7 +145,7 @@ fn cold_pane(dir: &Path) -> Pane {
         context,
         context_path,
         source,
-        process,
+        _process: process,
         fake,
     }
 }
