@@ -401,7 +401,7 @@ fn assert_ended(test: &str, case: usize, marker: &str, default: bool) -> Vec<Str
 
 const CHILD_CASE: &str = "ADK_TEST_NATIVE_SIGTERM_CASE";
 
-/// (나) Codex already serves: Claude in its retry wait starts nothing, both slots go, exit 0.
+/// SIGTERM ends Claude during a held restore or after a failed lease acquisition.
 #[test]
 fn real_sigterm_while_restore_is_held_stops_claude_and_ends_the_barrier() {
     let cases = [
@@ -409,7 +409,6 @@ fn real_sigterm_while_restore_is_held_stops_claude_and_ends_the_barrier() {
         (Child::PairClaudeLast, "HELD", false),
         (Child::AloneWait, "HELD", true),
         (Child::AloneLeaseFailed, "LEASE_FAILED", true),
-        (Child::AlonePreferred, "PREFERRED_WAIT", true),
     ];
     if let Some(dir) = std::env::var_os(CHILD_DIR) {
         let case: usize = std::env::var(CHILD_CASE).unwrap().parse().unwrap();
@@ -422,13 +421,11 @@ fn real_sigterm_while_restore_is_held_stops_claude_and_ends_the_barrier() {
             marker,
             default,
         );
-        if matches!(mode, Child::AloneLeaseFailed | Child::AlonePreferred) {
+        if matches!(mode, Child::AloneLeaseFailed) {
             assert!(
                 seen.iter().any(|line| line.contains("GATE ready=true")),
                 "{seen:?}"
             );
-        }
-        if matches!(mode, Child::AloneLeaseFailed) {
             assert!(
                 seen.iter()
                     .any(|line| line.contains("LEASE_FAILED remaining=0")),
@@ -436,6 +433,24 @@ fn real_sigterm_while_restore_is_held_stops_claude_and_ends_the_barrier() {
             );
         }
     }
+}
+
+/// A lone Claude in preferred-poll behind a held lease ends on SIGTERM.
+#[test]
+fn real_sigterm_in_preferred_wait_of_a_lone_claude_ends_the_process_pg() {
+    if let Some(dir) = std::env::var_os(CHILD_DIR) {
+        return sigterm_child(dir.into(), Child::AlonePreferred);
+    }
+    let seen = assert_ended(
+        "real_sigterm_in_preferred_wait_of_a_lone_claude_ends_the_process_pg",
+        0,
+        "PREFERRED_WAIT",
+        true,
+    );
+    assert!(
+        seen.iter().any(|line| line.contains("GATE ready=true")),
+        "{seen:?}"
+    );
 }
 
 /// The production path after a ready gate: the preferred node reaches preferred-poll

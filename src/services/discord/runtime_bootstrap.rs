@@ -854,9 +854,19 @@ mod bootstrap_tests {
             .filter(|reason| !reason.starts_with("tui_o:"))
             .collect();
         assert_eq!(reasons, ["provider:codex:gateway_standby"]);
-        // The startup doctor observes late standby registrations through this generation (#5449).
+        // The startup doctor observes late standby registrations through this generation.
         assert_eq!(after_first, before + 1);
         register_standby_and_settle_reconcile(&registry, &ProviderKind::Codex, &shared).await;
+        assert_eq!(registry.registration_generation(), after_first);
+
+        let registry = Arc::new(health::HealthRegistry::new());
+        let settled = crate::services::discord::make_shared_data_for_tests();
+        assert!(settled.restart.reconcile_done.load(Ordering::Acquire));
+        let before = registry.registration_generation();
+        register_standby_and_settle_reconcile(&registry, &ProviderKind::Codex, &settled).await;
+        let after_first = registry.registration_generation();
+        assert_eq!(after_first, before + 1);
+        register_standby_and_settle_reconcile(&registry, &ProviderKind::Codex, &settled).await;
         assert_eq!(registry.registration_generation(), after_first);
     }
 }
