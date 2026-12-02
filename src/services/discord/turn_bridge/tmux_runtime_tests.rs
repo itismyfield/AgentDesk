@@ -10,115 +10,49 @@ fn dcserver_restart_detects_executed_commands() {
     let subcommand = concat!("restart", "-dcserver");
     let cases = [
         ("Bash", format!("agentdesk {subcommand}")),
-        (
-            "bash",
-            format!("timeout 90s /opt/agentdesk/bin/agentdesk {subcommand}"),
-        ),
-        (
-            "exec_command",
-            format!("RUST_LOG=info ./target/release/agentdesk {subcommand}"),
-        ),
+        ("bash", format!("timeout 90s /opt/agentdesk/bin/agentdesk {subcommand}")),
+        ("Bash", format!("\"/opt/agentdesk/bin/agentdesk\" {subcommand}")),
+        ("exec_command", format!("RUST_LOG=info ./target/release/agentdesk {subcommand}")),
         ("run_shell_command", format!("agentdesk {subcommand}")),
+        ("Bash", format!("env FOO=1 agentdesk {subcommand}")),
         ("Bash", format!("/bin/zsh -lc 'agentdesk {subcommand}'")),
         ("Bash", format!("cd /tmp && agentdesk {subcommand}")),
         ("Bash", "./scripts/restart_agentdesk.sh".into()),
-        (
-            "Bash",
-            "./scripts/agentdesk-discord-smoke.sh --deploy-live".into(),
-        ),
-        (
-            "Bash",
-            "launchctl kickstart -k gui/501/com.agentdesk.dcserver".into(),
-        ),
-        (
-            "Bash",
-            "launchctl bootstrap gui/501 \"$HOME/Library/LaunchAgents/com.agentdesk.dcserver.plist\"".into(),
-        ),
-        (
-            "Bash",
-            format!(
-                "cat > /tmp/turn-script <<'RUN'\nagentdesk {subcommand}\nRUN\nbash /tmp/turn-script"
-            ),
-        ),
-        (
-            "Bash",
-            format!("cat <<'RUN' > ./turn-script\nagentdesk {subcommand}\nRUN\nchmod +x ./turn-script && ./turn-script"),
-        ),
-        (
-            "Bash",
-            format!(
-                "cat > /tmp/turn-meta <<'META'\nmeta\nMETA\ncat > /tmp/turn-script <<'RUN'\nagentdesk {subcommand}\nRUN\nbash /tmp/turn-script"
-            ),
-        ),
-        (
-            "Bash",
-            format!("cat > /tmp/a <<'A'\na\nA\ncat > /tmp/b <<'B'\nb\nB\nagentdesk {subcommand}"),
-        ),
-        (
-            "Bash",
-            format!(
-                "cat > /tmp/turn-script <<'RUN'\nagentdesk {subcommand}\nRUN\ncat > /tmp/turn-meta <<'META'\nmeta\nMETA\nbash /tmp/turn-script"
-            ),
-        ),
-        (
-            "Bash",
-            format!(
-                "cat > \"/tmp/turn-script\" <<'RUN'\nagentdesk {subcommand}\nRUN\nbash /tmp/turn-script"
-            ),
-        ),
-        (
-            "Bash",
-            format!(
-                "cat > /tmp/turn-script <<'RUN'\nagentdesk {subcommand}\nRUN\nbash \"/tmp/turn-script\""
-            ),
-        ),
-        (
-            "Bash",
-            format!(
-                "cat > '/tmp/turn-script' <<'RUN'\nagentdesk {subcommand}\nRUN\nchmod +x /tmp/turn-script && \"/tmp/turn-script\""
-            ),
-        ),
-        (
-            "Bash",
-            format!(
-                "cat > /tmp/turn-script <<-'RUN'\n\tagentdesk {subcommand}\n\tRUN\nbash /tmp/turn-script"
-            ),
-        ),
-        (
-            "Bash",
-            format!(
-                "cat > /tmp/turn-script <<'RUN' && bash /tmp/turn-script\nagentdesk {subcommand}\nRUN"
-            ),
-        ),
-        (
-            "Bash",
-            format!(
-                "cat > /tmp/turn-script <<'RUN' # script\nagentdesk {subcommand}\nRUN\nbash /tmp/turn-script"
-            ),
-        ),
-        (
-            "Bash",
-            format!("cat > /tmp/turn-meta <<\\RUN\nmeta\nRUN\nagentdesk {subcommand}"),
-        ),
-        (
-            "Bash",
-            format!(
-                "cat > /tmp/turn-script <<'RUN'\nagentdesk {subcommand}\nRUN\nbash -e /tmp/turn-script"
-            ),
-        ),
-        (
-            "Bash",
-            format!(
-                "echo 'agentdesk {subcommand}' > /tmp/turn-script && source /tmp/turn-script"
-            ),
-        ),
-        (
-            "Bash",
-            format!(
-                "printf 'agentdesk {subcommand}\\n' | tee /tmp/turn-script >/dev/null && . /tmp/turn-script"
-            ),
-        ),
+        ("Bash", "./scripts/agentdesk-discord-smoke.sh --deploy-live".into()),
+        ("Bash", "launchctl kickstart -k gui/501/com.agentdesk.dcserver".into()),
+        ("Bash", "launchctl bootstrap gui/501 \"$HOME/Library/LaunchAgents/com.agentdesk.dcserver.plist\"".into()),
+        ("Bash", format!("cat > /tmp/turn-script <<'RUN'\nagentdesk {subcommand}\nRUN\nbash /tmp/turn-script")),
+        ("Bash", format!("cat <<'RUN' > ./turn-script\nagentdesk {subcommand}\nRUN\nchmod +x ./turn-script && ./turn-script")),
+        ("Bash", format!("cat > /tmp/turn-meta <<'META'\nmeta\nMETA\ncat > /tmp/turn-script <<'RUN'\nagentdesk {subcommand}\nRUN\nbash /tmp/turn-script")),
+        ("Bash", format!("cat > /tmp/a <<'A'\na\nA\ncat > /tmp/b <<'B'\nb\nB\nagentdesk {subcommand}")),
+        ("Bash", format!("cat > /tmp/turn-script <<'RUN'\nagentdesk {subcommand}\nRUN\ncat > /tmp/turn-meta <<'META'\nmeta\nMETA\nbash /tmp/turn-script")),
+        ("Bash", format!("cat > \"/tmp/turn-script\" <<'RUN'\nagentdesk {subcommand}\nRUN\nbash /tmp/turn-script")),
+        ("Bash", format!("cat > /tmp/turn-script <<'RUN'\nagentdesk {subcommand}\nRUN\nbash \"/tmp/turn-script\"")),
+        ("Bash", format!("cat > '/tmp/turn-script' <<'RUN'\nagentdesk {subcommand}\nRUN\nchmod +x /tmp/turn-script && \"/tmp/turn-script\"")),
+        ("Bash", format!("cat > /tmp/turn-script <<-'RUN'\n\tagentdesk {subcommand}\n\tRUN\nbash /tmp/turn-script")),
+        ("Bash", format!("cat > /tmp/turn-script <<'RUN' && bash /tmp/turn-script\nagentdesk {subcommand}\nRUN")),
+        ("Bash", format!("cat > /tmp/turn-script <<'RUN' # script\nagentdesk {subcommand}\nRUN\nbash /tmp/turn-script")),
+        ("Bash", format!("cat > /tmp/turn-meta <<\\RUN\nmeta\nRUN\nagentdesk {subcommand}")),
+        ("Bash", format!("cat > /tmp/turn-script <<'RUN'\nagentdesk {subcommand}\nRUN\nbash -e /tmp/turn-script")),
+        ("Bash", format!("echo 'agentdesk {subcommand}' > /tmp/turn-script && source /tmp/turn-script")),
+        ("Bash", format!("printf 'agentdesk {subcommand}\\n' | tee /tmp/turn-script >/dev/null && . /tmp/turn-script")),
+        ("Bash", format!("printf 'agentdesk {subcommand}\\n' | tee \"/tmp/turn script\" >/dev/null && bash \"/tmp/turn script\"")),
+        ("Bash", format!("echo issue#8386; agentdesk {subcommand}")),
         ("Bash", format!("./other-script;agentdesk {subcommand}")),
+        ("Bash", format!("echo \"$(agentdesk {subcommand})\"")),
+        ("Bash", format!("echo \"`agentdesk {subcommand}`\"")),
+        ("Bash", format!("echo 'agentdesk {subcommand}' | xargs sh -c")),
+        ("Bash", format!("eval \"agentdesk {subcommand}\"")),
+        ("Bash", format!("exec agentdesk {subcommand}")),
+        ("Bash", format!("rg --pre=bash '{subcommand}' scripts.txt")),
+        ("Bash", format!("sed -n 'e agentdesk {subcommand}'")),
+        ("Bash", format!("sed -n -i '1p' scripts.txt; echo '{subcommand}'")),
+        ("Bash", format!("sort -o /tmp/out scripts.txt; echo '{subcommand}'")),
+        ("Bash", format!("uniq - /tmp/out; echo '{subcommand}'")),
+        ("Bash", format!("printf -v PATH '/tmp'; echo '{subcommand}'")),
+        ("Bash", format!("cat > /tmp/turn-script <<'RUN'\nagentdesk {subcommand}\nRUN")),
+        ("Bash", format!("/bin/zsh -lc \"printf '%s' 'agentdesk {subcommand}'\"")),
+        ("Bash", format!("echo 'agentdesk {subcommand}")),
     ];
     let missed: Vec<_> = cases
         .into_iter()
@@ -136,16 +70,21 @@ fn dcserver_restart_detects_executed_commands() {
 
 #[test]
 fn dcserver_restart_ignores_shell_text() {
-    let command = format!("agentdesk {}", concat!("restart", "-dcserver"));
+    let subcommand = concat!("restart", "-dcserver");
+    let command = format!("agentdesk {subcommand}");
     let false_positives: Vec<_> = [
         format!("echo '{command}'"),
         format!("grep '{command}' scripts.txt"),
+        format!("grep -n '{subcommand}' scripts.txt | head -n 20"),
+        format!("rg '{subcommand}' src/ 2>/dev/null | head -20"),
         format!("printf '%s' 'example; {command}'"),
         format!("printf '%s' 'example\n{command}'"),
         format!("echo \\\n{command}"),
-        format!("/bin/zsh -lc \"printf '%s' '{command}'\""),
-        format!("{command}-notes"),
-        format!("#./ignored; {command}"),
+        format!("sed -n '/{subcommand}/p' scripts.txt"),
+        format!("sed -n '1,20p' scripts.txt | grep '{subcommand}'"),
+        format!("cat scripts.txt | grep '{subcommand}' | sort | uniq -c | wc -l"),
+        format!("tail -n 20 app.log | grep '{subcommand}' | cut -d' ' -f1"),
+        format!("jq -r '.command' events.json && echo '{command}'"),
         "cat > /tmp/other <<'EOF'\necho hi\nEOF\nbash /tmp/other".into(),
     ]
     .into_iter()
@@ -155,42 +94,21 @@ fn dcserver_restart_ignores_shell_text() {
 }
 
 #[test]
-fn dcserver_restart_ignores_heredoc_without_execution() {
-    let command = format!("agentdesk {}", concat!("restart", "-dcserver"));
-    let cases = [
-        format!("cat > /tmp/turn-script <<'RUN'\n{command}\nRUN"),
-        format!("cat > /tmp/turn-script <<'RUN'\n{command}\nRUN\nbash /tmp/other-script"),
-        format!(
-            "cat > /tmp/turn-meta <<'META'\nmeta\nMETA\ncat > /tmp/turn-script <<'RUN'\n{command}\nRUN"
-        ),
-        format!("cat > /tmp/a <<'A'\n{command}\nA\ncat > /tmp/b <<'B'\n{command}\nB\necho done"),
-        format!("cat > \"/tmp/turn-script\" <<'RUN'\n{command}\nRUN\nbash \"/tmp/other-script\""),
-        format!(
-            "cat > \"/tmp/turn-script\" <<'RUN'\n{command}\nRUN\nbash \"/tmp/turn-script\".bak"
-        ),
-        format!("cat > /tmp/turn-script <<-'RUN'\n\t{command}\n\tRUN"),
-        format!("cat > /tmp/notes <<'RUN'\n\tRUN\n{command}\nRUN"),
-        format!("cat > /tmp/notes <<-'RUN'\n  RUN\n{command}\n\tRUN"),
-        format!("cat > /tmp/turn-script <<'RUN' # script\n{command}\nRUN"),
-        format!("cat > /tmp/turn-meta <<\\RUN\n{command}\nRUN"),
-        format!("cat > /tmp/turn-script <<'RUN'\n{command}\nRUN\nbash -e /tmp/other-script"),
-        format!("cat > /tmp/turn-script <<'RUN'\n{command}\nRUN\nbash -c 'echo /tmp/turn-script'"),
-    ];
-    let false_positives: Vec<_> = cases
-        .into_iter()
-        .filter(|shell| is_dcserver_restart_command("Bash", &dcserver_tool_input(shell)))
-        .collect();
-    assert!(false_positives.is_empty(), "{false_positives:?}");
-}
-
-#[test]
 fn dcserver_restart_ignores_edit_tool_input() {
     let command = format!("agentdesk {}", concat!("restart", "-dcserver"));
-    let input = serde_json::json!({ "new_string": command }).to_string();
-    assert!(!is_dcserver_restart_command("Edit", &input));
+    let edit_input = serde_json::json!({ "new_string": command }).to_string();
+    let write_input =
+        serde_json::json!({ "file_path": "notes.md", "content": command }).to_string();
+    let channel_input = serde_json::json!({ "content": format!("안내: {command}") }).to_string();
+    assert!(!is_dcserver_restart_command("Edit", &edit_input));
     assert!(!is_dcserver_restart_command(
         "Edit",
         &dcserver_tool_input(&command)
+    ));
+    assert!(!is_dcserver_restart_command("Write", &write_input));
+    assert!(!is_dcserver_restart_command(
+        "mcp__discord__send_message",
+        &channel_input
     ));
 }
 

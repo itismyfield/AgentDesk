@@ -867,33 +867,57 @@ fn restart_saved_response_for_discord(saved_response: &str) -> String {
 }
 
 pub(super) fn is_dcserver_restart_command(name: &str, input: &str) -> bool {
-    if !formatting::is_command_tool_name(name) && name != "run_shell_command" {
+    let tool = name.trim();
+    let tool = tool.strip_prefix("functions.").unwrap_or(tool);
+    if !formatting::is_command_tool_name(tool) && !tool.eq_ignore_ascii_case("run_shell_command") {
         return false;
     }
-    let input = crate::domain::tool_summary::tool_input_value(input);
-    let command = input.get("command").or_else(|| input.get("cmd"));
-    let shell = command.and_then(serde_json::Value::as_str).unwrap_or("");
-    // Match direct restart commands or executing any path written in this shell call.
-    static RE: std::sync::LazyLock<(regex::Regex, regex::Regex)> = std::sync::LazyLock::new(|| {
-        let mention = regex::Regex::new(r"(?is)restart[-]dcserver|restart_agentdesk\.sh|agentdesk-discord-smoke\.sh.*--deploy-live|launchctl.*(?:kickstart|bootstrap|bootout).*com\.agentdesk\.dcserver").expect("restart mention");
-        let shell = regex::Regex::new(r#"(?mx)(?:\A|&&|\|\||;|\||&|\()[\x20\t]*(?:(?:if|then|elif|else|do|!|\{|time|nohup|exec|command|sudo|setsid|(?:[^\s'";&|<>()\x23]+/)?env)[\x20\t]+|[A-Za-z_]\w*=(?:'[^']*'|"(?:\\(?s:.)|[^"\\])*"|[^\s'";&|<>()\\])*[\x20\t]+|(?:[^\s'";&|<>()\x23]+/)?timeout[\x20\t]+(?:-[A-Za-z]+[\x20\t]+(?:\S+[\x20\t]+)?)*[0-9.]+[smhd]?[\x20\t]+)*
-          (?:(?<direct>(?:[^\s'";&|<>()\x23]+/)?(?:['"]?agentdesk['"]?(?:[\x20\t]+(?:'[^']*'|"[^"]*"|[^\s'";&|<>()]+))*[\x20\t]+['"]?restart[-]dcserver['"]?|['"]?restart[-]dcserver['"]?|(?:(?:bash|sh|zsh|source|\.)[\x20\t]+(?:(?:-[A-Za-z]*o[\x20\t]+\S+|-[A-Za-z0-9-]+|\+[A-Za-z]+)[\x20\t]+)*(?:[^\s'";&|<>()\x23]+/)?)?(?:restart_agentdesk\.sh|agentdesk-discord-smoke\.sh(?:[\x20\t]+[^\s'";&|<>()]+)*[\x20\t]+--deploy-live)|launchctl[\x20\t]+(?:kickstart|bootstrap|bootout)(?:[\x20\t]+(?:'[^']*'|"[^"]*"|[^\s'";&|<>()]+))*[\x20\t]+['"]?(?:[^\s'";&|<>()\x23]+/)?com\.agentdesk\.dcserver(?:\.plist)?['"]?)(?:$|[\x20\t;&|<>)\r\n])|(?:[^\s'";&|<>()\x23]+/)?(?:bash|sh|zsh)(?:[\x20\t]+(?:-[A-Za-z]*o[\x20\t]+\S+|-[A-Za-z0-9-]+|\+[A-Za-z]+))*[\x20\t]*<<)
-          |(?:[^\s'";&|<>()\x23]+/)?(?:(?:bash|sh|zsh)[\x20\t]+(?:(?:-[A-Za-z]*o[\x20\t]+\S+|-[A-Za-z0-9-]+|\+[A-Za-z]+)[\x20\t]+)*-[A-Za-z]*c(?:[\x20\t]+-o[\x20\t]+\S+)?|eval)[\x20\t]+(?<wrapped>'[^']*'|"(?:\\(?s:.)|[^"\\])*"|[^\s'";&|<>()]+)
-          |(?:[^\s'";&|<>()\x23]+/)?(?:bash|sh|zsh|source|\.)(?:[\x20\t]+(?:-[A-Za-z]*o[\x20\t]+\S+|-[A-Za-z0-9-]+|\+[A-Za-z]+))*(?:[\x20\t]+|[\x20\t]*<[\x20\t]*)(?<script>(?:'[^'\n]*'|"[^"\n]*"|\\[^\n]|[^\s'";&|<>()\\\x23-])(?:'[^'\n]*'|"[^"\n]*"|\\[^\n]|[^\s'";&|<>()\\])*)
-          |(?<file>(?:'[^'\n]*/[^'\n]*'|"[^"\n]*/[^'\n]*"|[^\s'";&|<>()\x23\\]*/[^\s'";&|<>()\\]+)(?:'[^'\n]*'|"[^"\n]*"|\\[^\n]|[^\s'";&|<>()\\])*)
-          |(?:[^\s'";&|<>()\x23]+/)?tee(?<tee>(?:[\x20\t]+(?:'[^'\n]*'|"[^"\n]*"|\\[^\n]|[^\s'";&|<>()\\\x23])+)+))
-        | (?<pipe>\|\&?[\x20\t]*(?:[^\s'";&|<>()\x23]+/)?(?:bash|sh|zsh)(?:[\x20\t]+(?:-[A-Za-z]*o[\x20\t]+\S+|-[A-Za-z0-9-]+|\+[A-Za-z]+))*(?:$|[\x20\t;&|)\r\n\x23])) | \(\([^)]*\)\) | <<< | <<(?<strip>-)?[\x20\t]*(?<delim>(?:'[^'\n]*'|"[^"\n]*"|\\[^\n]|[^\s'";&|<>()\\\x23])(?:'[^'\n]*'|"[^"\n]*"|\\[^\n]|[^\s'";&|<>()\\])*) | &?>[>|]?[\x20\t]*(?<write>(?:'[^'\n]*'|"[^"\n]*"|\\[^\n]|[^\s'";&|<>()\\\x23&])(?:'[^'\n]*'|"[^"\n]*"|\\[^\n]|[^\s'";&|<>()\\])*) | (?<nl>\n) | '[^']*(?:'|\z) | (?<dq>"(?:\\(?s:.)|[^"\\])*(?:"|\z)) | \\(?s:.) | \#[^\n]*"#).expect("shell invocation grammar");
-        (mention, shell)
+    let parsed = crate::domain::tool_summary::tool_input_value(input);
+    let shell = match parsed.get("command").or_else(|| parsed.get("cmd")) {
+        Some(v) => v.as_str(),
+        None => parsed.as_str().or(parsed.is_null().then_some(input)),
+    };
+    let l = shell.unwrap_or(input).to_ascii_lowercase();
+    (l.contains(concat!("restart", "-dcserver"))
+        || l.contains("restart_agentdesk.sh")
+        || (l.contains("agentdesk-discord-smoke.sh") && l.contains("--deploy-live"))
+        || (l.contains("launchctl")
+            && l.contains("com.agentdesk.dcserver")
+            && (l.contains("kickstart") || l.contains("bootstrap") || l.contains("bootout"))))
+        && !shell.is_some_and(|s| is_read_only_shell(s).unwrap_or(false))
+}
+
+// Allowlisted read-only commands only; any ambiguity falls back to restart=true.
+fn is_read_only_shell(shell: &str) -> Option<bool> {
+    use regex::Regex;
+    static RE: std::sync::LazyLock<Option<(Regex, Regex)>> = std::sync::LazyLock::new(|| {
+        Some((
+            Regex::new(r#"(?:[\x20\t]|\\\n)+|(?<sep>\|\||&&|;|\||\n)|(?<redir>2>/dev/null)|(?<word>(?:'[^'\x00]*'|"(?:\\[^`$\x00]|[^"\\`$\x00])*"|\\[^\r\x00]|[^\s'";|&<>(){}`$#\r\x00\\])(?:'[^'\x00]*'|"(?:\\[^`$\x00]|[^"\\`$\x00])*"|\\[^\r\x00]|[^\s'";|&<>(){}`$\r\x00\\])*)"#).ok()?,
+            Regex::new(r"\A(?:[\x20\t;\n]*(?:(?:\$|[+~]?[0-9]+|/(?:\\[^\n]|[^/\\\[\n])*/[IM]*)(?:[\x20\t]*,[\x20\t]*(?:\$|[+~]?[0-9]+|/(?:\\[^\n]|[^/\\\[\n])*/[IM]*))?[\x20\t]*!?)?[\x20\t]*(?:[pP=ldDnN]|[qQ][0-9]*)[\x20\t]*(?:[;\n]+|\z))+\z").ok()?,
+        ))
     });
-    if !RE.0.is_match(shell) {
-        return false;
+    let (tok, sed) = RE.as_ref()?;
+    let (mut pos, mut expect_cmd, mut cur) = (0usize, true, Vec::new());
+    let bad_end = |p: usize| shell[p..].starts_with(|c| !" \t\n;|&".contains(c));
+    for m in tok.captures_iter(shell) {
+        let all = m.get(0).filter(|a| a.start() == pos)?;
+        pos = all.end();
+        match (m.name("sep"), m.name("redir"), m.name("word")) {
+            (Some(s), _, _) if s.as_str() == "\n" && cur.is_empty() => {}
+            (Some(s), _, _) => {
+                (!cur.is_empty() && is_read_only_cmd(&cur, sed)).then_some(())?;
+                cur.clear();
+                expect_cmd = matches!(s.as_str(), "|" | "||" | "&&");
+            }
+            (_, Some(_), _) if cur.is_empty() || bad_end(pos) => return None,
+            (_, _, Some(w)) => {
+                cur.push(w.as_str());
+                expect_cmd = false;
+            }
+            _ => {}
+        }
     }
-    let mut io = [Vec::new(), Vec::new()];
-    let eq = |a: &str, b: &str| a == b || a.strip_suffix(b).is_some_and(|p| p.ends_with('/'));
-    scan_restart_shell(&RE.1, shell, &mut io, 0)
-        || io[1]
-            .iter()
-            .any(|e| !e.is_empty() && io[0].iter().any(|w| eq(w, e) || eq(e, w)))
+    Some(pos == shell.len() && !expect_cmd && (cur.is_empty() || is_read_only_cmd(&cur, sed)))
 }
 
 fn unquote_shell_word(raw: &str) -> String {
@@ -902,62 +926,67 @@ fn unquote_shell_word(raw: &str) -> String {
         match (q, c) {
             (None, '\'' | '"') => q = Some(c),
             (Some(o), c) if c == o => q = None,
-            (None | Some('"'), '\\') => out.extend(it.next()),
+            (None, '\\') => out.extend(it.next().filter(|&n| n != '\n')),
+            (Some('"'), '\\') => match it.next() {
+                Some(n @ ('"' | '\\')) => out.push(n),
+                Some(n) if n != '\n' => out.extend(['\\', n]),
+                _ => {}
+            },
             _ => out.push(c),
         }
     }
     out
 }
 
-fn scan_restart_shell(re: &regex::Regex, mut rest: &str, io: &mut [Vec<String>; 2], d: u8) -> bool {
-    let norm = |s: &str| unquote_shell_word(s).trim_start_matches("./").to_string();
-    let mut hdocs = Vec::new();
-    while d <= 4 && !rest.is_empty() {
-        let mut next = "";
-        for m in re.captures_iter(rest) {
-            let sub = m
-                .name("wrapped")
-                .map(|w| unquote_shell_word(w.as_str()))
-                .or_else(|| {
-                    let s = m.name("dq")?.as_str();
-                    Some(s[s.find("$(")? + 1..].into())
-                });
-            if m.name("direct").or_else(|| m.name("pipe")).is_some()
-                || sub.is_some_and(|s| scan_restart_shell(re, &s, io, d + 1))
-            {
-                return true;
-            }
-            if let Some(s) = m.name("script").or_else(|| m.name("file")) {
-                io[1].push(norm(s.as_str()));
-            } else if let Some(w) = m.name("write") {
-                io[0].push(norm(w.as_str()));
-            } else if let Some(t) = m.name("tee") {
-                io[0].extend(
-                    t.as_str()
-                        .split_whitespace()
-                        .filter(|a| !a.starts_with('-'))
-                        .map(norm),
-                );
-            } else if let Some(dm) = m.name("delim") {
-                hdocs.push((unquote_shell_word(dm.as_str()), m.name("strip").is_some()));
-            } else if let Some(nl) = m.name("nl") {
-                next = &rest[nl.end()..];
-                for (delim, strip) in hdocs.drain(..) {
-                    while !next.is_empty() {
-                        let (l, t) = next.split_once('\n').unwrap_or((next, ""));
-                        next = t;
-                        let l = l.trim_end_matches('\r');
-                        if (if strip { l.trim_start_matches('\t') } else { l }) == delim {
-                            break;
-                        }
-                    }
-                }
-                break;
-            }
-        }
-        rest = next;
+fn is_read_only_cmd(words: &[&str], sed_re: &regex::Regex) -> bool {
+    let (cmd, raw) = (words[0], &words[1..]);
+    if ["grep", "echo", "cat", "head", "tail", "wc", "cut", "jq"].contains(&cmd) {
+        return true;
     }
-    false
+    let a: Vec<String> = raw.iter().copied().map(unquote_shell_word).collect();
+    let mut opts = a.iter().take_while(|t| *t != "--");
+    let short = |t: &str, ok: &str| {
+        t.len() > 1 && t.starts_with('-') && t[1..].chars().all(|c| ok.contains(c))
+    };
+    match cmd {
+        "rg" => opts.all(|t| !t.starts_with("--pre") && !t.starts_with("--hostname-bin")),
+        "printf" => opts.all(|t| !t.starts_with("-v")),
+        "sort" => opts.all(|t| match t.strip_prefix("--") {
+            Some(l) => matches!(l, "unique" | "reverse" | "numeric-sort" | "ignore-case"),
+            None => !t.strip_prefix('-').is_some_and(|s| s.contains('o')),
+        }),
+        "uniq" => {
+            !raw.iter().any(|w| w.contains(['*', '?', '[']))
+                && a.iter()
+                    .filter(|t| *t == "-" || !t.starts_with('-'))
+                    .count()
+                    <= 1
+                && a.iter()
+                    .all(|t| !t.starts_with('-') || t == "-" || short(t, "cdDiuz"))
+        }
+        "sed" => {
+            let (mut has_n, mut exprs, mut it) = (false, Vec::new(), a.iter());
+            while let Some(t) = it.next() {
+                if t == "--" {
+                    if exprs.is_empty() {
+                        exprs.extend(it.next().map(String::as_str));
+                    }
+                    break;
+                } else if t == "-e" {
+                    exprs.push(it.next().map_or("", String::as_str));
+                } else if t.len() > 1 && t.starts_with('-') {
+                    if !short(t, "nEruz") {
+                        return false;
+                    }
+                    has_n |= t.contains('n');
+                } else if exprs.is_empty() {
+                    exprs.push(t);
+                }
+            }
+            has_n && !exprs.is_empty() && exprs.into_iter().all(|e| sed_re.is_match(e))
+        }
+        _ => false,
+    }
 }
 
 /// Serializes tests that read the process-wide SIGINT record.
