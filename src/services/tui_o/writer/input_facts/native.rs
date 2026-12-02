@@ -567,7 +567,6 @@ mod projection {
         );
     }
 
-    #[cfg(test)]
     #[test]
     fn native_8385_index_candidates_equal_a_linear_same_body_scan() {
         fn hashes(names: &[&str]) -> Vec<String> {
