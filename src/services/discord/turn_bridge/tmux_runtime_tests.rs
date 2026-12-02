@@ -90,6 +90,34 @@ fn dcserver_restart_detects_executed_commands() {
                 "cat > /tmp/turn-script <<'RUN' && bash /tmp/turn-script\nagentdesk {subcommand}\nRUN"
             ),
         ),
+        (
+            "Bash",
+            format!(
+                "cat > /tmp/turn-script <<'RUN' # script\nagentdesk {subcommand}\nRUN\nbash /tmp/turn-script"
+            ),
+        ),
+        (
+            "Bash",
+            format!("cat > /tmp/turn-meta <<\\RUN\nmeta\nRUN\nagentdesk {subcommand}"),
+        ),
+        (
+            "Bash",
+            format!(
+                "cat > /tmp/turn-script <<'RUN'\nagentdesk {subcommand}\nRUN\nbash -e /tmp/turn-script"
+            ),
+        ),
+        (
+            "Bash",
+            format!(
+                "echo 'agentdesk {subcommand}' > /tmp/turn-script && source /tmp/turn-script"
+            ),
+        ),
+        (
+            "Bash",
+            format!(
+                "printf 'agentdesk {subcommand}\\n' | tee /tmp/turn-script >/dev/null && . /tmp/turn-script"
+            ),
+        ),
         ("Bash", format!("./other-script;agentdesk {subcommand}")),
     ];
     let missed: Vec<_> = cases
@@ -118,6 +146,7 @@ fn dcserver_restart_ignores_shell_text() {
         format!("/bin/zsh -lc \"printf '%s' '{command}'\""),
         format!("{command}-notes"),
         format!("#./ignored; {command}"),
+        "cat > /tmp/other <<'EOF'\necho hi\nEOF\nbash /tmp/other".into(),
     ]
     .into_iter()
     .filter(|shell| is_dcserver_restart_command("Bash", &dcserver_tool_input(shell)))
@@ -142,6 +171,10 @@ fn dcserver_restart_ignores_heredoc_without_execution() {
         format!("cat > /tmp/turn-script <<-'RUN'\n\t{command}\n\tRUN"),
         format!("cat > /tmp/notes <<'RUN'\n\tRUN\n{command}\nRUN"),
         format!("cat > /tmp/notes <<-'RUN'\n  RUN\n{command}\n\tRUN"),
+        format!("cat > /tmp/turn-script <<'RUN' # script\n{command}\nRUN"),
+        format!("cat > /tmp/turn-meta <<\\RUN\n{command}\nRUN"),
+        format!("cat > /tmp/turn-script <<'RUN'\n{command}\nRUN\nbash -e /tmp/other-script"),
+        format!("cat > /tmp/turn-script <<'RUN'\n{command}\nRUN\nbash -c 'echo /tmp/turn-script'"),
     ];
     let false_positives: Vec<_> = cases
         .into_iter()

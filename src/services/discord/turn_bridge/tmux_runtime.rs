@@ -871,104 +871,91 @@ pub(super) fn is_dcserver_restart_command(name: &str, input: &str) -> bool {
         return false;
     }
     let input = crate::domain::tool_summary::tool_input_value(input);
-    let command = input.get("command").or(input.get("cmd"));
+    let command = input.get("command").or_else(|| input.get("cmd"));
     let shell = command.and_then(serde_json::Value::as_str).unwrap_or("");
-    // Match command starts and here-doc openers while consuming quoted text.
-    static SHELL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r#"(?mx)\A[\x20\t]*(?:[^\s'";&|<>\x23]+/)?(?:bash|sh|zsh)[\x20\t]+-l?c[\x20\t]+(?<wrapped>'[^']*'|"(?:\\(?s:.)|[^"\\])*")[\x20\t\r\n]*\z
-        | (?<action> (?:\A|\n|&&|\|\||;)[\x20\t]*(?:env[\x20\t]+)?(?:[A-Za-z_]\w*=(?:'[^']*'|"(?:\\(?s:.)|[^"\\])*"|[^\s'";&|<>\\])*[\x20\t]+)*
-            (?:(?:[^\s'";&|<>\x23]+/)?timeout[\x20\t]+[0-9.]+[smhd]?[\x20\t]+)?(?:[^\s'";&|<>\x23]+/)?
-            (?:agentdesk[\x20\t]+restart[-]dcserver
-              |(?:(?:bash|sh|zsh)[\x20\t]+(?:[^\s'";&|<>\x23]+/)?)?(?:restart_agentdesk\.sh|agentdesk-discord-smoke\.sh(?:[\x20\t]+[^\s'";&|<>]+)*[\x20\t]+--deploy-live)
-              |launchctl[\x20\t]+(?:kickstart|bootstrap|bootout)(?:[\x20\t]+(?:'[^']*'|"[^"]*"|[^\s'";&|<>]+))*[\x20\t]+['"]?(?:[^\s'";&|<>\x23]+/)?com\.agentdesk\.dcserver(?:\.plist)?['"]?)(?:$|[\x20\t;&|<>])
-          | (?:(?:\A|\n|&&|\|\||;)[\x20\t]*(?<cat>cat)[\x20\t]*(?:>(?<app1>>)?[\x20\t]*(?<before>'[^'\n]+'|"[^"\n]+"|[^\s'";&|<>]+)[\x20\t]*)?)?
-            <<(?<strip>-)?[\x20\t]*(?<delimiter>'[^'\n]*'|"[^"\n]*"|[^\s'";&|<>]+)(?:[\x20\t]*>(?<app2>>)?[\x20\t]*(?<after>'[^'\n]+'|"[^"\n]+"|[^\s'";&|<>]+))?(?<extra>[^\n]*)\n)
-        | <<< | (?:\A|\n|&&|\|\||;)[\x20\t]*(?:(?:[^\s'";&|<>\x23]+/)?(?:sh|bash|zsh)[\x20\t]+(?<script>'[^'\n]+'|"[^"\n]+"|[^-\s'";&|<>][^\s'";&|<>]*)|(?<file>'[^'\n]*/[^'\n]+'|"[^"\n]*/[^'\n]+"|[^\s'";&|<>\x23]*/[^\s'";&|<>]+))
-        | '[^']*(?:'|\z) | "(?:\\(?s:.)|[^"\\])*(?:"|\z) | \\(?s:.) | \#[^\n]*"#).expect("shell invocation grammar")
+    // Match direct restart commands or executing any path written in this shell call.
+    static RE: std::sync::LazyLock<(regex::Regex, regex::Regex)> = std::sync::LazyLock::new(|| {
+        let mention = regex::Regex::new(r"(?is)restart[-]dcserver|restart_agentdesk\.sh|agentdesk-discord-smoke\.sh.*--deploy-live|launchctl.*(?:kickstart|bootstrap|bootout).*com\.agentdesk\.dcserver").expect("restart mention");
+        let shell = regex::Regex::new(r#"(?mx)(?:\A|&&|\|\||;|\||&|\()[\x20\t]*(?:(?:if|then|elif|else|do|!|\{|time|nohup|exec|command|sudo|setsid|(?:[^\s'";&|<>()\x23]+/)?env)[\x20\t]+|[A-Za-z_]\w*=(?:'[^']*'|"(?:\\(?s:.)|[^"\\])*"|[^\s'";&|<>()\\])*[\x20\t]+|(?:[^\s'";&|<>()\x23]+/)?timeout[\x20\t]+(?:-[A-Za-z]+[\x20\t]+(?:\S+[\x20\t]+)?)*[0-9.]+[smhd]?[\x20\t]+)*
+          (?:(?<direct>(?:[^\s'";&|<>()\x23]+/)?(?:['"]?agentdesk['"]?(?:[\x20\t]+(?:'[^']*'|"[^"]*"|[^\s'";&|<>()]+))*[\x20\t]+['"]?restart[-]dcserver['"]?|['"]?restart[-]dcserver['"]?|(?:(?:bash|sh|zsh|source|\.)[\x20\t]+(?:(?:-[A-Za-z]*o[\x20\t]+\S+|-[A-Za-z0-9-]+|\+[A-Za-z]+)[\x20\t]+)*(?:[^\s'";&|<>()\x23]+/)?)?(?:restart_agentdesk\.sh|agentdesk-discord-smoke\.sh(?:[\x20\t]+[^\s'";&|<>()]+)*[\x20\t]+--deploy-live)|launchctl[\x20\t]+(?:kickstart|bootstrap|bootout)(?:[\x20\t]+(?:'[^']*'|"[^"]*"|[^\s'";&|<>()]+))*[\x20\t]+['"]?(?:[^\s'";&|<>()\x23]+/)?com\.agentdesk\.dcserver(?:\.plist)?['"]?)(?:$|[\x20\t;&|<>)\r\n])|(?:[^\s'";&|<>()\x23]+/)?(?:bash|sh|zsh)(?:[\x20\t]+(?:-[A-Za-z]*o[\x20\t]+\S+|-[A-Za-z0-9-]+|\+[A-Za-z]+))*[\x20\t]*<<)
+          |(?:[^\s'";&|<>()\x23]+/)?(?:(?:bash|sh|zsh)[\x20\t]+(?:(?:-[A-Za-z]*o[\x20\t]+\S+|-[A-Za-z0-9-]+|\+[A-Za-z]+)[\x20\t]+)*-[A-Za-z]*c(?:[\x20\t]+-o[\x20\t]+\S+)?|eval)[\x20\t]+(?<wrapped>'[^']*'|"(?:\\(?s:.)|[^"\\])*"|[^\s'";&|<>()]+)
+          |(?:[^\s'";&|<>()\x23]+/)?(?:bash|sh|zsh|source|\.)(?:[\x20\t]+(?:-[A-Za-z]*o[\x20\t]+\S+|-[A-Za-z0-9-]+|\+[A-Za-z]+))*(?:[\x20\t]+|[\x20\t]*<[\x20\t]*)(?<script>(?:'[^'\n]*'|"[^"\n]*"|\\[^\n]|[^\s'";&|<>()\\\x23-])(?:'[^'\n]*'|"[^"\n]*"|\\[^\n]|[^\s'";&|<>()\\])*)
+          |(?<file>(?:'[^'\n]*/[^'\n]*'|"[^"\n]*/[^'\n]*"|[^\s'";&|<>()\x23\\]*/[^\s'";&|<>()\\]+)(?:'[^'\n]*'|"[^"\n]*"|\\[^\n]|[^\s'";&|<>()\\])*)
+          |(?:[^\s'";&|<>()\x23]+/)?tee(?<tee>(?:[\x20\t]+(?:'[^'\n]*'|"[^"\n]*"|\\[^\n]|[^\s'";&|<>()\\\x23])+)+))
+        | (?<pipe>\|\&?[\x20\t]*(?:[^\s'";&|<>()\x23]+/)?(?:bash|sh|zsh)(?:[\x20\t]+(?:-[A-Za-z]*o[\x20\t]+\S+|-[A-Za-z0-9-]+|\+[A-Za-z]+))*(?:$|[\x20\t;&|)\r\n\x23])) | \(\([^)]*\)\) | <<< | <<(?<strip>-)?[\x20\t]*(?<delim>(?:'[^'\n]*'|"[^"\n]*"|\\[^\n]|[^\s'";&|<>()\\\x23])(?:'[^'\n]*'|"[^"\n]*"|\\[^\n]|[^\s'";&|<>()\\])*) | &?>[>|]?[\x20\t]*(?<write>(?:'[^'\n]*'|"[^"\n]*"|\\[^\n]|[^\s'";&|<>()\\\x23&])(?:'[^'\n]*'|"[^"\n]*"|\\[^\n]|[^\s'";&|<>()\\])*) | (?<nl>\n) | '[^']*(?:'|\z) | (?<dq>"(?:\\(?s:.)|[^"\\])*(?:"|\z)) | \\(?s:.) | \#[^\n]*"#).expect("shell invocation grammar");
+        (mention, shell)
     });
-    let wrapper = SHELL.captures(shell).and_then(|m| m.name("wrapped"));
-    let shell = wrapper.map_or(shell, |m| &shell[m.start() + 1..m.end() - 1]);
-    runs_restart_shell(&SHELL, shell, &[])
-}
-
-fn unquote_shell_token(token: &str) -> &str {
-    token
-        .strip_prefix('\'')
-        .and_then(|s| s.strip_suffix('\''))
-        .or_else(|| token.strip_prefix('"').and_then(|s| s.strip_suffix('"')))
-        .unwrap_or(token)
-}
-
-fn split_heredoc<'a>(rest: &'a str, delim: &str, strip_tabs: bool) -> (&'a str, &'a str) {
-    let mut offset = 0;
-    while offset < rest.len() {
-        let slice = &rest[offset..];
-        let (line, next) = match slice.find('\n') {
-            Some(idx) => (&slice[..idx], offset + idx + 1),
-            None => (slice, rest.len()),
-        };
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        let candidate = if strip_tabs {
-            line.trim_start_matches('\t')
-        } else {
-            line
-        };
-        if candidate == delim {
-            return (&rest[..offset], &rest[next..]);
-        }
-        offset = next;
+    if !RE.0.is_match(shell) {
+        return false;
     }
-    ("", "")
+    let mut io = [Vec::new(), Vec::new()];
+    let eq = |a: &str, b: &str| a == b || a.strip_suffix(b).is_some_and(|p| p.ends_with('/'));
+    scan_restart_shell(&RE.1, shell, &mut io, 0)
+        || io[1]
+            .iter()
+            .any(|e| !e.is_empty() && io[0].iter().any(|w| eq(w, e) || eq(e, w)))
 }
 
-fn runs_restart_shell<'a>(re: &regex::Regex, mut rest: &'a str, inherited: &[&'a str]) -> bool {
-    let mut scripts = inherited.to_vec();
-    while let Some(m) = re.captures_iter(rest).find(|m| {
-        m.name("action").is_some()
-            || m.name("script").or(m.name("file")).is_some_and(|f| {
-                rest[f.end()..].as_bytes().first().is_none_or(|b| {
-                    matches!(
-                        b,
-                        b' ' | b'\t' | b'\r' | b'\n' | b';' | b'&' | b'|' | b'<' | b'>'
-                    )
-                }) && scripts.contains(&unquote_shell_token(f.as_str()))
-            })
-    }) {
-        let Some(delimiter) = m.name("delimiter") else {
-            return true;
-        };
-        let after = rest
-            .get(m.get(0).map_or(rest.len(), |f| f.end())..)
-            .unwrap_or("");
-        let strip_tabs = m.name("strip").is_some();
-        let (body, tail) =
-            split_heredoc(after, unquote_shell_token(delimiter.as_str()), strip_tabs);
-        let extra = m.name("extra").map_or("", |e| e.as_str()).trim();
-        let has_sep = extra.starts_with("&&") || extra.starts_with("||") || extra.starts_with(';');
-        let path = m
-            .name("before")
-            .or(m.name("after"))
-            .map(|p| unquote_shell_token(p.as_str()));
-        if let Some(p) = path.filter(|_| m.name("cat").is_some() && (extra.is_empty() || has_sep)) {
-            let body_runs = if strip_tabs {
-                let stripped: String = body
-                    .split_inclusive('\n')
-                    .map(|l| l.trim_start_matches('\t'))
-                    .collect();
-                runs_restart_shell(re, &stripped, &[])
-            } else {
-                runs_restart_shell(re, body, &[])
-            };
-            if body_runs {
-                scripts.push(p);
-            } else if m.name("app1").or(m.name("app2")).is_none() {
-                scripts.retain(|s| *s != p);
+fn unquote_shell_word(raw: &str) -> String {
+    let (mut out, mut q, mut it) = (String::new(), None, raw.chars());
+    while let Some(c) = it.next() {
+        match (q, c) {
+            (None, '\'' | '"') => q = Some(c),
+            (Some(o), c) if c == o => q = None,
+            (None | Some('"'), '\\') => out.extend(it.next()),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn scan_restart_shell(re: &regex::Regex, mut rest: &str, io: &mut [Vec<String>; 2], d: u8) -> bool {
+    let norm = |s: &str| unquote_shell_word(s).trim_start_matches("./").to_string();
+    let mut hdocs = Vec::new();
+    while d <= 4 && !rest.is_empty() {
+        let mut next = "";
+        for m in re.captures_iter(rest) {
+            let sub = m
+                .name("wrapped")
+                .map(|w| unquote_shell_word(w.as_str()))
+                .or_else(|| {
+                    let s = m.name("dq")?.as_str();
+                    Some(s[s.find("$(")? + 1..].into())
+                });
+            if m.name("direct").or_else(|| m.name("pipe")).is_some()
+                || sub.is_some_and(|s| scan_restart_shell(re, &s, io, d + 1))
+            {
+                return true;
+            }
+            if let Some(s) = m.name("script").or_else(|| m.name("file")) {
+                io[1].push(norm(s.as_str()));
+            } else if let Some(w) = m.name("write") {
+                io[0].push(norm(w.as_str()));
+            } else if let Some(t) = m.name("tee") {
+                io[0].extend(
+                    t.as_str()
+                        .split_whitespace()
+                        .filter(|a| !a.starts_with('-'))
+                        .map(norm),
+                );
+            } else if let Some(dm) = m.name("delim") {
+                hdocs.push((unquote_shell_word(dm.as_str()), m.name("strip").is_some()));
+            } else if let Some(nl) = m.name("nl") {
+                next = &rest[nl.end()..];
+                for (delim, strip) in hdocs.drain(..) {
+                    while !next.is_empty() {
+                        let (l, t) = next.split_once('\n').unwrap_or((next, ""));
+                        next = t;
+                        let l = l.trim_end_matches('\r');
+                        if (if strip { l.trim_start_matches('\t') } else { l }) == delim {
+                            break;
+                        }
+                    }
+                }
+                break;
             }
         }
-        if has_sep && runs_restart_shell(re, extra, &scripts) {
-            return true;
-        }
-        rest = tail;
+        rest = next;
     }
     false
 }
