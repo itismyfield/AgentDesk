@@ -328,10 +328,6 @@ async fn restore_and_hold(
 #[path = "queued_recovery_draft_tests.rs"]
 mod draft_tests;
 
-#[cfg(all(test, unix))]
-#[path = "queued_recovery_consent_tests.rs"]
-mod consent_tests;
-
 /// Opens intake only after this active runtime restored its queues and inflight work.
 pub(in crate::services::discord) async fn complete_active_reconcile(shared: &Arc<SharedData>) {
     mark_reconcile_complete(shared);

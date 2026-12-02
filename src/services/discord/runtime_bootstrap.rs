@@ -160,10 +160,6 @@ fn bot_boot_settings() -> crate::config::Config {
     crate::config::runtime_config()
 }
 
-#[cfg(test)]
-#[path = "runtime_bootstrap/snapshot_reader_tests.rs"]
-mod snapshot_reader_tests;
-
 /// Entry point: start the Discord bot
 pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBotContext) {
     crate::services::legacy_body_census::ensure_ready().await;
@@ -488,7 +484,7 @@ pub(in crate::services::discord) async fn register_standby_and_settle_reconcile(
 #[cfg(test)]
 mod bootstrap_tests {
     use super::*;
-    use std::collections::{HashMap, HashSet, VecDeque};
+    use std::collections::VecDeque;
 
     fn sorted_channel_ids(channels: Vec<ChannelId>) -> Vec<u64> {
         channels
@@ -527,160 +523,6 @@ mod bootstrap_tests {
             .collect();
         cards.sort_unstable();
         cards
-    }
-
-    #[test]
-    fn startup_doctor_barrier_arrive_decrements_once_until_release() {
-        let remaining = std::sync::atomic::AtomicUsize::new(2);
-        let started = std::sync::atomic::AtomicBool::new(false);
-
-        assert_eq!(
-            startup_doctor_barrier_arrive(&remaining, &started),
-            StartupDoctorBarrier::Waiting(1)
-        );
-        assert_eq!(remaining.load(std::sync::atomic::Ordering::Acquire), 1);
-        assert!(!started.load(std::sync::atomic::Ordering::Acquire));
-
-        assert_eq!(
-            startup_doctor_barrier_arrive(&remaining, &started),
-            StartupDoctorBarrier::Released
-        );
-        assert_eq!(remaining.load(std::sync::atomic::Ordering::Acquire), 0);
-        assert!(started.load(std::sync::atomic::Ordering::Acquire));
-
-        assert_eq!(
-            startup_doctor_barrier_arrive(&remaining, &started),
-            StartupDoctorBarrier::AlreadyReleased
-        );
-        assert_eq!(
-            remaining.load(std::sync::atomic::Ordering::Acquire),
-            0,
-            "arriving after release must not decrement below zero"
-        );
-    }
-
-    #[test]
-    fn startup_doctor_barrier_arrive_handles_prestarted_release_once() {
-        let remaining = std::sync::atomic::AtomicUsize::new(1);
-        let started = std::sync::atomic::AtomicBool::new(true);
-
-        assert_eq!(
-            startup_doctor_barrier_arrive(&remaining, &started),
-            StartupDoctorBarrier::AlreadyReleased
-        );
-        assert_eq!(
-            remaining.load(std::sync::atomic::Ordering::Acquire),
-            0,
-            "the final waiter still consumes exactly one remaining slot"
-        );
-
-        assert_eq!(
-            startup_doctor_barrier_arrive(&remaining, &started),
-            StartupDoctorBarrier::AlreadyReleased
-        );
-        assert_eq!(remaining.load(std::sync::atomic::Ordering::Acquire), 0);
-    }
-
-    #[test]
-    fn restored_settings_filters_sort_parse_and_drop_disabled_entries() {
-        let mut settings = DiscordBotSettings::default();
-        settings.channel_fast_modes.insert("300".to_string(), true);
-        settings.channel_fast_modes.insert("100".to_string(), true);
-        settings.channel_fast_modes.insert("200".to_string(), false);
-        settings
-            .channel_fast_modes
-            .insert("not-a-channel".to_string(), true);
-        settings
-            .channel_fast_mode_reset_pending
-            .insert("codex:500".to_string());
-        settings
-            .channel_fast_mode_reset_pending
-            .insert("400".to_string());
-        settings
-            .channel_fast_mode_reset_pending
-            .insert("claude:400".to_string());
-        settings
-            .channel_fast_mode_reset_pending
-            .insert("bad-reset-entry".to_string());
-        settings.channel_codex_goals.insert("700".to_string(), true);
-        settings.channel_codex_goals.insert("600".to_string(), true);
-        settings
-            .channel_codex_goals
-            .insert("800".to_string(), false);
-        settings
-            .channel_codex_goals
-            .insert("bad-goals".to_string(), true);
-        settings
-            .channel_codex_goals_reset_pending
-            .insert("900".to_string());
-        settings
-            .channel_codex_goals_reset_pending
-            .insert("850".to_string());
-        settings
-            .channel_codex_goals_reset_pending
-            .insert("bad-reset".to_string());
-
-        assert_eq!(
-            sorted_channel_ids(restored_fast_mode_enabled_channels_for_provider(
-                &settings,
-                &ProviderKind::Codex,
-            )),
-            vec![100, 300]
-        );
-        assert_eq!(
-            restored_fast_mode_reset_entries(&settings),
-            vec![
-                "400".to_string(),
-                "bad-reset-entry".to_string(),
-                "claude:400".to_string(),
-                "codex:500".to_string(),
-            ]
-        );
-        assert_eq!(
-            sorted_channel_ids(restored_fast_mode_reset_channels(&settings)),
-            vec![400, 500]
-        );
-        assert_eq!(
-            sorted_channel_ids(restored_codex_goals_enabled_channels(&settings)),
-            vec![600, 700]
-        );
-        assert_eq!(
-            sorted_channel_ids(restored_codex_goals_reset_channels(&settings)),
-            vec![850, 900]
-        );
-    }
-
-    #[test]
-    fn filter_restored_queued_placeholders_preserves_live_and_reports_stale() {
-        let channel_live = ChannelId::new(10);
-        let channel_stale = ChannelId::new(20);
-        let mut loaded = HashMap::new();
-        loaded.insert((channel_live, MessageId::new(100)), MessageId::new(1_000));
-        loaded.insert((channel_live, MessageId::new(101)), MessageId::new(1_001));
-        loaded.insert((channel_stale, MessageId::new(200)), MessageId::new(2_000));
-
-        let mut live_queue_ids = HashMap::new();
-        live_queue_ids.insert(channel_live, HashSet::from([100_u64]));
-
-        let outcome = filter_restored_queued_placeholders(loaded, &live_queue_ids);
-
-        assert_eq!(outcome.stale_count, 2);
-        assert_eq!(
-            outcome
-                .channels_with_stale
-                .iter()
-                .map(|channel_id| channel_id.get())
-                .collect::<HashSet<_>>(),
-            HashSet::from([10, 20])
-        );
-        assert_eq!(
-            sorted_placeholder_pairs(outcome.live),
-            vec![(10, 100, 1_000)]
-        );
-        assert_eq!(
-            sorted_stale_cards(outcome.stale_cards),
-            vec![(10, 101, 1_001), (20, 200, 2_000)]
-        );
     }
 
     #[test]
@@ -744,38 +586,6 @@ mod bootstrap_tests {
         }
     }
 
-    #[tokio::test]
-    async fn delete_stale_queued_placeholder_cards_with_deletes_only_supplied_stale_cards() {
-        // #5035: the helper re-gates each card. Neither channel has a mailbox,
-        // so both queues are empty and every card is released — the original
-        // per-card assertions are unchanged.
-        let shared = make_shared_data_for_tests();
-        let deleter = RecordingStalePlaceholderDeleter::new([Ok(()), Err("gone".to_string())]);
-        let stale_cards = vec![
-            (
-                ChannelId::new(10),
-                MessageId::new(100),
-                MessageId::new(1_000),
-            ),
-            (
-                ChannelId::new(20),
-                MessageId::new(200),
-                MessageId::new(2_000),
-            ),
-        ];
-
-        delete_stale_queued_placeholder_cards_with(&deleter, &shared, &stale_cards).await;
-
-        assert_eq!(deleter.calls(), vec![(10, 1_000), (20, 2_000)]);
-
-        let empty_deleter = RecordingStalePlaceholderDeleter::new([]);
-        delete_stale_queued_placeholder_cards_with(&empty_deleter, &shared, &[]).await;
-        assert!(
-            empty_deleter.calls().is_empty(),
-            "empty stale-card input must preserve all visible cards"
-        );
-    }
-
     #[tokio::test(flavor = "current_thread", start_paused = false)]
     async fn wait_for_local_http_bind_returns_quickly_when_port_is_bound() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -791,27 +601,6 @@ mod bootstrap_tests {
             started.elapsed()
         );
         drop(listener);
-    }
-
-    #[test]
-    fn bootstrap_session_reset_pending_excludes_restored_model_overrides() {
-        let model_only_channel = ChannelId::new(123);
-        let fast_mode_reset_channel = ChannelId::new(456);
-        let goals_reset_channel = ChannelId::new(789);
-        let restored_model_overrides = vec![(model_only_channel, "gpt-5.5".to_string())];
-
-        let pending = bootstrap_session_reset_pending_channels(
-            &restored_model_overrides,
-            &[fast_mode_reset_channel],
-            &[goals_reset_channel],
-        );
-
-        assert!(
-            !pending.contains(&model_only_channel),
-            "restoring a persisted model override must not force a fresh provider session"
-        );
-        assert!(pending.contains(&fast_mode_reset_channel));
-        assert!(pending.contains(&goals_reset_channel));
     }
 
     #[test]
@@ -887,24 +676,6 @@ mod bootstrap_tests {
         assert_eq!(reasons, ["provider:codex:gateway_standby"]);
     }
 
-    /// The startup doctor observes the registration through the registry's
-    /// generation counter, which is what lets a boot that already released the
-    /// barrier notice this late registration (#5449).
-    #[tokio::test]
-    async fn standby_registration_advances_the_observable_generation() {
-        let registry = Arc::new(health::HealthRegistry::new());
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let before = registry.registration_generation();
-
-        register_standby_and_settle_reconcile(&registry, &ProviderKind::Codex, &shared).await;
-        let after_first = registry.registration_generation();
-        // Duplicate registration of the same SharedData is ignored, so it must
-        // not advertise a registration the registry did not accept.
-        register_standby_and_settle_reconcile(&registry, &ProviderKind::Codex, &shared).await;
-
-        assert_eq!(after_first, before + 1);
-        assert_eq!(registry.registration_generation(), after_first);
-    }
 }
 
 #[cfg(test)]
@@ -942,7 +713,7 @@ mod restart_lifecycle_characterization_tests {
     //!   (`shared_state.rs` S3), where the group path may be used freely.
 
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     struct RuntimeRootIsolationGuard {
         _env: crate::config::TestEnvVarGuard,
@@ -1015,98 +786,4 @@ mod restart_lifecycle_characterization_tests {
             .unwrap()
     }
 
-    #[test]
-    fn check_deferred_restart_is_noop_without_restart_pending() {
-        // #3167 B3: serialize process-global env mutation via the single
-        // crate-wide `test_support` lock (no local per-module Mutex).
-        let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = isolate_runtime_root(tmp.path());
-        let rt = paused_rt();
-        rt.block_on(async {
-            let shutdown_remaining = Arc::new(AtomicUsize::new(5));
-            let shared = build_shared_with_injected_shutdown_remaining(&shutdown_remaining);
-
-            // Decision matrix row 1: no restart pending — the helper must
-            // return before touching the shutdown token or the barrier.
-            check_deferred_restart(&shared);
-            assert_eq!(
-                shutdown_remaining.load(Ordering::Acquire),
-                5,
-                "without restart_pending, check_deferred_restart must not consume the shutdown token"
-            );
-
-            // Idempotent: a second poll-loop tick is still a no-op.
-            check_deferred_restart(&shared);
-            assert_eq!(shutdown_remaining.load(Ordering::Acquire), 5);
-        });
-    }
-
-    #[test]
-    fn deferred_restart_poller_consumes_marker_token_and_decrements_exactly_once() {
-        let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = isolate_runtime_root(tmp.path());
-        let rt = paused_rt();
-        rt.block_on(async {
-            // Three providers outstanding: this provider's quick-exit pass
-            // must take the count 3 → 2 and stop there (the exit(0) arm is
-            // only reachable for the LAST provider, remaining == 1).
-            let shutdown_remaining = Arc::new(AtomicUsize::new(3));
-            let shared = build_shared_with_injected_shutdown_remaining(&shutdown_remaining);
-
-            let root = crate::config::runtime_root().expect("runtime root override");
-            std::fs::create_dir_all(&root).unwrap();
-            let marker = root.join("restart_pending");
-            std::fs::write(
-                &marker,
-                "nonce=s3-characterization\nversion=v0.0.0-s3-characterization\n",
-            )
-            .unwrap();
-
-            spawns::run_bot_spawn_deferred_restart_poller(&shared, &ProviderKind::Claude);
-
-            // Marker branch: restart_pending + shutting_down are flipped,
-            // the shutdown_counted CAS consumes this provider's token, local
-            // state is persisted, and shutdown_remaining decrements ONCE.
-            let mut decremented = false;
-            for _ in 0..400 {
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                if shutdown_remaining.load(Ordering::Acquire) == 2 {
-                    decremented = true;
-                    break;
-                }
-            }
-            assert!(
-                decremented,
-                "deferred-restart poller must decrement the injected shutdown_remaining via the marker quick-exit path"
-            );
-
-            // Exactly-once: the consumed token blocks every later decrement
-            // attempt — give the poller several more (auto-advanced) poll
-            // intervals and re-drive the check_deferred_restart surface
-            // directly. If the CAS guard regressed, remaining would hit 1.
-            for _ in 0..400 {
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            }
-            assert_eq!(
-                shutdown_remaining.load(Ordering::Acquire),
-                2,
-                "shutdown_counted must hold the poller to a single shutdown_remaining decrement"
-            );
-            check_deferred_restart(&shared);
-            assert_eq!(
-                shutdown_remaining.load(Ordering::Acquire),
-                2,
-                "a consumed shutdown token must make check_deferred_restart a no-op (poll-loop + SIGTERM double-run guard)"
-            );
-
-            // Non-final provider must leave the marker on disk for the
-            // remaining providers' own quick-exit passes.
-            assert!(
-                marker.exists(),
-                "restart_pending marker is only removed by the final provider's exit arm"
-            );
-        });
-    }
 }

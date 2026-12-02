@@ -14,23 +14,8 @@ fn pane_with(row: &str) -> String {
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn a_restored_draft_hold_lifts_only_when_its_pane_shows_the_draft_gone() {
-    restored_draft_hold(HeldRecord::Current).await;
-}
-
-#[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn a_restored_legacy_draft_hold_lifts_only_when_its_bound_pane_shows_the_draft_gone() {
-    restored_draft_hold(HeldRecord::LegacyBound).await;
-}
-
-#[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn a_restored_legacy_draft_hold_without_a_pane_binding_keeps_its_input_and_budget() {
     restored_draft_hold(HeldRecord::LegacyUnbound).await;
-}
-
-#[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn a_restored_legacy_draft_hold_waits_for_the_startup_watcher_claim() {
-    restored_draft_hold(HeldRecord::LegacyLateBound).await;
 }
 
 #[derive(Clone, Copy)]

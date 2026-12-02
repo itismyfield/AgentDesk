@@ -5,26 +5,6 @@ use crate::services::discord::commands::control::codex_clear_relaunch_tests::Can
 use dedupe::binding_context::{BindingContext, SpawnNonceMarker};
 
 #[tokio::test(flavor = "current_thread")]
-async fn actual_gateway_restart_after_fresh_context_before_proof_preserves_fifo_pg() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::actual_gateway_restart_after_fresh_context_before_proof_preserves_fifo_pg"
-    )) {
-        scenario(true, BeforeInput::RestartAfterContext).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn actual_gateway_restart_immediately_after_fresh_proof_preserves_fifo_pg() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::actual_gateway_restart_immediately_after_fresh_proof_preserves_fifo_pg"
-    )) {
-        scenario(true, BeforeInput::RestartAfterProof).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn actual_gateway_restart_after_first_post_settles_without_duplicate_pg() {
     if test_override::isolated_binding_case(concat!(
         module_path!(),

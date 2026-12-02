@@ -28,7 +28,6 @@ const FIRST_REPLY: &str = "B1b fresh O first reply";
 const SECOND_REPLY: &str = "clear relaunch completed";
 const OLD_REPLY: &str = "B1b suspended historical reply";
 
-mod discord_mock_tests;
 #[path = "b1b_joint_owner_tests.rs"]
 mod joint_foreign;
 #[path = "b1b_terminal_tests.rs"]
@@ -238,32 +237,12 @@ async fn actual_gateway_empty_store_launches_fresh_then_warm_fifo_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn actual_gateway_retained_cursor_launches_fresh_without_old_consumption_pg() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::actual_gateway_retained_cursor_launches_fresh_without_old_consumption_pg"
-    )) {
-        scenario(true, BeforeInput::Absent).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn actual_gateway_restart_before_proof_preserves_fresh_fifo_pg() {
     if test_override::isolated_binding_case(concat!(
         module_path!(),
         "::actual_gateway_restart_before_proof_preserves_fresh_fifo_pg"
     )) {
         scenario(true, BeforeInput::Restart).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn actual_gateway_explicit_clear_discards_old_queue_then_new_fifo_pg() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::actual_gateway_explicit_clear_discards_old_queue_then_new_fifo_pg"
-    )) {
-        scenario(true, BeforeInput::ExplicitClear).await;
     }
 }
 

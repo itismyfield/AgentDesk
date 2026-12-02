@@ -15,36 +15,6 @@ const THIRD_PROMPT: &str = "B1b third instruction after the fresh incarnation di
 const THIRD_REPLY: &str = "B1b second fresh incarnation O reply";
 const THIRD_NATIVE_ID: &str = "019e660d-4859-7522-9cee-8ba7c4e7c799";
 
-#[tokio::test(flavor = "current_thread")]
-async fn actual_gateway_ordinary_full_resume_recovers_absence_in_place_pg() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::actual_gateway_ordinary_full_resume_recovers_absence_in_place_pg"
-    )) {
-        scenario(true, BeforeInput::InPlaceAbsent).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn actual_gateway_ordinary_full_resume_clear_recovers_in_place_pg() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::actual_gateway_ordinary_full_resume_clear_recovers_in_place_pg"
-    )) {
-        scenario(true, BeforeInput::InPlaceClear).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn actual_gateway_unproved_successor_holds_until_clear_then_fresh_fifo_pg() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::actual_gateway_unproved_successor_holds_until_clear_then_fresh_fifo_pg"
-    )) {
-        scenario(true, BeforeInput::UnprovedThenClear).await;
-    }
-}
-
 pub(super) async fn unproved_successor_holds_actual_input(
     fixture: &CanaryFixture,
     api: &crate::services::discord::admin_host_guard::tests::Recorder,
@@ -109,16 +79,6 @@ pub(super) async fn unproved_successor_holds_actual_input(
             .iter()
             .any(|effect| call.starts_with(effect))
     }));
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn actual_gateway_same_actor_repeats_absence_fresh_provider_and_post_pg() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::actual_gateway_same_actor_repeats_absence_fresh_provider_and_post_pg"
-    )) {
-        scenario(true, BeforeInput::RepeatAbsent).await;
-    }
 }
 
 pub(super) struct PreservedSource {

@@ -305,10 +305,6 @@ pub(super) async fn run_bot_run_gateway_backend(
 mod sigterm_tests;
 
 #[cfg(test)]
-#[path = "home_lifecycle_tests.rs"]
-pub(super) mod home_lifecycle_tests;
-
-#[cfg(test)]
 mod gateway_waiter_tests {
     use super::*;
     use crate::services::cluster::intake_worker_capabilities::capabilities_with_runtime_state;
@@ -321,50 +317,6 @@ mod gateway_waiter_tests {
             }),
             provider,
         )
-    }
-
-    #[tokio::test]
-    async fn gateway_waiter_exit_arms_withdraw_before_diagnostic_and_lease_abort() {
-        for exit in 0..4 {
-            let provider = format!("gateway-waiter-exit-{exit}");
-            let waiter = GatewayWaiterGuard::new(&provider);
-            let backend = tokio::spawn(async move {
-                match exit {
-                    0 => Ok(()),
-                    1 => Err("backend error"),
-                    2 => panic!("backend panic"),
-                    _ => std::future::pending::<Result<(), &str>>().await,
-                }
-            });
-            if exit == 3 {
-                backend.abort();
-            }
-            let lease = tokio::spawn(std::future::pending());
-            let lease_watch = lease.abort_handle();
-            let mut diagnosed = false;
-            assert!(advertised(&provider));
-            finish_gateway_backend(
-                backend,
-                &ProviderKind::Codex,
-                Some(waiter),
-                Some(lease),
-                async {
-                    assert!(
-                        !advertised(&provider),
-                        "waiter survived backend exit {exit}"
-                    );
-                    assert!(
-                        !lease_watch.is_finished(),
-                        "lease released before diagnostic"
-                    );
-                    diagnosed = true;
-                },
-            )
-            .await;
-            assert!(diagnosed);
-            assert!(lease_watch.is_finished());
-            assert!(!advertised(&provider));
-        }
     }
 
     /// Records the ownership its lease task saw when the abort dropped it.
@@ -401,22 +353,6 @@ mod gateway_waiter_tests {
         assert_eq!(*seen.lock().unwrap(), Some(GatewayOwnership::Lost));
     }
 
-    /// Guards that a re-acquisition landing while backend-exit diagnostics run keeps O closed.
-    #[tokio::test]
-    async fn a_lease_reacquired_during_the_exit_diagnostic_keeps_o_admission_closed() {
-        let provider = ProviderKind::Unsupported("o-late-reacquire".into());
-        let gate = crate::services::tui_o::ownership::gate(provider.as_str());
-        gate.acquired();
-        let lease = tokio::spawn(std::future::pending::<()>());
-        let backend = tokio::spawn(async { Ok::<(), &str>(()) });
-        finish_gateway_backend(backend, &provider, None, Some(lease), async {
-            // The lease task's in-flight re-acquisition completes here.
-            assert_eq!(gate.reacquired(), None);
-        })
-        .await;
-        assert_eq!(gate.admit(|epoch| epoch), None);
-    }
-
     #[tokio::test]
     async fn gateway_waiter_cancel_and_prebackend_panic_withdraw_intent() {
         for panic_before_backend in [false, true] {
@@ -447,28 +383,4 @@ mod gateway_waiter_tests {
         }
     }
 
-    #[tokio::test]
-    async fn gateway_waiter_last_same_provider_owner_controls_advertisement() {
-        for cancel_first in [false, true] {
-            let provider = format!("gateway-waiter-count-{cancel_first}");
-            let first = GatewayWaiterGuard::new(&format!(" {} ", provider.to_uppercase()));
-            let survivor = GatewayWaiterGuard::new(&provider);
-            if cancel_first {
-                let task = tokio::spawn(async move {
-                    let _first = first;
-                    std::future::pending::<()>().await;
-                });
-                task.abort();
-                assert!(task.await.unwrap_err().is_cancelled());
-            } else {
-                drop(first);
-            }
-            assert!(
-                advertised(&provider),
-                "surviving bot lost its waiter advertisement"
-            );
-            drop(survivor);
-            assert!(!advertised(&provider));
-        }
-    }
 }

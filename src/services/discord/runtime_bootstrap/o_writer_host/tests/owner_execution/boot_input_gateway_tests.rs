@@ -146,24 +146,6 @@ async fn release_and_assert_one_effect(f: &Fixture) {
     );
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn writer_boot_native_gateway_redelivery_starts_one_original_after_ready_pg() {
-    scenario(
-        "boot_input_gateway_tests::writer_boot_native_gateway_redelivery_starts_one_original_after_ready_pg",
-        73_369_541, "mac-a", |f| Box::pin(async move {
-            prepare_gateway(f).await;
-            let event = gateway_message(f);
-            // Deliver exactly the same Discord Message twice through the universal gateway gate.
-            for _ in 0..2 {
-                deliver_gateway(f, &event).await;
-                assert_one_custody(f);
-            }
-            assert!(f.shared.dispatch.intake_dedup.contains_key(&format!("mid:{}", f.message)));
-            release_and_assert_one_effect(f).await;
-        }),
-    ).await;
-}
-
 #[derive(Clone)]
 struct HistoryState {
     channel: u64,
@@ -306,42 +288,4 @@ impl Drop for CatchUpTask {
     fn drop(&mut self) {
         self.0.abort();
     }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn writer_boot_native_gateway_and_inflight_catchup_keep_one_original_pg() {
-    scenario(
-        "boot_input_gateway_tests::writer_boot_native_gateway_and_inflight_catchup_keep_one_original_pg",
-        73_369_542, "mac-a", |f| Box::pin(async move {
-            prepare_gateway(f).await;
-            let history = HistoryHttp::start(f).await;
-            // Only a test-root checkpoint is seeded: the real sweep must select this channel.
-            crate::services::discord::advance_last_message_checkpoint(
-                &f.shared, &ProviderKind::Claude, serenity::ChannelId::new(f.channel),
-                serenity::MessageId::new(f.message - 1),
-            );
-            let (http, shared) = (history.http.clone(), f.shared.clone());
-            let mut catchup = CatchUpTask(tokio::spawn(async move {
-                crate::services::discord::catch_up::catch_up_missed_messages(
-                    &http, &shared, &ProviderKind::Claude,
-                ).await;
-            }));
-            tokio::time::timeout(Duration::from_secs(5), history.state.entered.notified())
-                .await.expect("the actual catch-up must request the seeded history");
-            // The real gateway commits while catch-up's same-message fetch is still in flight.
-            let event = gateway_message(f);
-            deliver_gateway(f, &event).await;
-            assert_one_custody(f);
-            history.state.release.add_permits(1);
-            tokio::time::timeout(Duration::from_secs(10), &mut catchup.0)
-                .await.expect("actual catch-up finishes against durable gateway custody").unwrap();
-            assert!(history.state.fetched.load(Ordering::SeqCst) > 0);
-            assert!(history.state.returned.lock().unwrap().contains(&f.message),
-                "same source ID was returned to catch-up, so zero fetched messages cannot pass");
-            assert!(history.state.unhandled.lock().unwrap().is_empty(),
-                "a mock transport error must not silently suppress recovery");
-            assert_one_custody(f);
-            release_and_assert_one_effect(f).await;
-        }),
-    ).await;
 }

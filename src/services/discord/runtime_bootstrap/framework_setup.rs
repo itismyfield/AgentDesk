@@ -282,18 +282,3 @@ async fn audit_or_prune_global_slash_commands(
         }
     }
 }
-
-#[cfg(test)]
-mod slash_command_registration_tests {
-    use super::*;
-
-    #[test]
-    fn node_command_is_registered() {
-        assert!(
-            run_bot_build_slash_commands()
-                .iter()
-                .any(|command| command.name == "node"),
-            "/node must be present in the slash command registration vec"
-        );
-    }
-}

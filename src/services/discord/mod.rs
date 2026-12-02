@@ -408,8 +408,6 @@ use bot_runtime::UPLOAD_CLEANUP_INTERVAL;
 use bot_runtime::UPLOAD_MAX_AGE;
 pub(in crate::services::discord) use bot_runtime::advance_last_message_checkpoint;
 #[cfg(test)]
-pub(super) use bot_runtime::check_deferred_restart;
-#[cfg(test)]
 pub(crate) use bot_runtime::has_fresh_inflight_for_channel;
 pub(in crate::services::discord) use bot_runtime::increment_global_active;
 pub(crate) use bot_runtime::inflight_state_allows_idle_tmux_repair_for_channel;

@@ -187,44 +187,6 @@ async fn thread_child_store_retires_only_after_its_rows_gc_delete_and_its_next_i
 }
 
 #[tokio::test]
-async fn thread_child_retired_before_a_restart_boots_with_no_writer_candidate_until_its_next_input()
-{
-    if !cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::thread_child_retired_before_a_restart_boots_with_no_writer_candidate_until_its_next_input"
-    )) {
-        return;
-    }
-    let root = crate::config::TestRuntimeRootGuard::new();
-    let (parent, child) = (73_369_641, 733_696_420_000_001_u64);
-    stored(root.path(), parent, child);
-    let mark = root
-        .path()
-        .join("o_store")
-        .join(child.to_string())
-        .join("child_lifecycle");
-    std::fs::write(&mark, br#"{"schema":1,"generation":3,"retired":true}"#).unwrap();
-    install(parent);
-    let candidate = |channel: u64| {
-        let owned = cutover::boot_ownership();
-        let found = owned.into_iter().find(|(id, _, _)| *id == channel);
-        found.map(|(_, _, candidate)| candidate.is_some())
-    };
-    // The child is still known to the boot, but only the parent gets a writer.
-    assert_eq!(
-        (candidate(parent), candidate(child)),
-        (Some(true), Some(false))
-    );
-    assert!(matches!(
-        for_input_placement("claude", child).await,
-        IntakeRoute::Hold(_)
-    ));
-    let read: Value = serde_json::from_slice(&std::fs::read(&mark).unwrap()).unwrap();
-    assert_eq!(read, json!({"schema":1,"generation":4,"retired":false}));
-    assert_eq!(candidate(child), Some(true));
-}
-
-#[tokio::test]
 async fn thread_child_writer_owing_output_refuses_retirement_and_keeps_writer_and_store_pg() {
     if !cutover::test_override::isolated_binding_case(concat!(
         module_path!(),

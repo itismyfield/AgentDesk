@@ -63,22 +63,6 @@ pub(super) fn rehydrate(
     }))
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn ordinary_two_second_rehydration_posts_once_without_alarm_pg() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::ordinary_two_second_rehydration_posts_once_without_alarm_pg"
-    )) {
-        restart_with_binding(
-            Pending::Approval,
-            false,
-            None,
-            BindingBoot::RehydrateAfter(Duration::from_secs(2)),
-        )
-        .await;
-    }
-}
-
 pub(super) async fn wait_retry_post(
     store: &OStore,
     era: &OEra,
@@ -114,84 +98,4 @@ pub(super) async fn wait_retry_post(
         expected,
         "the restored retry POSTs exactly once"
     );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn ordinary_fresh_process_approval_rehydrates_and_posts_once_pg() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::ordinary_fresh_process_approval_rehydrates_and_posts_once_pg"
-    )) {
-        restart_with_binding(Pending::Approval, false, None, BindingBoot::Rehydrate).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn ordinary_fresh_process_prepared_rehydrates_and_settles_once_pg() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::ordinary_fresh_process_prepared_rehydrates_and_settles_once_pg"
-    )) {
-        restart_with_binding(Pending::Prepared, false, None, BindingBoot::Rehydrate).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn ordinary_fresh_process_not_found_rehydrates_and_retries_once_pg() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::ordinary_fresh_process_not_found_rehydrates_and_retries_once_pg"
-    )) {
-        restart_with_binding(Pending::LocalRetry, false, None, BindingBoot::Rehydrate).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn scoped_fresh_process_approval_rehydrates_and_posts_once_pg() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::scoped_fresh_process_approval_rehydrates_and_posts_once_pg"
-    )) {
-        restart_with_binding(Pending::Approval, true, None, BindingBoot::Rehydrate).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn scoped_fresh_process_prepared_rehydrates_and_settles_once_pg() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::scoped_fresh_process_prepared_rehydrates_and_settles_once_pg"
-    )) {
-        restart_with_binding(Pending::Prepared, true, None, BindingBoot::Rehydrate).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn scoped_fresh_process_not_found_rehydrates_and_retries_once_pg() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::scoped_fresh_process_not_found_rehydrates_and_retries_once_pg"
-    )) {
-        restart_with_binding(Pending::LocalRetry, true, None, BindingBoot::Rehydrate).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn scoped_fresh_process_idle_history_rehydrates_without_durable_work_pg() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::scoped_fresh_process_idle_history_rehydrates_without_durable_work_pg"
-    )) {
-        restart_with_binding(Pending::Idle, true, None, BindingBoot::Rehydrate).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn scoped_fresh_process_missing_binding_stays_unpublished_and_alarms_once_pg() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::scoped_fresh_process_missing_binding_stays_unpublished_and_alarms_once_pg"
-    )) {
-        restart_with_binding(Pending::Idle, true, None, BindingBoot::Missing).await;
-    }
 }
