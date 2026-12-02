@@ -1061,6 +1061,89 @@ pub(super) mod exhausted_recovery_tests {
         db.drop().await;
     }
 
+    fn unresolved_dispatch_api(
+        shared: &Arc<SharedData>,
+        channel_id: ChannelId,
+        a: MessageId,
+        b: MessageId,
+        phase2: bool,
+    ) -> RecordingApi {
+        let mut strict = StrictApi::new(shared);
+        if phase2 {
+            strict = strict.with_history(channel_id, vec![own_reply(channel_id, a)]);
+        }
+        strict = strict.arriving_at(
+            usize::from(phase2),
+            discord_message(
+                channel_id,
+                b,
+                INFO_BOT_ID,
+                true,
+                "DISPATCH:6813-unresolved-announce",
+            ),
+        );
+        let mut api = RecordingApi::new(strict);
+        api.utility_ids = Some((
+            UtilityBotUserIdResolution::Unavailable,
+            UtilityBotUserIdResolution::Unconfigured,
+        ));
+        api
+    }
+
+    pub(in super::super) async fn assert_exhausted_recovery_fresh_dispatch_ttl_pg(phase2: bool) {
+        let (fx, db, pool) =
+            recovery_pg_fixture("exhausted hold does not authorize fresh DISPATCH").await;
+        let clock = RecoveryClock::new();
+        let channel_id = ChannelId::new(6_813_320 + u64::from(phase2));
+        let (a, b) = (clock.message_id(1, 600), clock.message_id(2, 30));
+        fx.seed_checkpoint(channel_id, a);
+        {
+            let mut settings = fx.shared.settings.write().await;
+            assert!(!settings.allowed_bot_ids.contains(&INFO_BOT_ID));
+            settings.allow_all_users = false;
+            settings.allowed_user_ids.clear();
+        }
+        for attempt in 1..=9 {
+            if attempt > 1 {
+                clock.advance(60);
+            }
+            let scan = unresolved_dispatch_api(&fx.shared, channel_id, a, b, phase2);
+            periodic_sweep(&scan, &fx.shared, &fx.provider, &clock).await;
+            assert!(scan.outcomes.lock().unwrap().is_empty());
+            assert_eq!(fx.pending(channel_id).unwrap().deferred_rearms, attempt);
+        }
+        let hold = fx.pending(channel_id).unwrap();
+        clock.advance(24 * 60 * 60 - 480);
+        let c = clock.message_id(3, 30);
+        // The next page exposes only fresh C, so the expired arm must not authorize it.
+        let fresh = unresolved_dispatch_api(&fx.shared, channel_id, a, c, phase2);
+        periodic_sweep(&fresh, &fx.shared, &fx.provider, &clock).await;
+        assert!(
+            fresh
+                .strict
+                .fetch_log()
+                .iter()
+                .any(|(_, _, ids)| ids.contains(&c.get()))
+        );
+        assert!(
+            fresh.outcomes.lock().unwrap().is_empty(),
+            "fresh unresolved C never reaches enqueue"
+        );
+        assert!(fresh.dead_letters.lock().unwrap().is_empty());
+        assert_eq!(dead_letter_count(&pool, c).await, 0);
+        assert_eq!(dead_letter_count(&pool, b).await, 0);
+        assert_eq!(fx.pending(channel_id), Some(hold));
+        assert_eq!(fx.surfaces(channel_id), (Some(a.get()), Some(a.get())));
+        assert!(
+            discord::mailbox_snapshot(&fx.shared, channel_id)
+                .await
+                .intervention_queue
+                .is_empty()
+        );
+        pool.close().await;
+        db.drop().await;
+    }
+
     // A failed held-gap read cannot let a later recent page prove progress over B.
     async fn assert_failed_phase1_keeps_hold_without_phase2(binding_unknown: bool) {
         let fx = Fixture::new().await;
