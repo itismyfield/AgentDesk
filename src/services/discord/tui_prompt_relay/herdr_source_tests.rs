@@ -143,12 +143,9 @@ fn claude_herdr_launch_source_survives_two_mirror_passes_pg() {
 
 #[test]
 fn claude_mirror_pass_defers_after_first_sample_when_herdr_launches_pg() {
-    mirror_pass_with_concurrent_herdr_launch(ProviderKind::Claude);
-}
-
-#[test]
-fn codex_mirror_pass_defers_after_first_sample_when_herdr_launches_pg() {
-    mirror_pass_with_concurrent_herdr_launch(ProviderKind::Codex);
+    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        mirror_pass_with_concurrent_herdr_launch(provider);
+    }
 }
 
 fn mirror_pass_with_concurrent_herdr_launch(provider: ProviderKind) {

@@ -137,15 +137,6 @@ pub(super) fn buffer_idle_prefix(
     (prefix, has_boundary, reader_rx)
 }
 
-/// #3256: the stream-through path commits the runtime-binding offset whenever
-/// the single bridge turn delivered successfully, including empty-response guidance.
-#[cfg(all(unix, test))]
-pub(super) fn tui_idle_tail_stream_should_commit_runtime_binding_offset(
-    discord_delivery_succeeded: bool,
-) -> bool {
-    discord_delivery_succeeded
-}
-
 #[cfg(all(unix, test))]
 pub(super) fn compose_tui_idle_response(
     done_result: Option<String>,

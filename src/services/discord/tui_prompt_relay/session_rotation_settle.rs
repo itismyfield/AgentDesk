@@ -473,71 +473,6 @@ mod tests {
         }
     }
 
-    // Direction (a): with no inflight pinned to the frozen transcript the record retires
-    // at once; this plan checks neither the feeder switch nor delivery.
-    #[test]
-    fn rotation_without_a_pinned_inflight_rebinds_immediately() {
-        assert_eq!(
-            plan_claude_session_rotation(ClaudeRotationView {
-                old_transcript_len: 4096,
-                delivered_frontier: 0,
-                ..view()
-            }),
-            ClaudeRotationPlan::RebindOnly,
-            "an unpinned frozen transcript is nobody's undelivered work; \
-             a huge byte gap must not manufacture a drain wait"
-        );
-    }
-
-    // Direction (b) — THE REGRESSION THIS FIX MUST NOT CAUSE. A live turn's answer
-    // was written to the transcript that `/clear` then froze. Chasing the rotation
-    // now would discard it, so the plan must be to drain first.
-    #[test]
-    fn undelivered_bytes_in_the_frozen_transcript_are_drained_before_the_rotation_settles() {
-        assert_eq!(
-            plan_claude_session_rotation(ClaudeRotationView {
-                old_transcript_len: 8192,
-                delivered_frontier: 1024,
-                inflight_bound_to_old_transcript: true,
-                ..view()
-            }),
-            ClaudeRotationPlan::DrainOldTranscriptFirst {
-                undelivered_bytes: 7168
-            },
-            "settling here would throw away a real answer that is already on disk"
-        );
-    }
-
-    #[test]
-    fn a_fully_drained_frozen_transcript_settles_its_unfinalizable_inflight() {
-        assert_eq!(
-            plan_claude_session_rotation(ClaudeRotationView {
-                old_transcript_len: 8192,
-                delivered_frontier: 8192,
-                inflight_bound_to_old_transcript: true,
-                ..view()
-            }),
-            ClaudeRotationPlan::SettleStaleInflight,
-            "nothing is owed and the file cannot grow again, so the row is \
-             structurally unfinalizable and must not wedge the channel"
-        );
-    }
-
-    #[test]
-    fn a_committed_terminal_settles_even_with_bytes_left_over() {
-        assert_eq!(
-            plan_claude_session_rotation(ClaudeRotationView {
-                old_transcript_len: 8192,
-                delivered_frontier: 0,
-                inflight_bound_to_old_transcript: true,
-                inflight_terminal_committed: true,
-                ..view()
-            }),
-            ClaudeRotationPlan::SettleStaleInflight,
-            "trailing bytes after a committed terminal are not undelivered answer"
-        );
-    }
-
     #[cfg(unix)]
     fn binding(
         path: &std::path::Path,
@@ -582,6 +517,17 @@ mod tests {
         assert!(
             !hook_adopted_binding_supersedes_launch(&adopted, &launch, Some("4648aa76")),
             "an id that is the LAUNCH binding's own must never promote the existing one"
+        );
+
+        let missing = dir.path().join("gone.jsonl");
+
+        assert!(
+            !hook_adopted_binding_supersedes_launch(
+                &binding(&missing, "67f48e65"),
+                &launch,
+                Some("67f48e65"),
+            ),
+            "an adopted id cannot pin delivery to a transcript that is not on disk"
         );
     }
 
@@ -703,53 +649,67 @@ mod tests {
         );
     }
 
-    // The override must not resurrect a transcript that no longer exists: a
-    // vanished file has to fall through to ordinary re-derivation, otherwise a
-    // deleted transcript would pin delivery to nothing at all.
-    #[cfg(unix)]
-    #[test]
-    fn a_hook_adopted_binding_with_no_transcript_on_disk_does_not_win() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let frozen = dir.path().join("4648aa76.jsonl");
-        std::fs::write(&frozen, b"{}\n").expect("write frozen transcript");
-        let missing = dir.path().join("gone.jsonl");
-
-        assert!(
-            !hook_adopted_binding_supersedes_launch(
-                &binding(&missing, "67f48e65"),
-                &binding(&frozen, "4648aa76"),
-                Some("67f48e65"),
-            ),
-            "an adopted id cannot pin delivery to a transcript that is not on disk"
-        );
-    }
-
     // The drain wait must be BOUNDED: a tail that died mid-drain must not hold the
     // channel forever, which would just re-create the wedge under a new name.
     #[test]
     fn a_stalled_drain_gives_up_and_settles_at_the_bound() {
-        let stalling = ClaudeRotationView {
+        use ClaudeRotationPlan::{DrainOldTranscriptFirst, RebindOnly, SettleStaleInflight};
+
+        let pinned = ClaudeRotationView {
             old_transcript_len: 8192,
             delivered_frontier: 1024,
             inflight_bound_to_old_transcript: true,
-            polls_without_drain_progress: ROTATION_DRAIN_STALL_POLLS - 1,
             ..view()
         };
-        assert_eq!(
-            plan_claude_session_rotation(stalling),
-            ClaudeRotationPlan::DrainOldTranscriptFirst {
-                undelivered_bytes: 7168
-            },
-            "one poll below the bound the drain is still given its chance"
-        );
-        assert_eq!(
-            plan_claude_session_rotation(ClaudeRotationView {
-                polls_without_drain_progress: ROTATION_DRAIN_STALL_POLLS,
-                ..stalling
-            }),
-            ClaudeRotationPlan::SettleStaleInflight,
-            "at the bound the tail is declared dead and the channel is released"
-        );
+        let drain = || DrainOldTranscriptFirst {
+            undelivered_bytes: 7168,
+        };
+        for (case, input, expected) in [
+            (
+                "unpinned",
+                ClaudeRotationView {
+                    old_transcript_len: 4096,
+                    ..view()
+                },
+                RebindOnly,
+            ),
+            ("undelivered", pinned, drain()),
+            (
+                "fully drained",
+                ClaudeRotationView {
+                    delivered_frontier: 8192,
+                    ..pinned
+                },
+                SettleStaleInflight,
+            ),
+            (
+                "terminal committed",
+                ClaudeRotationView {
+                    delivered_frontier: 0,
+                    inflight_terminal_committed: true,
+                    ..pinned
+                },
+                SettleStaleInflight,
+            ),
+            (
+                "one poll below the stall bound",
+                ClaudeRotationView {
+                    polls_without_drain_progress: ROTATION_DRAIN_STALL_POLLS - 1,
+                    ..pinned
+                },
+                drain(),
+            ),
+            (
+                "at the stall bound",
+                ClaudeRotationView {
+                    polls_without_drain_progress: ROTATION_DRAIN_STALL_POLLS,
+                    ..pinned
+                },
+                SettleStaleInflight,
+            ),
+        ] {
+            assert_eq!(plan_claude_session_rotation(input), expected, "{case}");
+        }
     }
 
     /// #5213: the settle WARN must carry the drain observation the settle

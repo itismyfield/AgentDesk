@@ -501,8 +501,8 @@ src/services/discord/tui_prompt_relay/synthetic_start/admission_fence.rs:168:   
 src/services/discord/tui_prompt_relay/synthetic_start/claim/admitted/transition_tests.rs:99:    assert!(crate::config::session_hosts::herdr_endpoint(strict_channel).is_some());
 src/services/discord/tui_prompt_relay/synthetic_start/claim/admitted/transition_tests.rs:259:    assert!(crate::config::session_hosts::herdr_endpoint(channel).is_some());
 src/services/discord/tui_prompt_relay/synthetic_start/claim/admitted/transition_tests.rs:480:        assert!(crate::config::session_hosts::herdr_endpoint(channel.get()).is_none());
-src/services/discord/tui_prompt_relay/tests.rs:6797:    use crate::services::discord::admin_host_guard::tests::Recorder;
-src/services/discord/tui_prompt_relay/tests.rs:6885:    use crate::services::discord::admin_host_guard::tests::Recorder;
+src/services/discord/tui_prompt_relay/tests.rs:6599:    use crate::services::discord::admin_host_guard::tests::Recorder;
+src/services/discord/tui_prompt_relay/tests.rs:6679:    use crate::services::discord::admin_host_guard::tests::Recorder;
 src/services/discord/tui_prompt_relay/tests/synthetic_bridge_handoff_pg_tests/herdr_synthetic_identity_pg_tests.rs:56:        let endpoint = crate::config::session_hosts::herdr_endpoint(channel.get()).unwrap();
 src/services/discord/tui_prompt_relay/tests/synthetic_bridge_handoff_pg_tests/herdr_synthetic_identity_pg_tests.rs:878:    assert!(crate::config::session_hosts::herdr_endpoint(SOURCE_CHANNEL).is_none());
 src/services/discord/tui_prompt_relay/writer_notice_owner_tests.rs:44:    use crate::services::discord::admin_host_guard::tests::Recorder;

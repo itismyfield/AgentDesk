@@ -94,7 +94,7 @@ async fn persistent_kill_fences_turn(stage: ControlPause) {
     let kill = CONTROL_TEST_PAUSE.scope(
         (stage, gate.clone()),
         crate::server::routes::routines::kill_routine_session(
-            State(test_state(pool.clone())),
+            State(pg_route_state(pool.clone(), None)),
             Path(routine.id.clone()),
         ),
     );
@@ -210,7 +210,7 @@ async fn persistent_kill_after_patch(idle_case: Option<&str>) {
         .execute(&pool).await.unwrap();
     let store =
         RoutineStore::new_with_timezone_and_checkpoint_limit(Arc::new(pool.clone()), "UTC", 4096);
-    let state = test_state(pool.clone());
+    let state = pg_route_state(pool.clone(), None);
     for (case, patch, next_agent, actual_agent, actual_provider, other_provider) in [
         (
             "provider",

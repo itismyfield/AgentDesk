@@ -5,10 +5,14 @@ pub(crate) use super::outbound::restart_report_types::{
     RestartReportState,
 };
 use super::runtime_store::{atomic_write, discord_restart_reports_root, fsync_parent_dir};
-use super::settings::{BotChannelRoutingGuardFailure, validate_bot_channel_routing};
+use super::settings::{
+    BotChannelRoutingGuardFailure, load_bot_settings, load_discord_bot_launch_configs,
+    validate_bot_channel_routing,
+};
 use super::{SharedData, mailbox_snapshot};
 use crate::cli::restart_terminal_proof::{RestartTerminalProof, terminal_proof};
 use crate::services::provider::ProviderKind;
+use crate::utils::discord::discord_token_hash;
 use chrono::NaiveDateTime;
 use poise::serenity_prelude as serenity;
 use serde::Deserialize;
@@ -429,9 +433,10 @@ fn expire_report_delivery(path: &Path, report: &RestartCompletionReport) -> Resu
     Ok(())
 }
 
-fn settle_transient_send<C>(
+fn settle_failed_send<C>(
     path: &Path,
     expected: &RestartCompletionReport,
+    failure: ClassifiedOutboundPostError,
     now: &C,
 ) -> Result<(), RestartReportError>
 where
@@ -440,6 +445,15 @@ where
     let Some((_lock, mut report)) = lock_current_report(path, expected)? else {
         return Ok(());
     };
+    if matches!(failure, ClassifiedOutboundPostError::Permanent(_)) {
+        tracing::warn!(
+            provider = %report.provider,
+            channel_id = report.channel_id,
+            attempt = %report.attempt.as_str(),
+            "restart report delivery permanently rejected"
+        );
+        return remove_report_file(path);
+    }
     let settled_at = now();
     if delivery_retry_expired_at(&report, settled_at) {
         return expire_report_delivery(path, &report);
@@ -495,6 +509,26 @@ fn consume_after_send_acceptance(path: &Path, attempt: &RestartAttempt, accepted
     if accepted {
         let _ = compare_delete(path, attempt);
     }
+}
+fn sibling_can_route(
+    report: &RestartCompletionReport,
+    shared: &SharedData,
+    provider: &ProviderKind,
+    is_dm: bool,
+) -> bool {
+    !is_dm
+        && load_discord_bot_launch_configs().into_iter().any(|config| {
+            config.provider == *provider
+                && discord_token_hash(&config.token) != shared.token_hash
+                && validate_bot_channel_routing(
+                    &load_bot_settings(&config.token),
+                    provider,
+                    serenity::ChannelId::new(report.channel_id),
+                    report.channel_name.as_deref(),
+                    false,
+                )
+                .is_ok()
+        })
 }
 fn consume_report_for_routing_failure(
     path: &Path,
@@ -633,10 +667,15 @@ async fn flush_restart_reports_with_clock<C>(
                 }
                 consume_after_send_acceptance(&path, &report.attempt, true);
             }
-            Some(Err(ClassifiedOutboundPostError::Transient(_))) => {
-                let _ = settle_transient_send(&path, &report, &now);
+            Some(Err(failure)) => {
+                if matches!(failure, ClassifiedOutboundPostError::Permanent(_))
+                    && sibling_can_route(&report, shared, provider, is_dm)
+                {
+                    continue;
+                }
+                let _ = settle_failed_send(&path, &report, failure, &now);
             }
-            Some(Err(ClassifiedOutboundPostError::Permanent(_))) | None => {}
+            None => {}
         }
     }
 }

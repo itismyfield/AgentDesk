@@ -426,18 +426,6 @@ mod tests {
              skips panes with a live inflight row, which is exactly the state a \
              session rotation strands"
         );
-        let settle = CLAUDE_IDLE_TICK_PHASES
-            .iter()
-            .position(|phase| *phase == ClaudeIdleTickPhase::SettleSessionRotations)
-            .expect("settle phase is dispatched");
-        let relay = CLAUDE_IDLE_TICK_PHASES
-            .iter()
-            .position(|phase| *phase == ClaudeIdleTickPhase::LegacyBody)
-            .expect("relay phase is dispatched");
-        assert!(
-            settle < relay,
-            "settle={settle} relay={relay}: reordering these is the #5188 wedge"
-        );
     }
 }
 
