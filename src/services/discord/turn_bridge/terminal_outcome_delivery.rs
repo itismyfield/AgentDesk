@@ -450,12 +450,6 @@ pub async fn run_terminal_outcome_delivery(
         // Ownership is only read here; each Legacy arm below claims at its own transport.
         let direct = can_deliver_directly;
         let o_body_cut = bridge_o_body_peek_decision(channel_id, &inflight_state, direct);
-        // #8118: a body a thread writer's reservation holds is that writer's to post from its
-        // source, as an owned channel's is; a row kept for it would only block the next turn.
-        let o_body_cut = o_body_cut.or_else(|error| match error {
-            crate::services::tui_o::cutover::IdentityError::ChildDeliveryHeld => Ok(true),
-            error => Err(error),
-        });
         provider_failure = status_panel::provider_failure::is_provider_failure_turn(
             transport_error,
             resume_failure_detected,

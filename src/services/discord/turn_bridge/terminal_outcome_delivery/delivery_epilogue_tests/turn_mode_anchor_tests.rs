@@ -355,14 +355,13 @@ async fn explicitly_off_writer_holds_tui_bodies_and_keeps_legacy_for_other_chann
     assert_held("off, tui", &deliver(bound(true, off()), ClaudeTui).await);
 }
 
-/// #8118 (① RED→GREEN, ② custody): the body of a thread whose writer reserved its source is held
-/// from Legacy (`ChildDeliveryHeld`) and posted by that writer from the source. The bridge kept its
-/// row for a cleanup retry nothing ran, so the next turn was refused while no turn was active, and
-/// the placeholder stayed. It now settles the turn as an owned channel's: no Legacy body, the
-/// placeholder removed, no row kept.
+/// #8118 (① RED→GREEN, ② custody): the body of a thread whose writer reserved its source but has
+/// not adopted it is held from Legacy (`ChildDeliveryHeld`). Nothing has taken that body yet, so
+/// the bridge must not settle it as delivered: no Legacy body, no committed delivery, the row kept
+/// for its retry until the writer posts it from the source.
 #[cfg(unix)]
 #[tokio::test]
-async fn a_body_held_for_a_thread_writer_settles_the_turn_without_a_row_for_the_next_to_hit() {
+async fn a_body_held_for_an_unadopted_thread_writer_keeps_its_row_undelivered() {
     use crate::services::session_host::surface_policy::VerifiedSurface;
     use crate::services::tui_o::cutover::{BodyClaim, IdentityError, claude_thread, test_override};
     use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
@@ -437,18 +436,14 @@ async fn a_body_held_for_a_thread_writer_settles_the_turn_without_a_row_for_the_
             )
         })
         .count();
-    let deletes = calls
-        .iter()
-        .filter(|call| **call == DriverCall::Delete)
-        .count();
     assert_eq!(
         (
             body_writes,
-            deletes > 0,
             output.terminal_delivery_committed,
+            output.terminal_body_visible,
             output.preserve_inflight_for_cleanup_retry,
         ),
-        (0, true, true, false),
-        "no Legacy body, the placeholder goes, the turn settles and keeps no row: {calls:?}"
+        (0, false, false, true),
+        "no Legacy body and no writer custody: the turn is not delivered and keeps its row: {calls:?}"
     );
 }
