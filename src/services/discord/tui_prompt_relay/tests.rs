@@ -131,7 +131,7 @@ fn deferred_claim_adopts_watcher_owner_exactly_one_relayer_no_gap() {
     );
 }
 
-/// Deferred relay uses the worker bridge tail or the watcher, depending on the claimed owner (#3154).
+/// Deferred relay uses the worker bridge tail or the watcher, depending on the claimed owner.
 #[test]
 fn deferred_claim_resolves_bridge_owner_exactly_one_relayer_no_gap() {
     use ExternalInputRelayOwner::{BridgeAdapter, TmuxWatcher};

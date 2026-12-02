@@ -332,9 +332,20 @@ async fn direct_send_push_follows_declared_purpose_then_source_class() {
         (23, true, "td", answer, None, None),
         (12, true, "td", progress, None, Some(4096)),
         (23, true, "td", None, None, Some(4096)),
-        (12, true, "retained_input_notice", None, progress, Some(4096)),
+        (
+            12,
+            true,
+            "retained_input_notice",
+            None,
+            progress,
+            Some(4096),
+        ),
     ] {
-        let secretary_channel = if secretary { CHANNEL_ID } else { CHANNEL_ID + 1 };
+        let secretary_channel = if secretary {
+            CHANNEL_ID
+        } else {
+            CHANNEL_ID + 1
+        };
         config.discord.secretary_channels = vec![secretary_channel.to_string()];
         let notification = ManualNotification {
             channel_id: &id,

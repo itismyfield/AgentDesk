@@ -237,7 +237,7 @@ mod tests {
         }
     }
 
-    /// Delivery evidence belongs to the durable row for this turn (#5464, #5844).
+    /// Delivery evidence belongs to the durable row for this turn.
     #[test]
     fn missing_durable_row_is_contracted_as_no_evidence_not_failure() {
         let temp = tempfile::tempdir().expect("temp runtime root");
