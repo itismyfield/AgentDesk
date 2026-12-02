@@ -255,6 +255,75 @@ fn repair_response_report(response: Value, run_context: RunContext) -> DoctorRep
 }
 
 #[test]
+fn repair_responses_preserve_unmeasured_results() {
+    for context in [
+        RunContext::ManualCli,
+        RunContext::StartupOnce,
+        RunContext::RestartFollowup,
+    ] {
+        for status in ["skipped", "applied", "partial_repair"] {
+            for (value, code) in [
+                (None, "missing"),
+                (Some(Value::Null), "null"),
+                (Some(json!(7)), "wrong_type"),
+                (Some(json!(false)), "wrong_type"),
+                (Some(json!([])), "wrong_type"),
+                (Some(json!({})), "wrong_type"),
+                (Some(json!("future_grade")), "unknown_value"),
+            ] {
+                let mut response = json!({"status":status});
+                replace(&mut response, "fix_safety", value);
+                let report = repair_response_report(response.clone(), context);
+                let action = &report.fixes[0];
+                assert_eq!(action.fix_safety, "not_fixable", "{response}");
+                assert_eq!(action.safety_gate, "safety_classification_unavailable");
+                assert_eq!(
+                    action.skipped_reason.as_deref(),
+                    Some("safety_classification_unavailable")
+                );
+                assert!(!action.ok && !action.requires_explicit_consent);
+                assert_eq!(action.skipped, status == "skipped");
+                assert!(!report.ok && !report.fix_applied);
+                assert_eq!(report.summary.failed, 1);
+                assert_eq!(report.checks[0].status, "fail");
+                assert_eq!(report.checks[0].fix_safety, "not_fixable");
+                assert!(
+                    report.checks[0]
+                        .detail
+                        .contains(&format!("fix_safety/{code}"))
+                );
+                assert!(action.detail.contains(&format!("서버 응답 상태={status}; 실제 변경 여부를 확인하세요. 자동 재시도하지 않습니다.")));
+                assert_eq!(action.evidence.as_ref().unwrap()["repair"], response);
+            }
+        }
+        for hint in [
+            json!({"ok":true}),
+            json!({}),
+            json!({"skipped":true}),
+            json!({"safety_gate":"tmux_present"}),
+        ] {
+            for (value, code) in [
+                (None, "missing"),
+                (Some(Value::Null), "null"),
+                (Some(json!(3)), "wrong_type"),
+                (Some(json!("future_status")), "unknown_value"),
+            ] {
+                let mut response = hint.clone();
+                response["fix_safety"] = json!("safe_local_repair");
+                replace(&mut response, "status", value);
+                let report = repair_response_report(response.clone(), context);
+                assert_eq!(report.fixes[0].status, "failed", "{response}");
+                assert_eq!(report.fixes[0].safety_gate, "repair_status_unavailable");
+                assert_eq!(report.fixes[0].fix_safety, "not_fixable");
+                assert!(!report.ok && !report.fix_applied);
+                assert_eq!(report.summary.failed, 1);
+                assert!(report.checks[0].detail.contains(&format!("status/{code}")));
+            }
+        }
+    }
+}
+
+#[test]
 fn repair_responses_preserve_measured_safety_and_gates() {
     for (wire, expected) in [
         ("safe_local_repair", FixSafety::SafeLocalRepair),
