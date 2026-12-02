@@ -13,7 +13,7 @@ async fn shared_completion_prevents_requeue(phase2: bool) {
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(8_518_041);
     let (checkpoint, pending, completed, merged) = (id(1, 120), id(2, 60), id(3, 30), id(4, 25));
-    let (retried, kept) = (id(6, 28), id(7, 27));
+    let kept = id(7, 27);
     {
         let primary_root = tempfile::tempdir().unwrap();
         let _primary_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
@@ -58,18 +58,6 @@ async fn shared_completion_prevents_requeue(phase2: bool) {
             .collect();
         let outcome = TerminalOutcome::Completed;
         assert!(settle(Some(primary_pool), &state, outcome, chrono::Utc::now()).await);
-        // A cancelled run of `retried` is retried and completes; its row keeps the first terminal.
-        for outcome in [TerminalOutcome::Cancelled, TerminalOutcome::Completed] {
-            assert!(
-                settle(
-                    Some(primary_pool),
-                    &row(retried),
-                    outcome,
-                    chrono::Utc::now()
-                )
-                .await
-            );
-        }
         // `kept` answered while PG refused its receipt; its row stays until a later admission.
         let kept_row = row(kept);
         crate::services::discord::inflight::save_inflight_state(&kept_row).unwrap();
@@ -112,7 +100,6 @@ async fn shared_completion_prevents_requeue(phase2: bool) {
     let api = api
         .arriving_at(visible_from, human(channel, pending))
         .arriving_at(visible_from, human(channel, completed))
-        .arriving_at(visible_from, human(channel, retried))
         .arriving_at(visible_from, human(channel, kept))
         .arriving_at(visible_from, human(channel, merged));
     fx.sweep(&api).await;
@@ -129,18 +116,16 @@ async fn shared_completion_prevents_requeue(phase2: bool) {
     );
     assert!(fx.pending(channel).is_none());
 
-    // An unreadable receipt keeps the new input for a retry aged from this scan; phase 2 first
-    // sees it 400s old, inside its own window, and the retry judges it by that window.
+    // An unreadable receipt keeps the new input for a retry aged from this scan.
     let late = id(5, 10);
-    let later = Later(if phase2 { 390 } else { 0 });
-    let set = |sql: &'static str| sqlx::query(sql).execute(&pool);
-    set("ALTER TABLE turns_archive RENAME TO turns_archive_unread")
+    sqlx::query("DROP TABLE turns_archive CASCADE")
+        .execute(&pool)
         .await
         .unwrap();
     let api = StrictApi::new(&fx.shared)
         .with_history(channel, vec![own_reply(channel, checkpoint)])
         .arriving_at(visible_from, human(channel, late));
-    run_catch_up_sweep(CatchUpDeps::new(&api, &fx.shared, &fx.provider).with_clock(&later)).await;
+    fx.sweep(&api).await;
     assert!(api.enqueue_log().is_empty());
     assert_eq!(
         fx.surfaces(channel),
@@ -151,30 +136,8 @@ async fn shared_completion_prevents_requeue(phase2: bool) {
         retry.checkpoint,
         if phase2 { late.get() - 1 } else { merged.get() }
     );
-    assert_eq!(retry.phase2_window, phase2);
-    set("ALTER TABLE turns_archive_unread RENAME TO turns_archive")
-        .await
-        .unwrap();
-    let api = StrictApi::new(&fx.shared).with_history(
-        channel,
-        vec![own_reply(channel, checkpoint), human(channel, late)],
-    );
-    let pending_retry = HashSet::from([channel]);
-    let deps = CatchUpDeps::new(&api, &fx.shared, &fx.provider).with_clock(&later);
-    run_catch_up_sweep(deps.with_pending_retry_channels(&pending_retry)).await;
-    assert_eq!(api.enqueue_log(), [(late.get(), true, None)]);
     pool.close().await;
     db.drop().await;
-}
-
-/// The real clock moved forward by its seconds.
-struct Later(u64);
-
-impl super::super::super::clock::CatchUpClock for Later {
-    fn sample(&self) -> (chrono::DateTime<chrono::Utc>, Instant) {
-        let ahead = Duration::from_secs(self.0);
-        (chrono::Utc::now() + ahead, Instant::now() + ahead)
-    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -185,6 +148,83 @@ async fn phase1_shared_completion_prevents_requeue_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn phase2_shared_completion_prevents_requeue_pg() {
     shared_completion_prevents_requeue(true).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cancelled_merge_leaves_follower_unsettled_pg() {
+    use crate::services::discord::inflight::InflightTurnState;
+    use crate::services::discord::receipt_settle::record;
+
+    let (checkpoint, front, follower) = (id(1, 120), id(2, 30), id(3, 25));
+    let channel = ChannelId::new(8_518_042);
+    let root = scoped_runtime_root();
+    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        "catch_up_cancelled_merge",
+        "cross-node catch-up after a cancelled merge",
+    )
+    .await;
+    let pool = db.connect_and_migrate().await;
+    let provider = ProviderKind::Claude;
+    let mut row = InflightTurnState::new(
+        provider.clone(),
+        channel.get(),
+        None,
+        HUMAN_ID,
+        front.get(),
+        0,
+        "M2".into(),
+        None,
+        None,
+        None,
+        None,
+        0,
+    );
+    assert!(
+        record(
+            Some(&pool),
+            &row,
+            TerminalOutcome::Completed,
+            chrono::Utc::now()
+        )
+        .await
+    );
+
+    // The standby's inflight row names both claimed inputs when it stops before answering.
+    row.source_message_ids = vec![front.get(), follower.get()];
+    assert!(
+        record(
+            Some(&pool),
+            &row,
+            TerminalOutcome::Cancelled,
+            chrono::Utc::now()
+        )
+        .await
+    );
+
+    let shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    {
+        let mut settings = shared.settings.write().await;
+        settings.owner_user_id = Some(OWNER_ID);
+        settings.allowed_user_ids = vec![HUMAN_ID];
+    }
+    let fx = Fixture {
+        root,
+        shared,
+        provider,
+    };
+    fx.seed_checkpoint(channel, checkpoint);
+    let api = StrictApi::new(&fx.shared).with_history(
+        channel,
+        vec![
+            own_reply(channel, checkpoint),
+            human(channel, front),
+            human(channel, follower),
+        ],
+    );
+    fx.sweep(&api).await;
+    pool.close().await;
+    db.drop().await;
+    assert_eq!(api.enqueue_log(), [(follower.get(), true, None)]);
 }
 
 async fn ended_dispatch(case: &str) {

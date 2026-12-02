@@ -82,17 +82,24 @@ async fn commit_terminal(
         provider: provider.as_str(),
         session_key: state.session_key.as_deref(),
         started_at: Some(state.started_at.as_str()),
-        consumed_origin_ids: &receipt_origins(state),
+        consumed_origin_ids: &receipt_origins(state, outcome),
         outcome,
         confirmed_at,
     };
     Some(commit(pool, &receipt).await)
 }
 
-/// The start request's origins plus the Discord key of each message merged into this execution,
-/// so another node's catch-up and owner front read a completed merge as settled too.
-pub(in crate::services::discord) fn receipt_origins(state: &InflightTurnState) -> Vec<String> {
-    let merged = (state.source_message_ids.iter())
+/// The start request's origins plus the Discord keys of messages settled by a completed merge.
+pub(in crate::services::discord) fn receipt_origins(
+    state: &InflightTurnState,
+    outcome: TerminalOutcome,
+) -> Vec<String> {
+    if outcome != TerminalOutcome::Completed {
+        return state.input_origin_ids.clone();
+    }
+    let merged = state
+        .source_message_ids
+        .iter()
         .filter(|&&id| id != 0 && id != state.user_msg_id)
         .map(|&id| crate::db::turns::discord_turn_id(state.channel_id, id));
     let origins = state.input_origin_ids.iter().cloned();

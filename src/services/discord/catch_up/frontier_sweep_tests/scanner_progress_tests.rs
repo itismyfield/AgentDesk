@@ -79,7 +79,6 @@ async fn phase1_open_retry_snapshot_failure_preserves_origin_and_budget() {
         armed_at: Instant::now() - Duration::from_secs(5),
         fetch_failures: 1,
         deferred_rearms: 3,
-        phase2_window: false,
     };
     fx.shared.catch_up_retry_pending.insert(channel, retry);
     let mut history = vec![human(channel, open)];
