@@ -18,7 +18,7 @@ use crate::services::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::{
     fs::File,
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
@@ -60,15 +60,6 @@ pub struct Manifest {
 impl Manifest {
     pub(super) fn all_pieces(&self) -> impl Iterator<Item = &Piece> {
         self.pieces.iter().chain(&self.previous_thinking_pieces)
-    }
-
-    /// Receipt lookup asks for each (unit, index) once across both thinking layouts.
-    pub(super) fn requested_keys(&self) -> Vec<(UnitKey, u32)> {
-        let mut seen = HashSet::new();
-        self.all_pieces()
-            .filter(|piece| seen.insert((&piece.key, piece.index)))
-            .map(|piece| (piece.key.clone(), piece.index))
-            .collect()
     }
 }
 
@@ -580,11 +571,13 @@ fn derive_lines(
                     let Some(end) = piece_end(text.trim(), *through, payload) else {
                         // The current layout can fail to map where the earlier one still does.
                         let key = piece.unit_key;
-                        manifest
+                        let mut previous = manifest
                             .previous_thinking_pieces
-                            .iter()
-                            .any(|old| old.key == key)
-                            .then_some(())?;
+                            .extract_if(.., |old| old.key == key)
+                            .peekable();
+                        previous.peek()?;
+                        manifest.pieces.retain(|piece| piece.key != key);
+                        manifest.pieces.extend(previous);
                         unmapped.push(key);
                         continue;
                     };
@@ -623,8 +616,7 @@ fn derive_lines(
                 return None;
             }
         }
-        fall_back_to_previous_layouts(&mut manifest, &unmapped);
-        if manifest.body.len() > BODY_CAP || manifest.requested_keys().len() > 256 {
+        if manifest.body.len() > BODY_CAP {
             return None;
         }
         offset = record.end;
@@ -634,33 +626,6 @@ fn derive_lines(
         }
     }
     (!manifest.body.trim().is_empty() && !manifest.pieces.is_empty()).then_some(manifest)
-}
-
-/// Prove a unit by its earlier thinking layout alone when the current one does not map, or when the
-/// re-split pushes the turn's receipt keys past the cap and that unit's earlier layout is shorter.
-/// Other units keep both layouts, so their current-layout receipts stay provable.
-fn fall_back_to_previous_layouts(manifest: &mut Manifest, unmapped: &[UnitKey]) {
-    let mut keys: Vec<UnitKey> = Vec::new();
-    for old in &manifest.previous_thinking_pieces {
-        if !keys.contains(&old.key) {
-            keys.push(old.key.clone());
-        }
-    }
-    keys.sort_by_key(|key| !unmapped.contains(key));
-    for key in keys {
-        let count = |pieces: &[Piece]| pieces.iter().filter(|piece| piece.key == key).count();
-        let current = count(&manifest.pieces);
-        let previous = count(&manifest.previous_thinking_pieces);
-        if unmapped.contains(&key) || (manifest.requested_keys().len() > 256 && previous < current)
-        {
-            manifest.pieces.retain(|piece| piece.key != key);
-            let (old, rest): (Vec<_>, _) = std::mem::take(&mut manifest.previous_thinking_pieces)
-                .into_iter()
-                .partition(|piece| piece.key == key);
-            manifest.previous_thinking_pieces = rest;
-            manifest.pieces.extend(old);
-        }
-    }
 }
 
 // Only the v9 overflow case had different boundaries. Its unlabelled pieces are also v8's.

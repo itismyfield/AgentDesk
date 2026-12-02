@@ -15,7 +15,7 @@ use crate::services::{discord::SharedData, provider::ProviderKind};
 use futures::StreamExt;
 use poise::serenity_prelude::{self as serenity, ChannelId, MessageId};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::Path,
     sync::{Arc, Mutex},
 };
@@ -302,7 +302,7 @@ pub(super) async fn episode<P: DiscordPort>(
         local_snapshot(
             root.to_path_buf(),
             plan.pieces.first()?.key.channel_id,
-            plan.requested_keys(),
+            local_keys(plan),
             deadline,
             None,
         ),
@@ -328,13 +328,41 @@ type LocalSnapshot = (
     Option<Arc<delivery_evidence::LocalEvidence>>,
 );
 
+fn local_keys(plan: &Manifest) -> Option<Vec<(UnitKey, u32)>> {
+    let mut seen = HashSet::new();
+    let mut keys: Vec<_> = plan
+        .all_pieces()
+        .filter(|piece| seen.insert((&piece.key, piece.index)))
+        .map(|piece| (piece.key.clone(), piece.index))
+        .collect();
+    let cap = delivery_evidence::MAX_REQUESTED_KEYS;
+    let mut excess = keys.len().saturating_sub(cap);
+    if excess > 0 {
+        // Prefer complete earlier layouts locally. Shared lookup can still prove every piece.
+        let mut previous = HashMap::<_, u32>::new();
+        for piece in &plan.previous_thinking_pieces {
+            let last = previous.entry(&piece.key).or_default();
+            *last = (*last).max(piece.index);
+        }
+        keys.retain(|(key, index)| {
+            let omit = excess > 0 && previous.get(key).is_some_and(|last| index > last);
+            excess -= usize::from(omit);
+            !omit
+        });
+    }
+    (keys.len() <= cap).then_some(keys)
+}
+
 async fn local_snapshot(
     root: std::path::PathBuf,
     channel: u64,
-    requested: Vec<(UnitKey, u32)>,
+    requested: Option<Vec<(UnitKey, u32)>>,
     deadline: Instant,
     previous: Option<LocalSnapshot>,
 ) -> Option<LocalSnapshot> {
+    let Some(requested) = requested else {
+        return Some((None, None));
+    };
     tokio::task::spawn_blocking(move || {
         let stamp = delivery_evidence::stamp(&root, channel);
         if let Some(previous) = previous
@@ -463,13 +491,7 @@ pub(in crate::services::discord) async fn tail(
         }
         local = tokio::time::timeout_at(
             deadline,
-            local_snapshot(
-                root.clone(),
-                channel,
-                plan.requested_keys(),
-                deadline,
-                local,
-            ),
+            local_snapshot(root.clone(), channel, local_keys(&plan), deadline, local),
         )
         .await
         .ok()

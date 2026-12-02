@@ -162,6 +162,8 @@ thread_local! {
     pub static AFTER_SNAPSHOT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
+pub const MAX_REQUESTED_KEYS: usize = 256;
+
 pub fn local(
     root: &Path,
     channel: u64,
@@ -171,7 +173,7 @@ pub fn local(
     const LINE_CAP: usize = 1024 * 1024;
     const PAYLOAD_CAP: usize = 2 * 1024 * 1024;
     if requested.is_empty()
-        || requested.len() > 256
+        || requested.len() > MAX_REQUESTED_KEYS
         || requested
             .iter()
             .map(|(key, _)| key.native_key.len())

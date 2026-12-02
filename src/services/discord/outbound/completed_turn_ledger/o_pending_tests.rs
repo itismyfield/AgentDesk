@@ -594,6 +594,16 @@ async fn v10_boundary_manifest_proves_only_complete_thinking_layouts() {
     }
 }
 
+fn shrinking_fenced_thought() -> String {
+    // v8 splits after the opener (3 pieces), and v10 before it (2 pieces).
+    format!(
+        "{}\n```{}\n{}\n ```",
+        "a".repeat(1970),
+        "q".repeat(14),
+        "b".repeat(1967)
+    )
+}
+
 #[tokio::test]
 async fn v8_receipts_stay_provable_when_the_v10_layout_exceeds_the_piece_cap() {
     let root = tempfile::tempdir().unwrap();
@@ -611,13 +621,7 @@ async fn v8_receipts_stay_provable_when_the_v10_layout_exceeds_the_piece_cap() {
     // A v10 receipt for another block stays provable while only the growing block falls back.
     let v8 = thinking_row("thought", &grows, None);
     let v10 = thinking_row("thought-b", &boundary_thought(), Some(&text(252)));
-    // v8 splits this block after the opener (3 pieces) and v10 before it (2): its keys stay 3.
-    let fenced = format!(
-        "{}\n```{}\n{}\n ```",
-        "a".repeat(1970),
-        "q".repeat(14),
-        "b".repeat(1967)
-    );
+    let fenced = shrinking_fenced_thought();
     let rows = [
         ("f", fenced.as_str(), None),
         ("g", &grows, None),
@@ -653,6 +657,97 @@ async fn v8_receipts_stay_provable_when_the_v10_layout_exceeds_the_piece_cap() {
         );
         assert_eq!(fixture.port.messages.lock().unwrap().len(), posted);
     }
+}
+
+#[tokio::test]
+async fn v10_overflowing_local_lookup_settles_from_shared_receipts_pg() {
+    use crate::dispatch::test_support::DispatchPostgresTestDb;
+    use crate::services::tui_o::{
+        repost::{
+            identity::IDENTITY_VERSION,
+            o_piece_delivery::{self as receipts, NewDelivery, PieceKey, Receipt, ReceiptMethod},
+        },
+        store::ledger::PieceOutcome,
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let channel = 854919;
+    let provider = ProviderKind::Claude;
+    let text = (0..254)
+        .map(|index| format!("{index:03}{}", "x".repeat(1977)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let row = thinking_row("fenced", &shrinking_fenced_thought(), Some(&text));
+    let mut fixture = recorded_rows(channel, vec![(row.clone(), row, [10, 10])]).await;
+    assert_eq!(fixture.port.messages.lock().unwrap().len(), 256);
+    let (_http, _guard) = bounded("pending manifest Discord fixture", fixture.http()).await;
+    let _o =
+        cutover::test_override::force_channels(&[(channel, fixture.row.runtime_kind.unwrap())]);
+    bounded("capture pending input", capture(&provider, &fixture.row)).await;
+    let pending_path = path(&provider, channel).unwrap();
+    let local = crate::services::discord::make_shared_data_for_tests();
+    bounded(
+        "project with local evidence",
+        project(&local, &provider, channel),
+    )
+    .await;
+    assert!(read_ledger(&provider, channel).is_none());
+    assert_eq!(read(&pending_path).unwrap().len(), 1);
+
+    let db = bounded(
+        "create receipt database",
+        DispatchPostgresTestDb::create("o_shared_cap", "O shared receipts past local cap"),
+    )
+    .await;
+    let pool = bounded("migrate receipt database", db.connect_and_migrate()).await;
+    // Seed the receipts visible after recovery, using the writer's keys and posted message IDs.
+    let ledger = fixture.writer.store().ledger();
+    bounded("record shared receipts", async {
+        for serial in 0..ledger.next_serial() {
+            let piece = ledger.piece(serial).unwrap();
+            let Some(PieceOutcome::Posted(id)) = piece.outcome else {
+                panic!("writer did not post piece {serial}");
+            };
+            let key = PieceKey::new(piece.unit_key.clone(), piece.piece_index).unwrap();
+            receipts::admit(
+                &pool,
+                &NewDelivery::uncertain_for_test(
+                    key.clone(),
+                    piece.payload.clone(),
+                    IDENTITY_VERSION,
+                    piece.anchor_id,
+                    42,
+                    serial,
+                    "fixture".into(),
+                ),
+            )
+            .await
+            .unwrap();
+            receipts::record_receipt(
+                &pool,
+                &Receipt::for_test(key, id, 42, None, ReceiptMethod::ExactMatch),
+            )
+            .await
+            .unwrap();
+        }
+    })
+    .await;
+
+    let shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    bounded(
+        "project with shared receipts",
+        project(&shared, &provider, channel),
+    )
+    .await;
+    let ledger =
+        read_ledger(&provider, channel).expect("shared receipts should settle the pending input");
+    assert!(ledger.settled_ids().contains(&fixture.row.user_msg_id));
+    assert!(read(&pending_path).unwrap().is_empty());
+    assert_eq!(fixture.sends.load(std::sync::atomic::Ordering::SeqCst), 0);
+    bounded("close receipt pool", pool.close()).await;
+    bounded("drop receipt database", db.drop()).await;
 }
 
 #[tokio::test]
