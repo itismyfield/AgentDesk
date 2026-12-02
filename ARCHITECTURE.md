@@ -642,6 +642,7 @@ src/
 │   ├── intake_stage.rs
 │   ├── intake_timing.rs
 │   ├── intake_timing_tests.rs
+│   ├── observation.rs
 │   └── pg_census.rs
 ├── reconcile/
 │   └── boot_lease_tests.rs
@@ -2055,7 +2056,8 @@ src/
 │   │   │   └── ke_tests.rs
 │   │   ├── host_liveness/
 │   │   │   ├── krx_discord_dl_tests.rs
-│   │   │   └── krx_discord_dl_unix_tests.rs
+│   │   │   ├── krx_discord_dl_unix_tests.rs
+│   │   │   └── probe_log.rs
 │   │   ├── host_teardown_gate/
 │   │   │   └── test_support.rs
 │   │   ├── inflight/
