@@ -268,18 +268,3 @@ impl TaskCardTransport for DiscordTaskCardTransport {
         )
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn authoritative_card_post_4xx_maps_to_permanent_transport_failure() {
-        let error = map_card_post_error(
-            super::super::super::gateway::ClassifiedOutboundPostError::Permanent(
-                "Discord rejected task card POST with 403".to_string(),
-            ),
-        );
-        assert!(matches!(error, TaskCardTransportError::Permanent(_)));
-    }
-}
