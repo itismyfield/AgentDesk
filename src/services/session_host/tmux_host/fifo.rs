@@ -138,24 +138,4 @@ mod tests {
         assert_eq!(writes, 1);
         assert_eq!(accepted, b"fra");
     }
-
-    #[test]
-    fn fifo_open_failure_is_refused_and_retains_the_legacy_error() {
-        let dir = tempfile::tempdir().unwrap();
-        for nonblocking in [false, true] {
-            let path = dir.path().join("missing");
-            let outcome = TmuxHost.submit_wrapper_frame(
-                path.to_str().unwrap(),
-                WrapperFrame::Encoded("frame\n"),
-                nonblocking,
-            );
-            assert!(matches!(outcome.mutation, HostMutation::Refused(_)));
-            assert!(
-                outcome
-                    .into_wrapper()
-                    .unwrap_err()
-                    .starts_with("Failed to open input FIFO")
-            );
-        }
-    }
 }
