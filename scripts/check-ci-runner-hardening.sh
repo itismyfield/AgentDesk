@@ -1019,15 +1019,14 @@ pr_jobs = YAML.load_file(pr_path).fetch("jobs", {})
 nightly_jobs = YAML.load_file(nightly_path).fetch("jobs", {})
 errors = []
 tests_name = "Non-lib tests and doctests"
-{"lint" => ["Main lint and non-lib tests", nil], "test_non_lib" => ["Main non-lib tests", "lint"]}.each do |job_id, (name, needs)|
+{"lint" => "Main lint and non-lib tests", "test_non_lib" => "Main non-lib tests"}.each do |job_id, name|
   job = main_jobs[job_id]
   unless job.is_a?(Hash)
     errors << "job #{job_id} is missing"
     next
   end
   errors << "job #{job_id} must be named #{name.inspect}" unless job["name"] == name
-  errors << "job #{job_id} must retain needs #{needs.inspect}" unless job["needs"] == needs
-  %w[if continue-on-error strategy].each { |key| errors << "job #{job_id} must not set #{key}" if job.key?(key) }
+  %w[needs if continue-on-error strategy].each { |key| errors << "job #{job_id} must not set #{key}" if job.key?(key) }
   Array(job["steps"]).each do |step|
     next unless step.is_a?(Hash)
     next if memory_specs.key?(step["name"])
@@ -1215,12 +1214,12 @@ RUBY
 }
 validate_windows_cache_warm
 
-# A GitHub release outage must not stop PR jobs: sccache falls back to an uncached build and
-# ripgrep to the OS package manager, each with a warning annotation so the fallback stays visible.
+# During a GitHub release outage, sccache falls back to an uncached build and PR ripgrep
+# falls back to the OS package manager. Both fallbacks emit a warning annotation.
 validate_tool_download_fallbacks() {
-  if ! ruby - "$pr_workflow" "$sccache_action" <<'RUBY'
+  if ! ruby - "$pr_workflow" "$main_workflow" "$sccache_action" <<'RUBY'
 require "yaml"
-pr_path, action_path = ARGV
+pr_path, main_path, action_path = ARGV
 errors = []
 sccache_uses = "mozilla-actions/sccache-action@v0.0.10"
 local_action = "./.github/actions/sccache-or-nothing"
@@ -1257,15 +1256,38 @@ if action
   end
 end
 
-YAML.load_file(pr_path).fetch("jobs", {}).each do |job_id, job|
+workflow_jobs = [pr_path, main_path].to_h { |path| [path, YAML.load_file(path).fetch("jobs", {})] }
+workflow_jobs.each do |path, jobs|
+  jobs.each do |job_id, job|
+    Array(job.is_a?(Hash) ? job["steps"] : nil).each do |step|
+      next unless step.is_a?(Hash)
+
+      uses = step["uses"].to_s
+      label = "#{path} job #{job_id} step #{(step["name"] || uses).inspect}"
+      errors << "#{label} must install sccache through #{local_action}" if uses.downcase.start_with?("mozilla-actions/sccache-action")
+      errors << "#{label} must not set continue-on-error; the action owns the fallback" if uses == local_action && step.key?("continue-on-error")
+    end
+  end
+end
+
+main_cache_steps = {
+  "lint" => {"name" => "Setup sccache"},
+  "test_non_lib" => {"name" => "Setup sccache", "if" => "runner.environment == 'github-hosted'"},
+  "scripts" => {"name" => "Setup sccache for lib inventory"},
+}
+main_cache_steps.each do |job_id, expected|
+  steps = Array(workflow_jobs.dig(main_path, job_id, "steps"))
+  matches = steps.select { |step| step.is_a?(Hash) && (step["name"] == expected["name"] || step["uses"] == local_action) }
+  errors << "#{main_path} job #{job_id} must retain exactly one #{expected['name'].inspect} step using #{local_action}" unless matches == [expected.merge("uses" => local_action)]
+end
+
+workflow_jobs.fetch(pr_path).each do |job_id, job|
   steps = Array(job.is_a?(Hash) ? job["steps"] : nil)
   steps.each_with_index do |step, index|
     next unless step.is_a?(Hash)
 
     uses = step["uses"].to_s
     label = "#{pr_path} job #{job_id} step #{(step["name"] || uses).inspect}"
-    errors << "#{label} must install sccache through #{local_action}" if uses.downcase.start_with?("mozilla-actions/sccache-action")
-    errors << "#{label} must not set continue-on-error; the action owns the fallback" if uses == local_action && step.key?("continue-on-error")
     next unless uses.downcase.start_with?("taiki-e/install-action") && step.dig("with", "tool").to_s.split(",").any? { |tool| tool.strip.match?(/\Aripgrep(@|\z)/) }
 
     id = step["id"].to_s
@@ -1287,7 +1309,7 @@ errors.each { |message| warn message }
 exit(errors.empty? ? 0 : 1)
 RUBY
   then
-    error "$pr_workflow must keep building when sccache or ripgrep downloads fail"
+    error "$pr_workflow and $main_workflow must keep building when tool downloads fail"
   fi
 }
 validate_tool_download_fallbacks

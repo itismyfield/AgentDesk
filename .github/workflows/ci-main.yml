@@ -363,7 +363,7 @@ jobs:
           tool: just@1.51.0
 
       - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.10
+        uses: ./.github/actions/sccache-or-nothing
 
       # `target/` is not cached: sccache holds compiled output (docs/ci/sccache-setup.md §4.2).
       - name: Cache Cargo dependencies
@@ -458,7 +458,6 @@ jobs:
 
   test_non_lib:
     name: Main non-lib tests
-    needs: lint
     runs-on: >-
       ${{ fromJSON(((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
       github.event_name == 'workflow_dispatch' ||
@@ -482,7 +481,7 @@ jobs:
           toolchain: "1.94.1"
       - name: Setup sccache
         if: runner.environment == 'github-hosted'
-        uses: mozilla-actions/sccache-action@v0.0.10
+        uses: ./.github/actions/sccache-or-nothing
       - name: Cache Cargo dependencies
         if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@v2
@@ -574,7 +573,7 @@ jobs:
           toolchain: "1.94.1"
 
       - name: Setup sccache for lib inventory
-        uses: mozilla-actions/sccache-action@v0.0.10
+        uses: ./.github/actions/sccache-or-nothing
 
       - name: Cache Cargo dependencies for lib inventory
         uses: Swatinem/rust-cache@v2

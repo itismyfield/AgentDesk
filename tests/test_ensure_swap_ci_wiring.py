@@ -184,9 +184,8 @@ class SwapStepWiring(unittest.TestCase):
             with self.subTest(workflow=workflow):
                 job = yaml.safe_load((REPO_ROOT / workflow).read_text("utf-8"))["jobs"]["lint"]
                 self.assertEqual(job["runs-on"], "ubuntu-latest")
-                sccache = MOZILLA_SCCACHE_ACTION if workflow.endswith("ci-main.yml") else SCCACHE_ACTION
-                actions = {SWAP_ACTION, "Swatinem/rust-cache@v2", sccache, "taiki-e/install-action@v2"}
-                known_actions = actions | {SCCACHE_ACTION, MOZILLA_SCCACHE_ACTION}
+                actions = {SWAP_ACTION, "Swatinem/rust-cache@v2", SCCACHE_ACTION, "taiki-e/install-action@v2"}
+                known_actions = actions | {MOZILLA_SCCACHE_ACTION}
                 hosted_steps = [step for step in job["steps"] if step.get("uses") in known_actions]
                 self.assertEqual({step["uses"] for step in hosted_steps}, actions)
                 self.assertEqual(len(hosted_steps), len(actions))

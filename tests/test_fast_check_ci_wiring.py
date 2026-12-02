@@ -949,7 +949,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
             ],
         )
         test_job = main_jobs["test_non_lib"]
-        self.assertEqual(test_job["needs"], "lint")
+        self.assertNotIn("needs", test_job)
         non_lib_step, = [step for step in test_job["steps"] if step.get("name") == "Non-lib tests and doctests"]
         self.assertEqual(non_lib_step, {
             "name": "Non-lib tests and doctests",
@@ -1908,14 +1908,15 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertIn("carries a name filter ['transition']", result.stderr)
         self.assertIn("must not carry a name filter", result.stderr)
 
-    def test_hardening_enforces_main_non_lib_runner_and_lint_dependency(self) -> None:
+    def test_hardening_enforces_main_non_lib_runner_and_independence(self) -> None:
         main = MAIN_WORKFLOW.read_text(encoding="utf-8")
         pr = PR_WORKFLOW.read_text(encoding="utf-8")
         job = job_block(main, "test_non_lib")
         for changed, message in (
             (re.sub(r"    runs-on: >-\n(?:      .*\n)+?(?=    \S)", "    runs-on: ubuntu-latest\n", job),
              "jobs.test_non_lib.runs-on violates repository hosted runner policy"),
-            (job.replace("    needs: lint\n", ""), "job test_non_lib must retain needs"),
+            (job.replace("    name: Main non-lib tests\n", "    name: Main non-lib tests\n    needs: lint\n"),
+             "job test_non_lib must not set needs"),
             (job.replace("      - name: Non-lib tests and doctests\n",
                          "      - name: Non-lib tests and doctests\n        continue-on-error: true\n"),
              "job test_non_lib step \"Non-lib tests and doctests\" must not set continue-on-error"),
@@ -2063,6 +2064,24 @@ class FastCheckCiWiringTests(unittest.TestCase):
         rejected = self.run_hardening_fixture(workflow, extra_files={str(PR_NEXTEST_SETUP): no_ripgrep_fallback})
         self.assertNotEqual(rejected.returncode, 0)
         self.assertIn(f"{PR_NEXTEST_SETUP} content hash mismatch", rejected.stderr)
+
+    def test_hardening_requires_main_hosted_sccache_fallback(self) -> None:
+        main = MAIN_WORKFLOW.read_text(encoding="utf-8")
+        pr = PR_WORKFLOW.read_text(encoding="utf-8")
+        local = "        uses: ./.github/actions/sccache-or-nothing\n"
+        direct = "        uses: mozilla-actions/sccache-action@v0.0.10\n"
+        for job_id, name in (("lint", "Setup sccache"), ("test_non_lib", "Setup sccache"),
+                             ("scripts", "Setup sccache for lib inventory")):
+            job = job_block(main, job_id)
+            step = step_block(job, name)
+            self.assertIn(local, step)
+            for changed, message in ((step.replace(local, direct, 1), "must install sccache through"),
+                                     ("", f"job {job_id} must retain exactly one")):
+                with self.subTest(job=job_id, expected=message):
+                    mutated = main.replace(job, job.replace(step, changed, 1), 1)
+                    result = self.run_hardening_fixture(pr, {"ci-main.yml": mutated})
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(message, result.stderr)
 
     def test_ci_sccache_server_outlives_the_uncached_lib_test_rustc(self) -> None:
         # The lib-test rustc runs 20+ minutes after the last cached request; hardening pins only the PR env.
