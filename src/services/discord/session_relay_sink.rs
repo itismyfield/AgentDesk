@@ -851,6 +851,19 @@ fn claimed_body_send<T>(
     }
 }
 
+#[cfg(test)]
+mod relay_state_contract_refs {
+    #[test]
+    fn relay_state_contract_symbol_references_compile() {
+        let _ = super::turn_parser::SessionRelayParser::ingest_frame;
+        let _ = super::SessionBoundDiscordRelaySink::deliver_response;
+        let _ = super::SessionBoundDiscordRelaySink::advance_idle_range_after_confirmed_post;
+        let _ = crate::services::cluster::stream_relay::RelaySinkOutcome::terminal_fresh_delivered;
+        let _ = super::idle_jsonl::idle_jsonl_suppressed_range_action;
+        let _ = crate::services::discord::outbound::delivery_record::commit_ordered_jsonl_range;
+    }
+}
+
 fn delivery_lease_key_for_frame(
     channel: ChannelId,
     generation: u64,
