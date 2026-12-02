@@ -222,10 +222,6 @@ use deferred_claim::LiveInflightProbe;
 pub(in crate::services::discord) use deferred_claim::{
     ensure_marker_for_own_synthetic_turn, record_for_deferred_claim,
 };
-#[cfg(test)]
-use drain::{
-    drain_on_terminal_commit_with_applier, drain_on_terminal_commit_with_applier_and_offset,
-};
 pub(in crate::services::discord) use drain::{
     drain_on_terminal_commit_with_offsets, resolve_own_claim_markers_for_visibly_completed_anchor,
 };
@@ -752,6 +748,9 @@ mod warning_tests;
 
 #[cfg(test)]
 mod tests {
+    use super::drain::{
+        drain_on_terminal_commit_with_applier, drain_on_terminal_commit_with_applier_and_offset,
+    };
     use super::*;
     use std::sync::Mutex;
 
