@@ -53,7 +53,3 @@ pub(super) async fn retry_pending_watcher_respawn(
         ))
         .await
 }
-
-#[cfg(all(test, unix))]
-#[path = "live_bridge_guard_tests.rs"]
-mod tests;

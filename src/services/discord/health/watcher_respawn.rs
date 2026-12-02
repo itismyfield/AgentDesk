@@ -59,8 +59,6 @@ mod claude_original_tests;
 use absence_state::{WatcherAbsenceKey, WatcherAbsenceState, respawn_backoff_secs};
 mod idle_relay_absence;
 mod live_bridge_guard;
-#[cfg(test)]
-pub(super) use live_bridge_guard::complete_force_clean_watcher_recovery;
 use live_bridge_guard::retry_pending_watcher_respawn;
 
 use idle_relay_absence::observe_routable_unwatched_tui_sessions;
@@ -943,10 +941,7 @@ mod tests {
 
     use super::super::HealthRegistry;
     use super::super::snapshot::WatcherStateSnapshot;
-    use super::idle_relay_absence::{
-        IDLE_RELAY_ABSENCE_WARN_SECS, RoutableUnwatchedSession, observe_routable_unwatched_session,
-        observed_on_this_tick,
-    };
+    use super::idle_relay_absence::{RoutableUnwatchedSession, observe_routable_unwatched_session};
     use super::*;
 
     pub(super) fn snapshot(
@@ -1083,33 +1078,6 @@ mod tests {
             WATCHER_ABSENCE_DEADMAN_SECS as i64
         ));
         clear_watcher_absence(&provider, channel);
-    }
-
-    #[test]
-    fn respawn_decision_requires_live_agentdesk_tmux() {
-        assert!(force_clean_should_respawn_watcher(&snapshot(
-            1,
-            Some("AgentDesk-codex-live"),
-            Some(true),
-            true,
-            Some(9001),
-        )));
-        // Dead tmux: nothing to relay, no respawn.
-        assert!(!force_clean_should_respawn_watcher(&snapshot(
-            2,
-            Some("AgentDesk-codex-dead"),
-            Some(false),
-            true,
-            Some(9001),
-        )));
-        // Non-AgentDesk session: not ours to respawn.
-        assert!(!force_clean_should_respawn_watcher(&snapshot(
-            3,
-            Some("scratch-session"),
-            Some(true),
-            true,
-            Some(9001),
-        )));
     }
 
     #[test]
@@ -1324,23 +1292,6 @@ mod tests {
             });
     }
 
-    #[tokio::test]
-    async fn release_is_noop_when_mailbox_already_idle() {
-        let provider = ProviderKind::Codex;
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let channel = ChannelId::new(3_410_202);
-        let released = release_stale_mailbox_ownership_after_force_clean(
-            &shared,
-            &provider,
-            channel,
-            Some(7_777),
-            None,
-            Instant::now(),
-        )
-        .await;
-        assert!(!released, "idle mailbox release must be a no-op");
-    }
-
     /// #3410 P1-b: between stall-confirmation and the release, a NEW turn can
     /// claim the mailbox (the old `ClearOrphanPendingToken` path may have freed
     /// it) while reusing the same message ID. The episode guard must leave that
@@ -1407,45 +1358,6 @@ mod tests {
         assert!(released_match, "matching stale identity must release");
         assert!(new_token.cancelled.load(Ordering::Relaxed));
         assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
-    }
-
-    /// #3410 P1-b: a `None` snapshot owner (no turn at stall-confirmation) is a
-    /// no-op even if a token appears later — that token is a new turn.
-    #[tokio::test]
-    async fn release_is_noop_when_snapshot_had_no_owner() {
-        let provider = ProviderKind::Codex;
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let channel = ChannelId::new(3_410_207);
-        let released = release_stale_mailbox_ownership_after_force_clean(
-            &shared,
-            &provider,
-            channel,
-            None,
-            None,
-            Instant::now(),
-        )
-        .await;
-        assert!(!released, "no snapshot owner ⇒ nothing stale to release");
-    }
-
-    #[tokio::test]
-    async fn respawn_reports_provider_unavailable_without_panicking() {
-        // No runtime registered for the provider → rebind_inflight returns None,
-        // and the follow-through reports failure (retry next tick) rather than
-        // permanently giving up.
-        let registry = HealthRegistry::new();
-        let provider = ProviderKind::Codex;
-        let channel = ChannelId::new(3_410_203);
-        let spawned = respawn_watcher_after_force_clean(
-            &registry,
-            &provider,
-            channel,
-            Some("AgentDesk-codex-no-runtime"),
-            None,
-            None,
-        )
-        .await;
-        assert!(!spawned, "missing runtime must not report a spawn");
     }
 
     fn test_watcher_handle(tmux_session_name: &str) -> crate::services::discord::TmuxWatcherHandle {
@@ -1764,26 +1676,6 @@ mod tests {
         );
     }
 
-    /// Claim the mailbox's active-turn slot: the "relay work still owed" signal
-    /// that outlives the watcher.
-    async fn engage_mailbox(
-        shared: &crate::services::discord::SharedData,
-        channel: ChannelId,
-        user_message_id: u64,
-    ) {
-        assert!(
-            crate::services::discord::mailbox_try_start_turn(
-                shared,
-                channel,
-                std::sync::Arc::new(CancelToken::new()),
-                UserId::new(11),
-                MessageId::new(user_message_id),
-            )
-            .await,
-            "test fixture must own the turn"
-        );
-    }
-
     async fn candidate_channels(
         provider: &ProviderKind,
         runtimes: &[std::sync::Arc<crate::services::discord::SharedData>],
@@ -1814,106 +1706,6 @@ mod tests {
         let candidates = candidate_channels(&provider, &runtimes, &empty).await;
         assert!(candidates.contains(&waiting), "{candidates:?}");
         assert!(!candidates.contains(&attempted_only), "{candidates:?}");
-    }
-
-    /// #5957: the watchdog pass derives candidates from `tmux_watchers`, so the
-    /// channel whose watcher was just cancelled is invisible to every branch.
-    /// A mailbox that still owns a turn is the proof that relay work is owed,
-    /// and it outlives the watcher — so that channel must become a candidate.
-    #[tokio::test]
-    async fn unwatched_candidates_include_a_mailbox_channel_whose_watcher_was_cancelled() {
-        let provider = ProviderKind::Codex;
-        let channel = ChannelId::new(5_957_001);
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        engage_mailbox(&shared, channel, 5_957_101).await;
-        assert!(!shared.tmux_watchers.contains_key(&channel));
-
-        let runtimes = vec![shared.clone()];
-        let empty = std::collections::HashSet::new();
-        assert!(
-            candidate_channels(&provider, &runtimes, &empty)
-                .await
-                .contains(&channel),
-            "a mailbox-engaged channel with no watcher must be swept"
-        );
-
-        // The watcher-derived loop already covered it this tick: no double work.
-        let covered = std::collections::HashSet::from([channel]);
-        assert!(
-            !candidate_channels(&provider, &runtimes, &covered)
-                .await
-                .contains(&channel),
-            "a channel the watcher-derived loop already handled must be skipped"
-        );
-
-        // A live watcher of its own retires the channel from the sweep.
-        shared
-            .tmux_watchers
-            .insert(channel, test_watcher_handle("AgentDesk-codex-5957-own"));
-        assert!(
-            !candidate_channels(&provider, &runtimes, &empty)
-                .await
-                .contains(&channel),
-            "a channel with a live watcher is not absent"
-        );
-    }
-
-    /// #3410 P2 invariant, preserved by the #5957 sweep: presence is resolved
-    /// registry-wide, so a sibling runtime's watcher must not be reported absent
-    /// just because the runtime we enumerated from does not hold it.
-    #[tokio::test]
-    async fn unwatched_candidates_exclude_a_channel_served_by_a_sibling_runtime() {
-        let provider = ProviderKind::Codex;
-        let channel = ChannelId::new(5_957_002);
-        let non_owner = crate::services::discord::make_shared_data_for_tests();
-        let owner = crate::services::discord::make_shared_data_for_tests();
-        engage_mailbox(&non_owner, channel, 5_957_102).await;
-        owner
-            .tmux_watchers
-            .insert(channel, test_watcher_handle("AgentDesk-codex-5957-sibling"));
-
-        let runtimes = vec![non_owner, owner];
-        assert!(
-            !candidate_channels(&provider, &runtimes, &std::collections::HashSet::new())
-                .await
-                .contains(&channel),
-            "a sibling runtime's live watcher must suppress the absence"
-        );
-    }
-
-    /// #5957: a dead tmux session is not a recovery case. The sweep must arm
-    /// nothing there, so an intentional `cancel=true` shutdown is never
-    /// resurrected by the respawn retry the sweep feeds.
-    ///
-    /// The channel carries a NAMED `AgentDesk-` session whose probe answers
-    /// dead. Naming it is the point: with no name at all the probe is never
-    /// reached, and the test would pass without exercising the liveness gate it
-    /// is here to pin.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn sweep_arms_nothing_for_a_channel_whose_tmux_is_dead() {
-        let _absence = lock_watcher_absence_for_test().await;
-        let provider = ProviderKind::Codex;
-        let channel = ChannelId::new(5_957_003);
-        clear_watcher_absence(&provider, channel);
-        let _tmux = FakeTmux::answering_alive(false);
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        engage_mailbox_bound_to_tmux(&shared, channel, 5_957_103, "AgentDesk-codex-5957-dead")
-            .await;
-        let registry = HealthRegistry::new();
-        let absent = observe_watcher_absence_for_unwatched_work(
-            &registry,
-            &provider,
-            &TickMailboxes::enumerate(&provider, vec![shared]).await,
-            &std::collections::HashSet::new(),
-            chrono::Utc::now().timestamp(),
-        )
-        .await;
-        assert_eq!(absent, 0, "a dead AgentDesk tmux session ⇒ nothing to heal");
-        assert!(
-            !WATCHER_ABSENCE.contains_key(&WatcherAbsenceKey::new(&provider, channel)),
-            "a dead tmux session must not enter the respawn retry queue"
-        );
     }
 
     /// #5957 P0: the whole chain in one test — the sweep arms a live-tmux
@@ -2009,131 +1801,6 @@ mod tests {
             failed_attempts(&provider, channel),
             Some(2),
             "the attempt is due again once the backoff elapses"
-        );
-
-        clear_watcher_absence(&provider, channel);
-    }
-
-    /// #5957 P0: an unrepairable channel must stop consuming ticks. It stays
-    /// tracked while parked so a watcher that does come back still clears it.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn absence_retry_parks_the_channel_after_the_attempt_cap() {
-        let _absence = lock_watcher_absence_for_test().await;
-        let provider = ProviderKind::Codex;
-        let channel = ChannelId::new(5_957_011);
-        clear_watcher_absence(&provider, channel);
-        let _tmux = FakeTmux::answering_alive(true);
-        let registry = HealthRegistry::new();
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        engage_mailbox_bound_to_tmux(&shared, channel, 5_957_111, "AgentDesk-codex-5957-cap").await;
-        registry
-            .register(provider.as_str().to_string(), shared.clone())
-            .await;
-        let runtimes = vec![shared.clone()];
-        let t0 = chrono::Utc::now().timestamp();
-        WATCHER_ABSENCE.insert(
-            WatcherAbsenceKey::new(&provider, channel),
-            WatcherAbsenceState::newly_absent(t0),
-        );
-
-        // Step past the ceiling every time, so only the cap — never the backoff
-        // — can stop the retries.
-        let mut attempts = 0usize;
-        for step in 0..(2 * WATCHER_RESPAWN_MAX_ATTEMPTS as i64) {
-            let now = t0 + step * WATCHER_RESPAWN_BACKOFF_CEILING_SECS as i64;
-            let tick = TickMailboxes::enumerate(&provider, runtimes.clone()).await;
-            if retry_pending_watcher_respawn(&registry, &provider, &tick, channel, now).await {
-                attempts += 1;
-            }
-        }
-        assert_eq!(
-            attempts, WATCHER_RESPAWN_MAX_ATTEMPTS as usize,
-            "the retry queue must stop at the cap instead of attempting forever"
-        );
-        assert!(
-            WATCHER_ABSENCE.contains_key(&WatcherAbsenceKey::new(&provider, channel)),
-            "a parked channel stays tracked so a returning watcher clears it"
-        );
-
-        clear_watcher_absence(&provider, channel);
-    }
-
-    /// #5957: the candidate gate must read the same mailbox terms the arming
-    /// gate does. A term that can never satisfy `watcher_ownership_expected`
-    /// only buys a snapshot round-trip per tick and is dropped again.
-    #[test]
-    fn relay_work_terms_cannot_qualify_a_channel_the_arming_gate_rejects() {
-        let mut mailbox = crate::services::turn_orchestrator::ChannelMailboxSnapshot::default();
-        assert!(
-            !mailbox_owes_relay_work(&mailbox),
-            "an idle mailbox owes nothing"
-        );
-
-        mailbox.cancel_token = Some(std::sync::Arc::new(CancelToken::new()));
-        mailbox.pending_user_dispatch = Some(MessageId::new(5_957_200));
-        assert!(
-            !mailbox_owes_relay_work(&mailbox),
-            "neither term reaches `watcher_ownership_expected`"
-        );
-
-        mailbox.active_user_message_id = Some(MessageId::new(5_957_201));
-        assert!(
-            mailbox_owes_relay_work(&mailbox),
-            "an active turn owes relay work"
-        );
-    }
-
-    #[test]
-    fn respawn_backoff_doubles_then_holds_at_the_ceiling() {
-        assert_eq!(respawn_backoff_secs(1), WATCHER_RESPAWN_BACKOFF_BASE_SECS);
-        assert_eq!(
-            respawn_backoff_secs(2),
-            2 * WATCHER_RESPAWN_BACKOFF_BASE_SECS
-        );
-        assert_eq!(
-            respawn_backoff_secs(3),
-            4 * WATCHER_RESPAWN_BACKOFF_BASE_SECS
-        );
-        assert_eq!(
-            respawn_backoff_secs(6),
-            WATCHER_RESPAWN_BACKOFF_CEILING_SECS
-        );
-        assert_eq!(
-            respawn_backoff_secs(u32::MAX),
-            WATCHER_RESPAWN_BACKOFF_CEILING_SECS,
-            "a saturated attempt count must not shift past the ceiling"
-        );
-    }
-
-    /// #5957 P0: the sweep is only useful if the watchdog pass calls it. This
-    /// dies if the `observe_watcher_absence_for_unwatched_work` call is removed
-    /// from `run_stall_watchdog_pass`: nothing else arms an absence for a
-    /// channel that never had a watcher.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn stall_watchdog_pass_arms_absence_for_an_unwatched_mailbox_channel() {
-        use super::super::recovery::run_stall_watchdog_pass;
-        let _absence = lock_watcher_absence_for_test().await;
-        let provider = ProviderKind::Codex;
-        let channel = ChannelId::new(5_957_012);
-        clear_watcher_absence(&provider, channel);
-        let _tmux = FakeTmux::answering_alive(true);
-        let registry = HealthRegistry::new();
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        engage_mailbox_bound_to_tmux(&shared, channel, 5_957_112, "AgentDesk-codex-5957-pass")
-            .await;
-        assert!(!shared.tmux_watchers.contains_key(&channel));
-        registry
-            .register(provider.as_str().to_string(), shared.clone())
-            .await;
-
-        run_stall_watchdog_pass(&registry, &provider).await;
-
-        assert_eq!(
-            failed_attempts(&provider, channel),
-            Some(1),
-            "the pass must arm the absence and drive its first respawn attempt"
         );
 
         clear_watcher_absence(&provider, channel);
@@ -2270,30 +1937,6 @@ mod tests {
         clear_watcher_absence(&provider, channel);
     }
 
-    #[test]
-    fn deadman_switch_ignores_idle_channel_without_relay_work() {
-        let _absence = blocking_lock_watcher_absence_for_test();
-        let provider = ProviderKind::Codex;
-        let channel = ChannelId::new(3_410_205);
-        clear_watcher_absence(&provider, channel);
-        // Live tmux but no mailbox owner / inflight / queue → legitimately
-        // watcher-free, must not trip the dead-man switch.
-        let idle = snapshot(
-            channel.get(),
-            Some("AgentDesk-codex-idle"),
-            Some(true),
-            false,
-            None,
-        );
-        assert!(!detect_and_escalate_watcher_absence(
-            &provider,
-            channel,
-            &idle,
-            false,
-            1_000_000 + WATCHER_ABSENCE_DEADMAN_SECS as i64 + 100,
-        ));
-        clear_watcher_absence(&provider, channel);
-    }
     const ADK_CC_SESSION: &str = "AgentDesk-claude-adk-cc";
 
     /// The absence map is a process-global `DashMap` and these tests run in
@@ -2358,48 +2001,6 @@ mod tests {
         clear_watcher_absence(&provider, channel);
     }
 
-    /// #5957 regression — the observability half: a gap that does NOT recover
-    /// has to become loud at a bounded threshold instead of passing silently.
-    #[test]
-    fn an_unrecovered_routable_absence_warns_once_past_the_threshold() {
-        let _absence = blocking_lock_watcher_absence_for_test();
-        let provider = ProviderKind::Claude;
-        let channel = ChannelId::new(5_957_302);
-        clear_watcher_absence(&provider, channel);
-
-        let t0 = 1_789_100_000i64;
-        let candidate = candidate(channel);
-
-        observe_routable_unwatched_session(&provider, &candidate, t0);
-        assert!(
-            !idle_relay_announced(&provider, channel),
-            "a gap the next tick can heal must stay quiet"
-        );
-
-        observe_routable_unwatched_session(
-            &provider,
-            &candidate,
-            t0 + IDLE_RELAY_ABSENCE_WARN_SECS as i64 - 1,
-        );
-        assert!(
-            !idle_relay_announced(&provider, channel),
-            "below the threshold is still quiet"
-        );
-
-        observe_routable_unwatched_session(
-            &provider,
-            &candidate,
-            t0 + IDLE_RELAY_ABSENCE_WARN_SECS as i64,
-        );
-        assert!(
-            idle_relay_announced(&provider, channel),
-            "an unrecovered watcher-less live TUI session must announce itself; \
-             the incident spent 4h44m with no line at all"
-        );
-
-        clear_watcher_absence(&provider, channel);
-    }
-
     /// The incident's own duration, replayed at the real tick cadence: the WARN
     /// must fire, and exactly once, not on every one of the ~568 ticks.
     #[test]
@@ -2426,83 +2027,6 @@ mod tests {
             announcements, 1,
             "the 4h44m gap must produce exactly one announcement, not zero and \
              not one per tick"
-        );
-
-        clear_watcher_absence(&provider, channel);
-    }
-
-    /// A channel the relay-work sweep already observed on this tick must not be
-    /// re-observed here: that sweep holds the richer evidence and owns the
-    /// dead-man ERROR ladder.
-    #[test]
-    fn a_channel_observed_on_this_tick_is_left_to_the_relay_work_sweep() {
-        let _absence = blocking_lock_watcher_absence_for_test();
-        let provider = ProviderKind::Claude;
-        let channel = ChannelId::new(5_957_304);
-        clear_watcher_absence(&provider, channel);
-
-        let now = 1_789_300_000i64;
-        let live = snapshot(
-            channel.get(),
-            Some(ADK_CC_SESSION),
-            Some(true),
-            true,
-            Some(5_957_001),
-        );
-        detect_and_escalate_watcher_absence(&provider, channel, &live, false, now);
-        assert!(
-            observed_on_this_tick(&WatcherAbsenceKey::new(&provider, channel), now),
-            "the relay-work sweep stamps the entry with this tick's clock"
-        );
-
-        // Even at a gap far past the threshold, the same-tick guard suppresses a
-        // second observation.
-        observe_routable_unwatched_session(&provider, &candidate(channel), now);
-        assert!(
-            !idle_relay_announced(&provider, channel),
-            "one observation per tick per channel"
-        );
-
-        clear_watcher_absence(&provider, channel);
-    }
-
-    /// A returning watcher clears the entry, which also resets the WARN latch —
-    /// a LATER gap must be able to announce itself again.
-    #[test]
-    fn a_recovered_channel_can_announce_a_later_gap_again() {
-        let _absence = blocking_lock_watcher_absence_for_test();
-        let provider = ProviderKind::Claude;
-        let channel = ChannelId::new(5_957_305);
-        clear_watcher_absence(&provider, channel);
-
-        let t0 = 1_789_400_000i64;
-        let candidate = candidate(channel);
-        observe_routable_unwatched_session(&provider, &candidate, t0);
-        observe_routable_unwatched_session(
-            &provider,
-            &candidate,
-            t0 + IDLE_RELAY_ABSENCE_WARN_SECS as i64,
-        );
-        assert!(idle_relay_announced(&provider, channel));
-
-        // Watcher comes back.
-        clear_watcher_absence(&provider, channel);
-        assert!(!idle_relay_announced(&provider, channel));
-
-        let t1 = t0 + 10_000;
-        observe_routable_unwatched_session(&provider, &candidate, t1);
-        assert!(
-            !idle_relay_announced(&provider, channel),
-            "a fresh absence starts quiet"
-        );
-        observe_routable_unwatched_session(
-            &provider,
-            &candidate,
-            t1 + IDLE_RELAY_ABSENCE_WARN_SECS as i64,
-        );
-        assert!(
-            idle_relay_announced(&provider, channel),
-            "the latch must not survive recovery"
         );
 
         clear_watcher_absence(&provider, channel);

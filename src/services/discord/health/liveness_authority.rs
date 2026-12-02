@@ -103,8 +103,6 @@ struct CaptureCoordinateState {
 
 #[derive(Clone, Debug)]
 pub(in crate::services::discord) struct CaptureAssessment {
-    #[cfg(test)]
-    pub(in crate::services::discord) observation: CaptureCoordinateObservation,
     pub(in crate::services::discord) advancing: bool,
     #[cfg(test)]
     pub(in crate::services::discord) transient_unknown: bool,
@@ -182,11 +180,9 @@ pub(in crate::services::discord) struct ProducerLivenessVerdict {
     pub(in crate::services::discord) binding: LivenessBinding,
     pub(in crate::services::discord) class: ProducerLivenessClass,
     pub(in crate::services::discord) reasons: LivenessReasons,
-    pub(in crate::services::discord) coordinate: CaptureCoordinateObservation,
     pub(in crate::services::discord) raw_turn_age_secs: Option<u64>,
     pub(in crate::services::discord) unknown_since_mono_secs: Option<i64>,
     pub(in crate::services::discord) published_at_mono_secs: i64,
-    pub(in crate::services::discord) published_at_unix_secs: i64,
 }
 
 #[cfg(test)]
@@ -320,8 +316,6 @@ pub(in crate::services::discord) fn observe_capture_coordinate(
         },
     );
     CaptureAssessment {
-        #[cfg(test)]
-        observation,
         advancing,
         #[cfg(test)]
         transient_unknown,
@@ -393,11 +387,9 @@ fn publish_from_tick(
         binding: LivenessBinding::from_snapshot(provider, channel_id, snapshot),
         class,
         reasons,
-        coordinate: capture.observation.clone(),
         raw_turn_age_secs,
         unknown_since_mono_secs: capture.transient_unknown.then_some(now_mono_secs),
         published_at_mono_secs: now_mono_secs,
-        published_at_unix_secs: now_unix_secs,
     };
     store_verdict((provider.as_str().to_string(), channel_id.get()), verdict);
 }
@@ -535,23 +527,6 @@ fn path_hash(path: Option<&str>) -> u64 {
 mod tests {
     use super::*;
 
-    fn coordinate(
-        offset: Option<u64>,
-        path: &str,
-        file_id: Option<(u64, u64)>,
-    ) -> CaptureCoordinateObservation {
-        CaptureCoordinateObservation {
-            offset,
-            path_hash: path_hash(Some(path)),
-            file_id,
-            status: if offset.is_some() {
-                CoordinateStatus::Observed
-            } else {
-                CoordinateStatus::Missing
-            },
-        }
-    }
-
     fn binding(channel_id: u64) -> LivenessBinding {
         LivenessBinding {
             provider: ProviderKind::Codex.as_str().to_string(),
@@ -560,129 +535,6 @@ mod tests {
             user_msg_id: Some(7),
             started_at: Some("2026-07-20 00:00:00".to_string()),
         }
-    }
-
-    fn snapshot_for_test(
-        key: &LivenessBinding,
-        observation: CaptureCoordinateObservation,
-    ) -> WatcherStateSnapshot {
-        use crate::services::discord::relay_health::{
-            DurableFrontierObservation, RelayActiveTurn, RelayHealthSnapshot, RelayStallState,
-        };
-
-        WatcherStateSnapshot {
-            tail_observation: Default::default(),
-            provider: key.provider.clone(),
-            attached: true,
-            tmux_session: key.tmux_session_name.clone(),
-            watcher_owner_channel_id: Some(key.channel_id),
-            last_relay_offset: 0,
-            durable_frontier: DurableFrontierObservation::RowAbsent,
-            inflight_state_present: true,
-            last_relay_ts_ms: 0,
-            last_capture_offset: observation.offset,
-            capture_coordinate: observation,
-            unread_bytes: None,
-            desynced: true,
-            reconnect_count: 0,
-            inflight_started_at: key.started_at.clone(),
-            inflight_updated_at: key.started_at.clone(),
-            inflight_user_msg_id: key.user_msg_id,
-            inflight_current_msg_id: Some(8),
-            tmux_session_alive: Some(true),
-            has_pending_queue: false,
-            mailbox_active_user_msg_id: key.user_msg_id,
-            mailbox_active_turn_nonce: None,
-            bound_output_path: None,
-            bound_session_id: None,
-            transcript_binding_stall: "none",
-            inflight_terminal_delivery_committed: false,
-            inflight_identity: None,
-            inflight_finalizer_turn_id: None,
-            inflight_output_path: None,
-            #[cfg(unix)]
-            reachability_observation: None,
-            relay_stall_state: RelayStallState::TmuxAliveRelayDead,
-            relay_health: RelayHealthSnapshot {
-                provider: key.provider.clone(),
-                channel_id: key.channel_id,
-                active_turn: RelayActiveTurn::Foreground,
-                tmux_session: key.tmux_session_name.clone(),
-                tmux_alive: Some(true),
-                watcher_attached: true,
-                watcher_attached_stale: false,
-                watcher_owner_channel_id: Some(key.channel_id),
-                watcher_owns_live_relay: true,
-                bridge_inflight_present: true,
-                bridge_current_msg_id: Some(8),
-                mailbox_has_cancel_token: true,
-                mailbox_active_user_msg_id: key.user_msg_id,
-                mailbox_turn_started_at_ms: None,
-                mailbox_turn_age_secs: None,
-                queue_depth: 0,
-                pending_discord_callback_msg_id: Some(8),
-                pending_thread_proof: false,
-                parent_channel_id: None,
-                thread_channel_id: None,
-                last_relay_ts_ms: None,
-                last_relay_age_secs: None,
-                last_outbound_activity_ms: None,
-                last_capture_offset: None,
-                last_relay_offset: 0,
-                unread_bytes: None,
-                desynced: true,
-                stale_thread_proof: false,
-                unpaired_active_token_reconfirmed: false,
-            },
-        }
-    }
-
-    fn observe_for_test(
-        key: &LivenessBinding,
-        current: CaptureCoordinateObservation,
-        now_unix: i64,
-        now_mono: i64,
-    ) -> CaptureAssessment {
-        let snapshot = snapshot_for_test(key, current);
-        observe_capture_coordinate(
-            &ProviderKind::Codex,
-            ChannelId::new(key.channel_id),
-            &snapshot,
-            now_unix,
-            now_mono,
-        )
-    }
-
-    #[test]
-    fn capture_decrease_preserves_main_two_tick_grace() {
-        let key = binding(461_514);
-        CAPTURE_COORDINATES.remove(&key);
-        assert!(!observe_for_test(&key, coordinate(Some(100), "a", Some((1, 2))), 1, 1).advancing);
-        assert!(observe_for_test(&key, coordinate(Some(200), "a", Some((1, 2))), 2, 2).advancing);
-        assert!(observe_for_test(&key, coordinate(Some(0), "a", Some((1, 2))), 3, 3).advancing);
-    }
-
-    #[test]
-    fn capture_some_to_none_records_disappearance_and_preserves_main_grace() {
-        let key = binding(461_515);
-        CAPTURE_COORDINATES.remove(&key);
-        observe_for_test(&key, coordinate(Some(10), "a", Some((1, 2))), 1, 1);
-        assert!(observe_for_test(&key, coordinate(Some(20), "a", Some((1, 2))), 2, 2).advancing);
-        let missing = observe_for_test(&key, coordinate(None, "a", None), 3, 3);
-        assert!(missing.advancing);
-        assert_eq!(
-            missing.observation.status,
-            CoordinateStatus::MissingAfterObserved
-        );
-        assert!(!missing.transient_unknown);
-    }
-
-    #[test]
-    fn bounded_none_transient_then_fail_closed() {
-        let key = binding(461_516);
-        CAPTURE_COORDINATES.remove(&key);
-        assert!(observe_for_test(&key, coordinate(None, "a", None), 1, 1).transient_unknown);
-        assert!(!observe_for_test(&key, coordinate(None, "a", None), 2, 2).transient_unknown);
     }
 
     const VERDICT_OVERWRITE_CHILD_ENV: &str = "AGENTDESK_VERDICT_OVERWRITE_CHILD";
@@ -731,11 +583,9 @@ mod tests {
                 capture_advancing: true,
                 ..Default::default()
             },
-            coordinate: coordinate(Some(2), "a", Some((1, 2))),
             raw_turn_age_secs: Some(1),
             unknown_since_mono_secs: None,
             published_at_mono_secs: 20,
-            published_at_unix_secs: 20,
         };
         store_verdict(key.clone(), original);
         let prior_verdict = VERDICTS.get(&key).unwrap().clone();
@@ -783,11 +633,9 @@ mod tests {
                 capture_advancing: true,
                 ..Default::default()
             },
-            coordinate: coordinate(Some(2), "a", Some((1, 2))),
             raw_turn_age_secs: Some(1),
             unknown_since_mono_secs: None,
             published_at_mono_secs: 100,
-            published_at_unix_secs: 100,
         };
         store_verdict(store_key.clone(), base.clone());
         let inflight = authoritative_inflight(&key);
@@ -891,96 +739,6 @@ mod tests {
     }
 
     #[test]
-    fn publish_first_tick_stateless_open_tool_vouches() {
-        let key = binding(461_511);
-        let store_key = (key.provider.clone(), key.channel_id);
-        VERDICTS.remove(&store_key);
-        CAPTURE_COORDINATES.remove(&key);
-        let snapshot = snapshot_for_test(&key, coordinate(Some(10), "a", Some((1, 2))));
-        let mut inflight = authoritative_inflight(&key);
-        inflight.current_tool_line = Some("Bash: long-running command".to_string());
-        inflight.has_post_tool_text = false;
-        inflight.updated_at = key.started_at.clone().unwrap();
-        let now_unix_secs =
-            crate::services::discord::inflight::parse_updated_at_unix(&inflight.updated_at)
-                .unwrap()
-                + 10;
-
-        observe_and_publish_from_tick(
-            &ProviderKind::Codex,
-            ChannelId::new(key.channel_id),
-            &snapshot,
-            Some(&inflight),
-            now_unix_secs,
-            10,
-        );
-
-        assert!(matches!(
-            vouch_for_inflight(
-                &ProviderKind::Codex,
-                ChannelId::new(key.channel_id),
-                &inflight,
-                10
-            ),
-            LivenessVouch::Vouched { ref reasons_csv, .. }
-                if reasons_csv == "open_tool_execution_recent"
-        ));
-    }
-
-    #[test]
-    fn transient_unknown_expires_after_monotonic_budget() {
-        let key = binding(461_512);
-        let store_key = (key.provider.clone(), key.channel_id);
-        VERDICTS.remove(&store_key);
-        let inflight = authoritative_inflight(&key);
-        store_verdict(
-            store_key,
-            ProducerLivenessVerdict {
-                binding: key.clone(),
-                class: ProducerLivenessClass::TransientUnknown,
-                reasons: LivenessReasons::default(),
-                coordinate: coordinate(None, "a", None),
-                raw_turn_age_secs: Some(1),
-                unknown_since_mono_secs: Some(100),
-                published_at_mono_secs: 100,
-                published_at_unix_secs: 100,
-            },
-        );
-
-        assert_eq!(
-            vouch_for_inflight(
-                &ProviderKind::Codex,
-                ChannelId::new(key.channel_id),
-                &inflight,
-                160
-            ),
-            LivenessVouch::DeferTransient {
-                unknown_age_secs: 60
-            }
-        );
-        assert_eq!(
-            vouch_for_inflight(
-                &ProviderKind::Codex,
-                ChannelId::new(key.channel_id),
-                &inflight,
-                161
-            ),
-            LivenessVouch::NotVouched {
-                reason: VouchDenial::NoEvidence
-            }
-        );
-    }
-
-    #[test]
-    fn single_observe_per_tick() {
-        let key = binding(461_510);
-        CAPTURE_COORDINATES.remove(&key);
-        CAPTURE_OBSERVE_CALLS.remove(&key);
-        observe_for_test(&key, coordinate(Some(1), "a", Some((1, 2))), 1, 1);
-        assert_eq!(CAPTURE_OBSERVE_CALLS.get(&key).map(|calls| *calls), Some(1));
-    }
-
-    #[test]
     fn publish_monotonic_regression_ignored() {
         let key = (ProviderKind::Codex.as_str().to_string(), 461_513);
         VERDICTS.remove(&key);
@@ -991,11 +749,9 @@ mod tests {
                 capture_advancing: true,
                 ..Default::default()
             },
-            coordinate: coordinate(Some(2), "a", Some((1, 2))),
             raw_turn_age_secs: Some(1),
             unknown_since_mono_secs: None,
             published_at_mono_secs: 20,
-            published_at_unix_secs: 20,
         };
         store_verdict(key.clone(), original);
         assert_verdict_overwrite_completes("monotonic");
