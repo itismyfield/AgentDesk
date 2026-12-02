@@ -60,12 +60,12 @@ pub fn watch_observed(
     (generation, receiver)
 }
 
-/// A look's verdict from the pane read (`None` when the probe failed to run) and whether its front
-/// still leads; a failed read of the pane or of the queue keeps the watch for the next look.
+/// A missing probe result or gone pane ends the watch. If the front moved, wake the drive once
+/// so it judges the current front. Otherwise keep watching until the same front reads ready.
 fn verdict(read: Option<Screen>, leads: Result<bool, String>) -> Verdict {
     match (read, leads) {
-        (None, _) | (_, Ok(false)) | (Some(Screen::Gone), _) => Verdict::End,
-        (Some(Screen::Ready), Ok(true)) => Verdict::Wake,
+        (None | Some(Screen::Gone), _) => Verdict::End,
+        (_, Ok(false)) | (Some(Screen::Ready), Ok(true)) => Verdict::Wake,
         _ => Verdict::Keep,
     }
 }
@@ -171,10 +171,8 @@ async fn leads(drive: &Drive, message: u64) -> Result<bool, String> {
 mod tests {
     use super::*;
 
-    /// A look wakes only on a ready screen whose front still leads; a failed pane or queue read keeps
-    /// the watch, and only a gone pane, a probe that did not run or a moved front ends it.
     #[test]
-    fn a_look_ends_only_on_a_gone_pane_or_a_moved_front() {
+    fn a_look_rechecks_a_moved_front_and_ends_on_a_gone_pane_or_failed_probe() {
         let failed = || Err("mailbox unreachable".to_string());
         let cases = [
             (Some(Screen::Ready), Ok(true), Verdict::Wake),
@@ -183,7 +181,11 @@ mod tests {
             (Some(Screen::Unknown), failed(), Verdict::Keep),
             (Some(Screen::Blocked), Ok(true), Verdict::Keep),
             (Some(Screen::Blocked), failed(), Verdict::Keep),
-            (Some(Screen::Ready), Ok(false), Verdict::End),
+            (Some(Screen::Ready), Ok(false), Verdict::Wake),
+            (Some(Screen::Unknown), Ok(false), Verdict::Wake),
+            (Some(Screen::Blocked), Ok(false), Verdict::Wake),
+            (Some(Screen::Gone), Ok(false), Verdict::End),
+            (None, Ok(false), Verdict::End),
             (Some(Screen::Gone), Ok(true), Verdict::End),
             (Some(Screen::Gone), failed(), Verdict::End),
             (None, Ok(true), Verdict::End),

@@ -1091,14 +1091,6 @@ fn prepared_before_launch(rig: &Rig) -> Registration {
 /// The created pane's first prompt through the owner's launch hook: the driver's submit on the
 /// target read from the created pane.
 fn created_first_prompt(rig: &Rig) -> Result<(), String> {
-    let target = scope::created_tmux_target("claude", &rig.name)?;
-    let source = json!({"kind":"pre_source","expected_session_id":null,
-        "expected_transcript":null,"binding_watermark":null});
-    let (transcript, name) = (rig.transcript().display().to_string(), rig.name.clone());
-    let submit: scope::CreatedSubmit = Box::new(move |frame| {
-        crate::services::claude::first_input::submit_created(&transcript, 0, &name, &frame)
-            .map(drop)
-    });
     let hook = created(
         prepared_before_launch(rig),
         PROMPT.into(),
@@ -1106,6 +1098,18 @@ fn created_first_prompt(rig: &Rig) -> Result<(), String> {
         (None, reply_once(None)),
     );
     let _entered = rig.runtime.enter();
+    submit_on_created_pane(hook, &rig.name, &rig.transcript())
+}
+
+fn submit_on_created_pane(hook: scope::LaunchHook, name: &str, path: &Path) -> Result<(), String> {
+    let target = scope::created_tmux_target("claude", name)?;
+    let source = json!({"kind":"pre_source","expected_session_id":null,
+        "expected_transcript":null,"binding_watermark":null});
+    let (transcript, name) = (path.display().to_string(), name.to_owned());
+    let submit: scope::CreatedSubmit = Box::new(move |frame| {
+        crate::services::claude::first_input::submit_created(&transcript, 0, &name, &frame)
+            .map(drop)
+    });
     hook(scope::Lineage::Created, target, source, None, submit)
 }
 
