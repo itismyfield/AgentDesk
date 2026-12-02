@@ -1,5 +1,5 @@
 //! Public results and attention notices exclude the run's diagnostic payload.
-use super::super::ROUTINE_HISTORY_GUIDANCE;
+use super::super::store::ROUTINE_HISTORY_GUIDANCE;
 use super::*;
 
 pub(super) const RUN_ATTENTION_REASON: &str = "routine_run_attention";

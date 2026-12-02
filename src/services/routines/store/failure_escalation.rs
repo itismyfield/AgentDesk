@@ -1,6 +1,5 @@
 //! Headless failure streak events, reserved in the transaction that stores the failed run so a
 //! re-logged outcome, a restart or a concurrent poll cannot add or lose one.
-use super::super::ROUTINE_HISTORY_GUIDANCE;
 use super::*;
 use crate::services::message_outbox::{
     ACTIONABLE_OPS_ALERT_BOT, OutboxMessage, enqueue_outbox_pg_on_tx_with_ttl,
