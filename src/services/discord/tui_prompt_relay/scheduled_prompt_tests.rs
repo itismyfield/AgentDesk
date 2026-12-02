@@ -93,19 +93,28 @@ fn append(path: &Path, rows: &[String]) {
 
 #[tokio::test]
 async fn scheduled_fire_notice_carries_the_scheduled_header() {
-    let fire = Fire::submitted("fire");
-    fire.write(&[ENQUEUE_ROW, DEQUEUE_ROW, FIRE_ROW, SCHEDULED_USER_ROW]);
+    let unmarked = r#"{"parentUuid":null,"isSidechain":false,"promptId":"3fc992ba-8e68-43c2-a178-6ed88df586d3","type":"user","message":{"role":"user","content":"i8142 probe line one\nsecond line with `backticks`"},"uuid":"e240fedf-dea7-4efe-a5ba-120d919918f7","timestamp":"2026-11-13T23:24:00.344Z"}"#;
+    for (name, rows, notice) in [
+        (
+            "fire",
+            &[ENQUEUE_ROW, DEQUEUE_ROW, FIRE_ROW, SCHEDULED_USER_ROW][..],
+            SCHEDULED_NOTICE,
+        ),
+        ("typed", &[TYPED_USER_ROW][..], TYPED_NOTICE),
+        (
+            "old",
+            &[ENQUEUE_ROW, DEQUEUE_ROW, unmarked][..],
+            TYPED_NOTICE,
+        ),
+    ] {
+        let fire = Fire::submitted(name);
+        fire.write(rows);
 
-    assert!(is_scheduled_fire(&fire.observed).await);
-    assert_eq!(direct_prompt_notice(&fire.observed).await, SCHEDULED_NOTICE);
-}
-
-#[tokio::test]
-async fn typed_input_keeps_the_direct_input_header() {
-    let fire = Fire::submitted("typed");
-    fire.write(&[TYPED_USER_ROW]);
-
-    assert_eq!(direct_prompt_notice(&fire.observed).await, TYPED_NOTICE);
+        if name == "fire" {
+            assert!(is_scheduled_fire(&fire.observed).await);
+        }
+        assert_eq!(direct_prompt_notice(&fire.observed).await, notice, "{name}");
+    }
 }
 
 #[tokio::test]
@@ -185,16 +194,6 @@ async fn dequeued_input_whose_row_never_lands_falls_back_to_direct_input() {
     let started = std::time::Instant::now();
     assert_eq!(direct_prompt_notice(&fire.observed).await, TYPED_NOTICE);
     assert!(started.elapsed() >= ROW_WAIT_STEP * ROW_WAIT_STEPS as u32);
-}
-
-#[tokio::test]
-async fn transcript_without_scheduled_marks_keeps_the_direct_input_header() {
-    // An older Claude wrote the fire's row with no origin fields at all.
-    let fire = Fire::submitted("old");
-    let unmarked = r#"{"parentUuid":null,"isSidechain":false,"promptId":"3fc992ba-8e68-43c2-a178-6ed88df586d3","type":"user","message":{"role":"user","content":"i8142 probe line one\nsecond line with `backticks`"},"uuid":"e240fedf-dea7-4efe-a5ba-120d919918f7","timestamp":"2026-11-13T23:24:00.344Z"}"#;
-    fire.write(&[ENQUEUE_ROW, DEQUEUE_ROW, unmarked]);
-
-    assert_eq!(direct_prompt_notice(&fire.observed).await, TYPED_NOTICE);
 }
 
 #[tokio::test]
