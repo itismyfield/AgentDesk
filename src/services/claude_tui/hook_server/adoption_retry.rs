@@ -425,7 +425,6 @@ fn settle(tmux: &str, request: &DeferredAdoption, queued: bool) -> SettleOutcome
                 );
                 return SettleOutcome { http, queue };
             };
-            before_artifacts(payload_session_id);
             // The account follows the pane only from the session this hook moved it off; a hook that
             // moved nothing carries it nowhere, whatever another launch left in the artifacts.
             let advanced = left.map_or(Ok(()), |from| {
@@ -552,32 +551,6 @@ fn restore_front(tmux_session_name: &str, entry: DeferredAdoption) {
         .entry(tmux_session_name.to_owned())
         .or_default()
         .push_front(entry);
-}
-
-#[cfg(not(test))]
-fn before_artifacts(_payload_session_id: &str) {}
-
-#[cfg(test)]
-type ArtifactProbe = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
-
-#[cfg(test)]
-static ARTIFACT_PROBE: Mutex<Option<ArtifactProbe>> = Mutex::new(None);
-
-#[cfg(test)]
-fn before_artifacts(payload_session_id: &str) {
-    let probe = ARTIFACT_PROBE
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .clone();
-    if let Some(probe) = probe {
-        probe(payload_session_id);
-    }
-}
-
-/// Runs `probe` with the payload session just before each artifact cutover.
-#[cfg(test)]
-pub(crate) fn set_artifact_probe(probe: Option<ArtifactProbe>) {
-    *ARTIFACT_PROBE.lock().unwrap_or_else(|p| p.into_inner()) = probe;
 }
 
 #[cfg(any(test, feature = "test-support"))]
