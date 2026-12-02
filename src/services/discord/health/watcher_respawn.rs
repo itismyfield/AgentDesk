@@ -1,11 +1,13 @@
-//! STALL-WATCHDOG detection and recovery for missing tmux watchers.
+//! #3410 — STALL-WATCHDOG forced-cleanup follow-through: respawn the tmux
+//! watcher and release stale mailbox ownership after a force-clean cancels
+//! the watcher.
 //!
-//! ## The original #3410 incident
+//! ## The dead-zone this closes
 //!
-//! `run_stall_watchdog_pass`'s desynced force-clean called
-//! `apply_watchdog_orphan_token_cleanup`, which **unconditionally cancelled the
+//! `run_stall_watchdog_pass`'s desynced force-clean calls
+//! `apply_watchdog_orphan_token_cleanup`, which **unconditionally cancels the
 //! channel watcher** (`tmux_watchers.remove` + `cancel.store(true)`) for the
-//! `StallWatchdog` source and then asked `relay_recovery` to clear the mailbox
+//! `StallWatchdog` source and then asks `relay_recovery` to clear the mailbox
 //! token — but ONLY when the relay state resolves to `OrphanPendingToken`.
 //!
 //! The real incident (#3410) fired on `relay_stall_state =
@@ -17,9 +19,17 @@
 //! turn got `skipping TUI-direct synthetic inflight; mailbox already owns a
 //! different turn`.
 //!
-//! #4460 retired that destructive cleanup branch. The watchdog now observes
-//! missing watchers for unwatched relay work (#5957) and retries respawns for
-//! tracked channels.
+//! `recovery_engine`/`relay_recovery` deliberately step aside with
+//! `observe_only` when they see "live turn evidence", because their contract
+//! is to never disturb a healthy turn. The STALL-WATCHDOG, by contrast, has
+//! ALREADY adjudicated this turn dead (it passed the force-clean predicate after
+//! the liveness gate allowed cleanup). Once force-clean commits, the
+//! cleanup is authoritative and therefore OWNS the recovery: it must release
+//! the stale mailbox ownership AND respawn the watcher so the still-alive tmux
+//! session keeps relaying. That is the resolution of the observe_only/cleanup
+//! contradiction (#3410 requirement 4): **the path that kills the watcher
+//! respawns it**; the existing relay-recovery observe_only behaviour is left
+//! untouched for its own (non-force-clean) callers.
 //!
 //! Respawn reuses the canonical spawn mechanism (`registry.rebind_inflight`
 //! → `recovery_engine::rebind_inflight_for_channel` →

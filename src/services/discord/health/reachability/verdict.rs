@@ -4,11 +4,12 @@
 //! ExternalRelayVerdict)` (gated behind `G-T4`). Polarity: `!= Reachable` ⇒
 //! not GREEN, but the converse doesn't hold — §-1.4 additionally requires
 //! positive incarnation-alive evidence. `TransportUnknown` (§-1.3b, the
-//! POST-succeeded/receipt-write-failed crash window, #4986) fails
-//! [`ReachabilityVerdict::permits_health`] and is the only variant that sets
-//! [`ReachabilityVerdict::requires_manual_redelivery_ban_notice`]. 4987 keeps
-//! automatic range redelivery (S7) and destructive action (§7.1/I15) disabled
-//! for every verdict.
+//! POST-succeeded/receipt-write-failed crash window, #4986) is neither health
+//! nor a redelivery warrant — false for both
+//! [`ReachabilityVerdict::permits_health`] and
+//! automatic redelivery — and the only variant that
+//! sets [`ReachabilityVerdict::requires_manual_redelivery_ban_notice`]; 4987
+//! §7.1/I15 denies destructive action to every variant regardless.
 
 /// The reachability verdict, 4987 §-1.3b (which extends §4.1 with
 /// `TransportUnknown`). Payload fields are the ones 4987 names; they are
