@@ -127,7 +127,10 @@ fn boot_retry_sends(native: bool) {
         );
     }
 
-    rig.mailbox = shared.mailbox(channel);
+    rig.mailbox = {
+        let _entered = rig.runtime.enter();
+        shared.mailbox(channel)
+    };
     let (drive, fronts) = rig.drive();
     let _main_hook = BootWakeHook::install(channel, move || {
         crate::services::discord::queue_io::input_owner::drive::wake(drive.clone())

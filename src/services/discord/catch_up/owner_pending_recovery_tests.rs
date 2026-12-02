@@ -296,7 +296,7 @@ fn write_v2_file<const Q: usize, const R: usize, const S: usize>(
         .map(|held| json!({"identity":identity(held),"settled_at_ms":1}));
     let snapshot = json!({"version":2,"items":queued.iter().map(item).collect::<Vec<_>>(),
         "head_injection":null,"retained_inputs":retained.collect::<Vec<_>>(),
-        "terminal_identities":settled.collect::<Vec<_>>(),"namespace":fx.shared.token_hash});
+        "terminal_identities":settled.collect::<Vec<_>>(),"namespace":format!("{}/{}", fx.provider.as_str(), fx.shared.token_hash)});
     std::fs::write(&path, snapshot.to_string()).unwrap();
     path
 }
