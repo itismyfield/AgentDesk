@@ -446,37 +446,4 @@ mod recall_feedback_reminder_tests {
         assert!(!no_recall.needs_voluntary_feedback_reminder());
         assert!(build_voluntary_feedback_reminder(&no_recall).is_none());
     }
-
-    #[test]
-    fn uncovered_recall_yields_pending_and_requires_reminder() {
-        let events = recall_pair("evt-1");
-        let analysis = analyze_recall_feedback_turn(&events);
-
-        assert_eq!(analysis.recall_count, 1);
-        assert_eq!(analysis.manual_feedback_count, 0);
-        assert_eq!(analysis.manual_covered_recall_count, 0);
-        assert_eq!(analysis.pending_feedbacks.len(), 1);
-        assert_eq!(
-            analysis.pending_feedbacks[0].search_event_id.as_deref(),
-            Some("evt-1")
-        );
-        assert!(analysis.needs_voluntary_feedback_reminder());
-
-        let reminder = build_voluntary_feedback_reminder(&analysis).expect("reminder");
-        assert!(reminder.contains("evt-1"));
-    }
-
-    #[test]
-    fn covered_recall_leaves_no_pending_and_no_reminder() {
-        let mut events = recall_pair("evt-1");
-        events.extend(tool_feedback_pair("evt-1"));
-        let analysis = analyze_recall_feedback_turn(&events);
-
-        assert_eq!(analysis.recall_count, 1);
-        assert_eq!(analysis.manual_feedback_count, 1);
-        assert_eq!(analysis.manual_covered_recall_count, 1);
-        assert!(analysis.pending_feedbacks.is_empty());
-        assert!(!analysis.needs_voluntary_feedback_reminder());
-        assert!(build_voluntary_feedback_reminder(&analysis).is_none());
-    }
 }

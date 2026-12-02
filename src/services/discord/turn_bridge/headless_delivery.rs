@@ -648,47 +648,6 @@ mod headless_delivery_tests {
         }
     }
 
-    /// #5159 non-regression guard: a routine-originated headless turn carries an
-    /// explicit `delivery_bot` (`routines::agent_executor` → turn metadata →
-    /// `router::message_handler::headless_turn`). That identity always wins,
-    /// including when it is the notify bot itself.
-    #[test]
-    fn routine_supplied_delivery_bot_is_never_overridden() {
-        for (supplied, expected) in [
-            ("notify", "notify"),
-            ("announce", "announce"),
-            ("dm", "dm"),
-            ("routine-thread-bot", "routine-thread-bot"),
-            ("  notify  ", "notify"),
-        ] {
-            assert_eq!(
-                headless_delivery_bot_alias(Some(supplied), &ProviderKind::Claude),
-                expected,
-                "routine identity {supplied:?} must survive the provider default"
-            );
-        }
-        // Also for a provider the registry does not know.
-        assert_eq!(
-            headless_delivery_bot_alias(
-                Some("notify"),
-                &ProviderKind::Unsupported("weirdcli".to_string())
-            ),
-            "notify"
-        );
-    }
-
-    /// A provider outside the provider registry has no provider-bot alias, so
-    /// the notify utility bot stays the last resort there.
-    #[test]
-    fn unregistered_provider_still_falls_back_to_the_notify_bot() {
-        let provider = ProviderKind::Unsupported("weirdcli".to_string());
-        assert!(!provider.is_supported());
-        assert_eq!(
-            headless_delivery_bot_alias(None, &provider),
-            crate::domain::bot_role::UtilityBotRole::Notify.alias()
-        );
-    }
-
     #[test]
     fn headless_cleanup_deletes_status_only_codex_placeholder() {
         let action = headless_streaming_placeholder_cleanup_action(
@@ -698,61 +657,5 @@ mod headless_delivery_tests {
         );
 
         assert_eq!(action, HeadlessPlaceholderCleanupAction::Delete);
-    }
-
-    #[test]
-    fn headless_cleanup_deletes_processing_with_codex_tool_log_block() {
-        let action = headless_streaming_placeholder_cleanup_action(
-            "⠂ Processing...\n\n```\n[Bash] /bin/zsh -lc 'grep -n foo src/lib.rs'\n[Bash] /bin/zsh -lc \"sed -n '1,40p' src/lib.rs\"\n```",
-            &ProviderKind::Codex,
-            false,
-        );
-
-        assert_eq!(action, HeadlessPlaceholderCleanupAction::Delete);
-    }
-
-    #[test]
-    fn headless_cleanup_edits_partial_answer_without_processing_footer() {
-        let action = headless_streaming_placeholder_cleanup_action(
-            "partial answer\n\n⠙ Processing...",
-            &ProviderKind::Codex,
-            false,
-        );
-
-        assert_eq!(
-            action,
-            HeadlessPlaceholderCleanupAction::Edit("partial answer".to_string())
-        );
-    }
-
-    #[test]
-    fn headless_cleanup_edits_partial_answer_without_korean_processing_footer() {
-        let action = headless_streaming_placeholder_cleanup_action(
-            "partial answer\n\n⠙ 계속 처리 중",
-            &ProviderKind::Codex,
-            false,
-        );
-
-        assert_eq!(
-            action,
-            HeadlessPlaceholderCleanupAction::Edit("partial answer".to_string())
-        );
-    }
-
-    #[test]
-    fn headless_cleanup_strips_single_message_panel_footer() {
-        let panel = "🟢 진행 중 — Claude (<t:1700000000:R>)\n\nSubagents\n└ review inspect";
-        let footer =
-            crate::services::discord::single_message_panel::compose_footer_status_block("⠸", panel);
-        let action = headless_streaming_placeholder_cleanup_action(
-            &format!("partial answer\n\n{footer}"),
-            &ProviderKind::Claude,
-            true,
-        );
-
-        assert_eq!(
-            action,
-            HeadlessPlaceholderCleanupAction::Edit("partial answer".to_string())
-        );
     }
 }

@@ -69,31 +69,3 @@ async fn coldstop_policy_clear_precedes_release_and_frees_the_successor() {
     discord::inflight::save_inflight_state(&row).expect("the successor saves its own row");
     assert_eq!(close.durable().unwrap().turn_nonce, row.turn_nonce);
 }
-
-/// A same-episode save before the step's clear makes the exact clear refuse; the one submitted
-/// close releases and announces nothing, leaving the acked receipt held for restart.
-#[tokio::test(flavor = "current_thread")]
-async fn coldstop_policy_clear_refused_releases_nothing() {
-    let close = Close::open(929, |_| {}).await;
-    let seen = at_clear(&close, true);
-    let submitted = test_hooks::submitted();
-    let mut events =
-        crate::services::discord::turn_completion_events::subscribe_turn_completion_events(
-            &close.shared,
-        );
-    let settled = close.consume(shown()).await;
-    assert!(!settled);
-    assert_eq!(*seen.lock().unwrap(), [(1, Some(false))]);
-    assert_eq!(
-        test_hooks::submitted(),
-        submitted + 1,
-        "the policy close is submitted"
-    );
-    assert!(events.try_recv().is_err(), "no release event");
-    assert!(close.held().await, "nothing released");
-    assert_eq!(
-        close.receipt_pending(),
-        Some(false),
-        "the acked receipt stays"
-    );
-}

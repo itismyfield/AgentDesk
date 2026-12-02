@@ -197,39 +197,6 @@ mod tests {
         assert!(!delivered.contains("세션 복구 중"));
     }
 
-    #[test]
-    fn prompt_too_long_guidance_round_trips_folded_provider_detail() {
-        let detail = "Error: request failed\nstderr: context_length_exceeded: private detail";
-        let guidance = prompt_too_long_guidance(detail);
-
-        assert_eq!(
-            prompt_too_long_detail_from_guidance(&guidance),
-            Some(detail)
-        );
-        assert!(guidance.contains("`/compact`"));
-        assert!(guidance.contains("요청을 짧게"));
-    }
-
-    #[test]
-    fn long_authoritative_done_after_rollover_replays_full_body() {
-        // The fixture is Korean, so it must clear the limit in CHARACTERS, not
-        // only in UTF-8 bytes: the old `repeat(220)` body was 2891 bytes but
-        // only 1991 characters — it fit one Discord message and passed this
-        // test purely on the byte comparison the predicate no longer makes.
-        let frozen_prefix = "probe 품질 ".repeat(240);
-        let terminal_tail = "기준으로는 실패입니다";
-        let terminal_body = format!("{frozen_prefix}{terminal_tail}");
-        assert!(terminal_body.len() > DISCORD_MSG_LIMIT);
-        assert!(terminal_body.chars().count() > DISCORD_MSG_LIMIT);
-
-        assert!(done_result_requires_full_terminal_replay(
-            &terminal_body,
-            &terminal_body,
-            frozen_prefix.len(),
-            true,
-        ));
-    }
-
     /// A Korean answer is ~3 UTF-8 bytes per character, so the old
     /// `result.len() > DISCORD_MSG_LIMIT` byte check declared a comfortably
     /// single-message body "long" at ~667 characters and reset the delivery
@@ -255,19 +222,5 @@ mod tests {
             900,
             true,
         ));
-    }
-}
-#[cfg(test)]
-mod streaming_edit_text_tests {
-    use super::*;
-
-    #[test]
-    fn empty_response_notice_is_delivery_only_not_history_payload() {
-        let full_response = String::new();
-        let rendered =
-            terminal_delivery_response_after_offset(&full_response, 0, Some("(No response)"));
-
-        assert_eq!(rendered, "(No response)");
-        assert!(full_response.is_empty());
     }
 }

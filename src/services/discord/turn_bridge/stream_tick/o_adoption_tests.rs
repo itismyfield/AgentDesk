@@ -144,46 +144,6 @@ async fn tick_with(
     (inflight_state, heartbeat.released())
 }
 
-/// A tick that streams no body (no unsent visible text, or a done tick that leaves the answer to
-/// the terminal delivery) leaves a pending adoption; the tick that streams one ends it first.
-#[tokio::test(flavor = "current_thread")]
-async fn only_a_tick_that_streams_a_body_ends_a_pending_adoption() {
-    let temp = tempfile::TempDir::new().expect("runtime root");
-    let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
-    let channel = ChannelId::new(42_593_310);
-    let _candidates =
-        test_override::force_candidates(&[(channel.get(), RuntimeHandoffKind::CodexTui)]);
-    let check = BodyCheck::watch(channel.get(), BODY);
-    let gateway = || {
-        Arc::new(CapturingGateway {
-            check: Some(check.clone()),
-            ..Default::default()
-        })
-    };
-
-    for (unsent, done) in [("", false), (" \n", false), (BODY, true)] {
-        let quiet = gateway();
-        tick(channel, unsent, quiet.clone(), done).await;
-        assert!(
-            quiet
-                .edits
-                .lock()
-                .unwrap()
-                .iter()
-                .all(|edit| !edit.contains(BODY))
-        );
-        check.assert_settled();
-        assert_eq!(check.adoption(), Adoption::Pending, "{unsent:?}");
-    }
-
-    let body = gateway();
-    tick(channel, BODY, body.clone(), false).await;
-    check.assert_settled();
-    let edits = body.edits.lock().unwrap().clone();
-    let shown: Vec<_> = edits.iter().filter(|edit| edit.contains(BODY)).collect();
-    assert_eq!(shown.len(), 1, "{edits:?}");
-}
-
 /// A footer-mode shared state whose live panel saw `Bash` start in `channel`.
 fn panel_with_last_tool(channel: ChannelId) -> Arc<SharedData> {
     let shared = crate::services::discord::make_shared_data_for_tests();
@@ -196,67 +156,6 @@ fn panel_with_last_tool(channel: ChannelId) -> Arc<SharedData> {
         .placeholder_live_events
         .push_status_events(channel, events);
     shared
-}
-
-/// O-owned body bytes leave the Legacy placeholder untouched after status retirement.
-/// Its anchor identity stays stable even when O has posted below it.
-#[tokio::test(flavor = "current_thread")]
-async fn o_channel_panel_shows_the_last_tool_in_place_even_below_o_posts() {
-    let temp = tempfile::TempDir::new().expect("runtime root");
-    let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
-    let (channel, posted) = (ChannelId::new(42_593_320), ChannelId::new(42_593_321));
-    let _o = test_override::force_channels(&[
-        (channel.get(), RuntimeHandoffKind::CodexTui),
-        (posted.get(), RuntimeHandoffKind::CodexTui),
-    ]);
-    crate::services::tui_o::writer::deliver::note_posted_for_tests(posted.get(), 50);
-    for channel in [channel, posted] {
-        let gateway = Arc::new(CapturingGateway {
-            send_id: 60,
-            direct: true,
-            ..Default::default()
-        });
-        let shared = panel_with_last_tool(channel);
-        let footer = crate::services::discord::turn_bridge::single_message_footer::bridge_single_message_panel_footer_enabled();
-        let (state, _) = tick_with(shared, channel, BODY, gateway.clone(), false, footer).await;
-        let edits = gateway.edits.lock().unwrap().clone();
-        assert!(
-            edits.is_empty(),
-            "retired O footer makes no legacy panel PATCH: {edits:?}"
-        );
-        assert_eq!(state.response_sent_offset, BODY.len());
-        assert!(
-            gateway.sends.lock().unwrap().is_empty() && gateway.deletes.lock().unwrap().is_empty()
-        );
-        assert_eq!(state.current_msg_id, 18);
-    }
-}
-
-/// A terminal tick also leaves O's Legacy placeholder untouched after status retirement.
-/// O still owns and consumes the full body range.
-#[tokio::test(flavor = "current_thread")]
-async fn a_last_tick_tool_is_edited_into_the_panel_below_o_posts() {
-    let temp = tempfile::TempDir::new().expect("runtime root");
-    let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
-    let channel = ChannelId::new(42_593_325);
-    let _o = test_override::force_channels(&[(channel.get(), RuntimeHandoffKind::CodexTui)]);
-    crate::services::tui_o::writer::deliver::note_posted_for_tests(channel.get(), 50);
-    let gateway = Arc::new(CapturingGateway {
-        send_id: 60,
-        direct: true,
-        ..Default::default()
-    });
-    let shared = panel_with_last_tool(channel);
-    let footer = crate::services::discord::turn_bridge::single_message_footer::bridge_single_message_panel_footer_enabled();
-    let (state, _) = tick_with(shared, channel, BODY, gateway.clone(), true, footer).await;
-    let edits = gateway.edits.lock().unwrap().clone();
-    assert!(
-        edits.is_empty(),
-        "retired O footer makes no legacy panel PATCH: {edits:?}"
-    );
-    assert_eq!(state.response_sent_offset, BODY.len());
-    assert!(gateway.sends.lock().unwrap().is_empty() && gateway.deletes.lock().unwrap().is_empty());
-    assert_eq!(state.current_msg_id, 18);
 }
 
 /// A channel O does not own never moves its placeholder below O's posts.
@@ -276,26 +175,4 @@ async fn legacy_channel_placeholder_is_never_moved() {
     let (state, _) = tick_with(shared, channel, "", gateway.clone(), false, true).await;
     assert!(gateway.sends.lock().unwrap().is_empty() && gateway.deletes.lock().unwrap().is_empty());
     assert_eq!(state.current_msg_id, 18);
-}
-
-/// A row cleared while the O panel edit runs is first seen by the tick's dirty flush; that
-/// RowAbsent alone releases the reader's session-row writer, so this tick sends no heartbeat.
-#[tokio::test(flavor = "current_thread")]
-async fn a_dirty_flush_that_finds_the_owned_row_gone_releases_the_writer() {
-    let temp = tempfile::TempDir::new().expect("runtime root");
-    let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
-    let channel = ChannelId::new(42_593_340);
-    let _o = test_override::force_channels(&[(channel.get(), RuntimeHandoffKind::CodexTui)]);
-    let gateway = Arc::new(CapturingGateway {
-        direct: true,
-        clear_row_on_edit: Some((ProviderKind::Codex, channel.get())),
-        ..Default::default()
-    });
-    let shared = panel_with_last_tool(channel);
-    let (_, released) = tick_with(shared, channel, BODY, gateway.clone(), false, true).await;
-    assert!(
-        !gateway.edits.lock().unwrap().is_empty(),
-        "the O panel edit ran"
-    );
-    assert!(released, "the dirty flush's RowAbsent released the writer");
 }

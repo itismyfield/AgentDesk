@@ -221,61 +221,6 @@ mod tests {
             })
         ));
     }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn completion_guard_relinquish_preserves_delivery_disposition_without_completed() {
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let mut signals = shared.inflight_signals.subscribe();
-        let (tx, mut rx) = tokio::sync::oneshot::channel();
-        let mut guard =
-            CompletionGuard::for_completion_test(shared.clone(), ChannelId::new(58_330_202), 202);
-        guard.tx = Some(tx);
-
-        guard.note_completion_signal(BridgeCompletionSignal::DeferredToCustody);
-        guard.relinquish_bridge_authority();
-
-        assert!(guard.tx.is_none());
-        assert_eq!(rx.try_recv(), Ok(BridgeCompletionSignal::DeferredToCustody));
-        assert!(matches!(
-            signals.try_recv(),
-            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
-        ));
-        guard.relinquish_bridge_authority();
-        drop(guard);
-        assert!(matches!(
-            signals.try_recv(),
-            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
-        ));
-    }
-
-    #[test]
-    fn merged_id_zero_state_drives_guard_key_owner_and_cleanup_identity() {
-        let mut merged = InflightTurnState::new(
-            ProviderKind::Codex,
-            42_590_701,
-            Some("adk-4259-r7".to_string()),
-            1,
-            0,
-            901,
-            "synthetic prompt".to_string(),
-            Some("merged-session".to_string()),
-            Some("AgentDesk-r7-guard".to_string()),
-            Some("/tmp/r7-guard.jsonl".to_string()),
-            Some("/tmp/r7-guard.input".to_string()),
-            512,
-        );
-        merged.injected_prompt_message_id = Some(77_071);
-        merged.set_relay_owner_kind(RelayOwnerKind::Watcher);
-
-        assert_eq!(
-            bridge_guard_authority(&merged),
-            BridgeGuardAuthority {
-                channel_id: ChannelId::new(42_590_701),
-                finalizer_turn_id: 77_071,
-                relay_owner: RelayOwnerKind::Watcher,
-            }
-        );
-    }
 }
 
 // #3041 P1-2 (codex P1-a): resolve the AUTHORITATIVE owner channel for

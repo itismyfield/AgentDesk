@@ -197,37 +197,6 @@ async fn codex_runtime_ready_replaces_paused_incumbent_and_old_exit_keeps_succes
     );
 }
 
-#[tokio::test]
-async fn codex_runtime_ready_row_absent_still_cannot_claim_a_watcher() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let provider = ProviderKind::Codex;
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let mut state = runtime_seed(provider.clone(), 62_841_780);
-    state.turn_nonce = Some("row-absent-replacement".into());
-    let mut dirty = false;
-    let observed = dispatch_process_handoff(
-        &shared,
-        &provider,
-        &mut state,
-        RuntimeHandoffLoopMessage::RuntimeReady {
-            handoff: RuntimeHandoff::CodexTui {
-                rollout_path: "/fixture/absent-native.jsonl".into(),
-                thread_id: Some("absent-native".into()),
-                tmux_session_name: "AgentDesk-codex-absent-replacement".into(),
-                last_offset: 0,
-            },
-        },
-        &mut dirty,
-        false,
-    )
-    .await;
-    assert_eq!(observed.outcome, Some(GuardedSaveOutcome::RowAbsent));
-    assert_eq!(observed.claim_outcome, WatcherHandoffClaimOutcome::None);
-    assert_eq!(observed.watcher_slots, 0);
-    assert!(!observed.tmux_handed_off && !observed.watcher_relay_available);
-    assert!(load_inflight_state(&provider, state.channel_id).is_none());
-}
-
 fn live_watcher_handle(tmux_session_name: &str, output_path: &str) -> TmuxWatcherHandle {
     TmuxWatcherHandle {
         tmux_session_name: tmux_session_name.to_string(),

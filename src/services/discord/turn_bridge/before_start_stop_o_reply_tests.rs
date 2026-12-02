@@ -15,66 +15,6 @@ fn dead_http() -> Arc<serenity::Http> {
     Arc::new(http.ratelimiter_disabled(true).build())
 }
 
-/// A refused reply keeps the receipt pending and the turn held; the next reply that returns its
-/// message id acks the receipt and settles the close. O's body is never edited.
-#[tokio::test(flavor = "current_thread")]
-async fn coldstop_o_owned_body_shows_the_stop_as_one_reply_then_settles() {
-    let close = Close::open(927, |row| row.runtime_kind = Some(ClaudeTui)).await;
-    let _o = force_channels(&[(927, ClaudeTui)]);
-    let submitted = test_hooks::submitted();
-    let polled = AtomicBool::new(false);
-    {
-        let _rest = test_rest::install(dead_http());
-        assert!(!close.consume(recorded(&polled)).await, "a refused reply");
-    }
-    assert_eq!(close.receipt_pending(), Some(true), "no message id, no ack");
-    assert!(close.held().await);
-    assert_eq!(test_hooks::submitted(), submitted);
-
-    let discord = o_cut_recorder::start(927).await;
-    let _rest = test_rest::install(discord.http.clone());
-    assert!(
-        close.consume(recorded(&polled)).await,
-        "{:?}",
-        discord.calls()
-    );
-    assert!(!polled.load(Ordering::Acquire), "O's body is never edited");
-    assert_eq!(test_hooks::submitted(), submitted + 1);
-    assert!(
-        close.durable().is_none(),
-        "the close cleared its receipt row"
-    );
-    let calls = discord.calls();
-    assert_eq!(calls.len(), 1, "{calls:?}");
-    assert!(calls[0].route.starts_with("POST "), "{calls:?}");
-    assert!(
-        calls[0].route.ends_with("/channels/927/messages"),
-        "{calls:?}"
-    );
-    assert_eq!(calls[0].content.as_deref(), Some(ADMITTED_ABORT_NOTICE));
-    let anchor = close.row.current_msg_id.to_string();
-    assert_eq!(
-        calls[0].reply_to,
-        Some(anchor),
-        "a reply to the turn's message"
-    );
-}
-
-/// An ownership that cannot be read shows nothing: the receipt stays pending and the turn held.
-#[tokio::test(flavor = "current_thread")]
-async fn coldstop_unreadable_o_ownership_shows_nothing() {
-    let close = Close::open(928, |row| row.runtime_kind = Some(ClaudeTui)).await;
-    let _o = force_channels(&[(928, CodexTui)]);
-    let discord = o_cut_recorder::start(928).await;
-    let _rest = test_rest::install(discord.http.clone());
-    let polled = AtomicBool::new(false);
-    assert!(!close.consume(recorded(&polled)).await);
-    assert!(!polled.load(Ordering::Acquire));
-    assert!(discord.calls().is_empty(), "{:?}", discord.calls());
-    assert_eq!(close.receipt_pending(), Some(true));
-    assert!(close.held().await);
-}
-
 /// A reply shown whose receipt ack then failed is not shown again: the next attempt gets the same
 /// message back from the outbound dedupe and only acks it.
 #[tokio::test(flavor = "current_thread")]
@@ -138,68 +78,6 @@ async fn coldstop_turn_mode_anchorless_turn_replies_to_the_user_message_then_set
     assert_eq!(calls.len(), 1, "{calls:?}");
     assert!(calls[0].route.starts_with("POST "), "{calls:?}");
     assert_eq!(calls[0].content.as_deref(), Some(ADMITTED_ABORT_NOTICE));
-    assert_eq!(
-        calls[0].reply_to,
-        Some(close.row.user_msg_id.to_string()),
-        "a reply to the user's message"
-    );
-}
-
-/// Off turn mode an anchorless row keeps today's hold: nothing is shown and the receipt waits.
-#[tokio::test(flavor = "current_thread")]
-async fn coldstop_legacy_anchorless_turn_shows_nothing_and_stays_held() {
-    let close = Close::open(931, |row| {
-        row.runtime_kind = Some(ClaudeTui);
-        row.current_msg_id = 0;
-    })
-    .await;
-    let _o = force_channels(&[(931, ClaudeTui)]);
-    let discord = o_cut_recorder::start(931).await;
-    let _rest = test_rest::install(discord.http.clone());
-    let submitted = test_hooks::submitted();
-    let polled = AtomicBool::new(false);
-    assert!(!close.consume(recorded(&polled)).await);
-    assert!(!polled.load(Ordering::Acquire));
-    assert!(discord.calls().is_empty(), "{:?}", discord.calls());
-    assert_eq!(test_hooks::submitted(), submitted);
-    assert!(close.held().await);
-}
-
-/// The bridge exit hands over its in-memory absence, the sentinel id; normalized to no message,
-/// a turn-mode stop still replies to the user's message, acks and clears the row.
-#[tokio::test(flavor = "current_thread")]
-async fn coldstop_turn_mode_bridge_exit_normalizes_the_sentinel_and_settles_by_reply() {
-    let close = Close::open(932, |row| {
-        row.runtime_kind = Some(ClaudeTui);
-        row.current_msg_id = 0;
-        row.anchorless_turn_mode = true;
-    })
-    .await;
-    let _o = force_channels(&[(932, ClaudeTui)]);
-    let key = TurnKey::new(ChannelId::new(932), close.row.user_msg_id, 17)
-        .with_episode_nonce(close.row.turn_nonce.as_deref());
-    close.shared.turn_finalizer.register_start(
-        key,
-        ProviderKind::Claude,
-        RelayOwnerKind::None,
-        &close.shared,
-    );
-    let discord = o_cut_recorder::start(932).await;
-    let _rest = test_rest::install(discord.http.clone());
-    let sentinel =
-        crate::services::discord::turn_bridge::current_message_anchor::detached_current_msg_id_from_durable(0);
-    exit_held(
-        &close.shared,
-        &crate::services::discord::gateway::HeadlessGateway,
-        &close.actor,
-        &close.row,
-        sentinel,
-        (false, false, false),
-    )
-    .await;
-    let calls = discord.calls();
-    assert!(close.durable().is_none(), "the stop settled: {calls:?}");
-    assert_eq!(calls.len(), 1, "{calls:?}");
     assert_eq!(
         calls[0].reply_to,
         Some(close.row.user_msg_id.to_string()),

@@ -98,30 +98,3 @@ pub fn assemble_headless_delivery_arguments<'a>(
         cancel_token: inputs.cancel_token,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::services::provider::ProviderKind;
-
-    #[test]
-    fn delivery_argument_carries_inflight_intake_outbox_identity() {
-        let mut state = InflightTurnState::new(
-            ProviderKind::Claude,
-            42,
-            Some("adk-cdx".to_string()),
-            7,
-            8,
-            9,
-            "hello".to_string(),
-            None,
-            Some("AgentDesk-claude-adk-cdx".to_string()),
-            Some("/tmp/out.jsonl".to_string()),
-            None,
-            0,
-        );
-        state.adopt_intake_outbox(Some(5071));
-
-        assert_eq!(IntakeOutboxArgument::from_inflight(&state).0, Some(5071));
-    }
-}

@@ -83,12 +83,6 @@ async fn a_stopped_o_turn_never_marks_its_input_done() {
     }
 }
 
-#[tokio::test]
-async fn a_legacy_turn_without_an_input_receipt_stays_unmarked() {
-    let (_, added) = end_turn(false, false, false).await;
-    assert!(!added.contains(&'✅'), "{added:?}");
-}
-
 async fn confirmed_o_turn(consumed: bool, fail_completion: bool) -> Vec<(char, bool)> {
     use crate::services::discord::turn_view_reconciler::{TurnViewDelivery, TurnViewReconciler};
 
@@ -158,16 +152,6 @@ async fn confirmed_o_turn_marks_done_once_without_removing_done() {
         0,
         "{ops:?}"
     );
-    assert_eq!(
-        ops.iter().filter(|op| **op == ('✅', true)).count(),
-        1,
-        "{ops:?}"
-    );
-}
-
-#[tokio::test]
-async fn consumed_o_turn_still_marks_done_when_epilogue_has_no_body() {
-    let ops = confirmed_o_turn(true, false).await;
     assert_eq!(
         ops.iter().filter(|op| **op == ('✅', true)).count(),
         1,

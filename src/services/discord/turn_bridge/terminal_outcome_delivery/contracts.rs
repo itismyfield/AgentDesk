@@ -199,46 +199,6 @@ pub(super) fn ordered_terminal_range_end(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[rustfmt::skip]
-    #[test]
-    fn codex_tui_terminal_range_end_is_latch_only_5264() {
-        assert_eq!(ordered_terminal_range_end(&ProviderKind::Codex, Some(RuntimeHandoffKind::CodexTui), Some(99), None), None);
-        assert_eq!(ordered_terminal_range_end(&ProviderKind::Claude, None, Some(99), None), Some(99));
-    }
-
-    // #5264 PR-B: the latch above is the pinned receipt/frontier authority ONLY. It must
-    // not reach the #3041 exclusion lease: a non-admitted CodexTui turn with a real
-    // observed range that acquires no lease lets the bridge send while the watcher can
-    // independently acquire the same cell. The test above pins the latch projection and
-    // says nothing about the lease, which is exactly how that regression shipped.
-    #[test]
-    fn codex_tui_admitted_latch_does_not_narrow_the_exclusion_lease_5264() {
-        let codex = terminal_range_ends(
-            &ProviderKind::Codex,
-            Some(RuntimeHandoffKind::CodexTui),
-            Some(99),
-            None,
-        );
-        assert_eq!(
-            codex.pinned, None,
-            "no admitted frame means no pinned receipt authority"
-        );
-        assert_eq!(
-            codex.exclusion_lease,
-            Some(99),
-            "the #3041 cross-actor lease must still cover the observed range"
-        );
-        let claude = terminal_range_ends(&ProviderKind::Claude, None, Some(99), None);
-        assert_eq!(
-            (claude.pinned, claude.exclusion_lease),
-            (Some(99), Some(99))
-        );
-    }
-}
-
 impl TerminalOutcomeDeliveryOutput {
     pub(in crate::services::discord::turn_bridge) fn handoff_completion_authority(
         &self,

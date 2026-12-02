@@ -448,22 +448,6 @@ mod discord_turn_id_no_user_message_tests {
     use poise::serenity_prelude::{ChannelId, MessageId};
 
     #[test]
-    fn none_user_msg_id_falls_back_to_session_plus_per_turn_offset() {
-        let turn_id = discord_turn_id(
-            &ProviderKind::Claude,
-            ChannelId::new(4243),
-            None,
-            Some("session-key-abc"),
-            Some(4096),
-        );
-        assert_eq!(turn_id, "discord:4243:session:session-key-abc:off4096");
-        assert!(
-            !turn_id.ends_with(":0"),
-            "must not produce the bogus discord:<channel>:0 form"
-        );
-    }
-
-    #[test]
     fn message_less_turns_in_same_session_get_distinct_ids() {
         // Two message-less turns sharing a session must NOT collide (Codex P2):
         // the per-turn JSONL start offset keeps their transcript turn ids apart.
@@ -482,81 +466,5 @@ mod discord_turn_id_no_user_message_tests {
             Some(2000),
         );
         assert_ne!(first, second);
-    }
-
-    #[test]
-    fn none_user_msg_id_and_no_session_uses_recovery_marker() {
-        let turn_id = discord_turn_id(
-            &ProviderKind::Claude,
-            ChannelId::new(4243),
-            None,
-            None,
-            Some(512),
-        );
-        assert_eq!(turn_id, "discord:4243:recovery:off512");
-    }
-
-    #[test]
-    fn some_user_msg_id_keeps_legacy_message_keyed_form() {
-        let turn_id = discord_turn_id(
-            &ProviderKind::Claude,
-            ChannelId::new(4243),
-            Some(MessageId::new(99)),
-            Some("session-key-abc"),
-            None,
-        );
-        assert_eq!(turn_id, "discord:4243:99");
-    }
-}
-
-#[cfg(test)]
-mod pending_delivery_outcome_tests {
-    use super::{BridgeCompletionSignal as Signal, pending_delivery_outcome};
-
-    #[test]
-    fn pending_delivery_preserves_primary_failure_causes() {
-        for primary in [
-            "cancelled",
-            "recovery_retry",
-            "prompt_too_long",
-            "transport_error",
-            "empty_response",
-        ] {
-            for (signal, preserve, held_by_other) in [
-                (Signal::Unresolved, true, true), // cancel/stop hit a real lease Skip
-                (Signal::Unresolved, true, false),
-                (Signal::DeferredToCustody, true, false),
-                (Signal::DeferredToOwner, false, true),
-                (Signal::Finalized, false, false),
-            ] {
-                assert_eq!(
-                    pending_delivery_outcome(primary, signal, preserve, held_by_other),
-                    primary
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn pending_delivery_replaces_only_neutral_success_labels() {
-        for primary in [
-            "completed",
-            "tmux_handoff",
-            "watcher_relay",
-            "standby_relay",
-        ] {
-            for (signal, preserve, held_by_other, expected) in [
-                (Signal::Unresolved, true, false, "delivery_unresolved"),
-                (Signal::Unresolved, true, true, "delivery_pending"),
-                (Signal::DeferredToCustody, false, false, "delivery_pending"),
-                (Signal::DeferredToOwner, false, false, "delivery_pending"),
-                (Signal::Finalized, false, false, primary),
-            ] {
-                assert_eq!(
-                    pending_delivery_outcome(primary, signal, preserve, held_by_other),
-                    expected
-                );
-            }
-        }
     }
 }

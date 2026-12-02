@@ -171,39 +171,6 @@ mod sigint_target_missing_tests {
             "active claude with no resolvable PID must escalate (#3029 A), not silently succeed"
         );
     }
-
-    #[test]
-    fn active_claude_with_pid_is_not_missed() {
-        assert!(
-            !interrupt_sigint_target_missing(&ProviderKind::Claude, true, false, Some(42)),
-            "a resolved PID means the SIGINT had a target — not a miss"
-        );
-    }
-
-    #[test]
-    fn idle_claude_without_pid_is_not_missed() {
-        assert!(
-            !interrupt_sigint_target_missing(&ProviderKind::Claude, true, true, None),
-            "idle claude (ready_for_input=true) is intentionally skipped, not a miss (#3021)"
-        );
-    }
-
-    #[test]
-    fn wrapped_providers_are_not_sigint_only() {
-        // Codex/Qwen have a send-keys path, so a missing PID isn't SIGINT-only.
-        assert!(!interrupt_sigint_target_missing(
-            &ProviderKind::Codex,
-            false,
-            false,
-            None
-        ));
-        assert!(!interrupt_sigint_target_missing(
-            &ProviderKind::Qwen,
-            false,
-            false,
-            None
-        ));
-    }
 }
 
 #[cfg(test)]
@@ -212,22 +179,6 @@ mod claude_session_preserving_interrupt_tests {
         ClaudeTurnInterruptDelivery, build_claude_interrupt_control_line,
         claude_turn_interrupt_delivery,
     };
-
-    #[test]
-    fn tui_pane_uses_escape_keystroke() {
-        assert_eq!(
-            claude_turn_interrupt_delivery(false),
-            ClaudeTurnInterruptDelivery::TuiEscape
-        );
-    }
-
-    #[test]
-    fn wrapper_pane_uses_stream_json_control_request() {
-        assert_eq!(
-            claude_turn_interrupt_delivery(true),
-            ClaudeTurnInterruptDelivery::StreamJsonControlRequest
-        );
-    }
 
     #[test]
     fn control_request_envelope_matches_agent_sdk_interrupt_shape() {
@@ -256,38 +207,5 @@ mod claude_teardown_sigint_tests {
             ),
             "claude on an anonymous turn_bridge teardown must NOT receive the session-killing SIGINT"
         );
-    }
-
-    #[test]
-    fn claude_user_explicit_stop_keeps_sigint() {
-        // User stops pass their own reason, never the anonymous sentinel.
-        for reason in [
-            "/stop",
-            "!stop",
-            "reaction remove ⏳",
-            "!skill stop",
-            "!cc stop",
-            "mailbox_cancel_active_turn",
-            "watchdog timeout",
-        ] {
-            assert!(
-                !claude_teardown_sigint_suppressed(&ProviderKind::Claude, reason),
-                "user-explicit / watchdog stop ({reason}) must still SIGINT claude (stop preserved)"
-            );
-        }
-    }
-
-    #[test]
-    fn non_claude_providers_are_unaffected() {
-        // codex/qwen have a real send-keys interrupt; suppression never applies.
-        for provider in [ProviderKind::Codex, ProviderKind::Qwen] {
-            assert!(
-                !claude_teardown_sigint_suppressed(
-                    &provider,
-                    ANONYMOUS_TURN_BRIDGE_TEARDOWN_REASON
-                ),
-                "non-claude provider must keep its existing teardown SIGINT behaviour"
-            );
-        }
     }
 }

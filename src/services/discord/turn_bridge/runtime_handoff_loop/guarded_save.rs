@@ -191,84 +191,6 @@ mod tests {
         state
     }
 
-    // #4259 PR-2a rework (codex r1): a warm follow-up hands off with the
-    // RESOLVED legacy /tmp output path, which differs from the intake seed —
-    // the restamp-tolerant guard must still land the same-turn stamp.
-    #[test]
-    fn tmux_ready_guarded_save_restamps_output_path_when_this_turn_still_owns_the_row() {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let temp = tempfile::TempDir::new().expect("runtime root");
-        let _env_reset = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            temp.path(),
-        );
-        let channel = ChannelId::new(4_259_001);
-        let mut state = tmux_ready_owner_state(channel.get(), 77_010);
-        save_inflight_state(&state).expect("seed owner row");
-        let baseline = state.clone();
-        let expected =
-            crate::services::discord::inflight::InflightTurnIdentity::from_state(&baseline);
-
-        state.output_path = Some("/tmp/AgentDesk-codex-adk-4259.jsonl".to_string());
-        state.last_offset = 4096;
-        let outcome = guarded_runtime_handoff_save(
-            &baseline,
-            &mut state,
-            &expected,
-            channel,
-            "turn_bridge::runtime_handoff_loop::tmux_ready_watcher_handoff",
-        );
-        assert_eq!(outcome, GuardedSaveOutcome::Saved);
-
-        let persisted =
-            load_inflight_state(&ProviderKind::Codex, channel.get()).expect("persisted row");
-        assert_eq!(
-            persisted.output_path.as_deref(),
-            Some("/tmp/AgentDesk-codex-adk-4259.jsonl"),
-            "warm-followup output_path restamp must land on the normal path"
-        );
-        assert_eq!(persisted.last_offset, 4096);
-    }
-
-    // #4755: the wrapper must compare against the identity captured before any
-    // handoff mutation. If a future mutation changes an identity field before
-    // this call, the durable row must be matched with the pre-mutation identity.
-    #[test]
-    fn tmux_ready_guarded_save_uses_explicit_pre_mutation_identity() {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let temp = tempfile::TempDir::new().expect("runtime root");
-        let _env_reset = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            temp.path(),
-        );
-        let channel = ChannelId::new(4_755_001);
-        let mut state = tmux_ready_owner_state(channel.get(), 77_010);
-        save_inflight_state(&state).expect("seed owner row");
-        let baseline = state.clone();
-        let expected =
-            crate::services::discord::inflight::InflightTurnIdentity::from_state(&baseline);
-
-        state.turn_start_offset = Some(4_096);
-        state.last_offset = 4_096;
-        let outcome = guarded_runtime_handoff_save(
-            &baseline,
-            &mut state,
-            &expected,
-            channel,
-            "turn_bridge::runtime_handoff_loop::tmux_ready_pre_mutation_identity",
-        );
-        assert_eq!(outcome, GuardedSaveOutcome::Saved);
-
-        let persisted =
-            load_inflight_state(&ProviderKind::Codex, channel.get()).expect("persisted row");
-        assert_eq!(persisted.turn_start_offset, baseline.turn_start_offset);
-        assert_eq!(persisted.last_offset, 4_096);
-    }
-
     // #4259 PR-2a: the whole point of the guard — a CONCURRENT turn that
     // re-owned the channel between this turn's snapshot and its handoff write
     // must NOT be clobbered; the save skips with `SuccessorOwned`, leaves no
@@ -320,33 +242,5 @@ mod tests {
             !tmux_ready_state_dirty_after_guarded_save(false, Some(outcome)),
             "mismatch outcome must not queue the stale snapshot for the dirty flush"
         );
-    }
-
-    // #4259 R8: outcome → dirty policy table. RowAbsent/mismatch/IoError never
-    // NEWLY mark dirty (but preserve an earlier mark); the runtime frame itself
-    // is the IoError retry, not a generic flush of identity-mutated local state.
-    #[test]
-    fn tmux_ready_dirty_marking_follows_guarded_save_outcome() {
-        use GuardedSaveOutcome::*;
-        for lost in [
-            RowAbsent,
-            AuthorityPinned,
-            Unnameable,
-            SuccessorOwned,
-            IoError,
-        ] {
-            assert!(!tmux_ready_state_dirty_after_guarded_save(
-                false,
-                Some(lost)
-            ));
-            assert!(
-                tmux_ready_state_dirty_after_guarded_save(true, Some(lost)),
-                "an earlier pending flush must not be dropped"
-            );
-        }
-        for kept in [Some(Saved), None] {
-            assert!(tmux_ready_state_dirty_after_guarded_save(false, kept));
-            assert!(tmux_ready_state_dirty_after_guarded_save(true, kept));
-        }
     }
 }

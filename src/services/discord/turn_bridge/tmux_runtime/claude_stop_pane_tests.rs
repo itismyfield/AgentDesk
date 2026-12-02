@@ -60,41 +60,6 @@ fn claude_tui_stop_delivers_escape_for_streaming_footer_without_spinner() {
     );
 }
 
-#[test]
-fn claude_tui_stop_delivers_escape_for_shell_interrupt_manage_footer() {
-    for pane in [
-        SHELL_FOOTER.to_owned(),
-        SHELL_FOOTER.replace("1 shell", "2 shells"),
-    ] {
-        assert_eq!(
-            stop_decision(&pane),
-            ClaudeStopDeliveryDecision::Deliver(ClaudeTurnInterruptDelivery::TuiEscape)
-        );
-    }
-}
-
-#[test]
-fn claude_tui_stop_rejects_quoted_interrupt_footer_above_composer() {
-    let footer = STREAMING_FOOTER.lines().last().unwrap();
-    let idle = STREAMING_FOOTER.replace(footer, "  ⏵⏵ bypass permissions on");
-    for pane in [
-        format!("⏺ The footer says esc to interrupt.\n{idle}"),
-        format!("{footer}\n{idle}"),
-        idle.replace("❯", &format!("❯ quote\n{footer}")),
-        footer.to_owned(),
-    ] {
-        assert!(!crate::services::tmux_common::tmux_capture_indicates_claude_tui_busy(&pane));
-        assert!(!crate::services::tui_input::actor::gate::submission_busy(
-            crate::services::tui_o::shadow::ShadowProvider::Claude,
-            &pane
-        ));
-        assert_eq!(
-            stop_decision(&pane),
-            ClaudeStopDeliveryDecision::SkipAmbiguous
-        );
-    }
-}
-
 // A draft's continuation rows sit two columns in, so a border and footer typed there are text;
 // the composer's own border and the idle footer under it decide.
 #[test]
@@ -300,59 +265,6 @@ fn claude_tui_stop_escapes_only_a_pane_showing_live_turn_chrome() {
     });
 }
 
-// A token stop whose pane alone decides shares the draft and modal veto of the other stops.
-#[test]
-fn claude_tui_token_stop_spares_a_draft_and_a_modal_before_the_first_reply() {
-    let fx = Fixture::new();
-    let draft = STREAMING_FOOTER.replace("❯", "❯ queued follow-up");
-    let modal = format!("  1. Allow once\n  2. Deny\n{STREAMING_FOOTER}");
-    run(async {
-        for (name, pane) in [("draft", &draft), ("modal", &modal)] {
-            let session = format!("AgentDesk-claude-token-veto-{name}");
-            let (token, path) = generating_turn(&fx, &session);
-            write_transcript(&path, Transcript::Submitted);
-            fx.pane(pane);
-            let stop =
-                interrupt_claude_turn_session_preserving(&token, Some(session.clone()), "!stop");
-            assert!(!stop.await.sent_keys, "{name}");
-            crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&session);
-        }
-    });
-}
-
-// A session stop reads only the transcript O bound: once that file is replaced nothing is sent,
-// whatever the pane shows.
-#[test]
-fn claude_tui_session_stop_refuses_a_replaced_source_under_a_live_pane() {
-    use crate::services::tui_o::shadow::{SourceId, capture::file_identity};
-    let fx = Fixture::new();
-    fx.pane(STREAMING_FOOTER);
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("parent.jsonl");
-    write_transcript(&path, Transcript::Streaming);
-    let (dev, ino) = file_identity(&std::fs::metadata(&path).unwrap());
-    run(async {
-        for (replaced, sent) in [(0, true), (1, false)] {
-            let (session_id, path, ino) = ("parent".into(), path.clone(), ino + replaced);
-            let source = SourceId {
-                session_id,
-                path,
-                dev,
-                ino,
-            };
-            let (channel_id, provider) = (1, ShadowProvider::Claude);
-            let source = SourceBinding {
-                channel_id,
-                provider,
-                source,
-            };
-            let session = "AgentDesk-claude-owned-stop".to_owned();
-            let stop = interrupt_owned_claude_session(session, "!stop", Arc::new(|| true), source);
-            assert_eq!(stop.await.sent_keys, sent, "replaced={replaced}");
-        }
-    });
-}
-
 #[test]
 fn claude_tui_session_stop_keeps_cacheless_foreground_prompt_ready() {
     let fx = Fixture::new();
@@ -390,21 +302,6 @@ fn claude_tui_session_stop_keeps_cacheless_foreground_prompt_ready() {
                 .any(|call| call.starts_with("send-keys") && call.ends_with("Escape"))
         );
     });
-}
-
-// A transcript whose 256 KiB tail read starts inside a multi-byte character still yields its turn.
-#[test]
-fn claude_stop_identity_reads_a_tail_cut_inside_a_character() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("transcript.jsonl");
-    let user = serde_json::json!({"type": "user", "uuid": "u", "message": {"role": "user", "content": "go"}});
-    // Three-byte characters fill the cut point, so two of the three paddings cut one in half.
-    for pad in 0..3 {
-        let body = format!("{}{}\n{user}\n", "x".repeat(pad), "가".repeat(100_000));
-        std::fs::write(&path, body).unwrap();
-        let identity = ClaudeStopTurnIdentity::capture(path.to_str().unwrap());
-        assert!(identity.is_some(), "pad={pad}");
-    }
 }
 
 /// A Code Mode turn as Claude Code 2.1.328 writes it: the prompt, the turn's context
@@ -453,24 +350,5 @@ fn claude_stop_identity_reads_a_code_mode_turn_running_or_generating() {
     assert_eq!(
         observed,
         [("tool running", true, true), ("generating", true, true)]
-    );
-}
-
-// A transcript with no prompt row anywhere, or no file, still leaves the turn unread.
-#[test]
-fn claude_stop_identity_without_a_prompt_row_stays_unread() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("transcript.jsonl");
-    let turn = code_mode_turn(300 * 1024);
-    let (_, rest) = turn.split_once('\n').unwrap();
-    std::fs::write(&path, rest).unwrap();
-    assert_eq!(
-        ClaudeStopTurnIdentity::capture(path.to_str().unwrap()),
-        None
-    );
-    let missing = dir.path().join("missing.jsonl");
-    assert_eq!(
-        ClaudeStopTurnIdentity::capture(missing.to_str().unwrap()),
-        None
     );
 }

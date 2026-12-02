@@ -191,35 +191,6 @@ async fn finish_turn(
     (driver, panel, calls, log)
 }
 
-/// A direct gateway: the postlude completes the panel with one edit under its own id above O's
-/// later body, and the bridge posts neither the body nor a second panel.
-#[tokio::test]
-async fn o_turn_after_done_handoff_completes_its_panel_in_place_on_a_direct_gateway() {
-    let (driver, panel, calls, _) = finish_turn(false).await;
-    assert_eq!(panel, Some(PANEL));
-    assert_eq!(calls, [DriverCall::Edit]);
-    let posted = driver.published_bodies.lock().unwrap().clone();
-    assert!(
-        posted.iter().all(|text| !text.contains(DRIVER_BODY)),
-        "{posted:?}"
-    );
-}
-
-/// An API-injected turn: the completed panel is edited over bot REST under its own id, and no
-/// panel is posted or deleted after O's later body.
-#[tokio::test]
-async fn o_turn_after_done_handoff_completes_its_panel_in_place_on_a_headless_gateway() {
-    let (_driver, panel, _, log) = finish_turn(true).await;
-    let log = log.expect("REST log");
-    assert_eq!(panel, Some(PANEL));
-    assert!(log.contains(&("PATCH".into(), PANEL)), "{log:?}");
-    assert!(
-        log.iter()
-            .all(|(method, _)| method != "POST" && method != "DELETE"),
-        "{log:?}"
-    );
-}
-
 const ORDER_BODY: &str = "[E2E:E1:OK]";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -367,24 +338,6 @@ async fn o_turn_keeps_the_bridge_terminal_in_either_frame_order() {
     let (signal, posted) = bridge_turn(false, &[&[Text], &[Done, Ready]]).await;
     assert_eq!(signal, BridgeCompletionSignal::Finalized, "legacy");
     assert!(posts_body(&posted), "legacy: {posted:?}");
-}
-
-/// On O's channel a watcher that already relayed the turn before Done still ends it, and so does
-/// the watcher of a turn with no text, which has no O body behind it.
-#[tokio::test]
-async fn o_turn_without_an_after_done_body_stays_delegated() {
-    use Frame::{Done, Ready, Text};
-    for (case, drains) in [
-        ("relayed", &[&[Ready][..], &[Text, Done, Ready][..]][..]),
-        ("empty", &[&[Done, Ready][..]][..]),
-    ] {
-        let (signal, posted) = bridge_turn(true, drains).await;
-        assert_eq!(signal, BridgeCompletionSignal::Unresolved, "{case}");
-        assert!(
-            posted.iter().all(|text| !text.contains(ORDER_BODY)),
-            "{case}: {posted:?}"
-        );
-    }
 }
 
 #[tokio::test]

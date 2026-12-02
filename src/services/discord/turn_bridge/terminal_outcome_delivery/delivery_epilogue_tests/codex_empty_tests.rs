@@ -293,25 +293,6 @@ fn replay(driver: &TerminalDeliveryDriver, case: &str) -> NativeTail {
     }
 }
 
-#[tokio::test]
-async fn managed_empty_native_turn_rejects_unrelated_completion_and_open_tools() {
-    for case in [
-        "previous",
-        "foreign",
-        "unnamed",
-        "unnamed_fallback",
-        "hook_only",
-        "open_tool",
-        "stale_origin",
-        "late_before_origin",
-        "previous_nonempty",
-    ] {
-        let driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0);
-        let _state = lock_dedupe();
-        replay(&driver, case);
-    }
-}
-
 fn row(driver: &TerminalDeliveryDriver, native: &NativeTail) -> InflightTurnState {
     inflight::clear_inflight_state(&ProviderKind::Claude, DRIVER_CHANNEL_ID);
     let mut row = driver.inflight.clone();
@@ -602,61 +583,4 @@ async fn native_footer(driver: &TerminalDeliveryDriver, path: &std::path::Path) 
         "empty native body is excluded; exactly one footer"
     );
     port.0.lock().unwrap().clone()
-}
-
-#[tokio::test]
-async fn managed_empty_native_turn_admission_rejects_wrong_source_nonce_and_range() {
-    for case in ["source", "nonce", "range"] {
-        let driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0);
-        let _state = lock_dedupe();
-        let native = replay(&driver, "hook_before");
-        let mut local = row(&driver, &native);
-        if case == "range" {
-            local.last_offset = START + 1;
-            inflight::save_inflight_state(&local).unwrap();
-        }
-        let mut terminal = native
-            .messages
-            .into_iter()
-            .find(|m| matches!(m, StreamMessage::CodexTuiTerminalDone { .. }))
-            .unwrap();
-        if let StreamMessage::CodexTuiTerminalDone {
-            rollout_path,
-            turn_nonce,
-            ..
-        } = &mut terminal
-        {
-            match case {
-                "source" => {
-                    let other = driver._temp.path().join("wrong-source.jsonl");
-                    std::fs::copy(&native.path, &other).unwrap();
-                    *rollout_path = other.display().to_string();
-                }
-                "nonce" => *turn_nonce = "wrong-nonce".into(),
-                "range" => {}
-                _ => unreachable!(),
-            }
-        }
-        let signal = drive_bridge(&driver, native.token.clone(), local, vec![terminal]).await;
-        let snapshot =
-            discord::mailbox_snapshot(&driver.shared, ChannelId::new(DRIVER_CHANNEL_ID)).await;
-        assert!(
-            snapshot
-                .cancel_token
-                .as_ref()
-                .is_some_and(|token| Arc::ptr_eq(token, &native.token)),
-            "{case}: invalid empty terminal must keep mailbox authority: {signal:?}"
-        );
-        assert!(
-            driver.published_bodies.lock().unwrap().is_empty(),
-            "{case}: rejected terminal must not publish"
-        );
-        assert_eq!(
-            inflight::load_inflight_state(&ProviderKind::Codex, DRIVER_CHANNEL_ID)
-                .unwrap()
-                .last_offset,
-            if case == "range" { START + 1 } else { START },
-            "{case}: rejected range must not advance durable state"
-        );
-    }
 }

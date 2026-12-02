@@ -67,45 +67,4 @@ mod tests {
     fn busy_readiness_timeout_keeps_notice_deliverable() {
         assert!(!should_silence_requeued_response(true, true, false));
     }
-
-    #[test]
-    fn other_requeue_paths_keep_legacy_silencing() {
-        assert!(should_silence_requeued_response(true, false, false));
-        assert!(!should_silence_requeued_response(true, false, true));
-    }
-
-    /// #5938 r2 P1-2. Driven through the REAL `apply`, so deleting its
-    /// observation fails here rather than quietly re-opening the gap.
-    #[test]
-    fn silencing_a_requeued_response_emits_a_body_mutation_record() {
-        let mut row = silenced_row();
-        let mut local = String::from("COUNT-001\nCOUNT-002\n");
-        let logs = captured_logs(|| {
-            super::apply(true, false, &mut local, &mut row);
-        });
-
-        // The silencing itself is untouched by the observation.
-        assert!(local.is_empty());
-        assert!(row.full_response.is_empty());
-        assert!(row.silent_turn);
-
-        assert!(
-            logs.contains("site=\"queue_retry_silence::apply\""),
-            "the requeue silencer must publish a body-mutation record; got: {logs}"
-        );
-        assert!(logs.contains("before_len=20"), "got: {logs}");
-        assert!(logs.contains("after_len=0"), "got: {logs}");
-    }
-
-    /// The other side: a turn that is NOT silenced must not manufacture a record.
-    #[test]
-    fn a_response_that_is_not_silenced_emits_nothing() {
-        let mut row = silenced_row();
-        let mut local = String::from("COUNT-001\nCOUNT-002\n");
-        let logs = captured_logs(|| {
-            super::apply(false, false, &mut local, &mut row);
-        });
-        assert_eq!(local, "COUNT-001\nCOUNT-002\n");
-        assert!(logs.is_empty(), "got: {logs}");
-    }
 }

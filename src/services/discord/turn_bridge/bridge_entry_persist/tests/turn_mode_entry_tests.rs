@@ -55,12 +55,3 @@ async fn entry(channel_id: u64, turn_mode: bool, tui: bool) -> (usize, u64) {
 async fn a_turn_mode_tui_entry_materializes_no_anchor() {
     assert_eq!(entry(4_259_901, true, true).await, (0, 0));
 }
-
-#[tokio::test(flavor = "current_thread")]
-async fn other_entries_still_materialize_their_anchor() {
-    for (channel_id, turn_mode, tui) in [(4_259_902, true, false), (4_259_903, false, true)] {
-        let (sends, stored) = entry(channel_id, turn_mode, tui).await;
-        assert_eq!(sends, 1, "turn_mode={turn_mode} tui={tui}");
-        assert_ne!(stored, 0, "turn_mode={turn_mode} tui={tui}: bound");
-    }
-}

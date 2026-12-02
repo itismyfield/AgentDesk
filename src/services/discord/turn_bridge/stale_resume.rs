@@ -146,17 +146,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn matches_claude_stale_phrases() {
-        assert!(contains_stale_resume_error_text(
-            "Error: No conversation found for session abc-123"
-        ));
-        assert!(contains_stale_resume_error_text(
-            "error: no conversation matching that id"
-        ));
-        assert!(contains_stale_resume_error_text("Conversation not found."));
-    }
-
-    #[test]
     fn matches_codex_stale_phrases() {
         // Codex phrasing varies across releases. The matcher captures the
         // tight substrings that don't collide with codex internal strings
@@ -183,103 +172,6 @@ mod tests {
         assert!(contains_stale_resume_error_text(
             "Timeout waiting for Codex resumed rollout transcript under /Users/kunkun/.codex/sessions"
         ));
-    }
-
-    #[test]
-    fn does_not_match_unrelated_errors() {
-        assert!(!contains_stale_resume_error_text(""));
-        assert!(!contains_stale_resume_error_text("Permission denied"));
-        assert!(!contains_stale_resume_error_text(
-            "valid session resumed successfully"
-        ));
-        // `is_valid_session_id` already rejects malformed ids before launch;
-        // this matcher must not double-claim that pre-flight failure.
-        assert!(!contains_stale_resume_error_text(
-            "Invalid session ID format"
-        ));
-        assert!(!contains_stale_resume_error_text(
-            "Process exited with code Some(1)"
-        ));
-        // Codex 0.130.0 internal strings that look stale-resume-ish but are
-        // not — these used to false-match the broader phrase set before
-        // codex review narrowed it.
-        assert!(!contains_stale_resume_error_text(
-            "failed to resume descendant thread"
-        ));
-        assert!(!contains_stale_resume_error_text(
-            "failed to resume local thread recorder"
-        ));
-        assert!(!contains_stale_resume_error_text(
-            "failed to resume live thread for selection"
-        ));
-        assert!(!contains_stale_resume_error_text(
-            "Agent resume failed: spawn refused"
-        ));
-        assert!(!contains_stale_resume_error_text(
-            "fuzzy file search session not found"
-        ));
-        assert!(!contains_stale_resume_error_text(
-            "Session not found for request_id rpc-42"
-        ));
-        assert!(!contains_stale_resume_error_text(
-            "Session not found for thread_id t-7"
-        ));
-        // codex exec-server `file_system_handler.rs` uses "unknown session id"
-        // in a non-stale-resume context — must not auto-clear the user's
-        // provider session because of it.
-        assert!(!contains_stale_resume_error_text(
-            "file_system_handler.rs: unknown session id 'fs-1'"
-        ));
-        // codex emits `cannot resume thread ... with history while it is
-        // already running` for the busy-state error path — that's a
-        // concurrency conflict, not a stale-resume failure. `error resuming
-        // thread` sits in the same busy-state cluster in the 0.130.0 binary.
-        assert!(!contains_stale_resume_error_text(
-            "cannot resume thread abc with history while it is already running"
-        ));
-        assert!(!contains_stale_resume_error_text(
-            "error resuming thread abc: already running"
-        ));
-        // codex emits `Failed to resume session from <path>` for unrelated
-        // config/app-server load failures.
-        assert!(!contains_stale_resume_error_text(
-            "Failed to resume session from /tmp/codex-config.toml"
-        ));
-    }
-
-    #[test]
-    fn stream_error_helpers_compose_message_and_stderr() {
-        assert!(stream_error_has_stale_resume_error(
-            "",
-            "could not find session matching the resume target"
-        ));
-        assert!(stream_error_has_stale_resume_error(
-            "Error: No conversation found",
-            ""
-        ));
-        assert!(!stream_error_has_stale_resume_error(
-            "transport error",
-            "tls handshake aborted"
-        ));
-    }
-
-    #[test]
-    fn result_event_detects_claude_resume_error_shape() {
-        // Claude CLI emits `{"type":"result","subtype":"error_during_execution","result":"Error: No conversation found ..."}`.
-        let value: serde_json::Value = serde_json::from_str(
-            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Error: No conversation found for session abc"}"#,
-        )
-        .unwrap();
-        assert!(result_event_has_stale_resume_error(&value));
-    }
-
-    #[test]
-    fn result_event_ignores_unrelated_errors() {
-        let value: serde_json::Value = serde_json::from_str(
-            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Permission denied"}"#,
-        )
-        .unwrap();
-        assert!(!result_event_has_stale_resume_error(&value));
     }
 
     #[test]

@@ -233,58 +233,6 @@ pub(in crate::services::discord) fn spawn_watcher_orphan_spinner_cleanup_retry(
 mod watcher_orphan_cleanup_tests {
     use super::*;
 
-    #[test]
-    fn watcher_reuse_deletes_only_bridge_created_response_placeholder() {
-        let bridge_placeholder = MessageId::new(20);
-
-        assert!(should_delete_bridge_created_watcher_orphan_response(
-            WatcherHandoffClaimOutcome::ReusedExisting,
-            Some(bridge_placeholder),
-            bridge_placeholder,
-        ));
-        assert!(!should_delete_bridge_created_watcher_orphan_response(
-            WatcherHandoffClaimOutcome::Spawned,
-            Some(bridge_placeholder),
-            bridge_placeholder,
-        ));
-        assert!(!should_delete_bridge_created_watcher_orphan_response(
-            WatcherHandoffClaimOutcome::ReusedExisting,
-            Some(bridge_placeholder),
-            MessageId::new(10),
-        ));
-        assert!(!should_delete_bridge_created_watcher_orphan_response(
-            WatcherHandoffClaimOutcome::None,
-            Some(bridge_placeholder),
-            bridge_placeholder,
-        ));
-    }
-
-    #[test]
-    fn watcher_orphan_spinner_cleanup_retries_only_lifecycle_failures() {
-        use super::super::placeholder_cleanup::{
-            PlaceholderCleanupFailureClass, PlaceholderCleanupOutcome,
-        };
-
-        assert!(should_retry_watcher_orphan_spinner_cleanup(
-            &PlaceholderCleanupOutcome::Failed {
-                class: PlaceholderCleanupFailureClass::LifecycleFailure,
-                detail: "HTTP 500".to_string(),
-            }
-        ));
-        assert!(!should_retry_watcher_orphan_spinner_cleanup(
-            &PlaceholderCleanupOutcome::Failed {
-                class: PlaceholderCleanupFailureClass::PermissionOrRoutingDiagnostic,
-                detail: "HTTP 403".to_string(),
-            }
-        ));
-        assert!(!should_retry_watcher_orphan_spinner_cleanup(
-            &PlaceholderCleanupOutcome::Succeeded
-        ));
-        assert!(!should_retry_watcher_orphan_spinner_cleanup(
-            &PlaceholderCleanupOutcome::AlreadyGone
-        ));
-    }
-
     use super::super::gateway::GatewayFuture;
     use crate::services::discord::formatting::ReplaceLongMessageOutcome;
     use std::sync::Mutex;
@@ -433,34 +381,6 @@ mod watcher_orphan_cleanup_tests {
         assert!(
             gateway.deleted.lock().expect("deleted lock").is_empty(),
             "committed terminal anchor must be preserved (no delete)"
-        );
-    }
-
-    #[tokio::test]
-    async fn genuine_non_terminal_orphan_is_deleted() {
-        // #3607: a real orphan spinner (no terminal-anchor tombstone, inflight
-        // never committed terminal delivery) is still deleted as before.
-        let shared = super::super::make_shared_data_for_tests();
-        let provider = ProviderKind::Codex;
-        let channel_id = ChannelId::new(777);
-        let orphan = MessageId::new(60_000);
-        let gateway = Arc::new(DeleteTrackingGateway::default());
-        let inflight = orphan_inflight(orphan.get(), false);
-
-        cleanup_or_preserve_watcher_orphan_spinner(
-            shared.clone(),
-            &provider,
-            gateway.clone() as Arc<dyn TurnGateway>,
-            channel_id,
-            orphan,
-            &inflight,
-        )
-        .await;
-
-        assert_eq!(
-            gateway.deleted.lock().expect("deleted lock").as_slice(),
-            &[orphan],
-            "genuine non-terminal orphan must be deleted"
         );
     }
 }

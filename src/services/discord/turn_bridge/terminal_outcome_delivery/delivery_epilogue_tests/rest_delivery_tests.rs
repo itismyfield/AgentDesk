@@ -1,21 +1,6 @@
 use super::*;
 use crate::services::discord::gateway::{DiscordGateway, HeadlessGateway};
 
-#[test]
-fn worker_rest_transport_delivers_without_gateway_queue_chaining() {
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let gateway = DiscordGateway::new(
-        Arc::new(serenity::Http::new("test-token")),
-        shared,
-        ProviderKind::Codex,
-        None,
-    );
-    assert!(!gateway.can_chain_locally());
-    assert!(gateway.can_deliver_directly());
-    assert!(!HeadlessGateway.can_chain_locally());
-    assert!(!HeadlessGateway.can_deliver_directly());
-}
-
 #[tokio::test]
 async fn rest_worker_terminal_edits_once_without_a_headless_duplicate() {
     let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);

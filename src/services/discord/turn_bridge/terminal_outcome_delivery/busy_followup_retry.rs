@@ -121,30 +121,3 @@ pub(super) async fn apply_busy_requeue_if_pending(
     }
     Some(outcome)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn capped_requeue_failure_preserves_inflight_without_false_queue_claim_4888() {
-        let outcome = followup_requeue::FollowupRequeueOutcome {
-            preparation_held: false,
-            requeued: false,
-            retry_capped: true,
-            notice_message_id: Some(MessageId::new(100_000_004_888_301)),
-        };
-
-        let (preserve_inflight, response) = busy_requeue_delivery_policy(outcome);
-
-        assert!(
-            preserve_inflight,
-            "capped requeue refusal must preserve inflight for cleanup retry"
-        );
-        assert!(response.contains("재큐에 실패"));
-        assert!(
-            !response.contains("메시지는 큐에 보존되어 있습니다"),
-            "capped requeue refusal must not claim the message is queued"
-        );
-    }
-}

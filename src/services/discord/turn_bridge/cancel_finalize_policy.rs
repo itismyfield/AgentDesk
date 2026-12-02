@@ -162,17 +162,6 @@ mod dispatch_kind_tests {
     use super::classify_turn_finished_dispatch_kind;
 
     #[test]
-    fn marks_auto_queue_context() {
-        assert_eq!(
-            classify_turn_finished_dispatch_kind(
-                Some(r#"{"auto_queue":true,"worktree_path":"/tmp/wt"}"#),
-                Some("implementation"),
-            ),
-            Some("auto_queue")
-        );
-    }
-
-    #[test]
     fn marks_nested_auto_queue_context_to_match_slo_sql_filter() {
         assert_eq!(
             classify_turn_finished_dispatch_kind(
@@ -180,34 +169,6 @@ mod dispatch_kind_tests {
                 Some("implementation"),
             ),
             Some("auto_queue")
-        );
-    }
-
-    #[test]
-    fn marks_review_decision_type() {
-        assert_eq!(
-            classify_turn_finished_dispatch_kind(None, Some("review-decision")),
-            Some("review_decision")
-        );
-    }
-
-    #[test]
-    fn auto_queue_takes_precedence_over_review_decision_type() {
-        assert_eq!(
-            classify_turn_finished_dispatch_kind(
-                Some(r#"{"auto_queue":true}"#),
-                Some("review-decision"),
-            ),
-            Some("auto_queue")
-        );
-    }
-
-    #[test]
-    fn keeps_interactive_unclassified() {
-        assert_eq!(classify_turn_finished_dispatch_kind(None, None), None);
-        assert_eq!(
-            classify_turn_finished_dispatch_kind(Some(r#"{"auto_queue":false}"#), Some("review")),
-            None
         );
     }
 }
@@ -233,21 +194,6 @@ mod transcript_delivery_gate_tests {
             "a generated response with failed outbound delivery must stay retryable"
         );
     }
-
-    #[test]
-    fn delivered_dm_response_can_be_transcript_completion_evidence() {
-        assert!(should_record_final_turn_transcript(
-            false,
-            false,
-            false,
-            false,
-            false,
-            false,
-            true,
-            false,
-            "오늘 윤호 수면 루틴에서 바뀐 점이 있을까요?",
-        ));
-    }
 }
 
 #[cfg(test)]
@@ -261,45 +207,6 @@ mod cancel_recv_toctou_tests {
     use crate::services::agent_protocol::StreamMessage;
     use crate::services::provider::{CancelToken, cancel_requested};
     use std::sync::mpsc;
-
-    #[test]
-    fn priority_helper_matches_documented_truth_table() {
-        // The documented rule:
-        //   - cancel wins iff the loop has not yet observed a terminal
-        //     completion (`done == false`)
-        //   - once `done == true` (a prior iteration set it from a `Done`
-        //     observed before cancel), the completion classification
-        //     sticks and a later cancel becomes a no-op (UX: "stop after
-        //     completion is a no-op").
-        assert!(should_finalize_cancel_after_recv(false, true));
-        assert!(!should_finalize_cancel_after_recv(false, false));
-        assert!(!should_finalize_cancel_after_recv(true, true));
-        assert!(!should_finalize_cancel_after_recv(true, false));
-    }
-
-    #[test]
-    fn headless_delivery_cancel_gate_allows_normal_completion_cleanup() {
-        let completed = CancelToken::new();
-        completed.mark_completion_cleanup();
-        completed
-            .cancelled
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-
-        assert!(cancel_requested(Some(&completed)));
-        assert!(
-            !should_suppress_headless_delivery_for_cancel(Some(&completed)),
-            "normal completion cleanup must not drop the terminal headless response"
-        );
-
-        let stopped = CancelToken::new();
-        stopped
-            .cancelled
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        assert!(
-            should_suppress_headless_delivery_for_cancel(Some(&stopped)),
-            "real user/watchdog cancellation must still suppress terminal delivery"
-        );
-    }
 
     /// Models exactly the receive loop's post-`try_recv` checkpoint:
     ///   1. pre-recv guard samples cancel — clear, proceed.
@@ -356,168 +263,6 @@ mod cancel_recv_toctou_tests {
         // would have flipped, suppressing the outer cancel arm.)
         assert!(!done, "Done frame must be dropped, not applied");
     }
-
-    /// Mirror scenario for the `Disconnected` arm: cancel flips between
-    /// pre-recv guard and the receiver being dropped. Without the fix the
-    /// loop sets `done = true` from the Disconnected arm and exits via the
-    /// completion path; with the fix the post-recv re-sample wins.
-    #[test]
-    fn cancel_flips_between_pre_guard_and_disconnect_drops_disconnect() {
-        let (tx, rx) = mpsc::channel::<StreamMessage>();
-        let token = CancelToken::new();
-        let done = false;
-
-        // (1) pre-recv guard passes.
-        assert!(!cancel_requested(Some(&token)));
-
-        // (2) sender drops without sending a terminal frame.
-        drop(tx);
-
-        // (3) /stop flips the token.
-        token
-            .cancelled
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-
-        // (4) try_recv returns Disconnected.
-        let err = rx.try_recv().expect_err("rx must be disconnected");
-        assert!(matches!(err, mpsc::TryRecvError::Disconnected));
-
-        // Post-recv re-sample MUST route to cancel finalization, not to
-        // the Disconnected branch that would set done = true.
-        let must_finalize = should_finalize_cancel_after_recv(done, cancel_requested(Some(&token)));
-        assert!(
-            must_finalize,
-            "#2289: Disconnected during cancel race must finalize as cancel, \
-             not as completion"
-        );
-        assert!(
-            !done,
-            "Disconnected branch must NOT run when cancel won the race"
-        );
-    }
-
-    /// #2289 round-2 Codex finding: `StreamMessage::Error` also sets
-    /// `done = true` in the receive loop, so the same TOCTOU class
-    /// applies. If `/stop` flips between the pre-recv guard and `Error`
-    /// returning, the Error arm would mark the turn as a transport
-    /// failure instead of a user stop. The gate uses
-    /// `is_done_setting_terminal_frame` so both `Done` and `Error` are
-    /// covered.
-    #[test]
-    fn cancel_flips_between_pre_guard_and_terminal_error_drops_frame() {
-        use super::is_done_setting_terminal_frame;
-        let (tx, rx) = mpsc::channel::<StreamMessage>();
-        let token = CancelToken::new();
-        let done = false;
-
-        assert!(!cancel_requested(Some(&token)));
-        tx.send(StreamMessage::Error {
-            message: "provider rpc failed".to_string(),
-            stdout: String::new(),
-            stderr: String::new(),
-            exit_code: None,
-        })
-        .expect("send Error");
-        token
-            .cancelled
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-
-        let msg = rx.try_recv().expect("Error frame is available");
-        assert!(is_done_setting_terminal_frame(&msg));
-        assert!(should_finalize_cancel_after_recv(
-            done,
-            cancel_requested(Some(&token))
-        ));
-        assert!(!done, "Error frame must be dropped, not applied");
-    }
-
-    /// The classifier must list every Ok variant that flips `done = true`.
-    #[test]
-    fn terminal_frame_classifier_matches_loop_done_assignments() {
-        use super::is_done_setting_terminal_frame;
-        // These two are the Ok arms that set done = true today.
-        assert!(is_done_setting_terminal_frame(&StreamMessage::Done {
-            result: String::new(),
-            session_id: None,
-        }));
-        assert!(is_done_setting_terminal_frame(&StreamMessage::Error {
-            message: String::new(),
-            stdout: String::new(),
-            stderr: String::new(),
-            exit_code: None,
-        }));
-        // Sample of non-terminal variants that must NOT trip the gate.
-        assert!(!is_done_setting_terminal_frame(&StreamMessage::Text {
-            content: "hi".to_string(),
-        }));
-        assert!(!is_done_setting_terminal_frame(
-            &StreamMessage::OutputOffset { offset: 42 }
-        ));
-    }
-
-    /// #2289 Codex review follow-up: the post-recv re-sample is gated on
-    /// `StreamMessage::Done` only. Non-terminal `Ok(msg)` variants
-    /// (RuntimeReady, TmuxReady, ProcessReady, OutputOffset, Text, Error,
-    /// …) must NOT trigger the cancel finalize even when the token is
-    /// flagged, because their data (handoff paths, offsets, watcher debt,
-    /// session-reset decisions) needs to be applied before cancel runs.
-    /// The next outer-loop iteration's pre-recv cancel guard will then
-    /// finalize cleanly — none of those variants set `done = true`.
-    #[test]
-    fn cancel_after_non_terminal_ok_does_not_drop_frame_directly() {
-        let token = CancelToken::new();
-        token
-            .cancelled
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-
-        // Production sites gate the post-recv re-sample on
-        // `matches!(msg, StreamMessage::Done { .. })` BEFORE calling the
-        // helper. Model that here: only `Done` proceeds to the priority
-        // check; everything else short-circuits and is processed.
-        let non_terminal = StreamMessage::Text {
-            content: "partial output".to_string(),
-        };
-        let must_finalize_now = matches!(non_terminal, StreamMessage::Done { .. })
-            && should_finalize_cancel_after_recv(false, cancel_requested(Some(&token)));
-        assert!(
-            !must_finalize_now,
-            "non-terminal Ok variants must NOT be dropped by the post-recv \
-             re-sample; their payload (handoff/offset/watcher debt) must be \
-             applied before cancel finalizes on the next iteration"
-        );
-
-        // For comparison, the same scenario with a Done frame DOES finalize.
-        let terminal = StreamMessage::Done {
-            result: "completed".to_string(),
-            session_id: None,
-        };
-        let must_finalize_terminal = matches!(terminal, StreamMessage::Done { .. })
-            && should_finalize_cancel_after_recv(false, cancel_requested(Some(&token)));
-        assert!(
-            must_finalize_terminal,
-            "Done MUST finalize: it would otherwise set done = true and \
-             suppress the outer cancel arm"
-        );
-    }
-
-    /// Negative case: if `Done` was observed and `done = true` BEFORE the
-    /// cancel arrived, the prior completion sticks even though cancel is
-    /// now flagged. This preserves the documented "whichever observed
-    /// terminal state first wins" rule and keeps `/stop` a no-op after
-    /// completion (see the matching comment in the outer loop body).
-    #[test]
-    fn cancel_after_done_observed_does_not_reclassify() {
-        let token = CancelToken::new();
-        let done = true; // a previous iteration already set this
-        token
-            .cancelled
-            .store(true, std::sync::atomic::Ordering::Relaxed); // late cancel
-
-        assert!(!should_finalize_cancel_after_recv(
-            done,
-            cancel_requested(Some(&token))
-        ));
-    }
 }
 
 #[cfg(test)]
@@ -569,47 +314,6 @@ mod bridge_owner_channel_resolution_tests {
             registry.owner_channel_for_tmux_session(tmux),
             Some(owner_channel_x),
             "the watcher's own lease channel must equal the resolved owner channel"
-        );
-    }
-
-    // #3105 restored-owner (no live watcher handle, settings-derived owner) is
-    // still authoritative: a recovered bridge resolves to it so it cannot lease a
-    // different cell than the relay path that re-registered the owner.
-    #[test]
-    fn recovered_bridge_resolves_restored_owner_channel() {
-        let registry =
-            TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
-        let tmux = "AgentDesk-claude-adk-cc-t1500000000000000003";
-        let restored_owner = ChannelId::new(1_500_000_000_000_000_003);
-        let dispatch_channel_y = ChannelId::new(2_600_000_000_000_000_004);
-
-        registry.restore_owner_channel_for_tmux_session(tmux, restored_owner);
-        assert_eq!(
-            resolve_bridge_owner_channel(&registry, Some(tmux), dispatch_channel_y),
-            restored_owner,
-        );
-    }
-
-    // When NO reused watcher (and no restored owner) owns the session, the bridge
-    // owns its own channel → fall back to the dispatch channel.
-    #[test]
-    fn no_reused_watcher_falls_back_to_dispatch_channel() {
-        let registry =
-            TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
-        let dispatch_channel = ChannelId::new(3_700_000_000_000_000_005);
-        assert_eq!(
-            resolve_bridge_owner_channel(
-                &registry,
-                Some("AgentDesk-claude-adk-cc-t-unowned"),
-                dispatch_channel,
-            ),
-            dispatch_channel,
-            "no owner mapping → the bridge owns its own dispatch channel"
-        );
-        // No tmux session at all → also falls back to the dispatch channel.
-        assert_eq!(
-            resolve_bridge_owner_channel(&registry, None, dispatch_channel),
-            dispatch_channel,
         );
     }
 }

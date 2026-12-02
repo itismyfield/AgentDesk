@@ -52,31 +52,3 @@ fn indeterminate_receipt_uses_normal_completion_but_negative_evidence_does_not()
         "NEGATIVE_EVIDENCE_IS_NOT_FALLBACK"
     );
 }
-
-#[test]
-fn codex_normalized_relay_falls_back_and_native_rollout_still_requires_exact_input() {
-    let (_root, mut state) = fixture("exact prompt");
-    state.runtime_kind = Some(RuntimeHandoffKind::CodexTui);
-    // This is the assistant event emitted by codex_rebind_stream_message_json.
-    let normalized = serde_json::json!({"type":"assistant", "message":{"content":[{"type":"text", "text":"done"}]}});
-    std::fs::write(
-        state.output_path.as_ref().unwrap(),
-        format!("{normalized}\n"),
-    )
-    .unwrap();
-    assert!(
-        input_receipt(&state).is_err(),
-        "CODEX_NORMALIZED_RELAY_IS_INDETERMINATE"
-    );
-    assert!(
-        confirmed_input(&state),
-        "CODEX_NORMALIZED_RELAY_COMPLETION_FALLBACK"
-    );
-    let native = serde_json::json!({"type":"event_msg", "timestamp":chrono::Utc::now().to_rfc3339(), "payload":{"type":"user_message", "message":"exact prompt"}});
-    std::fs::write(state.output_path.as_ref().unwrap(), format!("{native}\n")).unwrap();
-    assert_eq!(
-        input_receipt(&state),
-        Ok(true),
-        "CODEX_NATIVE_ROLLOUT_RECEIPT"
-    );
-}

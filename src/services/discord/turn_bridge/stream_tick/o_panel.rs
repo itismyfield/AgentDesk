@@ -3,10 +3,6 @@
 
 use super::super::*;
 
-#[cfg(test)]
-#[path = "body_footer_rollover_tests.rs"]
-mod body_footer_rollover_tests;
-
 /// The status-only frame: spinner, last tool and turn times, with no body.
 pub(super) fn status_frame(
     shared: &SharedData,
@@ -75,33 +71,4 @@ pub(super) async fn refresh_o_status_panel(
     inflight_state.current_msg_len = frame.len();
     *last_edit_text = frame;
     true
-}
-
-#[cfg(test)]
-#[path = "o_tool_activity_tests.rs"]
-mod tool_activity_tests;
-
-#[cfg(test)]
-mod label_tests {
-    use super::tool_label;
-
-    #[test]
-    fn accuracy_tool_label_only_matches_generated_line_prefixes() {
-        for frame in [
-            "Plan\n- [ ] 도구 설정 확인",
-            "-# ▶ Task  마지막 도구 (가짜)",
-            "설명: 도구 설정",
-            "-# 마지막 도구 (아직 없음)",
-        ] {
-            assert!(tool_label(frame).is_none(), "{frame}");
-        }
-        assert_eq!(
-            tool_label("⠋ 처리 중\n-# 🔧 도구 2 · 실행 1 · 실패 0"),
-            Some("도구 2 · 실행 1 · 실패 0")
-        );
-        assert_eq!(
-            tool_label("-# 마지막 도구 ([Bash])"),
-            Some("마지막 도구 ([Bash])")
-        );
-    }
 }

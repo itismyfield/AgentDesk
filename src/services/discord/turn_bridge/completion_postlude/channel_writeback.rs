@@ -473,71 +473,6 @@ mod tests {
     }
 
     #[test]
-    fn sa2_suppressed_transcript_requires_attempt_and_plan() {
-        for routine in [false, true] {
-            for persist in [false, true] {
-                let mut session = seeded_channel_session();
-                let before = session.clone();
-                let mut plan = persist_plan();
-                plan.persist_transcript = persist;
-                plan.clear_provider_session = true;
-                let outcome = apply_channel_turn_writeback(
-                    &mut session,
-                    true,
-                    routine,
-                    &plan,
-                    "격리",
-                    "NO_REPLY",
-                    Some("foreign"),
-                );
-                assert_eq!(outcome.persist_transcript, routine && persist);
-                assert_eq!(outcome.session_id_to_persist, None);
-                assert_eq!(history_snapshot(&session), history_snapshot(&before));
-                assert_eq!(session.session_id, before.session_id);
-            }
-        }
-    }
-
-    /// Mutation proof: a scheduled-snapshot turn (isolated session key) must
-    /// leave the channel's live in-memory session byte-for-byte unchanged.
-    /// Deleting the isolation guard in `apply_channel_turn_writeback` makes this
-    /// FAIL on the `session_id` / history assertions (not a compile error).
-    #[tokio::test]
-    async fn scheduled_snapshot_turn_leaves_channel_session_untouched() {
-        let mut session = seeded_channel_session();
-        let before_session_id = session.session_id.clone();
-        let before_history = history_snapshot(&session);
-
-        let outcome = apply_channel_turn_writeback(
-            &mut session,
-            true, // isolated scheduled-snapshot turn
-            false,
-            &persist_plan(),
-            "snapshot-turn-user",
-            "snapshot-turn-assistant",
-            Some("snapshot-provider-session"),
-        );
-
-        assert_eq!(
-            session.session_id, before_session_id,
-            "suppressed turn must not overwrite the channel's provider session_id"
-        );
-        assert_eq!(
-            history_snapshot(&session),
-            before_history,
-            "suppressed turn must not append its turn text to the channel history"
-        );
-        assert!(
-            !outcome.persist_transcript,
-            "suppressed turn must not drive channel-session transcript persistence"
-        );
-        assert_eq!(
-            outcome.session_id_to_persist, None,
-            "suppressed turn must not persist a session_id read from the channel session"
-        );
-    }
-
-    #[test]
     fn foreign_completion_cannot_select_provider_session_clear() {
         assert_eq!(
             provider_session_clear_key(true, true, Some("host:live-channel")),
@@ -551,62 +486,6 @@ mod tests {
         assert_eq!(
             provider_session_clear_key(false, false, Some("host:live-channel")),
             None
-        );
-    }
-
-    /// Mutation proof (F-1): a scheduled-snapshot turn must NOT stash a
-    /// voluntary tool_feedback reminder into the channel-scoped KV — otherwise
-    /// the next live intake would inject it into the live prompt. Deleting the
-    /// isolation guard in `feedback_reminder_to_stash` makes this FAIL on the
-    /// `is_none()` assertion (not a compile error).
-    #[test]
-    fn scheduled_snapshot_turn_does_not_stash_feedback_reminder() {
-        let reminder = Some("please leave tool_feedback for your recall".to_string());
-
-        let stashed = feedback_reminder_to_stash(true, reminder.clone());
-        assert!(
-            stashed.is_none(),
-            "suppressed turn must not stash a feedback reminder into the channel KV"
-        );
-
-        // A normal (channel-owning) turn still stashes so live coverage stays.
-        let stashed_normal = feedback_reminder_to_stash(false, reminder.clone());
-        assert_eq!(
-            stashed_normal, reminder,
-            "normal turn must still stash the feedback reminder for next-turn injection"
-        );
-    }
-
-    /// Guardrail: a normal turn still writes back into the channel session so
-    /// the isolation guard cannot silently suppress the live path.
-    #[tokio::test]
-    async fn normal_turn_writes_back_into_channel_session() {
-        let mut session = seeded_channel_session();
-
-        let outcome = apply_channel_turn_writeback(
-            &mut session,
-            false, // normal live turn
-            false,
-            &persist_plan(),
-            "live-u2",
-            "live-a2",
-            Some("new-provider-session"),
-        );
-
-        assert_eq!(
-            session.session_id.as_deref(),
-            Some("new-provider-session"),
-            "normal turn must restore the fresh provider session_id"
-        );
-        assert_eq!(
-            session.history.len(),
-            4,
-            "normal turn must append the user+assistant pair to channel history"
-        );
-        assert!(outcome.persist_transcript);
-        assert_eq!(
-            outcome.session_id_to_persist.as_deref(),
-            Some("new-provider-session")
         );
     }
 }

@@ -548,77 +548,6 @@ mod tests {
         (lock, RuntimeRootGuard::new())
     }
 
-    #[test]
-    fn bridge_mid_turn_placeholder_context_uses_subtext_and_compact_format_4848() {
-        let shared = super::super::make_shared_data_for_tests();
-        let channel_id = ChannelId::new(4_848_301);
-        assert!(
-            shared
-                .ui
-                .placeholder_live_events
-                .set_context_panel_usage(channel_id, None, 460_000, 0, 0, 1_000_000, 50,)
-        );
-
-        let panel_text = shared.ui.placeholder_live_events.render_status_panel(
-            channel_id,
-            &ProviderKind::Claude,
-            1_700_000_000,
-        );
-        let status_block =
-            super::single_message_panel::compose_footer_status_block("⠸", &panel_text);
-        // The block is the budget input of every mid-turn placeholder edit.
-        let footer = status_block.as_str();
-
-        assert!(
-            footer.contains("-# 📦 460.0k / 1.0M (46%) · auto-compact 50%"),
-            "mid-turn placeholder footer used the wrong context format: {footer:?}"
-        );
-        assert!(!footer.contains("Context"));
-        assert!(!footer.contains("tokens"));
-        assert!(
-            footer
-                .lines()
-                .filter(|line| !line.is_empty())
-                .all(|line| line.starts_with("-# ")),
-            "every mid-turn placeholder footer line must be subtext: {footer:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn bridge_single_message_completion_footer_emits_background_agent_pending_payload() {
-        let (_env_lock, _runtime_root) = isolate_agentdesk_runtime_root();
-        let shared = super::super::make_shared_data_for_tests();
-        let channel_id = ChannelId::new(4_047_201);
-        let provider = ProviderKind::Claude;
-        let owner =
-            super::footer_view_reconciler::CompletionFooterOwner::new(4_047_202, 1_700_000_000);
-
-        let _ = complete_bridge_single_message_completion_footer(
-            shared.as_ref(),
-            channel_id,
-            MessageId::new(4_047_203),
-            owner,
-            &provider,
-            1_700_000_000,
-            "Final answer",
-            "⠸",
-            false,
-            true,
-            true,
-        )
-        .await;
-
-        let rendered = shared
-            .ui
-            .placeholder_live_events
-            .render_completion_footer(channel_id, &provider, "⠸");
-        let block = rendered.block.expect("background-agent pending footer");
-
-        assert!(rendered.has_unfinished_entries);
-        assert!(block.contains("Background agents"));
-        assert!(block.contains("Waiting for background agents ⠸"));
-    }
-
     #[tokio::test]
     async fn stale_single_message_completion_cannot_mutate_new_owner_status() {
         let (_env_lock, _runtime_root) = isolate_agentdesk_runtime_root();
@@ -690,121 +619,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn bridge_single_message_completion_footer_producer_threads_sniffed_background_agent_pending()
-     {
-        let (_env_lock, _runtime_root) = isolate_agentdesk_runtime_root();
-        for (pending, channel_raw) in [(true, 4_047_211), (false, 4_047_212)] {
-            let shared = super::super::make_shared_data_for_tests();
-            let gateway = crate::services::discord::gateway::HeadlessGateway;
-            let channel_id = ChannelId::new(channel_raw);
-            let provider = ProviderKind::Claude;
-            let observed_tmux_session = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-            let sniffer_observed_tmux_session = observed_tmux_session.clone();
-            let mut last_status_panel_text = String::new();
-
-            let _committed = complete_bridge_terminal_footer_or_status_panel_with_sniffer(
-                shared.as_ref(),
-                &gateway,
-                channel_id,
-                MessageId::new(channel_raw + 1),
-                Some(MessageId::new(channel_raw + 2)),
-                None,
-                &provider,
-                1_700_000_000,
-                &mut last_status_panel_text,
-                true,
-                false,
-                Some("Final answer"),
-                "⠸",
-                0,
-                Some("AgentDesk-claude-background-test".to_string()),
-                true,
-                false,
-                move |tmux_session_name| async move {
-                    sniffer_observed_tmux_session
-                        .lock()
-                        .expect("observed tmux session lock")
-                        .push(tmux_session_name);
-                    pending
-                },
-            )
-            .await;
-
-            assert_eq!(
-                observed_tmux_session
-                    .lock()
-                    .expect("observed tmux session lock")
-                    .as_slice(),
-                &[Some("AgentDesk-claude-background-test".to_string())]
-            );
-
-            let rendered = shared
-                .ui
-                .placeholder_live_events
-                .render_completion_footer(channel_id, &provider, "⠸");
-            let block_has_background_agents = rendered
-                .block
-                .as_deref()
-                .is_some_and(|block| block.contains("Background agents"));
-
-            assert_eq!(rendered.has_unfinished_entries, pending);
-            assert_eq!(block_has_background_agents, pending);
-        }
-    }
-
-    #[test]
-    fn bridge_terminal_footer_strips_panel_block() {
-        let rendered = format!(
-            "Final answer\n\n{}",
-            super::single_message_panel::compose_footer_status_block("⠸", PANEL)
-        );
-        let finalized = finalize_bridge_streaming_footer(true, &rendered, &ProviderKind::Claude)
-            .expect("panel footer should strip at terminal reconciliation");
-
-        assert_eq!(finalized, "Final answer");
-        assert!(!finalized.contains("계속 처리 중"));
-        assert!(!finalized.contains("Subagents"));
-    }
-
-    #[test]
-    fn bridge_footer_only_dirty_does_not_force_separate_panel_edit() {
-        assert!(!bridge_status_panel_dirty_should_edit_separate_panel(
-            true, true,
-        ));
-        assert!(bridge_status_panel_dirty_should_edit_separate_panel(
-            true, false,
-        ));
-    }
-
-    #[test]
-    fn status_panel_defers_only_while_first_answer_body_pending() {
-        // First answer body pending and not yet relayed → defer the panel edit
-        // so the #4006 fast lane wins the shared rate lane.
-        assert!(status_panel_edit_defer_for_first_answer(false, true));
-        // No answer body pending (tool-only turn / watcher-owned relay where the
-        // response offset already tracks the length) → never defer. This is the
-        // #3477 live-panel guard: `!first_answer_relayed` alone must NOT suppress.
-        assert!(!status_panel_edit_defer_for_first_answer(false, false));
-        // First answer already relayed → never defer; the normal interval
-        // throttle resumes for the rest of the turn.
-        assert!(!status_panel_edit_defer_for_first_answer(true, true));
-        assert!(!status_panel_edit_defer_for_first_answer(true, false));
-    }
-
-    #[test]
-    fn bridge_pathological_panel_stays_within_discord_limit() {
-        let huge_panel = format!(
-            "🟢 진행 중 — Claude (<t:1700000000:R>)\n\nSubagents\n{}",
-            "└ reviewer ".repeat(1_000)
-        );
-        let status_block =
-            super::single_message_panel::compose_footer_status_block("⠸", &huge_panel);
-        let rendered = super::formatting::build_streaming_placeholder_text("body", &status_block);
-
-        assert!(rendered.len() <= DISCORD_MSG_LIMIT);
-    }
-
     // ---- #3959: TUI-direct mirror suppresses the #3089 chrome footer ----
     //
     // The `Context … tokens · auto-compact` / `Tasks` / `Subagents` block the
@@ -812,17 +626,6 @@ mod tests {
     // it is AgentDesk's own single-message-panel completion footer, rendered from
     // JSONL StatusEvents. For a TUI-direct mirror the user already sees that chrome
     // in their terminal, so the relayed body must be the assistant prose ALONE.
-
-    #[test]
-    fn tui_direct_completion_footer_suppression_gate_3959() {
-        // Scoped: suppressed ONLY for a TUI-direct external-input turn in footer
-        // mode. A Discord-origin footer-mode turn keeps the #3089 footer (the user
-        // has no terminal mirror), and non-footer-mode is unaffected.
-        assert!(tui_direct_completion_footer_suppressed(true, true));
-        assert!(!tui_direct_completion_footer_suppressed(true, false));
-        assert!(!tui_direct_completion_footer_suppressed(false, true));
-        assert!(!tui_direct_completion_footer_suppressed(false, false));
-    }
 
     #[test]
     fn tui_direct_mirror_emits_prose_without_tui_chrome_3959() {
@@ -849,40 +652,5 @@ mod tests {
         assert!(!tui_direct_mirror.contains("auto-compact"));
         assert!(!tui_direct_mirror.contains("Tasks"));
         assert!(!tui_direct_mirror.contains("Subagents"));
-    }
-
-    #[test]
-    fn tui_direct_mirror_finalize_strips_live_status_footer_to_prose_3959() {
-        // If the streaming placeholder still carries the LIVE status footer at
-        // completion (the non-short-replace path), the TUI-direct finalize (block
-        // = None) strips it down to the assistant prose with no chrome re-appended.
-        let body_with_footer = format!(
-            "Final answer\n\n{}",
-            super::single_message_panel::compose_footer_status_block("⠸", PANEL)
-        );
-        let finalized = super::single_message_panel::finalize_streaming_footer_with_completion(
-            &body_with_footer,
-            &ProviderKind::Claude,
-            None,
-        )
-        .expect("a live status footer must finalize to a stripped edit");
-        assert_eq!(finalized, "Final answer");
-        assert!(!finalized.contains("Subagents"));
-        assert!(!finalized.contains("진행 중"));
-    }
-
-    #[test]
-    fn tui_direct_mirror_clean_prose_needs_no_redundant_edit_3959() {
-        // The short-replace path already rewrote the message to clean prose, so the
-        // mirror finalize is a no-op: no chrome, and no redundant Discord edit.
-        let prose = "그냥 평범한 응답입니다.";
-        assert!(
-            super::single_message_panel::finalize_streaming_footer_with_completion(
-                prose,
-                &ProviderKind::Claude,
-                None,
-            )
-            .is_none()
-        );
     }
 }

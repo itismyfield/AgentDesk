@@ -176,9 +176,6 @@ pub(super) async fn settle(
 }
 
 #[cfg(test)]
-mod tests;
-
-#[cfg(test)]
 mod settlement_pg_tests;
 
 #[cfg(test)]

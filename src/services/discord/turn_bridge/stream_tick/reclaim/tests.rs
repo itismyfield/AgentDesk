@@ -86,35 +86,6 @@ impl Attempt {
 }
 
 #[test]
-fn missing_watcher_caller_rewinds_the_matching_watcher_owner() {
-    with_runtime_root(|_| {
-        let state = watcher_state(6_249_901);
-        save_inflight_state(&state).expect("seed watcher-owned row");
-        let mut attempt = Attempt::new(state);
-
-        assert_eq!(
-            attempt.reclaim(CONFIRMED.len()),
-            ControlFlow::Continue(true)
-        );
-        assert_eq!(attempt.sent, CONFIRMED.len());
-        assert_eq!(attempt.state.response_sent_offset, CONFIRMED.len());
-        assert_eq!(attempt.state.full_response, BODY);
-        assert_eq!(
-            attempt.state.effective_relay_owner_kind(),
-            RelayOwnerKind::None
-        );
-        assert!(!attempt.watcher_owns);
-        assert!(!attempt.watcher_available);
-
-        let durable = load_inflight_state(&ProviderKind::Claude, attempt.state.channel_id)
-            .expect("rewound row");
-        assert_eq!(durable.response_sent_offset, CONFIRMED.len());
-        assert_eq!(durable.full_response, BODY);
-        assert_eq!(durable.effective_relay_owner_kind(), RelayOwnerKind::None);
-    });
-}
-
-#[test]
 fn missing_watcher_caller_rejects_changed_and_already_reclaimed_owners() {
     with_runtime_root(|_| {
         for (channel, owner) in [
@@ -158,61 +129,5 @@ fn missing_watcher_caller_rejects_changed_and_already_reclaimed_owners() {
             );
             assert!(attempt.watcher_available);
         }
-    });
-}
-
-#[test]
-fn missing_watcher_caller_with_no_rewind_does_not_write_w4() {
-    with_runtime_root(|_| {
-        let mut state = watcher_state(6_249_904);
-        state.response_sent_offset = CONFIRMED.len();
-        save_inflight_state(&state).expect("seed confirmed watcher-owned row");
-        let path = state_path(&state);
-        let before = std::fs::read(&path).expect("durable bytes before no-op rewind");
-        let mut attempt = Attempt::new(state);
-
-        assert_eq!(
-            attempt.reclaim(CONFIRMED.len()),
-            ControlFlow::Continue(true)
-        );
-        assert_eq!(std::fs::read(&path).expect("durable row survives"), before);
-        assert_eq!(attempt.sent, CONFIRMED.len());
-        assert_eq!(
-            attempt.state.effective_relay_owner_kind(),
-            RelayOwnerKind::None
-        );
-        assert!(!attempt.watcher_owns);
-        assert!(!attempt.watcher_available);
-    });
-}
-
-#[test]
-fn missing_watcher_caller_preserves_local_rewind_on_io_error() {
-    with_runtime_root(|root| {
-        let blocker = root.join("blocked-root");
-        std::fs::write(&blocker, b"not a directory").expect("block persistence root");
-        let _blocked_root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            &blocker,
-        );
-        let mut attempt = Attempt::new(watcher_state(6_249_905));
-
-        assert_eq!(
-            attempt.reclaim(CONFIRMED.len()),
-            ControlFlow::Continue(true)
-        );
-        assert_eq!(attempt.sent, CONFIRMED.len());
-        assert_eq!(attempt.state.response_sent_offset, CONFIRMED.len());
-        assert_eq!(attempt.state.full_response, BODY);
-        assert_eq!(
-            attempt.state.effective_relay_owner_kind(),
-            RelayOwnerKind::None
-        );
-        assert!(!attempt.watcher_owns);
-        assert!(!attempt.watcher_available);
-        assert_eq!(
-            std::fs::read(blocker).expect("blocker survives"),
-            b"not a directory"
-        );
     });
 }

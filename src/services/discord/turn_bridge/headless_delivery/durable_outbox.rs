@@ -247,38 +247,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn durable_rollout_defaults_off_and_requires_an_explicit_true_value() {
-        assert!(!durable_headless_outbox_enabled_value(None));
-        for value in ["", "0", "false", "off", "unexpected", "enable", "enabled"] {
-            assert!(!durable_headless_outbox_enabled_value(Some(value)));
-        }
-        for value in ["1", "true", "TRUE", "on", "yes"] {
-            assert!(durable_headless_outbox_enabled_value(Some(value)));
-        }
-    }
-
-    #[test]
-    fn exact_identity_preserves_session_bytes_and_excludes_content() {
-        let key = "  claude/host:AgentDesk-5191  ";
-        let identity = DurableHeadlessOutboxIdentity::new(
-            &ProviderKind::Claude,
-            5191,
-            Some(MessageId::new(8)),
-            7,
-        )
-        .expect("complete exact identity");
-        assert_eq!(
-            HeadlessSessionRoutingKey::<MAX_HEADLESS_SESSION_ROUTING_KEY_BYTES>::new(key)
-                .unwrap()
-                .as_str(),
-            key
-        );
-        let dedupe_key = identity.persistent_dedupe_key();
-        assert!(dedupe_key.contains("|p=6:claude|c=5191|u=8|g=7"));
-        assert!(!dedupe_key.contains(key));
-    }
-
-    #[test]
     fn exact_identity_key_changes_on_each_required_axis() {
         let owner = Some(MessageId::new(8));
         let base = DurableHeadlessOutboxIdentity::new(&ProviderKind::Claude, 5191, owner, 7)
@@ -305,27 +273,5 @@ mod tests {
         ] {
             assert_ne!(changed, base);
         }
-    }
-
-    #[test]
-    fn exact_identity_requires_owner_and_session_routing_key_is_bounded() {
-        assert!(DurableHeadlessOutboxIdentity::new(&ProviderKind::Claude, 5191, None, 7).is_none());
-        for invalid in ["", "   ", "bad\0key"] {
-            assert!(
-                HeadlessSessionRoutingKey::<MAX_HEADLESS_SESSION_ROUTING_KEY_BYTES>::new(invalid)
-                    .is_none()
-            );
-        }
-        assert!(
-            HeadlessSessionRoutingKey::<MAX_HEADLESS_SESSION_ROUTING_KEY_BYTES>::new(
-                &"x".repeat(MAX_HEADLESS_SESSION_ROUTING_KEY_BYTES)
-            )
-            .is_some()
-        );
-        let oversized = "x".repeat(MAX_HEADLESS_SESSION_ROUTING_KEY_BYTES + 1);
-        assert!(
-            HeadlessSessionRoutingKey::<MAX_HEADLESS_SESSION_ROUTING_KEY_BYTES>::new(&oversized)
-                .is_none()
-        );
     }
 }

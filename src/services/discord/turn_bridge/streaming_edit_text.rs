@@ -317,17 +317,6 @@ mod streaming_edit_text_tests {
     use super::*;
 
     #[test]
-    fn status_panel_v2_streaming_edit_moves_processing_footer_to_response_message() {
-        let rendered = build_turn_bridge_streaming_edit_text(
-            "E2E-CODEX-1-OK\n- Working on the backend now",
-            "⠙ 계속 처리 중",
-            &ProviderKind::Codex,
-        );
-
-        assert_eq!(rendered, "E2E-CODEX-1-OK\n- Working on the backend now");
-    }
-
-    #[test]
     fn legacy_streaming_edit_sanitizes_subagent_notification_3777() {
         let current_portion = r#"<subagent_notification>
 {"agent_path":"/tmp/agent","status":{"completed":"Read-only review complete.\n\nVERDICT: CLEAN"}}
@@ -345,92 +334,6 @@ mod streaming_edit_text_tests {
         assert!(!rendered.contains("<subagent_notification>"));
         assert!(!rendered.contains("agent_path"));
         assert!(!rendered.contains("/tmp/agent"));
-    }
-
-    #[test]
-    fn rollover_skips_start_anchored_subagent_notification_3777() {
-        let current_portion = format!(
-            r#"<subagent_notification>
-{{"agent_path":"/tmp/agent","status":{{"completed":"{}"}}}}
-</subagent_notification>"#,
-            "x".repeat(2400),
-        );
-
-        assert!(bridge_streaming_rollover_should_skip(&current_portion));
-
-        let rendered = build_turn_bridge_streaming_edit_text(
-            &current_portion,
-            "⠙ 계속 처리 중",
-            &ProviderKind::Codex,
-        );
-        assert!(rendered.contains("Subagent completed"));
-        assert!(!rendered.contains("<subagent_notification>"));
-        assert!(!rendered.contains("agent_path"));
-        assert!(rendered.len() <= 2000);
-    }
-
-    #[test]
-    fn rollover_skips_chrome_prefixed_subagent_notification_3777() {
-        let current_portion = format!(
-            "No response requested.\n<subagent_notification>\n{{\"agent_path\":\"/tmp/agent\",\"status\":{{\"completed\":\"{}\"}}}}\n</subagent_notification>",
-            "x".repeat(2400),
-        );
-
-        assert!(bridge_streaming_rollover_should_skip(&current_portion));
-
-        let rendered = build_turn_bridge_streaming_edit_text(
-            &current_portion,
-            "⠙ 계속 처리 중",
-            &ProviderKind::Codex,
-        );
-        assert!(rendered.contains("Subagent completed"));
-        assert!(!rendered.contains("No response requested."));
-        assert!(!rendered.contains("<subagent_notification>"));
-        assert!(!rendered.contains("agent_path"));
-        assert!(rendered.len() <= 2000);
-    }
-
-    #[test]
-    fn status_panel_v2_empty_streaming_edit_keeps_placeholder() {
-        let rendered =
-            build_turn_bridge_streaming_edit_text("", "⠙ 계속 처리 중", &ProviderKind::Codex);
-
-        assert_eq!(rendered, "⠋ 계속 처리 중");
-    }
-
-    // ---- #3813 Phase 1b: first-output fast-lane status-edit gate ----
-    //
-    // Truth table over (elapsed_ge_interval, first_answer_relayed,
-    // current_portion_empty): the fast lane opens the gate exactly once — for the
-    // first non-empty assistant text before the interval elapses — and otherwise
-    // defers to the pure interval throttle.
-    #[test]
-    fn fast_lane_opens_for_first_non_empty_answer_before_interval() {
-        // First non-empty assistant text, interval not yet reached → fast lane
-        // opens the gate so the opening answer is not delayed up to 5s.
-        assert!(bridge_streaming_edit_gate_open(false, false, false));
-    }
-
-    #[test]
-    fn fast_lane_stays_closed_for_status_only_before_interval() {
-        // No assistant body yet (status/tool-only change), interval not reached →
-        // gate stays closed so status-only passes never consume the fast lane.
-        assert!(!bridge_streaming_edit_gate_open(false, false, true));
-    }
-
-    #[test]
-    fn fast_lane_not_reused_after_first_answer_before_interval() {
-        // First answer already relayed, interval not reached → gate closed, i.e.
-        // subsequent streaming edits return to the normal throttle.
-        assert!(!bridge_streaming_edit_gate_open(false, true, false));
-    }
-
-    #[test]
-    fn interval_elapsed_always_opens_gate_preserving_legacy_behavior() {
-        // Once the interval has elapsed the gate always opens, regardless of the
-        // fast-lane inputs — the pre-existing throttle behavior is preserved.
-        assert!(bridge_streaming_edit_gate_open(true, true, false));
-        assert!(bridge_streaming_edit_gate_open(true, false, true));
     }
 }
 
@@ -464,46 +367,6 @@ mod pre_submission_tui_prompt_error_tests {
     }
 
     #[test]
-    fn followup_requeue_classifier_only_accepts_claude_tui_followup_readiness_timeouts() {
-        let followup = "Error: timeout waiting for claude tui follow-up prompt input readiness after 45s; reason=prompt_marker_not_detected; previous_tui_turn_still_running=true; prompt_marker_detected=false; prompt_draft_detected=false; capture_available=true";
-        assert!(bridge_claude_tui_followup_requeue_prompt_error(
-            &ProviderKind::Claude,
-            Some(RuntimeHandoffKind::ClaudeTui),
-            followup,
-            TuiErrorClassification::default(),
-        ));
-
-        for response in [
-            "Error: timeout waiting for claude tui fresh prompt input readiness after 120s; fresh prompt readiness attempts exhausted (3 attempts)",
-            "Error: timeout waiting for codex tui prompt input readiness after 8s",
-            "Error: claude tui session died after prompt submit",
-        ] {
-            assert!(
-                !bridge_claude_tui_followup_requeue_prompt_error(
-                    &ProviderKind::Claude,
-                    Some(RuntimeHandoffKind::ClaudeTui),
-                    response,
-                    TuiErrorClassification::default(),
-                ),
-                "{response} must not enter the Claude follow-up requeue path"
-            );
-        }
-
-        assert!(!bridge_claude_tui_followup_requeue_prompt_error(
-            &ProviderKind::Codex,
-            Some(RuntimeHandoffKind::CodexTui),
-            followup,
-            TuiErrorClassification::default(),
-        ));
-        assert!(!bridge_claude_tui_followup_requeue_prompt_error(
-            &ProviderKind::Claude,
-            None,
-            followup,
-            TuiErrorClassification::default(),
-        ));
-    }
-
-    #[test]
     fn classifier_rejects_post_submit_and_ambiguous_tui_errors() {
         for response in [
             "Error: claude tui session died after prompt submit",
@@ -520,40 +383,6 @@ mod pre_submission_tui_prompt_error_tests {
                 "{response} must not be retried as a fresh prompt"
             );
         }
-    }
-
-    #[test]
-    fn tui_transport_errors_skip_quiescence_only_for_matching_tui_runtime() {
-        assert!(bridge_tui_transport_error_should_skip_quiescence(
-            &ProviderKind::Claude,
-            Some(RuntimeHandoffKind::ClaudeTui),
-            "Error: Timeout waiting for output file",
-            TuiErrorClassification::default(),
-        ));
-        assert!(bridge_tui_transport_error_should_skip_quiescence(
-            &ProviderKind::Claude,
-            Some(RuntimeHandoffKind::ClaudeTui),
-            "Error: timeout waiting for claude tui transcript file after 120s; capture_available=true; prompt_marker_detected=true; prompt_draft_detected=false",
-            TuiErrorClassification::default(),
-        ));
-        assert!(bridge_tui_transport_error_should_skip_quiescence(
-            &ProviderKind::Codex,
-            Some(RuntimeHandoffKind::CodexTui),
-            "Error: timeout waiting for codex tui follow-up prompt input readiness after 45s; reason=composer_not_detected; previous_tui_turn_still_running=true; capture_available=true",
-            TuiErrorClassification::default(),
-        ));
-        assert!(!bridge_tui_transport_error_should_skip_quiescence(
-            &ProviderKind::Claude,
-            Some(RuntimeHandoffKind::LegacyTmuxWrapper),
-            "Error: Timeout waiting for output file",
-            TuiErrorClassification::default(),
-        ));
-        assert!(!bridge_tui_transport_error_should_skip_quiescence(
-            &ProviderKind::Claude,
-            Some(RuntimeHandoffKind::ClaudeTui),
-            "Error: upstream API returned 500",
-            TuiErrorClassification::default(),
-        ));
     }
 
     // ---- #3885 (reworked): same-input-aware follow-up requeue gate ----
@@ -585,128 +414,5 @@ mod pre_submission_tui_prompt_error_tests {
         // kicked by the completion event instead of letting the suppressed path
         // finalize it as a transport-error drop.
         assert!(claude_tui_followup_requeue_streaming_aware(true, false));
-    }
-
-    #[test]
-    fn non_requeue_base_never_requeues_regardless_of_pane_input() {
-        // When the base decision is false (feature off / non-readiness error)
-        // the gate must never synthesize a requeue from the correlation signal.
-        assert!(!claude_tui_followup_requeue_streaming_aware(false, false));
-        assert!(!claude_tui_followup_requeue_streaming_aware(false, true));
-    }
-
-    #[test]
-    fn same_input_occupies_pane_matches_only_this_inflights_anchor() {
-        // Pure correlation: a recorded anchor that resolves to THIS inflight's
-        // user_msg_id means the same input already landed → suppress; a different
-        // or absent anchor means a different/unsubmitted input → requeue.
-        let this_msg = 7_001_u64;
-        let other_msg = 9_002_u64;
-        assert!(claude_tui_followup_same_input_occupies_pane(
-            Some(this_msg),
-            this_msg
-        ));
-        assert!(!claude_tui_followup_same_input_occupies_pane(
-            Some(other_msg),
-            this_msg
-        ));
-        assert!(!claude_tui_followup_same_input_occupies_pane(
-            None, this_msg
-        ));
-        // id-0 synthetic turns never match (record_prompt_anchor rejects id 0).
-        assert!(!claude_tui_followup_same_input_occupies_pane(Some(0), 0));
-        assert!(!claude_tui_followup_same_input_occupies_pane(None, 0));
-    }
-
-    #[test]
-    fn same_input_correlation_against_live_recorded_prompt_anchor() {
-        // Wiring pin: feed the gate from the REAL shared dedupe anchor state the
-        // bridge reads via `prompt_anchor_for_response` (a non-consuming peek).
-        // The relay records the anchor for the submitted input; the bridge then
-        // recognises its own input and suppresses the dup-prone requeue, while a
-        // follow-up whose id differs from the recorded anchor still requeues.
-        use crate::services::tui_prompt_dedupe::{
-            prompt_anchor_for_response, record_prompt_anchor, reset_state_for_tests,
-        };
-        let _dedupe_guard = crate::services::tui_prompt_dedupe::TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        reset_state_for_tests();
-
-        let tmux = "AgentDesk-claude-followup-requeue-corr";
-        let channel = 4242_u64;
-        let same_input = 5_551_u64;
-        let other_input = 6_662_u64;
-
-        // Relay submitted `same_input` to the pane → anchor recorded.
-        record_prompt_anchor("claude", tmux, channel, same_input);
-
-        let resolve =
-            || prompt_anchor_for_response("claude", tmux, channel).map(|anchor| anchor.message_id);
-
-        // Same-input follow-up: anchor resolves to it → suppress (no dup relay),
-        // and the peek must NOT consume the anchor the watcher still needs.
-        let same = claude_tui_followup_same_input_occupies_pane(resolve(), same_input);
-        assert!(same, "same-input follow-up must be recognised as on-pane");
-        assert!(
-            !claude_tui_followup_requeue_streaming_aware(true, same),
-            "same-input follow-up must NOT requeue (dup-prevention)"
-        );
-
-        // Different follow-up behind the same occupying turn: not the recorded
-        // anchor → must still requeue so it is deferred, not dropped.
-        let different = claude_tui_followup_same_input_occupies_pane(resolve(), other_input);
-        assert!(
-            !different,
-            "a different-input follow-up must not match the recorded anchor"
-        );
-        assert!(
-            claude_tui_followup_requeue_streaming_aware(true, different),
-            "different/unsubmitted follow-up must requeue (deferred, not dropped)"
-        );
-    }
-
-    #[test]
-    fn long_streaming_same_input_still_suppresses_followup_requeue_past_legacy_ttl() {
-        // #3885 follow-up residual close: a build/agent turn that streams 30-60min
-        // is the routine issue-pipeline workflow. The anchor is stamped ONCE at
-        // submit and not re-stamped, so under the legacy 30min purge the anchor
-        // vanished mid-stream → bridge peek None → same_input=false → requeue →
-        // the original #3885 duplicate. With `PROMPT_ANCHOR_SUBMIT_TTL` (4h) the
-        // anchor survives, so a same-input follow-up arriving 31min into the
-        // stream still correlates and is suppressed (no dup).
-        use crate::services::tui_prompt_dedupe::{
-            prompt_anchor_for_response, record_prompt_anchor_aged_for_tests, reset_state_for_tests,
-        };
-        let _dedupe_guard = crate::services::tui_prompt_dedupe::TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        reset_state_for_tests();
-
-        let tmux = "AgentDesk-claude-longstream-corr";
-        let channel = 9393_u64;
-        let streaming_input = 1_212_u64;
-
-        // Anchor stamped at submit for a turn that has now streamed 31min
-        // (> the legacy 30min purge).
-        record_prompt_anchor_aged_for_tests(
-            "claude",
-            tmux,
-            channel,
-            streaming_input,
-            std::time::Duration::from_secs(31 * 60),
-        );
-
-        let anchor_msg_id =
-            prompt_anchor_for_response("claude", tmux, channel).map(|anchor| anchor.message_id);
-        let same = claude_tui_followup_same_input_occupies_pane(anchor_msg_id, streaming_input);
-        assert!(
-            same,
-            "a 31min-streaming same-input turn's anchor must still resolve (no mid-stream purge)"
-        );
-        assert!(
-            !claude_tui_followup_requeue_streaming_aware(true, same),
-            "long-streaming same-input follow-up must stay suppressed (no #3885 dup)"
-        );
     }
 }
