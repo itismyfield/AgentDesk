@@ -16,11 +16,13 @@ const CARD: &str = "card-owner-guard";
 const TARGET: &str = "run-owner-target";
 const FOREIGN: &str = "run-owner-foreign";
 const PHASE: i64 = 3;
+const GUARD_ROW_LOCK: &str = r"(?is)FROM\s+task_dispatches\b.*\bFOR\s+UPDATE";
 const CANCEL_ROW_LOCK: &str = r"(?is)FROM\s+task_dispatches\b.*WHERE\s+id\s*=\s*\$1.*FOR\s+UPDATE";
 const WAIT_DEADLINE: Duration = Duration::from_secs(5);
 
 enum AdvisoryKey<'a> {
     Run(&'a str),
+    Phase(&'a str, i64),
 }
 
 struct Fixture {
@@ -122,6 +124,21 @@ impl Fixture {
             .expect("load dispatch status")
     }
 
+    /// Live dispatches whose context names `run_id`, other than the seeded ones.
+    async fn live_context_dispatches_besides(&self, run_id: &str, seeded: &str) -> i64 {
+        sqlx::query_scalar(
+            "SELECT COUNT(*)::BIGINT FROM task_dispatches
+             WHERE id <> $2
+               AND status IN ('pending', 'dispatched')
+               AND json_extract(context, '$.phase_gate.run_id') = $1",
+        )
+        .bind(run_id)
+        .bind(seeded)
+        .fetch_one(&self.pool)
+        .await
+        .expect("count live context dispatches")
+    }
+
     /// Run the real cancellation body for `run_id` on a pool transaction and stop before commit.
     async fn hold_cancel(&self, run_id: &str) -> (Transaction<'static, Postgres>, i32) {
         let mut tx = self.pool.begin().await.expect("begin cancel holder");
@@ -207,6 +224,16 @@ async fn advisory_waiter_sample<T>(
         .fetch_all(&mut *observer)
         .await
         .expect("inspect run-token locks"),
+        AdvisoryKey::Phase(run_id, phase) => sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "{base} AND l.objsubid = 2
+               AND l.classid::bigint = (hashtext($1)::bigint & 4294967295)
+               AND l.objid::bigint = (hashtext($2::bigint::text)::bigint & 4294967295)"
+        )))
+        .bind(run_id)
+        .bind(phase)
+        .fetch_all(&mut *observer)
+        .await
+        .expect("inspect phase-key locks"),
     };
     let granted: Vec<i32> = rows.iter().filter(|row| row.1).map(|row| row.0).collect();
     let waiting: Vec<i32> = rows.iter().filter(|row| !row.1).map(|row| row.0).collect();
@@ -354,6 +381,102 @@ fn spawn_save(
     })
 }
 
+/// Force-pause cleanup cancels under the run token, so it waits for a token holder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn force_pause_cleanup_waits_for_run_token_pg() {
+    let mut fx = Fixture::new().await;
+    fx.dispatch("d-pause", "pending", Some(TARGET)).await;
+    let token = format!("SELECT pg_advisory_xact_lock(hashtext('aq_run:' || '{TARGET}'))");
+    let (holder, holder_pid) = raw_holder(&fx.pg_db.database_url, &[&token]).await;
+
+    let pool = fx.pool.clone();
+    let writer = tokio::spawn(async move {
+        crate::services::auto_queue::cancel_run::cancel_live_dispatches_for_runs_pg(
+            &pool,
+            &[TARGET.to_string()],
+            "force_pause",
+        )
+        .await
+    });
+    let waited = poll_within(
+        async || {
+            advisory_waiter_sample(
+                &mut fx.observer,
+                AdvisoryKey::Run(TARGET),
+                holder_pid,
+                &writer,
+            )
+            .await
+        },
+        WAIT_DEADLINE,
+        "PostgreSQL lock waiter",
+    )
+    .await
+    .and_then(std::convert::identity);
+    commit_raw(holder).await;
+    let cancelled = writer.await.expect("join cleanup").expect("cleanup cancel");
+
+    assert_eq!(cancelled.dispatch_ids, vec!["d-pause".to_string()]);
+    assert_eq!(
+        fx.dispatch_status("d-pause").await.as_deref(),
+        Some("cancelled")
+    );
+    waited.expect("cleanup must wait on the run token");
+    fx.close().await;
+}
+
+/// Moving a gate from the cancelling run to another run waits for the cancel commit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn phase_gate_transfer_target_to_foreign_serializes_with_cancel_pg() {
+    let mut fx = Fixture::new().await;
+    fx.dispatch("d-move", "pending", None).await;
+    fx.gate(TARGET, "d-move").await;
+    let (holder, holder_pid) = fx.hold_cancel(TARGET).await;
+
+    let writer = spawn_save(&fx.pool, FOREIGN, "d-move");
+    let waited = poll_within(
+        async || {
+            advisory_waiter_sample(
+                &mut fx.observer,
+                AdvisoryKey::Run(TARGET),
+                holder_pid,
+                &writer,
+            )
+            .await
+        },
+        WAIT_DEADLINE,
+        "PostgreSQL lock waiter",
+    )
+    .await
+    .and_then(std::convert::identity);
+    let foreign_rows_before_commit = fx.gate_rows(FOREIGN, "d-move").await;
+    let finished_before_commit = writer.is_finished();
+    holder.commit().await.expect("commit cancel holder");
+    let saved = writer.await.expect("join save").expect("foreign save");
+
+    assert_eq!(foreign_rows_before_commit, 0);
+    assert!(
+        !finished_before_commit,
+        "save finished before the cancel commit"
+    );
+    assert_eq!(saved.persisted_dispatch_ids, vec!["d-move".to_string()]);
+    assert_eq!(fx.gate_rows(FOREIGN, "d-move").await, 1);
+    assert_eq!(
+        fx.dispatch_status("d-move").await.as_deref(),
+        Some("cancelled")
+    );
+    let cancel_events: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::BIGINT FROM dispatch_events
+         WHERE dispatch_id = 'd-move' AND to_status = 'cancelled'",
+    )
+    .fetch_one(&fx.pool)
+    .await
+    .expect("count cancel events");
+    assert_eq!(cancel_events, 1);
+    waited.expect("save must wait on the source run token");
+    fx.close().await;
+}
+
 /// Moving a live gate into a run that is being cancelled is refused after the cancel commits.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn phase_gate_transfer_foreign_to_target_refused_after_cancel_pg() {
@@ -447,6 +570,119 @@ async fn phase_gate_context_create_refused_after_cancel_pg() {
     fx.close().await;
 }
 
+fn retry_meta(origin: &str) -> crate::db::dispatched_sessions::RetryDispatchMeta {
+    crate::db::dispatched_sessions::RetryDispatchMeta {
+        origin_dispatch_id: origin.to_string(),
+        card_id: CARD.to_string(),
+        to_agent_id: Some(AGENT.to_string()),
+        dispatch_type: Some("implementation".to_string()),
+        title: Some("Owner Guard Retry".to_string()),
+        context: Some(format!(r#"{{"phase_gate":{{"run_id":"{TARGET}"}}}}"#)),
+        retry_count: 0,
+    }
+}
+
+fn spawn_retry(pool: &PgPool, origin: &'static str) -> JoinHandle<Result<String, String>> {
+    let pool = pool.clone();
+    tokio::spawn(async move {
+        crate::services::auto_queue::transactions::create_retry_dispatch_pg(
+            &pool,
+            &retry_meta(origin),
+        )
+        .await
+    })
+}
+
+/// A context-only retry of an origin a foreign gate keeps live cannot escape the cancel. The
+/// cancel row-locks the vetoed origin (main did not), and the retry waits on the run token first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn legacy_context_only_retry_cannot_escape_cancel_pg() {
+    let mut fx = Fixture::new().await;
+    fx.dispatch("d-origin-veto", "pending", Some(TARGET)).await;
+    fx.gate(FOREIGN, "d-origin-veto").await;
+    let (holder, holder_pid) = fx.hold_cancel(TARGET).await;
+
+    let writer = spawn_retry(&fx.pool, "d-origin-veto");
+    let waited = poll_within(
+        async || {
+            advisory_waiter_sample(
+                &mut fx.observer,
+                AdvisoryKey::Run(TARGET),
+                holder_pid,
+                &writer,
+            )
+            .await
+        },
+        WAIT_DEADLINE,
+        "PostgreSQL lock waiter",
+    )
+    .await
+    .and_then(std::convert::identity);
+    holder.commit().await.expect("commit cancel holder");
+    let retried = writer.await.expect("join retry");
+
+    assert!(retried.is_err(), "retry escaped the cancel: {retried:?}");
+    assert_eq!(
+        fx.live_context_dispatches_besides(TARGET, "d-origin-veto")
+            .await,
+        0
+    );
+    assert_eq!(
+        fx.dispatch_status("d-origin-veto").await.as_deref(),
+        Some("pending")
+    );
+    waited.expect("retry must wait on the context run token");
+    fx.close().await;
+}
+
+/// A context-only retry of a dispatch the cancel is terminalizing waits on the run token,
+/// not on the origin row the cancel holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn legacy_context_only_retry_waits_on_run_token_not_origin_row_pg() {
+    let mut fx = Fixture::new().await;
+    fx.dispatch("d-origin", "pending", Some(TARGET)).await;
+    let (holder, holder_pid) = fx.hold_cancel(TARGET).await;
+
+    let writer = spawn_retry(&fx.pool, "d-origin");
+    let waited = poll_within(
+        async || {
+            advisory_waiter_sample(
+                &mut fx.observer,
+                AdvisoryKey::Run(TARGET),
+                holder_pid,
+                &writer,
+            )
+            .await
+        },
+        WAIT_DEADLINE,
+        "PostgreSQL lock waiter",
+    )
+    .await
+    .and_then(std::convert::identity);
+    holder.commit().await.expect("commit cancel holder");
+    let retried = writer.await.expect("join retry");
+
+    assert!(
+        retried.is_err(),
+        "retry of a cancelled dispatch succeeded: {retried:?}"
+    );
+    assert_eq!(
+        fx.live_context_dispatches_besides(TARGET, "d-origin").await,
+        0
+    );
+    assert_eq!(
+        fx.dispatch_status("d-origin").await.as_deref(),
+        Some("cancelled")
+    );
+    waited.expect("retry must wait on the run token, not the origin row");
+    let error = retried.expect_err("refusal");
+    assert!(
+        error.contains("refusing to publish a live dispatch owner"),
+        "{error}"
+    );
+    fx.close().await;
+}
+
 /// Cancellation re-reads a dispatch that a claim moved to `dispatched` while it waited.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancel_rereads_dispatch_claimed_mid_cancel_pg() {
@@ -497,6 +733,69 @@ async fn cancel_rereads_dispatch_claimed_mid_cancel_pg() {
     );
     assert_eq!(response["remaining_live_dispatches"], serde_json::json!(0));
     waited.expect("cancel must wait on the dispatch row lock");
+    fx.close().await;
+}
+
+/// Two saves claiming the same unowned dispatch serialize on its row: the later one sees
+/// the committed owner after the wait and refuses instead of taking the gate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_phase_gate_saves_serialize_on_dispatch_row_pg() {
+    let mut fx = Fixture::new().await;
+    fx.dispatch("d-race", "pending", None).await;
+    let key = format!("SELECT pg_advisory_xact_lock(hashtext('{TARGET}'), hashtext('{PHASE}'))");
+    let (key_holder, key_holder_pid) = raw_holder(&fx.pg_db.database_url, &[&key]).await;
+
+    let target_save = spawn_save(&fx.pool, TARGET, "d-race");
+    let target_pid = poll_within(
+        async || {
+            advisory_waiter_sample(
+                &mut fx.observer,
+                AdvisoryKey::Phase(TARGET, PHASE),
+                key_holder_pid,
+                &target_save,
+            )
+            .await
+        },
+        WAIT_DEADLINE,
+        "PostgreSQL lock waiter",
+    )
+    .await
+    .and_then(std::convert::identity);
+    let foreign_save = spawn_save(&fx.pool, FOREIGN, "d-race");
+    let row_wait = match target_pid {
+        Ok(target_pid) => poll_within(
+            async || {
+                row_waiter_sample(
+                    &mut fx.observer,
+                    "d-race",
+                    GUARD_ROW_LOCK,
+                    target_pid,
+                    &foreign_save,
+                )
+                .await
+            },
+            WAIT_DEADLINE,
+            "PostgreSQL lock waiter",
+        )
+        .await
+        .and_then(std::convert::identity),
+        Err(ref error) => Err(format!("target save never reached the phase key: {error}")),
+    };
+    commit_raw(key_holder).await;
+    let target_saved = target_save.await.expect("join target save");
+    let foreign_saved = foreign_save.await.expect("join foreign save");
+
+    assert!(target_saved.is_ok(), "{target_saved:?}");
+    assert!(
+        foreign_saved.is_err(),
+        "later save stole the gate: {foreign_saved:?}"
+    );
+    assert_eq!(fx.gate_rows(TARGET, "d-race").await, 1);
+    assert_eq!(fx.gate_rows(FOREIGN, "d-race").await, 0);
+    target_pid.expect("target save must wait on its phase key");
+    row_wait.expect("foreign save must wait on the dispatch row");
+    let error = foreign_saved.expect_err("refusal");
+    assert!(error.contains("outside the locked set"), "{error}");
     fx.close().await;
 }
 
@@ -554,6 +853,105 @@ fn spawn_recovery(pool: &PgPool, dispatch_id: &'static str) -> JoinHandle<Recove
     })
 }
 
+/// The canonical writer reviving a terminal dispatch of a run being cancelled waits on the
+/// run token and refuses once the cancel commits.
+async fn assert_revival_refused_after_cancel(
+    dispatch_id: &'static str,
+    from_status: &'static str,
+    to_status: &'static str,
+    allowed_from: Option<&'static [&'static str]>,
+) {
+    let mut fx = Fixture::new().await;
+    fx.dispatch(dispatch_id, from_status, Some(TARGET)).await;
+    let (holder, holder_pid) = fx.hold_cancel(TARGET).await;
+
+    let writer = spawn_revival(&fx.pool, dispatch_id, to_status, allowed_from);
+    let waited = poll_within(
+        async || {
+            advisory_waiter_sample(
+                &mut fx.observer,
+                AdvisoryKey::Run(TARGET),
+                holder_pid,
+                &writer,
+            )
+            .await
+        },
+        WAIT_DEADLINE,
+        "PostgreSQL lock waiter",
+    )
+    .await
+    .and_then(std::convert::identity);
+    holder.commit().await.expect("commit cancel holder");
+    let revived = writer.await.expect("join revival");
+
+    assert!(
+        revived.is_err(),
+        "cancelled run's dispatch was revived: {revived:?}"
+    );
+    assert_eq!(
+        fx.dispatch_status(dispatch_id).await.as_deref(),
+        Some(from_status)
+    );
+    waited.expect("revival must wait on the owner run token");
+    let error = revived.expect_err("refusal");
+    assert!(
+        error.contains("refusing to publish a live dispatch owner"),
+        "{error}"
+    );
+    fx.close().await;
+}
+
+/// The REST status route cannot move a failed dispatch of a cancelling run back to pending.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rest_revival_refused_for_cancelled_owner_pg() {
+    assert_revival_refused_after_cancel("d-rest-revive", "failed", "pending", None).await;
+}
+
+/// The verdict marker rollback cannot move a completed dispatch of a cancelling run back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn verdict_rollback_revival_refused_for_cancelled_owner_pg() {
+    assert_revival_refused_after_cancel(
+        "d-verdict-revive",
+        "completed",
+        "dispatched",
+        Some(&["completed"]),
+    )
+    .await;
+}
+
+/// Review recovery does not requeue a failed review dispatch whose owner run is cancelled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn review_recovery_refuses_failed_dispatch_of_cancelled_run_pg() {
+    let fx = Fixture::new().await;
+    fx.review_dispatch("d-review-failed", "failed", Some(TARGET))
+        .await;
+    sqlx::query("UPDATE auto_queue_runs SET status = 'cancelled' WHERE id = $1")
+        .bind(TARGET)
+        .execute(&fx.pool)
+        .await
+        .expect("cancel target run");
+
+    let recovered = spawn_recovery(&fx.pool, "d-review-failed")
+        .await
+        .expect("join recovery");
+
+    assert!(
+        recovered.is_err(),
+        "cancelled run's review was requeued: {recovered:?}"
+    );
+    assert_eq!(
+        fx.dispatch_status("d-review-failed").await.as_deref(),
+        Some("failed")
+    );
+    let (status, error) = recovered.expect_err("refusal");
+    assert_eq!(status, axum::http::StatusCode::CONFLICT, "{error}");
+    assert!(
+        error.contains("refusing to publish a live dispatch owner"),
+        "{error}"
+    );
+    fx.close().await;
+}
+
 /// Review recovery of a dispatch the run cancel is terminalizing waits on the run token and
 /// then refuses, instead of overwriting the cancellation once the row lock is released.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -595,6 +993,64 @@ async fn review_recovery_waits_for_run_cancel_and_refuses_pg() {
     assert_eq!(status, axum::http::StatusCode::CONFLICT, "{error}");
     assert!(
         error.contains("refusing to publish a live dispatch owner"),
+        "{error}"
+    );
+    fx.close().await;
+}
+
+/// Review recovery of an unowned dispatch cancelled meanwhile waits on the guard's row lock
+/// and its status compare-and-set refuses to overwrite the cancellation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn review_recovery_cas_rejects_direct_cancel_pg() {
+    let mut fx = Fixture::new().await;
+    fx.review_dispatch("d-review-direct", "pending", None).await;
+    let mut holder = fx.pool.begin().await.expect("begin direct cancel");
+    let holder_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *holder)
+        .await
+        .expect("direct cancel pid");
+    let cancelled = crate::dispatch::cancel_dispatch_and_reset_auto_queue_on_pg_tx(
+        &mut holder,
+        "d-review-direct",
+        None,
+    )
+    .await
+    .expect("direct dispatch cancel");
+    assert_eq!(cancelled, 1);
+
+    let writer = spawn_recovery(&fx.pool, "d-review-direct");
+    let waited = poll_within(
+        async || {
+            row_waiter_sample(
+                &mut fx.observer,
+                "d-review-direct",
+                GUARD_ROW_LOCK,
+                holder_pid,
+                &writer,
+            )
+            .await
+        },
+        WAIT_DEADLINE,
+        "PostgreSQL lock waiter",
+    )
+    .await
+    .and_then(std::convert::identity);
+    holder.commit().await.expect("commit direct cancel");
+    let recovered = writer.await.expect("join recovery");
+
+    assert!(
+        recovered.is_err(),
+        "recovery overwrote a direct cancel: {recovered:?}"
+    );
+    assert_eq!(
+        fx.dispatch_status("d-review-direct").await.as_deref(),
+        Some("cancelled")
+    );
+    waited.expect("recovery must wait on the guard's dispatch row lock");
+    let (status, error) = recovered.expect_err("refusal");
+    assert_eq!(status, axum::http::StatusCode::CONFLICT, "{error}");
+    assert!(
+        error.contains("review dispatch changed during recovery"),
         "{error}"
     );
     fx.close().await;

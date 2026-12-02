@@ -928,7 +928,6 @@ mod reset_route_status_tests {
         let scope = format!("{RESET_RUN_SCOPE_MISMATCH}: run-1");
         assert_eq!(reset_live_run_status(&scope), None);
     }
-
 }
 
 #[cfg(test)]

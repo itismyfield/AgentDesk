@@ -1,6 +1,7 @@
 use crate::db::auto_queue::phase_gate_verdict::{VerdictResolution, resolve_verdict};
 use crate::db::auto_queue::phase_gates::{
-    PhaseGateReconciliation, PhaseGateRepairOptions, PhaseGateStateWrite, save_phase_gate_state_on_pg,
+    PhaseGateReconciliation, PhaseGateRepairOptions, PhaseGateStateWrite,
+    save_phase_gate_state_on_pg,
 };
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::services::auto_queue::transactions::{

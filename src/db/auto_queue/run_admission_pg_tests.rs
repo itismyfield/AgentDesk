@@ -11,10 +11,10 @@ use crate::db::auto_queue::phase_gates::{PhaseGateStateWrite, save_phase_gate_st
 use crate::db::auto_queue::runs::{RunCompletionBlockedReason, RunCompletionOutcome};
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::auto_queue::{ENTRY_STATUS_PENDING, EntryStatusUpdateOptions};
+use crate::services::auto_queue::transactions::update_entry_status_on_pg;
 use crate::services::auto_queue::transactions::{
     finalize_run_if_ready_on_pg_tx, finalize_run_if_ready_pg,
 };
-use crate::services::auto_queue::transactions::update_entry_status_on_pg;
 
 const DEADLINE: Duration = Duration::from_secs(5);
 

@@ -40,5 +40,4 @@ mod tests {
         assert!(deploy["required_checks"].is_array());
         assert!(deploy["evidence_requirement"].is_string());
     }
-
 }

@@ -890,5 +890,4 @@ mod reset_run_scope_pg_tests {
         pool.close().await;
         db.drop().await;
     }
-
 }
