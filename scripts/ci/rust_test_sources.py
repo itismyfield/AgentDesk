@@ -6,6 +6,7 @@
              test-only `.join()`/`.recv()` waits without a cap; the allowlist may only lose rows against
              --allowlist-base (HEAD^1: the PR base in CI; a base without the file accepts the approved first list only)
   compare    compare the source inventory for one platform with an unfiltered nextest list
+  groups     verify the root lib-test groups against independently recorded test IDs
   removed    per platform, tests a base checkout compiles that this tree no longer compiles, and tests
              runnable there that `#[ignore]` (plain or cfg_attr) now skips here; this tree must read
              cleanly, the base may lack mod/include! files as long as no test file becomes unreachable
@@ -44,6 +45,8 @@ UNBOUNDED_WAITS = {"join": "thread join", "recv": "channel recv"}
 WAIT_HELPER = "src/test_support/wait.rs"
 WAIT_ALLOWLIST = "scripts/ci/test_wait_allowlist.txt"
 RELOCATIONS = "scripts/ci/rust_test_relocations.txt"
+ROOT_LIBTEST_GROUPS = "scripts/ci/root_libtest_groups.txt"
+ROOT_LIBTEST_GROUP_EXPECTATIONS = "scripts/ci/root_libtest_group_expectations.tsv"
 # sha256 of the approved first allowlist (sorted rows, one per line): a base without the file accepts only it.
 INITIAL_ALLOWLIST_SHA256 = "e4dc90257fd137fc9c276e2385d5288073dd9b1350fb187e9657d26f60e7c09d"
 WAIT_CALL = re.compile(r"\b(?:join|recv)\b")
@@ -282,6 +285,21 @@ def cfg_attr_payload(tokens):
     return names
 
 
+def root_libtest_groups(repo_root):
+    """Read the same group labels as build.rs."""
+    path = repo_root / ROOT_LIBTEST_GROUPS
+    content = path.read_bytes().decode("utf-8").replace("\r\n", "\n")
+    groups = content.removesuffix("\n").split("\n")
+    if (not groups or len(set(groups)) != len(groups)
+            or any(re.fullmatch(r"g[1-9][0-9]*", group) is None for group in groups)):
+        raise ValueError(f"{path}: expected distinct group labels g1, g2, ...")
+    return groups
+
+
+def root_libtest_cfgs(groups, selected=None):
+    return {f"adk_omit_root_libtest_{group}": selected is not None and group != selected for group in groups}
+
+
 @dataclass
 class Inventory:
     # Test ID -> every (site, cfg chain) that declares it; cfg-disjoint duplicates keep one entry each.
@@ -308,6 +326,7 @@ class Inventory:
     logical_modules: set = field(default_factory=set)
     read_failures: list = field(default_factory=list)
     source_tokens: dict = field(default_factory=dict)
+    cfg_flags: dict = field(default_factory=dict)
 
 
 def _include_target(tokens, index, source, manifest_dir, repo_root):
@@ -335,6 +354,10 @@ def walk(root, repo_root, inventory=None, *, production=False, manifest_dir=None
     if manifest_dir is None:
         manifest_dir = next((directory for directory in root.parents
                              if directory.is_relative_to(repo_root) and (directory / "Cargo.toml").is_file()), repo_root)
+    else:
+        manifest_dir = manifest_dir.resolve()
+    if not production and manifest_dir == repo_root and (repo_root / ROOT_LIBTEST_GROUPS).is_file():
+        inv.cfg_flags = root_libtest_cfgs(root_libtest_groups(repo_root))
     # (file, module names, children directory, directory its own #[path] resolves against, cfg chain, its source texts)
     queue = [(root, (), module_directory(root, crate_root=True), root.parent, (), ())]
     seen = set()
@@ -601,7 +624,7 @@ def orphans(repo_root, inventory):
                   if p.resolve() not in inventory.reached and has_test_attr(p))
 
 
-def cfg_holds(predicate, target_os, features):
+def cfg_holds(predicate, target_os, features, cfg_flags=None):
     """Evaluate one `cfg(...)` token tuple for a `cargo test --lib` build; None when unknown."""
     tokens = list(predicate)
     if len(tokens) < 3 or tokens[0] != "(" or tokens[-1] != ")":
@@ -628,7 +651,7 @@ def cfg_holds(predicate, target_os, features):
             if key == "feature":
                 return value in features, i + 3
             return (facts[key] == value if key in facts else None), i + 3
-        return flags.get(word), i + 1
+        return (cfg_flags[word] if cfg_flags is not None and word in cfg_flags else flags.get(word)), i + 1
 
     try:
         value, end = parse(1)
@@ -654,7 +677,8 @@ def platform_split(inventory, target_os, features):
     """(compiled, not compiled, unknown) test IDs for one platform; any declaration whose chain holds counts."""
     compiled, excluded, unknown = set(), set(), {}
     for test_id, declarations in inventory.tests.items():
-        verdicts = [[cfg_holds(p, target_os, features) for p in chain] for _, chain in declarations]
+        verdicts = [[cfg_holds(p, target_os, features, inventory.cfg_flags) for p in chain]
+                    for _, chain in declarations]
         if any(all(v is True for v in chain) for chain in verdicts):
             compiled.add(test_id)
         elif all(False in chain for chain in verdicts):
@@ -705,8 +729,9 @@ def compare(inventory, listed, target_os, features, listed_ignored=frozenset()):
 
 
 def _source_ignored(inv, test_id, target_os, features):
-    states = [_ignored_on(inv.ignores.get(site, ()), target_os, features) for site, chain in inv.tests[test_id]
-              if all(cfg_holds(p, target_os, features) is True for p in chain)]
+    states = [_ignored_on(inv.ignores.get(site, ()), target_os, features, inv.cfg_flags)
+              for site, chain in inv.tests[test_id]
+              if all(cfg_holds(p, target_os, features, inv.cfg_flags) is True for p in chain)]
     return bool(states) and all(s is not False for s in states)
 
 
@@ -736,9 +761,9 @@ def platform_tests(repo_root, allow_missing_files=False):
                 raise ValueError(f"{repo_root}: cfg unknown or sources missing on {platform}; run `check` there")
             found[platform][0].update((binary, name) for name in compiled)
             for name in compiled:
-                states = [_ignored_on(inv.ignores.get(site, ()), target_os, features)
+                states = [_ignored_on(inv.ignores.get(site, ()), target_os, features, inv.cfg_flags)
                           for site, chain in inv.tests[name]
-                          if all(cfg_holds(p, target_os, features) is True for p in chain)]
+                          if all(cfg_holds(p, target_os, features, inv.cfg_flags) is True for p in chain)]
                 if None in states:
                     raise ValueError(f"{repo_root}: cfg_attr ignore of {name} is unknown on {platform}")
                 if all(states):
@@ -776,7 +801,7 @@ def _declarations(repo_root, libraries, same_binary=False):
         for name, sites in inventory.tests.items():
             # A complementary non-test module declaration cannot declare a second lib test.
             sites = [(site, cfg) for site, cfg in sites
-                     if any(all(cfg_holds(predicate, target, features) is not False for predicate in cfg)
+                     if any(all(cfg_holds(predicate, target, features, inventory.cfg_flags) is not False for predicate in cfg)
                             for target in PLATFORMS.values())]
             if len(sites) != 1:
                 continue
@@ -862,9 +887,118 @@ def _source_losses(base_root, head_root, base, head, base_libs, head_libs):
     return {**legacy, "by_binary": by_binary, "relocated": relocated, "relocation_keys": keys}
 
 
-def _ignored_on(conditions, target_os, features):
-    verdicts = [True if not c else cfg_holds(c, target_os, features) for c in conditions]
+def _ignored_on(conditions, target_os, features, cfg_flags=None):
+    verdicts = [True if not c else cfg_holds(c, target_os, features, cfg_flags) for c in conditions]
     return True if True in verdicts else (None if None in verdicts else False)
+
+
+@dataclass(frozen=True)
+class GroupExpectation:
+    owner: str
+    platforms: frozenset
+    ignored: bool
+
+
+def _group_expectations(repo_root, binary, groups):
+    path = repo_root / ROOT_LIBTEST_GROUP_EXPECTATIONS
+    lines = path.read_bytes().split(b"\n")
+    if lines.pop() or not lines or lines != sorted(lines):
+        raise ValueError(f"{path}: expected nonempty byte-sorted TSV rows, each ending in LF")
+    expectations = {}
+    for number, line in enumerate(lines, 1):
+        fields = line.decode("utf-8").split("\t")
+        if len(fields) != 5:
+            raise ValueError(f"{path}:{number}: expected 5 TSV fields")
+        binary_id, test_id, owner, platforms, ignored = fields
+        platform_set = frozenset(platforms.split(","))
+        if (binary_id != binary or not test_id or any(char.isspace() for char in test_id) or owner not in groups
+                or platforms != ",".join(platform for platform in PLATFORMS if platform in platform_set)
+                or not platforms or ignored not in ("true", "false")):
+            raise ValueError(f"{path}:{number}: invalid root lib-test group expectation")
+        if test_id in expectations:
+            raise ValueError(f"{path}:{number}: duplicate test ID {test_id}")
+        expectations[test_id] = GroupExpectation(owner, platform_set, ignored == "true")
+    return expectations
+
+
+def _group_test_states(inventory, target_os, features, cfg_flags):
+    """Retain each active declaration and its ignored state, plus undecided declarations."""
+    active, unknown = defaultdict(list), defaultdict(list)
+    for test_id, declarations in inventory.tests.items():
+        for site, chain in declarations:
+            verdicts = [cfg_holds(predicate, target_os, features, cfg_flags) for predicate in chain]
+            if False in verdicts:
+                continue
+            if None in verdicts:
+                unknown[test_id].append(site)
+                continue
+            ignored = _ignored_on(inventory.ignores.get(site, ()), target_os, features, cfg_flags)
+            active[test_id].append((site, ignored))
+    return active, unknown
+
+
+def _test_group_findings(label, test_id, platform, expectation, selections, groups):
+    default = selections["default"][0].get(test_id, ())
+    owners = [group for group in groups if test_id in selections[group][0]]
+    found = ",".join(owners) or "none"
+    problems = []
+    if expectation is not None:
+        applicable = platform in expectation.platforms
+        expected = expectation.owner if applicable else "none"
+        expected_ignored = expectation.ignored if applicable else None
+        if bool(default) != applicable:
+            presence = "active" if applicable else "absent"
+            problems.append(f"{label} (default): expected {presence}")
+        if owners != ([expectation.owner] if applicable else []):
+            problems.append(f"{label}: expected owner {expected}, found {found}")
+    else:
+        expected_ignored = default[0][1] if len(default) == 1 else None
+        if len(owners) != (1 if default else 0):
+            expected = "exactly one owner" if default else "no owner"
+            problems.append(f"{label}: expected {expected}, found {found}")
+    for name, (active, unknown) in selections.items():
+        if test_id in unknown:
+            problems.append(f"{label} ({name}): cfg unknown at {', '.join(unknown[test_id])}")
+        sites = active.get(test_id, ())
+        if len(sites) > 1:
+            problems.append(f"{label} ({name}): duplicate declarations at {', '.join(site for site, _ in sites)}")
+        for site, ignored in sites:
+            if ignored is None:
+                problems.append(f"{label} ({name}): ignore unknown at {site}")
+            elif expected_ignored is not None and expected_ignored != ignored:
+                problems.append(f"{label} ({name}): expected ignored={str(expected_ignored).lower()}, "
+                                f"found {str(ignored).lower()} at {site}")
+    return problems
+
+
+def root_libtest_group_findings(repo_root, mode):
+    groups = root_libtest_groups(repo_root)
+    root_libraries = [(binary, root) for binary, (manifest, root) in workspace_lib_roots(repo_root).items()
+                      if manifest.parent == repo_root]
+    if not root_libraries:
+        raise ValueError(f"{repo_root}: no root library sources")
+    binary, root = root_libraries[0]
+    expectations = _group_expectations(repo_root, binary, groups)
+    inventory = walk(root, repo_root, manifest_dir=repo_root)
+    features = default_features(repo_root)
+    choices = {"default": inventory.cfg_flags,
+               **{group: root_libtest_cfgs(groups, group) for group in groups}}
+    tracked = set(expectations)
+    if mode == "complete":
+        tracked.update(inventory.tests)
+    problems = inventory.errors + inventory.unreadable
+    platforms = {}
+    for platform, target_os in PLATFORMS.items():
+        selections = {name: _group_test_states(inventory, target_os, features, flags) for name, flags in choices.items()}
+        platforms[platform] = {
+            "default": len(selections["default"][0]),
+            "groups": {group: len(selections[group][0]) for group in groups},
+            "expected_projection": {group: len(expectations.keys() & selections[group][0].keys()) for group in groups},
+        }
+        for test_id in sorted(tracked):
+            label = f"{platform} {binary}::{test_id}"
+            problems.extend(_test_group_findings(label, test_id, platform, expectations.get(test_id), selections, groups))
+    return {"mode": mode, "expected_rows": len(expectations), "platforms": platforms}, problems
 
 
 def _cfg_requires_test_text(expression, strict=False):
@@ -1113,6 +1247,9 @@ def main(argv=None):
     c.add_argument("--platform", choices=sorted(PLATFORMS), required=True)
     c.add_argument("--list", required=True, help="unfiltered `cargo nextest list --message-format json`")
     c.add_argument("--json-out", required=True)
+    g = sub.add_parser("groups")
+    g.add_argument("--mode", choices=("partial", "complete"), required=True,
+                   help="check expected test IDs only, or also require one group for every active root lib test")
     r = sub.add_parser("removed")
     r.add_argument("--base-root", type=Path, required=True, help="checkout of the comparison base")
     r.add_argument("--json-out", required=True)
@@ -1139,6 +1276,12 @@ def main(argv=None):
                          f" relocated {len(lost['relocated'][p])}" for p in PLATFORMS))
         return 0
     try:
+        if args.command == "groups":
+            summary, found = root_libtest_group_findings(root, args.mode)
+            for line in found:
+                print(f"ERROR {line}", file=sys.stderr)
+            print(json.dumps(summary))
+            return 1 if found else 0
         if args.command == "check":
             test_count, found = check_findings(root, args.allowlist_base)
             for line in found:

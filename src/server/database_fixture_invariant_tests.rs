@@ -17,6 +17,7 @@
 //! the native non-PG runs it is meant to protect would leave it out as a database-dependent test.
 
 #[cfg(test)]
+#[cfg(not(adk_omit_root_libtest_g3))]
 mod tests {
     use crate::test_support::{rust_code_mask, strip_rust_comments};
 

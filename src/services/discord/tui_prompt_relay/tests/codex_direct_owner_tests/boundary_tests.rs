@@ -1258,6 +1258,7 @@ fn codex_direct_deferred_input_restored_under_a_later_lease_keeps_its_boundary()
 /// Completion identity and the final settle drain shared by direct-input fixtures.
 mod completion_wait_tests;
 /// A TUI input typed while a Discord prompt is handed to Codex, across a restart too.
+#[cfg(not(adk_omit_root_libtest_g2))]
 mod handoff_tests;
 /// Answers ending around a Stop hook, a queued shell turn, or a Discord turn's steer.
 mod loss_tests;

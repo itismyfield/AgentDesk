@@ -5176,6 +5176,7 @@ mod legacy_channel_backfill_tests {
 mod retirement_await_tests;
 
 #[cfg(test)]
+#[cfg(not(adk_omit_root_libtest_g1))]
 mod legacy_send_tests;
 
 #[cfg(all(test, unix))]
