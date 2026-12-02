@@ -564,9 +564,8 @@ pub mod display {
         show(pool, host, due, None).await
     }
 
-    /// Shows `due`'s name under `scope`'s clear epoch (a new scope when `None`). The effect permit
-    /// is held until the rename is read back; the epoch and the row are checked again before it
-    /// is sent.
+    /// Shows `due`'s name under `scope`'s clear epoch, holding the effect permit until the rename is
+    /// read back; the epoch and the row are checked again just before it is sent.
     async fn show(
         pool: &PgPool,
         host: &Arc<dyn HerdrLaunchHost>,
