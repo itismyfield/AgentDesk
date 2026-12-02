@@ -230,8 +230,9 @@ async fn validate_shared_claim(
     lease: (&str, DateTime<Utc>),
 ) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let verified: Option<bool> = sqlx::query_scalar(
-        "SELECT custody_notice_validated FROM message_outbox
+    let Some((verified, input_notice)) = sqlx::query_as::<_, (bool, bool)>(
+        "SELECT custody_notice_validated, split_part(content, chr(10), 1) = $7
+           FROM message_outbox
           WHERE id=$1 AND target=$2 AND session_key=$3 AND dedupe_key=$4
             AND source='boot_custody_notice' AND reason_code='boot_custody.notice'
             AND status='processing' AND claim_owner=$5 AND claimed_at=$6
@@ -243,9 +244,27 @@ async fn validate_shared_claim(
     .bind(notice_key(target, session))
     .bind(lease.0)
     .bind(lease.1)
+    .bind(INPUT_NOT_SENT_WARNING)
     .fetch_optional(&mut *tx)
-    .await?;
-    if verified == Some(false) {
+    .await?
+    else {
+        return Ok(false);
+    };
+    if input_notice {
+        // Shared validation cannot authorize an input notice without local custody evidence.
+        sqlx::query(
+            "UPDATE message_outbox
+                SET status='cancelled', cancelled_at=NOW(),
+                    cancel_reason='boot_custody_notice_no_local_evidence',
+                    dedupe_key=NULL, dedupe_expires_at=NULL, claimed_at=NULL,
+                    claim_owner=NULL, next_attempt_at=NULL
+              WHERE id=$1 AND (delivery_fence_checked_at IS NULL
+                              OR delivery_fence_checked_at < claimed_at)",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    } else if !verified {
         // Use the existing held-row GC, measured from the original enqueue.
         sqlx::query(
             "UPDATE message_outbox
@@ -260,7 +279,7 @@ async fn validate_shared_claim(
         .await?;
     }
     tx.commit().await?;
-    Ok(verified == Some(true))
+    Ok(verified && !input_notice)
 }
 
 fn find_notice(root: &Path, target: &str, session: &str) -> Option<Notice> {
