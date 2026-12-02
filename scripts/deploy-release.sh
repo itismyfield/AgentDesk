@@ -4730,7 +4730,7 @@ _post_deploy_smoke_run_turn_scenario() {
     local relay_log="$POST_DEPLOY_SMOKE_TMP_DIR/relay-${scenario}.log"
     local excerpt="$POST_DEPLOY_SMOKE_TMP_DIR/dcserver-${scenario}.log"
     local idle start_stat start_size="" head_bytes=0 start_head="" log_replaced=""
-    local start_inode="" held_log="" held_inode current_stat current_inode
+    local start_inode="" held_log="" held_inode current_stat current_inode rotated_log rotated_size
     local verdict rc=0 judge_rc=0 streak
     local run_id="${POST_DEPLOY_SMOKE_STAMP}-${scenario}-${cell}"
     # Consecutive deploys that skipped this cell as not proven idle; PASS/FAIL resets it.
@@ -4813,6 +4813,15 @@ _post_deploy_smoke_run_turn_scenario() {
         # file; the same one was rewritten in place and is read once, below.
         if [ -n "$excerpt" ] && [ -n "$held_log" ] && [ "$current_inode" != "$start_inode" ]; then
             tail -c "+$((start_size + 1))" <&7 >> "$excerpt" 2>/dev/null || true
+        elif [ -n "$excerpt" ] && [ "$current_inode" = "$start_inode" ]; then
+            # dcserver's own rotation (src/logging.rs) copies the log to .1 and truncates it
+            # in place. .1 counts only when it still starts with the start file's head.
+            rotated_log="${POST_DEPLOY_SMOKE_LOG_PATH}.1"
+            read -r _ rotated_size <<< "$(_post_deploy_smoke_log_identity_and_size "$rotated_log" 2>/dev/null)" || rotated_size=""
+            if [ -n "$rotated_size" ] && [ "$rotated_size" -ge "$start_size" ] \
+                && [ "$(_post_deploy_smoke_log_head_fingerprint "$rotated_log" "$head_bytes" 2>/dev/null)" = "$start_head" ]; then
+                tail -c "+$((start_size + 1))" "$rotated_log" >> "$excerpt" 2>/dev/null || true
+            fi
         fi
         if [ -n "$excerpt" ] && [ -n "$current_stat" ]; then
             cat "$POST_DEPLOY_SMOKE_LOG_PATH" >> "$excerpt" 2>/dev/null || true

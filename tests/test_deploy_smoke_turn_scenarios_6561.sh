@@ -97,6 +97,13 @@ if mode == "warm_kill_then_rotated":
         handle.write(fixture.read_text(encoding="utf-8"))
     log.rename(log.with_name(log.name + ".1"))
     fixture = fixture.with_name("turns-clean.dcserver.log")
+elif mode == "warm_kill_then_copytruncate":
+    # src/logging.rs rotate_log_files: copy the log to .1, then truncate it in place.
+    with log.open("a", encoding="utf-8") as handle:
+        handle.write(fixture.read_text(encoding="utf-8"))
+    log.with_name(log.name + ".1").write_bytes(log.read_bytes())
+    log.open("w").close()
+    fixture = fixture.with_name("turns-clean.dcserver.log")
 elif mode.startswith("rotated"):
     log.unlink()
 elif mode.startswith("rewritten"):
@@ -247,8 +254,9 @@ for mode in rotated rewritten; do
 done
 # Failure evidence the replaced log still holds keeps the FAIL: the counters it shows
 # were written during the run, so a rotation never hides a warm follow-up kill.
-# The run bytes of the start file count too, even after logrotate renamed it away.
-for mode in rotated_warm_kill rewritten_warm_kill warm_kill_then_rotated; do
+# The run bytes of the start file count too, even after logrotate renamed it away or
+# dcserver's own rotation copied it to .1 and truncated it in place.
+for mode in rotated_warm_kill rewritten_warm_kill warm_kill_then_rotated warm_kill_then_copytruncate; do
     root=$(run_case "$mode" 1509350490461180105 "$two_cells" 0 FAKE_MODE_E_51="$mode")
     grep -q '^RC=1$' "$root/out" || fail_test "$mode: rc $(cat "$root/out")"
     grep -q '^COVERAGE=E-50=pass E-51=FAIL$' "$root/out" || fail_test "$mode: coverage $(cat "$root/out")"
