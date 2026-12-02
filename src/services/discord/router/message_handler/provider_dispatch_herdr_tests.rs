@@ -1453,7 +1453,7 @@ async fn an_unconfigured_channel_passes_both_entries_without_a_read() {
             async { None }
         };
         assert_eq!(
-            refusal_before_turn(None, &ProviderKind::Claude, 8, key).await,
+            refusal_before_turn(None, &ProviderKind::Claude, 8, key, true).await,
             None
         );
         assert!(!built.get(), "{on:?}");
