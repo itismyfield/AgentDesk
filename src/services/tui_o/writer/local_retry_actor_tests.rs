@@ -2,6 +2,61 @@ use super::*;
 use crate::services::tui_o::store::ledger::LocalRetryMark;
 
 #[tokio::test(start_paused = true)]
+async fn local_retry_publishing_checks_an_excluded_root_once_without_reposting() {
+    use crate::services::tui_o::store::ledger::PIECE_READS;
+    use crate::services::tui_o::writer::{actor::run_channel, progress};
+
+    let (harness, _, _) = switched_over_on(8_385_001, b"");
+    harness.gate.acquired();
+    let mut store = harness.channel();
+    let mut unit_key = unit("excluded-retry");
+    unit_key.channel_id = store.init().channel;
+    for entry in [
+        LedgerEntry::Prepared {
+            reply_to: None,
+            notice_origin: None,
+            serial: 0,
+            unit_key: unit_key.clone(),
+            piece_index: 0,
+            payload: "excluded".into(),
+            anchor_id: store.ledger().anchor(),
+            epoch: 1,
+            local_retry: Some(LocalRetryMark::Budget),
+        },
+        LedgerEntry::NotFound { serial: 0 },
+        LedgerEntry::Excluded {
+            unit_key,
+            reason: "excluded".into(),
+        },
+    ] {
+        store.append_ledger(entry).unwrap();
+    }
+    let mut writer = writer_over(&harness, store);
+    let channel = writer.channel();
+    let bindings = startup_log(&mut writer);
+    let (_stop, stopped) = watch::channel(false);
+    let (resumed, resumed_rx) = watch::channel(false);
+    let mut actor = std::pin::pin!(run_channel(
+        writer,
+        ShadowProvider::Claude,
+        bindings,
+        stopped,
+        resumed
+    ));
+
+    // The only budget root is excluded, so its one piece lookup measures the pending scan.
+    PIECE_READS.with(|reads| reads.set(0));
+    assert!(futures::poll!(&mut actor).is_pending());
+    assert!(*resumed_rx.borrow());
+    assert_eq!(
+        progress::read(channel).map(|p| (p.debt, p.serial)),
+        Some((0, 1))
+    );
+    assert!(harness.port.posts().is_empty());
+    assert_eq!(PIECE_READS.with(std::cell::Cell::get), 1);
+}
+
+#[tokio::test(start_paused = true)]
 async fn local_retry_rejected_child_cannot_be_resumed_into_a_third_post() {
     let (harness, _, _) = switched_over(b"");
     harness.gate.acquired();
