@@ -1,5 +1,9 @@
 use super::*;
 
+#[cfg(test)]
+#[path = "footer_retirement_tests.rs"]
+mod footer_retirement_tests;
+
 pub fn floor_char_boundary(s: &str, index: usize) -> usize {
     if index >= s.len() {
         s.len()

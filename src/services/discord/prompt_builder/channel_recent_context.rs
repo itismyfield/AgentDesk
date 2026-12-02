@@ -222,6 +222,67 @@ fn render_block(pairs: &[(String, String)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::discord::prompt_builder::manifest::{
+        channel_recent_context_manifest_layer, prompt_manifest_content_sha256,
+    };
+
+    fn pair(user: impl Into<String>, assistant: impl Into<String>) -> ChannelTranscriptPair {
+        ChannelTranscriptPair {
+            user_message: user.into(),
+            assistant_message: assistant.into(),
+        }
+    }
+
+    #[test]
+    fn fresh_session_renders_chronological_pairs_and_manifest_stats() {
+        assert!(should_inject(
+            None,
+            false,
+            false,
+            3,
+            DispatchProfile::Full,
+            None,
+            Option::<&()>::None,
+        ));
+        let context = render_recent_pairs(&[
+            pair("old-user", "old-assistant"),
+            pair("mid-user", "mid-assistant"),
+            pair("new-user", "new-assistant"),
+        ])
+        .expect("fresh-session context");
+        let old = context.rendered_context.find("old-user").unwrap();
+        let mid = context.rendered_context.find("mid-user").unwrap();
+        let new = context.rendered_context.find("new-user").unwrap();
+        assert!(old < mid && mid < new);
+
+        let layer = channel_recent_context_manifest_layer(Some(&context));
+        assert!(layer.enabled);
+        assert_eq!(layer.reason.as_deref(), Some("fresh_session;pairs=3"));
+        assert_eq!(layer.chars, context.rendered_context.chars().count() as i64);
+        assert_eq!(
+            layer.content_sha256,
+            prompt_manifest_content_sha256(&context.rendered_context)
+        );
+        assert!(layer.redacted_preview.is_some());
+        assert!(layer.full_content.is_none());
+    }
+
+    #[test]
+    fn synthetic_routine_pair_is_rendered_as_recent_channel_context() {
+        let context = render_recent_pairs(&[pair(
+            "(routine morning-briefing posted)",
+            "today's briefing",
+        )])
+        .expect("synthetic routine pair must be eligible");
+
+        assert_eq!(context.pair_count, 1);
+        assert!(
+            context
+                .rendered_context
+                .contains("(routine morning-briefing posted)")
+        );
+        assert!(context.rendered_context.contains("today's briefing"));
+    }
 
     // #4658 F1 fix: a scheduled-snapshot turn disables live channel-context
     // injection via its OWN dedicated gate — NOT `force_fresh_provider_session`
@@ -302,4 +363,5 @@ mod tests {
             "/goal fresh and fresh routines must seal the channel transcript continuity path"
         );
     }
+
 }

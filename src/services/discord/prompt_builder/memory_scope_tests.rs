@@ -92,6 +92,37 @@ fn assert_agentdesk_workspace_spelling(prompt: &str) {
 }
 
 #[test]
+fn memory_group_full_dispatch_prompt_uses_role_scoped_group() {
+    let root = tempfile::tempdir().unwrap();
+    let _guard = crate::config::set_agentdesk_root_for_test(root.path());
+    let mut binding = test_role_binding("ch-td");
+    binding.memory.backend = MemoryBackendKind::Memento;
+    binding.memory.memory_group = Some("cookingheart".into());
+    let prompt = build_system_prompt(
+        "ctx",
+        &[],
+        "/fixture/ch-td",
+        ChannelId::new(4242),
+        "tok",
+        Some(&binding),
+        false,
+        DispatchProfile::Full,
+        None,
+        None,
+        None,
+        None,
+        Some(&binding.memory),
+        true,
+        false,
+    );
+    assert!(prompt.contains("read=`workspace=cookingheart, agentId=ch-td`"));
+    assert!(prompt.contains("default write (private)=`workspace=cookingheart, agentId=ch-td`"));
+    assert!(prompt.contains("group shared=`workspace=cookingheart, agentId=default`"));
+    assert!(prompt.contains("global=`agentId=default` (omit workspace)"));
+    assert!(!prompt.contains("agent-private="));
+}
+
+#[test]
 fn agentdesk_workspace_spelling_keeps_grouped_prompt_scope() {
     let root = tempfile::tempdir().unwrap();
     let checkout = agentdesk_checkout(root.path());

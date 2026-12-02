@@ -189,6 +189,25 @@ mod tests {
     }
 
     #[test]
+    fn non_full_file_profile_suppresses_guidance() {
+        // File/fallback guidance stays gated to Full; only an available
+        // Memento backend needs the cross-profile automatic-recall override.
+        let settings = file_settings(true);
+        assert!(
+            proactive_memory_guidance(
+                Some(&settings),
+                "/tmp/agentdesk",
+                ChannelId::new(1),
+                None,
+                DispatchProfile::ReviewLite,
+                false,
+                true,
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
     fn family_memento_guidance_preserves_confirmed_facts_without_repeated_writes() {
         let settings = ResolvedMemorySettings {
             backend: MemoryBackendKind::Memento,
@@ -213,4 +232,5 @@ mod tests {
         assert!(guidance.contains("Do not copy canonical configuration or policy text"));
         assert!(!guidance.contains("only for confirmed decisions, root causes, or config changes"));
     }
+
 }

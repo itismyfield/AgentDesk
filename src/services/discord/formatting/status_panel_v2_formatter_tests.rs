@@ -1,8 +1,35 @@
 use super::{
+    MonitorHandoffReason, MonitorHandoffStatus, build_monitor_handoff_placeholder_with_live_events,
     build_placeholder_status_block, format_for_discord, format_for_discord_with_provider,
     format_for_discord_with_status_panel,
 };
 use crate::services::provider::ProviderKind;
+
+#[test]
+fn monitor_handoff_active_keeps_processing_tail_last() {
+    let text = build_monitor_handoff_placeholder_with_live_events(
+        MonitorHandoffStatus::Active,
+        MonitorHandoffReason::AsyncDispatch,
+        1_700_000_000,
+        Some("⚙ Bash: cargo build"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some("```text\n[Bash] cargo build\n```"),
+    );
+
+    assert!(text.contains("```text\n[Bash] cargo build\n```"));
+    assert!(text.ends_with("⠋ 계속 처리 중 · 시작 <t:1700000000:R>"));
+}
+
+#[test]
+fn status_panel_disabled_codex_formatter_keeps_legacy_tool_markers() {
+    let input = "[Bash] /bin/zsh -lc \"ls\"\nkeep";
+    let output = format_for_discord_with_provider(input, &ProviderKind::Codex);
+    assert_eq!(output, "⚙️ Bash\nkeep");
+}
 
 #[test]
 fn format_for_discord_does_not_insert_blank_line_before_header() {
@@ -100,6 +127,18 @@ fn format_for_discord_removes_stacked_streaming_status_footers() {
 }
 
 #[test]
+fn flag_off_formatter_preserves_trailing_merged_footer_shaped_user_text() {
+    let input = "Final answer\n\n⠋ 진행 중 — user-authored line";
+    let output = format_for_discord_with_provider(input, &ProviderKind::Claude);
+
+    assert_eq!(output, input);
+    assert_eq!(
+        super::finalize_stale_streaming_footer(input, &ProviderKind::Claude),
+        None
+    );
+}
+
+#[test]
 fn format_for_discord_keeps_trailing_ascii_table_row() {
     let input = "Final answer\n| Processing fee | 3% |";
     let output = format_for_discord_with_provider(input, &ProviderKind::Claude);
@@ -107,7 +146,10 @@ fn format_for_discord_keeps_trailing_ascii_table_row() {
 }
 
 mod a0_characterization_tests {
-    use super::super::{DISCORD_MSG_LIMIT, char_count, long_message_reply_builders, split_message};
+    use super::super::{
+        DISCORD_MSG_LIMIT, char_count, long_message_reply_builders, plan_streaming_rollover,
+        split_message,
+    };
 
     #[test]
     fn a0_split_message_keeps_700_korean_chars_as_one_chunk_issue_4214() {
@@ -143,6 +185,22 @@ mod a0_characterization_tests {
     }
 
     #[test]
+    fn a0_split_message_uses_semantic_sentence_boundary_when_no_newline_exists() {
+        let head = format!("{}확인합니다.", "a".repeat(1480));
+        let tail = format!("`NullRHI`{}", "b".repeat(1000));
+        let body = format!("{head}{tail}");
+        let chunks = split_message(&body);
+
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(
+            chunks[0], head,
+            "newline-free prose should split at a sentence boundary before hard-splitting"
+        );
+        assert_eq!(chunks[1], tail);
+        assert_eq!(format!("{}{}", chunks[0], chunks[1]), body);
+    }
+
+    #[test]
     fn a0_split_message_leading_newline_does_not_emit_an_empty_chunk() {
         // Issue #1043 guard.
         let body = format!("\n{}", "a".repeat(2200));
@@ -152,6 +210,55 @@ mod a0_characterization_tests {
             "no empty chunk may be emitted (#1043)"
         );
         assert!(chunks.len() >= 2, "the long body still splits");
+    }
+
+    #[test]
+    fn a0_long_message_reply_builders_split_without_continuation_markers() {
+        let body = "a".repeat(2500);
+        let replies = long_message_reply_builders(&body);
+        assert_eq!(replies.len(), 2);
+        let first = serde_json::to_value(
+            replies[0]
+                .1
+                .clone()
+                .to_slash_initial_response(Default::default()),
+        )
+        .unwrap();
+        let second = serde_json::to_value(
+            replies[1]
+                .1
+                .clone()
+                .to_slash_initial_response(Default::default()),
+        )
+        .unwrap();
+        let first = first["content"].as_str().expect("first content");
+        let second = second["content"].as_str().expect("second content");
+
+        // Continuation markers ([n/m]) were removed per operator request:
+        // the relay must not prepend chunk-index prefixes.
+        assert!(!first.starts_with('['));
+        assert!(!second.starts_with('['));
+        assert!(char_count(first) <= DISCORD_MSG_LIMIT);
+        assert!(char_count(second) <= DISCORD_MSG_LIMIT);
+    }
+
+    #[test]
+    fn a0_plan_streaming_rollover_reserves_footer_and_margin_before_the_2000_cliff() {
+        // body_budget = 2000 - ((2 + char_count(status)) + 10). For "STATUS":
+        // footer "\n\nSTATUS" = 8; body_budget = 2000 - 18 = 1982.
+        let status = "STATUS";
+        let body = "Z".repeat(2500);
+        let plan = plan_streaming_rollover(&body, status).expect("a long body must roll over");
+        assert_eq!(
+            plan.split_at, 1982,
+            "rollover split point pins the footer+margin reservation"
+        );
+        assert_eq!(
+            plan.frozen_chunk,
+            "Z".repeat(1982),
+            "frozen chunk is body[..split_at]"
+        );
+        assert_eq!(char_count(&plan.frozen_chunk), plan.split_at);
     }
 
 }
