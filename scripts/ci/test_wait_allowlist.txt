@@ -48,6 +48,7 @@ src/services/codex_tui/host_input.rs
 src/services/codex_tui/rollout_tail.rs
 src/services/codex_tui/rollout_tail/following_source_tests.rs
 src/services/codex_tui/rollout_tail/parser/herdr_terminal_tests.rs
+src/services/codex_tui/session/source_observation_tests.rs
 src/services/codex_tui/warm_followup/verified_warm_tests.rs
 src/services/codex.rs
 src/services/codex/actual_submit_tests/source_io_tests.rs

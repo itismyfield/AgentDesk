@@ -1,7 +1,6 @@
 use super::attempt;
 use crate::services::tmux_common as tc;
 
-const SCOPES: usize = 64;
 const CHANNEL: u64 = 7_410;
 
 fn generation(pane: &str) -> u64 {
@@ -14,11 +13,8 @@ fn install(pane: &str, epoch: u64, end_id: &str) -> bool {
     })
 }
 
-fn panes() -> Vec<String> {
-    let id = uuid::Uuid::new_v4().simple().to_string();
-    (0..=SCOPES)
-        .map(|index| format!("a1-cap-{id}-{index}"))
-        .collect()
+fn pane() -> String {
+    format!("a1-cap-{}", uuid::Uuid::new_v4().simple())
 }
 
 #[test]
@@ -53,7 +49,7 @@ fn process_restart_discards_pending_tickets_and_rejects_the_previous_generation(
 fn first_dispatch_claim_is_typed_once_and_cannot_leak_through_a_resume_or_refusal() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     attempt::reset_for_tests();
-    let pane = &panes()[0];
+    let pane = &pane();
     assert!(install(pane, generation(pane), "first-end"));
     {
         let _dispatch = attempt::begin(Some(CHANNEL), Some(pane));

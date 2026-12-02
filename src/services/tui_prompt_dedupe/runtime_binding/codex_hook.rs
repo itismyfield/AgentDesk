@@ -82,6 +82,9 @@ use crate::services::tui_prompt_dedupe::binding_context::{
 };
 
 #[cfg(test)]
+thread_local! { pub(crate) static SHADOW_IO_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+#[cfg(test)]
 thread_local! { pub(crate) static AFTER_LEGACY_SNAPSHOT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) }; }
 
 /// ObservationOnly uses the existing tracing sink; never installs or publishes a source.
@@ -106,6 +109,8 @@ pub fn observe_codex_shadow(
     let mut generic_precedent_seqs = Vec::new();
     let result = context.zip(payload_session).and_then(|(captured, id)| {
         crate::services::tmux_common::with_tmux_source_authority(&captured.tmux_session, |_| {
+            #[cfg(test)]
+            SHADOW_IO_CALLS.with(|calls| calls.set(calls.get() + 1));
             let prepared = match execution_context("codex", &captured.execution_nonce) {
                 Ok(c) => c,
                 Err(_) => return Some(Err(CodexFirstProofRejection::Context)),

@@ -113,7 +113,6 @@ display-message)
   case "$*" in *pane_width*) python3 "$d/screen.py" meta ;;
   *) if [ -f "$d/loaded" ] && [ -f "$d/replace_pane" ]; then echo pane-other; else echo pane-7504; fi ;; esac ;;
 capture-pane)
-  [ -f "$d/pasted" ] && [ -f "$d/fail_post_capture" ] && exit 1
   next cap > "$d/last-cap"
   [ -f "$d/loaded" ] && [ -f "$d/cap.after" ] && cp "$d/cap.after" "$d/last-cap"
   case "$*" in *' -S '*) cat "$d/last-cap" ;; *) python3 "$d/screen.py" view ;; esac ;;
@@ -125,22 +124,18 @@ load-buffer)
   [ -f "$d/gone_after_load" ] && touch "$d/gone" ;;
 paste-buffer)
   [ -f "$d/gone" ] && exit 1
-  touch "$d/pasted"
   [ -f "$d/gone_after_paste" ] && touch "$d/gone" ;;
 send-keys)
   [ -f "$d/gone" ] && exit 1
-  [ -f "$d/on_enter" ] && cat "$d/on_enter" >> '@T@'
-  [ -f "$d/remove_rollout" ] && rm '@T@' ;;
+  [ -f "$d/on_enter" ] && cat "$d/on_enter" >> '@T@' ;;
 esac
 [ -f "$d/fail_after.$2" ] && exit 1
 exit 0
 "#;
 
-const FAKE_SCREEN: &str = r#"import json, pathlib, re, sys
+const FAKE_SCREEN: &str = r#"import pathlib, re, sys
 p = pathlib.Path(__file__).parent
 m = {'id': 'pane-7504', 'pid': 7504, 'width': 80, 'height': 24, 'x': 2, 'mode': 0}
-f = p / ('meta.after.json' if (p / 'loaded').exists() and (p / 'meta.after.json').exists() else 'meta.json')
-if f.exists(): m.update(json.loads(f.read_text()))
 f = p / ('cap.after' if (p / 'loaded').exists() and (p / 'cap.after').exists() else 'last-cap')
 if not f.exists(): f = p / 'cap.1'
 rows = f.read_text().splitlines()[-m['height']:]

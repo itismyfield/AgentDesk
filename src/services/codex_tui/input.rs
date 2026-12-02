@@ -2228,15 +2228,14 @@ finalising response";
     /// covering the case where the legacy loop slept the full backoff
     /// past the deadline and overshot the bridge's 250ms drain.
     ///
-    /// The wait is driven against a deliberately-dead tmux session so
-    /// `prompt_readiness_snapshot` always reports `tmux_pane_alive=false`
-    /// on its first capture. That short-circuits to a session-dead Err
-    /// inside one capture call — well under the 200ms budget. But the
-    /// real value of the test is the wall-clock ceiling: even if the
-    /// capture were slower (e.g. CI under load), the deadline check
-    /// guarantees we never overshoot by more than one capture round.
-    #[test]
-    fn post_turn_handoff_wait_returns_within_one_budget_overshoot() {
+    /// The pane is alive but never shows the composer (spy transport, every
+    /// capture unavailable), so the wait must run the polling loop and its
+    /// sleep must be capped to the remaining budget (#2399 HIGH 1) until it
+    /// times out — a dead pane would short-circuit before that branch.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn post_turn_handoff_wait_returns_within_one_budget_overshoot() {
+        use super::host_input::spy::{SpyGuard, SpyState};
+        let spy = SpyGuard::install(SpyState::default());
         let session = format!(
             "agentdesk-codex-tui-deadline-{}",
             uuid::Uuid::new_v4().simple()
@@ -2246,13 +2245,17 @@ finalising response";
         let result =
             wait_until_codex_tui_input_ready(&session, PromptReadinessKind::PostTurnHandoff, None);
         let elapsed = started.elapsed();
-        assert!(result.is_err(), "expected Err for dead tmux session");
-        // Generous ceiling: 1× budget + one extra capture round (~500ms
-        // for tmux + a single sleep window). Without the #2399 HIGH 1
-        // fix this could be `start + budget + wait_interval` = up to
-        // ~1.2s; we keep the bound at 1s so CI noise doesn't false-fail
-        // while still catching a regression that re-introduces the
-        // multi-second overshoot.
+        let error = result.expect_err("a live pane without a composer must not be ready");
+        assert!(
+            is_prompt_ready_timeout_error(&error),
+            "a live, not-ready pane must time out, not report session-dead: {error}"
+        );
+        assert!(
+            spy.calls().iter().filter(|c| c.as_str() == "alive").count() >= 2,
+            "the wait must poll the live pane past the first capture"
+        );
+        // Generous ceiling: 1× budget + capture jitter. Without the #2399
+        // HIGH 1 cap the loop slept a full backoff past the deadline.
         assert!(
             elapsed < budget + Duration::from_millis(800),
             "post-turn-handoff wait must return inside ~budget + capture-jitter; took {:?}",
