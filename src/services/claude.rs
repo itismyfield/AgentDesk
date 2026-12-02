@@ -3274,6 +3274,36 @@ mod local_tmux_lifecycle_tests {
     }
 
     #[test]
+    fn fresh_session_watcher_handoff_starts_at_jsonl_offset_zero() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        emit_fresh_session_watcher_handoff(
+            &sender,
+            "/tmp/session.jsonl".to_string(),
+            "/tmp/session.input".to_string(),
+            "claude-test",
+        );
+
+        let message = receiver.recv().unwrap();
+        match message {
+            StreamMessage::TmuxReady {
+                output_path,
+                input_fifo_path,
+                tmux_session_name,
+                last_offset,
+            } => {
+                assert_eq!(output_path, "/tmp/session.jsonl");
+                assert_eq!(input_fifo_path, "/tmp/session.input");
+                assert_eq!(tmux_session_name, "claude-test");
+                assert_eq!(
+                    last_offset, 0,
+                    "fresh cold-start watcher must consume JSONL from the beginning"
+                );
+            }
+            other => panic!("expected TmuxReady, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn claude_tui_handoff_uses_runtime_ready_without_fifo() {
         let temp = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(temp.path(), b"{\"type\":\"assistant\"}\n").unwrap();

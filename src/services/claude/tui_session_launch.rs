@@ -671,3 +671,7 @@ mod herdr_env_tests {
         );
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "tui_session_launch_geometry_tests.rs"]
+mod guarded_geometry_tests;
