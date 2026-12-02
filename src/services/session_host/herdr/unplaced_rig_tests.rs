@@ -768,13 +768,20 @@ async fn adopt_and_probe_again_retry_display_in_same_process_pg() {
     // The first rename after the adoption does not take; the record keeps asking for it.
     rig.state().ignore_renames = true;
     assert_eq!(rig.resolve(&host, &n).await, Resolution::Adopted);
-    while !rig
-        .server
-        .methods()
-        .ends_with(&["workspace.rename".into(), "session.snapshot".into()])
-    {
+    let tried = || {
+        let tail = [
+            "workspace.rename".to_string(),
+            "session.snapshot".to_string(),
+        ];
+        rig.server.methods().ends_with(&tail)
+    };
+    for _ in 0..300 {
+        if tried() {
+            break;
+        }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    assert!(tried(), "the adoption asks for the name");
     rig.state().ignore_renames = false;
     let due = displays_due_pg(&rig.pool, "mac-mini").await.unwrap();
     assert_eq!(due.iter().map(|due| &due.nonce).collect::<Vec<_>>(), [&n]);
