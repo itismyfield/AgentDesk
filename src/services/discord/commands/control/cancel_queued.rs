@@ -1,5 +1,6 @@
-use super::super::super::{Context, InterventionMode};
+use super::super::super::Context;
 use super::super::autocomplete;
+use crate::services::discord::queue_io::waiting_inputs::list_waiting_inputs;
 use crate::services::discord::queue_io::{CancelAllReport, CancelledInput};
 use poise::serenity_prelude::{CreateAutocompleteResponse, MessageId, UserId};
 
@@ -11,51 +12,22 @@ pub(super) async fn autocomplete_cancel_queued(
         return CreateAutocompleteResponse::new();
     }
     autocomplete::complete(ctx, partial, async {
-        let Some(mailbox) = ctx.data().shared.mailboxes.peek(ctx.channel_id()) else {
+        let Some(mailbox) = ctx.data().shared.mailbox_peek(ctx.channel_id()) else {
             return Vec::new();
         };
-        let candidates = match mailbox
-            .v2_request(|slot| Ok(slot.as_ref().map(|owner| owner.cancelable())))
-            .await
-        {
-            Ok(Some(mut items)) => {
-                // Keep newest waiting inputs ahead of retained inputs before the choice limit.
-                let queued = items.partition_point(|item| !item.4);
-                items[..queued].reverse();
-                items
-            }
-            Ok(None) => match mailbox.try_snapshot().await {
-                Ok(snapshot) => snapshot
-                    .intervention_queue
-                    .into_iter()
-                    .filter(|item| item.mode == InterventionMode::Soft)
-                    .map(|item| {
-                        let at = chrono::Utc::now().timestamp_millis().max(0) as u64;
-                        let age =
-                            item.created_at.elapsed().as_millis().min(u64::MAX as u128) as u64;
-                        (
-                            item.author_id.get(),
-                            item.message_id.get(),
-                            Some(at.saturating_sub(age)),
-                            item.text,
-                            false,
-                        )
-                    })
-                    .collect(),
-                Err(error) => {
-                    tracing::warn!(?error, "cancel autocomplete mailbox snapshot unavailable");
-                    return Vec::new();
-                }
-            },
+        let inputs = match list_waiting_inputs(&mailbox).await {
+            Ok(inputs) => inputs,
             Err(error) => {
-                tracing::warn!(%error, "cancel autocomplete owner unavailable");
+                tracing::warn!(%error, "cancel autocomplete waiting inputs unavailable");
                 return Vec::new();
             }
         };
-        candidates
+        inputs
             .into_iter()
-            .map(|(author, id, at, text, retained)| {
-                (label(ctx, author, id, at, &text, retained), id.to_string())
+            .map(|item| {
+                let (author, id, at) = (item.author_id, item.message_id, item.queued_at_ms);
+                let label = label(ctx, author, id, at, &item.text, item.retained());
+                (label, id.to_string())
             })
             .collect()
     })

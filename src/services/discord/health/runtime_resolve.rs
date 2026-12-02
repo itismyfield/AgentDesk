@@ -155,21 +155,12 @@ async fn collect_provider_runtimes(
         .collect::<Vec<_>>()
 }
 
-async fn select_direct_channel_shared(
+async fn find_direct_channel_shared(
     shared_candidates: &[(usize, Arc<SharedData>)],
     channel_id: ChannelId,
     owner_provider: &ProviderKind,
-) -> Result<(Arc<SharedData>, bool), String> {
+) -> Result<Option<(Arc<SharedData>, bool)>, String> {
     let provider_name = owner_provider.as_str();
-
-    if shared_candidates.is_empty() {
-        return Err(serde_json::json!({
-            "ok": false,
-            "error": format!("provider runtime not registered: {}", provider_name),
-        })
-        .to_string());
-    }
-
     let mut candidate_matches = Vec::with_capacity(shared_candidates.len());
     for (index, shared) in shared_candidates {
         let settings = shared.settings.read().await.clone();
@@ -211,12 +202,34 @@ async fn select_direct_channel_shared(
                 })
                 .to_string()
             })?;
-        return Ok((shared, false));
+        return Ok(Some((shared, false)));
     }
 
     if shared_candidates.len() == 1 && unbound_single_runtime_allowed(&shared_candidates[0].1).await
     {
-        return Ok((shared_candidates[0].1.clone(), true));
+        return Ok(Some((shared_candidates[0].1.clone(), true)));
+    }
+
+    Ok(None)
+}
+
+async fn select_direct_channel_shared(
+    shared_candidates: &[(usize, Arc<SharedData>)],
+    channel_id: ChannelId,
+    owner_provider: &ProviderKind,
+) -> Result<(Arc<SharedData>, bool), String> {
+    let provider_name = owner_provider.as_str();
+    if shared_candidates.is_empty() {
+        return Err(serde_json::json!({
+            "ok": false,
+            "error": format!("provider runtime not registered: {}", provider_name),
+        })
+        .to_string());
+    }
+    if let Some(selected) =
+        find_direct_channel_shared(shared_candidates, channel_id, owner_provider).await?
+    {
+        return Ok(selected);
     }
 
     Err(serde_json::json!({
@@ -285,6 +298,16 @@ pub(crate) async fn resolve_intake_worker_runtime(
         shared,
         token,
     })
+}
+
+pub(super) async fn find_waiting_channel_shared(
+    registry: &HealthRegistry,
+    channel_id: ChannelId,
+    provider: &ProviderKind,
+) -> Result<Option<Arc<SharedData>>, String> {
+    let candidates = collect_provider_runtimes(registry, provider.as_str()).await;
+    let selected = find_direct_channel_shared(&candidates, channel_id, provider).await?;
+    Ok(selected.map(|(shared, _)| shared))
 }
 
 pub(super) async fn resolve_direct_channel_shared(

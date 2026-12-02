@@ -876,6 +876,7 @@ src/
 │   │   ├── provider_cli_api.rs
 │   │   ├── queue_api.rs
 │   │   ├── queue_api_forwarding_tests.rs
+│   │   ├── queued_inputs_api.rs
 │   │   ├── receipt.rs
 │   │   ├── resume.rs
 │   │   ├── reviews.rs
@@ -2022,6 +2023,7 @@ src/
 │   │   │   ├── turn_deliver.rs
 │   │   │   ├── unbound_owners.rs
 │   │   │   ├── unpaired_active_token.rs
+│   │   │   ├── waiting_inputs.rs
 │   │   │   └── watcher_respawn.rs
 │   │   ├── herdr_terminate/
 │   │   │   ├── http_force_tests/
@@ -2094,6 +2096,7 @@ src/
 │   │   │   ├── removal/
 │   │   │   │   ├── custody_notice/
 │   │   │   │   │   ├── delivery.rs
+│   │   │   │   │   ├── input_evidence.rs
 │   │   │   │   │   └── retention.rs
 │   │   │   │   ├── boot_custody.rs
 │   │   │   │   ├── boot_custody_tests.rs
@@ -2469,7 +2472,8 @@ src/
 │   │   │   ├── transport.rs
 │   │   │   ├── turn_admission.rs
 │   │   │   ├── turn_admission_tests.rs
-│   │   │   └── v2_cold_fixture_test_support.rs
+│   │   │   ├── v2_cold_fixture_test_support.rs
+│   │   │   └── waiting_inputs.rs
 │   │   ├── queue_reactions/
 │   │   │   └── queue_status_presentation.rs
 │   │   ├── recovery_engine/
@@ -4882,6 +4886,7 @@ src/
 │   │   │   │   │   ├── native_barrier.rs
 │   │   │   │   │   ├── native_binding.rs
 │   │   │   │   │   ├── native_control.rs
+│   │   │   │   │   ├── native_delivery.rs
 │   │   │   │   │   ├── native_receipt.rs
 │   │   │   │   │   ├── native_support.rs
 │   │   │   │   │   ├── native_tests.rs
