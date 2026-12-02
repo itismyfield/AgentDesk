@@ -642,6 +642,7 @@ src/
 │   ├── intake_stage.rs
 │   ├── intake_timing.rs
 │   ├── intake_timing_tests.rs
+│   ├── observation.rs
 │   └── pg_census.rs
 ├── reconcile/
 │   └── boot_lease_tests.rs
@@ -1240,6 +1241,7 @@ src/
 │   │   │   │       ├── session_start_retry_tests.rs
 │   │   │   │       ├── too_early_tests.rs
 │   │   │   │       └── tq_tests.rs
+│   │   │   ├── failure_sweep.rs
 │   │   │   ├── ordered_queue.rs
 │   │   │   ├── queue_retention.rs
 │   │   │   ├── reaping_tests.rs
@@ -2057,7 +2059,8 @@ src/
 │   │   │   └── ke_tests.rs
 │   │   ├── host_liveness/
 │   │   │   ├── krx_discord_dl_tests.rs
-│   │   │   └── krx_discord_dl_unix_tests.rs
+│   │   │   ├── krx_discord_dl_unix_tests.rs
+│   │   │   └── probe_log.rs
 │   │   ├── host_teardown_gate/
 │   │   │   └── test_support.rs
 │   │   ├── inflight/
@@ -3859,7 +3862,6 @@ src/
 │   │   │   │   │   ├── retired_codex_runtime_marker_tests.rs
 │   │   │   │   │   ├── retired_unplaced_tests.rs
 │   │   │   │   │   ├── routine_owner.rs
-│   │   │   │   │   ├── routine_owner_tests.rs
 │   │   │   │   │   ├── routine_registered_receipt_tests.rs
 │   │   │   │   │   ├── session_hosts_reload_tests.rs
 │   │   │   │   │   ├── stale_binding_tests.rs

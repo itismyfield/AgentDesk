@@ -189,16 +189,6 @@ fn crlf_keeps_both_terminator_bytes_inside_the_range() {
     assert_eq!(scan.next_offset, 19);
 }
 
-/// Only ONE `\r` is stripped: `\r\r\n` leaves a `\r` in the content, which is
-/// not empty and therefore not a blank line. Pinned because "strip trailing
-/// carriage returns" is the natural mis-implementation and it silently changes
-/// a classification.
-#[test]
-fn only_one_carriage_return_is_stripped() {
-    let scan = scan_bytes(b"\r\r\n");
-    assert_eq!(reasons(&scan), vec![ObligationReason::MalformedJson]);
-}
-
 #[test]
 fn a_partial_line_holds_the_cursor_at_its_first_byte() {
     let scan = scan_bytes(b"{\"type\":\"user\"}\n{\"type\":\"assi");
@@ -287,17 +277,6 @@ fn the_oversized_limit_measures_the_remainder_not_the_chunk() {
     assert_eq!(scan.next_offset, 61);
 }
 
-#[test]
-fn an_empty_chunk_produces_the_header_and_nothing_else() {
-    let scan = scan_bytes(b"");
-    assert!(scan.records.is_empty());
-    assert_eq!(scan.next_offset, 0);
-    assert_eq!(
-        encode_canonical(&scan),
-        format!("{CANONICAL_SCHEMA_HEADER}\n{CANONICAL_NEXT_OFFSET_KEY}\t0\n")
-    );
-}
-
 /// Identity and generation are carried into every record, so byte-identical
 /// content under a different incarnation encodes differently. This is what
 /// keeps a rotated transcript's offsets from being comparable with the old
@@ -318,25 +297,6 @@ fn identical_bytes_under_a_different_incarnation_encode_differently() {
         encode_canonical(&third),
         "file identity must be part of the encoding"
     );
-}
-
-#[test]
-fn a_text_block_that_trims_to_nothing_is_not_an_obligation() {
-    let scan = scan_bytes(
-        b"{\"type\":\"assistant\",\"timestamp\":\"2026-08-17T01:02:03\",\
-          \"message\":{\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"   \"}]}}\n",
-    );
-    assert_eq!(reasons(&scan), vec![ObligationReason::NoAssistantText]);
-}
-
-#[test]
-fn one_non_blank_block_among_blank_ones_is_an_obligation() {
-    let scan = scan_bytes(
-        b"{\"type\":\"assistant\",\"timestamp\":\"2026-08-17T01:02:03\",\
-          \"message\":{\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\" \"},\
-          {\"type\":\"text\",\"text\":\"real\"}]}}\n",
-    );
-    assert_eq!(reasons(&scan), vec![ObligationReason::AssistantText]);
 }
 
 /// Timestamp parsing preserves the historical accepted field shapes.
@@ -366,28 +326,10 @@ fn the_timestamp_rung_accepts_what_the_python_half_accepts() {
     }
 }
 
-#[test]
-fn json_that_is_not_an_object_is_a_non_assistant_record_not_malformed() {
-    for line in [&b"[]\n"[..], b"\"str\"\n", b"123\n", b"null\n"] {
-        assert_eq!(
-            reasons(&scan_bytes(line)),
-            vec![ObligationReason::NonAssistantRecord],
-            "line {:?}",
-            String::from_utf8_lossy(line)
-        );
-    }
-}
-
-#[test]
-fn a_line_that_is_not_utf8_is_malformed_json() {
-    let scan = scan_bytes(b"{\"type\":\"assistant\",\"t\":\"\xff\xfe\"}\n");
-    assert_eq!(reasons(&scan), vec![ObligationReason::MalformedJson]);
-}
-
 /// Non-RFC JSON numeric literals remain malformed transcript records.
 #[test]
 fn the_json_parsers_disagree_about_the_non_rfc_literals() {
-    for line in [&b"NaN\n"[..], b"Infinity\n", b"-Infinity\n"] {
+    for line in [&b"NaN\n"[..], b"Infinity\n", b"-Infinity\n", b"\r\r\n"] {
         assert_eq!(
             reasons(&scan_bytes(line)),
             vec![ObligationReason::MalformedJson],

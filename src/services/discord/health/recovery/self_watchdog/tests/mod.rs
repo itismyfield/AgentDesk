@@ -208,17 +208,9 @@ fn deadline_crossing(late_response: bool, blocked_dump: bool) {
 
 #[test]
 fn silent_tcp_probe_crossing_deadline_bounds_actual_exit_sink() {
-    deadline_crossing(false, false);
-}
-
-#[test]
-fn tcp_response_after_deadline_does_not_extend_blackout() {
-    deadline_crossing(true, false);
-}
-
-#[test]
-fn blackout_exit_skips_blocked_dump_helper() {
-    deadline_crossing(false, true);
+    for (respond, blocked_dump) in [(false, false), (true, false), (false, true)] {
+        deadline_crossing(respond, blocked_dump);
+    }
 }
 
 #[test]

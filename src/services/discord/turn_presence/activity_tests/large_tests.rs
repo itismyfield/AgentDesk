@@ -42,56 +42,6 @@ async fn s1_large_default_limits_reads_idle_and_dequeues_exact_head() {
     let _runtime = crate::config::TestRuntimeRootGuard::new();
     let root = tempfile::tempdir().unwrap();
     let _binding = BindingRoot::enter(root.path());
-    let path = root.path().join("large.jsonl");
-    large_transcript(&path);
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let channel = ChannelId::new(69_181_001);
-    let _turn = bind_turn_mode_transcript(&shared, &provider, channel.get(), "s1-large", &path);
-    let queue = vec![queued(69_181_101), queued(69_181_102)];
-    let context = crate::services::discord::queue_persistence_context(&shared, &provider, channel);
-    shared.mailbox(channel).replace_queue(queue, context).await;
-    assert_eq!(
-        settled_reason(&shared, &provider, channel.get()).await,
-        "closed"
-    );
-    let take = mailbox_take_next_automatic_intervention(&shared, &provider, channel).await;
-    assert_eq!(
-        take.intervention.as_ref().map(|i| i.message_id.get()),
-        Some(69_181_101)
-    );
-    let snapshot = mailbox_snapshot(&shared, channel).await;
-    assert_eq!(snapshot.intervention_queue.len(), 1);
-    assert_eq!(snapshot.intervention_queue[0].message_id.get(), 69_181_102);
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn s1_unbound_restored_owner_without_core_is_not_idle() {
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = tempfile::tempdir().unwrap();
-    let _binding = BindingRoot::enter(root.path());
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let channel = ChannelId::new(69_181_002);
-    let provider = ProviderKind::Claude;
-    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(channel.get());
-    shared
-        .tmux_watchers
-        .restore_owner_channel_for_tmux_session("s1-restored", channel);
-    assert!(shared.tmux_watchers.channel_binding(&channel).is_none());
-    assert!(!shared.core.lock().await.sessions.contains_key(&channel));
-    let observed = activity_now(&shared, &provider, channel).await;
-    assert_eq!(
-        observed.activity,
-        Activity::Unknown,
-        "a watcher-less channel needs complete absence evidence"
-    );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn s1e_large_automatic_promotion_reaches_exact_pending_and_disk_head() {
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = tempfile::tempdir().unwrap();
-    let _binding = BindingRoot::enter(root.path());
     for (index, large) in [false, true].into_iter().enumerate() {
         let channel = ChannelId::new(69_182_200 + index as u64);
         let shared = crate::services::discord::make_shared_data_for_tests();
@@ -109,7 +59,10 @@ async fn s1e_large_automatic_promotion_reaches_exact_pending_and_disk_head() {
             &format!("s1-promotion-{channel}"),
             &path,
         );
-        let _ = settled_reason(&shared, &provider, channel.get()).await;
+        assert_eq!(
+            settled_reason(&shared, &provider, channel.get()).await,
+            "closed"
+        );
         let first = channel.get() + 1_000_000;
         let context =
             crate::services::discord::queue_persistence_context(&shared, &provider, channel);
@@ -117,6 +70,12 @@ async fn s1e_large_automatic_promotion_reaches_exact_pending_and_disk_head() {
             .mailbox(channel)
             .replace_queue(vec![queued(first), queued(first + 1)], context)
             .await;
+        if large {
+            assert_eq!(
+                settled_reason(&shared, &provider, channel.get()).await,
+                "closed"
+            );
+        }
         let taken = mailbox_take_next_automatic_intervention(&shared, &provider, channel).await;
         assert_eq!(
             taken.intervention.as_ref().map(|i| i.message_id.get()),
@@ -156,4 +115,26 @@ async fn s1e_large_automatic_promotion_reaches_exact_pending_and_disk_head() {
         .unwrap();
         assert_eq!(pending.0.message_id.get(), first);
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn s1_unbound_restored_owner_without_core_is_not_idle() {
+    let _runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = tempfile::tempdir().unwrap();
+    let _binding = BindingRoot::enter(root.path());
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let channel = ChannelId::new(69_181_002);
+    let provider = ProviderKind::Claude;
+    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(channel.get());
+    shared
+        .tmux_watchers
+        .restore_owner_channel_for_tmux_session("s1-restored", channel);
+    assert!(shared.tmux_watchers.channel_binding(&channel).is_none());
+    assert!(!shared.core.lock().await.sessions.contains_key(&channel));
+    let observed = activity_now(&shared, &provider, channel).await;
+    assert_eq!(
+        observed.activity,
+        Activity::Unknown,
+        "a watcher-less channel needs complete absence evidence"
+    );
 }

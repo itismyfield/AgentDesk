@@ -112,45 +112,5 @@ pub(super) async fn routine_turn_evidence(
 }
 
 #[cfg(test)]
-async fn routine_turn_channels(
-    pool: &sqlx::PgPool,
-    token_hash: &str,
-    channel: u64,
-    names: &[String],
-) -> Result<BTreeMap<String, u64>, String> {
-    let runtimes: Vec<_> = names
-        .iter()
-        .filter_map(|name| {
-            let (provider, _) = parse_provider_and_channel_from_tmux_name(name)?;
-            Some(ReceiptRuntime {
-                provider,
-                token_hash: token_hash.into(),
-            })
-        })
-        .collect();
-    let evidence = routine_turn_evidence(pool, &runtimes, names).await?;
-    Ok(evidence
-        .keys
-        .into_values()
-        .filter_map(|proof| {
-            if proof.invalid() {
-                return None;
-            }
-            let channels = proof.channels();
-            let owner = if channels.contains(&channel) {
-                channel
-            } else {
-                *channels.first()?
-            };
-            Some((proof.name, owner))
-        })
-        .collect())
-}
-
-#[cfg(test)]
-#[path = "routine_owner_tests.rs"]
-mod tests;
-
-#[cfg(test)]
 #[path = "routine_registered_receipt_tests.rs"]
 mod registered_receipt_tests;

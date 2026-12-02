@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -906,6 +907,31 @@ class ShardReportTest(unittest.TestCase):
         self.assertIn("M0014.cfg", table[0])
         self.assertIn("M0005.cfg", table[-1])
         self.assertIn("15/15 configs", out)
+
+
+    def test_time_cut_keeps_finished_configs_and_counts_the_rest_incomplete(self) -> None:
+        for path in self.root.glob("*.cfg"):
+            path.unlink()
+        self.populate(3)
+        report = self.reports / "tlc-0.json"
+
+        def check(root, cfg, module, rules, java, jar, timeout):
+            if cfg != "M0000.cfg":
+                return tlc.Result(cfg, rules, broken={"New"} if cfg == "M0001.cfg" else set(), rules=["New"], runs=1)
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and not (report.exists() and len(json.loads(report.read_text())["results"]) == 2):
+                time.sleep(0.01)
+            raise KeyboardInterrupt  # the runner cancels the step while this config still runs
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_main("--jobs", "3", "--report-json", str(report), checked=check)
+        rows = json.loads(report.read_text())["results"]
+        self.assertEqual({row["cfg"]: row["status"] for row in rows}, {"M0001.cfg": "fail", "M0002.cfg": "pass"})
+        rc, out, err = self.run_main("--aggregate-reports", str(self.reports), "--shard-count", "1")
+        self.assertEqual(rc, 1)
+        self.assertIn("2/3 configs, 1 incomplete", out)
+        self.assertIn("M0001.cfg: New: newly broken", err)
+        self.assertIn("INCOMPLETE M0000.cfg", err)
 
 
 class ProblemsTest(unittest.TestCase):

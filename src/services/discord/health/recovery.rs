@@ -343,24 +343,23 @@ mod rebind_error_status_tests {
 
     #[test]
     fn runtime_binding_unavailable_maps_to_conflict() {
-        let err = RebindError::RuntimeBindingUnavailable {
-            tmux_session: "AgentDesk-codex-adk-cdx".to_string(),
-            runtime_kind: RuntimeHandoffKind::CodexTui,
-        };
-
-        let (status, message) = rebind_error_status_and_message(&err);
-
-        assert_eq!(status, "409 Conflict");
-        assert!(message.contains("codex_tui"));
-        assert!(message.contains("AgentDesk-codex-adk-cdx"));
-    }
-
-    #[test]
-    fn zero_channel_id_maps_to_bad_request() {
-        let (status, message) = rebind_error_status_and_message(&RebindError::ChannelIdZero);
-
-        assert_eq!(status, "400 Bad Request");
-        assert!(message.contains("non-zero"));
+        for (error, expected_status, fragments) in [
+            (
+                RebindError::RuntimeBindingUnavailable {
+                    tmux_session: "AgentDesk-codex-adk-cdx".to_string(),
+                    runtime_kind: RuntimeHandoffKind::CodexTui,
+                },
+                "409 Conflict",
+                &["codex_tui", "AgentDesk-codex-adk-cdx"][..],
+            ),
+            (RebindError::ChannelIdZero, "400 Bad Request", &["non-zero"]),
+        ] {
+            let (status, message) = rebind_error_status_and_message(&error);
+            assert_eq!(status, expected_status);
+            for fragment in fragments {
+                assert!(message.contains(fragment), "{message:?}");
+            }
+        }
     }
 }
 /// #2860 — recover a completed-stale inflight leak by delivering the generated
@@ -1036,6 +1035,7 @@ mod stall_watchdog_pure_tests {
     use crate::config::TestEnvVarGuard;
     use crate::domain::lifecycle::InflightRestartMode;
     use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
+    use crate::services::discord::health::test_support::local_string;
     use crate::services::discord::inflight::{
         self, GuardedClearOutcome, GuardedSaveOutcome, InflightTurnIdentity, InflightTurnState,
         RelayOwnerKind,
@@ -1059,31 +1059,19 @@ mod stall_watchdog_pure_tests {
 
     #[test]
     fn leak_range_whole_response_when_nothing_relayed() {
-        // The exact 8-leak signature: response_sent_offset=0, full answer present.
-        assert_eq!(
-            leak_recovery_unrelayed_range("hello world", 0),
-            Some((0, 11))
-        );
-    }
-
-    #[test]
-    fn leak_range_none_when_already_fully_delivered() {
-        // Idempotent re-run after a prior recovery advanced the offset to len.
-        assert_eq!(leak_recovery_unrelayed_range("hello world", 11), None);
-        assert_eq!(leak_recovery_unrelayed_range("hello world", 99), None);
-    }
-
-    #[test]
-    fn leak_range_empty_response_is_none() {
-        assert_eq!(leak_recovery_unrelayed_range("", 0), None);
-    }
-
-    #[test]
-    fn leak_range_partial_tail_only() {
-        assert_eq!(
-            leak_recovery_unrelayed_range("hello world", 6),
-            Some((6, 11))
-        );
+        for (response, offset, expected) in [
+            ("hello world", 0, Some((0, 11))),
+            ("hello world", 11, None),
+            ("hello world", 99, None),
+            ("", 0, None),
+            ("hello world", 6, Some((6, 11))),
+        ] {
+            assert_eq!(
+                leak_recovery_unrelayed_range(response, offset),
+                expected,
+                "offset {offset}"
+            );
+        }
     }
 
     #[test]
@@ -1130,80 +1118,35 @@ mod stall_watchdog_pure_tests {
     }
 
     #[test]
-    fn multi_chunk_progress_is_unknown_before_first_chunk_edit() {
-        let chunks = vec!["chunk-0".to_string(), "chunk-1".to_string()];
-
-        assert_eq!(
-            leak_recovery_confirmed_chunk_count("⠋ Processing...", std::iter::empty(), &chunks),
-            None
-        );
-    }
-
-    #[test]
     fn multi_chunk_progress_derives_confirmed_prefix_from_live_messages() {
-        let chunks = vec![
-            "chunk-0".to_string(),
-            "chunk-1".to_string(),
-            "chunk-2".to_string(),
-        ];
-        let continuation_contents = ["unrelated bot notice", "chunk-1", "chunk-2"];
-
-        assert_eq!(
-            leak_recovery_confirmed_chunk_count(
+        let chunks = ["chunk-0", "chunk-1", "chunk-2"].map(str::to_string);
+        for (count, first, continuations, expected) in [
+            (
+                3,
                 "chunk-0",
-                continuation_contents.into_iter(),
-                &chunks,
+                &["unrelated bot notice", "chunk-1", "chunk-2"][..],
+                Some(3),
             ),
-            Some(3)
-        );
-    }
-
-    #[test]
-    fn multi_chunk_progress_accepts_legacy_continuation_context_prefixes() {
-        let chunks = vec![
-            "chunk-0".to_string(),
-            "chunk-1".to_string(),
-            "chunk-2".to_string(),
-        ];
-        let continuation_contents = ["[2]\nchunk-1", "[+]\nchunk-2"];
-
-        assert_eq!(
-            leak_recovery_confirmed_chunk_count(
+            (2, "⠋ Processing...", &[], None),
+            (
+                3,
                 "[1/3]\nchunk-0",
-                continuation_contents.into_iter(),
-                &chunks,
+                &["[2]\nchunk-1", "[+]\nchunk-2"],
+                Some(3),
             ),
-            Some(3)
-        );
-    }
-
-    #[test]
-    fn multi_chunk_progress_rejects_non_prefix_marker_mentions() {
-        let chunks = vec!["chunk-0".to_string(), "chunk-1".to_string()];
-
-        assert_eq!(
-            leak_recovery_confirmed_chunk_count("note [1/2]\nchunk-0", std::iter::empty(), &chunks,),
-            None
-        );
-    }
-
-    #[test]
-    fn multi_chunk_progress_stops_at_missing_tail_for_retry() {
-        let chunks = vec![
-            "chunk-0".to_string(),
-            "chunk-1".to_string(),
-            "chunk-2".to_string(),
-        ];
-        let continuation_contents = ["chunk-1"];
-
-        assert_eq!(
-            leak_recovery_confirmed_chunk_count(
-                "chunk-0",
-                continuation_contents.into_iter(),
-                &chunks,
-            ),
-            Some(2)
-        );
+            (2, "note [1/2]\nchunk-0", &[], None),
+            (3, "chunk-0", &["chunk-1"], Some(2)),
+        ] {
+            assert_eq!(
+                leak_recovery_confirmed_chunk_count(
+                    first,
+                    continuations.iter().copied(),
+                    &chunks[..count]
+                ),
+                expected,
+                "first message {first:?}, continuations {continuations:?}"
+            );
+        }
     }
 
     #[test]
@@ -1409,15 +1352,6 @@ mod stall_watchdog_pure_tests {
             persisted.effective_relay_owner_kind(),
             RelayOwnerKind::SessionBoundRelay
         );
-    }
-
-    fn local_string(unix: i64) -> String {
-        chrono::Local
-            .timestamp_opt(unix, 0)
-            .single()
-            .expect("valid local time")
-            .format("%Y-%m-%d %H:%M:%S")
-            .to_string()
     }
 
     #[test]
@@ -4852,12 +4786,9 @@ mod post_cancel_drain_tests {
 
     #[tokio::test]
     async fn queue_truth_hydration_unreachable() {
-        refused_hydration(MailboxRefusal::Unreachable).await;
-    }
-
-    #[tokio::test]
-    async fn queue_truth_hydration_closed() {
-        refused_hydration(MailboxRefusal::Closed).await;
+        for refusal in [MailboxRefusal::Unreachable, MailboxRefusal::Closed] {
+            refused_hydration(refusal).await;
+        }
     }
 
     #[tokio::test]

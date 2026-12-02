@@ -198,3 +198,77 @@ async fn session_evidence_provider_channels_ignore_unbound_history_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+#[tokio::test]
+async fn list_sessions_hides_closed_background_children_pg() {
+    use crate::db::session_observability::{
+        BackgroundChildSpawn, close_background_child_pg, insert_background_child_pg,
+    };
+    use axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use tower::ServiceExt;
+
+    let (db, pool) = postgres().await;
+    let parent_key = "background-parent";
+    let parent_id: i64 = sqlx::query_scalar(
+        "INSERT INTO sessions (session_key, provider, status)
+         VALUES ($1, 'claude', 'awaiting_bg') RETURNING id",
+    )
+    .bind(parent_key)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let mut spawn = BackgroundChildSpawn {
+        parent_session_key: parent_key.to_owned(),
+        provider: Some("claude".to_owned()),
+        tool_name: "Agent".to_owned(),
+        tool_input: String::new(),
+        tool_use_id: Some("open".to_owned()),
+    };
+    let open_id = insert_background_child_pg(&pool, &spawn)
+        .await
+        .unwrap()
+        .unwrap();
+    spawn.tool_use_id = Some("closed".to_owned());
+    let closed_id = insert_background_child_pg(&pool, &spawn)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        close_background_child_pg(&pool, closed_id, "idle")
+            .await
+            .unwrap()
+    );
+
+    let state = state(pool.clone());
+    let app = super::super::domains::runtime::router(state.clone()).with_state(state);
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/sessions")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    pool.close().await;
+    db.drop().await;
+
+    let sessions = body["sessions"].as_array().expect("sessions list");
+    let lists = |id| {
+        sessions
+            .iter()
+            .any(|session| session["id"].as_i64() == Some(id))
+    };
+    assert!(lists(parent_id), "list must show the parent session");
+    assert!(lists(open_id), "list must show the open background child");
+    assert!(
+        !lists(closed_id),
+        "list must hide the closed background child"
+    );
+}
