@@ -91,6 +91,7 @@ pub use headless_start::{
 use inbound_order::INBOUND_ORDER_FAIL_OPEN_AFTER;
 pub use inbound_order::TurnAdmissionOrder;
 use inbound_order::{claim_yields, pause_inbound_stall_for_turn};
+pub use incarnation::queue_holds_source;
 #[cfg(any(test, feature = "test-support"))]
 pub use injected_inputs::SettleOutcome;
 pub use injected_inputs::{
@@ -110,8 +111,8 @@ pub use pending_queue_persistence::{
     clear_replay_channels, load_channel_pending_dispatch_marker,
     load_channel_pending_dispatch_marker_checked, load_channel_pending_queue_checked,
     load_pending_dispatch_markers, load_pending_queues, pending_queue_item_to_intervention,
-    queue_holds_source, remove_channel_pending_queue_files_all_tokens,
-    save_channel_pending_dispatch_marker, v2_held_sources, warn_legacy_pending_queue_files,
+    remove_channel_pending_queue_files_all_tokens, save_channel_pending_dispatch_marker,
+    v2_held_sources, warn_legacy_pending_queue_files,
 };
 #[cfg(test)]
 use pending_queue_persistence::{

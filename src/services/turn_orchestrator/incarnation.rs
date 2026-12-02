@@ -5,13 +5,53 @@
 
 use std::sync::Arc;
 
-use poise::serenity_prelude::ChannelId;
+use poise::serenity_prelude::{ChannelId, MessageId};
 
+use super::pending_queue_persistence::{
+    self, pending_queue_file_path, queued_recovery::v2_source_held,
+};
 use super::{
     ChannelMailboxHandle, ChannelMailboxRegistry, ChannelMailboxState, GLOBAL_CHANNEL_MAILBOXES,
     GLOBAL_RECOVERY_DONE_SIGNALS, RecoveryDoneSignal, claim_observation, queued_head, remint_fence,
     spawn_channel_mailbox,
 };
+use crate::services::provider::ProviderKind;
+
+pub async fn queue_holds_source(
+    provider: &ProviderKind,
+    token_hash: &str,
+    channel: ChannelId,
+    message: MessageId,
+) -> Result<bool, String> {
+    let path = pending_queue_file_path(provider, token_hash, channel)
+        .ok_or("pending queue root unavailable")?;
+    let namespace = format!("{}/{token_hash}", provider.as_str());
+    if let Some(mailbox) =
+        ChannelMailboxRegistry::global_handle(channel).filter(|mailbox| !mailbox.is_closed())
+    {
+        let held = mailbox
+            .v2_read(move |owner| {
+                let Some(owner) = owner.filter(|owner| {
+                    owner.path == path
+                        && owner.snapshot.namespace.as_deref() == Some(namespace.as_str())
+                }) else {
+                    return Ok(None);
+                };
+                owner.require_confirmed_snapshot()?;
+                Ok(Some(v2_source_held(&owner.snapshot)))
+            })
+            .await?;
+        if let Some(held) = held {
+            return Ok(held);
+        }
+    }
+    let (provider, token_hash) = (provider.clone(), token_hash.to_owned());
+    tokio::task::spawn_blocking(move || {
+        pending_queue_persistence::queue_holds_source(&provider, &token_hash, channel, message)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
 
 impl ChannelMailboxState {
     /// The state a newly spawned actor starts from, sharing the channel's fence.

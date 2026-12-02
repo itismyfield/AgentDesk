@@ -102,7 +102,7 @@ async fn clear_locked(
         return false;
     }
     if mailbox_holds(shared, target).await
-        || disk_holds(shared, target, record.token_hash.as_deref())
+        || disk_holds(shared, target, record.token_hash.as_deref()).await
         || held(target.channel_id.get(), target.message_id.get())
         || !runtime_retention::regular_file_expired(path, cutoff)
     {
@@ -141,30 +141,33 @@ async fn mailbox_holds(shared: &SharedData, target: TurnViewTarget) -> bool {
             .is_some_and(|(depth, held)| depth > 0 || held)
 }
 
-fn disk_holds(shared: &SharedData, target: TurnViewTarget, persisted_token: Option<&str>) -> bool {
+async fn disk_holds(
+    shared: &SharedData,
+    target: TurnViewTarget,
+    persisted_token: Option<&str>,
+) -> bool {
+    if disk_holds_token(shared, target, &shared.token_hash).await {
+        return true;
+    }
+    let Some(token) = persisted_token.filter(|token| *token != shared.token_hash) else {
+        return false;
+    };
+    let namespaced_hash = token
+        .strip_prefix("discord_")
+        .is_some_and(|hash| hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    !namespaced_hash || disk_holds_token(shared, target, token).await
+}
+
+async fn disk_holds_token(shared: &SharedData, target: TurnViewTarget, token: &str) -> bool {
     let channel = target.channel_id;
     let message = target.message_id;
     let provider = &shared.provider;
-    let owned = |token: &str| {
-        load_channel_pending_dispatch_marker_checked(provider, token, channel).map_or(
-            true,
-            |marker| {
-                marker.is_some_and(|(item, _)| {
-                    item.message_id == message || item.source_message_ids.contains(&message)
-                })
-            },
-        ) || !matches!(
-            queue_holds_source(provider, token, channel, message),
-            Ok(false)
-        )
-    };
-    owned(&shared.token_hash)
-        || persisted_token
-            .filter(|token| *token != shared.token_hash)
-            .is_some_and(|token| {
-                let namespaced_hash = token.strip_prefix("discord_").is_some_and(|hash| {
-                    hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-                });
-                !namespaced_hash || owned(token)
-            })
+    load_channel_pending_dispatch_marker_checked(provider, token, channel).map_or(true, |marker| {
+        marker.is_some_and(|(item, _)| {
+            item.message_id == message || item.source_message_ids.contains(&message)
+        })
+    }) || !matches!(
+        queue_holds_source(provider, token, channel, message).await,
+        Ok(false)
+    )
 }

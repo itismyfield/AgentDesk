@@ -464,12 +464,11 @@ async fn catch_up_frontier_keeps_owed_retained_input_open() {
         Origin::ObservedFrontier,
     );
     let versions = [
-        (("retained_retry_required", false), false, before),
-        (("retained_retry_required", true), true, before),
-        // A cleared input is owed to nobody, so the frontier passes it.
-        (("cleared", true), false, reply),
+        (("retained_retry_required", false), false),
+        (("cleared", true), false),
+        (("retained_retry_required", true), true),
     ];
-    for (notice, queued, frontier) in versions {
+    for (notice, queued) in versions {
         if queued {
             write_v2_retained_unsent(&fx, channel, held, [held], notice);
         } else {
@@ -482,7 +481,7 @@ async fn catch_up_frontier_keeps_owed_retained_input_open() {
         assert_phase1_read(&api, after(before), &[held, reply]);
         assert_eq!(
             scan_progress::read(&fx.provider, channel),
-            Some(frontier.get()),
+            Some(before.get()),
             "{notice:?}"
         );
         assert!(api.enqueue_log().is_empty(), "{notice:?}");
@@ -534,6 +533,7 @@ const TERMINAL_RETENTION_MS: u64 = 86_400_000;
 
 #[test]
 fn existing_v2_boots_twice_and_commits_live_and_catch_up_inputs() {
+    use crate::services::discord::runtime_bootstrap::wait_for_owner_boot_for_tests;
     use sha2::{Digest, Sha256};
     let new_runtime = || {
         tokio::runtime::Builder::new_current_thread()
@@ -547,7 +547,24 @@ fn existing_v2_boots_twice_and_commits_live_and_catch_up_inputs() {
     let generation = crate::services::discord::runtime_store::generation_path().unwrap();
     std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
     std::fs::write(generation, "7").unwrap();
+    Arc::get_mut(&mut fx.shared)
+        .unwrap()
+        .restart
+        .current_generation = 7;
     let cases = ["empty", "queued", "retained", "unknown", "terminal"];
+    let channels: Vec<_> = (0..cases.len())
+        .map(|index| ChannelId::new(7_676_510 + index as u64))
+        .collect();
+    let bindings: Vec<_> = channels
+        .iter()
+        .map(|channel| {
+            serde_json::json!({
+                "id": format!("boot-{channel}"), "name": format!("boot-{channel}"),
+                "provider": "claude", "channels": {"claude":{"id": channel.to_string()}}
+            })
+        })
+        .collect();
+    crate::config::write_bindings_for_test(fx.root.path(), serde_json::json!(bindings));
     let mut fixtures = Vec::new();
     let clock = || chrono::Utc::now().timestamp_millis().max(0) as u64;
     let settled = clock();
@@ -629,6 +646,7 @@ fn existing_v2_boots_twice_and_commits_live_and_catch_up_inputs() {
             &http, &fx.shared, &fx.provider,
         ).await;
         assert!(stale.is_empty());
+        wait_for_owner_boot_for_tests(&fx.shared, &channels).await;
         for (index, case) in cases.iter().enumerate() {
             let channel = ChannelId::new(7_676_510 + index as u64);
             let handle = fx.shared.mailbox(channel);
@@ -689,6 +707,7 @@ fn existing_v2_boots_twice_and_commits_live_and_catch_up_inputs() {
             crate::services::discord::runtime_bootstrap::restore_queued_and_inflight_for_tests(
                 &http, &fx.shared, &fx.provider,
             ).await;
+            wait_for_owner_boot_for_tests(&fx.shared, &channels).await;
             assert_eq!(adopted(&fx, channel).await, !unowned, "repeat adopted {case}");
             if !unowned {
                 assert_restored(&snapshot(&fx, channel).await);
@@ -742,7 +761,11 @@ fn existing_v2_boots_twice_and_commits_live_and_catch_up_inputs() {
         drop(runtime);
         runtime = new_runtime();
         fx.shared = runtime.block_on(async {
-            let shared = crate::services::discord::make_shared_data_for_tests();
+            let mut shared = crate::services::discord::make_shared_data_for_tests();
+            Arc::get_mut(&mut shared)
+                .unwrap()
+                .restart
+                .current_generation = 7;
             {
                 let mut settings = shared.settings.write().await;
                 settings.owner_user_id = Some(OWNER_ID);
@@ -799,10 +822,9 @@ async fn outside_owner_commits_and_resets_refuse_stale_intake() {
         let logs = LogWriter::capture();
         let channel = ChannelId::new(if reset { 7_676_521 } else { 7_676_520 });
         let path = write_v2_queue(&fx, channel, id(1, 700));
+        let namespace = format!("claude/{}", fx.shared.token_hash);
         let a = fx.shared.mailbox(channel);
-        a.v2_adopt(path.clone(), format!("claude/{}", fx.shared.token_hash))
-            .await
-            .unwrap();
+        a.v2_adopt(path.clone(), namespace.clone()).await.unwrap();
         let expected = std::fs::read(&path).unwrap();
         if reset {
             std::fs::write(&path, "[]").unwrap();
@@ -810,9 +832,7 @@ async fn outside_owner_commits_and_resets_refuse_stale_intake() {
             let b = ChannelMailboxRegistry::default();
             let b = b.handle(channel);
             assert!(!a.same_actor(&b));
-            b.v2_adopt(path.clone(), format!("claude/{}", fx.shared.token_hash))
-                .await
-                .unwrap();
+            b.v2_adopt(path.clone(), namespace.clone()).await.unwrap();
             let original = input_ingress::original(
                 &fx.provider,
                 channel,
@@ -889,7 +909,7 @@ async fn outside_owner_commits_and_resets_refuse_stale_intake() {
                 .collect();
             assert_eq!(
                 fields["namespace_sha256"],
-                hex::encode(Sha256::digest(fx.shared.token_hash.as_bytes()))
+                hex::encode(Sha256::digest(namespace.as_bytes()))
             );
             assert_eq!(
                 fields["path_sha256"],
@@ -940,6 +960,8 @@ async fn outside_owner_commits_and_resets_refuse_stale_intake() {
 #[tokio::test(flavor = "current_thread")]
 async fn catch_up_unconfirmed_v2_refusal_does_not_advance_frontier() {
     use crate::services::discord::catch_up::scan_progress::{self, Origin};
+    use crate::services::discord::queue_io::held_sources::merge_v2_held_sources;
+    use crate::services::discord::recovery_known_ids::RecoveryKnownIdArm;
     let fx = Fixture::new().await;
     let channel = ChannelId::new(8_467_003);
     let (before, held, reply) = (id(1, 600), id(2, 450), id(3, 100));
@@ -950,7 +972,20 @@ async fn catch_up_unconfirmed_v2_refusal_does_not_advance_frontier() {
         before.get(),
         Origin::ObservedFrontier,
     );
-    let path = write_v2_retained_unsent(&fx, channel, held, [], ("retained_retry_required", true));
+    let path = write_v2_queue(&fx, channel, held);
+    let handle = fx.shared.mailbox(channel);
+    handle
+        .v2_adopt(path.clone(), format!("claude/{}", fx.shared.token_hash))
+        .await
+        .unwrap();
+    let hold = handle
+        .v2_request(|slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            let front = owner.front().ok_or("no front")?;
+            owner.hold_readiness(&front, "ready not observed", 1_000)
+        })
+        .await
+        .unwrap();
     let watch = Watch::new(
         &path,
         Plan {
@@ -958,6 +993,18 @@ async fn catch_up_unconfirmed_v2_refusal_does_not_advance_frontier() {
             ..Default::default()
         },
     );
+    assert!(
+        handle
+            .v2_request(move |slot| {
+                slot.as_mut()
+                    .ok_or("no owner")?
+                    .refuse_readiness_front(&hold, hold.due_at_ms)
+            })
+            .await
+            .is_err()
+    );
+    let raw = std::fs::read_to_string(&path).unwrap();
+    assert!(raw.contains("refused_fronts"));
     let history = vec![human(channel, held), own_reply(channel, reply)];
     let api = StrictApi::new(&fx.shared).with_history(channel, history);
     fx.sweep(&api).await;
@@ -975,5 +1022,25 @@ async fn catch_up_unconfirmed_v2_refusal_does_not_advance_frontier() {
             .events()
             .iter()
             .any(|event| event.step == Step::ParentSync && !event.ok)
+    );
+    drop(watch);
+
+    let (mut arms, mut known) = (HashMap::new(), HashSet::new());
+    merge_v2_held_sources(&fx.shared, channel, &mut arms, &mut known)
+        .await
+        .unwrap();
+    assert_eq!(arms.get(&held.get()), None);
+    assert!(!known.contains(&held.get()));
+
+    handle
+        .v2_request(|slot| slot.as_mut().ok_or("no owner")?.recover())
+        .await
+        .unwrap();
+    merge_v2_held_sources(&fx.shared, channel, &mut arms, &mut known)
+        .await
+        .unwrap();
+    assert_eq!(
+        arms.get(&held.get()),
+        Some(&RecoveryKnownIdArm::V2Delivered)
     );
 }

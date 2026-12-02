@@ -6,6 +6,7 @@ VARIABLES disk, runtime, history, reads, delivery
 vars == <<disk, runtime, history, reads, delivery>>
 
 Boot == Mode \in {"boot", "native"}
+AdoptRetry == Mode = "boot"
 Readers == Mode = "readers"
 Restart == Mode = "restart"
 Candidate == disk.body = "candidate"
@@ -22,7 +23,7 @@ ExactNoKey == /\ history.record = "exact" /\ Candidate
 CanSettle == Confirmed /\ ExactNoKey
 
 Init ==
-    /\ \E address \in (IF Restart THEN {"local", "foreign"} ELSE {"local"}):
+    /\ \E address \in (IF Restart THEN {"local", "namespace-mismatch"} ELSE {"local"}):
          disk = [body |-> "candidate", path |-> 2, opened |-> 0,
                  file |-> 0, directory |-> 0, checked |-> 0, address |-> address]
     /\ \E platform \in (IF Restart THEN {"Flushed", "Unflushed"} ELSE {"Flushed"}):
@@ -62,13 +63,13 @@ ObserveNativeBeforeOwner ==
     /\ UNCHANGED <<disk, runtime, reads, delivery>>
 
 BootAdoptFails ==
-    /\ Boot /\ ~runtime.healthy /\ history.pin # "held" /\ ~runtime.failedAdopt
+    /\ AdoptRetry /\ ~runtime.healthy /\ history.pin # "held" /\ ~runtime.failedAdopt
     /\ runtime' = [runtime EXCEPT !.failedAdopt = TRUE]
     /\ UNCHANGED <<disk, history, reads, delivery>>
 
 StorageRecovers ==
     /\ ~runtime.healthy /\ runtime.process = "restarted"
-    /\ ~Boot \/ runtime.failedAdopt
+    /\ IF AdoptRetry THEN runtime.failedAdopt ELSE ~Boot \/ history.pin # "held"
     /\ runtime' = [runtime EXCEPT !.healthy = TRUE]
     /\ UNCHANGED <<disk, history, reads, delivery>>
 
@@ -105,7 +106,7 @@ CheckSameFileAndBytes ==
 
 InstallOwner ==
     /\ Live /\ Local /\ ~runtime.installed /\ runtime.process = "restarted"
-    /\ (~Boot \/ (runtime.failedAdopt /\ Mutant # "no-boot-retry"))
+    /\ (~AdoptRetry \/ (runtime.failedAdopt /\ Mutant # "no-boot-retry"))
     /\ disk.checked = disk.path \/ (Mutant = "identical-bypasses-barrier" /\ disk.opened = disk.path)
     /\ runtime' = [runtime EXCEPT !.installed = TRUE, !.installedSafely = Confirmed]
     /\ UNCHANGED <<disk, history, reads, delivery>>
