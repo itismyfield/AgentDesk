@@ -338,15 +338,21 @@ fn release(state: &mut ChannelMailboxState, ticket: &InjectionTicket) {
     }
 }
 
+/// Whether a `Preserve` clear discards the busy-injection reservation: an unnamed one, or one whose
+/// ID the running turn does not hold.
+pub(super) fn clear_discards_reservation(
+    state: &ChannelMailboxState,
+    protected: &[MessageId],
+) -> bool {
+    (state.injection_reserved.as_ref())
+        .is_some_and(|(id, _)| !id.is_some_and(|id| protected.contains(&id)))
+}
+
 pub(super) fn discard_waiting_reservation(
     state: &mut ChannelMailboxState,
     protected: &[MessageId],
 ) -> (Option<MessageId>, bool) {
-    if state
-        .injection_reserved
-        .as_ref()
-        .is_some_and(|(id, _)| id.is_some_and(|id| protected.contains(&id)))
-    {
+    if !clear_discards_reservation(state, protected) {
         return (None, false);
     }
     match state.injection_reserved.take() {
@@ -381,13 +387,16 @@ pub(super) fn settle(
             return SettleOutcome::Committed { queue_exit_events };
         }
     };
-    if ticket.lease.0.load(Ordering::Acquire) || super::clear_fence::refuses(state, &intervention) {
+    let reservation_cleared = ticket.lease.0.load(Ordering::Acquire);
+    if reservation_cleared || super::clear_fence::refuses(state, &intervention) {
+        let kind = if reservation_cleared && ticket.message.is_some() {
+            QueueExitKind::Cancelled
+        } else {
+            QueueExitKind::Superseded
+        };
         release(state, &ticket);
         return SettleOutcome::Committed {
-            queue_exit_events: vec![QueueExitEvent::new(
-                *intervention,
-                QueueExitKind::Superseded,
-            )],
+            queue_exit_events: vec![QueueExitEvent::new(*intervention, kind)],
         };
     }
     if let Some(error) = absorb_disk_queue_error(state, channel_id, persistence) {
