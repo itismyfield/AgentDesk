@@ -793,6 +793,25 @@ mod tests {
 
     // -------- REQ-001 / stale: TTL sweep --------
 
+    #[test]
+    fn expired_events_are_swept_and_not_replayed() {
+        // TTL of 0 makes every buffered event immediately stale.
+        let reg = HookRegistry::new(Duration::from_millis(0), Duration::from_millis(2000));
+        let k = key("claude", "sid");
+        reg.deliver(
+            k.clone(),
+            event("claude", "sid", HookEventKind::Stop, json!({})),
+        );
+        // With a zero TTL the buffered event is already expired on the next touch.
+        assert_eq!(reg.buffered_len(&k), 0);
+        assert!(
+            reg.claim(k.clone()).is_empty(),
+            "stale Stop must not be replayed"
+        );
+        let snap = reg.snapshot();
+        assert!(snap.expired_total >= 1);
+    }
+
     // -------- REQ-004: unclaimed Stop diagnostics --------
 
     // -------- snapshot shape (additive observability) --------

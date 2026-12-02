@@ -1035,6 +1035,11 @@ mod tests {
             make_event(provider, session, HookEventKind::Stop, json!({})),
         );
 
+        assert!(
+            try_claim_registry_match(Some(provider), Some(session), "stop", None, None).is_none(),
+            "a wait without a turn lower bound must not replay a buffered Stop"
+        );
+
         // A token wait with a non-matching token finds nothing.
         let token_miss = try_claim_registry_match(
             Some(provider),

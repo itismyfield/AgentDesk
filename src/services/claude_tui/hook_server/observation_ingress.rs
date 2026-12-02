@@ -348,3 +348,41 @@ pub(crate) fn refusal(
 #[cfg(any(test, feature = "test-support"))]
 #[path = "observation_ingress_tests.rs"]
 pub mod tests;
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use crate::services::claude_tui::source_verify::{
+        ClaudeHookSource, SourceHistory, SourceRejection, SourceVerdict, observe_transcript,
+        verify_claude_source,
+    };
+
+    #[test]
+    fn a_claude_transcript_without_supported_file_identity_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let id = uuid::Uuid::new_v4().hyphenated().to_string();
+        let path = project.join(format!("{id}.jsonl"));
+        let first = serde_json::json!({"type": "mode", "sessionId": id});
+        std::fs::write(&path, format!("{first}\n")).unwrap();
+        let source = ClaudeHookSource {
+            event: "session-start".into(),
+            session_id: id.clone(),
+            transcript_path: path.clone(),
+            start_source: Some("startup".into()),
+            published_at: None,
+        };
+        let opened = observe_transcript(&path).unwrap();
+        assert_eq!(
+            verify_claude_source(
+                &source,
+                root.path(),
+                Ok(&opened),
+                &id,
+                (None, None),
+                &SourceHistory::default(),
+            ),
+            SourceVerdict::Rejected(SourceRejection::IdentityUnavailable)
+        );
+    }
+}

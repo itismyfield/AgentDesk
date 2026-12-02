@@ -114,3 +114,23 @@ fn explicit_absolute_window_override_and_inclusive_bounds_reach_the_script() {
         assert_window(&script, window);
     }
 }
+
+#[test]
+fn snapshot_launch_script_keeps_published_compact_window() {
+    crate::config::snapshot_reader_support::isolated(|| {
+        let fixture = crate::config::snapshot_reader_support::Fixture::new();
+        fixture.install(
+            "server: {}\nruntime: {context_compact_window_claude: 700000}",
+            "server: {}\nruntime: {context_compact_window_claude: 350000}",
+        );
+        assert_window(
+            &generated_script(fixture.root(), "snapshot-launch.sh", None),
+            700000,
+        );
+        fixture.reload();
+        assert_window(
+            &generated_script(fixture.root(), "snapshot-reload.sh", None),
+            350000,
+        );
+    });
+}

@@ -189,7 +189,7 @@ impl Fake {
 #[test]
 fn scanner_ignores_nonprompt_evidence_and_incomplete_or_prior_records() {
     let _runtime = crate::config::TestRuntimeRootGuard::new();
-    let expected = text();
+    let expected = frame("iMessage", "200", "ann", NONCE, "첫 줄\n둘째 줄");
     let fake = Fake::new();
     let path = &fake.transcript;
     let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
@@ -237,6 +237,23 @@ fn scanner_ignores_nonprompt_evidence_and_incomplete_or_prior_records() {
             Some(&expected)
         ),
         None
+    );
+    let split_offset = fs::metadata(path).unwrap().len();
+    let blocks: Vec<_> = expected
+        .lines()
+        .map(|text| serde_json::json!({"type": "text", "text": text}))
+        .collect();
+    assert!(blocks.len() > 1);
+    writeln!(
+        file,
+        "{}",
+        real(serde_json::json!({"type": "user", "message": {"content": blocks}}))
+    )
+    .unwrap();
+    assert_eq!(
+        transcript_submission(path, split_offset, NONCE, Some(&expected)),
+        Some(true),
+        "a complete frame split across text blocks is an exact receipt"
     );
     assert_eq!(
         transcript_submission(&fake.dir.path().join("missing"), 0, NONCE, Some(&expected)),

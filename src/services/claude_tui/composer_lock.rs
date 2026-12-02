@@ -225,3 +225,31 @@ pub(crate) fn admit_composer_write(
         ComposerAdmission::StashOnly | ComposerAdmission::Held => Err(DraftRecoveryHold),
     }
 }
+
+#[cfg(all(test, unix))]
+mod claude_tui_composer_lock_tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    const LIVENESS: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn try_composer_lock_rejects_held_and_poisoned_lock() {
+        let session = format!("composer-try-{}", uuid::Uuid::new_v4());
+        let (sent, received) = mpsc::channel();
+        let result = with_composer_mutation_lock(&session, || {
+            let session = session.clone();
+            std::thread::spawn(move || {
+                let _ = sent.send(try_with_composer_mutation_lock(&session, || 7));
+            });
+            received.recv_timeout(LIVENESS)
+        });
+        assert_eq!(result, Ok(None));
+        let _ = std::panic::catch_unwind(|| {
+            with_composer_mutation_lock(&session, || panic!("poison composer"));
+        });
+        assert_eq!(try_with_composer_mutation_lock(&session, || 7), None);
+        assert_eq!(with_composer_mutation_lock(&session, || 7), 7);
+    }
+}

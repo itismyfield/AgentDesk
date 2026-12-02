@@ -163,3 +163,30 @@ async fn invariant_4371_blocked_stop_and_subagent_stop_emit_no_terminal_signal()
         );
     }
 }
+
+#[test]
+fn invariant_4371_relay_allowlists_block_response_and_static_reason() {
+    use super::hook_relay::stop_stdout_from_receiver_response;
+
+    for event in ["Stop", "SubagentStop"] {
+        let output = stop_stdout_from_receiver_response(
+            "claude",
+            event,
+            &json!({
+                "decision": "block",
+                "reason": "attacker supplied /private/path and <task-id>secret</task-id>",
+                "unexpected": {"raw": "must not pass through"}
+            }),
+        );
+        let value: Value = serde_json::from_str(&output).expect("relay response json");
+        assert_eq!(value["decision"], "block");
+        assert_eq!(
+            value["reason"],
+            super::hook_output_guard::CLAUDE_HOOK_BLOCK_REASON
+        );
+        assert_eq!(value.as_object().expect("object").len(), 2);
+        assert!(!output.contains("/private/path"));
+        assert!(!output.contains("<task-id>"));
+        assert!(!output.contains("unexpected"));
+    }
+}

@@ -106,6 +106,23 @@
       ]
     },
     {
+      "id": "services::claude_tui::hook_relay::tests::non_wait_relay_parent_subprocess_entry",
+      "source": "src/services/claude_tui/hook_relay.rs",
+      "platform": "linux",
+      "parents": [
+        "services::claude_tui::hook_relay::tests::claude_non_wait_hanging_transport_returns_after_stdout_within_750ms"
+      ],
+      "calls": [
+        {
+          "source": "src/services/claude_tui/hook_relay.rs",
+          "function": "claude_non_wait_hanging_transport_returns_after_stdout_within_750ms",
+          "stdout": "inherited",
+          "sha256": "bb0e5e79aab3ce9f8c92c9840c93ad1e0d7dd5764303411d7e94feb8af42dd09",
+          "ignored_args": 1
+        }
+      ]
+    },
+    {
       "id": "services::claude_tui::hook_relay::tests::non_wait_relay_worker_subprocess_entry",
       "source": "src/services/claude_tui/hook_relay.rs",
       "platform": "linux",

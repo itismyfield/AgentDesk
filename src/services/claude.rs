@@ -3474,7 +3474,9 @@ mod local_tmux_lifecycle_tests {
             second_turn_started_at,
             0,
         );
-        assert!(start_offset > 0);
+        let transcript = std::fs::read_to_string(transcript_path.path()).unwrap();
+        let second_prompt = transcript.find(r#"{"timestamp":"2026-05-28T00:01:00Z""#);
+        assert_eq!(start_offset, second_prompt.unwrap() as u64);
 
         let (sender, receiver) = std::sync::mpsc::channel();
         let result = read_output_file_until_result(

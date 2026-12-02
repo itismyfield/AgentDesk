@@ -660,5 +660,37 @@ fn a_refused_session_start_keeps_the_later_stop_behind_it_until_both_are_accepte
     });
 }
 
+#[test]
+fn a_relay_is_answered_while_the_test_body_blocks_its_runtime_thread() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _locks = TqLocks::take();
+    runtime.block_on(async {
+        let tq = Tq::new(7_535, "tq-receiver-thread");
+        let prompt = json!({ "session_id": tq.a, "prompt": "sent while the body blocks" });
+        tq.non_wait("UserPromptSubmit", prompt);
+        // Waits without yielding until the worker finished its only request, any failure marker
+        // written: a proxy this runtime drives would answer nothing before the budget ran out.
+        let completed = tq.queue_dir.join("completed-high-water");
+        let finished = || read_high_water(&completed).unwrap().unwrap_or(0) >= 1;
+        let deadline = Instant::now() + LIVENESS;
+        while !finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(finished(), "the worker finished the request");
+        let accepted = tq.accepted("UserPromptSubmit");
+        assert_eq!(accepted.len(), 1, "relayed while the body blocked");
+        let markers = failure_marker_dir("claude").unwrap();
+        let failures = match std::fs::read_dir(&markers) {
+            Ok(dir) => dir.count(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(error) => panic!("read {}: {error}", markers.display()),
+        };
+        assert_eq!(failures, 0, "the relay met its budget");
+    });
+}
+
 #[path = "session_start_retry_tests.rs"]
 mod session_start_retry;

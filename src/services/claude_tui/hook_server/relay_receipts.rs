@@ -428,4 +428,31 @@ mod tests {
             StatusCode::CONFLICT
         );
     }
+
+    #[test]
+    fn managed_missing_freshness_never_inserts_and_legacy_survives() {
+        let ledger = RelayReceiptLedger::default();
+        let now = Utc::now();
+        for removed in [
+            vec![RELAY_PUBLISHED_AT_HEADER, RELAY_DEADLINE_HEADER],
+            vec![RELAY_PUBLISHED_AT_HEADER],
+            vec![RELAY_DEADLINE_HEADER],
+        ] {
+            let mut headers = managed_headers(now);
+            for key in removed {
+                headers.remove(key);
+            }
+            assert_eq!(
+                begin_status(&ledger, &headers, now),
+                StatusCode::BAD_REQUEST
+            );
+            assert!(ledger.entries.lock().unwrap().is_empty());
+        }
+        let headers = HeaderMap::new();
+        let pin = RelayReceiptPin::new("Claude", "Stop", None, &json!({}), &headers);
+        assert!(matches!(
+            ledger.begin(&headers, pin, now),
+            RelayReceiptBegin::Legacy
+        ));
+    }
 }

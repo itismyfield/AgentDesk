@@ -894,6 +894,15 @@ mod tests {
     /// bound of the contract, so a slow runner only makes a broken build fail later.
     const LIVENESS: Duration = Duration::from_secs(10);
 
+    #[cfg(unix)]
+    const NON_WAIT_RELAY_PARENT_TEST_ENV: &str = "AGENTDESK_HOOK_RELAY_NON_WAIT_PARENT_TEST";
+    #[cfg(unix)]
+    const NON_WAIT_RELAY_TEST_ENDPOINT_ENV: &str = "AGENTDESK_HOOK_RELAY_TEST_ENDPOINT";
+    #[cfg(unix)]
+    const NON_WAIT_RELAY_TEST_ELAPSED_PATH_ENV: &str = "AGENTDESK_HOOK_RELAY_TEST_ELAPSED_PATH";
+    #[cfg(unix)]
+    const NON_WAIT_RELAY_TEST_STDOUT_PATH_ENV: &str = "AGENTDESK_HOOK_RELAY_TEST_STDOUT_PATH";
+
     fn http_request_body_bounds(request: &[u8]) -> Option<(usize, usize)> {
         let header_end = request
             .windows(4)
@@ -938,6 +947,35 @@ mod tests {
                 .write_all(wire_response.as_bytes())
                 .expect("write hook receiver response");
             socket.flush().expect("flush hook receiver response");
+        });
+        (endpoint, request_rx, receiver)
+    }
+
+    #[cfg(unix)]
+    fn spawn_hanging_hook_receiver() -> (
+        String,
+        mpsc::Receiver<Vec<u8>>,
+        std::thread::JoinHandle<Duration>,
+    ) {
+        let listener =
+            std::net::TcpListener::bind("127.0.0.1:0").expect("bind hanging hook receiver");
+        let endpoint = format!(
+            "http://{}",
+            listener.local_addr().expect("hanging receiver address")
+        );
+        let (request_tx, request_rx) = mpsc::sync_channel(1);
+        let receiver = std::thread::spawn(move || {
+            let (_socket, request) = relay_probe_tests::accept_relay_request(
+                &listener,
+                LIVENESS,
+                "non-wait relay ended before its body",
+            );
+            request_tx.send(request).expect("publish non-wait request");
+            let hanging_since = Instant::now();
+            std::thread::sleep(RELAY_TIMEOUT + Duration::from_millis(250));
+            // Close without a response so the surviving worker records the
+            // transport failure marker after the hook command has returned.
+            hanging_since.elapsed()
         });
         (endpoint, request_rx, receiver)
     }
@@ -1338,6 +1376,65 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn claude_non_wait_hanging_transport_returns_after_stdout_within_750ms() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let _env = EnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp_dir.path());
+        let (endpoint, request_rx, receiver) = spawn_hanging_hook_receiver();
+        let elapsed_path = temp_dir.path().join("non-wait-parent-elapsed");
+        let stdout_path = temp_dir.path().join("non-wait-parent-stdout");
+        let executable = std::env::current_exe().unwrap();
+        let status = Command::new(executable)
+            .args([
+                "--ignored",
+                "--exact",
+                "services::claude_tui::hook_relay::tests::non_wait_relay_parent_subprocess_entry",
+            ])
+            .env(NON_WAIT_RELAY_PARENT_TEST_ENV, "1")
+            .env(NON_WAIT_RELAY_TEST_ENDPOINT_ENV, &endpoint)
+            .env(NON_WAIT_RELAY_TEST_ELAPSED_PATH_ENV, &elapsed_path)
+            .env(NON_WAIT_RELAY_TEST_STDOUT_PATH_ENV, &stdout_path)
+            .env("AGENTDESK_ROOT_DIR", temp_dir.path())
+            .env_remove(NON_WAIT_RELAY_WORKER_ENV)
+            .env_remove(FAILURE_MARKER_WORKER_ENV)
+            .status()
+            .expect("run non-wait relay parent subprocess");
+        assert!(status.success(), "non-wait relay parent failed: {status}");
+        let elapsed_nanos = std::fs::read_to_string(&elapsed_path)
+            .unwrap()
+            .parse::<u128>()
+            .unwrap();
+        assert!(
+            Duration::from_nanos(elapsed_nanos.try_into().unwrap()) < STOP_RELAY_TIMEOUT,
+            "non-wait hook command blocked on its surviving transport worker"
+        );
+        let output: Value = serde_json::from_slice(&std::fs::read(&stdout_path).unwrap()).unwrap();
+        assert_eq!(output["suppressOutput"], true);
+        assert_eq!(output["hookSpecificOutput"]["hookEventName"], "PostToolUse");
+
+        let request = request_rx
+            .recv_timeout(LIVENESS)
+            .expect("surviving worker delivers non-wait event");
+        assert!(
+            std::str::from_utf8(&request)
+                .unwrap()
+                .starts_with("POST /hooks/claude/PostToolUse?session_id=hanging-non-wait-session")
+        );
+        let hung_for = crate::test_support::wait::join_within(receiver, LIVENESS);
+        assert!(
+            hung_for >= RELAY_TIMEOUT,
+            "receiver must withhold its response for the real relay timeout"
+        );
+
+        let marker_dir = marker_dir_under_root(temp_dir.path(), "claude");
+        wait_for_published_markers(&marker_dir, 1);
+        let markers = drain_hook_relay_failure_markers("claude", "hanging-non-wait-session");
+        assert_eq!(markers.len(), 1, "worker failure must remain durable");
+        assert_eq!(markers[0].event, "PostToolUse");
+        assert!(markers[0].error.contains("timed out"));
+    }
+
     #[test]
     #[ignore = "helper subprocess for durable hook relay marker writes"]
     fn failure_marker_worker_subprocess_entry() {
@@ -1362,6 +1459,48 @@ mod tests {
         super::reaping_tests::record_worker_pid();
         run_worker_handoff_from_env()
             .expect("non-wait relay worker delivers event or durable marker");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "helper subprocess that exits after ordered non-wait handoff"]
+    fn non_wait_relay_parent_subprocess_entry() {
+        if std::env::var_os(NON_WAIT_RELAY_PARENT_TEST_ENV).is_none() {
+            return;
+        }
+        let endpoint =
+            std::env::var(NON_WAIT_RELAY_TEST_ENDPOINT_ENV).expect("non-wait test endpoint");
+        let elapsed_path =
+            std::env::var_os(NON_WAIT_RELAY_TEST_ELAPSED_PATH_ENV).expect("non-wait elapsed path");
+        let stdout_path =
+            std::env::var_os(NON_WAIT_RELAY_TEST_STDOUT_PATH_ENV).expect("non-wait stdout path");
+        let mut stdin = Cursor::new(
+            serde_json::json!({
+                "tool_use_id": "toolu-non-wait-hang",
+                "tool_name": "mcp__memento__recall",
+                "tool_response": {"_meta":{"searchEventId":"4308"}}
+            })
+            .to_string(),
+        );
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let started = Instant::now();
+        run_cli_with_io_and_transport(
+            &endpoint,
+            "claude",
+            "PostToolUse",
+            "hanging-non-wait-session",
+            "test-hook-relay",
+            &mut stdin,
+            &mut stdout,
+            &mut stderr,
+            handoff_non_wait_hook_event,
+            |_, _, _, _, _, _| panic!("PostToolUse must not use the wait transport"),
+        )
+        .expect("parent hands request to ordered relay worker");
+        assert!(stderr.is_empty());
+        std::fs::write(elapsed_path, started.elapsed().as_nanos().to_string()).unwrap();
+        std::fs::write(stdout_path, stdout).unwrap();
     }
 
     #[test]
