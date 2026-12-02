@@ -7,8 +7,8 @@ const DISCORD_GATEWAY_LOCK_PREFIX: u64 = 0x0443_0000_0000_0000;
 /// taken the lease, and how often the preferred node retries acquiring it.
 const GATEWAY_PREFERENCE_POLL_INTERVAL: Duration = Duration::from_secs(5);
 use super::gateway_lease_recovery::{
-    gateway_lease_application_name, reap_orphaned_gateway_lease_once, restart_file_nonce,
-    try_create_restart_marker,
+    gateway_lease_application_name, preferred_gateway_holds_lease,
+    reap_orphaned_gateway_lease_once, restart_file_nonce, try_create_restart_marker,
 };
 use crate::services::discord::catch_up::tenure_gate;
 use crate::services::tui_o::ownership::release_gateway;
@@ -111,7 +111,8 @@ fn should_yield_to_preferred(
     })
 }
 
-/// Is the preferred node online *and* actually contending for this gateway?
+/// Does the online preferred node advertise intent to run this gateway? Its guard spans
+/// both acquisition and service, so startup also checks which process holds the lock.
 ///
 /// A DB error answers `false`. That is deliberate: this gates *yielding*, and
 /// yielding on a DB blip would take a healthy gateway down for a node we cannot
@@ -147,11 +148,8 @@ enum YieldEnd {
     RestartPending,
 }
 
-/// A non-preferred node waits here before it even tries to acquire, giving the
-/// preferred node a head start. Returns as soon as the preferred node goes
-/// offline (nothing to wait for — take the lease) or the grace expires (the
-/// preferred node is up but not taking it; take the lease rather than leave
-/// Discord unserved — the keepalive yield will hand it over later).
+/// Give a contending preferred process its grace. Once it holds this gateway the normal
+/// acquisition path can confirm standby immediately, including a grant during the wait.
 async fn yield_to_preferred_gateway(
     pool: &sqlx::PgPool,
     token_hash: &str,
@@ -164,19 +162,16 @@ async fn yield_to_preferred_gateway(
     }
     let ts = chrono::Local::now().format("%H:%M:%S");
     tracing::info!(
-        "  [{ts}] ⏸ GATEWAY-LEASE: preferred node {} is waiting for this gateway — standing by for up to {}s",
+        "  [{ts}] ⏸ GATEWAY-LEASE: preferred node {} advertises gateway intent — checking its lease (grace {}s)",
         preference.preferred_instance_id,
         preference.yield_grace.as_secs()
     );
 
-    shared.restart.gateway_lease_diagnostics.context(
-        pool,
-        "yield-wait",
-        provider.as_str(),
-        discord_gateway_lock_id(token_hash),
-    );
+    let diagnostics = &shared.restart.gateway_lease_diagnostics;
+    let key = discord_gateway_lock_id(token_hash);
+    diagnostics.context(pool, "yield-wait", provider.as_str(), key);
     let deadline = tokio::time::Instant::now() + preference.yield_grace;
-    while tokio::time::Instant::now() < deadline {
+    loop {
         if shared
             .restart
             .shutting_down
@@ -184,15 +179,34 @@ async fn yield_to_preferred_gateway(
         {
             return YieldEnd::Acquire;
         }
-        let diagnostics = &shared.restart.gateway_lease_diagnostics;
+        let holder =
+            preferred_gateway_holds_lease(pool, key, &preference.preferred_instance_id, provider)
+                .await;
+        if matches!(holder, Ok(true)) {
+            tracing::info!(
+                preferred = %preference.preferred_instance_id, provider = provider.as_str(),
+                "GATEWAY-LEASE: preferred node holds this gateway"
+            );
+            return YieldEnd::Acquire;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            match holder {
+                Ok(_) => tracing::warn!(
+                    "  [{}] ▶ GATEWAY-LEASE: preferred node {} still waiting after {}s — acquiring anyway",
+                    chrono::Local::now().format("%H:%M:%S"),
+                    preference.preferred_instance_id,
+                    preference.yield_grace.as_secs()
+                ),
+                Err(error) => tracing::warn!(
+                    %error, preferred = %preference.preferred_instance_id,
+                    "GATEWAY-LEASE: grace expired with unknown holder — attempting acquisition"
+                ),
+            }
+            return YieldEnd::Acquire;
+        }
         diagnostics.record(LeaseResult::Waiting);
         diagnostics
-            .failure(
-                pool,
-                discord_gateway_lock_id(token_hash),
-                LeaseResult::Waiting,
-                true,
-            )
+            .failure(pool, key, LeaseResult::Waiting, true)
             .await;
         // The deploy clears an unacknowledged request after 20s; this wait lasts 90s.
         if restart_requested_within(GATEWAY_PREFERENCE_POLL_INTERVAL).await {
@@ -213,16 +227,6 @@ async fn yield_to_preferred_gateway(
             return YieldEnd::Acquire;
         }
     }
-    // The preferred node claims to want the lease but has not taken it. Take it
-    // rather than leave Discord unserved; the keepalive yield hands it over the
-    // moment the preferred node is genuinely ready.
-    let ts = chrono::Local::now().format("%H:%M:%S");
-    tracing::warn!(
-        "  [{ts}] ▶ GATEWAY-LEASE: preferred node {} still waiting after {}s — acquiring anyway",
-        preference.preferred_instance_id,
-        preference.yield_grace.as_secs()
-    );
-    YieldEnd::Acquire
 }
 
 /// Wait indefinitely while advertising intent, then pass the guard to the backend.
@@ -284,8 +288,8 @@ pub(super) async fn acquire_as_preferred_gateway(
             .await
         };
         match acquired {
-            // Keep the waiter signal registered: we now hold the gateway, and a
-            // peer that sees it will not try to take it from us anyway.
+            // The backend retains this intent for its lifetime. A starting peer checks
+            // the granted lock to distinguish this holder from a waiter.
             Ok(Some(lease)) => {
                 return Ok(Some(GatewayLeaseAcquisition {
                     lease,

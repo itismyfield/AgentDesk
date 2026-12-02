@@ -47,24 +47,7 @@ impl RetiredWake {
         if !self.changed {
             return;
         }
-        let Some(mailbox) = self.shared.mailbox_peek(self.channel) else {
-            return;
-        };
-        let waiting = mailbox.v2_request(|slot| {
-            Ok(slot
-                .as_ref()
-                .is_some_and(|owner| !owner.snapshot.items.is_empty()))
-        });
-        if waiting.await == Ok(true) {
-            wake(&self.shared, self.channel);
-        }
+        super::super::queue_io::input_owner::closed::wake_waiting_owner(&self.shared, self.channel)
+            .await;
     }
 }
-
-#[cfg(unix)]
-fn wake(shared: &Arc<SharedData>, channel: ChannelId) {
-    (shared.router_ports.owner_wake)(shared, channel);
-}
-
-#[cfg(not(unix))]
-fn wake(_: &Arc<SharedData>, _: ChannelId) {}
