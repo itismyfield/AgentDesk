@@ -1251,7 +1251,7 @@ mod tests {
 
     #[tokio::test]
     async fn db_probe_reports_disconnect_and_recovery_pg() {
-        let _events = crate::services::observability::test_runtime_lock();
+        let _events = crate::services::observability::async_test_runtime_lock();
         let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         let id = format!("probe-{}", uuid::Uuid::new_v4().simple());
@@ -1296,7 +1296,7 @@ mod tests {
 
     #[tokio::test]
     async fn leader_lease_loss_records_one_self_fence_pg() {
-        let _events = crate::services::observability::test_runtime_lock();
+        let _events = crate::services::observability::async_test_runtime_lock();
         let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         let id = format!("leader-{}", uuid::Uuid::new_v4().simple());

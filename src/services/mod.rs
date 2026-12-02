@@ -78,8 +78,8 @@ pub mod observability {
     #[cfg(any(test, feature = "test-support"))]
     #[allow(unused_imports)]
     pub use adk_runtime::services::observability::{
-        emit_fixtures, idle_cleanup_preserved_count, lock_env_then_runtime, reset_for_tests,
-        test_runtime_lock,
+        async_test_runtime_lock, emit_fixtures, idle_cleanup_preserved_count,
+        lock_env_then_runtime, reset_for_tests, test_runtime_lock,
     };
 
     #[cfg(test)]

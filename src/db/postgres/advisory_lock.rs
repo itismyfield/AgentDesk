@@ -50,7 +50,7 @@ impl Drop for PooledAdvisoryLock {
 }
 
 /// The PostgreSQL session that took the lock, read in the same statement that took it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct LeaseSession {
     pub pid: i32,
     pub client_addr: Option<String>,

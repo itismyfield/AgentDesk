@@ -451,6 +451,8 @@ async fn backend_exit_removes_home_waiter_until_live_home_takes_handback_pg() {
         .unwrap()
         .unwrap();
     backup.ended().await;
+    let holder = backup.shared.restart.gateway_lease_diagnostics.projection();
+    assert_eq!(holder.holder, None, "a yielded lease is not shown as held");
     let outcome = try_acquire_observing_handback(
         &fixture.pool,
         TOKEN,
@@ -959,7 +961,7 @@ async fn configured_idle_expiry_reaches_the_lease_session_and_zero_disables_it_p
 #[tokio::test]
 async fn idle_expired_holder_loses_the_lease_to_a_peer_and_self_fences_pg() {
     let fixture = Fixture::new().await;
-    let _events = crate::services::observability::test_runtime_lock();
+    let _events = crate::services::observability::async_test_runtime_lock();
     let fences = || {
         crate::services::observability::events::recent(usize::MAX)
             .into_iter()
@@ -995,7 +997,8 @@ async fn idle_expired_holder_loses_the_lease_to_a_peer_and_self_fences_pg() {
 #[tokio::test]
 async fn gateway_holder_is_own_lease_session_pg() {
     let fixture = Fixture::new().await;
-    let running = fixture.backup().await;
+    let mut running = fixture.backup().await;
+    let shared = running.shared.clone();
     let actual = || async {
         sqlx::query_as::<_, (i32, Option<chrono::DateTime<chrono::Utc>>)>(
             "SELECT l.pid, a.backend_start FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
@@ -1007,12 +1010,7 @@ async fn gateway_holder_is_own_lease_session_pg() {
         .unwrap()
     };
     let shown = || {
-        let holder = running
-            .shared
-            .restart
-            .gateway_lease_diagnostics
-            .projection()
-            .holder;
+        let holder = shared.restart.gateway_lease_diagnostics.projection().holder;
         holder.map(|holder| (holder.pid.unwrap_or_default(), holder.backend_start))
     };
     let first = actual().await.expect("backup holds the lease");
@@ -1040,6 +1038,9 @@ async fn gateway_holder_is_own_lease_session_pg() {
     .await
     .expect("re-acquired lease session replaces the shown holder");
     assert_ne!(second.0, first.0);
+    running.manager.shutdown_all().await;
+    running.ended().await;
+    assert_eq!(shown(), None, "a stopped backend drops the shown holder");
     drop(running);
     fixture.close().await;
 }

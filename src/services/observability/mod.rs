@@ -482,4 +482,4 @@ pub fn reset_for_tests() {
 #[cfg(any(test, feature = "test-support"))]
 mod test_support;
 #[cfg(any(test, feature = "test-support"))]
-pub use test_support::{lock_env_then_runtime, test_runtime_lock};
+pub use test_support::{async_test_runtime_lock, lock_env_then_runtime, test_runtime_lock};
