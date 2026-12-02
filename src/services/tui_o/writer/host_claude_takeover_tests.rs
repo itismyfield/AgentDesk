@@ -1586,7 +1586,7 @@ async fn late_claude_rotations_read_together_keep_the_middle_transcript_owed() {
 #[test]
 fn a_reserved_thread_launch_registers_its_pane_before_the_first_input() {
     use crate::services::claude::tui_session_launch::{
-        install_thread_writer_policy, register_reserved_thread_launch,
+        install_claude_thread_writer_policy_for_test, register_reserved_thread_launch,
     };
     use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
     use crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session;
@@ -1602,10 +1602,7 @@ fn a_reserved_thread_launch_registers_its_pane_before_the_first_input() {
         let candidate = boot.unwrap().output_candidate_for_test(CH).unwrap();
         candidate.defer_for_test(CH)
     }));
-    install_thread_writer_policy(
-        cutover::claude_thread::launch_policy,
-        cutover::claude_thread::reserve_resume,
-    );
+    install_claude_thread_writer_policy_for_test();
     let transcript = dir.path().join(format!("{SESSION}.jsonl"));
     std::fs::write(
         &transcript,

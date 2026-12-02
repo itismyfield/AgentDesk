@@ -28,6 +28,13 @@ pub(crate) fn install_thread_writer_policy(
     let _ = THREAD_WRITER_POLICY.set((launch, reserve));
 }
 
+/// The production Claude thread writer policy, for tests in crates that mount the writer.
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub fn install_claude_thread_writer_policy_for_test() {
+    use crate::services::tui_o::cutover::claude_thread;
+    install_thread_writer_policy(claude_thread::launch_policy, claude_thread::reserve_resume);
+}
+
 /// A cold launch with default settings for `channel_id`, for tests outside this module.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub fn prepare_and_create_claude_tui_session_for_test(
