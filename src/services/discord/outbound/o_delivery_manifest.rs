@@ -602,6 +602,15 @@ fn derive_lines(
                 return None;
             }
         }
+        if manifest.pieces.len() > 256 && !manifest.previous_thinking_pieces.is_empty() {
+            // Re-splitting can push the current layout past the cap; the earlier layout still proves
+            // what a pre-repair writer posted, so keep only that one for those units.
+            let previous = std::mem::take(&mut manifest.previous_thinking_pieces);
+            manifest
+                .pieces
+                .retain(|piece| !previous.iter().any(|old| old.key == piece.key));
+            manifest.pieces.extend(previous);
+        }
         if manifest.body.len() > BODY_CAP
             || manifest.pieces.len() > 256
             || manifest.previous_thinking_pieces.len() > 256

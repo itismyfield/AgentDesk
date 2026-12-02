@@ -366,6 +366,16 @@ async fn recorded_thinking(
     channel: u64,
     thought: &str,
     source_is_thinking: bool,
+    versions: [u32; 2],
+) -> Fixture {
+    recorded_thinking_and_text(channel, thought, None, source_is_thinking, versions).await
+}
+
+async fn recorded_thinking_and_text(
+    channel: u64,
+    thought: &str,
+    text: Option<&str>,
+    source_is_thinking: bool,
     [first_version, rest_version]: [u32; 2],
 ) -> Fixture {
     let mut fixture = bounded(
@@ -379,8 +389,14 @@ async fn recorded_thinking(
         ),
     )
     .await;
-    let thinking = json!({"type":"assistant","uuid":"thought","apiBlockIndex":0,
+    let mut thinking = json!({"type":"assistant","uuid":"thought","apiBlockIndex":0,
         "message":{"id":"thought","content":[{"type":"thinking","thinking":thought}]}});
+    if let Some(text) = text {
+        thinking["message"]["content"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type":"text","text":text}));
+    }
     let mut source_row = thinking.clone();
     if !source_is_thinking {
         source_row["message"]["content"][0] =
@@ -569,6 +585,29 @@ async fn v10_boundary_manifest_proves_only_complete_thinking_layouts() {
         );
         assert_eq!(fixture.port.messages.lock().unwrap().len(), 2);
     }
+}
+
+#[tokio::test]
+async fn v8_receipts_stay_provable_when_the_v10_layout_exceeds_the_piece_cap() {
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let thought = format!("```\n{}\n{}\n```", "a".repeat(1986), "b".repeat(1979));
+    let text = vec!["x".repeat(1980); 253].join("\n");
+    let fixture = recorded_thinking_and_text(854915, &thought, Some(&text), true, [8, 8]).await;
+    let posted = fixture.port.messages.lock().unwrap().len();
+    assert_eq!(posted, 255);
+
+    let deadline = Instant::now() + std::time::Duration::from_secs(5);
+    let plan = terminal(&fixture, deadline);
+    assert!(
+        bounded(
+            "v8 receipts past the v10 piece cap",
+            o_delivery_evidence::episode(&fixture.root, None, &*fixture.port, &plan, deadline),
+        )
+        .await
+        .is_some()
+    );
+    assert_eq!(fixture.port.messages.lock().unwrap().len(), posted);
 }
 
 #[tokio::test]
