@@ -349,7 +349,12 @@ pub fn match_session_offline(
 #[allow(dead_code)] // audit wrapper produced by match_session_offline; exercised only by #[cfg(test)] tests
 pub struct MatchedChannelAudit(MatchedChannel);
 
-impl MatchedChannelAudit {}
+impl MatchedChannelAudit {
+    #[allow(dead_code)] // exercised only by #[cfg(test)] tests
+    pub fn binding(&self) -> &MatchedChannel {
+        &self.0
+    }
+}
 
 /// Pure function with diagnostic detail. `pane_current_command = None` is the
 /// audit-only path and never produces [`MatchRejection::PaneProviderMismatch`]
@@ -536,15 +541,6 @@ pub fn looks_like_agentdesk_session(session_name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn binding(channel_id: &str, agent_id: &str, provider: ProviderKind) -> ChannelBinding {
-        ChannelBinding {
-            channel_id: channel_id.to_string(),
-            agent_id: agent_id.to_string(),
-            provider,
-            tmux_segment: None,
-        }
-    }
 
     fn dir_with(bindings: Vec<ChannelBinding>) -> ChannelDirectory {
         ChannelDirectory::from_bindings(bindings)

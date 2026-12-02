@@ -1,5 +1,3 @@
-use super::*;
-
 #[test]
 fn claude_login_presence_is_metadata_only_and_fails_closed() {
     use crate::config::test_instance::environment::{
