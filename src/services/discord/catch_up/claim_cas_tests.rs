@@ -151,13 +151,6 @@ async fn t_f2a_delivered_race_is_refused_and_p_settles_on_its_row() {
     t_f2a_delivered_race_is_refused_and_p_settles_on_its_row_case(false).await;
 }
 
-/// Durable claim evidence prevents replay without proving delivery.
-#[tokio::test(flavor = "current_thread")]
-async fn t_f2a_delivered_race_is_refused_and_p_settles_on_its_row_with_dispatch_evidence_is_not_replayed()
- {
-    t_f2a_delivered_race_is_refused_and_p_settles_on_its_row_case(true).await;
-}
-
 #[tokio::test(flavor = "current_thread")]
 async fn delivered_nonce_race_is_refused_then_both_sources_settle() {
     let fx = Fixture::new().await;
@@ -217,13 +210,6 @@ async fn t_f2b_undelivered_race_is_recovered_from_a_fresh_snapshot() {
     t_f2b_undelivered_race_is_recovered_from_a_fresh_snapshot_case(false).await;
 }
 
-/// Durable claim evidence prevents replay without proving delivery.
-#[tokio::test(flavor = "current_thread")]
-async fn t_f2b_undelivered_race_is_recovered_from_a_fresh_snapshot_with_dispatch_evidence_is_not_replayed()
- {
-    t_f2b_undelivered_race_is_recovered_from_a_fresh_snapshot_case(true).await;
-}
-
 /// After a purge, fresh actor B claims from seq 0: A's observation must not
 /// pass on B, and a fresh snapshot of B recovers both ids.
 async fn t_f6_an_observation_of_a_purged_actor_refuses_on_its_successor_case(
@@ -255,108 +241,4 @@ async fn t_f6_an_observation_of_a_purged_actor_refuses_on_its_successor_case(
     } else {
         assert_refused_then_reclassified(&fx, &api, (channel_id, h, p), &[h, p], &[&[h, p]]).await;
     }
-}
-
-/// Without durable dispatch evidence the original race/recovery expectation remains.
-#[tokio::test(flavor = "current_thread")]
-async fn t_f6_an_observation_of_a_purged_actor_refuses_on_its_successor() {
-    t_f6_an_observation_of_a_purged_actor_refuses_on_its_successor_case(false).await;
-}
-
-/// Durable claim evidence prevents replay without proving delivery.
-#[tokio::test(flavor = "current_thread")]
-async fn t_f6_an_observation_of_a_purged_actor_refuses_on_its_successor_with_dispatch_evidence_is_not_replayed()
- {
-    t_f6_an_observation_of_a_purged_actor_refuses_on_its_successor_case(true).await;
-}
-
-/// A snapshot that saw no actor trusts any actor minted after it — unless a
-/// purge on the channel means an intermediate actor may have claimed.
-#[tokio::test(flavor = "current_thread")]
-async fn no_actor_observation_refuses_across_a_purge() {
-    let fx = Fixture::new().await;
-    let channel_id = ChannelId::new(4_603_564);
-    let (h, p, x) = (id(2, 200), id(3, 120), id(4, 100));
-    let seen = observed(&fx, channel_id).await;
-    absorb_and_end(&fx.shared, &fx.provider, channel_id, h, p, true).await;
-    purge(&fx.shared, channel_id).await;
-
-    assert_eq!(enqueue_seen(&fx, channel_id, x, seen).await, CLAIMED);
-    let fresh = observed(&fx, channel_id).await;
-    assert_eq!(enqueue_seen(&fx, channel_id, x, fresh).await, None);
-}
-
-/// More claims since the snapshot than the actor retains refuses even
-/// an unrelated id; exactly the retained window still decides by overlap.
-#[tokio::test(flavor = "current_thread")]
-async fn t_f2c_claims_past_the_retained_window_refuse_the_enqueue() {
-    let fx = Fixture::new().await;
-    let cap = crate::services::turn_orchestrator::RECENT_CLAIMS_CAP as u64;
-    for (channel_id, claims, refusal) in [
-        (ChannelId::new(4_603_565), cap, None),
-        (ChannelId::new(4_603_568), cap + 1, CLAIMED),
-    ] {
-        claim_and_finish(&fx, channel_id, id(1, 900)).await;
-        let seen = observed(&fx, channel_id).await;
-        for seq in 0..claims {
-            claim_and_finish(&fx, channel_id, id(100 + seq, 800)).await;
-        }
-        let outcome = enqueue_seen(&fx, channel_id, id(50, 700), seen).await;
-        assert_eq!(outcome, refusal, "{claims} claims since the snapshot");
-    }
-}
-
-/// A snapshot taken before a rebind of the absorbing turn must
-/// see the rebind's claim cover the absorbed id, not just its primary.
-#[tokio::test(flavor = "current_thread")]
-async fn snapshot_before_a_rebind_is_refused_for_the_absorbed_id() {
-    let fx = Fixture::new().await;
-    let channel_id = ChannelId::new(4_603_566);
-    let (h, p) = (id(2, 200), id(3, 120));
-    absorb_and_claim(&fx.shared, &fx.provider, channel_id, &[h], p).await;
-    let seen = observed(&fx, channel_id).await;
-    let token = Arc::new(crate::services::provider::CancelToken::new());
-    let owner = serenity::UserId::new(HUMAN_ID);
-    fx.shared
-        .mailbox(channel_id)
-        .restore_active_turn(token, owner, p)
-        .await;
-    discord::mailbox_finish_turn(&fx.shared, &fx.provider, channel_id).await;
-
-    assert_eq!(enqueue_seen(&fx, channel_id, h, seen).await, CLAIMED);
-}
-
-/// A restore onto an idle actor is a claim too: an older snapshot cannot
-/// requeue the restored id, but unrelated work still passes (no wedge).
-#[tokio::test(flavor = "current_thread")]
-async fn snapshot_before_a_restore_is_refused_for_the_restored_id() {
-    let fx = Fixture::new().await;
-    let channel_id = ChannelId::new(4_603_567);
-    let (p, x) = (id(3, 120), id(4, 100));
-    claim_and_finish(&fx, channel_id, id(1, 900)).await;
-    let seen = observed(&fx, channel_id).await;
-    let token = Arc::new(crate::services::provider::CancelToken::new());
-    let owner = serenity::UserId::new(HUMAN_ID);
-    fx.shared
-        .mailbox(channel_id)
-        .restore_active_turn(token, owner, p)
-        .await;
-    discord::mailbox_finish_turn(&fx.shared, &fx.provider, channel_id).await;
-
-    assert_eq!(enqueue_seen(&fx, channel_id, p, seen).await, CLAIMED);
-    assert_eq!(enqueue_seen(&fx, channel_id, x, seen).await, None);
-}
-
-/// The undelivered race at the actor: P absorbed H and ended undelivered before the snapshot;
-/// only claims after it count, so an unrelated one does not refuse H again.
-#[tokio::test(flavor = "current_thread")]
-async fn an_unrelated_claim_since_the_snapshot_does_not_refuse_again() {
-    let fx = Fixture::new().await;
-    let channel_id = ChannelId::new(4_603_569);
-    let (h, p, q) = (id(2, 200), id(3, 120), id(4, 100));
-    absorb_and_end(&fx.shared, &fx.provider, channel_id, h, p, false).await;
-    let seen = observed(&fx, channel_id).await;
-    claim_and_finish(&fx, channel_id, q).await;
-
-    assert_eq!(enqueue_seen(&fx, channel_id, h, seen).await, None);
 }

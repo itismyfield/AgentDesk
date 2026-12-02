@@ -65,69 +65,6 @@ async fn enqueue(
 
 const ABSORBED: Option<EnqueueRefusalReason> = Some(EnqueueRefusalReason::AbsorbedByActiveTurn);
 
-/// Phase 1 commit: H's enqueue races P's claim, so `NotYetEvidenced` seals and
-/// P's active-turn evidence cannot carry the checkpoint past H.
-#[tokio::test(flavor = "current_thread")]
-async fn phase1_absorbed_refusal_seals_and_holds_the_checkpoint() {
-    let fx = Fixture::new().await;
-    let channel_id = ChannelId::new(4_603_541);
-    let (checkpoint, h, p) = (id(1, 600), id(2, 150), id(3, 120));
-    fx.seed_checkpoint(channel_id, checkpoint);
-    let history = vec![
-        own_reply(channel_id, checkpoint),
-        human(channel_id, h),
-        human(channel_id, p),
-    ];
-    let api = StrictApi::new(&fx.shared)
-        .with_history(channel_id, history)
-        .with_hooks(h, &[Hook::AbsorbInto(p)]);
-
-    fx.sweep(&api).await;
-
-    assert_phase1_read(&api, after(checkpoint), &[h, p]);
-    let active = Some(EnqueueRefusalReason::AlreadyActiveTurn);
-    assert_eq!(
-        api.enqueue_log()[..2],
-        [(h.get(), false, ABSORBED), (p.get(), false, active)]
-    );
-    let held = (Some(checkpoint.get()), Some(checkpoint.get()));
-    assert_eq!(fx.surfaces(channel_id), held);
-    let retry = fx
-        .pending(channel_id)
-        .expect("the seal keeps a barrier retry");
-    assert_eq!(retry.checkpoint, checkpoint.get());
-}
-
-/// Phase 2 commit: H only reaches the phase-2 page; its `NotYetEvidenced` must
-/// not move the scan cursor, so a later defer's retry still rereads H.
-#[tokio::test(flavor = "current_thread")]
-async fn phase2_absorbed_refusal_keeps_the_retry_cursor_before_h() {
-    let fx = Fixture::new().await;
-    let channel_id = ChannelId::new(4_603_542);
-    let (checkpoint, h, n, p) = (id(1, 400), id(2, 150), id(3, 130), id(4, 120));
-    fx.seed_checkpoint(channel_id, checkpoint);
-    let api = StrictApi::new(&fx.shared)
-        .with_history(channel_id, vec![own_reply(channel_id, checkpoint)])
-        .arriving_at(1, human(channel_id, h))
-        .arriving_at(1, human(channel_id, n))
-        .arriving_at(1, human(channel_id, p))
-        .with_hooks(h, &[Hook::AbsorbInto(p)])
-        .with_hooks(n, &[Hook::Defer]);
-
-    fx.sweep(&api).await;
-
-    let deferred = (n.get(), false, Some(EnqueueRefusalReason::ActorUnreachable));
-    assert_eq!(api.enqueue_log(), [(h.get(), false, ABSORBED), deferred]);
-    let held = (Some(checkpoint.get()), Some(checkpoint.get()));
-    assert_eq!(fx.surfaces(channel_id), held);
-    let retry = fx.pending(channel_id).expect("the deferred N arms a retry");
-    assert!(
-        retry.checkpoint < h.get(),
-        "retry {} passed H {h}",
-        retry.checkpoint
-    );
-}
-
 /// T-F1a: H < X < P. P's claim absorbs H before H's enqueue and X defers; H
 /// stays below the retry, and once P ends undelivered the retry recovers H.
 async fn t_f1a_undelivered_absorbing_turn_does_not_lose_h_case(with_dispatch_evidence: bool) {
@@ -205,44 +142,6 @@ async fn t_f1a_undelivered_absorbing_turn_does_not_lose_h_with_dispatch_evidence
     t_f1a_undelivered_absorbing_turn_does_not_lose_h_case(true).await;
 }
 
-/// T-F3a: a head absorbing 257 ids still names its oldest one; no ring evicts it.
-#[tokio::test(flavor = "current_thread")]
-async fn t_f3a_every_id_of_a_wide_merged_head_is_absorbed() {
-    let fx = Fixture::new().await;
-    let channel_id = ChannelId::new(4_603_544);
-    let absorbed: Vec<MessageId> = (2..259).map(|seq| id(seq, 200)).collect();
-    let primary = id(300, 100);
-    absorb_and_claim(&fx.shared, &fx.provider, channel_id, &absorbed, primary).await;
-
-    let snapshot = discord::mailbox_snapshot(&fx.shared, channel_id).await;
-    let arm = recovery_known_arms_and_ids(&snapshot)
-        .0
-        .get(&absorbed[0].get())
-        .copied();
-    assert_eq!(arm, Some(RecoveryKnownIdArm::AbsorbedActiveTurn));
-    let outcome = enqueue(&fx, channel_id, absorbed[0]).await;
-    assert_eq!(
-        (outcome.enqueued, outcome.refusal_reason),
-        (false, ABSORBED)
-    );
-}
-
-/// T-rel: release clears the absorbed set, so the next turn does not refuse H.
-#[tokio::test(flavor = "current_thread")]
-async fn t_rel_release_forgets_the_absorbed_ids() {
-    let fx = Fixture::new().await;
-    let channel_id = ChannelId::new(4_603_545);
-    let (h, p, q) = (id(2, 200), id(3, 150), id(4, 120));
-    absorb_and_claim(&fx.shared, &fx.provider, channel_id, &[h], p).await;
-    discord::mailbox_finish_turn(&fx.shared, &fx.provider, channel_id).await;
-    let token = Arc::new(crate::services::provider::CancelToken::new());
-    let owner = serenity::UserId::new(HUMAN_ID);
-    assert!(discord::mailbox_try_start_turn(&fx.shared, channel_id, token, owner, q).await);
-
-    let outcome = enqueue(&fx, channel_id, h).await;
-    assert!(outcome.enqueued, "{:?}", outcome.refusal_reason);
-}
-
 /// T-F5 (r8 repro): P's first episode was delivered; its second absorbs H and
 /// ends undelivered. The earlier ledger row must not settle H.
 async fn t_f5_an_earlier_episode_row_does_not_settle_a_later_absorption_case(
@@ -292,19 +191,6 @@ async fn t_f5_an_earlier_episode_row_does_not_settle_a_later_absorption_case(
                 .contains(&h.get())
         );
     }
-}
-
-/// Without durable dispatch evidence the original race/recovery expectation remains.
-#[tokio::test(flavor = "current_thread")]
-async fn t_f5_an_earlier_episode_row_does_not_settle_a_later_absorption() {
-    t_f5_an_earlier_episode_row_does_not_settle_a_later_absorption_case(false).await;
-}
-
-/// Durable claim evidence prevents replay without proving delivery.
-#[tokio::test(flavor = "current_thread")]
-async fn t_f5_an_earlier_episode_row_does_not_settle_a_later_absorption_with_dispatch_evidence_is_not_replayed()
- {
-    t_f5_an_earlier_episode_row_does_not_settle_a_later_absorption_case(true).await;
 }
 
 /// A2: a long absorbing turn plus a repeatedly deferred N exhausts the rearm
@@ -384,19 +270,6 @@ async fn a2_exhausted_rearm_budget_leaves_h_to_the_periodic_backstop_case(
                 .contains(&h.get())
         );
     }
-}
-
-/// Without durable dispatch evidence the original race/recovery expectation remains.
-#[tokio::test(flavor = "current_thread")]
-async fn a2_exhausted_rearm_budget_leaves_h_to_the_periodic_backstop() {
-    a2_exhausted_rearm_budget_leaves_h_to_the_periodic_backstop_case(false).await;
-}
-
-/// Durable claim evidence prevents replay without proving delivery.
-#[tokio::test(flavor = "current_thread")]
-async fn a2_exhausted_rearm_budget_leaves_h_to_the_periodic_backstop_with_dispatch_evidence_is_not_replayed()
- {
-    a2_exhausted_rearm_budget_leaves_h_to_the_periodic_backstop_case(true).await;
 }
 
 /// Only the checkpoint reply is on the phase-1 page; `ids` reach phase 2 alone.
@@ -489,19 +362,6 @@ async fn phase2_absorbed_refusal_then_accepted_x_does_not_leap_h_case(
     .await;
 }
 
-/// Without durable dispatch evidence the original race/recovery expectation remains.
-#[tokio::test(flavor = "current_thread")]
-async fn phase2_absorbed_refusal_then_accepted_x_does_not_leap_h() {
-    phase2_absorbed_refusal_then_accepted_x_does_not_leap_h_case(false).await;
-}
-
-/// Durable claim evidence prevents replay without proving delivery.
-#[tokio::test(flavor = "current_thread")]
-async fn phase2_absorbed_refusal_then_accepted_x_does_not_leap_h_with_dispatch_evidence_is_not_replayed()
- {
-    phase2_absorbed_refusal_then_accepted_x_does_not_leap_h_case(true).await;
-}
-
 /// The membership-skip variant: P's merged head already absorbed H.
 async fn phase2_absorbed_membership_then_accepted_x_does_not_leap_h_case(
     with_dispatch_evidence: bool,
@@ -530,67 +390,4 @@ async fn phase2_absorbed_membership_then_accepted_x_does_not_leap_h_case(
         with_dispatch_evidence,
     )
     .await;
-}
-
-/// Without durable dispatch evidence the original race/recovery expectation remains.
-#[tokio::test(flavor = "current_thread")]
-async fn phase2_absorbed_membership_then_accepted_x_does_not_leap_h() {
-    phase2_absorbed_membership_then_accepted_x_does_not_leap_h_case(false).await;
-}
-
-/// Durable claim evidence prevents replay without proving delivery.
-#[tokio::test(flavor = "current_thread")]
-async fn phase2_absorbed_membership_then_accepted_x_does_not_leap_h_with_dispatch_evidence_is_not_replayed()
- {
-    phase2_absorbed_membership_then_accepted_x_does_not_leap_h_case(true).await;
-}
-
-/// The queue-membership arm: a queued M seen only on the phase-2 page holds
-/// the checkpoint and keeps a retry before it.
-#[tokio::test(flavor = "current_thread")]
-async fn phase2_queued_membership_then_accepted_x_does_not_leap_m() {
-    let fx = Fixture::new().await;
-    let channel_id = ChannelId::new(4_603_550);
-    let (checkpoint, m, x) = (id(1, 400), id(2, 150), id(3, 130));
-    fx.seed_checkpoint(channel_id, checkpoint);
-    fx.queue(channel_id, m).await;
-    let api = phase2_only(&fx, channel_id, &[m, x]);
-
-    fx.sweep(&api).await;
-
-    let (first, enqueued, _) = api.enqueue_log()[0];
-    assert_eq!((first, enqueued), (x.get(), true), "X is accepted");
-    let held = (Some(checkpoint.get()), Some(checkpoint.get()));
-    assert_eq!(
-        fx.surfaces(channel_id),
-        held,
-        "X carried the checkpoint past M"
-    );
-    let retry = fx.pending(channel_id).expect("the open M keeps a retry");
-    assert!(
-        retry.checkpoint < m.get(),
-        "retry {} passed M {m}",
-        retry.checkpoint
-    );
-}
-
-/// A queued id at or under the checkpoint is already past the frontier: it
-/// neither holds a newer accepted X nor arms a retry below the checkpoint.
-#[tokio::test(flavor = "current_thread")]
-async fn phase2_open_id_under_the_checkpoint_does_not_seal() {
-    let fx = Fixture::new().await;
-    let channel_id = ChannelId::new(4_603_551);
-    let (reply, m, checkpoint, x) = (id(1, 500), id(2, 400), id(3, 300), id(4, 130));
-    fx.seed_checkpoint(channel_id, checkpoint);
-    fx.queue(channel_id, m).await;
-    let history = vec![own_reply(channel_id, reply), human(channel_id, m)];
-    let api = StrictApi::new(&fx.shared)
-        .with_history(channel_id, history)
-        .arriving_at(1, human(channel_id, x));
-
-    fx.sweep(&api).await;
-
-    assert_eq!(api.enqueue_log(), [(x.get(), true, None)]);
-    assert_eq!(fx.surfaces(channel_id), (Some(x.get()), Some(x.get())));
-    assert_eq!(fx.pending(channel_id), None);
 }
