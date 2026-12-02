@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -179,6 +180,7 @@ def comment_out_in_filter(workflow: str, block: str, selector: str) -> str:
     return head + separator + body.replace(line, f"              # - '{selector}'", 1) + tail
 
 
+@functools.cache  # pure in pattern; selector mutants rematch every consumer (#8475)
 def glob_matcher(pattern: str) -> re.Pattern[str]:
     """Reproduce picomatch `{dot: true}` for the shapes dorny/paths-filter@v3 resolves.
 
