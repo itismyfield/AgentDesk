@@ -658,21 +658,4 @@ mod chunk_forward {
         assert_eq!(deliveries[0].response_text.matches("안녕").count(), 1);
         assert_eq!(suppressed_for(597_901) - before, 1);
     }
-
-    #[derive(Default)]
-    struct CapturingSink(std::sync::Mutex<Vec<StreamFrame>>);
-
-    #[async_trait::async_trait]
-    impl crate::services::cluster::stream_relay::RelaySink for CapturingSink {
-        async fn deliver(
-            &self,
-            frame: &StreamFrame,
-        ) -> Result<
-            crate::services::cluster::stream_relay::RelaySinkOutcome,
-            crate::services::cluster::stream_relay::RelaySinkError,
-        > {
-            self.0.lock().unwrap().push(frame.clone());
-            Ok(crate::services::cluster::stream_relay::RelaySinkOutcome::FrameAccepted)
-        }
-    }
 }

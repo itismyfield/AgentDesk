@@ -12,7 +12,6 @@ use super::{
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::InflightTurnState;
-use crate::services::discord::formatting::ReplaceLongMessageOutcome;
 use crate::services::discord::inflight::{InflightTurnIdentity, RelayOwnerKind, TurnSource};
 use crate::services::discord::replace_outcome_policy::{
     WatcherRewindAttemptDisposition, WatcherSendFailureClass,

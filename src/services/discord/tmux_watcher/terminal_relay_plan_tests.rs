@@ -3,7 +3,7 @@
 //! Split out of `terminal_relay_plan.rs` to keep that module inside the
 //! `src/services/discord/tmux_watcher/**` namespace size cap.
 
-use super::orphan_terminal_frame::{OrphanTerminalFrameFacts, observe_orphan_terminal_frame};
+use super::orphan_terminal_frame::OrphanTerminalFrameFacts;
 use super::*;
 use crate::services::discord::inflight::RelayOwnerKind;
 

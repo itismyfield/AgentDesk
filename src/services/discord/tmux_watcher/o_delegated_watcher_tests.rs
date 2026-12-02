@@ -124,20 +124,6 @@ async fn task_turn(case: u64, delegated: bool) -> (Harness, String) {
     (h, key)
 }
 
-async fn response_claimed(h: &Harness, key: &str) -> bool {
-    use crate::services::discord::task_notification_delivery as task_delivery;
-    let owner = task_delivery::ResponseDeliveryOwner::Watcher;
-    let claim = task_delivery::claim_existing_task_response_delivery(
-        None,
-        h.channel.get(),
-        "claude",
-        &h.tmux,
-        key,
-        owner,
-    );
-    claim.await.unwrap().is_some()
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn o_delegated_task_notification_turn_promotes_card_without_body_or_claim() {
     if !isolated_in(
@@ -313,7 +299,7 @@ mod self_started_publish_tests {
     use crate::services::discord::outbound::o_writer_io::{ChannelLeases, GatewayPort};
     use crate::services::tui_o::ownership::OwnershipGate;
     use crate::services::tui_o::shadow::{
-        CaptureOutcome, ShadowProvider, binding_reader::source_id_for,
+        CaptureOutcome, CaptureSource, ShadowProvider, binding_reader::source_id_for,
         capture::SourceCapture,
     };
     use crate::services::tui_o::store::{InitSource, Initialized, OStore, StoreConfig};
