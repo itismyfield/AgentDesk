@@ -1,5 +1,4 @@
-//! The drive from its wake: one run per channel, each granted front handed on once in queue order,
-//! a front that moved after its grant never reserved, and a held front delivered on its next wake.
+//! The drive hands off each granted front once in queue order and resumes held fronts on wake.
 use super::*;
 use crate::config::TestRuntimeRootGuard;
 use crate::services::claude_tui::owner_input;
@@ -9,7 +8,6 @@ use crate::services::discord::queue_io::input_owner::effect::{
 };
 use crate::services::discord::queue_io::input_owner::pump;
 use crate::services::turn_orchestrator::ChannelMailboxRegistry;
-use poise::serenity_prelude::MessageId;
 use serde_json::json;
 use std::sync::atomic::AtomicUsize;
 

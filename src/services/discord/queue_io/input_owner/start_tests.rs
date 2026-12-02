@@ -1,18 +1,10 @@
-//! A synthetic start from its entry: a start the owner does not take is left untouched, a refused
-//! preflight admits nothing, and an accepted original keeps its provenance and wakes the drive.
+//! Repeated synthetic starts retain one original and its provenance.
 use super::super::routine::synthetic_original;
 use super::*;
 use crate::config::TestRuntimeRootGuard;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, ChannelMailboxRegistry};
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
-
-fn original(channel: u64) -> PendingQueueItem {
-    let id = 8_000_000_000_000_008_000 + channel % 1000;
-    serde_json::from_value(json!({"author_id":7,"message_id":id,"channel_id":channel,
-        "source_message_ids":[id],"queued_generation":1,"text":"synthetic start"}))
-    .unwrap()
-}
 
 fn drive(mailbox: &ChannelMailboxHandle, channel: u64, woken: Arc<AtomicUsize>) -> Arc<Drive> {
     let handoff: super::super::drive::Handoff = Arc::new(move |_| {

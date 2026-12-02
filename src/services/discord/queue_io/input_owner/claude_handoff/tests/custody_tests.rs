@@ -1,6 +1,6 @@
 //! A handoff whose old pane is not confirmed ended outlives the inputs it could not deliver: each
 //! front ends on its own finite budget, and nothing starts before that pane ended.
-use super::left_herdr_tests::{Rig, queued, rig};
+use super::left_herdr_tests::{Rig, rig};
 use super::*;
 use crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
 use crate::services::discord::queue_io::input_owner::drive;

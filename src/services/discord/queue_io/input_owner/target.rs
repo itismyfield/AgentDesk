@@ -92,11 +92,6 @@ pub fn route(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
-
-    fn attempt(host: &str, pane: &str, nonce: &str) -> serde_json::Value {
-        json!({"target":{"host":host,"owner":pane,"root":"/r","execution_nonce":nonce}})
-    }
 
     /// A start or routine waits on any busy pane; only a Discord front joins a running turn.
     #[test]
