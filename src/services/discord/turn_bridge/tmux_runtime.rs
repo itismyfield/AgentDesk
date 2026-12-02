@@ -920,8 +920,9 @@ fn is_read_only_shell(shell: &str) -> Option<bool> {
     Some(pos == shell.len() && !expect_cmd && (cur.is_empty() || is_read_only_cmd(&cur, sed)))
 }
 
-fn unquote_shell_word(raw: &str) -> String {
+fn unquote_shell_word(raw: &str) -> (String, bool) {
     let (mut out, mut q, mut it) = (String::new(), None, raw.chars());
+    let mut may_expand = false;
     while let Some(c) = it.next() {
         match (q, c) {
             (None, '\'' | '"') => q = Some(c),
@@ -932,10 +933,49 @@ fn unquote_shell_word(raw: &str) -> String {
                 Some(n) if n != '\n' => out.extend(['\\', n]),
                 _ => {}
             },
+            (None, '*' | '?' | '[' | '$' | '`' | '{') => {
+                may_expand = true;
+                out.push(c);
+            }
             _ => out.push(c),
         }
     }
-    out
+    (out, may_expand)
+}
+
+fn is_read_only_printf(raw: &[&str]) -> bool {
+    let args: Vec<_> = raw.iter().copied().map(unquote_shell_word).collect();
+    // Only a leading -- is safe to skip. In particular, -v writes a variable.
+    let format_index = match args.as_slice() {
+        [(end, _), _, ..] if end == "--" => 1,
+        [(format, _), ..] if format == "-" || !format.starts_with('-') => 0,
+        _ => return false,
+    };
+    // Bash's %n conversion writes to a shell variable.
+    let writes_variable = |conversion: &str| {
+        conversion
+            .trim_start_matches(|c: char| c.is_ascii_digit() || "#'-+ .*hjlLtz".contains(c))
+            .starts_with('n')
+    };
+    // Expansion can change which argument printf treats as its format.
+    if args[..=format_index].iter().any(|(_, expands)| *expands) {
+        return args.iter().all(|(arg, _)| {
+            !arg.starts_with("-v") && !arg.split('%').skip(1).any(writes_variable)
+        });
+    }
+
+    let mut format = args[format_index].0.as_str();
+    while let Some((_, conversion)) = format.split_once('%') {
+        if let Some(rest) = conversion.strip_prefix('%') {
+            format = rest;
+            continue;
+        }
+        if writes_variable(conversion) {
+            return false;
+        }
+        format = conversion;
+    }
+    true
 }
 
 fn is_read_only_cmd(words: &[&str], sed_re: &regex::Regex) -> bool {
@@ -943,7 +983,10 @@ fn is_read_only_cmd(words: &[&str], sed_re: &regex::Regex) -> bool {
     if ["grep", "echo", "cat", "head", "tail", "wc", "cut", "jq"].contains(&cmd) {
         return true;
     }
-    let a: Vec<String> = raw.iter().copied().map(unquote_shell_word).collect();
+    if cmd == "printf" {
+        return is_read_only_printf(raw);
+    }
+    let a: Vec<String> = raw.iter().map(|w| unquote_shell_word(w).0).collect();
     let short = |t: &str, ok: &str| {
         t.len() > 1 && t.starts_with('-') && t[1..].chars().all(|c| ok.contains(c))
     };
@@ -952,29 +995,6 @@ fn is_read_only_cmd(words: &[&str], sed_re: &regex::Regex) -> bool {
         "rg" => a
             .iter()
             .all(|t| !t.starts_with("--pre") && !t.starts_with("--hostname-bin")),
-        "printf" => {
-            // Only a leading -- is safe to skip. In particular, -v writes a variable.
-            let mut format = match a.as_slice() {
-                [end, format, ..] if end == "--" => format.as_str(),
-                [format, ..] if format == "-" || !format.starts_with('-') => format.as_str(),
-                _ => return false,
-            };
-            while let Some((_, conversion)) = format.split_once('%') {
-                if let Some(rest) = conversion.strip_prefix('%') {
-                    format = rest;
-                    continue;
-                }
-                // Bash's %n conversion writes to a shell variable.
-                if conversion
-                    .trim_start_matches(|c: char| c.is_ascii_digit() || "#'-+ .*hjlLtz".contains(c))
-                    .starts_with('n')
-                {
-                    return false;
-                }
-                format = conversion;
-            }
-            true
-        }
         "sort" => a.iter().all(|t| match t.strip_prefix("--") {
             Some(l) => matches!(
                 l,

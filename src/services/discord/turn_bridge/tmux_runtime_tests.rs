@@ -106,6 +106,18 @@ fn dcserver_restart_checks_only_printf_format() {
         (format!("printf '%s' '%n {subcommand}'"), false),
         (format!("printf '%s' '-v' '{subcommand}'"), false),
         (format!("printf '%%n %s' '{subcommand}'"), false),
+        (
+            format!("printf /dev/null/*.fmt -v 'a[$(agentdesk {subcommand})]' '%s' x"),
+            true,
+        ),
+        (
+            format!("printf '/dev/null/*.fmt' '-v' '{subcommand}'"),
+            false,
+        ),
+        (
+            format!("printf /dev/null/\\*.fmt '-v' '{subcommand}'"),
+            false,
+        ),
     ];
     for (shell, expected) in cases {
         assert_eq!(
