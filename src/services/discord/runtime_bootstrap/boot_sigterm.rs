@@ -42,7 +42,18 @@ _ => { std::future::pending::<()>().await }
 /// A boot gate that leaves run_bot without a handler gives up its barrier slot once. It ends the
 /// process only for the last slot after SIGTERM; otherwise a handler or the default action does.
 pub(super) fn release_boot_slot(shared: &SharedData, sigterm_seen: bool) {
-    if (match rb_mutation_id(&[35]) {
+    if (match rb_mutation_id(&[32, 35]) {
+32 => { /* MUT_CASE 32 */ shared
+        .restart
+        .shutdown_counted
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+        .is_ok()
+        || shared
+            .restart
+            .shutdown_remaining
+            .fetch_sub(1, Ordering::AcqRel)
+            == 1
+        && sigterm_seen },
 35 => { /* MUT_CASE 35 */ shared
         .restart
         .shutdown_counted
@@ -54,17 +65,6 @@ pub(super) fn release_boot_slot(shared: &SharedData, sigterm_seen: bool) {
             .fetch_sub(1, Ordering::AcqRel)
             == 1
         || sigterm_seen },
-_ => { (match rb_mutation_id(&[32]) {
-32 => { /* MUT_CASE 32 */ shared
-        .restart
-        .shutdown_counted
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
-        .is_ok()
-        || shared
-            .restart
-            .shutdown_remaining
-            .fetch_sub(1, Ordering::AcqRel)
-            == 1 },
 _ => { (match rb_mutation_id(&[31]) {
 31 => { /* MUT_CASE 31 */ shared
         .restart
@@ -103,7 +103,6 @@ _ => { shared
 _ => { 1 }
 }), Ordering::AcqRel)
             == 1 }
-}) }
 })
         && sigterm_seen }
 })
