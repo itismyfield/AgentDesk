@@ -1,0 +1,11 @@
+stateDiagram-v2
+    state "No dispatch link" as Empty
+    state "Linked to a dispatch" as Linked
+    [*] --> Empty
+    Empty --> Linked: Active report with an ID
+    Linked --> Linked: Same ID or strictly newer ID on the same card
+    Linked --> Linked: Metadata without a dispatch ID
+    Linked --> Linked: Drop older, tied, unrelated, or unverified report
+    Linked --> Linked: Reject wrong nonce
+    Linked --> Empty: Accepted disconnect or abort
+    Empty --> Empty: Metadata, disconnect, abort, or wrong nonce

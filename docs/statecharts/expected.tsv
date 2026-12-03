@@ -2168,6 +2168,7 @@ session-lifecycle/TmuxSessionRawAliasUnnormalized.cfg	TmuxSession	RawAliasReache
 session-lifecycle/TmuxSocketBoot.cfg	TmuxSocketBoot	-	-
 session-rotation/FixedCore.cfg	SessionRotation	-	-
 session-rotation/LatchKeyFixed.cfg	SessionRotation	-	-
+session-webhook-dispatch/SessionWebhookDispatch.cfg	SessionWebhookDispatch	-	-
 thread-host/ThreadHostS1aAfterAll.cfg	ThreadHostS1a	-	-
 thread-host/ThreadHostS1aAfterBoot.cfg	ThreadHostS1a	-	-
 thread-host/ThreadHostS1aAfterBusy.cfg	ThreadHostS1a	-	-
