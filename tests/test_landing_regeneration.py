@@ -38,6 +38,7 @@ class LandingRegeneration(unittest.TestCase):
         self.write("docs/agent-maintenance/change-surfaces.md", "manual giant\n" + block("GIANT PATHS"))
         for name in REGEN.WHOLE_FILES:
             self.write(name, "base\n")
+        self.write("scripts/check_crate_cfg_test.py", "")
         self.write("docs/architecture/layers.md", "manual layers\n")
         self.write("docs/generated/README.md", "manual readme\n")
         self.write(".gitattributes", "docs/generated/route-inventory.md merge=regen-inventory\n")
