@@ -22,9 +22,7 @@ pub(super) async fn settle(
         return;
     };
     let episode = hold_once::Episode::of(mailbox, channel, original, error);
-    if hold_once::repeats(channel, &episode) {
-        return;
-    }
+    let _ = hold_once::repeats(channel, &episode);
     let id = ChannelId::new(channel);
     if error != "NotSent(\"owner_start_failed\")"
         && let Some(hold) = ingress::Hold::from_refusal(error)
