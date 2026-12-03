@@ -623,15 +623,19 @@ pub(super) fn settle_binds(snapshot: &mut SnapshotV2, key: &AttemptRef, now: u64
 pub(super) const RECEIPT_CAP: usize = 256;
 
 impl SnapshotV2 {
-    /// Keeps exactly the newest `RECEIPT_CAP` receipts in order, logging the targets before they
-    /// go; a withdrawn routine ticket's receipt stays outside the cap so it never admits again.
+    /// Every receipt counts toward `RECEIPT_CAP`; the oldest ones over it leave, logged before
+    /// they go, except a receipt a live bind still reads or a withdrawn routine ticket's seal.
     pub(super) fn cap_receipts(&mut self, queue: &std::path::Path) {
-        let withdrawn = &self.routine_withdrawals;
-        let capped: Vec<&String> = (self.admission_receipts.iter())
-            .filter(|r| !withdrawn.contains_key(*r))
+        let over = self.admission_receipts.len().saturating_sub(RECEIPT_CAP);
+        let kept = |r: &String| {
+            self.routine_withdrawals.contains_key(r)
+                || self.admission_binds.iter().any(|b| b.receipt == *r)
+        };
+        let targets: Vec<String> = (self.admission_receipts.iter())
+            .filter(|r| !kept(r))
+            .take(over)
+            .cloned()
             .collect();
-        let over = capped.len().saturating_sub(RECEIPT_CAP);
-        let targets: Vec<String> = capped[..over].iter().map(|r| (*r).clone()).collect();
         if targets.is_empty() {
             return;
         }
