@@ -30,7 +30,29 @@ pub(super) fn codex_renderer_in(
     dir: Option<&Path>,
 ) -> std::path::PathBuf {
     let root = f.root.path().join(name);
-    fs::create_dir(&root).unwrap();
+    let script = f.root.path().join("codex-busy-renderer.py");
+    let width = write_codex_renderer(&root, &script, idle);
+    let command = format!("python3 '{}' '{}'", script.display(), root.display());
+    let height = ROWS.to_string();
+    let mut session = vec!["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", name];
+    let dir = dir.map(|dir| dir.display().to_string());
+    if let Some(dir) = dir.as_deref() {
+        session.extend(["-c", dir]);
+    }
+    session.extend(["-x", width, "-y", &height, &command]);
+    let pane = f.tmux(&session);
+    f.tmux(&["set-window-option", "-t", &pane, "window-size", "manual"]);
+    f.tmux(&["resize-window", "-t", &pane, "-x", width, "-y", &height]);
+    wait("codex-renderer", || root.join("ready").exists());
+    wait("codex-renderer-capture", || {
+        f.tmux(&["capture-pane", "-p", "-t", &pane])
+            .contains("Ask Codex")
+    });
+    root
+}
+
+fn write_codex_renderer(root: &Path, script: &Path, idle: bool) -> &'static str {
+    fs::create_dir(root).unwrap();
     // An idle pane is a captured idle Codex composer at 80 columns, drawn at the pane's bottom.
     let (shown, width) = if idle {
         let idle = Path::new(crate::runtime_layout::REPO_ROOT)
@@ -52,10 +74,10 @@ pub(super) fn codex_renderer_in(
         .map(|line| format!("{line}\n"))
         .collect();
     fs::write(root.join("transcript"), rollout).unwrap();
-    let script = f.root.path().join("codex-busy-renderer.py");
     fs::write(
-        &script,
-        r#"import os, pathlib, sys, tty
+        script,
+        r#"import os, pathlib, signal, sys, tty
+signal.alarm(int(sys.argv[2]) if len(sys.argv) > 2 else 600)
 tty.setraw(0)
 root = pathlib.Path(sys.argv[1])
 rows = (root / 'screen').read_text().split('\n')
@@ -81,23 +103,115 @@ while True:
 "#,
     )
     .unwrap();
-    let command = format!("python3 '{}' '{}'", script.display(), root.display());
-    let height = ROWS.to_string();
-    let mut session = vec!["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", name];
-    let dir = dir.map(|dir| dir.display().to_string());
-    if let Some(dir) = dir.as_deref() {
-        session.extend(["-c", dir]);
+    width
+}
+
+#[tokio::test]
+async fn codex_renderer_exits_after_test_parent_is_killed() {
+    use crate::services::process::{configure_child_process_group, wait_with_output_timeout};
+    use crate::test_support::wait::{await_within, poll_within};
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    struct KillTmux(Command);
+    impl Drop for KillTmux {
+        fn drop(&mut self) {
+            if let Ok(child) = self.0.spawn() {
+                let _ = wait_with_output_timeout(child, Duration::from_secs(2), "tmux cleanup");
+            }
+        }
     }
-    session.extend(["-x", width, "-y", &height, &command]);
-    let pane = f.tmux(&session);
-    f.tmux(&["set-window-option", "-t", &pane, "window-size", "manual"]);
-    f.tmux(&["resize-window", "-t", &pane, "-x", width, "-y", &height]);
-    wait("codex-renderer", || root.join("ready").exists());
-    wait("codex-renderer-capture", || {
-        f.tmux(&["capture-pane", "-p", "-t", &pane])
-            .contains("Ask Codex")
-    });
-    root
+
+    let lifetime = Duration::from_secs(5);
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    let socket = temp.path().join("tmux.sock");
+    let root = temp.path().join("renderer");
+    let script = temp.path().join("codex-busy-renderer.py");
+    let width = write_codex_renderer(&root, &script, false);
+    let tmux = {
+        let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|path| path.join("tmux"))
+            .find(|path| path.is_file())
+            .expect("real tmux required")
+    };
+    let mut cleanup = Command::new(&tmux);
+    configure_child_process_group(&mut cleanup);
+    cleanup
+        .arg("-S")
+        .arg(&socket)
+        .arg("kill-server")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let _cleanup = KillTmux(cleanup);
+    // Report the pane PID after tmux starts, then keep this test process alive on its stdin pipe.
+    let mut launcher = tokio::process::Command::new("sh");
+    launcher
+        .args([
+            "-c",
+            r#"pid=$("$@") || exit; printf '%s\n' "$pid"; read -r unused"#,
+            "renderer-parent",
+        ])
+        .arg(tmux)
+        .arg("-S")
+        .arg(&socket)
+        .args([
+            "-f",
+            "/dev/null",
+            "new-session",
+            "-d",
+            "-P",
+            "-F",
+            "#{pane_pid}",
+        ])
+        .args(["-x", width, "-y", &ROWS.to_string(), "python3"])
+        .arg(&script)
+        .arg(&root)
+        .arg(lifetime.as_secs().to_string())
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true);
+    // Allow time for the renderer to start and for tmux to reap it after the alarm.
+    let exit_deadline = Instant::now() + lifetime + Duration::from_secs(5);
+    let mut parent = launcher.spawn().unwrap();
+    let mut stdout = BufReader::new(parent.stdout.take().unwrap());
+    let mut line = String::new();
+    await_within(stdout.read_line(&mut line), lifetime)
+        .await
+        .unwrap();
+    let pid: libc::pid_t = line.trim().parse().expect("renderer pane PID");
+    assert!(pid > 0);
+    let ready = root.join("ready");
+    poll_within(
+        async || ready.exists().then_some(()).ok_or("no ready marker".into()),
+        lifetime,
+        "Codex renderer readiness",
+    )
+    .await
+    .unwrap();
+    // A zero signal probes this positive PID without delivering a signal.
+    assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "renderer must be alive");
+    parent.start_kill().unwrap();
+    let status = await_within(parent.wait(), lifetime).await.unwrap();
+    assert_eq!(status.signal(), Some(libc::SIGKILL));
+    poll_within(
+        async || {
+            if unsafe { libc::kill(pid, 0) } == -1
+                && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+            {
+                return Ok(());
+            }
+            Err(format!("Codex renderer PID {pid} survived its test parent"))
+        },
+        exit_deadline.saturating_duration_since(Instant::now()),
+        "Codex renderer exit",
+    )
+    .await
+    .unwrap();
 }
 
 fn codex_rig(name: &str, channel: u64) -> Rig {
