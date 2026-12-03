@@ -116,8 +116,8 @@ impl StreamJsonCodec for MessagesJsonCodec {
 pub struct AgyCodec {
     session_id: Option<String>,
     capture: Option<agy_capture::Capture>,
-    saw_text_delta: bool,
-    emitted_text: String,
+    final_body_only: bool,
+    body: String,
     usage_steps: std::collections::BTreeSet<i64>,
     last_step_error: Option<String>,
     terminal: Option<Result<(), String>>,
@@ -129,12 +129,19 @@ impl AgyCodec {
         Self {
             session_id: None,
             capture: None,
-            saw_text_delta: false,
-            emitted_text: String::new(),
+            final_body_only: false,
+            body: String::new(),
             usage_steps: std::collections::BTreeSet::new(),
             last_step_error: None,
             terminal: None,
             finished: false,
+        }
+    }
+
+    pub(super) fn final_body_only() -> Self {
+        Self {
+            final_body_only: true,
+            ..Self::new()
         }
     }
 }
@@ -151,7 +158,7 @@ impl StreamJsonCodec for AgyCodec {
     }
 
     fn captured_body(&mut self) -> Option<(uuid::Uuid, String)> {
-        self.capture.as_mut()?.body(&self.emitted_text)
+        self.capture.as_mut()?.body(&self.body)
     }
 
     fn push_stdout_line(&mut self, line: &str) -> Result<Vec<StreamMessage>, String> {
@@ -214,11 +221,12 @@ impl StreamJsonCodec for AgyCodec {
                 if step_type == "agent_response" {
                     if let Some(delta) = json.get("text_delta").and_then(Value::as_str) {
                         if !delta.is_empty() {
-                            self.saw_text_delta = true;
-                            self.emitted_text.push_str(delta);
-                            out.push(StreamMessage::Text {
-                                content: delta.to_string(),
-                            });
+                            self.body.push_str(delta);
+                            if !self.final_body_only {
+                                out.push(StreamMessage::Text {
+                                    content: delta.to_string(),
+                                });
+                            }
                         }
                     }
                 }
@@ -265,14 +273,15 @@ impl StreamJsonCodec for AgyCodec {
                     return Ok(Vec::new());
                 }
                 let mut out = Vec::new();
-                if !self.saw_text_delta {
-                    if let Some(response) = json.get("response").and_then(Value::as_str) {
-                        if !response.trim().is_empty() {
-                            self.emitted_text = response.to_string();
-                            out.push(StreamMessage::Text {
-                                content: response.to_string(),
-                            });
-                        }
+                if (self.final_body_only || self.body.is_empty())
+                    && let Some(response) = json.get("response").and_then(Value::as_str)
+                    && !response.trim().is_empty()
+                {
+                    self.body = response.to_string();
+                    if !self.final_body_only {
+                        out.push(StreamMessage::Text {
+                            content: response.to_string(),
+                        });
                     }
                 }
                 // Finalization needs both the terminal record and process exit.
@@ -342,7 +351,7 @@ impl StreamJsonCodec for AgyCodec {
                 exit_code,
             }]);
         }
-        if self.emitted_text.trim().is_empty() {
+        if self.body.trim().is_empty() {
             return Ok(vec![StreamMessage::Error {
                 message: empty_success_message(self.last_step_error.as_deref(), stderr),
                 stdout: String::new(),
@@ -356,7 +365,7 @@ impl StreamJsonCodec for AgyCodec {
             .filter(|id| !id.trim().is_empty())
             .ok_or_else(|| "terminal success without a valid conversation id".to_string())?;
         Ok(vec![StreamMessage::Done {
-            result: self.emitted_text.clone(),
+            result: self.body.clone(),
             session_id: Some(session_id),
         }])
     }
