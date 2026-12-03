@@ -1202,7 +1202,7 @@ mod tests {
             ProviderKind::Codex,
             42_590_611,
             Some("entry-owner-adoption".to_string()),
-            343_742_347_365_974_026,
+            1_000_000_000_004_259_611,
             77_611,
             18,
             "prompt".to_string(),
