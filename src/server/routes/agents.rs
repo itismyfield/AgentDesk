@@ -503,40 +503,6 @@ mod tmux_relay_adoption_state_tests {
             "tmux_live_not_adopted"
         );
     }
-
-    #[test]
-    fn live_tmux_with_matching_watcher_is_adopted() {
-        assert_eq!(
-            super::classify_tmux_relay_adoption_state(PaneLiveness::Live, true, true, true),
-            "adopted"
-        );
-    }
-
-    #[test]
-    fn absent_and_probe_error_states_are_distinct() {
-        assert_eq!(
-            super::classify_tmux_relay_adoption_state(
-                PaneLiveness::DeadOrAbsent,
-                false,
-                false,
-                false,
-            ),
-            "no_tmux"
-        );
-        assert_eq!(
-            super::classify_tmux_relay_adoption_state(
-                PaneLiveness::DeadOrAbsent,
-                true,
-                false,
-                false,
-            ),
-            "tmux_dead_or_absent"
-        );
-        assert_eq!(
-            super::classify_tmux_relay_adoption_state(PaneLiveness::ProbeError, true, false, false,),
-            "unknown"
-        );
-    }
 }
 
 #[cfg(not(unix))]

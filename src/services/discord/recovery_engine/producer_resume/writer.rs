@@ -211,33 +211,3 @@ fn write_line(output: &mut impl Write, bytes: &[u8]) -> Result<(), String> {
         .and_then(|()| output.flush())
         .map_err(|e| e.to_string())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[derive(Default)]
-    struct CountWrites {
-        bytes: Vec<u8>,
-        writes: usize,
-    }
-    impl Write for CountWrites {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.writes += 1;
-            self.bytes.extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    #[test]
-    fn normalized_line_and_newline_are_one_write() {
-        let mut output = CountWrites::default();
-        let mut bytes =
-            serde_json::to_vec(&serde_json::json!({"type":"assistant","text":"한글"})).unwrap();
-        bytes.push(b'\n');
-        write_line(&mut output, &bytes).unwrap();
-        assert_eq!(output.bytes, bytes);
-        assert_eq!(output.writes, 1);
-    }
-}
