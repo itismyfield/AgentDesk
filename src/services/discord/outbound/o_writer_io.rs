@@ -436,7 +436,7 @@ mod tests {
         let mock = Mock::start((0..3).map(|_| reply("200 OK", &[], &created)).collect()).await;
         let http = serenity::HttpBuilder::new("fixture-token").proxy(mock.base.clone());
         let port = GatewayPort::new(Arc::new(http.ratelimiter_disabled(true).build()), 42);
-        // #8288: a thinking unit is a Body, yet every one of its pieces is progress.
+        // A thinking unit is a Body, yet every one of its pieces is progress.
         for (kind, thinking) in [
             (UnitKind::Tool, false),
             (UnitKind::Body, true),

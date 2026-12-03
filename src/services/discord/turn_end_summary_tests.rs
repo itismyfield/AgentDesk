@@ -306,7 +306,7 @@ async fn uncertain_or_cancelled_sends_are_consumed_without_a_second_producer_ret
     }
 }
 
-// #8288: antigravity's legacy duration footer pushed on every turn in a secretary channel.
+// Antigravity's legacy duration footer pushed on every turn in a secretary channel.
 #[tokio::test(flavor = "current_thread")]
 async fn legacy_duration_footer_posts_silently_in_a_secretary_channel() {
     let _isolation = Isolation::new();
