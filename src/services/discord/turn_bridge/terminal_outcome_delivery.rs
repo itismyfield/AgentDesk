@@ -1024,7 +1024,7 @@ pub async fn run_terminal_outcome_delivery(
                 || claude_tui_busy_requeue_pending,
         )
     {
-        let done = super::super::outbound::completed_turn_ledger::o_pending::mark_done;
+        let done = super::super::outbound::completed_turn_ledger::o_pending::mark_o_done;
         done(&shared_owned, &inflight_state, user_msg_id).await;
     }
     // A terminal answer without a busy requeue unties the card so no later turn edits it; any

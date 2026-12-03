@@ -17,7 +17,7 @@ pub fn payload_sha256(payload: &str) -> String {
 
 /// The piece a ledger record prepared, when a re-post may cover it.
 pub fn piece_of(record: &PieceRecord) -> Option<PieceKey> {
-    if record.payload.trim().is_empty() {
+    if !record.has_nonblank_payload() {
         return None;
     }
     PieceKey::new(record.unit_key.clone(), record.piece_index)

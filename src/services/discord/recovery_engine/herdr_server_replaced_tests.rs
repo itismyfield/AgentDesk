@@ -11,6 +11,7 @@ use crate::services::discord::make_shared_data_for_tests_with_storage;
 use crate::services::discord::recovery_engine::herdr_row_end::owner::RowHold;
 use crate::services::session_host::ServerWitness;
 use crate::services::session_host::autostart::spawn::{Context, ensured_on_this_thread};
+use crate::test_support::wait::{WAIT_CAP, poll_within};
 
 #[path = "herdr_server_replaced_real_tests.rs"]
 mod real;
@@ -72,4 +73,50 @@ async fn a_row_is_held_only_while_its_granted_server_is_replaced_or_absent_pg() 
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(ensured_on_this_thread(), before);
     fx.close().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn herdr_server_replacement_failure_is_warned_pg() {
+    let fx = Fx::new(make_shared_data_for_tests_with_storage).await;
+    fx.bound().await;
+    let log = tempfile::NamedTempFile::new().unwrap();
+    crate::logging::test_capture::pin_callsite_interest();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .without_time()
+        .with_ansi(false)
+        .with_target(false)
+        .with_writer(log.reopen().unwrap())
+        .finish();
+    // The spawned recovery runs on the thread with this capture and the fixture's host context.
+    let capture = tracing::subscriber::set_default(subscriber);
+    request(&fx.shared, &ProviderKind::Claude, ChannelId::new(CHANNEL));
+    let channel_field = format!("channel_id={CHANNEL} ");
+    let events = poll_within(
+        async || {
+            let logs = std::fs::read_to_string(log.path()).unwrap();
+            let events: Vec<_> = logs
+                .lines()
+                .filter(|line| {
+                    line.contains("herdr_server_replaced")
+                        && line.contains(&channel_field)
+                        && line.contains("server_unavailable")
+                })
+                .map(str::to_owned)
+                .collect();
+            (!events.is_empty())
+                .then_some(events)
+                .ok_or_else(|| format!("no server-replacement failure in {logs:?}"))
+        },
+        WAIT_CAP,
+        "Herdr server-replacement failure log",
+    )
+    .await;
+    drop(capture);
+    fx.close().await;
+
+    let events = events.unwrap();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert!(events[0].trim_start().starts_with("WARN "), "{events:?}");
+    assert!(events[0].contains("provider=\"claude\""), "{events:?}");
 }
