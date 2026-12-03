@@ -6,7 +6,7 @@ description = "AI agent orchestration platform"
 license = "MIT"
 
 [workspace]
-members = ["crates/adk-base", "crates/adk-discord", "crates/adk-engine", "crates/adk-runtime", "crates/adk-store", "crates/adk-test-support"]
+members = ["crates/adk-base", "crates/adk-discord", "crates/adk-engine", "crates/adk-runtime", "crates/adk-store", "crates/adk-test-support", "crates/adk-upper-relay"]
 resolver = "3"
 
 [lib]
