@@ -330,21 +330,30 @@ fn scanner_ignores_nonprompt_evidence_and_incomplete_or_prior_records() {
 fn an_inject_frame_left_in_the_composer_is_neither_a_draft_nor_a_clearable_prompt() {
     let _runtime = crate::config::TestRuntimeRootGuard::new();
     use crate::services::claude_tui::composer_lock::DraftSighting;
-    let source = "discord:1479671298497183835:1561196979327869080";
-    let framed = v1(source, "343742347365974026", "0hbujang", NONCE, "status?");
+    let source = "discord:1000000000000000004:1000000000000000005";
+    let framed = v1(source, "100000000000000007", "0hbujang", NONCE, "status?");
     let header = framed.lines().next().unwrap();
     let (top, rest) = header.split_at(header.find("mode=").unwrap() + 2);
     let wrapped = format!("{}\n{rest}\nstatus?", top.trim_end());
     let typed_first = format!("person typed {wrapped}");
     for composer in [&framed, &wrapped, &typed_first] {
         let shown = screen(composer, "");
-        assert_eq!(draft_sighting(&shown), DraftSighting::Unsettled, "{shown}");
-        assert_eq!(composer_owner(&shown), ComposerOwner::Unread, "{shown}");
+        assert_eq!(draft_sighting(&shown), DraftSighting::Unsettled);
+        assert_eq!(composer_owner(&shown), ComposerOwner::Unread);
     }
-    let idle = screen("[User: 0hbujang (ID: 343742347365974026)] status?", "");
+    let idle = screen("[User: 0hbujang (ID: 100000000000000007)] status?", "");
     assert_eq!(composer_owner(&idle), ComposerOwner::AgentDesk);
     let person = screen("[User: my own draft", "");
     assert_eq!(draft_sighting(&person), DraftSighting::PersonDraft);
+    assert!(
+        header.contains(" source=discord:1000000000000000004:1000000000000000005 · "),
+        "v1 frame must use the synthetic Discord source"
+    );
+    let synthetic_author = "(ID: 100000000000000007)";
+    assert!(
+        header.contains(synthetic_author) && idle.contains(synthetic_author),
+        "both frames must use the same synthetic author ID"
+    );
 }
 
 #[test]
