@@ -252,6 +252,7 @@ fn readiness(live: &LiveText<'_>) -> Option<&'static str> {
         .map(|upload| match upload {
             Upload::Local(_) => 1,
             Upload::Bundle(reference) => u64::from(reference.source_count),
+            Upload::Staged(reference) => u64::from(reference.source_count),
         })
         .sum();
     (completed != live.message.attachments.len() as u64).then_some("uploads_not_ready")

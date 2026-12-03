@@ -1,4 +1,14 @@
 use super::*;
+use crate::services::cluster::attachment_transfer::{staged, store, uploads::Upload};
+
+fn attachment_failure(error: store::ReadError) -> IntakeBlockedReason {
+    match error {
+        store::ReadError::Rejected(detail) => IntakeBlockedReason::AttachmentUnavailable { detail },
+        store::ReadError::Storage(error) => {
+            IntakeBlockedReason::postgres("attachment storage", error)
+        }
+    }
+}
 
 fn dependency_refusal(reason: IntakeBlockedReason) -> IntakeAdmission {
     match reason {
@@ -8,7 +18,7 @@ fn dependency_refusal(reason: IntakeBlockedReason) -> IntakeAdmission {
 }
 
 /// Makes the Discord attachments portable and validates every bundle the input would carry.
-async fn portable_uploads(
+pub(super) async fn portable_uploads(
     pool: &sqlx::PgPool,
     submission: &IntakeSubmission,
     channel_id: &str,
@@ -26,36 +36,39 @@ async fn portable_uploads(
             channel_id: channel_id.to_string(),
             user_msg_id: submission.request.user_msg_id.get().to_string(),
         };
-        prepared_uploads =
-            message_handler::prepare_portable_attachments(pool, identity, &submission.attachments)
-                .await
-                .map_err(|detail| IntakeBlockedReason::AttachmentUnavailable { detail })?;
+        prepared_uploads = message_handler::prepare_portable_attachments(
+            Some(pool),
+            identity,
+            &submission.attachments,
+        )
+        .await
+        .map_err(attachment_failure)?;
     }
-    let attachment_refs: Vec<_> = prepared_uploads
-        .iter()
-        .chain(&submission.preloaded_uploads)
-        .filter_map(|upload| match upload {
-            crate::services::cluster::attachment_transfer::uploads::Upload::Bundle(reference) => {
-                Some(reference.clone())
+    let mut attachment_refs = Vec::new();
+    for upload in prepared_uploads.iter().chain(&submission.preloaded_uploads) {
+        match upload {
+            Upload::Bundle(reference) => attachment_refs.push(reference.clone()),
+            Upload::Staged(reference) => {
+                let bundle = staged::load(reference.clone())
+                    .await
+                    .map_err(|detail| IntakeBlockedReason::AttachmentUnavailable { detail })?;
+                attachment_refs.push(
+                    store::put_checked(pool, &bundle)
+                        .await
+                        .map_err(attachment_failure)?,
+                );
             }
-            _ => None,
-        })
-        .collect();
-    let validated = crate::services::cluster::attachment_transfer::store::validate_refs(
+            Upload::Local(_) => {}
+        }
+    }
+    store::validate_refs(
         pool,
         &attachment_refs,
         submission.provider.as_str(),
         channel_id,
     )
-    .await;
-    validated.map_err(|error| match error {
-        crate::services::cluster::attachment_transfer::store::ReadError::Rejected(detail) => {
-            IntakeBlockedReason::AttachmentUnavailable { detail }
-        }
-        error => IntakeBlockedReason::RoutingDependencyFailed {
-            detail: error.to_string(),
-        },
-    })?;
+    .await
+    .map_err(attachment_failure)?;
     Ok((prepared_uploads, attachment_refs))
 }
 
@@ -235,7 +248,7 @@ pub(crate) async fn admit_text_intake(
     let (prepared_uploads, attachment_refs) =
         match portable_uploads(pool, submission, &channel_id).await {
             Ok(prepared) => prepared,
-            Err(reason) => return IntakeAdmission::Blocked { reason },
+            Err(reason) => return dependency_refusal(reason),
         };
     let request = &submission.request;
     let self_instance_id =

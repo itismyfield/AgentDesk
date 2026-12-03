@@ -305,10 +305,23 @@ pub(super) async fn retain_transient(
     mut submission: IntakeSubmission,
     reason: intake_route::TransientIntake,
 ) -> Result<(), crate::services::discord::Error> {
-    let channel = submission.request.channel_id.to_string();
-    let uploads = super::turn_mode_uploads(deps, &submission, &channel).await?;
-    submission.preloaded_uploads.extend(uploads);
-    submission.attachments.clear();
+    use crate::services::cluster::attachment_transfer::AttachmentMessageIdentity;
+    if !submission.attachments.is_empty() {
+        let request = &submission.request;
+        let identity = AttachmentMessageIdentity {
+            provider: submission.provider.as_str().into(),
+            channel_id: request.channel_id.to_string(),
+            user_msg_id: request.user_msg_id.to_string(),
+        };
+        let uploads = super::message_handler::prepare_portable_attachments(
+            None,
+            identity,
+            &submission.attachments,
+        )
+        .await?;
+        submission.preloaded_uploads.extend(uploads);
+        submission.attachments.clear();
+    }
     let provider = submission.provider.clone();
     let source = (
         submission.request.channel_id,
