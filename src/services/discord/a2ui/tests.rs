@@ -301,7 +301,7 @@ fn discord_surface_limits_are_enforced_at_render_boundary() {
 
     let cases: Vec<Value> = serde_json::from_str(CASES).unwrap();
     let mut picker_card = cases[0]["create"].clone();
-    let picker = "/createSurface/components/1/options";
+    let picker = "/createSurface/components/2/options";
     for count in [0, 1, 25, 26] {
         let options: Vec<_> = (0..count)
             .map(|index| json!({"label":"option","value":format!("option-{index}")}))
