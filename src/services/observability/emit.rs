@@ -263,11 +263,8 @@ pub fn record_invariant_check(condition: bool, violation: InvariantViolation<'_>
 
 /// The tracing level and the persisted `invariant_violation` payload's `severity`.
 ///
-/// `record_invariant_check` defaults to `Error`. Callers select `Warn` or
-/// `Debug` for conditions that warrant a lower log level. The payload details
-/// describe the condition, and `Warn` adds `INVARIANT_WARN_DOWNGRADE_SUFFIX`
-/// to the tracing line. All levels emit the event and use the same `guard_fires`
-/// bucket when the provider and channel are present.
+/// `record_invariant_check` defaults to `Error`; callers pick `Warn`/`Debug` for lower-level conditions.
+/// All levels emit the event and share the `guard_fires` bucket; `Warn` adds `INVARIANT_WARN_DOWNGRADE_SUFFIX`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InvariantSeverity {
     Error,
