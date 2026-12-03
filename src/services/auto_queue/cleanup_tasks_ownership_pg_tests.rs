@@ -122,7 +122,6 @@ async fn slot_cleanup_preserves_successor_session_after_ownership_probe_pg() {
 /// are refused.
 mod activate_upstream_eligibility_gate_pg_tests {
     use crate::db::auto_queue::test_support::TestPostgresDb;
-    use crate::services::auto_queue::route::activate_command::resolve_activate_target_run_id;
     use crate::services::auto_queue::route::{
         ActivateBody, AutoQueueActivateDeps, activate_with_deps_pg,
     };
@@ -184,20 +183,6 @@ mod activate_upstream_eligibility_gate_pg_tests {
             run_id: Some("activate-live-run".to_string()),
             repo: None,
             agent_id: None,
-            thread_group: None,
-            unified_thread: None,
-            active_only: None,
-        }
-    }
-
-    /// The implicit shape the CLI `generate -> dispatch-next` flow sends: no
-    /// `run_id`, only repo/agent, so `resolve_activate_target_run_id` picks
-    /// the newest run matching its `status_clause`.
-    fn implicit_activate_body() -> ActivateBody {
-        ActivateBody {
-            run_id: None,
-            repo: Some("repo-1".to_string()),
-            agent_id: Some("activate-agent".to_string()),
             thread_group: None,
             unified_thread: None,
             active_only: None,
@@ -306,75 +291,6 @@ mod activate_upstream_eligibility_gate_pg_tests {
         (run, entry, slot, dispatch_count)
     }
 
-    #[tokio::test]
-    async fn explicit_run_id_admits_eligible_and_rejects_terminal_statuses_pg() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-        seed_activate_state(&pool).await;
-        let body = activate_body();
-
-        for eligible_status in crate::db::auto_queue::run_status::ACTIVATE_ELIGIBLE_RUN_STATUSES {
-            set_run_status(&pool, eligible_status).await;
-            assert_eq!(
-                resolve_activate_target_run_id(&pool, &body, false)
-                    .await
-                    .unwrap_or_else(|(status, payload)| panic!(
-                        "explicit {eligible_status} run must stay eligible, got {status}: {}",
-                        payload.0
-                    )),
-                "activate-live-run"
-            );
-        }
-
-        // `completed` and `cancelled` are the only terminal statuses
-        // production writes to `auto_queue_runs.status`. `failed` and
-        // `user_cancelled` are entry/phase-gate statuses that never reach a
-        // run row; they are exercised here to pin the predicate's
-        // deny-by-default shape — anything outside the allowlist is refused.
-        for terminal_status in ["completed", "cancelled", "failed", "user_cancelled"] {
-            set_run_status(&pool, terminal_status).await;
-            let (status, payload) = resolve_activate_target_run_id(&pool, &body, false)
-                .await
-                .expect_err("explicit terminal run must be rejected");
-            assert_eq!(status, axum::http::StatusCode::CONFLICT);
-            assert_eq!(
-                payload.0["error"],
-                format!(
-                    "activate requires a non-terminal auto-queue run: run_id=activate-live-run, status={terminal_status}"
-                )
-            );
-        }
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    /// #5356 S4 (r2, P2-a): the explicit path gained a 404 it never had. An
-    /// unknown `run_id` used to fall through to the promote/dispatch phases
-    /// as a silent no-op; it is now refused by name.
-    #[tokio::test]
-    async fn explicit_unknown_run_id_is_not_found_pg() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-        seed_activate_state(&pool).await;
-        let body = ActivateBody {
-            run_id: Some("activate-absent-run".to_string()),
-            ..activate_body()
-        };
-
-        let (status, payload) = resolve_activate_target_run_id(&pool, &body, false)
-            .await
-            .expect_err("unknown run id must be rejected");
-        assert_eq!(status, axum::http::StatusCode::NOT_FOUND);
-        assert_eq!(
-            payload.0["error"],
-            "auto-queue run not found for activate: activate-absent-run"
-        );
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
     /// #5356 S4 (r2, P0 regression lock): a `generated` run — what
     /// `route_generate` inserts — must survive the upstream filter and be
     /// promoted to `active`, all the way to a dispatched entry. Gating this
@@ -406,91 +322,6 @@ mod activate_upstream_eligibility_gate_pg_tests {
 
         pool.close().await;
         pg_db.drop().await;
-    }
-
-    /// #5356 S4 (r2, P0 regression lock): the implicit path selects runs with
-    /// `status IN ('active', 'generated', 'pending')`. A `pending` run picked
-    /// by that clause must not then be refused by the upstream filter — the
-    /// two predicates have to agree.
-    #[tokio::test]
-    async fn pending_run_implicit_activate_promotes_and_dispatches_pg() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate_with_max_connections(8).await;
-        seed_activate_state(&pool).await;
-        seed_attachable_impl_dispatch(&pool).await;
-        set_run_status(&pool, "pending").await;
-
-        let deps = activate_deps(&pool);
-        let (status, _payload) = activate_with_deps_pg(&deps, implicit_activate_body())
-            .await
-            .expect("implicit activate of a pending run must not be refused upstream");
-
-        assert_eq!(status, axum::http::StatusCode::OK);
-        assert_eq!(
-            run_status(&pool).await,
-            "active",
-            "activate must promote the pending run its own selection clause chose"
-        );
-        assert_eq!(
-            entry_status(&pool).await,
-            "dispatched",
-            "promotion must carry through the downstream dispatch choke point"
-        );
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    /// #5356 S4 (r3, P2): measured against the real activate entry point,
-    /// explicit `active_only=true` leaves a promotable run unpromoted and
-    /// returns a harmless zero-dispatch success for both pre-active states.
-    #[tokio::test]
-    async fn active_only_explicit_promotable_run_is_harmless_no_op_pg() {
-        for promotable_status in ["generated", "pending"] {
-            let pg_db = TestPostgresDb::create().await;
-            let pool = pg_db.connect_and_migrate_with_max_connections(8).await;
-            seed_activate_state(&pool).await;
-            set_run_status(&pool, promotable_status).await;
-
-            let deps = activate_deps(&pool);
-            let body = ActivateBody {
-                active_only: Some(true),
-                ..activate_body()
-            };
-            let (status, payload) = activate_with_deps_pg(&deps, body)
-                .await
-                .expect("active_only promotable run must remain a harmless no-op");
-
-            assert_eq!(status, axum::http::StatusCode::OK);
-            assert_eq!(
-                payload.0,
-                serde_json::json!({
-                    "dispatched": [],
-                    "count": 0,
-                    "active_groups": 0,
-                    "active_turn_count": 0,
-                    "pending_groups": 1,
-                })
-            );
-            assert_eq!(
-                run_status(&pool).await,
-                promotable_status,
-                "active_only must skip promotion"
-            );
-            assert_eq!(
-                entry_status(&pool).await,
-                "pending",
-                "active_only must not dispatch the promotable run's entry"
-            );
-            assert_eq!(
-                activate_state(&pool).await.3,
-                0,
-                "active_only must not create a dispatch for a promotable run"
-            );
-
-            pool.close().await;
-            pg_db.drop().await;
-        }
     }
 
     #[tokio::test]

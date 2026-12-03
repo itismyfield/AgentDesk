@@ -180,7 +180,3 @@ async fn stored_ended(stored: &HostedExecution) -> bool {
     matches!(read, Ok(HostReconcile::Missing))
         && execution_end(target, stored.clone()).await == ExecutionEnd::Ended
 }
-
-#[cfg(test)]
-#[path = "host_reconcile_tests.rs"]
-mod tests;

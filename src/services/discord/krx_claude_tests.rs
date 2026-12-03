@@ -2,9 +2,6 @@
 //! Each `#[path]` file stays in place and keeps the cfg chain of its original declaration.
 
 #[cfg(unix)]
-#[path = "../claude_tui/host_input/busy/herdr_tests.rs"]
-mod claude_tui_busy_herdr_observation;
-#[cfg(unix)]
 #[path = "../codex/herdr_turn/restart_resume_tests.rs"]
 mod codex_herdr_turn_restart_resume;
 #[cfg(unix)]

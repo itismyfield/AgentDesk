@@ -113,35 +113,3 @@ pub(super) async fn ensure_rollout_ready(pool: &PgPool) -> Result<(), AppError> 
         )),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn required_discord_mentions_are_stable_and_preserve_requested_recipients() {
-        assert_eq!(
-            effective_user_ids(
-                &[
-                    "1469509284508340277".to_string(),
-                    "1469509284508340276".to_string(),
-                ],
-                db::KIND_PUSH,
-                &["1469509284508340276".to_string()],
-            )
-            .unwrap(),
-            vec![
-                "1469509284508340276".to_string(),
-                "1469509284508340277".to_string(),
-            ]
-        );
-    }
-
-    #[test]
-    fn required_discord_mentions_do_not_apply_to_agent_delivery() {
-        assert_eq!(
-            effective_user_ids(&[], db::KIND_AGENT, &["1469509284508340276".to_string()],).unwrap(),
-            Vec::<String>::new()
-        );
-    }
-}

@@ -741,8 +741,9 @@ fn owned_failure_after_a_key_keeps_the_created_session() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let dialog = "Resume from summary\n❯ 1. Resume from summary\n  2. Resume full session\n\
         Enter to confirm · Esc to cancel\n";
-    let rig = rig("oc-keyed", 7_272_518, "normal", dialog.into(), IDLE);
-    fs::write(rig.renderer.join("body"), "").unwrap();
+    let rig = rig("oc-keyed", 7_272_518, "startup", dialog.into(), IDLE);
+    let _driver = rig.trace_driver();
+    start_failure::fail_prompt_load_after_startup(&rig);
     let owner = rig.f.root.path().join("oc-keyed-marker");
     fs::write(&owner, "owner").unwrap();
     let result = rig.fresh_owned(&owner, None);
