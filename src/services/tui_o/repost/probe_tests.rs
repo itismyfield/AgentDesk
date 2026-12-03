@@ -933,6 +933,7 @@ fn f4r_the_marker_names_the_channel_and_is_the_same_on_every_node_and_slot() {
         unit_key: unit(CHANNEL),
         piece_index: 2,
         payload: PAYLOAD.into(),
+        posted_payload_nonblank: false,
         anchor_id,
         epoch,
         prepared_at: chrono::Utc::now(),
@@ -949,11 +950,7 @@ fn f4r_the_marker_names_the_channel_and_is_the_same_on_every_node_and_slot() {
         )
         .unwrap()
     };
-    assert_eq!(
-        slot(&node_a),
-        slot(&node_b),
-        "slot 1 and slot 2 on any node"
-    );
+    assert_eq!(slot(&node_a), slot(&node_b));
 }
 
 #[tokio::test(start_paused = true)]
