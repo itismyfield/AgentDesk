@@ -67,7 +67,10 @@ fn one_line_per_message_follows_the_trace_across_tasks_and_threads() {
         mark(Stage::Route);
         mark(Stage::Owner);
     });
-    // The owner drive runs the front in another task, found again by message.
+    // The owner drive runs the front in another task, found again by message; a held front's
+    // later grants re-mark it, which keeps the first grant's stage.
+    mark_message(MESSAGE, Stage::Front);
+    std::thread::sleep(std::time::Duration::from_millis(40));
     mark_message(MESSAGE, Stage::Front);
     span_for(MESSAGE).in_scope(|| {
         for stage in [Stage::Route, Stage::Claim, Stage::Strategy, Stage::Prep] {
@@ -104,6 +107,8 @@ fn one_line_per_message_follows_the_trace_across_tasks_and_threads() {
     for name in SLOTS {
         assert_ne!(field(line, &format!("{name}_ms")), "null", "{name}: {line}");
     }
+    let front: f64 = field(line, "front_ms").parse().unwrap();
+    assert!(front < 40.0, "the first grant's front stage: {line}");
     assert_eq!(field(line, "db_ops"), "2", "{line}");
     assert_eq!(field(line, "tx_controls"), "1", "{line}");
     assert_eq!(field(line, "acquires"), "1", "{line}");

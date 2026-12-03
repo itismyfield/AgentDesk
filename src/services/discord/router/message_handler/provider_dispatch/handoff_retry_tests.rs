@@ -618,6 +618,7 @@ mod held_once_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
+    use tokio::sync::Notify;
 
     type Requests = Arc<Mutex<Vec<String>>>;
 
@@ -670,7 +671,7 @@ mod held_once_tests {
         ));
 
         // Five looks under one Modal hold whose detail changes, CopyMode, Modal and a repeat; a
-        // ninth look withdraws the original, so its reach proves the eighth settled.
+        // ninth look's reach proves the eighth settled, and it waits until all is observed.
         const HOLDS: [&str; 8] = [
             "Modal: /tmp/pane-a 1",
             "Modal: /tmp/pane-b 2",
@@ -681,12 +682,14 @@ mod held_once_tests {
             "Modal",
             "Modal: /tmp/pane-f 6",
         ];
-        let looks = Arc::new(AtomicUsize::new(0));
-        let (seen, held) = (looks.clone(), mailbox.clone());
+        let (looks, observed) = (Arc::new(AtomicUsize::new(0)), Arc::new(Notify::new()));
+        let (seen, held, release) = (looks.clone(), mailbox.clone(), observed.clone());
         let idle: Handoff = Arc::new(move |front: Front| {
             let (look, held) = (seen.fetch_add(1, Ordering::SeqCst), held.clone());
+            let release = release.clone();
             Box::pin(async move {
                 let Some(hold) = HOLDS.get(look) else {
+                    release.notified().await;
                     let ctx = QueuePersistenceContext::new(&ProviderKind::Codex, "held", None);
                     let id = MessageId::new(front.1.message_id);
                     held.cancel_queued_primary_message(id, ctx).await;
@@ -714,7 +717,12 @@ mod held_once_tests {
                 std::fs::read(&path).unwrap(),
             );
             let rest = requests.lock().unwrap().clone();
-            after.push((file, rest, shared.turn_view_reconciler.ops().len()));
+            let ops = shared.turn_view_reconciler.ops();
+            let marks = ops.iter().filter(|op| op.add && op.emoji == '📬');
+            let marks = marks
+                .filter(|op| op.target.message_id.get() == message)
+                .count();
+            after.push((file, rest, marks));
         }
         assert_eq!(
             spy::seen(channel),
@@ -727,7 +735,7 @@ mod held_once_tests {
         assert_eq!(stored["items"][0]["queue_notice_claimed"], true, "{stored}");
         let posts = |rest: &[String]| rest.iter().filter(|r| r.starts_with("POST ")).count();
         assert_eq!(posts(rest), 1, "one failed notice post: {rest:?}");
-        assert!(*ops >= 1, "the first hold's marker reaction");
+        assert_eq!(*ops, 1, "the first hold's one 📬 marker");
         // Re-judging that hold published no queue write, sent nothing and touched no reaction.
         for (look, later) in after[2..=5].iter().enumerate() {
             assert_eq!(later.0.0, file.0, "look {}: no publish", look + 2);
@@ -737,5 +745,6 @@ mod held_once_tests {
         }
         // The failed post is never retried by a later hold either: the claim stays spent.
         assert_eq!(posts(&after[8].1), 1, "{:?}", after[8].1);
+        observed.notify_one();
     }
 }

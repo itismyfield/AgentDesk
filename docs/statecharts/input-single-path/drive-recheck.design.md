@@ -57,6 +57,19 @@
 
 같은 원본의 기존 routing identity와 host/actor 세대에 최근 typed hold reason을 연결한다. 오류 문자열의 경로·nonce·시각·상세 문구 변화는 reason에 포함하지 않는다. A→B→A 또는 원본 세대 변경은 새 보류로 처리한다. 단순 재판정은 grant stage, 동일 로그·안내 후보, marker, watch arm, retry count, durable hold commit을 반복하지 않는다. 기존 ticket의 영속 notice claim과 outbox dedupe를 사용한다. 사용자 notice 실패의 정산은 기존 영속 의무 경계에 맡긴다. 로그용 메모리는 프로세스 재시작에서 새로 시작한다.
 
+조각 3 구현(#8458)의 부작용별 계약과 증명 시험은 다음과 같다. 반복 판정 여부는 `input_owner/hold_once.rs`의 같은 보류 기록 하나로 정한다.
+
+| 부작용 | 단순 재판정의 계약 | 증명 |
+| --- | --- | --- |
+| 보류 WARN | 같은 보류에서는 1회 | `drive_tests/retry_wait_tests.rs` `repeated_wakes_of_one_typed_hold_warn_and_arm_once_until_its_hold_changes` |
+| watch arm | 살아 있는 watch를 유지하고 새 probe는 예비로 둔다. watch가 끝나면 예비를 읽는다 | 같은 시험 |
+| 안내 후보·marker | 새 보류마다 1회 | `handoff_retry_tests.rs` `held_once_tests::re_judging_one_hold_reaches_its_notice_and_marker_once` |
+| 보류 안내 게시 | ticket의 영속 claim을 먼저 쓰고 한 번만 게시한다(`ingress.rs` `held_once`). 이 안내에는 outbox가 없고 게시 실패를 다시 시도하지 않는다. 재판정은 실패한 게시를 다시 보내지 않는다 | 같은 시험(첫 게시 500 뒤 POST 추가 0) |
+| owed notice outbox | 재시도는 settled callback의 `notice::drain`이 PG due와 dedupe로 계속한다. 이 조각은 settled를 바꾸지 않는다 | `owed_drop_tests.rs` `a_failed_notice_post_still_settles_what_a_removal_owes_pg`, `notice_tests.rs` `owed_notices_post_once_by_kind_and_a_local_submit_owes_none_pg` |
+| 영속 쓰기 | 같은 보류의 재판정은 큐 파일을 다시 publish하지 않는다(같은 바이트 commit은 `v2/commit.rs`에서 쓰지 않는다) | `held_once_tests`의 inode·바이트 고정 |
+| grant stage | timing의 Front stage는 첫 grant 값을 유지한다. grant 번호는 메모리에만 있다 | `intake_timing_tests.rs` `one_line_per_message_follows_the_trace_across_tasks_and_threads` |
+| retry count | Claude handoff 예산은 기존 backoff due가 지난 판정에서만 쓴다. due 전 재판정은 시작도 계수도 하지 않는다 | `claude_handoff/tests/custody_tests.rs` `a_reboot_mid_backoff_resumes_the_same_budget` |
+
 ## 수용 시험과 위험
 
 | 이슈 DoD | 구현 레그 수용 시험 |
