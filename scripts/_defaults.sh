@@ -1902,7 +1902,7 @@ for s in items or []:
         name = key.rpartition(":")[2] if ":" in key else ""
         if name and tmux_sessions is not None and name not in tmux_sessions:
             continue
-    print(key or chan or "<unknown>")
+    print(("agy:" if s.get("provider") == "antigravity" else "") + (key or chan or "<unknown>"))
 ' 2>/dev/null \
     || true
 }
@@ -1923,6 +1923,9 @@ guard_no_foreign_active_turns_or_warn() {
   echo "⚠ [gate] live turn(s) outside exempt channels (exempt=[${exempt_csv:-none}]):" >&2
   printf '    - %s\n' $busy >&2
   if [ "${AGENTDESK_RESTART_ALLOW_FOREIGN_TURNS:-0}" = "1" ]; then
+    # #8339 S0: an `agy -p` pipe child has nothing to reattach; rc 2 = wait for it.
+    AGY_FOREIGN_TURNS=$(printf '%s\n' "$busy" | grep -c '^agy:' || true)
+    [ "$AGY_FOREIGN_TURNS" -eq 0 ] || return 2
     echo "▸ [gate] AGENTDESK_RESTART_ALLOW_FOREIGN_TURNS=1 set — proceeding anyway" >&2
     return 0
   fi
@@ -1951,7 +1954,7 @@ request_restart_drain_mode_or_fail() {
   local health_observed=0
   local consumption_observed=0
   local job_state
-  local nonce entropy marker_rc terminal_path
+  local nonce entropy marker_rc terminal_path guard_rc=0
 
   AGENTDESK_RESTART_REQUEST_NONCE=""
   AGENTDESK_RESTART_DRAIN_PERSISTENCE_NOT_REQUIRED=0
@@ -1973,10 +1976,11 @@ request_restart_drain_mode_or_fail() {
   # in-flight response. Callers (e.g. e2e wrappers) pass their E2E
   # channels via `exempt_csv` or AGENTDESK_RESTART_EXEMPT_CHANNELS so the
   # E2E scenarios themselves still work.
-  [ "$source" != "deploy-release" ] || _recheck_agy_pipe_turns_before_restart "$scope" "$port"
-  if ! guard_no_foreign_active_turns_or_warn "$port" "$exempt_csv"; then
-    return 1
-  fi
+  [ "$source" != "deploy-release" ] || _recheck_agy_pipe_turns_before_restart "$scope" "$label" "$port"
+  guard_no_foreign_active_turns_or_warn "$port" "$exempt_csv" || guard_rc=$?
+  # rc 2: agy turns the foreign override cannot cover (#8339 S0) — same agy wait.
+  [ "$guard_rc" != 2 ] || { _recheck_agy_pipe_turns_before_restart "$scope" "$label" "$port" "$AGY_FOREIGN_TURNS"; guard_rc=0; }
+  [ "$guard_rc" = 0 ] || return 1
 
   mkdir -p "$root" || {
     echo "✗ [gate] failed to create ${scope} runtime root: $root" >&2
@@ -2132,45 +2136,9 @@ request_restart_drain_mode_or_fail() {
   return 0
 }
 
-# #8339 S0 (temporary; remove when S5 lands): skip=1 relies on silent reattach,
-# but an `agy -p` turn is a dcserver pipe child with nothing to reattach.
-# Wait for in-flight antigravity turns only, bounded so a stuck turn cannot
-# block the deploy. Reuses the caller's snapshot locals (dynamic scope).
-ADK_AGY_PIPE_DRAIN_MAX_WAIT_SECS=3600
-
-_wait_for_agy_pipe_turns_to_drain() {
-  local scope="$1" port="$2" poll_secs="$3"
-  local agy_waited=0 snap a f q r g
-  [ "${agy_active:-0}" -gt 0 ] 2>/dev/null || return 0
-  echo "DEPLOY_AGY_DRAIN_WAIT scope=${scope} agy_turns=${agy_active} max_wait=${ADK_AGY_PIPE_DRAIN_MAX_WAIT_SECS}s"
-  while [ "${agy_active:-0}" -gt 0 ] && [ "$agy_waited" -lt "$ADK_AGY_PIPE_DRAIN_MAX_WAIT_SECS" ]; do
-    sleep "$poll_secs"
-    agy_waited=$(( agy_waited + poll_secs ))
-    # A failed read or an unanswered agy mailbox (-1) is "unknown", not "ended".
-    snap=$(health_turn_snapshot "$port") || continue
-    read -r a f q r g <<EOF
-$snap
-EOF
-    case "$g" in ''|*[!0-9]*) continue ;; esac
-    active=$a finalizing=$f queue_depth=$q runtime_active=$r agy_active=$g
-  done
-  if [ "${agy_active:-0}" -gt 0 ]; then
-    echo "DEPLOY_AGY_DRAIN_TIMEOUT scope=${scope} agy_turns=${agy_active} waited=${agy_waited}s — treating as stuck, proceeding"
-  else
-    echo "▸ [gate] ${scope} in-flight agy turns ended (${agy_waited}s)"
-  fi
-  return 0
-}
-
-# An agy turn started after the first gate (e.g. during migrations) would be cut
-# by restart_pending; recheck right before requesting it, with the same wait.
-_recheck_agy_pipe_turns_before_restart() {
-  local active=0 finalizing=0 queue_depth=0 runtime_active=0 agy_active=0
-  read -r active finalizing queue_depth runtime_active agy_active <<EOF || return 0
-$(health_turn_snapshot "$2")
-EOF
-  _wait_for_agy_pipe_turns_to_drain "$1" "$2" 2
-}
+# #8339 S0 agy pipe-turn drain (temporary; remove when S5 lands).
+# shellcheck source=/dev/null
+. "$(dirname "${BASH_SOURCE[0]}")/lib/agy_pipe_drain.sh"
 
 wait_for_live_turns_to_drain_or_fail() {
   local scope="$1"
