@@ -1,6 +1,7 @@
 //! Render the A2UI 1.0 Surface subset as Discord Components V2.
 
 mod fence;
+pub mod projection;
 mod render;
 pub mod store;
 #[cfg(test)]

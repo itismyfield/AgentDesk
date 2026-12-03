@@ -1,11 +1,12 @@
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use sqlx::PgPool;
+use sqlx::{PgExecutor, PgPool, types::Json};
+
+use crate::services::tui_o::shadow::UnitKey;
 
 pub struct CardKey<'a> {
-    pub channel_id: u64,
-    pub source_message_key: &'a str,
-    pub surface_id: &'a str,
+    pub unit: &'a UnitKey,
+    pub block_index: i64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type)]
@@ -14,6 +15,7 @@ pub enum CardStatus {
     Claimed,
     Posted,
     Failed,
+    FallbackPending,
 }
 
 #[derive(Debug, PartialEq, sqlx::FromRow)]
@@ -22,42 +24,46 @@ pub struct CardRow {
     pub card_message_id: Option<String>,
     pub snapshot: Value,
     pub revision: i64,
-    pub original_json: Option<String>,
+    pub original_json: String,
+    pub original_fence: String,
     pub created_at: DateTime<Utc>,
 }
 
 /// Returns true for the caller that inserts the initial row.
-pub async fn claim(
-    pool: &PgPool,
+pub async fn claim<'e>(
+    executor: impl PgExecutor<'e>,
     key: &CardKey<'_>,
+    surface_id: &str,
     snapshot: &Value,
-    original_json: Option<&str>,
+    original_json: &str,
+    original_fence: &str,
 ) -> Result<bool, sqlx::Error> {
     let result = sqlx::query(
         "INSERT INTO discord_a2ui_cards
-            (channel_id, source_message_key, surface_id, snapshot, original_json)
-         VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (channel_id, source_message_key, surface_id) DO NOTHING",
+            (unit_key, block_index, surface_id, snapshot, original_json, original_fence)
+         SELECT $1, $2, $3, $4, $5, $6
+         FROM a2ui_unit_projection WHERE unit_key = $1 AND decision = 'hide_v1'
+         ON CONFLICT DO NOTHING",
     )
-    .bind(key.channel_id.to_string())
-    .bind(key.source_message_key)
-    .bind(key.surface_id)
+    .bind(Json(key.unit))
+    .bind(key.block_index)
+    .bind(surface_id)
     .bind(snapshot)
     .bind(original_json)
-    .execute(pool)
+    .bind(original_fence)
+    .execute(executor)
     .await?;
     Ok(result.rows_affected() == 1)
 }
 
 pub async fn load(pool: &PgPool, key: &CardKey<'_>) -> Result<Option<CardRow>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT status, card_message_id, snapshot, revision, original_json, created_at
+        "SELECT status, card_message_id, snapshot, revision, original_json, original_fence, created_at
          FROM discord_a2ui_cards
-         WHERE channel_id = $1 AND source_message_key = $2 AND surface_id = $3",
+         WHERE unit_key = $1 AND block_index = $2",
     )
-    .bind(key.channel_id.to_string())
-    .bind(key.source_message_key)
-    .bind(key.surface_id)
+    .bind(Json(key.unit))
+    .bind(key.block_index)
     .fetch_optional(pool)
     .await
 }
@@ -73,16 +79,15 @@ pub async fn compare_and_swap(
 ) -> Result<Option<i64>, sqlx::Error> {
     sqlx::query_scalar(
         "UPDATE discord_a2ui_cards
-         SET revision = revision + 1, status = $5, card_message_id = $6, snapshot = $7
-         WHERE channel_id = $1 AND source_message_key = $2 AND surface_id = $3
-           AND revision = $4
+         SET revision = revision + 1, status = $4, card_message_id = $5, snapshot = $6
+         WHERE unit_key = $1 AND block_index = $2
+           AND revision = $3 AND $4 <> 'fallback_pending'
            AND (status = 'claimed'
-                OR (status = 'posted' AND $5 = 'posted' AND card_message_id = $6))
+                OR (status = 'posted' AND $4 = 'posted' AND card_message_id = $5))
          RETURNING revision",
     )
-    .bind(key.channel_id.to_string())
-    .bind(key.source_message_key)
-    .bind(key.surface_id)
+    .bind(Json(key.unit))
+    .bind(key.block_index)
     .bind(expected_revision)
     .bind(status)
     .bind(card_message_id)

@@ -1,5 +1,8 @@
 use super::{CATALOG, Control, Surface, SurfaceError};
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
+
+const ACTION_TIME: DateTime<Utc> = DateTime::UNIX_EPOCH;
 
 fn fixture_id(id: &str) -> String {
     format!("a2ui:{id}")
@@ -9,7 +12,9 @@ fn fixture_click(surface: &mut Surface, input: &Value) -> Result<Value, SurfaceE
     let mut controls = surface.render(fixture_id)?.controls;
     let id = super::text(&input["custom_id"])?;
     match controls.remove(id) {
-        Some(Control::Button { action }) if input["component_type"] == 2 => Ok(action),
+        Some(control @ Control::Button { .. }) if input["component_type"] == 2 => control
+            .button_action_at(ACTION_TIME)
+            .ok_or(SurfaceError("expected a button")),
         Some(Control::ChoicePicker { path }) if input["component_type"] == 3 => {
             let values = input["values"]
                 .as_array()
@@ -52,12 +57,17 @@ fn upstream_surface_wire_contract() {
                 "apply" => surface
                     .apply(&step[1])
                     .unwrap_or_else(|err| panic!("{at}: {err}")),
-                "click" => assert_eq!(
-                    fixture_click(&mut surface, &step[1])
-                        .unwrap_or_else(|err| panic!("{at}: {err}")),
-                    step[2],
-                    "{at}"
-                ),
+                "click" => {
+                    let mut expected = step[2].clone();
+                    if let Some(action) = expected.get_mut("action") {
+                        action["timestamp"] = json!("1970-01-01T00:00:00+00:00");
+                    }
+                    assert_eq!(
+                        fixture_click(&mut surface, &step[1]).unwrap(),
+                        expected,
+                        "{at}"
+                    );
+                }
                 "rejectClick" | "rejectUpdate" => {
                     let before = surface.snapshot();
                     if op == "rejectClick" {
@@ -113,7 +123,10 @@ fn a2ui_fence_recognizes_only_one_top_level_create() {
     let detected = super::detect_surface(&body).unwrap();
     assert_eq!(detected.surface.id(), "summary");
     assert_eq!(detected.original_json, format!("{json}\n"));
-    assert_eq!(&body[detected.fence_range], fence);
+    assert_eq!(&body[detected.fence_range.clone()], fence);
+    let mut remaining = body.clone();
+    remaining.replace_range(detected.fence_range, "");
+    assert_eq!(remaining, "결과\n\n끝");
     assert!(super::detect_surface(&fence.replace('\n', "\r\n")).is_some());
 
     let prefix_lines = |prefix: &str| {
@@ -159,12 +172,58 @@ async fn a2ui_pg_claim_and_revision_cas_keep_one_winner() {
     use crate::db::dispatch_test_db::DispatchPostgresTestDb;
     use crate::test_support::wait::{WAIT_CAP, await_within};
 
+    use super::projection::{
+        HiddenProjection, Projection, capture_enabled, load_projection, record_projection,
+    };
+    use crate::services::tui_o::shadow::{
+        ShadowProvider, UnitKey, UnitKind, unit_plan::digest_pieces,
+    };
+
     let db = DispatchPostgresTestDb::create("adk_a2ui", "A2UI card store").await;
     let pool = db.connect_and_migrate().await;
-    let key = CardKey {
+    let unit = UnitKey {
         channel_id: 42,
-        source_message_key: "unit:reply",
-        surface_id: "summary",
+        provider: ShadowProvider::Claude,
+        native_key: "reply".into(),
+        kind: UnitKind::Body,
+    };
+    let key = CardKey {
+        unit: &unit,
+        block_index: 0,
+    };
+    let pieces = digest_pieces(vec![("body".into(), 4)]).unwrap();
+    let hide =
+        Projection::HideV1(HiddenProjection::new("card\nbody", vec![0..4], 1, pieces).unwrap());
+    assert!(!capture_enabled(false, false));
+    assert!(!capture_enabled(true, true));
+    assert!(capture_enabled(true, false));
+    assert!(
+        record_projection(&pool, &unit, &Projection::Keep)
+            .await
+            .unwrap()
+    );
+    assert!(!record_projection(&pool, &unit, &hide).await.unwrap());
+    assert_eq!(
+        load_projection(&pool, &unit).await.unwrap(),
+        Some(Projection::Keep)
+    );
+    let hidden_unit = UnitKey {
+        native_key: "hidden".into(),
+        ..unit.clone()
+    };
+    assert!(record_projection(&pool, &hidden_unit, &hide).await.unwrap());
+    assert!(
+        !record_projection(&pool, &hidden_unit, &Projection::Keep)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        load_projection(&pool, &hidden_unit).await.unwrap(),
+        Some(hide)
+    );
+    let key = CardKey {
+        unit: &hidden_unit,
+        ..key
     };
     let envelope = create_surface_envelope();
     let original = serde_json::to_string_pretty(&envelope).unwrap();
@@ -173,8 +232,15 @@ async fn a2ui_pg_claim_and_revision_cas_keep_one_winner() {
     let competing = await_within(
         async {
             tokio::try_join!(
-                claim(&pool, &key, &snapshot, Some(&original)),
-                claim(&pool, &key, &snapshot, Some(&compact))
+                claim(
+                    &pool,
+                    &key,
+                    "summary",
+                    &snapshot,
+                    &original,
+                    "original fence"
+                ),
+                claim(&pool, &key, "summary", &snapshot, &compact, "compact fence")
             )
         },
         WAIT_CAP,
@@ -186,10 +252,7 @@ async fn a2ui_pg_claim_and_revision_cas_keep_one_winner() {
     let initial = load(&pool, &key).await.unwrap().unwrap();
     assert_eq!((initial.status, initial.revision), (CardStatus::Claimed, 0));
     let winning_json = if competing.0 { &original } else { &compact };
-    assert_eq!(
-        initial.original_json.as_deref(),
-        Some(winning_json.as_str())
-    );
+    assert_eq!(&initial.original_json, winning_json);
     assert_eq!(initial.snapshot, snapshot);
 
     let mut edited = snapshot.clone();
@@ -215,11 +278,71 @@ async fn a2ui_pg_claim_and_revision_cas_keep_one_winner() {
     assert_eq!(posted.card_message_id.as_deref(), Some(message_id));
     assert_eq!(posted.snapshot, winning_snapshot);
     assert_eq!(posted.original_json, initial.original_json);
+    assert_eq!(posted.original_fence, initial.original_fence);
     assert!(
-        !claim(&pool, &key, &winning_snapshot, Some(&original))
-            .await
-            .unwrap()
+        !claim(
+            &pool,
+            &key,
+            "summary",
+            &winning_snapshot,
+            &original,
+            "duplicate fence"
+        )
+        .await
+        .unwrap()
     );
     pool.close().await;
     db.drop().await;
+}
+
+#[test]
+fn discord_surface_limits_are_enforced_at_render_boundary() {
+    let mut envelope = create_surface_envelope();
+    let components = |count| {
+        let ids: Vec<_> = (0..count).map(|index| format!("t{index}")).collect();
+        let mut nodes = vec![json!({"id":"root","component":"Column","children":ids})];
+        nodes.extend(
+            ids.iter()
+                .map(|id| json!({"id":id,"component":"Text","text":"x"})),
+        );
+        nodes
+    };
+    for (count, accepted) in [(39, true), (40, false)] {
+        envelope["createSurface"]["components"] = json!(components(count));
+        assert_eq!(
+            Surface::new(&envelope).is_ok(),
+            accepted,
+            "{count} text nodes"
+        );
+    }
+
+    let cases: Vec<Value> = serde_json::from_str(include_str!("cases.json")).unwrap();
+    let mut picker_card = cases[0]["create"].clone();
+    let nodes = picker_card["createSurface"]["components"]
+        .as_array()
+        .unwrap();
+    let index = nodes
+        .iter()
+        .position(|node| node["component"] == "ChoicePicker")
+        .unwrap();
+    for count in [0, 1, 25, 26] {
+        let options: Vec<_> = (0..count)
+            .map(|index| json!({"label":"option","value":format!("option-{index}")}))
+            .collect();
+        picker_card["createSurface"]["components"][index]["options"] = json!(options);
+        assert_eq!(
+            Surface::new(&picker_card).is_ok(),
+            (1..=25).contains(&count),
+            "{count} options"
+        );
+    }
+
+    let surface = Surface::new(&cases[0]["create"]).unwrap();
+    for (length, accepted) in [(0, false), (1, true), (100, true), (101, false)] {
+        assert_eq!(
+            surface.render(|id| id[..1].repeat(length)).is_ok(),
+            accepted
+        );
+    }
+    assert!(surface.render(|_| "duplicate".into()).is_err());
 }
