@@ -1173,41 +1173,36 @@ async fn wait_for_idle_turn_to_unwind(intake: &Intake) {
 }
 
 async fn idle_turn_unwound(intake: &Intake, message: u64) {
-    let mut completions =
-        crate::services::discord::turn_completion_events::subscribe_turn_completion_events(
-            &intake.shared,
-        );
     wait_for_idle_turn_to_unwind(intake).await;
     use crate::services::tui_input::human_frame::history::v2::{Registry, native::Disposition};
-    let settlement = crate::test_support::wait::await_within(
-        async {
-            loop {
-                let history = Registry::runtime().unwrap();
-                if let Some(input) = history
-                    .native_classification_registrations()
-                    .unwrap()
-                    .into_iter()
-                    .find(|r| {
-                        r.ticket.channel_id == CHANNEL
-                            && r.ticket.key["identity"]["primary"] == message
-                    })
-                {
-                    let settlement = history
-                        .native_settlement(&input.namespace, &input.ticket)
-                        .unwrap();
-                    if settlement.cleanup_complete {
-                        break settlement;
-                    }
-                }
-                completions
-                    .recv()
-                    .await
-                    .expect("native completion bus remains open");
+    // A cleanup acknowledgment after the row and actor are gone need not emit a completion.
+    let settlement = crate::test_support::wait::poll_within(
+        async || {
+            let history = Registry::runtime().unwrap();
+            let input = history
+                .native_classification_registrations()
+                .unwrap()
+                .into_iter()
+                .find(|r| {
+                    r.ticket.channel_id == CHANNEL && r.ticket.key["identity"]["primary"] == message
+                })
+                .ok_or_else(|| format!("native input {message} is not registered"))?;
+            let settlement = history
+                .native_settlement(&input.namespace, &input.ticket)
+                .unwrap();
+            if settlement.cleanup_complete {
+                Ok(settlement)
+            } else {
+                Err(format!(
+                    "native cleanup for {message} is pending: {settlement:?}"
+                ))
             }
         },
-        crate::test_support::wait::WAIT_CAP,
+        LIMIT,
+        "native cleanup",
     )
-    .await;
+    .await
+    .unwrap();
     assert_eq!(
         settlement.outcome.unwrap().disposition,
         Disposition::Executed
