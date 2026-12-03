@@ -344,12 +344,15 @@ mod tests {
         let action = RoutineAction::validate(json!({
             "action": "agent",
             "prompt": "ask in DM",
-            "dmUserId": "343742347365974026"
+            "dmUserId": "900000000008476002"
         }))
         .unwrap();
         match action {
             RoutineAction::Agent { dm_user_id, .. } => {
-                assert_eq!(dm_user_id.as_deref(), Some("343742347365974026"));
+                assert!(
+                    dm_user_id.as_deref() == Some("900000000008476002"),
+                    "dmUserId must be preserved"
+                );
             }
             other => panic!("unexpected action: {other:?}"),
         }
