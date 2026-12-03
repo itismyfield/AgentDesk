@@ -17,11 +17,11 @@ pub(crate) async fn post_accept_card(
     delegation: &Delegation,
     worker_channel: u64,
 ) -> Result<u64, String> {
-    let provider = delegation.requester_provider.as_str();
-    let http = super::health::resolve_bot_http(registry, provider)
-        .await
-        .map_err(|(_, error)| error)?;
     let origin = &delegation.origin;
+    let channel = serenity::ChannelId::new(origin.requester_channel);
+    let http =
+        super::session_notice::provider_http(registry, &delegation.requester_provider, channel)
+            .await?;
     let (worker, id) = (&origin.worker_agent, origin.id());
     let content = format!("📨 **위임 접수** · `{worker}` → <#{worker_channel}>\n-# origin `{id}`");
     let buttons = vec![
@@ -34,7 +34,7 @@ pub(crate) async fn post_accept_card(
     ];
     super::http::send_channel_message_with_components(
         &http,
-        serenity::ChannelId::new(origin.requester_channel),
+        channel,
         &content,
         vec![serenity::CreateActionRow::Buttons(buttons)],
     )
@@ -56,11 +56,14 @@ pub(super) async fn component(
     component
         .create_response(ctx, serenity::CreateInteractionResponse::Defer(defer))
         .await?;
-    let actor = Actor {
-        owner: data.shared.settings.read().await.owner_user_id,
-        user: component.user.id.get(),
-        channel: component.channel_id.get(),
-    };
+    let bot_owner = data.shared.settings.read().await.owner_user_id;
+    let config = crate::config::snapshot();
+    let actor = Actor::for_card_click(
+        config.as_deref(),
+        bot_owner,
+        component.user.id.get(),
+        component.channel_id,
+    );
     let reply = click_reply(&Loopback, click, &origin, &actor).await;
     component
         .edit_response(ctx, serenity::EditInteractionResponse::new().content(reply))

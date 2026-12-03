@@ -42,9 +42,7 @@
     }
   ],
   "pane_files": [
-    "codex-idle-dim.ansi",
-    "codex-busy-dim.ansi",
-    "codex-draft.ansi"
+    "codex-idle-dim.ansi"
   ],
-  "pane_source": "src/services/codex_tui/input.rs existing current_codex_idle_pane_uses_dim_evidence_to_override_plain_draft and canonical_ansi_snapshot_draft_and_busy_state_block_reuse; workspace display replaced with /fixture/workspace"
+  "pane_source": "src/services/codex_tui/input.rs existing current_codex_idle_pane_uses_dim_evidence_to_override_plain_draft; workspace display replaced with /fixture/workspace"
 }

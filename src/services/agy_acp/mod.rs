@@ -3,6 +3,8 @@
 
 mod actor;
 mod child;
+#[cfg(unix)]
+pub mod relay;
 mod rpc;
 mod turn;
 mod wire;

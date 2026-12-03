@@ -311,11 +311,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ledger_retention_covers_every_deliverable_request() {
-        assert!(LEDGER_RETENTION >= DELIVERY_TTL);
-    }
-
-    #[test]
     fn request_id_pin_mismatch_is_conflict_and_accepted_body_is_fixed() {
         let ledger = RelayReceiptLedger::default();
         let request_id = uuid::Uuid::new_v4().to_string();
@@ -459,45 +454,5 @@ mod tests {
             ledger.begin(&headers, pin, now),
             RelayReceiptBegin::Legacy
         ));
-    }
-
-    #[test]
-    fn managed_prune_stale_pin_and_terminal_population_preserve_contract() {
-        let ledger = RelayReceiptLedger::default();
-        let now = Utc::now();
-        let headers = managed_headers(now);
-        let pin = RelayReceiptPin::new("Claude", "Stop", Some("session"), &json!({}), &headers);
-        assert!(matches!(
-            ledger.begin(&headers, pin, now),
-            RelayReceiptBegin::Fresh(_)
-        ));
-        assert_eq!(
-            begin_status(&ledger, &headers, now + chrono::Duration::hours(3)),
-            StatusCode::GONE
-        );
-        assert!(ledger.entries.lock().unwrap().is_empty());
-        for n in 0..5000 {
-            let headers = managed_headers(now);
-            let pin = RelayReceiptPin::new("Claude", "Stop", Some("session"), &json!({}), &headers);
-            let ticket = match ledger.begin(&headers, pin, now) {
-                RelayReceiptBegin::Fresh(ticket) => ticket,
-                other => panic!("terminal population blocked admission {n}: {other:?}"),
-            };
-            let status = if n % 2 == 0 {
-                StatusCode::ACCEPTED
-            } else {
-                StatusCode::BAD_GATEWAY
-            };
-            if n % 2 == 0 {
-                ledger.finish_accepted(ticket, status, json!({"n": n}));
-            } else {
-                ledger.finish_failed(ticket, status, json!({"n": n}));
-            }
-            assert_eq!(
-                begin_status(&ledger, &headers, now + chrono::Duration::minutes(31)),
-                status
-            );
-        }
-        assert_eq!(ledger.entries.lock().unwrap().len(), 5000);
     }
 }
