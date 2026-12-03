@@ -3140,9 +3140,8 @@ mod tests {
     /// settled-evidence source — so catch-up re-collected already-answered messages
     /// and re-submitted their prompts verbatim.
     ///
-    /// The range, generation, and user message ID reproduce the reported incident
-    /// (WARN at 20:53:32.847Z, `range=(0, 42675) generation_mtime_ns=0`).
-    /// The test uses a synthetic channel shared by the owner and delivery.
+    /// Reproduces `range=(0, 42675) generation_mtime_ns=0` on a synthetic channel
+    /// shared by the owner and delivery.
     #[test]
     fn unknown_generation_confirmed_delivery_settles_ledger_without_frontier_5154() {
         let _root = IsolatedRoot::new();
