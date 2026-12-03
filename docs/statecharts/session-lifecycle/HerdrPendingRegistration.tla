@@ -93,8 +93,9 @@ RetryHeld == phase = "held" /\ held /\ UNCHANGED reuseVars
 SessionReuseNext == Restart \/ RestartBoot \/ ResolveUnplaced \/ ResolveEvidence
              \/ InstallOther \/ ReplaceMarker \/ ReplaceRow \/ PrepareInput \/ FirstInput
              \/ Startup \/ Finish \/ RetryHeld
-ReuseInit == SessionReuseInit /\ HInit
-ReuseNext == SessionReuseNext /\ UNCHANGED handoff
+\* This model makes no ended Claude transcript read (recovery_engine/herdr_row_end.rs:495).
+ReuseInit == SessionReuseInit /\ HInit /\ RowEndReadInit
+ReuseNext == SessionReuseNext /\ UNCHANGED <<handoff, rowEndRead>>
 ReuseSpec == ReuseInit /\ [][ReuseNext]_reuseVars
              /\ WF_reuseVars(Restart) /\ WF_reuseVars(RestartBoot)
              /\ WF_reuseVars(ResolveUnplaced) /\ WF_reuseVars(ResolveEvidence)

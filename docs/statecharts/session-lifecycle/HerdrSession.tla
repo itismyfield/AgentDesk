@@ -28,13 +28,16 @@ vars == <<sessionVars, handoff>>
 RowEndEvidence == [sameDevice: BOOLEAN, sameInode: BOOLEAN, prebootPin: BOOLEAN,
                    ownFirstRecord: BOOLEAN, terminalRecord: BOOLEAN]
 
+RowEndReadInit ==
+    rowEndRead = [evidence |-> [sameDevice |-> FALSE, sameInode |-> FALSE,
+                               prebootPin |-> FALSE, ownFirstRecord |-> FALSE,
+                               terminalRecord |-> FALSE], outcome |-> "unread"]
+
 SessionInit ==
     /\ srv = "up" /\ rec = "legacy" /\ pane = "none" /\ fresh = FALSE /\ stray = 0
     /\ launch = "idle" /\ input = "idle" /\ landed = "none" /\ closing = FALSE
     /\ crashes = 0 /\ lost = 0 /\ exits = 0
-    /\ rowEndRead = [evidence |-> [sameDevice |-> FALSE, sameInode |-> FALSE,
-                                  prebootPin |-> FALSE, ownFirstRecord |-> FALSE,
-                                  terminalRecord |-> FALSE], outcome |-> "unread"]
+    /\ RowEndReadInit
 
 \* Durable Pending first, by CAS over a Legacy or Retired row only; a Pending, Bound or unreadable
 \* row refuses the launch as Occupied (herdr_launch.rs:379-426, hosted_execution.rs:455-475).
