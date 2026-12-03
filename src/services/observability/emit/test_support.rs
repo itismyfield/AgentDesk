@@ -227,9 +227,24 @@ pub fn invariant_severity_routes_to_exact_log_level_and_suffix_4422() {
             },
             InvariantSeverity::Error,
         ));
+        assert!(!record_invariant_check_with_severity(
+            false,
+            InvariantViolation {
+                provider: Some("Codex"),
+                channel_id: Some(44_220),
+                dispatch_id: None,
+                session_key: None,
+                turn_id: None,
+                invariant: "debug_route_4422",
+                code_location: "src/services/observability/emit.rs:test",
+                message: "guarded rewind",
+                details: json!({}),
+            },
+            InvariantSeverity::Debug,
+        ));
     });
 
-    assert_eq!(logs.len(), 2, "condition=true must not emit: {logs:?}");
+    assert_eq!(logs.len(), 3, "condition=true must not emit: {logs:?}");
     assert_eq!(logs[0].severity, InvariantSeverity::Warn);
     assert_eq!(logs[0].invariant, "warn_route_4422");
     assert_eq!(
@@ -239,6 +254,9 @@ pub fn invariant_severity_routes_to_exact_log_level_and_suffix_4422() {
     assert_eq!(logs[1].severity, InvariantSeverity::Error);
     assert_eq!(logs[1].invariant, "error_route_4422");
     assert_eq!(logs[1].rendered_message, "[invariant] persisted rewind");
+    assert_eq!(logs[2].severity, InvariantSeverity::Debug);
+    assert_eq!(logs[2].invariant, "debug_route_4422");
+    assert_eq!(logs[2].rendered_message, "[invariant] guarded rewind");
 }
 
 pub const ROOT_CAUSE_ACTIONS: [fn(u64, &str); 3] = [
