@@ -16,6 +16,25 @@ pub type ScreenProbe = Box<dyn FnMut() -> Screen + Send>;
 
 /// A held pane is read this often; each read is a few bounded tmux queries and no handoff.
 const LOOK: Duration = Duration::from_secs(2);
+const WARN_AFTER: Duration = Duration::from_secs(120);
+
+struct WatchStats {
+    started: tokio::time::Instant,
+    probe_count: u64,
+    probe_elapsed: Duration,
+    warned: bool,
+}
+
+impl WatchStats {
+    fn new() -> Self {
+        Self {
+            started: tokio::time::Instant::now(),
+            probe_count: 0,
+            probe_elapsed: Duration::ZERO,
+            warned: false,
+        }
+    }
+}
 
 #[derive(Default)]
 struct Watch {
@@ -25,9 +44,44 @@ struct Watch {
     generation: u64,
     message: u64,
     probe: Option<ScreenProbe>,
+    stats: Option<WatchStats>,
     running: bool,
     #[cfg(any(test, feature = "test-support"))]
     completion: Option<tokio::sync::oneshot::Sender<Observation>>,
+}
+
+impl Watch {
+    fn warn_if_long(&mut self, channel: u64) {
+        if let Some(stats) = &mut self.stats
+            && !stats.warned
+            && stats.started.elapsed() >= WARN_AFTER
+        {
+            stats.warned = true;
+            tracing::warn!(
+                channel_id = channel,
+                message_id = self.message,
+                generation = self.generation,
+                held_ms = stats.started.elapsed().as_millis() as u64,
+                "held watch reached 120 seconds"
+            );
+        }
+    }
+
+    fn finish_stats(&mut self, channel: u64, reason: &'static str) {
+        self.warn_if_long(channel);
+        if let Some(stats) = self.stats.take() {
+            tracing::info!(
+                channel_id = channel,
+                message_id = self.message,
+                generation = self.generation,
+                held_ms = stats.started.elapsed().as_millis() as u64,
+                probe_count = stats.probe_count,
+                probe_elapsed_us = stats.probe_elapsed.as_micros() as u64,
+                reason,
+                "held watch ended"
+            );
+        }
+    }
 }
 
 /// What one look decides for the hold it read.
@@ -104,7 +158,9 @@ pub fn watch(drive: Arc<Drive>, message: u64) {
         let Some(probe) = watch.armed.take() else {
             return;
         };
+        watch.finish_stats(drive.channel, "replaced");
         watch.generation += 1;
+        watch.stats = Some(WatchStats::new());
         (watch.message, watch.probe) = (message, Some(probe));
         if std::mem::replace(&mut watch.running, true) {
             return;
@@ -120,8 +176,16 @@ pub fn watch(drive: Arc<Drive>, message: u64) {
             let Some((generation, message, Some(mut probe))) = taken else {
                 break;
             };
-            let read = tokio::task::spawn_blocking(move || (probe(), probe)).await;
-            let (read, probe) = read.map_or((None, None), |(read, p)| (Some(read), Some(p)));
+            let read = tokio::task::spawn_blocking(move || {
+                // Measure the probe itself, including its blocking reads.
+                let started = std::time::Instant::now();
+                (probe(), probe, started.elapsed())
+            })
+            .await;
+            let (read, probe, elapsed) = read
+                .map_or((None, None, None), |(read, probe, elapsed)| {
+                    (Some(read), Some(probe), Some(elapsed))
+                });
             let look = verdict(read, leads(&drive, message).await);
             let mut all = watches();
             let Some(watch) = all.get_mut(&channel) else {
@@ -129,6 +193,10 @@ pub fn watch(drive: Arc<Drive>, message: u64) {
             };
             if watch.generation != generation {
                 continue;
+            }
+            if let (Some(stats), Some(elapsed)) = (&mut watch.stats, elapsed) {
+                stats.probe_count += 1;
+                stats.probe_elapsed += elapsed;
             }
             #[cfg(any(test, feature = "test-support"))]
             if let Some(completion) = watch.completion.take() {
@@ -138,14 +206,19 @@ pub fn watch(drive: Arc<Drive>, message: u64) {
                 });
             }
             match look {
-                Verdict::Keep => watch.probe = probe,
+                Verdict::Keep => {
+                    watch.warn_if_long(channel);
+                    watch.probe = probe;
+                }
                 Verdict::End | Verdict::Wake => {
+                    let waking = look == Verdict::Wake;
+                    watch.finish_stats(channel, if waking { "wake" } else { "end" });
                     watch.running = false;
                     if watch.armed.is_none() {
                         all.remove(&channel);
                     }
                     drop(all);
-                    if look == Verdict::Wake {
+                    if waking {
                         wake(drive);
                     }
                     return;
