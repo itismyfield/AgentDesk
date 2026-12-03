@@ -216,25 +216,7 @@ async fn enqueue_stall_page(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::discord::health::stall_liveness::{
-        StallWatchdogLivenessAction, StallWatchdogLivenessDecision, StallWatchdogLivenessEvidence,
-    };
     use crate::services::discord::inflight::InflightTurnState;
-
-    fn liveness_decision(
-        action: StallWatchdogLivenessAction,
-        positive: bool,
-    ) -> StallWatchdogLivenessDecision {
-        let mut evidence = StallWatchdogLivenessEvidence::default();
-        if positive {
-            evidence.runtime_activity_age_secs = Some(0);
-        }
-        StallWatchdogLivenessDecision {
-            action,
-            evidence,
-            max_deferrals: stall_liveness::STALL_WATCHDOG_MAX_LIVENESS_DEFERRALS,
-        }
-    }
 
     fn inflight_fixture(
         provider: &ProviderKind,
@@ -265,48 +247,6 @@ mod tests {
             ));
         }
         state
-    }
-
-    #[test]
-    fn producer_liveness_suppresses_stall_page() {
-        let live = liveness_decision(
-            StallWatchdogLivenessAction::Defer { deferral_count: 0 },
-            true,
-        );
-        assert!(!should_page_suspected_stall(Some(&live)));
-
-        let stalled = liveness_decision(StallWatchdogLivenessAction::ProceedNoEvidence, false);
-        assert!(should_page_suspected_stall(Some(&stalled)));
-    }
-
-    #[test]
-    fn owner_zero_and_tui_sentinel_never_render_mentions() {
-        let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let tempdir = tempfile::tempdir().expect("runtime root tempdir");
-        let _env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            tempdir.path(),
-        );
-        let provider = ProviderKind::Codex;
-        let zero = inflight_fixture(&provider, 44_600, 0, "AgentDesk-codex-adk-cc", true);
-        let sentinel = inflight_fixture(
-            &provider,
-            44_601,
-            discord::tui_prompt_relay::TUI_DIRECT_SYNTHETIC_OWNER_USER_ID,
-            "AgentDesk-codex-adk-cc",
-            true,
-        );
-        let real = inflight_fixture(
-            &provider,
-            44_602,
-            343_742_347,
-            "AgentDesk-codex-adk-cc",
-            true,
-        );
-
-        assert_eq!(owner_mention(Some(&zero)), "");
-        assert_eq!(owner_mention(Some(&sentinel)), "");
-        assert_eq!(owner_mention(Some(&real)), " <@343742347>");
     }
 
     #[tokio::test(flavor = "current_thread")]

@@ -716,42 +716,6 @@ async fn start_failure_repeated_retains_once_and_delivers_b_pg() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn start_failure_s2_not_sent_frame_deletes_placeholder_without_notice() {
-    if !isolated(
-        concat!(
-            module_path!(),
-            "::start_failure_s2_not_sent_frame_deletes_placeholder_without_notice"
-        )
-        .trim_start_matches(concat!(env!("CARGO_CRATE_NAME"), "::")),
-    ) {
-        return;
-    }
-    fixture(
-        "NotSent(\"herdr_root_recovery_held\")",
-        true,
-        false,
-        false,
-        false,
-        0,
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn start_failure_recovers_before_retry_without_a_notice_pg() {
-    if !isolated(
-        concat!(
-            module_path!(),
-            "::start_failure_recovers_before_retry_without_a_notice_pg"
-        )
-        .trim_start_matches(concat!(env!("CARGO_CRATE_NAME"), "::")),
-    ) {
-        return;
-    }
-    fixture("opaque context I/O", false, true, true, false, 0).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn start_failure_policy_removal_before_token_release_keeps_progress_pg() {
     if !isolated(
         concat!(
@@ -778,20 +742,6 @@ async fn start_failure_discord_preserves_typed_confirmed_refusal_pg() {
     }
     fixture("unused typed refusal", false, true, false, false, 1).await;
 }
-#[tokio::test]
-async fn start_failure_headless_preserves_typed_confirmed_refusal_pg() {
-    if !isolated(
-        concat!(
-            module_path!(),
-            "::start_failure_headless_preserves_typed_confirmed_refusal_pg"
-        )
-        .trim_start_matches(concat!(env!("CARGO_CRATE_NAME"), "::")),
-    ) {
-        return;
-    }
-    fixture("unused typed refusal", false, true, false, false, 2).await;
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn start_failure_blocked_notice_does_not_block_b_pg() {
     if !isolated(

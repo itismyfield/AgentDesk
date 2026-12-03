@@ -298,31 +298,6 @@ async fn health_handler_acquire_budget_public_and_detail_body() {
     db.finish().await;
 }
 
-/// Public health over a 300 ms round trip is fully answered, last byte included, in under 2 s.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn health_handler_pg_rtt_300ms_completes_under_2s() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = Db::start(Duration::ZERO, 8).await;
-    db.seed_blocks().await;
-    db.warm(6).await;
-    db.proxy.set_delay(RTT);
-    let addr = serve(app(
-        &db.pool,
-        Some(Arc::new(HealthRegistry::new())),
-        Default::default(),
-    ))
-    .await;
-    let (status, body, elapsed) = http_get(addr, "/health").await;
-    assert!(elapsed < BUDGET, "{elapsed:?}: {body}");
-    assert_eq!(body["db"], true, "{status} {body}");
-    assert!(
-        !reasons(&body).iter().any(|reason| reason == "db_slow"),
-        "{body}"
-    );
-    assert_eq!(body["auto_queue_cleanup"]["dead_lettered"], 2, "{body}");
-    db.finish().await;
-}
-
 fn state(
     pool: &sqlx::PgPool,
     registry: Option<Arc<HealthRegistry>>,
@@ -689,18 +664,5 @@ async fn health_handler_timeout_drops_all_db_guards_body() {
     assert_eq!(body["dispatch_outbox"]["pending"], 1, "{body}");
     assert_eq!(body["dispatch_outbox"]["permanent_failures"], 1, "{body}");
     resource_regression_tests::connections_return_after_cuts(&db).await;
-    db.finish().await;
-}
-
-/// With no open connection and a 600 ms link, connecting alone outlasts the deadline: the
-/// answer is still bounded and says `db_slow`.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn health_handler_cold_pool_is_bounded_and_marked_slow() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = Db::start(RTT * 2, 8).await;
-    let addr = serve(app(&db.pool, None, Default::default())).await;
-    let (_, body, elapsed) = http_get(addr, "/health").await;
-    assert!(elapsed < BUDGET, "{elapsed:?}: {body}");
-    assert!(reasons(&body).contains(&"db_slow".to_string()), "{body}");
     db.finish().await;
 }

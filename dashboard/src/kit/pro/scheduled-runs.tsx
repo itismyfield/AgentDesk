@@ -8,7 +8,7 @@ import { CircleCheck, CircleDot, Files, GitPullRequest, Hand, Link, MessageSquar
 
 export type TaskStatKind = 'files' | 'pr' | 'tests' | 'messages' | 'issues' | 'links';
 export interface TaskStat { kind: TaskStatKind; value: number | string; label?: string }
-export interface ScheduledTask { id: string; title: string; usage: number; agent?: string; description?: string; stats?: TaskStat[]; /** Brand mark slot; a neutral letter replaces vendor art. */ mark?: string; reserved?: { day: number; session: number } }
+export interface ScheduledTask { id: string; title: string; usage: number; agent?: string; description?: string; stats?: TaskStat[]; /** Brand mark slot; a neutral letter replaces vendor art. */ mark?: string; reserved?: { day: number; session: number }; reservedSlots?: Array<{ day: number; session: number }> }
 export interface ScheduleDay { label: string; date?: string | number }
 export interface ScheduleAgent { name: string; mark?: string }
 export interface SchedulePiece { taskId: string; day: number; session: number; amount: number; part: number; parts: number }
@@ -89,6 +89,8 @@ export interface ScheduledRunsProps {
   onAutoComplete?: (pieces: SchedulePiece[]) => void;
   onPlace?: (task: ScheduledTask, pieces: SchedulePiece[]) => void;
   onMove?: (piece: SchedulePiece, target: { day: number; session: number }) => void;
+  readOnly?: boolean;
+  hideUsage?: boolean;
   className?: string;
   style?: CSSProperties;
 }
@@ -153,7 +155,7 @@ export const scheduledRunsDefaultLabels: ScheduledRunsLabels = {
   noTasks: '배치할 작업이 없습니다.',
   boardLabel: '날짜별 세션 배치',
   cellAriaLabel: (day, session, meterPct, count, isPast, cellPlan) => `${day} ${session}, 사용 ${meterPct}%, 카드 ${count}개${isPast ? ', 지난 세션' : ''}${cellPlan ? (cellPlan.ok ? ', 놓을 수 있음' : `, 놓을 수 없음: ${cellPlan.reason ?? ''}`) : ''}`,
-  morePieces: (count) => `외 ${count}개 조각`,
+  morePieces: (count) => `외 ${count}건`,
   moveTargetTitle: '옮길 세션',
   selectSession: '세션을 고르세요',
   moveHere: '여기로 옮기기',
@@ -207,19 +209,21 @@ function initialPieces(tasks: ScheduledTask[], days: number, sessions: number, l
   const pieces: Piece[] = [];
   const total = days * sessions;
   for (const task of tasks) {
-    const r = task.reserved;
-    if (!r || r.day < 0 || r.day >= days || r.session < 0 || r.session >= sessions) continue;
-    const pos = r.day * sessions + r.session;
+    const slots = task.reservedSlots && task.reservedSlots.length > 0 ? task.reservedSlots : task.reserved ? [task.reserved] : [];
+    if (slots.length === 0) continue;
     const amount = effectiveUsage(task);
     if (amount <= 0) continue;
-    const free = limit - cellOf(pieces, pos).used;
-    const head = amount <= limit ? amount : Math.min(amount, Math.max(free, minSplit));
-    pieces.push({ taskId: task.id, pos, amount: head, reserved: true });
-    let rest = amount - head;
-    if (rest > EPS) {
-      // Trailing pieces follow the reservation in time order; the current position never pushes an existing reservation forward.
-      const order = Array.from({ length: total - pos - 1 }, (_, i) => pos + 1 + i);
-      for (const cell of fill(pieces, order, rest, limit, minSplit).out) { pieces.push({ taskId: task.id, pos: cell.pos, amount: cell.amount, reserved: true }); rest -= cell.amount; }
+    for (const r of slots) {
+      if (r.day < 0 || r.day >= days || r.session < 0 || r.session >= sessions) continue;
+      const pos = r.day * sessions + r.session;
+      const free = limit - cellOf(pieces, pos).used;
+      const head = amount <= limit ? amount : Math.min(amount, Math.max(free, minSplit));
+      pieces.push({ taskId: task.id, pos, amount: head, reserved: true });
+      let rest = amount - head;
+      if (!task.reservedSlots && rest > EPS) {
+        const order = Array.from({ length: total - pos - 1 }, (_, i) => pos + 1 + i);
+        for (const cell of fill(pieces, order, rest, limit, minSplit).out) { pieces.push({ taskId: task.id, pos: cell.pos, amount: cell.amount, reserved: true }); rest -= cell.amount; }
+      }
     }
   }
   return pieces;
@@ -270,7 +274,7 @@ function Sheet({ title, closeLabel, onClose, children, returnTo }: { title: stri
   </div>, document.body);
 }
 
-export function ScheduledRuns({ tasks, days: dayInput = ['월', '화', '수'], sessions = ['09:00', '14:00', '20:00'], current: currentInput = { day: 0, session: 0 }, limit = 100, minSplit = 15, agents: agentInput, defaultMode = 'auto', autoStart = false, loop = false, title: titleProp, subtitle, labels, onAutoComplete, onPlace, onMove, className = '', style }: ScheduledRunsProps) {
+export function ScheduledRuns({ tasks, days: dayInput = ['월', '화', '수'], sessions = ['09:00', '14:00', '20:00'], current: currentInput = { day: 0, session: 0 }, limit = 100, minSplit = 15, agents: agentInput, defaultMode = 'auto', autoStart = false, loop = false, title: titleProp, subtitle, labels, onAutoComplete, onPlace, onMove, readOnly = false, hideUsage = false, className = '', style }: ScheduledRunsProps) {
   const id = useId();
   const text: ScheduledRunsLabels = { ...scheduledRunsDefaultLabels, ...labels, statNames: { ...scheduledRunsDefaultLabels.statNames, ...labels?.statNames } };
   const title = titleProp ?? text.title;
@@ -282,7 +286,7 @@ export function ScheduledRuns({ tasks, days: dayInput = ['월', '화', '수'], s
   const S = sessions.length;
   const total = D * S;
   const current = Math.max(0, Math.min(total, currentInput.day * S + currentInput.session));
-  const signature = JSON.stringify([tasks.map((task) => [task.id, task.usage, task.reserved]), D, S, limit, minSplit]);
+  const signature = JSON.stringify([tasks.map((task) => [task.id, task.usage, task.reserved, task.reservedSlots]), D, S, limit, minSplit]);
   const make = () => initialPieces(tasks, D, S, limit, minSplit);
   const [pieces, setPiecesState] = useState<Piece[]>(make);
   const piecesRef = useRef(pieces);
@@ -327,7 +331,12 @@ export function ScheduledRuns({ tasks, days: dayInput = ['월', '화', '수'], s
     list.forEach((piece) => byTask.set(piece.taskId, [...(byTask.get(piece.taskId) ?? []), piece]));
     return list.map((piece) => { const own = byTask.get(piece.taskId)!.slice().sort((a, b) => a.pos - b.pos); return { taskId: piece.taskId, day: Math.floor(piece.pos / S), session: piece.pos % S, amount: piece.amount, part: own.indexOf(piece) + 1, parts: own.length }; });
   };
-  const outOfRange = (task: ScheduledTask) => !!task.reserved && !(task.reserved.day >= 0 && task.reserved.day < D && task.reserved.session >= 0 && task.reserved.session < S);
+  const outOfRange = (task: ScheduledTask) => {
+    if (task.reservedSlots && task.reservedSlots.length > 0) {
+      return !task.reservedSlots.some((r) => r.day >= 0 && r.day < D && r.session >= 0 && r.session < S);
+    }
+    return !!task.reserved && !(task.reserved.day >= 0 && task.reserved.day < D && task.reserved.session >= 0 && task.reserved.session < S);
+  };
   const placedIds = new Set(pieces.map((piece) => piece.taskId));
   const queue = tasks.filter((task) => !outOfRange(task) && (!placedIds.has(task.id) || task.id === flying || leaving.includes(task.id)));
   const remaining = tasks.filter((task) => !outOfRange(task) && !placedIds.has(task.id)).length;
@@ -499,7 +508,7 @@ export function ScheduledRuns({ tasks, days: dayInput = ['월', '화', '수'], s
     return plan;
   };
   const planText = (plan: Plan) => plan.ok ? `${plan.cells.length > 1 ? text.splitPlanPrefix(plan.cells.length) : ''}${plan.cells.map((cell) => `${posLabel(cell.pos)} ${Math.round((cell.amount / limit) * 100)}%`).join(', ')}` : text.unavailablePlan(plan.reason ?? '');
-  const movable = (source: Source) => source.kind === 'queue' ? effectiveUsage(taskMap.get(source.taskId)!) > 0 : source.pos >= current;
+  const movable = (source: Source) => !readOnly && (source.kind === 'queue' ? effectiveUsage(taskMap.get(source.taskId)!) > 0 : source.pos >= current);
   const startDrag = () => { interrupt(); if (running) { stopAfterLanding.current = true; paused.current = false; } if (mode === 'auto') toManual(false); setDetail(null); };
 
   // Pointer drag (mouse and pen); touch uses the tap-to-move sheet so page scrolling keeps working.
@@ -602,6 +611,7 @@ export function ScheduledRuns({ tasks, days: dayInput = ['월', '화', '수'], s
     if (event.key === 'Enter') { event.preventDefault(); toggleDetail(source, event.currentTarget); return; }
     if (event.key === ' ') {
       event.preventDefault();
+      if (readOnly) { toggleDetail(source, event.currentTarget); return; }
       if (!movable(source)) { setAnnounce(source.kind === 'piece' ? text.pastSessionReadOnlyAnnounce : missingUsageDetail); return; }
       startDrag();
       let start = source.kind === 'piece' ? source.pos : current;
@@ -633,15 +643,15 @@ export function ScheduledRuns({ tasks, days: dayInput = ['월', '화', '수'], s
       <span className="aui-scheduled-runs-card-sub" data-warn={reason || (!piece && U === 0) || undefined}>{reason ? text.insufficientWithReason(reason) : !piece && U === 0 ? text.missingUsage : sub}</span>
       <span className="aui-scheduled-runs-card-foot">
         <span className="aui-scheduled-runs-stats">{(task.stats ?? []).slice(0, 2).map((stat, index) => { const Icon = statIcon[stat.kind]; return <span key={index} className="aui-scheduled-runs-stat"><Icon size={12} strokeWidth={1.5} aria-hidden="true" />{formatStat(stat.value)}</span>; })}</span>
-        {piece && own.length > 1 && <span className="aui-scheduled-runs-part">{part}/{own.length}</span>}
-        <span className="aui-scheduled-runs-tag" data-warn={reason || pct === null || undefined}>{reason ? text.unplaceableTag : pct === null ? '—' : `${pct}%`}</span>
+        {!hideUsage && piece && own.length > 1 && <span className="aui-scheduled-runs-part">{part}/{own.length}</span>}
+        {!hideUsage && <span className="aui-scheduled-runs-tag" data-warn={reason || pct === null || undefined}>{reason ? text.unplaceableTag : pct === null ? '—' : `${pct}%`}</span>}
       </span>
     </>;
   };
   const cardLabel = (task: ScheduledTask, piece?: Piece) => {
     const own = piece ? byTask.get(task.id) ?? [] : [];
     const stats = (task.stats ?? []).slice(0, 2).map((stat) => `${stat.label ?? text.statNames[stat.kind]} ${stat.value}`).join(', ');
-    const where = piece ? `${posLabel(piece.pos)}${own.length > 1 ? `, ${text.partLabel(own.indexOf(piece) + 1, own.length)}` : ''}, ${Math.round((piece.amount / limit) * 100)}%` : failed[task.id] ? text.unplaceableLabel(failed[task.id]) : effectiveUsage(task) > 0 ? text.requiredPctLabel(Math.round((effectiveUsage(task) / limit) * 100)) : text.noUsageValue;
+    const where = piece ? `${posLabel(piece.pos)}${!hideUsage && own.length > 1 ? `, ${text.partLabel(own.indexOf(piece) + 1, own.length)}` : ''}${hideUsage ? '' : `, ${Math.round((piece.amount / limit) * 100)}%`}` : failed[task.id] ? text.unplaceableLabel(failed[task.id]) : !hideUsage && effectiveUsage(task) > 0 ? text.requiredPctLabel(Math.round((effectiveUsage(task) / limit) * 100)) : '';
     return `${task.title}${task.agent ? `, ${task.agent}` : ''}, ${where}${stats ? `, ${stats}` : ''}`;
   };
   const hintFor = (source: Source) => source.kind === 'piece' && source.pos < current ? text.pastHint : text.moveHint;
@@ -680,9 +690,9 @@ export function ScheduledRuns({ tasks, days: dayInput = ['월', '화', '수'], s
         {task.agent && <><dt>{text.agentLabel}</dt><dd>{task.agent}</dd></>}
         <dt>{text.sessionLabel}</dt><dd>{piece ? `${posLabel(piece.pos)}${own.length > 1 ? ` · ${text.partLabel(own.indexOf(piece) + 1, own.length)}` : ''}` : failed[task.id] ? text.unplaceableWithReason(failed[task.id]) : text.waitingStatus}</dd>
         {(task.stats ?? []).slice(0, 2).map((stat, index) => <span key={index} style={{ display: 'contents' }}><dt>{stat.label ?? text.statNames[stat.kind]}</dt><dd>{typeof stat.value === 'number' ? stat.value.toLocaleString('en-US') : stat.value}</dd></span>)}
-        <dt>{text.requiredLabel}</dt><dd>{Math.round((U / limit) * 100)}%{piece && own.length > 1 ? text.thisPartPct(Math.round((piece.amount / limit) * 100)) : ''}</dd>
+        {!hideUsage && <><dt>{text.requiredLabel}</dt><dd>{Math.round((U / limit) * 100)}%{piece && own.length > 1 ? text.thisPartPct(Math.round((piece.amount / limit) * 100)) : ''}</dd></>}
       </dl>
-      <p className="aui-scheduled-runs-detail-hint">{source.kind === 'piece' && source.pos < current ? text.pastDetailHint : U <= 0 ? missingUsageDetail : sheetMode ? text.sheetMoveHint : text.desktopMoveHint}</p>
+      {!readOnly && <p className="aui-scheduled-runs-detail-hint">{source.kind === 'piece' && source.pos < current ? text.pastDetailHint : U <= 0 ? missingUsageDetail : sheetMode ? text.sheetMoveHint : text.desktopMoveHint}</p>}
     </>;
   };
   const openInfo = detail ? detailFor(detail) : null;
@@ -710,16 +720,16 @@ export function ScheduledRuns({ tasks, days: dayInput = ['월', '화', '수'], s
   return <div ref={root} className={`aui-scheduled-runs ${className}`} style={style} data-dragging={drag ? true : undefined} onKeyDown={(event) => { if (event.key === 'Escape' && detail && !event.defaultPrevented) { event.preventDefault(); setDetail(null); } }} onPointerEnter={() => { pointerInside.current = true; }} onPointerLeave={() => { pointerInside.current = false; }}>
     <style>{styles}</style>
     {header}
-    <div className="aui-scheduled-runs-body">
-      <section className="aui-scheduled-runs-queue" aria-label={text.queueLabel}>
+    <div className="aui-scheduled-runs-body" style={readOnly && queue.length === 0 ? { gridTemplateColumns: 'minmax(0, 1fr)' } : undefined}>
+      {(!readOnly || queue.length > 0) && <section className="aui-scheduled-runs-queue" aria-label={text.queueLabel}>
         <div className="aui-scheduled-runs-queue-head"><span>{text.queueLabel}</span><span className="aui-scheduled-runs-queue-count" aria-label={text.remainingCountLabel(remaining)}>{remaining}</span></div>
         <div className="aui-scheduled-runs-queue-list">
           {queue.map((task) => <div key={task.id} className="aui-scheduled-runs-slot" data-flying={flying === task.id || undefined} data-leaving={leaving.includes(task.id) || undefined}>{renderCard(task, { kind: 'queue', taskId: task.id })}</div>)}
           {remaining === 0 && <p className="aui-scheduled-runs-queue-empty">{tasks.length ? text.allPlaced : text.noTasks}</p>}
         </div>
-      </section>
+      </section>}
       <div className="aui-scheduled-runs-board-scroll" ref={boardRef}>
-        <div className="aui-scheduled-runs-board" role="grid" aria-label={text.boardLabel} aria-rowcount={S + 1} aria-colcount={D + 1} style={{ '--aui-scheduled-runs-days': D, minWidth: 38 + D * 128 } as CSSProperties}>
+        <div className="aui-scheduled-runs-board" role="grid" aria-label={text.boardLabel} aria-rowcount={S + 1} aria-colcount={D + 1} style={{ '--aui-scheduled-runs-days': D, minWidth: 38 + D * 144 } as CSSProperties}>
           <div role="row" className="aui-scheduled-runs-row">
             <span role="columnheader" className="aui-scheduled-runs-corner"><span className="aui-scheduled-runs-sr">{text.sessionLabel}</span></span>
             {days.map((day, index) => <span key={index} role="columnheader" className="aui-scheduled-runs-day"><span className="aui-scheduled-runs-day-label">{day.label}</span>{day.date !== undefined && <span className="aui-scheduled-runs-day-date">{day.date}</span>}</span>)}
@@ -736,15 +746,16 @@ export function ScheduledRuns({ tasks, days: dayInput = ['월', '화', '수'], s
               const isTarget = activeTarget === pos && !!targetPlan && !origin;
               const cellPlan = origin ? null : isTarget ? targetPlan : activeSource ? evaluate(activeSource, pos) : null;
               const drop = cellPlan ? (cellPlan.ok ? (isTarget ? 'ok' : 'open') : 'no') : undefined;
-              const shown = here.length > 2 ? here.slice(0, 1) : here;
-              return <div key={d} role="gridcell" className="aui-scheduled-runs-cell" data-cell-pos={pos} data-past={pos < current || undefined} data-current={pos === current || undefined} data-drop={drop} data-target={isTarget || undefined}
+              const maxShown = readOnly ? 4 : 2;
+              const shown = here.length > maxShown ? here.slice(0, maxShown) : here;
+              return <div key={d} role="gridcell" className="aui-scheduled-runs-cell" data-cell-pos={pos} data-compact={hideUsage || undefined} data-empty={here.length === 0 || undefined} data-past={pos < current || undefined} data-current={pos === current || undefined} data-drop={drop} data-target={isTarget || undefined}
                 aria-label={text.cellAriaLabel(days[d].label, session, Math.round(meter), here.length, pos < current, cellPlan)}>
                 {pos === current && <span className="aui-scheduled-runs-now" aria-hidden="true" />}
                 <div className="aui-scheduled-runs-cell-cards">
                   {shown.map((piece) => { const task = taskMap.get(piece.taskId); if (!task) return null; const own = byTask.get(piece.taskId) ?? []; const hidden = flying === piece.taskId; return <div key={`${piece.taskId}#${piece.pos}`} className="aui-scheduled-runs-piece" data-hidden={hidden || undefined} data-first={own[0] === piece || undefined}>{renderCard(task, { kind: 'piece', taskId: task.id, pos }, piece)}</div>; })}
-                  {here.length > 2 && <div className="aui-scheduled-runs-more">{text.morePieces(here.length - 1)}</div>}
+                  {here.length > maxShown && <div className="aui-scheduled-runs-more">{text.morePieces(here.length - maxShown)}</div>}
                 </div>
-                <span className="aui-scheduled-runs-meter" aria-hidden="true"><i style={{ width: `${meter}%` }} /></span>
+                {!hideUsage && <span className="aui-scheduled-runs-meter" aria-hidden="true"><i style={{ width: `${meter}%` }} /></span>}
                 {cellPlan && !cellPlan.ok && <span className="aui-scheduled-runs-reason" aria-hidden="true">{cellPlan.reason}</span>}
               </div>;
             })}
@@ -860,6 +871,8 @@ const styles = `
 .aui-scheduled-runs-day-date { color: var(--aui-scheduled-runs-ink); font-size: 12px; font-weight: 500; letter-spacing: 0; font-variant-numeric: tabular-nums; }
 .aui-scheduled-runs-time { padding-top: 6px; color: var(--aui-scheduled-runs-faint); font-size: 11px; line-height: 16px; font-variant-numeric: tabular-nums; }
 .aui-scheduled-runs-cell { position: relative; height: 160px; min-width: 0; padding: 4px 4px 20px; border-radius: 12px; background: var(--aui-scheduled-runs-well); box-shadow: inset 0 0 0 1px var(--aui-scheduled-runs-ring); transition: background-color 160ms ease, box-shadow 160ms ease; }
+.aui-scheduled-runs-cell[data-compact] { height: auto; min-height: 112px; padding-bottom: 6px; }
+.aui-scheduled-runs-cell[data-compact][data-empty] { min-height: 48px; }
 .aui-scheduled-runs-cell[data-past] { background: transparent; }
 .aui-scheduled-runs-cell[data-past] .aui-scheduled-runs-cell-cards { opacity: .45; }
 .aui-scheduled-runs-cell[data-past] .aui-scheduled-runs-meter i { opacity: .5; }

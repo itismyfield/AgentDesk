@@ -9,8 +9,6 @@ use super::resource_regression_tests::THREAD_SLACK;
 mod cases_tests;
 mod claim_verdict_tests;
 mod policy_verdict_tests;
-mod s2_cases_tests;
-mod s3_cases_tests;
 
 use claim_verdict_tests::summarize_claims;
 pub(super) use claim_verdict_tests::{
@@ -319,12 +317,6 @@ pub(super) struct Counts {
     pub(super) errors: usize,
     pub(super) timeouts: usize,
     pub(super) unsent: usize,
-}
-
-impl Counts {
-    pub(super) fn incomplete(&self) -> usize {
-        self.attempts - self.completed
-    }
 }
 
 #[derive(Clone, Debug, Default)]

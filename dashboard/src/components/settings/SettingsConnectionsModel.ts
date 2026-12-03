@@ -91,12 +91,17 @@ export function buildIntegrationCards(onboarding: Source<OnboardingConnectionSta
   ];
   for (const connector of connectors.data?.connectors ?? []) {
     const metaInfo = settingKeyMeta(connector.id), ready = connector.state === "ready", setup = connectorSetupSteps(connector, isKo);
-    const why = connector.reason ? connectorReason(connector.reason, tr) : connectorState(connector.state, tr);
+    const stateLabel = connectorState(connector.state, tr);
+    const why = connector.reason ? connectorReason(connector.reason, tr) : stateLabel;
+    const redundantWhy =
+      !connector.reason ||
+      why === stateLabel ||
+      (connector.state === "skipped" && connector.reason === "disabled");
     cards.push({
       id: connector.id, name: (isKo ? metaInfo?.labelKo : metaInfo?.labelEn) ?? connector.name, enabled: ready,
       count: connector.capabilities.length || undefined,
       meta: ready ? `${tr("준비됨", "Ready")}${connector.source ? ` · ${connector.source}` : ` · ${connector.env_var}`}` : why,
-      pausedLabel: `${connectorState(connector.state, tr)} · ${why}`,
+      pausedLabel: redundantWhy ? why : `${stateLabel} · ${why}`,
       disabledReason: ready ? undefined : (setup.steps[0] || connector.env_var),
     });
   }
