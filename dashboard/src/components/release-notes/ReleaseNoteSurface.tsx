@@ -9,10 +9,28 @@ import { releaseNotesCatalog } from "./releaseNotesCatalog";
 
 type Tr = (ko: string, en: string) => string;
 
-/** Feeds a stored note to a fresh processor; the numbers arrive last, from `data_model`, so the model never writes them. */
+const asRecord = (value: unknown): Record<string, unknown> | null =>
+  value && typeof value === "object" ? (value as Record<string, unknown>) : null;
+
+/** Component names the catalog cannot draw; A2UI skips them silently, so the page says so instead. */
+function unknownComponents(messages: unknown[]): string[] {
+  const names = new Set<string>();
+  for (const message of messages) {
+    const components = asRecord(asRecord(message)?.updateComponents)?.components;
+    if (!Array.isArray(components)) continue;
+    for (const component of components) {
+      const name = asRecord(component)?.component;
+      if (typeof name === "string" && !releaseNotesCatalog.components.has(name)) names.add(name);
+    }
+  }
+  return [...names];
+}
+
+/** Feeds a stored note to a fresh processor. Numbers come only from `data_model`, fed last, so data inside the messages is dropped. */
 export function buildNoteSurfaces(note: Pick<ReleaseNote, "messages" | "data_model">) {
+  const messages = note.messages.filter((message) => !asRecord(message)?.updateDataModel);
   const processor = new MessageProcessor([releaseNotesCatalog, basicCatalog]);
-  const errors = processor.processMessagesWithErrors(note.messages);
+  const errors = processor.processMessagesWithErrors(messages);
   const surfaces = [...processor.model.surfacesMap.values()];
   if (note.data_model) {
     for (const surface of surfaces) {
@@ -25,12 +43,12 @@ export function buildNoteSurfaces(note: Pick<ReleaseNote, "messages" | "data_mod
     }
   }
   if (errors.length > 0) console.error("Release note A2UI errors:", errors);
-  return { surfaces, errorCount: errors.length };
+  return { surfaces, errorCount: errors.length, unknown: unknownComponents(messages) };
 }
 
 // A2UI's stylesheet is unlayered, so it beats Tailwind's layered utilities: margins need `!`, variables go inline.
 const NoteMarkdown = ({ markdown }: { markdown: string }) => (
-  <MarkdownContent content={markdown} className="break-keep! [&_li+li]:mt-1! [&_ol]:list-decimal! [&_ol]:pl-5! [&_p+p]:mt-2.5! [&_ul]:list-disc! [&_ul]:pl-5!" />
+  <MarkdownContent content={markdown} allowImages={false} className="break-keep! [&_li+li]:mt-1! [&_ol]:list-decimal! [&_ol]:pl-5! [&_p+p]:mt-2.5! [&_ul]:list-disc! [&_ul]:pl-5!" />
 );
 
 // `a2ui-light` makes A2UI re-declare its derived variables on this box so they follow these values;
@@ -84,9 +102,14 @@ export default function ReleaseNoteSurface({ note, tr }: { note: ReleaseNote; tr
           <A2uiSurface key={surface.id} surface={surface} />
         ))}
       </div>
-      {built.errorCount > 0 ? (
-        <p className="m-0 mt-3 text-xs text-[var(--fg-muted)]">
-          {tr(`일부 요소 ${built.errorCount}개를 그리지 못했어요.`, `${built.errorCount} part(s) could not be drawn.`)}
+      {built.errorCount > 0 || built.unknown.length > 0 ? (
+        <p data-testid="release-note-skipped" className="m-0 mt-3 text-xs text-[var(--fg-muted)]">
+          {[
+            built.errorCount > 0 ? tr(`처리하지 못한 요소 ${built.errorCount}개`, `${built.errorCount} part(s) failed`) : null,
+            built.unknown.length > 0 ? tr(`지원하지 않는 요소: ${built.unknown.join(", ")}`, `Unsupported: ${built.unknown.join(", ")}`) : null,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
         </p>
       ) : null}
     </MarkdownComponentContext.Provider>

@@ -56,6 +56,11 @@
   "pnpm": {
     "onlyBuiltDependencies": [
       "esbuild"
-    ]
+    ],
+    "peerDependencyRules": {
+      "allowedVersions": {
+        "@a2ui/react>zod": "4"
+      }
+    }
   }
 }

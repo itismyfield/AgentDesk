@@ -9,7 +9,15 @@ import { RELEASE_NOTES_CATALOG_ID } from "./releaseNotesCatalog";
 const tr = (ko: string) => ko;
 const SURFACE = "release-notes-20261203";
 
-function note(dataModel: Record<string, unknown>, extra: object[] = []): ReleaseNote {
+const BLOCKS = [
+  { id: "h", component: "Text", text: "#### 입력·대기열" },
+  { id: "sum", component: "Text", text: { "@call": "formatString", args: { value: "배포 ${/stats/0/value}회" } } },
+  { id: "stats", component: "StatTiles", stats: { "@path": "/stats" } },
+  { id: "timeline", component: "DeployTimeline", timeline: { "@path": "/timeline" } },
+  { id: "areas", component: "AreaBars", areas: { "@path": "/areas" } },
+];
+
+function note(dataModel: Record<string, unknown> | null, components: object[] = BLOCKS, extraMessages: object[] = []): ReleaseNote {
   return {
     id: "1",
     period_start: "2026-11-27",
@@ -23,17 +31,10 @@ function note(dataModel: Record<string, unknown>, extra: object[] = []): Release
         version: "1.0",
         updateComponents: {
           surfaceId: SURFACE,
-          components: [
-            { id: "root", component: "Column", children: ["h", "sum", "stats", "timeline", "areas"] },
-            { id: "h", component: "Text", text: "#### 입력·대기열" },
-            { id: "sum", component: "Text", text: { "@call": "formatString", args: { value: "배포 ${/stats/0/value}회" } } },
-            { id: "stats", component: "StatTiles", stats: { "@path": "/stats" } },
-            { id: "timeline", component: "DeployTimeline", timeline: { "@path": "/timeline" } },
-            { id: "areas", component: "AreaBars", areas: { "@path": "/areas" } },
-            ...extra,
-          ],
+          components: [{ id: "root", component: "Column", children: components.map((c) => (c as { id: string }).id) }, ...components],
         },
       },
+      ...extraMessages,
     ],
     data_model: dataModel,
   };
@@ -56,12 +57,12 @@ let host: HTMLDivElement | null = null;
 async function draw(value: ReleaseNote) {
   host ??= document.body.appendChild(document.createElement("div"));
   root ??= createRoot(host);
-  await act(async () => {
-    root!.render(<ReleaseNoteSurface note={value} tr={tr} />);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  });
+  await act(async () => root!.render(<ReleaseNoteSurface note={value} tr={tr} />));
   return host;
 }
+
+const byTestId = (view: HTMLElement, id: string) => view.querySelector(`[data-testid="${id}"]`);
+const headings = (view: HTMLElement) => [...view.querySelectorAll("h1, h2, h3, h4")].map((h) => h.textContent);
 
 afterEach(() => {
   act(() => root?.unmount());
@@ -74,27 +75,47 @@ afterEach(() => {
 describe("ReleaseNoteSurface", () => {
   it("draws basic text as markdown and the three custom blocks from the data model", async () => {
     const view = await draw(note(model(26)));
-    expect(view.querySelector("h4")?.textContent).toBe("입력·대기열");
+    await vi.waitFor(() => expect(byTestId(view, "release-note-areas")?.textContent).toContain("12건 · PR 13개"));
+    expect(headings(view)).toContain("입력·대기열");
     expect(view.textContent).toContain("배포 26회");
-    expect(view.querySelector("[data-testid=release-note-stats]")?.textContent).toContain("26");
-    expect(view.querySelector("[data-testid=release-note-timeline] li")?.getAttribute("aria-label")).toBe("12-03 (목): 배포 1회, 머지 2회");
-    expect(view.querySelector("[data-testid=release-note-areas]")?.textContent).toContain("12건 · PR 13개");
+    expect(byTestId(view, "release-note-stats")?.textContent).toContain("26");
+    expect(byTestId(view, "release-note-timeline")?.textContent).toContain("배포 1 · 머지 2");
+    expect(byTestId(view, "release-note-skipped")).toBeNull();
   });
 
   it("takes every number from data_model, so changing the model changes the screen", async () => {
     let view = await draw(note(model(26)));
-    expect(view.querySelector("[data-testid=release-note-stats] dd span")?.textContent).toBe("26");
+    await vi.waitFor(() => expect(view.textContent).toContain("배포 26회"));
     view = await draw(note(model(10633)));
-    expect(view.querySelector("[data-testid=release-note-stats] dd span")?.textContent).toBe("10,633");
+    await vi.waitFor(() => expect(byTestId(view, "release-note-stats")?.textContent).toContain("10,633"));
     expect(view.textContent).toContain("배포 10633회");
   });
 
-  it("drops only the block whose data is malformed and reports unknown components", async () => {
+  it("ignores numbers the messages carry themselves", async () => {
+    const smuggled = { version: "1.0", updateDataModel: { surfaceId: SURFACE, path: "/", value: model(999) } };
+    const view = await draw(note(null, BLOCKS, [smuggled]));
+    await vi.waitFor(() => expect(headings(view)).toContain("입력·대기열"));
+    expect(view.textContent).not.toContain("999");
+    expect(byTestId(view, "release-note-stats")).toBeNull();
+  });
+
+  it("names components the catalog cannot draw and keeps the rest", async () => {
+    const view = await draw(note(model(26), [...BLOCKS, { id: "x", component: "Chart" }]));
+    await vi.waitFor(() => expect(byTestId(view, "release-note-skipped")?.textContent).toContain("지원하지 않는 요소: Chart"));
+    expect(byTestId(view, "release-note-stats")).not.toBeNull();
+  });
+
+  it("drops only the block whose data is malformed", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
-    const broken = { ...model(26), areas: [{ key: "input", label: "입력", count: "many" }] };
-    const view = await draw(note(broken, [{ id: "x", component: "Chart" }]));
-    expect(view.querySelector("[data-testid=release-note-areas]")).toBeNull();
-    expect(view.querySelector("[data-testid=release-note-stats]")).not.toBeNull();
-    expect(error).toHaveBeenCalled();
+    const view = await draw(note({ ...model(26), areas: [{ key: "input", label: "입력", count: "many" }] }));
+    await vi.waitFor(() => expect(byTestId(view, "release-note-stats")).not.toBeNull());
+    expect(byTestId(view, "release-note-areas")).toBeNull();
+    expect(error).toHaveBeenCalledWith("Release note areas data is malformed:", expect.anything());
+  });
+
+  it("does not load images named in note markdown", async () => {
+    const view = await draw(note(model(26), [{ id: "img", component: "Text", text: "![추적](https://example.com/a.png) 본문" }]));
+    await vi.waitFor(() => expect(view.textContent).toContain("본문"));
+    expect(view.querySelector("img")).toBeNull();
   });
 });
