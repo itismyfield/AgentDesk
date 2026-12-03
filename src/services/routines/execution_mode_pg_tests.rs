@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use chrono::{Duration, Utc};
-use serde_json::{Value, json};
+use serde_json::json;
 use sqlx::PgPool;
 
 use crate::db::auto_queue::test_support::TestPostgresDb;
@@ -42,24 +42,6 @@ fn thread_definition(script_ref: &str) -> ExecutionDefinition {
         mode: RoutineExecutionMode::Thread,
         runner: json!({"kind": "quickjs", "script_ref": script_ref}),
     }
-}
-
-async fn insert_boot_agent(pool: &PgPool) {
-    sqlx::query(
-        "INSERT INTO agents (id, name, provider, discord_channel_cc)
-         VALUES ('boot-agent', 'boot agent', 'claude', '6551001')",
-    )
-    .execute(pool)
-    .await
-    .unwrap();
-}
-
-async fn run_spec(pool: &PgPool, run_id: &str) -> Value {
-    sqlx::query_scalar("SELECT run_spec FROM routine_runs WHERE id = $1")
-        .bind(run_id)
-        .fetch_one(pool)
-        .await
-        .unwrap()
 }
 
 #[tokio::test(flavor = "current_thread")]
