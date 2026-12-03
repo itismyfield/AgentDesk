@@ -13,6 +13,7 @@ mod closing;
 #[cfg(unix)]
 #[path = "herdr_gate/placed_pending.rs"]
 pub mod placed_pending;
+mod target;
 pub use closing::execution_closing;
 #[cfg(any(test, feature = "test-support"))]
 pub use closing::shut_execution_for_test;
@@ -399,34 +400,6 @@ impl HerdrTarget {
         Self::from_location(endpoint, transport, stored, evidence)
     }
 
-    fn from_location(
-        endpoint: HerdrEndpoint,
-        transport: Arc<dyn HerdrTransport>,
-        stored: &HostedExecution,
-        evidence: Result<ExistingMutationEvidence, Unverified>,
-    ) -> Option<Self> {
-        let location = stored
-            .location
-            .as_ref()
-            .filter(|at| on_endpoint(at, &endpoint))?;
-        Some(Self(Arc::new(PaneGate {
-            fence: execution_fence(&endpoint, &location.pane_id, &stored.execution_nonce),
-            endpoint,
-            transport,
-            pane: location.pane_id.clone(),
-            nonce: stored.execution_nonce.clone(),
-            logical_key: stored.owner.logical_key.clone(),
-            expected: stored.expected.clone(),
-            read_restore: read_restore_off,
-            evidence,
-            os: Arc::new(HostOs),
-            next_id: AtomicU64::new(1),
-            pinned: Mutex::new(None),
-            last_sent: Mutex::new((0, None)),
-            marker_absent_by_pane: false,
-        })))
-    }
-
     /// A terminate admits an absent `.host_kind` marker; the close still needs the recorded root
     /// shell, provider and binding nonce. A shared target is returned unchanged.
     pub fn verified_by_pane(self) -> Self {
@@ -478,11 +451,9 @@ impl HerdrTarget {
     }
 
     pub fn provider_absent(&self) -> Result<bool, String> {
-        let expected = self
-            .0
-            .expected
-            .as_ref()
-            .ok_or("provider evidence missing")?;
+        let Some(expected) = &self.0.expected else {
+            return Err("provider evidence missing".into());
+        };
         match pane_probe::recorded_process(self.0.os.as_ref(), &expected.provider_process) {
             pane_probe::RecordedProcess::ExactAlive => Ok(false),
             pane_probe::RecordedProcess::ProvenAbsent | pane_probe::RecordedProcess::Replaced => {
@@ -1108,6 +1079,7 @@ impl PaneGate {
     /// The launch's provenance rule read once more on `witness`'s server, within `window`.
     fn provider_on(
         &self,
+        expected: &ExpectedExecution,
         witness: &ServerWitness,
         window: Duration,
     ) -> Result<ExpectedExecution, EvidenceGap> {
@@ -1117,11 +1089,7 @@ impl PaneGate {
             pane: &self.pane,
         };
         reads.provider_on(
-            &self
-                .expected
-                .as_ref()
-                .ok_or(EvidenceGap::NoneYet)?
-                .binding_provider,
+            &expected.binding_provider,
             &self.nonce,
             self.os.as_ref(),
             witness,
@@ -1145,11 +1113,10 @@ impl PaneGate {
             super::herdr::policy::permit::EVENTS
                 .with(|events| events.borrow_mut().push("exact_identity_probe"));
         }
-        let expected = self
-            .expected
-            .as_ref()
-            .ok_or(HerdrGateRefusal::NoStoredExecution)?;
-        let now = self.provider_on(witness, window).map_err(|gap| {
+        let Some(expected) = &self.expected else {
+            return Err(HerdrGateRefusal::NoStoredExecution);
+        };
+        let now = self.provider_on(expected, witness, window).map_err(|gap| {
             match window.is_zero() {
                 true => {
                     tracing::debug!(pane = %self.pane, ?gap, "herdr input gate: pane unverified")

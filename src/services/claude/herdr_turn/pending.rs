@@ -21,15 +21,17 @@ pub(super) fn pending_source(
         .ok_or("herdr turn: the pending launch named no session")?;
     let refused =
         |cause: Cause, detail: String| retry_probe::refused(turn, &session_id, cause, &detail);
-    let unproven = |detail: String| retry_probe::unproven(turn, &session_id, nonce, &detail);
+    let unproven = || Cause::PendingUnproven {
+        nonce: nonce.clone(),
+    };
     let proven;
     let record = match record.location {
         Some(_) if record.expected.is_none() => {
             if let Err(gap) = never_attached::probe_again(turn, runtime, ports) {
                 let detail = never_attached::refusal(turn, record, &session_id, Err(gap));
-                return Err(unproven(detail));
+                return Err(refused(unproven(), detail));
             }
-            proven = reloaded(turn, runtime, nonce).map_err(unproven)?;
+            proven = reloaded(turn, runtime, nonce).map_err(|e| refused(unproven(), e))?;
             &proven
         }
         _ => record,

@@ -461,10 +461,10 @@ async fn terminate_scoped(
         .map_err(Refused)?;
     // An automatic end settles no turn: any turn holding the channel refuses it before a fence.
     let retired = record.state == HostedState::Retired;
-    let placed = record.owner.provider == "claude"
+    let placed = record.state == HostedState::Pending
+        && record.owner.provider == "claude"
         && record.expected.is_none()
-        && (clear_placed && retired && resume_retired
-            || record.state == HostedState::Pending && (clear_placed || never_started.is_some()));
+        && (clear_placed || never_started.is_some());
     if (never_started.is_some() || placed) && turn.is_some() {
         return Err(Refused("turn active".into()));
     }
@@ -511,11 +511,8 @@ async fn terminate_scoped(
         if let Some(asked) = never_started {
             asked.qualify(&shared, channel, true).await?;
         }
-        // A clear retry on Retired can only re-observe its own pre-CAS close evidence.
-        let mut pending = record.clone();
-        pending.state = HostedState::Pending;
         let target = herdr_endpoints()
-            .placed_pending_target(&pending)
+            .placed_pending_target(record)
             .ok_or_else(|| Refused("missing placed Pending endpoint".into()))?;
         let (fence, created) = never_started::placed_fence(channel, record, &target)?;
         placed_end = Some((target, created));
@@ -611,10 +608,8 @@ async fn terminate_scoped(
             }
             Ok(())
         };
-        never_started::end_placed(target, created, &fence, unsent, !retired, current).await?;
-        if !retired {
-            retire_confirmed(pool, &row, record).await?;
-        }
+        never_started::end_placed(target, created, &fence, unsent, current).await?;
+        retire_confirmed(pool, &row, record).await?;
     }
     let token = turn.as_ref().map(|turn| turn.token.clone());
     let nonce = record.execution_nonce.clone();

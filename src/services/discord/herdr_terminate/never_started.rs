@@ -132,7 +132,6 @@ pub(super) async fn end_placed(
     created: std::time::SystemTime,
     fence: &Arc<TerminationFence>,
     unsent: super::UnsentClose,
-    may_close: bool,
     current: impl Future<Output = Result<(), TerminationResult>>,
 ) -> Result<(), TerminationResult> {
     use TerminationResult::{Indeterminate, Refused};
@@ -147,9 +146,6 @@ pub(super) async fn end_placed(
         return Err(TerminationResult::Disabled);
     }
     if let Some(warrant) = warrant.map_err(Refused)? {
-        if !may_close {
-            return Err(Refused("retired placed Pending pane is present".into()));
-        }
         let held = fence.clone();
         unsent.disarm();
         let result = tokio::task::spawn_blocking(move || {
