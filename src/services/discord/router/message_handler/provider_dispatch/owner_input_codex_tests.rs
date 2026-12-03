@@ -112,7 +112,7 @@ async fn codex_renderer_exits_after_test_parent_is_killed() {
     use crate::test_support::wait::{await_within, poll_within};
     use std::os::unix::process::ExitStatusExt;
     use std::process::{Command, Stdio};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
     use tokio::io::{AsyncBufReadExt, BufReader};
 
     struct KillTmux(Command);
@@ -147,7 +147,8 @@ async fn codex_renderer_exits_after_test_parent_is_killed() {
         .stderr(Stdio::null());
     let _cleanup = KillTmux(cleanup);
     // Report the pane PID after tmux starts, then keep this test process alive on its stdin pipe.
-    let mut parent = tokio::process::Command::new("sh")
+    let mut launcher = tokio::process::Command::new("sh");
+    launcher
         .args([
             "-c",
             r#"pid=$("$@") || exit; printf '%s\n' "$pid"; read -r unused"#,
@@ -173,9 +174,10 @@ async fn codex_renderer_exits_after_test_parent_is_killed() {
         .env_remove("TMUX_PANE")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
+        .kill_on_drop(true);
+    // Allow time for the renderer to start and for tmux to reap it after the alarm.
+    let exit_deadline = Instant::now() + lifetime + Duration::from_secs(5);
+    let mut parent = launcher.spawn().unwrap();
     let mut stdout = BufReader::new(parent.stdout.take().unwrap());
     let mut line = String::new();
     await_within(stdout.read_line(&mut line), lifetime)
@@ -205,7 +207,7 @@ async fn codex_renderer_exits_after_test_parent_is_killed() {
             }
             Err(format!("Codex renderer PID {pid} survived its test parent"))
         },
-        lifetime,
+        exit_deadline.saturating_duration_since(Instant::now()),
         "Codex renderer exit",
     )
     .await
