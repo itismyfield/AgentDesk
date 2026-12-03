@@ -45,10 +45,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         &mut self.writer
     }
 
-    pub fn deriver_mut_for_test(&mut self) -> &mut UnitDeriver {
-        &mut self.deriver
-    }
-
     pub fn notice_origin_for_test(
         &self,
         source: &SourceId,
@@ -90,26 +86,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         &mut self.sources
     }
 
-    pub fn bindings_for_test(&self) -> &Arc<B> {
-        &self.bindings
-    }
-
-    pub fn replay_deferred_for_test(&self) -> bool {
-        self.replay_deferred
-    }
-
-    pub fn set_replay_deferred_for_test(&mut self, deferred: bool) {
-        self.replay_deferred = deferred;
-    }
-
-    pub fn waiting_ready_for_test(&self) -> &HashMap<(UnitKey, u32), tokio::time::Instant> {
-        &self.waiting.ready
-    }
-
-    pub fn waiting_incident_for_test(&self) -> Option<&str> {
-        self.waiting.incident.as_deref()
-    }
-
     /// Loads the restart projection into the actor's deriver, as the actor's start does.
     pub async fn refresh_for_test(&mut self, provider: ShadowProvider) -> Result<(), WriterAlarm> {
         let bindings = self.bindings.as_ref();
@@ -123,20 +99,8 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             .resume(&mut self.writer, &mut self.deriver, &mut self.owed)
     }
 
-    pub fn observe_waiting_for_test(&mut self, restored: bool) {
-        self.observe_waiting(restored);
-    }
-
     pub async fn deliver_owed_for_test(&mut self, progress: &super::super::progress::Publisher) {
         self.deliver_owed(progress).await;
-    }
-
-    pub fn collect_settled_for_test(&mut self) {
-        self.collect_settled();
-    }
-
-    pub fn progress_for_test(&mut self) -> super::super::progress::ChannelProgress {
-        self.progress()
     }
 
     pub fn undelivered_for_test(&mut self, asked: u64) -> Option<Undelivered> {

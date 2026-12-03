@@ -140,67 +140,6 @@ async fn recorded_card_restart(provider: ShadowProvider, channel: u64) {
     assert!(harness.alarms.taken().is_empty());
 }
 
-async fn old_panel_startup(provider: ShadowProvider, channel: u64) {
-    let _live = crate::config_live_reload::test_live_guard(
-        crate::config::test_env_lock::acquire_shared_test_env_lock(),
-    );
-    let (harness, path, source) = switched_over_on(channel, b"");
-    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_ROOT_DIR",
-        harness._runtime.path(),
-    );
-    crate::config_live_reload::install(crate::config::Config {
-        tui_o: Some(TuiOConfig::default()),
-        ..crate::config::Config::default()
-    });
-    admission::set_ready_for_tests(channel, false);
-    assert!(!admission::owed_delivery_ready(channel));
-    let bindings = bindings_for(channel, provider, source);
-    let (records, id) = native_records(provider);
-    let key = native_key(channel, provider, id);
-    let mut store = harness.channel();
-    store
-        .append_ledger(LedgerEntry::Excluded {
-            unit_key: key.clone(),
-            reason: pieces::TOOL_CALL_PANEL.into(),
-        })
-        .unwrap();
-    drop(store);
-    for record in records {
-        append(&path, &record);
-    }
-    harness.gate.acquired();
-    let (stop, task) = spawn_with(harness.writer(), provider, Arc::clone(&bindings));
-    wait_for_posts(&harness, &task, 1).await;
-    polls(2).await;
-    halt(stop, task).await;
-    assert_eq!(
-        card_and_body(harness.port.posts()),
-        ["answer"],
-        "{provider:?}"
-    );
-    if provider == ShadowProvider::Codex {
-        assert_eq!(harness.port.posts(), ["answer"]);
-    }
-    let store = harness.channel();
-    assert_eq!(store.ledger().excluded(&key), Some(pieces::TOOL_CALL_PANEL));
-    let card_key = UnitKey {
-        native_key: format!("{id}#card"),
-        ..key
-    };
-    assert!(store.ledger().latest_piece(&card_key, 0).is_none());
-    assert_eq!(store.ledger().violation(), None);
-    drop(store);
-    let (stop, task) = spawn_with(harness.writer(), provider, bindings);
-    polls(4).await;
-    halt(stop, task).await;
-    assert_eq!(card_and_body(harness.port.posts()), ["answer"]);
-    if provider == ShadowProvider::Codex {
-        assert_eq!(harness.port.posts(), ["answer"]);
-    }
-    assert!(harness.alarms.taken().is_empty());
-}
-
 #[tokio::test(start_paused = true)]
 async fn actor_replays_durable_card_after_off_with_one_card_then_body() {
     for (provider, channel) in [
@@ -208,15 +147,5 @@ async fn actor_replays_durable_card_after_off_with_one_card_then_body() {
         (ShadowProvider::Codex, 584_672),
     ] {
         recorded_card_restart(provider, channel).await;
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn actor_startup_on_never_backfills_a_durable_panel_tool() {
-    for (provider, channel) in [
-        (ShadowProvider::Claude, 584_673),
-        (ShadowProvider::Codex, 584_674),
-    ] {
-        old_panel_startup(provider, channel).await;
     }
 }

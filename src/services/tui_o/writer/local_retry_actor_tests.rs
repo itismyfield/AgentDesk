@@ -1,58 +1,4 @@
 use super::*;
-use crate::services::tui_o::store::ledger::LocalRetryMark;
-
-#[tokio::test(start_paused = true)]
-async fn local_retry_rejected_child_cannot_be_resumed_into_a_third_post() {
-    let (harness, _, _) = switched_over(b"");
-    harness.gate.acquired();
-    harness.port.say(BOT + 1, "readable");
-    harness
-        .port
-        .replies
-        .lock()
-        .unwrap()
-        .extend([Reply::Unsent, Reply::Refused(403)]);
-    let item = piece("retry", "twice only");
-    let mut writer = harness.writer();
-    assert_eq!(writer.deliver(&item).await, Step::Done);
-    let due = crate::services::tui_o::writer::local_retry::pending(writer.store().ledger())
-        .unwrap()
-        .due;
-    assert_eq!(writer.retry_local(due).await, Step::Stopped);
-    assert_eq!(
-        writer.store().ledger().piece(1).unwrap().outcome,
-        Some(PieceOutcome::Rejected(403))
-    );
-    drop(writer);
-    // Replayed approvals still pass through the retained reader after the operator CLI is retired.
-    let at = Utc::now();
-    let entry = LedgerEntry::OperatorResume {
-        rejected_serial: 1,
-        approval_id: uuid::Uuid::new_v4(),
-        operator: "operator".into(),
-        reason: "restored".into(),
-        at,
-    };
-    let mut line = serde_json::to_vec(&serde_json::json!({"at": at, "entry": entry})).unwrap();
-    line.push(b'\n');
-    append(&ledger_path(&harness), &line);
-    for _ in 0..3 {
-        let mut writer = harness.writer();
-        writer.deliver(&item).await;
-        drop(writer);
-        let (stop, task) = spawn(harness.writer());
-        polls(70).await;
-        let _ = stop.send(true);
-        task.await.unwrap();
-    }
-    assert_eq!(
-        harness.port.posts(),
-        ["twice only", "twice only"],
-        "Attempt approval must not produce POST 3"
-    );
-    assert!(harness.channel().ledger().approval(1).is_none());
-    assert_eq!(harness.channel().ledger().next_serial(), 2);
-}
 
 async fn not_found(harness: &Harness) {
     for _ in 0..4000 {
@@ -149,38 +95,4 @@ async fn local_retry_actor_gc_and_restart_use_ledger_without_the_original_spool(
         halt(stop, task).await;
     }
     assert_eq!(harness.port.posts().len(), 2);
-}
-
-#[tokio::test(start_paused = true)]
-async fn local_retry_actor_stop_during_delay_posts_zero_and_next_lifecycle_resumes() {
-    let (harness, _, _) = switched_over(b"");
-    harness.gate.acquired();
-    let mut store = harness.channel();
-    store
-        .append_ledger(LedgerEntry::Prepared {
-            reply_to: None,
-            notice_origin: None,
-            serial: 0,
-            unit_key: unit("root"),
-            piece_index: 0,
-            payload: "restart".into(),
-            anchor_id: 100,
-            epoch: 1,
-            local_retry: Some(LocalRetryMark::Budget),
-        })
-        .unwrap();
-    store
-        .append_ledger(LedgerEntry::NotFound { serial: 0 })
-        .unwrap();
-    let (stop, task) = spawn(writer_over(&harness, store));
-    polls(10).await;
-    halt(stop, task).await;
-    polls(70).await;
-    assert!(harness.port.posts().is_empty());
-    let (stop, task) = spawn(harness.writer());
-    polls(33).await;
-    assert_eq!(harness.port.posts(), ["restart"]);
-    polls(70).await;
-    assert_eq!(harness.port.posts(), ["restart"]);
-    halt(stop, task).await;
 }

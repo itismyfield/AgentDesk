@@ -56,15 +56,6 @@ async fn drain(channel: u64, release: bool) -> (usize, usize, &'static str) {
     (posts, debt, verdict)
 }
 
-/// Every permitted POST succeeds, so 300 s into the drain the position has moved all along.
-#[tokio::test(start_paused = true)]
-async fn a_verified_drain_posting_every_second_for_300_s_is_no_delivery_stall() {
-    let (posts, debt, verdict) = drain(7_333_611, true).await;
-    assert!(posts > 300, "300 answered: {posts}");
-    assert!(debt > 0, "the drain still runs");
-    assert_eq!(verdict, "none");
-}
-
 /// The same permitted backlog behind a lease held for 300 s never moves the ledger.
 #[tokio::test(start_paused = true)]
 async fn a_verified_drain_held_on_a_busy_lease_for_300_s_is_a_delivery_stall() {

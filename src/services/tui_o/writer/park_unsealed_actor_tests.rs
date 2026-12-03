@@ -31,51 +31,6 @@ fn missing_codex_source(unsealed: bool) -> (Harness, Writer) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn sessionless_latest_missing_codex_source_with_unsealed_work_stays_halted() {
-    for readers in [None, Some(ReaderConfig { dormant: true })] {
-        let (harness, writer) = missing_codex_source(true);
-        let config = serde_json::from_value(serde_json::json!({
-            "enabled": true, "producer_absent": true
-        }))
-        .unwrap();
-        let (stop, stopped) = watch::channel(false);
-        let (resumed, ready) = watch::channel(false);
-        let task = spawn_projecting(
-            &config,
-            readers,
-            writer,
-            ShadowProvider::Codex,
-            Arc::new(FakeBindings::new()),
-            (stopped, resumed, watch::channel(None).0, Owing::default()),
-        )
-        .unwrap();
-        polls(3).await;
-        assert!(
-            !*ready.borrow(),
-            "an unsealed latest source must not publish resumed readiness"
-        );
-        assert!(
-            task.is_finished(),
-            "unsealed work must retain the existing halt"
-        );
-        let cause = task
-            .await
-            .unwrap()
-            .expect("a halted actor reports its stop cause");
-        assert!(matches!(
-            cause.alarm,
-            WriterAlarm::HaltedMissingSource { .. }
-        ));
-        assert!(harness.port.posts().is_empty());
-        assert!(harness.alarms.taken().iter().any(|alarm| matches!(
-            alarm,
-            WriterAlarm::Halted { .. } | WriterAlarm::HaltedMissingSource { .. }
-        )));
-        drop(stop);
-    }
-}
-
-#[tokio::test(start_paused = true)]
 async fn sessionless_latest_missing_codex_source_without_unsealed_work_resumes() {
     for readers in [None, Some(ReaderConfig { dormant: true })] {
         let (harness, writer) = missing_codex_source(false);

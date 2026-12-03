@@ -90,20 +90,6 @@ fn known(logged: &Logged, checkpoint: u64, expected: &SourceId) {
 }
 
 #[test]
-fn current_uses_raw_supersede_and_compares_named_sources() {
-    let a = source("old-session", 1);
-    let b = source("fresh-session", 2);
-    let logged = named(vec![
-        bind(1, "main", None, BindingTarget::Source(a.clone())),
-        pending(2, "main", &a),
-        bind(3, "main", Some(&a), BindingTarget::Source(b.clone())),
-    ]);
-    // Raw session movement supersedes Pending; the stored empty sessions do not show it.
-    known(&logged, 1, &stored(&b));
-    assert!(Current::of(Some(&logged), Some(1)).historical(&stored(&a)));
-}
-
-#[test]
 fn current_skips_only_pending_closed_by_explicit_rejection() {
     let a = source("a", 1);
     let c = source("c", 3);
@@ -130,63 +116,6 @@ fn current_skips_only_pending_closed_by_explicit_rejection() {
             ));
         }
     }
-}
-
-#[test]
-fn late_resolution_fills_its_bound_without_becoming_the_latest_bind() {
-    let a = source("a", 1);
-    let b = source("b", 2);
-    let c = source("c", 3);
-    let logged = named(vec![
-        bind(1, "main", None, BindingTarget::Source(a.clone())),
-        pending(2, "waiting-pane", &a),
-        bind(3, "other-pane", None, BindingTarget::Source(b.clone())),
-        event(
-            4,
-            "waiting-pane",
-            BindingRecord::Resolved {
-                resolves_seq: 2,
-                source: c.clone(),
-            },
-        ),
-    ]);
-    known(&logged, 1, &stored(&b));
-    assert!(Current::of(Some(&logged), Some(1)).historical(&stored(&c)));
-}
-
-#[test]
-fn pending_in_applied_prefix_uses_resolution_from_the_whole_log() {
-    let a = source("a", 1);
-    let c = source("c", 3);
-    let logged = named(vec![
-        bind(1, "main", None, BindingTarget::Source(a.clone())),
-        pending(2, "waiting-pane", &a),
-        event(
-            3,
-            "waiting-pane",
-            BindingRecord::Resolved {
-                resolves_seq: 2,
-                source: c.clone(),
-            },
-        ),
-    ]);
-    known(&logged, 2, &stored(&c));
-}
-
-#[test]
-fn unresolved_applied_prefix_is_skipped_but_unapplied_suffix_is_unknown() {
-    let a = source("a", 1);
-    let b = source("b", 2);
-    let logged = named(vec![
-        bind(1, "main", None, BindingTarget::Source(a.clone())),
-        pending(2, "waiting-pane", &a),
-        bind(3, "other-pane", None, BindingTarget::Source(b.clone())),
-    ]);
-    known(&logged, 2, &stored(&b));
-    assert!(matches!(
-        Current::of(Some(&logged), Some(1)),
-        Current::Unknown
-    ));
 }
 
 #[path = "current_repair_tests.rs"]

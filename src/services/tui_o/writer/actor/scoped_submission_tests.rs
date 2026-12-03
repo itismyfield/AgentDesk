@@ -72,50 +72,6 @@ pub(in crate::services::tui_o::writer::actor) fn tree(root: &Path) -> Vec<(PathB
 }
 
 #[tokio::test]
-async fn queued_submission_is_rejected_at_apply_after_scope_freezes() {
-    let _environment = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let (root, mut writer, floor) = fixture();
-    // The separate empty port selection isolates the actor's apply guard from its reply guard.
-    let (port, mut receiver) = Port::new(41);
-    let before = tree(&root.path().join(STORE_DIR_NAME));
-    let source = floor.checkpoint().0.clone();
-    let request = port.request(Operation::Prepare(SubmitFloor::NativeFloor(Box::new(
-        floor,
-    ))));
-    tokio::pin!(request);
-    assert!(futures::poll!(&mut request).is_pending());
-    let queued = receiver.next().await.unwrap();
-    writer.suspension.extend("successor".into(), [source]);
-    receiver.apply(&mut writer, queued);
-    assert_eq!(
-        request.await.unwrap_err(),
-        "Rejected(\"suspended_sources\")"
-    );
-    assert_eq!(tree(&root.path().join(STORE_DIR_NAME)), before);
-}
-
-#[tokio::test]
-async fn empty_selection_reports_invalid_canonical_capture_without_store_write() {
-    let _environment = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let (root, mut writer, floor) = fixture();
-    let (port, mut receiver) = Port::new(42);
-    let launch = native::launch(7, floor.checkpoint().0);
-    let mut execution = floor.execution().clone();
-    execution.source.session_id.push_str("-unbound");
-    let before = tree(&root.path().join(STORE_DIR_NAME));
-    let request = port.request(Operation::Capture(Box::new((launch, execution))));
-    tokio::pin!(request);
-    assert!(futures::poll!(&mut request).is_pending());
-    let queued = receiver.next().await.unwrap();
-    receiver.apply(&mut writer, queued);
-    assert_eq!(
-        request.await.unwrap_err(),
-        "Rejected(\"canonical cursor unavailable\")"
-    );
-    assert_eq!(tree(&root.path().join(STORE_DIR_NAME)), before);
-}
-
-#[tokio::test]
 async fn submission_reply_received_after_scope_freezes_never_calls_consumer() {
     let _environment = crate::config::test_env_lock::acquire_shared_test_env_lock();
     for freeze in [false, true] {

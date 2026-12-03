@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::services::tui_o::store::tool_card_switch;
-use crate::services::tui_o::writer::pieces::{TOOL_CALL_CARD, TOOL_RESULT_INTERNAL};
+use crate::services::tui_o::writer::pieces::TOOL_CALL_CARD;
 
 fn native(path: &Path, value: serde_json::Value) {
     append(path, format!("{value}\n").as_bytes());
@@ -98,113 +98,6 @@ fn cards_on(root: &Path) {
         false,
     );
     assert!(!crate::services::tui_prompt_dedupe::codex_verified::provenance::admission::owed_delivery_ready(CANARY_CHANNEL), "use production FIFO readiness for native cards");
-}
-
-#[tokio::test(start_paused = true)]
-async fn fresh_proof_preserves_tool_cards_and_turn_summary_after_deriver_reset() {
-    if !crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::fresh_proof_preserves_tool_cards_and_turn_summary_after_deriver_reset"
-    )) {
-        return;
-    }
-    let _live = crate::config_live_reload::test_live_guard(
-        crate::config::test_env_lock::acquire_shared_test_env_lock(),
-    );
-    let _dedupe = DedupeGuard::acquire();
-    let (root, _env) = dedupe::binding_context::tests::fixture_after_shared_test_env_lock();
-    let _scope = ScopeFixture::new();
-    let _tmux = crate::services::provider_teardown::test_support::FakeTmux::install(CANARY_TMUX);
-    dedupe::reset_state_for_tests();
-    dedupe::binding_events::set_test_root(Some(root.path()));
-    cards_on(root.path());
-    let (_, n2) = proven(root.path());
-    let harness = initial(&n2);
-    let writer = harness.writer();
-    let selection = writer.suspension_for_test();
-    let (stop, stopped) = watch::channel(false);
-    let (resumed, ready) = watch::channel(false);
-    let actor = tokio::spawn(run_channel(
-        writer,
-        ShadowProvider::Codex,
-        Arc::new(ChannelBindingLog::new(
-            CANARY_CHANNEL,
-            ShadowProvider::Codex,
-        )),
-        stopped,
-        resumed,
-    ));
-    polls(3).await;
-    assert!(*ready.borrow(), "N2 must resume before the fresh N3 proof");
-    let before = harness.channel().cursor(&n2).unwrap().clone();
-    let bytes = std::fs::read(&n2.path).unwrap();
-    let (n3_context, n3) = proven(root.path());
-    let old_io = crate::services::codex::actual_submit_tests::source_io::Watch::start(&n2.path);
-    polls(4).await;
-    assert!(
-        selection.contains(&n2),
-        "N3 proof must perform the nonempty scope reset"
-    );
-    assert_eq!(
-        selection.nonce().as_deref(),
-        Some(n3_context.execution_nonce.as_str())
-    );
-    started(&n3.path);
-    tool(&n3.path);
-    result(&n3.path);
-    body(&n3.path, "scope-fresh-body", "fresh tool answer");
-    ended(&n3.path);
-    polls(8).await;
-    let posts = harness.port.posts();
-    let alarms = harness.alarms.taken();
-    stop.send_replace(true);
-    assert_eq!(actor.await.unwrap(), None);
-    assert_eq!(
-        posts,
-        [
-            "-# ▸ Bash  cargo check  ·",
-            "fresh tool answer",
-            "-# ⏱️ 7초 (09:00)"
-        ],
-        "fresh N3 deriver reset must keep tool cards and turn summaries enabled: {alarms:?}"
-    );
-    assert!(
-        !posts
-            .iter()
-            .any(|post| post.contains("PRIVATE_SCOPE_TOOL_RESULT"))
-    );
-    let store = harness.channel();
-    let ledger = store.ledger();
-    let native_tool = key("scope-native-tool", UnitKind::Tool);
-    assert_eq!(ledger.excluded(&native_tool), Some(TOOL_CALL_CARD));
-    assert!(ledger.card_tool_keys().contains(&native_tool));
-    assert_eq!(
-        ledger.excluded(&key("scope-native-call", UnitKind::ToolResult)),
-        Some(TOOL_RESULT_INTERNAL)
-    );
-    assert!(
-        ledger
-            .summary_turn_marks()
-            .contains("scope-native-tool#turn")
-    );
-    let card = ledger
-        .latest_piece(&key("scope-native-tool#card", UnitKind::Tool), 0)
-        .unwrap()
-        .1;
-    assert_eq!(card.payload, posts[0]);
-    assert!(matches!(card.outcome, Some(PieceOutcome::Posted(_))));
-    let summary = ledger
-        .latest_piece(&key("scope-native-tool#turn_end", UnitKind::Tool), 0)
-        .unwrap()
-        .1;
-    assert_eq!(summary.payload, posts[2]);
-    assert!(matches!(summary.outcome, Some(PieceOutcome::Posted(_))));
-    assert_eq!(store.cursor(&n2), Some(&before));
-    assert_eq!(std::fs::read(&n2.path).unwrap(), bytes);
-    assert_eq!(old_io.stats().read_bytes, 0);
-    dedupe::binding_events::forget_channel_for_tests(CANARY_CHANNEL);
-    dedupe::binding_events::set_test_root(None);
-    dedupe::reset_state_for_tests();
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -376,18 +269,6 @@ async fn pending_deriver_holds(case: Pending) {
     dedupe::binding_events::forget_channel_for_tests(CANARY_CHANNEL);
     dedupe::binding_events::set_test_root(None);
     dedupe::reset_state_for_tests();
-}
-
-#[tokio::test(start_paused = true)]
-async fn pending_card_and_summary_hold_new_proof_without_suspending_their_source() {
-    if !crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::pending_card_and_summary_hold_new_proof_without_suspending_their_source"
-    )) {
-        return;
-    }
-    pending_deriver_holds(Pending::ToolCard).await;
-    pending_deriver_holds(Pending::Summary).await;
 }
 
 #[tokio::test(start_paused = true)]

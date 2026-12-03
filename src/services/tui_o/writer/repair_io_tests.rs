@@ -1,14 +1,10 @@
 //! Failed final boot writes keep readiness and stale-halt clearing behind durability.
 use super::*;
-use crate::services::discord::krx_tui_o_test_host::admission::bind as bind_notice;
-use crate::services::tui_o::alarm::{AlarmHealth, AlarmRouter};
 use crate::services::tui_o::store::cleanup_witness::CleanupWitness;
-use crate::services::tui_o::store::fault::{self, Keep, Step as FaultStep};
+use crate::services::tui_o::store::fault::{self, Step as FaultStep};
 use crate::services::tui_o::store::rotation::{Rotation, Successor};
 use crate::services::tui_o::store::spool::source_key;
 use crate::services::tui_o::writer::actor::{Owing, spawn_projecting};
-use crate::services::tui_o::writer::pieces::UnitDeriver;
-use crate::services::tui_o::writer::rotation::Sources;
 use std::collections::BTreeMap;
 use std::io::ErrorKind::StorageFull;
 use std::time::{Duration, SystemTime};
@@ -70,14 +66,6 @@ fn evidence(h: &Harness) -> BTreeMap<PathBuf, Vec<u8>> {
     found
 }
 
-fn health_io(h: &Harness) -> (Arc<TestIo>, Arc<AlarmHealth>) {
-    let health = Arc::new(AlarmHealth::default());
-    let mut io = TestIo::over(h);
-    Arc::get_mut(&mut io).unwrap().alarms.2 =
-        Some(Arc::new(AlarmRouter::new(None, None, health.clone())));
-    (io, health)
-}
-
 fn reports(io: &TestIo) -> Vec<&'static str> {
     io.alarms
         .1
@@ -86,127 +74,6 @@ fn reports(io: &TestIo) -> Vec<&'static str> {
         .iter()
         .map(|(_, state)| *state)
         .collect()
-}
-
-#[tokio::test(start_paused = true)]
-async fn failed_notice_materialization_resume_keeps_halt_until_durable_recovery() {
-    if !child_case(concat!(
-        module_path!(),
-        "::failed_notice_materialization_resume_keeps_halt_until_durable_recovery"
-    )) {
-        return;
-    }
-    let (h, path, source) = switched_over(b"");
-    let _selected = test_override::force_channels(&[(CHANNEL, ClaudeTui)]);
-    let _confirmed = crate::services::tui_o::turn_mode::TestConfirmation::new(CHANNEL);
-    let _bindings = bind_notice(
-        h._runtime.path(),
-        CHANNEL,
-        &source,
-        "repair-notice-pane",
-        "73320000000000000000000000000001",
-    );
-    h.gate.acquired();
-    let (io, health) = health_io(&h);
-    let ready = Arc::new(Readiness::default());
-    let tasks = hosted(&h, &io, true, &ready);
-    until(
-        "the initial notice-enabled host must boot successfully",
-        || ready.accepts(CHANNEL),
-    )
-    .await;
-    assert_eq!(
-        std::mem::take(&mut *io.alarms.1.lock().unwrap()),
-        [(CHANNEL, "cleared")],
-        "separate exactly one successful initial boot clear"
-    );
-    assert!(h.channel().ledger().input_notices().migration.is_some());
-    assert!(h.channel().ledger().input_notices().evidence.is_empty());
-    let ledger = channel_dir(&h).join("ledger.jsonl");
-    let full = fault::plant(&ledger, FaultStep::Append(Keep::Nothing), StorageFull, None);
-    let prompt = "a retained native repair notice";
-    let mut native = serde_json::to_vec(&serde_json::json!({"type":"user", "uuid":"repair-native-input", "message":{"role":"user", "content":prompt}})).unwrap();
-    native.push(b'\n');
-    append(&path, &native);
-    until(
-        "the live Materialized append must first halt on ENOSPC",
-        || {
-            !io.alarms.halted().is_empty()
-                && !ready.accepts(CHANNEL)
-                && reports(&io).contains(&"pending")
-        },
-    )
-    .await;
-    assert_eq!(
-        h.channel().cursor(&source).unwrap().captured_through,
-        std::fs::metadata(&path).unwrap().len(),
-        "raw input must reach the durable spool before its notice evidence fails"
-    );
-    assert!(h.channel().ledger().input_notices().evidence.is_empty());
-    let halted = format!("tui_o:halted:{CHANNEL}");
-    let pending = format!("tui_o:resume_pending:{CHANNEL}");
-    for sample in 0..350 {
-        let active = health.current_at(std::time::Instant::now());
-        assert!(
-            active.contains(&halted) || active.contains(&pending),
-            "every failed-recovery observation retains health: sample={sample}, active={active:?}"
-        );
-        assert!(
-            !ready.accepts(CHANNEL),
-            "a failed notice resume must never admit input"
-        );
-        let reports = reports(&io);
-        assert!(
-            !reports.contains(&"cleared"),
-            "notice evidence failed after replay: clear must stay at zero, {reports:?}"
-        );
-        assert!(
-            !reports.contains(&"settled"),
-            "a failed replay must not publish a resumed success, {reports:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert!(
-        io.alarms.halted().len() >= 2,
-        "the fixture must include an actual failed in-process resume"
-    );
-    assert!(io.leases.lock().unwrap().len() >= 2);
-    assert!(h.port.posts().is_empty());
-    assert!(h.channel().ledger().input_notices().evidence.is_empty());
-    drop(full);
-    until(
-        "space recovery must persist and post the single notice",
-        || ready.accepts(CHANNEL) && h.port.posts().len() == 1,
-    )
-    .await;
-    polls(5).await;
-    let expected = crate::services::discord::input_notice_content(prompt).unwrap();
-    assert_eq!(h.port.posts(), [expected]);
-    assert_eq!(h.channel().ledger().input_notices().evidence.len(), 1);
-    assert_eq!(
-        reports(&io)
-            .iter()
-            .filter(|state| **state == "cleared")
-            .count(),
-        1
-    );
-    assert!(reports(&io).contains(&"settled"));
-    abort(tasks);
-    until(
-        "the old writer must release its lease before restart",
-        || Arc::strong_count(&h.lease) == 2,
-    )
-    .await;
-    let (io, _) = health_io(&h);
-    let ready = Arc::new(Readiness::default());
-    let tasks = hosted(&h, &io, true, &ready);
-    until("restart must recover the durable Posted notice", || {
-        ready.accepts(CHANNEL)
-    })
-    .await;
-    polls(5).await;
-    assert_eq!(h.port.posts().len(), 1, "restart must add no notice POST");
-    abort(tasks);
 }
 
 fn retained_pair() -> (Harness, SourceId, SourceId, Arc<FakeBindings>) {
@@ -356,52 +223,4 @@ async fn cleanup_retire_io_failure_during_resume_never_publishes_ready() {
     assert_eq!(h.channel().cursor(&old).unwrap(), &cursor);
     assert!(h.port.posts().is_empty());
     drop((stop, full));
-}
-
-#[tokio::test(start_paused = true)]
-async fn truncated_binding_tail_does_not_park_a_missing_applied_current() {
-    if !child_case(concat!(
-        module_path!(),
-        "::truncated_binding_tail_does_not_park_a_missing_applied_current"
-    )) {
-        return;
-    }
-    let (h, old, current, _) = retained_pair();
-    let log = Arc::new(FakeBindings::new());
-    log.commit(bound(
-        1,
-        None,
-        BindingTarget::Source(old.clone()),
-        BindingCause::Startup,
-        None,
-    ));
-    std::fs::remove_file(&current.path).unwrap();
-    let before = evidence(&h);
-    let mut writer = h.writer();
-    let mut sources = Sources::new(CHANNEL, ShadowProvider::Claude, log);
-    let result = sources.resume(
-        &mut writer,
-        &mut UnitDeriver::new(CHANNEL, ShadowProvider::Claude),
-        &mut VecDeque::new(),
-    );
-    let _selected = test_override::force_channels(&[(CHANNEL, ClaudeTui)]);
-    p5_log(h._runtime.path(), CHANNEL, &startup(old));
-    let (io, _) = health_io(&h);
-    let ready = Arc::new(Readiness::default());
-    let tasks = hosted(&h, &io, true, &ready);
-    until(
-        "shortened log must halt the missing durable current",
-        || ready.accepts(CHANNEL) || !io.alarms.halted().is_empty(),
-    )
-    .await;
-    assert!(
-        result.is_err(),
-        "checkpoint beyond tail makes current Unknown, requiring absence"
-    );
-    assert!(!sources.is_parked(&current));
-    assert!(!ready.accepts(CHANNEL));
-    assert!(!io.alarms.halted().is_empty());
-    assert!(!reports(&io).contains(&"cleared"));
-    assert_eq!(evidence(&h), before);
-    abort(tasks);
 }

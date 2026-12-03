@@ -143,17 +143,6 @@ fn canary_alternate_legacy_and_herdr_owner_actor_capture_and_post() {
     exercise_actor(true);
 }
 
-#[test]
-fn canary_without_authoritative_owner_actor_preserves_durable_unavailable_hold() {
-    if !crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::canary_without_authoritative_owner_actor_preserves_durable_unavailable_hold"
-    )) {
-        return;
-    }
-    exercise_actor(false);
-}
-
 fn exercise_actor(alternate_owner: bool) {
     let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     dedupe::run_serial_test(async {

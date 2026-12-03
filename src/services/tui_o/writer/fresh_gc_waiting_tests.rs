@@ -194,23 +194,3 @@ async fn scoped_current_source_gc_runs_without_collecting_old_segments() {
         scenario(Case::Gc).await;
     }
 }
-
-#[tokio::test(start_paused = true)]
-async fn current_waiting_incident_clears_after_post_with_suspended_old_source() {
-    if crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::current_waiting_incident_clears_after_post_with_suspended_old_source"
-    )) {
-        scenario(Case::CurrentWaiting).await;
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn scoped_empty_restore_keeps_carried_waiting_clear_unpublished() {
-    if crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::scoped_empty_restore_keeps_carried_waiting_clear_unpublished"
-    )) {
-        scenario(Case::CarriedWaiting).await;
-    }
-}

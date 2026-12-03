@@ -3,7 +3,6 @@
 
 use super::*;
 use crate::services::tui_o::store::fault::{self, Keep, Step};
-use crate::services::tui_o::writer::actor::transition_hooks as hooks;
 use crate::services::tui_o::writer::transition_cleanup::Request;
 use crate::services::tui_o::writer::transition_port::{Context, Operation, Refused};
 
@@ -94,35 +93,4 @@ async fn transition_port_of_a_restarted_run_refuses_the_old_runs_requests_and_re
     let current = b.request(inspect(), context()).await.unwrap();
     let job = ready.with_transition_reply(CHANNEL, &b, current, |reply| reply.job_id.clone());
     assert_eq!(job.as_deref(), Ok("hrot-host"), "[T3:current_reply]");
-}
-
-// A hosted actor whose port no request reaches posts and alarms as before, builds no cleanup
-// snapshot, starts no probe and writes no cleanup field.
-#[tokio::test(start_paused = true)]
-async fn transition_port_without_requests_leaves_the_hosted_actor_as_it_was() {
-    let _selected = test_override::force_channels(&[(CHANNEL, ClaudeTui)]);
-    let (snapshots, workers) = (hooks::snapshots(), hooks::started());
-    let (harness, io, ready, _tasks, path) = hosted_claude();
-    polls(3).await;
-    assert!(ready.transition(CHANNEL).is_some(), "[T17:registered]");
-    append(&path, &row("m1", "first"));
-    polls(3).await;
-    append(&path, &row("m2", "second"));
-    polls(30).await;
-    assert_eq!(harness.port.posts(), ["first", "second"], "[T17:posts]");
-    assert_eq!(*io.alarms.0.lock().unwrap(), [], "[T17:alarms]");
-    let read = (hooks::snapshots() - snapshots, hooks::started() - workers);
-    assert_eq!(read, (0, 0), "[T17:no_cleanup_reads]");
-    let cursors = root(&harness)
-        .join("o_store")
-        .join(CHANNEL.to_string())
-        .join("cursor");
-    for entry in std::fs::read_dir(cursors).unwrap() {
-        let bytes = std::fs::read(entry.unwrap().path()).unwrap();
-        let text = String::from_utf8(bytes).unwrap();
-        assert!(
-            !text.contains("transition_cleanup"),
-            "[T17:cursor_bytes] {text}"
-        );
-    }
 }

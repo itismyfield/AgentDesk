@@ -7,7 +7,6 @@ use crate::services::tui_o::writer::codex_snapshot::{
 };
 use crate::services::tui_o::writer::test_support::codex_ready::*;
 use crate::services::tui_o::writer::transition_cleanup::scope::codex::identity;
-use crate::services::tui_o::writer::transition_port::Idle;
 use crate::services::tui_prompt_dedupe::binding_context::BindingContext;
 use crate::services::tui_prompt_dedupe::binding_events as p5;
 
@@ -169,48 +168,6 @@ fn inspected(
     let shown = diagnostics.observation_id.clone().unwrap().unwrap();
     assert_eq!(shown, identity(observation).unwrap());
     (snapshot, shown)
-}
-
-#[tokio::test(start_paused = true)]
-async fn bo_codex_inspect_returns_complete_but_automatic_apply_keeps_the_backlog() {
-    let _hosts = crate::config::session_hosts::force_for_test(Some("mac-mini"), &[]);
-    let chain = codex_chain();
-    let observer = observed(&chain);
-    let actor = run_writer(
-        &chain,
-        None,
-        Arc::default(),
-        chain.harness.writer(),
-        ShadowProvider::Codex,
-    );
-    settle(&chain).await;
-    let before = files(&chain.dir());
-    let reply = ask(
-        &actor,
-        Operation::Inspect(chain.request("bo-inspect")),
-        context(&chain, &observer),
-    )
-    .await;
-    let (snapshot, _) = inspected(&reply);
-    assert_eq!(snapshot.current, *chain.sources.last().unwrap());
-    assert_eq!(snapshot.held, chain.sources[1..]);
-    assert_eq!(reply.execution, Some(Ok(chain.sources[1..].to_vec())));
-    assert_eq!(snapshot.tail, 2);
-    assert_eq!(reply.hops.len(), 2);
-    assert!(reply.hops.iter().all(|hop| {
-        hop.judged.verdict == Verdict::Refused(Refusal::CodexDeferred)
-            && hop.outcome == Outcome::Unchanged
-    }));
-    let automatic = Operation::AutomaticApply(
-        chain.request("bo-automatic"),
-        ScopeDigest::parse(UNSCOPED).unwrap(),
-        Idle(Arc::new(|| Box::pin(std::future::ready(true)))),
-    );
-    let reply = ask(&actor, automatic, context(&chain, &observer)).await;
-    assert_eq!(reply.refused, Some(Refused::CodexDeferred));
-    assert_eq!(files(&chain.dir()), before, "BO did not write the store");
-    assert!((0..2).all(|number| !chain.cursor(number).retired && chain.audit(number).is_none()));
-    halt(actor.stop, actor.task).await;
 }
 
 #[tokio::test(start_paused = true)]

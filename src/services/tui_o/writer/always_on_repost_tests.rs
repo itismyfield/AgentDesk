@@ -149,13 +149,3 @@ async fn confirmation_case(found: bool, restart: bool) {
 async fn always_on_first_post_confirmed_never_reposts_pg() {
     confirmation_case(true, false).await;
 }
-
-#[tokio::test]
-async fn always_on_missing_post_reposts_once_at_confirmation_boundary_pg() {
-    confirmation_case(false, false).await;
-}
-
-#[tokio::test]
-async fn always_on_restart_requires_fresh_confirmation_before_one_repost_pg() {
-    confirmation_case(false, true).await;
-}

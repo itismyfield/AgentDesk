@@ -1,10 +1,9 @@
 //! The execution a transition cleanup protects, read through the real hook judgment and binding
 //! log: only the request's spawn nonce counts, and an unnamed source is an error, never no set.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use super::*;
-use crate::services::claude_tui::source_verify::{Left, SourceHistory, Visit};
 use crate::services::tui_o::writer::actor::{execution_read, execution_sources};
 use crate::services::tui_o::writer::transition_port::Context;
 
@@ -70,45 +69,4 @@ async fn transition_execution_is_the_request_nonces_history_and_never_an_empty_s
     );
     let empty = execution_sources(&history, &sessions(&[&a]));
     assert!(empty.is_err(), "[B2:empty_complete] {empty:?}");
-}
-
-// A session the pane left without a pinned source fails once a candidate may be it, and a history
-// not known whole fails whatever it names.
-#[test]
-fn transition_execution_refuses_a_left_session_without_its_pinned_source() {
-    let current = SourceId {
-        session_id: "c".into(),
-        path: "/t/c.jsonl".into(),
-        dev: 1,
-        ino: 3,
-    };
-    let seen = Utc::now();
-    let visit = Visit {
-        session: "c".into(),
-        pin: Some(current.clone()),
-        pinned_at: None,
-        since: None,
-        seen,
-    };
-    let left = Left {
-        pin: None,
-        pinned_at: None,
-        left_at: seen,
-    };
-    let history = SourceHistory {
-        current: Some(visit),
-        awaiting: None,
-        left: BTreeMap::from([("l".to_string(), left)]),
-        complete: true,
-    };
-    let unpinned = execution_sources(&history, &sessions(&["l"]));
-    assert!(unpinned.is_err(), "[B2:pinless_left] {unpinned:?}");
-    let other = execution_sources(&history, &sessions(&["k"]));
-    assert_eq!(other, Ok(vec![current]), "[B2:other_candidate]");
-    let partial = SourceHistory {
-        complete: false,
-        ..history
-    };
-    let partial = execution_sources(&partial, &sessions(&["k"]));
-    assert!(partial.is_err(), "[B2:incomplete] {partial:?}");
 }

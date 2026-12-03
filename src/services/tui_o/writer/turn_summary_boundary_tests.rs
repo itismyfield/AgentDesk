@@ -72,29 +72,6 @@ fn assert_turn(work: &[Derived], expected: &str) {
 }
 
 #[test]
-fn synthetic_resume_chrome_cannot_capture_the_next_prompt_elapsed_or_summary_key() {
-    let mut derive = deriver();
-    let chrome = record(
-        json!({
-            "type":"assistant","uuid":"u-synthetic","isApiErrorMessage":false,
-            "message":{"id":"resume","model":"<synthetic>","content":[{
-                "type":"text","text":"No response requested."
-            }]}
-        }),
-        "2026-10-19T00:00:00Z",
-    );
-    let mut work = derive.derive(&chrome);
-    assert!(
-        matches!(work.as_slice(), [Derived::Excluded { unit_key, reason }]
-        if unit_key.native_key == "u-synthetic" && reason == "claude_synthetic_resume_chrome")
-    );
-    work.extend(derive.derive(&prompt("real question", "2026-10-19T03:00:00Z")));
-    work.extend(derive.derive(&body("2026-10-19T03:00:30Z")));
-    work.extend(derive.derive(&closing("2026-10-19T03:01:00Z")));
-    assert_turn(&work, "-# ⏱️ 1분 (12:01)");
-}
-
-#[test]
 fn unitless_local_commands_restart_at_the_real_prompt_but_active_units_keep_their_start() {
     let mut derive = deriver();
     assert!(

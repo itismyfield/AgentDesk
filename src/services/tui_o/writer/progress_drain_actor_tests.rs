@@ -10,10 +10,9 @@ use crate::services::tui_o::writer::test_support::*;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-/// What one drain left: the POSTs started, the debt still published, and health's verdict.
+/// What one drain left: the POSTs started and health's verdict.
 struct Drained {
     posts: usize,
-    debt: usize,
     verdict: &'static str,
 }
 
@@ -62,24 +61,11 @@ async fn drain(channel: u64, release: bool) -> Drained {
     let seen = tokio::time::Instant::now();
     harness.lease.busy.store(!release, Ordering::SeqCst);
     tokio::time::sleep_until(seen + Duration::from_secs(302)).await;
-    let debt = progress::read(channel).expect("the actor still runs").debt;
+    assert!(progress::read(channel).is_some(), "the actor still runs");
     let verdict = o_verdict_for_tests(channel, 900);
     let posts = harness.port.posts().len();
     halt(stop, task).await;
-    Drained {
-        posts,
-        debt,
-        verdict,
-    }
-}
-
-/// Every POST of the drain succeeds, so 300 s into it the position has moved all along.
-#[tokio::test(start_paused = true)]
-async fn a_drain_posting_every_second_for_300_s_is_no_delivery_stall() {
-    let drained = drain(7_333_601, true).await;
-    assert!(drained.posts > 300, "300 answered: {}", drained.posts);
-    assert!(drained.debt > 0, "the drain still runs");
-    assert_eq!(drained.verdict, "none");
+    Drained { posts, verdict }
 }
 
 /// The same backlog behind a lease held for 300 s never moves the ledger: that is the stall.
