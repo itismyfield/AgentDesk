@@ -174,11 +174,9 @@ async fn session_evidence_ended_legacy_key_is_not_ambiguous_pg() {
         .await
         .unwrap();
     tmux.live(pane);
-    let (status, stop) = super::super::agents::stop_agent_turn(
-        State(state.clone()),
-        Path("evidence-agent".into()),
-    )
-    .await;
+    let (status, stop) =
+        super::super::agents::stop_agent_turn(State(state.clone()), Path("evidence-agent".into()))
+            .await;
     assert_eq!(status, StatusCode::OK, "{}", stop.0);
     let body = get(State(state.clone()), Path("evidence-agent".into()))
         .await
