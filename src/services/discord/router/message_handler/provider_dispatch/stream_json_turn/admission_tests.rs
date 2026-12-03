@@ -262,6 +262,18 @@ fn only_human_turns_with_the_switch_on_take_the_acp_path() {
         let mut turn = streaming_turn(cancel.clone());
         turn.agy_foreground = claimed.then_some(input);
         turn.registration_origin = Some(dispatch);
+        // ① #8339 S1b: no recorded host is offered here, so an ACP turn keeps its direct child
+        // and every other turn stays on `-p`.
+        let driver = if acp { Driver::Acp } else { Driver::Print };
+        let planned = ExecutionPlan {
+            driver,
+            recorded: None,
+        };
+        assert_eq!(
+            execution_plan(StreamJsonDialectId::Agy, &turn),
+            planned,
+            "{case}"
+        );
         let (tx, rx) = std::sync::mpsc::channel();
         let result = execute_request(
             StreamJsonDialectId::Agy,

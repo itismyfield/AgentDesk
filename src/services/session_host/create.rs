@@ -259,7 +259,9 @@ mod tests {
             crate::config::session_hosts::EndpointMode::LegacyDedicated
         }
         fn restore_resume(&self, _: &HerdrLaunchEndpoint) -> RestoreResume {
-            RestoreResume::On
+            RestoreResume::Off {
+                witness: ServerWitness::for_test(1),
+            }
         }
         fn create(&self, request: &HerdrCreateRequest) -> HerdrCreateOutcome {
             let seen = (request.clone(), create_in_effect());
@@ -350,7 +352,8 @@ mod tests {
 
         use super::*;
         use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
-        use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
+        use crate::db::dispatched_sessions::hosted_execution::test_support::{location, pending};
+        use crate::db::dispatched_sessions::hosted_execution::{HostedOwner, HostedState};
         use crate::services::agy_acp::lifecycle_tests::{alive, fake_launch, pid_file};
         use crate::services::agy_acp::plan::RecordedStdio;
         use crate::services::agy_acp::relay::Controller;
@@ -371,8 +374,9 @@ mod tests {
                 RestoreResume::On
             }
             fn create(&self, request: &HerdrCreateRequest) -> HerdrCreateOutcome {
-                let (_, spec) = request.command.rsplit_once(' ').unwrap();
-                let spec = spec.trim_matches('\'').to_owned();
+                let quoted = request.command.split('\'').skip(1).step_by(2);
+                let spec = quoted.into_iter().find(|word| word.ends_with("/spec.json"));
+                let spec = spec.unwrap().to_owned();
                 let served = self.0.spawn(async move { serve(Path::new(&spec)).await });
                 *self.1.lock().unwrap() = Some(served);
                 HerdrCreateOutcome::Created {
@@ -524,6 +528,73 @@ mod tests {
                 assert_eq!(launched.await, Err(refused));
                 assert!(host.1.lock().unwrap().is_empty());
             }
+        }
+
+        // ② A relay plan never takes over another execution's pane awaiting evidence: the
+        // launch is held and that row stays as it was. ① The channel entry still reads the
+        // DiscordChannel row and probes that pane, as before the relay existed.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_relay_plan_never_probes_another_executions_pending_pane_pg() {
+            use crate::services::herdr_launch::{
+                HerdrLaunch, HerdrLaunchCommand, HerdrLaunchError, launch_herdr_session,
+                launch_herdr_session_as,
+            };
+            let _root = crate::config::TestRuntimeRootGuard::new();
+            let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+            let pool = db.connect_and_migrate().await;
+            let mut waiting = pending(&owner(CHANNEL), "nonce-a");
+            waiting.location = Some(location("pane-a"));
+            sqlx::query(
+                "INSERT INTO sessions (session_key, provider, status, identity_kind,
+                                       discord_token_hash, channel_id, hosted_execution)
+                 VALUES ($1, 'claude', 'idle', 'discord_channel', $2, $3, $4)",
+            )
+            .bind("claude/discord_0123456789abcdef/test-node:AgentDesk-claude-hosted")
+            .bind(&owner(CHANNEL).discord_token_hash)
+            .bind(CHANNEL)
+            .bind(serde_json::to_value(&waiting).unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+            let stored = || async {
+                sqlx::query_scalar::<_, serde_json::Value>(
+                    "SELECT hosted_execution FROM sessions WHERE channel_id = $1",
+                )
+                .bind(CHANNEL)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            };
+            let before = stored().await;
+            let tmp = tempfile::tempdir_in("/tmp").unwrap();
+            let relay = prepared(tmp.path());
+            let host = Arc::new(Replying(
+                HerdrCreateOutcome::NotSent("unused".into()),
+                Mutex::default(),
+            ));
+            let launch = || HerdrLaunch {
+                endpoint: Some(endpoint()),
+                owner: owner(CHANNEL),
+                channel_id: None,
+                expected_native_session_id: None,
+                resume: false,
+                resume_start: None,
+                provider_root: None,
+                takeover_ended: |_, _, _| {},
+            };
+            let command = |_: &_| -> Result<HerdrLaunchCommand, String> {
+                panic!("an occupied row prepares nothing")
+            };
+            let as_relay = (SessionIdentityKind::DiscordChannel, Some(Arc::new(relay)));
+            let held = launch_herdr_session_as(&pool, launch(), as_relay, command, host.clone());
+            let occupied = HerdrLaunchError::Occupied(Some(HostedState::Pending));
+            assert_eq!(held.await, Err(occupied));
+            assert_eq!(stored().await, before);
+            let probed = launch_herdr_session(&pool, launch(), command, host.clone()).await;
+            let gap = HerdrLaunchError::Evidence(EvidenceGap::UnknownEndpoint);
+            assert_eq!(probed, Err(gap), "the channel entry reads its own row");
+            assert_eq!(stored().await, before);
+            assert!(host.1.lock().unwrap().is_empty());
         }
 
         #[test]
