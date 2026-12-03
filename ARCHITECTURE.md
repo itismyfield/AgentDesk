@@ -4531,6 +4531,7 @@ src/
 │   │   │   ├── owned_session/
 │   │   │   │   └── tests.rs
 │   │   │   ├── execution.rs
+│   │   │   ├── execution_pg_tests.rs
 │   │   │   ├── launch.rs
 │   │   │   ├── owned_session.rs
 │   │   │   ├── owner_custody_tests.rs
@@ -4539,6 +4540,7 @@ src/
 │   │   │   ├── owner_input_tests.rs
 │   │   │   ├── owner_review_tests.rs
 │   │   │   ├── reliability.rs
+│   │   │   ├── reliability_probe_pg_tests.rs
 │   │   │   ├── run_policy.rs
 │   │   │   ├── settlement.rs
 │   │   │   ├── start_deferral.rs
@@ -4578,6 +4580,7 @@ src/
 │   │   ├── failure_escalation_pg_tests.rs
 │   │   ├── fresh_session_reaper.rs
 │   │   ├── legacy_body_census.rs
+│   │   ├── legacy_body_census_tests.rs
 │   │   ├── loader.rs
 │   │   ├── migrated.rs
 │   │   ├── mod.rs
