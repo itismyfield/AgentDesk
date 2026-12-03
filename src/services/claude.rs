@@ -1843,18 +1843,19 @@ fn execute_streaming_local_tui_tmux(
         session_id: resolved_session_id.clone(),
         raw_session_id: Some(resolved_session_id.clone()),
     });
-    fresh_lifecycle::run_claude_tui_fresh_turn_and_finalize(
-        &transcript_path,
-        &transcript_path_string,
+    fresh_lifecycle::run(fresh_lifecycle::FreshTurn {
+        transcript_path: &transcript_path,
+        transcript_path_string: &transcript_path_string,
         sender,
         cancel_token,
         tmux_session_name,
         teardown,
-        &resolved_session_id,
+        resolved_session_id: &resolved_session_id,
         report_channel_id,
         prompt,
-        (&owner_path, Some(&prepared)),
-    )
+        owner_path: &owner_path,
+        launch: Some(&prepared),
+    })
 }
 #[cfg(unix)]
 pub mod first_input;

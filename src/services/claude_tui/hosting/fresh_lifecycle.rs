@@ -10,18 +10,19 @@ pub fn fresh_hold_for_tests(
     prompt: &str,
 ) -> Result<(), String> {
     let (sender, _) = std::sync::mpsc::channel();
-    run_claude_tui_fresh_turn_and_finalize(
-        path,
-        path.to_str().unwrap(),
+    run(FreshTurn {
+        transcript_path: path,
+        transcript_path_string: path.to_str().unwrap(),
         sender,
-        Some(std::sync::Arc::new(CancelToken::new())),
-        session,
-        Some(&TeardownClearance::Unkeyed),
-        "held-sid",
-        None,
+        cancel_token: Some(std::sync::Arc::new(CancelToken::new())),
+        tmux_session_name: session,
+        teardown: Some(&TeardownClearance::Unkeyed),
+        resolved_session_id: "held-sid",
+        report_channel_id: None,
         prompt,
-        (owner.to_str().unwrap(), None),
-    )
+        owner_path: owner.to_str().unwrap(),
+        launch: None,
+    })
 }
 
 /// A fresh Claude TUI turn through finalize, for tests outside `claude`.
@@ -35,7 +36,7 @@ pub fn run_claude_tui_fresh_turn_and_finalize_for_test(
     report_channel_id: Option<u64>,
     (prompt, owner_path): (&str, &str),
 ) -> Result<(), String> {
-    run_claude_tui_fresh_turn_and_finalize(
+    run(FreshTurn {
         transcript_path,
         transcript_path_string,
         sender,
@@ -45,24 +46,40 @@ pub fn run_claude_tui_fresh_turn_and_finalize_for_test(
         resolved_session_id,
         report_channel_id,
         prompt,
-        (owner_path, None),
-    )
+        owner_path,
+        launch: None,
+    })
+}
+
+pub(super) struct FreshTurn<'a> {
+    pub(super) transcript_path: &'a std::path::Path,
+    pub(super) transcript_path_string: &'a str,
+    pub(super) sender: Sender<StreamMessage>,
+    pub(super) cancel_token: Option<std::sync::Arc<CancelToken>>,
+    pub(super) tmux_session_name: &'a str,
+    pub(super) teardown: Option<&'a TeardownClearance>,
+    pub(super) resolved_session_id: &'a str,
+    pub(super) report_channel_id: Option<u64>,
+    pub(super) prompt: &'a str,
+    pub(super) owner_path: &'a str,
+    pub(super) launch: Option<&'a PreparedIncarnation>,
 }
 
 /// Fresh holds retain the pane and owner; other failures keep their teardown policy.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn run_claude_tui_fresh_turn_and_finalize(
-    transcript_path: &std::path::Path,
-    transcript_path_string: &str,
-    sender: Sender<StreamMessage>,
-    cancel_token: Option<std::sync::Arc<CancelToken>>,
-    tmux_session_name: &str,
-    teardown: Option<&TeardownClearance>,
-    resolved_session_id: &str,
-    report_channel_id: Option<u64>,
-    prompt: &str,
-    (owner_path, launch): (&str, Option<&PreparedIncarnation>),
-) -> Result<(), String> {
+pub(super) fn run(turn: FreshTurn<'_>) -> Result<(), String> {
+    let FreshTurn {
+        transcript_path,
+        transcript_path_string,
+        sender,
+        cancel_token,
+        tmux_session_name,
+        teardown,
+        resolved_session_id,
+        report_channel_id,
+        prompt,
+        owner_path,
+        launch,
+    } = turn;
     // Skip any transcript bytes that predate this launch. Resume and fresh
     // turns both need this guard because a reused/colliding session_id can
     // leave stale JSONL on disk even when the launch is intentionally fresh.

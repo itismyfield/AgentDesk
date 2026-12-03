@@ -78,18 +78,19 @@ fn a_failed_fresh_turn_tears_down_only_under_its_clearance() {
     for (label, clearance, torn_down) in admitted.chain(refused) {
         std::fs::write(&owner, "owner").unwrap();
         let (tx, _rx) = std::sync::mpsc::channel();
-        let result = fresh_lifecycle::run_claude_tui_fresh_turn_and_finalize(
-            &transcript,
-            &transcript.display().to_string(),
-            tx,
-            None,
-            NAME,
-            clearance.as_ref(),
-            "sid",
-            None,
-            "",
-            (&owner.display().to_string(), None),
-        );
+        let result = fresh_lifecycle::run(fresh_lifecycle::FreshTurn {
+            transcript_path: &transcript,
+            transcript_path_string: &transcript.display().to_string(),
+            sender: tx,
+            cancel_token: None,
+            tmux_session_name: NAME,
+            teardown: clearance.as_ref(),
+            resolved_session_id: "sid",
+            report_channel_id: None,
+            prompt: "",
+            owner_path: &owner.display().to_string(),
+            launch: None,
+        });
         assert_eq!(result, Err(expected.clone()), "{label}");
         let calls = tmux.take_calls();
         assert_eq!(
@@ -158,18 +159,19 @@ fn a_fresh_refusal_or_uncertain_payload_keeps_its_session_and_owner_marker() {
         });
         let (tx, _rx) = std::sync::mpsc::channel();
         let result = submission_fence::with_scope(fence, || {
-            fresh_lifecycle::run_claude_tui_fresh_turn_and_finalize(
-                &transcript,
-                &transcript.display().to_string(),
-                tx,
-                None,
-                NAME,
-                Some(&TeardownClearance::Unkeyed),
-                "sid",
-                None,
-                "hello",
-                (&owner.display().to_string(), None),
-            )
+            fresh_lifecycle::run(fresh_lifecycle::FreshTurn {
+                transcript_path: &transcript,
+                transcript_path_string: &transcript.display().to_string(),
+                sender: tx,
+                cancel_token: None,
+                tmux_session_name: NAME,
+                teardown: Some(&TeardownClearance::Unkeyed),
+                resolved_session_id: "sid",
+                report_channel_id: None,
+                prompt: "hello",
+                owner_path: &owner.display().to_string(),
+                launch: None,
+            })
         });
         let error = result.expect_err(label);
         assert_eq!(error.contains("SubmissionFence"), held, "{label}: {error}");
