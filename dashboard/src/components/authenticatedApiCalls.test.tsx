@@ -121,22 +121,37 @@ const accounts = {
   schemaVersion: 1, status: "ok", hostname: "node-a", fetchedAt: new Date().toISOString(),
   servedAt: new Date().toISOString(), cacheTtlSeconds: 30, usageDataStale: false,
   accounts: [
-    { number: 1, email: "active@example.com", active: true },
-    { number: 2, email: "spare@example.com", active: false },
+    { number: 1, label: "#1", active: true },
+    { number: 2, label: "#2", active: false },
   ],
 };
 
 describe("dashboard widgets under token authentication", () => {
   it("home usage sends the tab token and renders the providers", async () => {
+    const bucket = { name: "5h", limit: 100, used: 92, remaining: 8, reset: 0 };
     serve({
       "GET /api/rate-limits": ok({
-        providers: [{ provider: "claude", buckets: [{ name: "5h", limit: 100, used: 40, remaining: 60, reset: 0 }], stale: false }],
+        providers: [
+          { provider: "claude", buckets: [bucket], stale: false },
+          { provider: "antigravity", buckets: [{ ...bucket, name: "5h Gemini" }], stale: false },
+        ],
       }),
     });
-    const view = await render(<MemoryRouter><HomeUsageCard tr={(_ko, en) => en} isKo={false} /></MemoryRouter>);
+    const view = await render(
+      <MemoryRouter>
+        <HomeUsageCard
+          tr={(_ko, en) => en}
+          isKo={false}
+          runtimeState={{ data: { current: { dispatchRateLimitGateEnabled: true, dispatchRateLimitGateDangerPct: 90 }, defaults: {} }, failed: false, at: 1 }}
+        />
+      </MemoryRouter>,
+    );
     expectBearer("GET /api/rate-limits");
     expect(view.textContent).toContain("Claude");
-    expect(view.textContent).toContain("40%");
+    expect(view.textContent).toContain("Antigravity");
+    expect(view.textContent).toContain("92%");
+    expect(view.querySelector('[aria-label="Claude 5h"]')?.getAttribute("aria-valuetext")).toContain("auto-run pause");
+    expect(view.querySelector('[aria-label="Antigravity 5h Gemini"]')?.getAttribute("aria-valuetext")).toContain("Close to the limit");
   });
 
   it("home usage does not request rate limits again when the page already loaded them", async () => {
@@ -180,7 +195,7 @@ describe("dashboard widgets under token authentication", () => {
     serve({ "GET /api/claude-accounts": ok(accounts) });
     const view = await render(<StatsAccountLimits t={t} locale="en-US" />);
     expectBearer("GET /api/claude-accounts");
-    expect(view.textContent).toContain("spare@example.com");
+    expect(view.textContent).toContain("#2");
     expect(view.textContent).not.toContain("Switch");
     expect(callsTo("POST /api/claude-accounts/switch")).toHaveLength(0);
   });
@@ -189,13 +204,13 @@ describe("dashboard widgets under token authentication", () => {
     serve({
       "GET /api/claude-accounts": () => ({
         status: 503,
-        body: { status: "not_installed", error: "cswap missing", install: { command: "uv tool install claude-swap" } },
+        body: { status: "not_installed", code: "not_installed", error: "cswap is not installed or is not executable", install: { command: "uv tool install claude-swap" } },
       }),
     });
     const view = await render(<StatsAccountLimits t={t} locale="en-US" />);
     expect(callsTo("GET /api/claude-accounts")).toHaveLength(1);
     expect(view.textContent).toContain("cswap is not installed");
-    expect(view.textContent).toContain("uv tool install claude-swap · cswap missing");
+    expect(view.textContent).toContain("uv tool install claude-swap · cswap is not installed or is not executable");
   });
 });
 
