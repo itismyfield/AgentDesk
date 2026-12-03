@@ -21,6 +21,9 @@ CRATE_ALLOW = {
     "crate::domain::message_split::PLAIN_MESSAGE_SPLIT_LIMIT",
     "crate::domain::message_split::byte_index_at_discord_message_units",
     "crate::domain::message_split::split_for_shadow",
+    # 순수 문자열 계산, split_for_shadow와 같은 호출 트리
+    "crate::domain::message_split::discord_message_units",
+    "crate::domain::message_split::split_for_shadow_with_prefix_budget",
     "crate::services::provider::ProviderKind::Claude",
     "crate::services::provider::ProviderKind::Codex",
     "crate::services::tui_o::repost::config::RepostConfig",

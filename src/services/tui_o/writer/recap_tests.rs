@@ -104,13 +104,36 @@ async fn claude_thinking_split_keeps_body_pieces_and_fence_repairs() {
 }
 
 #[tokio::test]
-async fn claude_thinking_omits_label_when_first_piece_has_no_room() {
+async fn claude_thinking_keeps_label_at_fence_repair_boundary() {
     let body = format!("```{}\n{}\n```", "a".repeat(1987), "b".repeat(8));
     assert_eq!(body.encode_utf16().count(), 2003);
     let (previous, posts) = thinking_posts(&body).await;
     assert_eq!(previous[0].encode_utf16().count(), 1994);
+    assert_eq!(
+        previous,
+        [
+            format!("```{}\n```", "a".repeat(1987)),
+            format!("```{}\nbbbbbbbb\n```", "a".repeat(500))
+        ]
+    );
     assert!(posts.iter().all(|post| post.encode_utf16().count() <= 2000));
-    assert_eq!(posts, previous);
+    assert_eq!(posts[0].lines().next(), Some("-# 💭 생각"));
+    assert_eq!(
+        posts,
+        [
+            format!("-# 💭 생각\n```{}\n```", "a".repeat(1984)),
+            format!("```{}\naaa\nbbbbbbbb\n```", "a".repeat(500))
+        ]
+    );
+
+    let record = captured(&thinking(&body));
+    let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Claude);
+    let v9 = deriver.derive_with_version(&record, 9);
+    assert_eq!(v9.len(), previous.len());
+    for (work, legacy) in v9.iter().zip(previous) {
+        assert!(matches!(work, Derived::Piece(piece) if piece.payload == legacy));
+    }
+    assert!(deriver.derive(&record).is_empty());
 }
 
 #[test]

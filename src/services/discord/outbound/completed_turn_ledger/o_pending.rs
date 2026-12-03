@@ -7,7 +7,7 @@ use super::super::{
 };
 use super::*;
 use crate::services::discord::{SharedData, inflight::InflightTurnState, serenity};
-use crate::services::tui_o::{cutover, store::delivery_evidence};
+use crate::services::tui_o::{cutover, shadow::IDENTITY_VERSION, store::delivery_evidence};
 use std::sync::Arc;
 use tokio::time::Instant;
 
@@ -85,17 +85,18 @@ fn build(
     let root = crate::config::runtime_root()?;
     let path = captured.path.as_ref()?;
     let end = std::fs::metadata(path).ok()?.len();
-    let plan = manifest::build(
-        &root,
-        Query {
-            provider,
-            channel,
-            path,
-            file: captured.file?,
-            range: (captured.start?, end),
-        },
-        deadline,
-    )?;
+    let query = Query {
+        provider,
+        channel,
+        path,
+        file: captured.file?,
+        range: (captured.start?, end),
+    };
+    let plan = if captured.manifest.is_some() {
+        manifest::build_from_spool(&root, query, deadline)
+    } else {
+        manifest::build(&root, query, deadline)
+    }?;
     if !plan.completed
         || plan.source.session_id != *captured.session.as_ref()?
         || plan.input.as_deref() != Some(captured.input.as_str())
@@ -104,6 +105,19 @@ fn build(
         return None;
     }
     Some(plan)
+}
+
+async fn build_from_source(
+    provider: &ProviderKind,
+    channel: u64,
+    captured: &Pending,
+    deadline: Instant,
+) -> Option<Manifest> {
+    let (provider, captured) = (provider.clone(), captured.clone());
+    tokio::task::spawn_blocking(move || build(&provider, channel, &captured, deadline))
+        .await
+        .ok()
+        .flatten()
 }
 
 fn can_mark_input_done(row: &InflightTurnState) -> bool {
@@ -272,28 +286,43 @@ pub async fn project(shared: &SharedData, provider: &ProviderKind, channel: u64)
         if Instant::now() >= deadline {
             break;
         }
-        let plan = if let Some(plan) = captured.manifest.clone() {
-            Some(plan)
-        } else {
-            let (provider, captured) = (provider.clone(), captured.clone());
-            tokio::task::spawn_blocking(move || build(&provider, channel, &captured, deadline))
-                .await
-                .ok()
-                .flatten()
-        };
-        let Some(plan) = plan else {
+        let stored = captured.manifest.as_ref();
+        let mut proof = None;
+        if let Some(plan) = stored {
+            proof =
+                o_delivery_evidence::episode(&root, shared.pg_pool.as_ref(), &port, plan, deadline)
+                    .await;
+        }
+        let derived =
+            if proof.is_none() && stored.is_none_or(|plan| plan.version < IDENTITY_VERSION) {
+                build_from_source(provider, channel, &captured, deadline)
+                    .await
+                    .filter(|current| {
+                        stored.is_none_or(|old| {
+                            current.source == old.source
+                                && current.range == old.range
+                                && current.input == old.input
+                                && current.body == old.body
+                        })
+                    })
+            } else {
+                None
+            };
+        if let Some(plan) = derived.as_ref() {
+            proof =
+                o_delivery_evidence::episode(&root, shared.pg_pool.as_ref(), &port, plan, deadline)
+                    .await;
+        }
+        if proof.is_none() && (stored.is_some() || derived.is_none()) {
             continue;
-        };
-        let proof =
-            o_delivery_evidence::episode(&root, shared.pg_pool.as_ref(), &port, &plan, deadline)
-                .await;
+        }
         let (path, provider) = (path.clone(), provider.clone());
         let publication = tokio::task::spawn_blocking(move || -> Option<()> {
             let _lock = delivery_record::lock_record_path(&path).ok()?;
             let mut pending = read(&path)?;
             let position = pending.iter().position(|p| *p == captured)?;
             let Some(proof) = proof else {
-                pending[position].manifest = Some(plan);
+                pending[position].manifest = derived;
                 return save(&path, &pending);
             };
             let ledger_path = ledger_path(&provider, channel)?;
