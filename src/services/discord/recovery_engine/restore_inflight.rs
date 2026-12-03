@@ -221,7 +221,7 @@ pub async fn restore_inflight_states(
             continue;
         }
 
-        // #2235: skip rows whose on-disk `runtime_kind` was a
+        // Skip rows whose on-disk `runtime_kind` was a
         // present-but-unknown variant string. `load_inflight_states_from_root`
         // distinguishes this from "field absent" (legacy v7 rows) via the
         // transient `runtime_kind_unknown_on_disk` flag, so the existing
