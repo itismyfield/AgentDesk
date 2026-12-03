@@ -312,6 +312,118 @@ async fn a_folded_run_is_reconstructed_once_at_every_durable_crash_boundary() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn claude_repl_card_hides_only_empty_successful_poll() {
+    let harness = Harness::new();
+    harness.gate.acquired();
+    let enabled = Arc::new(AtomicBool::new(true));
+    let code_tool = |id, name, input| {
+        let record = tool(id, name);
+        let mut value: serde_json::Value = serde_json::from_slice(&record.line).unwrap();
+        value["replMode"] = true.into();
+        value["message"]["content"][0]["input"] = input;
+        captured(value)
+    };
+    let poll = |id| code_tool(id, "Poll", serde_json::json!({}));
+    let mut failed: serde_json::Value = serde_json::from_slice(&result("failed").line).unwrap();
+    failed["message"]["content"][0]["is_error"] = true.into();
+    let records = [
+        code_tool(
+            "repl",
+            "REPL",
+            serde_json::json!({"description": "Inspect writer output", "code": "private code"}),
+        ),
+        result("repl"),
+        code_tool(
+            "secret",
+            "REPL",
+            serde_json::json!({"description": "api_key=REPL_CREDENTIAL_SENTINEL"}),
+        ),
+        result("secret"),
+        poll("failed"),
+        captured(failed),
+        poll("pending"),
+        poll("hidden"),
+        result("hidden"),
+        body("code-body"),
+        poll("empty"),
+        result("empty"),
+        captured(serde_json::json!({
+            "type": "user", "uuid": "prompt", "message": {"content": "continue"}
+        })),
+        tool("bash", "Bash"),
+        result("bash"),
+        tool("read", "Read"),
+        result("read"),
+        body("normal-body"),
+    ];
+    let mut writer = harness.writer();
+    let mut before = deriver(&mut writer, enabled.clone());
+    for record in &records {
+        deliver_all(&mut writer, &before.derive(record)).await;
+    }
+    let expected = [
+        "-# ▸ REPL  Inspect writer output  ✓\n-# ▸ REPL  ✓\n-# ▸ Poll  ✗\n-# ▸ Poll  ?",
+        "answer",
+        "-# ▸ Bash  cargo check  ✓\n-# ▸ Read  src/lib.rs  ✓",
+        "answer",
+    ];
+    assert_eq!(harness.port.posts(), expected, "Discord card projection");
+    let ledger = writer.store().ledger();
+    assert!(matches!(
+        ledger.disposition(&card_key("hidden"), 0),
+        PieceDisposition::Settled
+    ));
+    assert!(ledger.latest_piece(&card_key("empty"), 0).is_none());
+    for id in ["hidden", "empty"] {
+        assert_eq!(ledger.excluded(&tool_key(id)), Some(pieces::TOOL_CALL_CARD));
+    }
+
+    // An old writer prepared a Poll-only card and reached Discord before recording Posted.
+    let legacy = [poll("legacy"), result("legacy")];
+    for record in &legacy {
+        deliver_all(&mut writer, &before.derive(record)).await;
+    }
+    let ledger = writer.store().ledger();
+    let (serial, anchor_id) = (ledger.next_serial(), ledger.anchor());
+    let saved = "-# ▸ Poll  ✓";
+    writer
+        .store()
+        .append_ledger(LedgerEntry::Prepared {
+            reply_to: None,
+            notice_origin: None,
+            local_retry: Some(LocalRetryMark::Budget),
+            serial,
+            unit_key: card_key("legacy"),
+            piece_index: 0,
+            payload: saved.into(),
+            anchor_id,
+            epoch: 1,
+        })
+        .unwrap();
+    let posted = harness.port.say(BOT, saved);
+    drop((writer, before));
+
+    for _ in 0..2 {
+        let mut writer = harness.writer();
+        let mut replay = deriver(&mut writer, enabled.clone());
+        for record in records.iter().chain(&legacy).chain([&body("legacy-body")]) {
+            deliver_all(&mut writer, &replay.derive(record)).await;
+        }
+        let ledger = writer.store().ledger();
+        let prepared = ledger.piece(serial).unwrap();
+        assert_eq!(prepared.payload.as_bytes(), saved.as_bytes());
+        assert_eq!(prepared.outcome, Some(PieceOutcome::Posted(posted.id)));
+        assert_eq!(ledger.violation(), None);
+    }
+    assert_eq!(
+        harness.port.posts(),
+        [expected.as_slice(), &["answer"]].concat()
+    );
+    let history = harness.port.history.lock().unwrap();
+    assert_eq!(history.iter().filter(|m| m.content == saved).count(), 1);
+}
+
+#[tokio::test(start_paused = true)]
 async fn rollback_identity_mode_does_not_recreate_synthetic_card_or_turn_work() {
     let harness = Harness::new();
     harness.gate.acquired();

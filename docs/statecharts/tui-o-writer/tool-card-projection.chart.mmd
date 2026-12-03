@@ -1,0 +1,17 @@
+stateDiagram-v2
+    [*] --> Observed
+    Observed --> Resolved: Matching native result
+    Observed --> Unconfirmed: Boundary before result
+    Resolved --> Projected
+    Unconfirmed --> Projected
+    Projected --> Settled: Fresh empty card, record exclusion
+    Projected --> Prepared: Fresh visible card, save payload
+    Projected --> Reconcile: Existing Prepared, read saved payload
+    Projected --> Settled: Existing Posted or Excluded
+    Prepared --> Sent: Post saved payload
+    Prepared --> Observed: Restart
+    Sent --> Settled: Record Posted
+    Sent --> Observed: Restart before receipt
+    Reconcile --> Settled: History confirms saved payload
+    Reconcile --> Sent: Proven absent, retry saved payload
+    Settled --> Observed: Replay records
