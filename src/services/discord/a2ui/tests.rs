@@ -2,6 +2,7 @@ use super::{CATALOG, Control, Surface, SurfaceError};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
+const CASES: &str = include_str!("../../../../tests/fixtures/a2ui/cases.json");
 const ACTION_TIME: DateTime<Utc> = DateTime::UNIX_EPOCH;
 
 fn fixture_id(id: &str) -> String {
@@ -28,7 +29,7 @@ fn fixture_click(surface: &mut Surface, input: &Value) -> Result<Value, SurfaceE
 
 #[test]
 fn upstream_surface_wire_contract() {
-    let cases: Vec<Value> = serde_json::from_str(include_str!("cases.json")).unwrap();
+    let cases: Vec<Value> = serde_json::from_str(CASES).unwrap();
     let mut count = 0;
     for case in &cases {
         let name = case["name"].as_str().unwrap();
@@ -316,7 +317,7 @@ fn discord_surface_limits_are_enforced_at_render_boundary() {
         );
     }
 
-    let cases: Vec<Value> = serde_json::from_str(include_str!("cases.json")).unwrap();
+    let cases: Vec<Value> = serde_json::from_str(CASES).unwrap();
     let mut picker_card = cases[0]["create"].clone();
     let nodes = picker_card["createSurface"]["components"]
         .as_array()
