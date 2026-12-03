@@ -133,9 +133,8 @@ pub(in crate::services::discord) fn second_handle_try_lock(
 }
 
 /// Acquires the canonical `<channel>.json.lock` sidecar as a blocking exclusive
-/// advisory file lock. On Unix, a waiter reopens the sidecar if its locked
-/// handle no longer matches the path. Cooperating cleanup must leave a held
-/// sidecar in place. Handle close (including process exit) releases the lock.
+/// advisory lock. On Unix, a waiter reopens it if the locked handle no longer matches the path.
+/// Cooperating cleanup must keep held sidecars. Closing the handle, including on exit, unlocks it.
 pub fn lock_inflight_state_path(path: &Path) -> Result<InflightStateFileLock, String> {
     #[cfg(any(test, feature = "test-support"))]
     boot_observation::attempt(path, boot_observation::Attempt::Lock);
