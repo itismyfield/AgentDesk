@@ -22,16 +22,16 @@ async fn hook_session_pg<R: ManagedResetPort>(
             dispatched_sessions_db::load_dispatch_thread_id_pg(pool, dispatch_id).await;
     }
 
-    let agent_id = resolve_agent_id_for_session_pg(
-        pool,
-        None,
-        Some(&body.session_key),
-        body.name.as_deref(),
-        thread_channel_id.as_deref(),
-        body.dispatch_id.as_deref(),
-        body.channel_id.as_deref(),
-    )
-    .await;
+    let evidence = SessionAgentEvidence {
+        session_key: Some(&body.session_key),
+        session_name: body.name.as_deref(),
+        thread_channel_id: thread_channel_id.as_deref(),
+        dispatch_id: body.dispatch_id.as_deref(),
+        channel_id: body.channel_id.as_deref(),
+        parent_channel_id: body.parent_channel_id.as_deref(),
+        ..Default::default()
+    };
+    let agent_id = resolve_session_agent_pg(pool, evidence).await;
 
     let status = normalize_incoming_session_status(body.status.as_deref());
     let provider = body.provider.as_deref().unwrap_or("claude");

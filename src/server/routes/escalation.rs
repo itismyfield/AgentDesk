@@ -605,6 +605,7 @@ pub async fn emit_escalation(
 #[cfg(test)]
 mod manual_decision_gate_tests {
     use super::*;
+    use crate::server::routes::api_transport_tests::pg_policy_engine;
     use axum::{
         Json, Router,
         extract::{Path, State},
@@ -700,18 +701,6 @@ mod manual_decision_gate_tests {
             "notify-token\n",
         )
         .unwrap();
-    }
-
-    fn test_engine_with_pg(pg_pool: sqlx::PgPool) -> crate::engine::PolicyEngine {
-        let mut config = crate::config::Config::default();
-        config.policies.dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("policies");
-        config.policies.hot_reload = false;
-        crate::engine::PolicyEngine::new_with_pg(
-            &config,
-            Some(pg_pool),
-            crate::services::discord::health::slot_row_host_refusal,
-        )
-        .unwrap()
     }
 
     struct EscalationPgDatabase {
@@ -850,7 +839,7 @@ mod manual_decision_gate_tests {
         let buf = crate::eventbus::spawn_batch_flusher(tx.clone());
         let mut state = AppState {
             pg_pool: Some(pool.clone()),
-            engine: test_engine_with_pg(pool.clone()),
+            engine: pg_policy_engine(pool.clone()),
             config: std::sync::Arc::new(crate::config::Config::default()),
             broadcast_tx: tx,
             batch_buffer: buf,
@@ -920,7 +909,7 @@ mod manual_decision_gate_tests {
         let buf = crate::eventbus::spawn_batch_flusher(tx.clone());
         AppState {
             pg_pool: Some(pool.clone()),
-            engine: test_engine_with_pg(pool.clone()),
+            engine: pg_policy_engine(pool.clone()),
             config: std::sync::Arc::new(config),
             broadcast_tx: tx,
             batch_buffer: buf,

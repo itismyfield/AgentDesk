@@ -25,7 +25,8 @@ PR_WORKFLOW = REPO_ROOT / ".github/workflows/ci-pr.yml"
 MAIN_WORKFLOW = REPO_ROOT / ".github/workflows/ci-main.yml"
 JUDGE_JOB = "required_contexts"
 SHARD_JOBS = {"scripts": "cargo", "scripts_guards": "guards",
-              "scripts_census": "census", "scripts_contracts": "contracts"}
+              "scripts_census": "census", "scripts_contracts": "contracts",
+              "scripts_contracts2": "contracts2"}
 CENSUS_CHECKS = {
     "Dependency crate test-only cfg ratchet",
     "Destructive call-site per-file ratchet (#5071 T3-A4)",

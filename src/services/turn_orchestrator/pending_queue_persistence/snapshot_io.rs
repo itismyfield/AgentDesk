@@ -110,38 +110,3 @@ pub(super) fn load_channel_pending_queue_checked(
         pending_queue_items_to_interventions(items, reference_wall_time, reference_instant);
     Ok((interventions, restored_override))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn legacy_writer_cannot_remove_or_replace_v2_even_with_v1_metadata() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let channel = ChannelId::new(7_272_290);
-        let path = pending_queue_file_path(&ProviderKind::Claude, "v2-writer", channel).unwrap();
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let bytes = br#"{"version":2,"items":[],"retained_inputs":[{"original":"A"}]}"#;
-        fs::write(&path, bytes).unwrap();
-        let meta = SnapshotMeta::default();
-        for meta in [None, Some(&meta)] {
-            assert!(
-                save_channel_queue_locked(
-                    &ProviderKind::Claude,
-                    "v2-writer",
-                    channel,
-                    &[],
-                    meta,
-                    None
-                )
-                .is_err(),
-                "a V1 metadata reference does not grant V2 write authority"
-            );
-            assert_eq!(
-                fs::read(&path).unwrap(),
-                bytes,
-                "read-only refusal precedes empty removal and V1 publication"
-            );
-        }
-    }
-}

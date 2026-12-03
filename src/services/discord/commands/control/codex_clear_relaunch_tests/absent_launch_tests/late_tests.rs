@@ -8,34 +8,35 @@ use super::*;
 
 #[tokio::test(flavor = "current_thread")]
 async fn same_proof_discovery_after_capture_starts_fresh_once_pg() {
-    if isolated(concat!(
+    let test = concat!(
         module_path!(),
         "::same_proof_discovery_after_capture_starts_fresh_once_pg"
-    )) {
-        restored_head_reaches_provider_with_capture(
-            HistoricalMarker::OwnedMemory,
+    );
+    let cases = [
+        (
+            "same_proof_discovery_after_capture_starts_fresh_once_pg",
             false,
-            true,
-            Some(|fixture| republish_after_capture(fixture, false)),
-        )
-        .await;
+        ),
+        ("cursor_progress_after_capture_starts_fresh_once_pg", true),
+    ];
+    let Some(case) = isolated_case(test, &cases) else {
+        return;
+    };
+    if !isolated(test) {
+        return;
     }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn cursor_progress_after_capture_starts_fresh_once_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::cursor_progress_after_capture_starts_fresh_once_pg"
-    )) {
-        restored_head_reaches_provider_with_capture(
-            HistoricalMarker::OwnedMemory,
-            false,
-            true,
-            Some(|fixture| republish_after_capture(fixture, true)),
-        )
-        .await;
-    }
+    let capture: CaptureEffect = if case {
+        |fixture| republish_after_capture(fixture, true)
+    } else {
+        |fixture| republish_after_capture(fixture, false)
+    };
+    restored_head_reaches_provider_with_capture(
+        HistoricalMarker::OwnedMemory,
+        false,
+        true,
+        Some(capture),
+    )
+    .await;
 }
 
 fn republish_after_capture(
@@ -112,62 +113,44 @@ enum Boundary {
 
 #[tokio::test(flavor = "current_thread")]
 async fn late_row_nonce_change_holds_before_cleanup_pg() {
-    if isolated(concat!(
+    let test = concat!(
         module_path!(),
         "::late_row_nonce_change_holds_before_cleanup_pg"
-    )) {
-        late_change_holds(LateChange::TurnNonce, Boundary::BeforeCleanup).await;
+    );
+    let cases = [
+        (
+            "late_row_nonce_change_holds_before_cleanup_pg",
+            (LateChange::TurnNonce, Boundary::BeforeCleanup),
+        ),
+        (
+            "late_cancellation_holds_before_cleanup_pg",
+            (LateChange::Cancellation, Boundary::BeforeCleanup),
+        ),
+        (
+            "late_foreign_spawn_nonce_holds_before_cleanup_pg",
+            (LateChange::SpawnNonce, Boundary::BeforeCleanup),
+        ),
+        (
+            "late_pane_appearance_holds_before_cleanup_pg",
+            (LateChange::Pane, Boundary::BeforeCleanup),
+        ),
+        (
+            "late_row_nonce_change_holds_before_create_pg",
+            (LateChange::TurnNonce, Boundary::BeforeCreate),
+        ),
+        (
+            "late_foreign_spawn_nonce_holds_before_create_pg",
+            (LateChange::SpawnNonce, Boundary::BeforeCreate),
+        ),
+    ];
+    let Some(case) = isolated_case(test, &cases) else {
+        return;
+    };
+    if !isolated(test) {
+        return;
     }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn late_cancellation_holds_before_cleanup_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::late_cancellation_holds_before_cleanup_pg"
-    )) {
-        late_change_holds(LateChange::Cancellation, Boundary::BeforeCleanup).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn late_foreign_spawn_nonce_holds_before_cleanup_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::late_foreign_spawn_nonce_holds_before_cleanup_pg"
-    )) {
-        late_change_holds(LateChange::SpawnNonce, Boundary::BeforeCleanup).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn late_pane_appearance_holds_before_cleanup_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::late_pane_appearance_holds_before_cleanup_pg"
-    )) {
-        late_change_holds(LateChange::Pane, Boundary::BeforeCleanup).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn late_row_nonce_change_holds_before_create_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::late_row_nonce_change_holds_before_create_pg"
-    )) {
-        late_change_holds(LateChange::TurnNonce, Boundary::BeforeCreate).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn late_foreign_spawn_nonce_holds_before_create_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::late_foreign_spawn_nonce_holds_before_create_pg"
-    )) {
-        late_change_holds(LateChange::SpawnNonce, Boundary::BeforeCreate).await;
-    }
+    let (change, boundary) = case;
+    late_change_holds(change, boundary).await;
 }
 
 #[tokio::test(flavor = "current_thread")]

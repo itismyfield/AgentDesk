@@ -8,6 +8,38 @@ use serde_json::json;
 use std::{io::Read, net::SocketAddr};
 use tower::ServiceExt;
 
+pub(super) fn pg_route_state(pool: sqlx::PgPool, auth_token: Option<&str>) -> AppState {
+    let mut config = crate::config::Config::default();
+    if let Some(auth_token) = auth_token {
+        config.server.auth_token = Some(auth_token.to_owned());
+    }
+    let engine =
+        crate::ke_engine_test_host::policy_engine(&config).expect("construct policy engine");
+    let broadcast_tx = crate::eventbus::new_broadcast();
+    let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
+    AppState {
+        pg_pool: Some(pool),
+        engine,
+        config: Arc::new(config),
+        broadcast_tx,
+        batch_buffer,
+        health_registry: None,
+        cluster_instance_id: None,
+    }
+}
+
+pub(super) fn pg_policy_engine(pool: sqlx::PgPool) -> PolicyEngine {
+    let mut config = crate::config::Config::default();
+    config.policies.dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("policies");
+    config.policies.hot_reload = false;
+    PolicyEngine::new_with_pg(
+        &config,
+        Some(pool),
+        crate::services::discord::health::slot_row_host_refusal,
+    )
+    .unwrap()
+}
+
 fn app(root: &std::path::Path, pool: sqlx::PgPool, token: Option<&str>, host: &str) -> Router {
     let mut config = crate::config::Config::default();
     config.server.host = host.into();

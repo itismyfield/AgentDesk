@@ -338,29 +338,16 @@ mod tests {
             option.label.chars().count() <= DISCORD_SELECT_MENU_TEXT_LIMIT
                 && option.description.chars().count() <= DISCORD_SELECT_MENU_TEXT_LIMIT
         }));
+
+        let raw = "가".repeat(DISCORD_SELECT_MENU_TEXT_LIMIT + 5);
+        let truncated = truncate_picker_text(&raw);
+
+        assert_eq!(truncated.chars().count(), DISCORD_SELECT_MENU_TEXT_LIMIT);
+        assert!(truncated.is_char_boundary(truncated.len()));
     }
 
     #[test]
     fn invariant_model_picker_empty_catalog_keeps_default_before_valid_unavailable_override() {
-        let selected = "custom-provider/custom-model";
-        let options = build_model_picker_option_specs(
-            &ProviderKind::OpenCode,
-            None,
-            Some(selected),
-            "default",
-            SOURCE_PROVIDER_DEFAULT,
-            None,
-        );
-
-        assert_eq!(options.len(), 2);
-        assert_eq!(options[0].value, DEFAULT_PICKER_VALUE);
-        assert!(!options[0].selected);
-        assert_eq!(options[1].value, selected);
-        assert!(options[1].selected);
-    }
-
-    #[test]
-    fn invariant_model_picker_skips_oversize_catalog_and_persisted_values_without_truncating() {
         let invalid = "x".repeat(DISCORD_SELECT_MENU_TEXT_LIMIT + 1);
         let entries = vec![ModelCatalogEntry::owned(
             invalid.clone(),
@@ -369,27 +356,28 @@ mod tests {
             "Model picker invariant".to_string(),
         )];
         assert!(capped_model_picker_explicit_entries(&entries, Some(&invalid)).is_empty());
+        for (selected, valid) in [
+            ("custom-provider/custom-model", true),
+            (invalid.as_str(), false),
+        ] {
+            let options = build_model_picker_option_specs(
+                &ProviderKind::OpenCode,
+                None,
+                Some(selected),
+                "default",
+                SOURCE_PROVIDER_DEFAULT,
+                None,
+            );
 
-        let options = build_model_picker_option_specs(
-            &ProviderKind::OpenCode,
-            None,
-            Some(&invalid),
-            "default",
-            SOURCE_PROVIDER_DEFAULT,
-            None,
-        );
-
-        assert_eq!(options.len(), 1);
-        assert_eq!(options[0].value, DEFAULT_PICKER_VALUE);
-        assert!(options.iter().all(|option| option.value != invalid));
-    }
-
-    #[test]
-    fn invariant_model_picker_truncation_is_unicode_character_safe() {
-        let raw = "가".repeat(DISCORD_SELECT_MENU_TEXT_LIMIT + 5);
-        let truncated = truncate_picker_text(&raw);
-
-        assert_eq!(truncated.chars().count(), DISCORD_SELECT_MENU_TEXT_LIMIT);
-        assert!(truncated.is_char_boundary(truncated.len()));
+            assert_eq!(options.len(), if valid { 2 } else { 1 }, "{selected}");
+            assert_eq!(options[0].value, DEFAULT_PICKER_VALUE);
+            if valid {
+                assert!(!options[0].selected);
+                assert_eq!(options[1].value, selected);
+                assert!(options[1].selected);
+            } else {
+                assert!(options.iter().all(|option| option.value != invalid));
+            }
+        }
     }
 }

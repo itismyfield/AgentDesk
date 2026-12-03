@@ -30,11 +30,26 @@ export const TRANSCRIPT_TONES: TranscriptTone[] = ["assistant", "thinking", "too
 export function toneLabel(tone: TranscriptTone, tr: TranscriptTranslator): string {
   switch (tone) {
     case "assistant": return tr("에이전트", "Agent");
-    case "thinking": return "Thinking";
+    case "thinking": return tr("생각", "Thinking");
     case "tool": return tr("도구", "Tool");
     case "result": return tr("결과", "Result");
     case "error": return tr("오류", "Error");
   }
+}
+
+export function formatTranscriptEventStatus(
+  status: string | null | undefined,
+  tr: TranscriptTranslator,
+): string | null {
+  const trimmed = status?.trim();
+  if (!trimmed) return null;
+  const key = trimmed.toLowerCase();
+  if (key === "success" || key === "ok") return tr("성공", "Success");
+  if (key === "done" || key === "completed" || key === "complete") return tr("완료", "Completed");
+  if (key === "running" || key === "in_progress" || key === "active") return tr("실행 중", "Running");
+  if (key === "pending" || key === "waiting" || key === "queued") return tr("대기", "Waiting");
+  if (key === "error" || key === "failed" || key === "fail") return tr("실패", "Failed");
+  return trimmed;
 }
 
 export function eventTone(event: api.SessionTranscriptEvent): TranscriptTone {
@@ -60,7 +75,7 @@ export function eventTitle(
     case "assistant":
       return tr("에이전트", "Agent");
     case "thinking":
-      return tr("Thinking", "Thinking");
+      return tr("생각", "Thinking");
     case "tool_use":
       return event.tool_name || tr("도구", "Tool");
     case "tool_result":

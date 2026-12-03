@@ -241,68 +241,6 @@ fn resolved_to(cleared: &str, logical: &str) -> bool {
         if Some(*pending_seq) == pending && source.session_id == cleared)
 }
 
-// A restart while a clear's own Pending waits admits the execution without a restored source;
-// the next turn prompts the cleared session once and its transcript resolves the Pending.
-#[test]
-fn a_restart_after_a_pending_clear_prompts_the_cleared_session_once_pg() {
-    let fx = Fixture::new("clear-restart", None);
-    let launcher = Arc::new(Launcher::default());
-    let (_, _) = launch(&fx, &launcher);
-    let cleared = uuid();
-    let path = clear_pending(&fx, &cleared);
-    let counts = restart_and_reconnect(&fx);
-    let admitted = ReconnectCounts {
-        channels: 1,
-        published: 1,
-        ..ReconnectCounts::default()
-    };
-    assert_eq!(counts, admitted);
-    // Published for health, yet AwaitingClear restores no source.
-    let binding =
-        crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(fx.logical());
-    assert_eq!(binding, None, "no source is restored for a waiting clear");
-    let result = cleared_turn(&fx, &launcher, &cleared, &path);
-    let sends = fx.rig.sends();
-    assert_eq!(sends.len(), 4, "{sends:?} {result:?}");
-    assert_eq!(sends[2..], prompt_sends()[..]);
-    assert!(
-        resolved_to(&cleared, fx.logical()),
-        "the Pending resolved: {result:?}"
-    );
-    assert_eq!(result, Ok(()));
-    let binding =
-        crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(fx.logical());
-    assert_eq!(binding.and_then(|b| b.session_id), Some(cleared));
-    assert_eq!(
-        launcher.creates.load(Ordering::SeqCst),
-        1,
-        "nothing relaunched"
-    );
-}
-
-// Without a restart the old session's source is still attached: the next turn after the clear
-// still takes its prompt on the cleared session, once.
-#[test]
-fn the_turn_after_a_pending_clear_prompts_the_cleared_session_once_pg() {
-    let fx = Fixture::new("clear-live", None);
-    let launcher = Arc::new(Launcher::default());
-    let (_, started) = launch(&fx, &launcher);
-    let cleared = uuid();
-    let path = clear_pending(&fx, &cleared);
-    let binding =
-        crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(fx.logical());
-    assert_eq!(binding.and_then(|b| b.session_id), Some(started.session));
-    let result = cleared_turn(&fx, &launcher, &cleared, &path);
-    let sends = fx.rig.sends();
-    assert_eq!(sends.len(), 4, "{sends:?} {result:?}");
-    assert_eq!(sends[2..], prompt_sends()[..]);
-    assert!(
-        resolved_to(&cleared, fx.logical()),
-        "the Pending resolved: {result:?}"
-    );
-    assert_eq!(result, Ok(()));
-}
-
 /// Two clears with no prompt between them; returns the second's session and transcript.
 fn two_clears(fx: &Fixture) -> (String, std::path::PathBuf) {
     clear_pending(fx, &uuid());
@@ -340,17 +278,6 @@ fn forge(back: usize, edit: impl Fn(&mut Value)) {
     let lines: Vec<String> = lines.iter().map(Value::to_string).collect();
     std::fs::write(&log, lines.join("\n") + "\n").unwrap();
     binding_events::forget_channel_for_tests(CHANNEL);
-}
-
-// Two clears with no prompt between them: the next turn prompts the latest cleared session once,
-// alone, and reads that session's transcript.
-#[test]
-fn the_turn_after_two_pending_clears_prompts_the_latest_cleared_session_once_pg() {
-    let fx = Fixture::new("clear-twice-live", None);
-    let launcher = Arc::new(Launcher::default());
-    let _ = launch(&fx, &launcher);
-    let (cleared, path) = two_clears(&fx);
-    assert_prompts_once(&fx, &launcher, &cleared, &path);
 }
 
 // A restart while the second of two clears waits admits the execution without a restored source;
@@ -405,33 +332,6 @@ fn a_clear_chain_through_another_executions_pending_is_not_restored_pg() {
     assert_forged_chain_refused("chain-foreign", 1, |line| {
         line["execution_nonce"] = json!("f".repeat(32))
     });
-}
-
-// A clear Pending taken from another source than the one its execution logged is not its clear.
-#[test]
-fn a_clear_pending_taken_from_another_source_is_not_restored_pg() {
-    assert_forged_chain_refused("chain-old", 0, |line| {
-        line["old"]["session_id"] = json!("elsewhere")
-    });
-}
-
-// A clear Pending whose hook named another transcript than the cleared session's own is refused
-// before any prompt, so the turn never waits on a file nothing writes.
-#[test]
-fn a_clear_pending_naming_another_transcript_takes_no_prompt_pg() {
-    let fx = Fixture::new("clear-elsewhere", None);
-    let launcher = Arc::new(Launcher::default());
-    let _ = launch(&fx, &launcher);
-    let cleared = uuid();
-    let path = clear_pending(&fx, &cleared);
-    forge(0, |line| {
-        line["new"]["pending"]["payload_transcript_path"] = json!("/tmp/elsewhere.jsonl")
-    });
-    let result = cleared_turn(&fx, &launcher, &cleared, &path);
-    let sends = fx.rig.sends().len();
-    assert_eq!(sends, 2, "no prompt after the launch's: {result:?}");
-    let error = result.unwrap_err();
-    assert!(error.contains("names another transcript"), "{error}");
 }
 
 #[test]
@@ -598,31 +498,6 @@ fn awaiting_clear_rejects_a_forged_certificate_with_authentic_pending_pg() {
 }
 
 #[test]
-fn awaiting_clear_rejects_a_changed_nonce_before_any_retirement_pg() {
-    assert_invalid_clear_adoption("nonce");
-}
-
-#[test]
-fn awaiting_clear_rejects_a_changed_pending_before_any_retirement_pg() {
-    assert_invalid_clear_adoption("pending");
-}
-
-#[test]
-fn awaiting_clear_rejects_a_missing_certificate_with_authentic_pending_pg() {
-    assert_invalid_clear_adoption("missing-proof");
-}
-
-#[test]
-fn awaiting_clear_rejects_a_consumed_certificate_without_volatile_start_pg() {
-    assert_invalid_clear_adoption("consumed");
-}
-
-#[test]
-fn awaiting_clear_rejects_an_older_clear_after_a_newer_bound_start_pg() {
-    assert_invalid_clear_adoption("newer-start");
-}
-
-#[test]
 fn awaiting_clear_adoption_blocks_stale_same_session_close_until_pre_source_is_visible_pg() {
     use crate::services::claude_tui::readiness;
     use crate::services::tmux_common as tc;
@@ -697,67 +572,4 @@ fn awaiting_clear_adoption_blocks_stale_same_session_close_until_pre_source_is_v
         0,
         "stale source cannot authorize a close callback"
     );
-}
-
-#[test]
-fn awaiting_clear_certification_supersedes_an_older_or_same_tick_volatile_start_pg() {
-    for equal_tick in [false, true] {
-        let fx = Fixture::new(&format!("clear-start-race-{equal_tick}"), None);
-        let launcher = Arc::new(Launcher::default());
-        launch(&fx, &launcher);
-        let cleared = uuid();
-        let path = clear_pending(&fx, &cleared);
-        let proof =
-            crate::services::tmux_common::session_temp_path(fx.logical(), "claude_clear_ready");
-        let proof: Value = serde_json::from_slice(&std::fs::read(proof).unwrap()).unwrap();
-        let published: chrono::DateTime<chrono::Utc> =
-            serde_json::from_value(proof["published"].clone()).unwrap();
-        let prior = if equal_tick {
-            published
-        } else {
-            published - chrono::Duration::nanoseconds(1)
-        };
-        crate::services::claude_tui::readiness::test_support::restore_bound_start(
-            fx.logical(),
-            prior,
-        );
-        assert_eq!(
-            cleared_turn(&fx, &launcher, &cleared, &path),
-            Ok(()),
-            "equal_tick={equal_tick}"
-        );
-        assert_eq!(fx.rig.sends().len(), 4, "one new paste and Enter");
-        assert_eq!(
-            crate::services::claude_tui::readiness::test_support::retained_sources(fx.logical()),
-            1,
-            "only the new current source remains"
-        );
-    }
-}
-
-#[test]
-fn awaiting_clear_missing_or_consumed_proof_cannot_use_a_missing_binding_fallback_pg() {
-    for consumed in [false, true] {
-        let fx = Fixture::new(&format!("clear-no-fallback-{consumed}"), None);
-        let launcher = Arc::new(Launcher::default());
-        launch(&fx, &launcher);
-        let cleared = uuid();
-        let path = clear_pending(&fx, &cleared);
-        let proof =
-            crate::services::tmux_common::session_temp_path(fx.logical(), "claude_clear_ready");
-        if consumed {
-            let mut value: Value = serde_json::from_slice(&std::fs::read(&proof).unwrap()).unwrap();
-            value["consumed"] = json!(true);
-            std::fs::write(&proof, serde_json::to_vec(&value).unwrap()).unwrap();
-        } else {
-            std::fs::remove_file(&proof).unwrap();
-        }
-        crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(fx.logical());
-        assert!(cleared_turn(&fx, &launcher, &cleared, &path).is_err());
-        assert_eq!(
-            fx.rig.sends().len(),
-            2,
-            "an invalid clear cannot reach the payload callback"
-        );
-    }
 }

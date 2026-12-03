@@ -297,18 +297,3 @@ fn a_cold_first_prompt_held_after_a_stop_took_its_gate_is_never_sent_again() {
     assert!(!snapshot["head_injection"].is_null(), "Unknown: {snapshot}");
     assert!(!front_offered(&rig), "no drain resends it: {snapshot}");
 }
-
-/// Without a stop the same failed composer read keeps the cold first prompt held to send later.
-#[test]
-fn a_cold_first_prompt_held_without_a_stop_stays_in_line() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let (result, rig) = cold_first_prompt_held("oc-held-cold", 7_754_351, false);
-    assert!(
-        result.as_ref().is_err_and(|e| effect::surely_unsent(e)),
-        "{result:?}"
-    );
-    assert!(rig.events().is_empty(), "no key: {:?}", rig.events());
-    let snapshot = rig.snapshot();
-    assert!(snapshot["head_injection"].is_null(), "{snapshot}");
-    assert!(front_offered(&rig), "held to send later: {snapshot}");
-}

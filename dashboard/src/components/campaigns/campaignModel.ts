@@ -4,27 +4,32 @@ import type { RawEdgeKey } from "./campaignGraphRouting";
 export const NODE_STATUSES: CampaignNodeStatus[] = ["pending", "running", "blocked", "completed", "failed", "skipped"];
 
 export function campaignGroup(node: CampaignNode): string { return node.group || ""; }
-export function campaignIssueNumber(node: CampaignNode): string | null {
+export interface CampaignNodeIdent {
+  id?: string | null;
+  title?: string | null;
+  issue_url?: string | null;
+}
+export function campaignIssueNumber(node: CampaignNodeIdent): string | null {
   const safe = safeCampaignLink(node.issue_url);
   const issue = safe ? new URL(safe).pathname.match(/\/issues\/(\d+)\/?$/)?.[1] : null;
   return issue ? `#${issue}` : null;
 }
 const TITLE_NUMBER = /^#(\d+)\b[\s:·-]*/;
 /** The issue number shown once per task: the linked issue, else a leading "#123" in the title, else an "i123" node id. */
-export function campaignTaskNumber(node: CampaignNode): string | null {
+export function campaignTaskNumber(node: CampaignNodeIdent): string | null {
   const title = node.title ?? "";
   const id = node.id ?? "";
   const number = campaignIssueNumber(node)?.slice(1) ?? title.match(TITLE_NUMBER)?.[1] ?? id.match(/^i(\d+)(?:_|$)/)?.[1];
   return number ? `#${number}` : null;
 }
 /** The title without a leading copy of the task number. */
-export function campaignTaskTitle(node: CampaignNode): string {
+export function campaignTaskTitle(node: CampaignNodeIdent): string {
   const title = node.title ?? "";
   const match = title.match(TITLE_NUMBER);
   const stripped = match && `#${match[1]}` === campaignTaskNumber(node) ? title.slice(match[0].length).trim() : "";
   return stripped || title;
 }
-export function campaignIssueLabel(node: CampaignNode): string { return campaignTaskNumber(node) ?? (node.id ?? ""); }
+export function campaignIssueLabel(node: CampaignNodeIdent): string { return campaignTaskNumber(node) ?? (node.id ?? ""); }
 export function groupCampaignNodes(nodes: CampaignNode[]) {
   const groups = new Map<string, CampaignNode[]>();
   for (const node of nodes) {

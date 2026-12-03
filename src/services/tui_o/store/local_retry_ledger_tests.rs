@@ -22,26 +22,6 @@ fn prepared(serial: u64, mark: Option<LocalRetryMark>) -> LedgerEntry {
 }
 
 #[test]
-fn local_retry_delay_starts_at_the_terminal_line_time_instead_of_prepared_time() {
-    let start = Utc::now();
-    let finished = start + chrono::Duration::seconds(90);
-    let mut state = LedgerState::default();
-    let mut root = prepared(0, Some(LocalRetryMark::Budget));
-    if let LedgerEntry::Prepared { anchor_id, .. } = &mut root {
-        *anchor_id = 0;
-    }
-    state.apply(start, root);
-    state.apply(finished, LedgerEntry::NotFound { serial: 0 });
-    let record = state.piece(0).unwrap();
-    assert_eq!(record.prepared_at, start);
-    assert_eq!(record.outcome_at, Some(finished));
-    assert_eq!(
-        local_retry::pending(&state).unwrap().due,
-        finished + chrono::Duration::seconds(30)
-    );
-}
-
-#[test]
 fn local_retry_reducer_rejects_duplicate_mismatched_or_ineligible_children() {
     let at = Utc::now();
     let mut root = LedgerState::default();

@@ -1,8 +1,6 @@
 #[cfg(test)]
 mod tests {
     use crate::test_support::wait::poll_within;
-    use std::sync::Arc;
-
     use axum::{
         Router,
         body::{Body, to_bytes},
@@ -11,31 +9,14 @@ mod tests {
     use serde_json::{Value, json};
     use tower::ServiceExt;
 
-    use super::super::{AppState, domains};
+    use super::super::domains;
     use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::server::routes::api_transport_tests::pg_route_state;
 
     const AUTH_TOKEN: &str = "auto-queue-lifecycle-test-token";
 
-    fn test_state(pool: sqlx::PgPool) -> AppState {
-        let mut config = crate::config::Config::default();
-        config.server.auth_token = Some(AUTH_TOKEN.to_string());
-        let engine =
-            crate::ke_engine_test_host::policy_engine(&config).expect("construct policy engine");
-        let broadcast_tx = crate::eventbus::new_broadcast();
-        let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
-        AppState {
-            pg_pool: Some(pool),
-            engine,
-            config: Arc::new(config),
-            broadcast_tx,
-            batch_buffer,
-            health_registry: None,
-            cluster_instance_id: None,
-        }
-    }
-
     fn test_router(pool: sqlx::PgPool) -> Router {
-        let state = test_state(pool);
+        let state = pg_route_state(pool, Some(AUTH_TOKEN));
         domains::ops::router(state.clone()).with_state(state)
     }
 

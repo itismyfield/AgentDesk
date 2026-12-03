@@ -58,7 +58,9 @@ async fn enqueue_completion_notices(
         .unwrap_or("(global)");
     let short_run_id = &run_id[..8.min(run_id.len())];
     let entry_count = facts.entry_count;
-    let content = format!("자동큐 완료: {repo_label} / run {short_run_id} / {entry_count}개");
+    let content = format!(
+        "ℹ️ 자동큐 실행이 종료됐습니다. 저장소 {repo_label}, 실행 {short_run_id}, 총 {entry_count}개 항목입니다. 작업 성공 여부를 보려면 해당 실행의 항목별 결과를 확인해 주세요."
+    );
 
     for channel_id in facts.targets {
         let target = format!("channel:{channel_id}");

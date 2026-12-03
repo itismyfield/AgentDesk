@@ -483,6 +483,31 @@ mod tests {
         post(app, &format!("/agents/{agent}/turn/deliver"), body).await
     }
 
+    #[cfg(unix)]
+    pub(super) async fn deliver_with_probe(
+        app: &Router,
+        agent: &str,
+        enabled: bool,
+        probe: super::DeliveryProbe,
+        body: &Value,
+    ) -> (StatusCode, Value) {
+        let body = body.to_string();
+        super::ADMISSION_ENABLED_FOR_TEST
+            .scope(
+                enabled,
+                super::DELIVERY_PROBE_FOR_TEST.scope(probe, deliver(app, agent, &body)),
+            )
+            .await
+    }
+
+    #[cfg(unix)]
+    pub(super) async fn imsg_reply_obligation_count(pool: &sqlx::PgPool) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM imsg_reply_obligations")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
     pub(super) async fn get(app: &Router, uri: &str) -> (StatusCode, Value) {
         let request = Request::builder()
             .uri(uri)

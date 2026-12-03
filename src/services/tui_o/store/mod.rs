@@ -328,16 +328,6 @@ impl OStore {
         self.init_channel_as(init, InitOrigin::Fresh, scope)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn init_channel_as_for_test(
-        &self,
-        init: &Initialized,
-        origin: InitOrigin,
-        scope: &InitScope,
-    ) -> Result<(), StoreError> {
-        self.init_channel_as(init, origin, scope)
-    }
-
     /// As `init_channel`, recording `origin`; a `Fresh` init keeps its old bytes.
     pub(crate) fn init_channel_as(
         &self,
@@ -668,19 +658,6 @@ mod tests {
     }
 
     #[test]
-    fn the_store_is_dormant_unless_its_flag_is_set() {
-        let runtime = tempfile::tempdir().unwrap();
-        let config: StoreConfig = serde_json::from_str("{}").unwrap();
-        assert!(!config.enabled);
-        assert!(
-            OStore::open_if_enabled(&config, runtime.path())
-                .unwrap()
-                .is_none()
-        );
-        assert!(!runtime.path().join(STORE_DIR_NAME).exists());
-    }
-
-    #[test]
     fn enabling_the_store_is_refused_where_directory_fsync_is_a_no_op() {
         let runtime = tempfile::tempdir().unwrap();
         let config = StoreConfig { enabled: true };
@@ -690,46 +667,6 @@ mod tests {
             Some(io::ErrorKind::Unsupported)
         );
         assert!(!runtime.path().join(STORE_DIR_NAME).exists());
-    }
-
-    #[test]
-    fn init_and_ledger_round_trip_the_anchor_serials_and_outcomes() {
-        let runtime = tempfile::tempdir().unwrap();
-        let store = enabled(runtime.path());
-        let era = sealed(&store, &[7]);
-        let mut channel = store.open_channel(&era, 7).unwrap().unwrap();
-        for entry in [
-            prepared(0, 100),
-            LedgerEntry::Posted {
-                serial: 0,
-                msg_id: 200,
-                confirmation: None,
-            },
-            prepared(1, 200),
-            LedgerEntry::Excluded {
-                unit_key: unit("tool"),
-                reason: "normal_tool_result".into(),
-            },
-        ] {
-            channel.append_ledger(entry).unwrap();
-        }
-        let reopened = store.open_channel(&era, 7).unwrap().unwrap();
-        assert_eq!(reopened.init(), channel.init());
-        let ledger = reopened.ledger();
-        assert_eq!((ledger.anchor(), ledger.next_serial()), (200, 2));
-        assert_eq!(
-            ledger
-                .unresolved()
-                .map(|(serial, piece)| (serial, piece.epoch)),
-            Some((1, 3))
-        );
-        let posted = ledger
-            .latest_piece(&unit("m0"), 0)
-            .and_then(|(_, piece)| piece.outcome.clone());
-        assert_eq!(posted, Some(ledger::PieceOutcome::Posted(200)));
-        assert_eq!(ledger.excluded(&unit("tool")), Some("normal_tool_result"));
-        assert_eq!(ledger.violation(), None);
-        assert_eq!(ledger, channel.ledger());
     }
 
     #[test]

@@ -235,7 +235,6 @@ src/
 │   │   ├── hosted_execution/
 │   │   │   ├── http_force.rs
 │   │   │   ├── legacy_return.rs
-│   │   │   ├── legacy_return_tests.rs
 │   │   │   └── test_support.rs
 │   │   ├── provider_resume_fence/
 │   │   │   └── tests.rs
@@ -243,7 +242,6 @@ src/
 │   │   ├── canonical_identity_pg_tests.rs
 │   │   ├── force_kill.rs
 │   │   ├── hosted_execution.rs
-│   │   ├── hosted_execution_tests.rs
 │   │   ├── key_promotion.rs
 │   │   ├── key_promotion_pg_tests.rs
 │   │   ├── listing.rs
@@ -642,6 +640,7 @@ src/
 │   ├── intake_stage.rs
 │   ├── intake_timing.rs
 │   ├── intake_timing_tests.rs
+│   ├── observation.rs
 │   └── pg_census.rs
 ├── reconcile/
 │   └── boot_lease_tests.rs
@@ -729,14 +728,10 @@ src/
 │   │   │   └── issue_duplicate_tests.rs
 │   │   ├── health_api/
 │   │   │   ├── db_deadline_tests/
-│   │   │   │   ├── amplification_records_tests/
-│   │   │   │   │   └── raw_cases_tests.rs
 │   │   │   │   ├── amplification_verdict_tests/
 │   │   │   │   │   ├── cases_tests.rs
 │   │   │   │   │   ├── claim_verdict_tests.rs
-│   │   │   │   │   ├── policy_verdict_tests.rs
-│   │   │   │   │   ├── s2_cases_tests.rs
-│   │   │   │   │   └── s3_cases_tests.rs
+│   │   │   │   │   └── policy_verdict_tests.rs
 │   │   │   │   ├── amplification_claim_tests.rs
 │   │   │   │   ├── amplification_policy_tests.rs
 │   │   │   │   ├── amplification_profile_tests.rs
@@ -876,6 +871,7 @@ src/
 │   │   ├── provider_cli_api.rs
 │   │   ├── queue_api.rs
 │   │   ├── queue_api_forwarding_tests.rs
+│   │   ├── queued_inputs_api.rs
 │   │   ├── receipt.rs
 │   │   ├── resume.rs
 │   │   ├── reviews.rs
@@ -961,7 +957,8 @@ src/
 │   │   ├── mod.rs
 │   │   ├── query.rs
 │   │   ├── serialization.rs
-│   │   └── turn.rs
+│   │   ├── turn.rs
+│   │   └── turn_active_sessions.rs
 │   ├── agy_acp/
 │   │   ├── relay/
 │   │   │   ├── journal.rs
@@ -1243,6 +1240,7 @@ src/
 │   │   │   │       ├── session_start_retry_tests.rs
 │   │   │   │       ├── too_early_tests.rs
 │   │   │   │       └── tq_tests.rs
+│   │   │   ├── failure_sweep.rs
 │   │   │   ├── ordered_queue.rs
 │   │   │   ├── queue_retention.rs
 │   │   │   ├── reaping_tests.rs
@@ -1892,8 +1890,6 @@ src/
 │   │   │   ├── recovery/
 │   │   │   │   ├── cases/
 │   │   │   │   │   └── carried_ledger_tests.rs
-│   │   │   │   ├── live_agent_recovery/
-│   │   │   │   │   └── judged_finish_fence_tests.rs
 │   │   │   │   ├── runtime_stop/
 │   │   │   │   │   ├── agy_acp_stop_tests.rs
 │   │   │   │   │   └── wake_tests.rs
@@ -1921,7 +1917,6 @@ src/
 │   │   │   │   ├── leak_recovery_ledger.rs
 │   │   │   │   ├── legacy_send_tests.rs
 │   │   │   │   ├── live_agent_recovery.rs
-│   │   │   │   ├── retirement_await_tests.rs
 │   │   │   │   ├── runtime_lookup.rs
 │   │   │   │   ├── runtime_lookup_tests.rs
 │   │   │   │   ├── runtime_stop.rs
@@ -1937,8 +1932,7 @@ src/
 │   │   │   ├── relay_auto_heal/
 │   │   │   │   ├── orphan_token_tests.rs
 │   │   │   │   ├── producer_resume_pass.rs
-│   │   │   │   ├── refusal_dispatch_tests.rs
-│   │   │   │   └── retired_redrive_tests.rs
+│   │   │   │   └── refusal_dispatch_tests.rs
 │   │   │   ├── snapshot/
 │   │   │   │   ├── health_observation.rs
 │   │   │   │   ├── health_observation_pg_tests.rs
@@ -1985,8 +1979,7 @@ src/
 │   │   │   │   ├── absence_state.rs
 │   │   │   │   ├── claude_original_tests.rs
 │   │   │   │   ├── idle_relay_absence.rs
-│   │   │   │   ├── live_bridge_guard.rs
-│   │   │   │   └── live_bridge_guard_tests.rs
+│   │   │   │   └── live_bridge_guard.rs
 │   │   │   ├── boot_hold.rs
 │   │   │   ├── channel_home_seed.rs
 │   │   │   ├── consumer_ports.rs
@@ -2025,6 +2018,7 @@ src/
 │   │   │   ├── turn_deliver.rs
 │   │   │   ├── unbound_owners.rs
 │   │   │   ├── unpaired_active_token.rs
+│   │   │   ├── waiting_inputs.rs
 │   │   │   └── watcher_respawn.rs
 │   │   ├── herdr_terminate/
 │   │   │   ├── http_force_tests/
@@ -2059,7 +2053,8 @@ src/
 │   │   │   └── ke_tests.rs
 │   │   ├── host_liveness/
 │   │   │   ├── krx_discord_dl_tests.rs
-│   │   │   └── krx_discord_dl_unix_tests.rs
+│   │   │   ├── krx_discord_dl_unix_tests.rs
+│   │   │   └── probe_log.rs
 │   │   ├── host_teardown_gate/
 │   │   │   └── test_support.rs
 │   │   ├── inflight/
@@ -2097,6 +2092,7 @@ src/
 │   │   │   ├── removal/
 │   │   │   │   ├── custody_notice/
 │   │   │   │   │   ├── delivery.rs
+│   │   │   │   │   ├── input_evidence.rs
 │   │   │   │   │   └── retention.rs
 │   │   │   │   ├── boot_custody.rs
 │   │   │   │   ├── boot_custody_tests.rs
@@ -2394,8 +2390,6 @@ src/
 │   │   │   │   │       ├── actual_close_tests.rs
 │   │   │   │   │       ├── custody_tests.rs
 │   │   │   │   │       └── left_herdr_tests.rs
-│   │   │   │   ├── drive/
-│   │   │   │   │   └── hold_episode_tests.rs
 │   │   │   │   ├── drive_tests/
 │   │   │   │   │   ├── claimed_followers_tests.rs
 │   │   │   │   │   └── retry_wait_tests.rs
@@ -2472,7 +2466,8 @@ src/
 │   │   │   ├── transport.rs
 │   │   │   ├── turn_admission.rs
 │   │   │   ├── turn_admission_tests.rs
-│   │   │   └── v2_cold_fixture_test_support.rs
+│   │   │   ├── v2_cold_fixture_test_support.rs
+│   │   │   └── waiting_inputs.rs
 │   │   ├── queue_reactions/
 │   │   │   └── queue_status_presentation.rs
 │   │   ├── recovery_engine/
@@ -2643,7 +2638,6 @@ src/
 │   │   │   │   ├── admission_notice_tests.rs
 │   │   │   │   ├── admission_refusal.rs
 │   │   │   │   ├── admission_tests.rs
-│   │   │   │   ├── admission_thread_tests.rs
 │   │   │   │   ├── custody.rs
 │   │   │   │   ├── custody_tests.rs
 │   │   │   │   ├── return_input.rs
@@ -2652,7 +2646,6 @@ src/
 │   │   │   │   ├── startup.rs
 │   │   │   │   ├── startup_tests.rs
 │   │   │   │   ├── transport.rs
-│   │   │   │   ├── transport_tests.rs
 │   │   │   │   └── worker_handoff.rs
 │   │   │   ├── intake_dispatch/
 │   │   │   │   ├── queued/
@@ -2685,8 +2678,7 @@ src/
 │   │   │   │   └── tests.rs
 │   │   │   ├── intake_gate/
 │   │   │   │   ├── busy_inject/
-│   │   │   │   │   ├── payload_tests.rs
-│   │   │   │   │   └── thread_host_tests.rs
+│   │   │   │   │   └── payload_tests.rs
 │   │   │   │   ├── busy_duplicate_notice.rs
 │   │   │   │   ├── busy_inject.rs
 │   │   │   │   ├── busy_inject_test_support.rs
@@ -2699,7 +2691,6 @@ src/
 │   │   │   │   ├── reply_context.rs
 │   │   │   │   ├── stale_turn.rs
 │   │   │   │   ├── stale_turn_host_tests.rs
-│   │   │   │   ├── stale_turn_witness_tests.rs
 │   │   │   │   └── thread_guard_release.rs
 │   │   │   ├── intake_queue_transaction/
 │   │   │   │   └── queue_payload.rs
@@ -2726,6 +2717,7 @@ src/
 │   │   │   │   │   ├── replay_start_origin_tests.rs
 │   │   │   │   │   ├── replay_start_tests.rs
 │   │   │   │   │   ├── routine_metadata.rs
+│   │   │   │   │   ├── routine_result_process.rs
 │   │   │   │   │   └── unverified_thread_tests.rs
 │   │   │   │   ├── input_payload/
 │   │   │   │   │   ├── tests/
@@ -2776,7 +2768,6 @@ src/
 │   │   │   │   │   ├── stale_dispatch_guard.rs
 │   │   │   │   │   ├── start_placeholder.rs
 │   │   │   │   │   ├── start_placeholder_tests.rs
-│   │   │   │   │   ├── system_prompt_tests.rs
 │   │   │   │   │   └── worker_entry.rs
 │   │   │   │   ├── provider_dispatch/
 │   │   │   │   │   ├── owner_input/
@@ -2792,8 +2783,7 @@ src/
 │   │   │   │   │   ├── owner_input_idle_tests/
 │   │   │   │   │   │   ├── metadata_hold/
 │   │   │   │   │   │   │   └── review_tests.rs
-│   │   │   │   │   │   ├── metadata_hold.rs
-│   │   │   │   │   │   └── restart_gate_tests.rs
+│   │   │   │   │   │   └── metadata_hold.rs
 │   │   │   │   │   ├── start_failure/
 │   │   │   │   │   │   └── herdr_unsent_unwind.rs
 │   │   │   │   │   ├── stream_json_turn/
@@ -2806,7 +2796,6 @@ src/
 │   │   │   │   │   ├── owner_input_carried_restart_tests.rs
 │   │   │   │   │   ├── owner_input_codex_native_tests.rs
 │   │   │   │   │   ├── owner_input_codex_tests.rs
-│   │   │   │   │   ├── owner_input_common_operation_tests.rs
 │   │   │   │   │   ├── owner_input_effort_refused_tests.rs
 │   │   │   │   │   ├── owner_input_herdr_attached_tests.rs
 │   │   │   │   │   ├── owner_input_herdr_busy_operation_tests.rs
@@ -2830,7 +2819,6 @@ src/
 │   │   │   │   │   ├── owner_input_stop_gate_tests.rs
 │   │   │   │   │   ├── owner_input_tests.rs
 │   │   │   │   │   ├── owner_input_turn_mode_tests.rs
-│   │   │   │   │   ├── owner_provenance_tests.rs
 │   │   │   │   │   ├── owner_start_failure_tests.rs
 │   │   │   │   │   ├── producer_error_test_support.rs
 │   │   │   │   │   ├── replay_scope.rs
@@ -2846,7 +2834,6 @@ src/
 │   │   │   │   ├── provider_dispatch_herdr_http_start_tests/
 │   │   │   │   │   └── thread_ingress_tests.rs
 │   │   │   │   ├── provider_dispatch_herdr_tests/
-│   │   │   │   │   ├── clear_execute_tests.rs
 │   │   │   │   │   ├── closing_tests.rs
 │   │   │   │   │   ├── retry_wait_tests.rs
 │   │   │   │   │   └── seed_successor_tests.rs
@@ -2855,11 +2842,9 @@ src/
 │   │   │   │   ├── root_replaced_recovery_tests/
 │   │   │   │   │   ├── clear_tests.rs
 │   │   │   │   │   ├── handoff_launch_tests.rs
-│   │   │   │   │   ├── legacy_clear_tests.rs
 │   │   │   │   │   ├── policy_tests.rs
 │   │   │   │   │   ├── preclaim_retry_wait_tests.rs
 │   │   │   │   │   ├── preclaim_tests.rs
-│   │   │   │   │   ├── recheck_tests.rs
 │   │   │   │   │   └── wake_tests.rs
 │   │   │   │   ├── tui_followup/
 │   │   │   │   │   ├── busy_notice.rs
@@ -2886,7 +2871,6 @@ src/
 │   │   │   │   ├── provider_dispatch_codex_herdr_pending_tests.rs
 │   │   │   │   ├── provider_dispatch_codex_herdr_retired_tests.rs
 │   │   │   │   ├── provider_dispatch_codex_herdr_tests.rs
-│   │   │   │   ├── provider_dispatch_codex_live_end_tests.rs
 │   │   │   │   ├── provider_dispatch_codex_t14_actual_tests.rs
 │   │   │   │   ├── provider_dispatch_codex_t14_composed_tests.rs
 │   │   │   │   ├── provider_dispatch_herdr_busy_entry_tests.rs
@@ -3135,7 +3119,6 @@ src/
 │   │   │   │   ├── card_claim.rs
 │   │   │   │   ├── inline_claim.rs
 │   │   │   │   ├── memory_claim.rs
-│   │   │   │   ├── metadata_retirement_authority_tests.rs
 │   │   │   │   ├── missing_card_replacement.rs
 │   │   │   │   ├── monitor.rs
 │   │   │   │   ├── monitor_memory.rs
@@ -3148,10 +3131,8 @@ src/
 │   │   │   ├── background_child_completion.rs
 │   │   │   ├── card_post.rs
 │   │   │   ├── card_render.rs
-│   │   │   ├── card_render_tests.rs
 │   │   │   ├── claim_at_post_tests.rs
 │   │   │   ├── footer_only_marker.rs
-│   │   │   ├── footer_retirement_tests.rs
 │   │   │   ├── footer_surface_tests.rs
 │   │   │   ├── gateway.rs
 │   │   │   ├── inline_contract_tests.rs
@@ -3428,22 +3409,14 @@ src/
 │   │   │   │   ├── selector.rs
 │   │   │   │   └── selector_tests.rs
 │   │   │   ├── synthetic_start/
-│   │   │   │   ├── bridge_handoff/
-│   │   │   │   │   ├── reown/
-│   │   │   │   │   │   └── reown_tests.rs
-│   │   │   │   │   └── reown_tests.rs
 │   │   │   │   ├── claim/
 │   │   │   │   │   ├── admitted/
 │   │   │   │   │   │   └── transition_tests.rs
 │   │   │   │   │   └── admitted.rs
-│   │   │   │   ├── non_bridge_claim/
-│   │   │   │   │   └── strict_yield_tests.rs
 │   │   │   │   ├── admission_fence.rs
 │   │   │   │   ├── bridge_handoff.rs
 │   │   │   │   ├── claim.rs
 │   │   │   │   ├── claim_entry_tests.rs
-│   │   │   │   ├── intake_placeholder_retirement_tests.rs
-│   │   │   │   ├── non_bridge_claim_tests.rs
 │   │   │   │   ├── ownership.rs
 │   │   │   │   ├── pending_claim.rs
 │   │   │   │   └── stale_reclaim.rs
@@ -3859,7 +3832,6 @@ src/
 │   │   │   │   │   ├── retired_codex_runtime_marker_tests.rs
 │   │   │   │   │   ├── retired_unplaced_tests.rs
 │   │   │   │   │   ├── routine_owner.rs
-│   │   │   │   │   ├── routine_owner_tests.rs
 │   │   │   │   │   ├── routine_registered_receipt_tests.rs
 │   │   │   │   │   ├── session_hosts_reload_tests.rs
 │   │   │   │   │   ├── stale_binding_tests.rs
@@ -4885,6 +4857,7 @@ src/
 │   │   │   │   │   ├── native_barrier.rs
 │   │   │   │   │   ├── native_binding.rs
 │   │   │   │   │   ├── native_control.rs
+│   │   │   │   │   ├── native_delivery.rs
 │   │   │   │   │   ├── native_receipt.rs
 │   │   │   │   │   ├── native_support.rs
 │   │   │   │   │   ├── native_tests.rs
@@ -5013,8 +4986,6 @@ src/
 │   │   │   │   ├── submit_floor.rs
 │   │   │   │   └── submit_floor_tests.rs
 │   │   │   ├── delivery_evidence/
-│   │   │   │   ├── tests/
-│   │   │   │   │   └── streaming_tests.rs
 │   │   │   │   ├── streaming.rs
 │   │   │   │   └── tests.rs
 │   │   │   ├── input_notice_floor/
@@ -5066,7 +5037,6 @@ src/
 │   │   │   ├── thread_children.rs
 │   │   │   ├── thread_children_tests.rs
 │   │   │   ├── tool_card_switch.rs
-│   │   │   ├── tool_card_switch_recovery_tests.rs
 │   │   │   ├── tool_card_switch_tests.rs
 │   │   │   └── wake.rs
 │   │   ├── writer/
@@ -5145,6 +5115,7 @@ src/
 │   │   │   ├── input_facts/
 │   │   │   │   ├── native/
 │   │   │   │   │   ├── projection/
+│   │   │   │   │   │   ├── fold.rs
 │   │   │   │   │   │   ├── membership.rs
 │   │   │   │   │   │   └── notice_absorption.rs
 │   │   │   │   │   ├── tests/
@@ -5549,14 +5520,9 @@ src/
 │   │   │   │   ├── owner_tests/
 │   │   │   │   │   ├── fixtures/
 │   │   │   │   │   │   └── previous_v2_reader.rs
-│   │   │   │   │   ├── conservation_tests.rs
-│   │   │   │   │   ├── epoch_tests.rs
-│   │   │   │   │   └── pg_tests.rs
+│   │   │   │   │   └── conservation_tests.rs
 │   │   │   │   ├── source_admission/
-│   │   │   │   │   ├── tests/
-│   │   │   │   │   │   └── pg_tests.rs
 │   │   │   │   │   ├── context_tests.rs
-│   │   │   │   │   ├── front_tests.rs
 │   │   │   │   │   ├── restart_seed.rs
 │   │   │   │   │   ├── restart_seed_tests.rs
 │   │   │   │   │   └── tests.rs
@@ -5577,7 +5543,6 @@ src/
 │   │   │   │   ├── origin_tests.rs
 │   │   │   │   ├── owner_tests.rs
 │   │   │   │   ├── projection.rs
-│   │   │   │   ├── projection_tests.rs
 │   │   │   │   ├── readiness_hold.rs
 │   │   │   │   ├── readiness_hold_tests.rs
 │   │   │   │   ├── refused.rs
@@ -5654,7 +5619,6 @@ src/
 │   │   ├── remint_fence.rs
 │   │   ├── reply_results.rs
 │   │   ├── restart_operation.rs
-│   │   ├── restart_operation_tests.rs
 │   │   ├── retired_exclusion.rs
 │   │   ├── retry_prompt_codec.rs
 │   │   ├── source_generation.rs

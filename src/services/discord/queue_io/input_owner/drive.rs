@@ -10,10 +10,6 @@ use std::time::Duration;
 
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 
-#[cfg(test)]
-#[path = "drive/hold_episode_tests.rs"]
-mod hold_episode;
-
 /// The owner's granted front: its slot's ticket and the original.
 pub type Front = (Option<String>, PendingQueueItem);
 /// The right to reserve one front with the originals merged behind it when it was claimed, spent
@@ -135,7 +131,7 @@ async fn run(lane: Arc<Lane>, drive: Arc<Drive>) {
             );
             let result = tracing::Instrument::instrument((drive.handoff)(front), timing).await;
             if let Err(error) = &result {
-                tracing::info!(channel_id = drive.channel, %error, "owner front not delivered");
+                tracing::warn!(channel_id = drive.channel, %error, "owner front not delivered");
             }
             // A front refused before any key for a reason a later look may clear waits for a real
             // wake (a turn boundary, new input, its pane's screen recovering) or its retry due.

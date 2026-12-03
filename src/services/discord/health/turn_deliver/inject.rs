@@ -698,6 +698,10 @@ impl Owner {
                     Ok(events) => {
                         let apply = crate::services::discord::apply_queue_exit_feedback;
                         apply(&shared, channel_id, &events).await;
+                        crate::services::discord::queue_io::waiting_inputs::record_cancelled(
+                            &shared, channel_id, &events,
+                        )
+                        .await;
                         InjectAttempt::HandedBack {
                             turn_id: queued_turn,
                             veto,
@@ -810,8 +814,6 @@ fn run_with(
     input: &Input,
     received: bool,
 ) -> InjectAttempt {
-    #[cfg(test)]
-    test_hook::crash(input.channel);
     if let Some(herdr) = herdr {
         return herdr::run(herdr, session, transcript, turn_id, input);
     }
@@ -879,8 +881,6 @@ fn run_codex(
     message: Option<MessageId>,
     input: &Input,
 ) -> InjectAttempt {
-    #[cfg(test)]
-    test_hook::crash(input.channel);
     let nonce = &input.nonce;
     let request = codex_inject::Request {
         session,

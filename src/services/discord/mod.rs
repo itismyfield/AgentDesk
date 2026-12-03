@@ -372,7 +372,7 @@ pub(crate) use runtime_bootstrap::run_bot;
 #[cfg(test)]
 use crate::services::turn_orchestrator::QueuePersistenceContext;
 pub(super) use crate::services::turn_orchestrator::{
-    ChannelMailboxRegistry, Intervention, InterventionMode, PendingQueueItem,
+    ChannelMailboxRegistry, Intervention, InterventionMode,
 };
 use crate::services::turn_orchestrator::{
     ChannelMailboxSnapshot, FinishTurnResult, load_pending_dispatch_markers, load_pending_queues,

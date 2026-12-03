@@ -293,10 +293,7 @@ async fn actual_user_default_clear_settlement(retired: bool) {
 
 #[tokio::test(flavor = "current_thread")]
 async fn user_default_actual_general_clear_settles_exact_consent_once_pg() {
-    actual_user_default_clear_settlement(false).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn user_default_actual_herdr_clear_early_return_settles_exact_consent_once_pg() {
-    actual_user_default_clear_settlement(true).await;
+    for retired in [false, true] {
+        actual_user_default_clear_settlement(retired).await;
+    }
 }

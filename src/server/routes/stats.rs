@@ -435,56 +435,10 @@ mod memento_feedback_stats_pg_tests {
     use crate::db::session_transcripts::{
         MementoFeedbackTurnStat, record_memento_feedback_turn_stats,
     };
+    use crate::dispatch::test_support::DispatchPostgresTestDb;
 
+    const PG_TEST_PREFIX: &str = "agentdesk_pg_stats";
     const PG_TEST_LABEL: &str = "stats memento feedback counts pg test";
-
-    struct StatsPostgresDb {
-        _lock: crate::db::postgres::PostgresTestLifecycleGuard,
-        admin_url: String,
-        database_name: String,
-        database_url: String,
-    }
-
-    impl StatsPostgresDb {
-        async fn create() -> Self {
-            let lock = crate::db::postgres::lock_test_lifecycle();
-            let base = crate::db::postgres::postgres_test_database_url_base()
-                .expect("POSTGRES_TEST_DATABASE_URL_BASE required for stats PG tests"); // agentdesk-audit: allow-unwrap — test-only fixture: a missing or unreachable PostgreSQL fails the test instead of passing silently
-            let admin_db = std::env::var("POSTGRES_TEST_ADMIN_DB")
-                .ok()
-                .filter(|value| !value.trim().is_empty())
-                .unwrap_or_else(|| "postgres".to_string());
-            let admin_url = format!("{base}/{admin_db}");
-            let database_name = format!("agentdesk_pg_stats_{}", uuid::Uuid::new_v4().simple());
-            let database_url = format!("{base}/{database_name}");
-            crate::db::postgres::create_test_database(&admin_url, &database_name, PG_TEST_LABEL)
-                .await
-                .unwrap_or_else(|error| panic!("{PG_TEST_LABEL}: create test database: {error}"));
-
-            Self {
-                _lock: lock,
-                admin_url,
-                database_name,
-                database_url,
-            }
-        }
-
-        async fn connect_and_migrate(&self) -> sqlx::PgPool {
-            crate::db::postgres::connect_test_pool_and_migrate(&self.database_url, PG_TEST_LABEL)
-                .await
-                .expect("connect + migrate stats postgres test db")
-        }
-
-        async fn drop(self) {
-            crate::db::postgres::drop_test_database(
-                &self.admin_url,
-                &self.database_name,
-                PG_TEST_LABEL,
-            )
-            .await
-            .expect("drop stats postgres test db");
-        }
-    }
 
     fn test_state_with_pg(pg_pool: sqlx::PgPool) -> AppState {
         let mut config = crate::config::Config::default();
@@ -529,7 +483,7 @@ mod memento_feedback_stats_pg_tests {
     // and the writer's ON CONFLICT(turn_id) upsert replaces a turn in place.
     #[tokio::test]
     async fn load_memento_feedback_counts_returns_persisted_writer_values_pg() {
-        let pg_db = StatsPostgresDb::create().await;
+        let pg_db = DispatchPostgresTestDb::create(PG_TEST_PREFIX, PG_TEST_LABEL).await;
         let pool = pg_db.connect_and_migrate().await;
         let state = test_state_with_pg(pool.clone());
 
@@ -563,7 +517,7 @@ mod memento_feedback_stats_pg_tests {
 
     #[tokio::test]
     async fn kanban_blocked_counts_only_open_cards_pg() {
-        let pg_db = StatsPostgresDb::create().await;
+        let pg_db = DispatchPostgresTestDb::create(PG_TEST_PREFIX, PG_TEST_LABEL).await;
         let pool = pg_db.connect_and_migrate().await;
         for (id, status, reason) in [
             ("open-blocked", "in_progress", Some("needs:human")),

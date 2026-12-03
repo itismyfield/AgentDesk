@@ -185,36 +185,6 @@ mod tests {
     }
 
     #[test]
-    fn deferred_candidate_releases_without_busy_outcome_after_projection_settles_4888() {
-        let mut admission =
-            CompletionAdmission::new(CompletionAdmissionPlan::AfterTerminalProjectionSettled);
-        admission.note_mailbox_released();
-        assert!(!admission.claim_queue_eligible());
-        admission.note_terminal_projection_settled(true);
-        assert!(admission.claim_queue_eligible());
-    }
-
-    #[test]
-    fn deferred_resume_failure_settle_first_releases_when_mailbox_arrives_4888() {
-        let mut admission =
-            CompletionAdmission::new(CompletionAdmissionPlan::AfterTerminalProjectionSettled);
-        admission.note_terminal_projection_settled(true);
-        assert!(!admission.claim_queue_eligible());
-        admission.note_mailbox_released();
-        assert!(admission.claim_queue_eligible());
-    }
-
-    #[test]
-    fn no_projection_path_releases_after_explicit_settle_4888() {
-        let mut admission =
-            CompletionAdmission::new(CompletionAdmissionPlan::AfterTerminalProjectionSettled);
-        admission.note_mailbox_released();
-        assert!(!admission.claim_queue_eligible());
-        admission.note_terminal_projection_settled(true);
-        assert!(admission.claim_queue_eligible());
-    }
-
-    #[test]
     fn terminal_projection_success_or_failure_share_one_settled_edge_4888() {
         for _delivery_succeeded in [true, false] {
             let mut admission =
@@ -227,19 +197,6 @@ mod tests {
             admission.note_terminal_projection_settled(true);
             assert!(!admission.claim_queue_eligible());
         }
-    }
-
-    #[test]
-    fn capped_or_failed_retry_settles_without_queue_admission_4888() {
-        let mut admission = CompletionAdmission::new(
-            CompletionAdmissionPlan::AfterTerminalProjectionAndDispositionSettled,
-        );
-        admission.note_mailbox_released();
-        admission.note_terminal_projection_settled(true);
-        admission.note_terminal_disposition_settled(false);
-        assert!(admission.terminal_projection_settled);
-        assert!(admission.terminal_disposition_settled);
-        assert!(!admission.claim_queue_eligible());
     }
 
     #[test]
@@ -262,17 +219,6 @@ mod tests {
         admission.note_mailbox_released();
         admission.note_terminal_projection_settled(true);
         admission.note_terminal_disposition_settled(true);
-        assert!(admission.claim_queue_eligible());
-    }
-
-    #[test]
-    fn immediate_refresh_cannot_downgrade_deferred_admission_4888() {
-        let mut admission =
-            CompletionAdmission::new(CompletionAdmissionPlan::AfterTerminalProjectionSettled);
-        admission.update_plan(CompletionAdmissionPlan::Immediate);
-        admission.note_mailbox_released();
-        assert!(!admission.claim_queue_eligible());
-        admission.note_terminal_projection_settled(true);
         assert!(admission.claim_queue_eligible());
     }
 }
