@@ -336,8 +336,6 @@
 ["src/services/tui_o/store/codex_provenance/mutation.rs", "cfg-test-statement", "# [ cfg ( test ) ] thread_local ! { pub ( super ) static COMMIT_HOOK : std : : cell : : RefCell < Option < CommitHook > > = const { std : : cell : : RefCell : : new ( None ) } ; }", "site", 1]
 ["src/services/tui_o/store/delivery_evidence/streaming.rs", "cfg-test-statement", "# [ cfg ( test ) ] if self . offset ! = 0 & & EXPIRE_AFTER_CHUNK . with ( | expire | expire . replace ( false ) ) { self . deadline = Instant : : now ( ) ; }", "site", 1]
 ["src/services/tui_o/store/delivery_evidence/streaming.rs", "cfg-test-statement", "# [ cfg ( test ) ] thread_local ! { pub ( super ) static EXPIRE_AFTER_CHUNK : Cell < bool > = const { Cell : : new ( false ) } ; }", "site", 1]
-["src/services/tui_o/store/ledger.rs", "cfg-test-statement", "# [ cfg ( test ) ] PIECE_READS . with ( | reads | reads . set ( reads . get ( ) + 1 ) ) ;", "site", 1]
-["src/services/tui_o/store/ledger.rs", "cfg-test-statement", "# [ cfg ( test ) ] thread_local ! { pub ( crate ) static PIECE_READS : std : : cell : : Cell < usize > = const { std : : cell : : Cell : : new ( 0 ) } ; }", "site", 1]
 ["src/services/tui_o/turn_mode.rs", "cfg-test-item", "# [ cfg ( test ) ] pub ( crate ) fn admit_effect < T > ( channel : u64 , transcript : bool , hand_off : impl FnOnce ( ) - > T , ) - > Option < T >", "site", 1]
 ["src/services/tui_o/writer/actor.rs", "cfg-test-item", "# [ cfg ( test ) ] pub ( crate ) fn undelivered_reads_for_test ( ) - > usize", "site", 1]
 ["src/services/tui_o/writer/actor.rs", "cfg-test-item", "# [ cfg ( test ) ] pub ( crate ) use test_support : : exercise_held_actor_for_tests ;", "site", 1]
