@@ -738,8 +738,7 @@ async fn legacy_nameable_uses_projection_and_unnameable_keeps_strict_comparison_
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn actual_stream_tick_and_heartbeat_stay_busy_through_notice_grace_but_foreign_owner_notices_pg()
- {
+async fn actual_stream_progress_stays_busy_and_foreign_owner_holds_without_notice_pg() {
     let id = 77_690_160;
     let fixture = i7769_owner_only_fixture(id).await;
     let provider = ProviderKind::Claude;
@@ -814,7 +813,10 @@ async fn actual_stream_tick_and_heartbeat_stay_busy_through_notice_grace_but_for
             fixture.rig.channel,
         )
         .await;
-        assert_eq!(reading.observed.activity, Activity::Unknown);
+        assert_eq!(
+            reading.observed,
+            observed(Activity::Unknown, "session_identity_unresolved")
+        );
         probe
             .tick(
                 reading,
@@ -822,7 +824,7 @@ async fn actual_stream_tick_and_heartbeat_stay_busy_through_notice_grace_but_for
             )
             .await;
     }
-    assert_eq!(probe.notice_count(), 1);
+    assert_eq!(probe.notice_count(), 0);
 }
 #[tokio::test(flavor = "current_thread")]
 async fn continuous_progress_in_both_collection_windows_keeps_busy_pg() {
