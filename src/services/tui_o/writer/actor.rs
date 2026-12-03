@@ -250,7 +250,7 @@ where
     .await
 }
 
-mod fresh_resume;
+pub(super) mod fresh_resume;
 mod idle;
 mod notice_settlement;
 // Test builds open it to the notice tests mounted in the discord-layer test host.
