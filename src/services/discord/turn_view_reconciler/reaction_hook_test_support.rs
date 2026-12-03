@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::{ResolvedIdentity, TurnViewDelivery, TurnViewReconciler, TurnViewTarget};
+use super::{ResolvedIdentity, TurnViewReconciler, TurnViewTarget, reaction_lifecycle};
 use poise::serenity_prelude as serenity;
 
 pub(super) enum Route {
@@ -61,7 +61,7 @@ pub(super) async fn deliver_http(
     target: TurnViewTarget,
     emoji: char,
     add: bool,
-) -> TurnViewDelivery {
+) -> Result<(), reaction_lifecycle::ReactionLifecycleError> {
     let reaction = serenity::ReactionType::Unicode(emoji.to_string());
     let result = if add {
         target
@@ -74,11 +74,5 @@ pub(super) async fn deliver_http(
             .delete_reaction(http, target.message_id, None, reaction)
             .await
     };
-    match result {
-        Ok(()) => TurnViewDelivery::Delivered,
-        Err(serenity::Error::Http(error)) => TurnViewDelivery::from_reaction_error_status(
-            error.status_code().map(|status| status.as_u16()),
-        ),
-        Err(_) => TurnViewDelivery::Failed,
-    }
+    result.map_err(reaction_lifecycle::ReactionLifecycleError::from_serenity)
 }

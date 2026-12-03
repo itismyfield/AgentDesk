@@ -1,5 +1,7 @@
 use super::*;
 
+pub(super) const INTAKE_VIEW_RETENTION_SOURCE: &str = "intake_view_retention";
+
 impl TurnViewReconciler {
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn apply_diff_or_cold_terminal(
@@ -201,7 +203,10 @@ impl TurnViewReconciler {
                     TurnViewDelivery::Delivered
                 }
                 reaction_hook_test_support::Route::Http(_) => {
-                    reaction_hook_test_support::deliver_http(route.http(), target, emoji, add).await
+                    let result =
+                        reaction_hook_test_support::deliver_http(route.http(), target, emoji, add)
+                            .await;
+                    Self::reaction_delivery(result, target, emoji, add, identity, source)
                 }
             };
         }
@@ -226,20 +231,7 @@ impl TurnViewReconciler {
                 )
                 .await
             };
-            if let Err(error) = result {
-                tracing::warn!(
-                    channel_id = target.channel_id.get(),
-                    message = target.message_id.get(),
-                    target_kind = ?target.kind,
-                    identity = identity.label,
-                    emoji = %emoji,
-                    add,
-                    source,
-                    error = %error,
-                    "turn view reaction apply failed"
-                );
-                return TurnViewDelivery::from_reaction_error_status(error.status());
-            }
+            Self::reaction_delivery(result, target, emoji, add, identity, source)
         }
         #[cfg(any(test, feature = "test-support"))]
         {
@@ -247,7 +239,9 @@ impl TurnViewReconciler {
                 let http = shared
                     .serenity_http_or_token_fallback()
                     .expect("HTTP reaction tests must install a local REST client");
-                return reaction_hook_test_support::deliver_http(&http, target, emoji, add).await;
+                let result =
+                    reaction_hook_test_support::deliver_http(&http, target, emoji, add).await;
+                return Self::reaction_delivery(result, target, emoji, add, identity, source);
             }
             let _ = (shared, source);
             tokio::task::yield_now().await;
@@ -260,9 +254,45 @@ impl TurnViewReconciler {
             self.record_reaction_op(target, emoji, add, identity);
             delivery
         }
-        #[cfg(not(any(test, feature = "test-support")))]
+    }
+
+    fn reaction_delivery(
+        result: Result<(), reaction_lifecycle::ReactionLifecycleError>,
+        target: TurnViewTarget,
+        emoji: char,
+        add: bool,
+        identity: &ResolvedIdentity,
+        source: &'static str,
+    ) -> TurnViewDelivery {
+        let Err(error) = result else {
+            return TurnViewDelivery::Delivered;
+        };
+        let (status, discord_code) = error.response_codes();
+        if !add
+            && source == INTAKE_VIEW_RETENTION_SOURCE
+            && let (Some(http_status @ 404), Some(discord_code @ 10003)) = (status, discord_code)
         {
-            TurnViewDelivery::Delivered
+            tracing::info!(
+                channel_id = target.channel_id.get(),
+                message = target.message_id.get(),
+                http_status,
+                discord_code,
+                source,
+                "intake retention reaction target channel no longer exists"
+            );
+        } else {
+            tracing::warn!(
+                channel_id = target.channel_id.get(),
+                message = target.message_id.get(),
+                target_kind = ?target.kind,
+                identity = identity.label,
+                emoji = %emoji,
+                add,
+                source,
+                error = %error,
+                "turn view reaction apply failed"
+            );
         }
+        TurnViewDelivery::from_reaction_error_status(status)
     }
 }

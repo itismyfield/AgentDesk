@@ -1,3 +1,4 @@
+use super::super::apply::INTAKE_VIEW_RETENTION_SOURCE as SOURCE;
 use super::*;
 use crate::services::discord::{mailbox_snapshot, recovery_known_ids};
 use crate::services::maintenance::runtime_retention;
@@ -5,8 +6,6 @@ use crate::services::turn_orchestrator::{
     load_channel_pending_dispatch_marker_checked, queue_holds_source,
 };
 use std::path::Path;
-
-const SOURCE: &str = "intake_view_retention";
 
 pub(super) async fn sweep(
     reconciler: &TurnViewReconciler,
