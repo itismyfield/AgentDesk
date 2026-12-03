@@ -23,11 +23,9 @@ use crate::services::session_host::HerdrPaneEvidence;
 use crate::services::session_host::{EvidenceGap, RestoreResume, ServerWitness};
 use crate::services::tui_o::shadow::capture::file_identity;
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
-use crate::services::tui_prompt_dedupe::binding_events::{
-    APPEND_FAULT, BindingEvent, forget_channel_for_tests,
-};
+use crate::services::tui_prompt_dedupe::binding_events::{APPEND_FAULT, BindingEvent};
 use crate::services::tui_prompt_dedupe::{
-    register_tmux_runtime_binding, reset_state_for_tests, runtime_binding_for_tmux_session,
+    register_tmux_runtime_binding, runtime_binding_for_tmux_session,
 };
 use HerdrExecutionMatch::{Match, Mismatch};
 

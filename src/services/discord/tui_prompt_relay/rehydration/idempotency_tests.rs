@@ -117,14 +117,6 @@ fn second_rehydration_is_noop_and_preserves_stream_row_identity() {
     });
 }
 
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogSink {
-    type Writer = LogSink;
-
-    fn make_writer(&'a self) -> Self::Writer {
-        self.clone()
-    }
-}
-
 #[test]
 fn codex_6903_truncate_and_conflicting_custody_source_stay_pending() {
     fixture(|root| {

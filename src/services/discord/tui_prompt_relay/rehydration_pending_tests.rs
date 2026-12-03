@@ -1,7 +1,6 @@
 //! The rehydrate pass restores a durable Pending after a restart with no hook to redo it.
 use super::*;
 use crate::services::claude_tui::hook_server::adoption_retry::reset_deferred_adoptions_for_tests;
-use crate::services::claude_tui::hook_server::retry_deferred_claude_adoptions;
 use crate::services::tui_prompt_dedupe::pending::{
     ExactPathWait, PendingRestore, last_restore_outcome, reset_restore_outcomes_for_tests,
 };
