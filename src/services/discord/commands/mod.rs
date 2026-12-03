@@ -101,6 +101,21 @@ pub(super) use tool_call::cmd_tool_call;
 pub(super) use tui_passthrough::{cmd_compact, cmd_effort};
 pub(super) use usage_footer::cmd_usage_footer;
 
+#[cfg(test)]
+mod response_wording_tests {
+    use crate::services::discord::formatting::owner_error_response;
+
+    #[test]
+    fn owner_error_detail_is_folded_and_markdown_safe() {
+        let response = owner_error_response("명령을 실행하지 못했어요.", "bad ``` fence || leak");
+
+        assert!(response.starts_with("⚠️ 명령을 실행하지 못했어요.\n||**상세**"));
+        assert!(response.ends_with("```||"));
+        assert!(!response.contains("bad ``` fence"));
+        assert!(!response.contains("|| leak"));
+    }
+}
+
 /// Apply the command risk policy to a slash command.
 ///
 /// Returns `Ok(true)` if the caller may proceed, `Ok(false)` if the request

@@ -62,3 +62,30 @@ async fn auth_rejection_has_no_reply_or_files() {
     assert_eq!(std::fs::read_dir(ctx.root.path()).unwrap().count(), 0);
 }
 
+#[tokio::test]
+async fn claude_and_codex_save_public_toggles_and_report_private_status_metadata() {
+    for kind in [RuntimeHandoffKind::ClaudeTui, RuntimeHandoffKind::CodexTui] {
+        let ctx = FakeContext::new(Some(kind));
+        run(&ctx, ToolCallAction::Off).await.unwrap();
+        let stored = tool_card_switch::status(ctx.root.path(), 123)
+            .unwrap()
+            .unwrap();
+        assert!(!stored.enabled);
+        assert_eq!(stored.by, 456);
+        run(&ctx, ToolCallAction::Status).await.unwrap();
+        run(&ctx, ToolCallAction::On).await.unwrap();
+        let replies = ctx.replies.lock().unwrap();
+        assert!(!replies[0].1);
+        assert!(replies[0].0.contains("진행 중인 묶음"));
+        assert!(replies[1].1);
+        assert!(replies[1].0.contains("채널 설정"));
+        assert!(replies[1].0.contains("<@456>"));
+        assert!(!replies[2].1);
+        assert!(
+            tool_card_switch::status(ctx.root.path(), 123)
+                .unwrap()
+                .unwrap()
+                .enabled
+        );
+    }
+}

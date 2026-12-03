@@ -498,3 +498,40 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
     NODE_PICKER_PENDING.remove(&message_id);
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ClusterIntakeRoutingMode;
+    use crate::services::cluster::intake_router_hook::IntakeRoutingMode;
+    use crate::services::cluster::intake_routing_config::IntakeRoutingModeSource;
+
+    #[test]
+    fn node_unavailable_message_reports_effective_mode_and_source() {
+        let effective = EffectiveIntakeRoutingConfig {
+            mode: IntakeRoutingMode::Observe,
+            source: IntakeRoutingModeSource::EnvOverride,
+            yaml_enabled: true,
+            yaml_mode: ClusterIntakeRoutingMode::Enforce,
+            env_override: Some("observe"),
+            warnings: Vec::new(),
+            owner_authority_channel_ids: Vec::new(),
+            owner_authority_config_known: true,
+            forward_pre_claim_timeout_secs: 12,
+            stale_claim_recovery_secs: 60,
+            max_attempts_per_message: 5,
+            retry_authorization_secs: 300,
+        };
+
+        let message = intake_routing_unavailable_message(&effective);
+        assert!(message.contains("mode는 `observe`"));
+        assert!(message.contains("source: `env_override`"));
+        assert!(message.contains("cluster.intake_routing.enabled=true"));
+        assert!(message.contains("ADK_INTAKE_ROUTING_MODE=enforce"));
+        assert!(!intake_routing_enforced(&effective));
+    }
+}
+
+#[cfg(test)]
+#[path = "node_snapshot_tests.rs"]
+mod snapshot_tests;

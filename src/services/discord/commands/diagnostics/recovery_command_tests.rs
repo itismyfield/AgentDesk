@@ -1,0 +1,48 @@
+use super::*;
+use crate::services::provider::ProviderKind;
+use poise::serenity_prelude::ChannelId;
+
+#[cfg(unix)]
+#[tokio::test]
+async fn status_uses_the_bound_runtime_session_and_transcript() {
+    use crate::services::agent_protocol::RuntimeHandoffKind;
+    use crate::services::tui_prompt_dedupe::{
+        TuiRuntimeBinding, register_launched_tmux_runtime_binding,
+    };
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let channel = ChannelId::new(648_504);
+    let name = "status-runtime-binding";
+    crate::services::discord::host_defer_gate::tests::map_channel(&shared, channel, name).await;
+    shared
+        .core
+        .lock()
+        .await
+        .sessions
+        .get_mut(&channel)
+        .unwrap()
+        .session_id = Some("old-cache".into());
+    let tmux = ProviderKind::Claude.build_tmux_session_name(name);
+    let root = tempfile::tempdir().unwrap();
+    let transcript = root.path().join("bound.jsonl");
+    std::fs::write(&transcript, "").unwrap();
+    register_launched_tmux_runtime_binding(
+        &tmux,
+        TuiRuntimeBinding {
+            runtime_kind: RuntimeHandoffKind::ClaudeTui,
+            output_path: transcript.display().to_string(),
+            relay_output_path: None,
+            input_fifo_path: None,
+            session_id: Some("live-bound-session-with-a-complete-identifier".into()),
+            last_offset: 0,
+            relay_last_offset: None,
+        },
+    );
+    let text = build_status_report(&shared, &ProviderKind::Claude, channel).await;
+    assert!(
+        text.contains("session_id: `live-bound-session-with-a-complete-identifier`"),
+        "{text}"
+    );
+    assert!(text.contains("transcript: `있음`"), "{text}");
+    assert!(text.contains(&transcript.display().to_string()));
+}

@@ -284,3 +284,31 @@ pub(super) fn build_model_picker_options(
     })
     .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(index: usize) -> ModelCatalogEntry {
+        ModelCatalogEntry::owned(
+            format!("claude-test-{index}"),
+            format!("Claude test {index}"),
+            "Test catalog entry".to_string(),
+            "Model picker invariant".to_string(),
+        )
+    }
+
+    #[test]
+    fn invariant_model_picker_caps_explicit_entries_and_keeps_selected_catalog_entry() {
+        let entries = (0..40).map(entry).collect::<Vec<_>>();
+        let selected = "claude-test-39";
+        let capped = capped_model_picker_explicit_entries(&entries, Some(selected));
+
+        assert_eq!(capped.len(), EXPLICIT_MODEL_OPTION_LIMIT);
+        assert!(
+            capped
+                .iter()
+                .any(|entry| entry.value.eq_ignore_ascii_case(selected))
+        );
+    }
+}

@@ -252,3 +252,24 @@ impl ClearReport {
 #[cfg(test)]
 #[path = "clear_count_tests.rs"]
 mod clear_count_tests;
+
+#[cfg(test)]
+mod read_only_tests {
+    use super::*;
+    #[test]
+    fn read_only_clear_reports_preserved_original_instead_of_retry_or_success() {
+        let report = ClearReport {
+            failed: vec!["queue_read_only"],
+            ..Default::default()
+        };
+        assert_eq!(report.reply(), format!("⚠️ {QUEUE_READ_ONLY}"));
+        assert_eq!(report.warning(), Some(format!("⚠️ {QUEUE_READ_ONLY}")));
+        let mut report = report;
+        report.stop_unconfirmed = true;
+        assert!(report.reply().contains(STOP_UNCONFIRMED));
+    }
+}
+
+#[cfg(all(test, unix))]
+#[path = "consent_clear_tests.rs"]
+mod consent_clear_tests;

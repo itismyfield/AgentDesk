@@ -1,7 +1,7 @@
 //! A fast change on a local Claude TUI, applied by restarting it on its own session, through the
 //! turn-start consumer and the launch that follows.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -228,36 +228,6 @@ impl Fixture {
         (args, serde_json::from_slice(&settings).unwrap(), env)
     }
 
-    fn pending(&self) -> bool {
-        let pending = super::super::config::fast_mode_reset_pending_for_provider;
-        pending(&self.shared, self.channel, &ProviderKind::Claude)
-    }
-
-    /// One tmux turn on the channel's session; with `argv` it runs until the launched CLI wrote its
-    /// arguments there, then is cancelled.
-    fn turn(&self, argv: Option<&Path>) -> Result<(), String> {
-        let cancel = Arc::new(CancelToken::new());
-        let (cwd, name, channel) = (self.cwd.path().to_str().unwrap(), &self.name, self.channel);
-        let context = self.context(channel);
-        std::thread::scope(|scope| {
-            let (token, clearance) = (cancel.clone(), cleared(name));
-            let turn = scope.spawn(move || {
-                crate::services::platform::with_provider_execution_context(context, || {
-                    let turn = crate::services::claude::tmux_tui_turn_for_tests;
-                    turn(cwd, Some(SESSION), token, name, &clearance, channel.get())
-                })
-            });
-            if let Some(argv) = argv {
-                let deadline = Instant::now() + Duration::from_secs(60);
-                while !argv.exists() && !turn.is_finished() {
-                    assert!(Instant::now() < deadline, "the relaunch never ran its CLI");
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                cancel.cancelled.store(true, Ordering::SeqCst);
-            }
-            turn.join().unwrap()
-        })
-    }
 }
 
 #[path = "relaunch_model_tests.rs"]

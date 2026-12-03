@@ -156,3 +156,6 @@ pub(in crate::services::discord) async fn cmd_system_prompt(ctx: Context<'_>) ->
     Ok(())
 }
 
+
+#[cfg(test)]
+mod tests;
