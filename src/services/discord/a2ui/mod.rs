@@ -1,12 +1,16 @@
 //! Render the A2UI 1.0 Surface subset as Discord Components V2.
 
+mod fence;
+pub mod projection;
 mod render;
+pub mod store;
 #[cfg(test)]
 mod tests;
 
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
+pub use fence::{DetectedSurface, detect_surface};
 pub use render::{Control, DiscordMessage, RenderedSurface};
 
 pub const CATALOG: &str = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
@@ -43,6 +47,10 @@ impl Surface {
         };
         render::validate(&surface)?;
         Ok(surface)
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
     }
 
     pub fn model(&self) -> &Value {
