@@ -39,7 +39,7 @@ stateDiagram-v2
   Installing --> Terminal: claim 자격 상실
   Claimed --> ExitPending: exact exit 효과 arm
   ExitPending --> ExitPending: 관측 불명 / 수락 뒤 실제 종료 대기
-  ExitPending --> Terminal: 늦은 적용까지 폐쇄한 취소
+  ExitPending --> Terminal: 수신자가 닫은 같은 효과 ID를 조회로 확인(Owner가 폐쇄를 만들지 않음)
   ExitPending --> OldEnded: exact 종료 증거
   OldEnded --> Drain: 종료 뒤 최종 경계 확인
   Drain --> Drain: Prepared · POST · ACK/history · 같은 piece 재시도
@@ -53,6 +53,8 @@ stateDiagram-v2
   Recheck --> Publish: 자기 receipt 복구
   Recheck --> Terminal: 외부 선택 보존 / clear·삭제
   Publish --> Terminal: seed 증거와 최신 자기 receipt
+  Publish --> Rollback: seed 확정 실패·New 정리 뒤 자기 게시 유지
+  Rollback --> Terminal: 자기 event 조건부 Old 복원 / 외부 선택이면 유지
   ExitPending --> Cleanup: 영속 제어 취소
   LaunchPending --> Cleanup: 영속 제어 취소
   Cleanup --> Terminal: 효과 정산 결과 기록

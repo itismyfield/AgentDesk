@@ -2175,6 +2175,8 @@ session-rotation/CombinedSmall.cfg	SessionRotation	-	-
 session-rotation/ComposerSeedFallback.cfg	SessionRotation	NoComposerSeed	BarrierReleases
 session-rotation/ControlBypassFixed.cfg	SessionRotation	-	-
 session-rotation/ExitCancelWithoutTombstone.cfg	SessionRotation	ExitCancellationFinal,NoStrayEffect	-
+session-rotation/ExitForgedTomb.cfg	SessionRotation	ExitCancellationFinal,ExitClosureEvidenced,NoTurnCut	-
+session-rotation/ExitIssuingFalseCancellation.cfg	SessionRotation	ExitCancellationFinal,NoTurnCut	-
 session-rotation/ExitPtyAckAsAccepted.cfg	SessionRotation	ExitReceiptRequiresCommand	-
 session-rotation/ExitSettlementFixed.cfg	SessionRotation	-	-
 session-rotation/FixedCore.cfg	SessionRotation	-	-
@@ -2189,9 +2191,10 @@ session-rotation/RawPartialExit.cfg	SessionRotation	-	BarrierReleases
 session-rotation/RecoveryCasFixed.cfg	SessionRotation	-	-
 session-rotation/RotationWakeMissing.cfg	SessionRotation	RotationWakeRestored	BarrierReleases
 session-rotation/SameUuidAba.cfg	SessionRotation	RespectExternalSelection	-
+session-rotation/SeedRejectedAfterOwnPublish.cfg	SessionRotation	NoUnseededSelection	-
 session-rotation/StartupSeedFixed.cfg	SessionRotation	-	-
 session-rotation/UnavailableSafety.cfg	SessionRotation	-	-
-session-rotation/Witness.cfg	SessionRotation	W_PgOnly,W_OwnerOnly,W_OutputReplay,W_OutputRebound,W_FinalTail,W_OldReselected,W_OwnCasRecovered,W_EmptyWake,W_KeRejected,W_ClearCleanup,W_LatchABA,W_MarkerCleared,W_Combined,W_UnavailableExit,W_UnavailableCAS	-
+session-rotation/Witness.cfg	SessionRotation	W_ClearCleanup,W_Combined,W_EmptyWake,W_ExitDeclined,W_FinalTail,W_KeRejected,W_LatchABA,W_MarkerCleared,W_OldReselected,W_OutputRebound,W_OutputReplay,W_OwnCasRecovered,W_OwnerOnly,W_PgOnly,W_SeedRollback,W_UnavailableCAS,W_UnavailableExit	-
 thread-host/ThreadHostS1aAfterAll.cfg	ThreadHostS1a	-	-
 thread-host/ThreadHostS1aAfterBoot.cfg	ThreadHostS1a	-	-
 thread-host/ThreadHostS1aAfterBusy.cfg	ThreadHostS1a	-	-

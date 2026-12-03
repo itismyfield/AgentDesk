@@ -46,7 +46,7 @@ Init == \E mode \in Modes:
     schedule |-> mode = "Schedule", blocker |-> mode = "Blocked", addedBlocker |-> FALSE,
     hold |-> mode = "Hold", draft |-> FALSE, nativeUsed |-> FALSE,
     identity |-> None, fencedOp |-> 0, marker |-> 0, markerOwner |-> None, claimRecorded |-> FALSE,
-    exit |-> "None", exitReplyLost |-> FALSE, exitCount |-> 0,
+    exit |-> "None", exitReplyLost |-> FALSE, exitCount |-> 0, exitTomb |-> FALSE, exitRecv |-> "None",
     launch |-> "None", seedCount |-> 0, launchCount |-> 0,
     launchReplyLost |-> FALSE, ownStart |-> None, composerSeed |-> FALSE,
     pg |-> NoSelection, external |-> None, selections |-> 0, cache |-> NoSelection,
@@ -58,6 +58,7 @@ Init == \E mode \in Modes:
     boot |-> "Ready", crash |-> 0, gate |-> "Open", wake |-> "None", due |-> FALSE,
     ranEmptyDue |-> FALSE, restoreWitness |-> FALSE, zeroOwnerWitness |-> FALSE,
     lostPublishWitness |-> FALSE, oldChoiceWitness |-> FALSE, cleanupWitness |-> FALSE,
+    rollbackWitness |-> FALSE,
     out |-> [p \in Pieces |-> EmptyOutput],
     source |-> Source(Run("Old", 1)), observedSource |-> Source(Run("Old", 1)),
     endOffset |-> boundary, required |-> boundary, boundaryKind |-> "Ordinary",
@@ -164,7 +165,7 @@ ExitIssue ==
   /\ s.exit = "Queued" \/ (Fault = "NoTombstone" /\ s.exit = "Cancelled" /\ s.exitCount = 0)
   /\ LiveTarget /\ Quiet
   /\ s' = [s EXCEPT !.exit = IF Fault = "RawPartial" THEN "Partial" ELSE "Issuing",
-                    !.exitCount = @ + 1,
+                    !.exitCount = @ + 1, !.exitRecv = "InFlight",
                     !.badCancellation = @ \/ s.exit = "Cancelled",
                     !.badStray = @ \/ ~BarrierDebt]
 ExitReplyLost ==
@@ -175,12 +176,26 @@ ReceiverCrash ==
   /\ s.mode = "Unavailable" /\ s.exit = "Issuing"
   /\ s' = [s EXCEPT !.exit = "Ambiguous"]
 ExitAccepted ==
-  /\ s.exit = "Issuing"
+  /\ s.exit = "Issuing" /\ s.exitRecv = "InFlight"
   /\ ~s.draft \/ Fault = "PtyAck"
-  /\ s' = [s EXCEPT !.exit = "Accepted", !.badExitReceipt = s.draft]
+  /\ s' = [s EXCEPT !.exit = "Accepted", !.exitRecv = "Applied", !.badExitReceipt = s.draft]
+\* Receiver side: the supported adapter declines the in-flight effect ID atomically and keeps it closed.
+ReceiverDecline ==
+  /\ s.exitRecv = "InFlight" /\ s.exit = "Issuing" /\ s.draft
+  /\ Fault \notin {"PtyAck", "IssuingFalseCancel"}
+  /\ s' = [s EXCEPT !.exitRecv = "Closed"]
+\* Owner side: Issuing becomes Cancelled only on the receiver's closure; it never creates that closure.
 ProbeExit ==
-  /\ WorkEnabled /\ s.exit = "Issuing" /\ s.draft /\ Fault # "PtyAck"
+  /\ WorkEnabled /\ s.exit = "Issuing"
+  /\ s.exitRecv = "Closed" \/ (Fault = "ForgedTomb" /\ s.draft)
+  /\ s' = [s EXCEPT !.exit = "Cancelled", !.exitTomb = TRUE]
+DraftAsCancelled ==
+  /\ Fault = "IssuingFalseCancel" /\ WorkEnabled /\ s.exit = "Issuing" /\ s.draft
   /\ s' = [s EXCEPT !.exit = "Cancelled"]
+ExitLateApply ==
+  /\ s.exit = "Cancelled" /\ s.exitRecv = "InFlight" /\ HasIdentity /\ s.identity.old \in s.runs
+  /\ s' = [s EXCEPT !.runs = @ \ {s.identity.old}, !.badCancellation = TRUE, !.exitRecv = "Applied",
+                    !.badCut = @ \/ s.turn # "Idle"]
 ObserveEnded ==
   /\ WorkEnabled /\ HasIdentity /\ s.pc = "Barrier" /\ ~s.oldEnded
   /\ \/ s.exit = "Accepted" /\ s.turn = "Idle" /\ ~s.draft
@@ -328,6 +343,12 @@ PublishReceiptRecord ==
   /\ WorkEnabled /\ s.pc = "Barrier" /\ s.publish = "Committed" /\ OwnPublished
   /\ s' = [s EXCEPT !.publish = "Recorded", !.receipt = s.pg,
                     !.cache = IF NewAllowed THEN s.pg ELSE @]
+RollbackSelector ==
+  /\ Fault # "NoRollback" /\ WorkEnabled /\ HasIdentity /\ s.pc = "Barrier"
+  /\ s.launch = "Cleaned" /\ s.publish = "Recorded" /\ OwnPublished
+  /\ LET sel == NewSelection("Old", <<"Rollback", s.op>>, s.identity.old)
+     IN s' = [s EXCEPT !.pg = sel, !.cache = sel, !.publish = "RolledBack",
+                       !.rollbackWitness = TRUE]
 FalseAsDone ==
   /\ Fault = "FalseAsDone" /\ WorkEnabled /\ s.publish = "False"
   /\ s' = [s EXCEPT !.pc = "Done"]
@@ -365,6 +386,7 @@ Release ==
   /\ WorkEnabled /\ HasIdentity /\ s.pc = "Barrier" /\ EffectsSettled
   /\ \/ s.launch = "Seeded" /\ ReceiptCurrent /\ NewAllowed
      \/ CanAbort /\ s.publish \notin {"Armed", "Committed", "Lost", "False"}
+        /\ (~OwnPublished \/ Fault = "NoRollback")
   /\ s' = [s EXCEPT !.pc = IF NewAllowed /\ ReceiptCurrent /\ s.launch = "Seeded" THEN "Done"
                            ELSE IF s.cancelled THEN "Cancelled" ELSE "Released"]
 ReleaseRotationRow ==
@@ -538,14 +560,14 @@ RunRotationDue ==
 System ==
   \/ AskConsume \/ AskOwnerCommit \/ AskSend \/ AskOwnerFailed \/ Tick \/ AbortPre
   \/ PrepareSeed \/ ObserveBoundary \/ InstallBarrier \/ ClaimRotationRow \/ RecordBarrierClaim
-  \/ StopArm \/ ExitQueue \/ ExitCancel \/ ExitIssue \/ ExitAccepted \/ ProbeExit \/ ObserveEnded
+  \/ StopArm \/ ExitQueue \/ ExitCancel \/ ExitIssue \/ ExitAccepted \/ ReceiverDecline \/ ProbeExit \/ DraftAsCancelled \/ ObserveEnded
   \/ FreezeOldFinal \/ CaptureSource \/ RetireOldSource
   \/ \E p \in Pieces: DerivePiece(p) \/ OPrepare(p) \/ OPostAccept(p) \/ OPostReject(p) \/ OAck(p)
                        \/ OConfirm(p) \/ ORetrySamePiece(p) \/ LateRemoteCommit(p)
   \/ OBootReplay \/ DeriveAgainOnBind
   \/ LaunchArm \/ LaunchWithInitialSeed \/ LaunchNotStartedClosed \/ RecoverUnplaced \/ ProbeExecutionEvidence \/ ObserveOwnStart
   \/ Attach \/ SeedReceipt \/ SeedRejectedClosed \/ CleanupUnseeded
-  \/ BeginPublish \/ SelfPublish \/ RetryPublish \/ ReadAfterCASFalse \/ PublishReceiptRecord \/ FalseAsDone
+  \/ BeginPublish \/ SelfPublish \/ RollbackSelector \/ RetryPublish \/ ReadAfterCASFalse \/ PublishReceiptRecord \/ FalseAsDone
   \/ LegacyFinalCAS \/ Supersede \/ NativeFinalizer \/ Release \/ ReleaseRotationRow \/ Unfence
   \/ DeclareNotice \/ NoticeEnqueue \/ NoticeRecord
   \/ OwnerClearCommit \/ ClearSelectorRow \/ EffectCleanup \/ ClearTeardownDone \/ OpenControl \/ RestartSeed
@@ -554,7 +576,7 @@ System ==
 
 Environment ==
   \/ Reserve \/ Stage \/ Arrive \/ (\E origin \in DirectOrigins: DirectInput(origin))
-  \/ NativeInput \/ FireSchedule \/ AddBlocker \/ RemoveBlocker \/ RemoteInput \/ AppendOld \/ Crash \/ ExitReplyLost \/ ReceiverCrash \/ LaunchReplyLost
+  \/ NativeInput \/ FireSchedule \/ AddBlocker \/ RemoveBlocker \/ RemoteInput \/ AppendOld \/ Crash \/ ExitReplyLost \/ ExitLateApply \/ ReceiverCrash \/ LaunchReplyLost
   \/ (\E p \in Pieces: OAckLost(p)) \/ PublishReplyLost \/ (\E g \in UUIDs: ExternalChoose(g))
   \/ ClearBegin \/ CancelQueued \/ UserStop \/ ExternalTerminate \/ RestartReset
 
@@ -572,15 +594,16 @@ TypeOK ==
                          /\ s.identity.effects = Effects(s.op)
      ELSE TRUE
   /\ s.exit \in ExitStates /\ s.launch \in LaunchStates
+  /\ s.exitRecv \in {"None", "InFlight", "Applied", "Closed"}
   /\ s.boot \in {"Down", "Loaded", "Gates", "Ready"}
   /\ s.gate \in {"Open", "Installing", "Active", "Loading"}
   /\ s.control \in {"Open", "Clearing", "Cleanup", "Teardown"}
   /\ s.turn \in {"Idle", "Request", "Native", "Ordinary", "Direct"}
-  /\ s.publish \in {"None", "Armed", "Committed", "Lost", "False", "Recorded", "Superseded"}
+  /\ s.publish \in {"None", "Armed", "Committed", "Lost", "False", "Recorded", "Superseded", "RolledBack"}
   /\ s.falseRead \in {"None", "Unknown", "Self", "Clear", "External"}
   /\ s.wake \in {"None", "Registered"} /\ s.due \in BOOLEAN
   /\ s.exitCount \in 0..2 /\ s.launchCount \in 0..1 /\ s.seedCount \in 0..1
-  /\ s.pg.uuid \in UUIDs \cup {None} /\ s.pg.run \in Runs \cup {None} /\ s.pg.rev \in 0..3
+  /\ s.pg.uuid \in UUIDs \cup {None} /\ s.pg.run \in Runs \cup {None} /\ s.pg.rev \in 0..4
   /\ s.crash \in 0..1 /\ s.controlRev \in 0..2 /\ s.captured \in 0..2
   /\ s.endOffset \in 0..2 /\ s.required \in 0..2 /\ s.finalOffset \in (0..2) \cup {None}
   /\ s.boundaryKind \in PollStages /\ s.pollKind \in PollStages \cup {None}
@@ -595,6 +618,7 @@ ExactEffectIdentity ==
   /\ s.marker # 0 => s.marker = s.fencedOp /\ s.markerOwner = "OwnerNode"
 NoStrayEffect == ~s.badStray
 ExitCancellationFinal == ~s.badCancellation
+ExitClosureEvidenced == s.exitTomb => s.exitRecv = "Closed"
 ExitEffectAtMostOnce == s.exitCount <= 1
 ExitReceiptRequiresCommand == ~s.badExitReceipt
 UnsupportedHasNoEffects ==
@@ -632,6 +656,9 @@ FinalCaptureCovered == ~s.badFinal /\ (s.retired => s.captured >= s.finalOffset)
 NoStaleDrain == ~s.badStaleDrain
 RotationWakeRestored == Ready /\ BarrierDebt => s.wake = "Registered"
 NoScheduleLoss == ~s.badSchedule /\ (s.schedule => s.op = 0)
+NoUnseededSelection ==
+  HasIdentity /\ s.pc \in Terminal /\ s.seedCount = 0 =>
+    s.pg.event # s.identity.effects.publish /\ s.cache.event # s.identity.effects.publish
 CleanupOnlyAfterClear == s.control = "Teardown" => s.runs = {} /\ s.clearRow
 
 ReservationResolved == (s.pc \in (Pre \cup {"Barrier"})) ~> (s.pc \in Terminal)
@@ -658,5 +685,7 @@ W_Combined == ~(s.mode = "Combined" /\ s.remoteBlocked /\ s.replayAfterBoot
 W_UnavailableCAS == ~(s.mode = "UnavailablePG" /\ s.publish = "False" /\ s.falseRead = "Unknown"
                        /\ BarrierDebt /\ s.pc = "Barrier")
 W_UnavailableExit == ~(s.exit = "Ambiguous" /\ s.target \in s.runs /\ BarrierDebt)
+W_SeedRollback == ~(s.rollbackWitness /\ s.pc = "Released" /\ s.pg.uuid = "Old" /\ ~BarrierDebt)
+W_ExitDeclined == ~(s.exitTomb /\ s.pc = "Released" /\ s.identity.old \in s.runs /\ ~BarrierDebt)
 W_MarkerCleared == ~(s.pc = "Done" /\ s.claimRecorded /\ ~BarrierDebt /\ s.crash = 1)
 =============================================================================

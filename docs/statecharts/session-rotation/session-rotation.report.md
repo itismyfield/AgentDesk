@@ -53,28 +53,35 @@ python3 scripts/ci/statecharts_tlc.py --java java --jar "$TLA2TOOLS" \
   --jobs 2 --report-json /tmp/i8472-v4-tlc.json
 ```
 
-### 결과 (4판 모형, 2026-12-04)
+### 결과 (4판 모형, 리뷰 rv-i8472-s0c-adcf7c7·2f7deb3 수리 후, 2026-12-04)
 
-`statecharts_tlc.py --jobs 6`: PASS 26/26, 미완 0, 67.7초. 대조 cfg의 위반은 `expected.tsv`의 기대 위반과 같다. 상태 수는 GREEN cfg를 단독 TLC로 다시 돌려 얻었다.
+`statecharts_tlc.py --jobs 10`: PASS 29/29, 미완 0, 45.4초. 대조 cfg의 위반은 `expected.tsv`의 기대 위반과 같다. 상태 수는 GREEN cfg를 단독 TLC로 다시 돌려 얻었다.
+
+리뷰 수리 두 건:
+- 발행된(Issuing) 종료 효과는 native draft 관측만으로 취소 확정하지 않는다. 수신자의 실제 상태 `exitRecv`(InFlight·Applied·Closed)와 Owner의 관측 `exit`를 분리했다. 수신자 쪽 `ReceiverDecline`만 진행 중인 효과 ID를 Closed로 닫고, Owner 쪽 `ProbeExit`는 그 Closed를 읽어서만 Cancelled와 `exitTomb`를 기록한다. `ExitClosureEvidenced`(`exitTomb ⇒ exitRecv = Closed`)가 이를 검사한다. 수신자 상태가 InFlight인데 Owner가 취소한 경우의 늦은 적용은 `ExitLateApply`가 표현한다. 대조 `ExitIssuingFalseCancellation`(표식 없는 취소)과 `ExitForgedTomb`(폐쇄 증거 없이 표식 생성)이 각각 RED다.
+- 자기 게시 뒤 seed가 확정 실패하면 New 정리 후 자기 event 조건부로 selector를 Old로 되돌린다(`RollbackSelector`). 그 전에는 abort 해제를 막는다(`Release`의 `~OwnPublished`). 외부 선택이 이미 이겼으면 되돌리지 않는다. 대조 `SeedRejectedAfterOwnPublish`에서 `NoUnseededSelection`이 깨진다.
 
 | cfg | 결과 | 위반(기대와 일치) | 생성 / 고유 / 깊이 |
 |---|---|---|---|
 | FixedCore | GREEN | - | 2,923 / 1,563 / 46 |
 | LatchKeyFixed | GREEN | - | 565 / 439 / 39 |
 | AskCrashFixed | GREEN | - | 391 / 283 / 39 |
-| ExitSettlementFixed | GREEN | - | 415 / 255 / 39 |
-| StartupSeedFixed | GREEN | - | 402 / 240 / 40 |
+| ExitSettlementFixed | GREEN | - | 423 / 259 / 39 |
+| StartupSeedFixed | GREEN | - | 404 / 242 / 41 |
 | OutputReplayFixed | GREEN | - | 6,219 / 3,538 / 59 |
-| RecoveryCasFixed | GREEN | - | 18,637 / 8,497 / 54 |
-| ControlBypassFixed | GREEN | - | 15,282 / 7,334 / 47 |
-| CombinedSmall | GREEN | - | 17,553 / 6,796 / 67 |
+| RecoveryCasFixed | GREEN | - | 14,277 / 6,801 / 54 |
+| ControlBypassFixed | GREEN | - | 12,984 / 6,326 / 47 |
+| CombinedSmall | GREEN | - | 14,369 / 5,772 / 67 |
 | UnavailableSafety | GREEN(safety만) | - | 830 / 558 / 35 |
 | AskPermitRecreated | RED | NoRepeatedRequest | |
 | LatchAtReserve | RED | LatchOnlyIfAsked | |
 | RawPartialExit | RED | BarrierReleases | |
 | ExitCancelWithoutTombstone | RED | ExitCancellationFinal, NoStrayEffect | |
+| ExitIssuingFalseCancellation | RED | ExitCancellationFinal, NoTurnCut | |
+| ExitForgedTomb | RED | ExitClosureEvidenced, ExitCancellationFinal, NoTurnCut | |
 | ExitPtyAckAsAccepted | RED | ExitReceiptRequiresCommand | |
 | ComposerSeedFallback | RED | NoComposerSeed, BarrierReleases | |
+| SeedRejectedAfterOwnPublish | RED | NoUnseededSelection | |
 | SameUuidAba | RED | RespectExternalSelection | |
 | CasFalseAsDone | RED | NoFalseCasCompletion | |
 | KeDirectUngated | RED | SeedFirst | |
@@ -84,4 +91,6 @@ python3 scripts/ci/statecharts_tlc.py --java java --jar "$TLA2TOOLS" \
 | CapturedIgnored | RED | FinalCaptureCovered, NoStaleDrain | |
 | RotationWakeMissing | RED | RotationWakeRestored, BarrierReleases | |
 | OutputLateRemoteCommit | 탐침 RED | NoDuplicatePost | 회전 수리의 GREEN과 별개 |
-| Witness | 15/15 도달 | W_* 전부 | |
+| Witness | 17/17 도달 | W_* 전부(W_ExitDeclined·W_SeedRollback 추가) | |
+
+남은 모형 범위(리뷰 P2, 비차단): source 불일치 captured 증거, selector rollback의 PG 성공·Owner 기록 사이 crash·ACK 유실(P5b 회귀 시험 범위), launch 불명 중 clear·claim 전 선택 변경·seed 전 native 입력의 경합 창, retained hold 뒤 custody 재개는 아직 탐색하지 않는다.
