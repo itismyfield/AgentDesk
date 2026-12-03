@@ -22,8 +22,6 @@ BLOCKS = {
 }
 FEATURE_MAP = "docs/user-feature-map.md"
 FEATURE_MAP_COMMAND = ("scripts/generate_user_feature_map.py", "--write", "--base-ref", "HEAD")
-PROTECTED_HASHES = "scripts/ci/legacy_supervision_hashes.json"
-PROTECTED_HASH_COMMAND = ("scripts/ci/generate_legacy_supervision_hashes.py",)
 WHOLE_FILES = (
     "docs/generated/route-inventory.md", "docs/generated/worker-inventory.md",
     "docs/generated/env-reference.md", "docs/generated/cli-reference.md",
@@ -138,9 +136,6 @@ def regenerate(root: Path, artifact: Path, check: bool, check_merge: bool = Fals
     feature_map_command = (*FEATURE_MAP_COMMAND, "--markdown-output", str(feature_map_output))
     commands = tuple(feature_map_command if command == FEATURE_MAP_COMMAND else command
                      for command in COMMANDS if not pr_head or command != FEATURE_MAP_COMMAND)
-    if (root / PROTECTED_HASH_COMMAND[0]).is_file():
-        outputs += (PROTECTED_HASHES,)
-        commands += (PROTECTED_HASH_COMMAND,)
     artifact.mkdir(parents=True, exist_ok=True)
     if any(artifact.iterdir()):
         raise ValueError("artifact directory must be empty (one directory per attempt)")

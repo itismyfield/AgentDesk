@@ -1,6 +1,8 @@
 """Merged documentation policy, real Git fixtures and required CI execution contracts."""
 from __future__ import annotations
 
+import ast
+from functools import partial
 import importlib.util
 import json
 from pathlib import Path
@@ -207,23 +209,55 @@ p.write_text(json.dumps(data)+'\\n')
                 finally:
                     self.root = source
 
-    def test_check_detects_protected_hash_drift(self) -> None:
+    def test_landing_preserves_reviewed_pins_after_protected_body_changes(self) -> None:
         from scripts import check_legacy_supervision_census as census
 
-        for path, names in census.PROTECTED_FUNCTIONS.items():
-            self.write(path, "".join(f"fn {name}() {{ original(); }}\n" for name in names))
-        self.write(REGEN.PROTECTED_HASH_COMMAND[0],
-                   f"import runpy\nrunpy.run_path({str(ROOT / REGEN.PROTECTED_HASH_COMMAND[0])!r}, run_name='__main__')\n")
+        pin_path = "scripts/check_legacy_supervision_census.py"
+        source_path = "src/services/discord/runtime_bootstrap.rs"
+        original = "fn run_bot() {\n    start();\n    serve();\n    finish();\n}\n"
+        pinned = census.digest(original)
+        self.write(pin_path, f"PROTECTED = {{'{source_path}': {{'run_bot': '{pinned}'}}}}\n")
+        self.write(source_path, original)
         self.run_regen()
-        self.git("add", ".")
-        self.git("commit", "-m", "generated baseline")
+        self.git("add", "--", *REGEN.OUTPUTS, pin_path, source_path)
+        self.git("commit", "-m", "reviewed base")
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+
+        for branch, old, new in (("ours", "start", "prepare"), ("theirs", "finish", "release")):
+            self.git("switch", "-c", branch, base)
+            self.write(source_path, original.replace(old, new))
+            self.git("commit", "-am", branch)
+        self.git("switch", "ours")
+        self.git("merge", "--no-commit", "theirs")
+
+        before = (self.root / pin_path).read_bytes()
+        self.run_regen()
         self.run_regen(check=True)
-        path = next(iter(census.PROTECTED_FUNCTIONS))
-        self.write(path, (self.root / path).read_text().replace("original();", "modified();", 1))
-        self.git("commit", "-am", "protected body changed")
-        report = self.run_regen(expected=1, check=True)
-        self.assertEqual(report["status"], "DRIFT")
-        self.assertIn(f"b/{REGEN.PROTECTED_HASHES}", (self.root / "artifacts/3/head.diff").read_text())
+        self.assertEqual((self.root / pin_path).read_bytes(), before)
+        self.assertEqual(self.git("diff", "HEAD", "--", pin_path).stdout, "")
+        source = (self.root / source_path).read_text()
+        self.assertEqual(source, original.replace("start", "prepare").replace("finish", "release"))
+        pins = ast.literal_eval(before.decode().split(" = ", 1)[1])
+        with patch.object(census.classifier, "_scan_inputs", return_value=([self.root / source_path], set())), \
+                patch.object(census, "audit", partial(census.audit, protected=pins)):
+            ok, report = census.check(self.root)
+        self.assertFalse(ok)
+        self.assertIn("B1_DORMANT=FAIL", report)
+        self.assertIn("protected boot/RETIRED body changed; after review re-pin", report)
+
+        self.git("merge", "--abort")
+        for branch in ("ours", "theirs"):
+            self.git("switch", branch)
+            body = (self.root / source_path).read_text()
+            self.write(pin_path, before.decode().replace(pinned, census.digest(body)))
+            self.git("commit", "-am", f"reviewed {branch} pin")
+        self.git("switch", "ours")
+        self.git("merge", "--no-commit", "theirs", expected=1)
+        conflicted = (self.root / pin_path).read_bytes()
+        report = self.run_regen(expected=2)
+        self.assertIn(pin_path, report["raw_conflicts"])
+        self.assertEqual(self.git("diff", "--name-only", "--diff-filter=U").stdout.strip(), pin_path)
+        self.assertEqual((self.root / pin_path).read_bytes(), conflicted)
 
     def test_duplicate_markers_fail_before_generator(self) -> None:
         self.merge_fixture()

@@ -2,9 +2,8 @@
 """B1 dormant lexical gate; shared cfg/prose classification is not Rust name resolution.
 Unknown primitive helpers, aliases/reexports, macros and external symbol references fail closed.
 """
-import argparse
 import hashlib
-import json
+import argparse
 import re
 import sys
 from collections import Counter
@@ -19,18 +18,21 @@ except ModuleNotFoundError:
 D = "src/services/discord/"
 R = D + "runtime_bootstrap/boot_retirement"
 ENTRIES = {}
-PROTECTED_HASHES = 'scripts/ci/legacy_supervision_hashes.json'
-PROTECTED_FUNCTIONS = {
-    'src/cli/dcserver.rs': ('handle_dcserver',),
-    'src/services/discord/runtime_bootstrap.rs': ('run_bot', 'start_standby_runtime'),
-    'src/services/discord/inflight/removal/boot_reaper.rs': (
-        'run_once', 'prepare_before_reap', 'reap_inflight_rows_at_boot_blocking',
-        'reap_inflight_rows_at_boot_with_guard', 'reap_inflight_rows_after_preparation',
-    ),
-    'src/services/discord/tui_direct_pending_start/turn_retirement.rs': ('confirm_at_boot',),
-    'src/services/discord/runtime_bootstrap/o_writer_host.rs': ('adopted',),
-    'src/services/discord/health/snapshot.rs': ('build_health_snapshot_with_options',),
-}
+# Boot activation sites are pinned per function so unrelated edits elsewhere in a file pass;
+# "*" pins a whole file.
+PROTECTED = {
+    'src/cli/dcserver.rs': {'handle_dcserver': '47ef818e528809871ec0963225b09238a4bc3d0796f55e7259744668db91b4e1'},
+    'src/services/discord/runtime_bootstrap.rs': {'run_bot': 'b5cff0991553d7228d27258e263efc3684dae3d6d6facb4b45cfc39211d24cfc',
+        'start_standby_runtime': 'fe2e996b7e5fa48866d44cf039ba3d975dd5fbd15fceac68309f5db2b1cd3b6d'},
+    'src/services/discord/inflight/removal/boot_reaper.rs': {
+        'run_once': '6364c6e13da83bbf08092a6460de03dda10281c0af81b5f1293ab51b3ace9858',
+        'prepare_before_reap': '6fb297a7141fb536191f6c48d059e9b20ad972ba9eb8deda0a1c9167a5557e1b',
+        'reap_inflight_rows_at_boot_blocking': '8a00433e9d5a2469bf2bc2314aa5155d5854fdc443897c3b59ddfd9b7f92a4c8',
+        'reap_inflight_rows_at_boot_with_guard': 'b4caa2fdf84b50fb3ff8e255d9712b791bfd07ea69e0aee9a8bb08f1a3d8e284',
+        'reap_inflight_rows_after_preparation': 'bdc7ef941ae4f3b7da82e5bc40089fcab821d5f521e72729425c6bee078af36f'},
+    'src/services/discord/tui_direct_pending_start/turn_retirement.rs': {'confirm_at_boot': '53c1e84d73a6cfd3aa95d1c1c62b525d4e86528fb759bb5cf577b190df8bb1b3'},
+    'src/services/discord/runtime_bootstrap/o_writer_host.rs': {'adopted': '0fe2f48e1465b84da5a3b7155df25e012efc1510762c78a4c61ae55ea48f2a23'},
+    'src/services/discord/health/snapshot.rs': {'build_health_snapshot_with_options': '1e669ee286c18ddb74970ad8ce6ba753202c9f5d317127e1dc15bb58173a18c2'}}
 SYMBOL = re.compile(r"\b(?:Boot(?:Cohort|Slot|Publication|WorkOnce|Roster|Bot|Selection|Result|RetirementHealth)|boot_retirement|boot_status|install_process|wait_released|publish_with)\b")
 # The deleted RETIRED gate (#6325 23C): any production return of its owner or readers fails.
 RETIRED_GATE = re.compile(r"\b(?:legacy_supervision|legacy_retired|retired_in|RetiredForTest)\b")
@@ -56,30 +58,6 @@ def function_text(code, name):
             return code[start:at + 1]
     raise ValueError("unbalanced body")
 
-def load_protected(root):
-    pins = json.loads((root / PROTECTED_HASHES).read_text(encoding="utf-8"))
-    if (not isinstance(pins, dict) or pins.keys() != PROTECTED_FUNCTIONS.keys()
-        or any(not isinstance(rows, dict) or rows.keys() != set(PROTECTED_FUNCTIONS[path])
-               or any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value)
-                      for value in rows.values())
-               for path, rows in pins.items())):
-        raise ValueError(f"{PROTECTED_HASHES}: invalid protected hash manifest")
-    return pins
-
-
-def measure_protected(root):
-    result = {}
-    for path, names in PROTECTED_FUNCTIONS.items():
-        code = classifier._production_text(root / path)
-        result[path] = {}
-        for name in names:
-            try:
-                result[path][name] = digest(code if name == "*" else function_text(code, name))
-            except ValueError as error:
-                raise ValueError(f"{path}::{name}: protected function extraction failed ({error})") from error
-    return result
-
-
 def protected_errors(path, code, pins):
     errors = []
     for name, expected in pins.items():
@@ -93,9 +71,7 @@ def protected_errors(path, code, pins):
                           f"after review re-pin {name!r}: {actual!r}")
     return errors
 
-def audit(sources, entries=ENTRIES, protected=None, skips=frozenset()):
-    if protected is None:
-        protected = load_protected(Path(__file__).resolve().parents[1])
+def audit(sources, entries=ENTRIES, protected=PROTECTED, skips=frozenset()):
     errors = []
     for path, expected in entries.items():
         code = sources.get(path, "")
@@ -126,9 +102,8 @@ def check(root):
     try:
         files, skips = classifier._scan_inputs(root, classifier.PINNED_TEST_ONLY_MODULE_FILES)
         sources = {p.relative_to(root).as_posix(): classifier._production_text(p) for p in files}
-        errors = audit(sources, protected=load_protected(root),
-                       skips={p.relative_to(root).as_posix() for p in skips})
-    except (OSError, RuntimeError, ValueError) as error:
+        errors = audit(sources, skips={p.relative_to(root).as_posix() for p in skips})
+    except (OSError, RuntimeError) as error:
         errors = [str(error)]
     if errors:
         return False, "B1_DORMANT=FAIL\n" + "\n".join(errors)
