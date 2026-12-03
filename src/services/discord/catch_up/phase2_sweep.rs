@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::tui_o::cutover::intake_route;
 
 // Run unanswered-message recovery after phase one has retained its barriers.
 pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
@@ -42,6 +43,7 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
 
         if incomplete_recent_channels.contains(&channel_id)
             || ttl_retired_channels.contains(&channel_id)
+            || intake_route::remote_writer(provider.as_str(), channel_id.get()).is_some()
         {
             continue;
         }

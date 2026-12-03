@@ -337,7 +337,15 @@ async fn foreign_o_input_deadline_warns_once_and_owner_recovers_once_pg() {
         assert_eq!(f.held_sources(), [source, early]);
     }
 
-    remote_o_hold::record_completion(&f.shared, ChannelId::new(channel), &[source, early]).await;
+    crate::services::discord::turn_view_reconciler::note_intake_turn_completed_via_shared(
+        &f.shared,
+        ChannelId::new(channel),
+        MessageId::new(source),
+        &[early],
+        f.shared.restart.current_generation,
+        "o_turn_done",
+    )
+    .await;
     owner_execution::prepare(&provider, Some(&pool)).await;
     assert!(f.live(source, &checkpoint).await.is_none());
     remote_o_hold::sweep(&f.http, &f.shared, &provider, expired)
@@ -359,6 +367,84 @@ async fn foreign_o_input_deadline_warns_once_and_owner_recovers_once_pg() {
     );
 
     drop(boot);
+    drop(f);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn foreign_o_input_discovered_in_history_warns_once_pg() {
+    use crate::services::cluster::node_registry::SELF_INSTANCE_ID;
+    use crate::services::discord::{
+        catch_up, remote_o_hold, runtime_bootstrap::owner_execution, runtime_store,
+    };
+    use crate::services::tui_o::{channel_policy::BootChannels, cutover, ownership::execution};
+    use axum::http::Method;
+
+    let mut f = Fixture::new().await;
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    f.shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let channel = discord_mock::CHANNEL_ID;
+    let provider = ProviderKind::Claude;
+    let local = SELF_INSTANCE_ID
+        .get()
+        .map_or("notice-local", String::as_str);
+    let _boot = cutover::test_override::force_boot(
+        BootChannels::validate(&pg_owned_o_config(channel, local)).unwrap(),
+    );
+    execution::tests::admission(&pool, provider.as_str(), channel, "notice-remote").await;
+    owner_execution::prepare(&provider, Some(&pool)).await;
+    f.shared.settings.write().await.owner_user_id = Some(discord_mock::USER_ID);
+
+    let now = chrono::Utc::now();
+    let checkpoint = ((now.timestamp_millis() as u64 - 1_420_070_400_000) << 22) | 121;
+    let history = (checkpoint..=checkpoint + 51)
+        .map(|id| {
+            let bot = id != checkpoint && id != checkpoint + 1 && id != checkpoint + 51;
+            let mut message = discord_mock::history_message_json(id, "restart gap", bot);
+            message["timestamp"] = serde_json::json!(now.to_rfc3339());
+            message
+        })
+        .collect();
+    f.state.replace_history(history);
+    runtime_store::save_last_message_id(provider.as_str(), channel, checkpoint);
+    let checkpoint_path = runtime_store::last_message_root()
+        .unwrap()
+        .join(provider.as_str())
+        .join(format!("{channel}.txt"));
+    let warning = serenity::ReactionType::Unicode("❗".into()).as_data();
+    let requests = |id| {
+        f.state.reaction_requests(&format!(
+            "/api/v10/channels/{channel}/messages/{id}/reactions/{warning}/@me"
+        ))
+    };
+
+    catch_up::tenure_gate::boot_catch_up(&f.http, &f.shared, &provider).await;
+    remote_o_hold::sweep(&f.http, &f.shared, &provider, now)
+        .await
+        .unwrap();
+    assert!(requests(checkpoint + 1).is_empty());
+    assert!(requests(checkpoint + 51).is_empty());
+
+    let expired = now + chrono::Duration::minutes(3);
+    for _ in 0..2 {
+        catch_up::catch_up_missed_messages(&f.http, &f.shared, &provider).await;
+        remote_o_hold::sweep(&f.http, &f.shared, &provider, expired)
+            .await
+            .unwrap();
+    }
+    assert_eq!(requests(checkpoint + 1), [Method::PUT]);
+    assert_eq!(requests(checkpoint + 51), [Method::PUT]);
+    assert!(requests(checkpoint).is_empty());
+    assert_eq!(
+        std::fs::read_to_string(checkpoint_path).unwrap(),
+        checkpoint.to_string()
+    );
+    assert!(f.held_sources().is_empty());
+    assert_eq!(f.notices(), 0);
+
     drop(f);
     pool.close().await;
     db.drop().await;

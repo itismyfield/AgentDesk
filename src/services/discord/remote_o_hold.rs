@@ -4,33 +4,44 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use poise::serenity_prelude::{ChannelId, Error, Http, HttpError, MessageId, ReactionType};
+use poise::serenity_prelude::{ChannelId, Http, MessageId};
 
+use super::reaction_lifecycle::{ReactionAction, try_reaction_raw_once_on_channel_detailed};
 use super::{ProviderKind, SharedData};
 
 const WAIT_SECONDS: i32 = 120;
 const CHECK_INTERVAL: Duration = Duration::from_secs(15);
-const WARNING: &str = "❗";
+const WARNING: char = '❗';
+const IO_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub async fn remember(
     shared: &SharedData,
     provider: &ProviderKind,
     channel: ChannelId,
-    source: MessageId,
+    sources: &[MessageId],
 ) -> Result<(), sqlx::Error> {
+    if sources.is_empty() {
+        return Ok(());
+    }
     let pool = shared
         .pg_pool
         .as_ref()
         .ok_or_else(|| sqlx::Error::Protocol("PG unavailable for O hold".into()))?;
     sqlx::query(
         "INSERT INTO discord_remote_o_holds (provider, token_hash, channel_id, source_id, deadline)
-         VALUES ($1, $2, $3, $4, NOW() + make_interval(secs => $5::INT))
+         SELECT $1, $2, $3, source_id, NOW() + make_interval(secs => $5::INT)
+         FROM unnest($4::text[]) AS sources(source_id)
          ON CONFLICT DO NOTHING",
     )
     .bind(provider.as_str())
     .bind(&shared.token_hash)
     .bind(channel.get().to_string())
-    .bind(source.get().to_string())
+    .bind(
+        sources
+            .iter()
+            .map(|source| source.get().to_string())
+            .collect::<Vec<_>>(),
+    )
     .bind(WAIT_SECONDS)
     .execute(pool)
     .await?;
@@ -39,7 +50,12 @@ pub async fn remember(
 
 /// Native O turns can complete without a replay receipt. Retain their exact source evidence
 /// across gateway handback as well as on the node that completed the turn.
-pub async fn record_completion(shared: &SharedData, channel: ChannelId, sources: &[u64]) {
+pub(super) async fn record_completion(
+    shared: &SharedData,
+    channel: ChannelId,
+    primary: MessageId,
+    sources: &[u64],
+) {
     let Some(pool) = shared.pg_pool.as_ref() else {
         return;
     };
@@ -48,8 +64,11 @@ pub async fn record_completion(shared: &SharedData, channel: ChannelId, sources:
     if !managed {
         return;
     }
-    let sources: Vec<_> = sources.iter().map(u64::to_string).collect();
-    if let Err(error) = sqlx::query(
+    let sources: Vec<_> = std::iter::once(primary.get())
+        .chain(sources.iter().copied())
+        .map(|source| source.to_string())
+        .collect();
+    let update = sqlx::query(
         "UPDATE discord_remote_o_holds SET completed = TRUE
          WHERE provider = $1 AND token_hash = $2 AND channel_id = $3
            AND source_id = ANY($4) AND NOT completed AND NOT closed",
@@ -58,10 +77,13 @@ pub async fn record_completion(shared: &SharedData, channel: ChannelId, sources:
     .bind(&shared.token_hash)
     .bind(channel.get().to_string())
     .bind(sources)
-    .execute(pool)
-    .await
-    {
-        tracing::warn!(%channel, %error, "could not record completion of a remote O hold");
+    .execute(pool);
+    match tokio::time::timeout(IO_TIMEOUT, update).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => {
+            tracing::warn!(%channel, %error, "could not record completion of a remote O hold");
+        }
+        Err(_) => tracing::warn!(%channel, "remote O hold completion timed out"),
     }
 }
 
@@ -118,20 +140,34 @@ pub async fn sweep(
         let Some((channel, source, settled)) = row else {
             break;
         };
-        let mutate = match reaction(http, &channel, &source, settled).await {
-            Ok(()) if settled => Close,
-            Ok(()) => Warned,
-            Err(Error::Http(HttpError::UnsuccessfulRequest(response)))
-                if matches!(response.error.code, 10003 | 10008) =>
-            {
-                Close
-            }
-            Err(error) => {
-                tracing::warn!(%channel, %source, %error, "remote O hold reaction deferred");
-                Retry
-            }
-        };
         use HoldUpdate::{Close, Retry, Warned};
+        let mutate = if let (Ok(channel_id), Ok(source_id)) = (channel.parse(), source.parse()) {
+            // A successful PUT can outlive a failed PG commit, so clear even without h.warned.
+            let action = if settled {
+                ReactionAction::Remove
+            } else {
+                ReactionAction::Add
+            };
+            let reaction = try_reaction_raw_once_on_channel_detailed(
+                http, channel_id, source_id, WARNING, action,
+            );
+            match tokio::time::timeout(IO_TIMEOUT, reaction).await {
+                Ok(Ok(())) if settled => Close,
+                Ok(Ok(())) => Warned,
+                Ok(Err(error)) if matches!(error.discord_code(), Some(10003 | 10008)) => Close,
+                Ok(Err(error)) => {
+                    tracing::warn!(%channel, %source, %error, "remote O hold reaction deferred");
+                    Retry
+                }
+                Err(_) => {
+                    tracing::warn!(%channel, %source, "remote O hold reaction timed out");
+                    Retry
+                }
+            }
+        } else {
+            tracing::warn!(%channel, %source, "invalid remote O hold source");
+            Close
+        };
         let statement = match mutate {
             // Keep the source key so a delayed gateway replay cannot open a second hold.
             Close => {
@@ -163,23 +199,4 @@ enum HoldUpdate {
     Close,
     Warned,
     Retry,
-}
-
-async fn reaction(http: &Http, channel: &str, source: &str, remove: bool) -> Result<(), Error> {
-    let channel: ChannelId = channel
-        .parse()
-        .map_err(|_| Error::Other("invalid O hold channel"))?;
-    let source: MessageId = source
-        .parse()
-        .map_err(|_| Error::Other("invalid O hold source"))?;
-    let emoji = ReactionType::Unicode(WARNING.into());
-    tokio::time::timeout(Duration::from_secs(3), async {
-        if remove {
-            channel.delete_reaction(http, source, None, emoji).await
-        } else {
-            channel.create_reaction(http, source, emoji).await
-        }
-    })
-    .await
-    .map_err(|_| Error::Other("remote O hold reaction timed out"))?
 }

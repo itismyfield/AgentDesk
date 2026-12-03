@@ -3,6 +3,7 @@ use poise::serenity_prelude::{Channel, GuildChannel, GuildId, Message};
 
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::discord::{outbound::completed_turn_ledger, remote_o_hold};
 use crate::services::session_host::surface_policy::VerifiedSurface;
 use crate::services::tui_o::cutover::{self, intake_route};
 use crate::services::turn_orchestrator::Intervention;
@@ -94,9 +95,11 @@ pub(super) async fn collect<A: CatchUpDiscordApi + ?Sized>(
             }
         }
     }
-    // Apply this to checkpoint, retry and newly discovered candidates alike.
-    candidates
-        .retain(|&channel, _| intake_route::remote_writer(provider.as_str(), channel).is_none());
+    // PG remote candidates still need a history scan to register warnings at the gateway.
+    candidates.retain(|&channel, _| {
+        !intake_route::remote_writer(provider.as_str(), channel)
+            .is_some_and(|remote| !remote.pg_owner)
+    });
 }
 
 pub(super) fn candidate_allowed(
@@ -105,7 +108,9 @@ pub(super) fn candidate_allowed(
     candidate: &CatchUpChannelCandidate,
 ) -> bool {
     let channel = candidate.channel_id.get();
-    if intake_route::remote_writer(provider.as_str(), channel).is_some() {
+    if intake_route::remote_writer(provider.as_str(), channel)
+        .is_some_and(|remote| !remote.pg_owner)
+    {
         return false;
     }
     let parent = cutover::policy_channel(channel);
@@ -134,6 +139,57 @@ pub(super) fn candidate_allowed(
     .is_ok()
 }
 
+pub(super) async fn remember_history<A: CatchUpDiscordApi + ?Sized>(
+    context: &SweepContext<'_, A>,
+    channel: ChannelId,
+    fetch_mode: CatchUpFetchMode,
+    messages: &[Message],
+) {
+    let CatchUpDeps {
+        shared, provider, ..
+    } = context.deps;
+    if !intake_route::remote_writer(provider.as_str(), channel.get())
+        .is_some_and(|remote| remote.pg_owner)
+    {
+        return;
+    }
+    let settled = completed_turn_ledger::read_ledger(provider, channel.get())
+        .map(|ledger| ledger.settled_ids())
+        .unwrap_or_default();
+    let consumed = consumed_commands::read(provider, channel);
+    let mut sources = Vec::new();
+    for msg in messages {
+        let id = msg.id.get();
+        if !msg.author.bot
+            && router::should_process_turn_message(msg.kind)
+            && !router::should_skip_human_slash_message(
+                false,
+                &msg.content,
+                shared.known_slash_commands.get(),
+            )
+            && (!msg.content.trim().is_empty() || has_attachments(msg))
+            && !settled.contains(&id)
+            && !consumed.settles(msg.content.trim(), id)
+            && match fetch_mode {
+                CatchUpFetchMode::After(checkpoint) => id > checkpoint,
+                CatchUpFetchMode::Recent => {
+                    let arrived = *msg.id.created_at();
+                    let now =
+                        tenure_gate::credited_reference(shared, context.scan_wall_time, arrived);
+                    now.signed_duration_since(arrived).num_seconds()
+                        <= context.max_age.as_secs() as i64
+                }
+            }
+            && discord_io::author_authorized(shared, msg.author.id.get()).await
+        {
+            sources.push(msg.id);
+        }
+    }
+    if let Err(error) = remote_o_hold::remember(shared, provider, channel, &sources).await {
+        tracing::warn!(%channel, %error, "could not persist remote O history holds");
+    }
+}
+
 pub(super) fn has_attachments(message: &Message) -> bool {
     !message.attachments.is_empty()
         && cutover::boot_snapshot()
@@ -158,7 +214,14 @@ pub(super) async fn enqueue<A: CatchUpDiscordApi + ?Sized>(
     observed: crate::services::turn_orchestrator::ClaimObservation,
 ) -> MailboxEnqueueOutcome {
     // Ownership may have changed since the sweep began.
-    if intake_route::remote_writer(provider.as_str(), channel.get()).is_some() {
+    if let Some(remote) = intake_route::remote_writer(provider.as_str(), channel.get()) {
+        if remote.pg_owner
+            && !message.author.bot
+            && let Err(error) =
+                remote_o_hold::remember(shared, provider, channel, &[message.id]).await
+        {
+            tracing::warn!(%channel, source = %message.id, %error, "could not persist remote O hold during recovery");
+        }
         return MailboxEnqueueOutcome {
             persistence_error: Some("O execution moved to another node".into()),
             ..Default::default()

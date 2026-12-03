@@ -100,7 +100,7 @@ async fn remote_reason(
     if let Some(source) = source.filter(|_| remote.pg_owner) {
         // The exact message is now recoverable for a deadline notice even if active-thread
         // discovery is unavailable. A failed write cannot silently take this path.
-        if let Err(error) = remote_o_hold::remember(shared, provider, channel, source).await {
+        if let Err(error) = remote_o_hold::remember(shared, provider, channel, &[source]).await {
             tracing::warn!(%channel, %source, %error, "could not persist remote O hold");
             return IntakeBlockedReason::RoutingDependencyFailed {
                 detail: remote.detail,

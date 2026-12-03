@@ -42,7 +42,7 @@ pub(in crate::services::discord) fn reaction_target_channel_for_shared(
 }
 
 #[derive(Clone, Copy)]
-enum ReactionAction {
+pub(in crate::services::discord) enum ReactionAction {
     Add,
     Remove,
 }
@@ -66,6 +66,7 @@ pub(in crate::services::discord) fn test_parent_retry_failure_status(
 pub(in crate::services::discord) struct ReactionLifecycleError {
     message: String,
     status: Option<u16>,
+    discord_code: Option<isize>,
 }
 
 impl ReactionLifecycleError {
@@ -74,10 +75,15 @@ impl ReactionLifecycleError {
         self.status
     }
 
+    pub(in crate::services::discord) fn discord_code(&self) -> Option<isize> {
+        self.discord_code
+    }
+
     fn new(message: impl Into<String>, status: Option<u16>) -> Self {
         Self {
             message: message.into(),
             status,
+            discord_code: None,
         }
     }
 
@@ -88,7 +94,16 @@ impl ReactionLifecycleError {
             }
             _ => None,
         };
-        Self::new(error.to_string(), status)
+        let discord_code = match &error {
+            serenity::Error::Http(serenity::HttpError::UnsuccessfulRequest(response)) => {
+                Some(response.error.code)
+            }
+            _ => None,
+        };
+        Self {
+            discord_code,
+            ..Self::new(error.to_string(), status)
+        }
     }
 
     fn with_parent_retry_error(self, parent_channel_id: ChannelId, second: Self) -> Self {
@@ -164,7 +179,7 @@ async fn thread_parent_channel_from_http(
     is_thread.then_some(channel.parent_id).flatten()
 }
 
-async fn try_reaction_raw_once_on_channel_detailed(
+pub(in crate::services::discord) async fn try_reaction_raw_once_on_channel_detailed(
     http: &serenity::Http,
     channel_id: ChannelId,
     message_id: serenity::MessageId,
