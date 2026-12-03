@@ -120,6 +120,21 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
             ControlFlow::Continue(messages) => messages,
             ControlFlow::Break(()) => continue,
         };
+        let Some(shared_completed_ids) = settled_ledger_consult::shared_completed_ids(
+            shared.pg_pool.as_ref(),
+            channel_id,
+            &messages,
+            "phase1",
+        )
+        .await
+        else {
+            incomplete_recent_channels.insert(channel_id);
+            let from = scan_checkpoint.unwrap_or(messages[0].id.get() - 1);
+            let state =
+                retry_state.unwrap_or(CatchUpRetryState::new_at(from, context.scan_instant));
+            rearm_catch_up_retry_after_fetch_failure(shared, channel_id, state);
+            continue;
+        };
         // Phase 1's barrier and retry own every id it read, so phase 2 must not retry them.
         if let Some(newest) = messages.last() {
             phase1_read_through.insert(channel_id, newest.id.get());
@@ -169,6 +184,7 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
                 known_arms: &known_arms,
                 existing_ids: &existing_ids,
                 settled_ids: &settled_ids,
+                shared_completed_ids: &shared_completed_ids,
                 consumed: &consumed,
                 allowed_bot_ids: &allowed_bot_ids,
                 announce_resolution,
@@ -450,6 +466,7 @@ struct MessageEvidence<'a> {
     known_arms: &'a HashMap<u64, RecoveryKnownIdArm>,
     existing_ids: &'a HashSet<u64>,
     settled_ids: &'a HashSet<u64>,
+    shared_completed_ids: &'a HashSet<u64>,
     consumed: &'a consumed_commands::ConsumedCommands,
     allowed_bot_ids: &'a [u64],
     announce_resolution: health::UtilityBotUserIdResolution,
@@ -504,6 +521,11 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
     let noticed = super::classification::noticed_messages(messages, current_bot_user_id);
 
     for msg in messages {
+        if evidence.shared_completed_ids.contains(&msg.id.get()) {
+            frontier.settle(msg.id.get());
+            stats.record(CatchUpClassification::Settled);
+            continue;
+        }
         if router::should_skip_human_slash_message(
             msg.author.bot,
             &msg.content,
