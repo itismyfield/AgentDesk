@@ -35,10 +35,57 @@ function sourceLabel(source: string, tr: Translator): string {
   return source;
 }
 
-function formatTimelineSplitDuration(ms: number): string {
+const IDLE_QUEUE_STATUSES = new Set([
+  "backlog",
+  "todo",
+  "ready",
+  "pending",
+  "queued",
+  "archived",
+  "inbox",
+]);
+
+function isExecutionDurationEvent(ev: api.TimelineEvent): ev is api.TimelineEvent & { duration_ms: number } {
+  if (typeof ev.duration_ms !== "number" || !Number.isFinite(ev.duration_ms) || ev.duration_ms <= 0) {
+    return false;
+  }
+  const normalizedStatus = (ev.status ?? "").trim().toLowerCase();
+  return !IDLE_QUEUE_STATUSES.has(normalizedStatus);
+}
+
+function formatTimelineDuration(ms: number, isKo: boolean): string {
   if (!Number.isFinite(ms) || ms <= 0) return "0ms";
   if (ms < 1_000) return `${Math.round(ms)}ms`;
-  return formatAgentDuration(ms);
+  if (!isKo) return formatAgentDuration(ms);
+  const totalSecs = Math.round(ms / 1_000);
+  if (totalSecs < 60) return `${totalSecs}초`;
+  const totalMins = Math.floor(totalSecs / 60);
+  const remSecs = totalSecs % 60;
+  if (totalMins < 60) return remSecs > 0 ? `${totalMins}분 ${remSecs}초` : `${totalMins}분`;
+  const totalHours = Math.floor(totalMins / 60);
+  const remMins = totalMins % 60;
+  if (totalHours < 24) return remMins > 0 ? `${totalHours}시간 ${remMins}분` : `${totalHours}시간`;
+  const days = Math.floor(totalHours / 24);
+  const remHours = totalHours % 24;
+  return remHours > 0 ? `${days}일 ${remHours}시간` : `${days}일`;
+}
+
+function formatTimelineEventStatus(status: string | null | undefined, tr: Translator): string {
+  const raw = (status ?? "").trim();
+  if (!raw) return "";
+  const key = raw.toLowerCase();
+  if (key === "completed" || key === "done" || key === "success") return tr("완료", raw);
+  if (key === "in_progress" || key === "running" || key === "working") return tr("진행 중", raw);
+  if (key === "disconnected" || key === "closed") return tr("연결 종료", raw);
+  if (key === "connected" || key === "active") return tr("연결됨", raw);
+  if (key === "idle") return tr("유휴", raw);
+  if (key === "backlog") return tr("백로그", raw);
+  if (key === "todo" || key === "ready") return tr("대기", raw);
+  if (key === "review") return tr("리뷰", raw);
+  if (key === "blocked") return tr("막힘", raw);
+  if (key === "failed" || key === "error") return tr("실패", raw);
+  if (key === "pending" || key === "queued" || key === "requested") return tr("대기 중", raw);
+  return raw;
 }
 
 function percentile(sortedAsc: number[], q: number): number {
@@ -55,7 +102,7 @@ function percentile(sortedAsc: number[], q: number): number {
 export function buildTimelineTimeSlices(events: api.TimelineEvent[], tr: Translator): TimeSlice[] {
   const sums = new Map<string, number>();
   for (const ev of events) {
-    if (typeof ev.duration_ms !== "number" || !Number.isFinite(ev.duration_ms) || ev.duration_ms <= 0) continue;
+    if (!isExecutionDurationEvent(ev)) continue;
     const key = ev.source || "other";
     sums.set(key, (sums.get(key) ?? 0) + ev.duration_ms);
   }
@@ -73,9 +120,7 @@ export function buildTimelineLatencyPoints(events: api.TimelineEvent[]): Latency
   const timed = events
     .filter(
       (ev): ev is api.TimelineEvent & { duration_ms: number } =>
-        typeof ev.duration_ms === "number" &&
-        Number.isFinite(ev.duration_ms) &&
-        ev.duration_ms > 0 &&
+        isExecutionDurationEvent(ev) &&
         typeof ev.timestamp === "number" &&
         Number.isFinite(ev.timestamp) &&
         ev.timestamp > 0,
@@ -304,7 +349,7 @@ export function AgentActivitySection({ tr, isKo, fold, timeline, audit, onRetryT
                     slices={timeSlices}
                     ticks={48}
                     title={splitTitle}
-                    formatDuration={formatTimelineSplitDuration}
+                    formatDuration={(ms) => formatTimelineDuration(ms, isKo)}
                     labels={{
                       title: splitTitle,
                       actionLabel: tr("열기", "Open"),
@@ -321,6 +366,7 @@ export function AgentActivitySection({ tr, isKo, fold, timeline, audit, onRetryT
                     points={latencyPoints}
                     target={TIMELINE_LATENCY_TARGET_MS}
                     title={latencyTitle}
+                    formatMs={(ms) => formatTimelineDuration(ms, isKo)}
                     labels={{
                       title: latencyTitle,
                       actionLabel: tr("열기", "Open"),
@@ -347,7 +393,8 @@ export function AgentActivitySection({ tr, isKo, fold, timeline, audit, onRetryT
           <ul className="m-0 flex max-h-64 list-none flex-col gap-2 overflow-y-auto overscroll-contain p-0">
             {timeline.map((event) => {
               const source = TIMELINE_SOURCE[event.source] ?? TIMELINE_SOURCE.kanban;
-              const duration = event.duration_ms == null ? null : event.duration_ms < 60_000 ? `${Math.round(event.duration_ms / 1000)}s` : `${Math.round(event.duration_ms / 60_000)}m`;
+              const showDuration = isExecutionDurationEvent(event);
+              const duration = showDuration ? formatTimelineDuration(event.duration_ms, isKo) : null;
               return (
                 <li key={`${event.source}-${event.id}`} className="flex items-start gap-2 text-xs">
                   <span aria-hidden className="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full text-[10px] font-bold" style={{ background: `color-mix(in oklch, ${source.color} 18%, transparent)`, color: source.color }}>{source.letter}</span>
@@ -355,7 +402,7 @@ export function AgentActivitySection({ tr, isKo, fold, timeline, audit, onRetryT
                     <div className="text-[13px] leading-5 text-(--fg) [overflow-wrap:anywhere]">{event.title}</div>
                     <div className="flex flex-wrap gap-x-2 text-(--fg-muted)">
                       <span className="tabular-nums">{timeAgo(event.timestamp, isKo)}</span>
-                      <span>{event.status}</span>
+                      <span>{formatTimelineEventStatus(event.status, tr)}</span>
                       {duration ? <span className="tabular-nums">{duration}</span> : null}
                       {event.detail && "issue" in event.detail ? <span>#{String(event.detail.issue)}</span> : null}
                     </div>
