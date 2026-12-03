@@ -5,12 +5,12 @@ async fn thread_gc_preserves_resume_rows_when_new_turn_starts_or_kill_failed_pg(
     use crate::services::platform::tmux::SessionPresence;
     let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let key = "test-host:AgentDesk-claude-gc-t1500628371829428350";
+    let key = "test-host:AgentDesk-claude-gc-t100000000000000061";
     sqlx::query(
         "INSERT INTO sessions (
              session_key, provider, status, thread_channel_id,
              claude_session_id, raw_provider_session_id, last_heartbeat
-         ) VALUES ($1, 'claude', 'idle', '1500628371829428350',
+         ) VALUES ($1, 'claude', 'idle', '100000000000000061',
                    'canonical-resume', 'native-resume', NOW() - INTERVAL '2 hours')",
     )
     .bind(key)
