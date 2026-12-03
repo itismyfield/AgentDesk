@@ -138,10 +138,28 @@ impl Diagnostics {
         }
     }
 
-    pub fn adopted(&self) {
+    /// The adopted lease session is the holder: it is read in the statement that took the lock.
+    pub fn adopted(&self, session: Option<&crate::db::postgres::LeaseSession>) {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         state.failure_result = None;
         state.pending = false;
+        if let Some(session) = session {
+            state.view.holder = Some(Holder {
+                pid: Some(session.pid),
+                client_addr: session.client_addr.clone(),
+                backend_start: session.backend_start,
+            });
+            state.view.snapshot_at = Some(chrono::Utc::now().to_rfc3339());
+            state.view.snapshot_status = SnapshotStatus::Held;
+        }
+    }
+
+    /// The lease session died; until a re-acquire settles the holder is not known.
+    pub fn lease_lost(&self) {
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        state.view.holder = None;
+        state.view.snapshot_at = None;
+        state.view.snapshot_status = SnapshotStatus::Unknown;
     }
 
     fn reserve(&self, now: Instant, result: LeaseResult) -> Option<(u64, String, bool)> {

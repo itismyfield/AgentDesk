@@ -98,13 +98,92 @@ class QualityWiringTest(unittest.TestCase):
 
     def test_configured_denies_are_documented(self):
         import tomllib
-        lints = tomllib.loads((ROOT / "Cargo.toml").read_text())["lints"]["clippy"]
+        lints = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["lints"]["clippy"]
         doc = (ROOT / "docs/ci/rust-quality-gates.md").read_text()
         self.assertEqual(sum((v.get("level") if isinstance(v, dict) else v) == "deny"
                              for v in lints.values()), 11)
         for lint, level in lints.items():
             if (level.get("level") if isinstance(level, dict) else level) == "deny":
                 self.assertIn("`" + lint + "`", doc)
+
+    def test_rust_advisory_gate_preserves_severity(self):
+        import sys
+        import yaml
+
+        pr = yaml.safe_load((ROOT / ".github/workflows/ci-pr.yml").read_text())
+        guards = next(step for step in pr["jobs"]["scripts_guards"]["steps"]
+                      if step.get("name") == "Run script checks")
+        entrypoint = "scripts/ci/check-rust-advisories.sh"
+        aggregate = (ROOT / guards["run"]).read_text()
+        sections = re.split(r"(?=^if run_check )", aggregate, flags=re.MULTILINE)
+        advisory = [block for block in sections[1:] if entrypoint in block]
+        self.assertEqual(len(advisory), 1, "PR guards must call the shared advisory check")
+
+        weekly = yaml.safe_load((ROOT / ".github/workflows/rust-advisories.yml").read_text())
+        weekly_run = next(step["run"] for step in weekly["jobs"]["advisories"]["steps"]
+                          if "run" in step)
+        self.assertEqual(weekly_run, f"bash {entrypoint}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts/ci").mkdir(parents=True)
+            for filename in (entrypoint, "scripts/ci/script_check_inputs.py"):
+                shutil.copyfile(ROOT / filename, root / filename)
+            (root / guards["run"]).write_text(sections[0] + advisory[0])
+            (root / guards["run"]).chmod(0o755)
+            tool = root / "cargo-deny"
+            tool.write_text(
+                '#!/bin/bash\n'
+                'if [[ "$1" == --version ]]; then echo "cargo-deny 0.22.2"; exit 0; fi\n'
+                'if [[ -n "${RUSTC_WRAPPER:-}" ]]; then echo "missing wrapper: $RUSTC_WRAPPER" >&2; exit 99; fi\n'
+                'printf "%s\\n" "$@" > deny-args\n'
+                'printf "%s\\n" "$PAYLOAD" >&2\n'
+                'exit "$RC"\n'
+            )
+            tool.chmod(0o755)
+            subprocess.run(["git", "init", "-q", tmp], check=True)
+            git_commit = ["git", "-c", "user.name=Fixture", "-c",
+                          "user.email=fixture@example.com", "commit", "-qm", "fixture"]
+            subprocess.run([*git_commit, "--allow-empty"], cwd=root, check=True)
+            env = dict(PATH=f"{root}:{os.environ['PATH']}", PYTHON=sys.executable,
+                       SCRIPT_CHECK_SHARD=guards["env"]["SCRIPT_CHECK_SHARD"])
+            cases = (
+                (None, "warning[unmaintained]", 0),
+                ("Cargo.lock", "error[vulnerability]", 1),
+                ("crates/member/Cargo.toml", "warning[unmaintained]", 0),
+                (".config/rust-advisories.toml", "error: advisory DB update failed", 17),
+                ("scripts/ci-script-checks.sh", "", 0),
+                (".github/workflows/ci-pr.yml", "", 0),
+                ("README.md", "", 0),
+            )
+            for path, diagnostic, status in cases:
+                with self.subTest(path=path):
+                    if path is not None:
+                        changed = root / path
+                        changed.parent.mkdir(parents=True, exist_ok=True)
+                        with changed.open("a") as file:
+                            file.write("# changed\n")
+                        subprocess.run(["git", "add", path], cwd=root, check=True)
+                        subprocess.run(git_commit, cwd=root, check=True)
+                    argv = root / "deny-args"
+                    argv.unlink(missing_ok=True)
+                    command = weekly_run if path is None else guards["run"]
+                    result = subprocess.run(
+                        ["bash", "-e", "-c", command], cwd=root, capture_output=True, text=True,
+                        env=dict(env, GITHUB_EVENT_NAME="schedule" if path is None else "pull_request",
+                                 RUSTC_WRAPPER=pr["env"]["RUSTC_WRAPPER"] if path is not None else "",
+                                 PAYLOAD=diagnostic or "unexpected scan", RC=str(status)),
+                        timeout=30,
+                    )
+                    self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+                    if diagnostic:
+                        self.assertIn(diagnostic, result.stderr)
+                        self.assertEqual(argv.read_text().splitlines(), [
+                            "--config", ".config/rust-advisories.toml", "--workspace",
+                            "--all-features", "--locked", "check", "--warn", "unmaintained", "advisories",
+                        ])
+                    else:
+                        self.assertFalse(argv.exists())
 
     def test_effective_group_denies_have_crate_attributes(self):
         import tomllib
@@ -115,16 +194,27 @@ class QualityWiringTest(unittest.TestCase):
             "Effective denies for lib/bin under the staged command:")]
         self.assertEqual(len(paragraphs), 1)
         effective = set(re.findall(r"`([a-z_]+)`", paragraphs[0]))
-        lints = tomllib.loads((ROOT / "Cargo.toml").read_text())["lints"]["clippy"]
-        self.assertLessEqual(effective, {lint for lint, level in lints.items()
-                                         if (level.get("level") if isinstance(level, dict) else level) == "deny"})
-        group_members = effective - {"dbg_macro", "todo", "unimplemented"}
-        self.assertTrue(group_members, "document the effective group-member deny")
-        for filename in ("src/lib.rs", "src/main.rs"):
-            code, ambiguous = neutralize_source((ROOT / filename).read_text())
-            self.assertFalse(ambiguous, filename)
-            attributes = re.match(r"\s*(?:#!\[[^\[\]]*\]\s*)*", code).group()
-            for lint in sorted(group_members):
-                with self.subTest(crate=filename, lint=lint):
-                    self.assertRegex(attributes, r"#!\[\s*deny\s*\([^)]*\bclippy::"
-                                     + re.escape(lint) + r"\b[^)]*\)\s*\]")
+        group_members = {
+            "await_holding_lock", "correctness", "drop_non_drop", "mistyped_literal_suffixes",
+        }
+        self.assertEqual(effective, group_members | {"dbg_macro", "todo", "unimplemented"})
+        metadata = json.loads(subprocess.check_output(
+            ["cargo", "metadata", "--offline", "--no-deps", "--format-version", "1"], cwd=ROOT,
+        ))
+        lib_bin_kinds = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro", "bin"}
+        for package in metadata["packages"]:
+            manifest = Path(package["manifest_path"])
+            with self.subTest(package=package["name"], manifest=manifest.relative_to(ROOT)):
+                self.assertEqual(tomllib.loads(manifest.read_text()).get("lints"), {"workspace": True})
+
+            for target in package["targets"]:
+                if lib_bin_kinds.isdisjoint(target["kind"]):
+                    continue
+                source = Path(target["src_path"]).resolve()
+                with self.subTest(package=package["name"], crate=source.relative_to(ROOT)):
+                    code, ambiguous = neutralize_source(source.read_text())
+                    self.assertFalse(ambiguous, source)
+                    attributes = re.match(r"\s*(?:#!\[[^\[\]]*\]\s*)*", code).group()
+                    for lint in sorted(group_members):
+                        self.assertRegex(attributes, r"#!\[\s*deny\s*\([^)]*\bclippy::"
+                                         + re.escape(lint) + r"\b[^)]*\)\s*\]", lint)

@@ -739,6 +739,125 @@ mod tests {
         drop(root);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn intake_sweep_cleans_other_views_when_a_native_transcript_is_missing() {
+        use crate::services::tui_input::human_frame::history::v2::{
+            Registry,
+            native::{Disposition, registrations_fingerprint},
+            native_support::Fixture,
+        };
+        use crate::services::tui_o::writer::input_facts::native::Barrier;
+        use serde_json::json;
+
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let runtime = root.path().join("runtime");
+        let history_path = runtime.join("injected_frames.json");
+        let ns = "native-fixture";
+        let first_channel = 1_200_000_000_100_000_000;
+        let expired = Fixture::at(runtime.join("old-frames.json"), first_channel, true);
+        let transcript = &expired.ticket.source.as_ref().unwrap().transcript;
+        expired
+            .history
+            .note_native_any_key(ns, &expired.ticket)
+            .unwrap();
+        assert_eq!(
+            expired.history.receipt(
+                ns,
+                &expired.ticket.key,
+                (transcript, 0, "user", Some("own"), "한국어 원본 입력"),
+            ),
+            Some(true)
+        );
+        let registrations = expired
+            .history
+            .native_classification_registrations()
+            .unwrap();
+        let barrier: Barrier = serde_json::from_value(json!({
+            "namespace": ns, "ticket": expired.ticket,
+            "membership_range": [0, 1], "membership_row": "own",
+            "foreign_range": [1, 2], "foreign_row": "interrupt",
+            "foreign_hashes": ["interrupt"], "through": 2,
+            "registrations_fingerprint": registrations_fingerprint(&registrations).unwrap(),
+        }))
+        .unwrap();
+        assert!(expired.history.record_native_barrier(&barrier).unwrap());
+        let cancelled = Fixture::outcome(Disposition::Cancelled);
+        expired
+            .history
+            .record_native_outcome(ns, &expired.ticket, &cancelled)
+            .unwrap();
+        expired
+            .history
+            .ack_native_cleanup(ns, &expired.ticket, &cancelled)
+            .unwrap();
+        let archived = expired
+            .history
+            .native_boot_record(ns, &expired.ticket)
+            .unwrap();
+        Registry::at(history_path.clone())
+            .adopt_native_records(&[archived])
+            .unwrap();
+
+        let mut shared = crate::services::discord::make_shared_data_for_tests();
+        Arc::get_mut(&mut shared)
+            .unwrap()
+            .restart
+            .current_generation = 2;
+        let reconciler = &shared.turn_view_reconciler;
+        let mut views = Vec::new();
+        for channel in first_channel..first_channel + 3 {
+            if channel != first_channel {
+                let healthy = Fixture::at(history_path.clone(), channel, true);
+                let executed = Fixture::outcome(Disposition::Executed);
+                healthy
+                    .history
+                    .record_native_outcome(ns, &healthy.ticket, &executed)
+                    .unwrap();
+                healthy
+                    .history
+                    .ack_native_cleanup(ns, &healthy.ticket, &executed)
+                    .unwrap();
+                healthy.history.project(&json!({
+                    "namespace": ns, "terminal_identities": [{"identity": healthy.ticket.key["identity"]}],
+                })).unwrap();
+            }
+            let (channel, message) = (ChannelId::new(channel), MessageId::new(channel + 1));
+            let target = TurnViewTarget::intake_user_message(channel, message);
+            assert!(
+                reconciler
+                    .note_turn_started(
+                        &shared,
+                        target,
+                        TurnViewOwner::for_message(channel, message, 1),
+                        TurnViewIdentity::IntakeShared,
+                        "test_intake_sweep",
+                    )
+                    .await
+            );
+            views.push((
+                message.get(),
+                TurnViewReconciler::persisted_target_path(target).unwrap(),
+            ));
+        }
+        let aged = write_pending_target(
+            &shared,
+            TurnViewTarget::intake_user_message(ChannelId::new(51), MessageId::new(151)),
+        );
+        crate::services::discord::test_fixtures::age_file(&aged, 8 * 24 * 60 * 60);
+        fs::remove_file(transcript).unwrap();
+
+        let cleared = sweep_orphan_tui_anchor_reactions(&shared, &shared.provider).await;
+        assert_eq!(cleared, 3);
+        assert!(!aged.exists());
+        assert!(views[0].1.exists());
+        assert!(!hourglass_removed(reconciler, views[0].0));
+        for (message, path) in &views[1..] {
+            assert!(!path.exists());
+            assert!(hourglass_removed(reconciler, *message));
+        }
+    }
+
     #[tokio::test]
     async fn runtime_hygiene_owner_intake_keeps_uncertain_pending_and_abort_evidence() {
         let root = scoped_runtime_root();

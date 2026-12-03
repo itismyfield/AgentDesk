@@ -739,10 +739,6 @@ fn codex_last_turn_closed(file: &mut std::fs::File, len: u64) -> Option<bool> {
 
 #[path = "herdr_row_end/diagnostics.rs"]
 pub(in crate::services::discord) mod diagnostics;
-#[cfg(any(test, feature = "test-support"))]
-pub fn last_reason_for_test(provider: &ProviderKind, channel: u64) -> Option<&'static str> {
-    diagnostics::last_reason(provider, channel)
-}
 #[path = "herdr_row_end_live.rs"]
 mod live;
 #[path = "herdr_row_end/outcome.rs"]

@@ -167,18 +167,3 @@ pub(super) async fn poll_running_agent_deliveries(
         }
     }
 }
-
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) mod test_access {
-    pub use super::outcome::TurnEvidence;
-    use super::{DateTime, PgPool, Utc};
-
-    pub async fn find_turn_delivery_evidence(
-        pool: &PgPool,
-        delivery_id: &str,
-        turn_id: &str,
-        launch_committed_at: DateTime<Utc>,
-    ) -> Result<Option<TurnEvidence>, sqlx::Error> {
-        super::find_turn_delivery_evidence(pool, delivery_id, turn_id, launch_committed_at).await
-    }
-}
