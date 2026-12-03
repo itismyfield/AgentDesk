@@ -85,9 +85,18 @@ async fn settle(
     input: &PendingQueueItem,
     context: &serde_json::Value,
 ) -> Disposition {
+    settle_ticket(handle, "run-a", input, context).await
+}
+
+async fn settle_ticket(
+    handle: &Handle,
+    ticket: &str,
+    input: &PendingQueueItem,
+    context: &serde_json::Value,
+) -> Disposition {
     handle
         .settle_routine_input(
-            (NAMESPACE.into(), "run-a".into()),
+            (NAMESPACE.into(), ticket.into()),
             input.clone(),
             context.clone(),
             true,
@@ -96,11 +105,11 @@ async fn settle(
         .unwrap()
 }
 
-/// #8519 regression: a routine delivered before 257 ticketed inputs still settles as submitted
-/// while its settled bind lives, and the cap still holds the queue at 256 receipts by dropping the
-/// oldest ordinary ones, in an order that survives a reload.
+/// #8519 regression: the receipt cache keeps exactly the newest 256 receipts, in an order that
+/// survives a reload, while a routine delivered before 257 ticketed inputs still settles as
+/// submitted from the settled bind that outlives its cached receipt.
 #[tokio::test]
-async fn a_delivered_routine_settles_submitted_while_settled_tickets_fill_the_cap() {
+async fn a_delivered_routine_settles_submitted_after_its_receipt_leaves_the_cache() {
     let _root = TestRuntimeRootGuard::new();
     let (_registry, handle) = ticket_owner(727_381, NAMESPACE).await;
     let routine = original(7_969_001, "routine body");
@@ -113,16 +122,15 @@ async fn a_delivered_routine_settles_submitted_while_settled_tickets_fill_the_ca
         .v2_request(|slot| deliver(slot.as_mut().ok_or("no owner")?, "routine-a"))
         .await
         .unwrap();
-    // Ordinary tickets keep their settled binds for a day; 257 of them still leave 256 receipts.
     admit_and_deliver(&handle, RECEIPT_CAP as u64 + 1, ticketed).await;
     let held = receipts(&handle).await;
     assert_eq!(held.len(), RECEIPT_CAP);
-    assert!(held[0].starts_with("tk:run-a:"), "{:?}", &held[..3]);
     assert!(
-        held[1].starts_with("tk:filler-2:"),
-        "the two oldest removable receipts left first: {:?}",
-        &held[..3]
+        held[0].starts_with("tk:filler-1:"),
+        "the two oldest receipts left first: {:?}",
+        &held[..2]
     );
+    assert!(held.last().unwrap().starts_with("tk:filler-256:"));
     let restored = Owner::adopt(fixture_path(727_381), NAMESPACE.into()).unwrap();
     assert_eq!(restored.snapshot.admission_receipts, held);
     assert_eq!(
@@ -131,10 +139,10 @@ async fn a_delivered_routine_settles_submitted_while_settled_tickets_fill_the_ca
     );
 }
 
-/// #8519 regression: a routine withdrawn before its first key keeps its sealed receipt, counted
-/// inside the cap, and the same ticket cannot admit again.
+/// #8519 regression: a routine withdrawn before its first key stays sealed by its withdrawal after
+/// its receipt leaves the cache, so the same ticket cannot admit again.
 #[tokio::test]
-async fn a_withdrawn_routine_counts_inside_the_receipt_cap_and_stays_sealed() {
+async fn a_withdrawn_routine_stays_sealed_after_its_receipt_leaves_the_cache() {
     let _root = TestRuntimeRootGuard::new();
     let (_registry, handle) = ticket_owner(727_382, NAMESPACE).await;
     let routine = original(7_969_002, "routine body");
@@ -150,7 +158,11 @@ async fn a_withdrawn_routine_counts_inside_the_receipt_cap_and_stays_sealed() {
     admit_and_deliver(&handle, RECEIPT_CAP as u64, plain).await;
     let held = receipts(&handle).await;
     assert_eq!(held.len(), RECEIPT_CAP);
-    assert!(held[0].starts_with("tk:"), "{:?}", &held[..2]);
+    assert!(
+        !held.iter().any(|r| r.starts_with("tk:")),
+        "{:?}",
+        &held[..2]
+    );
     assert!(matches!(
         handle
             .v2_admit_ticket_with_context(routine.clone(), "run-a".into(), context.clone())
@@ -163,12 +175,12 @@ async fn a_withdrawn_routine_counts_inside_the_receipt_cap_and_stays_sealed() {
     );
 }
 
-/// #8519 regression: when every receipt is protected, an A+B admission that would queue only B
-/// is refused as full before any write, so the queue never holds 257 receipts and an uncertain
-/// publish cannot strand a dropped receipt; once the protecting binds expire the same ticket admits
-/// and the oldest receipt makes room.
+/// #8519 regression: 256 delivered routines whose settled binds still live do not stop the queue
+/// from admitting an ordinary Discord input. An A+B input that queues only B admits through an
+/// uncertain publish and its retry, the cache stays at 256, and the oldest routine still settles
+/// as submitted from its bind.
 #[tokio::test]
-async fn a_saturated_queue_refuses_admission_before_writing_and_admits_once_binds_expire() {
+async fn delivered_routines_never_block_an_ordinary_admission_or_its_pending_retry() {
     let _root = TestRuntimeRootGuard::new();
     let channel = 727_383;
     let path = fixture_path(channel);
@@ -179,8 +191,6 @@ async fn a_saturated_queue_refuses_admission_before_writing_and_admits_once_bind
     whole.source_text_segments = serde_json::from_value(json!([
         {"message_id":A,"text":"known A"},{"message_id":B,"text":"fresh B"}]))
     .unwrap();
-    let before = std::fs::read(&path).unwrap();
-    // A refused sync would turn any write into Pending; Full proves nothing was written.
     let watch = Watch::new(
         &path,
         Plan {
@@ -190,29 +200,24 @@ async fn a_saturated_queue_refuses_admission_before_writing_and_admits_once_bind
     );
     assert_eq!(
         handle.v2_admit_ticket(whole.clone(), "run-ab".into()).await,
-        Err(AdmitError::Full)
+        Err(AdmitError::Pending)
     );
     drop(watch);
     assert_eq!(
-        handle.v2_admit_ticket(whole.clone(), "run-ab".into()).await,
-        Err(AdmitError::Full),
-        "the refusal holds while every receipt is protected"
-    );
-    assert_eq!(std::fs::read(&path).unwrap(), before);
-    assert_eq!(receipts(&handle).await.len(), RECEIPT_CAP);
-    handle
-        .v2_request(|slot| slot.as_mut().ok_or("no owner")?.tick(86_400_002))
-        .await
-        .unwrap();
-    assert_eq!(
         handle.v2_admit_ticket(whole, "run-ab".into()).await,
-        Ok(Admitted::Queued)
+        Ok(Admitted::Queued),
+        "the retry resolves the same receipt"
     );
     let (texts, held) = held(&handle).await;
-    assert_eq!(texts.len(), 1);
+    assert_eq!(texts, ["fresh B"]);
     assert_eq!(held.len(), RECEIPT_CAP);
     assert!(held[0].starts_with("tk:run-1:"), "{:?}", &held[..2]);
     assert!(held.last().unwrap().starts_with("tk:run-ab:"), "{held:?}");
     let restored = Owner::adopt(path, NAMESPACE.into()).unwrap();
     assert_eq!(restored.snapshot.admission_receipts, held);
+    let context = json!({"run_id":0,"origin":"routine"});
+    assert_eq!(
+        settle_ticket(&handle, "run-0", &known_a(), &context).await,
+        Disposition::Submitted
+    );
 }
