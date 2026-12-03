@@ -118,12 +118,11 @@ pub async fn run(
             || (pre_key_hold
                 && match &completion {
                     Completion::Refused(_) => true,
-                    Completion::NotSent(_) => {
-                        !crate::services::turn_orchestrator::queued_head::v2::permanent_no_key(
-                            proof.reason(),
-                        )
-                    }
-                    _ => false,
+                    Completion::Held(_) => false,
+                    // A proven pre-key refusal holds whatever the leaf reported, even its Err.
+                    _ => !crate::services::turn_orchestrator::queued_head::v2::permanent_no_key(
+                        proof.reason(),
+                    ),
                 });
         let held = readiness_held || matches!(&completion, Completion::Held(_));
         let refused = matches!(&completion, Completion::Refused(_));
