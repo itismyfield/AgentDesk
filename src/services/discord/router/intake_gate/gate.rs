@@ -34,6 +34,31 @@
 
 use super::*;
 
+/// Runs after authorization, before the busy queue and attachment branches.
+pub(super) async fn consumes_before_intake(
+    ctx: &serenity::Context,
+    data: &Data,
+    message: &serenity::Message,
+    text: &str,
+) -> bool {
+    if !text.is_empty() && try_handle_pending_dm_reply(data.shared.pg_pool.as_ref(), message).await
+    {
+        return true;
+    }
+    super::super::intake_dispatch::writer_hold::finish_remote_live(
+        &ctx.http,
+        &data.provider,
+        message.channel_id,
+    )
+    .await
+}
+
+pub(super) fn o_destination(channel: serenity::ChannelId) -> bool {
+    crate::services::tui_o::cutover::boot_snapshot().is_some_and(|snapshot| {
+        snapshot.channels().contains(&channel.get()) || snapshot.child(channel.get()).is_some()
+    })
+}
+
 pub(in crate::services::discord) fn should_process_turn_message(
     kind: serenity::model::channel::MessageType,
 ) -> bool {

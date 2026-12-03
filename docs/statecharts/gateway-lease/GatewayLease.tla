@@ -12,8 +12,8 @@
 \*        (mutation: shows the keepalive yield is the only return path while N serves).
 EXTENDS Naturals
 CONSTANTS Mode, MaxRestarts, Refusable
-VARIABLES lease, pRt, nRt, blocker, queued, pRestarts, nRestarts, sawPreferredHolder
-runtime == <<lease, pRt, nRt, blocker, queued, pRestarts, nRestarts>>
+VARIABLES lease, pRt, nRt, blocker, queued, pRestarts, nRestarts, sawPreferredHolder, refused, checkpointed
+runtime == <<lease, pRt, nRt, blocker, queued, pRestarts, nRestarts, refused, checkpointed>>
 vars == <<runtime, sawPreferredHolder>>
 
 PStates == {"down", "booting", "dead", "waiting", "serving"}
@@ -21,9 +21,11 @@ NStates == {"down", "booting", "yielding", "graceExpired", "serving", "standby"}
 
 TypeOK == /\ lease \in {"free", "P", "N"} /\ pRt \in PStates /\ nRt \in NStates
           /\ blocker \in {"none", "busy", "refused"} /\ queued \in BOOLEAN /\ sawPreferredHolder \in BOOLEAN
+          /\ refused \in BOOLEAN /\ checkpointed \in BOOLEAN
 
 Init == /\ lease = "P" /\ pRt = "serving" /\ nRt = "standby"
         /\ blocker = "none" /\ queued = FALSE /\ pRestarts = 0 /\ nRestarts = 0 /\ sawPreferredHolder = FALSE
+        /\ refused = FALSE /\ checkpointed = FALSE
 
 \* The backend keeps advertising the same provider after P acquires.
 PWaiting == pRt = "waiting"
@@ -35,33 +37,33 @@ PRestart == /\ pRestarts < MaxRestarts /\ pRt # "down"
             /\ pRt' = "down" /\ pRestarts' = pRestarts + 1
             /\ lease' = IF lease = "P" THEN "free" ELSE lease
             /\ blocker' \in IF Refusable THEN {"none", "busy", "refused"} ELSE {"none", "busy"}
-            /\ UNCHANGED <<nRt, queued, nRestarts>>
+            /\ UNCHANGED <<nRt, queued, nRestarts, refused, checkpointed>>
 PBoot == /\ pRt = "down" /\ pRt' = "booting"
-         /\ UNCHANGED <<lease, nRt, blocker, queued, pRestarts, nRestarts>>
+         /\ UNCHANGED <<lease, nRt, blocker, queued, pRestarts, nRestarts, refused, checkpointed>>
 \* prepare_native_boot returns true: run_bot reaches run_bot_acquire_gateway_lease.
 PPrepare == /\ pRt = "booting" /\ blocker = "none" /\ pRt' = "waiting"
-            /\ UNCHANGED <<lease, nRt, blocker, queued, pRestarts, nRestarts>>
+            /\ UNCHANGED <<lease, nRt, blocker, queued, pRestarts, nRestarts, refused, checkpointed>>
 \* prepare_native_boot returns false: run_bot returns with no lease line and no waiter.
 \* In "retry" only a refusal gets here; a busy hold stays "booting" and is retried.
 PRefuse == /\ pRt = "booting"
            /\ IF Mode = "abandon" THEN blocker # "none" ELSE blocker = "refused"
            /\ pRt' = "dead"
-           /\ UNCHANGED <<lease, nRt, blocker, queued, pRestarts, nRestarts>>
+           /\ UNCHANGED <<lease, nRt, blocker, queued, pRestarts, nRestarts, refused, checkpointed>>
 \* preferred-poll: try the lock every 5s while advertising the waiter.
 PAcquire == /\ PWaiting /\ lease = "free" /\ lease' = "P" /\ pRt' = "serving"
-            /\ UNCHANGED <<nRt, blocker, queued, pRestarts, nRestarts>>
+            /\ UNCHANGED <<nRt, blocker, queued, pRestarts, nRestarts, refused, checkpointed>>
 
 \* The history lock holder finishes; a refusal never clears inside the process.
 ClearBlocker == /\ blocker = "busy" /\ blocker' = "none"
-                /\ UNCHANGED <<lease, pRt, nRt, queued, pRestarts, nRestarts>>
+                /\ UNCHANGED <<lease, pRt, nRt, queued, pRestarts, nRestarts, refused, checkpointed>>
 
 \* ---- non-preferred node N ----
 NRestart == /\ nRestarts < MaxRestarts /\ nRt # "down"
             /\ nRt' = "down" /\ nRestarts' = nRestarts + 1
             /\ lease' = IF lease = "N" THEN "free" ELSE lease
-            /\ UNCHANGED <<pRt, blocker, queued, pRestarts>>
+            /\ UNCHANGED <<pRt, blocker, queued, pRestarts, refused, checkpointed>>
 NBoot == /\ nRt = "down" /\ nRt' = "booting"
-         /\ UNCHANGED <<lease, pRt, blocker, queued, pRestarts, nRestarts>>
+         /\ UNCHANGED <<lease, pRt, blocker, queued, pRestarts, nRestarts, refused, checkpointed>>
 \* The normal advisory-lock attempt decides between serving and standby.
 NTryLock == IF lease = "free" THEN nRt' = "serving" /\ lease' = "N"
             ELSE nRt' = "standby" /\ UNCHANGED lease
@@ -69,28 +71,31 @@ NTryLock == IF lease = "free" THEN nRt' = "serving" /\ lease' = "N"
 NStart == /\ nRt = "booting"
           /\ IF PAdvertises /\ lease # "P" THEN nRt' = "yielding" /\ UNCHANGED lease
              ELSE NTryLock
-          /\ UNCHANGED <<pRt, blocker, queued, pRestarts, nRestarts>>
+          /\ UNCHANGED <<pRt, blocker, queued, pRestarts, nRestarts, refused, checkpointed>>
 \* While P is still waiting, earlier polls stutter. graceExpired represents the timeout WARN.
 NYieldEnd == /\ nRt = "yielding"
              /\ IF PAdvertises /\ lease # "P" THEN nRt' = "graceExpired" /\ UNCHANGED lease
                 ELSE NTryLock
-             /\ UNCHANGED <<pRt, blocker, queued, pRestarts, nRestarts>>
+             /\ UNCHANGED <<pRt, blocker, queued, pRestarts, nRestarts, refused, checkpointed>>
 NAfterGrace == /\ nRt = "graceExpired" /\ NTryLock
-               /\ UNCHANGED <<pRt, blocker, queued, pRestarts, nRestarts>>
+               /\ UNCHANGED <<pRt, blocker, queued, pRestarts, nRestarts, refused, checkpointed>>
 \* spawn_standby_gateway_retry: a standby takes a freed lock.
 NStandbyTake == /\ nRt = "standby" /\ lease = "free" /\ nRt' = "serving" /\ lease' = "N"
-                /\ UNCHANGED <<pRt, blocker, queued, pRestarts, nRestarts>>
+                /\ UNCHANGED <<pRt, blocker, queued, pRestarts, nRestarts, refused, checkpointed>>
 \* Keepalive yield (gateway_lease.rs:787-819): unlock, self-fence, launchd brings N back.
 NKeepaliveYield == /\ Mode # "noyield" /\ nRt = "serving" /\ lease = "N" /\ PWaiting
                    /\ lease' = "free" /\ nRt' = "down"
-                   /\ UNCHANGED <<pRt, blocker, queued, pRestarts, nRestarts>>
+                   /\ UNCHANGED <<pRt, blocker, queued, pRestarts, nRestarts, refused, checkpointed>>
 
 \* ---- an O-channel input ----
+\* queued models an unread Discord source available to the home sweep.
 Arrive == /\ ~queued /\ queued' = TRUE
+          /\ refused' = FALSE /\ checkpointed' = FALSE
           /\ UNCHANGED <<lease, pRt, nRt, blocker, pRestarts, nRestarts>>
-\* Only the O home can start the turn; on N (Foreign) the input stays queued.
+\* The home settles the source after recovery under the existing custody and ID guards.
 Deliver == /\ queued /\ lease = "P" /\ pRt = "serving" /\ queued' = FALSE
-           /\ UNCHANGED <<lease, pRt, nRt, blocker, pRestarts, nRestarts>>
+           /\ checkpointed' = TRUE
+           /\ UNCHANGED <<lease, pRt, nRt, blocker, pRestarts, nRestarts, refused>>
 
 Next == /\ \/ PRestart \/ PBoot \/ PPrepare \/ PRefuse \/ PAcquire \/ ClearBlocker
            \/ NRestart \/ NBoot \/ NStart \/ NYieldEnd \/ NAfterGrace \/ NStandbyTake \/ NKeepaliveYield
@@ -112,6 +117,9 @@ PreferredHolderSettles == sawPreferredHolder => (nRt = "standby")
 
 \* While the preferred node is online, the lease ends up and stays on it.
 LeaseReturnsToPreferred == <>[](lease = "P")
+\* While the source waits, neither a user refusal nor a checkpoint settles it.
+UnreadSourcePreserved == queued => (~refused /\ ~checkpointed)
+
 \* An input queued on the Foreign holder does not stay queued forever.
 ForeignQueueDrains == [](queued => <>~queued)
 =============================================================================

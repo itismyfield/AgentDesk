@@ -6,7 +6,7 @@ Model: [GatewayLease.tla](GatewayLease.tla). One provider (Claude), two nodes: P
 ## Rules
 
 - `LeaseReturnsToPreferred` (PROPERTY): `<>[](lease = "P")`. Restarts are bounded (`MaxRestarts = 2` each), so once they stop and P is online, the lease ends up on P and stays there.
-- `ForeignQueueDrains` (PROPERTY): `[](queued => <>~queued)`. An O-channel input that N (Foreign) can only queue does not stay queued forever.
+- `ForeignQueueDrains` (PROPERTY): `[](queued => <>~queued)`. An unread O-channel source held on N (Foreign) eventually reaches the home.
 - `LeaseMatchesRuntime` (INVARIANT): the lease holder is exactly the node whose runtime is serving.
 
 `PAcquire` (preferred-poll) is strong-fair. Between N's unlock and N's own retry the lock is free only intermittently. In code, P polls every 5 s and N's yield grace is 90 s.
@@ -55,10 +55,54 @@ states (1,351 generated) without an error. Removing the holder check at startup 
 | NStart / NYieldEnd | `gateway_lease.rs:500-529`, `yield_to_preferred_gateway` `:154-225` |
 | NStandbyTake | `gateway_lease_recovery.rs` `spawn_standby_gateway_retry` |
 | NKeepaliveYield | `gateway_lease.rs:787-822` (the `preferred_gateway_is_waiting` `:118` → `should_yield_to_preferred` `:98` → `node_awaits_gateway` `cluster/intake_worker_capabilities.rs:131`) |
-| Arrive/Deliver on N | O-home refusal "O channel … is served only on O home …" (Foreign queue) |
 
 Not modeled: the handback breaker (`gateway_handback_breaker.rs`). It suppresses the keepalive yield after dense empty handbacks; on 11-23 no handback happened, so the breaker was not involved.
 The preferred node's restart-pending standby (`gateway_lease.rs:304-311`) is not modeled either. That standby retries without advertising a waiter.
+
+## Foreign O intake (#8487)
+
+`Arrive` leaves the original Discord source unread. `UnreadSourcePreserved` checks
+that the pending source has neither a user refusal nor a checkpoint advance.
+`Deliver` settles it on P. The lease model follows configured home handback.
+The Discord implementation also accepts a remote PG execution-owner observation
+and gives it precedence over the configured home.
+
+| Model transition | Code coordinate |
+|---|---|
+| `PRestart`, `NRestart` | `src/services/discord/runtime_bootstrap/shutdown.rs:21` |
+| `PBoot`, `NBoot` | `src/services/discord/runtime_bootstrap.rs:168` |
+| `PPrepare` | `src/services/discord/runtime_bootstrap/native_input.rs:109`, `src/services/discord/runtime_bootstrap/gateway_lease.rs:234` |
+| `PRefuse` | `src/services/discord/runtime_bootstrap/native_input.rs:120` |
+| `ClearBlocker` | `src/services/discord/runtime_bootstrap/native_input.rs:125` retries the held restore and observes Ready at `:109` |
+| `PAcquire` | `src/services/discord/runtime_bootstrap/gateway_lease.rs:281` |
+| `NTryLock`, `NStart` | `src/services/discord/runtime_bootstrap/gateway_lease.rs:379`, `:471` |
+| `NYieldEnd`, `NAfterGrace` | `src/services/discord/runtime_bootstrap/gateway_lease.rs:153`, `:183`, `:522` |
+| `NStandbyTake` | `src/services/discord/runtime_bootstrap/gateway_lease_recovery.rs:634` |
+| `NKeepaliveYield` | `src/services/discord/runtime_bootstrap/gateway_lease.rs:804`, `:822` |
+| `Arrive` | `src/services/tui_o/ownership/execution.rs:137`, `src/services/tui_o/cutover.rs:402`, `src/services/tui_o/cutover/intake_route.rs:106`, `src/services/discord/router/intake_dispatch/notice.rs:48` |
+| `Deliver` | `src/services/discord/catch_up.rs:515`, `src/services/discord/catch_up/phase1_sweep.rs:131`, `:224`, `src/services/discord/catch_up/phase2_sweep.rs:133`, `:502` |
+
+| Discord entry | Remote hold and custody | Original source recovery |
+|---|---|---|
+| Live text | `src/services/discord/router/intake_gate.rs:585` checks before busy outbox or queue effects. `:1389` runs the central live path. `src/services/discord/router/intake_dispatch.rs:594` and `:692` retain the checkpoint on a writer hold. | Home fetches the original Discord message ID. |
+| O-only pre-checkpoint gate | `src/services/discord/router/intake_gate.rs:1305` includes resolved children. `:1393` enters `src/services/discord/router/intake_dispatch.rs:626` before advancing the checkpoint. | The original remains in Discord through the hold. |
+| Discord attachments | `src/services/discord/router/intake_gate.rs:638` admits before local download. `src/services/discord/router/intake_dispatch.rs:647` and `:692` retain the checkpoint. | Home bundles attachments from the original message. A bundle failure keeps recovery retryable. `src/services/discord/catch_up/o_threads.rs:151`. |
+| Home catch-up | `src/services/discord/runtime_bootstrap/framework_setup.rs:117` starts the periodic sweep and `src/services/discord/catch_up/tenure_gate.rs:14` runs it at boot. `src/services/discord/catch_up.rs:515` drops confirmed remote candidates and adds active O children. | `src/services/discord/catch_up/o_threads.rs:12` checks the child's listing before silence. `:84` reuses Discord parent verification via `src/services/tui_o/cutover.rs:165`. Both sweep phases deduplicate the original ID against mailbox and settled evidence before recovery. |
+
+For unregistered children the remote node confirms the checked parent and the
+child's presence in Discord's active-thread listing. A missing or unreadable
+listing retains the regular writer-block path. Catch-up uses its existing
+recent-message limits for children without a checkpoint.
+
+`foreign_o_input_waits_for_home` is category ② (delivery invariant). On
+`e43dc448bfa6ff5245c71b61b7ad47bc8d472729` the configured-home and PG-owner rows
+both posted one refusal while their checkpoint and queue counts stayed zero.
+The ordinary writer-block row also posted one refusal. The test lives in the
+`agentdesk` crate.
+
+TLC 1.7.4 with `GatewayLeaseAfter.cfg` checked `UnreadSourcePreserved` and
+`ForeignQueueDrains`: 577 distinct states, 2,093 generated, no errors.
+`Before`, `AfterRefused`, and `NoYield` still report temporal counterexamples.
 
 ## Boot gate and SIGTERM (#8351 rounds 3-4)
 
