@@ -198,7 +198,7 @@ pub fn short_pass_event_for_test() -> Option<serde_json::Value> {
 #[path = "restart_mark_tests.rs"]
 mod tests;
 /// Give boot reconciliation custody of the exact interrupted agy print response.
-pub(in crate::services::discord) fn handoff_agy_print_restart(
+pub fn handoff_agy_print_restart(
     token: &crate::services::provider::CancelToken,
     state: &mut super::InflightTurnState,
     response: &str,
