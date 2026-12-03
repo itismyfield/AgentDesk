@@ -20,6 +20,7 @@ struct Discord {
     mock: MockDiscord,
     channel: ChannelId,
     minted: Arc<Mutex<Vec<u64>>>,
+    failing_deletes: Arc<AtomicBool>,
     seeded: BTreeMap<u64, String>,
 }
 
@@ -55,6 +56,7 @@ impl Discord {
             mock,
             channel,
             minted,
+            failing_deletes,
             seeded,
         }
     }

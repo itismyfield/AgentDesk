@@ -93,4 +93,13 @@ while True:
     root
 }
 
+impl Rig {
+    fn codex(&self) -> Result<(), String> {
+        self.dispatch(ProviderKind::Codex, target::Phase::Busy, &self.transcript())
+    }
+
+    fn frame(&self) -> String {
+        busy_inject::frame("discord", AUTHOR, NAME, &self.nonce, PROMPT)
+    }
+}
 

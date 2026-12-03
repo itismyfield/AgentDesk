@@ -54,6 +54,15 @@ mod promote_dispatch_tests {
 
     use poise::serenity_prelude as serenity;
 
+    /// #4270 — env-lock + temp runtime root held in a struct so no MutexGuard
+    /// binding lives across `.await` (keeps the `await_holding_lock` allow
+    /// ratchet flat; same pattern as `queue_marker.rs::ScopedRuntimeRoot`).
+    struct ScopedRuntimeRoot {
+        _lock: std::sync::MutexGuard<'static, ()>,
+        _temp: tempfile::TempDir,
+        prev: Option<std::ffi::OsString>,
+    }
+
     impl Drop for ScopedRuntimeRoot {
         fn drop(&mut self) {
             unsafe {

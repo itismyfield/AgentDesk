@@ -9,8 +9,14 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 /// How the stand-in Discord treats `POST /channels/{id}/threads`.
 #[derive(Clone, Copy)]
 enum Create {
+    /// Takes the request, then drops the connection without an answer.
+    Unanswered,
+    /// Answers 403.
+    Refused,
     /// Answers with `THREAD` as the new thread.
     Made,
+    /// Nothing listens: the connection is refused.
+    Offline,
 }
 
 struct ThreadApi {
@@ -55,6 +61,7 @@ async fn thread_api_reading(create: Create, read: &'static str) -> ThreadApi {
                 counted.fetch_add(1, Ordering::SeqCst);
             }
             let (status, body) = match (creating, create) {
+                (true, Create::Unanswered) => continue,
                 (true, Create::Made) => (
                     "201 Created",
                     json!({"id": THREAD.get().to_string(), "type": 11, "name": "nightly",
@@ -75,7 +82,10 @@ async fn thread_api_reading(create: Create, read: &'static str) -> ThreadApi {
             let _ = socket.shutdown().await;
         }
     };
-    drop(tokio::spawn(serve));
+    match create {
+        Create::Offline => drop(serve),
+        _ => drop(tokio::spawn(serve)),
+    }
     let http = serenity::HttpBuilder::new("test-token")
         .proxy(format!("http://{address}"))
         .ratelimiter_disabled(true)

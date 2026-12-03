@@ -1,5 +1,7 @@
 use super::*;
 
+struct EnvReset(Option<std::ffi::OsString>);
+
 impl Drop for EnvReset {
     fn drop(&mut self) {
         match self.0.take() {

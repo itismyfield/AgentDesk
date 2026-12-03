@@ -31,6 +31,10 @@ static OWNER_TIMING: Timing = Timing {
     confirm_poll: Duration::from_millis(10),
 };
 
+type Answer = tokio::sync::oneshot::Sender<Result<(), String>>;
+/// The handoffs a rig's drive made, each waiting for this thread's answer.
+pub(super) type Inbox = std::sync::mpsc::Receiver<(Front, Answer)>;
+
 pub(super) struct Rig {
     pub(super) f: Fixture,
     pub(super) name: String,
@@ -186,10 +190,61 @@ impl Rig {
         );
     }
 
+    /// One turn through `execute` with this rig's owner registered for its channel.
+    pub(super) fn dispatch(
+        &self,
+        provider: ProviderKind,
+        phase: target::Phase,
+        transcript: &Path,
+    ) -> Result<(), String> {
+        self.dispatch_as(
+            provider,
+            phase,
+            transcript,
+            Execution::LocalTui,
+            Some(&self.name),
+        )
+    }
+
+    /// As `dispatch`, on `execution` and with or without a pane name on the turn.
+    fn dispatch_as(
+        &self,
+        provider: ProviderKind,
+        phase: target::Phase,
+        transcript: &Path,
+        execution: Execution,
+        pane: Option<&str>,
+    ) -> Result<(), String> {
+        register(
+            self.channel,
+            self.registration(&provider, phase, transcript, execution),
+        );
+        self.with_turn(&provider, pane, |turn, sender| {
+            let start =
+                crate::services::discord::router::intake_dispatch::replay_admission::dormant_start(
+                    "test",
+                )
+                .unwrap();
+            execute(turn, start, sender, None)
+        })
+    }
+
     /// The owner's turn claim on `front`, as the turn that starts it makes it.
     pub(super) fn claim(&self, front: &Front) -> Option<FrontClaim> {
         let claimed = claim_turn(&self.mailbox, front.1.message_id, front);
         self.runtime.block_on(claimed).unwrap()
+    }
+
+    /// The turn's claim on `front`, then the drive's handoff entry with the owner as its argument.
+    pub(super) fn handoff(
+        &self,
+        front: Front,
+        provider: ProviderKind,
+        phase: target::Phase,
+        transcript: &Path,
+    ) -> Result<(), String> {
+        let claim = self.claim(&front).ok_or("NotSent(\"front_not_granted\")")?;
+        self.execute(claim, provider, phase, transcript)
     }
 
     pub(super) fn execute(
@@ -338,12 +393,80 @@ impl Rig {
             .unwrap()
     }
 
+    pub(super) fn bind(&self) -> TurnBind {
+        self.runtime
+            .block_on(exact_turn(&self.mailbox, &self.ticket, &self.original))
+            .unwrap()
+    }
+
     /// The pane's record once the last key has had time to land.
     pub(super) fn events(&self) -> Vec<String> {
         std::thread::sleep(Duration::from_millis(300));
         events(&self.renderer)
     }
 
+    pub(super) fn delivered(&self) {
+        let snapshot = self.snapshot();
+        assert!(snapshot["head_injection"].is_null(), "{snapshot}");
+        assert_eq!(
+            snapshot["retained_inputs"],
+            json!([]),
+            "nothing re-held: {snapshot}"
+        );
+        assert!(
+            snapshot["items"].as_array().unwrap().is_empty(),
+            "{snapshot}"
+        );
+        assert!(matches!(self.bind(), TurnBind::Settled(turn) if turn.attempt == self.nonce));
+    }
+
+    /// The owner's drive on this rig, whose every handoff this thread answers through `serve`.
+    pub(super) fn drive(&self) -> (Arc<Drive>, Inbox) {
+        let (fronts, inbox) = std::sync::mpsc::channel::<(Front, Answer)>();
+        let fronts = std::sync::Mutex::new(fronts);
+        let handoff: Handoff = Arc::new(move |front| {
+            let (reply, answer) = tokio::sync::oneshot::channel();
+            let sent = fronts.lock().unwrap().send((front, reply));
+            Box::pin(async move {
+                sent.map_err(|e| e.to_string())?;
+                answer.await.map_err(|e| e.to_string())?
+            })
+        });
+        let drive = Drive {
+            notice: None,
+            mailbox: self.mailbox.clone(),
+            channel: self.channel,
+            handoff,
+            settled: None,
+        };
+        (Arc::new(drive), inbox)
+    }
+
+    pub(super) fn wake(&self, drive: &Arc<Drive>) {
+        let _entered = self.runtime.enter();
+        crate::services::discord::queue_io::input_owner::drive::wake(drive.clone());
+    }
+
+    /// Runs the next handoff the drive makes within `secs` through this rig's turn; `None` when it
+    /// made none.
+    pub(super) fn serve(
+        &self,
+        inbox: &Inbox,
+        (provider, phase): &(ProviderKind, target::Phase),
+        secs: u64,
+    ) -> Option<Result<(), String>> {
+        let (front, reply) = inbox.recv_timeout(Duration::from_secs(secs)).ok()?;
+        let result = self.handoff(front, provider.clone(), *phase, &self.transcript());
+        let _ = reply.send(result.clone());
+        Some(result)
+    }
+
+    /// Content may have gone: the head stays, Unknown, and nothing is queued or sent again.
+    pub(super) fn uncertain(&self) {
+        let snapshot = self.snapshot();
+        assert_eq!(snapshot["head_injection"]["phase"], "unknown", "{snapshot}");
+        assert_eq!(snapshot["retained_inputs"], json!([]), "{snapshot}");
+    }
 }
 
 /// The prepared attempt as dispatch holds it before any launch: its target names no execution

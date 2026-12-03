@@ -148,6 +148,7 @@ async fn actual_component_owner_guard_precedes_store_for_allowed_allowall_and_mi
     gateway_server.abort();
 }
 
+struct ScopedPeer(Option<Arc<dyn PeerSource>>);
 impl Drop for ScopedPeer {
     fn drop(&mut self) {
         TEST_SOURCE.with(|source| *source.borrow_mut() = self.0.take());

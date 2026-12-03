@@ -455,6 +455,7 @@ pub(super) struct OutputGate {
 }
 
 
+struct OutputGateRelease(Arc<OutputGate>);
 impl Drop for OutputGateRelease {
     fn drop(&mut self) {
         self.0.open();

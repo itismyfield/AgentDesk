@@ -7,6 +7,7 @@ use serde_json::json;
 #[path = "handoff_retry_tests.rs"]
 mod handoff_retry;
 
+struct Scope(ChannelId);
 impl Drop for Scope {
     fn drop(&mut self) {
         counted::set_owner_wake_for_tests(self.0, None);

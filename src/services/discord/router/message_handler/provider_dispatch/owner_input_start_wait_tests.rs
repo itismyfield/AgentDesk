@@ -31,12 +31,14 @@ enum Row {
         same_owner: bool,
         same_nonce: bool,
     },
+    Pending,
     /// Its pane reads as this.
     Bound(Read),
     /// Bound and its pane is gone; what the stored provider's process read says.
     Gone(ExecutionEnd),
     Retired,
     Superseded,
+    Unreadable,
 }
 
 /// The unproven records an earlier process left on one channel.
@@ -73,6 +75,26 @@ impl Orphan {
             rig,
             pool: pool.clone(),
         }
+    }
+
+    pub(crate) fn lose_pane(&self) {
+        self.rig.show_panes(&[]);
+    }
+
+    pub(crate) async fn assert_bound(&self) {
+        let rows::HostedLookup::Found(row) = self.lookup().await else {
+            panic!("lost earlier row")
+        };
+        assert!(matches!(row.record, rows::HostedRecord::Known(ref stored)
+            if stored.state == HostedState::Bound && stored.execution_nonce == self.nonce));
+        let (ns, ticket) = &self.records[0];
+        assert!(
+            !self
+                .history
+                .native_settlement(ns, ticket)
+                .unwrap()
+                .cleanup_complete
+        );
     }
 
     /// An attempt `nonce`'s execution on `host` took under `token` and left with no outcome.
@@ -166,12 +188,14 @@ impl Orphan {
                 };
                 (None, Some(self.hosted(owner, nonce, HostedState::Retired)))
             }
+            Row::Pending => (own(HostedState::Pending), None),
             Row::Bound(_) | Row::Gone(_) => (own(HostedState::Bound), None),
             Row::Retired => (own(HostedState::Retired), None),
             Row::Superseded => {
                 let next = self.hosted(&self.owner, "other", HostedState::Bound);
                 (Some(next), None)
             }
+            Row::Unreadable => (Some(json!({"schema":2})), None),
         };
         sqlx::query(
             "INSERT INTO sessions (session_key, provider, identity_kind, discord_token_hash,
@@ -229,6 +253,25 @@ impl Orphan {
         let provider = "claude";
         let key = rows::HostedLookupKey::Canonical { provider, identity };
         rows::load_hosted_execution_pg(&self.pool, key).await
+    }
+
+    /// Retires the row: a missing pane's by the recovery that takes it for the end, another's by
+    /// the CAS alone.
+    async fn retire(&self, row: &Row) {
+        use crate::services::herdr_launch::retire;
+        let rows::HostedLookup::Found(found) = self.lookup().await else {
+            panic!("the row is gone");
+        };
+        if matches!(row, Row::Gone(_)) {
+            let done = retire::observed(&self.pool, &found, retire::Scope::Missing).await;
+            assert!(done.unwrap().now);
+            return;
+        }
+        let rows::HostedRecord::Known(record) = &found.record else {
+            panic!("the row does not read");
+        };
+        let done = rows::retire_pg(&self.pool, &found, &record.owner, &self.nonce).await;
+        assert_eq!(done.unwrap(), rows::HostedCasOutcome::Written);
     }
 
     /// The next process boots on what these records left.
@@ -317,6 +360,9 @@ async fn an_ended_executions_unsettled_record_lets_the_machine_start_go_pg() {
     ];
     on_each(850_001, true, &cases).await;
 }
+
+#[derive(Clone, Default)]
+struct Logs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 
 impl std::io::Write for Logs {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {

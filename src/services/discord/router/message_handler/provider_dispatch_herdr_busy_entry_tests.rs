@@ -514,6 +514,7 @@ impl Intake {
                 "the real turn judge resolves the canonical row as the same Bound Herdr pane");
             match expected {
                 ExpectedPin::Verified => assert_idle_source(fx, started, &shared, &host),
+                ExpectedPin::Registered => assert_registered_source_unverified(fx, started, &shared, &host),
             }
             let mailbox = shared.mailbox(channel);
             let pending =
@@ -662,6 +663,83 @@ mod running_tests;
 #[derive(Clone, Copy)]
 enum ExpectedPin {
     Verified,
+    Registered,
+}
+
+fn assert_registered_source_unverified(
+    fx: &Fixture,
+    started: &Started,
+    shared: &Arc<SharedData>,
+    hosted: &crate::services::turn_host::TurnHost,
+) {
+    use crate::services::agent_protocol::RuntimeHandoffKind;
+    use crate::services::tui_prompt_dedupe::{self, binding_events};
+    use std::os::unix::fs::MetadataExt;
+
+    let crate::services::turn_host::TurnHost::Herdr(plan) = hosted else {
+        panic!("the real fixture resolved its Herdr execution");
+    };
+    let HostedRecord::Known(record) = &plan.row.as_ref().unwrap().record else {
+        panic!("the real fixture has a canonical execution");
+    };
+    assert_eq!(record.state, HostedState::Bound);
+    assert_eq!(record.owner, fx.owner);
+    assert_eq!(record.source_ref.execution_nonce, record.execution_nonce);
+    assert_eq!(record.owner.discord_token_hash, shared.token_hash);
+    assert_eq!(record.owner.owner_node, plan.endpoint.execution_node);
+    assert_eq!(
+        Path::new(&record.owner.runtime_root),
+        crate::config::runtime_root().unwrap()
+    );
+    let target = herdr_endpoints()
+        .target(record)
+        .expect("the Bound target resolves");
+    assert!(target.execution_alive());
+    let capture = target
+        .capture_ansi(-80)
+        .expect("the physical source is readable");
+    assert!(!crate::services::claude_tui::busy_inject::modal(&capture));
+    assert_eq!(
+        cutover::peek_o_owns_tui_output_for_channel(CHANNEL, Some(RuntimeHandoffKind::ClaudeTui)),
+        Ok(true)
+    );
+    assert!(host::channel_accepts(CHANNEL));
+    let binding = tui_prompt_dedupe::runtime_binding_for_tmux_session(fx.logical())
+        .expect("the real attach published its runtime projection");
+    assert_eq!(binding.runtime_kind, RuntimeHandoffKind::ClaudeTui);
+    assert_eq!(
+        binding.session_id.as_deref(),
+        Some(started.session.as_str())
+    );
+    assert_eq!(Path::new(&binding.output_path), started.path);
+    let (pin, history) =
+        binding_events::claude_history(CHANNEL, fx.logical(), Some(&record.execution_nonce))
+            .expect("the actual registration history is readable");
+    assert!(pin.is_none(), "registration is not a verified pin");
+    assert!(history.complete);
+    assert!(history.awaiting.is_none());
+    let current = history
+        .current
+        .expect("this execution has a registered source");
+    assert_eq!(current.session, started.session);
+    assert!(current.pin.is_none());
+    let registered =
+        binding_events::unverified_current_source(CHANNEL, fx.logical(), &record.execution_nonce)
+            .unwrap()
+            .expect("the registration carries its actual SourceStat identity");
+    let meta = std::fs::metadata(&started.path).unwrap();
+    assert_eq!(registered.session_id, started.session);
+    assert_eq!(registered.path, started.path);
+    assert_eq!((registered.dev, registered.ino), (meta.dev(), meta.ino()));
+    assert_eq!(
+        crate::services::tui_turn_state::observe_claude_jsonl_turn_state(&started.path),
+        crate::services::tui_turn_state::TuiTurnState::Idle
+    );
+    assert!(
+        crate::services::claude_tui::readiness::observe(fx.logical(), Some(&started.path))
+            .is_some(),
+        "the pinless source has the existing public Idle proof"
+    );
 }
 
 fn source_retry_drive(

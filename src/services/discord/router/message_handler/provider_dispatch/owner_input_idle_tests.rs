@@ -842,6 +842,8 @@ fn an_idle_pane_takes_each_queued_front_once_through_its_own_observer() {
     crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&rig.name);
 }
 
+struct RestoreObserverRegistry(Option<Arc<crate::services::discord::health::HealthRegistry>>);
+
 impl Drop for RestoreObserverRegistry {
     fn drop(&mut self) {
         let restored = self
@@ -852,6 +854,122 @@ impl Drop for RestoreObserverRegistry {
     }
 }
 
+struct AttachedOwner {
+    rig: Rig,
+    shared: Arc<crate::services::discord::SharedData>,
+    home: std::path::PathBuf,
+    drive: Arc<Drive>,
+    fronts: Inbox,
+    passes: std::sync::mpsc::Receiver<()>,
+    wakes: Arc<std::sync::atomic::AtomicUsize>,
+    // Restore the prior registry after this fixture's runtime has stopped.
+    _registry_restore: RestoreObserverRegistry,
+}
+
+impl AttachedOwner {
+    fn new(name: &str, channel: u64, transcript: &str) -> Self {
+        let registry_restore = RestoreObserverRegistry(
+            crate::services::discord::health::runtime_registry::runtime_registry(),
+        );
+        let empty = Arc::new(crate::services::discord::health::HealthRegistry::new());
+        crate::services::discord::health::runtime_registry::publish_runtime_registry(&empty);
+        drop(empty);
+        let mut rig = rig(name, channel, "normal", view("", false), transcript);
+        let entered = rig.runtime.enter();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let mailbox = shared.mailbox(poise::serenity_prelude::ChannelId::new(channel));
+        drop(entered);
+        let path = crate::services::discord::runtime_store::discord_pending_queue_root()
+            .unwrap()
+            .join("claude/input-owner-attached")
+            .join(format!("{channel}.json"));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        rig.runtime.block_on(async {
+            mailbox
+                .v2_adopt(path, "attached-owner".into())
+                .await
+                .unwrap();
+            let accepted = admit(&mailbox, &rig.original, rig.ticket.clone()).await;
+            assert!(matches!(
+                accepted,
+                crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(_)
+            ));
+        });
+        rig.mailbox = mailbox;
+        let (drive, fronts) = rig.drive();
+        let (finished, passes) = std::sync::mpsc::channel();
+        let settled = Arc::new(std::sync::Mutex::new(finished));
+        let drive = Arc::new(Drive {
+            notice: None,
+            mailbox: drive.mailbox.clone(),
+            channel,
+            handoff: drive.handoff.clone(),
+            settled: Some(Arc::new(move || {
+                settled.lock().unwrap().send(()).unwrap();
+                Box::pin(async {})
+            })),
+        });
+        let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (wake_drive, counted) = (drive.clone(), wakes.clone());
+        crate::services::discord::tui_prompt_relay::rehydration::OBSERVER_KICKOFF_FOR_TESTS
+            .lock()
+            .unwrap()
+            .insert(
+                channel,
+                Arc::new(move || {
+                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    crate::services::discord::queue_io::input_owner::drive::wake(
+                        wake_drive.clone(),
+                    );
+                }),
+            );
+        let home = rig.f.root.path().join("observer-home");
+        Self {
+            rig,
+            shared,
+            home,
+            drive,
+            fronts,
+            passes,
+            wakes,
+            _registry_restore: registry_restore,
+        }
+    }
+
+    fn settled(&self) {
+        self.finished_pass();
+        assert!(self.fronts.try_recv().is_err(), "no additional handoff");
+    }
+
+    fn finished_pass(&self) {
+        self.passes
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the drive's settled callback completes the pass");
+    }
+
+    fn wakes(&self) -> usize {
+        self.wakes.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn keys(&self) -> (usize, usize) {
+        let trace = self
+            .rig
+            .f
+            .root
+            .path()
+            .join(format!("{}-owner/trace", self.rig.name));
+        let trace = fs::read_to_string(trace).unwrap_or_default();
+        let paste = trace
+            .lines()
+            .filter(|line| line.contains("paste-buffer"))
+            .count();
+        let enter = trace
+            .lines()
+            .filter(|line| line.contains("send-keys") && line.contains(" Enter"))
+            .count();
+        (paste, enter)
+    }
+}
 
 impl Drop for AttachedOwner {
     fn drop(&mut self) {
@@ -889,6 +1007,11 @@ pub(crate) enum RootRecoveryDriveEvent {
 static ROOT_RECOVERY_DRIVE_PROBES: std::sync::LazyLock<
     Mutex<std::collections::HashMap<ChannelId, Sender<RootRecoveryDriveEvent>>>,
 > = std::sync::LazyLock::new(Default::default);
+
+pub(crate) struct RootRecoveryDriveProbe {
+    channel: ChannelId,
+    created: Arc<std::sync::atomic::AtomicUsize>,
+}
 
 
 impl Drop for RootRecoveryDriveProbe {

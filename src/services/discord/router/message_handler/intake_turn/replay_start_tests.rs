@@ -530,4 +530,3 @@ async fn start_with_terminal_timing<T>(
     (output, started.map(|prompt| (prompt, release_provider)))
 }
 
-

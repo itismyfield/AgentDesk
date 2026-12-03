@@ -4,6 +4,8 @@ use crate::db::dispatched_sessions::hosted_execution::{HostedObservation, Hosted
 use crate::services::turn_host::{HerdrTurnPlan, TurnHost};
 use serde_json::Value;
 
+#[derive(Clone, Default)]
+pub(super) struct Trace(pub(super) Arc<std::sync::Mutex<Vec<u8>>>);
 impl std::io::Write for Trace {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         self.0.lock().unwrap().extend_from_slice(bytes);
