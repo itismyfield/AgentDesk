@@ -67,7 +67,7 @@ pub fn pass_verdict_of(phase_gate: &Value) -> String {
         .to_string()
 }
 
-pub(crate) fn expected_pass_verdict(context: Option<&Value>) -> String {
+pub fn expected_pass_verdict(context: Option<&Value>) -> String {
     context
         .and_then(|context| context.get("phase_gate"))
         .map(pass_verdict_of)
