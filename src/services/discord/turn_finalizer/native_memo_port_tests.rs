@@ -256,7 +256,7 @@ async fn release(rig: &Rig, held: sqlx::pool::PoolConnection<sqlx::Postgres>) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };
-    await_within(free, WAIT_CAP).await.unwrap();
+    await_within(free, WAIT_CAP).await;
 }
 
 /// A planned frame with no source: a registry write no native classification reads.
