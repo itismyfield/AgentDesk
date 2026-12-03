@@ -29,10 +29,6 @@ fn command(id: &str, body: &str) -> Value {
     json!({"type":"attachment","uuid":id,"attachment":{"type":"queued_command","prompt":body,"commandMode":"prompt","origin":{"kind":"human"}}})
 }
 
-fn command(id: &str, body: &str) -> Value {
-    json!({"type":"attachment","uuid":id,"attachment":{"type":"queued_command","prompt":body,"commandMode":"prompt","origin":{"kind":"human"}}})
-}
-
 fn answer(id: &str) -> Value {
     json!({"type":"assistant","uuid":id,"apiBlockIndex":0,"message":{"id":id,"content":[{"type":"text","text":id}]}})
 }
