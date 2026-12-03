@@ -1,5 +1,7 @@
 use super::*;
 use crate::services::discord::runtime_store::durable_probe::{Gate, Plan, Step, Watch};
+use adk_test_support::test_support::wait::{WAIT_CAP, join_within};
+use std::sync::Arc;
 
 fn parent_sync_failure(path: &std::path::Path) -> Watch {
     Watch::new(
@@ -70,16 +72,14 @@ fn adopt_file_replaced_during_durability_barrier_rechecks_identity() {
             ..Default::default()
         },
     );
-    let result = std::thread::scope(|scope| {
-        let adoption = scope.spawn(|| Owner::adopt(path.clone(), namespace));
-        let entered = gate.wait_entered(std::time::Duration::from_secs(3));
-        if entered {
-            std::fs::rename(&replacement, &path).unwrap();
-        }
-        gate.release();
-        assert!(entered, "adopt reached the actual directory barrier");
-        adoption.join().unwrap()
-    });
+    let adopt_path = path.clone();
+    let adoption = std::thread::spawn(move || Owner::adopt(adopt_path, namespace));
+    let entered = gate.wait_entered(std::time::Duration::from_secs(3));
+    let swapped = entered.then(|| std::fs::rename(&replacement, &path));
+    gate.release();
+    let result = join_within(adoption, WAIT_CAP);
+    assert!(entered, "adopt reached the actual directory barrier");
+    swapped.unwrap().unwrap();
     assert!(
         result.is_err(),
         "identical bytes on a different inode need readoption"
@@ -90,14 +90,13 @@ fn adopt_file_replaced_during_durability_barrier_rechecks_identity() {
 fn commit_identical_bytes_never_bypasses_unconfirmed_sync() {
     let _root = TestRuntimeRootGuard::new();
     let mut owner = owner(727_928);
-    owner.enqueue(&item(100)).unwrap();
     let path = owner.path.clone();
     let replacement = path.with_extension("replacement");
     std::fs::copy(&path, &replacement).unwrap();
     std::fs::rename(&replacement, &path).unwrap();
     let watch = parent_sync_failure(&path);
     assert!(
-        owner.commit_for_tests(owner.snapshot.clone()).is_err(),
+        owner.clear_waiting().is_err(),
         "only the confirmed base may skip publication"
     );
     assert_eq!(watch.count(Step::CreateTemp), 0);
@@ -136,7 +135,7 @@ fn clear_sync_failure_process_restart_readopt_requires_durable_confirmation() {
             assert_eq!(watch.count(Step::CreateTemp), 0);
             drop(watch);
             let mut adopted = Owner::adopt(path, namespace.into()).unwrap();
-            adopted.commit_for_tests(adopted.snapshot.clone()).unwrap();
+            adopted.clear_waiting().unwrap();
             assert!(adopted.snapshot.items.is_empty());
         }
         return;

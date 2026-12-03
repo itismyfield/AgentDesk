@@ -1,4 +1,5 @@
 use super::*;
+use adk_test_support::test_support::wait::{WAIT_CAP, join_within};
 
 #[test]
 fn routine_deadline_requires_the_local_admission_receipt() {
@@ -144,7 +145,7 @@ fn clear_all_old_snapshot_confirmed_retries_without_false_success() {
             assert!(entered, "clear published the candidate");
         });
         let result = handle.clear(ctx()).await;
-        swap.join().unwrap();
+        join_within(swap, WAIT_CAP);
         assert_eq!(failures(&watch, Step::ParentSync), 1);
         assert_eq!(result.persistence.retried, ["queue_publish"]);
         assert!(result.persistence.failed.is_empty());
