@@ -581,14 +581,14 @@ mod request_body_tests {
                 "topic": "scope",
                 "type": "fact",
                 "global": true,
-                "channel_id": 1479671301387059200,
+                "channel_id": 100000000000000051,
                 "channel_name": "adk-cdx"
             }"#,
         )
         .unwrap();
 
         assert_eq!(body.global, Some(true));
-        assert_eq!(body.channel_id, Some(1_479_671_301_387_059_200));
+        assert_eq!(body.channel_id, Some(100_000_000_000_000_051));
         assert_eq!(body.channel_name.as_deref(), Some("adk-cdx"));
     }
 
