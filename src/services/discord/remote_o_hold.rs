@@ -10,9 +10,9 @@ use super::{ProviderKind, SharedData};
 
 const WAIT_SECONDS: i32 = 120;
 const CHECK_INTERVAL: Duration = Duration::from_secs(15);
-const WARNING: &str = "⚠️";
+const WARNING: &str = "❗";
 
-pub(super) async fn remember(
+pub async fn remember(
     shared: &SharedData,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -39,7 +39,7 @@ pub(super) async fn remember(
 
 /// Native O turns can complete without a replay receipt. Retain their exact source evidence
 /// across gateway handback as well as on the node that completed the turn.
-pub(super) async fn record_completion(shared: &SharedData, channel: ChannelId, sources: &[u64]) {
+pub async fn record_completion(shared: &SharedData, channel: ChannelId, sources: &[u64]) {
     let Some(pool) = shared.pg_pool.as_ref() else {
         return;
     };
@@ -65,7 +65,7 @@ pub(super) async fn record_completion(shared: &SharedData, channel: ChannelId, s
     }
 }
 
-pub(super) fn spawn(http: Arc<Http>, shared: Arc<SharedData>, provider: ProviderKind) {
+pub fn spawn(http: Arc<Http>, shared: Arc<SharedData>, provider: ProviderKind) {
     if shared.pg_pool.is_none() || !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
         return;
     }
@@ -83,7 +83,7 @@ pub(super) fn spawn(http: Arc<Http>, shared: Arc<SharedData>, provider: Provider
     });
 }
 
-pub(super) async fn sweep(
+pub async fn sweep(
     http: &Http,
     shared: &SharedData,
     provider: &ProviderKind,

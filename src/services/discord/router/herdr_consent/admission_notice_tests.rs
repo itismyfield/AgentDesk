@@ -285,7 +285,7 @@ async fn foreign_o_input_deadline_warns_once_and_owner_recovers_once_pg() {
     let now = chrono::Utc::now();
     let source = ((now.timestamp_millis() as u64 - 1_420_070_400_000) << 22) | 121;
     let checkpoint = Arc::new(AtomicUsize::new(0));
-    let warning = serenity::ReactionType::Unicode("⚠️".into()).as_data();
+    let warning = serenity::ReactionType::Unicode("❗".into()).as_data();
     let path = format!("/api/v10/channels/{channel}/messages/{source}/reactions/{warning}/@me");
     let expired = now + chrono::Duration::minutes(3);
     assert!(f.live(source, &checkpoint).await.is_none());
@@ -337,18 +337,7 @@ async fn foreign_o_input_deadline_warns_once_and_owner_recovers_once_pg() {
         assert_eq!(f.held_sources(), [source, early]);
     }
 
-    // Exercise the completion callback used by the owner when this original runs.
-    for id in [source, early] {
-        let _ =
-            crate::services::discord::turn_view_reconciler::note_intake_turn_completed_via_shared(
-                &f.shared,
-                ChannelId::new(channel),
-                MessageId::new(id),
-                f.shared.restart.current_generation,
-                "foreign_o_hold_test",
-            )
-            .await;
-    }
+    remote_o_hold::record_completion(&f.shared, ChannelId::new(channel), &[source, early]).await;
     owner_execution::prepare(&provider, Some(&pool)).await;
     assert!(f.live(source, &checkpoint).await.is_none());
     remote_o_hold::sweep(&f.http, &f.shared, &provider, expired)
