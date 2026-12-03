@@ -8,10 +8,9 @@ use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
 use crate::services::herdr_launch::HerdrLaunchEndpoint;
 use crate::services::session_host::ServerWitness;
 
-/// The logical driver of a turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Driver {
-    /// `agy --print`, unchanged.
+    /// `agy --print`.
     Print,
     /// The resident `agy acp` client.
     Acp,
@@ -21,7 +20,6 @@ pub enum Driver {
 /// Every field is fixed before launch; a create that names anything else is refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordedStdio {
-    /// Host locator of the pane.
     pub endpoint: HerdrLaunchEndpoint,
     /// The destination's canonical owner and its identity kind.
     pub owner: HostedOwner,
