@@ -313,7 +313,7 @@ pub(super) async fn channel_entries<'s>(
         if !owners.is_empty() {
             session.owned_executors_absent = true;
             if relay_verdict.withdraws(&session, snapshot, executor_witness, &relay_health) {
-                owner_evidence::defer(entry, channel, tmux);
+                owner_evidence::defer(entry, provider_kind.as_ref(), channel, &owners, tmux);
             }
         }
         // #5736: this gate is the PAYLOAD boundary, not the judgement one.

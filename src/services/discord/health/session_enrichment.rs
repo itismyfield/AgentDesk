@@ -53,17 +53,15 @@ impl TmuxObservationBudget {
     }
 }
 
-/// Whether every session the registry routes to `channel` is witnessed absent: an owner binding
-/// outlives its watcher, and [`SessionEnrichment::tmux_session`] does not name it.
+/// Whether every owner session is witnessed absent: an owner binding outlives its watcher, and
+/// [`SessionEnrichment::tmux_session`] does not name it.
 #[cfg(unix)]
 pub(super) async fn owned_executors_absent(
-    shared: &SharedData,
-    channel: ChannelId,
+    owners: &[String],
     budget: &mut TmuxObservationBudget,
 ) -> bool {
-    for binding in shared.tmux_watchers.authoritative_session_bindings(channel) {
-        let name = Some(binding.tmux_session_name.as_str());
-        if witness_tmux_session_within(name, budget).await != ExecutorWitness::Absent {
+    for owner in owners {
+        if witness_tmux_session_within(Some(owner), budget).await != ExecutorWitness::Absent {
             return false;
         }
     }

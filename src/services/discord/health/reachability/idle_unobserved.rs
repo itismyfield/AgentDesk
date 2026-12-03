@@ -18,14 +18,19 @@ pub(in crate::services::discord::health) fn quiescent(
     if !(session.inflight_absence_confirmed && session.owned_executors_absent) {
         return false;
     }
-    let no_input = !mailbox.holds_input() && mailbox.pending_user_dispatch.is_none();
-    let no_turn = mailbox.cancel_token.is_none()
-        && mailbox.active_request_owner.is_none()
-        && mailbox.recovery_started_at.is_none()
-        && matches!(relay_health.active_turn, RelayActiveTurn::None);
+    let no_turn = matches!(relay_health.active_turn, RelayActiveTurn::None);
     let no_row = !session.inflight_state_present;
     let no_executor = !session.watcher_attached && matches!(executor, ExecutorWitness::Absent);
-    no_input && no_turn && no_row && no_executor
+    mailbox_idle(mailbox) && no_turn && no_row && no_executor
+}
+
+/// The mailbox's half: no input owed and no turn held.
+pub(in crate::services::discord::health) fn mailbox_idle(mailbox: &ChannelMailboxSnapshot) -> bool {
+    !mailbox.holds_input()
+        && mailbox.pending_user_dispatch.is_none()
+        && mailbox.cancel_token.is_none()
+        && mailbox.active_request_owner.is_none()
+        && mailbox.recovery_started_at.is_none()
 }
 
 /// Only a never-observed verdict Tier A decided; a worse external claim still degrades.

@@ -74,7 +74,7 @@ impl super::ChannelRelayVerdict {
         idle_unobserved::report(&self.verdict, self.governs, self.idle)
     }
 
-    /// Whether these operands would withdraw this verdict's vote.
+    /// Whether these operands would withdraw this verdict's vote; one that does not vote has none.
     pub(super) fn withdraws(
         &self,
         session: &SessionEnrichment,
@@ -83,7 +83,7 @@ impl super::ChannelRelayVerdict {
         relay_health: &RelayHealthSnapshot,
     ) -> bool {
         let idle = idle_unobserved::quiescent(session, mailbox, executor, relay_health);
-        idle_unobserved::withdraws(&self.verdict, idle)
+        self.governs && idle_unobserved::withdraws(&self.verdict, idle)
     }
 }
 
