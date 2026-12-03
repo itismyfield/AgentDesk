@@ -1,5 +1,9 @@
 use super::*;
-use crate::domain::campaign::definition::validate_definition;
+use crate::domain::campaign::{
+    decision_item::{ApprovalBinding, ApprovalTarget},
+    definition::{DefinitionInput, validate_definition},
+    workflow_options::ApprovalGate,
+};
 use crate::services::campaign_execution::control::test_support::{
     binding, envelope, input, now, prepared, running, step, stop, with_action,
 };
@@ -74,6 +78,7 @@ fn server_view_serialization_has_explicit_versions_modes_nulls_and_public_comman
                 "quality_failures": 0, "repair_cycles": 0, "review_rounds": 0,
                 "current_attempt": null, "main_integrated": false, "acceptance_complete": false,
                 "evidence_current": false, "wait_reason": null,
+                "required_inputs": [], "satisfied_inputs": [], "awaiting_human": false,
                 "pending_gate": null, "wait_started_at": null, "evidence_url": null,
                 "reminder_interval_seconds": null, "human_status": null
             }, "direct_successors": ["b"], "ready_after_main": ["b"]
@@ -228,12 +233,16 @@ fn stop_requested_confirmed_and_stopped_serialize_separately_with_unknown_lock()
     );
 }
 
+fn join_definition() -> DefinitionInput {
+    let mut definition = input();
+    definition.nodes[1].dependencies.push("c".into());
+    definition
+}
+
 #[test]
 fn successors_distinguish_edges_from_dependency_and_resource_eligibility() {
     let mut state = prepared();
-    let mut definition = input();
-    definition.nodes[1].dependencies.push("c".into());
-    state.definition = validate_definition(definition).unwrap();
+    state.definition = validate_definition(join_definition()).unwrap();
     let projected = view(&state, now());
     let a = projected.nodes.iter().find(|n| n.id == "a").unwrap();
     assert_eq!(a.direct_successors, ["b"]);
@@ -243,6 +252,63 @@ fn successors_distinguish_edges_from_dependency_and_resource_eligibility() {
     state.nodes.get_mut("b").unwrap().wait_reason = Some(ReasonCode::HostResources);
     assert!(view(&state, now()).nodes[0].ready_after_main.is_empty());
     assert_eq!(view(&state, now()).nodes[0].direct_successors, ["b"]);
+}
+
+#[test]
+fn join_gate_inputs_follow_main_integration() {
+    let mut definition = join_definition();
+    definition.workflow_options.as_mut().unwrap().start = true;
+    let prepared = control::create_definition("campaign".into(), definition, "create-key", now())
+        .unwrap()
+        .state;
+    let mut state = step(
+        &prepared,
+        Command::BeginRun {
+            expected_revision: 1,
+            run_id: "run".into(),
+        },
+    );
+    state.nodes.get_mut("a").unwrap().main_integrated = true;
+    let completed = state.nodes.get_mut("c").unwrap();
+    completed.disposition = NodeDisposition::Complete;
+    completed.acceptance_complete = true;
+
+    let join_runtime = |state: &CampaignState| {
+        serde_json::to_value(view(state, now())).unwrap()["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["id"] == "b")
+            .unwrap()["runtime"]
+            .clone()
+    };
+    let partial = join_runtime(&state);
+    assert_eq!(partial["required_inputs"], json!(["a", "c"]));
+    assert_eq!(partial["satisfied_inputs"], json!(["a"]));
+    assert_eq!(partial["awaiting_human"], false);
+
+    state.nodes.get_mut("c").unwrap().main_integrated = true;
+    let state = step(
+        &state,
+        Command::OpenApprovalGate {
+            binding: Box::new(ApprovalBinding {
+                run_id: "run".into(),
+                node_id: "b".into(),
+                gate: ApprovalGate::Start,
+                definition_revision: state.definition_revision,
+                target: ApprovalTarget::Candidate {
+                    base_sha: "base".into(),
+                    head_sha: "candidate".into(),
+                },
+                policy_hash: "policy".into(),
+            }),
+        },
+    );
+    let waiting = join_runtime(&state);
+    assert_eq!(waiting["required_inputs"], json!(["a", "c"]));
+    assert_eq!(waiting["satisfied_inputs"], json!(["a", "c"]));
+    assert_eq!(waiting["human_status"], "awaiting_approval");
+    assert_eq!(waiting["awaiting_human"], true);
 }
 
 #[test]
