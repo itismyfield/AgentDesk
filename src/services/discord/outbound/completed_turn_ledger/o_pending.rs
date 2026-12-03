@@ -12,7 +12,7 @@ use std::sync::Arc;
 use tokio::time::Instant;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Pending {
+pub(super) struct Pending {
     version: u8,
     id: u64,
     nonce: String,
@@ -26,7 +26,7 @@ struct Pending {
     manifest: Option<Manifest>,
 }
 
-fn path(provider: &ProviderKind, channel: u64) -> Option<PathBuf> {
+pub(super) fn path(provider: &ProviderKind, channel: u64) -> Option<PathBuf> {
     Some(
         runtime_store::runtime_root()?
             .join("discord_pending_o_deliveries")
@@ -35,7 +35,7 @@ fn path(provider: &ProviderKind, channel: u64) -> Option<PathBuf> {
     )
 }
 
-fn read(path: &Path) -> Option<Vec<Pending>> {
+pub(super) fn read(path: &Path) -> Option<Vec<Pending>> {
     if !path.exists() {
         return Some(Vec::new());
     }
@@ -334,4 +334,4 @@ pub async fn project(shared: &SharedData, provider: &ProviderKind, channel: u64)
 
 #[cfg(test)]
 #[path = "o_pending_tests.rs"]
-mod tests;
+pub(super) mod tests;

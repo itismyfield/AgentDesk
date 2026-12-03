@@ -357,7 +357,7 @@ async fn capture_after_a_reboot_projects_against_the_older_stored_source() {
 
 const LABEL: &str = "-# 💭 생각\n";
 
-fn boundary_thought() -> String {
+pub(in super::super) fn boundary_thought() -> String {
     format!("```{}\n{}\n```", "a".repeat(1987), "b".repeat(8))
 }
 
@@ -365,7 +365,7 @@ async fn recorded_v8_thinking(channel: u64, thought: &str, source_is_thinking: b
     recorded_thinking(channel, thought, source_is_thinking, [8, 8]).await
 }
 
-async fn recorded_thinking(
+pub(in super::super) async fn recorded_thinking(
     channel: u64,
     thought: &str,
     source_is_thinking: bool,
@@ -380,7 +380,11 @@ async fn recorded_thinking(
     recorded_rows(channel, vec![(source_row, thinking, versions)]).await
 }
 
-fn thinking_row(id: &str, thought: &str, text: Option<&str>) -> serde_json::Value {
+pub(in super::super) fn thinking_row(
+    id: &str,
+    thought: &str,
+    text: Option<&str>,
+) -> serde_json::Value {
     let mut row = json!({"type":"assistant","uuid":id,"apiBlockIndex":0,
         "message":{"id":id,"content":[{"type":"thinking","thinking":thought}]}});
     if let Some(text) = text {
@@ -407,7 +411,7 @@ async fn recorded_rows(
     fixture
 }
 
-async fn spooled_rows(
+pub(in super::super) async fn spooled_rows(
     channel: u64,
     rows: Vec<(serde_json::Value, serde_json::Value, [u32; 2])>,
 ) -> (Fixture, Vec<Derived>) {
@@ -970,5 +974,3 @@ async fn persisted_v8_pending_manifest_settles_after_v9_upgrade() {
         assert_eq!(fixture.port.messages.lock().unwrap().len(), 1);
     }
 }
-
-include!("o_pending_tests/boundary_manifests.rs");
