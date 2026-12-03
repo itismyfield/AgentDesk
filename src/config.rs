@@ -1,5 +1,4 @@
 use anyhow::{Context, Result};
-use serde::de::Deserializer;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -18,6 +17,9 @@ mod agent_memory;
 pub use agent_memory::{AgentDef, SharedKnowledgeInjection};
 mod agent_channels;
 pub use agent_channels::{AgentChannelConfig, AgentChannels};
+use agent_channels::{
+    default_true, deserialize_optional_u64, deserialize_optional_u64_vec, normalized_channel_value,
+};
 mod channel_alias;
 pub use channel_alias::resolve_channel_alias;
 pub mod runtime_profile;
@@ -339,43 +341,6 @@ impl DiscordBotAuthConfig {
             && self.allow_all_users.is_none()
             && self.allowed_bot_ids.is_none()
     }
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(untagged)]
-enum U64Like {
-    Int(u64),
-    String(String),
-}
-
-impl U64Like {
-    fn into_u64(self) -> Option<u64> {
-        match self {
-            Self::Int(value) => Some(value),
-            Self::String(raw) => raw.trim().parse::<u64>().ok(),
-        }
-    }
-}
-
-fn deserialize_optional_u64<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    Ok(Option::<U64Like>::deserialize(deserializer)?.and_then(U64Like::into_u64))
-}
-
-fn deserialize_optional_u64_vec<'de, D>(deserializer: D) -> Result<Option<Vec<u64>>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    Ok(
-        Option::<Vec<U64Like>>::deserialize(deserializer)?.map(|values| {
-            values
-                .into_iter()
-                .filter_map(U64Like::into_u64)
-                .collect::<Vec<_>>()
-        }),
-    )
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -1815,19 +1780,6 @@ fn default_host() -> String {
 fn default_provider() -> String {
     "claude".into()
 }
-fn default_true() -> bool {
-    true
-}
-fn is_true(value: &bool) -> bool {
-    *value
-}
-
-fn normalized_channel_value(value: Option<String>) -> Option<String> {
-    value
-        .map(|raw| raw.trim().to_string())
-        .filter(|raw| !raw.is_empty())
-}
-
 fn default_sync_interval() -> u64 {
     5
 }

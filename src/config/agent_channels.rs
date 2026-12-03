@@ -7,11 +7,9 @@
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
-use super::{
-    AgentChannel, default_true, deserialize_optional_u64, is_true, normalized_channel_value,
-};
+use super::AgentChannel;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(transparent)]
@@ -194,4 +192,57 @@ impl AgentChannelConfig {
         }
         names
     }
+}
+
+pub(super) fn default_true() -> bool {
+    true
+}
+
+pub(super) fn is_true(value: &bool) -> bool {
+    *value
+}
+
+pub(super) fn normalized_channel_value(value: Option<String>) -> Option<String> {
+    value
+        .map(|raw| raw.trim().to_string())
+        .filter(|raw| !raw.is_empty())
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum U64Like {
+    Int(u64),
+    String(String),
+}
+
+impl U64Like {
+    fn into_u64(self) -> Option<u64> {
+        match self {
+            Self::Int(value) => Some(value),
+            Self::String(raw) => raw.trim().parse::<u64>().ok(),
+        }
+    }
+}
+
+pub(super) fn deserialize_optional_u64<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<U64Like>::deserialize(deserializer)?.and_then(U64Like::into_u64))
+}
+
+pub(super) fn deserialize_optional_u64_vec<'de, D>(
+    deserializer: D,
+) -> Result<Option<Vec<u64>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(
+        Option::<Vec<U64Like>>::deserialize(deserializer)?.map(|values| {
+            values
+                .into_iter()
+                .filter_map(U64Like::into_u64)
+                .collect::<Vec<_>>()
+        }),
+    )
 }
