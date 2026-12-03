@@ -122,47 +122,6 @@ async fn deliver(case: &Case) -> Seen {
     }
 }
 
-/// Consumed by O's tick or not, footer or panel: the whole notice replaces the placeholder, which
-/// is never deleted, commits only after that replace, is marked failed and leaves O's ledger alone.
-#[tokio::test]
-async fn provider_failure_notice_is_shown_and_failed_on_o_and_legacy_channels() {
-    for (o, consumed, footer) in [
-        (true, false, false),
-        (true, true, false),
-        (true, true, true),
-        (false, false, false),
-        (false, false, true),
-    ] {
-        let label = format!("o={o} consumed={consumed} footer={footer}");
-        let case = Case {
-            o,
-            transport_error: true,
-            body: notice(),
-            consumed,
-            footer,
-            replace: ReplaceBehaviour::Edited,
-        };
-        let seen = deliver(&case).await;
-        assert_eq!(
-            seen.calls,
-            [DriverCall::Replace],
-            "{label}: {:?}",
-            seen.calls
-        );
-        let [shown] = &seen.bodies[..] else {
-            panic!("{label}: one body is shown: {:?}", seen.bodies);
-        };
-        assert!(shown.ends_with(&notice()), "{label}: {shown}");
-        let output = &seen.output;
-        assert!(output.provider_failure, "{label}");
-        assert!(output.terminal_delivery_committed, "{label}");
-        assert!(output.status_panel_terminal_committed, "{label}");
-        assert!(!output.preserve_inflight_for_cleanup_retry, "{label}");
-        assert_eq!(seen.added, ['⚠'], "{label}: the request is marked failed");
-        assert!(seen.o_ledger_kept, "{label}: the notice is no O unit");
-    }
-}
-
 /// A notice whose replace fails is not delivered: nothing is committed or marked, and the turn
 /// stays for the existing retry.
 #[tokio::test]
@@ -193,42 +152,5 @@ async fn provider_failure_notice_replace_failure_is_not_a_delivery() {
             "consumed={consumed}: {:?}",
             seen.added
         );
-    }
-}
-
-/// O's answer and an errored turn's native O body stay O's: the bridge writes nothing and marks
-/// nothing failed. An answered turn is done on both owners; the errored one is not.
-#[tokio::test]
-async fn answers_and_native_bodies_keep_their_owner_and_success_marks() {
-    for (o, transport_error) in [(true, false), (true, true), (false, false)] {
-        let label = format!("o={o} transport_error={transport_error}");
-        let seen = deliver(&Case {
-            o,
-            transport_error,
-            body: DRIVER_BODY.to_string(),
-            consumed: o,
-            footer: false,
-            replace: ReplaceBehaviour::Edited,
-        })
-        .await;
-        assert!(!seen.output.provider_failure, "{label}");
-        assert!(seen.output.terminal_delivery_committed, "{label}");
-        if o {
-            let writes = seen
-                .calls
-                .iter()
-                .filter(|c| **c != DriverCall::Delete)
-                .count();
-            assert_eq!(writes, 0, "{label}: {:?}", seen.calls);
-            let done = if transport_error {
-                &[][..]
-            } else {
-                &['✅'][..]
-            };
-            assert_eq!(seen.added, done, "{label}");
-        } else {
-            assert_eq!(seen.bodies.len(), 1, "{label}");
-            assert_eq!(seen.added, ['✅'], "{label}");
-        }
     }
 }

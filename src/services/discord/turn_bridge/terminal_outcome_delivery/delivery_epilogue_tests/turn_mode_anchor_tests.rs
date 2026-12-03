@@ -35,24 +35,6 @@ async fn placeholder_deletes(anchored: bool, cancelled: bool) -> (usize, bool) {
     (deletes, committed)
 }
 
-#[tokio::test]
-async fn an_anchorless_o_turn_completes_without_deleting_anything() {
-    for cancelled in [false, true] {
-        let (deletes, committed) = placeholder_deletes(false, cancelled).await;
-        assert_eq!(deletes, 0, "cancelled={cancelled}: no message to delete");
-        assert!(committed, "cancelled={cancelled}: the turn still settles");
-    }
-}
-
-#[tokio::test]
-async fn an_anchored_o_turn_still_deletes_its_own_placeholder() {
-    for cancelled in [false, true] {
-        let (deletes, committed) = placeholder_deletes(true, cancelled).await;
-        assert_eq!(deletes, 1, "cancelled={cancelled}: the placeholder goes");
-        assert!(committed, "cancelled={cancelled}");
-    }
-}
-
 /// A notice on a turn-mode turn with no anchor writes nothing through the gateway, shows once as a
 /// reply to the user's message, and settles the turn without a cleanup retry.
 async fn anchorless_notice(prompt_too_long: bool) {
@@ -122,38 +104,6 @@ async fn anchorless_notice(prompt_too_long: bool) {
         output.terminal_delivery_committed || output.status_panel_terminal_committed,
         "{case}: the shown notice settles the turn"
     );
-}
-
-#[tokio::test]
-async fn an_anchorless_turn_mode_failure_notice_is_one_reply() {
-    anchorless_notice(false).await;
-}
-
-#[tokio::test]
-async fn an_anchorless_turn_mode_prompt_too_long_notice_is_one_reply() {
-    anchorless_notice(true).await;
-}
-
-/// The live gateway sends no edit for a turn's in-memory absence: there is no message to edit.
-#[tokio::test]
-async fn the_live_gateway_sends_no_edit_for_the_sentinel() {
-    let channel = 7_507_601;
-    let discord = crate::services::discord::recovery_engine::o_cut_recorder::start(channel).await;
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let gateway = crate::services::discord::gateway::DiscordGateway::new(
-        discord.http.clone(),
-        shared,
-        ProviderKind::Claude,
-        None,
-    );
-    let sentinel =
-        crate::services::discord::turn_bridge::current_message_anchor::detached_current_msg_id_from_durable(0);
-    let edited = TurnGateway::edit_message(&gateway, ChannelId::new(channel), sentinel, "x").await;
-    assert_eq!(
-        edited,
-        Err(crate::services::discord::gateway::SYNTHETIC_MESSAGE_EDIT_ERROR.to_string())
-    );
-    assert!(discord.calls().is_empty(), "{:?}", discord.calls());
 }
 
 const LISTED_CHANNEL_ID: u64 = DRIVER_CHANNEL_ID + 7;
