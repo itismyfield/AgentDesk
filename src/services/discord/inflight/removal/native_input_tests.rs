@@ -15,6 +15,18 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+/// Every boot record, refusing when any one of them does not decode.
+fn native_boot_records(
+    root: &Path,
+    provider: &ProviderKind,
+) -> Result<Vec<native::RestoredRecord>, String> {
+    let (records, held) = native_boot_records_held(root, provider)?;
+    match held.into_iter().next() {
+        Some((channel, error)) => Err(format!("native boot record of {channel} refused: {error}")),
+        None => Ok(records),
+    }
+}
+
 #[tokio::test]
 async fn native_8148_follower_results_and_notice_preserve_parent_pg() {
     let env = Env::new();
@@ -1198,7 +1210,7 @@ async fn barrier_record_under_another_device_number_boots_ready() {
     assert!(kept.contains(&file), "the stored identity is not rewritten");
 }
 
-/// #8536 DoD 6: one refused record held the whole Claude provider at boot.
+/// One refused record held the whole Claude provider at boot.
 #[tokio::test]
 async fn barrier_record_of_another_inode_holds_only_its_channel() {
     use crate::services::discord::turn_finalizer::native_prepare::BootInputs;

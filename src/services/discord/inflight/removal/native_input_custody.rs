@@ -116,19 +116,6 @@ pub(in crate::services::discord) fn preserve_native_before_discard(
     Ok(())
 }
 
-/// Every boot record, refusing when any one of them does not decode.
-#[cfg(test)]
-pub(in crate::services::discord) fn native_boot_records(
-    root: &Path,
-    provider: &ProviderKind,
-) -> Result<Vec<RestoredRecord>, String> {
-    let (records, held) = native_boot_records_held(root, provider)?;
-    match held.into_iter().next() {
-        Some((channel, error)) => Err(format!("native boot record of {channel} refused: {error}")),
-        None => Ok(records),
-    }
-}
-
 /// Boot records that decode, and per channel the error of one that did not. A refused record
 /// holds only its own channel; root, lock and directory faults still refuse the whole boot.
 pub(in crate::services::discord) fn native_boot_records_held(
