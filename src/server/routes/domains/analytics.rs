@@ -1,12 +1,16 @@
 use axum::{Router, routing::get};
 
-use super::super::{ApiRouter, AppState, analytics, protected_api_domain, receipt};
+use super::super::{ApiRouter, AppState, analytics, local_quotas, protected_api_domain, receipt};
 
 // Category: analytics
 
 pub(crate) fn router(state: AppState) -> ApiRouter {
+    let local = Router::new().route("/quotas/local", get(local_quotas::get_local_quotas));
+    if !state.config.cluster.runtime_profile.modules().admin_api {
+        return protected_api_domain(local, state);
+    }
     protected_api_domain(
-        Router::new()
+        local
             .route("/analytics", get(analytics::analytics))
             .route("/analytics/invariants", get(analytics::invariants))
             .route("/analytics/observability", get(analytics::observability))

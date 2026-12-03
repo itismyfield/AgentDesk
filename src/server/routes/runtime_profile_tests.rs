@@ -45,6 +45,7 @@ async fn worker_profile_routes_preserve_execution_auth_and_remove_admin_methods(
         let app = compose_api_router(state.clone()).with_state(state);
         for (method, path) in [
             ("GET", "/health/detail"),
+            ("GET", "/quotas/local"),
             ("GET", "/dispatched-sessions"),
             ("POST", "/dispatched-sessions/webhook"),
             ("GET", "/sessions/example/tmux-output"),
