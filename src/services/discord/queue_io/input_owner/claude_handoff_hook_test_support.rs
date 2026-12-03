@@ -126,3 +126,31 @@ pub fn retry_waiting(channel: u64, handoff: &str) -> bool {
         .unwrap()
         .contains(&(channel, handoff.to_owned()))
 }
+
+/// Channels whose handoff timer lookups fail with the given reason, and how many were tried.
+static LOOKUP_FAULT: LazyLock<Mutex<std::collections::HashMap<u64, (String, usize)>>> =
+    LazyLock::new(Default::default);
+pub struct LookupFault(u64);
+impl Drop for LookupFault {
+    fn drop(&mut self) {
+        LOOKUP_FAULT.lock().unwrap().remove(&self.0);
+    }
+}
+impl LookupFault {
+    pub fn tried(&self) -> usize {
+        LOOKUP_FAULT.lock().unwrap()[&self.0].1
+    }
+}
+pub fn fail_lookups(channel: u64, reason: &str) -> LookupFault {
+    LOOKUP_FAULT
+        .lock()
+        .unwrap()
+        .insert(channel, (reason.into(), 0));
+    LookupFault(channel)
+}
+pub(super) fn lookup_fault(channel: u64) -> Option<String> {
+    let mut all = LOOKUP_FAULT.lock().unwrap();
+    let (reason, tried) = all.get_mut(&channel)?;
+    *tried += 1;
+    Some(reason.clone())
+}

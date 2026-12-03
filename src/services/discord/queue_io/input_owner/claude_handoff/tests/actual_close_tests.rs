@@ -590,3 +590,65 @@ async fn exact_close_interleaves_with_idle_keep_without_closing_the_remaining_pe
     );
     old.assert_no_input();
 }
+
+/// #8516: a timer whose mailbox lookups keep failing stops at the cap with one WARN and leaves
+/// the held input and journal as they were.
+#[tokio::test(start_paused = true)]
+async fn handoff_mailbox_retry_stops_at_lookup_cap() {
+    use crate::services::discord::queue_io::input_owner::claude_handoff::hook_tests::fail_lookups;
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+    let channel = Channel::new(8516002);
+    let mailbox = shared.mailbox(channel);
+    let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, &shared.token_hash, None);
+    let (path, namespace) =
+        crate::services::turn_orchestrator::v2_queue(&persistence, channel).unwrap();
+    mailbox.v2_adopt(path, namespace).await.unwrap();
+    let (journal, before) = mailbox
+        .v2_request(move |slot| {
+            let owner = slot.as_mut().unwrap();
+            owner.enqueue_fixture(&original(channel.get(), 8_000_000_008_516_002))?;
+            let front = owner.front().unwrap();
+            owner.grant_front(&front)?;
+            let journal = owner.begin_handoff(&front, "cap".into(), "claude/t/h:cap".into())?;
+            Ok((journal.id, owner.json()?))
+        })
+        .await
+        .unwrap();
+
+    let log = tempfile::NamedTempFile::new().unwrap();
+    crate::logging::test_capture::pin_callsite_interest();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_ansi(false)
+        .without_time()
+        .with_target(false)
+        .with_writer(log.reopen().unwrap())
+        .finish();
+    let _log = tracing::subscriber::set_default(subscriber);
+    let fault = fail_lookups(channel.get(), "mailbox unreachable");
+    schedule(shared.clone(), channel, journal.clone(), 0);
+    // Far past every backoff of the capped rounds; an uncapped timer keeps looking.
+    tokio::time::sleep(std::time::Duration::from_secs(3_600)).await;
+    let tried = fault.tried();
+    tokio::time::sleep(std::time::Duration::from_secs(3_600)).await;
+    assert_eq!(fault.tried(), tried, "timer re-armed after the cap");
+    assert_eq!(tried, 10, "five rounds of deadline and live lookups");
+    assert!(!retry_waiting(channel.get(), &journal));
+    drop(fault);
+
+    let after = mailbox
+        .v2_request(|slot| slot.as_ref().unwrap().json())
+        .await
+        .unwrap();
+    assert_eq!(after, before);
+    let logs = std::fs::read_to_string(log.path()).unwrap();
+    let warnings: Vec<_> = logs
+        .lines()
+        .filter(|line| line.contains("WARN") && line.contains("8516002"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{logs}");
+    assert!(warnings[0].contains("lookup_failures=5"), "{logs}");
+    assert!(warnings[0].contains("mailbox unreachable"), "{logs}");
+}

@@ -103,7 +103,7 @@ holds, session reset, and the effort continuation.
 
 ## TLC result
 
-Plain TLC 1.7.4 through `scripts/ci/statecharts_tlc.py`; thirty configs, every expected
+Plain TLC 1.7.4 through `scripts/ci/statecharts_tlc.py`; thirty-two configs, every expected
 violation matched.
 
 | Config | Policy and start | Result |
@@ -126,3 +126,39 @@ violation matched.
 | SharedBudget (mutant) | one count per journal | RED OwnBudget, QuietWhenEmpty |
 | NoRelease (mutant) | a left channel's ended journal is kept | RED EndedLeftDelivers |
 | AlwaysLeft, ReleaseUnended (mutants) | a journal is dropped too early | RED OnlyEndedLeftReleased |
+| LookupCap | host refuses; mailbox looks may fail | GREEN (LookupStops, LookupKeepsInput) |
+| LookupForever (mutant) | every failed look re-arms the timer | RED LookupStops |
+
+## Mailbox lookup failures of the retry timer (#8516)
+
+The retry timer's mailbox look can fail (`mailbox unreachable`,
+`src/services/turn_orchestrator/queued_head/v2/actor.rs:86-106`). Before this change a failed look
+only raised the backoff and re-armed the timer, so a mailbox that stayed unreachable kept the
+timer alive for good. Now consecutive failed looks of one `(channel, id)` key are counted apart
+from the journal's own `failures`, and the fifth (the handoff budget, `LOOKUP_CAP`) stops the
+timer with one WARN carrying the channel, the failure and the count. The key is already free at
+that point, so a later input or recovery arms a fresh chain. A successful look resets the count;
+one that finds neither the journal nor the front clears the timer with a DEBUG. No failed look
+changes the input, the journal or its saved deadline.
+
+| Model step | Code |
+|---|---|
+| `Hold` arms the timer (`armed`, fresh chain at `lookErr = 0`) | `claude_handoff.rs:423` `schedule` -> `:440-445` `arm` key |
+| `Tick` (deadline passes, timer asleep) | `claude_handoff.rs:465-474` |
+| `LookOk` (due: recover and wake; gone: DEBUG clear) | `claude_handoff.rs:477-500`, `:508` |
+| `LookFail` (count; re-arm below the cap, WARN and stop at it) | `claude_handoff.rs:475`, `:501-507` |
+| `Boot` (timer dies; recovery re-arms a pending deadline) | `native_input.rs:188,208` -> `claude_handoff.rs:564` `recover` -> `:586` |
+
+| Rule | Meaning |
+|---|---|
+| `LookupStops` (safety) | at the cap a timer is no longer armed |
+| `LookupKeepsInput` (action) | a failed look changes no input, journal, count or deadline |
+
+Every entry point that arms the timer:
+
+| Entry | Path | Arms |
+|---|---|---|
+| Ordinary input | `owner_input.rs:242` `claude_handoff::prepare` -> `hold`/`spend`/`refuse` | `schedule` with the journal's failures (`claude_handoff.rs:359,397,420`) |
+| Boot recovery | `native_input.rs:188` `recover` -> `:208` `claude_handoff::recover` | `schedule` for an ended journal or a pending deadline (`claude_handoff.rs:586`) |
+| Start-failure cleanup | `start_failure.rs:379` `retry_start` | `schedule` for a future deadline (`claude_handoff.rs:341`) |
+| Timer re-entry | `claude_handoff.rs:496` (later deadline), `:507` (failed look below the cap) | `arm` under the same key |
