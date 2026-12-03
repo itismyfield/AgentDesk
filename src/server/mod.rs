@@ -313,7 +313,6 @@ pub(crate) async fn run(
         } else {
             None
         };
-
     startup_preflight::run();
     let cluster_runtime = node_registry::bootstrap(
         &config,

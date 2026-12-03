@@ -34,6 +34,7 @@ adk-discord services::discord::krx_session_host_test_host::herdr_gate::policy::p
 adk-discord services::discord::krx_session_host_test_host::herdr_gate::policy::policy_user_grant_allows_all_mutations_without_current_file_policy | removed | keep-essential-tests-1202: 6범주 밖
 adk-discord services::discord::krx_session_host_test_host::herdr_gate::root_replaced_tests::replaced_root_end_requires_a_replaced_lone_shell | removed | keep-essential-tests-1202: 6범주 밖
 adk-discord services::discord::krx_session_host_test_host::herdr_gate::the_boot_registry_holds_only_this_nodes_endpoints | removed | keep-essential-tests-1202: 6범주 밖
+adk-discord services::discord::inflight::save_store::identity_gate::stream_loop_patch::tests::response_offset::stream_save_logs_monotonic_warn_offset_inputs | removed | Replaced by stream_save_logs_stale_offset_at_debug_without_warnings after #8491 moved guarded stale offsets from WARN to DEBUG.
 adk-discord services::discord::krx_tui_o_test_host::ledger_input_notices::enriching_an_unknown_key_still_checks_the_retained_full_prompt | removed | keep-essential-tests-1202: 6범주 밖
 adk-discord services::discord::krx_tui_o_test_host::ledger_input_notices::legacy_import_rejects_any_noncanonical_or_conflicting_same_key_evidence | removed | keep-essential-tests-1202: 6범주 밖
 adk-discord services::discord::krx_tui_o_test_host::ledger_input_notices::materialized_prompt_digest_and_native_key_conflicts_preserve_first_evidence | removed | keep-essential-tests-1202: 6범주 밖
