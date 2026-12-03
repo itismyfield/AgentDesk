@@ -29,15 +29,26 @@ pub fn json<T: DeserializeOwned>(path: &Path, cap: u64) -> Option<T> {
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn source(root: &Path, channel: u64, path: &Path, file: (u64, u64)) -> Option<spool::Cursor> {
-    source_for_turn(root, channel, path, file, (0, 0), Instant::now()).map(|(cursor, _)| cursor)
+    source_for_turn(
+        root,
+        channel,
+        path,
+        file,
+        (0, 0),
+        Some(crate::services::tui_o::shadow::IDENTITY_VERSION),
+        Instant::now(),
+    )
+    .map(|(cursor, _)| cursor)
 }
 
+/// `unspooled_version` is used only when no retained segment intersects the requested range.
 pub fn source_for_turn(
     root: &Path,
     channel: u64,
     path: &Path,
     file: (u64, u64),
     range: (u64, u64),
+    unspooled_version: Option<u32>,
     deadline: Instant,
 ) -> Option<(spool::Cursor, u32)> {
     let store = OStore::existing(root)?;
@@ -67,7 +78,7 @@ pub fn source_for_turn(
     if cursor.source != source {
         return None;
     }
-    let version = spool::turn_version(&dir, &cursor, range, deadline)?;
+    let version = spool::turn_version(&dir, &cursor, range, unspooled_version, deadline)?;
     Some((cursor, version))
 }
 

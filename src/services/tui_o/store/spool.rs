@@ -176,11 +176,12 @@ pub(super) fn turn_version(
     dir: &Path,
     cursor: &Cursor,
     (start, end): (u64, u64),
+    unspooled_version: Option<u32>,
     deadline: Instant,
 ) -> Option<u32> {
     let end = end.min(cursor.captured_through);
     if start >= end {
-        return Some(IDENTITY_VERSION);
+        return unspooled_version;
     }
     let prefix = format!("{}-", source_key(&cursor.source));
     let mut segments = Vec::<(u64, PathBuf)>::new();
@@ -205,7 +206,7 @@ pub(super) fn turn_version(
         .partition_point(|(offset, _)| *offset <= start)
         .saturating_sub(1);
     let Some((offset, path)) = segments.get(first) else {
-        return Some(IDENTITY_VERSION);
+        return unspooled_version;
     };
     let mut header = Vec::new();
     BufReader::new(File::open(path).ok()?)
@@ -220,11 +221,7 @@ pub(super) fn turn_version(
     {
         return None;
     }
-    Some(if header.identity_version < THINKING_LABEL_VERSION {
-        THINKING_LABEL_VERSION - 1
-    } else {
-        IDENTITY_VERSION
-    })
+    Some(header.identity_version.max(THINKING_LABEL_VERSION - 1))
 }
 
 struct SegmentScan {

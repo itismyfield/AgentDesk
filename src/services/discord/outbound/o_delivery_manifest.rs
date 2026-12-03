@@ -76,7 +76,15 @@ pub(super) fn provider(kind: &ProviderKind) -> Option<ShadowProvider> {
 }
 
 pub(super) fn build(root: &Path, query: Query<'_>, deadline: Instant) -> Option<Manifest> {
-    build_with_prefix_limit(root, query, deadline, PREFIX_CAP as u64)
+    build_with_fallback(root, query, Some(shadow::IDENTITY_VERSION), deadline)
+}
+
+pub(super) fn build_from_spool(
+    root: &Path,
+    query: Query<'_>,
+    deadline: Instant,
+) -> Option<Manifest> {
+    build_with_fallback(root, query, None, deadline)
 }
 
 /// Frame and fixed guards are read afresh; receipt readback proves the delivered body.
@@ -92,6 +100,7 @@ pub(super) fn build_terminal(root: &Path, query: Query<'_>, deadline: Instant) -
         query.path,
         query.file,
         query.range,
+        Some(shadow::IDENTITY_VERSION),
         deadline,
     )?;
     let path = query.path;
@@ -357,12 +366,13 @@ pub(super) fn body_written(
         .map(|at_ms| BodyWritten { at_ms, records_end })
 }
 
-fn build_with_prefix_limit(
+fn build_with_fallback(
     root: &Path,
     query: Query<'_>,
+    unspooled_version: Option<u32>,
     deadline: Instant,
-    prefix_limit: u64,
 ) -> Option<Manifest> {
+    let prefix_limit = PREFIX_CAP as u64;
     let (start, end) = query.range;
     if start >= end || end - start > SOURCE_CAP as u64 {
         return None;
@@ -373,6 +383,7 @@ fn build_with_prefix_limit(
         query.path,
         query.file,
         query.range,
+        unspooled_version,
         deadline,
     )?;
     let mut file = File::open(query.path).ok()?;
