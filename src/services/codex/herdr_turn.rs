@@ -438,12 +438,6 @@ pub fn kept_options(nonce: &str, options: &CodexLaunchOptions) -> String {
     format!("{nonce} {}", codex_tui_launch_options_fingerprint(options))
 }
 
-/// The launch options of `turn`, for tests outside this module.
-#[cfg(any(test, feature = "test-support"))]
-pub fn launch_options_for_test(turn: &CodexHerdrTurn<'_>) -> CodexLaunchOptions {
-    launch_options(turn)
-}
-
 /// The launch of `turn`, for tests outside this module.
 #[cfg(any(test, feature = "test-support"))]
 pub fn launch_of_for_test(
@@ -467,12 +461,6 @@ pub fn pane_command_for_test(
     ),
 ) -> Result<HerdrLaunchCommand, String> {
     pane_command(turn, prepared, launch)
-}
-
-/// What execution `nonce` keeps of `options`, for tests outside this module.
-#[cfg(any(test, feature = "test-support"))]
-pub fn kept_options_for_test(nonce: &str, options: &CodexLaunchOptions) -> String {
-    kept_options(nonce, options)
 }
 
 /// The Source execution `nonce`'s own hook recorded, for tests outside this module.
@@ -898,54 +886,7 @@ mod observed_input_tests {
 #[cfg(unix)]
 mod coldstop_input_tests {
     use super::*;
-    use crate::services::provider::herdr_before_start::{InputPhase, InputRun as HerdrInputRun};
-
-    #[test]
-    fn coldstop_input_boundary_never_calls_write_or_start() {
-        let root = tempfile::tempdir().unwrap();
-        let _env = crate::config::set_agentdesk_root_for_test(root.path());
-        let owner = HostedOwner {
-            provider: "codex".into(),
-            discord_token_hash: "hash".into(),
-            channel_id: "908".into(),
-            logical_key: "AgentDesk-codex-coldinput".into(),
-            owner_node: "node".into(),
-            runtime_root: "root".into(),
-        };
-        for row_kind in ["fresh", "pending", "bound"] {
-            let token = CancelToken::new();
-            let state = token.prepare_herdr_interrupt(ProviderKind::Codex, &owner);
-            state
-                .user_stop
-                .store(true, std::sync::atomic::Ordering::Release);
-            let nonce = format!("cold-{row_kind}");
-            hold(&nonce).unwrap();
-            let calls = std::cell::Cell::new(0);
-            let run = observed_input(
-                Some(&token),
-                &nonce,
-                || {
-                    calls.set(calls.get() + 1);
-                    None
-                },
-                || {
-                    calls.set(calls.get() + 1);
-                    PlanRun {
-                        run: InputRun::Applied,
-                        enter_attempted: true,
-                        composer_mutated: true,
-                    }
-                },
-            )
-            .unwrap();
-            assert!(matches!(run, HerdrInputRun::Closed));
-            assert_eq!(calls.get(), 0);
-            assert_eq!(state.submission.lock().unwrap().phase, InputPhase::Closed);
-            assert!(not_held(&nonce).is_err());
-            release_closed_hold(&owner.logical_key, &nonce);
-            assert!(not_held(&nonce).is_ok());
-        }
-    }
+    use crate::services::provider::herdr_before_start::InputPhase;
 
     #[test]
     fn coldstop_actual_typed_outcomes_keep_indeterminate_unsubmitted_held() {

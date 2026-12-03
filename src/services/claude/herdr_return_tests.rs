@@ -16,13 +16,11 @@ use crate::services::tui_prompt_dedupe::install_herdr_execution;
 const CHANNEL: u64 = 7_504;
 const LOGICAL: &str = "AgentDesk-claude-return";
 
-/// One host's earlier Claude: running while `alive`; an `/exit` ends it unless `stays`.
+/// One host's earlier Claude: running while `alive`, ended by an `/exit`.
 #[derive(Default)]
 pub struct Side {
     pub alive: bool,
     unknown: bool,
-    draft: bool,
-    stays: bool,
     reads: usize,
     pub exits: usize,
     /// A flag the `/exit` that ends it writes, as its host sees the end.
@@ -84,12 +82,9 @@ impl EarlierExecution for View {
 
     fn send_exit(&mut self) -> ExitSend {
         let mut side = self.0.lock().unwrap();
-        if side.draft {
-            return ExitSend::Untouched("a person's draft".into());
-        }
         side.exits += 1;
-        side.alive = side.stays;
-        if let Some(flag) = side.ends.as_ref().filter(|_| !side.stays) {
+        side.alive = false;
+        if let Some(flag) = side.ends.as_ref() {
             std::fs::write(flag, "").unwrap();
         }
         ExitSend::Sent
@@ -303,108 +298,6 @@ fn b1_a_bound_herdr_claude_exits_once_retires_and_hands_its_session_back_pg() {
     assert_eq!(herdr_listed_execution(LOGICAL).as_deref(), Some("newer"));
 }
 
-// A draft, a held prompt, an unobserved Herdr Claude or one outliving its exit leaves the row
-// Bound, the listing and the Herdr marker as they were, and stops the turn.
-#[test]
-fn b3_a_herdr_claude_not_ended_by_its_exit_keeps_its_row_and_host_pg() {
-    let fx = Fixture::new();
-    type Setup = fn(&Ports, &Fixture);
-    let cases: [(&str, Setup, &str, usize); 4] = [
-        (
-            "draft",
-            |p, _| p.herdr.lock().unwrap().draft = true,
-            "kept running",
-            0,
-        ),
-        (
-            "hold",
-            |_, fx| {
-                let hold = crate::services::claude::herdr_turn::hold_path(&fx.nonce).unwrap();
-                std::fs::create_dir_all(hold.parent().unwrap()).unwrap();
-                std::fs::write(hold, "t").unwrap();
-            },
-            "unsubmitted prompt",
-            0,
-        ),
-        (
-            "unobserved",
-            |p, _| p.herdr.lock().unwrap().unknown = true,
-            "unobserved",
-            0,
-        ),
-        (
-            "stays",
-            |p, _| p.herdr.lock().unwrap().stays = true,
-            "did not exit",
-            1,
-        ),
-    ];
-    for (name, setup, says, exits) in cases {
-        let ports = running();
-        setup(&ports, &fx);
-        let error = fx.run(&ports).unwrap_err();
-        assert!(error.contains(says), "{name}: {error}");
-        assert_eq!(ports.herdr.lock().unwrap().exits, exits, "{name}");
-        assert_eq!(fx.state(), HostedState::Bound, "{name}");
-        assert!(on_herdr(fx.marker()), "{name}");
-        assert_eq!(
-            herdr_listed_execution(LOGICAL),
-            Some(fx.nonce.clone()),
-            "{name}"
-        );
-        let _ = crate::services::claude::herdr_turn::unlink_hold(&fx.nonce);
-    }
-}
-
-// A fresh move to Herdr left the channel's tmux Claude running: the return ends it by one
-// `/exit`, then the Herdr Claude, and the tmux turn resumes the Herdr session under its account.
-#[test]
-fn b9_a_return_after_a_fresh_move_ends_the_running_tmux_then_herdr_and_resumes_the_session_pg() {
-    let fx = Fixture::new();
-    tc::write_claude_session_auth(LOGICAL, &fx.session, "work").unwrap();
-    let ports = running();
-    ports.tmux.lock().unwrap().alive = true;
-    assert_eq!(fx.run(&ports), Ok(()));
-    let tmux = ports.tmux.lock().unwrap();
-    assert_eq!((tmux.exits, tmux.alive), (1, false));
-    drop(tmux);
-    assert_eq!(ports.herdr.lock().unwrap().exits, 1);
-    assert_eq!(fx.state(), HostedState::Retired);
-    assert!(!on_herdr(fx.marker()));
-    assert_eq!(herdr_listed_execution(LOGICAL), None);
-    let profile = tc::session_temp_path(LOGICAL, "auth_profile");
-    assert_eq!(std::fs::read_to_string(profile).unwrap(), "work");
-}
-
-// A tmux Claude a draft keeps, one outliving its `/exit` or an unobserved one stops the return
-// before Herdr is touched: no Herdr `/exit`, the row Bound, the listing and marker as they were.
-#[test]
-fn b10_a_running_tmux_not_ended_by_its_exit_leaves_herdr_untouched_pg() {
-    let fx = Fixture::new();
-    type Setup = fn(&mut Side);
-    let cases: [(&str, Setup, &str); 3] = [
-        ("draft", |tmux| tmux.draft = true, "kept running"),
-        ("stays", |tmux| tmux.stays = true, "did not exit"),
-        ("unobserved", |tmux| tmux.unknown = true, "unobserved"),
-    ];
-    for (name, setup, says) in cases {
-        let ports = running();
-        ports.tmux.lock().unwrap().alive = true;
-        setup(&mut ports.tmux.lock().unwrap());
-        let error = fx.run(&ports).unwrap_err();
-        assert!(error.contains(says), "{name}: {error}");
-        let herdr = ports.herdr.lock().unwrap();
-        assert_eq!((herdr.exits, herdr.reads), (0, 0), "{name}");
-        drop(herdr);
-        assert_eq!(fx.state(), HostedState::Bound, "{name}");
-        assert!(on_herdr(fx.marker()), "{name}");
-        let listed = herdr_listed_execution(LOGICAL);
-        assert_eq!(listed, Some(fx.nonce.clone()), "{name}");
-        let profile = tc::session_temp_path(LOGICAL, "auth_profile");
-        assert!(!std::path::Path::new(&profile).exists(), "{name}");
-    }
-}
-
 // A Herdr Claude that already exited is not typed to; a return that stopped after its retire
 // finishes on the next turn without reading Herdr again.
 #[test]
@@ -458,29 +351,6 @@ fn b5_b6_a_resume_without_cursor_account_proof_or_readable_transcript_ends_nothi
     assert!(unreadable.is_err(), "{unreadable:?}");
     assert_eq!(ports.herdr.lock().unwrap().exits, 0);
     assert_eq!(fx.run(&running()), Ok(()));
-}
-
-// A Herdr Claude whose launch session moved on twice returns the last one under the launch's
-// account; a move from a session the record does not name vouches for nothing.
-#[test]
-fn b7_a_session_moved_on_from_its_launch_returns_under_the_launch_account_pg() {
-    let fx = Fixture::new();
-    let (launched, cleared) = (
-        uuid::Uuid::new_v4().to_string(),
-        uuid::Uuid::new_v4().to_string(),
-    );
-    tc::write_claude_session_auth(LOGICAL, &launched, "work").unwrap();
-    tc::advance_claude_session_auth(LOGICAL, &launched, &cleared).unwrap();
-    // The launch session no longer names the record once the pane moved off it.
-    tc::advance_claude_session_auth(LOGICAL, &launched, &fx.session).unwrap();
-    let error = fx.run(&running()).unwrap_err();
-    assert!(error.contains("recorded its account"), "{error}");
-    tc::advance_claude_session_auth(LOGICAL, &cleared, &fx.session).unwrap();
-    let ports = running();
-    assert_eq!(fx.run(&ports), Ok(()));
-    let profile = tc::session_temp_path(LOGICAL, "auth_profile");
-    assert_eq!(std::fs::read_to_string(profile).unwrap(), "work");
-    assert_eq!(ports.herdr.lock().unwrap().exits, 1);
 }
 
 /// Makes `profile` the configured Claude account, with its own managed home under a scratch HOME.

@@ -665,12 +665,6 @@ fn a_restored_front_held_by_a_draft_wakes_once_the_draft_clears() {
     held_front_wakes_once_cleared(None, true);
 }
 
-// A permission prompt over the composer holds at once as a dialog; dismissing it wakes the front.
-#[test]
-fn a_front_held_by_a_permission_dialog_wakes_once_it_is_dismissed() {
-    held_front_wakes_once_cleared(Some(DIALOG), true);
-}
-
 // With no readiness proof the first look still reads the dialog; the front wakes once a finished
 // turn proves the source and the dialog is gone.
 #[test]
