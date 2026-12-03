@@ -475,6 +475,29 @@ impl P11TerminationRig {
         *self.server.process_info.lock().unwrap() = Some(reply);
     }
 
+    pub fn show_placed(&self, logical: &str, nonce: &str, live: bool) {
+        let label = crate::services::herdr_launch::workspace_marker(logical, nonce);
+        *self.server.workspace.lock().unwrap() = Some(label);
+        self.server.gone.store(false, Ordering::SeqCst);
+        let born = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let path =
+            crate::services::tui_prompt_dedupe::binding_context::context_path("claude", nonce)
+                .unwrap();
+        let os = FakeOs::launched(env_naming(&path)).starting(SHELL, &[start(born)]);
+        self.os.swap(Arc::new(os));
+        *self.server.process_info.lock().unwrap() = (!live).then(|| {
+            json!({
+                "result": {"type":"pane_process_info", "process_info": {
+                    "pane_id": PANE, "shell_pid": SHELL, "foreground_process_group_id": SHELL,
+                    "foreground_processes": [{"pid": SHELL}]
+                }}
+            })
+        });
+    }
+
     /// Every write the server received, as `(method, pane_id)`, in order.
     pub fn writes(&self) -> Vec<(String, String)> {
         self.server
