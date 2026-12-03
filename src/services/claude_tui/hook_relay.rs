@@ -1131,7 +1131,7 @@ mod tests {
         // searchEventId -> still nudge, but the reminder must NOT fabricate a
         // search_event_id / `_meta.searchEventId` ask. Only the required
         // tool_name/relevant/sufficient contract fields remain.
-        // #4330 rework: an id echoed in recalled fragment text and a non-digit
+        // An id echoed in recalled fragment text and a non-digit
         // top-level `_meta.searchEventId` are untrusted and count as absent.
         for payload in [
             serde_json::json!({ "tool_name": "mcp__memento__context" }),
