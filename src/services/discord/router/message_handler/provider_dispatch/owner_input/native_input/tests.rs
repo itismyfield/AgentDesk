@@ -19,7 +19,7 @@ fn first_thread_input_after_restart_uses_current_execution() {
         binding_context::{BindingContext, PreparedIncarnation},
         binding_events::{CauseSource, Proposal, binding_events_since, record_source},
     };
-    use std::{fs, sync::Arc};
+    use std::fs;
 
     let root = crate::config::TestRuntimeRootGuard::new();
     let _binding_root = native_prepare::BindingRoot::enter(Some(root.path()));
@@ -72,14 +72,15 @@ fn first_thread_input_after_restart_uses_current_execution() {
             serde_json::from_value(json!({"author_id":7,"message_id":id,"channel_id":channel,
             "source_message_ids":[id],"queued_generation":generation,"text":prompt}))
             .unwrap();
+        let persistence = crate::services::turn_orchestrator::QueuePersistenceContext::new(
+            &ProviderKind::Claude,
+            &shared.token_hash,
+            None,
+        );
+        let (queue, namespace) =
+            crate::services::turn_orchestrator::v2_queue(&persistence, channel_id).unwrap();
         runtime.block_on(async {
-            mailbox
-                .v2_adopt(
-                    root.path().join(format!("owner-{channel}.json")),
-                    format!("claude/{}", shared.token_hash),
-                )
-                .await
-                .unwrap();
+            mailbox.v2_adopt(queue, namespace).await.unwrap();
             assert!(matches!(
                 admit(&mailbox, &item, AdmissionTicket::new()).await,
                 crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(_)
