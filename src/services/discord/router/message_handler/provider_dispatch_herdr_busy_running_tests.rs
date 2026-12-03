@@ -17,7 +17,7 @@ fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
         let before = fx.rig.sends().len();
         let _registry = fx.rig.registry_on_this_thread();
         let _admission = open_admission();
-        let intake = Intake::new(&fx, &started);
+        let intake = Intake::with_parked_writer(&fx, &started);
         let native = uuid();
         let path = started.path.with_file_name(format!("{native}.jsonl"));
         let working = json!({"type":"assistant","sessionId":native,"uuid":uuid(),
@@ -108,15 +108,17 @@ fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
                 host::channel_accepts(CHANNEL),
                 "{case}: source checks run under a ready O writer"
             );
+            let observation = claude_handoff::observe_busy(
+                CHANNEL,
+                fx.logical(),
+                &host,
+                &intake.shared.token_hash,
+            );
             assert_eq!(
-                claude_handoff::observe_busy(
-                    CHANNEL,
-                    fx.logical(),
-                    &host,
-                    &intake.shared.token_hash
-                )
-                .state(),
-                expected
+                observation.state(),
+                expected,
+                "{case}: {:?}",
+                observation.held_reason()
             );
             let result = crate::test_support::wait::await_within(
                 dispatch::hand_busy(
@@ -165,4 +167,75 @@ fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
             assert_eq!(intake.mailbox.has_active_turn().await, Ok(true));
         });
     }
+}
+
+impl Intake {
+    pub(super) fn new(fx: &Fixture, started: &Started) -> Self {
+        Self::with_engine(fx, started, None)
+    }
+
+    pub(super) fn with_engine(
+        fx: &Fixture,
+        started: &Started,
+        engine: Option<crate::engine::PolicyEngine>,
+    ) -> Self {
+        Self::verified(fx, started, engine, None)
+    }
+
+    pub(super) fn with_parked_writer(fx: &Fixture, started: &Started) -> Self {
+        // Drive O to readiness, then leave its runtime parked during the input assertions.
+        let writer_runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        Self::verified(fx, started, None, Some(writer_runtime))
+    }
+
+    fn verified(
+        fx: &Fixture,
+        started: &Started,
+        engine: Option<crate::engine::PolicyEngine>,
+        writer_runtime: Option<tokio::runtime::Runtime>,
+    ) -> Self {
+        assert_eq!(
+            started.hook(
+                fx,
+                "Stop",
+                &json!({"session_id":started.session,"transcript_path":started.path}),
+            ),
+            202,
+            "the first native terminal's authentic Stop verifies the completed registration"
+        );
+        Self::with_launch(
+            fx,
+            started,
+            ExpectedPin::Verified,
+            Arc::default(),
+            (false, None),
+            (engine, writer_runtime),
+        )
+    }
+}
+
+pub(super) async fn ready_writer(
+    parts: HostParts<SourceHost>,
+    output_gate: Arc<http_start::OutputGate>,
+    alarms: &Alarms,
+) -> Vec<ManagedWriterHandle> {
+    let gate = parts.gate.clone();
+    let hosts = http_start::start_writer(parts, output_gate);
+    assert_eq!(hosts.len(), 1, "the fixture starts a real O writer");
+    gate.acquired();
+    crate::test_support::wait::poll_within(
+        async || {
+            host::channel_accepts(CHANNEL)
+                .then_some(())
+                .ok_or_else(|| format!("writer alarms: {:?}", alarms.0.lock().unwrap()))
+        },
+        LIMIT,
+        "the O writer resumes its source",
+    )
+    .await
+    .unwrap();
+    hosts
 }

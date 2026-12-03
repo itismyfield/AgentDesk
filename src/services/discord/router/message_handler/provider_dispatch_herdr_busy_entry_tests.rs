@@ -142,6 +142,7 @@ struct Intake {
     shared: Arc<SharedData>,
     mailbox: ChannelMailboxHandle,
     runtime: tokio::runtime::Runtime,
+    writer_runtime: Option<tokio::runtime::Runtime>,
     hosts: Vec<ManagedWriterHandle>,
     alarms: Alarms,
     posts: Arc<Posts>,
@@ -270,34 +271,6 @@ fn assert_idle_source(
 }
 
 impl Intake {
-    fn new(fx: &Fixture, started: &Started) -> Self {
-        Self::with_engine(fx, started, None)
-    }
-
-    fn with_engine(
-        fx: &Fixture,
-        started: &Started,
-        engine: Option<crate::engine::PolicyEngine>,
-    ) -> Self {
-        assert_eq!(
-            started.hook(
-                fx,
-                "Stop",
-                &json!({"session_id":started.session,"transcript_path":started.path}),
-            ),
-            202,
-            "the first native terminal's authentic Stop verifies the completed registration"
-        );
-        Self::with_launch(
-            fx,
-            started,
-            ExpectedPin::Verified,
-            Arc::default(),
-            (false, None),
-            engine,
-        )
-    }
-
     fn new_thread(fx: &Fixture, started: &Started, parent: u64) -> Self {
         assert_eq!(
             started.hook(
@@ -313,7 +286,7 @@ impl Intake {
             ExpectedPin::Verified,
             Arc::default(),
             (false, Some(parent)),
-            None,
+            (None, None),
         )
     }
 
@@ -327,7 +300,14 @@ impl Intake {
         expected: ExpectedPin,
         output_gate: Arc<http_start::OutputGate>,
     ) -> Self {
-        Self::with_launch(fx, started, expected, output_gate, (false, None), None)
+        Self::with_launch(
+            fx,
+            started,
+            expected,
+            output_gate,
+            (false, None),
+            (None, None),
+        )
     }
 
     fn with_launch(
@@ -336,7 +316,10 @@ impl Intake {
         expected: ExpectedPin,
         output_gate: Arc<http_start::OutputGate>,
         (launch, thread_parent): (bool, Option<u64>),
-        engine: Option<crate::engine::PolicyEngine>,
+        (engine, writer_runtime): (
+            Option<crate::engine::PolicyEngine>,
+            Option<tokio::runtime::Runtime>,
+        ),
     ) -> Self {
         let generation = discord::runtime_store::generation_path().unwrap();
         std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
@@ -444,7 +427,7 @@ impl Intake {
             .build()
             .unwrap();
         let boot_guard = test_override::force_boot(boot);
-        let (shared, mailbox, hosts, server, api, alarms, posts, mock) = runtime.block_on(async {
+        let (shared, parts, server, api, alarms, posts, mock, canonical_key) = runtime.block_on(async {
             let api = discord::admin_host_guard::tests::Recorder::start().await;
             let mock = discord_mock::DiscordMockState::new();
             mock.allow_channel(CHANNEL);
@@ -522,45 +505,51 @@ impl Intake {
                 gate: gate.clone(),
                 readiness: host::process_readiness(),
             };
-            let hosts = http_start::start_writer(parts, output_gate);
-            assert_eq!(hosts.len(), 1, "the fixture starts a real O writer");
-            gate.acquired();
-            tokio::time::timeout(LIMIT, async {
-                while !host::channel_accepts(CHANNEL) {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .unwrap_or_else(|_| {
-                panic!(
-                    "the O writer resumes its source: {:?}",
-                    alarms.0.lock().unwrap()
-                )
-            });
-            assert_eq!(discord::adk_session::turn_session_key(&shared, channel, &ProviderKind::Claude).await,
-                Some(canonical_key.clone()));
-            let host = crate::services::turn_host::for_turn(Some(&fx.pool), &ProviderKind::Claude,
-                CHANNEL, Some(&canonical_key)).await;
-            assert!(matches!(host, crate::services::turn_host::TurnHost::Herdr(ref plan)
+            (shared, parts, server, api, alarms, posts, mock, canonical_key)
+        });
+        let hosts = writer_runtime
+            .as_ref()
+            .unwrap_or(&runtime)
+            .block_on(ready_writer(parts, output_gate, &alarms));
+        let mailbox = runtime.block_on(async {
+            let channel = ChannelId::new(CHANNEL);
+            assert_eq!(
+                discord::adk_session::turn_session_key(&shared, channel, &ProviderKind::Claude)
+                    .await,
+                Some(canonical_key.clone())
+            );
+            let host = crate::services::turn_host::for_turn(
+                Some(&fx.pool),
+                &ProviderKind::Claude,
+                CHANNEL,
+                Some(&canonical_key),
+            )
+            .await;
+            assert!(
+                matches!(host, crate::services::turn_host::TurnHost::Herdr(ref plan)
                 if plan.row.as_ref().is_some_and(|row| matches!(&row.record,
                     HostedRecord::Known(record) if record.state == HostedState::Bound
                         && record.owner.logical_key == fx.logical()))),
-                "the real turn judge resolves the canonical row as the same Bound Herdr pane");
+                "the real turn judge resolves the canonical row as the same Bound Herdr pane"
+            );
             match expected {
                 ExpectedPin::Verified => assert_idle_source(fx, started, &shared, &host),
-                ExpectedPin::Registered => assert_registered_source_unverified(fx, started, &shared, &host),
+                ExpectedPin::Registered => {
+                    assert_registered_source_unverified(fx, started, &shared, &host)
+                }
             }
             let mailbox = shared.mailbox(channel);
             let pending =
                 discord::queue_persistence_context(&shared, &ProviderKind::Claude, channel);
             mailbox.v2_ensure_channel(&pending, channel).await.unwrap();
             assert_eq!(mailbox.has_active_turn().await, Ok(false));
-            (shared, mailbox, hosts, server, api, alarms, posts, mock)
+            mailbox
         });
         Self {
             shared,
             mailbox,
             runtime,
+            writer_runtime,
             hosts,
             server,
             alarms,
@@ -677,13 +666,17 @@ impl Drop for Intake {
                 held_watch::Verdict::End,
                 "the fixture ends its global channel watch before dropping its runtime"
             );
-            for handle in hosts {
-                tokio::time::timeout(LIMIT, handle.stop_and_join())
-                    .await
-                    .unwrap()
-                    .unwrap();
-            }
         });
+        self.writer_runtime
+            .as_ref()
+            .unwrap_or(&self.runtime)
+            .block_on(async {
+                for handle in hosts {
+                    crate::test_support::wait::await_within(handle.stop_and_join(), LIMIT)
+                        .await
+                        .unwrap();
+                }
+            });
         self.server.abort();
     }
 }
@@ -701,7 +694,7 @@ fn a_managed_herdr_busy_input_observes_early_once_without_a_late_read_pg() {
     assert_eq!(before, 2);
     let _registry = fx.rig.registry_on_this_thread();
     let _admission = open_admission();
-    let intake = Intake::new(&fx, &started);
+    let intake = Intake::with_parked_writer(&fx, &started);
     append(
         &started.path,
         &[
@@ -781,6 +774,7 @@ mod late_tests;
 
 #[path = "provider_dispatch_herdr_busy_running_tests.rs"]
 mod running_tests;
+use running_tests::ready_writer;
 
 #[test]
 fn an_early_new_herdr_execution_cannot_borrow_its_old_global_pin_pg() {
