@@ -50,7 +50,7 @@ fn quota_contract_projects_local_cli_observations() {
     let codex = serde_json::from_value(json!([{
         "provider": "openai", "type": "codex", "id": "fixture@example.test", "paused": false,
         "quota": {"shortPercent": 0, "shortWindowSeconds": 18000, "shortResetAt": 1796342400,
-            "weeklyResetAt": 0, "updatedAt": 1796342400000},
+            "weeklyResetAt": 0, "updatedAt": 1_796_342_400_000_i64},
         "credits": {"balance": "124.75"}, "label": "token-fixture"
     }]))
     .unwrap();
