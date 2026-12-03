@@ -191,6 +191,14 @@ impl Directory {
     // A live writer's marker is transient; abandoned markers still fail after its lock is released.
     #[cfg(unix)]
     pub fn read_stable(&self, key: &str) -> Result<Option<Vec<u8>>, String> {
+        self.read_stable_after_open(key, |_| {})
+    }
+
+    fn read_stable_after_open(
+        &self,
+        key: &str,
+        opened: impl Fn(&File),
+    ) -> Result<Option<Vec<u8>>, String> {
         let path = self.path(key, "lock")?;
         match fs::symlink_metadata(&path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return self.read(key),
@@ -198,6 +206,7 @@ impl Directory {
             Ok(_) => {}
         }
         let lock = private_file(&path, false, false).map_err(|error| self.failure(key, error))?;
+        opened(&lock);
         lock.lock_shared()
             .map_err(|error| self.failure(key, error))?;
         self.read(key)
@@ -208,12 +217,22 @@ impl Directory {
         key: &str,
         update: impl FnOnce(Option<Vec<u8>>) -> Result<Vec<u8>, String>,
     ) -> Result<Vec<u8>, String> {
+        self.change_after_open(key, update, |_| {})
+    }
+
+    fn change_after_open(
+        &self,
+        key: &str,
+        update: impl FnOnce(Option<Vec<u8>>) -> Result<Vec<u8>, String>,
+        opened: impl Fn(&File),
+    ) -> Result<Vec<u8>, String> {
         let path = self.path(key, "json")?;
         let result = (|| {
             ensure_dir(path.parent().ok_or("missing store parent")?)?;
             self.root()?;
             let lock_path = self.path(key, "lock")?;
             let lock = private_file(&lock_path, true, false)?;
+            opened(&lock);
             lock.lock().map_err(|e| e.to_string())?;
             let previous = self.read(key)?;
             let next = update(previous.clone())?;
