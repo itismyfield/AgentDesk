@@ -329,7 +329,7 @@ fn resume(fixture: &Fixture, writer: &mut TestWriter) -> Replay {
 
 fn sorted(mut work: Vec<Derived>) -> Vec<Derived> {
     work.sort_by_key(|item| match item {
-        Derived::Piece(piece) => (piece.unit_key.clone(), piece.index),
+        Derived::Piece(piece) | Derived::Image(piece, _) => (piece.unit_key.clone(), piece.index),
         Derived::Excluded { unit_key, .. } => (unit_key.clone(), u32::MAX),
         Derived::Blocked { reason } => panic!("unexpected blocked record: {reason}"),
     });
