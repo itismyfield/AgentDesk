@@ -23,6 +23,7 @@ WHOLE_FILES = (
     "docs/generated/route-inventory.md", "docs/generated/worker-inventory.md",
     "docs/generated/env-reference.md", "docs/generated/cli-reference.md",
     FEATURE_MAP,
+    "scripts/crate_cfg_test_baseline.txt",
 )
 MIXED_JSON = {"docs/e2e-continuous/bundles.schema1.json": ("scenario_catalog",)}
 OUTPUTS = (*BLOCKS, *WHOLE_FILES, *MIXED_JSON)
@@ -32,6 +33,7 @@ COMMANDS = (
     ("scripts/generate_cli_reference.py",),
     ("scripts/e2e/generate_continuous_catalog.py", "--write"),
     FEATURE_MAP_COMMAND,
+    ("scripts/check_crate_cfg_test.py", "--prune"),
 )
 CONFLICT = re.compile(rb"^(?:<{7,}|={7,}|>{7,}|\|{7,})(?: |\r?$)", re.MULTILINE)
 
