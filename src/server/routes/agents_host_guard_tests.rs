@@ -366,3 +366,214 @@ async fn command_unattributed_legacy_stop_and_dispatch_keep_off_fallback_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+/// A synthetic Discord thread id; no real channel carries it.
+const THREAD_ID: &str = "1489000000000000001";
+
+/// A thread session is listed under its parent channel's agent, also when the thread name
+/// truncates the parent name or the thread row was stored with no agent.
+#[tokio::test(flavor = "current_thread")]
+async fn thread_session_hook_lists_under_parent_session_agent_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _tmux = ScriptedTmux::install();
+    let (pg_db, pool) = postgres().await;
+    let agent = "thread-parent-agent";
+    // Synthetic parent channel ids the agent binds; no real channel carries them.
+    let (long_parent, korean_parent) = ("1489000000000000002", "1489000000000000003");
+    crate::db::agents::insert_agent_channels_for_tests(
+        &pool,
+        agent,
+        Some(long_parent),
+        Some(korean_parent),
+    )
+    .await;
+    let host = crate::services::platform::hostname_short();
+    let claude = crate::services::provider::ProviderKind::Claude;
+    // (parent channel name, parent channel id sent by the runtime, thread id, seed agentless thread row)
+    let cases = [
+        ("adk-cc", None, THREAD_ID, false),
+        (
+            "abcdefghijklmnopqrstuvwxyz-cc",
+            Some(long_parent),
+            "1489000000000000011",
+            true,
+        ),
+        (
+            "에이전트데스크-작업채널",
+            Some(korean_parent),
+            "1489000000000000021",
+            false,
+        ),
+    ];
+    let mut thread_keys = Vec::new();
+    for (parent_name, parent_channel, thread_id, seed_agentless_thread) in cases {
+        let parent_key = format!("{host}:{}", claude.build_tmux_session_name(parent_name));
+        let thread_name = claude.build_tmux_session_name(&format!("{parent_name}-t{thread_id}"));
+        let thread_key = format!("{host}:{thread_name}");
+        let insert =
+            "INSERT INTO sessions (session_key, agent_id, provider, status, last_heartbeat)
+                      VALUES ($1, $2, 'claude', 'idle', NOW())";
+        let parent = sqlx::query(insert).bind(&parent_key).bind(agent);
+        parent.execute(&pool).await.unwrap();
+        // The agent FK admits no empty string, so an unattributed thread row holds NULL.
+        if seed_agentless_thread {
+            let thread = sqlx::query(insert).bind(&thread_key).bind(None::<&str>);
+            thread.execute(&pool).await.unwrap();
+        }
+
+        // The runtime reports a thread turn with the thread's own channel id, which no agent binds.
+        let body = serde_json::json!({"session_key": thread_key, "provider": "claude",
+            "status": "turn_active", "channel_id": thread_id,
+            "parent_channel_id": parent_channel});
+        let answer = super::super::dispatched_sessions::hook_session(
+            State(state(pool.clone())),
+            Query(Default::default()),
+            Json(serde_json::from_value(body).unwrap()),
+        );
+        assert_eq!(answer.await.unwrap().0, StatusCode::OK, "{thread_key}");
+        thread_keys.push(thread_key);
+    }
+
+    let listed =
+        crate::services::agents::query::load_agent_dispatched_sessions_pg_json(&pool, agent, None)
+            .await
+            .unwrap_or_else(|_| panic!("list dispatched sessions for {agent}"));
+    let keys: Vec<&str> = listed
+        .iter()
+        .filter_map(|session| session["session_key"].as_str())
+        .collect();
+    for thread_key in &thread_keys {
+        assert!(
+            keys.contains(&thread_key.as_str()),
+            "{thread_key}: {keys:?}"
+        );
+    }
+    pool.close().await;
+    pg_db.drop().await;
+}
+
+/// Refuses every row so the read stays on heartbeats and never probes or captures tmux.
+fn refuse_host<'a>(
+    _: &'a sqlx::PgPool,
+    _: Option<&'a str>,
+    _: Option<&'a str>,
+    _: &'a str,
+    _: &'a str,
+) -> futures::future::BoxFuture<'a, Option<String>> {
+    Box::pin(async { Some("test host".to_string()) })
+}
+
+async fn seed_session(
+    pool: &sqlx::PgPool,
+    key: &str,
+    status: &str,
+    thread: Option<&str>,
+    age_secs: i64,
+) {
+    sqlx::query(
+        "INSERT INTO sessions (session_key, agent_id, provider, status, thread_channel_id,
+                               last_heartbeat, created_at)
+         VALUES ($1, 'turn-agent', 'claude', $2, $3,
+                 NOW() - make_interval(secs => $4), NOW() - INTERVAL '1 hour')",
+    )
+    .bind(key)
+    .bind(status)
+    .bind(thread)
+    .bind(age_secs as f64)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn turn_status(seed: &[(&str, &str, Option<&str>, i64)]) -> serde_json::Value {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let (pg_db, pool) = postgres().await;
+    crate::db::agents::insert_agent_channels_for_tests(&pool, "turn-agent", Some("7884891"), None)
+        .await;
+    for (key, status, thread, age) in seed {
+        seed_session(&pool, key, status, *thread, *age).await;
+    }
+    let status =
+        crate::services::agents::turn::load_agent_turn_status_pg(&pool, "turn-agent", refuse_host)
+            .await
+            .unwrap_or_else(|_| panic!("turn status"));
+    pool.close().await;
+    pg_db.drop().await;
+    status
+}
+
+const MAIN: &str = "remote-i8489:AgentDesk-claude-adk-cc";
+const THREAD: &str = "remote-i8489:AgentDesk-claude-adk-cc-t1489000000000000001";
+
+/// The turn status lists every working session, so concurrent channel and thread turns all show.
+#[tokio::test(flavor = "current_thread")]
+async fn concurrent_channel_and_thread_turns_both_listed_pg() {
+    let status = turn_status(&[
+        (MAIN, "turn_active", None, 5),
+        (THREAD, "turn_active", Some(THREAD_ID), 10),
+        ("remote-i8489:AgentDesk-claude-adk-old", "idle", None, 20),
+    ])
+    .await;
+    let listed: Vec<(&str, &str)> = status["active_sessions"]
+        .as_array()
+        .unwrap_or_else(|| panic!("active_sessions missing: {status}"))
+        .iter()
+        .map(|session| {
+            let field = |name: &str| session[name].as_str().unwrap_or("-");
+            (field("session_key"), field("thread_channel_id"))
+        })
+        .collect();
+    assert_eq!(listed, [(MAIN, "-"), (THREAD, THREAD_ID)], "{status}");
+}
+
+/// The turn status keeps its single-session top-level fields.
+#[tokio::test(flavor = "current_thread")]
+async fn turn_status_top_level_fields_unchanged_pg() {
+    let idle = turn_status(&[]).await;
+    let mut expected_idle = serde_json::json!({"agent_id": "turn-agent", "status": "idle",
+        "recent_output_source": "none", "tool_events": [], "tool_count": 0});
+    for field in [
+        "started_at",
+        "updated_at",
+        "recent_output",
+        "session_key",
+        "tmux_session",
+        "provider",
+        "thread_channel_id",
+        "active_dispatch_id",
+        "last_heartbeat",
+        "current_tool_line",
+        "prev_tool_status",
+    ] {
+        expected_idle[field] = serde_json::Value::Null;
+    }
+    for (field, value) in expected_idle.as_object().unwrap() {
+        assert_eq!(&idle[field], value, "{field}: {idle}");
+    }
+
+    let working = turn_status(&[
+        (THREAD, "turn_active", Some(THREAD_ID), 5),
+        (MAIN, "idle", None, 10),
+    ])
+    .await;
+    let expected = serde_json::json!({
+        "agent_id": "turn-agent",
+        "status": "turn_active",
+        "session_key": THREAD,
+        "tmux_session": "AgentDesk-claude-adk-cc-t1489000000000000001",
+        "provider": "claude",
+        "thread_channel_id": THREAD_ID,
+        "active_dispatch_id": null,
+        "recent_output": null,
+        "recent_output_source": "none",
+        "tool_events": [],
+        "tool_count": 0,
+        "host_unsupported": "test host",
+    });
+    for (field, value) in expected.as_object().unwrap() {
+        assert_eq!(&working[field], value, "{field}: {working}");
+    }
+    for field in ["started_at", "last_heartbeat"] {
+        assert!(working[field].is_string(), "{field}: {working}");
+    }
+}

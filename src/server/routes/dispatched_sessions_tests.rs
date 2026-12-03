@@ -8,6 +8,7 @@ use axum::{
 
 use super::{AppState, reconcile_stale_turn};
 use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::server::routes::api_transport_tests::pg_route_state;
 use crate::services::discord::host_teardown_fixture_test_host as host_runtime;
 use crate::services::discord::host_teardown_gate::test_support as host;
 
@@ -58,23 +59,6 @@ fn install_tmux_probe(body: &str) -> (tempfile::TempDir, crate::config::TestEnvV
     (temp, guard)
 }
 
-fn test_state(pool: sqlx::PgPool) -> AppState {
-    let config = crate::config::Config::default();
-    let engine =
-        crate::ke_engine_test_host::policy_engine(&config).expect("construct policy engine");
-    let broadcast_tx = crate::eventbus::new_broadcast();
-    let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
-    AppState {
-        pg_pool: Some(pool),
-        engine,
-        config: Arc::new(config),
-        broadcast_tx,
-        batch_buffer,
-        health_registry: None,
-        cluster_instance_id: None,
-    }
-}
-
 #[tokio::test(flavor = "current_thread")]
 async fn precondition_changed_handler_contract_is_conflict_and_retryable_pg() {
     // Lock order E -> P: take the environment lock before the PostgreSQL test
@@ -109,7 +93,7 @@ async fn precondition_changed_handler_contract_is_conflict_and_retryable_pg() {
             .expect("lock route-contract session");
     assert_eq!(locked, session_key);
 
-    let state = test_state(pool.clone());
+    let state = pg_route_state(pool.clone(), None);
     let task_session_key = session_key.clone();
     let task = tokio::spawn(async move {
         reconcile_stale_turn(State(state), Path(task_session_key))
@@ -228,7 +212,7 @@ async fn idle_kill_route_case(
     .unwrap();
     std::fs::write(tmux_probe.path().join("alive"), "").unwrap();
     let killed_log = tmux_probe.path().join("killed");
-    let state = test_state(pool.clone());
+    let state = pg_route_state(pool.clone(), None);
     let kill = || {
         super::kill_tmux_session(
             State(state.clone()),
@@ -350,7 +334,7 @@ fn idle_kill_route_reproves_codex_rollout_by_stored_session_id_pg() {
 async fn reprove_codex_rollout_cases(tmux_probe: &std::path::Path) {
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate_with_max_connections(4).await;
-    let state = test_state(pool.clone());
+    let state = pg_route_state(pool.clone(), None);
     let cwd = tempfile::TempDir::new().expect("codex cwd");
     let killed_log = tmux_probe.join("killed");
 
@@ -453,7 +437,7 @@ async fn kill_tmux_route_checks_the_host_before_any_probe_or_write_pg() {
     );
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate_with_max_connections(4).await;
-    let state = test_state(pool.clone());
+    let state = pg_route_state(pool.clone(), None);
     let host = crate::services::platform::hostname_short();
     let tmux = |n: &str| format!("AgentDesk-claude-guard-{n}");
     let key = |n: &str| format!("{host}:{}", tmux(n));
@@ -925,7 +909,7 @@ async fn force_kill_without_runtime_keys_refuses_unconfirmed_hosts_pg() {
     let _root_guard = set("AGENTDESK_ROOT_DIR", runtime_root.path());
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate_with_max_connections(4).await;
-    let state = test_state(pool.clone());
+    let state = pg_route_state(pool.clone(), None);
     let conditions = [LiveServer, MissingBinary, NoServerSocket];
     for (round, condition) in conditions.into_iter().enumerate() {
         let tmux = TmuxEnv::install(condition);
@@ -1138,7 +1122,7 @@ async fn backlog_revert_refuses_the_card_when_any_session_host_is_unconfirmed_pg
     let mut config = crate::config::Config::default();
     config.policies.dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("policies");
     config.policies.hot_reload = false;
-    let mut state = test_state(pool.clone());
+    let mut state = pg_route_state(pool.clone(), None);
     state.engine = crate::engine::PolicyEngine::new_with_pg(
         &config,
         Some(pool.clone()),
@@ -1365,7 +1349,7 @@ async fn backlog_revert_refuses_a_card_whose_kill_the_runtime_keeps_pg() {
     let mut config = crate::config::Config::default();
     config.policies.dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("policies");
     config.policies.hot_reload = false;
-    let mut state = test_state(pool.clone());
+    let mut state = pg_route_state(pool.clone(), None);
     state.engine = crate::engine::PolicyEngine::new_with_pg(
         &config,
         Some(pool.clone()),
@@ -1747,7 +1731,7 @@ async fn backlog_revert_refuses_a_card_whose_runtime_runs_another_session_pg() {
     let mut config = crate::config::Config::default();
     config.policies.dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("policies");
     config.policies.hot_reload = false;
-    let mut state = test_state(pool.clone());
+    let mut state = pg_route_state(pool.clone(), None);
     state.engine = crate::engine::PolicyEngine::new_with_pg(
         &config,
         Some(pool.clone()),
@@ -1999,7 +1983,7 @@ async fn force_kill_of_a_channelless_row_leaves_a_runtime_holding_its_name_pg() 
     let _root_guard = set("AGENTDESK_ROOT_DIR", runtime_root.path());
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate_with_max_connections(4).await;
-    let mut state = test_state(pool.clone());
+    let mut state = pg_route_state(pool.clone(), None);
     let (shared, registry) = host_runtime::runtime(&pool).await;
     state.health_registry = Some(registry);
     let host_name = crate::services::platform::hostname_short();
@@ -2097,9 +2081,10 @@ async fn selector_clears_keep_configured_and_hosted_rows_pg() {
 
     seed().await;
     let body = Json(serde_json::json!({ "session_id": sid }));
-    let (_, Json(cleared)) = super::clear_stale_session_id(State(test_state(pool.clone())), body)
-        .await
-        .unwrap();
+    let (_, Json(cleared)) =
+        super::clear_stale_session_id(State(pg_route_state(pool.clone(), None)), body)
+            .await
+            .unwrap();
     assert_eq!(
         cleared["cleared"], 1,
         "by sid: only the unconfigured legacy row"
@@ -2110,7 +2095,7 @@ async fn selector_clears_keep_configured_and_hosted_rows_pg() {
     for (name, _, _) in rows {
         let key = format!("host:p9b1-selector-{name}");
         let body = Json(serde_json::json!({ "session_key": key }));
-        let state = State(test_state(pool.clone()));
+        let state = State(pg_route_state(pool.clone(), None));
         let (_, Json(cleared)) = super::clear_session_id_by_key(state, body).await.unwrap();
         assert_eq!(
             cleared["cleared"],
@@ -2144,7 +2129,7 @@ async fn fenced_late_hook_skips_the_status_change_hook_pg() {
     std::fs::write(dir.path().join("count.js"), count).unwrap();
     let mut config = crate::config::Config::default();
     config.policies.dir = dir.path().to_path_buf();
-    let mut state = test_state(pool.clone());
+    let mut state = pg_route_state(pool.clone(), None);
     state.engine = crate::engine::PolicyEngine::new_with_pg(
         &config,
         Some(pool.clone()),

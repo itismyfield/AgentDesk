@@ -1,6 +1,6 @@
 import { BookOpen, ChevronRight, Search } from "lucide-react";
 import { useEffect, useId, useMemo, useState } from "react";
-import type { SkillRankingOverallRow, SkillTrendPoint } from "../api/analytics";
+import type { SkillTrendPoint } from "../api/analytics";
 import * as api from "../api/client";
 import { localeName } from "../i18n";
 import { Button } from "../kit/free/button-clean";
@@ -9,7 +9,6 @@ import { SegmentedControl } from "../kit/free/segmented-control-clean";
 import { TextField } from "../kit/free/text-field-clean";
 import { CompactBreakdown } from "../kit/pro/compact-breakdown";
 import { KpiChart, type KpiChartText } from "../kit/pro/kpi-chart";
-import { ToolActivity, type ActivityDay, type ActivityTool } from "../kit/pro/tool-activity";
 import AgentPersona from "./AgentPersona";
 import { PERSONA } from "./agent-manager/AgentRow";
 import type { Translator } from "./agent-manager/types";
@@ -28,8 +27,6 @@ import {
 } from "./SkillCatalogModel";
 
 const TREND_DAYS = 30;
-export const ACTIVITY_DAYS = 14;
-export const ACTIVITY_MAX_SKILLS = 6;
 const DAY_MS = 86_400_000;
 const KST_OFFSET_MS = 9 * 3_600_000;
 const quiet = { suppressErrorToast: true };
@@ -51,59 +48,6 @@ function fillSkillTrendKst(points: SkillTrendPoint[], days: number, now = Date.n
     const day = toKstDateKey(now - (days - 1 - index) * DAY_MS);
     return { day, count: counts.get(day) ?? 0 };
   });
-}
-
-/** Distributes each day's total calls across top skills by 30d call share using largest-remainder integer rounding. */
-export function buildSkillToolActivity(
-  overall: SkillRankingOverallRow[],
-  trendPoints: SkillTrendPoint[],
-  isKo: boolean,
-  maxSkills = ACTIVITY_MAX_SKILLS,
-): { tools: ActivityTool[]; days: ActivityDay[] } | null {
-  const topRows = overall
-    .filter((row) => typeof row.calls === "number" && Number.isFinite(row.calls) && row.calls > 0)
-    .slice(0, maxSkills);
-  if (topRows.length === 0 || trendPoints.length === 0) return null;
-
-  const recentTrend = trendPoints.slice(-ACTIVITY_DAYS);
-  const windowTotal = recentTrend.reduce(
-    (sum, pt) => sum + (typeof pt.count === "number" && Number.isFinite(pt.count) && pt.count > 0 ? Math.round(pt.count) : 0),
-    0,
-  );
-  const totalCalls = topRows.reduce((sum, row) => sum + row.calls, 0);
-  if (windowTotal <= 0 || totalCalls <= 0) return null;
-
-  const tools: ActivityTool[] = topRows.map((row) => ({
-    id: row.skill_name,
-    name: row.skill_name,
-  }));
-
-  const days: ActivityDay[] = recentTrend.map((pt) => {
-    const dayTotal = typeof pt.count === "number" && Number.isFinite(pt.count) && pt.count > 0 ? Math.round(pt.count) : 0;
-    const counts: Record<string, number> = {};
-    if (dayTotal === 0) {
-      for (const row of topRows) counts[row.skill_name] = 0;
-    } else {
-      const exact = topRows.map((row) => (dayTotal * row.calls) / totalCalls);
-      const floors = exact.map((val) => Math.floor(val));
-      const remainder = dayTotal - floors.reduce((sum, val) => sum + val, 0);
-      const order = exact
-        .map((val, idx) => ({ idx, rem: val - floors[idx], calls: topRows[idx].calls }))
-        .sort((a, b) => b.rem - a.rem || b.calls - a.calls || a.idx - b.idx);
-      for (let i = 0; i < remainder; i += 1) {
-        floors[order[i % order.length].idx] += 1;
-      }
-      topRows.forEach((row, idx) => {
-        counts[row.skill_name] = floors[idx];
-      });
-    }
-    return {
-      label: trendDayLabel(pt.day, isKo),
-      counts,
-    };
-  });
-
-  return { tools, days };
 }
 
 function formatDateShortKst(ts: number | null, isKo: boolean, now = Date.now()): string {
@@ -138,6 +82,8 @@ function useRead<T>(read: () => Promise<T>, attempt: number): Load<T> {
 function chartText(tr: Translator): Partial<KpiChartText> {
   return {
     guidance: tr("그래프를 누르거나 방향키로 날짜를 고르면 그날 호출 수가 보여요.", "Tap the chart or use the arrow keys to read a day's calls."),
+    increase: tr("증가", "up"),
+    decrease: tr("감소", "down"),
     plot: (title, count) => tr(`${title}. 좌우 방향키로 ${count}일의 값을 읽어요.`, `${title}. Use the left and right arrow keys to read ${count} days.`),
     help: () => tr("좌우 방향키로 날짜를 옮기고 Home·End로 처음과 끝을 골라요. Escape를 누르면 상세를 숨겨요.", "Arrow keys move between days; Home and End jump to the ends. Escape hides the details."),
     noValue: tr("값 없음", "No value"),
@@ -168,10 +114,6 @@ export default function SkillCatalogView({ tr, locale, roster, onOpenAgent }: {
   const trendTotal = trend.reduce((sum, point) => sum + point.count, 0);
   const ranking = rankingLoad.status === "ready" ? rankingLoad.data : null;
   const top = useMemo(() => topSkillItems(ranking?.overall ?? []), [ranking]);
-  const toolActivity = useMemo(
-    () => (ranking && trend.length > 0 ? buildSkillToolActivity(ranking.overall ?? [], trend, isKo) : null),
-    [isKo, ranking, trend],
-  );
   const users = useMemo(() => (ranking && picked ? skillUsers(ranking.byAgent, picked, roster.map((entry) => entry.agent)) : []), [picked, ranking, roster]);
 
   const catalog = useMemo(() => {
@@ -252,11 +194,6 @@ export default function SkillCatalogView({ tr, locale, roster, onOpenAgent }: {
     </ul>
   );
 
-  const activityTitle = tr(
-    "최근 14일 스킬 활동 분포 (일별 합계·호출 비중 기반 추정)",
-    "14-day skill activity (estimated from daily totals & share)",
-  );
-
   return (
     <SectionCard
       title={tr("스킬", "Skills")}
@@ -279,14 +216,14 @@ export default function SkillCatalogView({ tr, locale, roster, onOpenAgent }: {
                   ? tr("호출 기록을 불러오지 못했어요", "Could not load the calls")
                   : tr("이 기간에 호출이 없어요", "No calls in this range")}
               text={chartText(tr)}
-              footer={tr("날짜는 KST 기준이에요. 턴 기록에서 찾은 호출도 세요.", "Dates in KST (UTC+9). Calls found in turn records count too.")}
+              footer={tr("날짜는 KST 기준이에요(당일은 현재 시각까지 집계). 턴 기록에서 찾은 호출도 세요.", "Dates in KST (UTC+9; today reflects calls so far). Calls found in turn records count too.")}
             />
           </div>
           <div data-testid="skills-top" className="flex min-w-0 flex-col gap-2">
             <CompactBreakdown
               items={top.items}
               title={tr(`많이 쓴 스킬 · ${TREND_DAYS}일`, `Most used · ${TREND_DAYS} days`)}
-              totalLabel={rankingLoad.status === "ready" ? tr(`상위 ${top.items.length}개`, `Top ${top.items.length}`) : "—"}
+              totalLabel={rankingLoad.status === "ready" ? tr(`상위 ${top.items.length}개 합계`, `Top ${top.items.length} sum`) : "—"}
               format={(value) => (rankingLoad.status === "ready" ? value.toLocaleString() : "—")}
               onSelect={(id) => setPicked((current) => (current === id ? null : id))}
               selectedId={picked}
@@ -314,40 +251,6 @@ export default function SkillCatalogView({ tr, locale, roster, onOpenAgent }: {
             {drill}
           </div>
         </div>
-        {toolActivity ? (
-          <div data-testid="skills-tool-activity" className="mt-4 flex min-w-0 flex-col gap-1.5 [&_.aui-tool-activity]:h-auto! [&_.aui-tool-activity]:max-w-none!">
-            <ToolActivity
-              title={activityTitle}
-              tools={toolActivity.tools}
-              days={toolActivity.days}
-              unit={tr("회", "calls")}
-              labels={{
-                title: activityTitle,
-                unit: tr("회", "calls"),
-                actionLabel: tr("열기", "Open"),
-                todayPrefix: tr("오늘", "today"),
-                empty: tr("최근 14일 동안 기록된 스킬 호출이 없어요.", "No skill calls recorded in the last 14 days."),
-                matrixAria: tr("최근 14일 스킬별 추정 호출 분포 매트릭스", "14-day estimated skill call matrix"),
-                summary: (days, tools) =>
-                  tr(
-                    `${days}일 · 상위 ${tools}개 스킬 (일별 합계·호출 비중 추정)`,
-                    `${days}d · top ${tools} skills (est. from daily totals & share)`,
-                  ),
-                cellDetail: (tool, day, count, unit) =>
-                  tr(
-                    `${tool} · ${day}: 추정 ${count.toLocaleString("ko-KR")}${unit}`,
-                    `${tool} · ${day}: ~${count.toLocaleString("en-US")} ${unit}`,
-                  ),
-              }}
-            />
-            <Cap className="px-1">
-              {tr(
-                "최근 14일 일별 총 호출 수를 상위 스킬의 30일 호출 비중에 따라 정수 배분한 추정치예요.",
-                "Estimated by distributing each day's total calls across top skills in proportion to 30-day call share.",
-              )}
-            </Cap>
-          </div>
-        ) : null}
       </div>
       <div className="@container border-t border-(--line-soft) px-3 py-3 sm:px-4">
         <div className="grid min-w-0 grid-cols-1 items-center gap-2 @3xl:grid-cols-2">

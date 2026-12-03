@@ -50,6 +50,7 @@ export interface LoopStep {
   summary?: string;
   time?: number;
   tokens?: number;
+  runs?: number;
   /** 0..1 progress on a running step; omitted sweeps continuously. */
   progress?: number;
   tools?: LoopTool[];
@@ -724,6 +725,7 @@ const STYLES = `
   stroke-width: 2.4;
 }
 
+@media (prefers-reduced-motion: reduce) { .aui-agent-loop-arc-spark { display: none; } }
 .aui-agent-loop-arc-spark {
   fill: none;
   stroke: var(--_accent);
@@ -1112,6 +1114,20 @@ export function AgentLoop({
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
   const triggerRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const stepRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const arcsWrapRef = useRef<HTMLDivElement | null>(null);
+  const [arcSvgWidth, setArcSvgWidth] = useState(760);
+  useEffect(() => {
+    const el = arcsWrapRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const measure = () => {
+      if (el.clientWidth > 40) setArcSvgWidth(Math.round(el.clientWidth));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [normalizedLoops.length]);
+  const anyStepRunning = steps.some((s) => s.status === "running");
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const registerTrigger = (key: string, el: HTMLButtonElement | null) => {
@@ -1352,22 +1368,26 @@ export function AgentLoop({
                       {step.summary || step.model || statusTextOf(step.status)}
                     </div>
 
-                    <div className="aui-agent-loop-step-line3">
-                      <span className="aui-agent-loop-step-meta">
-                        {tokenStr ? <span>{tokenStr}</span> : <span>{timeStr || "—"}</span>}
-                        {runs > 1 ? <span>· {runs}×</span> : null}
-                      </span>
-                      {step.tools && step.tools.length > 0 ? (
-                        <span className="aui-agent-loop-step-tools">
-                          {step.tools.slice(0, 2).map((tool) => (
-                            <span key={tool.name} className="aui-agent-loop-tool-chip" title={tool.name}>
-                              {tool.logo ?? <Wrench size={9} aria-hidden="true" />}
-                              <span>{tool.name}</span>
-                            </span>
-                          ))}
+                    {(tokenStr || timeStr || isFiniteNum(step.runs) || (step.tools && step.tools.length > 0)) ? (
+                      <div className="aui-agent-loop-step-line3">
+                        <span className="aui-agent-loop-step-meta">
+                          {tokenStr ? <span>{tokenStr}</span> : timeStr ? <span>{timeStr}</span> : null}
+                          {(isFiniteNum(step.runs) ? runs > 1 : Boolean(tokenStr || timeStr) && runs > 1) ? (
+                            <span>{(tokenStr || timeStr) ? `· ${runs}×` : `${runs}×`}</span>
+                          ) : null}
                         </span>
-                      ) : null}
-                    </div>
+                        {step.tools && step.tools.length > 0 ? (
+                          <span className="aui-agent-loop-step-tools">
+                            {step.tools.slice(0, 2).map((tool) => (
+                              <span key={tool.name} className="aui-agent-loop-tool-chip" title={tool.name}>
+                                {tool.logo ?? <Wrench size={9} aria-hidden="true" />}
+                                <span>{tool.name}</span>
+                              </span>
+                            ))}
+                          </span>
+                        ) : null}
+                      </div>
+                    ) : null}
 
                     {step.status === "running" ? (
                       <div className="aui-agent-loop-progress" aria-hidden="true">
@@ -1391,11 +1411,10 @@ export function AgentLoop({
 
           {/* Backward Rework Arcs SVG + Count Badges */}
           {normalizedLoops.length > 0 ? (
-            <div className="aui-agent-loop-arcs-wrap">
+            <div ref={arcsWrapRef} className="aui-agent-loop-arcs-wrap">
               <svg
                 className="aui-agent-loop-arcs-svg"
-                viewBox={`0 0 1000 ${arcSvgHeight}`}
-                preserveAspectRatio="none"
+                viewBox={`0 0 ${arcSvgWidth} ${arcSvgHeight}`}
                 aria-hidden="true"
                 style={{ "--_arc-h": `${arcSvgHeight}px` } as CSSProperties}
               >
@@ -1409,13 +1428,13 @@ export function AgentLoop({
                     markerHeight="6"
                     orient="auto"
                   >
-                    <path d="M 0 1 L 8 5 L 0 9 z" fill="currentColor" />
+                    <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="currentColor" />
                   </marker>
                 </defs>
                 {normalizedLoops.map((item, idx) => {
                   const n = Math.max(1, steps.length);
-                  const xFrom = ((item.fromIndex + 0.5) / n) * 1000;
-                  const xTo = ((item.toIndex + 0.5) / n) * 1000;
+                  const xFrom = ((item.fromIndex + 0.5) / n) * arcSvgWidth;
+                  const xTo = ((item.toIndex + 0.5) / n) * arcSvgWidth;
                   const peakY = Math.min(arcSvgHeight - 6, 22 + idx * 15);
                   const d =
                     item.fromIndex === item.toIndex
@@ -1433,7 +1452,7 @@ export function AgentLoop({
                         className={`aui-agent-loop-arc-path ${item.count > 0 ? "is-fired" : "is-possible"}${isActive ? " is-active" : ""}`}
                         markerEnd={`url(#aui-loop-arrow-${uid})`}
                       />
-                      {item.count > 0 ? <path d={d} className="aui-agent-loop-arc-spark" /> : null}
+                      {item.count > 0 && anyStepRunning ? <path d={d} className="aui-agent-loop-arc-spark" /> : null}
                     </g>
                   );
                 })}
@@ -1466,9 +1485,7 @@ export function AgentLoop({
                       onMouseLeave={() => setHoveredKey((prev) => (prev === item.key ? null : prev))}
                     >
                       <RotateCcw size={13} aria-hidden="true" />
-                      <span>
-                        {routeText} · {countBadge}
-                      </span>
+                      <span>{routeText}</span>
                       {item.loop.label ? (
                         <span style={{ color: "var(--_muted)", fontWeight: 500 }}>
                           ({item.loop.label})

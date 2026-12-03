@@ -245,13 +245,13 @@ impl Effects for Fake {
         lock(&self.owner_wakes).push((channel, self.since()));
     }
 
-    fn idle(&self, channel: u64) {
+    fn idle(&self, channel: u64, aborted: bool) {
         if let Some(shared) = lock(&self.live_mailbox).clone() {
             LiveEffects {
                 shared,
                 provider: ProviderKind::Claude,
             }
-            .idle(channel);
+            .idle(channel, aborted);
         }
     }
 

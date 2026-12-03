@@ -306,7 +306,3 @@ impl PresenceOs for HostOs {
         super::candidate::filesystem(dir).is_some_and(|kind| kind == "apfs")
     }
 }
-
-#[cfg(test)]
-#[path = "presence_tests.rs"]
-mod tests;

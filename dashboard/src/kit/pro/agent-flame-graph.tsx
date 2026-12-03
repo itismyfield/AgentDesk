@@ -115,6 +115,8 @@ export interface AgentFlameGraphLabels {
   sharePrefix: string;
   ownLabel: string;
   totalLabel: string;
+  modelLabel: string;
+  toolLabel: string;
 }
 
 export interface AgentFlameGraphProps {
@@ -180,6 +182,8 @@ const DEFAULT_LABELS: AgentFlameGraphLabels = {
   sharePrefix: "점유율",
   ownLabel: "자체",
   totalLabel: "합산",
+  modelLabel: "모델",
+  toolLabel: "도구",
 };
 
 const AGENT_COLORS = ["#64748b", "#475569", "#52525b", "#4b5563"];
@@ -1666,12 +1670,12 @@ export function AgentFlameGraph({
                 </span>
                 {selectedSpan.node.model ? (
                   <span>
-                    Model: <strong>{selectedSpan.node.model}</strong>
+                    {text.modelLabel}: <strong>{selectedSpan.node.model}</strong>
                   </span>
                 ) : null}
                 {selectedSpan.node.tool ? (
                   <span>
-                    Tool: <strong>{selectedSpan.node.tool}</strong>
+                    {text.toolLabel}: <strong>{selectedSpan.node.tool}</strong>
                   </span>
                 ) : null}
               </div>

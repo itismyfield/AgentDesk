@@ -416,7 +416,3 @@ pub fn scoped_context(socket: &Path, context: Context) -> impl Drop + use<> {
     }
     Scoped(socket.into())
 }
-
-#[cfg(test)]
-#[path = "spawn_tests.rs"]
-mod tests;

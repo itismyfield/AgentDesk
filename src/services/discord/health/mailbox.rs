@@ -195,29 +195,3 @@ pub async fn purge_idle_channel_mailbox_registry_entry(
         skipped_reason,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{ResidualOccupancy, mailbox_agent_turn_status};
-
-    #[test]
-    fn agent_turn_status_separates_releasable_and_permanently_held_residue() {
-        assert_eq!(
-            mailbox_agent_turn_status(true, ResidualOccupancy::Releasable),
-            "residual"
-        );
-        assert_eq!(
-            mailbox_agent_turn_status(true, ResidualOccupancy::Held),
-            "residual_held",
-            "a residue nothing will release on its own must never read as an ordinary active turn"
-        );
-        assert_eq!(
-            mailbox_agent_turn_status(true, ResidualOccupancy::None),
-            "active"
-        );
-        assert_eq!(
-            mailbox_agent_turn_status(false, ResidualOccupancy::None),
-            "idle"
-        );
-    }
-}

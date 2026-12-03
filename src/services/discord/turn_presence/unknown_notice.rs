@@ -42,7 +42,7 @@ struct State {
     retry_at: Option<Instant>,
     log_at: Option<Instant>,
     store_error: Option<String>,
-    affects_input: bool,
+    waiting_since: Option<Instant>,
 }
 
 fn key(observed: &NoticeObservation) -> Key {
@@ -112,6 +112,7 @@ impl State {
             self.cause_since = None;
             self.cause_at = None;
             self.log_at = None;
+            self.waiting_since = None;
             return;
         };
         let new = key(&observed);
@@ -130,6 +131,7 @@ impl State {
             self.settled = !observed.progress;
             self.cause_at = Some(now);
             self.cause_since = Some(Utc::now());
+            self.waiting_since = None;
             self.receipt = None;
             self.retry_at = None;
             self.dirty |= changed;
@@ -148,6 +150,16 @@ impl State {
                 self.dirty = true;
             }
         }
+    }
+
+    fn due(&self, now: Instant) -> bool {
+        self.key
+            .as_ref()
+            .is_some_and(|key| key.reason != "session_identity_unresolved")
+            && self.receipt.is_none()
+            && self
+                .waiting_since
+                .is_some_and(|since| now.saturating_duration_since(since) >= GRACE)
     }
 
     fn notice_state(&self) -> &'static str {
@@ -222,8 +234,7 @@ impl Owner {
         owner
     }
 
-    /// `affects_input` gates only the Discord post; the cause clock, receipt, log and health
-    /// follow every Unknown whether or not a token or waiting input is held.
+    /// Discord grace counts time with an affected input. Logs and health use the Unknown clock.
     pub fn observe(
         &self,
         observed: Option<NoticeObservation>,
@@ -233,16 +244,14 @@ impl Owner {
     ) -> bool {
         let mut state = lock(&self.state);
         state.observe(observed, agent, now);
-        state.affects_input = affects_input;
-        let due = state
-            .cause_at
-            .is_some_and(|at| now.duration_since(at) >= GRACE)
-            && state.receipt.is_none()
-            && state.key.is_some()
-            && state.affects_input;
+        if affects_input && state.key.is_some() {
+            state.waiting_since.get_or_insert(now);
+        } else {
+            state.waiting_since = None;
+        }
         if state.driving
             || state.retry_at.is_some_and(|at| at > now)
-            || (state.loaded && !state.dirty && !due)
+            || (state.loaded && !state.dirty && !state.due(now))
         {
             return false;
         }
@@ -296,11 +305,7 @@ impl Owner {
         self.flush().await?;
         let ticket = {
             let state = lock(&self.state);
-            match state.key.as_ref().filter(|_| {
-                state.affects_input
-                    && state.receipt.is_none()
-                    && state.cause_at.is_some_and(|at| at.elapsed() >= GRACE)
-            }) {
+            match state.key.as_ref().filter(|_| state.due(Instant::now())) {
                 Some(key) => Some((
                     state.epoch,
                     key.reason.clone(),

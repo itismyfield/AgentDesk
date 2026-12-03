@@ -94,7 +94,7 @@ pub async fn find_headless_turn_completion(
     .fetch_optional(pool)
     .await?;
     if let Some(transcript) = transcript {
-        let evidence = if assistant_message_is_no_reply(&transcript.assistant_message) {
+        let evidence = if is_no_reply_only(&transcript.assistant_message) {
             AgentTurnCompletionEvidence::NoReplyTranscript
         } else {
             AgentTurnCompletionEvidence::AssistantTranscript

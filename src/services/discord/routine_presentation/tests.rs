@@ -40,6 +40,16 @@ fn i8117_policy_and_exact_terminal_negative_matrix() {
             "{result:?}"
         );
     }
+    for result in ["NO_REPLY NO_REPLY", "NO_REPLY\nno_reply"] {
+        let mut policy =
+            RoutinePresentation::at_start(&ProviderKind::Claude, Some("routine"), true);
+        policy.observe_terminal(result);
+        assert_eq!(
+            policy.terminal_presentation(),
+            TerminalPresentation::NoVisibleResult,
+            "{result:?}"
+        );
+    }
     let mut duplicate = RoutinePresentation::at_start(&ProviderKind::Claude, Some("routine"), true);
     duplicate.observe_terminal("NO_REPLY");
     duplicate.observe_terminal("NO_REPLY");

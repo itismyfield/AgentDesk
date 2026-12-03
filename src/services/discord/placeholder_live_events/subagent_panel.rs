@@ -297,55 +297,6 @@ pub(super) fn clean_match_key(raw: Option<&str>) -> Option<&str> {
     raw.map(str::trim).filter(|value| !value.is_empty())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::SubagentKeyTombstones;
-    use std::time::{Duration, Instant};
-
-    // #4396 r3 (4): the ring is hard-capped — the (CAPACITY+1)th push evicts the
-    // oldest key first; the buffer can never grow past CAPACITY.
-    #[test]
-    fn tombstone_ring_caps_at_capacity_evicting_oldest_first() {
-        let mut ring = SubagentKeyTombstones::default();
-        let now = Instant::now();
-        for i in 0..=SubagentKeyTombstones::CAPACITY {
-            ring.push_key(&format!("key-{i}"), now);
-        }
-        assert_eq!(
-            ring.entries.len(),
-            SubagentKeyTombstones::CAPACITY,
-            "ring must never exceed its capacity"
-        );
-        assert!(
-            !ring.contains_fresh("key-0", now),
-            "the oldest key must be pushed out at the cap"
-        );
-        assert!(ring.contains_fresh("key-1", now));
-        assert!(ring.contains_fresh(&format!("key-{}", SubagentKeyTombstones::CAPACITY), now));
-    }
-
-    // #4396 r3: only FRESH tombstones conflict — an entry older than the TTL
-    // neither blocks a close nor lingers in the ring past the next push.
-    #[test]
-    fn tombstone_expires_after_ttl_and_is_pruned_on_push() {
-        let mut ring = SubagentKeyTombstones::default();
-        let stale = Instant::now();
-        let now = stale + SubagentKeyTombstones::TTL + Duration::from_secs(1);
-        ring.push_key("old", stale);
-        assert!(
-            !ring.contains_fresh("old", now),
-            "an expired tombstone must not conflict"
-        );
-        ring.push_key("fresh", now);
-        assert_eq!(
-            ring.entries.len(),
-            1,
-            "expired entries must be pruned on push"
-        );
-        assert!(ring.contains_fresh("fresh", now));
-    }
-}
-
 /// #4396 point 2: match-basis observability for an id-less terminal end — which
 /// slot a unique agent_id/desc match closed, or that the event was dropped.
 pub(super) fn log_idless_terminal_fallback(

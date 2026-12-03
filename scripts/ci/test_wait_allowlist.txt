@@ -10,7 +10,6 @@ src/db/auto_queue/test_support.rs
 src/db/postgres/pool_return_pg_tests.rs
 src/engine/loader.rs
 src/engine/ops/http_ops.rs
-src/engine/ops/read_bridge/contract_tests.rs
 src/github/warn_dedupe.rs
 src/logging.rs
 src/server/dashboard_provision.rs
@@ -64,9 +63,7 @@ src/services/discord/delivery_lease_cell/exact_lease/tests.rs
 src/services/discord/health/reachability/ledger_tests.rs
 src/services/discord/health/recovery/carried_turn_close_tests.rs
 src/services/discord/health/recovery/self_watchdog/tests/mod.rs
-src/services/discord/health/relay_auto_heal/retired_redrive_tests.rs
 src/services/discord/health/snapshot/health_observation_tests.rs
-src/services/discord/health/stall_liveness/redrive_grace.rs
 src/services/discord/health/turn_deliver/inject/first_input/pg_tests.rs
 src/services/discord/http.rs
 src/services/discord/inflight.rs
@@ -97,9 +94,7 @@ src/services/discord/recovery_engine/restore_inflight.rs
 src/services/discord/recovery_engine/restore_inflight/host_probe_tests.rs
 src/services/discord/recovery_engine/terminal_watcher.rs
 src/services/discord/replay_policy/live/observer_tests.rs
-src/services/discord/router/intake_dispatch/initial_fresh_tests.rs
 src/services/discord/router/intake_dispatch/queued/transition_busy_tests.rs
-src/services/discord/router/message_handler/intake_turn/session_preparation/restore_tests.rs
 src/services/discord/router/message_handler/provider_dispatch_codex_herdr_tests.rs
 src/services/discord/router/message_handler/provider_dispatch_codex_t14_actual_tests.rs
 src/services/discord/router/message_handler/provider_dispatch_herdr_tests.rs
@@ -109,12 +104,10 @@ src/services/discord/router/message_handler/provider_dispatch/owner_input_carrie
 src/services/discord/router/message_handler/provider_dispatch/owner_input_codex_tests.rs
 src/services/discord/router/message_handler/provider_dispatch/owner_input_herdr_tests.rs
 src/services/discord/router/message_handler/provider_dispatch/owner_input_stop_gate_tests.rs
-src/services/discord/router/message_handler/provider_dispatch/owner_input_tests.rs
 src/services/discord/router/message_handler/provider_isolation_seed_save_tests.rs
 src/services/discord/router/message_handler/root_replaced_recovery_tests.rs
 src/services/discord/router/message_handler/root_replaced_recovery_tests/clear_tests.rs
 src/services/discord/router/message_handler/root_replaced_recovery_tests/preclaim_tests.rs
-src/services/discord/router/message_handler/root_replaced_recovery_tests/recheck_tests.rs
 src/services/discord/runtime_bootstrap/gateway_handback_mock.rs
 src/services/discord/runtime_bootstrap/o_writer_host_takeover_tests.rs
 src/services/discord/runtime_bootstrap/o_writer_host/tests/owner_execution/refresh_tests.rs
@@ -128,7 +121,6 @@ src/services/discord/tmux_watcher/o_evidence_tests.rs
 src/services/discord/tmux_watcher/panel_decisions.rs
 src/services/discord/tmux_watcher/tests.rs
 src/services/discord/tui_direct_pending_start/turn_retirement_tests.rs
-src/services/discord/tui_prompt_relay/rehydration/idempotency_tests.rs
 src/services/discord/tui_prompt_relay/relay_e2e/cancel_backstop_e2e_tests.rs
 src/services/discord/tui_prompt_relay/relay_e2e/claude_idle_o_late_hook_tests.rs
 src/services/discord/tui_prompt_relay/relay_e2e/discord_mock.rs
@@ -155,7 +147,6 @@ src/services/discord/turn_bridge/tmux_runtime/native_stop_contract_tests.rs
 src/services/discord/turn_bridge/tmux_runtime/native_stop_identity_tests.rs
 src/services/discord/turn_bridge/tmux_runtime/session_stop_tests.rs
 src/services/discord/turn_bridge/tmux_runtime/stop_host_tests.rs
-src/services/discord/turn_finalizer/delivery_lease.rs
 src/services/discord/turn_finalizer/episode.rs
 src/services/discord/turn_presence/activity_tests.rs
 src/services/discord/turn_presence/activity/tail_switch_tests.rs
@@ -189,10 +180,6 @@ src/services/session_host/herdr_gate_tests.rs
 src/services/session_host/herdr_host_tests.rs
 src/services/session_host/herdr_socket_rig_tests.rs
 src/services/session_host/herdr/launch_host_tests.rs
-src/services/session_host/herdr/managed_config_tests.rs
-src/services/session_host/herdr/policy/apply_tests.rs
-src/services/session_host/herdr/policy/consent_tests.rs
-src/services/session_host/herdr/policy/consent/settlement_tests.rs
 src/services/session_host/herdr/policy/consent/workflow_tests.rs
 src/services/session_host/herdr/transport_tests.rs
 src/services/session_host/herdr/unplaced_rig_tests.rs
@@ -230,7 +217,6 @@ src/services/tui_prompt_dedupe/runtime_binding/codex_verified/provenance/admissi
 src/services/tui_prompt_dedupe/tests.rs
 src/services/turn_orchestrator/injected_inputs_tests.rs
 src/services/turn_orchestrator/mailbox_unreachable_tests/health_barrier_tests.rs
-src/services/turn_orchestrator/queued_head/v2/owner_tests.rs
 src/services/turn_summary_line/quota_tests.rs
 src/test_env_panic_probe.rs
 src/test_support.rs

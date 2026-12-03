@@ -1,31 +1,12 @@
 //! Routine handlers refuse explicit execution modes before any row is written.
-use std::sync::Arc;
-
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
-use super::super::AppState;
 use super::{attach_routine, patch_routine};
 use crate::db::auto_queue::test_support::TestPostgresDb;
-
-fn test_state(pool: sqlx::PgPool) -> AppState {
-    let config = crate::config::Config::default();
-    let engine =
-        crate::ke_engine_test_host::policy_engine(&config).expect("construct policy engine");
-    let broadcast_tx = crate::eventbus::new_broadcast();
-    let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
-    AppState {
-        pg_pool: Some(pool),
-        engine,
-        config: Arc::new(config),
-        broadcast_tx,
-        batch_buffer,
-        health_registry: None,
-        cluster_instance_id: None,
-    }
-}
+use crate::server::routes::api_transport_tests::pg_route_state;
 
 async fn rows(pool: &sqlx::PgPool) -> Vec<Value> {
     sqlx::query_scalar("SELECT to_jsonb(r) FROM routines r ORDER BY id")
@@ -38,7 +19,7 @@ async fn rows(pool: &sqlx::PgPool) -> Vec<Value> {
 async fn explicit_modes_are_refused_with_422_and_leave_routines_untouched_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let state = test_state(pool.clone());
+    let state = pg_route_state(pool.clone(), None);
 
     let (status, Json(created)) = attach_routine(
         State(state.clone()),
@@ -100,7 +81,7 @@ async fn provider_choices_an_agent_cannot_run_are_refused_and_the_view_marks_inh
     let pool = db.connect_and_migrate().await;
     sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_cc, discord_channel_cdx) VALUES ('duo','Duo','claude','7101','7102'), ('solo','Solo','claude','7201',NULL)")
         .execute(&pool).await.unwrap();
-    let state = test_state(pool.clone());
+    let state = pg_route_state(pool.clone(), None);
     let attach = |body: Value| {
         attach_routine(
             State(state.clone()),

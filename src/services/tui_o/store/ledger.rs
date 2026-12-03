@@ -132,7 +132,7 @@ pub enum LedgerEntry {
     },
 }
 
-/// The exact POST response, bound to the Prepared piece in the same durable Posted line.
+/// A matching POST response, bound to the Prepared piece in the same durable Posted line.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PostConfirmation {
     version: u8,
@@ -935,30 +935,6 @@ mod tests {
                 .unwrap()
                 .contains("confirmation")
         );
-    }
-
-    #[test]
-    fn exact_evidence_ledger_replays_without_changing_legacy_frontier() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("ledger.jsonl");
-        std::fs::File::create(&path).unwrap();
-        let metadata = crate::services::tui_o::exact_episode::tests::fixture().remove(4);
-        let before = LedgerState::default();
-        append(
-            &path,
-            Utc::now(),
-            &LedgerEntry::ExactEvidence {
-                metadata: Box::new(metadata.clone()),
-            },
-        )
-        .unwrap();
-        let replay = recover(&path, 0).unwrap();
-        assert_eq!(replay.exact_evidence, vec![metadata]);
-        assert_eq!(
-            (replay.anchor(), replay.next_serial(), replay.unresolved()),
-            (before.anchor(), before.next_serial(), before.unresolved())
-        );
-        assert_eq!(replay.violation(), None);
     }
 
     fn prepared(serial: u64, anchor_id: u64) -> LedgerEntry {

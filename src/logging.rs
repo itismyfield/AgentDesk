@@ -11,6 +11,7 @@ use tracing_subscriber::fmt::writer::MakeWriter;
 pub mod auto_queue;
 pub mod intake_stage;
 pub mod intake_timing;
+pub mod observation;
 pub mod pg_census;
 
 const DEFAULT_DCSERVER_LOG_MAX_BYTES: u64 = 100 * 1024 * 1024;
@@ -26,7 +27,7 @@ const DEFAULT_DCSERVER_LOG_MAX_FILES: usize = 10;
 /// (`turn_bridge::…::body_mutation_telemetry_tests`), so a change here fails
 /// those tests instead of silently muting a production record.
 pub const DEFAULT_TRACING_DIRECTIVE: &str =
-    "agentdesk=info,adk_discord=info,adk_engine=info,adk_runtime=info";
+    "agentdesk=info,adk_discord=info,adk_engine=info,adk_runtime=info,maintenance=info";
 
 pub(crate) fn tracing_env_filter() -> Result<EnvFilter> {
     let mut filter = EnvFilter::from_default_env();

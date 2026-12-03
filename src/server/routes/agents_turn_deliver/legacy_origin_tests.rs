@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::sync::Notify;
 
-use super::tests::{deliver, router};
-use super::{ADMISSION_ENABLED_FOR_TEST, DELIVERY_PROBE_FOR_TEST, DeliveryProbe};
+use super::DeliveryProbe;
+use super::tests::{deliver_with_probe, imsg_reply_obligation_count, router};
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::services::discord::SharedData;
 use crate::services::discord::health::{
@@ -72,13 +72,6 @@ impl Fixture {
         call(&self.app, AGENT, self.probe(), body).await
     }
 
-    async fn admission_count(&self) -> i64 {
-        sqlx::query_scalar("SELECT COUNT(*) FROM imsg_reply_obligations")
-            .fetch_one(&self.pool)
-            .await
-            .unwrap()
-    }
-
     async fn close(self) {
         drop(self.app);
         drop(self.registry);
@@ -94,23 +87,7 @@ async fn call(
     probe: DeliveryProbe,
     body: &Value,
 ) -> (StatusCode, Value) {
-    call_enabled(app, agent, probe, body, false).await
-}
-
-async fn call_enabled(
-    app: &Router,
-    agent: &str,
-    probe: DeliveryProbe,
-    body: &Value,
-    enabled: bool,
-) -> (StatusCode, Value) {
-    let body = body.to_string();
-    ADMISSION_ENABLED_FOR_TEST
-        .scope(
-            enabled,
-            DELIVERY_PROBE_FOR_TEST.scope(probe, deliver(app, agent, &body)),
-        )
-        .await
+    deliver_with_probe(app, agent, false, probe, body).await
 }
 
 fn input(origin: Option<&str>) -> Value {
@@ -131,7 +108,7 @@ async fn legacy_http_unready_start_preserves_origin_until_a_pane_can_deliver_pg(
             .unwrap()
             .contains("provider runtime not registered")
     );
-    assert_eq!(f.admission_count().await, 0);
+    assert_eq!(imsg_reply_obligation_count(&f.pool).await, 0);
     assert_eq!(f.calls.load(Ordering::SeqCst), 0);
     assert!(queue_texts(&f.shared, f.channel).await.is_empty());
     assert_eq!(
@@ -143,7 +120,7 @@ async fn legacy_http_unready_start_preserves_origin_until_a_pane_can_deliver_pg(
     assert_eq!(first.0, StatusCode::SERVICE_UNAVAILABLE, "{}", first.1);
     assert_eq!(first.1["error"], "runtime_unavailable");
     assert_eq!(first.1["detail"], "provider runtime is not ready");
-    let first_admissions = f.admission_count().await;
+    let first_admissions = imsg_reply_obligation_count(&f.pool).await;
     let first_calls = f.calls.load(Ordering::SeqCst);
     let first_queue = queue_texts(&f.shared, f.channel).await;
     let first_inflight = inflight_rows_for_tests(&ProviderKind::Claude, &[f.channel]);
@@ -202,7 +179,7 @@ async fn legacy_http_saved_replay_and_authorization_precede_new_start_readiness_
         fresh_unready.1
     );
     assert_eq!(fresh_unready.1["detail"], "provider runtime is not ready");
-    assert_eq!(f.admission_count().await, 1);
+    assert_eq!(imsg_reply_obligation_count(&f.pool).await, 1);
     assert_eq!(f.call(&body).await, first);
     let mut changed = body.clone();
     changed["text"] = json!("different body");
@@ -230,7 +207,7 @@ async fn legacy_http_saved_replay_and_authorization_precede_new_start_readiness_
     }
     assert_eq!(f.calls.load(Ordering::SeqCst), 1);
     assert!(queue_texts(&f.shared, f.channel).await.is_empty());
-    assert_eq!(f.admission_count().await, 1);
+    assert_eq!(imsg_reply_obligation_count(&f.pool).await, 1);
     f.close().await;
 }
 
@@ -258,7 +235,7 @@ async fn legacy_http_external_hold_can_queue_without_gateway_context_pg() {
         ["status?", "next status?"]
     );
     assert_eq!(f.calls.load(Ordering::SeqCst), 2);
-    assert_eq!(f.admission_count().await, 2);
+    assert_eq!(imsg_reply_obligation_count(&f.pool).await, 2);
     assert_eq!(
         inflight_rows_for_tests(&ProviderKind::Claude, &[f.channel]),
         1
@@ -467,10 +444,10 @@ async fn legacy_http_old_hash_replays_or_conflicts_without_delivery_pg() {
         .bind(json!({"status": 200, "body": cached})).execute(&f.pool).await.unwrap();
     let mut body = input(Some("old-http-hash"));
     body["source"] = json!("imessage");
-    let same = call_enabled(&f.app, AGENT, f.probe(), &body, true).await;
+    let same = deliver_with_probe(&f.app, AGENT, true, f.probe(), &body).await;
     assert_eq!(same, (StatusCode::OK, cached));
     body["text"] = json!("different request");
-    let changed = call_enabled(&f.app, AGENT, f.probe(), &body, true).await;
+    let changed = deliver_with_probe(&f.app, AGENT, true, f.probe(), &body).await;
     assert_eq!(changed.0, StatusCode::CONFLICT, "{}", changed.1);
     assert_eq!(changed.1["error"], "origin_conflict");
     assert!(pane.records().is_empty());

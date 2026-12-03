@@ -312,8 +312,11 @@ pub async fn run_terminal_outcome_delivery(
         && !resume_failure_detected
         && !recovery_retry
         && !ctx.transcript_terminal_error
-        && inflight_state.routine_presentation.terminal_presentation()
-            == crate::services::discord::routine_presentation::TerminalPresentation::NoVisibleResult
+        && inflight_state.routine_presentation.quiet(&full_response)
+        // A body that was not held is hidden only where nothing streamed and O does not own it.
+        && (inflight_state.routine_presentation.holds_body()
+            || (!can_deliver_directly
+                && bridge_o_body_peek_decision(channel_id, &inflight_state, false) == Ok(false)))
     {
         terminal_delivery_committed = delivery_epilogue::settle_no_visible_result(
             &shared_owned,

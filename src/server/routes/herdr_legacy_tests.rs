@@ -3,14 +3,12 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path as FsPath;
-use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use serde_json::Value;
 
-use super::AppState;
 use super::dispatched_sessions::{
     DeleteSessionQuery, ForceKillOptions, KillTmuxOptions, cleanup_sessions, delete_session,
     force_kill_session, kill_tmux_session,
@@ -19,6 +17,7 @@ use crate::db::dispatched_sessions::hosted_execution::HostedState;
 use crate::db::dispatched_sessions::hosted_execution::test_support::{
     TOKEN, future_schema, owner, record, wire,
 };
+use crate::server::routes::api_transport_tests::pg_route_state;
 use crate::services::discord::herdr_terminate::{
     OperatorTerminate, TerminationResult, terminate_explicit_herdr_for_test,
 };
@@ -28,23 +27,6 @@ const CHANNEL: u64 = 1_479_671_301_387_059_402;
 const HERDR_TMUX: &str = "AgentDesk-claude-p11-t8";
 /// The runtime token hash `make_shared_data_for_tests` gives its shared state.
 const RUNTIME_TOKEN: &str = "test-token-hash";
-
-fn state(pool: sqlx::PgPool) -> AppState {
-    let config = crate::config::Config::default();
-    let engine =
-        crate::ke_engine_test_host::policy_engine(&config).expect("construct policy engine");
-    let broadcast_tx = crate::eventbus::new_broadcast();
-    let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
-    AppState {
-        pg_pool: Some(pool),
-        engine,
-        config: Arc::new(config),
-        broadcast_tx,
-        batch_buffer,
-        health_registry: None,
-        cluster_instance_id: None,
-    }
-}
 
 /// A `tmux` on PATH that logs every call to `calls` beside it and answers success.
 fn recording_tmux(dir: &FsPath) -> crate::config::TestEnvVarGuard {
@@ -114,7 +96,7 @@ async fn scenario(rig: herdr::P11TerminationRig) {
     let _path = recording_tmux(tmux.path());
     let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let app = state(pool.clone());
+    let app = pg_route_state(pool.clone(), None);
     let shared = crate::services::discord::make_shared_data_for_tests();
     let host = crate::services::platform::hostname_short();
     let token_hash = RUNTIME_TOKEN.to_string();

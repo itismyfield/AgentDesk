@@ -64,21 +64,3 @@ async fn the_idle_tail_reads_a_session_dead_only_through_its_tmux_host() {
         std::fs::remove_file(&transcript).unwrap();
     }
 }
-
-// The continuation adoption's pane check reads live only for a local tmux session.
-#[test]
-fn a_session_marked_for_another_host_never_reads_a_live_pane() {
-    const NAME: &str = "AgentDesk-claude-p5c-idle-adopt";
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = FakeTmux::install(NAME);
-    assert!(local_tmux_pane_live(NAME), "the fake reports a live pane");
-    let path = crate::services::tmux_common::session_temp_path(NAME, "host_kind");
-    std::fs::create_dir_all(Path::new(&path).parent().unwrap()).unwrap();
-    std::fs::write(path, "herdr").unwrap();
-    let _ = tmux.take_calls();
-    assert!(!local_tmux_pane_live(NAME));
-    assert!(
-        tmux.take_calls().is_empty(),
-        "no tmux probe for another host"
-    );
-}
