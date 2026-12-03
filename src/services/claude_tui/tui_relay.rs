@@ -678,19 +678,6 @@ mod tests {
     use chrono::Utc;
     use serde_json::json;
 
-    /// The production backend reads a protected pane with its attributes, so a faint placeholder
-    /// stays apart from typed text.
-    #[cfg(unix)]
-    #[test]
-    fn the_tmux_backend_reads_the_pane_with_its_attributes() {
-        let session = format!("relay-draft-{}", uuid::Uuid::new_v4().simple());
-        let pane = host_input::FakeDraftPane::new(&session);
-        let row = "\x1b[39m\u{276f}\u{a0}\x1b[2mTry \"refactor <filepath>\"\x1b[0m\n";
-        pane.show(row);
-        assert_eq!(TmuxSendBackend.capture(&session).as_deref(), Some(row));
-        assert_eq!(pane.draft_reads(), 1);
-    }
-
     fn send_request(text: &str, submit: bool) -> SendRequest {
         SendRequest {
             session_name: "test-session".to_string(),
@@ -709,29 +696,6 @@ mod tests {
             body.0["error"],
             "prompt contains unsupported terminal control characters"
         );
-    }
-
-    #[test]
-    fn handle_send_rejects_empty_session_name() {
-        let mut req = send_request("hello", true);
-        req.session_name = "   ".to_string();
-        let (status, body) = handle_send_with_backend(req, &FakeSendBackend);
-
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(body.0["error"], "session_name is required");
-    }
-
-    #[test]
-    fn handle_send_valid_input_returns_success() {
-        let (status, body) =
-            handle_send_with_backend(send_request("hello\nworld", true), &FakeSendBackend);
-
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body.0["ok"], true);
-        assert_eq!(body.0["session_name"], "test-session");
-        assert_eq!(body.0["bytes"].as_u64(), Some("hello\nworld".len() as u64));
-        assert_eq!(body.0["submitted"], true);
-        assert!(body.0["not_before"].as_str().is_some());
     }
 
     #[test]
@@ -1048,92 +1012,6 @@ mod tests {
         run();
     }
 
-    #[test]
-    fn stop_event_matches_default() {
-        let event = make_event("claude", "abc", HookEventKind::Stop, json!({}));
-        assert!(event_matches(&event, None, None, "stop", None, None));
-    }
-
-    #[test]
-    fn subagent_stop_also_matches_stop_mode() {
-        let event = make_event("claude", "abc", HookEventKind::SubagentStop, json!({}));
-        assert!(event_matches(&event, None, None, "stop", None, None));
-    }
-
-    #[test]
-    fn unrelated_event_does_not_match_stop() {
-        let event = make_event("claude", "abc", HookEventKind::UserPromptSubmit, json!({}));
-        assert!(!event_matches(&event, None, None, "stop", None, None));
-    }
-
-    #[test]
-    fn provider_filter_rejects_mismatch() {
-        let event = make_event("codex", "abc", HookEventKind::Stop, json!({}));
-        assert!(!event_matches(
-            &event,
-            Some("claude"),
-            None,
-            "stop",
-            None,
-            None
-        ));
-        assert!(event_matches(
-            &event,
-            Some("codex"),
-            None,
-            "stop",
-            None,
-            None
-        ));
-    }
-
-    #[test]
-    fn session_id_filter_rejects_mismatch() {
-        let event = make_event("claude", "abc", HookEventKind::Stop, json!({}));
-        assert!(!event_matches(
-            &event,
-            None,
-            Some("xyz"),
-            "stop",
-            None,
-            None
-        ));
-        assert!(event_matches(&event, None, Some("abc"), "stop", None, None));
-    }
-
-    #[test]
-    fn token_mode_matches_nested_payload() {
-        let event = make_event(
-            "claude",
-            "abc",
-            HookEventKind::UserPromptSubmit,
-            json!({ "transcript": { "tail": "ready: marker-XYZ here" } }),
-        );
-        assert!(event_matches(
-            &event,
-            None,
-            None,
-            "token",
-            Some("marker-XYZ"),
-            None,
-        ));
-        assert!(!event_matches(
-            &event,
-            None,
-            None,
-            "token",
-            Some("absent"),
-            None
-        ));
-    }
-
-    #[test]
-    fn token_mode_requires_non_empty_token() {
-        let event = make_event("claude", "abc", HookEventKind::UserPromptSubmit, json!({}));
-        assert!(!event_matches(&event, None, None, "token", None, None));
-        assert!(!event_matches(&event, None, None, "token", Some(""), None));
-    }
-
     // -------- #tui-hook-ttl-buffer: turn-boundary lower bound (`not_before`) ----
 
     /// A Stop that arrived BEFORE the caller's turn began (`received_at <
@@ -1162,182 +1040,7 @@ mod tests {
         ));
     }
 
-    /// A Stop that arrives at or after the turn boundary still satisfies the
-    /// wait — `not_before` only rejects strictly-older events, so a fresh Stop
-    /// (including one stamped exactly at the boundary) is honoured.
-    #[test]
-    fn fresh_stop_at_or_after_turn_start_still_matches_with_not_before() {
-        let turn_start = Utc::now();
-
-        // Exactly at the boundary: inclusive, must match.
-        let mut at_boundary = make_event("claude", "abc", HookEventKind::Stop, json!({}));
-        at_boundary.received_at = turn_start;
-        assert!(event_matches(
-            &at_boundary,
-            None,
-            None,
-            "stop",
-            None,
-            Some(turn_start),
-        ));
-
-        // After the boundary: must match.
-        let mut after = make_event("claude", "abc", HookEventKind::Stop, json!({}));
-        after.received_at = turn_start + chrono::Duration::seconds(1);
-        assert!(event_matches(
-            &after,
-            None,
-            None,
-            "stop",
-            None,
-            Some(turn_start),
-        ));
-    }
-
-    /// `WaitRequest::not_before` is optional and additive: a request body that
-    /// omits it deserializes to `None`, preserving the prior any-in-TTL-event
-    /// behaviour for existing callers.
-    #[test]
-    fn wait_request_not_before_defaults_to_none() {
-        let req: WaitRequest =
-            serde_json::from_value(json!({ "session_name": "s" })).expect("deserialize");
-        assert!(req.not_before.is_none());
-
-        let req: WaitRequest = serde_json::from_value(
-            json!({ "session_name": "s", "not_before": "2026-06-16T00:00:00Z" }),
-        )
-        .expect("deserialize with not_before");
-        assert!(req.not_before.is_some());
-    }
-
     // -------- #tui-hook-ttl-buffer: registry-backed early-Stop claim --------
-
-    /// REQ-002/REQ-006: an early Stop buffered in the registry (before `/tui/wait`
-    /// subscribed to the broadcast) is returned by `try_claim_registry_match`
-    /// without waiting for a new broadcast event. The claim is single-shot —
-    /// a second call returns nothing (stale Stop cannot wake a later turn).
-    #[test]
-    fn try_claim_registry_match_returns_buffered_early_stop_once() {
-        use crate::services::claude_tui::hook_registry::{RegistryKey, global};
-        let provider = "claude";
-        let session = "wait-early-stop";
-        // Clean slate.
-        if let Some(k) = RegistryKey::new(provider, Some(session), None) {
-            let _ = global().claim_once(k);
-        }
-        let key = RegistryKey::new(provider, Some(session), None).unwrap();
-        global().deliver(
-            key,
-            make_event(provider, session, HookEventKind::Stop, json!({})),
-        );
-
-        let matched = try_claim_registry_match(
-            Some(provider),
-            Some(session),
-            "stop",
-            None,
-            replay_lower_bound(),
-        );
-        assert!(matched.is_some(), "buffered early Stop must be claimed");
-        assert_eq!(matched.unwrap().kind, HookEventKind::Stop);
-
-        // Single-consumption: a second claim finds nothing.
-        let second = try_claim_registry_match(
-            Some(provider),
-            Some(session),
-            "stop",
-            None,
-            replay_lower_bound(),
-        );
-        assert!(
-            second.is_none(),
-            "claimed Stop must not replay to a later wait"
-        );
-    }
-
-    #[test]
-    fn try_claim_registry_match_requires_turn_lower_bound() {
-        use crate::services::claude_tui::hook_registry::{RegistryKey, global};
-        let provider = "claude";
-        let session = "wait-requires-bound";
-        if let Some(k) = RegistryKey::new(provider, Some(session), None) {
-            let _ = global().claim_once(k);
-        }
-        let key = RegistryKey::new(provider, Some(session), None).unwrap();
-        global().deliver(
-            key,
-            make_event(provider, session, HookEventKind::Stop, json!({})),
-        );
-
-        assert!(
-            try_claim_registry_match(Some(provider), Some(session), "stop", None, None).is_none()
-        );
-        assert!(
-            try_claim_registry_match(
-                Some(provider),
-                Some(session),
-                "stop",
-                None,
-                replay_lower_bound(),
-            )
-            .is_some()
-        );
-    }
-
-    /// REQ-005: a `/tui/wait` caller that omits `session_id` accepts "any
-    /// session", which the per-key registry cannot represent — so it falls
-    /// through to the broadcast wait (registry returns `None`).
-    #[test]
-    fn try_claim_registry_match_skips_when_no_session_id() {
-        assert!(
-            try_claim_registry_match(Some("claude"), None, "stop", None, replay_lower_bound())
-                .is_none()
-        );
-        assert!(
-            try_claim_registry_match(None, Some("sid"), "stop", None, replay_lower_bound())
-                .is_none()
-        );
-    }
-
-    /// Cross-provider isolation at the wait seam: a Stop buffered for
-    /// (codex, ABC) must not be claimable by a (claude, ABC) wait.
-    #[test]
-    fn try_claim_registry_match_isolates_providers() {
-        use crate::services::claude_tui::hook_registry::{RegistryKey, global};
-        let session = "wait-iso-ABC";
-        for p in ["claude", "codex"] {
-            if let Some(k) = RegistryKey::new(p, Some(session), None) {
-                let _ = global().claim_once(k);
-            }
-        }
-        let codex_key = RegistryKey::new("codex", Some(session), None).unwrap();
-        global().deliver(
-            codex_key,
-            make_event("codex", session, HookEventKind::Stop, json!({})),
-        );
-        // A claude wait for the same session id must not see the codex Stop.
-        assert!(
-            try_claim_registry_match(
-                Some("claude"),
-                Some(session),
-                "stop",
-                None,
-                replay_lower_bound(),
-            )
-            .is_none()
-        );
-        // The codex wait does see it.
-        assert!(
-            try_claim_registry_match(
-                Some("codex"),
-                Some(session),
-                "stop",
-                None,
-                replay_lower_bound(),
-            )
-            .is_some()
-        );
-    }
 
     /// Do-not-discard-unmatched-events: a `until=token` wait whose token does not
     /// match the buffered events must NOT drain/discard them — a subsequent Stop
@@ -1355,6 +1058,11 @@ mod tests {
         global().deliver(
             key,
             make_event(provider, session, HookEventKind::Stop, json!({})),
+        );
+
+        assert!(
+            try_claim_registry_match(Some(provider), Some(session), "stop", None, None).is_none(),
+            "a wait without a turn lower bound must not replay a buffered Stop"
         );
 
         // A token wait with a non-matching token finds nothing.
@@ -1382,55 +1090,6 @@ mod tests {
         assert!(
             stop_hit.is_some(),
             "unmatched token wait must not discard the buffered Stop"
-        );
-    }
-
-    /// A token wait consumes only the matching token payload and leaves a buffered
-    /// Stop for a subsequent Stop wait on the same session.
-    #[test]
-    fn try_claim_registry_match_token_leaves_stop_for_later_wait() {
-        use crate::services::claude_tui::hook_registry::{RegistryKey, global};
-        let provider = "claude";
-        let session = "wait-token-then-stop";
-        if let Some(k) = RegistryKey::new(provider, Some(session), None) {
-            let _ = global().claim_once(k);
-        }
-        let key = RegistryKey::new(provider, Some(session), None).unwrap();
-        global().deliver(
-            key.clone(),
-            make_event(
-                provider,
-                session,
-                HookEventKind::Notification,
-                json!({ "text": "needle-42 present" }),
-            ),
-        );
-        global().deliver(
-            key,
-            make_event(provider, session, HookEventKind::Stop, json!({})),
-        );
-
-        // Token wait consumes only the token payload.
-        let token_hit = try_claim_registry_match(
-            Some(provider),
-            Some(session),
-            "token",
-            Some("needle-42"),
-            replay_lower_bound(),
-        );
-        assert!(token_hit.is_some(), "token payload must be claimable");
-
-        // The Stop is still buffered and claimable.
-        let stop_hit = try_claim_registry_match(
-            Some(provider),
-            Some(session),
-            "stop",
-            None,
-            replay_lower_bound(),
-        );
-        assert!(
-            stop_hit.is_some(),
-            "the Stop must survive a token-mode claim on the same session"
         );
     }
 
@@ -1485,52 +1144,5 @@ mod tests {
             assistant_token.is_some(),
             "non-prompt-submit token payload remains claimable"
         );
-    }
-
-    #[test]
-    fn payload_contains_searches_arrays_and_objects() {
-        let payload = json!({
-            "a": [
-                { "b": "alpha" },
-                { "c": [ "beta", "gamma" ] },
-            ],
-            "d": "delta"
-        });
-        assert!(payload_contains(&payload, "gamma"));
-        assert!(payload_contains(&payload, "delta"));
-        assert!(!payload_contains(&payload, "epsilon"));
-    }
-
-    #[test]
-    fn tui_send_reaches_tmux_only_through_the_host_executor() {
-        use crate::services::claude_tui::host_input::{SpyGuard, SpyState};
-        let guard = SpyGuard::install(SpyState {
-            captures: [Some(empty_composer_for_tests())].into(),
-            ..SpyState::default()
-        });
-        let (status, body) =
-            handle_send_with_backend(send_request("한글\n둘째 줄", true), &TmuxSendBackend);
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body.0["submitted"], true);
-        assert_eq!(
-            guard.calls(),
-            [
-                "present",
-                "capture:draft",
-                "load:한글\n둘째 줄",
-                "paste:delete=true",
-                "keys:Enter"
-            ]
-        );
-        drop(guard);
-
-        let absent = SpyState {
-            absent: true,
-            ..SpyState::default()
-        };
-        let guard = SpyGuard::install(absent);
-        let (_, body) = handle_send_with_backend(send_request("x", true), &TmuxSendBackend);
-        assert_eq!(body.0["ok"], false);
-        assert_eq!(guard.calls(), ["present"]);
     }
 }

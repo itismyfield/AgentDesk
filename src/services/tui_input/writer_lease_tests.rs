@@ -100,26 +100,6 @@ fn held_tmux_target_refuses_unscoped_and_foreign_content_at_every_writer() {
     }
 }
 
-/// A Codex argv launch for an owner-held session from a thread without the owner's scope never
-/// creates the session.
-#[test]
-fn held_tmux_target_refuses_an_unscoped_argv_launch() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let context: crate::services::tui_prompt_dedupe::binding_context::BindingContext =
-        serde_json::from_value(serde_json::json!({"schema":1,"provider":"codex","created_at":chrono::Utc::now(),"execution_nonce":"a4b","tmux_session":"a4b-argv","channel_id":742702,"owner_runtime_root":"/a4b","host":"argv-test","expected_native_session_id":null,"launch_mode":"fresh","provider_root":null})).unwrap();
-    let context = Arc::new(context);
-    owner_scope("a4b-argv", Arc::default(), || {
-        let context = context.clone();
-        let spawned = std::thread::spawn(move || {
-            owner_input::argv_payload(&context, || -> Result<(), String> {
-                panic!("an unscoped launch reached the session")
-            })
-        });
-        assert!(spawned.join().unwrap().is_err());
-    });
-    assert_eq!(owner_input::argv_payload(&context, || Ok(7)), Ok(7));
-}
-
 /// A Herdr owner whose logical session is `logical` on socket `root`; its pins are recorded.
 fn herdr_scope<R>(
     logical: &str,

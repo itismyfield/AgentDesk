@@ -923,6 +923,20 @@ class Equivalence(unittest.TestCase):
         self.assertEqual((v.klass, v.cfg, v.reasons), ("cfg", 2, []))
         self.assertEqual(self.classify(before, before.replace("fn b() {}", "fn b() { 1; }")).klass, "C")
 
+    def test_macro_order_includes_units_with_visibility_or_cfg_edits(self):
+        rules = "macro_rules! d { () => {}; }\n"
+        invocation = "define! {}\n"
+        item, widened = "fn f() { d!(); }\n", "pub fn f() { d!(); }\n"
+        for definition, before, after, expected in (
+            (rules, item, widened, "C"),
+            (invocation, item, widened, "C"),
+            ("#[macro_use]\nmod macros;\n", "#[cfg(test)]\n" + item, f"#[cfg({TS})]\n" + item, "C"),
+            (rules, item, item, "C"),
+            (invocation, "fn f() {}\n", "fn f() {}\n", "move"),
+        ):
+            with self.subTest(definition=definition, after=after):
+                self.assertEqual(self.classify(definition + before, after + definition).klass, expected)
+
     def test_other_cfg_changes_stay_c(self):
         before = "#[cfg(test)]\nfn a() {}\n"
         for after in ('#[cfg(any(test, feature = "other"))]\nfn a() {}\n', "#[cfg(any(test, unix))]\nfn a() {}\n",

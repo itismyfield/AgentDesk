@@ -93,7 +93,7 @@ R=준비 증거, D=draft/사용자 입력 focus veto, W=관측/wake, K=first-key
 | hosting/followup_support.rs:152, :164 | Idle 통과 뒤 draft snapshot veto | 공통 R + 기존 D |
 | followup_support.rs:228 | stranded draft를 transcript+screen으로 판정 | D/귀속 정리 정책이며 ready로 승격하지 않음 |
 | followup_support.rs:263 | zero-advance 뒤 input buffer에 prompt가 남았는지 화면 진단 | D/own-draft 진단. 성공 proof/자동 replay 권한 아님 |
-| followup_support.rs:352; hosting/host_draft.rs:209 | Unknown에서 Baked/Tools 문구로 draft recreate 후보 | 보류 정책5의 실제 caller. 삭제/권한 확대하지 않음 |
+| `followup_support.rs`의 `claude_tui_unknown_transcript_draft_recreate_allowed`; hosting/host_draft.rs:209 | Unknown에서 Baked/Tools 문구로 draft recreate 후보 | 보류 정책5의 실제 caller. 삭제/권한 확대하지 않음 |
 | claude_tui/host_input.rs:704, :737 | recovery classify가 marker+busy/auth | Claude consumer에 R+D 전달. liveness/identity refusal 유지 |
 | claude/herdr_turn/composer.rs:50, :73, :125 | first input도 final_prompt_ready | #8077 D 재사용, first variant만 R 교체. exit variant 별도 유지 |
 | herdr_turn/first_input.rs:97, :117, :122 | run과 Held probe 둘 다 화면 wait | K/custody 동일, run/probe가 같은 R+D를 관측 |
@@ -149,7 +149,7 @@ binding_events는 tui_prompt_dedupe/다. 같은 이름의 Discord owner와 구�
 | discord/turn_bridge/tmux_runtime/claude_stop_pane.rs:58, claude_stop_delivery.rs:712 | /stop 판정은 #8081 |
 | claude/herdr_turn/composer.rs:95, :111; claude/herdr_return.rs:178; claude/session_handoff.rs:122 | reverse /exit의 기존 composer/stash 보호 유지. forward exact close를 되돌리지 않음 |
 | discord/commands/tui_passthrough/herdr_settings.rs:103, :110 | 사용자가 요청한 model/fast/effort UI. 선택/focus 확인은 필요하지만 일반 prompt readiness fallback으로 사용하지 않음 |
-| claude_tui/hosting/host_draft.rs:209; followup_support.rs:352 | 보류 정책5의 기존 own-draft 복구 후보 판정 |
+| claude_tui/hosting/host_draft.rs:209; `followup_support.rs`의 `claude_tui_unknown_transcript_draft_recreate_allowed` | 보류 정책5의 기존 own-draft 복구 후보 판정 |
 
 “화면은 draft veto만”은 일반 Claude prompt 준비 확정에 적용한다. 제품 전체 screen reader 0을 주장하지 않는다.
 
@@ -343,7 +343,7 @@ production caller 0이 된 것만 같은 구현 조각에서 삭제하며 테스
 | final_prompt_ready/prompt_marker_confirms_prompt_ready/tmux_capture_indicates_claude_tui_ready_for_input 전체 | 삭제 불가: reverse/settings/presence/stop/legacy production caller가 남음. 일반 input 호출만 제거 |
 | snapshot/composer_owner/draft_sighting/startup/modal/stranded own-draft·정리 | 기존 D/정책5 caller가 있어 유지. R용 busy/auth 사용만 제거 |
 | is_mcp_auth_required_error 및 claude.rs:1941 분기 | 마지막 screen 오류 생산자를 없앤 뒤 함께 삭제할 후보. 다른 producer가 있으면 남는 사유 기록 |
-| followup_support.rs:352의 Unknown draft recreate | 정책5 실제 caller이므로 유지 |
+| `followup_support.rs`의 `claude_tui_unknown_transcript_draft_recreate_allowed`의 Unknown draft recreate | 정책5 실제 caller이므로 유지 |
 
 ## 6. 크기 추정·분할
 

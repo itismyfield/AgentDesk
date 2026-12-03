@@ -226,38 +226,21 @@ mod tests {
     }
 
     #[test]
-    fn violation_summary_uses_issue_number_when_available() {
-        let v = PhaseGateViolation {
-            run_id: "r1".into(),
-            agent_id: Some("agent-a".into()),
-            entry_id: "e1".into(),
-            kanban_card_id: None,
-            github_issue_number: Some(1234),
-            dispatch_id: Some("d1".into()),
-            entry_batch_phase: 1,
-            current_batch_phase: 0,
-            summary: "run r1: #1234 dispatched at phase 1 while current=0 (dispatch d1)".into(),
-        };
-        assert!(v.summary.contains("#1234"));
-        assert!(v.summary.contains("phase 1"));
-        assert!(v.summary.contains("current=0"));
-    }
-
-    #[test]
     fn violation_serializes_round_trip() {
         let v = PhaseGateViolation {
             run_id: "r1".into(),
             agent_id: None,
             entry_id: "e1".into(),
             kanban_card_id: Some("c1".into()),
-            github_issue_number: None,
+            github_issue_number: Some(1234),
             dispatch_id: None,
             entry_batch_phase: 2,
             current_batch_phase: 1,
             summary: "test".into(),
         };
-        let json = serde_json::to_string(&v).unwrap();
-        assert!(json.contains("\"entry_batch_phase\":2"));
-        assert!(json.contains("\"current_batch_phase\":1"));
+        let json = serde_json::to_value(&v).unwrap();
+        assert_eq!(json["entry_batch_phase"], 2);
+        assert_eq!(json["current_batch_phase"], 1);
+        assert_eq!(json["github_issue_number"], 1234);
     }
 }
