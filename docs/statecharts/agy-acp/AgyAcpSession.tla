@@ -487,7 +487,7 @@ PrintTurn ==
 \* Recorded relay launch (#8339 S1b). src/services/herdr_launch.rs launch_herdr_session_as and
 \* src/services/session_host/create.rs admit_recorded: Herdr creates the planned execution's
 \* relay pane only on the planned server for the planned owner; any other create is refused
-\* before the host and leaves nothing. The endpoint the client then finds may serve another
+\* before the host and leaves nothing, as is a plan whose nonce is not the Pending's. The endpoint the client then finds may serve another
 \* execution (Foreign). The relay, not AgentDesk, owns agy's pipes and lifetime, so Crash and
 \* Boot leave it; they only drop AgentDesk's connection.
 RelayLaunch ==

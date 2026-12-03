@@ -157,8 +157,8 @@ Coordinates at this slice's head. "Not in slice 1" marks a design step that a la
 | `Clear`, `CloseAfterTurn` | Not in slice 1 (`/clear` handling; `per_turn` is the rejected alternative) |
 | `Crash` | Process exit (no code); a recorded relay keeps running, only AgentDesk's connection drops |
 | `Settle` | `turn.rs:151` → spool `turn.rs:87` → turn_bridge |
-| `RelayLaunch` (S1b) | plan `src/services/agy_acp/plan.rs:51` `ExecutionPlan::select`; `src/services/herdr_launch.rs:468` `launch_herdr_session_as` (plan owner/kind/endpoint `:482`, plan nonce `:581`); `src/services/session_host/create.rs:200`, `:218` `admit_recorded` → `src/services/agy_acp/relay/launch.rs:141` `admit`; relay process `launch.rs:186` `serve` |
-| `RelayHeaderAttached` (S1b) | `src/services/agy_acp/relay/launch.rs:157` `attach` → `relay/transport.rs` `Controller::attach` (no ACP session is attached by it) |
+| `RelayLaunch` (S1b) | plan `src/services/agy_acp/plan.rs:51` `ExecutionPlan::select`; `src/services/herdr_launch.rs:468` `launch_herdr_session_as` (plan owner/kind/endpoint `:482`, another execution's pending pane held `:511`, plan nonce `:588`); `src/services/session_host/create.rs:200`, `:218` `admit_recorded` → `src/services/agy_acp/relay/launch.rs:142` `admit`; the pane command enters `src/lib.rs:289` → `relay/launch.rs:215` `run_from_env` → `:187` `serve` |
+| `RelayHeaderAttached` (S1b) | `src/services/agy_acp/relay/launch.rs:158` `attach` → `relay/transport.rs` `Controller::attach` (no ACP session is attached by it) |
 | `RelayHeld` (S1b) | `src/services/agy_acp/relay/mod.rs:67` `State::attach` (`:69` held) |
 
 ## Not covered
