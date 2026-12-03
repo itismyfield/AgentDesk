@@ -593,7 +593,7 @@ src/services/session_host/herdr/managed_config/maintenance.rs:279:    if let Som
 src/services/session_host/herdr/managed_config/maintenance.rs:286:    let Some(boot) = with_boot(|boot| boot.cloned()) else {
 src/services/session_host/herdr/managed_config_real_tests.rs:157:    crate::config::session_hosts::with_boot(|boot| {
 src/services/session_host/herdr/policy/diagnostics.rs:213:    with_boot(|boot| checker_evidence(boot.map_or(&config.session_hosts, |boot| boot.config())))
-src/services/session_host/herdr/policy/diagnostics_tests.rs:110:    config.session_hosts = session_hosts::with_boot(|boot| boot.unwrap().config().clone());
+src/services/session_host/herdr/policy/diagnostics_tests.rs:    config.session_hosts = session_hosts::with_boot(|boot| boot.unwrap().config().clone());
 src/services/session_host/herdr_gate/missing_marker_rig_tests.rs:107:                crate::config::session_hosts::with_boot(|boot| HerdrRegistry::build(boot.unwrap()));
 src/services/session_host/herdr_gate_tests.rs:763:        crate::config::session_hosts::with_boot(|boot| HerdrRegistry::build(boot.unwrap()))
 src/services/session_host/herdr_registry.rs:436:    crate::config::session_hosts::with_boot(|boot| match boot {

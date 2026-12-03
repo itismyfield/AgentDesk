@@ -14,7 +14,6 @@ import {
   type DecisionRule,
   type DecisionTableLabels,
 } from "../../kit/pro/decision-table";
-import { PiiRedaction, detectPii, type PiiMatch } from "../../kit/pro/pii-redaction";
 import type { Agent } from "../../types";
 import { Cap, Chip, Desc, Eyebrow, InspSection, KitCard, Row, RowButton, RuleItem } from "../common/KitPrimitives";
 import { PROMPT_SOURCES, auditState, fullPromptText, sectionLabels, sourceLabel, sourceShares } from "./auditModel";
@@ -83,25 +82,6 @@ export function buildPromptRedactionSummaryText(
     ? tr(`[전체 가림 ${maskedCount}곳 · ${activeLabel}]`, `[${maskedCount} masked · ${activeLabel}]`)
     : tr(`[마스킹 구간 없음 (0곳) · ${activeLabel}]`, `[No masked spans (0) · ${activeLabel}]`);
   return `${header} ${summarizeSnippet(active.text, 200)}`;
-}
-
-export function detectServerMaskedSpans(text: string): PiiMatch[] {
-  const candidates: PiiMatch[] = [...detectPii(text, { names: [] })];
-  const maskRe = /\*{3,}|\[REDACTED[^\]]*\]|<redacted>/gi;
-  let match: RegExpExecArray | null;
-  while ((match = maskRe.exec(text)) !== null) {
-    candidates.push({ type: "name", start: match.index, end: match.index + match[0].length });
-  }
-  candidates.sort((a, b) => a.start - b.start || a.end - b.end);
-  const merged: PiiMatch[] = [];
-  let cursor = 0;
-  for (const span of candidates) {
-    if (span.start >= cursor && span.end > span.start) {
-      merged.push(span);
-      cursor = span.end;
-    }
-  }
-  return merged;
 }
 
 export function buildPromptDecisionModel(

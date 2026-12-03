@@ -247,12 +247,25 @@ function expandRoutineWeekSlots(routine: RoutineRecord, baseMs: number, weekEndM
   return slots;
 }
 
-function shortRoutineDistinguisher(name: string, language: "ko" | "en" | "ja" | "zh"): string | null {
-  const lower = name.toLowerCase();
-  if (lower.includes("obujang")) return language === "ko" ? "오부장" : "Obujang";
-  if (lower.includes("yohoejang")) return language === "ko" ? "요회장" : "Yohoejang";
-  const tail = name.split(/[-_]/).filter((tok) => tok && tok !== "ag" && tok !== "daily" && tok !== "family").pop();
-  return tail || null;
+/** Picks differing name tokens to distinguish routines that share the same purpose. */
+export function buildRoutineDistinguishers(names: readonly string[]): Map<string, string> {
+  const result = new Map<string, string>();
+  if (names.length < 2) return result;
+  const tokenized = names.map((name) => ({ name, tokens: name.split(/[-_\s]+/).filter(Boolean) }));
+  const docFreq = new Map<string, number>();
+  for (const { tokens } of tokenized) {
+    for (const lower of new Set(tokens.map((t) => t.toLowerCase()))) {
+      docFreq.set(lower, (docFreq.get(lower) ?? 0) + 1);
+    }
+  }
+  for (const { name, tokens } of tokenized) {
+    const unique = tokens.filter((t) => docFreq.get(t.toLowerCase()) === 1);
+    const differing = unique.length > 0
+      ? unique
+      : tokens.filter((t) => (docFreq.get(t.toLowerCase()) ?? 0) < tokenized.length);
+    if (differing.length > 0) result.set(name, differing.join("-"));
+  }
+  return result;
 }
 
 export function buildScheduledRunsModel(
@@ -271,10 +284,16 @@ export function buildScheduledRunsModel(
   const rosterMap = workspaceAgents ? avatarRoster(workspaceAgents) : undefined;
   const agentMap = new Map<string, ScheduleAgent>();
   const enabledList = sortRoutinesChronologically(routines).filter((r) => r.status === "enabled").slice(0, 18);
-  const purposeCounts = new Map<string, number>();
+  const purposeGroups = new Map<string, string[]>();
   for (const r of enabledList) {
     const p = describeRoutinePurpose(r, t);
-    purposeCounts.set(p, (purposeCounts.get(p) ?? 0) + 1);
+    const group = purposeGroups.get(p);
+    if (group) group.push(r.name);
+    else purposeGroups.set(p, [r.name]);
+  }
+  const distinguishersByPurpose = new Map<string, Map<string, string>>();
+  for (const [purpose, names] of purposeGroups) {
+    if (names.length > 1) distinguishersByPurpose.set(purpose, buildRoutineDistinguishers(names));
   }
   const cellCounts = new Map<string, number>();
   const tasks: ScheduledTask[] = enabledList.map((routine) => {
@@ -292,7 +311,7 @@ export function buildScheduledRunsModel(
       agentMap.set(routine.agent_id, meta);
     }
     const basePurpose = describeRoutinePurpose(routine, t);
-    const tag = (purposeCounts.get(basePurpose) ?? 0) > 1 ? shortRoutineDistinguisher(routine.name, language) : null;
+    const tag = distinguishersByPurpose.get(basePurpose)?.get(routine.name) ?? null;
     const title = tag ? `${tag} · ${basePurpose}` : basePurpose;
     return {
       id: routine.id,

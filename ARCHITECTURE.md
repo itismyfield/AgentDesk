@@ -541,8 +541,7 @@ src/
 │   │   ├── exec_ops/
 │   │   │   ├── circuit_evidence_tests.rs
 │   │   │   ├── exec_allowlist_tests.rs
-│   │   │   ├── inflight_remove_tests.rs
-│   │   │   └── session_liveness_tests.rs
+│   │   │   └── inflight_remove_tests.rs
 │   │   ├── http_ops/
 │   │   │   └── loopback.rs
 │   │   ├── read_bridge/
@@ -553,8 +552,7 @@ src/
 │   │   │   ├── host_repair_tests.rs
 │   │   │   └── key_promotion_tests.rs
 │   │   ├── turn_ops/
-│   │   │   ├── handoff_port.rs
-│   │   │   └── test_support.rs
+│   │   │   └── handoff_port.rs
 │   │   ├── agent_ops.rs
 │   │   ├── auto_queue_ops.rs
 │   │   ├── cards_ops.rs
@@ -4609,15 +4607,11 @@ src/
 │   │   ├── herdr/
 │   │   │   ├── autostart/
 │   │   │   │   ├── candidate.rs
-│   │   │   │   ├── candidate_tests.rs
 │   │   │   │   ├── presence.rs
-│   │   │   │   ├── presence_tests.rs
 │   │   │   │   ├── record.rs
 │   │   │   │   ├── selector.rs
-│   │   │   │   ├── selector_tests.rs
 │   │   │   │   ├── spawn.rs
-│   │   │   │   ├── spawn_real_tests.rs
-│   │   │   │   └── spawn_tests.rs
+│   │   │   │   └── spawn_real_tests.rs
 │   │   │   ├── managed_config/
 │   │   │   │   ├── maintenance.rs
 │   │   │   │   ├── maintenance_tests.rs
@@ -4736,7 +4730,6 @@ src/
 │   │   ├── termination.rs
 │   │   ├── test_support.rs
 │   │   ├── thread_host.rs
-│   │   ├── thread_host_tests.rs
 │   │   ├── tmux_host.rs
 │   │   └── traits.rs
 │   ├── session_resume/
