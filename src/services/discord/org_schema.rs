@@ -581,7 +581,7 @@ mod tests {
         assert!(!policy.include_remaining);
         let invalid = yaml.replace("fallback_profile: default", "fallback_profile: missing");
         assert!(parse_org_schema(&invalid).is_err());
-        assert!(parse_org_schema(&yaml.replace("codex:", "gemini:")).is_err());
+        assert!(parse_org_schema(&yaml.replace("codex:", "future-cli:")).is_err());
         let defaults = parse_org_schema("version: 1\nagents: {}\n").unwrap();
         assert!(defaults.provider_auth_fallbacks.is_empty());
     }
@@ -628,6 +628,53 @@ agents:
 "#;
         let err = parse_org_schema(yaml).unwrap_err();
         assert!(err.contains("reserved") || err.contains("default"));
+    }
+
+    /// One leftover entry of a removed provider must not take the whole schema down.
+    #[test]
+    fn retired_provider_auth_entries_are_dropped_and_the_rest_still_loads() {
+        for retired in ["gemini", "opencode"] {
+            let schema = parse_org_schema(&format!(
+                r#"
+version: 1
+provider_auth_profiles:
+  old-account:
+    provider: {retired}
+    home: ~/.adk/profiles/{retired}/old-account
+  codex-work:
+    provider: codex
+    home: ~/.adk/profiles/codex/codex-work
+provider_auth_primary_profiles:
+  {retired}: old-account
+  codex: codex-work
+provider_auth_fallbacks:
+  {retired}:
+    fallback_profile: old-account
+agents:
+  old:
+    display_name: Old
+    provider: {retired}
+"#
+            ))
+            .expect(retired);
+            assert_eq!(
+                schema
+                    .provider_auth_profiles
+                    .unwrap()
+                    .into_keys()
+                    .collect::<Vec<_>>(),
+                ["codex-work"]
+            );
+            assert_eq!(
+                schema
+                    .provider_auth_primary_profiles
+                    .unwrap()
+                    .into_keys()
+                    .collect::<Vec<_>>(),
+                ["codex"]
+            );
+            assert!(schema.provider_auth_fallbacks.is_empty());
+        }
     }
 
     #[test]

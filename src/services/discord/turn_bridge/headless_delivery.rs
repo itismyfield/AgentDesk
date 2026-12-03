@@ -662,7 +662,6 @@ mod headless_delivery_tests {
         for provider in [
             ProviderKind::Claude,
             ProviderKind::Codex,
-            ProviderKind::OpenCode,
             ProviderKind::Qwen,
         ] {
             let bot = headless_delivery_bot_alias(None, &provider);
