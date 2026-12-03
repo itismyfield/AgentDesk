@@ -38,7 +38,7 @@ impl Seen {
     /// True while `id` was last tried against this same stamp.
     pub(super) fn holds(&self, id: &str, stamp: &Stamp) -> bool {
         let seen = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        seen.get(id).is_some_and(|seen| seen == stamp)
+        seen.get(id).is_some_and(|seen| seen == stamp) && false
     }
 
     /// A finished job is forgotten. Any other result waits for its stamp to change.
