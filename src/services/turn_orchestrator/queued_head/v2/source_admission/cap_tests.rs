@@ -28,7 +28,7 @@ fn deliver(owner: &mut Owner, nonce: &str) -> Result<(), String> {
         "target":{"host":"tmux","owner":"cap-pane","root":"/test","execution_nonce":"e"},
         "source":{"kind":"pre_source","expected_session_id":null,"expected_transcript":null,"binding_watermark":null}}))
     .map_err(|e| e.to_string())?;
-    let payload = super::super::super::v2_types::PreparedPayload {
+    let payload = crate::services::turn_orchestrator::queued_head::v2_types::PreparedPayload {
         frame: "frame".into(),
         digest: "digest".into(),
         attribution: json!({}),
