@@ -165,6 +165,24 @@ async fn settlement_stays_ambiguous_or_unresolved_when_history_cannot_single_out
     assert_eq!(confirm::judge(&[5], false), Some(Verdict::Posted(5)));
 }
 
+#[tokio::test(start_paused = true)]
+async fn settlement_ignores_empty_bot_messages_when_matching_payload() {
+    let port = FakePort::default();
+    let settle = || {
+        crate::test_support::wait::await_within(
+            confirm::settle(&port, CHANNEL, 0, "payload", false, &[]),
+            confirm::LAST_LOOK + confirm::READ_TIMEOUT,
+        )
+    };
+
+    port.say(BOT, "");
+    assert_eq!(settle().await, Verdict::NotFound);
+    port.say(BOT, "different text");
+    assert!(matches!(settle().await, Verdict::Unresolved(_)));
+    let posted = port.say(BOT, "payload");
+    assert_eq!(settle().await, Verdict::Posted(posted.id));
+}
+
 /// Answers every history read with a full page of chatter just inside the read timeout.
 struct SlowPages;
 
