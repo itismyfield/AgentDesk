@@ -10,26 +10,15 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-/// The executor's scripted starts: `false` refuses before admission, `true` hands the owner a
-/// turn reserved here on channel 7272.
-pub(super) fn starts(
-    script: impl IntoIterator<Item = bool>,
-) -> RefCell<VecDeque<Option<ReservedStart>>> {
-    let reserved = || {
-        settled_generation();
-        let channel = poise::serenity_prelude::ChannelId::new(7272);
-        let turn_id = reserve_headless_agent_turn(channel).turn_id().to_string();
-        ReservedStart {
-            turn_id,
-            channel: channel.get(),
-        }
-    };
-    RefCell::new(
-        script
-            .into_iter()
-            .map(|admit| admit.then(reserved))
-            .collect(),
-    )
+/// The executor's single scripted start: a turn reserved for the owner on channel 7272.
+pub(super) fn starts() -> RefCell<VecDeque<Option<ReservedStart>>> {
+    settled_generation();
+    let channel = poise::serenity_prelude::ChannelId::new(7272);
+    let turn_id = reserve_headless_agent_turn(channel).turn_id().to_string();
+    RefCell::new(VecDeque::from([Some(ReservedStart {
+        turn_id,
+        channel: channel.get(),
+    })]))
 }
 
 /// The isolated runtime root's process generation, so a synthetic original is admissible.
@@ -90,7 +79,7 @@ async fn accepted_primary_does_not_complete_or_readmit_pg() {
     OWNER
         .scope(
             handle,
-            STARTS.scope(starts([true]), async {
+            STARTS.scope(starts(), async {
                 let result = executor
                     .start_agent_run(
                         &store,

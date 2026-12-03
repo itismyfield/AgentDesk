@@ -40,7 +40,7 @@ async fn accepted_fixture() -> (
     OWNER
         .scope(
             handle.clone(),
-            STARTS.scope(starts([true]), async {
+            STARTS.scope(starts(), async {
                 let result = executor
                     .start_agent_run(
                         &store,
