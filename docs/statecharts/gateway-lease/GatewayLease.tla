@@ -28,7 +28,8 @@ Init == /\ lease = "P" /\ pRt = "serving" /\ nRt = "standby"
         /\ blocker = "none" /\ queued = FALSE /\ pRestarts = 0 /\ nRestarts = 0 /\ sawPreferredHolder = FALSE
         /\ refused = FALSE /\ checkpointed = FALSE
         /\ remote = [history |-> FALSE, held |-> FALSE, expired |-> FALSE, warned |-> FALSE,
-                     visible |-> FALSE, deliveries |-> 0]
+                     visible |-> FALSE, deliveries |-> 0, completedHold |-> FALSE,
+                     warnedAfterDelivery |-> FALSE]
 
 \* The backend keeps advertising the same provider after P acquires.
 PWaiting == pRt = "waiting"
@@ -113,24 +114,30 @@ Enabled == TRUE
 ModelRemote == Disabled
 DeadlineNotice == Disabled
 DiscoverRemoteHistory == Disabled
+ReadHomeCompletion == Disabled
 RemoteArrive == /\ ModelRemote /\ lease = "P" /\ ~remote.held /\ ~remote.history
                 /\ remote' = [remote EXCEPT !.held = TRUE]
 \* No gateway receives the event. Discord still retains the original source.
 RemoteHistoryArrive == /\ ModelRemote /\ lease = "free" /\ ~remote.held /\ ~remote.history
                        /\ remote' = [remote EXCEPT !.history = TRUE]
+\* The execution owner receives an original while it holds the gateway.
+RemoteHomeArrive == /\ ModelRemote /\ lease = "N" /\ ~remote.held /\ ~remote.history
+                    /\ remote' = [remote EXCEPT !.history = TRUE]
 RemoteDiscover == /\ DiscoverRemoteHistory /\ lease = "P" /\ remote.history
-                  /\ ~remote.held /\ remote.deliveries = 0
+                  /\ ~remote.held
                   /\ remote' = [remote EXCEPT !.held = TRUE]
-RemoteExpire == /\ remote.held /\ ~remote.expired /\ remote.deliveries = 0
+RemoteExpire == /\ remote.held /\ ~remote.expired
                 /\ remote' = [remote EXCEPT !.expired = TRUE]
 RemoteDeliver == /\ (remote.held \/ remote.history) /\ lease = "N" /\ remote.deliveries = 0
-                 /\ remote' = [remote EXCEPT !.deliveries = @ + 1]
+                 /\ remote' = [remote EXCEPT !.deliveries = @ + 1, !.completedHold = remote.held]
+RemoteSettled == remote.completedHold \/ (ReadHomeCompletion /\ remote.deliveries = 1)
 RemoteWarn == /\ DeadlineNotice /\ lease # "free" /\ remote.expired
-              /\ remote.deliveries = 0 /\ ~remote.warned
-              /\ remote' = [remote EXCEPT !.warned = TRUE, !.visible = TRUE]
-RemoteClear == /\ lease # "free" /\ remote.visible /\ remote.deliveries > 0
+              /\ ~RemoteSettled /\ ~remote.warned
+              /\ remote' = [remote EXCEPT !.warned = TRUE, !.visible = TRUE,
+                                          !.warnedAfterDelivery = remote.deliveries = 1]
+RemoteClear == /\ lease # "free" /\ remote.visible /\ RemoteSettled
                /\ remote' = [remote EXCEPT !.visible = FALSE]
-RemoteNext == /\ \/ RemoteArrive \/ RemoteHistoryArrive \/ RemoteDiscover
+RemoteNext == /\ \/ RemoteArrive \/ RemoteHistoryArrive \/ RemoteHomeArrive \/ RemoteDiscover
                  \/ RemoteExpire \/ RemoteDeliver \/ RemoteWarn \/ RemoteClear
               /\ UNCHANGED <<leaseRuntime, sawPreferredHolder>>
 
@@ -163,4 +170,5 @@ RemoteHistoryResolves == [](remote.history => <>(remote.deliveries = 1 \/ remote
 RemoteNoticeClears == [](remote.deliveries = 1 => <>~remote.visible)
 RemoteAtMostOnce == remote.deliveries <= 1
 RemoteNoticeAfterDeadline == remote.warned => remote.expired
+RemoteWarningRequiresUnread == ~remote.warnedAfterDelivery
 =============================================================================

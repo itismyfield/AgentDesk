@@ -374,9 +374,11 @@ async fn foreign_o_input_deadline_warns_once_and_owner_recovers_once_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn foreign_o_input_discovered_in_history_warns_once_pg() {
+    use crate::db::turns::TerminalOutcome;
     use crate::services::cluster::node_registry::SELF_INSTANCE_ID;
     use crate::services::discord::{
-        catch_up, remote_o_hold, runtime_bootstrap::owner_execution, runtime_store,
+        catch_up, inflight::InflightTurnState, receipt_settle, remote_o_hold,
+        runtime_bootstrap::owner_execution, runtime_store,
     };
     use crate::services::tui_o::{channel_policy::BootChannels, cutover, ownership::execution};
     use axum::http::Method;
@@ -395,14 +397,33 @@ async fn foreign_o_input_discovered_in_history_warns_once_pg() {
         BootChannels::validate(&pg_owned_o_config(channel, local)).unwrap(),
     );
     execution::tests::admission(&pool, provider.as_str(), channel, "notice-remote").await;
-    owner_execution::prepare(&provider, Some(&pool)).await;
     f.shared.settings.write().await.owner_user_id = Some(discord_mock::USER_ID);
 
     let now = chrono::Utc::now();
     let checkpoint = ((now.timestamp_millis() as u64 - 1_420_070_400_000) << 22) | 121;
+    let answered = checkpoint + 2;
+    // The execution owner commits a normal turn while it has the gateway and before a hold exists.
+    let turn = InflightTurnState::new(
+        provider.clone(),
+        channel,
+        None,
+        discord_mock::USER_ID,
+        answered,
+        0,
+        "answered during takeover".into(),
+        None,
+        None,
+        None,
+        None,
+        0,
+    );
+    assert!(receipt_settle::record(Some(&pool), &turn, TerminalOutcome::Completed, now).await);
+
+    // The preferred gateway returns with an older checkpoint and the execution owner still remote.
+    owner_execution::prepare(&provider, Some(&pool)).await;
     let history = (checkpoint..=checkpoint + 51)
         .map(|id| {
-            let bot = id != checkpoint && id != checkpoint + 1 && id != checkpoint + 51;
+            let bot = ![checkpoint, checkpoint + 1, answered, checkpoint + 51].contains(&id);
             let mut message = discord_mock::history_message_json(id, "restart gap", bot);
             message["timestamp"] = serde_json::json!(now.to_rfc3339());
             message
@@ -437,6 +458,10 @@ async fn foreign_o_input_discovered_in_history_warns_once_pg() {
     }
     assert_eq!(requests(checkpoint + 1), [Method::PUT]);
     assert_eq!(requests(checkpoint + 51), [Method::PUT]);
+    assert!(
+        !requests(answered).contains(&Method::PUT),
+        "the original answered before handback received a warning"
+    );
     assert!(requests(checkpoint).is_empty());
     assert_eq!(
         std::fs::read_to_string(checkpoint_path).unwrap(),

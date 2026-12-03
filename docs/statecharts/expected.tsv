@@ -335,6 +335,7 @@ gateway-lease/GatewayLeaseBefore.cfg	GatewayLease	-	ForeignQueueDrains,LeaseRetu
 gateway-lease/GatewayLeaseNoYield.cfg	GatewayLease	-	ForeignQueueDrains,LeaseReturnsToPreferred
 gateway-lease/GatewayLeaseRemoteBefore.cfg	GatewayLease	-	RemoteHoldResolves
 gateway-lease/GatewayLeaseRemoteFixed.cfg	GatewayLease	-	-
+gateway-lease/GatewayLeaseRemoteHandbackBefore.cfg	GatewayLease	RemoteWarningRequiresUnread	-
 gateway-lease/GatewayLeaseRemoteHistoryBefore.cfg	GatewayLease	-	RemoteHistoryResolves
 gateway-lease/GatewayTenureAgeAfter.cfg	GatewayTenureAge	-	-
 gateway-lease/GatewayTenureAgeBefore.cfg	GatewayTenureAge	NoTenureAgeOut	-
