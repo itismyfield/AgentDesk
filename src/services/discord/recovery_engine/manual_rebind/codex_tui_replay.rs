@@ -403,9 +403,9 @@ mod tests {
         let normalized_relay = crate::services::tmux_common::session_temp_path(tmux, "jsonl");
         let mut state = inflight::InflightTurnState::new(
             ProviderKind::Codex,
-            1_479_671_301_387_059_200,
+            900_000_000_004_865_103,
             Some("adk-cdx".to_string()),
-            343_742_347_365_974_026,
+            900_000_000_004_865_102,
             1_525_345_488_264_499_270,
             1_525_358_225_392_664_636,
             "initial external prompt".to_string(),
@@ -552,9 +552,9 @@ mod tests {
         let normalized_relay = crate::services::tmux_common::session_temp_path(tmux, "jsonl");
         let mut state = inflight::InflightTurnState::new(
             ProviderKind::Codex,
-            1_479_671_301_387_059_200,
+            900_000_000_004_865_103,
             Some("adk-cdx".to_string()),
-            343_742_347_365_974_026,
+            900_000_000_004_865_102,
             1_525_345_488_264_499_270,
             1_525_358_225_392_664_636,
             "repeat me".to_string(),
