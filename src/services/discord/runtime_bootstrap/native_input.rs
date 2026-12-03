@@ -13,6 +13,8 @@ const NATIVE_RESTORE_WARN_INTERVAL: Duration = Duration::from_secs(60);
 #[derive(Debug)]
 pub(super) enum NativeBoot {
     Ready,
+    /// Ready, with the channels whose boot record was refused held alone under this reason.
+    ReadyWithHeld(String),
     /// Restore did not finish (e.g. "native control history busy"); part of it may be done,
     /// and the next attempt re-reads history, custody and ledger to settle the rest.
     RestoreHeld(String),
@@ -55,8 +57,9 @@ pub(in crate::services::discord::runtime_bootstrap) async fn prepare_native_boot
                 tracing::warn!("native boot reaper preparation incomplete; restore kept pending");
                 return NativeBoot::Refused("reaper preparation incomplete".into());
             }
+            let held = plan.held();
             match plan.restore(shared).await {
-                Ok(()) => NativeBoot::Ready,
+                Ok(()) => held.map_or(NativeBoot::Ready, NativeBoot::ReadyWithHeld),
                 Err(error) => NativeBoot::RestoreHeld(error),
             }
         };
@@ -115,6 +118,10 @@ where
                         "native boot restore completed after retry; runtime startup resumes"
                     );
                 }
+                return true;
+            }
+            NativeBoot::ReadyWithHeld(error) => {
+                boot_hold::hold(provider.as_str(), "native_boot_record_held", &error);
                 return true;
             }
             NativeBoot::Refused(error) => {

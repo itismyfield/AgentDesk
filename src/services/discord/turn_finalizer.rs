@@ -336,6 +336,9 @@ pub enum PolicyCloseOutcome {
 pub struct TurnFinalizer {
     pub tx: mpsc::UnboundedSender<FinalizeMsg>,
     guarded_finish_residues: guarded_finish_residue::GuardedFinishResidues,
+    /// Channels held at native boot because their custody record was refused.
+    pub(in crate::services::discord) native_boot_held:
+        std::sync::Mutex<std::collections::BTreeSet<u64>>,
 }
 
 impl TurnFinalizer {
@@ -354,6 +357,7 @@ impl TurnFinalizer {
         Arc::new(Self {
             tx,
             guarded_finish_residues: Default::default(),
+            native_boot_held: Default::default(),
         })
     }
 

@@ -1198,16 +1198,30 @@ async fn barrier_record_under_another_device_number_boots_ready() {
     assert!(kept.contains(&file), "the stored identity is not rewritten");
 }
 
-#[test]
-fn barrier_record_of_another_inode_still_refuses_the_boot() {
+/// #8536 DoD 6: one refused record held the whole Claude provider at boot.
+#[tokio::test]
+async fn barrier_record_of_another_inode_holds_only_its_channel() {
     use crate::services::discord::turn_finalizer::native_prepare::BootInputs;
     let env = Env::new();
-    let (root, _) = barred_boot(&env, 85360002, |[dev, ino]| [dev, ino + 1]);
-    let before = fs::read(root.join("injected_frames.json")).unwrap();
+    let (held, ready) = (85360002, 85360003);
+    let (root, file) = barred_boot(&env, held, |[dev, ino]| [dev, ino + 1]);
+    barred_boot(&env, ready, |file| file);
     assert!(native_boot_records(&root, &CLAUDE).is_err());
-    assert!(BootInputs::prepare(&root, 2).is_err());
-    let after = fs::read(root.join("injected_frames.json")).unwrap();
-    assert_eq!(after, before);
+    let plan = BootInputs::prepare(&root, 2).expect("one refused record refused the boot");
+    assert!(
+        plan.held()
+            .is_some_and(|reason| reason.contains(&held.to_string()))
+    );
+    let shared = boot_shared(None);
+    plan.restore(&shared).await.unwrap();
+    let finalizer = &shared.turn_finalizer;
+    assert!(finalizer.native_boot_ready(ChannelId::new(ready)).await);
+    assert!(!finalizer.native_boot_ready(ChannelId::new(held)).await);
+    let kept = fs::read_to_string(root.join("injected_frames.json")).unwrap();
+    assert!(
+        kept.contains(&file),
+        "the refused identity is not rewritten"
+    );
 }
 
 #[path = "native_custody_wait_tests.rs"]
