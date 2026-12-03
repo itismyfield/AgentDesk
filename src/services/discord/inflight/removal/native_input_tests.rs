@@ -1206,7 +1206,8 @@ async fn barrier_record_of_another_inode_holds_only_its_channel() {
     let (held, ready) = (85360002, 85360003);
     let (root, _) = barred_boot(&env, ready, |file| file);
     let history = fs::read(root.join("injected_frames.json")).unwrap();
-    // The refused record lives only in custody; a foreign history identity would refuse B's setup.
+    // The refused record lives only in custody; B's registration would claim A's receipt.
+    fs::remove_file(root.join("injected_frames.json")).unwrap();
     let (_, file) = barred_boot(&env, held, |[dev, ino]| [dev, ino + 1]);
     fs::write(root.join("injected_frames.json"), history).unwrap();
     assert!(native_boot_records(&root, &CLAUDE).is_err());
