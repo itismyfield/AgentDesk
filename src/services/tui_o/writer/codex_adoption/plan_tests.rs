@@ -6,10 +6,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::coord::{Namespace, NativeCheckpoint, Offset, Pane, WrapperCheckpoint};
-use super::fold::LivePane;
+use super::fold::{LivePane, fold};
 use super::judge::Verdict;
 use super::plan::{Reads, Refusal, VerifiedCodexInit, verify};
-use super::{Evidence, Load};
+use super::{Evidence, Load, Retirement};
 use crate::services::tui_o::shadow::capture::file_identity;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::writer::binding::{

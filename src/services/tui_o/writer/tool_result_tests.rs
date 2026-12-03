@@ -1,6 +1,7 @@
 //! Tool output stays internal even when a command failed or an older writer owed a retry.
 
 use super::*;
+use crate::services::tui_o::store::ledger::LocalRetryMark;
 
 fn record(value: serde_json::Value) -> CapturedRecord {
     let line = serde_json::to_vec(&value).unwrap();

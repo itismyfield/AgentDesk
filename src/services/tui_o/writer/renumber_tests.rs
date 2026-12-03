@@ -1,10 +1,11 @@
 //! A reboot renumbers a transcript's dev while its inode stays: a restarted writer reads it as the
 //! source it stored, and a replaced or rewritten file still halts.
 
-use std::io::Seek;
+use std::io::{Seek, SeekFrom};
 
 use super::*;
 use crate::services::tui_o::shadow::capture::{renumber, same_file};
+use crate::services::tui_o::store::spool::source_key;
 
 const REBOOT: u64 = 1 << 40;
 const SECOND_REBOOT: u64 = 1 << 41;

@@ -6,7 +6,7 @@ use crate::services::tui_o::shadow::{ShadowProvider, SourceId, SourceRange, Unit
 use crate::services::tui_o::store::ledger::input_notices::{
     MigrationHistory, MigrationSnapshot, MigrationSource, NoticeEvidence,
 };
-use crate::services::tui_o::store::{Initialized, OStore, StoreConfig};
+use crate::services::tui_o::store::{Initialized, OStore, StoreConfig, fault};
 use crate::services::tui_o::writer::input_notices::NoticeOrigin;
 use crate::services::tui_o::writer::{PostOutcome, SeenMessage};
 use chrono::Utc;

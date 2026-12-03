@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::tmux_common as tc;
+use crate::services::tui_o::store::rotation::Boundary;
 use crate::services::tui_o::writer::binding::BindingLog;
 use crate::services::tui_o::writer::rotation::Sources;
 use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context::*};

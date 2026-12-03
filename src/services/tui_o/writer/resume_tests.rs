@@ -1,7 +1,10 @@
 //! A writer halted by a store write, driven through the real host: it waits, recovers its store as
 //! a restart would and starts again in process, unless the stop was permanent.
 
-use std::io::ErrorKind::StorageFull;
+use std::io::ErrorKind::{
+    self, Interrupted, InvalidData, NotFound, Other, PermissionDenied, QuotaExceeded, StorageFull,
+    WouldBlock,
+};
 use std::time::Duration;
 
 use tokio::time::Instant;
@@ -9,6 +12,8 @@ use tokio::time::Instant;
 use super::*;
 use crate::services::tui_o::cutover::test_override::ChannelsGuard;
 use crate::services::tui_o::store::fault::{self, Keep, Step as At};
+use crate::services::tui_o::writer::deliver::StopCause;
+use crate::services::tui_o::writer::resume;
 
 const SECOND: Duration = Duration::from_secs(1);
 

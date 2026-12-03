@@ -4,19 +4,26 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::Utc;
+use tokio::sync::watch;
 
 use super::test_support::{
-    Bindings, CHANNEL, Port, Writer, append, body, header, opened, owed_writer, switched_on,
+    Bindings, CHANNEL, Port, Writer, append, body, event, header, opened, owed_writer, payload,
+    span, switched_on,
 };
 use super::*;
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
-use crate::services::tui_o::store::codex_provenance::CodexProvenance;
+use crate::services::tui_o::store::codex_provenance::{CODEX_PROVENANCE_FILE, CodexProvenance};
+use crate::services::tui_o::store::rotation::{BOUNDARY_FILE, Boundary};
 use crate::services::tui_o::store::spool::source_key;
 use crate::services::tui_o::store::{OStore, STORE_DIR_NAME};
 use crate::services::tui_o::writer::WriterAlarm;
+use crate::services::tui_o::writer::actor::{POLL_INTERVAL, run_channel};
+use crate::services::tui_o::writer::binding::BindingCause;
 use crate::services::tui_o::writer::pieces::UnitDeriver;
 use crate::services::tui_o::writer::rotation::Sources;
-use crate::services::tui_prompt_dedupe::codex_verified::provenance::CodexEpisodeSpan;
+use crate::services::tui_prompt_dedupe::codex_verified::provenance::{
+    CodexEpisodeDeny, CodexEpisodeSpan,
+};
 
 /// One actor's Codex sources and deriver, owing into the verified collector.
 pub(crate) struct Collector {

@@ -4,7 +4,7 @@ use super::*;
 use crate::services::tui_o::channel_policy::{Adoption, Candidate};
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_o::store::{OStore, StoreConfig};
-use crate::services::tui_o::writer::activation::{self, ActivationFacts};
+use crate::services::tui_o::writer::activation::{self, ActivationFacts, test_hook};
 use crate::services::tui_o::writer::binding::{BindingCause, BindingEvidence};
 use std::io::Write;
 use std::sync::Mutex;

@@ -1,9 +1,11 @@
 use super::*;
 use crate::services::tui_o::shadow::CaptureBatch;
-use crate::services::tui_o::store::ledger::LocalRetryMark;
+use crate::services::tui_o::store::ledger::{LocalRetryMark, PieceDisposition};
 use crate::services::tui_o::writer::rotation::Owe;
+use crate::services::tui_o::writer::rotation::Sources;
 use crate::services::tui_o::writer::{boot, replay};
 use std::io::BufWriter;
+use std::time::{Duration, Instant};
 
 const SETTLED: usize = 20_000;
 // Large startup fixtures share their I/O budget; the library still uses its default parallelism.

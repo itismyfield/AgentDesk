@@ -1,8 +1,10 @@
 //! Fresh source selection preserves the production deriver's cards and pending summaries.
 
 use super::*;
+use crate::services::tui_o::store::ledger::prepared_payloads_for_test;
 use crate::services::tui_o::store::tool_card_switch;
-use crate::services::tui_o::writer::pieces::TOOL_CALL_CARD;
+use crate::services::tui_o::writer::pieces::{TOOL_CALL_CARD, TOOL_RESULT_INTERNAL};
+use crate::services::tui_o::writer::test_support::ledger_path;
 
 fn native(path: &Path, value: serde_json::Value) {
     append(path, format!("{value}\n").as_bytes());

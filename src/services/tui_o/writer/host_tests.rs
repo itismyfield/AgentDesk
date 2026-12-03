@@ -1,30 +1,46 @@
 pub(crate) use super::host_start_support::*;
-use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
-use crate::services::tui_o::cutover::test_override;
+use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
+use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
+use crate::services::tui_o::cutover::{self, test_override};
 use crate::services::tui_o::repost::admission::OriginalGate;
 use crate::services::tui_o::repost::runner::{RepostHook, Turned};
+use crate::services::tui_o::store::ledger::PieceRecord;
+use crate::services::tui_o::writer::activation::ActivationFacts;
+use crate::services::tui_o::writer::adoption::{LegacyCursor, LegacyView};
+use crate::services::tui_o::writer::binding::ChannelBindingLog;
+use crate::services::tui_o::writer::host::{
+    Custody, HostIo, HostParts, Readiness, RepostTurn, start,
+};
+
+use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_o::shadow::capture::SourceCapture;
 use crate::services::tui_o::shadow::{
-    CaptureOutcome, CaptureSource, CapturedRecord, MAX_READ_BYTES, UnitKey,
+    CaptureOutcome, CaptureSource, CapturedRecord, MAX_READ_BYTES, ShadowProvider, SourceId,
+    UnitKey,
 };
-use crate::services::tui_o::store::ChannelStore;
-use crate::services::tui_o::store::ledger::LedgerEntry;
-use crate::services::tui_o::store::ledger::PieceRecord;
+use crate::services::tui_o::store::ledger::{LedgerEntry, PieceOutcome};
+use crate::services::tui_o::store::{ChannelStore, InitSource, Initialized};
 use crate::services::tui_o::writer::actor::POLL_INTERVAL;
-use crate::services::tui_o::writer::adoption::{LegacyCursor, LegacyView};
-use crate::services::tui_o::writer::binding::{BindingCause, BindingEvents};
-use crate::services::tui_o::writer::deliver::ChannelWriter;
-use crate::services::tui_o::writer::host::{HostIo, Readiness, RepostTurn};
-use crate::services::tui_o::writer::pieces::{Derived, PieceWork};
+use crate::services::tui_o::writer::binding::{
+    BindingCause, BindingEvent, BindingEvents, BindingRecord, BindingTarget,
+};
+use crate::services::tui_o::writer::deliver::{ChannelWriter, Step};
+use crate::services::tui_o::writer::pieces::{Derived, PieceWork, UnitDeriver};
 use crate::services::tui_o::writer::test_support::*;
 use crate::services::tui_o::writer::test_support::{
-    BOT, CHANNEL, FakeLease, FakePort, Harness, RESTART_POLICY_CALLS, Writer, ledger_path, unit,
+    BOT, CHANNEL, FakeLease, FakePort, Harness, RESTART_POLICY_CALLS, Reply, Writer, ledger_path,
+    outcome, piece, unit,
 };
-use crate::services::tui_o::writer::{ReaderConfig, WriterConfig};
-use sha2::Digest;
+use crate::services::tui_o::writer::{ReaderConfig, WriterAlarm, WriterConfig, deliver};
+use crate::services::tui_prompt_dedupe::binding_events as p5;
+#[cfg(unix)]
+use chrono::TimeDelta;
+use chrono::Utc;
+use sha2::{Digest, Sha256};
+use std::collections::VecDeque;
 use std::io::Write;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 #[path = "host_bo_provider_tests.rs"]
@@ -40,8 +56,6 @@ mod repair_io;
 #[cfg(unix)]
 #[path = "thread_child_host_tests.rs"]
 mod thread_child;
-#[cfg(unix)]
-use chrono::TimeDelta;
 
 const OTHER: u64 = 8;
 

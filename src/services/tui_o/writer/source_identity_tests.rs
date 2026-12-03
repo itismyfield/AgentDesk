@@ -1,12 +1,13 @@
 //! A Claude hook may fill the empty session of a stored source on a renumbered dev: O reads it as
 //! that source, keeps sources already stored apart, and halts on changed earlier bytes.
 
-use std::io::Seek;
+use std::io::{Seek, SeekFrom};
 
 use super::*;
 use crate::services::tui_o::shadow::capture::renumber;
 use crate::services::tui_o::store::rotation::{Boundary, SourceLink};
 use crate::services::tui_o::store::spool::source_key;
+use crate::services::tui_o::writer::rotation::{Sources, probe};
 
 const REBOOT: u64 = 1 << 40;
 const SECOND_REBOOT: u64 = 1 << 41;

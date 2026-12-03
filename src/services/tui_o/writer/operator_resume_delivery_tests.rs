@@ -1,5 +1,5 @@
 use super::super::*;
-use crate::services::tui_o::store::ledger::ResumeApproval;
+use crate::services::tui_o::store::ledger::{PieceDisposition, ResumeApproval};
 
 fn approved() -> (Harness, ResumeApproval) {
     let harness = Harness::new();

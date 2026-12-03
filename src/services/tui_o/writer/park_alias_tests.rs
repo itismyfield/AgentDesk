@@ -3,6 +3,7 @@
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
 use crate::services::tui_o::cutover;
+use crate::services::tui_o::store::ledger::PieceOutcome;
 use crate::services::tui_o::writer::activation::ActivationFacts;
 use crate::services::tui_o::writer::adoption::{LegacyView, NoLegacy};
 use crate::services::tui_o::writer::host::{
@@ -12,6 +13,7 @@ use crate::services::tui_o::writer::pieces::UnitDeriver;
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::io::Write;
+use std::time::Duration;
 
 const REPLY: &str = "first reply after a parked empty-session alias";
 

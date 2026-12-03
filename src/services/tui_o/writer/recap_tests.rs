@@ -1,4 +1,6 @@
 use super::*;
+use crate::services::tui_o::shadow::identity::{self, RecordFact};
+use crate::services::tui_o::writer::pieces::{SummaryInputs, ToolCardInputs};
 use serde_json::{Value, json};
 
 fn fixture() -> Value {

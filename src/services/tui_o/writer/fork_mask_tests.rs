@@ -1,9 +1,12 @@
 #[path = "input_notice_source_tests.rs"]
 mod input_notice_projection;
 use super::*;
+use crate::services::tui_o::store::rotation::Boundary;
+
+use crate::services::tui_o::store::spool::source_key;
+use crate::services::tui_o::writer::rotation::{Owe, Sources};
 #[path = "tool_card_fork_tests.rs"]
 mod tool_cards;
-use crate::services::tui_o::store::rotation::Boundary;
 
 fn prompt(uuid: &str, text: &str) -> Vec<u8> {
     codex_line(serde_json::json!({"type": "user", "uuid": uuid, "message": {"content": text}}))
@@ -19,7 +22,6 @@ fn boundary(harness: &Harness, source: &SourceId) -> Boundary {
         .boundary
         .clone()
 }
-use crate::services::tui_o::writer::rotation::{Owe, Sources};
 
 #[derive(Default)]
 struct RecordingOwe {

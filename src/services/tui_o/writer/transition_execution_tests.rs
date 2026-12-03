@@ -1,9 +1,10 @@
 //! The execution a transition cleanup protects, read through the real hook judgment and binding
 //! log: only the request's spawn nonce counts, and an unnamed source is an error, never no set.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
+use crate::services::claude_tui::source_verify::{Left, SourceHistory, Visit};
 use crate::services::tui_o::writer::actor::{execution_read, execution_sources};
 use crate::services::tui_o::writer::transition_port::Context;
 

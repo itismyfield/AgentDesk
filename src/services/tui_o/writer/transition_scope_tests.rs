@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use super::*;
-use crate::services::tui_o::writer::transition_cleanup::scope::{ScopeDigest, approve};
+use crate::services::tui_o::writer::transition_cleanup::scope::{ScopeDigest, approve, encode};
 use crate::services::tui_o::writer::transition_port::Context;
 
 fn context() -> Context {

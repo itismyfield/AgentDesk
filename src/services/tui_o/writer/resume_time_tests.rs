@@ -4,7 +4,7 @@ use crate::services::tui_o::writer::{
     ReaderConfig, ReplaySummary,
     rotation::{Owe, Sources},
 };
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 struct ReplayTouch {
     modified: Option<SystemTime>,

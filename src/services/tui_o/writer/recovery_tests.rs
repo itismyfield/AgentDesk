@@ -1,8 +1,10 @@
 use serde_json::json;
 
 use super::*;
+use crate::services::tui_o::shadow::IDENTITY_VERSION;
+use crate::services::tui_o::shadow::identity::V3Rule;
 use crate::services::tui_o::store::spool::source_key;
-use crate::services::tui_o::writer::rotation::Sources;
+use crate::services::tui_o::writer::rotation::{MAX_READERS, RETIRE_QUIET, Sources};
 
 pub(super) fn fixture(count: usize) -> (Harness, Vec<SourceId>, Arc<FakeBindings>) {
     let mut sources = Vec::new();

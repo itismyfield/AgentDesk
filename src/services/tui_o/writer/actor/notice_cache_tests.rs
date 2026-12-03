@@ -1,4 +1,5 @@
 use super::*;
+use history::notice_owner::{Batch, Decision};
 
 #[cfg(unix)]
 fn notice_debt(actor: &mut Host) -> usize {

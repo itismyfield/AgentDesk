@@ -8,14 +8,38 @@ use std::time::Duration;
 use sqlx::PgPool;
 use tokio::sync::{Notify, watch};
 
+use super::repost_probe::absent_evidence;
+use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::services::tui_o::repost::admission::{Admitter, OriginalAttempt, OriginalGate};
+use crate::services::tui_o::repost::dispatch::{self, Admission, RepostWriter};
+use crate::services::tui_o::repost::identity::PieceKey;
+use crate::services::tui_o::repost::io::probe::ProbeRead;
+use crate::services::tui_o::repost::io::probe::evidence::{EvidenceScope, RunScope};
+use crate::services::tui_o::repost::io::probe::matcher::ObservedMessage;
+use crate::services::tui_o::repost::o_piece_attempts::{AttemptResult, attempts};
+use crate::services::tui_o::repost::o_piece_delivery::{
+    Receipt, ReceiptMethod, ReceiptOutcome, load, record_receipt,
+};
+use crate::services::tui_o::repost::provenance::ProvenanceLog;
+use crate::services::tui_o::repost::runner::{
+    ChannelTurn, DispatchIntent, RepostHook, Runner, TurnWriter, Turned,
+};
+use crate::services::tui_o::repost::send::{
+    AttemptGuard, BoundedTransport, CreatedMessage, RepostEnvelope, WireOutcome,
+};
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_o::shadow::{UnitKey, UnitKind};
 use crate::services::tui_o::store::InitSource;
+use crate::services::tui_o::store::ledger::PieceRecord;
+use crate::services::tui_o::store::ledger::{LedgerEntry, PieceOutcome};
 use crate::services::tui_o::writer::deliver::{ChannelWriter, Step};
 use crate::services::tui_o::writer::test_support::{
-    BOT, CHANNEL, FakePort, Harness, Writer, ledger_path, outcome, piece, row, unit,
+    BOT, CHANNEL, FakePort, Harness, Reply, Writer, append, halt, ledger_path, outcome, piece, row,
+    spawn, switched_over, unit,
 };
-use crate::services::tui_o::writer::{DiscordPort, PostOutcome, SeenMessage, deliver};
+use crate::services::tui_o::writer::{
+    DiscordPort, PostOutcome, SeenMessage, WriterAlarm, deliver, pieces,
+};
 use chrono::Utc;
 use sha2::{Digest, Sha256};
 
@@ -29,26 +53,6 @@ mod reply_repost;
 mod scoped;
 #[path = "tool_result_repost_tests.rs"]
 mod tool_result;
-use super::repost_probe::absent_evidence;
-use crate::db::auto_queue::test_support::TestPostgresDb;
-use crate::services::tui_o::repost::admission::{Admitter, OriginalAttempt, OriginalGate};
-use crate::services::tui_o::repost::dispatch::{Admission, RepostWriter};
-use crate::services::tui_o::repost::identity::PieceKey;
-use crate::services::tui_o::repost::io::probe::ProbeRead;
-use crate::services::tui_o::repost::io::probe::evidence::{EvidenceScope, RunScope};
-use crate::services::tui_o::repost::io::probe::matcher::ObservedMessage;
-use crate::services::tui_o::repost::o_piece_attempts::{AttemptResult, attempts};
-use crate::services::tui_o::repost::o_piece_delivery::{
-    Receipt, ReceiptMethod, ReceiptOutcome, load, record_receipt,
-};
-use crate::services::tui_o::repost::provenance::ProvenanceLog;
-use crate::services::tui_o::repost::runner::{
-    ChannelTurn, DispatchIntent, RepostHook, Runner, Turned,
-};
-use crate::services::tui_o::repost::send::{
-    AttemptGuard, BoundedTransport, CreatedMessage, RepostEnvelope, WireOutcome,
-};
-use crate::services::tui_o::store::ledger::PieceRecord;
 
 fn key(native_key: &str) -> PieceKey {
     PieceKey::new(unit(native_key), 0).unwrap()
