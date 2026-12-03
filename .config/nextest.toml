@@ -32,8 +32,21 @@ leak-timeout = { period = "2s", result = "fail" }
 
 [[profile.ci.overrides]]
 # Keep PG and unclassified tests serial. Exempt audited pure modules and read-only source checks.
+# PG tests (_pg) leave the group only in modules measured safe at --test-threads 4 (#8464: 3 GCP runs,
+# each test its own uuid-named database). Still serial: services::discord::router (fails only in
+# parallel), runtime_bootstrap + dl_turn_finalizer_unix_test_host, commands, tui_prompt_relay,
+# dl_turn_presence/dl_herdr_terminate/dl_recovery_engine_unix test hosts (not measured clean 3 times),
+# discord-named PG tests outside agentdesk (turn_bridge fails only in parallel), slot_reset_host_pg_tests
+# (real tmux, 20s deadline, failed in parallel) and campaign_execution::verification_driver (fails on GCP serially too).
 filter = '''
-test(/_pg$/) | not (
+(test(/_pg$/) & not (
+    (binary_id(=agentdesk) &
+        not test(/^services::discord::(router|runtime_bootstrap|dl_turn_finalizer_unix_test_host|commands|tui_prompt_relay|dl_turn_presence_test_host|dl_herdr_terminate_test_host|dl_recovery_engine_unix_test_host)::/) &
+        not test(/^ke_assembly_test_host::slot_reset_host_pg_tests::/)) |
+    ((binary_id(=adk-engine) | binary_id(=adk-runtime) | binary_id(=adk-store)) &
+        not test(/discord|tui_o|herdr|tmux/) &
+        not test(/^services::campaign_execution::verification_driver::/))
+)) | (not test(/_pg$/) & not (
     (binary_id(=adk-base) & (
         test(/^domain::(bot_role|conversation|dispatch_summary|fix_safety|intake_identity|lifecycle|memory|provider_auth_profile|session_identity|tool_text)::/) |
         test(/^utils::(dag|github_links)::/)
@@ -45,7 +58,7 @@ test(/_pg$/) | not (
     (binary_id(=adk-discord) &
         test(=services::discord::tmux::watcher_lifecycle::n4d2_boundary_tests::n4d2_dormant_census_counts_actual_production_callers)
     )
-)
+))
 '''
 test-group = "shared-fixture"
 
