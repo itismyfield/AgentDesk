@@ -192,10 +192,15 @@ def detect_resets_from_snapshots(snaps: list[dict]) -> list[dict]:
     for s in snaps:
         ep = s.get("epoch")
         for a in s.get("accounts") or []:
+            # Both snapshot formats record the slot. Unnumbered labels are shared.
+            slot = a.get("n")
+            if slot is None:
+                continue
+            who = f"#{slot}"
             for bname, field in (("5h", "h5"), ("7d", "d7")):
                 pct = a.get(field)
                 if pct is not None:
-                    series.setdefault((a.get("email"), bname), []).append((ep, pct))
+                    series.setdefault((who, bname), []).append((ep, pct))
         for bname, bd in ((s.get("codex") or {}).get("buckets") or {}).items():
             if bd.get("used") is not None:
                 series.setdefault(("codex", bname), []).append((ep, bd["used"]))
