@@ -1,5 +1,12 @@
 use super::*;
 
+fn dependency_refusal(reason: IntakeBlockedReason) -> IntakeAdmission {
+    match reason {
+        IntakeBlockedReason::Transient(reason) => IntakeAdmission::Transient(reason),
+        reason => IntakeAdmission::Blocked { reason },
+    }
+}
+
 /// Makes the Discord attachments portable and validates every bundle the input would carry.
 async fn portable_uploads(
     pool: &sqlx::PgPool,
@@ -111,6 +118,10 @@ pub(crate) async fn admit_text_intake(
                 };
             }
             Err(error) => {
+                if let Some(reason) = TransientIntake::postgres("routed source lookup", &error) {
+                    tracing::warn!(%error, "intake Postgres observation unavailable");
+                    return IntakeAdmission::Transient(reason);
+                }
                 tracing::warn!(%error, "[intake_dispatch] routed source lookup failed; deferring for retry");
                 return IntakeAdmission::ReplayDeferred(
                     replay_admission::ReplayDefer::LookupFailed,
@@ -132,6 +143,11 @@ pub(crate) async fn admit_text_intake(
             | replay_admission::ReplayPreflight::Admit(_) => {}
             replay_admission::ReplayPreflight::ConsumeProtected(_) => {
                 return IntakeAdmission::ConsumedToHold;
+            }
+            replay_admission::ReplayPreflight::Defer(replay_admission::ReplayDefer::Transient(
+                reason,
+            )) => {
+                return IntakeAdmission::Transient(reason);
             }
             replay_admission::ReplayPreflight::Defer(defer) => {
                 return IntakeAdmission::ReplayDeferred(defer);
@@ -214,11 +230,7 @@ pub(crate) async fn admit_text_intake(
     .await
     {
         Ok(channel) => channel,
-        Err(detail) => {
-            return IntakeAdmission::Blocked {
-                reason: IntakeBlockedReason::RoutingDependencyFailed { detail },
-            };
-        }
+        Err(reason) => return dependency_refusal(reason),
     };
     let (prepared_uploads, attachment_refs) =
         match portable_uploads(pool, submission, &channel_id).await {
@@ -369,6 +381,15 @@ pub(super) fn admission_for_decision(
     submission: &IntakeSubmission,
 ) -> IntakeAdmission {
     match decision {
+        IntakeRouterDecision::Blocked {
+            reason: IntakeBlockedReason::Transient(reason),
+        }
+        | IntakeRouterDecision::Observed {
+            outcome:
+                crate::services::cluster::intake_router_hook::ObservedIntakeOutcome::WouldBlock {
+                    reason: IntakeBlockedReason::Transient(reason),
+                },
+        } => IntakeAdmission::Transient(reason),
         IntakeRouterDecision::RanLocal { .. } | IntakeRouterDecision::Observed { .. } => {
             IntakeAdmission::Local(LocalAdmissionPermit::for_submission(submission))
         }
