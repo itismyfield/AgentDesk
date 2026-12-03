@@ -1610,10 +1610,6 @@ fn attempts_include_fallback(attempts: &Value) -> bool {
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_access {
     pub use super::owner_input::test_access::bind_observer;
-
-    pub fn attempts_include_fallback(attempts: &serde_json::Value) -> bool {
-        super::attempts_include_fallback(attempts)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -80,45 +80,27 @@ mod session_control_tests {
     use serde_json::json;
     use std::sync::Arc;
 
-    async fn routine_truth_result(remote: bool) {
+    #[tokio::test]
+    async fn queue_truth_routine_reset_reports_unknown_pg() {
         let temp = tempfile::tempdir().unwrap();
         let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
         let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_cc) VALUES ('agent-1', 'queue truth', 'claude', '6038771')").execute(&pool).await.unwrap();
         let controller = build_routine_session_controller(Arc::new(pool.clone()), None);
-        let routine = routine_with_thread(if remote { "fresh" } else { "persistent" }, None);
-        let result = if remote {
-            controller
-                .teardown_fresh_session_by_name(
-                    &routine,
-                    "other-host:AgentDesk-queue-truth",
-                    "test",
-                )
-                .await
-                .unwrap()
-        } else {
-            let key = "fixture-host:queue-truth";
-            sqlx::query("INSERT INTO sessions (session_key, agent_id, provider, status) VALUES ($1,'agent-1','claude','idle')")
-                .bind(key).execute(&pool).await.unwrap();
-            seed_started_control_session(&pool, &routine, "claude", "6038771", key).await;
-            controller
-                .control_persistent_session(&routine, RoutineSessionCommand::Reset, "test", None)
-                .await
-                .unwrap()
-        };
-        if remote {
-            assert_eq!(result.lifecycle_path, "skipped_remote_owned_session");
-        }
+        let routine = routine_with_thread("persistent", None);
+        let key = "fixture-host:queue-truth";
+        sqlx::query("INSERT INTO sessions (session_key, agent_id, provider, status) VALUES ($1,'agent-1','claude','idle')")
+            .bind(key).execute(&pool).await.unwrap();
+        seed_started_control_session(&pool, &routine, "claude", "6038771", key).await;
+        let result = controller
+            .control_persistent_session(&routine, RoutineSessionCommand::Reset, "test", None)
+            .await
+            .unwrap();
         let body = serde_json::to_value(result).unwrap();
         assert_eq!(body.get("queue_preserved"), Some(&Value::Null));
         pool.close().await;
         db.drop().await;
-    }
-
-    #[tokio::test]
-    async fn queue_truth_routine_reset_reports_unknown_pg() {
-        routine_truth_result(false).await;
     }
 
     #[test]

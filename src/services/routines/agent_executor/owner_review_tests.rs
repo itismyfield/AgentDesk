@@ -1,7 +1,5 @@
 use super::*;
 use crate::services::discord::health::routine_ports::build_routine_agent_executor;
-#[cfg(unix)]
-use crate::services::discord::queue_io::input_owner::cold::v2_cold_observed;
 use crate::services::engine_runtime::health_port::owner_input::{OwnerInput, owner_input_actor};
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, ChannelMailboxRegistry};
 
@@ -114,76 +112,6 @@ async fn owner_review_p2_completion_before_bind_is_preserved_pg() {
     }
     pool.close().await;
     db.drop().await;
-}
-
-/// The retry uses the cold Claude driver and the pane's actual payload/Enter receipts.
-#[cfg(unix)]
-async fn retry_leaf(
-    handle: &ChannelMailboxHandle,
-    nonce: &str,
-) -> (serde_json::Value, Vec<String>) {
-    crate::ke_routines_tests::scheduled_messages_postgres::owner_input_tests::retry_leaf(
-        handle, nonce,
-    )
-    .await
-}
-
-/// Reserves the head as `nonce` and arms it in its bootstrap window, runs `poll` there, then a
-/// modal veto ends it unsent and holds the original for its retry.
-#[cfg(unix)]
-async fn bootstrap_held_by_modal<T>(
-    handle: &ChannelMailboxHandle,
-    nonce: &str,
-    poll: impl std::future::Future<Output = T>,
-) -> T {
-    let attempt = serde_json::json!({"nonce":nonce,"provider":"claude","target":{"host":"tmux","owner":"bootstrap-pane","root":"/test","execution_nonce":"execution"},"source":{"kind":"pre_source","expected_session_id":null,"expected_transcript":null,"binding_watermark":null}});
-    let reserved = handle.v2_request(move |slot| {
-        let payload = serde_json::json!({"frame":"frame","digest":"digest","attribution":{}});
-        let attempt = serde_json::from_value(attempt).map_err(|e| e.to_string())?;
-        let payload = serde_json::from_value(payload).map_err(|e| e.to_string())?;
-        let owner = slot.as_mut().ok_or("no owner")?;
-        owner.reserve(attempt, payload).map(drop)
-    });
-    reserved.await.unwrap();
-    let (armed, in_window) = tokio::sync::oneshot::channel();
-    let (polled, release) = std::sync::mpsc::channel::<()>();
-    let owner = handle.clone();
-    let cold = tokio::spawn(async move {
-        let effect = move |_| {
-            let _ = armed.send(());
-            let _ = release.recv();
-            crate::services::claude_tui::owner_input::vetoed("Modal");
-            Ok::<(), String>(())
-        };
-        v2_cold_observed(&owner, 0, std::sync::Arc::new(|| 0), effect).await
-    });
-    if in_window.await.is_err() {
-        panic!("cold: {:?}", cold.await.unwrap().map(|r| r.0));
-    }
-    let during = poll.await;
-    polled.send(()).unwrap();
-    let (identity, outcome) = cold.await.unwrap().unwrap();
-    let proof = outcome
-        .not_sent
-        .expect("a modal veto proves nothing was sent");
-    let held = handle.v2_request(move |slot| {
-        let owner = slot.as_mut().ok_or("no owner")?;
-        let key = serde_json::from_value(identity).map_err(|e| e.to_string())?;
-        owner.hold_not_sent(&key, proof, 0)
-    });
-    held.await.unwrap();
-    during
-}
-
-/// The observer bind a routine run records, Null while none is bound.
-#[cfg(unix)]
-async fn bound(pool: &sqlx::PgPool, run_id: &str) -> Value {
-    let result: Value = sqlx::query_scalar("SELECT result_json FROM routine_runs WHERE id=$1")
-        .bind(run_id)
-        .fetch_one(pool)
-        .await
-        .unwrap();
-    result["owner_input"]["bind"].clone()
 }
 
 #[cfg(unix)]

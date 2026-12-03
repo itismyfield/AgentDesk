@@ -2,7 +2,6 @@ use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::services::discord::health::reserve_headless_agent_turn;
 use crate::services::discord::health::routine_ports::build_routine_agent_executor;
 use crate::services::routines::agent_executor::owner_hook_tests::{OWNER, ReservedStart, STARTS};
-use crate::services::routines::agent_executor::test_access;
 use crate::services::routines::agent_executor::*;
 use crate::services::routines::store::{NewRoutine, RoutineStore, RunningAgentRoutineRun};
 use chrono::{DateTime, Duration, Utc};
@@ -59,7 +58,8 @@ async fn owner() -> (
     (handle, path)
 }
 
-async fn scenario(retry: bool, fallback: bool) {
+#[tokio::test]
+async fn accepted_primary_does_not_complete_or_readmit_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let (handle, path) = owner().await;
     let db = TestPostgresDb::create().await;
@@ -87,38 +87,24 @@ async fn scenario(retry: bool, fallback: bool) {
     let claimed = store.claim_due_runs(1).await.unwrap().pop().unwrap();
     let run_id = claimed.run_id.clone();
     let executor = build_routine_agent_executor(Arc::new(pool.clone()), None, 1);
-    let mut steps = VecDeque::new();
-    if fallback {
-        steps.push_back(false);
-    }
-    steps.push_back(true);
     OWNER
         .scope(
             handle,
-            STARTS.scope(starts(steps), async {
-                if retry {
-                    store.schedule_agent_retry(&run_id, Utc::now()-Duration::seconds(1),
-                Some(json!({"status":"retry_scheduled","prompt":"work","checkpoint":{"new":true}})),
-                "previous failure",Some("primary"),"primary").await.unwrap();
-                    let result = executor.poll_agent_runs(&store, 10, false).await.unwrap();
-                    assert_eq!(result.len(), 1);
-                    assert_eq!(result[0].status, "running");
-                } else {
-                    let result = executor
-                        .start_agent_run(
-                            &store,
-                            claimed,
-                            "work".into(),
-                            None,
-                            Some(json!({"new":true})),
-                            None,
-                            None,
-                            false,
-                        )
-                        .await
-                        .unwrap();
-                    assert_eq!(result.status, "running");
-                }
+            STARTS.scope(starts([true]), async {
+                let result = executor
+                    .start_agent_run(
+                        &store,
+                        claimed,
+                        "work".into(),
+                        None,
+                        Some(json!({"new":true})),
+                        None,
+                        None,
+                        false,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(result.status, "running");
                 assert!(STARTS.with(|s| s.borrow().is_empty()));
             }),
         )
@@ -136,28 +122,8 @@ async fn scenario(retry: bool, fallback: bool) {
     assert_eq!(checkpoint, Some(json!({"old":true})));
     let snapshot: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     assert_eq!(snapshot["admission_sequence"], 1);
-    if fallback {
-        let attempts: Value = sqlx::query_scalar("SELECT attempts FROM routine_runs WHERE id=$1")
-            .bind(&run_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert!(
-            test_access::attempts_include_fallback(&attempts),
-            "owner attempts must preserve fallback metadata"
-        );
-        assert_eq!(
-            attempts.as_array().unwrap().last().unwrap()["agent_id"],
-            "fallback"
-        );
-    }
     pool.close().await;
     db.drop().await;
-}
-
-#[tokio::test]
-async fn accepted_primary_does_not_complete_or_readmit_pg() {
-    scenario(false, false).await;
 }
 
 #[path = "owner_custody_tests.rs"]

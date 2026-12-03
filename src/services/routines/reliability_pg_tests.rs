@@ -478,3 +478,6 @@ async fn a_run_whose_turn_was_submitted_never_starts_a_second_turn_pg() {
 
 #[path = "reliability_pg_tests/run_diagnostics_tests.rs"]
 mod run_diagnostics_tests;
+
+#[path = "reliability_pg_tests/migrated_due_run_tests.rs"]
+mod migrated_due_run_tests;
