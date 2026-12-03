@@ -394,7 +394,12 @@ pub mod tests {
 
         pub(crate) fn run(&self, args: &[&str]) -> String {
             let out = self.command().args(args).output().unwrap();
-            assert!(out.status.success(), "private tmux command failed");
+            assert!(
+                out.status.success(),
+                "private tmux command failed ({}), stderr: {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            );
             String::from_utf8(out.stdout).unwrap()
         }
         #[cfg(test)]
@@ -430,6 +435,29 @@ pub mod tests {
             let ended = self.command().args(["-N", "kill-server"]).status();
             assert!(ended.is_ok());
         }
+    }
+    #[test]
+    fn private_tmux_failure_reports_status_and_stderr() {
+        let server = Server::from_dir_for_test(tempfile::tempdir().unwrap());
+        server.start();
+        let args = ["-N", "private-tmux-diag-unknown-command"];
+        let expected = server.command().args(args).output().unwrap();
+        assert!(!expected.status.success());
+        let stderr = String::from_utf8_lossy(&expected.stderr);
+        assert!(!stderr.trim().is_empty());
+
+        let panic = std::panic::catch_unwind(|| server.run(&args))
+            .expect_err("an unknown tmux command must fail");
+        let message = panic
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| panic.downcast_ref::<&str>().copied())
+            .expect("tmux failure must report a panic message");
+        let status = expected.status.to_string();
+        assert!(
+            message.contains(&status) && message.contains(stderr.as_ref()),
+            "expected tmux status {status} and stderr {stderr:?} in panic message {message:?}"
+        );
     }
     #[test]
     fn empty_success_and_malformed_metadata_never_authorize_close() {

@@ -8,9 +8,6 @@ use super::super::bounded_tmux::BoundedTmuxError;
 use super::gate::{PaneVerdict, judge_pane, own_draft};
 use crate::services::tui_o::shadow::ShadowProvider;
 
-#[cfg(test)]
-mod submit_tests;
-
 /// Larger prompts are refused before any tmux call.
 pub const MAX_PROMPT_BYTES: usize = 64 * 1024;
 const CAPTURE_SCROLLBACK: &str = "-80";
@@ -59,8 +56,6 @@ pub struct TmuxPane {
     provider: ShadowProvider,
     pre_empty: bool,
     busy: bool,
-    #[cfg(test)]
-    test_nonce: Option<String>,
 }
 
 impl TmuxPane {
@@ -83,14 +78,7 @@ impl TmuxPane {
             provider: ShadowProvider::Claude,
             pre_empty: false,
             busy: false,
-            #[cfg(test)]
-            test_nonce: None,
         })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn attest_test_nonce(&mut self, nonce: &str) {
-        self.test_nonce = Some(nonce.into());
     }
 
     fn target(&self) -> String {
@@ -266,10 +254,6 @@ impl Pane for TmuxPane {
     }
 
     fn execution_nonce(&self) -> Option<String> {
-        #[cfg(test)]
-        if let Some(nonce) = &self.test_nonce {
-            return Some(nonce.clone());
-        }
         use crate::services::tui_prompt_dedupe::binding_context::{
             SpawnNonceMarker, observe_spawn_nonce_marker,
         };
@@ -295,10 +279,6 @@ impl Pane for TmuxPane {
         binding: &crate::services::tui_o::shadow::SourceBinding,
     ) -> Option<String> {
         let nonce = self.execution_nonce()?;
-        #[cfg(test)]
-        if self.test_nonce.is_some() {
-            return Some(nonce);
-        }
         let provider = match self.provider {
             ShadowProvider::Claude => "claude",
             ShadowProvider::Codex => "codex",

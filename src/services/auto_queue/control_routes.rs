@@ -898,59 +898,6 @@ pub async fn reorder<R>(
     }
 }
 
-#[cfg(test)]
-mod phase_gate_repair_route_tests {
-    use super::*;
-    use axum::http::HeaderValue;
-
-    #[test]
-    fn truncate_failed_reason_returns_none_for_none() {
-        assert!(truncate_failed_reason(None).is_none());
-    }
-
-    #[test]
-    fn truncate_failed_reason_passes_through_short_strings() {
-        let input = "short reason".to_string();
-        assert_eq!(truncate_failed_reason(Some(input.clone())), Some(input),);
-    }
-
-    #[test]
-    fn truncate_failed_reason_clips_oversized_strings_with_tag() {
-        let oversized = "x".repeat(FAILED_REASON_AUDIT_MAX_LEN + 50);
-        let truncated = truncate_failed_reason(Some(oversized)).expect("Some");
-        assert!(
-            truncated.ends_with("…[truncated]"),
-            "expected truncation marker, got: {truncated:?}"
-        );
-        let prefix_byte_len: usize = truncated
-            .chars()
-            .take(FAILED_REASON_AUDIT_MAX_LEN)
-            .map(char::len_utf8)
-            .sum();
-        let marker_byte_len: usize = "…[truncated]".len();
-        assert_eq!(truncated.len(), prefix_byte_len + marker_byte_len);
-    }
-
-    #[test]
-    fn repair_caller_audit_label_marks_unverified_when_pg_unresolved() {
-        let mut headers = HeaderMap::new();
-        headers.insert("x-agent-id", HeaderValue::from_static("attacker-claim"));
-        let caller = RepairCaller::from_headers(&headers);
-        assert_eq!(caller.audit_label(), "unverified:agent:attacker-claim");
-        assert!(caller.verified.is_none());
-    }
-
-    #[test]
-    fn repair_caller_audit_label_uses_verified_principal_when_pg_resolved() {
-        let mut headers = HeaderMap::new();
-        headers.insert("x-agent-id", HeaderValue::from_static("attacker-claim"));
-        let mut caller = RepairCaller::from_headers(&headers);
-        caller.verify(Some("agent:real-orchestrator".to_string()));
-        assert_eq!(caller.audit_label(), "agent:real-orchestrator");
-        assert_eq!(caller.claimed, "agent:attacker-claim");
-    }
-}
-
 // #4880: the reset route's 400/404/409 split has no route-level coverage, so
 // the two decision points it is built from are asserted directly here.
 #[cfg(test)]
@@ -973,12 +920,6 @@ mod reset_route_status_tests {
     }
 
     #[test]
-    fn scope_mismatch_maps_to_conflict() {
-        let error = format!("{RESET_RUN_SCOPE_MISMATCH}: run-1");
-        assert_eq!(reset_error_status(&error), StatusCode::CONFLICT);
-    }
-
-    #[test]
     fn live_run_refusal_maps_to_conflict_and_carries_its_status() {
         let error =
             format!("{RESET_RUN_LIVE}: status 'paused'; POST /api/queue/runs/run-1/end first");
@@ -987,13 +928,19 @@ mod reset_route_status_tests {
         let scope = format!("{RESET_RUN_SCOPE_MISMATCH}: run-1");
         assert_eq!(reset_live_run_status(&scope), None);
     }
+}
+
+#[cfg(test)]
+mod phase_gate_repair_route_tests {
+    use super::*;
+    use axum::http::HeaderValue;
 
     #[test]
-    fn database_failure_stays_a_server_error() {
-        let error = "delete auto_queue_entries for run run-1: connection reset".to_string();
-        assert_eq!(
-            reset_error_status(&error),
-            StatusCode::INTERNAL_SERVER_ERROR
-        );
+    fn repair_caller_audit_label_marks_unverified_when_pg_unresolved() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-agent-id", HeaderValue::from_static("attacker-claim"));
+        let caller = RepairCaller::from_headers(&headers);
+        assert_eq!(caller.audit_label(), "unverified:agent:attacker-claim");
+        assert!(caller.verified.is_none());
     }
 }

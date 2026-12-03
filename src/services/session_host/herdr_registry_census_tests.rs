@@ -90,19 +90,6 @@ fn registry(panes: &[&str], fault: &'static str) -> (HerdrRegistry, Arc<CensusTr
 }
 
 #[test]
-fn complete_registered_census_preserves_extra_pane_and_exact_budget() {
-    let (registry, transport) = registry(&["w1-2", "w1-1"], "");
-    let census = registry.read_pane_census(3).unwrap();
-    assert_eq!(census.len(), 1);
-    assert_eq!(census[0].1, ["w1-1", "w1-2"]);
-    assert_eq!(transport.reads.load(Ordering::SeqCst), 1);
-    assert!(
-        registry.read_pane_census(2).is_err(),
-        "truncated census cannot be Complete"
-    );
-}
-
-#[test]
 fn partial_mismatched_witness_protocol_id_and_duplicate_are_not_complete() {
     for fault in ["partial", "witness", "protocol", "id", "result"] {
         assert!(

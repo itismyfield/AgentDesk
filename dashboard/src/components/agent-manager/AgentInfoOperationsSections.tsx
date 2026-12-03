@@ -4,7 +4,9 @@ import type * as api from "../../api";
 import type { AgentSkill, CronJob } from "../../api/client";
 import { Badge } from "../../kit/free/badge-clean";
 import { Button } from "../../kit/free/button-clean";
-import { AgentTimeSplit, formatAgentDuration, type TimeSlice } from "../../kit/pro/agent-time-split";
+import { AgentTimeSplit, type TimeSlice } from "../../kit/pro/agent-time-split";
+import { formatDurationMs } from "../../lib/formatDuration";
+import { formatEventStatus } from "./TurnTranscriptModel";
 import { CompactBreakdown } from "../../kit/pro/compact-breakdown";
 import { LatencyRange, type LatencyPoint } from "../../kit/pro/latency-range";
 import type { AuditLogEntry } from "../../types";
@@ -51,41 +53,6 @@ function isExecutionDurationEvent(ev: api.TimelineEvent): ev is api.TimelineEven
   }
   const normalizedStatus = (ev.status ?? "").trim().toLowerCase();
   return !IDLE_QUEUE_STATUSES.has(normalizedStatus);
-}
-
-function formatTimelineDuration(ms: number, isKo: boolean): string {
-  if (!Number.isFinite(ms) || ms <= 0) return "0ms";
-  if (ms < 1_000) return `${Math.round(ms)}ms`;
-  if (!isKo) return formatAgentDuration(ms);
-  const totalSecs = Math.round(ms / 1_000);
-  if (totalSecs < 60) return `${totalSecs}초`;
-  const totalMins = Math.floor(totalSecs / 60);
-  const remSecs = totalSecs % 60;
-  if (totalMins < 60) return remSecs > 0 ? `${totalMins}분 ${remSecs}초` : `${totalMins}분`;
-  const totalHours = Math.floor(totalMins / 60);
-  const remMins = totalMins % 60;
-  if (totalHours < 24) return remMins > 0 ? `${totalHours}시간 ${remMins}분` : `${totalHours}시간`;
-  const days = Math.floor(totalHours / 24);
-  const remHours = totalHours % 24;
-  return remHours > 0 ? `${days}일 ${remHours}시간` : `${days}일`;
-}
-
-function formatTimelineEventStatus(status: string | null | undefined, tr: Translator): string {
-  const raw = (status ?? "").trim();
-  if (!raw) return "";
-  const key = raw.toLowerCase();
-  if (key === "completed" || key === "done" || key === "success") return tr("완료", raw);
-  if (key === "in_progress" || key === "running" || key === "working") return tr("진행 중", raw);
-  if (key === "disconnected" || key === "closed") return tr("연결 종료", raw);
-  if (key === "connected" || key === "active") return tr("연결됨", raw);
-  if (key === "idle") return tr("유휴", raw);
-  if (key === "backlog") return tr("백로그", raw);
-  if (key === "todo" || key === "ready") return tr("대기", raw);
-  if (key === "review") return tr("리뷰", raw);
-  if (key === "blocked") return tr("막힘", raw);
-  if (key === "failed" || key === "error") return tr("실패", raw);
-  if (key === "pending" || key === "queued" || key === "requested") return tr("대기 중", raw);
-  return raw;
 }
 
 function percentile(sortedAsc: number[], q: number): number {
@@ -349,7 +316,7 @@ export function AgentActivitySection({ tr, isKo, fold, timeline, audit, onRetryT
                     slices={timeSlices}
                     ticks={48}
                     title={splitTitle}
-                    formatDuration={(ms) => formatTimelineDuration(ms, isKo)}
+                    formatDuration={(ms) => formatDurationMs(ms, isKo)}
                     labels={{
                       title: splitTitle,
                       actionLabel: tr("열기", "Open"),
@@ -366,7 +333,7 @@ export function AgentActivitySection({ tr, isKo, fold, timeline, audit, onRetryT
                     points={latencyPoints}
                     target={TIMELINE_LATENCY_TARGET_MS}
                     title={latencyTitle}
-                    formatMs={(ms) => formatTimelineDuration(ms, isKo)}
+                    formatMs={(ms) => formatDurationMs(ms, isKo)}
                     labels={{
                       title: latencyTitle,
                       actionLabel: tr("열기", "Open"),
@@ -394,7 +361,7 @@ export function AgentActivitySection({ tr, isKo, fold, timeline, audit, onRetryT
             {timeline.map((event) => {
               const source = TIMELINE_SOURCE[event.source] ?? TIMELINE_SOURCE.kanban;
               const showDuration = isExecutionDurationEvent(event);
-              const duration = showDuration ? formatTimelineDuration(event.duration_ms, isKo) : null;
+              const duration = showDuration ? formatDurationMs(event.duration_ms, isKo) : null;
               return (
                 <li key={`${event.source}-${event.id}`} className="flex items-start gap-2 text-xs">
                   <span aria-hidden className="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full text-[10px] font-bold" style={{ background: `color-mix(in oklch, ${source.color} 18%, transparent)`, color: source.color }}>{source.letter}</span>
@@ -402,7 +369,7 @@ export function AgentActivitySection({ tr, isKo, fold, timeline, audit, onRetryT
                     <div className="text-[13px] leading-5 text-(--fg) [overflow-wrap:anywhere]">{event.title}</div>
                     <div className="flex flex-wrap gap-x-2 text-(--fg-muted)">
                       <span className="tabular-nums">{timeAgo(event.timestamp, isKo)}</span>
-                      <span>{formatTimelineEventStatus(event.status, tr)}</span>
+                      <span>{formatEventStatus(event.status, tr) ?? ""}</span>
                       {duration ? <span className="tabular-nums">{duration}</span> : null}
                       {event.detail && "issue" in event.detail ? <span>#{String(event.detail.issue)}</span> : null}
                     </div>

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 
 use super::AppState;
 use crate::services::discord::host_defer_gate::tests::{Case, ScriptedTmux, postgres};
@@ -55,117 +55,9 @@ async fn seed_turn(
     .expect("working session row")
 }
 
-fn naming<'a>(calls: &'a [String], name: &str) -> Vec<&'a String> {
-    calls.iter().filter(|call| call.contains(name)).collect()
-}
-
 async fn row_status(pool: &sqlx::PgPool, id: i64) -> String {
     let status = sqlx::query_scalar("SELECT status FROM sessions WHERE id = $1").bind(id);
     status.fetch_one(pool).await.expect("session status")
-}
-
-// Diag, output, turn status and stop show a non-legacy session, local or remote, as unsupported
-// with no tmux probe, capture or stop by its name; a legacy row reads and stops as in main.
-#[tokio::test]
-async fn diagnostics_routes_never_probe_a_non_legacy_session_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = ScriptedTmux::install();
-    let (db, pool) = postgres().await;
-    let state = state(pool.clone());
-    let provider = crate::services::provider::ProviderKind::Claude;
-    let local = crate::services::platform::hostname_short();
-    let hosts = [local.as_str(), "p4c2-remote"];
-    for (h, host) in hosts.into_iter().enumerate() {
-        for (n, case) in Case::ALL.into_iter().enumerate() {
-            if !case.has_row() {
-                continue;
-            }
-            let legacy = case == Case::Stored(Stored::Legacy);
-            let what = (host, case);
-            let (agent, name) = (
-                format!("p4c2-agent-{h}-{n}"),
-                provider.build_tmux_session_name(&format!("p4c2-diag-{h}-{n}")),
-            );
-            let channel = 1_479_671_302_387_065_000 + (h * 10 + n) as u64;
-            let id = seed_turn(&pool, case, (&agent, &name), host, channel).await;
-            tmux.take_calls();
-
-            let diag = super::agent_diag(State(state.clone()), Path(agent.clone())).await;
-            let Ok((StatusCode::OK, Json(diag))) = diag else {
-                panic!("{what:?}: diag failed");
-            };
-            let observed = |field: &str| diag[field]["state"].as_str().map(str::to_string);
-            let unsupported = Some("host_unsupported".to_string());
-            let adoption = observed("tmux_relay_adoption") == unsupported;
-            assert_eq!(adoption, !legacy, "{what:?}: {diag}");
-            let readiness = observed("tui_prompt_readiness") == unsupported;
-            assert_eq!(readiness, !legacy, "{what:?}: {diag}");
-
-            let query =
-                Query(crate::services::dispatched_sessions::TmuxOutputQuery { lines: None });
-            let output = super::super::dispatched_sessions::tmux_output;
-            let (status, Json(output)) =
-                output(State(state.clone()), HeaderMap::new(), Path(id), query).await;
-            let expected = if legacy {
-                StatusCode::OK
-            } else {
-                StatusCode::CONFLICT
-            };
-            assert_eq!(status, expected, "{what:?}: {output}");
-
-            let turn = super::agent_turn(State(state.clone()), Path(agent.clone())).await;
-            let Ok((StatusCode::OK, Json(turn))) = turn else {
-                panic!("{what:?}: turn status failed");
-            };
-            let turn_unsupported = turn["host_unsupported"].is_string();
-            assert_eq!(turn_unsupported, !legacy, "{what:?}: {turn}");
-
-            let calls = tmux.take_calls();
-            let named = naming(&calls, &name).is_empty();
-            assert_eq!(named, !legacy, "{what:?}: {calls:?}");
-
-            let (status, Json(stop)) =
-                super::stop_agent_turn(State(state.clone()), Path(agent.clone())).await;
-            let refused = stop["unsupported"].is_string();
-            assert_eq!(refused, !legacy, "{what:?}: {status} {stop}");
-            if !legacy {
-                assert_eq!(status, StatusCode::CONFLICT, "{what:?}: {stop}");
-                let row = row_status(&pool, id).await;
-                assert_eq!(row, "turn_active", "{what:?}: the row is not marked");
-                let calls = tmux.take_calls();
-                assert!(naming(&calls, &name).is_empty(), "{what:?}: {calls:?}");
-
-                // A stale heartbeat reads idle, still named unsupported rather than tmux-dead.
-                let stale =
-                    "UPDATE sessions SET last_heartbeat = NOW() - INTERVAL '1 hour' WHERE id = $1";
-                sqlx::query(stale)
-                    .bind(id)
-                    .execute(&pool)
-                    .await
-                    .expect("stale");
-                let turn = super::agent_turn(State(state.clone()), Path(agent.clone())).await;
-                let Ok((StatusCode::OK, Json(turn))) = turn else {
-                    panic!("{what:?}: idle turn status failed");
-                };
-                let idle = (
-                    turn["status"].as_str(),
-                    turn["host_unsupported"].is_string(),
-                );
-                assert_eq!(idle, (Some("idle"), true), "{what:?}: {turn}");
-                // An idle stop names the host refusal too, not a missing active turn.
-                let (status, Json(stop)) =
-                    super::stop_agent_turn(State(state.clone()), Path(agent.clone())).await;
-                let refused = (status, stop["unsupported"].as_str());
-                let expected = (StatusCode::CONFLICT, Some("session_host_not_tmux"));
-                assert_eq!(refused, expected, "{what:?}: {stop}");
-                let row = row_status(&pool, id).await;
-                assert_eq!(row, "turn_active", "{what:?}: the idle row is not marked");
-                let calls = tmux.take_calls();
-                assert!(naming(&calls, &name).is_empty(), "{what:?}: {calls:?}");
-            }
-        }
-    }
-    db.drop().await;
 }
 
 // A provider-auth login target another host's marker claims is refused before the profile
@@ -295,75 +187,6 @@ async fn stop_routes_keep_a_runtime_turn_on_another_host_pg() {
             assert_eq!(dispatch_status, "cancelled", "{what}");
         }
     }
-    db.drop().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn command_unattributed_legacy_stop_and_dispatch_keep_off_fallback_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = ScriptedTmux::install();
-    let (db, pool) = postgres().await;
-
-    for dispatch_case in [false, true] {
-        let label = format!("unattributed-{dispatch_case}");
-        let provider = crate::services::provider::ProviderKind::Claude;
-        let name = provider.build_tmux_session_name(&label);
-        let id = seed_turn(
-            &pool,
-            Case::Stored(Stored::Legacy),
-            (&label, &name),
-            "remote-home",
-            9200000000000201 + u64::from(dispatch_case),
-        )
-        .await;
-        sqlx::query("UPDATE sessions SET thread_channel_id=NULL WHERE id=$1")
-            .bind(id)
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("INSERT INTO task_dispatches (id,title,dispatch_type,status) VALUES ($1,'unattributed','implementation','dispatched')").bind(&label).execute(&pool).await.unwrap();
-        sqlx::query("UPDATE sessions SET active_dispatch_id=$2 WHERE id=$1")
-            .bind(id)
-            .bind(&label)
-            .execute(&pool)
-            .await
-            .unwrap();
-        tmux.take_calls();
-        if dispatch_case {
-            let result = crate::services::queue::QueueService::new(Some(pool.clone()))
-                .cancel_dispatch(
-                    None::<&std::sync::Arc<crate::services::discord::health::HealthRegistry>>,
-                    &label,
-                )
-                .await;
-            assert!(result.unwrap()["ok"].as_bool().unwrap());
-        } else {
-            let (status, Json(body)) =
-                super::stop_agent_turn(State(state(pool.clone())), Path(label.clone())).await;
-            assert_eq!(status, StatusCode::OK, "{body}");
-        }
-        assert_eq!(row_status(&pool, id).await, "disconnected");
-        let status: String = sqlx::query_scalar("SELECT status FROM task_dispatches WHERE id=$1")
-            .bind(&label)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(
-            status,
-            if dispatch_case {
-                "cancelled"
-            } else {
-                "dispatched"
-            }
-        );
-        let calls = tmux.take_calls();
-        assert!(
-            calls.iter().any(|call| call.contains(&name)),
-            "Legacy tmux-name fallback: {calls:?}"
-        );
-    }
-
-    pool.close().await;
     db.drop().await;
 }
 

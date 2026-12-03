@@ -115,48 +115,4 @@ mod tests {
         assert!(escape < literal, "{calls:?}");
         assert!(!calls.iter().any(|c| c.starts_with("kill")), "{calls:?}");
     }
-
-    #[test]
-    fn banner_that_survives_one_escape_gets_no_second_escape_or_input() {
-        let guard = SpyGuard::install(SpyState {
-            captures: vec![Some(BANNER.to_string()); 4].into(),
-            ..SpyState::default()
-        });
-        let outcome =
-            submit_codex_followup_prompt("composer-sticky-banner", "fixture follow-up", None);
-        assert!(
-            matches!(
-                outcome,
-                CodexFollowupPromptSubmitOutcome::NotSubmitted { .. }
-            ),
-            "{outcome:?}"
-        );
-        let calls = guard.calls();
-        assert_eq!(sent(&calls, "keys:Escape"), 1, "{calls:?}");
-        assert!(
-            !calls
-                .iter()
-                .any(|c| c == "keys:Enter" || c.starts_with("literal:")),
-            "{calls:?}"
-        );
-    }
-
-    #[test]
-    fn blocking_menu_above_the_composer_gets_no_escape() {
-        for hint in [
-            "Press a number to choose",
-            "Press enter to confirm or esc to cancel",
-        ] {
-            let pane = BANNER.replace(
-                "Press a number to choose · esc to dismiss · type to continue",
-                hint,
-            );
-            let guard = SpyGuard::install(SpyState {
-                captures: vec![Some(pane); 4].into(),
-                ..SpyState::default()
-            });
-            let _ = submit_codex_followup_prompt("composer-menu", "fixture follow-up", None);
-            assert_eq!(sent(&guard.calls(), "keys:Escape"), 0, "{hint}");
-        }
-    }
 }

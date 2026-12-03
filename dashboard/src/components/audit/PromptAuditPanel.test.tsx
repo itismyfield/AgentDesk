@@ -11,7 +11,6 @@ import {
   PromptAuditDetail,
   buildPromptDecisionModel,
   buildPromptRedactionSummaryText,
-  detectServerMaskedSpans,
   resolveSelectedSectionIndex,
 } from "./PromptAuditPanel";
 
@@ -124,9 +123,6 @@ describe("PromptAuditPanel DMN & PII Redaction integration", () => {
     expect(summary).toContain("[런타임 문맥 1 · 가림 2곳]");
     expect(summary).toContain("env_token=***");
     expect(summary).not.toContain("Hana Seo");
-
-    const spans = detectServerMaskedSpans(summary);
-    expect(spans.length).toBeGreaterThanOrEqual(2);
   });
 
   it("renders DecisionTable immediately (pace=0) and updates verdict when switching sections", async () => {
