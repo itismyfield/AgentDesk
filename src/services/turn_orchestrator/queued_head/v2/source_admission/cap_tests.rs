@@ -163,13 +163,15 @@ async fn a_withdrawn_routine_counts_inside_the_receipt_cap_and_stays_sealed() {
     );
 }
 
-/// #8519 regression: when every older receipt is protected, an A+B admission that queues only B
-/// keeps its own fresh receipt, so a retry after an uncertain publish is acknowledged instead of
-/// refused as already known.
+/// #8519 regression: when every receipt is protected, an A+B admission that would queue only B
+/// is refused as full before any write, so the queue never holds 257 receipts and an uncertain
+/// publish cannot strand a dropped receipt; once the protecting binds expire the same ticket admits
+/// and the oldest receipt makes room.
 #[tokio::test]
-async fn a_pending_partitioned_admission_keeps_its_fresh_receipt_on_retry() {
+async fn a_saturated_queue_refuses_admission_before_writing_and_admits_once_binds_expire() {
     let _root = TestRuntimeRootGuard::new();
     let channel = 727_383;
+    let path = fixture_path(channel);
     let (_registry, handle) = ticket_owner(channel, NAMESPACE).await;
     admit_and_deliver(&handle, RECEIPT_CAP as u64, routine).await;
     let mut whole = original(A, "known A\nfresh B");
@@ -177,8 +179,10 @@ async fn a_pending_partitioned_admission_keeps_its_fresh_receipt_on_retry() {
     whole.source_text_segments = serde_json::from_value(json!([
         {"message_id":A,"text":"known A"},{"message_id":B,"text":"fresh B"}]))
     .unwrap();
+    let before = std::fs::read(&path).unwrap();
+    // A refused sync would turn any write into Pending; Full proves nothing was written.
     let watch = Watch::new(
-        &fixture_path(channel),
+        &path,
         Plan {
             fail: vec![Step::ParentSync],
             ..Default::default()
@@ -186,15 +190,29 @@ async fn a_pending_partitioned_admission_keeps_its_fresh_receipt_on_retry() {
     );
     assert_eq!(
         handle.v2_admit_ticket(whole.clone(), "run-ab".into()).await,
-        Err(AdmitError::Pending)
+        Err(AdmitError::Full)
     );
     drop(watch);
     assert_eq!(
+        handle.v2_admit_ticket(whole.clone(), "run-ab".into()).await,
+        Err(AdmitError::Full),
+        "the refusal holds while every receipt is protected"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(receipts(&handle).await.len(), RECEIPT_CAP);
+    handle
+        .v2_request(|slot| slot.as_mut().ok_or("no owner")?.tick(86_400_002))
+        .await
+        .unwrap();
+    assert_eq!(
         handle.v2_admit_ticket(whole, "run-ab".into()).await,
-        Ok(Admitted::Queued),
-        "the retry resolves the same receipt"
+        Ok(Admitted::Queued)
     );
     let (texts, held) = held(&handle).await;
-    assert_eq!(texts, ["fresh B"]);
+    assert_eq!(texts.len(), 1);
+    assert_eq!(held.len(), RECEIPT_CAP);
+    assert!(held[0].starts_with("tk:run-1:"), "{:?}", &held[..2]);
     assert!(held.last().unwrap().starts_with("tk:run-ab:"), "{held:?}");
+    let restored = Owner::adopt(path, NAMESPACE.into()).unwrap();
+    assert_eq!(restored.snapshot.admission_receipts, held);
 }
