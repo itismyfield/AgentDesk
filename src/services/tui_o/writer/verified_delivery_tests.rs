@@ -548,3 +548,50 @@ async fn a_verified_channel_never_runs_the_permitless_repost_turn() {
         assert_eq!(ran == 0, ready, "ready {ready}: {ran} re-post turns");
     }
 }
+
+#[tokio::test]
+async fn tool_image_post_open_image_does_not_defer_posted_body_replay() {
+    let mut verified = Verified::new(584_627, true);
+    verified.turn(1, &["already posted"], false);
+    verified.read();
+    let Derived::Piece(body) = &verified.collector.log.work[0].derived else {
+        panic!("expected a body piece");
+    };
+    let mut store = opened(&verified.store);
+    let image_key = crate::services::tui_o::shadow::UnitKey {
+        kind: crate::services::tui_o::shadow::UnitKind::ToolImage,
+        native_key: "image:open".into(),
+        ..body.unit_key.clone()
+    };
+    for (serial, unit_key, anchor_id) in [(0, body.unit_key.clone(), 100), (1, image_key, 1000)] {
+        store
+            .append_ledger(LedgerEntry::Prepared {
+                serial,
+                unit_key,
+                piece_index: 0,
+                reply_to: Some(None),
+                local_retry: None,
+                notice_origin: None,
+                anchor_id,
+                epoch: 1,
+                payload: "posted".into(),
+            })
+            .unwrap();
+        if serial == 0 {
+            store
+                .append_ledger(LedgerEntry::Posted {
+                    serial,
+                    msg_id: 1000,
+                    confirmation: None,
+                })
+                .unwrap();
+        }
+    }
+    let summary = verified.collector.log.finish_replay(store.ledger());
+    assert!(!summary.deferred);
+    assert_eq!(summary.posted, 1);
+    assert!(
+        verified.collector.log.work.is_empty(),
+        "there is no permit for the body on restart"
+    );
+}
