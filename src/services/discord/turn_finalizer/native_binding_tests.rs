@@ -1,6 +1,7 @@
 use super::*;
 use crate::services::tui_input::human_frame::history::v2::native::{Disposition, Episode, Intent};
 use crate::services::tui_o::writer::binding::BindingEvents;
+use crate::services::tui_o::writer::binding::ChannelBindingLog;
 use crate::services::turn_orchestrator::BindingIntent;
 use serde_json::json;
 
