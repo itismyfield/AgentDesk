@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fmt::Display};
+use std::collections::BTreeMap;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -8,7 +8,6 @@ use crate::db::auto_queue::{
     phase_gate_verdict::{expected_pass_verdict, resolve_verdict, verdict_matches},
     phase_gates::authoritative_phase_gate_context_on_pg_tx,
 };
-use crate::error::{AppError, AppResult, ErrorCode};
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct PhaseGateView {
@@ -44,12 +43,12 @@ struct PhaseInputs {
 pub(super) async fn query_phase_gates_pg(
     pool: &PgPool,
     run_id: &str,
-) -> AppResult<Vec<PhaseGateView>> {
+) -> Result<Vec<PhaseGateView>, String> {
     // Keep the dispatch evidence and persisted legacy context provenance with the gate rows.
     let mut tx = pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .await
-        .map_err(|error| load_error(run_id, error))?;
+        .map_err(|error| error.to_string())?;
     let rows = sqlx::query_as::<_, GateRow>(
         "SELECT pg.id::BIGINT AS id, pg.phase::BIGINT AS phase,
                 pg.status, pg.dispatch_id, pg.failure_reason,
@@ -64,7 +63,7 @@ pub(super) async fn query_phase_gates_pg(
     .bind(run_id)
     .fetch_all(&mut *tx)
     .await
-    .map_err(|error| load_error(run_id, error))?;
+    .map_err(|error| error.to_string())?;
 
     let mut inputs_by_phase = BTreeMap::<i64, PhaseInputs>::new();
     let mut gates = Vec::with_capacity(rows.len());
@@ -78,9 +77,7 @@ pub(super) async fn query_phase_gates_pg(
         }
         gates.push(row.gate);
     }
-    tx.commit()
-        .await
-        .map_err(|error| load_error(run_id, error))?;
+    tx.commit().await.map_err(|error| error.to_string())?;
 
     for gate in &mut gates {
         if let Some(inputs) = inputs_by_phase.get(&gate.phase) {
@@ -95,7 +92,7 @@ async fn dispatch_passed(
     tx: &mut Transaction<'_, Postgres>,
     run_id: &str,
     row: &GateRow,
-) -> AppResult<bool> {
+) -> Result<bool, String> {
     if row.dispatch_status.as_deref() != Some("completed") {
         return Ok(false);
     }
@@ -105,8 +102,7 @@ async fn dispatch_passed(
     let context = row.dispatch_context.as_deref().and_then(parse_json);
     let context =
         authoritative_phase_gate_context_on_pg_tx(tx, run_id, row.gate.phase, context.as_ref())
-            .await
-            .map_err(|error| load_error(run_id, error))?;
+            .await?;
     let verdict = resolve_verdict(context.as_ref(), &result);
     Ok(verdict_matches(
         verdict.verdict(),
@@ -118,11 +114,4 @@ async fn dispatch_passed(
 
 fn parse_json(text: &str) -> Option<Value> {
     serde_json::from_str(text).ok()
-}
-
-fn load_error(run_id: &str, error: impl Display) -> AppError {
-    AppError::internal(format!("load phase gates: {error}"))
-        .with_code(ErrorCode::Database)
-        .with_operation("query_phase_gates_pg")
-        .with_context("run_id", run_id)
 }

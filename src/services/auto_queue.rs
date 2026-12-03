@@ -655,7 +655,14 @@ async fn build_status_response_pg(
         entries.push(build_entry_view_pg(pool, record, guild_id, &mut agent_bindings_cache).await?);
     }
 
-    let phase_gates = phase_gate_status::query_phase_gates_pg(pool, &run.id).await?;
+    let phase_gates = phase_gate_status::query_phase_gates_pg(pool, &run.id)
+        .await
+        .map_err(|error| {
+            ServiceError::internal(format!("load phase gates: {error}"))
+                .with_code(ErrorCode::Database)
+                .with_operation("query_phase_gates_pg")
+                .with_context("run_id", &run.id)
+        })?;
     // #2034: count active turns across impl + review + review-decision + rework
     // + create-pr (excluding phase-gate sidecar dispatches) for this run's
     // agent(s) so dashboards can show "active / max_concurrent_threads".
