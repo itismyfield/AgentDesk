@@ -116,6 +116,7 @@ pub async fn sweep(
     };
     // Lock one source across each bounded Discord request. A lost response can be retried:
     // Discord stores a single reaction per bot, emoji and source, even across gateway handback.
+    // The home may have committed the turn before this gateway discovered the hold.
     for _ in 0..32 {
         let mut tx = pool.begin().await?;
         let row = sqlx::query_as::<_, (String, String, bool)>(
@@ -125,6 +126,14 @@ pub async fn sweep(
                  SELECT 1 FROM intake_outbox r WHERE r.provider = h.provider
                    AND r.channel_id = h.channel_id AND r.replay_disposition = 'classified_normal'
                    AND r.replay_source_message_ids @> ARRAY[h.source_id]
+             ) OR EXISTS (
+                 SELECT 1 FROM turns t
+                 WHERE t.turn_id = 'discord:' || h.channel_id || ':' || h.source_id
+                   AND t.terminal_outcome = 'completed'
+                 UNION ALL
+                 SELECT 1 FROM turns_archive t
+                 WHERE t.turn_id = 'discord:' || h.channel_id || ':' || h.source_id
+                   AND t.terminal_outcome = 'completed'
              ) AS settled) evidence
              WHERE h.provider = $1 AND h.token_hash = $2
                AND NOT h.closed
@@ -155,6 +164,12 @@ pub async fn sweep(
                 Ok(Ok(())) if settled => Close,
                 Ok(Ok(())) => Warned,
                 Ok(Err(error)) if matches!(error.discord_code(), Some(10003 | 10008)) => Close,
+                Ok(Err(error))
+                    if !settled && matches!(error.discord_code(), Some(50001 | 50013 | 30010)) =>
+                {
+                    tracing::warn!(%channel, %source, %error, "remote O hold warning rejected");
+                    Close
+                }
                 Ok(Err(error)) => {
                     tracing::warn!(%channel, %source, %error, "remote O hold reaction deferred");
                     Retry

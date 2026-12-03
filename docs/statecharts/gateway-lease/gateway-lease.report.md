@@ -84,11 +84,12 @@ home.
 | `Deliver` | `src/services/discord/catch_up.rs:552` runs both phases. The enqueue paths at `src/services/discord/catch_up/phase1_sweep.rs:737` and `src/services/discord/catch_up/phase2_sweep.rs:470` recheck ownership through `o_threads::enqueue`. |
 | `RemoteArrive` | `src/services/tui_o/ownership/execution.rs:137` reads the active execution owner. `src/services/tui_o/cutover/intake_route.rs:44` uses it for routing. `src/services/discord/router/intake_dispatch/writer_hold.rs:103` records the live original in PG before returning the hold. |
 | `RemoteHistoryArrive` | Discord stores the message after gateway shutdown (`src/services/discord/runtime_bootstrap/shutdown.rs:21`). The first application read is the history fetch in `src/services/discord/catch_up/phase1_sweep.rs:319`. |
+| `RemoteHomeArrive` | With the lease acquired through `src/services/discord/runtime_bootstrap/gateway_lease_recovery.rs:634`, the execution owner admits original Discord inputs through `src/services/discord/router/intake_gate.rs:1389`. |
 | `RemoteDiscover` | The restored gateway installs the PG observation in `src/services/discord/runtime_bootstrap.rs:274`. `src/services/discord/catch_up/o_threads.rs:99` retains PG-remote candidates. `src/services/discord/catch_up/phase1_sweep.rs:58` scans from the checkpoint and `src/services/discord/catch_up/o_threads.rs:142` registers eligible original IDs. |
 | `RemoteExpire` | `src/services/discord/remote_o_hold.rs:17` inserts a 120-second PG deadline. The query at `:121` selects expired, unwarned rows. |
-| `RemoteWarn` | `src/services/discord/runtime_bootstrap/framework_setup.rs:122` starts the 15-second sweep on the gateway. `src/services/discord/remote_o_hold.rs:121` locks each due source and `:151` applies the existing reaction lifecycle to the original message. |
-| `RemoteDeliver` | `src/services/discord/runtime_bootstrap.rs:452` starts a standby. When the execution owner gains the gateway, catch-up runs both recovery phases from `src/services/discord/catch_up.rs:552` with source-identity deduplication. |
-| `RemoteClear` | `src/services/discord/turn_view_reconciler/api.rs:367` records completion. `src/services/discord/outbound/completed_turn_ledger/o_pending.rs:121` passes merged sources. `src/services/discord/remote_o_hold.rs:121` also reads normal PG replay receipts and `:151` removes a warning that was sent or may have been sent. |
+| `RemoteWarn` | `src/services/discord/runtime_bootstrap/framework_setup.rs:122` starts the sweep. `src/services/discord/remote_o_hold.rs:122` locks each due source and `:155` chooses the reaction from the completion evidence. |
+| `RemoteDeliver` | The owner handles live intake or recovers history from `src/services/discord/catch_up.rs:552`. Native terminal settlement at `src/services/discord/turn_finalizer/terminal_handler.rs:565` records the original under the key in `src/services/discord/receipt_settle.rs:91`. Completion of a known hold is also recorded at `src/services/discord/remote_o_hold.rs:72`. |
+| `RemoteClear` | `src/services/discord/remote_o_hold.rs:125` checks completed holds, replay receipts, and the original's shared terminal receipt. The reaction lifecycle at `:160` removes a warning that may have been sent. |
 
 | Discord entry | Remote hold and custody | Original source recovery |
 |---|---|---|
@@ -130,8 +131,14 @@ has no durable hold and stays at zero deliveries and zero warnings.
 
 `GatewayLeaseRemoteFixed.cfg` checks both source resolution properties,
 `RemoteNoticeClears`, `LeaseMatchesRuntime`, `RemoteAtMostOnce`,
-`RemoteNoticeAfterDeadline` and `LeaseReturnsToPreferred`. TLC checked 7,261
-distinct states (27,802 generated) without error.
+`RemoteNoticeAfterDeadline`, `RemoteWarningRequiresUnread` and
+`LeaseReturnsToPreferred`. TLC matched all eight GatewayLease configurations.
+
+`GatewayLeaseRemoteHandbackBefore.cfg` violates `RemoteWarningRequiresUnread`.
+N takes the gateway and answers a source before any hold exists. P reacquires
+the gateway, discovers the original in history, and adds a warning at expiry.
+The fixed sweep checks `turns` and `turns_archive` for a completed terminal
+with the original Discord channel and message key before choosing the reaction.
 
 The deadline chooses the user notification allowed by condition ③. Changing
 the active PG owner could revoke an existing execution permit and would require
@@ -150,6 +157,9 @@ live intake, deadline sweep, repeated owner catch-up, and completion recording.
 (regression) and ② (delivery invariant). It exercises boot and periodic
 catch-up with history-only sources on two pages and checks that each original
 gets one warning after the deadline while the recovery checkpoint stays put.
+An original answered during takeover has a completed receipt before the
+preferred gateway scans the history. The case failed on the unexpected warning
+at `09f2c09c05`.
 
 ## Boot gate and SIGTERM (#8351 rounds 3-4)
 
