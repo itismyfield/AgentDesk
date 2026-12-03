@@ -1,5 +1,6 @@
 use super::super::super::super::contract::{ServerHello, ServerWitness};
 use super::super::super::super::provenance::{self, PeerToken, ProcessStart, StartIdentity};
+use super::super::super::PeerSource;
 use super::super::SocketPeerSource;
 use super::*;
 use std::io::{BufRead, BufReader, Read, Write};

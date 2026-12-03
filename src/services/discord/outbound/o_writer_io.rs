@@ -266,21 +266,20 @@ impl DiscordPort for GatewayPort {
         filename: String,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
         use super::notification_policy as policy;
-        // Antigravity receipts are matched on correlated text posts only.
-        let upload = self.agy_correlation.is_none().then(|| {
-            attachment::post(
-                Arc::clone(&self.http),
-                channel,
-                caption.clone(),
-                bytes,
-                filename,
-            )
-        });
+        let port = self.clone();
+        let payload = caption.clone();
         let request = async move {
-            match upload {
-                Some(upload) => upload.await,
-                None => PostOutcome::Withheld("agy output has no attachment receipt".into()),
+            // Antigravity receipts are matched on correlated text posts only.
+            if port.agy_correlation.is_some() {
+                return PostOutcome::Withheld("agy output has no attachment receipt".into());
             }
+            let transport = match port.repost_http() {
+                Ok(transport) => transport,
+                Err(reason) => {
+                    return PostOutcome::Withheld(format!("attachment transport: {reason:?}"));
+                }
+            };
+            attachment::post(&transport, channel, payload, bytes, filename).await
         };
         policy::scoped(
             policy::unit_class(kind),
@@ -382,6 +381,59 @@ impl DeliveryLease for ChannelLeases {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn tool_image_post_attachment_429_sends_one_request() {
+        use crate::services::discord::krx_tui_o_test_host::repost_io::{
+            CHANNEL, Mock, reply, route_429,
+        };
+        use crate::services::tui_o::shadow::UnitKind;
+        use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+
+        let mock = Mock::start(vec![route_429("0.01"), reply("200 OK", &[], "{}")]).await;
+        // Keep the Serenity client offline if this code ever bypasses the loopback transport.
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .resolve("discord.com", "127.0.0.1:1".parse().unwrap())
+            .connect_timeout(std::time::Duration::from_secs(1))
+            .build()
+            .unwrap();
+        let http = serenity::HttpBuilder::new("fixture-token")
+            .client(client)
+            .build();
+        let port = GatewayPort::new(Arc::new(http), 42).with_repost_base(mock.base.clone());
+        let image = b"\x89PNG\r\n\x1a\n";
+        let outcome = await_within(
+            port.post_unit_attachment(
+                CHANNEL,
+                "caption".into(),
+                None,
+                UnitKind::ToolImage,
+                image.to_vec(),
+                "sample.png".into(),
+            ),
+            WAIT_CAP,
+        )
+        .await;
+        let requests = mock.requests();
+        let [(path, body)] = requests.as_slice() else {
+            panic!("expected one HTTP request, got {}", requests.len());
+        };
+        assert_eq!(path, &format!("/api/v10/channels/{CHANNEL}/messages"));
+        for expected in [
+            b"payload_json".as_slice(),
+            b"caption",
+            b"files[0]",
+            b"sample.png",
+            image,
+        ] {
+            assert!(
+                body.windows(expected.len())
+                    .any(|window| window == expected)
+            );
+        }
+        assert!(matches!(outcome, PostOutcome::Uncertain(reason) if reason.contains("429")));
+    }
 
     #[test]
     fn o_holds_the_same_cell_legacy_contends_on_and_releases_it_after_each_piece() {
