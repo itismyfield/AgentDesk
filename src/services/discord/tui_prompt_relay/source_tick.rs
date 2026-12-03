@@ -112,6 +112,11 @@ pub(super) async fn claude_source_phase(
     candidates
 }
 
+pub(super) fn rehydrate_codex_source_bindings(shared: &Arc<SharedData>) {
+    crate::services::tui_prompt_dedupe::resolve_codex_claims();
+    rehydrate_existing_codex_tui_bindings(shared);
+}
+
 pub(super) async fn codex_source_phase(
     shared: &Arc<SharedData>,
     next_rehydrate: &mut tokio::time::Instant,
@@ -128,8 +133,7 @@ pub(super) async fn codex_source_phase(
                 super::codex_idle_rollout::RelayUse::Discovery,
                 &shared_for_rehydrate,
             );
-            crate::services::tui_prompt_dedupe::resolve_codex_claims();
-            rehydrate_existing_codex_tui_bindings(&shared_for_rehydrate);
+            rehydrate_codex_source_bindings(&shared_for_rehydrate);
             completed_for_task.store(true, Ordering::Release);
         })
         .await;
