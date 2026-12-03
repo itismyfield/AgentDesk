@@ -255,10 +255,8 @@ async fn advance(by: Duration) {
     tokio::time::resume();
 }
 
-/// #8468 RED→GREEN: a channel with nothing to re-post borrowed PostgreSQL on every 1 s poll
-/// (`tui_o.repost` 81.7/s). A quiet turn now borrows nothing until new output, a wake (clear,
-/// cancel, rescope), a new runner (restart) or the refresh; an open slot behind a receipt keeps
-/// every turn reading so its expiry is still settled.
+/// A quiet turn borrows no PostgreSQL until new output, a wake, a new runner or the refresh;
+/// an open slot behind a receipt keeps every turn reading so its expiry is still settled.
 #[tokio::test]
 async fn i8468_quiet_repost_turn_borrows_no_pg_until_work_or_wake_pg() {
     let db = TestPostgresDb::create().await;

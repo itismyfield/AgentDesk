@@ -32,7 +32,7 @@ use crate::services::tui_o::store::ledger::{LedgerState, PieceOutcome, PieceReco
 pub(crate) const GRANT_TTL: Duration = Duration::from_secs(180);
 
 /// How long a turn that found nothing to do keeps later turns off PostgreSQL. Only another
-/// writer's admission can change the channel's rows behind this turn's own inputs (#8468).
+/// writer's admission can change the channel's rows behind this turn's own inputs.
 pub(crate) const QUIET_REFRESH: Duration = Duration::from_secs(30);
 
 /// The O side's proof that an approval is current: the key's latest disposition is this
