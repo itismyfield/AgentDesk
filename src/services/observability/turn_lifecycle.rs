@@ -393,6 +393,21 @@ pub async fn emit_turn_lifecycle(
     let details_text = serde_json::to_string(&details_json)
         .map_err(|error| anyhow!("serialize turn lifecycle details: {error}"))?;
 
+    // A process resume is keyed by its execution: the check and the insert are one statement
+    // under the nonce's lock, so no failed or concurrent read can add a second row.
+    let once = match &event.event {
+        TurnEvent::SessionResumed(details) => details.execution_nonce.clone(),
+        _ => None,
+    };
+    let insert_error = |error: sqlx::Error| anyhow!("insert turn_lifecycle_events: {error}");
+    let mut tx = pool.begin().await.map_err(insert_error)?;
+    if let Some(nonce) = &once {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+            .bind(format!("turn_lifecycle:session_resumed:{nonce}"))
+            .execute(&mut *tx)
+            .await
+            .map_err(insert_error)?;
+    }
     let row = sqlx::query(
         "INSERT INTO turn_lifecycle_events (
             turn_id,
@@ -403,7 +418,10 @@ pub async fn emit_turn_lifecycle(
             severity,
             summary,
             details_json
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, CAST($8 AS jsonb))
+         ) SELECT $1, $2, $3, $4, $5, $6, $7, CAST($8 AS jsonb)
+         WHERE $9::text IS NULL OR NOT EXISTS (
+             SELECT 1 FROM turn_lifecycle_events
+             WHERE channel_id = $2 AND kind = $5 AND details_json->>'executionNonce' = $9)
          RETURNING id, kind, severity",
     )
     .bind(&event.turn_id)
@@ -414,9 +432,14 @@ pub async fn emit_turn_lifecycle(
     .bind(meta.severity.as_str())
     .bind(&event.summary)
     .bind(&details_text)
-    .fetch_one(pool)
+    .bind(&once)
+    .fetch_optional(&mut *tx)
     .await
-    .map_err(|error| anyhow!("insert turn_lifecycle_events: {error}"))?;
+    .map_err(insert_error)?;
+    tx.commit().await.map_err(insert_error)?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
 
     let notification_enqueued = if meta.notify_user {
         let reason_code = event.event.notification_reason_code().ok_or_else(|| {

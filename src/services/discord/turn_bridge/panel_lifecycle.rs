@@ -15,6 +15,7 @@ pub fn process_resumed_event(session_id: &str, nonce: &str) -> TurnEvent {
 
 /// Records execution `nonce`'s process resume once. A Pending re-entry, or a turn after one whose
 /// row stayed Pending, finds that row and records nothing again; a lost first record is written.
+/// The check is part of the insert, so a failed write records nothing and a later delivery retries.
 pub async fn record_process_resume_once(
     pool: Option<&sqlx::PgPool>,
     channel_id: ChannelId,
@@ -25,32 +26,22 @@ pub async fn record_process_resume_once(
     let Some(pool) = pool else {
         return false;
     };
-    let recorded: Result<bool, _> = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM turn_lifecycle_events
-         WHERE channel_id = $1 AND kind = 'session_resumed'
-           AND details_json->>'executionNonce' = $2)",
-    )
-    .bind(channel_id.get().to_string())
-    .bind(nonce)
-    .fetch_one(pool)
-    .await;
-    match recorded {
-        Ok(true) => return false,
-        Ok(false) => {}
-        // Unknown is recorded: a second row is visible, a lost restore is not.
-        Err(error) => tracing::warn!(nonce, %error, "process resume record unreadable"),
-    }
     let event = process_resumed_event(session_id, nonce);
-    emit_session_strategy_lifecycle(
-        Some(pool),
-        channel_id,
-        turn_id,
-        session_key,
-        dispatch_id,
-        event,
-    )
-    .await;
-    true
+    let summary = "selected resumed provider session strategy: process_resumed";
+    let mut emit = TurnLifecycleEmit::new(turn_id, channel_id.get().to_string(), event, summary);
+    if let Some(session_key) = session_key.map(str::trim).filter(|value| !value.is_empty()) {
+        emit = emit.session_key(session_key.to_string());
+    }
+    if let Some(dispatch_id) = dispatch_id.map(str::trim).filter(|value| !value.is_empty()) {
+        emit = emit.dispatch_id(dispatch_id.to_string());
+    }
+    match emit_turn_lifecycle(pool, emit).await {
+        Ok(recorded) => recorded.is_some(),
+        Err(error) => {
+            tracing::warn!(nonce, turn_id, "failed to record process resume: {error}");
+            false
+        }
+    }
 }
 
 pub async fn emit_session_strategy_lifecycle(
