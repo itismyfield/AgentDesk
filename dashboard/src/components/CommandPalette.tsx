@@ -54,12 +54,12 @@ const OVERLAY_STYLE = { "--aui-overlay": "var(--th-modal-overlay)" } as CSSPrope
 
 const PALETTE_LIST_MASK_CSS = `
 .adk-command-palette .aui-command-menu-list {
-  scroll-padding-bottom: 20px;
-  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 18px), transparent 100%);
-  mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 18px), transparent 100%);
+  scroll-padding-bottom: 24px;
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 8px), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 8px), transparent 100%);
 }
 .adk-command-palette .aui-command-menu-list-content {
-  padding-bottom: 18px;
+  padding-bottom: 24px;
 }
 `;
 
@@ -358,6 +358,7 @@ export default function CommandPalette({
   const labels: Partial<CommandMenuLabels> = {
     launch: tr("명령 팔레트 열기", "Open command palette"),
     search: tr("에이전트, 캠페인, #이슈, 세션, 루틴, 설정 검색", "Search agents, campaigns, #issues, sessions, routines, settings"),
+    enter: tr("열기", "Enter"),
     detailsShow: tr("설명 보기 (F2)", "Show details (F2)"),
     detailsHide: tr("설명 숨기기 (F2)", "Hide details (F2)"),
     close: tr("명령 팔레트 닫기", "Close command palette"),
