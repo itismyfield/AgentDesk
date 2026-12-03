@@ -255,10 +255,11 @@ RegistrationResolves == <> (submissions = 1 \/ (pane = "Foreign" /\ input = "dis
 \* #8280 boot-to-first-input projection. See the design evidence table.
 \* The historical Missing Bound variables remain fixed in this projection.
 \* logged: the new process's own SessionStart(resume) in the durable binding log.
-\* sent/events/banner: stream ProviderProcessResumed, DB lifecycle row, panel banner.
-\* retried: the proving attempt ended before its send and the execution was re-entered Pending.
+\* sent: this attempt sent ProviderProcessResumed; sends/handled: deliveries sent and recorded.
+\* events/banner: session_resumed lifecycle rows and the panel banner.
+\* retried: the attempt ended with its row still Pending and the execution was re-entered.
 RestoreInit == [selector |-> FALSE, evidence |-> "unconfirmed", events |-> 0,
-                logged |-> FALSE, sent |-> FALSE, retried |-> FALSE]
+                logged |-> FALSE, sent |-> FALSE, sends |-> 0, handled |-> 0, retried |-> FALSE]
 
 LoadSelector ==
     /\ attach.phase = "queued" /\ ~attach.restore.selector
@@ -273,25 +274,30 @@ Proved(restore) == [restore EXCEPT !.logged = TRUE, !.evidence = "process_resume
 \* The attach that read the proof sends it before its prompt.
 SendRestore ==
     /\ attach.restore.evidence = "process_resumed" /\ ~attach.restore.sent
-    /\ attach' = [attach EXCEPT !.restore.sent = TRUE,
+    /\ attach' = [attach EXCEPT !.restore.sent = TRUE, !.restore.sends = @ + 1,
                   !.phase = IF @ = "resumeProved" THEN "resumed" ELSE @]
     /\ UNCHANGED vars
 
+\* The stream records a delivery only if no row of its execution nonce exists;
+\* "duplicate-restore" is the record before the nonce key.
 RecordRestore ==
-    /\ attach.restore.sent /\ attach.restore.events = 0
-    /\ attach' = [attach EXCEPT !.restore.events = 1]
+    /\ attach.restore.handled < attach.restore.sends
+    /\ attach' = [attach EXCEPT !.restore.handled = @ + 1,
+           !.restore.events = IF @ = 0 \/ Policy = "duplicate-restore" THEN @ + 1 ELSE @]
     /\ UNCHANGED vars
 
 ShowRestoreBanner ==
-    /\ attach.restore.events = 1 /\ ~attach.banner /\ Policy # "no-recovery-effects"
+    /\ attach.restore.events >= 1 /\ ~attach.banner /\ Policy # "no-recovery-effects"
     /\ attach' = [attach EXCEPT !.banner = TRUE]
     /\ UNCHANGED vars
 
-\* The proving attempt ends after the log holds its start but before its send.
+\* The proving attempt ends with its row still Pending: before its send, or after it when the
+\* source attach published but the Bound write failed and the first input was held before its key.
 InterruptAfterProof ==
-    /\ attach.restore.evidence = "process_resumed" /\ ~attach.restore.sent
-    /\ ~attach.restore.retried
-    /\ attach' = [attach EXCEPT !.restore.evidence = "unconfirmed", !.restore.retried = TRUE]
+    /\ attach.restore.evidence = "process_resumed" /\ ~attach.restore.retried
+    /\ attach.phase # "done"
+    /\ attach' = [attach EXCEPT !.restore.evidence = "unconfirmed", !.restore.retried = TRUE,
+                  !.restore.sent = FALSE]
     /\ UNCHANGED vars
 
 \* The Pending re-entry reads the durable start; "pending-drops-resume" is the code before #8280 fx2.
@@ -308,18 +314,19 @@ RestoreFair ==
     /\ WF_attach(SendRestore) /\ WF_attach(RecordRestore) /\ WF_attach(ShowRestoreBanner)
     /\ WF_attach(ReenterPending)
 
+\* A selector read without the new process's own logged resume start is not a restore.
 SelectorIsNotRestore ==
-    attach.restore.selector /\ attach.restore.evidence = "unconfirmed" => attach.restore.events = 0
+    attach.restore.selector /\ ~attach.restore.logged => attach.restore.events = 0
 ReconnectHasNoRestore ==
     attach.restore.evidence = "live_reconnected" => attach.restore.events = 0
 RestoreEventsAreProven ==
     /\ attach.restore.events \in 0..1
-    /\ (attach.restore.events = 1 => attach.restore.logged /\ attach.restore.sent)
+    /\ (attach.restore.events = 1 => attach.restore.logged /\ attach.restore.sends >= 1)
     /\ (attach.banner /\ attach.route # "existing" => attach.restore.events = 1)
 \* Liveness from the durable proof, so a lost attempt or a re-entry cannot drop the restore.
 ProvenResumePublishes ==
     [](attach.restore.logged =>
-        <>(attach.restore.events = 1 /\ (attach.banner \/ Policy = "no-recovery-effects")))
+        <>(attach.restore.events >= 1 /\ (attach.banner \/ Policy = "no-recovery-effects")))
 
 AttachInit ==
     /\ Init
