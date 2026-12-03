@@ -722,7 +722,7 @@ mod held_once_tests {
             let marks = marks
                 .filter(|op| op.target.message_id.get() == message)
                 .count();
-            after.push((file, rest, marks));
+            after.push((file, rest, (ops.len(), marks)));
         }
         assert_eq!(
             spy::seen(channel),
@@ -735,13 +735,18 @@ mod held_once_tests {
         assert_eq!(stored["items"][0]["queue_notice_claimed"], true, "{stored}");
         let posts = |rest: &[String]| rest.iter().filter(|r| r.starts_with("POST ")).count();
         assert_eq!(posts(rest), 1, "one failed notice post: {rest:?}");
-        assert_eq!(*ops, 1, "the first hold's one 📬 marker");
+        assert_eq!(ops.1, 1, "the first hold's one 📬 marker");
         // Re-judging that hold published no queue write, sent nothing and touched no reaction.
         for (look, later) in after[2..=5].iter().enumerate() {
             assert_eq!(later.0.0, file.0, "look {}: no publish", look + 2);
             assert_eq!(later.0.1, file.1, "look {}: same bytes", look + 2);
             assert_eq!(later.1, *rest, "look {}: no request", look + 2);
-            assert_eq!(later.2, *ops, "look {}: no reaction op", look + 2);
+            assert_eq!(
+                later.2,
+                *ops,
+                "look {}: no reaction op of any kind",
+                look + 2
+            );
         }
         // The failed post is never retried by a later hold either: the claim stays spent.
         assert_eq!(posts(&after[8].1), 1, "{:?}", after[8].1);
