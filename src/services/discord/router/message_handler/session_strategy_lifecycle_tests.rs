@@ -133,7 +133,7 @@ fn herdr_restart_classifies_reconnect_without_restore_banner() {
     }
 }
 
-// #8280: a Herdr turn start keeps its fresh lifecycle, with its recovery count; only a stored
+// A Herdr turn start keeps its fresh lifecycle, with its recovery count; only a stored
 // selector, which the new process has yet to prove it resumed, records nothing here.
 #[cfg(unix)]
 #[tokio::test]

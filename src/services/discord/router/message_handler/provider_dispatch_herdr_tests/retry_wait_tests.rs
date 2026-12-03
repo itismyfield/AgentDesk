@@ -161,7 +161,7 @@ fn process_resumes(sent: &[StreamMessage]) -> usize {
     sent.iter().filter(resumed).count()
 }
 
-// #8280: a resume launch whose first turn ended waiting for its SessionStart(resume), re-entered
+// A resume launch whose first turn ended waiting for its SessionStart(resume), re-entered
 // Pending once that start is logged, reports its process resume once; the reconnect after, none.
 #[test]
 fn a_pending_resume_reentered_after_its_start_reports_one_process_resume_pg() {
