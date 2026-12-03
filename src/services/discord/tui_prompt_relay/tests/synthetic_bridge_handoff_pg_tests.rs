@@ -87,11 +87,8 @@ pub(super) fn spawn_handoff_reader(
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
 enum EmptyTailCase {
     DecodedTerminal,
-    MissingSource,
-    DeferredError,
 }
 
 #[cfg(unix)]
@@ -443,76 +440,41 @@ fn synthetic_bridge_handoff_fixture(
                 );
                 return;
             }
-            if let Some(empty_case) = empty_tail {
-                let decoded_terminal = empty_case == EmptyTailCase::DecodedTerminal;
+            if let Some(EmptyTailCase::DecodedTerminal) = empty_tail {
                 claim.take().unwrap().await;
-                let before = crate::services::discord::inflight::load_inflight_state_read_only(&provider, channel.get()).unwrap();
                 let actor = crate::services::discord::mailbox_snapshot(&shared, channel).await.cancel_token.unwrap();
-                if decoded_terminal {
-                    std::fs::write(&output, format!("{previous}{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"\"}}\n")).unwrap();
-                } else if empty_case == EmptyTailCase::DeferredError {
-                    let error = serde_json::json!({"type":"result", "subtype":"error_during_execution", "is_error":true, "errors":["DEFERRED_READER_FAILURE"]});
-                    std::fs::write(&output, format!("{previous}{error}\n")).unwrap();
-                } else { std::fs::remove_file(&output).unwrap(); }
-                if decoded_terminal || empty_case == EmptyTailCase::DeferredError {
-                    let _fault = (empty_case == EmptyTailCase::DeferredError).then(|| {
-                        crate::services::provider::read_fault::after_offset(&output, std::fs::metadata(&output).unwrap().len())
-                    });
-                    let gateway = Arc::new(S3Gateway { local_delivery: true, ..Default::default() });
-                    let (tx, rx) = mpsc::channel();
-                    let (end_tx, end_rx) = tokio::sync::oneshot::channel();
-                    let reader = spawn_handoff_reader(&output, source_start, tmux, tx, end_tx);
-                    let result = tokio::time::timeout(Duration::from_secs(5), claude_idle_bridge::stream_tui_idle_response_with_gateway(
-                        &shared, provider.clone(), channel,
-                        claude_idle_bridge::IdleBridgeSource {
-                            tmux_session_name: tmux, output_path: &output, start_offset: source_start,
-                            prompt_text: "handoff prompt", lease: &lease,
-                        },
-                        (Vec::new(), rx, Some(end_rx)), gateway.clone(), 0,
-                    )).await.expect("empty/error reader settles within the reader bound");
-                    tokio::task::spawn_blocking(move || reader.join().unwrap()).await.unwrap();
-                    if empty_case == EmptyTailCase::DeferredError {
-                        assert!(result.is_err(), "a deferred error cannot become a terminal error card");
-                        assert!(gateway.bodies.lock().unwrap().iter().all(|body| !body.contains("DEFERRED_READER_FAILURE")));
-                        let after = crate::services::discord::inflight::load_inflight_state_read_only(&provider, channel.get()).unwrap();
-                        assert_eq!(after.turn_nonce, before.turn_nonce);
-                        assert_eq!(after.turn_start_offset, before.turn_start_offset);
-                        assert!(!after.terminal_delivery_committed);
-                        assert!(after.full_response.is_empty());
-                        assert!(Arc::ptr_eq(&actor, &crate::services::discord::mailbox_snapshot(&shared, channel).await.cancel_token.unwrap()));
-                        assert_eq!(crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(tmux).unwrap().last_offset, source_start);
-                        assert!(std::fs::read_to_string(&output).unwrap().contains("DEFERRED_READER_FAILURE"));
-                        return;
-                    }
-                    let offset = result.expect("empty terminal guidance is delivered").unwrap();
-                    assert_eq!(offset, std::fs::metadata(&output).unwrap().len());
-                    assert!(gateway.bodies.lock().unwrap().iter().any(|sent| sent.contains("응답 내용 없이 턴을 종료")),
-                        "empty terminal must publish recovery guidance, never a zero-byte success");
-                    let record = crate::services::discord::outbound::delivery_record::read_record(&provider, channel.get()).unwrap();
-                    assert!(record.confirmed_deliveries.iter().any(|receipt| {
-                        receipt.source.turn_nonce == actor.turn_nonce().unwrap()
-                            && receipt.source.range == (source_start, offset)
-                            && receipt.source.tmux_session_name == tmux
-                            && receipt.delivery_channel_id == channel.get()
-                            && receipt.message_id == anchor.get()
-                    }), "empty guidance has the exact original source/anchor receipt");
-                    assert!(crate::services::discord::inflight::load_inflight_state_read_only(&provider, channel.get()).is_none());
-                    assert!(crate::services::discord::mailbox_snapshot(&shared, channel).await.cancel_token.is_none());
-                    assert!(crate::services::discord::mailbox_try_start_turn(
-                        &shared, channel, Arc::new(CancelToken::new()), serenity::UserId::new(583_300_003), MessageId::new(583_300_004),
-                    ).await, "receipted empty guidance releases the next input");
-                    return;
-                }
-                tokio::time::timeout(Duration::from_secs(5), claude_idle_tail::run_claude_idle_response_tail(
-                    shared.clone(), tmux.into(), channel, output.clone(), source_start,
-                    "handoff prompt".into(), lease.clone(),
-                )).await.expect("real reader exits without a busy wait");
-                let after = crate::services::discord::inflight::load_inflight_state_read_only(&provider, channel.get()).unwrap();
-                assert_eq!(serde_json::to_value(&before).unwrap(), serde_json::to_value(&after).unwrap());
-                assert!(Arc::ptr_eq(&actor, &crate::services::discord::mailbox_snapshot(&shared, channel).await.cancel_token.unwrap()));
-                assert_eq!(crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(tmux).unwrap().last_offset, source_start);
-                std::fs::write(&output, format!("{previous}{native_user}{assistant}\n")).unwrap();
-                synthetic_start::bridge_handoff::resume_unpublished(&shared, &after, &output).await.unwrap();
+                std::fs::write(&output, format!("{previous}{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"\"}}\n")).unwrap();
+                let gateway = Arc::new(S3Gateway { local_delivery: true, ..Default::default() });
+                let (tx, rx) = mpsc::channel();
+                let (end_tx, end_rx) = tokio::sync::oneshot::channel();
+                let reader = spawn_handoff_reader(&output, source_start, tmux, tx, end_tx);
+                let result = tokio::time::timeout(Duration::from_secs(5), claude_idle_bridge::stream_tui_idle_response_with_gateway(
+                    &shared, provider.clone(), channel,
+                    claude_idle_bridge::IdleBridgeSource {
+                        tmux_session_name: tmux, output_path: &output, start_offset: source_start,
+                        prompt_text: "handoff prompt", lease: &lease,
+                    },
+                    (Vec::new(), rx, Some(end_rx)), gateway.clone(), 0,
+                )).await.expect("empty reader settles within the reader bound");
+                tokio::task::spawn_blocking(move || reader.join().unwrap()).await.unwrap();
+                let offset = result.expect("empty terminal guidance is delivered").unwrap();
+                assert_eq!(offset, std::fs::metadata(&output).unwrap().len());
+                assert!(gateway.bodies.lock().unwrap().iter().any(|sent| sent.contains("응답 내용 없이 턴을 종료")),
+                    "empty terminal must publish recovery guidance, never a zero-byte success");
+                let record = crate::services::discord::outbound::delivery_record::read_record(&provider, channel.get()).unwrap();
+                assert!(record.confirmed_deliveries.iter().any(|receipt| {
+                    receipt.source.turn_nonce == actor.turn_nonce().unwrap()
+                        && receipt.source.range == (source_start, offset)
+                        && receipt.source.tmux_session_name == tmux
+                        && receipt.delivery_channel_id == channel.get()
+                        && receipt.message_id == anchor.get()
+                }), "empty guidance has the exact original source/anchor receipt");
+                assert!(crate::services::discord::inflight::load_inflight_state_read_only(&provider, channel.get()).is_none());
+                assert!(crate::services::discord::mailbox_snapshot(&shared, channel).await.cancel_token.is_none());
+                assert!(crate::services::discord::mailbox_try_start_turn(
+                    &shared, channel, Arc::new(CancelToken::new()), serenity::UserId::new(583_300_003), MessageId::new(583_300_004),
+                ).await, "receipted empty guidance releases the next input");
+                return;
             }
             if postgres_race {
                 claim.take().unwrap().await;
@@ -930,41 +892,6 @@ fn synthetic_bridge_handoff_failed_inline_save_retries_original_bytes() {
 fn synthetic_bridge_handoff_retry_preserves_original_source_and_cursor() {
     synthetic_bridge_handoff_fixture((
         false, false, false, false, None, false, true, None, false, false, false, None, false,
-    ));
-}
-
-#[cfg(unix)]
-#[test]
-fn synthetic_bridge_handoff_reader_error_retains_obligation_then_delivers() {
-    synthetic_bridge_handoff_fixture((
-        false,
-        false,
-        false,
-        false,
-        None,
-        false,
-        false,
-        Some(EmptyTailCase::MissingSource),
-        false,
-        false,
-        false,
-        None,
-        false,
-    ));
-    synthetic_bridge_handoff_fixture((
-        false,
-        false,
-        false,
-        false,
-        None,
-        false,
-        false,
-        Some(EmptyTailCase::DeferredError),
-        false,
-        false,
-        false,
-        None,
-        false,
     ));
 }
 

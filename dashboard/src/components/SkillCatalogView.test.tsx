@@ -88,7 +88,7 @@ describe("SkillCatalogView & buildSkillToolActivity", () => {
     expect(model!.days[13].counts).toEqual({ alpha: 3, beta: 2, gamma: 2 });
   });
 
-  it("renders ToolActivity with honest estimation labels in ko/en when ranking and 14d trend exist", async () => {
+  it("omits synthetic outer-product ToolActivity matrix and renders clean 30d KPI & ranking in ko/en", async () => {
     const todayKey = new Date(Date.now() + 9 * 3_600_000).toISOString().slice(0, 10);
     clientMocks.getSkillTrend = vi.fn().mockResolvedValue([{ day: todayKey, count: 9 }]);
 
@@ -97,20 +97,17 @@ describe("SkillCatalogView & buildSkillToolActivity", () => {
     });
     await flush();
 
-    const activity = container.querySelector<HTMLElement>('[data-testid="skills-tool-activity"]');
-    expect(activity).not.toBeNull();
-    expect(activity!.querySelector(".aui-tool-activity")).not.toBeNull();
-    expect(activity!.textContent).toContain("최근 14일 스킬 활동 분포 (일별 합계·호출 비중 기반 추정)");
-    expect(activity!.textContent).toContain("9");
+    expect(container.querySelector('[data-testid="skills-tool-activity"]')).toBeNull();
+    expect(container.querySelector('[data-testid="skills-trend"]')?.textContent).toContain("9회");
+    expect(container.querySelector('[data-testid="skills-top"]')?.textContent).toContain("상위 2개 합계");
 
     await act(async () => {
       root.render(<SkillCatalogView tr={enTr} locale="en-US" roster={[]} onOpenAgent={() => {}} />);
     });
     await flush();
 
-    const enActivity = container.querySelector<HTMLElement>('[data-testid="skills-tool-activity"]')!;
-    expect(enActivity.textContent).toContain("14-day skill activity (estimated from daily totals & share)");
-    expect(enActivity.textContent).not.toMatch(/[가-힣]/);
+    expect(container.querySelector('[data-testid="skills-tool-activity"]')).toBeNull();
+    expect(container.querySelector('[data-testid="skills-top"]')?.textContent).toContain("Top 2 sum");
   });
 
   it("shows the load error, not zero calls, when the trend read fails", async () => {

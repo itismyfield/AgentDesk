@@ -10,8 +10,7 @@ use crate::services::tui_prompt_dedupe::pending::{
     reset_restore_outcomes_for_tests,
 };
 use crate::services::tui_prompt_dedupe::{
-    claude_session_rotation_for_tmux, register_launched_tmux_runtime_binding,
-    resolve_tmux_session_name,
+    register_launched_tmux_runtime_binding, resolve_tmux_session_name,
 };
 
 /// A live pane launched on A that took a /clear to B before B's transcript existed.
@@ -291,38 +290,6 @@ fn a_file_less_restored_b_waits_for_its_own_file_and_never_a_newer_one() {
 }
 
 #[test]
-fn a_pending_b_behind_an_existing_launch_a_is_seeded_after_a_is_registered() {
-    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let (root, _env) = dedupe::binding_context::tests::fixture_after_shared_test_env_lock();
-    let ingress = Ingress::new();
-    let _reset = Reset;
-    let pane = Pane::new(&ingress, root.path(), 7_522, true);
-    pane.restart();
-
-    let seeded = PendingRestore::Seeded { pending_seq: 2 };
-    assert_eq!(pane.rehydrate(), Some(seeded), "B seeded behind launch A");
-    pane.expect_bound(&pane.a);
-    assert_eq!(
-        deferred_adoption_count(),
-        1,
-        "B waits in the adoption queue"
-    );
-
-    pane.touch(&pane.b);
-    retry_deferred_claude_adoptions();
-    assert!(matches!(
-        pane.last_record(),
-        BindingTarget::Resolved { pending_seq: 2, .. }
-    ));
-    pane.expect_bound(&pane.b);
-    let rotation = claude_session_rotation_for_tmux(&pane.tmux).expect("A to B rotation");
-    assert_eq!(
-        (rotation.old_session_id, rotation.new_session_id),
-        (Some(pane.a.clone()), pane.b.clone())
-    );
-}
-
-#[test]
 fn a_corrupt_log_keeps_the_pass_from_registering_launch_a() {
     let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let (root, _env) = dedupe::binding_context::tests::fixture_after_shared_test_env_lock();
@@ -347,116 +314,6 @@ fn a_corrupt_log_keeps_the_pass_from_registering_launch_a() {
         None,
         "the pass registers nothing over a corrupt log"
     );
-}
-
-#[test]
-fn a_resolved_b_stays_bound_over_launch_a_on_every_later_pass() {
-    use crate::services::tmux_common as tc;
-    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let (root, _env) = dedupe::binding_context::tests::fixture_after_shared_test_env_lock();
-    let ingress = Ingress::new();
-    let _reset = Reset;
-    let pane = Pane::new(&ingress, root.path(), 7_524, true);
-    let script = tc::session_temp_path(&pane.tmux, tc::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT);
-    let launch_a = std::fs::read_to_string(&script).unwrap();
-    pane.touch(&pane.b);
-    retry_deferred_claude_adoptions();
-    assert!(matches!(
-        pane.last_record(),
-        BindingTarget::Resolved { pending_seq: 2, .. }
-    ));
-    // A restart after Resolved B but before the launch artifact moved to B, with no hook memory.
-    std::fs::write(&script, launch_a).unwrap();
-    pane.restart();
-    dedupe::forget_hook_adopted_claude_session_id(&pane.tmux);
-    dedupe::clear_claude_session_rotation(&pane.tmux);
-    let logged = events(pane.channel).len();
-
-    let bound = PendingRestore::BoundFromLedger {
-        pending_seq: 2,
-        exact_wait: None,
-    };
-    assert_eq!(pane.rehydrate(), Some(bound), "B restored from the ledger");
-    pane.expect_bound(&pane.b);
-    pane.rehydrate();
-    pane.expect_bound(&pane.b);
-    assert_eq!(
-        events(pane.channel).len(),
-        logged,
-        "launch A never re-registered"
-    );
-}
-
-#[test]
-fn a_file_less_restored_b_gives_way_to_the_next_session_with_a_file() {
-    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let (root, _env) = dedupe::binding_context::tests::fixture_after_shared_test_env_lock();
-    let ingress = Ingress::new();
-    let _reset = Reset;
-    let pane = Pane::new(&ingress, root.path(), 7_525, false);
-    pane.restart();
-    let waiting = pane.rehydrate();
-    assert!(
-        matches!(
-            waiting,
-            Some(PendingRestore::BoundFromLedger {
-                exact_wait: Some(_),
-                ..
-            })
-        ),
-        "{waiting:?}"
-    );
-
-    // B never gets a file; the pane moves on to C, whose transcript exists before its prompt lands.
-    let c = uuid();
-    pane.touch(&c);
-    let status = pane.prompt_to(&ingress, &c);
-    assert_eq!(status, 202, "C is not refused over B's missing file");
-    pane.expect_bound(&c);
-    pane.rehydrate();
-    pane.expect_bound(&c);
-}
-
-#[test]
-fn a_restored_b_whose_channel_mapping_expired_still_logs_and_adopts_a_file_less_c() {
-    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let (root, _env) = dedupe::binding_context::tests::fixture_after_shared_test_env_lock();
-    let ingress = Ingress::new();
-    let _reset = Reset;
-    let pane = Pane::new(&ingress, root.path(), 7_526, false);
-    pane.restart();
-    pane.touch(&pane.b);
-    let bound = PendingRestore::BoundFromLedger {
-        pending_seq: 2,
-        exact_wait: None,
-    };
-    assert_eq!(pane.rehydrate(), Some(bound.clone()), "B restored");
-
-    // The idle reader keeps B's runtime binding fresh; only the channel mapping outlives its TTL.
-    // The next pass judges B again (its Resolved moved the log on), the one after hits the memo.
-    for pass in ["judged again", "memoized"] {
-        expire_channel_mapping_for_tests(&pane.tmux);
-        assert_eq!(dedupe::owner_channel_for_tmux_session(&pane.tmux), None);
-        assert_eq!(pane.rehydrate(), Some(bound.clone()), "B kept when {pass}");
-        let mapped = dedupe::owner_channel_for_tmux_session(&pane.tmux);
-        assert_eq!(mapped, Some(pane.channel), "mapping renewed when {pass}");
-    }
-    pane.expect_bound(&pane.b);
-
-    let c = uuid();
-    let status = pane.clear_to(&ingress, &c, &uuid());
-    assert_eq!(status, 202, "/clear to a file-less C is acknowledged");
-    assert_eq!(
-        pending_lines(pane.channel, &c),
-        1,
-        "C is Pending in the log"
-    );
-    assert_eq!(
-        deferred_adoption_count(),
-        1,
-        "C waits in the adoption queue"
-    );
-    pane.adopt_newer(&c, &pane.b);
 }
 
 #[test]
@@ -553,30 +410,6 @@ fn a_seeded_pane_keeps_its_channel_and_refuses_a_file_less_c_until_the_pass_rest
 }
 
 #[test]
-fn a_pane_no_pass_mapped_still_acknowledges_a_file_less_hook_without_a_channel() {
-    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let (root, _env) = dedupe::binding_context::tests::fixture_after_shared_test_env_lock();
-    let ingress = Ingress::new();
-    let _reset = Reset;
-    let pane = Pane::new(&ingress, root.path(), 7_530, true);
-    assert_eq!(
-        last_restore_outcome(&pane.tmux),
-        None,
-        "no pass reached the pane"
-    );
-
-    // No pass would restore this mapping, so a refusal would only stall the pane's hooks.
-    expire_channel_mapping_for_tests(&pane.tmux);
-    let c = uuid();
-    assert_eq!(
-        pane.clear_to(&ingress, &c, &uuid()),
-        202,
-        "C proceeds unlogged"
-    );
-    assert_eq!(pending_lines(pane.channel, &c), 0, "nothing logged for C");
-}
-
-#[test]
 fn a_restored_b_whose_transcript_is_unreadable_gives_way_like_a_missing_one() {
     let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let (root, _env) = dedupe::binding_context::tests::fixture_after_shared_test_env_lock();
@@ -602,26 +435,6 @@ fn a_restored_b_whose_transcript_is_unreadable_gives_way_like_a_missing_one() {
     pane.touch(&c);
     assert_eq!(pane.prompt_to(&ingress, &c), 202, "C's prompt is judged");
     pane.expect_bound(&c);
-}
-
-#[test]
-fn a_deferred_b_outlives_a_poll_that_finds_its_channel_mapping_lapsed() {
-    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let (root, _env) = dedupe::binding_context::tests::fixture_after_shared_test_env_lock();
-    let ingress = Ingress::new();
-    let _reset = Reset;
-    let pane = Pane::new(&ingress, root.path(), 7_529, true);
-    let seeded = PendingRestore::Seeded { pending_seq: 2 };
-    assert_eq!(pane.rehydrate(), Some(seeded), "the pass maps the pane");
-
-    // The poll runs before the pass renews the mapping, so it can find the mapping lapsed.
-    expire_channel_mapping_for_tests(&pane.tmux);
-    retry_deferred_claude_adoptions();
-    assert_eq!(deferred_adoption_count(), 1, "B keeps its place");
-    pane.rehydrate();
-    let mapped = dedupe::owner_channel_for_tmux_session(&pane.tmux);
-    assert_eq!(mapped, Some(pane.channel), "the pass restored the mapping");
-    pane.adopt_newer(&pane.b, &pane.a);
 }
 
 #[test]

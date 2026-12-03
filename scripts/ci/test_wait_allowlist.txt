@@ -52,9 +52,7 @@ src/services/discord/delivery_lease_cell/exact_lease/tests.rs
 src/services/discord/health/reachability/ledger_tests.rs
 src/services/discord/health/recovery/carried_turn_close_tests.rs
 src/services/discord/health/recovery/self_watchdog/tests/mod.rs
-src/services/discord/health/relay_auto_heal/retired_redrive_tests.rs
 src/services/discord/health/snapshot/health_observation_tests.rs
-src/services/discord/health/stall_liveness/redrive_grace.rs
 src/services/discord/health/turn_deliver/inject/first_input/pg_tests.rs
 src/services/discord/http.rs
 src/services/discord/inflight.rs
@@ -83,9 +81,7 @@ src/services/discord/recovery_engine/producer_resume/proof_tests.rs
 src/services/discord/recovery_engine/restore_inflight.rs
 src/services/discord/recovery_engine/terminal_watcher.rs
 src/services/discord/replay_policy/live/observer_tests.rs
-src/services/discord/router/intake_dispatch/initial_fresh_tests.rs
 src/services/discord/router/intake_dispatch/queued/transition_busy_tests.rs
-src/services/discord/router/message_handler/intake_turn/session_preparation/restore_tests.rs
 src/services/discord/router/message_handler/provider_dispatch_codex_herdr_tests.rs
 src/services/discord/router/message_handler/provider_dispatch_codex_t14_actual_tests.rs
 src/services/discord/router/message_handler/provider_dispatch_herdr_tests.rs
@@ -95,12 +91,10 @@ src/services/discord/router/message_handler/provider_dispatch/owner_input_carrie
 src/services/discord/router/message_handler/provider_dispatch/owner_input_codex_tests.rs
 src/services/discord/router/message_handler/provider_dispatch/owner_input_herdr_tests.rs
 src/services/discord/router/message_handler/provider_dispatch/owner_input_stop_gate_tests.rs
-src/services/discord/router/message_handler/provider_dispatch/owner_input_tests.rs
 src/services/discord/router/message_handler/provider_isolation_seed_save_tests.rs
 src/services/discord/router/message_handler/root_replaced_recovery_tests.rs
 src/services/discord/router/message_handler/root_replaced_recovery_tests/clear_tests.rs
 src/services/discord/router/message_handler/root_replaced_recovery_tests/preclaim_tests.rs
-src/services/discord/router/message_handler/root_replaced_recovery_tests/recheck_tests.rs
 src/services/discord/runtime_bootstrap/gateway_handback_mock.rs
 src/services/discord/runtime_bootstrap/o_writer_host_takeover_tests.rs
 src/services/discord/runtime_bootstrap/o_writer_host/tests/owner_execution/refresh_tests.rs
@@ -114,7 +108,6 @@ src/services/discord/tmux_watcher/o_evidence_tests.rs
 src/services/discord/tmux_watcher/panel_decisions.rs
 src/services/discord/tmux_watcher/tests.rs
 src/services/discord/tui_direct_pending_start/turn_retirement_tests.rs
-src/services/discord/tui_prompt_relay/rehydration/idempotency_tests.rs
 src/services/discord/tui_prompt_relay/relay_e2e/cancel_backstop_e2e_tests.rs
 src/services/discord/tui_prompt_relay/relay_e2e/claude_idle_o_late_hook_tests.rs
 src/services/discord/tui_prompt_relay/relay_e2e/discord_mock.rs

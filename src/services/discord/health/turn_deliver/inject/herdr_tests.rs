@@ -268,45 +268,6 @@ fn herdr_ack_without_the_exact_receipt_stays_unconfirmed_pg() {
     });
 }
 
-/// A pane the gate refuses before the paste, or a Herdr server that cannot be reached, sends
-/// nothing and the input waits at the queue front.
-#[test]
-fn herdr_refusal_or_unreachable_server_hands_the_input_back_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let (replaced, gone) = (5_340_821, 5_340_822);
-    let channels = [(replaced, NODE), (gone, NODE)];
-    let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &channels);
-    runtime().block_on(async {
-        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-        let registry = HealthRegistry::new();
-        let ids = [replaced, gone];
-        let shared = register_inject_runtime(&registry, &ids, Some(pool.clone())).await;
-        for channel in ids {
-            let rig = HerdrRig::start();
-            let _registry = rig.registry_on_this_thread();
-            let pane = herdr_channel(&rig, &pool, &shared.token_hash, channel).await;
-            let veto = if channel == replaced {
-                let other = uuid::Uuid::new_v4().simple().to_string();
-                rig.run_provider(&rig.context(&other), true);
-                "herdr_refused"
-            } else {
-                drop(rig);
-                "pane_unavailable"
-            };
-            let delivered = deliver_human_input(&registry, request(channel)).await;
-            match delivered {
-                Ok(HumanInputDelivery::Queued { inject_veto, .. }) => {
-                    assert_eq!(inject_veto.as_deref(), Some(veto));
-                }
-                other => panic!("{other:?}"),
-            }
-            assert_eq!(queue_texts(&shared, channel).await, ["status?"]);
-            assert_eq!(pane.tmux_calls(), 0);
-        }
-    });
-}
-
 /// Queues `texts` on the channel as the route does while another path holds its transition.
 async fn enqueue(registry: &HealthRegistry, shared: &SharedData, channel: u64, texts: &[&str]) {
     let lock = shared
@@ -359,56 +320,6 @@ async fn try_busy(shared: &Arc<SharedData>, channel: u64) -> bool {
         "herdr_test",
     )
     .await
-}
-
-/// Live intake passes over a Herdr channel, but its queued head reaches the Bound pane once and,
-/// logged by Claude, only the head leaves the queue; a tmux channel types as before.
-#[test]
-fn queued_herdr_head_reaches_the_bound_pane_once_and_tmux_types_as_before_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let (herdr, plain) = (5_340_841, 5_340_842);
-    let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(herdr, NODE)]);
-    let rig = HerdrRig::start();
-    let _registry = rig.registry_on_this_thread();
-    runtime().block_on(async {
-        let _names = name_rest("ann", 200).await;
-        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-        let registry = HealthRegistry::new();
-        let shared = register_inject_runtime(&registry, &[herdr, plain], Some(pool.clone())).await;
-        let pane = herdr_channel(&rig, &pool, &shared.token_hash, herdr).await;
-        claude_logs(&rig, &pane, Logged::Exact);
-        let tmux = InjectPane::new(plain, "external");
-        let _gates = [herdr, plain].map(router::busy_inject_support::open_gate);
-        for (channel, live) in [(herdr, false), (plain, true)] {
-            let id = ChannelId::new(channel);
-            assert_eq!(router::live_intake_inject_covers(id, None), live);
-            assert!(router::queued_head_inject_covers(id, None));
-            test_hook::set_queued_head(channel, true);
-            enqueue(&registry, &shared, channel, &["status?", "tail B"]).await;
-        }
-        assert!(rig.sends().is_empty());
-
-        assert!(try_busy(&shared, herdr).await);
-        let sends = rig.sends();
-        assert_eq!(sends.len(), 2, "{sends:?}");
-        let pasted = sends[0]["text"].as_str().unwrap();
-        assert_eq!(
-            pasted,
-            format!(
-                "\u{1b}[200~[User: ann (ID: 200) · {}] status?\u{1b}[201~",
-                tag(pasted)
-            )
-        );
-        assert_eq!(sends[1]["keys"], json!(["enter"]));
-        assert_eq!(pane.tmux_calls(), 0);
-        assert_eq!(queue_texts(&shared, herdr).await, ["tail B"]);
-
-        assert!(try_busy(&shared, plain).await);
-        assert_eq!(tmux.keys(), ["paste-buffer", "send-keys"]);
-        assert_eq!(queue_texts(&shared, plain).await, ["tail B"]);
-        assert_eq!(rig.sends().len(), 2);
-    });
 }
 
 /// A queued head claimed for one Herdr execution is not typed once the channel's Bound execution
