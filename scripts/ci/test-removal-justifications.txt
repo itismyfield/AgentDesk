@@ -248,7 +248,6 @@ adk-discord services::discord::queue_io::input_owner::drive::tests::a_front_that
 adk-discord services::discord::queue_io::input_owner::drive::tests::a_reserved_leaf_meets_its_originals_due_at_the_first_key | removed | keep-essential-tests-1202: 6범주 밖
 adk-discord services::discord::queue_io::input_owner::drive::tests::an_earlier_readiness_due_rearms_past_a_later_awaited_deadline | removed | keep-essential-tests-1202: 6범주 밖
 adk-discord services::discord::queue_io::input_owner::drive::tests::claimed_followers_tests::claimed_reserve_refuses_a_later_arrival_as_a_follower | removed | keep-essential-tests-1202: 6범주 밖
-adk-discord services::discord::queue_io::input_owner::drive::tests::delay_notices_update_one_message_and_never_repeat_a_stage | removed | keep-essential-tests-1202: 6범주 밖
 adk-discord services::discord::queue_io::input_owner::drive::tests::retry_wait_tests::the_first_attempt_is_told_at_thirty_seconds_from_its_grant | removed | keep-essential-tests-1202: 6범주 밖
 adk-discord services::discord::queue_io::input_owner::effect::codex::herdr_tests::a_draft_typed_during_registration_is_refused_before_any_key | removed | keep-essential-tests-1202: 6범주 밖
 adk-discord services::discord::queue_io::input_owner::effect::codex::herdr_tests::codex_adapter_panic_emits_one_owned_alert | removed | keep-essential-tests-1202: 6범주 밖
@@ -3103,7 +3102,6 @@ agentdesk services::discord::router::message_handler::provider_dispatch::idle_st
 agentdesk services::discord::router::message_handler::provider_dispatch::idle_stash_tests::wake_observation_separates_failed_reads_and_confirmed_unsupported_geometry | removed | keep-essential-tests-1202: 6범주 밖
 agentdesk services::discord::router::message_handler::provider_dispatch::idle_stash_tests::warm_host_recovery_and_busy_wait_reach_managed_idle_submission | removed | keep-essential-tests-1202: 6범주 밖
 agentdesk services::discord::router::message_handler::provider_dispatch::owner_input::codex_tests::a_cause_watch_ends_when_its_pane_is_gone | removed | keep-essential-tests-1202: 6범주 밖
-agentdesk services::discord::router::message_handler::provider_dispatch::owner_input::codex_tests::a_codex_pane_or_load_failure_holds_timed_and_a_modal_waits_untimed | removed | keep-essential-tests-1202: 6범주 밖
 agentdesk services::discord::router::message_handler::provider_dispatch::owner_input::codex_tests::a_codex_start_only_refusal_keeps_custody_and_releases_buffer_and_ledger | removed | keep-essential-tests-1202: 6범주 밖
 agentdesk services::discord::router::message_handler::provider_dispatch::owner_input::codex_tests::a_start_claimed_before_a_native_codex_turn_opens_is_held_unwritten | removed | Codex gate moved to #7772: the late Codex busy gate in execute_owned leaves this PR, so a Codex start claimed while idle runs as on main
 agentdesk services::discord::router::message_handler::provider_dispatch::owner_input::codex_tests::after_the_codex_paste_only_a_replaced_pane_stops_the_enter | removed | keep-essential-tests-1202: 6범주 밖
