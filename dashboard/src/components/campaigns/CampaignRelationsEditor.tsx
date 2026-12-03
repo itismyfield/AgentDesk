@@ -16,6 +16,7 @@ import { campaignRawEdges, rawEdgeId, type RawEdgeKey } from "./campaignGraphRou
 import { campaignTaskTitle, groupCampaignNodes } from "./campaignModel";
 import { LEDGER_STATUS_LABELS } from "./campaignOverviewModel";
 import { Badge, LABELS, type Tr } from "./campaignPresentation";
+import { warnBeforeUnload } from "./campaignSessionDrafts";
 import { applyTieCommand, type TieCommand } from "./campaignTieEditor";
 import { definitionCleaner, editorViewScope, loadCampaignView, pruneStoredView, saveCampaignView, storedEditorScopes } from "./campaignViewStorage";
 import { FLOAT, RelationsLegend, TOOL, ZoomTools } from "./RelationsCanvasChrome";
@@ -23,8 +24,8 @@ import RelationsInspector, { type ScopeOverview } from "./RelationsInspector";
 import { RelationsTaskNode, RelationsTieNode, type TaskNodeData, type TieMenu, type TieNodeData } from "./RelationsTaskNode";
 import { nodeMarker } from "./StatusMarker";
 import {
-  MAX_DEPTH, adoptLatest, applyEdits, editCounts, editField, fieldErrors, findCycles, isLocked, keepDraft, layoutTasks, parseScope, rebaseEdits, scopeKey,
-  NODE_WIDTH, dropKeptDraft, keptDraft, scopeTasks, tieChanges, warnBeforeUnload, taskLabel, taskName, type Conflict, type EditField, type EditScope, type Edits, type TieDrafts,
+  MAX_DEPTH, adoptLatest, applyEdits, editCounts, editField, fieldErrors, findCycles, isLocked, layoutTasks, parseScope, rebaseEdits, scopeKey,
+  NODE_WIDTH, keptDraft, relationsDrafts, scopeTasks, tieChanges, taskLabel, taskName, type Conflict, type EditField, type EditScope, type Edits, type RelationsDraft, type TieDrafts,
 } from "./relationsEditorModel";
 
 const NODE_TYPES = { relationsTask: RelationsTaskNode, relationsTie: RelationsTieNode };
@@ -243,14 +244,23 @@ export default function CampaignRelationsEditor({ campaign, scope, onScope, onEx
       .filter((step, index, all) => JSON.stringify(step) !== (index + 1 < all.length ? JSON.stringify(all[index + 1]) : now)));
     setTies(left); typing.current = null; setTieReads((count) => count + 1);
     if (failed.length) setProblem({ text: tr("케이블타이를 저장하지 못했어요. 다시 저장해 보세요.", "Could not save the cable ties. Try saving again.") });
-    return failed.length === 0;
+    return left;
   };
   /** The ledger first (only when a field changed), then the ties; a refused or conflicting write leaves the ties unsaved. */
   const save = async (): Promise<boolean> => {
     setSaving(true); setProblem(null);
     try {
       const saved = changed ? await saveNodes() : base;
-      return saved !== null && writeTies(saved);
+      if (!saved) return false;
+      if (!live.current && !relationsDrafts.owns(campaign.id, keep)) return true;
+      const remaining = writeTies(saved);
+      const next = tieChanges(remaining) ? { base: saved, edits: {}, ties: remaining } : null;
+      keep.current = next;
+      if (!next) {
+        relationsDrafts.drop(campaign.id, keep);
+        setRestored(false);
+      } else if (relationsDrafts.owns(campaign.id, keep)) relationsDrafts.keep(campaign.id, next, keep);
+      return Object.keys(remaining).length === 0;
     } catch (cause) {
       const busy = cause instanceof ApiRequestError && cause.status === 409;
       setProblem({ text: busy ? tr("캠페인이 계속 바뀌고 있어요. 잠시 뒤 다시 저장해 보세요.", "The campaign keeps changing. Try saving again shortly.")
@@ -259,26 +269,46 @@ export default function CampaignRelationsEditor({ campaign, scope, onScope, onEx
     } finally { setSaving(false); }
   };
   const adopt = (latest: Campaign, conflicts: Conflict[]) => { reset(latest, adoptLatest(latest, edits, conflicts)); setProblem(null); };
-  const discard = () => { reset(campaign, {}); setTies({}); setRestored(false); };
+  const discard = () => {
+    keep.current = null;
+    relationsDrafts.drop(campaign.id, keep);
+    reset(campaign, {}); setTies({}); setRestored(false);
+  };
 
   // Leaving with unsaved changes: the parent asks through `leave`, a reload or close through beforeunload, and an
   // unmount without a decision (palette, shortcut) keeps the draft, ties included, for this tab's session.
-  const keep = useRef<{ base: Campaign; edits: Edits; ties: TieDrafts } | null>(null);
+  const keep = useRef<RelationsDraft | null>(null);
   keep.current = dirty ? { base, edits, ties } : null;
+  const live = useRef(false);
   const request = useCallback((proceed: () => void) => keep.current ? setLeaving(() => proceed) : proceed(), []);
   useEffect(() => {
     leave.current = dirty ? request : null;
     return () => { leave.current = null; };
   }, [dirty, request, leave]);
+  const stash = useCallback(() => {
+    if (keep.current) relationsDrafts.keep(campaign.id, keep.current, keep);
+    else relationsDrafts.drop(campaign.id, keep);
+  }, [campaign.id]);
+  useEffect(() => {
+    live.current = true;
+    relationsDrafts.drop(campaign.id);
+    return () => { live.current = false; stash(); };
+  }, [campaign.id, stash]);
   useEffect(() => {
     if (!dirty) return;
-    window.addEventListener("beforeunload", warnBeforeUnload);
-    return () => window.removeEventListener("beforeunload", warnBeforeUnload);
-  }, [dirty]);
-  useEffect(() => { dropKeptDraft(campaign.id); return () => { if (keep.current) keepDraft(keep.current); }; }, [campaign.id]);
+    const beforeUnload = (event: BeforeUnloadEvent) => {
+      stash();
+      if (keep.current) warnBeforeUnload(event);
+    };
+    window.addEventListener("beforeunload", beforeUnload);
+    return () => window.removeEventListener("beforeunload", beforeUnload);
+  }, [dirty, stash]);
+  useEffect(() => { if (!dirty) relationsDrafts.drop(campaign.id, keep); }, [campaign.id, dirty]);
   const decide = async (choice: "discard" | "save") => {
     const proceed = leaving;
     if (choice === "save" && !(await save())) { setLeaving(null); return; }
+    if (!live.current) return;
+    if (choice === "discard") discard();
     keep.current = null; setLeaving(null); proceed?.();
   };
 

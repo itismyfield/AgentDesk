@@ -581,4 +581,3 @@ fn resume_companion_settlement_preserves_queue_then_admits_once() {
         fixture.admit_once().await;
     });
 }
-

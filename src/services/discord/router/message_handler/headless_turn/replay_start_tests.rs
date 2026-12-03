@@ -339,7 +339,6 @@ sys.exit(result.returncode)
     }
 }
 
-
 /// A fresh headless start whose durable context boundary does not land fails before it clears
 /// the provider session or starts anything native, so the channel keeps its session.
 #[test]
@@ -426,4 +425,3 @@ fn fresh_headless_start_keeps_the_session_when_its_boundary_does_not_land_pg() {
         host.close().await;
     });
 }
-

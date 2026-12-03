@@ -89,4 +89,3 @@ pub(super) fn note_outcome(message: u64, attempt: &InjectAttempt) {
     let outcome = format!("{attempt:?}");
     record(message, |seen| seen.outcomes.push(outcome));
 }
-

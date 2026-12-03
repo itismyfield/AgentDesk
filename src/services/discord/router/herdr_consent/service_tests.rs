@@ -154,4 +154,3 @@ impl Drop for ScopedPeer {
         TEST_SOURCE.with(|source| *source.borrow_mut() = self.0.take());
     }
 }
-

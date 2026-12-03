@@ -795,8 +795,12 @@ def _declarations(repo_root, libraries, same_binary=False):
 def explicit_relocations(head_root):
     """RELOCATIONS rows as ((binary, file, ID) before, (binary, file, ID) after)."""
     path = head_root / RELOCATIONS
+    return parse_relocations(path.read_text("utf-8") if path.is_file() else "")
+
+
+def parse_relocations(text):
     rows = []
-    for number, line in enumerate(path.read_text("utf-8").splitlines() if path.is_file() else (), 1):
+    for number, line in enumerate(text.splitlines(), 1):
         words = line.split("#", 1)[0].split()
         if words and len(words) != 6:
             raise ValueError(f"{RELOCATIONS}:{number}: expected 6 fields, found {len(words)}")
@@ -979,10 +983,12 @@ def _macro_end(tokens, opener):
 def wait_allowlist(repo_root):
     """(entries, problems) of the unbounded-wait allowlist: one repo path per line, `#` comments without issue numbers."""
     path = repo_root / WAIT_ALLOWLIST
+    return parse_wait_allowlist(path.read_text("utf-8") if path.is_file() else "")
+
+
+def parse_wait_allowlist(contents):
     entries, problems = [], []
-    if not path.is_file():
-        return entries, problems
-    for number, line in enumerate(path.read_text("utf-8").splitlines(), 1):
+    for number, line in enumerate(contents.splitlines(), 1):
         text = line.strip()
         if not text:
             continue

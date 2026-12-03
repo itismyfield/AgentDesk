@@ -161,7 +161,6 @@ impl StopRig {
     async fn command(&self) {
         command(&self.intake.shared, self.intake.channel).await;
     }
-
 }
 
 fn append(path: &Path, row: Value) {

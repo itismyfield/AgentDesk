@@ -105,4 +105,3 @@ async fn owner_return_preserves_marker_rejects_wrong_lease_and_runs_once() {
     shared.mailboxes.remove_fixture_for_test(channel);
     shared.mailboxes.remove_fixture_for_test(other);
 }
-

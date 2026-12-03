@@ -73,5 +73,4 @@ mod promote_dispatch_tests {
             }
         }
     }
-
 }

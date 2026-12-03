@@ -6,7 +6,6 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId, SourceRange, UnitKey, UnitKind};
-use crate::services::tui_o::writer::input_notices::NoticeOrigin;
 use crate::services::tui_prompt_dedupe::{
     extract_claude_writer_input_with_entry_id, is_claude_absorbed_remove,
     may_be_claude_queued_command,
@@ -16,6 +15,14 @@ pub(crate) use settlement::policy_proven;
 pub use settlement::{Settled, Settlement};
 
 pub(crate) type RecordId = (SourceId, u64, u64);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoticeOrigin {
+    pub record: SourceRange,
+    pub logical_session: String,
+    pub binding_seq: u64,
+    pub execution_nonce: String,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoticeEvidence {

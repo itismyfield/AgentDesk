@@ -6,8 +6,8 @@ use serenity::{ChannelId, MessageId, UserId};
 
 use super::{IntakeAdmission, IntakeOrigin, IntakeSubmission};
 use crate::db::auto_queue::test_support::TestPostgresDb;
-use crate::services::discord::router::message_handler::{IntakeDeps, IntakeRequest};
 use crate::services::discord::router::TurnKind;
+use crate::services::discord::router::message_handler::{IntakeDeps, IntakeRequest};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 
@@ -240,6 +240,4 @@ async fn raw_attachment_foreign_owner_blocks_before_outbox_or_local_state_pg() {
 }
 
 #[cfg(test)]
-mod snapshot_tests {
-
-}
+mod snapshot_tests {}

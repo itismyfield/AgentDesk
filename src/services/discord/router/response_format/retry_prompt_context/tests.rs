@@ -26,4 +26,3 @@ fn six_requeues_and_restarts_render_one_wip_with_exact_raw_bytes() {
         "WIP_REPEAT_BYTE_CONTRACT"
     );
 }
-

@@ -202,4 +202,3 @@ async fn s2f_lost_claim_replays_its_resolved_route() {
     shared.mailboxes.remove_fixture_for_test(ids.thread);
     shared.mailboxes.remove_fixture_for_test(ids.parent);
 }
-

@@ -405,4 +405,3 @@ impl CustodySink for AckFailure<'_> {
         std::fs::write(&self.marker, b"interrupted acknowledgement").map_err(|e| e.to_string())
     }
 }
-

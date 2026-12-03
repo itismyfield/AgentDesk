@@ -15,4 +15,3 @@ pub(in super::super::super) struct ObservedRegistration {
     pub(in super::super::super) transcript: PathBuf,
     pub(in super::super::super) attempt: Value,
 }
-

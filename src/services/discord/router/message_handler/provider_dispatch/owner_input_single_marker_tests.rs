@@ -123,4 +123,3 @@ async fn busy_crash_snapshot_before_first_key_preserves_the_accepted_original() 
     );
     assert_eq!(reaction_ops(&rig), [('➕', true)]);
 }
-

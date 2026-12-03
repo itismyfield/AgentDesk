@@ -605,4 +605,3 @@ pub(super) fn start_writer(
         || parts,
     )
 }
-

@@ -321,6 +321,4 @@ async fn no_key_round(
 mod pre_key_row {
     use super::*;
     use crate::services::discord::inflight::{self, InflightTurnState};
-
 }
-

@@ -48,7 +48,6 @@ impl ThreadGuardStaleWitness {
             parents,
         })
     }
-
 }
 
 /// Drops the witnessed parents still pointing at the thread; a route mapped since, remapped to

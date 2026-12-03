@@ -14,7 +14,6 @@ struct Shim {
 }
 
 impl Shim {
-
     async fn parked(&self) {
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
         while !self.dir.join("parked").exists() {
@@ -30,4 +29,3 @@ impl Shim {
 
 use crate::services::discord::{inflight, turn_finalizer::native_prepare};
 use crate::services::tui_input::human_frame::history::v2::native_support::Fixture as NativeFixture;
-

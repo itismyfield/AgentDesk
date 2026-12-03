@@ -194,4 +194,3 @@ mod preserve_cancel_tests;
 
 #[cfg(all(test, unix))]
 mod goal_fresh_pg_tests;
-

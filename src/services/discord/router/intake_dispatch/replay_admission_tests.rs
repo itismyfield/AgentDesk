@@ -153,4 +153,3 @@ async fn prepare_commits_the_receipt_before_the_permit_and_never_reissues_pg() {
     pool.close().await;
     fixture.drop().await;
 }
-

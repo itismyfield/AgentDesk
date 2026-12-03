@@ -66,4 +66,3 @@ fn only_the_exact_saved_discord_mailbox_claim_can_supply_the_input() {
         .is_none()
     );
 }
-

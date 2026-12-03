@@ -109,4 +109,3 @@ exit 0
         assert_eq!(pane.alarm_count("busy_inject_unconfirmed"), 0);
     }
 }
-

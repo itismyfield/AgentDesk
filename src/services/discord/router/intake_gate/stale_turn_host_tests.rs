@@ -142,4 +142,3 @@ async fn thread_guard_racing_cleans_release_once_pg() {
     assert_eq!([a, b].into_iter().filter(|released| *released).count(), 1);
     db.drop().await;
 }
-

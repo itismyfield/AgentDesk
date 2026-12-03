@@ -19,7 +19,6 @@ mod kickoff_tests {
     use super::*;
     use crate::services::discord::queue_dispatch;
     use crate::services::turn_orchestrator;
-
 }
 
 mod worker_entry_tests {
@@ -529,4 +528,3 @@ async fn start_with_terminal_timing<T>(
     }
     (output, started.map(|prompt| (prompt, release_provider)))
 }
-

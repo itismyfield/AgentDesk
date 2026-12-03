@@ -98,4 +98,3 @@ async fn busy_result_warns_without_claiming_queue_reaction() {
         assert!(!logs.contains("private busy error"), "{logs}");
     }
 }
-

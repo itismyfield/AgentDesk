@@ -375,4 +375,3 @@ async fn owner_cleanup_unclaimed_legacy_pending_keeps_fifo_and_executes_once_pg(
     }
     pool.close().await;
 }
-

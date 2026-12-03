@@ -536,8 +536,7 @@ impl PeerSource for Broken {
 }
 
 struct Peer(Option<Arc<dyn PeerSource>>);
-impl Peer {
-}
+impl Peer {}
 impl Drop for Peer {
     fn drop(&mut self) {
         TEST_SOURCE.with(|current| *current.borrow_mut() = self.0.take());

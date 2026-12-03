@@ -124,7 +124,6 @@ impl Discord {
     fn posted(&self) -> usize {
         self.minted.lock().unwrap().len()
     }
-
 }
 
 struct Host {
@@ -421,4 +420,3 @@ async fn repeated_refused_starts_leave_no_placeholder_and_the_admitted_start_kee
     }
     refused_fresh_starts(5).await;
 }
-

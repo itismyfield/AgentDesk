@@ -31,4 +31,3 @@ pub(super) fn read_through(path: &Path, session: &str) {
     let file = dir.join(format!("{}.json", source_key(&source)));
     std::fs::write(file, serde_json::to_vec(&cursor).unwrap()).unwrap();
 }
-

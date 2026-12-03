@@ -545,4 +545,3 @@ fn rr_01_restart_retires_the_proven_old_execution_and_fresh_turn_binds_n2_once_p
         format!("\u{1b}[200~{}\u{1b}[201~", dequeued.text)
     );
 }
-

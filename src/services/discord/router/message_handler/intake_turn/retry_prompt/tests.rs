@@ -154,4 +154,3 @@ async fn borrowed_preludes_survive_six_requeues_disk_restart_and_first_inflight_
     pool.close().await;
     db.drop().await;
 }
-

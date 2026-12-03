@@ -571,7 +571,6 @@ fn startup_enter_never_reaches_a_replaced_pane() {
     rig.f.assert_enter(replacement, 0);
 }
 
-
 /// The turn's inflight row as the running turn records it: its pane and live transcript.
 fn running_row(rig: &Rig, pane: &str) {
     let transcript = rig.transcript().display().to_string();
@@ -664,4 +663,3 @@ pub(super) mod idle;
 
 #[path = "owner_input_rollback_tests.rs"]
 mod rollback;
-

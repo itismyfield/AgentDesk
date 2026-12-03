@@ -168,4 +168,3 @@ pub(super) fn clear_pending(fx: &Fixture, cleared: &str) -> std::path::PathBuf {
     assert_eq!(cleared_start.hook(fx, "SessionStart", &payload), 202);
     path
 }
-

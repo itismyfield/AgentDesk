@@ -1013,7 +1013,6 @@ pub(crate) struct RootRecoveryDriveProbe {
     created: Arc<std::sync::atomic::AtomicUsize>,
 }
 
-
 impl Drop for RootRecoveryDriveProbe {
     fn drop(&mut self) {
         ROOT_RECOVERY_DRIVE_PROBES

@@ -817,17 +817,22 @@ async fn readers_s1b_host_dormant_membership_is_per_channel() {
     )) {
         return;
     }
-    fn posted(channel: &ChannelStore, id: &str, text: &str) -> bool {
+    fn posted(runtime: &Path, channel_id: u64, id: &str, text: &str) -> bool {
         let key = UnitKey {
-            channel_id: channel.init().channel,
+            channel_id,
             ..unit(&format!("{id}:0"))
         };
-        channel
-            .ledger()
-            .latest_piece(&key, 0)
-            .is_some_and(|(_, piece)| {
+        crate::services::tui_o::store::delivery_evidence::local(
+            runtime,
+            channel_id,
+            &[(key.clone(), 0)],
+            tokio::time::Instant::now() + Duration::from_secs(5),
+        )
+        .is_some_and(|snapshot| {
+            snapshot.latest_piece(&key, 0).is_some_and(|(_, piece)| {
                 piece.payload == text && matches!(piece.outcome, Some(PieceOutcome::Posted(_)))
             })
+        })
     }
     let (a, a_old, a_latest) = fixture(CHANNEL, "a");
     let (b, b_old, b_latest) = fixture(OTHER, "b");
@@ -938,15 +943,25 @@ async fn readers_s1b_host_dormant_membership_is_per_channel() {
     append(&a_latest.path, &row("a-fresh", "A latest delivered"));
     append(&b_latest.path, &row("b-fresh", "B latest delivered"));
     for _ in 0..180 {
-        if posted(&a.channel(), "a-fresh", "A latest delivered")
-            && posted(&channel_b(), "b-fresh", "B latest delivered")
+        if posted(a._runtime.path(), CHANNEL, "a-fresh", "A latest delivered")
+            && posted(a._runtime.path(), OTHER, "b-fresh", "B latest delivered")
         {
             break;
         }
         polls(1).await;
     }
-    assert!(posted(&a.channel(), "a-fresh", "A latest delivered"));
-    assert!(posted(&channel_b(), "b-fresh", "B latest delivered"));
+    assert!(posted(
+        a._runtime.path(),
+        CHANNEL,
+        "a-fresh",
+        "A latest delivered"
+    ));
+    assert!(posted(
+        a._runtime.path(),
+        OTHER,
+        "b-fresh",
+        "B latest delivered"
+    ));
     let mut bodies = a.port.posts();
     bodies.sort();
     assert_eq!(bodies, ["A latest delivered", "B latest delivered"]);

@@ -1,5 +1,7 @@
 use super::*;
-use crate::services::discord::router::intake_dispatch::{self as intake, QueuedAdmissionDisposition};
+use crate::services::discord::router::intake_dispatch::{
+    self as intake, QueuedAdmissionDisposition,
+};
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::turn_orchestrator::QueuePersistenceContext;
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};

@@ -825,6 +825,4 @@ impl Fixture {
         let path = crate::services::tmux_common::session_temp_path(self.logical(), ext);
         std::fs::read_to_string(path).unwrap()
     }
-
 }
-

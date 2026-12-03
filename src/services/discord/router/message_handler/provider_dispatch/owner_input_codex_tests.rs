@@ -102,4 +102,3 @@ impl Rig {
         busy_inject::frame("discord", AUTHOR, NAME, &self.nonce, PROMPT)
     }
 }
-

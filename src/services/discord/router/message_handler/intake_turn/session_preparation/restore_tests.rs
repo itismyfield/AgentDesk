@@ -62,4 +62,3 @@ fn preparation_follows_a_pane_rotation_its_settle_pass_has_not_retired() {
         assert!(dedupe::claude_session_rotation_for_tmux(tmux).is_some());
     });
 }
-
