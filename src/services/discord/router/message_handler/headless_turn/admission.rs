@@ -33,6 +33,15 @@ impl Standing {
     }
 }
 
+pub(super) fn observe_routine_standing(metadata: Option<&serde_json::Value>, standing: Standing) {
+    if let Some(run_id) = metadata
+        .and_then(|metadata| metadata.get("routine_run_id"))
+        .and_then(serde_json::Value::as_str)
+    {
+        tracing::info!(run_id, ?standing, "routine turn admission");
+    }
+}
+
 pub(super) async fn refusal_before_start<F>(
     pool: Option<&sqlx::PgPool>,
     provider: &ProviderKind,

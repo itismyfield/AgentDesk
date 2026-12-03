@@ -157,6 +157,7 @@ async fn start_reserved_headless_turn_admitted(
     let pool = shared.pg_pool.as_ref();
     let host = admission::refusal_before_start;
     let standing = admission::Standing::of(kept, label, owner.is_some());
+    admission::observe_routine_standing(kept, standing);
     if !prepared_herdr
         && let Some(refusal) = host(pool, &provider, channel_id.get(), session_key, standing).await
     {

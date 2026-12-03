@@ -12,6 +12,7 @@ pub mod action;
 pub mod agent_executor;
 pub mod discord_log;
 pub mod discord_port;
+pub(crate) mod due;
 pub mod execution_mode;
 pub mod fresh_session_reaper;
 pub mod legacy_body_census;

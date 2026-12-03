@@ -2,6 +2,7 @@ use super::*;
 use crate::services::discord::health::routine_ports::{
     build_routine_agent_executor, build_routine_discord_logger,
 };
+use crate::services::routines::run_diagnostics::{self, RunEntryPath};
 use serde_json::json;
 
 const COMPLETE_SCRIPT: &str = "agentdesk.routines.register({name:'fixture',tick(ctx){return {action:'complete',result:{ok:true}};}});";
@@ -313,7 +314,7 @@ async fn i8117_due_manual_and_poll_store_without_diagnostic_wire_pg() {
     }
     insert_boot_agent(&pool).await;
     let claimed = claim_boot_agent_run(&store).await;
-    crate::services::routines::run_diagnostics::started(&store, &claimed).await;
+    run_diagnostics::started(&store, &claimed, RunEntryPath::Scheduled, None).await;
     let run_id = claimed.run_id.clone();
     let routine_id = claimed.routine_id.clone();
     let executor = build_routine_agent_executor(

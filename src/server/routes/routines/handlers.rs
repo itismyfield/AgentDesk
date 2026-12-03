@@ -29,6 +29,7 @@ use crate::services::routines::execution_mode::{
     ExecutionProjection, definition_for_create, notice_limit_for_create,
 };
 use crate::services::routines::provider_choice::{self, ProviderChoice, choice_for_request};
+use crate::services::routines::run_diagnostics::{self, RunEntryPath};
 use crate::services::routines::store::{RoutineRecord, RoutineRunRecord};
 use crate::services::routines::{
     NewRoutine, RoutineLifecycleEvent, RoutineScriptLoader, RoutineSessionCommand,
@@ -574,7 +575,13 @@ pub async fn run_routine_now(
 
     let agent_executor = routine_agent_executor(&state)?;
     let discord_logger = routine_discord_logger(&state)?;
-    crate::services::routines::run_diagnostics::started(&store, &claimed).await;
+    run_diagnostics::started(
+        &store,
+        &claimed,
+        RunEntryPath::Manual,
+        state.cluster_instance_id.as_deref(),
+    )
+    .await;
     let run_id = claimed.run_id.clone();
     let pause_on_terminal_failure = state.config.routines.failure_pause_auto_resume_secs > 0;
     let Some(outcome) = execute_claimed_script_run(
@@ -591,7 +598,7 @@ pub async fn run_routine_now(
             "routine run {run_id} was already closed before outcome capture"
         )));
     };
-    crate::services::routines::run_diagnostics::outcome(&store, &outcome).await;
+    run_diagnostics::outcome(&store, &outcome).await;
     let discord_log = discord_logger.log_run_outcome(&store, &outcome).await;
     let threshold = state.config.routines.max_consecutive_failures;
     discord_logger
