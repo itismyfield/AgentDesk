@@ -166,6 +166,7 @@ impl RepostHook<RealWriter> for Reached {
             self.notice.notify_one();
             if !std::mem::replace(&mut self.measured, true) {
                 self.measure.notified().await;
+                self.inner.wake(); // #8468: the warm-up turn went quiet; this one reads again.
                 self.inner.turn(writer).await;
                 self.completed.fetch_add(1, Ordering::SeqCst);
                 self.notice.notify_one();
@@ -359,7 +360,6 @@ async fn f6_default_host_reaches_repost_pg_statements_pg() {
         "the actor must reach the real factory hook"
     );
     let warmup_turns = io.completed.load(Ordering::SeqCst);
-    // The host adopted its store and warmed the re-post turn before measurement begins.
     statements.reset();
     io.measure.notify_one();
     tokio::time::timeout(Duration::from_secs(5), async {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::logging::pg_census::test_access as census;
 use std::sync::Mutex;
 use tracing::instrument::WithSubscriber;
 use tracing_subscriber::prelude::*;
@@ -262,19 +263,14 @@ async fn advance(by: Duration) {
 async fn i8468_quiet_repost_turn_borrows_no_pg_until_work_or_wake_pg() {
     let db = TestPostgresDb::create().await;
     let migrated = db.connect_and_migrate().await;
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(4)
-        .acquire_time_level(log::LevelFilter::Debug)
-        .connect(&db.database_url)
-        .await
-        .unwrap();
+    let pool = census::census_pool(&db.database_url, 4).await;
     let dir = tempfile::tempdir().unwrap();
     let mut writer = Writer::new(&dir);
     let (io, opened) = (Arc::new(Io::new()), Arc::new(AtomicUsize::new(0)));
     let path = dir.path().join("quiet-provenance.jsonl");
     let done = admit_on(&pool, &mut sidecar(&dir), &[(3, "done")], "done payload").await;
     receipt(&pool, &done[0], 7_001).await;
-    let census = crate::logging::pg_census::tests::acquire_census();
+    let census = census::acquire_census();
     let mut turn = turn_with(pool.clone(), &io, &path, &opened);
     assert!(
         borrowed(&mut turn, &mut writer, &census).await > 0,
