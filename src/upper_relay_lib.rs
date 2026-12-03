@@ -1,6 +1,5 @@
-//! `adk-upper-relay` (#8588): relay lib tests that left the root lib-test binary.
-//! Each file stays where it is and keeps its root module path, so a moved test keeps its name
-//! and only its binary ID changes. The re-exports name the subcrate items the root re-exported.
+//! `adk-upper-relay` (#8588): relay lib tests mounted in place under their root module paths,
+//! so a moved test keeps its name and only its binary ID changes.
 
 #![deny(clippy::drop_non_drop)]
 #![deny(clippy::await_holding_lock)]
@@ -26,9 +25,10 @@ mod services {
 }
 
 #[cfg(test)]
-use adk_runtime::runtime_layout;
+mod runtime_layout {
+    pub(crate) use adk_runtime::runtime_layout::REPO_ROOT;
+}
 
-// Marks this binary's test process before libtest starts threads, as the root does for its own.
 #[cfg(test)]
 #[path = "config/runtime_root_guard/test_process.rs"]
 mod test_process;
