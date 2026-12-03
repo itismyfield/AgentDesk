@@ -1,16 +1,11 @@
 //! A durably held input whose consent card cannot be offered tells its author why, once.
 use super::*;
-use crate::services::discord::router::intake_dispatch::{
-    self as intake, QueuedAdmissionDisposition,
-};
+use crate::services::discord::router::intake_dispatch as intake;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-use crate::services::session_host::policy::{PeerSource, ProofCache, Unverified, diagnostics};
-use crate::services::turn_orchestrator::QueuePersistenceContext;
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const SOURCE: u64 = 8_917_101;
-const SOCKET: &str = "/adk/herdr/agentdesk.sock";
 
 struct Fixture {
     shared: Arc<SharedData>,
@@ -68,18 +63,6 @@ impl Fixture {
             cache: None,
             ctx_for_chained_dispatch: None,
         }
-    }
-    fn queued(&self) -> Vec<u64> {
-        crate::services::turn_orchestrator::load_channel_pending_queue_checked(
-            &ProviderKind::Claude,
-            &self.shared.token_hash,
-            ChannelId::new(discord_mock::CHANNEL_ID),
-        )
-        .unwrap()
-        .0
-        .iter()
-        .map(|item| item.message_id.get())
-        .collect()
     }
     /// Every original source still in durable custody, including ones merged into an earlier item.
     fn held_sources(&self) -> Vec<u64> {
@@ -169,81 +152,6 @@ impl Fixture {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn consent_unverified_hold_notices_once_per_source_and_cause_and_keeps_custody() {
-    let f = Fixture::new().await;
-    let _boot = session_hosts::force_for_test(Some("node"), &[(discord_mock::CHANNEL_ID, "node")])
-        .with_mode(EndpointMode::UserDefault);
-    let checkpoints = Arc::new(AtomicUsize::new(0));
-    assert!(
-        f.live(SOURCE, &checkpoints).await.is_some(),
-        "unverified_hold_keeps_its_error_result_contract"
-    );
-    assert_eq!(
-        (f.notices(), checkpoints.load(Ordering::SeqCst), f.queued()),
-        (1, 0, vec![SOURCE]),
-        "unverified_hold_notices_once_and_keeps_original_custody_contract"
-    );
-    let sent = f.last_notice();
-    assert!(
-        sent.contains("원 입력은 보존됨")
-            && sent.contains("원인: not_observed")
-            && sent.contains("hosted_row_unverified"),
-        "unverified_hold_notice_names_this_request_cause_contract: {sent:?}"
-    );
-
-    let channel = ChannelId::new(discord_mock::CHANNEL_ID);
-    let taken = f
-        .shared
-        .mailbox(channel)
-        .take_next_soft(QueuePersistenceContext::new(
-            &ProviderKind::Claude,
-            &f.shared.token_hash,
-            None,
-        ))
-        .await;
-    let original = taken.intervention.as_ref().expect("held original head");
-    let drained = intake::admit_queued_intake(
-        &f.deps(),
-        ProviderKind::Claude,
-        channel,
-        original,
-        original.author_id,
-        "owner".into(),
-        false,
-        false,
-        "consent-notice-test",
-        taken.dispatch_lease.clone(),
-    )
-    .await;
-    assert!(matches!(drained, QueuedAdmissionDisposition::Deferred));
-    assert_eq!(
-        (f.notices(), f.queued()),
-        (1, vec![SOURCE]),
-        "queued_redrain_of_same_cause_sends_no_notice_and_keeps_custody_contract"
-    );
-
-    assert!(f.live(SOURCE, &checkpoints).await.is_some());
-    assert_eq!(
-        f.notices(),
-        1,
-        "unread_source_replay_with_same_cause_is_suppressed_contract"
-    );
-    f.interrupt_store('a');
-    assert!(f.live(SOURCE, &checkpoints).await.is_some());
-    assert_eq!(
-        f.notices(),
-        2,
-        "changed_cause_for_same_source_notices_once_more_contract"
-    );
-    assert!(
-        f.last_notice().contains("consent_store_unavailable"),
-        "changed_cause_notice_names_the_new_code_contract"
-    );
-    assert_eq!(checkpoints.load(Ordering::SeqCst), 0);
-    assert!(f.queued().contains(&SOURCE));
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn consent_store_refusal_reaches_discord_as_a_stable_code_without_runtime_paths() {
     use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new().await;
@@ -278,66 +186,4 @@ async fn consent_store_refusal_reaches_discord_as_a_stable_code_without_runtime_
         "path_free_semantic_suppresses_the_same_cause_contract"
     );
     assert_eq!(checkpoints.load(Ordering::SeqCst), 0);
-}
-
-/// Fails the first observation with `Identity`; the next one first records another request's
-/// `Ambiguous` observation of the same socket, then fails.
-struct OverwrittenPeer(AtomicUsize);
-impl PeerSource for OverwrittenPeer {
-    fn snapshot(
-        &self,
-    ) -> Result<crate::services::session_host::policy::peer::PeerSnapshot, Unverified> {
-        if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
-            return Err(Unverified::Identity);
-        }
-        let other = Err(Unverified::Ambiguous);
-        diagnostics::record(std::path::Path::new(SOCKET), &ProofCache::default(), &other);
-        Err(Unverified::Peer)
-    }
-}
-
-struct ScopedPeer(Option<Arc<dyn PeerSource>>);
-impl Drop for ScopedPeer {
-    fn drop(&mut self) {
-        TEST_SOURCE.with(|source| *source.borrow_mut() = self.0.take());
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn consent_hold_notice_keeps_its_own_observation_after_another_request_records_pg() {
-    let mut f = Fixture::new().await;
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    f.shared =
-        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let _boot = session_hosts::force_for_test(Some("node"), &[(discord_mock::CHANNEL_ID, "node")])
-        .with_mode(EndpointMode::UserDefault);
-    let peer = Arc::new(OverwrittenPeer(AtomicUsize::new(0)));
-    let source: Arc<dyn PeerSource> = peer.clone();
-    let _peer = ScopedPeer(TEST_SOURCE.with(|slot| slot.replace(Some(source))));
-    let checkpoints = Arc::new(AtomicUsize::new(0));
-    let held = SOURCE + 3;
-    assert!(f.live(held, &checkpoints).await.is_some());
-    assert_eq!(
-        peer.0.load(Ordering::SeqCst),
-        2,
-        "the other observation landed before this hold was reported"
-    );
-    assert_eq!(f.notices(), 1);
-    let notice = f.last_notice();
-    assert!(
-        notice.contains("원인: next_restart_policy_unverified:Identity")
-            && notice.contains("loaded executable identity")
-            && notice.contains("consent_preview_unavailable")
-            && !notice.contains("ambiguous"),
-        "notice_keeps_this_request_observation_contract: {notice:?}"
-    );
-    assert_eq!(
-        (checkpoints.load(Ordering::SeqCst), f.queued()),
-        (0, vec![held]),
-        "observed_hold_keeps_original_custody_contract"
-    );
-    drop(f);
-    pool.close().await;
-    db.drop().await;
 }

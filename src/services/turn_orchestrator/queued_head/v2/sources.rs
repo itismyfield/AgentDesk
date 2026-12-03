@@ -171,49 +171,6 @@ fn ungroup(snapshot: &mut SnapshotV2, head: &InputAttempt) -> Result<(), String>
     Ok(())
 }
 
-/// Parked without positive evidence of no attempt is retained, never rejected or retried.
-#[cfg(any(test, feature = "test-support"))]
-pub fn migrate_parked(
-    owner: &mut Owner,
-    item: &PendingQueueItem,
-    proven_unattempted: bool,
-) -> Result<(), AdmitError> {
-    if owner.pending.is_some() {
-        return Err(AdmitError::NotCommitted("owner recovery required".into()));
-    }
-    if owner.fenced(item) {
-        return Ok(());
-    }
-    if proven_unattempted {
-        owner.enqueue(item)?;
-        return Ok(());
-    }
-    let mut next = owner.snapshot.clone();
-    next.retained_inputs.push(RetainedInput {
-        input: InputAttempt {
-            identity: identity(item),
-            original: item.clone(),
-            phase: HeadPhase::Unknown,
-            attempt: None,
-            payload: None,
-            confirmation_deadline_ms: None,
-            resolved_source: None,
-            payload_window: None,
-            routine_delivery: None,
-            resolved_target: None,
-            preparation_hold: None,
-            legacy_attempt: None,
-        },
-        reason: RetainedReason::Unconfirmed,
-        disposition: None,
-        notice: NoticeIntent {
-            kind: "unconfirmed".into(),
-            enqueued: false,
-        },
-    });
-    owner.admit_commit(next, None)
-}
-
 impl Owner {
     pub fn prepare_history(
         &self,

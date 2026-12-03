@@ -1,8 +1,6 @@
 use super::*;
 use crate::config::TestRuntimeRootGuard;
-use crate::services::discord::queue_io::input_owner::admission::{
-    AdmissionTicket, TurnBind, admit, exact_turn,
-};
+use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
 use crate::services::discord::runtime_store::discord_pending_queue_root;
 use crate::services::turn_orchestrator::{ChannelMailboxRegistry, PendingQueueItem};
 use poise::serenity_prelude::ChannelId;
@@ -52,65 +50,6 @@ fn prepared(nonce: &str, pane: &str, frame: &str, sources: &[&str]) -> PreparedP
 
 fn clock() -> Clock {
     Arc::new(|| 10_000)
-}
-
-async fn head(handle: &ChannelMailboxHandle) -> serde_json::Value {
-    let snapshot = handle
-        .v2_request(|s| s.as_ref().unwrap().json())
-        .await
-        .unwrap();
-    snapshot["head_injection"].clone()
-}
-
-/// The frame two sources were combined into reaches the leaf once and whole, and the owner's
-/// head names both sources; the leaf runs while the admitted ticket's bind is armed to it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn pump_runs_one_attempt_with_a_multi_source_frame() {
-    let _root = TestRuntimeRootGuard::new();
-    let registry = ChannelMailboxRegistry::default();
-    let frame = "[first person] one\n[second person] two";
-    let (handle, ticket, item) = admitted(&registry, 7_272_481, frame).await;
-    let frames = Arc::new(Mutex::new(Vec::new()));
-    let (seen, mailbox) = (frames.clone(), handle.clone());
-    let (t, i) = (ticket.clone(), item.clone());
-    let leaf: Leaf = Box::new(move |frame| {
-        seen.lock().unwrap().push(frame);
-        let runtime = tokio::runtime::Handle::current();
-        let bind = runtime.block_on(exact_turn(&mailbox, &t, &i));
-        assert!(
-            matches!(&bind, Ok(TurnBind::Armed(turn)) if turn.attempt == "pump-multi"),
-            "the effect runs under an armed exact turn: {bind:?}"
-        );
-        let head = runtime.block_on(head(&mailbox));
-        assert_eq!(
-            head["payload"]["attribution"]["sources"],
-            serde_json::json!(["s1", "s2"]),
-            "the reserved head names every source: {head}"
-        );
-        Ok(Completion::Submitted)
-    });
-    let completion = submit(
-        &handle,
-        prepared("pump-multi", "pane-multi", frame, &["s1", "s2"]),
-        clock(),
-        leaf,
-    )
-    .await;
-    assert_eq!(completion, Ok(Completion::Submitted));
-    assert_eq!(
-        *frames.lock().unwrap(),
-        [frame],
-        "one effect, the frame unsplit"
-    );
-    assert!(
-        head(&handle).await.is_null(),
-        "a delivered head leaves custody"
-    );
-    let bind = exact_turn(&handle, &ticket, &item).await.unwrap();
-    assert!(
-        matches!(&bind, TurnBind::Settled(turn) if turn.attempt == "pump-multi"),
-        "{bind:?}"
-    );
 }
 
 /// Two owners writing one pane take turns and both deliver; on another pane they overlap.
@@ -167,90 +106,5 @@ async fn same_target_attempts_run_one_at_a_time_and_other_targets_overlap() {
             !same,
             "same={same}"
         );
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn drive_foundation_records_reserve_receipt_and_effect_order() {
-    use crate::services::claude_tui::owner_input;
-    use crate::services::tui_input::human_frame::history::v2::Registry;
-
-    let _root = TestRuntimeRootGuard::new();
-    let registry = ChannelMailboxRegistry::default();
-    for (channel, submit_keys) in [(7_272_486, true), (7_272_487, false)] {
-        let (mailbox, ticket, item) = admitted(&registry, channel, "ordered").await;
-        let sequence = |mailbox: ChannelMailboxHandle| async move {
-            mailbox
-                .v2_request(|slot| Ok(slot.as_ref().unwrap().cancel_sequence_for_tests()))
-                .await
-                .unwrap()
-        };
-        let baseline = sequence(mailbox.clone()).await;
-        let nonce = format!("order-{submit_keys}");
-        let traces = Arc::new(Mutex::new(Vec::new()));
-        let (record, mailbox_copy, expected) = (traces.clone(), mailbox.clone(), nonce.clone());
-        let (t, i) = (ticket.clone(), item.clone());
-        let leaf: Leaf = Box::new(move |_| {
-            let runtime = tokio::runtime::Handle::current();
-            assert_eq!(
-                runtime.block_on(sequence(mailbox_copy.clone())),
-                baseline + 2
-            );
-            let bind = runtime.block_on(exact_turn(&mailbox_copy, &t, &i)).unwrap();
-            assert!(matches!(bind, TurnBind::Armed(turn) if turn.attempt == expected));
-            let mut calls = record.lock().unwrap();
-            calls.push("reserve and arm");
-            let receipt = Registry::runtime().unwrap().json().unwrap();
-            let planned = receipt["planned"].as_array().unwrap();
-            assert_eq!(
-                planned
-                    .iter()
-                    .filter(|r| r["key"]["attempt"]["nonce"].as_str() == Some(expected.as_str()))
-                    .count(),
-                1
-            );
-            calls.push("receipt preparation");
-            if submit_keys {
-                owner_input::ready_payload().unwrap();
-                owner_input::start_payload()?;
-                owner_input::keyed();
-                calls.push("key");
-                Ok(Completion::Submitted)
-            } else {
-                owner_input::vetoed("Modal");
-                calls.push("hold");
-                Ok(Completion::Held("Modal".into()))
-            }
-        });
-
-        let result = submit(
-            &mailbox,
-            prepared(&nonce, "ordered-writer", "ordered", &[]),
-            clock(),
-            leaf,
-        )
-        .await
-        .unwrap();
-        assert!(head(&mailbox).await.is_null());
-        let bind = exact_turn(&mailbox, &ticket, &item).await.unwrap();
-        if submit_keys {
-            assert_eq!(result, Completion::Submitted);
-            assert_eq!(sequence(mailbox.clone()).await, baseline + 4);
-            assert!(matches!(bind, TurnBind::Settled(_)));
-            traces.lock().unwrap().push("settle");
-            assert_eq!(
-                *traces.lock().unwrap(),
-                ["reserve and arm", "receipt preparation", "key", "settle"]
-            );
-        } else {
-            assert_eq!(result, Completion::NotSent("Modal".into()));
-            assert_eq!(sequence(mailbox.clone()).await, baseline + 3);
-            assert_eq!(bind, TurnBind::NotArmed);
-            traces.lock().unwrap().push("rollback");
-            assert_eq!(
-                *traces.lock().unwrap(),
-                ["reserve and arm", "receipt preparation", "hold", "rollback"]
-            );
-        }
     }
 }

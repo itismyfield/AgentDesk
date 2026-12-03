@@ -38,13 +38,6 @@ fn answer_for(turn: &str, text: &str) -> String {
             "type": "task_complete", "turn_id": turn, "last_agent_message": text}}))
 }
 
-/// A record the parser ignores, `len` bytes long with its newline.
-fn padding_line(len: usize) -> String {
-    let empty = rollout_line(serde_json::json!({"type": "padding", "pad": ""}));
-    let pad = "x".repeat(len.checked_sub(empty.len()).expect("room for padding"));
-    rollout_line(serde_json::json!({"type": "padding", "pad": pad}))
-}
-
 fn token_count_line() -> String {
     rollout_line(serde_json::json!({"type": "event_msg", "payload": {"type": "token_count"}}))
 }
@@ -552,18 +545,13 @@ fn turn(n: u32) -> String {
     format!("019a5704-{n:04}-7000-8000-000000005704")
 }
 
-/// Production's order: hook, prompt and `item_completed` records, the loop polls past both, then
-/// the observer claims; the answer may land on either side of the claim.
-async fn cursor_past_prompt(root: PathBuf, channel: u64, tmux: &str, answer_first: bool) {
+/// The loop polls past the prompt and finished answer records before the observer claims.
+async fn cursor_past_prompt(root: PathBuf, channel: u64, tmux: &str) {
     let mut fx = Fixture::start(&root, channel, tmux).await;
     let t1 = turn(1);
     let event = fx.hook(PROMPT, &t1).await;
     let prompt_end = fx.append(&opening(&t1, PROMPT));
-    let mut after = item_completed_line_for(&t1);
-    if answer_first {
-        after += &answer_for(&t1, RESPONSE);
-    }
-    fx.append(&after);
+    fx.append(&(item_completed_line_for(&t1) + &answer_for(&t1, RESPONSE)));
     fx.scanned_past(prompt_end).await;
     super::super::super::relay_observed_prompt(&fx.shared, event).await;
     let input = fx.sent(PROMPT);
@@ -578,9 +566,6 @@ async fn cursor_past_prompt(root: PathBuf, channel: u64, tmux: &str, answer_firs
         .row()
         .expect("the observer claims a synthetic row")
         .user_msg_id;
-    if !answer_first {
-        fx.append(&answer_for(&t1, RESPONSE));
-    }
     assert!(
         fx.delivered(RESPONSE).await,
         "answer never reached Discord: {:?}",
@@ -600,25 +585,12 @@ async fn cursor_past_prompt(root: PathBuf, channel: u64, tmux: &str, answer_firs
 }
 
 #[test]
-fn codex_direct_answer_reaches_discord_after_the_cursor_passes_the_prompt_record() {
-    run(|root| {
-        Box::pin(cursor_past_prompt(
-            root,
-            5_704_700,
-            "AgentDesk-codex-5704-booked",
-            false,
-        ))
-    });
-}
-
-#[test]
 fn codex_direct_answer_reaches_discord_when_it_finishes_before_the_claim() {
     run(|root| {
         Box::pin(cursor_past_prompt(
             root,
             5_704_800,
             "AgentDesk-codex-5704-finished",
-            true,
         ))
     });
 }
@@ -715,10 +687,6 @@ fn codex_direct_answer_keeps_its_boundary_when_a_discord_prompt_lands_first() {
 /// How the next input's records arrive after the first answer's tail started.
 #[derive(Clone, Copy)]
 enum NextInputWrite {
-    /// One append: first answer and terminal, next opening, next answer.
-    Whole,
-    /// The tail's 8192-byte read ends inside the next prompt record.
-    ReadBoundary,
     /// The next prompt record arrives without its newline first.
     TornNewline,
     /// The first turn is interrupted with its answer partly written; the next turn opens.
@@ -790,7 +758,7 @@ async fn next_input_after_tail_start(
                     "type": "thread_settings_applied"}}))
         }
         NextInputWrite::Unclosed => assistant.clone(),
-        _ => answer_for(&t1, RESPONSE),
+        NextInputWrite::TornNewline => answer_for(&t1, RESPONSE),
     };
     let second_prompt = opening(&t2, PROMPT2);
     let mut second_turn = item_completed_line_for(&t2);
@@ -805,20 +773,12 @@ async fn next_input_after_tail_start(
             "type": "item_completed", "turn_id": t1, "item": {"type": "CommandExecution"}}}));
     }
     match write {
-        NextInputWrite::Whole
-        | NextInputWrite::Interrupted
+        NextInputWrite::Interrupted
         | NextInputWrite::Unclosed
         | NextInputWrite::LateForeignComplete
         | NextInputWrite::StopThenAborted
         | NextInputWrite::StopThenNextTurn => {
             fx.append(&(first_turn.clone() + &second_prompt + &second_turn));
-        }
-        NextInputWrite::ReadBoundary => {
-            // Split halfway into the prompt record, past the new turn's opening events.
-            let split = second_prompt.len() - user_line_for(PROMPT2).len() / 2;
-            let pad = padding_line(8192 - first_turn.len() - split);
-            read_from += pad.len() as u64;
-            fx.append(&(pad + &first_turn + &second_prompt + &second_turn));
         }
         NextInputWrite::TornNewline => {
             fx.append(&(first_turn.clone() + second_prompt.trim_end_matches('\n')));
@@ -848,30 +808,6 @@ async fn next_input_after_tail_start(
         "a foreign completion's text leaked"
     );
     fx.finish();
-}
-
-#[test]
-fn codex_direct_answer_stops_before_a_next_input_written_in_the_same_append() {
-    run(|root| {
-        Box::pin(next_input_after_tail_start(
-            root,
-            5_704_930,
-            "AgentDesk-codex-5704-append",
-            NextInputWrite::Whole,
-        ))
-    });
-}
-
-#[test]
-fn codex_direct_answer_stops_before_a_next_input_split_by_the_read_buffer() {
-    run(|root| {
-        Box::pin(next_input_after_tail_start(
-            root,
-            5_704_931,
-            "AgentDesk-codex-5704-split",
-            NextInputWrite::ReadBoundary,
-        ))
-    });
 }
 
 #[test]

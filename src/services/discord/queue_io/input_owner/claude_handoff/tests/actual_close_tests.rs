@@ -6,7 +6,7 @@ mod left_herdr_tests;
 use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
 use crate::services::claude::session_handoff::pinned_tmux;
 use crate::services::discord::queue_io::input_owner::claude_handoff::hook_tests::{
-    close_attempts, force_host, herdr_host, install_forced, refuse_host, retry_waiting,
+    close_attempts, herdr_host, install_forced, refuse_host, retry_waiting,
 };
 use crate::services::discord::queue_io::input_owner::claude_handoff::{
     HELD, now_ms, recover, schedule,
@@ -172,6 +172,115 @@ async fn active_legacy_first_message_begins_before_busy_registration_and_two_inp
     db.drop().await;
     drop(root_guard);
 }
+
+#[tokio::test]
+async fn handoff_retry_notice_enqueue_failure_warns_pg() {
+    use crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
+    use crate::services::discord::queue_io::input_owner::drive::Handoff;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use tracing::instrument::WithSubscriber;
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::raw_sql(
+        "CREATE FUNCTION reject_handoff_retry_notice() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN RAISE EXCEPTION 'forced handoff retry notice insert failure'; END;
+         $$;
+         CREATE TRIGGER reject_handoff_retry_notice BEFORE INSERT ON message_outbox
+         FOR EACH ROW WHEN (NEW.reason_code = 'lifecycle.handoff_retry')
+         EXECUTE FUNCTION reject_handoff_retry_notice();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    shared.restart.reconcile_done.store(true, Ordering::Release);
+    let channel = Channel::new(8516001);
+    let key = format!("claude/{}/test-node:retry-notice-test", shared.token_hash);
+    let row = seeded(&pool, &key, &shared.token_hash, channel.get(), None).await;
+    let _forced = install_forced(channel.get(), key, row, false, None);
+    let _wake = WakeGuard(channel);
+    assert!(set_owner_wake_for_tests(channel, Some(Arc::new(|| {}))).is_none());
+
+    let mailbox = shared.mailbox(channel);
+    let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, &shared.token_hash, None);
+    let (path, namespace) =
+        crate::services::turn_orchestrator::v2_queue(&persistence, channel).unwrap();
+    mailbox.v2_adopt(path, namespace).await.unwrap();
+    mailbox
+        .v2_request(move |slot| {
+            let item = original(channel.get(), 8_000_000_008_516_001);
+            assert!(slot.as_mut().unwrap().enqueue_fixture(&item).unwrap());
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let idle: Handoff = Arc::new(|_| Box::pin(async { panic!("close failed before launch") }));
+    let drive = crate::services::discord::router::message_handler::owner_drive_for_test(
+        (mailbox.clone(), Some(pool.clone())),
+        (ProviderKind::Claude, channel.get()),
+        idle,
+        Some(shared),
+    );
+
+    let log = tempfile::NamedTempFile::new().unwrap();
+    crate::logging::test_capture::pin_callsite_interest();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_ansi(false)
+        .without_time()
+        .with_target(false)
+        .with_writer(log.reopen().unwrap())
+        .finish();
+    await_within(
+        async {
+            for _ in 0..2 {
+                let front = mailbox
+                    .v2_request(|slot| {
+                        let owner = slot.as_mut().unwrap();
+                        let front = owner.front().unwrap();
+                        owner.grant_front(&front)?;
+                        Ok(front)
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!((drive.handoff)(front).await.unwrap_err(), HELD);
+            }
+        }
+        .with_subscriber(subscriber),
+        WAIT_CAP,
+    )
+    .await;
+    let journal = mailbox
+        .v2_request(|slot| Ok(slot.as_ref().unwrap().handoff().unwrap()))
+        .await
+        .unwrap();
+    pool.close().await;
+    db.drop().await;
+
+    assert_eq!(close_attempts(channel.get()), 2);
+    assert!(!journal.notice_acked);
+    let logs = std::fs::read_to_string(log.path()).unwrap();
+    let channel_field = format!("channel_id={}", channel.get());
+    let warnings: Vec<_> = logs
+        .lines()
+        .filter(|line| {
+            let mut fields = line.split_whitespace();
+            fields.next() == Some("WARN") && fields.any(|field| field == channel_field)
+        })
+        .collect();
+    assert_eq!(
+        warnings.len(),
+        1,
+        "expected one WARN for {channel_field}: {logs}"
+    );
+    assert!(warnings[0].contains("reason_code=\"lifecycle.handoff_retry\""));
+    assert!(warnings[0].contains("error_kind=\"database\""));
+}
+
 #[tokio::test]
 async fn journal_only_boot_census_selects_actor_and_real_owner_recovery_finishes_it_pg() {
     input_free_journal_recovers(false).await;

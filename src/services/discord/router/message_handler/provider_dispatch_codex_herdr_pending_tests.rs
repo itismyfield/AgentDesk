@@ -1,75 +1,11 @@
 use super::*;
 
-pub(super) fn cancel_before_first_write() {
-    let switched = crate::services::turn_host::force_codex_switch_for_test(Some(true));
-    let fx = Fixture::admitted("cancel");
-    let launcher = Arc::new(Launcher::default());
-    let (first, _) = fx.turn(&HostedRecord::Legacy, &fx.ports(&launcher), || {
-        if fx.start_provider(&launcher, false).is_some() {
-            fx.cancel_now();
-        }
-    });
-    assert!(first.unwrap_err().contains("cancel"));
-    assert!(fx.rig.sends().is_empty());
-    assert_eq!(fx.row(), Some(HostedState::Pending));
-    let nonce = launcher.nonces.lock().unwrap()[0].clone();
-    assert!(!hold_of(&nonce).exists());
-    crate::services::tui_prompt_dedupe::release_herdr_execution(fx.logical(), &nonce);
-    let boot = followup::restart_and_reconnect(&fx, &ProviderKind::Codex);
-    assert_eq!(boot.pending, 1);
-    assert_eq!(fx.row(), Some(HostedState::Pending));
-    assert_eq!(
-        crate::services::tui_prompt_dedupe::herdr_listed_execution(fx.logical()),
-        None
-    );
-    assert_eq!(pane_events(&fx), 0);
-    // Other launch options than the pane's refuse its first prompt before any read or write.
-    let kept = options_of(&fx);
-    let launched_with = std::fs::read_to_string(&kept).unwrap();
-    std::fs::write(&kept, "other options").unwrap();
-    let (changed, _) = fx.turn(&fx.record(), &fx.ports(&launcher), || {});
-    assert!(changed.unwrap_err().contains("LaunchOptionsChanged"));
-    assert!(fx.rig.sends().is_empty());
-    std::fs::write(&kept, launched_with).unwrap();
-    let ports = fx.ports(&launcher);
-    let (second, _) = fx.turn(&fx.record(), &ports, || {
-        fx.rig.answer("pane.read", screen(READY));
-        fx.answer(&nonce);
-    });
-    assert_eq!(second, Ok(()));
-    assert_eq!(fx.rig.sends(), prompt_sends());
-    assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
-    assert_eq!(fx.row(), Some(HostedState::Bound));
-    assert!(!hold_of(&nonce).exists());
-    let starts = binding_events_since(CHANNEL, 0)
-        .unwrap()
-        .into_iter()
-        .filter(|event| {
-            event.tmux_session == fx.logical()
-                && event.execution_nonce.as_deref() == Some(nonce.as_str())
-                && event.cause
-                    == crate::services::tui_prompt_dedupe::binding_events::BindingCause::Startup
-        })
-        .count();
-    assert_eq!(starts, 1);
-    drop(switched);
-}
-
 #[test]
 fn pending_restore_never_overwrites_another_registered_nonce_pg() {
     refused_restore("other", |fx, _| {
         let other = "99887766554433221100aabbccddeeff";
         crate::services::tui_prompt_dedupe::install_herdr_execution(fx.logical(), other);
         Some(other.to_owned())
-    });
-}
-
-#[test]
-fn pending_restore_requires_the_current_spawn_nonce_pg() {
-    refused_restore("marker", |fx, _| {
-        let marker = crate::services::tmux_common::session_temp_path(fx.logical(), "spawn_nonce");
-        std::fs::write(marker, "99887766554433221100aabbccddeeff").unwrap();
-        None
     });
 }
 

@@ -160,9 +160,22 @@ pub async fn for_turn(
     channel_id: u64,
     session_key: Option<&str>,
 ) -> TurnHost {
+    for_key(pool, provider, channel_id, session_key, true).await
+}
+
+/// [`for_turn`], recording its judgement only for the channel's own session key.
+pub async fn for_key(
+    pool: Option<&PgPool>,
+    provider: &ProviderKind,
+    channel_id: u64,
+    session_key: Option<&str>,
+    channel_key: bool,
+) -> TurnHost {
     let (host, verified_bound) = resolve(pool, provider, channel_id, session_key, true).await;
-    // Synchronous readers of a thread's current execution read this final judgement.
-    thread_host::record_judged(channel_id, recorded_execution(&host, verified_bound));
+    if channel_key {
+        // Synchronous readers of a thread's current execution read this final judgement.
+        thread_host::record_judged(channel_id, recorded_execution(&host, verified_bound));
+    }
     host
 }
 
@@ -286,12 +299,13 @@ pub(crate) fn is_live_thread_endpoint(
 }
 
 /// Before resetting, reconciling or clearing a turn, refuse a configured Herdr session.
-/// An unconfigured channel passes without I/O.
+/// An unconfigured channel passes without I/O. `channel_key` as in [`for_key`].
 pub async fn refusal_before_turn<F>(
     pool: Option<&PgPool>,
     provider: &ProviderKind,
     channel_id: u64,
     session_key: impl FnOnce() -> F,
+    channel_key: bool,
 ) -> Option<HerdrRefusal>
 where
     F: std::future::Future<Output = Option<String>>,
@@ -300,8 +314,8 @@ where
     if matches!(thread_host::parent_policy(channel_id), PolicyHost::Tmux) {
         return None;
     }
-    let session_key = session_key().await;
-    match for_turn(pool, provider, channel_id, session_key.as_deref()).await {
+    let key = session_key().await;
+    match for_key(pool, provider, channel_id, key.as_deref(), channel_key).await {
         TurnHost::Tmux => None,
         TurnHost::Refused(refusal) => Some(refusal),
         TurnHost::Herdr(_) => Some(HerdrRefusal::ExecutorNotWired),
@@ -320,7 +334,7 @@ pub async fn intake_refusal_before_turn<F>(
 where
     F: std::future::Future<Output = Option<String>>,
 {
-    match refusal_before_turn(pool, provider, channel_id, session_key).await {
+    match refusal_before_turn(pool, provider, channel_id, session_key, true).await {
         Some(HerdrRefusal::ExecutorNotWired) if herdr_turn_switched_on_for(provider) => None,
         judged => judged,
     }

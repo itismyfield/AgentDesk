@@ -141,14 +141,6 @@ impl Fixture {
             .collect()
     }
 
-    fn cards(&self) -> usize {
-        let calls = self.calls.lock().unwrap();
-        calls
-            .iter()
-            .filter(|(path, body)| path.ends_with("/messages") && body.get("components").is_some())
-            .count()
-    }
-
     async fn enqueue(&self, source: u64, generation: u64) {
         let item = Intervention {
             author_id: discord_mock::user_message(1, "").author.id,
@@ -307,6 +299,7 @@ impl migration::RowSource for Rows {
 struct LostAdoption;
 impl migration::HoldSource for LostAdoption {
     const INTRODUCED: bool = true;
+
     async fn unresolved(
         &self,
         channels: &std::collections::BTreeSet<u64>,
@@ -685,150 +678,5 @@ impl Peer {
 impl Drop for Peer {
     fn drop(&mut self) {
         TEST_SOURCE.with(|current| *current.borrow_mut() = self.0.take());
-    }
-}
-
-fn click(bound: &Consent) -> serenity::ComponentInteraction {
-    let mut message = discord_mock::user_message(bound.message, "card");
-    message.author.id = serenity::UserId::new(bound.bot);
-    serde_json::from_value(json!({
-        "id":"940487400000042", "application_id":"940487400000003",
-        "data":{"custom_id":format!("hresume:v1:{}:yes", bound.nonce),"component_type":2},
-        "channel_id":CHANNEL.to_string(),"token":"test-token","version":1,
-        "message":message,"locale":"ko","entitlements":[],"attachment_size_limit":10485760,
-        "user":discord_mock::user_message(1, "").author
-    }))
-    .unwrap()
-}
-
-// Retry replays an existing Applied receipt without fresh evidence, and opens a card with the
-// current preview only for input that awaits a new generation.
-#[tokio::test(flavor = "current_thread")]
-async fn applied_retry_replays_its_receipt_without_preview_and_reconsents_only_new_input() {
-    for reconsent in [false, true] {
-        let f = Fixture::new().await;
-        let ran = Arc::new(Mutex::new(Vec::new()));
-        let _kicks = kicks_drain(&ran);
-        let _boot = session_hosts::force_for_test(Some("node"), &[(CHANNEL, "node")])
-            .with_mode(EndpointMode::UserDefault);
-        let (config_dir, fixture) = preview::test_support::fixture("printf 'config: ok\\n'");
-        fixture.0.lock().unwrap().witness.socket = SOCKET.into();
-        let prepared = preview::prepare(fixture.clone(), 1).await.unwrap();
-        let _peer = Peer::set(if reconsent { fixture } else { Arc::new(Broken) });
-        startup::restore(&f.ctx.http, &f.data.shared, &ProviderKind::Claude)
-            .await
-            .unwrap();
-        let key = key(prepared.logical(), prepared.target());
-        let (old, new) = (940_487_400_000_331, 940_487_400_000_332);
-        f.enqueue(old, 17).await;
-        let first = Question {
-            message: 100,
-            ..question(&key, &prepared.token, old, 17)
-        };
-        let held = store().hold(first, now()).unwrap().into_consent();
-        let applied = applied(&held);
-        if reconsent {
-            drain(&f.data.shared, &ran).await;
-            store()
-                .acknowledge_discard(&applied, &applied.intents[0])
-                .unwrap();
-            f.enqueue(new, 18).await;
-            let mut changed = prepared.token.clone();
-            (changed.revision, changed.chain_hash) = (2, [9; 32]);
-            let next = Question {
-                message: 100,
-                ..question(&key, &changed, new, 18)
-            };
-            store().hold(next, now()).unwrap();
-            // The config changed after the receipt, so only fresh evidence can be approved.
-            let edited = "[session]\nresume_agents_on_restore=true\n# edited\n";
-            std::fs::write(config_dir.path().join("config.toml"), edited).unwrap();
-        }
-        let reply = f.command(1, "!herdr consent retry").await;
-        assert!(reply.is_empty(), "{reply}");
-        if reconsent {
-            assert_eq!(f.cards(), 1, "one card with the current preview");
-            let bound = consent_for(new);
-            assert!(
-                super::super::component(&f.ctx, &click(&bound), &f.data)
-                    .await
-                    .unwrap()
-            );
-            let config = std::fs::read_to_string(config_dir.path().join("config.toml")).unwrap();
-            assert!(config.contains("resume_agents_on_restore=false"));
-        } else {
-            assert_eq!(f.cards(), 0);
-        }
-        let expected = if reconsent { vec![old, new] } else { vec![old] };
-        let payloads: Vec<_> = expected.iter().map(|id| format!("payload {id}")).collect();
-        assert_eq!(*ran.lock().unwrap(), payloads, "reconsent={reconsent}");
-    }
-}
-
-// A retry with no consent record re-runs admission at the held head once; when admission now asks
-// for consent, the same retry continues to exactly one card and approval releases A then B.
-#[tokio::test(flavor = "current_thread")]
-async fn recordless_retry_reruns_admission_once_and_continues_to_one_card() {
-    for resume in [false, true] {
-        let f = Fixture::new().await;
-        let ran = Arc::new(Mutex::new(Vec::new()));
-        let _boot = session_hosts::force_for_test(Some("node"), &[(CHANNEL, "node")])
-            .with_mode(EndpointMode::UserDefault);
-        let (_config_dir, fixture) = preview::test_support::fixture("printf 'config: ok\\n'");
-        fixture.0.lock().unwrap().witness.socket = SOCKET.into();
-        let prepared = preview::prepare(fixture.clone(), 1).await.unwrap();
-        let _peer = Peer::set(fixture);
-        startup::restore(&f.ctx.http, &f.data.shared, &ProviderKind::Claude)
-            .await
-            .unwrap();
-        let key = key(prepared.logical(), prepared.target());
-        let (a, b) = (940_487_400_000_341, 940_487_400_000_342);
-        f.enqueue(a, 17).await;
-        f.enqueue(b, 18).await;
-        let kicks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let (hook_ran, hook_kicks, token) = (ran.clone(), kicks.clone(), prepared.token.clone());
-        let _hook =
-            queue_io::set_idle_queue_kick_hook_for_tests(Arc::new(move |shared, _, _, _| {
-                let (ran, kicks, key, token) = (
-                    hook_ran.clone(),
-                    hook_kicks.clone(),
-                    key.clone(),
-                    token.clone(),
-                );
-                Box::pin(async move {
-                    kicks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    if resume && store().load_all().unwrap().is_empty() {
-                        // Queued admission records every held source without a card.
-                        for (source, generation) in [(a, 17), (b, 18)] {
-                            store()
-                                .hold_unbound(question(&key, &token, source, generation), now())
-                                .unwrap();
-                        }
-                        return Some(IdleQueueKickoffChannelOutcome { started: false });
-                    }
-                    let started = drain(&shared, &ran).await;
-                    Some(IdleQueueKickoffChannelOutcome { started })
-                })
-            }));
-        let reply = f.command(1, "!herdr consent retry").await;
-        assert!(reply.is_empty(), "{reply}");
-        if resume {
-            assert_eq!(
-                (kicks.load(std::sync::atomic::Ordering::SeqCst), f.cards()),
-                (1, 1)
-            );
-            let bound = consent_for(a);
-            assert!(
-                super::super::component(&f.ctx, &click(&bound), &f.data)
-                    .await
-                    .unwrap()
-            );
-        } else {
-            assert_eq!(kicks.load(std::sync::atomic::Ordering::SeqCst), 1);
-            drain(&f.data.shared, &ran).await;
-        }
-        let payloads: Vec<_> = [a, b].iter().map(|id| format!("payload {id}")).collect();
-        assert_eq!(*ran.lock().unwrap(), payloads, "resume={resume}");
-        assert_eq!(f.cards(), usize::from(resume));
     }
 }

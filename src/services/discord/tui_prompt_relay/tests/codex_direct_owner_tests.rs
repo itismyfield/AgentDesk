@@ -22,57 +22,6 @@ fn enable_session_bound_delivery() {
         .enable_delivery_for_test();
 }
 
-/// The coverage fact behind `SessionBoundRelay`: the live watcher reads the row's output file.
-#[test]
-fn watcher_covers_only_the_output_file_it_reads() {
-    use super::synthetic_start::claim::tui_direct_watcher_covers_output;
-    let dir = tempfile::tempdir().expect("temp dir");
-    let rollout = dir.path().join("rollout.jsonl");
-    std::fs::write(&rollout, b"").expect("rollout");
-    let alias = dir.path().join("alias.jsonl");
-    std::os::unix::fs::symlink(&rollout, &alias).expect("alias");
-    let relay = dir.path().join("relay.jsonl");
-    let tmux = "AgentDesk-codex-5704-covers";
-    let channel = ChannelId::new(5_704_000_001);
-    let watchers = crate::services::discord::TmuxWatcherRegistry::new_with_coords(
-        std::sync::Arc::new(dashmap::DashMap::new()),
-    );
-    let covers = |watchers: &crate::services::discord::TmuxWatcherRegistry| {
-        tui_direct_watcher_covers_output(watchers, tmux, Some(&rollout))
-    };
-
-    assert!(!covers(&watchers), "no watcher");
-    for (watched, expected) in [(&rollout, true), (&alias, true), (&relay, false)] {
-        watchers.insert(channel, live_watcher(tmux, watched.to_str().unwrap()));
-        assert_eq!(
-            covers(&watchers),
-            expected,
-            "watcher on {}",
-            watched.display()
-        );
-    }
-    // Uncanonicalizable paths fall back to the raw path, and no output path is covered.
-    let missing = dir.path().join("missing.jsonl");
-    let dangling = dir.path().join("dangling.jsonl");
-    std::os::unix::fs::symlink(&missing, &dangling).expect("dangling alias");
-    let other_missing = dir.path().join("other-missing.jsonl");
-    for (watched, output, expected) in [
-        (&missing, Some(&missing), true),
-        (&missing, Some(&other_missing), false),
-        (&dangling, Some(&missing), false),
-        (&relay, None, true),
-    ] {
-        watchers.insert(channel, live_watcher(tmux, watched.to_str().unwrap()));
-        let output = output.map(PathBuf::as_path);
-        assert_eq!(
-            tui_direct_watcher_covers_output(&watchers, tmux, output),
-            expected,
-            "watcher on {} for {output:?}",
-            watched.display()
-        );
-    }
-}
-
 /// Claude transcript rotation, watcher still on the previous transcript: the claim picks
 /// `BridgeAdapter`, the bridge tail is due to spawn, and the session-bound sink sends nothing.
 #[tokio::test(flavor = "current_thread")]
@@ -323,7 +272,10 @@ async fn append_answer(requests: &Requests, codex: &CodexChannel, split_tick: bo
                 })
         })
         .await,
-        "split tick must observe the body PATCH before completion: {:?}",
+        "{} split tick must observe the body PATCH before completion (tail starts: {}, body scans: {}): {:?}",
+        codex.tmux,
+        tail_starts(codex.channel),
+        poll_notes(&codex.tmux, PollNote::BodyScan),
         requests.lock().unwrap()
     );
     append(

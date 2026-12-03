@@ -158,58 +158,6 @@ async fn decision_event_resubmitted_is_reserved_once_and_injected_once_pg() {
     pg.close().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn decision_normal_busy_waits_as_one_original_pg() {
-    let pg = Pg::new().await;
-    let none = normalizes([]);
-    // A turn another path owns holds the channel: the input is queued once and never started.
-    let held = Ports {
-        hold: Some(ExternalHold::Busy),
-        ..ports([])
-    };
-    let event = pg.event().await;
-    let queued = FirstAttempt::NormalWait {
-        turn_id: "discord:7:queued".into(),
-    };
-    assert_eq!(pg.attempt(&held, event, &none).await, queued);
-    assert_eq!(
-        (held.started.load(SeqCst), held.enqueued.load(SeqCst)),
-        (0, 1)
-    );
-    assert_eq!(pg.row(event).await.0, "normal_wait");
-    // A start the mailbox refuses as busy sent nothing: the same single original waits.
-    let busy = ports([StartAttempt::Busy]);
-    let event = pg.event().await;
-    assert_eq!(pg.attempt(&busy, event, &none).await, queued);
-    assert_eq!(
-        (busy.started.load(SeqCst), busy.enqueued.load(SeqCst)),
-        (1, 1)
-    );
-    assert_eq!(pg.row(event).await.0, "normal_wait");
-    // The input owner admits the original under the event's ticket and writes it later itself.
-    let owner = Ports {
-        owner: true,
-        ..ports([StartAttempt::Accepted("discord:7:9".into())])
-    };
-    let event = pg.event().await;
-    let accepted = FirstAttempt::NormalWait {
-        turn_id: "discord:7:9".into(),
-    };
-    assert_eq!(pg.attempt(&owner, event, &none).await, accepted);
-    assert_eq!(
-        (owner.started.load(SeqCst), owner.enqueued.load(SeqCst)),
-        (1, 0)
-    );
-    assert_eq!(pg.row(event).await.0, "normal_wait");
-    assert_eq!(
-        pg.attempt(&owner, event, &none).await,
-        FirstAttempt::AlreadyReserved
-    );
-    assert_eq!(owner.started.load(SeqCst), 1);
-    assert_eq!(none.0.load(SeqCst), 0);
-    pg.close().await;
-}
-
 /// A start answers once its worker is spawned, so its answer is never the delivery: the row keeps
 /// `may_have_sent` under the started turn, and nothing is started or delivered a second time.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

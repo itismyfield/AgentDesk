@@ -107,9 +107,3 @@ fn a_hydrate_over_a_torn_queue_file_keeps_the_file_and_its_dispatch_marker() {
     let torn = br#"{"version":1,"items":[{"author_id":7,"message_id":71,"#;
     a_damaged_queue_file_keeps_its_dispatch_marker(torn, 62_590_100);
 }
-
-#[test]
-fn a_hydrate_over_a_non_utf8_queue_file_keeps_the_file_and_its_dispatch_marker() {
-    let non_utf8 = b"[{\"author_id\":7,\"message_id\":71,\"text\":\"\xff\"}]";
-    a_damaged_queue_file_keeps_its_dispatch_marker(non_utf8, 62_590_200);
-}

@@ -14,7 +14,8 @@ Prerequisite context:
   `spawn_maintenance_scheduler`) — **dead as of #5463**: it has zero registered
   jobs and zero callers, so the dynamic slice of `/api/cron-jobs`
   (`services::maintenance::list_maintenance_jobs`) is permanently empty. Every
-  job below actually runs on the leader-only `src/server/maintenance` registry.
+  job below actually runs on the `src/server/maintenance` registry: node-local file
+  sweeps on every node, everything else on the leader.
 - [#1092 / 909-3] Storage maintenance jobs wired: `target_sweep`,
   `worktree_orphan_sweep`, `hang_dump_cleanup`.
 - [#1093 / 909-4] DB retention job wired: `db_retention`.
@@ -57,6 +58,7 @@ Each row is a (vector × action × job) tuple. If a vector is not in this table,
 | `target/` (Cargo build outputs)           | 30 days since last access                   | `cargo sweep --time 30`; 50 GB escape hatch                  | `storage.target_sweep`            | Monthly  |
 | `~/.adk/release/worktrees/<id>/`          | Until the owning dispatch is no longer `pending`/`dispatched` | `git worktree remove --force` + `rm -rf` on orphans           | `storage.worktree_orphan_sweep`   | Hourly   |
 | `logs/adk-hang-*.txt` (hang diagnostics)  | 14 days                                     | Delete files older than the window                           | `storage.hang_dump_cleanup`       | Weekly   |
+| `runtime/doctor/startup/<boot>.{json,lock}` | 7 days, and only once written before the body census window (`coverage_start` of the published journal header); an unreadable window keeps every record | Delete files other than the current boot's | `storage.tmp_pipeline_sweep` | Daily |
 | PG `message_outbox` (status='sent')       | 7 days                                      | `DELETE`                                                     | `storage.db_retention`            | Weekly   |
 | PG `auto_queue_entries` (`done`/`skipped`/`failed`/`user_cancelled`, run `completed`/`cancelled`) | 30 days (on `completed_at`) | `DELETE`                       | `storage.db_retention`            | Weekly   |
 | PG `agent_quality_event`                  | 90 days                                     | `DELETE`, adding the deleted `turn_*` events to `turn_analytics_monthly_aggregate` in the same statement | observability retention sweep | Hourly   |
@@ -95,7 +97,9 @@ Each row is a (vector × action × job) tuple. If a vector is not in this table,
 | `dcserver.stdout.log`                         | 100 MB × 10 files by default            | Internal dcserver tracing writer rotates before append. Launchd stdout/stderr receive startup and error output only, with no periodic heartbeat. | Built into `logging.rs` startup    | Continuous |
 
 Job implementations live under `src/services/maintenance/jobs/`; the production
-leader-only wrappers are registered by `src/server/maintenance`. Prompt-manifest
+wrappers are registered by `src/server/maintenance`. `storage.target_sweep`,
+`storage.tmp_pipeline_sweep` and `storage.hang_dump_cleanup` run on every node and keep
+one run record per host; every other job runs on the leader. Prompt-manifest
 retention lives in `src/db/prompt_manifests/retention.rs` (status API in
 `src/server/routes/prompt_manifest_retention.rs`).
 
@@ -190,7 +194,7 @@ If post-rebuild size exceeds **30 GB**, something is wrong — see §6.
 
 ### 3.5 Enable automated maintenance
 
-The leader-only scheduler starts the jobs registered in
+The leader scheduler and each node's local scheduler start the jobs registered in
 `src/server/maintenance` on server boot. No operator action is required beyond
 restarting `dcserver` after the deploy. Verify:
 

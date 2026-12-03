@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
-use super::drive::{Drive, wake};
+use super::drive::{Drive, arm_deadline, wake, wall_ms};
 use crate::services::claude_tui::busy_inject::Screen;
 
 #[path = "held_watch/readiness.rs"]
@@ -16,6 +16,25 @@ pub type ScreenProbe = Box<dyn FnMut() -> Screen + Send>;
 
 /// A held pane is read this often; each read is a few bounded tmux queries and no handoff.
 const LOOK: Duration = Duration::from_secs(2);
+const WARN_AFTER: Duration = Duration::from_secs(120);
+
+struct WatchStats {
+    started: tokio::time::Instant,
+    probe_count: u64,
+    probe_elapsed: Duration,
+    warned: bool,
+}
+
+impl WatchStats {
+    fn new() -> Self {
+        Self {
+            started: tokio::time::Instant::now(),
+            probe_count: 0,
+            probe_elapsed: Duration::ZERO,
+            warned: false,
+        }
+    }
+}
 
 #[derive(Default)]
 struct Watch {
@@ -25,9 +44,44 @@ struct Watch {
     generation: u64,
     message: u64,
     probe: Option<ScreenProbe>,
+    stats: Option<WatchStats>,
     running: bool,
     #[cfg(any(test, feature = "test-support"))]
     completion: Option<tokio::sync::oneshot::Sender<Observation>>,
+}
+
+impl Watch {
+    fn warn_if_long(&mut self, channel: u64) {
+        if let Some(stats) = &mut self.stats
+            && !stats.warned
+            && stats.started.elapsed() >= WARN_AFTER
+        {
+            stats.warned = true;
+            tracing::warn!(
+                channel_id = channel,
+                message_id = self.message,
+                generation = self.generation,
+                held_ms = stats.started.elapsed().as_millis() as u64,
+                "held watch reached 120 seconds"
+            );
+        }
+    }
+
+    fn finish_stats(&mut self, channel: u64, reason: &'static str) {
+        self.warn_if_long(channel);
+        if let Some(stats) = self.stats.take() {
+            tracing::info!(
+                channel_id = channel,
+                message_id = self.message,
+                generation = self.generation,
+                held_ms = stats.started.elapsed().as_millis() as u64,
+                probe_count = stats.probe_count,
+                probe_elapsed_us = stats.probe_elapsed.as_micros() as u64,
+                reason,
+                "held watch ended"
+            );
+        }
+    }
 }
 
 /// What one look decides for the hold it read.
@@ -104,7 +158,9 @@ pub fn watch(drive: Arc<Drive>, message: u64) {
         let Some(probe) = watch.armed.take() else {
             return;
         };
+        watch.finish_stats(drive.channel, "replaced");
         watch.generation += 1;
+        watch.stats = Some(WatchStats::new());
         (watch.message, watch.probe) = (message, Some(probe));
         if std::mem::replace(&mut watch.running, true) {
             return;
@@ -112,6 +168,7 @@ pub fn watch(drive: Arc<Drive>, message: u64) {
     }
     tokio::spawn(async move {
         let channel = drive.channel;
+        let mut last = None;
         loop {
             tokio::time::sleep(LOOK).await;
             let taken = watches()
@@ -120,15 +177,32 @@ pub fn watch(drive: Arc<Drive>, message: u64) {
             let Some((generation, message, Some(mut probe))) = taken else {
                 break;
             };
-            let read = tokio::task::spawn_blocking(move || (probe(), probe)).await;
-            let (read, probe) = read.map_or((None, None), |(read, p)| (Some(read), Some(p)));
-            let look = verdict(read, leads(&drive, message).await);
+            let read = tokio::task::spawn_blocking(move || {
+                // Measure the probe itself, including its blocking reads.
+                let started = std::time::Instant::now();
+                (probe(), probe, started.elapsed())
+            })
+            .await;
+            let (read, probe, elapsed) = read
+                .map_or((None, None, None), |(read, probe, elapsed)| {
+                    (Some(read), Some(probe), Some(elapsed))
+                });
+            // A failed read opens a clock only if the next look is also unreadable or the pane is gone.
+            let unproven = matches!(read, Some(Screen::Unknown | Screen::Gone))
+                && last == Some((generation, Some(Screen::Unknown)));
+            last = Some((generation, read));
+            let observed = observe_front(&drive, generation, message, read, unproven).await;
+            let look = verdict(read, observed);
             let mut all = watches();
             let Some(watch) = all.get_mut(&channel) else {
                 break;
             };
             if watch.generation != generation {
                 continue;
+            }
+            if let (Some(stats), Some(elapsed)) = (&mut watch.stats, elapsed) {
+                stats.probe_count += 1;
+                stats.probe_elapsed += elapsed;
             }
             #[cfg(any(test, feature = "test-support"))]
             if let Some(completion) = watch.completion.take() {
@@ -138,14 +212,19 @@ pub fn watch(drive: Arc<Drive>, message: u64) {
                 });
             }
             match look {
-                Verdict::Keep => watch.probe = probe,
+                Verdict::Keep => {
+                    watch.warn_if_long(channel);
+                    watch.probe = probe;
+                }
                 Verdict::End | Verdict::Wake => {
+                    let waking = look == Verdict::Wake;
+                    watch.finish_stats(channel, if waking { "wake" } else { "end" });
                     watch.running = false;
                     if watch.armed.is_none() {
                         all.remove(&channel);
                     }
                     drop(all);
-                    if look == Verdict::Wake {
+                    if waking {
                         wake(drive);
                     }
                     return;
@@ -158,13 +237,46 @@ pub fn watch(drive: Arc<Drive>, message: u64) {
     });
 }
 
-/// Whether `message` is still the owner's unattempted front; `Err` when the queue was not read.
-async fn leads(drive: &Drive, message: u64) -> Result<bool, String> {
-    let front = drive.mailbox.v2_request(|slot| {
-        let front = slot.as_ref().and_then(|owner| owner.front());
-        Ok(front.map(|front| front.1.message_id))
+/// Rechecks the watched front and adjusts its delay clock to the pane's current evidence.
+async fn observe_front(
+    drive: &Arc<Drive>,
+    generation: u64,
+    message: u64,
+    read: Option<Screen>,
+    unproven: bool,
+) -> Result<bool, String> {
+    let channel = drive.channel;
+    let observed = drive.mailbox.v2_request(move |slot| {
+        let Some(owner) = slot.as_mut() else {
+            return Ok((false, false));
+        };
+        let Some(front) = owner.front().filter(|front| front.1.message_id == message) else {
+            return Ok((false, false));
+        };
+        if crate::services::claude_tui::owner_input::pre_key_hold_enabled(channel)
+            && watches()
+                .get(&channel)
+                .is_some_and(|watch| watch.generation == generation)
+        {
+            match read {
+                Some(Screen::ActiveTurn) => owner.end_episode_for_turn(&front)?,
+                Some(Screen::Unknown | Screen::Gone)
+                    if unproven
+                        && (owner.front_hold().is_none() || owner.front_awaits_boot_read()) =>
+                {
+                    owner.keep_episode(&front, wall_ms(channel))?;
+                    return Ok((true, true));
+                }
+                _ => {}
+            }
+        }
+        Ok((true, false))
     });
-    Ok(front.await? == Some(message))
+    let (leads, arm) = observed.await?;
+    if arm {
+        arm_deadline(Arc::clone(drive));
+    }
+    Ok(leads)
 }
 
 #[cfg(test)]

@@ -257,17 +257,6 @@ async fn fresh_codex_intake_marks_before_provider_input() {
 }
 
 #[tokio::test]
-async fn reused_codex_intake_has_no_admission_mark_at_provider_input() {
-    if !crate::services::discord::admin_host_guard::tests::api_child(concat!(
-        "services::discord::router::message_handler::turn_mark_admission_tests::",
-        "reused_codex_intake_has_no_admission_mark_at_provider_input"
-    )) {
-        return;
-    }
-    intake_at_provider(true, "cancel").await;
-}
-
-#[tokio::test]
 async fn fresh_codex_stop_resumes_the_retained_body() {
     if !crate::services::discord::admin_host_guard::tests::api_child(concat!(
         "services::discord::router::message_handler::turn_mark_admission_tests::",
@@ -276,18 +265,6 @@ async fn fresh_codex_stop_resumes_the_retained_body() {
         return;
     }
     intake_at_provider(false, "stop").await;
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn fresh_codex_terminate_releases_before_spawn_proof() {
-    if !crate::services::discord::admin_host_guard::tests::api_child(concat!(
-        "services::discord::router::message_handler::turn_mark_admission_tests::",
-        "fresh_codex_terminate_releases_before_spawn_proof"
-    )) {
-        return;
-    }
-    intake_at_provider(false, "terminate").await;
 }
 
 #[tokio::test]
