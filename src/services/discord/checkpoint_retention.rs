@@ -7,7 +7,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-pub(crate) fn prune_stale_checkpoint_files(dir: &Path, max_checkpoint_age: Duration) -> usize {
+pub fn prune_stale_checkpoint_files(dir: &Path, max_checkpoint_age: Duration) -> usize {
     let now = SystemTime::now();
     let Some(cutoff) = runtime_retention::cutoff(now) else {
         return 0;

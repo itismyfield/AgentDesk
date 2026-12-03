@@ -57,7 +57,6 @@ fn catch_up_intervention_text(text: &str, author_is_bot: bool) -> String {
 }
 
 mod api;
-mod checkpoint_retention;
 mod classification;
 mod clock;
 pub(in crate::services::discord) mod consumed_commands;
@@ -70,7 +69,7 @@ mod phase2;
 mod phase2_sweep;
 pub(in crate::services::discord) mod retry_state;
 mod scan_progress;
-pub(crate) use checkpoint_retention::prune_stale_checkpoint_files;
+use adk_engine::services::discord::checkpoint_retention::prune_stale_checkpoint_files;
 mod settled_frontier;
 mod settled_ledger_consult;
 pub(in crate::services::discord) mod tenure_gate;
