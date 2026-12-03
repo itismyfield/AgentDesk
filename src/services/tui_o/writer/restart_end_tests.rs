@@ -13,9 +13,7 @@ use super::{POLL_INTERVAL, run_channel};
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId, UnitKey, UnitKind};
-use crate::services::tui_o::store::ledger::{
-    LedgerEntry, PieceOutcome, prepared_payloads_for_test,
-};
+use crate::services::tui_o::store::ledger::{LedgerEntry, PieceOutcome};
 use crate::services::tui_o::store::restart_end::{self, RestartEnd};
 use crate::services::tui_o::store::{ChannelStore, InitSource, Initialized, OStore, StoreConfig};
 use crate::services::tui_o::writer::binding::{

@@ -2,8 +2,6 @@ use super::*;
 use serde_json::json;
 use std::path::PathBuf;
 
-use crate::services::tui_o::shadow::SourceRange;
-
 #[path = "history_tests.rs"]
 mod history_tests;
 
