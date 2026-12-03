@@ -307,9 +307,8 @@ impl Owner {
         }
     }
 
-    /// Retains the uncapped front `expected` holds at its cap in one commit: its unit leaves unsent
-    /// with its bodies kept and one resend notice owed, and the withdrawn grant or claim can no
-    /// longer reserve, so a late writer sends no key.
+    /// At the cap, retains the uncapped front's unit unsent and owes one resend notice in one commit.
+    /// Withdrawing its grant or claim prevents a late writer from reserving and sending a key.
     fn retain_capped_front(&mut self, expected: &ReadinessHold, now: u64) -> Result<(), String> {
         let unit: Vec<PendingQueueItem> = std::iter::once(&self.snapshot.items[0])
             .chain(expected.matching_followers(self.snapshot.items.iter().skip(1)))

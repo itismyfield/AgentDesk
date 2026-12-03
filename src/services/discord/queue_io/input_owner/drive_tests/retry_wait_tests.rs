@@ -80,9 +80,8 @@ async fn at(channel: u64, start: u64, ms: u64) {
     tokio::time::sleep(Duration::from_millis((start + ms).saturating_sub(now))).await;
 }
 
-/// A front held behind a person's screen stops its delay clock: twenty minutes of its watch's
-/// `Blocked` reads, one failed read among them, neither restart nor cap it. Only failed reads in a
-/// row reopen it, and ten minutes on they retain the front unsent.
+/// A person's screen pauses the front's delay clock, even across one failed watch read.
+/// Consecutive failures restart the clock and retain the front unsent after ten minutes.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn a_front_held_behind_a_persons_screen_is_never_timed_by_its_watch() {
     use crate::services::claude_tui::busy_inject::Screen;
