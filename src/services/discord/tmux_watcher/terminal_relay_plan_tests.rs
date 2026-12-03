@@ -357,7 +357,7 @@ fn the_dead_letter_row_preserves_the_unsent_tail_and_the_delivery_channel_5941()
     assert!(row.author_id.is_none() && row.message_id.is_none());
 }
 
-/// Dedicated channel for the #5978 duplicate-guard test's cumulative counter.
+/// Dedicated channel for the duplicate-guard test's cumulative counter.
 const DUPLICATE_GUARD_CHANNEL: u64 = 1_479_671_298_497_183_837;
 
 /// Losses ADMITTED for `channel` — the aggregate counter the seam raises only
@@ -370,7 +370,7 @@ fn admitted_losses(channel: u64) -> u64 {
         .sum()
 }
 
-/// Drives the #5941 relay plan with an isolated runtime root and no dead-letter pool.
+/// Drives the relay plan with an isolated runtime root and no dead-letter pool.
 async fn admitted_losses_over_one_plan_pass(channel_id: u64, already_on_channel: bool) -> u64 {
     let root = tempfile::tempdir().expect("isolated runtime root");
     let _root = crate::config::set_agentdesk_root_for_test(root.path());

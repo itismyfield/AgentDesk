@@ -77,7 +77,7 @@ Code replay (line numbers are at the base above):
 3. `recovery_engine/tmux_probe.rs:103-107` maps ProbeFailed to Defer;
    `restore_inflight.rs:1558-1560` continues without retiring the row.
 4. `runtime_bootstrap/recovery_flush.rs:128` opens intake after the restore passes.
-   `inflight/save_store.rs:1218` refuses a new turn while the old row still exists.
+    `create_new_under_lock` in `inflight/save_store.rs` refuses a new turn while the old row still exists.
 5. With confirmed Missing, the existing `restore_inflight.rs:1563-1625` missing-session
    notice/disposition runs before intake opens. No new deletion or kill authority is modeled.
 

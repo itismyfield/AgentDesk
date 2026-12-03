@@ -1510,7 +1510,7 @@ parent-lineage classification (`src/services/tui_o/writer/rotation/owe.rs:44–6
 Acceptance evidence below is the existing test source, not a new test execution:
 
 - `an_adopted_resume_holds_its_rows_until_an_operator_resolves`
-  (`src/services/tui_o/writer/reclaim_tests.rs:373`, assertions `:393–416`) drives the adopted
+  (`src/services/tui_o/writer/reclaim_tests.rs`) drives the adopted
   resume into Pending, checks one alarm, no posts and a retained spool, then selects the end of
   history and starts another writer; only the new `b out` is posted.
 
