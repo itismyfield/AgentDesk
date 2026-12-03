@@ -34,6 +34,7 @@ pub(crate) enum IntakeRoutingReasonCode {
     NonPortableAttachmentRoutedTarget,
     AttachmentUnavailable,
     RoutingDependencyFailed,
+    RemoteOWriter,
 }
 
 impl IntakeRoutingReasonCode {
@@ -63,6 +64,7 @@ impl IntakeRoutingReasonCode {
             Self::NonPortableAttachmentRoutedTarget => "nonportable_attachment_routed_target",
             Self::AttachmentUnavailable => "attachment_unavailable",
             Self::RoutingDependencyFailed => "routing_dependency_failed",
+            Self::RemoteOWriter => "remote_o_writer",
         }
     }
 }
@@ -149,6 +151,7 @@ fn blocked_reason_code(reason: &IntakeBlockedReason) -> IntakeRoutingReasonCode 
         IntakeBlockedReason::AttachmentUnavailable { .. } => {
             IntakeRoutingReasonCode::AttachmentUnavailable
         }
+        IntakeBlockedReason::RemoteOWriter { .. } => IntakeRoutingReasonCode::RemoteOWriter,
         IntakeBlockedReason::RoutingDependencyFailed { .. } | IntakeBlockedReason::Transient(_) => {
             IntakeRoutingReasonCode::RoutingDependencyFailed
         }
@@ -331,9 +334,8 @@ fn blocked_telemetry(reason: &IntakeBlockedReason) -> IntakeRoutingTelemetry<'_>
             OwnerResolutionCode::Conflicting
         }
         IntakeBlockedReason::OwnerProtocolIncompatible { .. } => OwnerResolutionCode::Incompatible,
-        IntakeBlockedReason::NonPortableAttachmentForeignOwner { .. } => {
-            OwnerResolutionCode::LiveForeign
-        }
+        IntakeBlockedReason::NonPortableAttachmentForeignOwner { .. }
+        | IntakeBlockedReason::RemoteOWriter { .. } => OwnerResolutionCode::LiveForeign,
         IntakeBlockedReason::OverrideUnavailable { .. }
         | IntakeBlockedReason::NonPortableAttachmentRoutedTarget { .. }
         | IntakeBlockedReason::AttachmentUnavailable { .. }
@@ -347,9 +349,8 @@ fn blocked_telemetry(reason: &IntakeBlockedReason) -> IntakeRoutingTelemetry<'_>
             | IntakeBlockedReason::NonPortableAttachmentRoutedTarget { target_instance_id } => {
                 Some(target_instance_id)
             }
-            IntakeBlockedReason::NonPortableAttachmentForeignOwner { owner_instance_id } => {
-                Some(owner_instance_id)
-            }
+            IntakeBlockedReason::NonPortableAttachmentForeignOwner { owner_instance_id }
+            | IntakeBlockedReason::RemoteOWriter { owner_instance_id } => Some(owner_instance_id),
             _ => None,
         },
         owner_resolution,

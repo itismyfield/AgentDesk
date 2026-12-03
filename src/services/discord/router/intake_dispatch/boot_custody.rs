@@ -231,7 +231,7 @@ pub(in crate::services::discord) async fn writer_boot_held(
         return false;
     }
     match intake_route::classify_input_placement(provider.as_str(), channel).await {
-        Err(reason) => {
+        Err(intake_route::InputPlacementError::Transient(reason)) => {
             if let Some(shared) = shared
                 && let Some(transport) = queue_io::transport::QueueTransport::from_runtime(shared)
             {

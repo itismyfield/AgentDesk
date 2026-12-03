@@ -582,15 +582,8 @@ pub(in crate::services::discord) async fn handle_event(
                 return Ok(());
             }
 
-            // #189: Generic DM reply tracking — consume pending entry if present.
-            // Keep this after auth so unauthorized DM senders cannot inject
-            // answers into pending workflows.
-            // Consumed DM answers must stop here; falling through into normal
-            // message handling produces a bogus "No active session" error in DMs.
-            if !text.is_empty() {
-                if try_handle_pending_dm_reply(data.shared.pg_pool.as_ref(), new_message).await {
-                    return Ok(());
-                }
+            if gate::consumes_before_intake(data, new_message, text).await {
+                return Ok(());
             }
 
             let attachments = super::message_handler::describe_attachments(new_message);
@@ -1310,8 +1303,7 @@ pub(in crate::services::discord) async fn handle_event(
                     != Ok(false);
             // The O-only adapter classifies once before this checkpoint, so a ready→Hold race
             // cannot move it before a failed custody commit. Other admissions keep their policy.
-            let o_selected = crate::services::tui_o::cutover::boot_snapshot()
-                .is_some_and(|snapshot| snapshot.channels().contains(&channel_id.get()));
+            let o_selected = gate::o_destination(channel_id);
             let settle_checkpoint = settle_checkpoint || owner_custody;
             if !settle_checkpoint && (!o_selected || attachment_local_permit.is_some()) {
                 checkpoint();

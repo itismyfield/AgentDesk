@@ -1,6 +1,7 @@
 //! Input placement preserves router fences ahead of fresh writer admission.
 
 use super::*;
+use intake_route::InputPlacementError;
 
 pub mod fallback_route;
 #[cfg(any(test, feature = "test-support"))]
@@ -12,7 +13,12 @@ pub(super) async fn route(pool: &PgPool, ctx: &IntakeRouterContext<'_>) -> Intak
     }
     // The actual Discord destination decides O ownership, never the policy channel.
     match intake_route::classify_text_input_placement(ctx.provider, ctx.channel_id).await {
-        Err(reason) => IntakeRouterDecision::Blocked {
+        Err(InputPlacementError::Remote(remote)) => IntakeRouterDecision::Blocked {
+            reason: IntakeBlockedReason::RemoteOWriter {
+                owner_instance_id: remote.owner,
+            },
+        },
+        Err(InputPlacementError::Transient(reason)) => IntakeRouterDecision::Blocked {
             reason: IntakeBlockedReason::Transient(reason),
         },
         Ok(IntakeRoute::Unselected) => route_intake(pool, ctx).await,

@@ -256,27 +256,6 @@ async fn writer_boot_lease_lost_refuses_live_without_custody_or_checkpoint_pg() 
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn writer_boot_remote_pg_owner_refuses_live_without_custody_or_checkpoint_pg() {
-    scenario(
-        "writer_boot_remote_pg_owner_refuses_live_without_custody_or_checkpoint_pg",
-        73_369_522,
-        "mac-b",
-        |f| {
-            Box::pin(async move {
-                assert!(
-                    f.local.is_none(),
-                    "actual PG owner read rejects remote execution"
-                );
-                f.live(ProviderKind::Claude).await.unwrap();
-                f.assert_refused();
-                assert!(f.disk().is_empty());
-            })
-        },
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn writer_boot_provider_mismatch_refuses_live_without_custody_or_checkpoint_pg() {
     scenario(
         "writer_boot_provider_mismatch_refuses_live_without_custody_or_checkpoint_pg",

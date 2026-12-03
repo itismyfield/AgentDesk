@@ -1,33 +1,37 @@
 //! Fresh admission is only for input; ordinary writer readiness retains its own meaning.
 
-use super::{IntakeRoute, RuntimeHandoffKind, TransientIntake};
+use super::{InputPlacementError, IntakeRoute, RuntimeHandoffKind, TransientIntake};
 use crate::services::tui_o::writer::host;
 use crate::services::tui_prompt_dedupe::clear_relaunch;
 
 pub async fn for_input_placement(provider: &str, channel: u64) -> IntakeRoute {
-    classify_input_placement(provider, channel)
-        .await
-        .unwrap_or_else(|_| super::writer_unready(channel))
+    match classify_input_placement(provider, channel).await {
+        Ok(route) => route,
+        Err(InputPlacementError::Remote(remote)) => remote.hold(),
+        Err(InputPlacementError::Transient(_)) => super::writer_unready(channel),
+    }
 }
 
 #[cfg(test)]
 pub async fn text_for_input_placement(provider: &str, channel: &str) -> IntakeRoute {
-    placement(provider, channel.parse().ok(), false)
-        .await
-        .expect("unclassified placement")
+    match placement(provider, channel.parse().ok(), false).await {
+        Ok(route) => route,
+        Err(InputPlacementError::Remote(remote)) => remote.hold(),
+        Err(InputPlacementError::Transient(_)) => unreachable!("unclassified placement"),
+    }
 }
 
 pub async fn classify_input_placement(
     provider: &str,
     channel: u64,
-) -> Result<IntakeRoute, TransientIntake> {
+) -> Result<IntakeRoute, InputPlacementError> {
     placement(provider, Some(channel), true).await
 }
 
 pub async fn classify_text_input_placement(
     provider: &str,
     channel: &str,
-) -> Result<IntakeRoute, TransientIntake> {
+) -> Result<IntakeRoute, InputPlacementError> {
     placement(provider, channel.parse().ok(), true).await
 }
 
@@ -35,7 +39,7 @@ async fn placement(
     provider: &str,
     channel: Option<u64>,
     classify: bool,
-) -> Result<IntakeRoute, TransientIntake> {
+) -> Result<IntakeRoute, InputPlacementError> {
     if let Some(channel) = channel
         && let Err(detail) = super::super::resolve_reserved_child(provider, channel).await
     {
@@ -56,8 +60,8 @@ fn observe_placement(
     channel: Option<u64>,
     judge: fn(&str, u64, RuntimeHandoffKind) -> IntakeRoute,
     classify: bool,
-) -> Result<IntakeRoute, TransientIntake> {
-    let route = super::placed_with(provider, channel, judge);
+) -> Result<IntakeRoute, InputPlacementError> {
+    let route = super::placed_with(provider, channel, judge).map_err(InputPlacementError::Remote)?;
     let Some(channel) = channel.filter(|_| classify) else {
         return Ok(route);
     };
@@ -71,15 +75,17 @@ fn observe_placement(
     });
     match (reason, &route) {
         (Some(TransientIntake::GatewayLease), IntakeRoute::Gateway) => {
-            Err(TransientIntake::GatewayLease)
+            Err(InputPlacementError::Transient(TransientIntake::GatewayLease))
         }
-        (Some(reason), _) if route == super::writer_unready(channel) => Err(reason),
+        (Some(reason), _) if route == super::writer_unready(channel) => {
+            Err(InputPlacementError::Transient(reason))
+        }
         (Some(TransientIntake::ExecutionRead), IntakeRoute::Hold(detail))
             if super::super::boot_snapshot()
                 .and_then(|s| s.execution(channel))
                 .is_some_and(|view| view.permit.as_ref().err() == Some(detail)) =>
         {
-            Err(TransientIntake::ExecutionRead)
+            Err(InputPlacementError::Transient(TransientIntake::ExecutionRead))
         }
         _ => Ok(route),
     }

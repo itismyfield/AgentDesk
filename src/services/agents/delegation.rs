@@ -1,14 +1,17 @@
 //! A delegation: a handoff whose origin names the requesting channel, which gets one result card
 //! per ended execution and `[상태]`/`[중단]` controls backed by input-result and turn/stop.
 
+use poise::serenity_prelude::ChannelId;
 use serde_json::Value;
 use sqlx::PgPool;
 
 use super::input_result::{
     final_answer, start_metadata_with_delegation, start_metadata_with_origin,
 };
+use crate::config::{AgentChannel, Config};
 use crate::db::turns::OriginReceipt;
 use crate::domain::outbound::outbox::OutboxMessage;
+use crate::services::channel_roles::config_projection::find_channel_binding;
 use crate::services::provider::ProviderKind;
 
 pub(super) const ORIGIN_PREFIX: &str = "dlg:";
@@ -154,9 +157,32 @@ pub fn parse_click(custom_id: &str) -> Option<(Click, DelegationOrigin)> {
 
 /// Who pressed a card control and where.
 pub struct Actor {
-    pub owner: Option<u64>,
-    pub user: u64,
-    pub channel: u64,
+    owner: Option<u64>,
+    user: u64,
+    channel: u64,
+}
+
+impl Actor {
+    /// Resolves the owner from the exact channel where the interaction occurred.
+    pub fn for_card_click(
+        config: Option<&Config>,
+        bot_owner: Option<u64>,
+        user: u64,
+        channel: ChannelId,
+    ) -> Self {
+        let owner = config
+            .and_then(|config| find_channel_binding(config, channel, None))
+            .and_then(|(_, _, binding)| match binding {
+                AgentChannel::Detailed(binding) => binding.owner_id,
+                AgentChannel::Legacy(_) => None,
+            })
+            .or(bot_owner);
+        Self {
+            owner,
+            user,
+            channel: channel.get(),
+        }
+    }
 }
 
 /// The existing APIs a card control calls: input-result to read, turn/stop to stop.
