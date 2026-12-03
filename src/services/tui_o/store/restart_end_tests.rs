@@ -28,6 +28,50 @@ fn witness(root: &Path, id: &str) -> RestartEnd {
 }
 
 #[test]
+fn immutable_retry_and_boot_preserve_one_end_after_source_grows() {
+    let root = tempfile::tempdir().unwrap();
+    let witness = witness(root.path(), "end");
+    let version = subscribe(witness.channel);
+    let before = *version.borrow();
+    assert_eq!(append(root.path(), &witness), Ok(Appended::Durable));
+    assert!(*version.borrow() > before);
+    fs::write(&witness.source.path, b"open\nbody\nnew-open\n").unwrap();
+    assert_eq!(append(root.path(), &witness), Ok(Appended::Durable));
+    let restored = read_durable(root.path(), witness.channel).unwrap();
+    assert_eq!(restored.as_slice(), std::slice::from_ref(&witness));
+    assert_eq!(read(root.path(), witness.channel).unwrap(), restored);
+    fs::remove_file(&witness.source.path).unwrap();
+    assert_eq!(
+        read_durable(root.path(), witness.channel).unwrap(),
+        restored
+    );
+}
+
+#[test]
+fn a_torn_eof_is_not_a_physical_turn_boundary() {
+    let root = tempfile::tempdir().unwrap();
+    let mut witness = witness(root.path(), "end");
+    fs::write(&witness.source.path, b"open\nbody").unwrap();
+    witness.cutoff = 9;
+    witness.prefix_hash = hex::encode(Sha256::digest(b"open\nbody"));
+    assert!(append(root.path(), &witness).is_err());
+    assert!(read(root.path(), witness.channel).unwrap().is_empty());
+}
+
+#[test]
+fn historical_witnesses_are_not_evicted_at_sixteen_records() {
+    let root = tempfile::tempdir().unwrap();
+    let mut originals = Vec::new();
+    for seq in 1..=20 {
+        let mut witness = witness(root.path(), &format!("end-{seq}"));
+        witness.binding_seq = seq;
+        append(root.path(), &witness).unwrap();
+        originals.push(witness);
+    }
+    assert_eq!(read_durable(root.path(), 81092).unwrap(), originals);
+}
+
+#[test]
 fn old_schema_unknown_fields_and_corruption_are_not_rewritten() {
     let root = tempfile::tempdir().unwrap();
     let witness = witness(root.path(), "end");
@@ -61,6 +105,51 @@ fn old_schema_unknown_fields_and_corruption_are_not_rewritten() {
         assert!(append(root.path(), &witness).is_err());
         assert_eq!(fs::read(&target).unwrap(), bytes);
     }
+}
+
+#[test]
+fn consumers_retry_directory_durability_before_using_an_end() {
+    let root = tempfile::tempdir().unwrap();
+    let witness = witness(root.path(), "end");
+    append(root.path(), &witness).unwrap();
+    let target = path(root.path(), &witness);
+    let failure = fault::plant(
+        &target,
+        Step::ReplaceDirSync,
+        io::ErrorKind::StorageFull,
+        None,
+    );
+    assert_eq!(
+        read(root.path(), witness.channel).unwrap().as_slice(),
+        std::slice::from_ref(&witness)
+    );
+    assert!(read_durable(root.path(), witness.channel).is_err());
+    assert!(append(root.path(), &witness).is_err());
+    drop(failure);
+    assert_eq!(
+        read_durable(root.path(), witness.channel)
+            .unwrap()
+            .as_slice(),
+        std::slice::from_ref(&witness)
+    );
+    assert_eq!(append(root.path(), &witness), Ok(Appended::Durable));
+}
+
+#[test]
+fn a_corrupt_record_does_not_hide_a_valid_end() {
+    let root = tempfile::tempdir().unwrap();
+    let good = witness(root.path(), "good");
+    append(root.path(), &good).unwrap();
+    let corrupt = dir(root.path(), good.channel).join(".DS_Store");
+    let bytes = b"not a restart end";
+    fs::write(&corrupt, bytes).unwrap();
+
+    assert_eq!(
+        read(root.path(), good.channel).unwrap().as_slice(),
+        std::slice::from_ref(&good)
+    );
+    assert_eq!(read_durable(root.path(), good.channel).unwrap(), [good]);
+    assert_eq!(fs::read(corrupt).unwrap(), bytes);
 }
 
 #[test]

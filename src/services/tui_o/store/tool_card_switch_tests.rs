@@ -1,8 +1,22 @@
 use super::*;
-use crate::services::tui_o::shadow::tap::ToolCardsConfig;
+use crate::services::tui_o::shadow::tap::{ToolCardsConfig, TuiOConfig};
 
 fn reader(root: &Path) -> Arc<dyn Fn() -> bool + Send + Sync> {
     ToolCardSwitch::for_root(root, 123, Arc::new(|| true))
+}
+
+#[test]
+fn absent_config_and_missing_channel_override_default_on() {
+    let config: TuiOConfig = serde_yaml::from_str("{}").unwrap();
+    assert!(config.tool_cards.enabled);
+    assert!(ToolCardsConfig::default().enabled);
+    let root = tempfile::tempdir().unwrap();
+    assert!(reader(root.path())());
+    assert_eq!(status(root.path(), 123), Ok(None));
+    assert!(
+        !root.path().join(DIR_NAME).exists(),
+        "reading creates no files"
+    );
 }
 
 #[test]
@@ -18,6 +32,30 @@ fn malformed_wrong_schema_and_oversized_preferences_fail_closed() {
         assert!(!reader(root.path())());
         assert!(status(root.path(), 123).is_err());
     }
+}
+
+#[test]
+fn production_channel_reader_observes_live_config_without_reconstruction() {
+    let _live = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        root.path(),
+    );
+    crate::config_live_reload::install(crate::config::Config::default());
+    set(root.path(), 123, true, 456).unwrap();
+    let live = ToolCardSwitch::for_channel(123);
+    assert!(live());
+    let mut config = crate::config::Config::default();
+    config.tui_o = Some(TuiOConfig::default());
+    config.tui_o.as_mut().unwrap().tool_cards.enabled = false;
+    crate::config_live_reload::install(config.clone());
+    assert!(!live());
+    config.tui_o.as_mut().unwrap().tool_cards.enabled = true;
+    crate::config_live_reload::install(config);
+    assert!(live());
 }
 
 #[test]

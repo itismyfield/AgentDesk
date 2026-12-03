@@ -51,6 +51,85 @@ fn rejected() -> LedgerState {
 }
 
 #[test]
+fn operator_resume_first_prepared_connection_uses_row_order_and_never_rebinds() {
+    let mut state = rejected();
+    state.apply(Utc::now(), approval(0));
+    let audit = state.approval(0).unwrap().clone();
+    state.apply(Utc::now() - chrono::Duration::days(1), prepared(1));
+    assert_eq!(state.approval(0).unwrap().consumed_serial, Some(1));
+    state.apply(
+        Utc::now(),
+        LedgerEntry::Unresolved {
+            serial: 1,
+            reason: "unreadable history".into(),
+        },
+    );
+    state.apply(Utc::now(), prepared(2));
+    assert_eq!(state.approval(0).unwrap().consumed_serial, Some(1));
+    state.apply(Utc::now(), approval(0));
+    assert_eq!(state.approval(0).unwrap().approval_id, audit.approval_id);
+    assert_eq!(state.violation(), None);
+}
+
+#[test]
+fn operator_resume_uncertain_latest_attempt_resolves_old_rejection_without_another_post() {
+    for outcome in [
+        LedgerEntry::NotFound { serial: 1 },
+        LedgerEntry::Ambiguous {
+            serial: 1,
+            candidates: vec![201, 202],
+        },
+        LedgerEntry::Unresolved {
+            serial: 1,
+            reason: "history disabled".into(),
+        },
+    ] {
+        let mut state = rejected();
+        state.apply(Utc::now(), approval(0));
+        state.apply(Utc::now(), prepared(1));
+        assert_eq!(
+            state.resume_pieces().count(),
+            1,
+            "open linked retry still owes settlement"
+        );
+        state.apply(Utc::now(), outcome);
+        assert_eq!(state.disposition(&key(), 0), PieceDisposition::Settled);
+        assert_eq!(state.blocked(), None);
+        assert_eq!(state.resume_pieces().count(), 0);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn operator_resume_unsent_withdrawal_restores_only_local_approval_consumption() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.jsonl");
+    File::create(&path).unwrap();
+    for entry in [
+        prepared(0),
+        LedgerEntry::Rejected {
+            serial: 0,
+            status: 403,
+        },
+        approval(0),
+        prepared(1),
+    ] {
+        append(&path, Utc::now(), &entry).unwrap();
+    }
+    let survived = recover(&path, 100).unwrap();
+    assert_eq!(survived.approval(0).unwrap().consumed_serial, Some(1));
+    let unsent = Unsent::new(prepared(1)).unwrap();
+    let (restored, withdrew) = recover_withdrawing(&path, 100, Some(&unsent)).unwrap();
+    assert!(withdrew);
+    assert_eq!(restored.approval(0).unwrap().consumed_serial, None);
+    assert_eq!(
+        restored.disposition(&key(), 0),
+        PieceDisposition::Authorized { rejected_serial: 0 }
+    );
+    assert_eq!(restored.next_serial(), 1);
+}
+
+#[test]
 fn operator_resume_invalid_and_duplicate_records_neither_grant_nor_violate() {
     for serial in [0, 9] {
         let mut state = rejected();

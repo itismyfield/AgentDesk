@@ -25,6 +25,8 @@ mod test_access;
 #[cfg(any(test, feature = "test-support"))]
 pub use test_access::{append_for_test, recover_for_test};
 pub mod tool_images;
+#[cfg(test)]
+mod tool_images_tests;
 
 /// Discord ids minted on different API nodes can trail creation order by about a second.
 const POST_ORDER_SKEW_MS: u64 = 30_000;
@@ -873,6 +875,10 @@ fn replay(
 }
 
 #[cfg(test)]
+#[path = "local_retry_ledger_tests.rs"]
+mod local_retry_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::services::tui_o::shadow::{ShadowProvider, UnitKind};
@@ -960,6 +966,61 @@ mod tests {
         state
     }
 
+    #[test]
+    fn replay_flags_the_ownership_invariant_breaks_that_pause_a_channel() {
+        use LedgerEntry::{Ambiguous, NotFound, Posted};
+        let clean = replay(vec![
+            prepared(0, 10),
+            Posted {
+                serial: 0,
+                msg_id: 20,
+                confirmation: None,
+            },
+            prepared(1, 20),
+            Ambiguous {
+                serial: 1,
+                candidates: vec![30, 31],
+            },
+            prepared(2, 20),
+            NotFound { serial: 2 },
+        ]);
+        assert_eq!(
+            (clean.violation(), clean.anchor(), clean.next_serial()),
+            (None, 20, 3)
+        );
+        let breaks = [
+            vec![
+                prepared(0, 10),
+                Posted {
+                    serial: 0,
+                    msg_id: 20,
+                    confirmation: None,
+                },
+                Posted {
+                    serial: 0,
+                    msg_id: 21,
+                    confirmation: None,
+                },
+            ],
+            vec![
+                prepared(0, 10),
+                Posted {
+                    serial: 0,
+                    msg_id: 9,
+                    confirmation: None,
+                },
+            ],
+            vec![prepared(0, 10), prepared(1, 10)],
+            vec![prepared(1, 10)],
+            vec![prepared(0, 5)],
+            vec![NotFound { serial: 4 }],
+        ];
+        for entries in breaks {
+            let state = replay(entries.clone());
+            assert!(state.violation().is_some(), "no violation for {entries:?}");
+        }
+    }
+
     /// Discord minted the second post's id 0.4 s behind the first one's (10-26, live channel).
     #[test]
     fn a_post_minted_slightly_behind_the_anchor_is_kept_without_a_violation() {
@@ -1016,6 +1077,95 @@ mod tests {
         }
         let len = std::fs::metadata(&path).unwrap().len();
         (path, len)
+    }
+
+    #[test]
+    fn recovery_withdraws_only_a_whole_last_prepared_its_evidence_names() {
+        use LedgerEntry::{Excluded, Posted};
+        let dir = tempfile::tempdir().unwrap();
+        let len = |path: &Path| std::fs::metadata(path).unwrap().len();
+        let unsent = |entry: &LedgerEntry| Unsent::new(entry.clone()).unwrap();
+        let (posted, next) = (
+            Posted {
+                serial: 0,
+                msg_id: 20,
+                confirmation: None,
+            },
+            prepared(1, 20),
+        );
+        let settled = [prepared(0, 10), posted.clone()];
+
+        let (path, before) = written(dir.path(), "named", &settled);
+        append(&path, Utc::now(), &next).unwrap();
+        let (state, withdrew) = recover_withdrawing(&path, 10, Some(&unsent(&next))).unwrap();
+        assert!(withdrew, "the named last Prepared is taken back");
+        assert_eq!(len(&path), before, "only its own line is cut");
+        assert_eq!(state, recover(&path, 10).unwrap());
+        assert_eq!((state.next_serial(), state.unresolved()), (1, None));
+
+        let mut other_epoch = next.clone();
+        if let LedgerEntry::Prepared { epoch, .. } = &mut other_epoch {
+            *epoch += 1;
+        }
+        let excluded = Excluded {
+            unit_key: match &next {
+                LedgerEntry::Prepared { unit_key, .. } => unit_key.clone(),
+                _ => unreachable!(),
+            },
+            reason: "later".into(),
+        };
+        let (open, open_next) = (prepared(0, 10), prepared(1, 10));
+        let kept: [(&str, Vec<LedgerEntry>, &[u8], LedgerEntry); 6] = [
+            ("another epoch", vec![next.clone()], b"", other_epoch),
+            (
+                "a later line",
+                vec![next.clone(), excluded],
+                b"",
+                next.clone(),
+            ),
+            (
+                "an unfinished tail",
+                vec![next.clone()],
+                br#"{"at""#,
+                next.clone(),
+            ),
+            (
+                "another piece named",
+                vec![next.clone()],
+                b"",
+                prepared(9, 20),
+            ),
+            (
+                "a serial behind",
+                vec![prepared(0, 10)],
+                b"",
+                prepared(0, 10),
+            ),
+            (
+                "an open piece before",
+                vec![open_next.clone()],
+                b"",
+                open_next,
+            ),
+        ];
+        for (case, last, tail, evidence) in kept {
+            let base = match case {
+                "an open piece before" => vec![open.clone()],
+                _ => settled.to_vec(),
+            };
+            let (path, _) = written(dir.path(), case, &[base, last].concat());
+            super::super::durable::append_synced(&path, tail).unwrap();
+            let complete = len(&path) - tail.len() as u64;
+            let (state, withdrew) =
+                recover_withdrawing(&path, 10, Some(&unsent(&evidence))).unwrap();
+            assert!(!withdrew, "{case}: nothing is taken back");
+            assert_eq!(
+                len(&path),
+                complete,
+                "{case}: only an unfinished tail is cut"
+            );
+            assert_eq!(state, recover(&path, 10).unwrap(), "{case}");
+        }
     }
 }
 

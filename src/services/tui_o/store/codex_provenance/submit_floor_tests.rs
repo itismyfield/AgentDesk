@@ -222,6 +222,176 @@ fn s2a_first_explicit_prepare_preserves_schema1_order_identity_ranges_and_denies
 }
 
 #[test]
+fn s2a_readback_revalidates_bytes_and_closed_native_identity() {
+    use super::super::mutation::{COMMIT_HOOK, CommitStage};
+    let mut fixture = Fixture::new();
+    fixture
+        .store
+        .prepare_codex_floor(SubmitFloor::NativeFloor(Box::new(fixture.floor.clone())))
+        .unwrap();
+    let span = terminal(&fixture.floor);
+    let before = std::fs::read(fixture.path()).unwrap();
+    let mut wrong = span.clone();
+    wrong.generation_mtime_ns += 1;
+    assert!(fixture.store.close_codex_episode(wrong).is_err());
+    let mut open = span.clone();
+    open.end = None;
+    assert!(fixture.store.close_codex_episode(open).is_err());
+    let mut foreign = span.clone();
+    foreign.episode.native_turn_id = "foreign".into();
+    assert!(fixture.store.close_codex_episode(foreign).is_err());
+    assert_eq!(std::fs::read(fixture.path()).unwrap(), before);
+    let path = fixture.path();
+    COMMIT_HOOK.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |stage| {
+            if stage == CommitStage::ReadBack {
+                std::fs::write(&path, b"{torn")?;
+            }
+            Ok(())
+        }))
+    });
+    let result = fixture.store.close_codex_episode(span);
+    COMMIT_HOOK.with(|hook| hook.borrow_mut().take());
+    assert!(
+        result.is_err(),
+        "a serializer copy cannot replace validated read-back"
+    );
+    assert!(fixture.store.io_failure().is_some());
+}
+
+#[test]
+fn s2a_schema2_rejects_unknown_floor_context_fields_and_identity_loss() {
+    let mut fixture = Fixture::new();
+    fixture
+        .store
+        .prepare_codex_floor(SubmitFloor::NativeFloor(Box::new(fixture.floor.clone())))
+        .unwrap();
+    let good = fixture.document();
+    for variant in 0..9 {
+        let mut bad = good.clone();
+        match variant {
+            0 => bad["floors"][0]["launch"]["context"]["future"] = true.into(),
+            1 => bad["floors"][0]["future"] = true.into(),
+            2 => bad["floors"][0]["launch"]["episode"]["request_owner_id"] = 0.into(),
+            3 => bad["floors"][0]["execution"]["proof_seq"] = 0.into(),
+            4 => bad["floors"][0]["prefix_hash"] = "invalid".into(),
+            6 => bad["floors"][0]["launch"]["episode"]["future"] = true.into(),
+            7 => bad["floors"][0]["execution"]["future"] = true.into(),
+            8 => bad["floors"][0]["canonical_source"]["future"] = true.into(),
+            _ => bad["schema"] = 3.into(),
+        }
+        let bytes = serde_json::to_vec(&bad).unwrap();
+        std::fs::write(fixture.path(), &bytes).unwrap();
+        assert!(
+            matches!(fixture.store.codex_provenance(), Sidecar::Unavailable(_)),
+            "accepted variant {variant}"
+        );
+        assert!(
+            fixture
+                .store
+                .prepare_codex_floor(SubmitFloor::NativeFloor(Box::new(fixture.floor.clone())))
+                .is_err()
+        );
+        assert_eq!(std::fs::read(fixture.path()).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn s2b1a_prepare_rejects_forged_or_stale_native_floor_before_writing() {
+    let mut fixture = Fixture::new();
+    let before = tree(fixture.root.path());
+    for (through, hash) in [
+        (
+            0,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".to_owned(),
+        ),
+        (fixture.floor.through, "b".repeat(64)),
+    ] {
+        let mut serialized = serde_json::to_value(&fixture.floor).unwrap();
+        serialized["through"] = through.into();
+        serialized["prefix_hash"] = hash.into();
+        let floor: NativeFloor = serde_json::from_value(serialized).unwrap();
+        assert!(
+            fixture
+                .store
+                .prepare_codex_floor(SubmitFloor::NativeFloor(Box::new(floor)))
+                .is_err(),
+            "a forged checkpoint was acknowledged"
+        );
+        assert_eq!(tree(fixture.root.path()), before);
+    }
+    let _ = terminal(&fixture.floor);
+    let before = tree(fixture.root.path());
+    assert!(
+        fixture
+            .store
+            .prepare_codex_floor(SubmitFloor::NativeFloor(Box::new(fixture.floor)))
+            .is_err(),
+        "a new prepare must pin the current complete EOF"
+    );
+    assert_eq!(tree(fixture.root.path()), before);
+}
+
+#[test]
+fn s2b1a_real_parent_sync_failure_prevents_prepare_and_close_ack() {
+    use super::super::mutation::{COMMIT_HOOK, CommitStage};
+    struct Restore {
+        parent: PathBuf,
+        held: PathBuf,
+    }
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            COMMIT_HOOK.with(|hook| hook.borrow_mut().take());
+            if self.held.exists() {
+                std::fs::rename(&self.held, &self.parent).unwrap();
+            }
+        }
+    }
+    for close in [false, true] {
+        let mut fixture = Fixture::new();
+        if close {
+            fixture
+                .store
+                .prepare_codex_floor(SubmitFloor::NativeFloor(Box::new(fixture.floor.clone())))
+                .unwrap();
+        }
+        let span = close.then(|| terminal(&fixture.floor));
+        let parent = fixture.path().parent().unwrap().to_owned();
+        let held = parent.with_extension("parent-sync-held");
+        let restore = Restore {
+            parent: parent.clone(),
+            held: held.clone(),
+        };
+        COMMIT_HOOK.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |stage| {
+                match stage {
+                    CommitStage::Renamed => std::fs::rename(&parent, &held)?,
+                    CommitStage::ParentSynced => std::fs::rename(&held, &parent)?,
+                    CommitStage::ReadBack => {}
+                }
+                Ok(())
+            }))
+        });
+        let acknowledged = match span {
+            Some(span) => fixture.store.close_codex_episode(span).map(|_| ()),
+            None => fixture
+                .store
+                .prepare_codex_floor(SubmitFloor::NativeFloor(Box::new(fixture.floor.clone()))),
+        };
+        drop(restore);
+        assert!(
+            acknowledged.is_err(),
+            "removing just the real fsync call must make this assertion RED"
+        );
+        assert!(fixture.store.io_failure().is_some());
+        assert!(matches!(
+            fixture.store.codex_provenance(),
+            Sidecar::Unavailable(_)
+        ));
+    }
+}
+
+#[test]
 fn s2b1a_strict_old_reader_rejects_schema2_and_unknown_schema1_without_writes() {
     let mut fixture = Fixture::new();
     fixture

@@ -662,7 +662,7 @@ mod transition_tests;
 #[cfg(unix)]
 mod tests {
     use std::fs::OpenOptions;
-    use std::io::Write;
+    use std::io::{Seek, SeekFrom, Write};
 
     use chrono::Utc;
 
@@ -772,6 +772,67 @@ mod tests {
     }
 
     #[test]
+    fn a_crash_between_spool_fsync_and_cursor_move_is_recovered_by_recomputation() {
+        let fixture = Fixture::new(b"L1\n", None);
+        let mut channel = fixture.open().unwrap();
+        channel.attach_source(&fixture.source).unwrap();
+        let mut capture = SourceCapture::open(fixture.source.clone(), 0).unwrap();
+        let (batch, hash) = poll(&mut capture);
+        channel.append_spool(&batch, &hash).unwrap();
+        let stale_cursor = std::fs::read(fixture.cursor_path()).unwrap();
+        fixture.grow(b"L2\n");
+        let (batch, hash) = poll(&mut capture);
+        channel.append_spool(&batch, &hash).unwrap();
+        std::fs::write(fixture.cursor_path(), stale_cursor).unwrap();
+        durable::append_synced(&fixture.segments()[0], b"r 6 9 L").unwrap();
+        let mut reopened = fixture.open().unwrap();
+        let cursor = reopened.cursor(&fixture.source).unwrap().clone();
+        assert_eq!((cursor.captured_through, cursor.prefix_hash), (6, hash));
+        fixture.grow(b"L3\n");
+        let (batch, hash) = poll(&mut capture);
+        reopened.append_spool(&batch, &hash).unwrap();
+        assert_eq!(
+            lines(&mut fixture.open().unwrap(), &fixture.source),
+            ["L1", "L2", "L3"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_renumbered_source_settles_its_spool_tail_unless_its_bytes_changed() {
+        use crate::services::tui_o::shadow::capture::renumber;
+        for changed in [None, Some(0), Some(3)] {
+            let fixture = Fixture::new(b"L1\n", None);
+            let mut channel = fixture.open().unwrap();
+            two_batches(&fixture, &mut channel);
+            let first_spooled = hex::encode(Sha256::digest(b"L1\n"));
+            let stale = Cursor {
+                source: fixture.source.clone(),
+                captured_through: 3,
+                prefix_hash: first_spooled,
+                retired: false,
+                transition_cleanup: None,
+            };
+            std::fs::write(fixture.cursor_path(), serde_json::to_vec(&stale).unwrap()).unwrap();
+            let _reboot = renumber::shift(&fixture.path, 1 << 40);
+            if let Some(at) = changed {
+                let mut file = OpenOptions::new().write(true).open(&fixture.path).unwrap();
+                file.seek(SeekFrom::Start(at)).unwrap();
+                file.write_all(b"X").unwrap();
+            }
+            match changed {
+                None => {
+                    let mut reopened = fixture.open().unwrap();
+                    let cursor = reopened.cursor(&fixture.source).unwrap();
+                    assert_eq!(cursor.captured_through, 6);
+                    assert_eq!(lines(&mut reopened, &fixture.source), ["L1", "L2"]);
+                }
+                Some(_) => assert_eq!(reason(fixture.open()), HaltReason::SpoolTailMismatch),
+            }
+        }
+    }
+
+    #[test]
     fn a_lost_spool_segment_halts_with_a_gap_instead_of_resuming() {
         let fixture = Fixture::new(b"L1\n", None);
         let mut channel = fixture.open().unwrap();
@@ -789,6 +850,55 @@ mod tests {
             lines(&mut fixture.open().unwrap(), &fixture.source),
             ["L1", "L2"]
         );
+    }
+
+    #[test]
+    fn gc_is_logged_before_the_delete_and_recovery_finishes_an_interrupted_one() {
+        let fixture = Fixture::new(b"L1\n", None);
+        let mut channel = fixture.open().unwrap();
+        channel.segment_max = 1;
+        two_batches(&fixture, &mut channel);
+        let oldest = fixture.segments()[0].clone();
+        let bytes = std::fs::read(&oldest).unwrap();
+        channel.gc_oldest_segment(&fixture.source).unwrap();
+        assert_eq!(channel.ledger().gc_through(&fixture.source), Some(3));
+        std::fs::write(&oldest, bytes).unwrap();
+        let mut reopened = fixture.open().unwrap();
+        assert!(!oldest.exists());
+        assert_eq!(lines(&mut reopened, &fixture.source), ["L2"]);
+    }
+
+    #[test]
+    fn a_header_only_segment_is_collected_without_a_gc_entry() {
+        let fixture = Fixture::new(b"L1\n", None);
+        let mut channel = fixture.open().unwrap();
+        channel.segment_max = 1;
+        let mut capture = two_batches(&fixture, &mut channel);
+        // A crash between a segment header and its first frame leaves a segment with no frames.
+        let header = SegmentHeader {
+            source_id: fixture.source.clone(),
+            start_offset: 6,
+            identity_version: IDENTITY_VERSION,
+        };
+        let name = format!("{}-{:020}.seg", source_key(&fixture.source), 6);
+        let mut line = serde_json::to_vec(&header).unwrap();
+        line.push(b'\n');
+        fs::write(fixture.channel_dir().join(SPOOL_DIR).join(name), line).unwrap();
+        let mut channel = fixture.open().unwrap();
+        assert_eq!(channel.retained_segments(&fixture.source), 3);
+        for _ in 0..3 {
+            channel.gc_oldest_segment(&fixture.source).unwrap();
+        }
+        assert_eq!(
+            channel.ledger().gc_segments(&fixture.source),
+            [(0, 3), (3, 6)]
+        );
+        assert_eq!(channel.ledger().violation(), None);
+        assert!(fixture.segments().is_empty());
+        fixture.grow(b"L3\n");
+        let (batch, hash) = poll(&mut capture);
+        channel.append_spool(&batch, &hash).unwrap();
+        assert_eq!(lines(&mut fixture.open().unwrap(), &fixture.source), ["L3"]);
     }
 
     fn set_version(segment: &Path, version: u32) {
@@ -857,5 +967,57 @@ mod tests {
                 "v{unknown}"
             );
         }
+    }
+
+    #[test]
+    fn reopening_sweeps_crash_aliases_so_gc_frees_the_segment() {
+        let fixture = Fixture::new(b"L1\n", None);
+        let mut channel = fixture.open().unwrap();
+        channel.segment_max = 1;
+        two_batches(&fixture, &mut channel);
+        let oldest = fixture.segments()[0].clone();
+        let alias = PathBuf::from(format!("{}.tmp", oldest.display()));
+        fs::hard_link(&oldest, &alias).unwrap();
+        let mut reopened = fixture.open().unwrap();
+        assert!(!alias.exists());
+        reopened.gc_oldest_segment(&fixture.source).unwrap();
+        assert!(!oldest.exists() && !alias.exists());
+    }
+
+    #[test]
+    fn a_gc_entry_outside_the_logged_chain_deletes_nothing_and_halts() {
+        let fixture = Fixture::new(b"L1\n", None);
+        let mut channel = fixture.open().unwrap();
+        channel.segment_max = 1;
+        two_batches(&fixture, &mut channel);
+        let source = fixture.source.clone();
+        let forged = LedgerEntry::SpoolGc {
+            source: source.clone(),
+            segment_start: 0,
+            through: 6,
+        };
+        assert!(matches!(
+            channel.append_ledger(forged),
+            Err(StoreError::Rejected(_))
+        ));
+        let ledger = fixture.channel_dir().join(super::super::LEDGER_FILE);
+        let segments = fixture.segments();
+        for (segment_start, through) in [(999, 6), (0, 6)] {
+            let entry = LedgerEntry::SpoolGc {
+                source: source.clone(),
+                segment_start,
+                through,
+            };
+            let line = serde_json::json!({ "at": Utc::now(), "entry": entry });
+            let saved = fs::read(&ledger).unwrap();
+            durable::append_synced(&ledger, format!("{line}\n").as_bytes()).unwrap();
+            assert!(
+                fixture.open().is_err(),
+                "forged GC {segment_start}..{through} opened"
+            );
+            assert!(segments.iter().all(|segment| segment.exists()));
+            fs::write(&ledger, saved).unwrap();
+        }
+        assert_eq!(lines(&mut fixture.open().unwrap(), &source), ["L1", "L2"]);
     }
 }

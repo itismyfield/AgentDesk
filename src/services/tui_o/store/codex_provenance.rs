@@ -180,6 +180,10 @@ fn valid(channel: u64, next: &CodexProvenance) -> bool {
         })
 }
 
+#[cfg(all(test, unix))]
+#[path = "codex_provenance_tests.rs"]
+mod tests;
+
 pub(super) fn known_fields(read: &serde_json::Value, model: &serde_json::Value) -> bool {
     use serde_json::Value::{Array, Object};
     match (read, model) {

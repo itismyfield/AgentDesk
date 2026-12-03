@@ -369,10 +369,11 @@ impl NoticeState {
     }
 }
 
+// Test seams for the notice tests mounted in the discord-layer test host.
 #[cfg(any(test, feature = "test-support"))]
-impl NoticeEvidence {
-    pub fn complete_for_test(&self) -> bool {
-        self.complete()
+impl MigrationSnapshot {
+    pub fn contains_for_test(&self, record: &SourceRange) -> bool {
+        self.contains(record)
     }
 }
 

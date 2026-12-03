@@ -4,7 +4,9 @@ use super::*;
 use crate::services::tui_o::shadow::capture::SourceCapture;
 use crate::services::tui_o::shadow::{CaptureOutcome, CaptureSource};
 use crate::services::tui_o::store::tests::{enabled, initialized};
-use crate::services::tui_prompt_dedupe::codex_verified::provenance::decisions::PersistenceReason as P;
+use crate::services::tui_prompt_dedupe::codex_verified::provenance::decisions::{
+    CheckpointReason, PersistenceReason as P,
+};
 
 struct Fixture {
     root: tempfile::TempDir,
@@ -63,6 +65,91 @@ impl Fixture {
 }
 
 #[test]
+fn p5a2_native_cursor_floor_are_authority_not_marker() {
+    for ahead in [false, true] {
+        let mut f = Fixture::new(ahead);
+        f.prepare();
+        let original = f.store.cursor(&f.floor.execution().source).unwrap().clone();
+        let bytes = std::fs::read(f.path()).unwrap();
+        let projected = f.read();
+        assert_eq!(projected.cursor(), &original);
+        assert_eq!(
+            projected.evidence().floors(),
+            &[SubmitFloor::NativeFloor(Box::new(f.floor.clone()))]
+        );
+        assert_eq!(
+            projected.checkpoint_reason(),
+            if ahead {
+                CheckpointReason::FloorAheadOfCursor
+            } else {
+                CheckpointReason::NoProcessedWitness
+            }
+        );
+        assert_eq!(
+            std::fs::read(f.path()).unwrap(),
+            bytes,
+            "read-back has no metadata writes"
+        );
+        let mut foreign = f.floor.execution().clone();
+        foreign.proof_seq += 1;
+        assert_eq!(
+            f.store.codex_read_back(&foreign).unwrap_err(),
+            P::IdentityMismatch
+        );
+        let native = &f.floor.execution().source.path;
+        let mut changed = std::fs::read(native).unwrap();
+        changed[1] ^= 1;
+        std::fs::write(native, changed).unwrap();
+        assert_eq!(
+            f.store.codex_read_back(f.floor.execution()).unwrap_err(),
+            P::PrefixChanged
+        );
+    }
+}
+
+struct Hook;
+impl Drop for Hook {
+    fn drop(&mut self) {
+        mutation::COMMIT_HOOK.with(|slot| slot.borrow_mut().take());
+    }
+}
+
+#[test]
+fn p5a2_deny_readback_mismatch_and_foreign_identity_are_typed() {
+    let mut f = Fixture::new(false);
+    f.prepare();
+    let mut deny = f.deny();
+    deny.execution.proof_seq += 1;
+    let before = std::fs::read(f.path()).unwrap();
+    assert_eq!(
+        f.store.record_codex_deny(deny).unwrap_err(),
+        P::IdentityMismatch
+    );
+    assert_eq!(std::fs::read(f.path()).unwrap(), before);
+    let mut wrong_owner = f.deny();
+    wrong_owner.episode.request_owner_id += 1;
+    assert_eq!(
+        f.store.record_codex_deny(wrong_owner).unwrap_err(),
+        P::IdentityMismatch
+    );
+    assert_eq!(std::fs::read(f.path()).unwrap(), before);
+    let path = f.path();
+    mutation::COMMIT_HOOK.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |stage| {
+            if stage == mutation::CommitStage::ReadBack {
+                std::fs::write(&path, b"{corrupt")?;
+            }
+            Ok(())
+        }))
+    });
+    let _hook = Hook;
+    assert_eq!(
+        f.store.record_codex_deny(f.deny()).unwrap_err(),
+        P::ReadBackMismatch
+    );
+}
+
+#[test]
 fn p5a2_schema1_readback_is_owned_and_read_only() {
     let mut f = Fixture::new(false);
     let span = fixture::terminal(&f.floor);
@@ -101,11 +188,4 @@ fn p5a2_schema1_readback_is_owned_and_read_only() {
         serde_json::from_slice::<serde_json::Value>(&std::fs::read(f.path()).unwrap()).unwrap()["schema"],
         2
     );
-}
-
-struct Hook;
-impl Drop for Hook {
-    fn drop(&mut self) {
-        mutation::COMMIT_HOOK.with(|slot| slot.borrow_mut().take());
-    }
 }

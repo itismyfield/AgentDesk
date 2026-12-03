@@ -528,3 +528,7 @@ impl OStore {
         Ok(cursors)
     }
 }
+
+#[cfg(test)]
+#[path = "rotation_tests.rs"]
+mod tests;

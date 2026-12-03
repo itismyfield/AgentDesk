@@ -121,3 +121,96 @@ impl ChannelStore {
         })
     }
 }
+
+// Every case opens an enabled store, which Windows refuses without a directory fsync.
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::services::tui_o::shadow::binding_reader::source_id_for;
+    use crate::services::tui_o::store::{InitSource, Initialized, OStore, StoreConfig};
+    use sha2::{Digest, Sha256};
+
+    fn fixture() -> (tempfile::TempDir, OStore, ChannelStore, CleanupWitness) {
+        let runtime = tempfile::tempdir().unwrap();
+        let path = runtime.path().join("source.jsonl");
+        std::fs::write(&path, b"").unwrap();
+        let source = source_id_for("session", &path).unwrap();
+        let prefix_hash = hex::encode(Sha256::digest(b""));
+        let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, runtime.path())
+            .unwrap()
+            .unwrap();
+        let now = chrono::Utc::now();
+        let init = Initialized {
+            policy_parent: None,
+            channel: 7,
+            at: now,
+            initial_anchor: 0,
+            sources: vec![InitSource {
+                source_id: source.clone(),
+                delivery_start: 0,
+                prefix_hash: prefix_hash.clone(),
+            }],
+            build_digest: "test".into(),
+        };
+        let era = store
+            .begin_fixture_era(&[7], now, |_| Ok(init.clone()))
+            .unwrap();
+        let channel = store.open_channel(&era, 7).unwrap().unwrap();
+        let witness = CleanupWitness {
+            source: source.clone(),
+            captured_through: 0,
+            prefix_hash,
+            fingerprint: Fingerprint::path(&source).unwrap(),
+            observed_at: SystemTime::now(),
+        };
+        (runtime, store, channel, witness)
+    }
+
+    #[test]
+    fn readers_s1a_malformed_witness_is_not_cleanup_authority() {
+        let (runtime, _, mut channel, witness) = fixture();
+        channel.prepare_cleanup_witnesses().unwrap();
+        let path = runtime
+            .path()
+            .join("o_store/7")
+            .join(CLEANUP_DIR)
+            .join(format!("{}.json", source_key(&witness.source)));
+        std::fs::write(&path, b"{torn").unwrap();
+        assert!(channel.cleanup_witness(&witness.source).is_err());
+        assert!(!channel.cursor(&witness.source).unwrap().retired);
+        let mut invalid = witness.clone();
+        invalid.captured_through = 1;
+        assert!(channel.write_cleanup_witness(&invalid).is_err());
+        let now = SystemTime::now();
+        let mut aged = witness;
+        aged.fingerprint.modified = now - SAFE_AGE;
+        aged.observed_at = now - MAX_MISSING_GAP;
+        assert!(aged.eligible(now));
+        assert!(!aged.eligible(now + Duration::from_secs(1)));
+        aged.observed_at = now + Duration::from_secs(1);
+        assert!(!aged.eligible(now));
+    }
+
+    #[test]
+    fn readers_s1a_stale_offset_or_hash_witness_is_ignored() {
+        let (runtime, _, mut channel, witness) = fixture();
+        channel.prepare_cleanup_witnesses().unwrap();
+        let path = runtime
+            .path()
+            .join("o_store/7")
+            .join(CLEANUP_DIR)
+            .join(format!("{}.json", source_key(&witness.source)));
+        for change_offset in [false, true] {
+            let mut stale = witness.clone();
+            if change_offset {
+                stale.captured_through = 1;
+                stale.fingerprint.len = 1;
+            } else {
+                stale.prefix_hash = "0".repeat(64);
+            }
+            std::fs::write(&path, serde_json::to_vec(&stale).unwrap()).unwrap();
+            assert_eq!(channel.cleanup_witness(&witness.source).unwrap(), None);
+            assert!(!channel.cursor(&witness.source).unwrap().retired);
+        }
+    }
+}
