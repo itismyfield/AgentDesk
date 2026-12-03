@@ -623,7 +623,7 @@ pub(in crate::services::discord) mod tests {
             provider,
             channel_id,
             Some("adk-test".to_string()),
-            343_742_347_365_974_026,
+            42_001,
             0,
             77_009,
             "recover this".to_string(),
@@ -649,6 +649,7 @@ pub(in crate::services::discord) mod tests {
         let (_temp, _reset) = set_runtime_root();
         let provider = ProviderKind::Codex;
         let state = state(provider.clone(), 44_009);
+        assert!(state.request_owner_user_id == 42_001);
         let tmux = state.tmux_session_name.as_deref().unwrap();
         write_generation_marker(tmux);
         inflight::save_inflight_state(&state).expect("save inflight");
