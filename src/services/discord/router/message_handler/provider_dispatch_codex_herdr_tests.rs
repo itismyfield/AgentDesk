@@ -844,8 +844,8 @@ fn o_posts_a_cold_start_once_across_its_attach_and_a_repeated_start_pg() {
     assert_eq!(o.captured_through(&source), Some(captured));
 }
 
-const CLAUDE_CHANNEL: u64 = 1_490_141_479_707_086_938;
-const CODEX_CHANNEL: u64 = 1_490_141_485_167_808_532;
+const CLAUDE_CHANNEL: u64 = 9_601;
+const CODEX_CHANNEL: u64 = 9_602;
 
 fn session_key(provider: &ProviderKind) -> String {
     format!(

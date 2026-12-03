@@ -1,6 +1,11 @@
 use super::*;
+use crate::domain::campaign::{
+    decision_item::{ApprovalBinding, ApprovalTarget},
+    definition::DefinitionInput,
+    workflow_options::ApprovalGate,
+};
 use crate::services::campaign_execution::control::test_support::{
-    binding, now, prepared, step, stop, with_action,
+    binding, input, now, prepared, step, stop, with_action,
 };
 use serde_json::json;
 
@@ -193,4 +198,67 @@ fn dashboard_v3_awaiting_deploy_uses_only_current_unstarted_deploy_actions() {
     assert_eq!(runtime(&state)["human_status"], json!(null));
     state.control = CampaignControl::Stopped;
     assert_eq!(runtime(&state)["human_status"], json!(null));
+}
+
+fn join_definition() -> DefinitionInput {
+    let mut definition = input();
+    definition.nodes[1].dependencies.push("c".into());
+    definition
+}
+
+#[test]
+fn join_gate_inputs_follow_main_integration() {
+    let mut definition = join_definition();
+    definition.workflow_options.as_mut().unwrap().start = true;
+    let prepared = control::create_definition("campaign".into(), definition, "create-key", now())
+        .unwrap()
+        .state;
+    let mut state = step(
+        &prepared,
+        Command::BeginRun {
+            expected_revision: 1,
+            run_id: "run".into(),
+        },
+    );
+    state.nodes.get_mut("a").unwrap().main_integrated = true;
+    let completed = state.nodes.get_mut("c").unwrap();
+    completed.disposition = NodeDisposition::Complete;
+    completed.acceptance_complete = true;
+
+    let join_runtime = |state: &CampaignState| {
+        serde_json::to_value(view(state, now())).unwrap()["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["id"] == "b")
+            .unwrap()["runtime"]
+            .clone()
+    };
+    let partial = join_runtime(&state);
+    assert_eq!(partial["required_inputs"], json!(["a", "c"]));
+    assert_eq!(partial["satisfied_inputs"], json!(["a"]));
+    assert_eq!(partial["awaiting_human"], false);
+
+    state.nodes.get_mut("c").unwrap().main_integrated = true;
+    let state = step(
+        &state,
+        Command::OpenApprovalGate {
+            binding: Box::new(ApprovalBinding {
+                run_id: "run".into(),
+                node_id: "b".into(),
+                gate: ApprovalGate::Start,
+                definition_revision: state.definition_revision,
+                target: ApprovalTarget::Candidate {
+                    base_sha: "base".into(),
+                    head_sha: "candidate".into(),
+                },
+                policy_hash: "policy".into(),
+            }),
+        },
+    );
+    let waiting = join_runtime(&state);
+    assert_eq!(waiting["required_inputs"], json!(["a", "c"]));
+    assert_eq!(waiting["satisfied_inputs"], json!(["a", "c"]));
+    assert_eq!(waiting["human_status"], "awaiting_approval");
+    assert_eq!(waiting["awaiting_human"], true);
 }
