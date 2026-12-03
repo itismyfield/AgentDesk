@@ -72,7 +72,7 @@ async fn put(app: &Router, body: String) -> (StatusCode, Value) {
 async fn listed_titles(app: &Router) -> Vec<String> {
     let (status, body) = send(app, Method::GET, "/release-notes", None).await;
     assert_eq!(status, StatusCode::OK);
-    let notes = body["release_notes"].as_array().unwrap();
+    let notes = body["notes"].as_array().unwrap();
     notes
         .iter()
         .map(|n| n["title"].as_str().unwrap().to_owned())

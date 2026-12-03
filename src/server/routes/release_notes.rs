@@ -167,7 +167,7 @@ pub async fn list(State(state): State<AppState>) -> AppResult<Json<Value>> {
     .await
     .map_err(database)?;
     let notes: Vec<Value> = rows.iter().map(summary_json).collect();
-    Ok(Json(json!({ "release_notes": notes })))
+    Ok(Json(json!({ "notes": notes })))
 }
 
 /// `GET /api/release-notes/{id}` — one retained issue in full; unknown or expired ids are 404.
