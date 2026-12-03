@@ -198,6 +198,26 @@ pub fn submit_owned_for_test(
     )
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn submit_spawned_for_test(
+    hook: crate::services::claude_tui::owner_input::LaunchHook,
+    transcript: &str,
+    launch: &crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation,
+) -> Result<Submitted, crate::services::claude_tui::owner_input::OwnedLaunch> {
+    submit_owned(
+        hook,
+        transcript,
+        0,
+        None,
+        &launch.context.tmux_session,
+        launch
+            .context
+            .expected_native_session_id
+            .as_deref()
+            .unwrap(),
+    )
+}
+
 /// The readiness retry loop with injected readiness and sleep, for tests outside this module.
 #[cfg(any(test, feature = "test-support"))]
 pub fn submit_using_for_test(

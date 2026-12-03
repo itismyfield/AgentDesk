@@ -4,6 +4,184 @@ use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket
 use crate::services::tui_input::human_frame::history::v2::Registry;
 use crate::test_support::wait::{WAIT_CAP, await_within};
 
+#[cfg(unix)]
+#[test]
+fn first_thread_input_after_restart_uses_current_execution() {
+    use crate::services::claude::first_input::submit_spawned_for_test;
+    use crate::services::claude_tui::{
+        hook_server::HookEventKind,
+        input::submission::tests::{frame_renderer, screen, wait},
+        readiness,
+    };
+    use crate::services::tmux_common::{current_tmux_owner_marker, session_temp_path};
+    use crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixture;
+    use crate::services::tui_prompt_dedupe::{
+        binding_context::{BindingContext, PreparedIncarnation},
+        binding_events::{CauseSource, Proposal, binding_events_since, record_source},
+    };
+    use std::{fs, sync::Arc};
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let _binding_root = native_prepare::BindingRoot::enter(Some(root.path()));
+    let fixture = Fixture::after_shared_test_env_lock();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    for (channel, replaced) in [(8614001, false), (8614002, true)] {
+        let name = format!("thread-8614-{channel}");
+        let id = 8_000_000_000_000_000_000 + channel;
+        let prompt = "first input after restart";
+        let pane = fixture.root.path().join(&name);
+        let projects = root.path().join("projects");
+        let project = projects.join(&name);
+        let old = project.join("old.jsonl");
+        let transcript = project.join("current.jsonl");
+        fs::create_dir_all(&project).unwrap();
+        let old_contents = b"{\"sessionId\":\"old\"}\n";
+        fs::write(&old, old_contents).unwrap();
+        let marker = session_temp_path(&name, "spawn_nonce");
+        fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
+        let old_nonce = uuid::Uuid::new_v4().simple().to_string();
+        fs::write(&marker, &old_nonce).unwrap();
+        record_source(&Proposal {
+            channel_id: channel,
+            provider: "claude",
+            tmux_session: &name,
+            session_id: Some("old"),
+            path: old.to_str().unwrap(),
+            replaced: None,
+            cause: CauseSource::Observed,
+            hook: None,
+        })
+        .unwrap();
+        let events = binding_events_since(channel, 0).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0].execution_nonce.as_deref(),
+            Some(old_nonce.as_str())
+        );
+
+        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+        let channel_id = ChannelId::new(channel);
+        let mailbox = shared.mailbox(channel_id);
+        let generation = shared.restart.current_generation;
+        let key = TurnKey::new(channel_id, id, generation);
+        let item =
+            serde_json::from_value(json!({"author_id":7,"message_id":id,"channel_id":channel,
+            "source_message_ids":[id],"queued_generation":generation,"text":prompt}))
+            .unwrap();
+        runtime.block_on(async {
+            mailbox
+                .v2_adopt(
+                    root.path().join(format!("owner-{channel}.json")),
+                    format!("claude/{}", shared.token_hash),
+                )
+                .await
+                .unwrap();
+            assert!(matches!(
+                admit(&mailbox, &item, AdmissionTicket::new()).await,
+                crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(_)
+            ));
+        });
+        let mut registration = Registration::read_as(
+            mailbox.clone(),
+            ("claude", InputOrigin::Discord, false),
+            (&TurnHost::Tmux, &name, None),
+            &item,
+            (None, Some(false)),
+        )
+        .unwrap();
+        registration.native = Some(Producer::at(shared, key, None));
+
+        frame_renderer(
+            &fixture,
+            &name,
+            prompt,
+            &screen(""),
+            &screen(prompt),
+            &screen(""),
+        );
+        let current = PreparedIncarnation::create(BindingContext {
+            schema: 1,
+            provider: "claude".into(),
+            created_at: chrono::Utc::now(),
+            execution_nonce: uuid::Uuid::new_v4().simple().to_string(),
+            tmux_session: name.clone(),
+            channel_id: Some(channel),
+            owner_runtime_root: current_tmux_owner_marker(),
+            host: Some("fixture".into()),
+            expected_native_session_id: Some("current".into()),
+            launch_mode: "fresh".into(),
+            provider_root: Some(projects),
+            first_prompt_digest: None,
+            source_policy: None,
+            resume_start: None,
+        })
+        .unwrap();
+        fs::write(&marker, &current.context.execution_nonce).unwrap();
+        readiness::initialize();
+        readiness::note_hook(
+            "claude",
+            &HookEventKind::SessionStart,
+            &name,
+            &json!({"session_id":"current","transcript_path":transcript,"source":"startup"}),
+            Some(&current.context),
+            Some(chrono::Utc::now()),
+            false,
+        );
+        let forward = created(
+            registration,
+            prompt.into(),
+            (scope::Lineage::Created, Some(name)),
+            (None, reply_once(None)),
+        );
+        let hook = Box::new(move |lineage, target, source, writer, submit| {
+            if replaced {
+                fs::write(&marker, uuid::Uuid::new_v4().simple().to_string()).unwrap();
+            }
+            forward(lineage, target, source, writer, submit)
+        });
+        let result = submit_spawned_for_test(hook, transcript.to_str().unwrap(), &current);
+        if result.is_ok() {
+            wait("first thread input reached the pane", || {
+                pane.join("enters").is_file()
+            });
+        }
+        let count = |file| match fs::read(pane.join(file)) {
+            Ok(bytes) => bytes.len(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(error) => panic!("{error}"),
+        };
+        assert_eq!(
+            (count("payloads"), count("enters")),
+            if replaced { (0, 0) } else { (1, 1) },
+            "first input result: {:?}",
+            result.as_ref().err()
+        );
+        assert_eq!(fs::read(&old).unwrap(), old_contents);
+        if replaced {
+            assert!(result.is_err());
+            continue;
+        }
+        assert!(result.is_ok());
+        assert_eq!(fs::read_to_string(pane.join("kind")).unwrap(), "paste");
+        assert_eq!(fs::read_to_string(pane.join("frame")).unwrap(), prompt);
+        let pins = runtime
+            .block_on(mailbox.v2_request(|owner| owner.as_ref().unwrap().json()))
+            .unwrap();
+        let pin = &pins["source_bindings"][0];
+        let events = binding_events_since(channel, 0).unwrap();
+        assert_eq!(
+            pin["ticket"]["key"]["attempt"]["target"]["execution_nonce"],
+            current.context.execution_nonce
+        );
+        assert_eq!(pin["pin"]["binding_seq"], events.last().unwrap().seq);
+        assert_eq!(pin["pin"]["transcript"], json!(transcript));
+    }
+}
+
 fn cold_attempt(
     root: &std::path::Path,
     channel: u64,
