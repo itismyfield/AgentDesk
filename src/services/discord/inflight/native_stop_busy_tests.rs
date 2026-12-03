@@ -1,4 +1,3 @@
-//! Busy inputs ride their birth episode's row: kept by a stale save, never inherited by a successor.
 use super::*;
 use crate::services::provider::CancelToken;
 

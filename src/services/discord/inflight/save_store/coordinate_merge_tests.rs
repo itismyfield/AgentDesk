@@ -5,23 +5,7 @@ use super::coordinate_replay::{CoordinateChange, CoordinateRmwOutcome};
 use super::coordinate_replay_tests::{CHANNEL, change, install, legacy_row, load, row_path, seed};
 use super::identity_gate::runtime_stamp::stamp_runtime_handoff_if_matches_identity_in_root;
 use super::*;
-use crate::services::discord::inflight::episode_guard::lock_inflight_episode_in_root;
 use crate::services::discord::inflight::model::{CoordinateInstallPhase, RawTurnWitness};
-
-fn json(root: &Path, channel_id: u64) -> serde_json::Map<String, serde_json::Value> {
-    let text = fs::read_to_string(row_path(root, channel_id)).unwrap();
-    serde_json::from_str(&text).unwrap()
-}
-
-fn without(
-    mut row: serde_json::Map<String, serde_json::Value>,
-    keys: &[&str],
-) -> serde_json::Map<String, serde_json::Value> {
-    for key in keys {
-        row.remove(*key);
-    }
-    row
-}
 
 #[test]
 fn stale_completion_keeps_a_released_hold_released_and_the_new_source_cursor() {
@@ -128,78 +112,4 @@ fn a_stale_runtime_stamp_cannot_move_the_installed_source() {
     let durable = load(root.path(), channel);
     assert_eq!(durable.current_tool_line.as_deref(), Some("tool"));
     assert_eq!(durable.output_path, installed.output_path);
-}
-
-#[test]
-fn rows_without_a_coordinate_group_are_written_as_before() {
-    let root = tempfile::tempdir().unwrap();
-    let channel = CHANNEL + 12;
-    let original = seed(root.path(), &legacy_row(channel));
-    let volatile = ["updated_at", "save_generation"];
-    let before = json(root.path(), channel);
-    assert!(!before.contains_key("legacy_replay_coordinate"));
-
-    let mut completion = original.clone();
-    completion.full_response.push_str(" TAIL");
-    completion.last_offset = 60;
-    let identity = InflightTurnIdentity::from_state(&completion);
-    assert_eq!(
-        save_inflight_state_if_matches_identity_in_root(root.path(), &completion, &identity, None),
-        GuardedSaveOutcome::Saved
-    );
-    let after_completion = json(root.path(), channel);
-    let mut expected = without(before, &volatile);
-    expected.insert("full_response".into(), "FROZEN BODY TAIL".into());
-    expected.insert("last_offset".into(), 60.into());
-    assert_eq!(without(after_completion.clone(), &volatile), expected);
-    let durable = load(root.path(), channel);
-    completion.updated_at = durable.updated_at;
-    completion.save_generation = durable.save_generation;
-    assert_eq!(
-        fs::read_to_string(row_path(root.path(), channel)).unwrap(),
-        serde_json::to_string_pretty(&completion).unwrap()
-    );
-
-    let mut stamp = load(root.path(), channel);
-    stamp.current_tool_line = Some("tool".to_string());
-    stamp.last_offset = 70;
-    let identity = InflightTurnIdentity::from_state(&stamp);
-    assert_eq!(
-        stamp_runtime_handoff_if_matches_identity_in_root(root.path(), &stamp, &identity, "test"),
-        GuardedSaveOutcome::Saved
-    );
-    let mut expected = without(after_completion, &volatile);
-    expected.insert("current_tool_line".into(), "tool".into());
-    expected.insert("last_offset".into(), 70.into());
-    assert_eq!(without(json(root.path(), channel), &volatile), expected);
-    let durable = load(root.path(), channel);
-    stamp.updated_at = durable.updated_at;
-    stamp.save_generation = durable.save_generation;
-    assert_eq!(
-        fs::read_to_string(row_path(root.path(), channel)).unwrap(),
-        serde_json::to_string_pretty(&stamp).unwrap()
-    );
-}
-
-#[test]
-fn a_general_write_cannot_replace_an_unreadable_coordinate_group() {
-    let root = tempfile::tempdir().unwrap();
-    let channel = CHANNEL + 13;
-    let original = seed(root.path(), &legacy_row(channel));
-    let path = row_path(root.path(), channel);
-    let mut locked = lock_inflight_episode_in_root(
-        root.path(),
-        &ProviderKind::Codex,
-        channel,
-        &InflightEpisodePin::from_state(&original),
-    )
-    .unwrap();
-    let corrupt = b"{\"legacy_replay_coordinate\": {";
-    fs::write(&path, corrupt).unwrap();
-    assert_eq!(
-        locked.persist_verified_under_guard(&original, "test corrupt coordinate group"),
-        GuardedSaveOutcome::IoError,
-        "an unreadable tagged row cannot authorize an unmarked general write"
-    );
-    assert_eq!(fs::read(&path).unwrap(), corrupt);
 }

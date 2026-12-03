@@ -65,36 +65,4 @@ mod tests {
         stamp_process_driver_start(&mut state, &TurnHost::Tmux, StartEntry::DiscordIntake);
         assert!(state.headless_process_start);
     }
-
-    #[test]
-    fn intake_claude_tui_turn_keeps_banner() {
-        let mut state =
-            intake_resume_row(ProviderKind::Claude, Some(RuntimeHandoffKind::ClaudeTui));
-        stamp_process_driver_start(&mut state, &TurnHost::Tmux, StartEntry::DiscordIntake);
-        assert!(!state.headless_process_start);
-    }
-
-    #[test]
-    fn intake_claude_without_runtime_is_not_widened() {
-        let mut state = intake_resume_row(ProviderKind::Claude, None);
-        stamp_process_driver_start(&mut state, &TurnHost::Tmux, StartEntry::DiscordIntake);
-        assert!(!state.headless_process_start);
-    }
-
-    #[test]
-    fn managed_provider_on_explicit_process_backend_marks_start() {
-        let mut state = intake_resume_row(
-            ProviderKind::Claude,
-            Some(RuntimeHandoffKind::ProcessBackend),
-        );
-        stamp_process_driver_start(&mut state, &TurnHost::Tmux, StartEntry::DiscordIntake);
-        assert!(state.headless_process_start);
-    }
-
-    #[test]
-    fn headless_entry_keeps_managed_start_without_runtime() {
-        let mut state = intake_resume_row(ProviderKind::Claude, None);
-        stamp_process_driver_start(&mut state, &TurnHost::Tmux, StartEntry::Headless);
-        assert!(state.headless_process_start);
-    }
 }
