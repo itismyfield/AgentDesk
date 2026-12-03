@@ -16,6 +16,11 @@ async fn shared_completion_prevents_requeue(phase2: bool) {
     let kept = id(7, 27);
     {
         let primary_root = tempfile::tempdir().unwrap();
+        // The primary ROOT swap borrows the canonical env lock that `root` already holds.
+        assert!(matches!(
+            crate::config::shared_test_env_lock().try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        ));
         let _primary_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
             "AGENTDESK_ROOT_DIR",
             primary_root.path(),
