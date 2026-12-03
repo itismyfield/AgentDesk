@@ -22,13 +22,13 @@ fn state(pool: sqlx::PgPool) -> AppState {
 }
 
 async fn seed(pool: &sqlx::PgPool) {
-    sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ('evidence-agent', 'evidence', 'claude', '1509350490461180105')")
+    sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ('evidence-agent', 'evidence', 'claude', '8453000001')")
         .execute(pool).await.unwrap();
     sqlx::query("INSERT INTO task_dispatches (id, status) VALUES ('evidence-dispatch', 'pending')")
         .execute(pool)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO sessions (agent_id, provider, session_key, channel_id, status, active_dispatch_id, last_heartbeat, claude_session_id, raw_provider_session_id) VALUES ('evidence-agent', 'claude', 'claude/evidence/host:AgentDesk-claude-evidence', '1509350490461180105', 'turn_active', 'evidence-dispatch', NOW() - INTERVAL '7 hours', 'legacy-selector', 'native-selector')")
+    sqlx::query("INSERT INTO sessions (agent_id, provider, session_key, channel_id, status, active_dispatch_id, last_heartbeat, claude_session_id, raw_provider_session_id) VALUES ('evidence-agent', 'claude', 'claude/evidence/host:AgentDesk-claude-evidence', '8453000001', 'turn_active', 'evidence-dispatch', NOW() - INTERVAL '7 hours', 'legacy-selector', 'native-selector')")
         .execute(pool).await.unwrap();
 }
 
@@ -57,13 +57,13 @@ async fn session_evidence_stale_working_pending_is_observation_only_pg() {
     let before = statuses(&pool).await;
     let state = state(pool.clone());
     let mut events = state.broadcast_tx.subscribe();
-    for identifier in ["evidence-agent", "1509350490461180105"] {
+    for identifier in ["evidence-agent", "8453000001"] {
         let body = get(State(state.clone()), Path(identifier.into()))
             .await
             .unwrap()
             .0;
         assert_eq!(body.agent_id, "evidence-agent");
-        assert_eq!(body.channel_id.as_deref(), Some("1509350490461180105"));
+        assert_eq!(body.channel_id.as_deref(), Some("8453000001"));
         assert_eq!(
             body.raw_provider_session_id.as_deref(),
             Some("native-selector")
@@ -108,10 +108,10 @@ async fn session_evidence_ambiguous_owner_and_sessions_fail_closed_pg() {
     let (db, pool) = postgres().await;
     seed(&pool).await;
     let state = state(pool.clone());
-    sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ('other-agent', 'other', 'claude', '1509350490461180105')")
+    sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ('other-agent', 'other', 'claude', '8453000001')")
         .execute(&pool).await.unwrap();
     assert_eq!(
-        get(State(state.clone()), Path("1509350490461180105".into()))
+        get(State(state.clone()), Path("8453000001".into()))
             .await
             .unwrap_err()
             .status(),
@@ -128,7 +128,7 @@ async fn session_evidence_ambiguous_owner_and_sessions_fail_closed_pg() {
             .as_deref(),
         Some("native-selector")
     );
-    sqlx::query("UPDATE sessions SET channel_id = '1509350490461180105', status = 'idle' WHERE session_key = 'unrelated-channel'")
+    sqlx::query("UPDATE sessions SET channel_id = '8453000001', status = 'idle' WHERE session_key = 'unrelated-channel'")
         .execute(&pool).await.unwrap();
     assert_eq!(
         get(State(state), Path("evidence-agent".into()))
@@ -199,7 +199,7 @@ async fn session_evidence_ended_legacy_key_is_not_ambiguous_pg() {
         ConnectInfo("127.0.0.1:1234".parse().unwrap()),
         HeaderMap::new(),
         serde_json::json!({
-            "provider": "claude", "channel_id": "1509350490461180105",
+            "provider": "claude", "channel_id": "8453000001",
             "tmux_session": pane, "output_path": transcript, "session_id": native_id,
         })
         .to_string()
@@ -218,9 +218,9 @@ async fn session_evidence_ended_legacy_key_is_not_ambiguous_pg() {
     assert_eq!(body.session_key.as_deref(), Some(key.as_str()));
     assert_eq!(body.raw_provider_session_id.as_deref(), Some(native_id));
 
-    sqlx::query("INSERT INTO sessions (agent_id, provider, session_key, channel_id, status, raw_provider_session_id) VALUES ('evidence-agent', 'claude', 'host:AgentDesk-claude-evidence-legacy', '1509350490461180105', 'disconnected', 'legacy-native')")
+    sqlx::query("INSERT INTO sessions (agent_id, provider, session_key, channel_id, status, raw_provider_session_id) VALUES ('evidence-agent', 'claude', 'host:AgentDesk-claude-evidence-legacy', '8453000001', 'disconnected', 'legacy-native')")
         .execute(&pool).await.unwrap();
-    for identifier in ["evidence-agent", "1509350490461180105"] {
+    for identifier in ["evidence-agent", "8453000001"] {
         let body = get(State(state.clone()), Path(identifier.into()))
             .await
             .unwrap()
@@ -259,7 +259,7 @@ async fn session_evidence_provider_channels_ignore_unbound_history_pg() {
         .execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO sessions (agent_id, provider, session_key, channel_id, status, raw_provider_session_id) VALUES ('evidence-agent', 'codex', 'codex-bound', '101', 'idle', 'codex-native')")
         .execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO sessions (agent_id, provider, session_key, channel_id, status, identity_kind, raw_provider_session_id) VALUES ('evidence-agent', 'claude', 'scheduled-classified', '1509350490461180105', 'idle', 'scheduled_snapshot', 'scheduled-native'), ('evidence-agent', 'claude', 'claude/hash/host:AgentDesk-claude-scheduled-smsg_abc', '1509350490461180105', 'idle', NULL, 'scheduled-legacy')")
+    sqlx::query("INSERT INTO sessions (agent_id, provider, session_key, channel_id, status, identity_kind, raw_provider_session_id) VALUES ('evidence-agent', 'claude', 'scheduled-classified', '8453000001', 'idle', 'scheduled_snapshot', 'scheduled-native'), ('evidence-agent', 'claude', 'claude/hash/host:AgentDesk-claude-scheduled-smsg_abc', '8453000001', 'idle', NULL, 'scheduled-legacy')")
         .execute(&pool).await.unwrap();
     let state = state(pool.clone());
     let primary = get(State(state.clone()), Path("evidence-agent".into()))
