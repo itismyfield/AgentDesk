@@ -180,6 +180,8 @@ struct RotationRefusalLadder {
     last_term: Option<RotationBusyTerm>,
     warned: bool,
     errored: bool,
+    /// A provider-owned file's low-disk alarm has fired; re-armed once space recovers.
+    low_disk_alarmed: bool,
 }
 
 static ROTATION_REFUSAL_LADDERS: LazyLock<Mutex<HashMap<String, RotationRefusalLadder>>> =
@@ -245,15 +247,73 @@ fn advance_rotation_refusal_ladder(
     })
 }
 
+/// Free share of the file's volume under which a provider-owned jsonl is worth an alarm.
+const NOT_OWNED_LOW_DISK_FREE_PERCENT: u64 = 10;
+
+/// Refusing to rotate a provider-owned transcript skips the cap ladder.
+/// Alarm once if the volume has less than 10% free space.
+fn advance_not_owned_refusal(
+    ladder: &mut RotationRefusalLadder,
+    disk: Option<adk_runtime::services::disk_monitor::DiskSpaceSnapshot>,
+) -> Option<adk_runtime::services::disk_monitor::DiskSpaceSnapshot> {
+    let low = disk.filter(|d| {
+        d.free_bytes.saturating_mul(100)
+            < d.total_bytes
+                .saturating_mul(NOT_OWNED_LOW_DISK_FREE_PERCENT)
+    });
+    let fire = low.is_some() && !ladder.low_disk_alarmed;
+    // A failed probe (`None`) is no evidence of recovery: only a measured >=10% re-arms.
+    if disk.is_some() {
+        ladder.low_disk_alarmed = low.is_some();
+    }
+    low.filter(|_| fire)
+}
+
 /// Count one refusal against `output_path` and log whichever rung it reaches.
 ///
 /// `std::fs::metadata` size feeds only the ladder's threshold/log field — no
 /// rotation coordinate is derived from it (every byte coordinate stays off the
 /// opened fd).
 pub(super) fn record_rotation_refusal(output_path: &str, term: RotationBusyTerm) {
+    record_rotation_refusal_with_disk(output_path, term, || {
+        adk_runtime::services::disk_monitor::probe(std::path::Path::new(output_path))
+    });
+}
+
+/// [`record_rotation_refusal`] with the volume measurement injected; returns the
+/// level it logged, if any.
+fn record_rotation_refusal_with_disk(
+    output_path: &str,
+    term: RotationBusyTerm,
+    probe_disk: impl FnOnce() -> Option<adk_runtime::services::disk_monitor::DiskSpaceSnapshot>,
+) -> Option<RotationRefusalLevel> {
+    if term
+        == (RotationBusyTerm::NotOwned {
+            provider_owned: true,
+        })
+    {
+        let disk = probe_disk();
+        let low = ROTATION_REFUSAL_LADDERS
+            .lock()
+            .ok()
+            .and_then(|mut ladders| {
+                advance_not_owned_refusal(ladders.entry(output_path.to_string()).or_default(), disk)
+            });
+        if let Some(disk) = low {
+            let ts = chrono::Local::now().format("%H:%M:%S");
+            tracing::error!(
+                output_path,
+                free_bytes = disk.free_bytes,
+                total_bytes = disk.total_bytes,
+                "  [{ts}] 🚨 provider-owned jsonl (not rotated by AgentDesk) sits on a volume under {NOT_OWNED_LOW_DISK_FREE_PERCENT}% free"
+            );
+            return Some(RotationRefusalLevel::Error);
+        }
+        return None;
+    }
     let size_cap_bytes = crate::services::tmux_common::JSONL_SIZE_CAP_BYTES;
     let Ok(size_bytes) = std::fs::metadata(output_path).map(|metadata| metadata.len()) else {
-        return;
+        return None;
     };
     if size_bytes < size_cap_bytes.saturating_mul(ROTATION_LADDER_WARN_MULTIPLE) {
         // Below every rung: still counted, so a run that reaches one reports its
@@ -264,7 +324,7 @@ pub(super) fn record_rotation_refusal(output_path: &str, term: RotationBusyTerm)
             let ladder = ladders.entry(output_path.to_string()).or_default();
             advance_rotation_refusal_ladder(ladder, term, size_bytes, size_cap_bytes)
         });
-        return;
+        return None;
     }
     let alarm = ROTATION_REFUSAL_LADDERS
         .lock()
@@ -274,7 +334,7 @@ pub(super) fn record_rotation_refusal(output_path: &str, term: RotationBusyTerm)
             advance_rotation_refusal_ladder(ladder, term, size_bytes, size_cap_bytes)
         });
     let Some(alarm) = alarm else {
-        return;
+        return None;
     };
     let ts = chrono::Local::now().format("%H:%M:%S");
     match alarm.level {
@@ -295,6 +355,7 @@ pub(super) fn record_rotation_refusal(output_path: &str, term: RotationBusyTerm)
             "  [{ts}] 🚨 jsonl rotation is persistently refused and the file keeps growing — the end of this is disk pressure, not a lost cap"
         ),
     }
+    Some(alarm.level)
 }
 
 /// Forget the refusal run for `output_path` after a rotation that actually rewrote the file.

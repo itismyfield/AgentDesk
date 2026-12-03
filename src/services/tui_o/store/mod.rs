@@ -12,6 +12,8 @@ pub mod codex_provenance;
 #[cfg(unix)]
 pub mod delivery_evidence;
 mod durable;
+#[cfg(unix)]
+pub(crate) use durable::{append_file_synced, replace_private};
 pub(crate) mod input_notice_floor;
 pub mod ledger;
 pub mod restart_end;

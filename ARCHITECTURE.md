@@ -406,6 +406,7 @@ src/
 │   ├── replay_disposition.rs
 │   ├── replay_disposition_tests.rs
 │   ├── scheduled_messages.rs
+│   ├── search.rs
 │   ├── session_agent_resolution.rs
 │   ├── session_evidence.rs
 │   ├── session_observability.rs
@@ -873,6 +874,7 @@ src/
 │   │   ├── routines.rs
 │   │   ├── runtime_profile_tests.rs
 │   │   ├── scheduled_messages.rs
+│   │   ├── search.rs
 │   │   ├── session_activity.rs
 │   │   ├── session_evidence.rs
 │   │   ├── session_evidence_tests.rs
@@ -955,6 +957,10 @@ src/
 │   │   ├── turn.rs
 │   │   └── turn_active_sessions.rs
 │   ├── agy_acp/
+│   │   ├── relay/
+│   │   │   ├── journal.rs
+│   │   │   ├── mod.rs
+│   │   │   └── transport.rs
 │   │   ├── actor.rs
 │   │   ├── child.rs
 │   │   ├── lifecycle_tests.rs
@@ -3796,6 +3802,7 @@ src/
 │   │   │   │   │   ├── live_ownership.rs
 │   │   │   │   │   ├── live_publication.rs
 │   │   │   │   │   ├── live_review_tests.rs
+│   │   │   │   │   ├── live_scope.rs
 │   │   │   │   │   ├── live_snapshot_hook_test_support.rs
 │   │   │   │   │   ├── live_snapshot_tests.rs
 │   │   │   │   │   ├── live_tests.rs
@@ -4567,6 +4574,7 @@ src/
 │   │   ├── runtime.rs
 │   │   ├── runtime_config.rs
 │   │   ├── script_refs.rs
+│   │   ├── search.rs
 │   │   ├── session_control.rs
 │   │   └── store.rs
 │   ├── running_binary/
