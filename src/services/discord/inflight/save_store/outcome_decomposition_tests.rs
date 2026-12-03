@@ -18,7 +18,7 @@ fn turn(channel_id: u64, user_msg_id: u64) -> InflightTurnState {
         PROVIDER,
         channel_id,
         Some("adk-5951-s1".to_string()),
-        343_742_347_365_974_026,
+        1_000_000_000_005_951_001,
         user_msg_id,
         18,
         "user prompt".to_string(),
