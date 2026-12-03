@@ -17,7 +17,7 @@ use crate::services::discord::relay_health::{RelayActiveTurn, RelayHealthSnapsho
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
 
-use super::super::reachability::composite::RowlessTurn;
+use super::super::reachability::composite::{RelayVerdictReport, RowlessTurn};
 use super::super::reachability::idle_unobserved;
 use super::super::reachability::ledger::{ledger_file_exists, ledger_path};
 use super::super::session_enrichment::{ExecutorWitness, SessionEnrichment};
@@ -70,6 +70,10 @@ pub(super) fn relay_verdict_probe_operands(
 }
 
 impl super::ChannelRelayVerdict {
+    pub(super) fn report(&self) -> RelayVerdictReport {
+        idle_unobserved::report(&self.verdict, self.governs, self.idle)
+    }
+
     /// Whether these operands would withdraw this verdict's vote.
     pub(super) fn withdraws(
         &self,

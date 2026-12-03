@@ -6,6 +6,7 @@ use tempfile::tempdir;
 mod coverage_tests;
 
 use super::*;
+use crate::services::discord::health::liveness_authority::CaptureCoordinateObservation;
 use crate::services::discord::health::reachability::discovery::TranscriptFileId;
 use crate::services::discord::health::reachability::ledger::{
     LedgerIncarnation, LedgerObligation, ReachabilityLedger,
@@ -16,7 +17,6 @@ use crate::services::discord::health::snapshot::HealthStatus;
 use crate::services::discord::outbound::delivery_record::{
     ConfirmedDeliveryReceipt, DeliveredCommit, DeliveryRecord, ExactJsonlSourceIdentity,
 };
-use crate::services::discord::health::liveness_authority::CaptureCoordinateObservation;
 use crate::services::discord::relay_health::{
     CoordFrontierObservation, DurableFrontierObservation, FrontierProvenance, RelayActiveTurn,
     RelayHealthSnapshot,

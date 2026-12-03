@@ -20,13 +20,11 @@ use super::provider_probe::{self, ProviderHealthSnapshot};
 // pre-B6 snapshot: no composed verdict, no polarity from one.
 #[cfg(unix)]
 use super::reachability::composite::{
-    RelayVerdict, RelayVerdictProbe, RelayVerdictReport, apply_relay_verdict_polarity,
-    observe_relay_verdict, relay_verdict_source,
+    RelayVerdict, RelayVerdictProbe, apply_relay_verdict_polarity, observe_relay_verdict,
+    relay_verdict_source,
 };
 #[cfg(unix)]
-use super::reachability::idle_unobserved;
-#[cfg(unix)]
-use super::reachability::verdict::ReachabilityVerdict;
+use super::reachability::{idle_unobserved, verdict::ReachabilityVerdict};
 use super::redaction;
 #[cfg(unix)]
 use super::session_enrichment::ExecutorWitness;
@@ -820,10 +818,6 @@ impl ChannelRelayVerdict {
             idle,
             governs,
         }
-    }
-
-    fn report(&self) -> RelayVerdictReport {
-        idle_unobserved::report(&self.verdict, self.governs, self.idle)
     }
 }
 
