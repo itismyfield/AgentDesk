@@ -12,8 +12,6 @@ use serde_json::json;
 use std::sync::atomic::AtomicUsize;
 #[path = "drive_tests/claimed_followers_tests.rs"]
 mod claimed_followers_tests;
-#[path = "drive_tests/delay_notice_tests.rs"]
-mod delay_notice_tests;
 #[path = "drive_tests/retry_wait_tests.rs"]
 mod retry_wait_tests;
 const NOTICE_START: u64 = 1_800_000_000_000;

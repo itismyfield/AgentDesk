@@ -474,7 +474,7 @@ fn unsent_returns_its_capacity_at_once() {
     rig.runtime.block_on(db.drop());
 }
 
-/// #8459 DoD 4: a pane or load failure before the first key holds the front on a timed readiness
+/// A pane or load failure before the first key holds the front on a timed readiness
 /// hold told at 30 s and 2 min; a modal waits untimed and is told nothing; a bad prompt is dropped.
 #[test]
 fn a_codex_pane_or_load_failure_holds_timed_and_a_modal_waits_untimed() {
@@ -545,7 +545,7 @@ fn a_codex_pane_or_load_failure_holds_timed_and_a_modal_waits_untimed() {
                 assert!(state["readiness_holds"].is_null());
             }
             // The timed hold is told at 30 s and 2 min, once each, keeps the front to its 10 min
-            // cap and is retained past it (#8459 S3); the modal's wait is told nothing and stays.
+            // cap and is retained past it; the modal's wait is told nothing and stays.
             let told = rig.mailbox.v2_request(|slot| {
                 let owner = slot.as_mut().ok_or("no owner")?;
                 let mut told = Vec::new();
