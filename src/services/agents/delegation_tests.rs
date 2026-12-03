@@ -185,6 +185,75 @@ async fn a_delegation_handoff_carries_a_server_minted_origin_pg() {
     db.drop().await;
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn delegation_reserved_origins_do_not_block_result_cards_pg() {
+    use super::super::input_result::metadata_origin_id;
+
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_id)
+         VALUES ('sec', 'sec', 'antigravity', '7100001')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (metadata, delegation) = handoff_origin(&pool, "sec", "worker-a", true, None, None)
+        .await
+        .unwrap();
+    let minted = delegation.unwrap().origin.id();
+    let reserved = format!(" {minted} ");
+    let body = handoff_origin(&pool, "sec", "worker-a", false, Some(&reserved), None).await;
+    let nested = Some(json!({"human_input": {"origin_id": reserved}}));
+    let nested = handoff_origin(&pool, "sec", "worker-a", false, Some(" "), nested).await;
+
+    for index in 0..PUBLISH_BATCH {
+        end_turn(
+            &pool,
+            &format!("discord:7340901:{index}"),
+            &["dlg:7100001:short:worker-a"],
+            TerminalOutcome::Completed,
+        )
+        .await;
+    }
+    sqlx::query("UPDATE turns SET finished_at = NOW() - INTERVAL '1 hour'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let carried = metadata_origin_id(metadata.as_ref()).unwrap();
+    end_turn(
+        &pool,
+        "discord:7340901:minted",
+        &[&carried],
+        TerminalOutcome::Completed,
+    )
+    .await;
+
+    let staged = publish_result_cards(&pool).await.unwrap();
+    let cards: Vec<(String, String)> = sqlx::query_as(
+        "SELECT target, dedupe_key FROM message_outbox WHERE reason_code = 'delegation.result'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+    db.drop().await;
+
+    assert_eq!(
+        (body.err(), nested.err(), staged, cards),
+        (
+            Some((400, "origin_id_reserved")),
+            Some((400, "origin_id_reserved")),
+            1,
+            vec![(
+                "channel:7100001".into(),
+                format!("{RESULT_DEDUPE_PREFIX}{minted}")
+            )],
+        ),
+        "plain handoff body, plain handoff metadata, first-pass count, and staged cards"
+    );
+}
+
 #[derive(Default)]
 struct FakeControl {
     state: Mutex<Option<Value>>,

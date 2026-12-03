@@ -233,22 +233,6 @@ impl InjectPane {
         crate::services::discord::inflight::save_inflight_state(&row).expect("reseated row");
     }
 
-    /// Rewrites the channel's row without its start offset, so it names no single turn.
-    pub(crate) fn unname_turn(&self) {
-        let provider = ProviderKind::Claude;
-        let load = crate::services::discord::inflight::load_inflight_state_read_only;
-        let mut row = load(&provider, self.channel).expect("seeded row");
-        row.turn_start_offset = None;
-        crate::services::discord::inflight::save_inflight_state(&row).expect("unnamed row");
-    }
-
-    /// The seeded row's `(started_at, turn_start_offset)`.
-    pub(crate) fn row_start(&self) -> (String, Option<u64>) {
-        let load = crate::services::discord::inflight::load_inflight_state_read_only;
-        let row = load(&ProviderKind::Claude, self.channel).expect("seeded row");
-        (row.started_at, row.turn_start_offset)
-    }
-
     /// The hidden attempt id from the tmux buffer name; it is absent from visible input.
     pub(crate) fn nonce(&self) -> Option<String> {
         self.read("nonce").map(|id| id.trim().to_string())

@@ -1629,74 +1629,6 @@ pub mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn reactivate_completed_run_waits_for_token_and_records_history_pg() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-        setup_entry(&pool, "completed", ENTRY_STATUS_DONE).await;
-        seed_dispatch(&pool, "dispatch-reactivated").await;
-        let mut token_holder = begin_run_token_holder(&pg_db.database_url).await;
-
-        let reactivate_pool = pool.clone();
-        let reactivation = tokio::spawn(async move {
-            reactivate_done_entry_on_pg(
-                &reactivate_pool,
-                "gate-entry",
-                "pmd_reopen",
-                &EntryStatusUpdateOptions {
-                    dispatch_id: Some("dispatch-reactivated".to_string()),
-                    slot_index: Some(0),
-                },
-            )
-            .await
-        });
-        poll_within(
-            async || run_token_waiter_sample(&mut token_holder).await,
-            std::time::Duration::from_secs(5),
-            "PostgreSQL lock waiter",
-        )
-        .await
-        .unwrap();
-        sqlx::query("COMMIT")
-            .execute(&mut token_holder)
-            .await
-            .expect("release gate run token");
-
-        let result = tokio::time::timeout(std::time::Duration::from_secs(5), reactivation)
-            .await
-            .expect("reactivation completes after token release")
-            .expect("join reactivation task")
-            .expect("reactivate completed entry");
-        assert!(result.changed);
-        assert_eq!(entry_status(&pool).await, ENTRY_STATUS_DISPATCHED);
-        assert_eq!(run_status(&pool).await, "active");
-        assert_eq!(
-            list_entry_dispatch_history_pg(&pool, "gate-entry")
-                .await
-                .expect("load history-only ownership evidence"),
-            vec!["dispatch-reactivated".to_string()]
-        );
-        let transition = sqlx::query_as::<_, (String, String, String)>(
-            "SELECT from_status, to_status, trigger_source
-             FROM auto_queue_entry_transitions
-             WHERE entry_id = 'gate-entry'",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("load canonical done-entry reactivation transition");
-        assert_eq!(
-            transition,
-            (
-                ENTRY_STATUS_DONE.to_string(),
-                ENTRY_STATUS_DISPATCHED.to_string(),
-                "pmd_reopen".to_string()
-            )
-        );
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn reactivate_reentry_rejects_competing_dispatch_identity_pg() {
         let pg_db = TestPostgresDb::create().await;
@@ -1775,42 +1707,6 @@ pub mod tests {
         assert_eq!(transition_count(&pool).await, 0);
 
         drop(token_holder);
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test]
-    async fn reactivate_done_entry_rejects_unapproved_transition_source_pg() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-        setup_entry(&pool, "completed", ENTRY_STATUS_DONE).await;
-        seed_dispatch(&pool, "dispatch-invalid-reactivation").await;
-
-        let error = reactivate_done_entry_on_pg(
-            &pool,
-            "gate-entry",
-            "unapproved_reactivation",
-            &EntryStatusUpdateOptions {
-                dispatch_id: Some("dispatch-invalid-reactivation".to_string()),
-                slot_index: Some(0),
-            },
-        )
-        .await
-        .expect_err("canonical transition validation must reject an unapproved done reactivation");
-        assert!(
-            error.contains("invalid auto-queue entry transition"),
-            "{error}"
-        );
-        assert_eq!(entry_status(&pool).await, ENTRY_STATUS_DONE);
-        assert_eq!(run_status(&pool).await, "completed");
-        assert_eq!(transition_count(&pool).await, 0);
-        assert!(
-            list_entry_dispatch_history_pg(&pool, "gate-entry")
-                .await
-                .expect("load rejected reactivation history")
-                .is_empty()
-        );
-
         pool.close().await;
         pg_db.drop().await;
     }

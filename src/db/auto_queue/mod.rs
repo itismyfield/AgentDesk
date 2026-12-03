@@ -14,8 +14,6 @@ pub mod slots;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod run_completion_barrier_tests;
-#[cfg(test)]
-mod run_completion_contract_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 

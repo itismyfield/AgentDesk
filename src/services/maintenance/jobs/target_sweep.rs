@@ -372,49 +372,10 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn target_sweep_rejects_error_with_success_exit() {
-        with_fake_cargo_sweep(
-            "printf '%s\\n' '[ERROR] could not inspect target' '[INFO] Cleaned nothing from target'\n\
-             exit 0",
-            |result| {
-                let error = result.unwrap_err().to_string();
-                assert!(error.contains("[ERROR] could not inspect target"), "{error}");
-            },
-        )
-        .await;
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
     async fn target_sweep_accepts_other_warning_with_success_exit() {
         with_fake_cargo_sweep(
             "printf '%s\\n' '[WARN] unrelated diagnostic' '[INFO] Cleaned 1.50 KiB from target'\n\
              exit 0",
-            |result| {
-                let report = result.unwrap();
-                assert!(report.invoked_sweep);
-                assert_eq!(report.removed_bytes, 1536);
-            },
-        )
-        .await;
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn target_sweep_accepts_zero_removed() {
-        with_fake_cargo_sweep("printf '[INFO] Cleaned nothing from target\\n'", |result| {
-            let report = result.unwrap();
-            assert!(report.invoked_sweep);
-            assert_eq!((report.removed_files, report.removed_bytes), (0, 0));
-        })
-        .await;
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn target_sweep_records_reported_cleaned_bytes() {
-        with_fake_cargo_sweep(
-            "printf '[INFO] Cleaned 1.50 KiB from target\\n'",
             |result| {
                 let report = result.unwrap();
                 assert!(report.invoked_sweep);

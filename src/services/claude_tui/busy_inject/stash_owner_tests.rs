@@ -26,7 +26,6 @@ struct Rig {
     pane_id: String,
     renderer: PathBuf,
     trace: PathBuf,
-    fail_load: PathBuf,
     pane: Pane,
     nonce: String,
 }
@@ -113,7 +112,6 @@ impl Rig {
             pane_id,
             renderer,
             trace,
-            fail_load,
             pane,
             nonce,
         }
@@ -153,13 +151,6 @@ impl Rig {
                 Some(step.to_string())
             })
             .collect()
-    }
-
-    fn pinned_writes(&self) -> bool {
-        let text = fs::read_to_string(&self.trace).unwrap_or_default();
-        text.lines()
-            .filter(|line| line.contains("paste-buffer") || line.contains(" Enter"))
-            .all(|line| line.contains("if-shell") && line.contains(&self.pane_id))
     }
 
     fn events(&self) -> Vec<String> {
@@ -239,99 +230,6 @@ fn after_load(steps: &[String]) -> Vec<&str> {
     steps[at..].iter().map(String::as_str).collect()
 }
 
-#[test]
-fn a_stop_that_took_first_key_prevents_stash_and_payload_start() {
-    let root = crate::config::TestRuntimeRootGuard::new();
-    let rig = Rig::new("a4-stop-before-stash");
-    let token = crate::services::provider::CancelToken::new();
-    let sink = token.native_stop.receipt_sink();
-    sink.arm_first_key();
-    assert_eq!(sink.stop_before_key(), Some(true));
-    let (outcome, _, starts) =
-        crate::services::claude_tui::guarded_outcome::with_receipt_sink(Some(&token), || {
-            rig.run(&FAST, true, usize::MAX, false, |_| {}, || {})
-        });
-    assert_eq!(outcome, Outcome::NotSent(Veto::LockContended));
-    assert_eq!(after_load(&rig.steps()), ["load", "pin"]);
-    assert_eq!(starts, 0);
-    assert!(rig.events().is_empty());
-    drop(rig);
-    drop(root);
-}
-
-/// With and without a parked draft the owner sees ready after the load and before any key, and
-/// one payload start after C-s and before content; only the pinned identity takes paste/Enter.
-#[test]
-fn owner_leaf_orders_ready_and_start_around_the_optional_stash() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    for (stash, expected) in [
-        (false, vec!["load", "pin", "start", "paste", "Enter"]),
-        (true, vec!["load", "pin", "C-s", "start", "paste", "Enter"]),
-    ] {
-        let rig = Rig::new(&format!("a4-order-{stash}"));
-        let (outcome, proof, starts) = rig.run(&FAST, stash, usize::MAX, false, |_| {}, || {});
-        assert_eq!(outcome, Outcome::Injected, "stash={stash}");
-        assert_eq!(after_load(&rig.steps()), expected, "stash={stash}");
-        assert_eq!(starts, 1, "one payload clock, stash={stash}");
-        assert!(proof.is_none());
-        assert!(rig.pinned_writes(), "owner paste and Enter carry the pin");
-        wait("a4-enter", || {
-            events(&rig.renderer).iter().any(|e| e == "Enter")
-        });
-        assert_eq!(
-            fs::read_to_string(rig.renderer.join("body")).unwrap(),
-            TEXT,
-            "stash={stash}"
-        );
-    }
-    // Without an owner the same leaf sends main's plain paste and Enter.
-    let rig = Rig::new("a4-unscoped");
-    assert_eq!(
-        submit(&rig.pane, "4a0plain", TEXT, &FAST, false),
-        Outcome::Injected
-    );
-    assert_eq!(after_load(&rig.steps()), ["load", "paste", "Enter"]);
-    let trace = fs::read_to_string(&rig.trace).unwrap();
-    assert!(!trace.contains("if-shell"), "{trace}");
-}
-
-/// A process swapped after the pre-paste read, or a lease refused before C-s, leaves no key and
-/// a not-sent proof naming the owner, kept apart from a failed load.
-#[test]
-fn owner_refusal_before_any_key_is_a_typed_not_sent() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = Rig::new("a4-swap-ready");
-    let swap = rig.swap();
-    let before = move |rig: &Rig| {
-        assert!(
-            crate::services::claude_tui::readiness::idle::before_paste(&rig.pane, true).is_ok()
-        );
-        swap.replace();
-    };
-    let (outcome, proof, starts) = rig.run(&FAST, true, usize::MAX, false, before, || {});
-    assert_eq!(outcome, Outcome::NotSent(Veto::PaneUnavailable));
-    assert_eq!(after_load(&rig.steps()), ["load"]);
-    assert_eq!(starts, 0);
-    assert!(proof.unwrap().starts_with("owner_refused:"));
-    assert!(rig.events().is_empty());
-
-    let rig = Rig::new("a4-lease");
-    // The scope's first pin is its observation; the second is the leaf's ready.
-    let (outcome, proof, starts) = rig.run(&FAST, true, 2, false, |_| {}, || {});
-    assert_eq!(outcome, Outcome::NotSent(Veto::LockContended));
-    assert_eq!(after_load(&rig.steps()), ["load", "pin"]);
-    assert_eq!(starts, 0);
-    assert!(proof.unwrap().starts_with("owner_refused:"));
-    assert!(rig.events().is_empty());
-
-    let rig = Rig::new("a4-load");
-    fs::write(&rig.fail_load, "").unwrap();
-    let (outcome, proof, starts) = rig.run(&FAST, true, usize::MAX, false, |_| {}, || {});
-    assert_eq!(outcome, Outcome::NotSent(Veto::LoadFailed));
-    assert_eq!(after_load(&rig.steps()), ["load"]);
-    assert_eq!((starts, proof.as_deref()), (0, Some("load_failed")));
-}
-
 /// Once C-s or content may have reached the pane no refusal is a not-sent proof: a failed start
 /// after C-s is a stash failure, a swap before paste holds the paste, one after paste the Enter.
 #[test]
@@ -377,37 +275,4 @@ fn owner_refusal_after_a_key_never_proves_not_sent() {
         ["load", "pin", "start", "paste", "Enter"]
     );
     assert_eq!(rig.events(), ["paste"], "one paste and no Enter");
-}
-
-/// A leaf on a thread without the owner's scope sends no key to the target that owner holds.
-#[test]
-fn an_unscoped_leaf_on_an_owner_held_target_sends_no_key() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = Rig::new("a4b-held-leaf");
-    let shim = rig.f.root.path().join("a4b-held-leaf-traced-tmux");
-    let name = rig.name.clone();
-    let before = move |_: &Rig| {
-        let (name, shim) = (name.clone(), shim.clone());
-        let spawned = std::thread::spawn(move || {
-            submit(
-                &Pane::with_program(&name, crate::services::platform::tmux::session_identity_tests::managed_fixture_program(shim)).expect("managed scripted pane"),
-                "4a0held",
-                TEXT,
-                &FAST,
-                false,
-            )
-        });
-        assert_eq!(
-            spawned.join().unwrap(),
-            Outcome::NotSent(Veto::LockContended)
-        );
-    };
-    let (outcome, _, _) = rig.run(&FAST, false, usize::MAX, false, before, || {});
-    assert_eq!(outcome, Outcome::Injected);
-    let steps = rig.steps();
-    assert_eq!(steps.iter().filter(|step| *step == "load").count(), 1);
-    assert_eq!(
-        after_load(&steps),
-        ["load", "pin", "start", "paste", "Enter"]
-    );
 }

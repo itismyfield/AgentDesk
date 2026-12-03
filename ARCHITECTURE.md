@@ -208,7 +208,6 @@ src/
 │   │   ├── run_admission.rs
 │   │   ├── run_admission_pg_tests.rs
 │   │   ├── run_completion_barrier_tests.rs
-│   │   ├── run_completion_contract_tests.rs
 │   │   ├── run_completion_pg_tests.rs
 │   │   ├── run_owner_guard.rs
 │   │   ├── run_owner_guard_pg_tests.rs
@@ -708,7 +707,6 @@ src/
 │   │   │   ├── group_response.rs
 │   │   │   ├── guides.rs
 │   │   │   ├── inventory.rs
-│   │   │   ├── snapshot_tests.rs
 │   │   │   └── taxonomy.rs
 │   │   ├── domains/
 │   │   │   ├── access.rs
@@ -840,13 +838,11 @@ src/
 │   │   ├── github.rs
 │   │   ├── github_dashboard.rs
 │   │   ├── health_api.rs
-│   │   ├── herdr_legacy_tests.rs
 │   │   ├── herdr_terminate.rs
 │   │   ├── herdr_terminate_tests.rs
 │   │   ├── home_metrics.rs
 │   │   ├── hooks.rs
 │   │   ├── imessage_input_notice.rs
-│   │   ├── imessage_input_notice_display_tests.rs
 │   │   ├── imessage_input_notice_tests.rs
 │   │   ├── kakao_calendar.rs
 │   │   ├── kanban.rs
@@ -1210,8 +1206,7 @@ src/
 │   │   │   ├── processes.rs
 │   │   │   ├── source.rs
 │   │   │   ├── tools.rs
-│   │   │   ├── transcript.rs
-│   │   │   └── transcript_tests.rs
+│   │   │   └── transcript.rs
 │   │   ├── busy_inject/
 │   │   │   ├── screen/
 │   │   │   │   └── paste_footer.rs
@@ -1219,7 +1214,6 @@ src/
 │   │   │   ├── ownership.rs
 │   │   │   ├── receipt.rs
 │   │   │   ├── receipt_interleave_tests.rs
-│   │   │   ├── receipt_scope_tests.rs
 │   │   │   ├── screen.rs
 │   │   │   ├── screen_identity_tests.rs
 │   │   │   ├── screen_tests.rs
@@ -1228,8 +1222,6 @@ src/
 │   │   │   ├── stash_owner_tests.rs
 │   │   │   ├── stash_tests.rs
 │   │   │   └── submit.rs
-│   │   ├── busy_inject_tests/
-│   │   │   └── common_glyph_tests.rs
 │   │   ├── hook_bundle/
 │   │   │   ├── launch_settings.rs
 │   │   │   ├── statusline.rs
@@ -1269,14 +1261,11 @@ src/
 │   │   │   │   ├── herdr/
 │   │   │   │   │   └── observation.rs
 │   │   │   │   ├── herdr.rs
-│   │   │   │   ├── herdr_tests.rs
-│   │   │   │   ├── idle_compaction_tests.rs
 │   │   │   │   └── tmux.rs
 │   │   │   ├── busy.rs
 │   │   │   └── transport.rs
 │   │   ├── hosting/
 │   │   │   ├── followup_support.rs
-│   │   │   ├── fresh_hold_tests.rs
 │   │   │   ├── fresh_lifecycle.rs
 │   │   │   ├── host_draft.rs
 │   │   │   ├── host_draft_tests.rs
@@ -1285,10 +1274,7 @@ src/
 │   │   │   └── warm_followup_owner_tests.rs
 │   │   ├── input/
 │   │   │   ├── draft_hold.rs
-│   │   │   ├── draft_hold_session_tests.rs
-│   │   │   ├── final_ready_tests.rs
 │   │   │   ├── first_key_gate_tests.rs
-│   │   │   ├── hold_lifecycle_tests.rs
 │   │   │   ├── literal_chunks.rs
 │   │   │   ├── preparation_hold.rs
 │   │   │   ├── submission.rs
@@ -1348,7 +1334,6 @@ src/
 │   │   ├── memento_writer_hook.rs
 │   │   ├── mod.rs
 │   │   ├── owner_input.rs
-│   │   ├── owner_input_tests.rs
 │   │   ├── prompt_readiness.rs
 │   │   ├── session.rs
 │   │   ├── source_verify.rs
@@ -1579,8 +1564,6 @@ src/
 │   │   │   ├── checkpoint.rs
 │   │   │   ├── source_observation.rs
 │   │   │   └── source_observation_tests.rs
-│   │   ├── verified_tail/
-│   │   │   └── diagnostic_tests.rs
 │   │   ├── warm_followup/
 │   │   │   ├── submit.rs
 │   │   │   └── verified_warm_tests.rs
@@ -2472,7 +2455,6 @@ src/
 │   │   ├── recovery_engine/
 │   │   │   ├── herdr_row_end/
 │   │   │   │   ├── diagnostics.rs
-│   │   │   │   ├── diagnostics_tests.rs
 │   │   │   │   ├── outcome.rs
 │   │   │   │   ├── owner.rs
 │   │   │   │   └── placeholder.rs
@@ -2489,7 +2471,6 @@ src/
 │   │   │   │   ├── episode_handoff.rs
 │   │   │   │   ├── herdr_withheld_tests.rs
 │   │   │   │   ├── live_bridge_guard.rs
-│   │   │   │   ├── live_bridge_guard_tests.rs
 │   │   │   │   ├── mod.rs
 │   │   │   │   ├── post_adoption_guard_tests.rs
 │   │   │   │   ├── raw_cursor_keep.rs
@@ -2529,7 +2510,6 @@ src/
 │   │   │   ├── completion_delivery.rs
 │   │   │   ├── consent_endpoint.rs
 │   │   │   ├── crash_resume_guard.rs
-│   │   │   ├── footer_retirement_tests.rs
 │   │   │   ├── herdr_admitted_restart.rs
 │   │   │   ├── herdr_admitted_restart_tests.rs
 │   │   │   ├── herdr_attach.rs
@@ -2539,7 +2519,6 @@ src/
 │   │   │   ├── herdr_reader_missing_tests.rs
 │   │   │   ├── herdr_reader_tests.rs
 │   │   │   ├── herdr_row_end.rs
-│   │   │   ├── herdr_row_end_gate_tests.rs
 │   │   │   ├── herdr_row_end_guard_tests.rs
 │   │   │   ├── herdr_row_end_hook_test_support.rs
 │   │   │   ├── herdr_row_end_live.rs
@@ -2550,10 +2529,8 @@ src/
 │   │   │   ├── herdr_server_replaced_real_tests.rs
 │   │   │   ├── herdr_server_replaced_tests.rs
 │   │   │   ├── host_reconcile.rs
-│   │   │   ├── host_reconcile_tests.rs
 │   │   │   ├── idle_captured_response.rs
 │   │   │   ├── jsonl_extract.rs
-│   │   │   ├── legacy_restart_replay.rs
 │   │   │   ├── legacy_restart_replay_tests.rs
 │   │   │   ├── manual_rebind_output_path.rs
 │   │   │   ├── manual_rebind_override.rs
@@ -4012,7 +3989,6 @@ src/
 │   │   ├── internal_api.rs
 │   │   ├── jsonl_watcher.rs
 │   │   ├── krx_claude_tests.rs
-│   │   ├── krx_claude_unix_tests.rs
 │   │   ├── krx_config_tests.rs
 │   │   ├── krx_session_host_test_host.rs
 │   │   ├── krx_tui_o_test_host.rs
@@ -4824,8 +4800,6 @@ src/
 │   │   ├── actor/
 │   │   │   ├── gate/
 │   │   │   │   └── own_draft_tests.rs
-│   │   │   ├── pane/
-│   │   │   │   └── submit_tests.rs
 │   │   │   ├── gate.rs
 │   │   │   └── pane.rs
 │   │   ├── human_frame/
@@ -4878,18 +4852,15 @@ src/
 │   │   │   └── history.rs
 │   │   ├── submission_tmux/
 │   │   │   ├── guarded/
-│   │   │   │   ├── protocol_tests.rs
 │   │   │   │   └── transport_tests.rs
 │   │   │   └── guarded.rs
 │   │   ├── actor.rs
 │   │   ├── ansi.rs
-│   │   ├── ansi_tests.rs
 │   │   ├── bounded_tmux.rs
 │   │   ├── bounded_tmux_tests.rs
 │   │   ├── human_frame.rs
 │   │   ├── human_frame_tests.rs
 │   │   ├── input_key.rs
-│   │   ├── input_key_tests.rs
 │   │   ├── mod.rs
 │   │   ├── submission.rs
 │   │   ├── submission_tmux.rs
