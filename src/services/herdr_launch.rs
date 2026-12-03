@@ -503,6 +503,13 @@ pub async fn launch_herdr_session_as(
     if let HostedRecord::Known(record) = &observed.record
         && let Some(location) = awaiting_evidence(record, &endpoint)
     {
+        // A relay plan probes only its own execution; another's pane is left as it is.
+        if preset_nonce
+            .as_ref()
+            .is_some_and(|nonce| *nonce != record.execution_nonce)
+        {
+            return Err(HerdrLaunchError::Occupied(Some(record.state)));
+        }
         let witness = match admitted {
             Some(witness) => witness,
             None => {

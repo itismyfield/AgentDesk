@@ -18,8 +18,9 @@ use crate::services::agy_acp::plan::RecordedStdio;
 use crate::services::herdr_launch::{HERDR_PANE_ENV, HerdrLaunchEndpoint, workspace_marker};
 use crate::services::session_host::ServerWitness;
 
-/// The binary's relay entry the pane command names.
-pub const SUBCOMMAND: &str = "agy-acp-relay";
+/// The spec handoff the pane command gives this binary; `run_from_args` serves it before parsing
+/// arguments, so the relay needs no CLI surface and no server initialization.
+pub const RELAY_ENV: &str = "AGENTDESK_AGY_ACP_RELAY_SPEC";
 const SPEC: &str = "spec.json";
 const RELAY: &str = "relay";
 
@@ -101,9 +102,9 @@ impl RelayLaunch {
         file.sync_all()?;
         let quote = |path: &Path| crate::services::process::shell_escape(&path.to_string_lossy());
         let command = format!(
-            "exec {} {SUBCOMMAND} {}",
-            quote(relay_entry),
-            quote(&spec_path)
+            "{RELAY_ENV}={} exec {}",
+            quote(&spec_path),
+            quote(relay_entry)
         );
         Ok(Self {
             plan,
@@ -196,6 +197,7 @@ pub async fn serve(spec_path: &Path) -> io::Result<()> {
     for key in &spec.unset_env {
         command.env_remove(key);
     }
+    command.env_remove(RELAY_ENV);
     command.envs(spec.env);
     crate::config::test_instance::environment::configure_child_command(&mut command)
         .map_err(io::Error::other)?;
@@ -207,4 +209,18 @@ pub async fn serve(spec_path: &Path) -> io::Result<()> {
         .stderr(Stdio::null());
     let child = tokio::process::Command::from(command).spawn()?;
     relay.run(child).await
+}
+
+/// The relay process's entry when this binary was started with a spec handoff; `None` otherwise.
+pub fn run_from_env() -> Option<Result<(), String>> {
+    let spec = PathBuf::from(std::env::var_os(RELAY_ENV)?);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build();
+    Some(match runtime {
+        Ok(runtime) => runtime
+            .block_on(serve(&spec))
+            .map_err(|error| format!("agy acp relay: {error}")),
+        Err(error) => Err(format!("agy acp relay runtime: {error}")),
+    })
 }
