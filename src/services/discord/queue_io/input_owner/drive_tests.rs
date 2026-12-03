@@ -1294,6 +1294,7 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
     }
     at(channel, start, 1_200_000).await;
     assert_eq!(calls.lock().unwrap().len(), 2, "no stage twice");
+    assert_eq!(snapshot(&mailbox).await["items"], json!([]));
 
     // The first post is slow: its retries are skipped in flight and stage 2 waits for its answer.
     let channel = 7_272_792;

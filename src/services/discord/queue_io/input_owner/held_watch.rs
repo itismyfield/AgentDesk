@@ -188,7 +188,8 @@ async fn observe_front(
             match read {
                 Some(Screen::ActiveTurn) => owner.end_episode_for_turn(&front)?,
                 Some(Screen::Unknown | Screen::Gone)
-                    if unproven && owner.front_hold().is_none() =>
+                    if unproven
+                        && (owner.front_hold().is_none() || owner.front_awaits_boot_read()) =>
                 {
                     owner.keep_episode(&front, wall_ms(channel))?;
                     return Ok((true, true));

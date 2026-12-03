@@ -122,10 +122,10 @@ async fn run(lane: Arc<Lane>, drive: Arc<Drive>) {
     loop {
         lane.again.store(false, Ordering::SeqCst);
         let mut stalled = false;
-        while let Some((front, new_episode)) = grant(&drive, stalled).await {
+        while let Some((front, timed)) = grant(&drive, stalled).await {
             let message = front.1.message_id;
-            // A new clock can post during handoff. A saved clock gets its first read before rearming.
-            if new_episode {
+            // Delay notices and eligible caps are due even while the handoff waits.
+            if timed {
                 arm_deadline(drive.clone());
             }
             let timing = crate::logging::intake_timing::span_for(message);
@@ -253,11 +253,10 @@ async fn grant(drive: &Drive, stalled: bool) -> Option<(Front, bool)> {
             let Some(front) = front else {
                 return Ok(None);
             };
-            let new_episode = episode.is_some() && owner.front_hold().is_none();
             if let Some(now) = episode {
                 owner.open_episode(&front, now);
             }
-            Ok(Some((front, new_episode)))
+            Ok(Some((front, episode.is_some())))
         })
         .await;
     granted.unwrap_or_else(|error| {

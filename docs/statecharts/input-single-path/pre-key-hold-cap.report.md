@@ -2,9 +2,9 @@
 
 코드 기준: main `84678bfa2d` + #8459 S3 커밋. 지연 안내(30초·2분) 순서는 S2 시험 소관이라 모델에 없다.
 
-- `Tick`·`CapRetain`: `readiness_hold.rs` `front_due`(시작+600s) → `retain_capped_front`(KnownNotSent, 안내 1회, `revoke_front`)
+- `Tick`·`CapRetain`은 `readiness_hold.rs`의 `front_due`(시작+600초)와 `retain_capped_front`(KnownNotSent, 안내 1회, `revoke_front`)에 대응한다. grant는 기존 보류에도 타이머를 건다.
 - `TurnStarts`: `start_clock`·`held_watch.rs` `observe_front`의 `Screen::ActiveTurn` → `end_episode_for_turn`
-- `TurnEnds`→unproven: `observe_front` 보류 없음+`Unknown` → `keep_episode`+`arm_deadline` (`Blocked`는 시계 불변)
-- `Restart`: grant만 사라지고 보류 시작 시각은 큐 파일에 남음. 꺼진 동안 상한을 넘긴 보류는 `boot_tick`이 에피소드를 끝내 drive의 첫 읽기가 다시 잰다. 뮤턴트 `BootRetain`·`SplitRetain`: 부팅 즉시 보관, 한 tick이 OFF 10초 기한으로 ON 보관
+- `TurnEnds`가 `unproven`으로 갈 때 `observe_front`는 보류가 없는 상태에서 `Unknown` 뒤 `Unknown` 또는 `Gone`을 읽으면 `keep_episode`와 `arm_deadline`을 실행한다. `Blocked`는 시계를 그대로 둔다.
+- `Restart`는 grant를 잃어도 보류 시작 시각을 유지한다. `boot_tick`은 부팅 시점에 이미 상한에 닿은 보류를 표시하고, 그 보류의 상한 보관은 첫 판독 판단(`FirstRead`)까지 보류한다. `ActiveTurn`은 대기 에피소드를 끝내고, 계속 대기해야 한다는 판독은 저장한 시작 시각으로 상한을 다시 적용한다. pane 판독 전에 끝난 handoff나 다른 기한에서 발생한 tick에도 같은 보류 조건을 적용한다.
 
-TLC 1.7.4 5/5 기대 일치: After GREEN, BootSplit `RetainOnlyAtCap`·`RetainNotInTurn` RED, Before(`Cap=FALSE`) `HeldFrontLeaves` RED, TurnRuns(`TurnStops=FALSE`) `ClockCountsOnlyAbnormal`·`RetainOnlyAtCap` RED, NoRevoke(`Revoke=FALSE`) `NoSendAfterRetain` RED.
+TLC 1.7.4에서 5개 cfg 모두 `expected.tsv`와 일치했다. After는 GREEN이다. BootSplit은 `RetainAfterRead`·`RetainNotInTurn`·`RetainOnlyAtCap`, Before(`Cap=FALSE`)는 `HeldFrontLeaves`, TurnRuns(`TurnStops=FALSE`)는 `ClockCountsOnlyAbnormal`·`RetainOnlyAtCap`, NoRevoke(`Revoke=FALSE`)는 `NoSendAfterRetain`이 RED다.

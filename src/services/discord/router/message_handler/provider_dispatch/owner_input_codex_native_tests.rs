@@ -905,13 +905,39 @@ async fn a_scheduled_start_keeps_its_cap_through_boot_when_the_pane_stays_unread
     )
     .await
     .unwrap();
+    // A preclaim failure can end the first drive pass without reading the pane.
+    input_owner::drive::wake(Arc::new(input_owner::drive::Drive {
+        mailbox: mailbox.clone(),
+        channel,
+        handoff: Arc::new(|_| Box::pin(async { Err("root recovery held".into()) })),
+        settled: None,
+        notice: None,
+    }));
+    scheduled_at(started, 610_250).await;
+    let after_failure = scheduled_snapshot(&mailbox).await;
+    assert_eq!(
+        after_failure["items"].as_array().map(Vec::len),
+        Some(1),
+        "{after_failure}"
+    );
+    assert_eq!(
+        after_failure["retained_inputs"],
+        json!([]),
+        "{after_failure}"
+    );
+    // A tick for another due obeys the same guard while no pane read has run.
+    mailbox
+        .v2_request(|slot| slot.as_mut().unwrap().tick(SCHEDULED_START + 610_250))
+        .await
+        .unwrap();
+
     input_owner::drive::wake(scheduled_hold_drive(
         mailbox.clone(),
         channel,
         [Screen::Unknown; 3],
         Arc::default(),
     ));
-    scheduled_at(started, 610_250).await;
+    scheduled_at(started, 610_500).await;
     let before = scheduled_snapshot(&mailbox).await;
     assert_eq!(
         before["items"].as_array().map(Vec::len),

@@ -75,6 +75,7 @@ impl Owner {
 
     /// The boot recovery's tick leaves uncapped holds for the drive's first pane read.
     pub fn boot_tick(&mut self, now: u64) -> Result<(), String> {
+        self.remember_boot_holds(now);
         self.tick_at(now, true)
     }
 
