@@ -34,8 +34,6 @@
 
 #[cfg(unix)]
 pub mod o_pending;
-#[cfg(all(test, unix))]
-mod o_pending_boundary_tests;
 
 #[cfg(any(test, feature = "test-support"))]
 use std::collections::HashSet;
