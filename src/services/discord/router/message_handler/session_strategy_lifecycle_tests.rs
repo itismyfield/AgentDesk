@@ -140,7 +140,7 @@ fn herdr_restart_classifies_reconnect_without_restore_banner() {
 async fn herdr_turn_start_keeps_fresh_lifecycle_and_defers_selector_resume_pg() {
     use crate::services::turn_host::{HerdrTurnPlan, TurnHost};
     let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await.expect("migrate");
+    let pool = db.connect_and_migrate().await;
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let endpoint = crate::services::herdr_launch::HerdrLaunchEndpoint {
