@@ -99,3 +99,33 @@ Rules:
 | deferred restart slot | `deferred_restart.rs:94` CAS, `:121-131` `fetch_sub`, `:195-208` rollback `fetch_add`; final `exit(0)` `spawns.rs:366-395` | not modeled (no SIGTERM) |
 | per-runtime flag / shared barrier | `shared_data.rs:163-180`, `shared_state.rs:617-621`, flag writers `:728-774` | model premise |
 | startup sigaction | `cli/dcserver_decision_boot.rs:68-87` (installed and restored during decision boot, before run_bot) | not modeled |
+
+## Agy print ownership (#8621)
+
+[GatewayBootShutdownAgy.cfg](GatewayBootShutdownAgy.cfg) checks that agy can accept input only after the previous generation's group has ended and its record has been retired. The model gives the other node, the unselected generation and the unmarked group explicit target identities. It admits a shutdown exit only after group confirmation and notice custody. TLC reached 294 distinct states for the agy specification and 37 for the existing multi-provider specification.
+
+| Model transition | Implementation |
+| --- | --- |
+| `AgyInit`, `AgyBoot` | Singleton acquisition and ownership initialization at `src/cli/dcserver.rs:896` and `src/cli/dcserver/startup.rs:4` |
+| `AgyAccept`, `AgyHold` | Boot records checked at `src/services/stream_json_cli/child_ownership/unix.rs:221`; the launch gate checks the result at `src/services/stream_json_cli/child_ownership/unix.rs:420` |
+| `AgyRecord` | Guardian readiness, private FIFO, ownership record publication and activation at `src/services/stream_json_cli/child_ownership/unix.rs:322` |
+| `AgySpawn` | CLI joins the guardian's group at `src/services/stream_json_cli/child_ownership/unix.rs:438` |
+| `AgyCrash` | Parent-only forced death exercised in `src/services/discord/runtime_bootstrap/shutdown_sigterm_tests.rs:461` |
+| `AgyFence("SIGTERM")` | `src/services/discord/runtime_bootstrap/shutdown.rs:22` |
+| `AgyFence("restart_pending")` | `src/services/discord/runtime_bootstrap/spawns.rs:378` |
+| `AgyRequest` | Generation and scope checks at `src/services/stream_json_cli/child_ownership/unix.rs:221`, FIFO identity validation at `src/services/stream_json_cli/child_ownership/unix.rs:165`, and the guardian's own-group signal at `src/services/stream_json_cli/child_ownership/unix.rs:29` |
+| `AgyConfirm` | The group has no executing members at `src/services/stream_json_cli/child_ownership/unix.rs:148`. Zombies cannot execute, and the live runtime also waits on its guardian at `src/services/stream_json_cli/child_ownership/unix.rs:379`. |
+| `AgyRemove` | Atomic record retirement at `src/services/stream_json_cli/child_ownership/unix.rs:191` |
+| `AgyNotice` | Exact inflight partial-response handoff at `src/services/discord/inflight/restart_mark.rs:201` or confirmed terminal replacement in `src/services/discord/turn_bridge/terminal_outcome_delivery/cancel_prompt_replace.rs:271` |
+| `AgyExit` | SIGTERM waits at `src/services/discord/runtime_bootstrap/shutdown.rs:33`. The deferred restart waits at `src/services/discord/runtime_bootstrap/spawns.rs:414` before publishing proof. The requester confirms the captured runtime's disappearance at `src/cli/dcserver_restart_wait.rs:160`. |
+
+| Entry point | Ownership and settlement |
+| --- | --- |
+| Ordinary agy runner, including one-shot execution | `src/services/stream_json_cli/dialects/agy.rs:20` → `src/services/stream_json_cli/runner.rs:122` |
+| Recorded agy runner | `src/services/stream_json_cli/dialects/agy.rs:37` → `src/services/stream_json_cli/runner.rs:122` |
+| Discord agy print turns | The recorded and ordinary routes register notice custody at `src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs:220` and `src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs:225`. The ACP route returns before this registration. |
+| SIGTERM | `src/services/discord/runtime_bootstrap/shutdown.rs:22` closes admission, and its slot waits for agy group and notice confirmation. |
+| `restart_pending` | `src/services/discord/runtime_bootstrap/spawns.rs:378` closes admission, and its slot waits for the same proof before the restart sentinel. |
+| Boot | `src/cli/dcserver.rs:904` runs recovery with the singleton before Discord and HTTP admit input. Incomplete local evidence retains its record and holds agy admission. |
+
+The Linux and macOS ownership paths log per-node counts before and after boot recovery in `agy --print boot recovery`. Compare `before_ppid1_agy_print` with `ppid1_agy_print` and compare the corresponding `unmarked` fields alongside `reaped` and `held`. Correlate each retirement by `previous_generation` and `run`. A nonzero post-restart count, including an unmarked orphan from an earlier deployment, leaves the operational DoD unmet. The WSL development host `WCJY-Home2` had zero live PPID-1 agy print processes in the local pre-deploy sample. Deployment-node results are pending.

@@ -375,6 +375,7 @@ pub(super) fn run_bot_spawn_deferred_restart_poller(
                         }
                         continue;
                     }
+                    let agy_print = crate::services::stream_json_cli::child_ownership::fence();
                     let Some((shutdown_permit, mut cancellation_guard)) =
                         prepare_deferred_restart(&shared_for_deferred, &root, nonce.clone()).await
                     else {
@@ -405,7 +406,18 @@ pub(super) fn run_bot_spawn_deferred_restart_poller(
                             &ids,
                         );
                     }
-                    if !deferred_restart_marked(&provider_for_deferred).await {
+                    if !deferred_restart_marked(&provider_for_deferred).await
+                        || cancellation_guard.cancelled()
+                    {
+                        continue;
+                    }
+                    if tokio::time::timeout(std::time::Duration::from_secs(8), agy_print.drain())
+                        .await
+                        .is_err()
+                    {
+                        tracing::error!(
+                            "agy --print shutdown pending; retaining restart marker and runtime"
+                        );
                         continue;
                     }
                     if cancellation_guard.cancelled() {

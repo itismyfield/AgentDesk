@@ -56,6 +56,13 @@ pub(super) async fn handle_cancel_prompt_replace(
     ctx: CancelPromptReplaceContext<'_>,
     state: CancelPromptReplaceState<'_>,
 ) -> CancelPromptReplaceOutcome {
+    if matches!(message, CancelPromptReplaceMessage::Cancelled)
+        && crate::services::discord::inflight::restart_mark::handoff_agy_print_restart(
+            ctx.cancel_token, state.inflight_state, state.full_response,
+        )
+    {
+        return CancelPromptReplaceOutcome::Continue;
+    }
     let shared_owned = Arc::clone(ctx.shared_owned);
     let gateway = Arc::clone(ctx.gateway);
     let provider = ctx.provider.clone();
@@ -261,6 +268,7 @@ pub(super) async fn handle_cancel_prompt_replace(
             );
             if replace_committed {
                 status_panel_terminal_committed = true;
+                crate::services::stream_json_cli::child_ownership::restart_notice_secured(&cancel_token);
             }
             // B6: the ONLY confirmed_end advance is via a successful lease
             // `Held` commits; `NoRange` has no new bytes and never advances (codex

@@ -197,3 +197,55 @@ pub fn short_pass_event_for_test() -> Option<serde_json::Value> {
 #[cfg(test)]
 #[path = "restart_mark_tests.rs"]
 mod tests;
+/// Give boot reconciliation custody of the exact interrupted agy print response.
+pub(in crate::services::discord) fn handoff_agy_print_restart(
+    token: &crate::services::provider::CancelToken,
+    state: &mut super::InflightTurnState,
+    response: &str,
+) -> bool {
+    use crate::services::stream_json_cli::child_ownership;
+    if !child_ownership::owes_restart_notice(token) {
+        return false;
+    }
+    state.full_response = response.to_owned();
+    let outcome = super::patch_restart_full_response_if_identity_unchanged(
+        state,
+        "agy_print_restart_handoff",
+    );
+    if outcome == super::store::GuardedSaveOutcome::Saved
+        && agy_print_handoff_is_durable(state, token, response).is_ok()
+    {
+        child_ownership::restart_notice_secured(token);
+        return true;
+    }
+    tracing::warn!(
+        ?outcome,
+        channel = state.channel_id,
+        "agy --print restart handoff not secured"
+    );
+    false
+}
+
+fn agy_print_handoff_is_durable(
+    state: &super::InflightTurnState,
+    token: &crate::services::provider::CancelToken,
+    response: &str,
+) -> Result<(), String> {
+    let root = inflight_runtime_root().ok_or("inflight root unavailable")?;
+    let provider = ProviderKind::Antigravity;
+    let path = inflight_state_path(&root, &provider, state.channel_id);
+    let _lock = super::lock_inflight_state_path(&path).map_err(|error| error.to_string())?;
+    let saved = super::load_inflight_state_read_only_result(&provider, state.channel_id)?
+        .ok_or("agy inflight row absent")?;
+    if token.turn_nonce().is_none()
+        || saved.turn_nonce.as_deref() != token.turn_nonce()
+        || !super::InflightTurnIdentity::from_state(state).matches_state(&saved)
+        || saved.restart_mode != Some(InflightRestartMode::DrainRestart)
+        || saved.restart_generation != state.restart_generation
+        || saved.full_response != response
+    {
+        return Err("agy inflight row did not retain the restart response".into());
+    }
+    crate::services::discord::runtime_store::durable_publish::fsync_parent_and_ancestors(&path)
+        .map_err(|error| error.to_string())
+}

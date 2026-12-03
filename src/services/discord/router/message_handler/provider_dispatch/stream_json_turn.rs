@@ -12,6 +12,7 @@ use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::router::TurnKind;
 use crate::services::imsg_reply::agy_input;
 use crate::services::provider::{CancelToken, ProviderKind, StreamJsonDialectId};
+use crate::services::stream_json_cli::child_ownership;
 use crate::services::stream_json_cli::{
     ConfiguredToolPolicy, ProviderTurnRequest, dialects::agy, execute_streaming,
 };
@@ -216,7 +217,12 @@ fn execute_request(
         && let Some(input) = &turn.agy_foreground
         && let Some(mut spool) = input.reserve(turn, &request)?
     {
-        return agy::execute_recorded(request, sender, &mut spool);
+        return child_ownership::with_discord_turn(|| {
+            agy::execute_recorded(request, sender, &mut spool)
+        });
+    }
+    if matches!(dialect, StreamJsonDialectId::Agy) {
+        return child_ownership::with_discord_turn(|| execute_streaming(dialect, request, sender));
     }
     execute_streaming(dialect, request, sender)
 }

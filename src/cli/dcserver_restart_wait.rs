@@ -35,7 +35,7 @@ impl WaitTermination {
                 Err("dcserver exited without proof for this restart".to_string())
             }
             Self::TimeoutWithoutProof => {
-                Err("restart timed out without terminal proof".to_string())
+                Err("restart timed out waiting for persistence or dcserver exit".to_string())
             }
         }
     }
@@ -80,12 +80,17 @@ trait QuickRestartEffects {
 
 struct ProductionEffects {
     origin: Instant,
+    #[cfg(unix)]
+    previous: Option<(u32, crate::services::process::ProcessIdentity)>,
 }
 
 impl ProductionEffects {
-    fn new() -> Self {
+    fn new(_pid: Option<u32>) -> Self {
         Self {
             origin: Instant::now(),
+            #[cfg(unix)]
+            previous: _pid
+                .map(|pid| (pid, crate::services::process::ProcessIdentity::capture(pid))),
         }
     }
 }
@@ -102,12 +107,10 @@ impl QuickRestartEffects for ProductionEffects {
     fn process_alive(&self, pid: u32) -> bool {
         #[cfg(unix)]
         {
-            let status = std::process::Command::new("kill")
-                .args(["-0", &pid.to_string()])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
-            matches!(status, Ok(status) if status.success())
+            use crate::services::process::ProcessIdentityProbe;
+            self.previous.as_ref().is_none_or(|(captured, identity)| {
+                *captured != pid || identity.probe(pid) != ProcessIdentityProbe::GoneOrReused
+            })
         }
         #[cfg(not(unix))]
         {
@@ -131,20 +134,18 @@ impl QuickRestartEffects for ProductionEffects {
     }
 }
 
-fn process_is_gone(root: &Path, effects: &impl QuickRestartEffects) -> bool {
-    let pid_file = root.join("runtime").join("dcserver.pid");
-    let Ok(pid_str) = fs::read_to_string(pid_file) else {
-        return false;
-    };
-    let Ok(pid) = pid_str.trim().parse::<u32>() else {
-        return false;
-    };
-    !effects.process_alive(pid)
+fn runtime_pid(root: &Path) -> Option<u32> {
+    let text = fs::read_to_string(root.join("runtime/dcserver.pid")).ok()?;
+    text.trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|pid| *pid > 1 && *pid <= i32::MAX as u32)
 }
 
 fn wait_for_created_marker(
     root: &Path,
     marker: &QuickRestartMarker,
+    previous_pid: Option<u32>,
     effects: &impl QuickRestartEffects,
 ) -> WaitTermination {
     effects.stdout(format!(
@@ -155,48 +156,45 @@ fn wait_for_created_marker(
     let start = effects.monotonic();
     let mut reported_missing_marker = false;
     loop {
-        match effects.terminal_proof(root, marker.nonce()) {
-            RestartTerminalProof::Persisted => {
-                effects.stdout("   ✓ dcserver acknowledged restart marker".to_string());
+        let proof = effects.terminal_proof(root, marker.nonce());
+        let gone = previous_pid.is_some_and(|pid| !effects.process_alive(pid));
+        let proof = if gone && proof == RestartTerminalProof::Pending {
+            effects.terminal_proof(root, marker.nonce())
+        } else {
+            proof
+        };
+        match proof {
+            RestartTerminalProof::Persisted if gone => {
+                effects.stdout("   ✓ dcserver acknowledged restart marker and exited".to_string());
                 return WaitTermination::Persisted;
             }
             RestartTerminalProof::Cancelled => {
                 effects.stderr("   ⚠ dcserver cancelled this restart".to_string());
                 return WaitTermination::Cancelled;
             }
-            RestartTerminalProof::Pending => {}
+            RestartTerminalProof::Pending if gone => {
+                effects.stderr(
+                    "   ⚠ dcserver process exited without terminal proof for this restart"
+                        .to_string(),
+                );
+                return WaitTermination::ProcessGoneWithoutProof;
+            }
+            _ => {}
         }
 
-        if !marker.path().exists() && !reported_missing_marker {
+        if proof == RestartTerminalProof::Pending
+            && !marker.path().exists()
+            && !reported_missing_marker
+        {
             effects.stdout(
                 "   … restart marker disappeared without terminal proof; still waiting".to_string(),
             );
             reported_missing_marker = true;
         }
 
-        if process_is_gone(root, effects) {
-            match effects.terminal_proof(root, marker.nonce()) {
-                RestartTerminalProof::Persisted => {
-                    effects.stdout("   ✓ dcserver acknowledged restart marker".to_string());
-                    return WaitTermination::Persisted;
-                }
-                RestartTerminalProof::Cancelled => {
-                    effects.stderr("   ⚠ dcserver cancelled this restart".to_string());
-                    return WaitTermination::Cancelled;
-                }
-                RestartTerminalProof::Pending => {
-                    effects.stderr(
-                        "   ⚠ dcserver process exited without terminal proof for this restart"
-                            .to_string(),
-                    );
-                    return WaitTermination::ProcessGoneWithoutProof;
-                }
-            }
-        }
-
         if effects.monotonic().saturating_sub(start) >= DEFERRED_TIMEOUT {
             effects.stderr(
-                "   ⚠ Deferred restart timeout without terminal proof; preserving restart marker"
+                "   ⚠ Deferred restart timed out waiting for persistence or dcserver exit"
                     .to_string(),
             );
             return WaitTermination::TimeoutWithoutProof;
@@ -210,6 +208,7 @@ fn run_quick_restart(
     version: &str,
     attempt: &str,
     effects: &impl QuickRestartEffects,
+    previous_pid: Option<u32>,
     after_marker_acquired: impl FnOnce(&QuickRestartMarker),
 ) -> QuickRestartRun {
     let Some(root) = root else {
@@ -234,7 +233,12 @@ fn run_quick_restart(
     };
 
     after_marker_acquired(&marker);
-    QuickRestartRun::Handled(wait_for_created_marker(root, &marker, effects))
+    QuickRestartRun::Handled(wait_for_created_marker(
+        root,
+        &marker,
+        previous_pid,
+        effects,
+    ))
 }
 
 pub(super) fn run_quick_restart_with_production_effects(
@@ -243,8 +247,17 @@ pub(super) fn run_quick_restart_with_production_effects(
     attempt: &str,
     after_marker_acquired: impl FnOnce(&QuickRestartMarker),
 ) -> QuickRestartOutcome {
-    let effects = ProductionEffects::new();
-    run_quick_restart(root, version, attempt, &effects, after_marker_acquired).outcome()
+    let previous_pid = root.and_then(runtime_pid);
+    let effects = ProductionEffects::new(previous_pid);
+    run_quick_restart(
+        root,
+        version,
+        attempt,
+        &effects,
+        previous_pid,
+        after_marker_acquired,
+    )
+    .outcome()
 }
 
 #[cfg(test)]
@@ -351,7 +364,7 @@ mod tests {
     #[test]
     fn s5b_no_runtime_root_uses_standard_fallback_without_direct_kill() {
         let recorder = Recorder::default();
-        let result = run_quick_restart(None, "test", "attempt", &recorder, |_| {});
+        let result = run_quick_restart(None, "test", "attempt", &recorder, None, |_| {});
         assert_eq!(result, QuickRestartRun::NoRuntimeRoot);
         assert_eq!(result.outcome(), QuickRestartOutcome::NoRuntimeRoot);
         assert!(recorder.stdout.borrow().is_empty());
@@ -365,9 +378,14 @@ mod tests {
         fs::write(root.path().join("restart_pending"), existing).unwrap();
         let recorder = Recorder::default();
         let callback_called = Cell::new(false);
-        let result = run_quick_restart(Some(root.path()), "test", "attempt", &recorder, |_| {
-            callback_called.set(true)
-        });
+        let result = run_quick_restart(
+            Some(root.path()),
+            "test",
+            "attempt",
+            &recorder,
+            None,
+            |_| callback_called.set(true),
+        );
         assert_eq!(
             result,
             QuickRestartRun::Handled(WaitTermination::AlreadyOwned)
@@ -390,10 +408,14 @@ mod tests {
         let root_file = tempfile::NamedTempFile::new().unwrap();
         let recorder = Recorder::default();
         let callback_called = Cell::new(false);
-        let result =
-            run_quick_restart(Some(root_file.path()), "test", "attempt", &recorder, |_| {
-                callback_called.set(true)
-            });
+        let result = run_quick_restart(
+            Some(root_file.path()),
+            "test",
+            "attempt",
+            &recorder,
+            None,
+            |_| callback_called.set(true),
+        );
         assert_eq!(
             result,
             QuickRestartRun::Handled(WaitTermination::CreateFailed)
@@ -405,17 +427,20 @@ mod tests {
     #[test]
     fn s5b_persisted_proof_acknowledges_with_marker_present() {
         let root = tempfile::tempdir().unwrap();
+        write_pid(root.path());
         let marker = create_quick_restart_marker(root.path(), "test").unwrap();
         write_terminal(root.path(), "restart_persisted", marker.nonce());
         let recorder = Recorder::default();
-        let result = wait_for_created_marker(root.path(), &marker, &recorder);
+        *recorder.probe_action.borrow_mut() = ProbeAction::Gone;
+        let result =
+            wait_for_created_marker(root.path(), &marker, runtime_pid(root.path()), &recorder);
         assert_eq!(result, WaitTermination::Persisted);
         assert!(marker.path().exists());
         assert_eq!(
             *recorder.stdout.borrow(),
             vec![
                 start_line(),
-                "   ✓ dcserver acknowledged restart marker".to_string()
+                "   ✓ dcserver acknowledged restart marker and exited".to_string()
             ]
         );
     }
@@ -423,11 +448,14 @@ mod tests {
     #[test]
     fn s5b_persisted_proof_acknowledges_after_marker_disappears() {
         let root = tempfile::tempdir().unwrap();
+        write_pid(root.path());
         let marker = create_quick_restart_marker(root.path(), "test").unwrap();
         fs::remove_file(marker.path()).unwrap();
         write_terminal(root.path(), "restart_persisted", marker.nonce());
         let recorder = Recorder::default();
-        let result = wait_for_created_marker(root.path(), &marker, &recorder);
+        *recorder.probe_action.borrow_mut() = ProbeAction::Gone;
+        let result =
+            wait_for_created_marker(root.path(), &marker, runtime_pid(root.path()), &recorder);
         assert_eq!(result, WaitTermination::Persisted);
         assert!(recorder.stderr.borrow().is_empty());
     }
@@ -438,7 +466,8 @@ mod tests {
         let marker = create_quick_restart_marker(root.path(), "test").unwrap();
         write_terminal(root.path(), "restart_cancelled", marker.nonce());
         let recorder = Recorder::default();
-        let result = wait_for_created_marker(root.path(), &marker, &recorder);
+        let result =
+            wait_for_created_marker(root.path(), &marker, runtime_pid(root.path()), &recorder);
         assert_eq!(result, WaitTermination::Cancelled);
         assert!(marker.path().exists());
         assert!(
@@ -456,7 +485,8 @@ mod tests {
         let marker = create_quick_restart_marker(root.path(), "test").unwrap();
         fs::remove_file(marker.path()).unwrap();
         let recorder = Recorder::default();
-        let result = wait_for_created_marker(root.path(), &marker, &recorder);
+        let result =
+            wait_for_created_marker(root.path(), &marker, runtime_pid(root.path()), &recorder);
         assert_eq!(result, WaitTermination::TimeoutWithoutProof);
         assert!(
             recorder
@@ -481,7 +511,8 @@ mod tests {
         let marker = create_quick_restart_marker(root.path(), "test").unwrap();
         let recorder = Recorder::default();
         *recorder.probe_action.borrow_mut() = ProbeAction::Gone;
-        let result = wait_for_created_marker(root.path(), &marker, &recorder);
+        let result =
+            wait_for_created_marker(root.path(), &marker, runtime_pid(root.path()), &recorder);
         assert_eq!(result, WaitTermination::ProcessGoneWithoutProof);
         assert!(marker.path().exists());
     }
@@ -497,7 +528,8 @@ mod tests {
             marker.nonce().to_string(),
         );
 
-        let result = wait_for_created_marker(root.path(), &marker, &recorder);
+        let result =
+            wait_for_created_marker(root.path(), &marker, runtime_pid(root.path()), &recorder);
 
         assert_eq!(result, WaitTermination::Persisted);
         assert!(marker.path().exists());
@@ -518,7 +550,8 @@ mod tests {
         let marker = create_quick_restart_marker(root.path(), "test").unwrap();
         let before = fs::read(marker.path()).unwrap();
         let recorder = Recorder::default();
-        let result = wait_for_created_marker(root.path(), &marker, &recorder);
+        let result =
+            wait_for_created_marker(root.path(), &marker, runtime_pid(root.path()), &recorder);
         assert_eq!(result, WaitTermination::TimeoutWithoutProof);
         assert_eq!(fs::read(marker.path()).unwrap(), before);
         assert_eq!(*recorder.sleeps.borrow(), vec![POLL_INTERVAL]);
@@ -534,7 +567,8 @@ mod tests {
         )
         .unwrap();
         let recorder = Recorder::default();
-        let result = wait_for_created_marker(root.path(), &marker, &recorder);
+        let result =
+            wait_for_created_marker(root.path(), &marker, runtime_pid(root.path()), &recorder);
         assert_eq!(result, WaitTermination::TimeoutWithoutProof);
         assert!(marker.path().exists());
 

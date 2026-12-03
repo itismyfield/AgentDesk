@@ -19,6 +19,7 @@ pub(super) fn run_bot_spawn_sigterm_handler(
 
             // Set global shutdown flag
             shared_for_signal.restart.legacy_sigterm();
+            let agy_print = crate::services::stream_json_cli::child_ownership::fence();
             super::boot_sigterm::mark();
 
             let (after_initial, before_final) = boundaries;
@@ -29,6 +30,9 @@ pub(super) fn run_bot_spawn_sigterm_handler(
                 before_final,
             )
             .await;
+            agy_print.drain().await;
+            // Boot slots can outlive this handler. Keep admission closed until process exit.
+            std::mem::forget(agy_print);
 
             crate::services::opencode::shutdown_warm_servers();
 
