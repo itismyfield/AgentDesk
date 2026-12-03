@@ -148,7 +148,7 @@ mod tests {
             ProviderKind::Codex,
             channel_id,
             Some("adk-test".to_string()),
-            343_742_347_365_974_026,
+            100_000_000_000_000_051,
             0,
             77_000,
             "recover this".to_string(),
@@ -208,7 +208,7 @@ mod tests {
             ProviderKind::Codex,
             channel_id,
             Some("adk-test".to_string()),
-            343_742_347_365_974_026,
+            100_000_000_000_000_051,
             77_010,
             18,
             "user prompt".to_string(),
@@ -482,7 +482,7 @@ mod tests {
             provider.clone(),
             44_008,
             Some("adk-test".to_string()),
-            343_742_347_365_974_026,
+            100_000_000_000_000_051,
             0,
             77_002,
             "recover this".to_string(),
@@ -517,7 +517,8 @@ mod tests {
         )
         .expect("parse persisted inflight");
         assert_eq!(
-            persisted.full_response, "id-0 durable owner refresh",
+            (&*persisted.full_response, persisted.request_owner_user_id),
+            ("id-0 durable owner refresh", 100_000_000_000_000_051),
             "legitimate id-0 TUI-direct turns with a turn_start_offset still own the row"
         );
         assert_eq!(persisted.response_sent_offset, state.response_sent_offset);
