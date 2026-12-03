@@ -1,11 +1,10 @@
 use super::super::*;
 use super::response_format::retry_prompt_context::store;
 use crate::services::discord::session_runtime::load_session_runtime_state;
-use crate::services::discord::turn_bridge::retry_prompt_store;
+use crate::services::discord::turn_bridge::{emit_session_strategy_lifecycle, retry_prompt_store};
 use crate::services::observability::recovery_audit::RecoveryAuditRecord;
 use crate::services::observability::turn_lifecycle::{
-    SessionStrategyDetails, TurnEvent, TurnLifecycleEmit, emit_turn_lifecycle,
-    provider_session_fingerprint,
+    SessionStrategyDetails, TurnEvent, provider_session_fingerprint,
 };
 use crate::services::turn_orchestrator::TurnAdmissionOrder;
 use poise::serenity_prelude::{ChannelId, MessageId};
@@ -408,50 +407,15 @@ pub(super) async fn emit_planned_session_strategy(
     ) else {
         return;
     };
-    emit_session_strategy_lifecycle(shared, channel_id, turn_id, session_key, dispatch_id, event)
-        .await;
-}
-
-pub(in crate::services::discord) async fn emit_session_strategy_lifecycle(
-    shared: &SharedData,
-    channel_id: ChannelId,
-    turn_id: &str,
-    session_key: Option<&str>,
-    dispatch_id: Option<&str>,
-    event: TurnEvent,
-) {
-    let Some(pool) = shared.pg_pool.as_ref() else {
-        return;
-    };
-    let summary = match &event {
-        TurnEvent::SessionResumed(details) => format!(
-            "selected resumed provider session strategy: {}",
-            details.reason
-        ),
-        TurnEvent::SessionFresh(details) => format!(
-            "selected fresh provider session strategy: {}",
-            details.reason
-        ),
-        _ => return,
-    };
-    let mut emit = TurnLifecycleEmit::new(
-        turn_id.to_string(),
-        channel_id.get().to_string(),
+    emit_session_strategy_lifecycle(
+        shared.pg_pool.as_ref(),
+        channel_id,
+        turn_id,
+        session_key,
+        dispatch_id,
         event,
-        summary,
-    );
-    if let Some(session_key) = session_key.map(str::trim).filter(|value| !value.is_empty()) {
-        emit = emit.session_key(session_key.to_string());
-    }
-    if let Some(dispatch_id) = dispatch_id.map(str::trim).filter(|value| !value.is_empty()) {
-        emit = emit.dispatch_id(dispatch_id.to_string());
-    }
-    if let Err(error) = emit_turn_lifecycle(pool, emit).await {
-        tracing::warn!(
-            "failed to emit session strategy lifecycle event for turn {}: {error}",
-            turn_id
-        );
-    }
+    )
+    .await;
 }
 
 pub(super) fn planned_session_strategy_event(
@@ -474,10 +438,6 @@ pub(super) fn planned_session_strategy_event(
     should_emit_session_strategy_lifecycle(provider_session_id, reason, cli_was_just_spawned).then(
         || session_strategy_lifecycle_event(provider_session_id, reason, recovery_message_count),
     )
-}
-
-pub(in crate::services::discord) fn process_resumed_event(session_id: &str) -> TurnEvent {
-    session_strategy_lifecycle_event(Some(session_id), "process_resumed", None)
 }
 
 pub(super) fn should_emit_session_strategy_lifecycle(
