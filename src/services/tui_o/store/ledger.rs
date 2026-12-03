@@ -11,11 +11,11 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use self::input_notices::NoticeOrigin;
 use super::rotation::BoundaryEvidence;
 use super::{StoreError, damage};
 use crate::domain::file_sync::fsync_parent_dir;
 use crate::services::tui_o::shadow::{SourceId, UnitKey};
-use crate::services::tui_o::writer::input_notices::NoticeOrigin;
 
 pub mod input_notices;
 mod piece;
@@ -664,7 +664,7 @@ impl LedgerState {
         if matches!(piece.outcome, Some(PieceOutcome::Posted(_))) {
             return self.violate(format!("serial {serial} has a result after Posted"));
         }
-        if matches!(outcome, PieceOutcome::Posted(_)) {
+        if let PieceOutcome::Posted(_) = outcome {
             piece.release_posted_payload();
         }
         piece.outcome = Some(outcome);

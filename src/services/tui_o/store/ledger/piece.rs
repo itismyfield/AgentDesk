@@ -1,8 +1,8 @@
 use chrono::{DateTime, Utc};
 
+use super::input_notices::NoticeOrigin;
 use super::{LocalRetryMark, PieceOutcome};
 use crate::services::tui_o::shadow::UnitKey;
-use crate::services::tui_o::writer::input_notices::NoticeOrigin;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PieceRecord {
