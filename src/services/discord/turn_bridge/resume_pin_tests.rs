@@ -72,6 +72,11 @@ fn c1_cancelled_registered_pin_leaves_all_effects_untouched() {
 }
 
 #[test]
+fn c1_actual_postlude_resume_pin_runtime_proof() {
+    actual_postlude_runtime_proof(None, "own");
+}
+
+#[test]
 fn sa2_actual_postlude_keeps_a_thread_result_in_its_conversation_pg() {
     // A per-run result shown on its own thread is talk there; a silent per-run one is not.
     for case in ["per_run_thread", "per_run_silent"] {
