@@ -6,7 +6,7 @@ use std::{collections::HashSet, path::PathBuf};
 
 use super::action::RoutineAction;
 use super::agent_executor::RoutineAgentExecutor;
-pub use super::due::run_due_tick;
+use super::discord_log::RoutineDiscordLogger;
 use super::loader::{
     MAX_AUTOMATION_INVENTORY_ITEMS, MAX_AUTOMATION_INVENTORY_PAYLOAD_BYTES,
     MAX_OBSERVATION_PAYLOAD_BYTES, MAX_OBSERVATIONS_PER_TICK, ObservationLimits,
@@ -29,6 +29,87 @@ pub struct RoutineRunOutcome {
     pub fresh_context_guaranteed: bool,
 }
 
+pub async fn run_due_tick<'a>(
+    store: &RoutineStore,
+    loader: &RoutineScriptLoader,
+    routine_dirs: &[PathBuf],
+    agent_executor: Option<&RoutineAgentExecutor>,
+    discord_logger: Option<&RoutineDiscordLogger>,
+    options: impl Into<super::DueTickOptions<'a>>,
+    pause_on_terminal_failure: bool,
+) -> Result<Vec<RoutineRunOutcome>> {
+    let options = options.into();
+    let claimed = store.claim_due_runs(options.max_due_per_tick).await?;
+    let mut outcomes = Vec::with_capacity(claimed.len());
+    for run in claimed {
+        options.record_start(store, &run).await;
+        if let Err(error) = validate_claimed_migrated_launchd_run(loader, &run, routine_dirs) {
+            let message = error.to_string();
+            tracing::warn!(
+                routine_id = %run.routine_id,
+                routine_script = %run.script_ref,
+                error = %message,
+                "routine due run blocked by migrated launchd validation"
+            );
+            let result_json = Some(json!({
+                "error": message.as_str(),
+                "script_ref": run.script_ref.as_str(),
+                "blocked_by": "migrated_launchd_validation",
+            }));
+            let closed = store
+                .fail_run_and_pause_as_migration_invalid(&run.run_id, &message, result_json.clone())
+                .await?;
+            if closed {
+                let outcome = RoutineRunOutcome {
+                    run_id: run.run_id.clone(),
+                    routine_id: run.routine_id.clone(),
+                    script_ref: run.script_ref.clone(),
+                    action: "error".to_string(),
+                    status: "failed".to_string(),
+                    result_json,
+                    error: Some(message),
+                    fresh_context_guaranteed: false,
+                };
+                super::run_diagnostics::outcome(store, &outcome).await;
+                if let Some(logger) = discord_logger {
+                    logger.log_run_outcome(store, &outcome).await;
+                }
+                outcomes.push(outcome);
+            } else {
+                tracing::warn!(
+                    routine_run_id = %run.run_id,
+                    "routine due run validation failure could not close claimed run"
+                );
+            }
+            continue;
+        }
+        match execute_claimed_script_run(
+            store,
+            loader,
+            agent_executor,
+            run,
+            pause_on_terminal_failure,
+        )
+        .await
+        {
+            Ok(Some(outcome)) => {
+                super::run_diagnostics::outcome(store, &outcome).await;
+                if let Some(logger) = discord_logger {
+                    logger.log_run_outcome(store, &outcome).await;
+                }
+                outcomes.push(outcome);
+            }
+            Ok(None) => {
+                tracing::info!("routine due run was closed before outcome capture");
+            }
+            Err(error) => {
+                tracing::warn!(error = %error, "routine due run failed before outcome capture");
+            }
+        }
+    }
+    Ok(outcomes)
+}
+
 /// Runs `due_tick` only once `startup_grace_secs` have passed since boot; `None` means nothing
 /// was claimed, so a slot missed during the grace stays due and is claimed once afterwards.
 pub async fn after_startup_grace<T>(
@@ -42,7 +123,7 @@ pub async fn after_startup_grace<T>(
     due_tick.await.map(Some)
 }
 
-pub(super) fn validate_claimed_migrated_launchd_run(
+fn validate_claimed_migrated_launchd_run(
     loader: &RoutineScriptLoader,
     claimed: &ClaimedRoutineRun,
     routine_dirs: &[PathBuf],

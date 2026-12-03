@@ -6,7 +6,7 @@ use crate::services::discord::health::HealthRegistry;
 
 use super::{routine_script_audit, routine_services};
 
-pub(super) async fn run(
+pub(super) async fn routine_runtime_loop(
     pg_pool: Arc<PgPool>,
     health_registry: Option<Arc<HealthRegistry>>,
     routines_config: crate::config::RoutinesConfig,
@@ -15,7 +15,7 @@ pub(super) async fn run(
 ) {
     use crate::services::routines::{
         DueTickOptions, RoutineAction, RoutineStore, after_startup_grace, poll_agent_turns,
-        run_due_tick_with_options,
+        run_due_tick,
     };
     let boot = tokio::time::Instant::now();
     let Some(tick_interval_secs) = std::num::NonZeroU64::new(tick_interval_secs) else {
@@ -204,7 +204,7 @@ pub(super) async fn run(
             Ok(_) => {}
             Err(e) => tracing::warn!(error = %e, "routine agent turn polling failed"),
         }
-        let due_tick = run_due_tick_with_options(
+        let due_tick = run_due_tick(
             &store,
             &script_loader,
             &routine_script_dirs,
@@ -212,9 +212,9 @@ pub(super) async fn run(
             Some(&discord_logger),
             DueTickOptions {
                 max_due_per_tick: routines_config.max_due_per_tick,
-                pause_on_terminal_failure,
                 instance_id: Some(instance_id),
             },
+            pause_on_terminal_failure,
         );
         match after_startup_grace(boot.elapsed(), routines_config.startup_grace_secs, due_tick)
             .await
