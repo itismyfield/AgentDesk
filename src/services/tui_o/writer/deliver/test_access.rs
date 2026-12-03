@@ -14,7 +14,9 @@ impl<P, L, A> ChannelWriter<P, L, A> {
         &self.notice_owners
     }
 
-    pub fn notice_pending_for_test(&self) -> &HashMap<(SourceId, u64, u64), String> {
+    pub fn notice_pending_for_test(
+        &self,
+    ) -> &HashMap<(SourceId, u64, u64), (String, Option<tokio::time::Instant>)> {
         &self.notice_pending
     }
 

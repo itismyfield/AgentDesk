@@ -231,6 +231,78 @@ async fn proven_floor_replay_without_a_live_session_closes_and_clears_health() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn pending_notice_does_not_raise_waiting_alarm() {
+    use crate::services::tui_o::alarm::{AlarmHealth, AlarmRouter};
+
+    let _runtime_guard = crate::config::TestRuntimeRootGuard::new();
+    let runtime = tempfile::tempdir().unwrap();
+    let (o, evidence, _binding) = rerender_fixture(runtime.path());
+    let health = Arc::new(AlarmHealth::default());
+    let router = Arc::new(AlarmRouter::new(None, None, health.clone()));
+    let alarms = Alarms(Default::default(), Some(router.clone()));
+    let mut actor = host(&o, Arc::new(Port::default()), alarms.clone(), u64::MAX);
+    actor.owed_mut_for_test().push_back(piece(&evidence));
+    let record = &evidence.record;
+    let id = (record.source.clone(), record.start, record.end);
+    actor.defer_notice_for_test(id.clone(), "ownership_pending", true);
+
+    router.raise(
+        CHANNEL,
+        WriterAlarm::WaitingTooLong {
+            incident: "before-restore".into(),
+            ready: 1,
+            prepared: None,
+        },
+    );
+    let waiting_reason = format!("tui_o:waiting_too_long:{CHANNEL}");
+    let health_waiting = || {
+        health
+            .current_at(std::time::Instant::now())
+            .contains(&waiting_reason)
+    };
+    actor.observe_waiting_for_test(false);
+    assert!(health_waiting());
+
+    let overdue = WAIT_LIMIT_FOR_TEST + std::time::Duration::from_secs(1);
+    tokio::time::advance(overdue).await;
+    actor.defer_notice_for_test(id, "ownership_pending", true);
+    actor.observe_waiting_for_test(true);
+    assert!(
+        alarms
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|alarm| !matches!(alarm, WriterAlarm::WaitingTooLong { .. }))
+    );
+    assert!(!health_waiting());
+    assert_eq!(actor.owed_for_test().len(), 1);
+    let pending = actor.progress_for_test().notice_pending;
+    assert_eq!(pending.count, 1);
+    assert_eq!(pending.oldest_since.unwrap().elapsed(), overdue);
+
+    let Derived::Piece(mut body) = piece(&evidence) else {
+        unreachable!();
+    };
+    body.unit_key.kind = UnitKind::Body;
+    body.unit_key.native_key = "body-after-pending".into();
+    body.notice_origin = None;
+    actor.owed_mut_for_test().push_back(Derived::Piece(body));
+    actor.observe_waiting_for_test(true);
+    tokio::time::advance(overdue).await;
+    actor.observe_waiting_for_test(true);
+    assert!(alarms.0.lock().unwrap().iter().any(|alarm| matches!(
+        alarm,
+        WriterAlarm::WaitingTooLong {
+            ready: 1,
+            prepared: None,
+            ..
+        }
+    )));
+    assert!(health_waiting());
+}
+
+#[tokio::test(start_paused = true)]
 async fn missing_evidence_does_not_block_the_later_body() {
     let runtime_guard = crate::config::TestRuntimeRootGuard::new();
     let runtime = tempfile::tempdir().unwrap();

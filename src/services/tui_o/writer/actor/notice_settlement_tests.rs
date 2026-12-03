@@ -100,10 +100,10 @@ async fn pending_reason_rotation_and_eligible_roundtrip_log_once() {
         "history_snapshot_changed",
         "registration_source_mismatch",
     ] {
-        actor.defer_notice_for_test(id.clone(), reason);
+        actor.defer_notice_for_test(id.clone(), reason, false);
     }
     actor.prepare_notices_for_test(&fresh).await;
-    actor.defer_notice_for_test(id.clone(), "authority_busy");
+    actor.defer_notice_for_test(id.clone(), "authority_busy", false);
     assert_eq!(EVALUATIONS.with(|c| c.get().1), 1);
     assert!(
         actor
@@ -114,7 +114,7 @@ async fn pending_reason_rotation_and_eligible_roundtrip_log_once() {
     drop(actor);
     let mut actor = c.open();
     EVALUATIONS.with(|c| c.set((0, 0)));
-    actor.defer_notice_for_test(id, "native_census_unavailable");
+    actor.defer_notice_for_test(id, "native_census_unavailable", false);
     assert_eq!(
         EVALUATIONS.with(|c| c.get().1),
         1,

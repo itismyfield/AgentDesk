@@ -166,6 +166,12 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 }),
             })
             .is_ok();
+        if settled {
+            let record = &evidence.record;
+            self.writer
+                .notice_pending
+                .remove(&(record.source.clone(), record.start, record.end));
+        }
         if settled && consumes {
             let source = &evidence.record.source;
             self.writer.notice_owners.reevaluate_source(source);

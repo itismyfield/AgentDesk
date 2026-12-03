@@ -5,6 +5,7 @@ use crate::services::tui_o::cutover::{
     self,
     intake_route::{self, IntakeRoute},
 };
+use crate::services::tui_o::writer::progress;
 
 pub(super) fn attach(body: &mut Value, detailed: bool) {
     if !detailed {
@@ -25,10 +26,16 @@ pub(super) fn attach(body: &mut Value, detailed: bool) {
                 IntakeRoute::Hold(reason) => Some(reason),
                 IntakeRoute::Unselected => Some("channel is not owned by O".into()),
             };
-            Some(
-                json!({"provider": provider, "channel_id": channel.to_string(),
-                    "accepts": accepts, "hold_reason": reason}),
-            )
+            let pending = progress::read(channel).unwrap_or_default().notice_pending;
+            let oldest_age_secs = pending.oldest_since.map(|since| since.elapsed().as_secs());
+            Some(json!({
+                "provider": provider,
+                "channel_id": channel.to_string(),
+                "accepts": accepts,
+                "hold_reason": reason,
+                "notice_pending_count": pending.count,
+                "notice_pending_oldest_age_secs": oldest_age_secs,
+            }))
         })
         .collect::<Vec<_>>()
         .into();
@@ -55,7 +62,8 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(
             rows[0],
-            json!({"provider":"claude", "channel_id":"805601", "accepts":true, "hold_reason":null})
+            json!({"provider":"claude", "channel_id":"805601", "accepts":true, "hold_reason":null,
+                "notice_pending_count":0, "notice_pending_oldest_age_secs":null})
         );
         assert_eq!(rows[1]["provider"], "codex");
         assert_eq!(rows[1]["channel_id"], "805602");

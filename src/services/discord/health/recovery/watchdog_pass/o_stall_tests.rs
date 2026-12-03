@@ -139,6 +139,7 @@ async fn pass_on_a_drained_o_turn(
         debt: 0,
         unsealed: false,
         serial: 96,
+        ..ChannelProgress::default()
     });
     binding_stall::o_witness_backdate_for_tests(channel.get(), 96, still_secs);
 
