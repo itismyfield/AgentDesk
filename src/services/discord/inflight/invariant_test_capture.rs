@@ -1,8 +1,5 @@
-//! Thread-local test witness for inflight invariant emissions.
-//!
-//! This observes the severity and message selected by the inflight save path.
-//! Parallel subscriber/callsite state made formatted tracing flaky in #4422's
-//! macOS CI runs. Only test and `test-support` builds compile this module.
+//! Captures the inflight save path's invariant severity and message in thread-local storage.
+//! Test and `test-support` builds use this capture to avoid shared tracing subscriber and callsite state.
 
 use std::cell::RefCell;
 
