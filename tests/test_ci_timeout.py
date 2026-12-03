@@ -572,7 +572,7 @@ class CiTimeoutTests(unittest.TestCase):
                 "    os._exit(0)",
                 "signal.signal(signal.SIGTERM, handled)",
                 "os.write(1, b'R')",
-                "threading.Event().wait()",
+                "threading.Event().wait(600)",
             )
         )
         fallback_os = types.SimpleNamespace(environ=os.environ)
