@@ -203,9 +203,8 @@ fn thread_resume_for(channel: Option<u64>) -> Option<(u64, ReserveThreadResume)>
     launch(channel).map(|_| (channel, *reserve))
 }
 
-/// #8118: a thread whose writer reserves its body registers the created pane before its first
-/// input, as a rehydrate pass would later from the launch script; until then the launch's hooks
-/// were refused and the writer had no verified source. A pane bound already is left to that pass.
+/// Registers a reserved thread's pane before first input so hooks can run and the writer has
+/// a verified source. Rehydration from the launch script handles already-bound panes.
 #[cfg(unix)]
 pub fn register_reserved_thread_launch(
     channel: Option<u64>,

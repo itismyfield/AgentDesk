@@ -475,8 +475,8 @@ pub async fn run_terminal_outcome_delivery(
         if preparation_wait {
             // The non-turn outbox owns the waiting notice; it commits no answer or footer.
         } else if o_body_cut.is_err() || silent_turn_handled {
-            // #8118: a reserved thread writer's plan posts a held body from its source, so no
-            // row is its copy; one kept would refuse the next input. It commits no delivery.
+            // The reserved thread writer posts the held body. Keeping an inflight row
+            // would block its next input, and the bridge records no delivery here.
             body_held_for_child_writer =
                 o_body_cut == Err(cutover::IdentityError::ChildDeliveryHeld);
             preserve_inflight_for_cleanup_retry |=

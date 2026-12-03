@@ -19,7 +19,7 @@ pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
         async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(2)).await;
-                // #8519: Codex TUI relays write markers too; each provider sweeps its own dir.
+                // Claude and Codex TUI relays each sweep their own marker directory.
                 let marker_provider = match &provider {
                     ProviderKind::Claude => Some("claude"),
                     ProviderKind::Codex => Some("codex"),

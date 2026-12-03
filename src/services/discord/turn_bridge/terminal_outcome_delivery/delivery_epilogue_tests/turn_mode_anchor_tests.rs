@@ -355,10 +355,8 @@ async fn explicitly_off_writer_holds_tui_bodies_and_keeps_legacy_for_other_chann
     assert_held("off, tui", &deliver(bound(true, off()), ClaudeTui).await);
 }
 
-/// #8118 (① RED→GREEN, ② custody): the body of a thread whose writer reserved its source but has
-/// not adopted it is held from Legacy (`ChildDeliveryHeld`); the writer's plan posts it from that
-/// source. The bridge must not settle it as delivered, nor keep a row for a retry that only holds
-/// again: kept, the thread's next input was refused `AlreadyExists` and requeued for good.
+/// The reserved writer posts a body held from Legacy (`ChildDeliveryHeld`). The bridge
+/// leaves it undelivered and clears the inflight row so the next input can proceed.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_body_held_for_an_unadopted_thread_writer_is_undelivered_and_frees_the_next_input() {
