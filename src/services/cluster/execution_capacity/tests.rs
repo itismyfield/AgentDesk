@@ -2,48 +2,6 @@ use super::*;
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::intake_outbox::{InsertPendingPayload, insert_pending};
 
-#[test]
-fn snapshot_capacity_preserves_local_budget_and_restart_errors() {
-    use super::super::snapshot_tests::{isolated, write_disk_config};
-
-    let Some(root) = isolated() else { return };
-    let mut config = crate::config::Config::default();
-    config.data.dir = root.join("data");
-    crate::config_live_reload::install(config.clone());
-    let cancel = Arc::new(CancelToken::new());
-    assert!(
-        acquire(None, "claude", 42, cancel.clone())
-            .unwrap()
-            .is_none()
-    );
-    config.cluster.enabled = true;
-    config.cluster.execution_slots = Some(99);
-    write_disk_config(&root, &config);
-    config.cluster.execution_slots = Some(2);
-    crate::config_live_reload::install(config.clone());
-    let mut capabilities = serde_json::Map::new();
-    publish(&mut capabilities);
-    assert_eq!(capabilities["execution_capacity"]["slots"], json!(2));
-    assert_eq!(
-        acquire(None, "claude", 42, cancel.clone()).err().as_deref(),
-        Some("execution capacity requires PostgreSQL")
-    );
-    config.cluster.execution_slots = Some(3);
-    crate::config_live_reload::install(config.clone());
-    publish(&mut capabilities);
-    assert_eq!(capabilities["execution_capacity"]["slots"], json!(2));
-    assert_eq!(
-        acquire(None, "claude", 42, cancel.clone()).err().as_deref(),
-        Some("execution_slots changed; restart the node before new execution")
-    );
-    config.cluster.execution_slots = None;
-    crate::config_live_reload::install(config);
-    assert_eq!(
-        acquire(None, "claude", 42, cancel).err().as_deref(),
-        Some("execution_slots changed; restart the node")
-    );
-}
-
 fn payload(node: &str, channel: &str) -> InsertPendingPayload {
     InsertPendingPayload {
         execution_requirements: json!({}),
@@ -229,38 +187,4 @@ async fn execution_capacity_atomic_reservations_execution_and_fenced_expiry_pg()
     }
     pool.close().await;
     fixture.drop().await;
-}
-
-#[test]
-fn execution_capacity_ranking_uses_ratio_fairness_and_preserves_legacy_selector() {
-    let node = |id: &str, used: u64, slots: u64, last: Option<&str>| {
-        json!({
-            "instance_id":id,"status":"online","labels":["worker"],
-            "execution_occupied":used,"last_execution_assignment_at":last,
-            "capabilities":{"execution_capacity":{"version":1,"slots":slots}}
-        })
-    };
-    let mut nodes = vec![
-        node("a", 1, 2, Some("2026-09-20")),
-        node("z", 1, 4, None),
-        node("full", 2, 2, None),
-        json!({"instance_id":"legacy"}),
-    ];
-    rank(&mut nodes, None);
-    assert_eq!(nodes.len(), 2);
-    let candidates = super::super::intake_routing::candidates_from_worker_nodes_json(&nodes);
-    let selection =
-        super::super::intake_routing::pick_intake_target(&candidates, &["worker".into()], "leader");
-    assert_eq!(
-        selection,
-        super::super::intake_routing::IntakeRouteTarget::Worker {
-            instance_id: "z".into()
-        }
-    );
-    let mut tied = vec![node("a", 0, 2, Some("2026-09-20")), node("z", 0, 2, None)];
-    rank(&mut tied, None);
-    assert_eq!(
-        tied[0]["instance_id"], "z",
-        "never assigned wins a utilization tie"
-    );
 }

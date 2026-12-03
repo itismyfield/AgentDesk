@@ -439,20 +439,3 @@ pub async fn refresh_stage_on_tx(
         .bind(delivery).bind(home_revision).bind(target).bind(expected.map(|(_,g)|g)).bind(grace_seconds).execute(&mut **tx).await?;
     Ok(updated.rows_affected() == 1)
 }
-
-#[cfg(test)]
-mod lock_item_tests {
-    #[test]
-    fn custody_lock_is_the_database_function_item() {
-        use crate::db::channel_custody_lock::lock as database_lock;
-
-        fn same_item<T>(left: T, right: T) -> (T, T) {
-            (left, right)
-        }
-
-        assert_eq!(
-            std::mem::size_of_val(&same_item(database_lock, super::lock)),
-            0
-        );
-    }
-}

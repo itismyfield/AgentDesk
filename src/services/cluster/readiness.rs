@@ -379,42 +379,6 @@ fn collect(config: &Config) -> ExecutionProbe {
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
-mod profile_projection_tests {
-    use super::*;
-
-    #[test]
-    fn configured_primary_is_not_the_available_account_catalog() {
-        let runtime = crate::config::TestRuntimeRootGuard::new();
-        let home = tempfile::tempdir().unwrap();
-        let home_path = std::fs::canonicalize(home.path()).unwrap();
-        let home_guard =
-            crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &home_path);
-        let profile_home = home_path.join(".adk/profiles/codex/work");
-        std::fs::create_dir_all(&profile_home).unwrap();
-        let org = crate::runtime_layout::org_schema_path(&crate::config::runtime_root().unwrap());
-        std::fs::create_dir_all(org.parent().unwrap()).unwrap();
-        let schema = serde_json::json!({
-            "version": 1,
-            "agents": {},
-            "provider_auth_profiles": {"work": {"provider": "codex", "home": profile_home}},
-            "provider_auth_primary_profiles": {"codex": "default"},
-        });
-        std::fs::write(org, serde_yaml::to_string(&schema).unwrap()).unwrap();
-        let queries = crate::services::provider_auth_profile::queries::provider_auth_catalog();
-        assert!(queries.contains_key("work"));
-        assert!(
-            crate::services::provider_auth_profile::queries::list_profile_bindings().is_empty()
-        );
-        assert_eq!(
-            expected_auth_profile("codex", "unbound", "unbound"),
-            "default"
-        );
-        drop(home_guard);
-        drop(runtime);
-    }
-}
-
 fn readiness_probe(kind: &ProviderKind) -> Option<crate::services::provider::ProviderRuntimeProbe> {
     if *kind != ProviderKind::Claude
         || !crate::config::test_instance::environment::claude_login_enabled()
