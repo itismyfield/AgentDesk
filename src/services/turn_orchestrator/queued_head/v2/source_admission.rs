@@ -683,6 +683,10 @@ impl Owner {
         if let Some(receipt) = receipt {
             next.admission_receipts.push(receipt.clone());
             next.cap_receipts(&self.path, Some(&receipt));
+            // Every older receipt is protected: refuse before writing rather than exceed the cap.
+            if next.admission_receipts.len() > RECEIPT_CAP {
+                return Err(AdmitError::Full);
+            }
         }
         self.commit(next).map_err(|error| {
             if self.pending.is_some() {
