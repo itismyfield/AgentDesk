@@ -1,7 +1,8 @@
 ---------------------------- MODULE WriterWake ----------------------------
 EXTENDS Naturals
 CONSTANTS ParkRule, Case
-VARIABLE restart
+VARIABLE restart, transient
+TransientDormant == transient = [stage |-> "dormant"]
 RestartDormant == restart = [mode |-> "dormant"]
 VARIABLES presence, loss, drain, unsealed, successor, writer, parked, alarm,
           boots, restarted, input, newSource, posted, oldDebt
@@ -92,7 +93,7 @@ bootVars == <<bootHandler, bootCustody, bootNotice, bootCheckpoint, bootExecutio
 VARIABLES routeGateway, routeCheck, routeBadWake
 routeVars == <<routeGateway, routeCheck, routeBadWake>>
 RouteDormant == /\ routeGateway = TRUE /\ routeCheck = FALSE /\ routeBadWake = FALSE
-bootAll == <<vars, bootVars, routeVars, restart>>
+bootAll == <<vars, bootVars, routeVars, restart, transient>>
 BootDormant ==
     /\ bootHandler = "dormant" /\ bootCustody = FALSE /\ bootNotice = FALSE
     /\ bootCheckpoint = FALSE /\ bootExecutions = 0 /\ bootWake = FALSE
@@ -100,8 +101,8 @@ BootDormant ==
     /\ bootNoticeFails = FALSE /\ bootCatchup = FALSE /\ bootRestarted = FALSE
     /\ bootHeld = FALSE /\ bootReason = "none"
 
-Init == BaseInit /\ BootDormant /\ RouteDormant /\ RestartDormant
-Next == BaseNext /\ UNCHANGED <<bootVars, routeVars, restart>>
+Init == BaseInit /\ BootDormant /\ RouteDormant /\ RestartDormant /\ TransientDormant
+Next == BaseNext /\ UNCHANGED <<bootVars, routeVars, restart, transient>>
 Spec == Init /\ [][Next]_bootAll
         /\ WF_vars(ResumePark) /\ WF_vars(ResumeHalt) /\ WF_vars(HostEnds)
         /\ WF_vars(PeriodicBoot) /\ WF_vars(InputArrives) /\ WF_vars(AdmitInput)
@@ -121,7 +122,7 @@ RetainedSpoolDelivered == (writer = "running" /\ oldDebt = 1) ~> (oldDebt = 0)
 WaitingInputGetsFirstReply == (input = "held") ~> (posted = 1)
 
 BootInit ==
-    /\ RestartDormant
+    /\ RestartDormant /\ TransientDormant
     /\ BaseInit
     /\ bootHandler = "unseen" /\ bootCustody = FALSE /\ bootNotice = FALSE
     /\ bootCheckpoint = FALSE /\ bootExecutions = 0 /\ bootWake = FALSE
@@ -243,7 +244,7 @@ BootRestart == BootRestartRaw /\ UNCHANGED <<vars, routeVars, restart>>
 BootDone == UNCHANGED bootAll
 BootNext ==
     /\ (GatewayArrival \/ GatewayClassify \/ GatewayCustody \/ GatewayCustodyFailure \/ NoticeFailure \/ NoticeDelivered \/ NoticeRetry \/ GatewayComplete \/ WriterReady \/ ReadyWake \/ ExecuteSource \/ CatchupSameSource \/ BootRestart \/ BootDone)
-    /\ UNCHANGED <<routeVars, restart>>
+    /\ UNCHANGED <<routeVars, restart, transient>>
 BootSpec == BootInit /\ [][BootNext]_bootAll
             /\ WF_bootAll(GatewayArrival) /\ WF_bootAll(GatewayClassify)
             /\ WF_bootAll(GatewayCustody) /\ WF_bootAll(GatewayCustodyFailure)
@@ -263,7 +264,7 @@ BootHeldEventuallyExecutes == bootHeld ~> (bootExecutions = 1)
 \* No clock or periodic wake is modeled. Gateway progress and a later existing owner event
 \* are explicit environment obligations, not promises of the two self-wake checks.
 RouteInit ==
-    /\ RestartDormant
+    /\ RestartDormant /\ TransientDormant
     /\ BaseInit
     /\ bootHandler = "done" /\ bootCustody = TRUE /\ bootNotice = FALSE
     /\ bootCheckpoint = TRUE /\ bootExecutions = 0 /\ bootWake = TRUE
@@ -317,7 +318,7 @@ RouteExecute ==
     /\ UNCHANGED restart
 RouteDone == UNCHANGED bootAll
 RouteNext == (RouteOwnerHold \/ RouteSelfWakeRecheck \/ RouteGatewayOpens \/
-             RouteExistingOwnerWake \/ RouteExecute \/ RouteDone) /\ UNCHANGED restart
+             RouteExistingOwnerWake \/ RouteExecute \/ RouteDone) /\ UNCHANGED <<restart, transient>>
 RouteSpec == RouteInit /\ [][RouteNext]_bootAll
              /\ WF_bootAll(RouteOwnerHold) /\ WF_bootAll(RouteSelfWakeRecheck)
              /\ WF_bootAll(RouteGatewayOpens) /\ WF_bootAll(RouteExistingOwnerWake)
@@ -330,9 +331,9 @@ BootRouteEligibleHeldExecutes ==
 RestartExactScope == restart.scope = "exact"
 RestartCheckedScope == RestartExactScope \/
     (Case = "restart-unscoped" /\ restart.scope \in {"nonce", "cutoff"})
-RestartFrame == UNCHANGED <<vars, bootVars, routeVars>>
+RestartFrame == UNCHANGED <<vars, bootVars, routeVars, transient>>
 RestartInit ==
-    /\ BaseInit /\ BootDormant /\ RouteDormant
+    /\ BaseInit /\ BootDormant /\ RouteDormant /\ TransientDormant
     /\ \E scope \in (IF Case = "restart-guarded"
                      THEN {"nonce", "cutoff", "source", "prefix", "opener"}
                      ELSE IF Case = "restart-unscoped" THEN {"nonce", "cutoff"}
@@ -478,5 +479,64 @@ RestartWitnessSurvivesBoot == restart.witnessEver => restart.witness
 RestartNoNativeForgery == restart.nativeWrites = 0 /\ (restart.nativeRead => Case = "restart-native")
 RestartExactEndEventuallyCloses == (restart.physicalEnd /\ RestartExactScope) ~> restart.oldIdle
 RestartPreparedEventuallyPosted == restart.prepared ~> restart.acked
+
+\* #8620. One stable Discord source, a readiness edge before or after custody,
+\* and a deadline that can interleave with both dependencies opening.
+TransientInit ==
+    /\ BaseInit /\ BootDormant /\ RouteDormant /\ RestartDormant
+    /\ transient = [stage |-> "unseen", lease |-> FALSE, writer |-> FALSE,
+        stored |-> FALSE, checkpoint |-> FALSE, wake |-> FALSE,
+        expired |-> FALSE, repeated |-> FALSE, executions |-> 0, notices |-> 0]
+
+TransientReady == transient.lease /\ transient.writer
+
+TransientInput ==
+    /\ transient.stage = "unseen"
+    /\ transient' = [transient EXCEPT !.stage = "held"]
+TransientStored ==
+    /\ transient.stage = "held" /\ ~transient.stored
+    /\ transient' = [transient EXCEPT !.stored = TRUE]
+TransientCheckpoint ==
+    /\ transient.stored /\ ~transient.checkpoint
+    /\ transient' = [transient EXCEPT !.checkpoint = TRUE]
+TransientLease ==
+    /\ transient.stage # "unseen" /\ ~transient.lease
+    /\ transient' = [transient EXCEPT !.lease = TRUE,
+         !.wake = @ \/ (transient.writer /\ transient.stored)]
+TransientWriter ==
+    /\ transient.stage # "unseen" /\ ~transient.writer
+    /\ transient' = [transient EXCEPT !.writer = TRUE,
+         !.wake = @ \/ (transient.lease /\ transient.stored)]
+TransientLevel ==
+    /\ transient.stage = "held" /\ transient.stored /\ TransientReady /\ ~transient.wake
+    /\ transient' = [transient EXCEPT !.wake = TRUE]
+TransientRedelivery ==
+    /\ transient.stage # "unseen" /\ ~transient.repeated
+    /\ transient' = [transient EXCEPT !.repeated = TRUE]
+TransientDeadline ==
+    /\ transient.stored /\ ~transient.expired
+    /\ transient' = [transient EXCEPT !.expired = TRUE]
+TransientNotice ==
+    /\ transient.stage = "held" /\ transient.stored /\ transient.expired
+    /\ ~TransientReady /\ transient.notices = 0
+    /\ transient' = [transient EXCEPT !.notices = @ + 1]
+TransientClaim ==
+    /\ transient.stage = "held" /\ transient.stored /\ transient.wake /\ TransientReady
+    /\ transient' = [transient EXCEPT !.executions = @ + 1, !.stage = "executed", !.wake = FALSE]
+TransientNext ==
+    /\ TransientInput \/ TransientStored \/ TransientCheckpoint \/ TransientLease
+         \/ TransientWriter \/ TransientLevel \/ TransientRedelivery \/ TransientDeadline
+         \/ TransientNotice \/ TransientClaim
+    /\ UNCHANGED <<vars, bootVars, routeVars, restart>>
+TransientSpec ==
+    /\ TransientInit /\ [][TransientNext]_bootAll
+    /\ WF_transient(TransientStored) /\ WF_transient(TransientLevel) /\ WF_transient(TransientClaim)
+    /\ WF_transient(TransientNotice)
+TransientAtMostOnce == transient.executions <= 1 /\ transient.notices <= 1
+TransientSafeCheckpoint == transient.checkpoint => transient.stored
+TransientSafeNotice == transient.notices = 1 => transient.stored /\ transient.expired
+TransientRecovers == (transient.stage = "held" /\ TransientReady) ~> (transient.executions = 1)
+TransientLongHoldNotified ==
+    (transient.stored /\ transient.expired) ~> (TransientReady \/ transient.notices = 1)
 
 =============================================================================

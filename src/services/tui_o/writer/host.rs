@@ -399,6 +399,12 @@ pub fn channel_accepts(channel: u64) -> bool {
     PROCESS.accepts(channel)
 }
 
+pub(crate) fn channel_starting(channel: u64) -> bool {
+    let starting = locked(&PROCESS.live).get(&channel).map(|live| {
+        !*live.stopping.borrow() && live.resumed.has_changed().is_ok() && !*live.resumed.borrow()
+    });
+    starting.unwrap_or_else(|| PROCESS.is_hosted(channel))
+}
 /// [`Readiness::rotation_unsettled`] of this process's writer.
 pub(crate) fn rotation_unsettled(channel: u64) -> Option<usize> {
     #[cfg(any(test, feature = "test-support"))]

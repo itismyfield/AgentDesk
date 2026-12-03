@@ -202,7 +202,10 @@ pub(in crate::services::discord) fn owner_drive(
                 return Err(WRITER_HELD.into());
             }
             if crate::services::discord::router::intake_dispatch::writer_boot_held(
-                &provider, channel,
+                runtime.as_ref(),
+                &provider,
+                channel,
+                poise::serenity_prelude::MessageId::new(front.1.message_id),
             )
             .await
             {

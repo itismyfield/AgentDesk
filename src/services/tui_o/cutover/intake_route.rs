@@ -5,9 +5,11 @@
 use crate::services::agent_protocol::RuntimeHandoffKind;
 
 mod input;
+#[cfg(test)]
+pub use input::text_for_input_placement;
 pub use input::{
-    for_claimed_input, for_input_placement, held_input_channels, selected_codex_input,
-    text_for_input_placement,
+    classify_input_placement, classify_text_input_placement, for_claimed_input,
+    for_input_placement, held_input_channels, selected_codex_input,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -18,6 +20,27 @@ pub enum IntakeRoute {
     Gateway,
     /// An O channel this process must not run; held, never handed to Legacy.
     Hold(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransientIntake {
+    GatewayLease,
+    ExecutionRead,
+    WriterStarting,
+    Postgres(&'static str),
+}
+
+impl TransientIntake {
+    pub fn postgres(stage: &'static str, error: &sqlx::Error) -> Option<Self> {
+        let transient = matches!(error, sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut)
+            || error
+                .as_database_error()
+                .and_then(|error| error.code())
+                .is_some_and(|code| {
+                    code.starts_with("08") || matches!(code.as_ref(), "57P01" | "57P02" | "57P03")
+                });
+        transient.then_some(Self::Postgres(stage))
+    }
 }
 
 pub fn route(provider: &str, channel: u64) -> IntakeRoute {
@@ -170,6 +193,37 @@ fn writer_unready(channel: u64) -> IntakeRoute {
     IntakeRoute::Hold(format!(
         "O channel {channel} runs only on the gateway with its writer ready"
     ))
+}
+
+/// The saved local permit is still evidence for custody while its execution gate is uncertain.
+fn writer_wait(provider: &str, channel: u64) -> Option<TransientIntake> {
+    use crate::services::tui_o::{ownership, writer::host};
+    use ownership::GatewayOwnership::{Lost, Unknown};
+    let gateway = ownership::gate(provider).current();
+    if gateway == Lost {
+        return None;
+    }
+    let snapshot = super::boot_snapshot()?;
+    let execution = snapshot.execution(channel);
+    if let Some(view) = execution {
+        let permit = view.verified()?;
+        if permit.identity.provider() != provider
+            || permit.identity.raw_channel_id() != channel.to_string()
+        {
+            return None;
+        }
+        match permit.gate().current() {
+            Lost => return None,
+            Unknown => return Some(TransientIntake::ExecutionRead),
+            _ => {}
+        }
+    } else if !host::process_readiness().is_hosted(channel) {
+        return None;
+    }
+    if gateway == Unknown {
+        return Some(TransientIntake::GatewayLease);
+    }
+    host::channel_starting(channel).then_some(TransientIntake::WriterStarting)
 }
 
 pub(super) fn accepts(channel: u64) -> bool {
