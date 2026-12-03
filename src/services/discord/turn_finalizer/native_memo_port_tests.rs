@@ -295,15 +295,29 @@ async fn a_held_cleanup_is_resubmitted_only_after_what_it_read_changes_pg() {
     rig.close().await;
 }
 
-/// #8385: evidence waiting for its key receipt was offered again on every poll. While nothing
-/// changes it is not offered; the receipt, a registry write, offers it exactly once and that
-/// offer settles it.
+/// Makes `actor` the turn the channel's mailbox holds.
+async fn hold_turn(rig: &Rig, actor: Arc<CancelToken>) {
+    let key = rig.turn.0;
+    let message = serenity::model::id::MessageId::new(key.user_msg_id);
+    let owner = serenity::model::id::UserId::new(7);
+    let mailbox = rig.shared.mailbox(key.channel_id);
+    mailbox.restore_active_turn(actor, owner, message).await;
+}
+
+/// #8385: evidence whose custody actor no longer holds the turn was offered again on every
+/// poll. While nothing changes it is not offered; the actor regaining the turn offers it exactly
+/// once, and that offer settles it.
 #[tokio::test]
-async fn unsettled_evidence_is_offered_again_only_after_its_registry_changes_pg() {
+async fn unsettled_evidence_is_offered_again_only_after_its_turn_owner_changes_pg() {
     let mut rig = Rig::new(83850025, false).await;
     let channel = rig.f.ticket.channel_id;
-    let (key, actor) = rig.turn.clone();
-    let input = supply_prepare(&rig.f, &rig.shared, key, Some(actor)).await;
+    rig.custody().await;
+    let nonce = rig.turn.1.turn_nonce().map(str::to_owned);
+    hold_turn(
+        &rig,
+        Arc::new(CancelToken::from_persisted_turn_nonce(nonce)),
+    )
+    .await;
     poll(&mut rig.capture, &rig.port).await;
     let before = tries(channel);
     assert!(before > 0, "the evidence reached the offer");
@@ -312,15 +326,14 @@ async fn unsettled_evidence_is_offered_again_only_after_its_registry_changes_pg(
         poll(&mut rig.capture, &rig.port).await;
     }
     assert_eq!(tries(channel), before);
-    supply_key(&rig.f, &rig.shared, key, input).await;
-    poll(&mut rig.capture, &rig.port).await;
-    assert!(rig.saved().outcome.is_some());
+    hold_turn(&rig, rig.turn.1.clone()).await;
     poll(&mut rig.capture, &rig.port).await;
     assert_eq!(
         tries(channel),
         before + 2,
         "one offer, and the submit inside it"
     );
+    assert!(rig.saved().outcome.is_some());
     rig.close().await;
 }
 

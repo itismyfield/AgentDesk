@@ -2736,17 +2736,6 @@ async fn supply_register(
     key: TurnKey,
     actor: Option<Arc<CancelToken>>,
 ) {
-    let input = supply_prepare(f, shared, key, actor).await;
-    supply_key(f, shared, key, input).await;
-}
-
-/// Native custody for the fixture's ticket, before any key receipt.
-async fn supply_prepare(
-    f: &Fixture,
-    shared: &Arc<SharedData>,
-    key: TurnKey,
-    actor: Option<Arc<CancelToken>>,
-) -> String {
     shared.turn_finalizer.register_start(
         key,
         ProviderKind::Claude,
@@ -2769,17 +2758,13 @@ async fn supply_prepare(
             },
         )
         .unwrap();
-    adk_test_support::test_support::wait::await_within(
+    let input = adk_test_support::test_support::wait::await_within(
         rx,
         adk_test_support::test_support::wait::WAIT_CAP,
     )
     .await
     .unwrap()
-    .unwrap()
-}
-
-/// The key receipt for custody `supply_prepare` registered.
-async fn supply_key(f: &Fixture, shared: &Arc<SharedData>, key: TurnKey, input: String) {
+    .unwrap();
     let (ack, rx) = oneshot::channel();
     shared
         .turn_finalizer
