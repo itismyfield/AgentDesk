@@ -82,23 +82,6 @@ fn report(
 }
 
 #[cfg(all(test, unix))]
-pub(super) fn inject_listed(
-    pane: &Pane,
-    request: &Request<'_>,
-    channel: Option<u64>,
-    listed: &[u64],
-    timing: &Timing,
-) -> Report {
-    inject_gated_with(
-        pane,
-        request,
-        timing,
-        super::listed(stash_channel_listed(channel, listed)),
-        Policy::BUSY_ONLY,
-    )
-}
-
-#[cfg(all(test, unix))]
 pub(super) fn inject_gated(
     pane: &Pane,
     request: &Request<'_>,

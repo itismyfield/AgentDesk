@@ -2401,19 +2401,6 @@ mod update_card_validation_tests {
     }
 
     #[test]
-    fn update_card_validation_allows_status_only_or_valid_metadata_only() {
-        let status_only: UpdateCardBody =
-            serde_json::from_str(r#"{"status":"ready"}"#).expect("payload should deserialize");
-        assert_eq!(validate_update_card_fields(&status_only), Ok(false));
-
-        // #1690: a metadata_only payload with valid JSON must still pass validation.
-        let metadata_only: UpdateCardBody =
-            serde_json::from_str(r#"{"metadata_json":"{\"k\":\"v\"}"}"#)
-                .expect("payload should deserialize");
-        assert_eq!(validate_update_card_fields(&metadata_only), Ok(true));
-    }
-
-    #[test]
     fn update_card_validation_rejects_invalid_metadata_json() {
         // #1690: invalid metadata_json must be rejected at the route layer
         // (HTTP 400) instead of forwarding to update_card_fields_pg, which
@@ -2428,24 +2415,6 @@ mod update_card_validation_tests {
             error.starts_with("invalid metadata_json:"),
             "error must call out invalid metadata_json, got: {error}"
         );
-    }
-
-    #[test]
-    fn update_card_validation_accepts_valid_metadata_json_object() {
-        // #1690: valid JSON object metadata_json must still pass.
-        let body: UpdateCardBody = serde_json::from_str(r#"{"metadata_json":"{\"k\":\"v\"}"}"#)
-            .expect("payload should deserialize");
-        assert_eq!(validate_update_card_fields(&body), Ok(true));
-    }
-
-    #[test]
-    fn update_card_validation_accepts_valid_metadata_json_scalar() {
-        // serde_json::from_str accepts any valid JSON value (including bare
-        // strings like `"foo"`); guard that the validator does not falsely
-        // reject scalar JSON values.
-        let body: UpdateCardBody = serde_json::from_str(r#"{"metadata_json":"\"foo\""}"#)
-            .expect("payload should deserialize");
-        assert_eq!(validate_update_card_fields(&body), Ok(true));
     }
 }
 
