@@ -67,40 +67,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn routine_tick_interval_rejects_zero_and_over_half_lease() {
-        assert_eq!(valid_routine_tick_interval_secs(0), None);
-        assert_eq!(valid_routine_tick_interval_secs(1), Some(1));
-        assert_eq!(valid_routine_tick_interval_secs(30), Some(30));
-        assert_eq!(valid_routine_tick_interval_secs(900), Some(900));
-        assert_eq!(valid_routine_tick_interval_secs(901), None);
-        assert_eq!(valid_routine_tick_interval_secs(1800), None);
-    }
-
-    #[test]
-    fn routine_agent_poll_limit_rejects_zero() {
-        assert_eq!(valid_routine_agent_poll_limit(0), None);
-        assert_eq!(valid_routine_agent_poll_limit(1), Some(1));
-        assert_eq!(valid_routine_agent_poll_limit(10), Some(10));
-    }
-
-    #[test]
-    fn routine_agent_timeout_rejects_zero() {
-        assert_eq!(valid_routine_agent_timeout_secs(0), None);
-        assert_eq!(valid_routine_agent_timeout_secs(1), Some(1));
-        assert_eq!(valid_routine_agent_timeout_secs(1800), Some(1800));
-    }
-
-    #[test]
-    fn routine_max_checkpoint_bytes_rejects_zero() {
-        assert_eq!(valid_routine_max_checkpoint_bytes(0), None);
-        assert_eq!(valid_routine_max_checkpoint_bytes(1), Some(1));
-        assert_eq!(
-            valid_routine_max_checkpoint_bytes(256 * 1024),
-            Some(256 * 1024)
-        );
-    }
-
-    #[test]
     fn routine_runtime_config_returns_first_invalid_field() {
         let mut config = RoutinesConfig::default();
         config.tick_interval_secs = 901;

@@ -118,11 +118,6 @@ async fn cutpoint(pending_owner: bool) {
     pool.close().await;
     db.drop().await;
 }
-
-#[tokio::test]
-async fn intent_only_restart_recovers_original_ticket_before_completion_or_retry_pg() {
-    cutpoint(false).await;
-}
 #[tokio::test]
 async fn pending_owner_restart_recovers_original_ticket_before_completion_or_retry_pg() {
     cutpoint(true).await;

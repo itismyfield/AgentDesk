@@ -420,7 +420,6 @@ features:
   test_names:
   - src/services/routines/reliability_pg_tests.rs::slot_missed_during_startup_grace_runs_exactly_once_after_it_pg
   - src/services/routines/reliability_pg_tests.rs::logged_unicode_object_completion_and_next_due_run_persist_pg
-  - src/services/routines/discord_log.rs::render_run_log_sections_keeps_stable_order_and_sanitizes_code_fences
   applicable:
   - host: tmux
     provider: claude

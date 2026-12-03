@@ -353,10 +353,13 @@ async fn due_census_tick_collects_both_hosts_and_posts_one_verdict_pg() {
                 && !content.contains("fixture-")
                 && !result.to_string().contains("fixture-")
         );
-        let failure = store
-            .get_run_discord_log_failure(&outcomes[0].run_id)
-            .await
-            .unwrap();
+        let failure: Option<String> = sqlx::query_scalar(
+            "SELECT discord_log_status FROM routine_runs WHERE id=$1 AND discord_log_status='failed'",
+        )
+        .bind(&outcomes[0].run_id)
+        .fetch_optional(&pool)
+        .await
+        .unwrap();
         if case == "publish_failed" {
             assert!(failure.is_some(), "posting failure must persist");
         } else {
