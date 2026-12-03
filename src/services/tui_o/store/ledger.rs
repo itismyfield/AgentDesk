@@ -18,12 +18,14 @@ use crate::services::tui_o::shadow::{SourceId, UnitKey};
 use crate::services::tui_o::writer::input_notices::NoticeOrigin;
 
 pub mod input_notices;
+mod piece;
+pub use piece::PieceRecord;
 mod reply_to;
 // Test seams for the ledger notice tests mounted in the discord-layer test host.
 #[cfg(any(test, feature = "test-support"))]
 mod test_access;
 #[cfg(any(test, feature = "test-support"))]
-pub use test_access::{append_for_test, recover_for_test};
+pub use test_access::{append_for_test, prepared_payloads_for_test, recover_for_test};
 pub mod tool_images;
 #[cfg(test)]
 mod tool_images_tests;
@@ -187,20 +189,6 @@ pub enum PieceOutcome {
     NotSent,
     Ambiguous(Vec<u64>),
     Unresolved(String),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PieceRecord {
-    pub unit_key: UnitKey,
-    pub piece_index: u32,
-    pub payload: String,
-    pub anchor_id: u64,
-    pub epoch: u64,
-    pub prepared_at: DateTime<Utc>,
-    pub outcome: Option<PieceOutcome>,
-    pub local_retry: Option<LocalRetryMark>,
-    pub notice_origin: Option<Box<NoticeOrigin>>,
-    pub outcome_at: Option<DateTime<Utc>>,
 }
 
 /// The UUID follows the approval across homes; `(channel, rejected_serial)` is local audit identity.
@@ -605,6 +593,7 @@ impl LedgerState {
                     unit_key,
                     piece_index,
                     payload,
+                    posted_payload_nonblank: false,
                     anchor_id,
                     epoch,
                     prepared_at: at,
@@ -674,6 +663,9 @@ impl LedgerState {
         };
         if matches!(piece.outcome, Some(PieceOutcome::Posted(_))) {
             return self.violate(format!("serial {serial} has a result after Posted"));
+        }
+        if matches!(outcome, PieceOutcome::Posted(_)) {
+            piece.release_posted_payload();
         }
         piece.outcome = Some(outcome);
         piece.outcome_at = Some(at);

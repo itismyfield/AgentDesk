@@ -121,8 +121,11 @@ async fn recorded_card_restart(provider: ShadowProvider, channel: u64) {
         native_key: format!("{id}#card"),
         ..key
     };
-    let (_, card) = ledger.latest_piece(&card_key, 0).unwrap();
-    assert_eq!(card.payload, expected[0]);
+    let (serial, card) = ledger.latest_piece(&card_key, 0).unwrap();
+    assert_eq!(
+        prepared_payloads_for_test(&ledger_path(&harness))[&serial],
+        expected[0]
+    );
     assert!(matches!(card.outcome, Some(PieceOutcome::Posted(_))));
     assert_eq!(ledger.violation(), None);
     drop(store);
