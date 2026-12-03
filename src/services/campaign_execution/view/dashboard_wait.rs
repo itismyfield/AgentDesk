@@ -2,10 +2,11 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 
 use crate::domain::campaign::{
-    decision_item::ApprovalBinding, lifecycle::NextAction, model::*, workflow_options::ApprovalGate,
+    decision_item::ApprovalBinding, definition::NodeDefinition, lifecycle::NextAction, model::*,
+    workflow_options::ApprovalGate,
 };
 
-use super::super::{control, scheduler};
+use super::super::{control, lifecycle, scheduler};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -26,6 +27,9 @@ pub struct PendingGate<'a> {
 pub struct NodeRuntimeView<'a> {
     #[serde(flatten)]
     pub state: &'a NodeRuntime,
+    pub required_inputs: Vec<&'a str>,
+    pub satisfied_inputs: Vec<&'a str>,
+    pub awaiting_human: bool,
     pub pending_gate: Option<PendingGate<'a>>,
     pub wait_started_at: Option<DateTime<Utc>>,
     pub evidence_url: Option<&'a str>,
@@ -34,9 +38,22 @@ pub struct NodeRuntimeView<'a> {
 }
 
 impl<'a> NodeRuntimeView<'a> {
-    pub(super) fn new(state: &'a CampaignState, node_id: &str, runtime: &'a NodeRuntime) -> Self {
+    pub(super) fn new(
+        state: &'a CampaignState,
+        definition: &'a NodeDefinition,
+        runtime: &'a NodeRuntime,
+    ) -> Self {
+        let node_id = definition.id.as_str();
+        let dependencies = &definition.dependencies;
         let mut projection = Self {
             state: runtime,
+            required_inputs: dependencies.iter().map(String::as_str).collect(),
+            satisfied_inputs: dependencies
+                .iter()
+                .map(String::as_str)
+                .filter(|id| lifecycle::dependency_integrated(state, id))
+                .collect(),
+            awaiting_human: false,
             pending_gate: None,
             wait_started_at: None,
             evidence_url: None,
@@ -68,6 +85,7 @@ impl<'a> NodeRuntimeView<'a> {
             }
             _ => {}
         }
+        projection.awaiting_human = projection.pending_gate.is_some();
         projection
     }
 }
