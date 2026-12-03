@@ -119,7 +119,7 @@ pub async fn run(
                 && match &completion {
                     Completion::Refused(_) => true,
                     Completion::Held(_) => false,
-                    // A proven pre-key refusal holds whatever the leaf reported, even its Err (#8459).
+                    // A proven pre-key refusal holds whatever the leaf reported, even its Err.
                     _ => !crate::services::turn_orchestrator::queued_head::v2::permanent_no_key(
                         proof.reason(),
                     ),

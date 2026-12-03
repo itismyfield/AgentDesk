@@ -243,7 +243,7 @@ fn a_pre_key_refusal_a_later_look_may_clear_is_held_not_retained() {
             true,
         ),
         (5, "no proof", |r| Ok(Completion::NotSent(r)), false, false),
-        // #8459: a vetoed leaf that also returns Err (cold source execution changed) still holds.
+        // A vetoed leaf that also returns Err (cold source execution changed) still holds.
         (6, "cold source execution changed", Err, true, false),
     ] {
         let channel = 8_459_200 + offset;
