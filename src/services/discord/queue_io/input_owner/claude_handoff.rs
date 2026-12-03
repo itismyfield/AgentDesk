@@ -423,8 +423,9 @@ async fn refuse(
 pub fn schedule(shared: Shared, channel: Channel, id: String, failures: u32) {
     arm(shared, channel, id, failures, 0);
 }
-/// Consecutive failed mailbox lookups of one timer key, apart from the journal's own failures.
-const LOOKUP_CAP: u32 = 3;
+/// Consecutive failed mailbox lookups of one timer key, apart from the journal's own failures:
+/// the handoff budget's five.
+const LOOKUP_CAP: u32 = 5;
 /// One mailbox turn of a handoff timer; a test fault stands in for an unreachable mailbox.
 async fn look<T>(
     channel: Channel,
@@ -437,6 +438,23 @@ async fn look<T>(
     let _ = channel;
     turn.await
 }
+/// Counts one failed look after `lookups` consecutive ones; the cap-th stops the timer with one
+/// WARN and no further look.
+fn failed(channel: Channel, error: &str, lookups: u32) -> Option<u32> {
+    let lookups = lookups.saturating_add(1);
+    if lookups < LOOKUP_CAP {
+        return Some(lookups);
+    }
+    tracing::warn!(
+        channel_id = channel.get(),
+        %error,
+        lookup_failures = lookups,
+        "handoff retry timer stopped: mailbox lookup failures reached cap"
+    );
+    None
+}
+/// `lookups` counts every mailbox look of this key in a row that failed; any answered look resets
+/// it. The key is held while the timer sleeps and released before its wake look.
 fn arm(shared: Shared, channel: Channel, id: String, failures: u32, lookups: u32) {
     let key = (channel.get(), id.clone());
     if !WAITING
@@ -459,16 +477,20 @@ fn arm(shared: Shared, channel: Channel, id: String, failures: u32, lookups: u32
                     .map(|j| j.retry_after_ms))
             }),
         )
-        .await
-        .ok()
-        .flatten()
-        .filter(|at| *at > 0);
+        .await;
+        // No journal of this id is no deadline, not an absence: a front key has none.
+        let (deadline, lookups) = match deadline {
+            Ok(at) => (at.filter(|at| *at > 0), 0),
+            Err(error) => match failed(channel, &error, lookups) {
+                Some(lookups) => (None, lookups),
+                None => return,
+            },
+        };
         // A later hold must not reuse an expired launch deadline as a zero-delay retry.
         let now = now_ms();
-        let backoff = failures.saturating_add(lookups).min(5);
         let delay = deadline
             .filter(|at| *at > now)
-            .map_or(1_000u64 << backoff, |at| at - now);
+            .map_or(1_000u64 << failures.min(5), |at| at - now);
         tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
         // The key is released before the look, so a cap or a vanished journal ends the timer
         // while later inputs and recoveries can arm it again.
@@ -498,16 +520,14 @@ fn arm(shared: Shared, channel: Channel, id: String, failures: u32, lookups: u32
                 recover(shared.clone(), channel);
                 (shared.router_ports.owner_wake)(&shared, channel);
             }
-            Err(error) if lookups.saturating_add(1) >= LOOKUP_CAP => tracing::warn!(
+            Err(error) => {
+                if let Some(lookups) = failed(channel, &error, lookups) {
+                    arm(shared, channel, id, failures.saturating_add(1), lookups);
+                }
+            }
+            Ok(None) => tracing::debug!(
                 channel_id = channel.get(),
-                %error,
-                lookup_failures = lookups.saturating_add(1),
-                "handoff retry timer stopped: mailbox lookup failures reached cap"
-            ),
-            Err(_) => arm(shared, channel, id, failures, lookups.saturating_add(1)),
-            Ok(None) => tracing::warn!(
-                channel_id = channel.get(),
-                "handoff retry timer stopped: journal and front gone"
+                "handoff retry timer cleared: journal and front gone"
             ),
         }
     });
