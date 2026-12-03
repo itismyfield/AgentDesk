@@ -9,6 +9,7 @@ vi.mock("../api/client", () => ({
 }));
 
 import * as api from "../api/client";
+import { ApiRequestError } from "../api/httpClient";
 import {
   fetchBootstrapSessions,
   fetchBootstrapStats,
@@ -31,6 +32,14 @@ describe("fetchDashboardBootstrap", () => {
     expect(api.getStats).not.toHaveBeenCalled();
     expect(data.agents).toEqual([]);
     expect(data.settings.language).toBe("ko");
+  });
+
+  it("propagates a server error from the initial agent list", async () => {
+    const error = new ApiRequestError("Database unavailable", { status: 503 });
+    vi.mocked(api.getAgents).mockRejectedValueOnce(error);
+    vi.mocked(api.getSettings).mockResolvedValue({});
+
+    await expect(fetchDashboardBootstrap()).rejects.toBe(error);
   });
 
   it("keeps includeMerged=true on parallel session bootstrap and falls back to null on failure", async () => {
