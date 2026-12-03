@@ -1,6 +1,7 @@
 //! #8459 DoD 2: a held front's delay notices update one message and never repeat a stage.
 use super::*;
 use crate::services::discord::queue_io::input_owner::delay_notice::{DelayNotice, Request, Sender};
+use poise::serenity_prelude::MessageId;
 use std::pin::Pin;
 
 type Answer = Pin<Box<dyn Future<Output = Result<Option<MessageId>, String>> + Send>>;

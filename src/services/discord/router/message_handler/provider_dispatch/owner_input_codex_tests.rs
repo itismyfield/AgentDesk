@@ -544,8 +544,8 @@ fn a_codex_pane_or_load_failure_holds_timed_and_a_modal_waits_untimed() {
             } else {
                 assert!(state["readiness_holds"].is_null());
             }
-            // The timed hold is told at 30 s and 2 min, once each, and stays at 11 min; the
-            // modal's wait is told nothing.
+            // The timed hold is told at 30 s and 2 min, once each, keeps the front to its 10 min
+            // cap and is retained past it (#8459 S3); the modal's wait is told nothing and stays.
             let told = rig.mailbox.v2_request(|slot| {
                 let owner = slot.as_mut().ok_or("no owner")?;
                 let mut told = Vec::new();
@@ -555,12 +555,18 @@ fn a_codex_pane_or_load_failure_holds_timed_and_a_modal_waits_untimed() {
                         told.push(claimed.stage);
                     }
                 }
+                owner.tick(600_000)?;
+                let capped = owner.front().is_some();
                 owner.tick(670_000)?;
-                Ok((told, owner.front().is_some()))
+                Ok((told, capped, owner.front().is_some()))
             });
             let told = rig.runtime.block_on(told).unwrap();
             let stages: &[u8] = if timed { &[1, 2] } else { &[] };
-            assert_eq!((told.0.as_slice(), told.1), (stages, true), "{reason}");
+            let at_11_min = (told.0.as_slice(), told.1, told.2);
+            assert_eq!(at_11_min, (stages, true, !timed), "{reason}");
+            let after = rig.snapshot();
+            let retained = after["retained_inputs"].as_array().map_or(0, Vec::len);
+            assert_eq!(retained, usize::from(timed), "{reason}: {after}");
         }
     }
 }
