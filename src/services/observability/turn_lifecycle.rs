@@ -129,6 +129,9 @@ pub struct SessionStrategyDetails {
     pub fingerprint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_message_count: Option<usize>,
+    /// The provider execution whose own start proved a process resume; its idempotency key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_nonce: Option<String>,
 }
 
 impl SessionStrategyDetails {
@@ -138,6 +141,7 @@ impl SessionStrategyDetails {
             provider_session_id: None,
             fingerprint: None,
             recovery_message_count: None,
+            execution_nonce: None,
         }
     }
 
@@ -147,6 +151,7 @@ impl SessionStrategyDetails {
             provider_session_id: None,
             fingerprint: None,
             recovery_message_count: Some(recovery_message_count),
+            execution_nonce: None,
         }
     }
 
@@ -156,6 +161,7 @@ impl SessionStrategyDetails {
             provider_session_id: Some(provider_session_id.to_string()),
             fingerprint: Some(provider_session_fingerprint(provider_session_id)),
             recovery_message_count: None,
+            execution_nonce: None,
         }
     }
 }

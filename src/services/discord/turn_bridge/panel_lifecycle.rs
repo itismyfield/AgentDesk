@@ -7,11 +7,50 @@ use crate::services::observability::turn_lifecycle::{
     SessionStrategyDetails, TurnEvent, TurnLifecycleEmit, emit_turn_lifecycle,
 };
 
-pub fn process_resumed_event(session_id: &str) -> TurnEvent {
-    TurnEvent::SessionResumed(SessionStrategyDetails::resumed(
-        "process_resumed",
-        session_id,
-    ))
+pub fn process_resumed_event(session_id: &str, nonce: &str) -> TurnEvent {
+    let mut details = SessionStrategyDetails::resumed("process_resumed", session_id);
+    details.execution_nonce = Some(nonce.to_owned());
+    TurnEvent::SessionResumed(details)
+}
+
+/// Records execution `nonce`'s process resume once. A Pending re-entry, or a turn after one whose
+/// row stayed Pending, finds that row and records nothing again; a lost first record is written.
+pub async fn record_process_resume_once(
+    pool: Option<&sqlx::PgPool>,
+    channel_id: ChannelId,
+    turn_id: &str,
+    (session_key, dispatch_id): (Option<&str>, Option<&str>),
+    (session_id, nonce): (&str, &str),
+) -> bool {
+    let Some(pool) = pool else {
+        return false;
+    };
+    let recorded: Result<bool, _> = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM turn_lifecycle_events
+         WHERE channel_id = $1 AND kind = 'session_resumed'
+           AND details_json->>'executionNonce' = $2)",
+    )
+    .bind(channel_id.get().to_string())
+    .bind(nonce)
+    .fetch_one(pool)
+    .await;
+    match recorded {
+        Ok(true) => return false,
+        Ok(false) => {}
+        // Unknown is recorded: a second row is visible, a lost restore is not.
+        Err(error) => tracing::warn!(nonce, %error, "process resume record unreadable"),
+    }
+    let event = process_resumed_event(session_id, nonce);
+    emit_session_strategy_lifecycle(
+        Some(pool),
+        channel_id,
+        turn_id,
+        session_key,
+        dispatch_id,
+        event,
+    )
+    .await;
+    true
 }
 
 pub async fn emit_session_strategy_lifecycle(
@@ -61,23 +100,31 @@ pub(super) async fn record_process_resume(
     channel_id: ChannelId,
     turn_id: &str,
     inflight: &InflightTurnState,
-    session_id: &str,
+    resumed: &StreamMessage,
 ) -> bool {
+    let StreamMessage::ProviderProcessResumed {
+        session_id,
+        execution_nonce: nonce,
+    } = resumed
+    else {
+        return false;
+    };
+    let (session_id, nonce) = (session_id.as_str(), nonce.as_str());
     tracing::info!(
         channel_id = channel_id.get(),
         turn_id,
+        nonce,
         reason = "process_resumed",
         "provider confirmed session resume"
     );
-    emit_session_strategy_lifecycle(
-        shared.pg_pool.as_ref(),
-        channel_id,
-        turn_id,
+    let keys = (
         inflight.session_key.as_deref(),
         inflight.dispatch_id.as_deref(),
-        process_resumed_event(session_id),
-    )
-    .await;
+    );
+    let pool = shared.pg_pool.as_ref();
+    if !record_process_resume_once(pool, channel_id, turn_id, keys, (session_id, nonce)).await {
+        return false;
+    }
     refresh_session_panel_line_from_lifecycle(shared, channel_id, turn_id, inflight).await
 }
 
@@ -280,3 +327,7 @@ pub(super) async fn ensure_active_placeholder_card<G: TurnGateway + ?Sized>(
         .ensure_active(gateway, key, input)
         .await
 }
+
+#[cfg(test)]
+#[path = "panel_lifecycle_resume_tests.rs"]
+mod resume_tests;

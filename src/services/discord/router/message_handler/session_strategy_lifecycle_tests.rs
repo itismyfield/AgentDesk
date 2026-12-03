@@ -121,7 +121,7 @@ fn herdr_restart_classifies_reconnect_without_restore_banner() {
                 "{provider:?} {activity}: selector on the reconnected execution must not produce a banner"
             );
             assert!(selected_event.is_none());
-            let banner = render(Some(&process_resumed_event(selected)))
+            let banner = render(Some(&process_resumed_event(selected, "nonce-1")))
                 .expect("confirmed successor resume produces the existing banner");
             assert!(banner.contains("기존 세션 복원"));
             assert!(

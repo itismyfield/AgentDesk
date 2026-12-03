@@ -339,6 +339,7 @@ pub fn execute(
         if attached.resumed {
             let _ = sender.send(StreamMessage::ProviderProcessResumed {
                 session_id: attached.session_id.clone(),
+                execution_nonce: attached.nonce.clone(),
             });
         }
         let notice = ports.hold_notice();
