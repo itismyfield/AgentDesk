@@ -1,5 +1,4 @@
 pub mod api;
-pub(crate) mod api_limit;
 pub mod async_bridge;
 pub mod auth;
 pub mod bridge_deadline;

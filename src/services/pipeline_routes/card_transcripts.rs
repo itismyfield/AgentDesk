@@ -3,14 +3,12 @@ use sqlx::{PgPool, Row};
 
 use crate::db::turns::load_turn_token_counts_pg;
 use crate::services::transcript_view::TranscriptView;
-use crate::utils::api_limit::clamp_api_limit;
 
 pub(super) async fn list_card_transcripts_pg(
     pool: &PgPool,
     card_id: &str,
     limit: usize,
 ) -> Result<Vec<Value>, String> {
-    let limit = clamp_api_limit(Some(limit)) as i64;
     let rows = sqlx::query(
         "SELECT st.id::BIGINT AS id,
                 st.turn_id,
@@ -38,7 +36,7 @@ pub(super) async fn list_card_transcripts_pg(
          LIMIT $2",
     )
     .bind(card_id)
-    .bind(limit)
+    .bind(limit as i64)
     .fetch_all(pool)
     .await
     .map_err(|error| format!("query card transcripts failed: {error}"))?;
