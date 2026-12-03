@@ -15,6 +15,7 @@ use crate::services::tui_o::repost::identity::{PieceKey, marker, piece_of};
 use crate::services::tui_o::repost::io::probe::evidence::EvidenceScope;
 use crate::services::tui_o::repost::io::probe::matcher::{
     Attribution, AttributionSnapshot, ObservedMessage, RecoveryKind, match_observations,
+    match_observations_with_fallback,
 };
 use crate::services::tui_o::repost::o_piece_attempts::{
     AttemptResult, GrantOutcome, GrantRequest, Intent, SlotGrant, attempts, grant, settle,
@@ -634,6 +635,25 @@ fn nobody_else() -> AttributionSnapshot {
         receipts: BTreeMap::new(),
         same_payload: Vec::new(),
     }
+}
+
+#[test]
+fn an_attributed_fallback_cannot_claim_a_repost_by_exact_content() {
+    use super::repost_probe;
+
+    let scope = repost_probe::scope(&[0]);
+    let payload = "조각 본문 ```code```";
+    let fallback = repost_probe::message(450, repost_probe::BOT, payload);
+    let posted = repost_probe::message(451, repost_probe::BOT, payload);
+    let mut into = Attribution::default();
+    match_observations_with_fallback(
+        &scope,
+        &nobody_else(),
+        [&fallback, &posted],
+        &mut into,
+        |m| m.id == fallback.id,
+    );
+    assert_eq!(into.found.keys().copied().collect::<Vec<_>>(), [posted.id]);
 }
 
 #[tokio::test]
