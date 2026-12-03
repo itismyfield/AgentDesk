@@ -218,6 +218,7 @@ pub mod fixture;
 mod tests {
     use super::fixture::*;
     use super::*;
+    use crate::services::discord::inflight::store::population_tests::second_handle_try_lock;
 
     #[test]
     fn same_path_lower_start_warns() {

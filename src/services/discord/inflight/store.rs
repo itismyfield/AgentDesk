@@ -119,20 +119,6 @@ fn inflight_state_lock_path(path: &Path) -> PathBuf {
     path.with_extension("json.lock")
 }
 
-#[cfg(test)]
-pub(in crate::services::discord) fn second_handle_try_lock(
-    path: &Path,
-) -> Result<(), std::fs::TryLockError> {
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(inflight_state_lock_path(path))
-        .map_err(std::fs::TryLockError::Error)?;
-    file.try_lock()
-}
-
 /// Acquires the canonical `<channel>.json.lock` sidecar as a blocking exclusive
 /// advisory file lock; the JSON row itself remains unlocked. The sidecar is
 /// never unlinked, even when no JSON row exists, so an open handle can never
@@ -306,8 +292,21 @@ pub(super) mod boot_observation {
 }
 
 #[cfg(test)]
-mod population_tests {
+pub(super) mod population_tests {
     use super::*;
+
+    pub(in crate::services::discord::inflight) fn second_handle_try_lock(
+        path: &Path,
+    ) -> Result<(), std::fs::TryLockError> {
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(inflight_state_lock_path(path))
+            .map_err(std::fs::TryLockError::Error)?;
+        file.try_lock()
+    }
 
     #[test]
     fn b2_off_lock_error_detail_and_representative_writer_results_are_unchanged() {
