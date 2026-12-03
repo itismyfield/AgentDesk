@@ -2,9 +2,6 @@
 //! rollout terminal, a turn Codex queued behind a `!cmd` shell turn, a steer into a Discord turn.
 use super::*;
 
-const SHELL: &str = "<user_shell_command>\n<command>\nsleep 25; echo SLEPT_6708\n</command>\n\
-<result>\nExit code: 0\nOutput:\nSLEPT_6708\n</result>\n</user_shell_command>";
-
 fn event_line(payload: serde_json::Value) -> String {
     rollout_line(serde_json::json!({"type": "event_msg", "payload": payload}))
 }
@@ -136,28 +133,4 @@ fn codex_model_turn_queued_eight_ms_after_completion_delivers_both_answers() {
             fx.finish();
         })
     });
-}
-struct NativeLedger {
-    session: String,
-    target: String,
-    nonce: String,
-}
-
-impl crate::services::codex_tui::busy_inject::Ledger for NativeLedger {
-    fn register(&self) -> bool {
-        crate::services::tui_prompt_dedupe::register_injected_steer(
-            "codex",
-            &self.session,
-            &self.nonce,
-            &self.target,
-            Some(5_845_242),
-        )
-    }
-    fn withdraw(&self) {
-        crate::services::tui_prompt_dedupe::withdraw_injected_steer(
-            "codex",
-            &self.session,
-            &self.nonce,
-        );
-    }
 }

@@ -35,10 +35,6 @@ fn answer_for(turn: &str, text: &str) -> String {
             "type": "task_complete", "turn_id": turn, "last_agent_message": text}}))
 }
 
-fn token_count_line() -> String {
-    rollout_line(serde_json::json!({"type": "event_msg", "payload": {"type": "token_count"}}))
-}
-
 /// Codex's Stop hook for `turn` on the live hook broadcast the rollout tail reads.
 fn publish_stop(tmux: &str, turn: &str) {
     crate::services::claude_tui::hook_server::publish_hook_event_for_tests(HookEvent {
@@ -55,13 +51,9 @@ fn publish_stop(tmux: &str, turn: &str) {
 /// One Codex channel under the real idle rollout loop and observer, Discord recorded.
 struct Fixture {
     shared: Arc<SharedData>,
-    http: Arc<serenity::Http>,
     automatic: bool,
-    hook_probe: Arc<super::super::super::hook_observer::HookObserverProbe>,
     codex: CodexChannel,
     requests: Requests,
-    /// Message POSTs still to be rejected.
-    failing_posts: Arc<AtomicUsize>,
     frames: Arc<AtomicUsize>,
     finalized: tokio::sync::broadcast::Receiver<inflight::InflightSignal>,
     observed: tokio::sync::broadcast::Receiver<ObservedTuiPrompt>,
@@ -138,14 +130,14 @@ impl Fixture {
         let finalized = shared.inflight_signals.subscribe();
         let failing_posts = Arc::new(AtomicUsize::new(0));
         let (requests, http, server) =
-            recording_discord_failing(codex.channel.get(), failing_posts.clone()).await;
+            recording_discord_failing(codex.channel.get(), failing_posts).await;
         registry
             .set_utility_bot_http_for_tests(
                 crate::domain::bot_role::UtilityBotRole::Notify,
                 http.clone(),
             )
             .await;
-        let rest = crate::services::discord::shared_state::test_rest::install(http.clone());
+        let rest = crate::services::discord::shared_state::test_rest::install(http);
         registry.register("codex".into(), shared.clone()).await;
         let observed = crate::services::tui_prompt_dedupe::subscribe_observed_prompts();
         // The PG entry test uses production's callback; other scenarios relay observations explicitly.
@@ -163,16 +155,13 @@ impl Fixture {
                     }
                 })
             },
-            Some(hook_probe.clone()),
+            Some(hook_probe),
         );
         Self {
             shared,
-            http,
             automatic,
-            hook_probe,
             codex,
             requests,
-            failing_posts,
             frames,
             finalized,
             observed,
@@ -220,53 +209,6 @@ impl Fixture {
         }
     }
 
-    /// A steer's hook; returns how many echoes [`Self::relay_echoes`] relayed.
-    async fn steer_hook(&mut self, prompt: &str, turn: &str) -> usize {
-        self.send_hook(prompt, turn);
-        self.relay_echoes(prompt).await
-    }
-
-    /// Relays each observation of `prompt` published within a second; each must be a steer echo.
-    async fn relay_echoes(&mut self, prompt: &str) -> usize {
-        let (window, mut echoes) = (tokio::time::Instant::now() + Duration::from_secs(1), 0);
-        while let Ok(event) = tokio::time::timeout_at(window, self.observed.recv()).await {
-            let event = event.expect("observation channel open");
-            if event.tmux_session_name != self.codex.tmux || event.prompt != prompt {
-                continue;
-            }
-            assert!(
-                event.steer_echo,
-                "a steering input published an owning observation"
-            );
-            super::super::super::relay_observed_prompt(&self.shared, event).await;
-            echoes += 1;
-        }
-        echoes
-    }
-
-    /// Waits for `n` more idle loop polls of this session.
-    async fn polls(&self, n: usize) {
-        let start = poll_notes(&self.codex.tmux, PollNote::Visit);
-        assert!(
-            wait_for(Duration::from_secs(10), || poll_notes(
-                &self.codex.tmux,
-                PollNote::Visit
-            ) >= start + n)
-            .await,
-            "the idle loop stopped polling"
-        );
-    }
-
-    /// The session's external-input lease: its turn id and generation.
-    fn lease(&self) -> Option<(Option<String>, u64)> {
-        crate::services::tui_prompt_dedupe::external_input_relay_lease(
-            "codex",
-            &self.codex.tmux,
-            self.codex.channel.get(),
-        )
-        .map(|lease| (lease.turn_id, lease.generation))
-    }
-
     fn append(&self, text: &str) -> u64 {
         append(&self.codex.rollout, text);
         std::fs::metadata(&self.codex.rollout).unwrap().len()
@@ -308,10 +250,6 @@ impl Fixture {
 
     async fn delivered(&self, text: &str) -> bool {
         wait_for(Duration::from_secs(15), || !self.sent(text).is_empty()).await
-    }
-
-    fn completed_turns(&mut self) -> usize {
-        completion_wait_tests::drain(&mut self.finalized, self.codex.channel.get()).len()
     }
 
     /// HTTP precedes finalization; each owning bridge turn must finish before the settle drain.
@@ -373,20 +311,6 @@ impl Fixture {
             self.frames.load(Ordering::SeqCst),
             0,
             "no wrapper sink frame"
-        );
-    }
-
-    /// After the turn, a non-prompt record moves the scan cursor to the new end.
-    async fn assert_cursor_follows_eof(&self) {
-        let end = self.append(&token_count_line());
-        let tmux = self.codex.tmux.clone();
-        assert!(
-            wait_for(Duration::from_secs(5), || {
-                crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(&tmux)
-                    .is_some_and(|binding| binding.last_offset == end)
-            })
-            .await,
-            "the scan cursor stays behind the rollout end"
         );
     }
 
@@ -465,16 +389,6 @@ fn live_pane_tmux(root: &Path) -> crate::config::TestEnvVarGuard {
     .expect("fake tmux");
     std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     crate::config::TestEnvVarGuard::prepend_path_after_shared_test_env_lock(&dir)
-}
-
-/// Every pane `live_pane_tmux` reports turns dead, or live again.
-fn kill_panes(root: &Path, dead: bool) {
-    let flag = root.join("fake-tmux").join("dead");
-    if dead {
-        std::fs::write(flag, "").expect("dead flag");
-    } else {
-        std::fs::remove_file(flag).expect("dead flag");
-    }
 }
 
 /// The channel a restarted process rebuilds over the rollout already on disk.

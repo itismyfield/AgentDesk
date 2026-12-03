@@ -41,21 +41,6 @@ const ROW_UUID: &str = "5845e2e0-0000-0000-0000-00000000a001";
 const QUIET: Duration = Duration::from_millis(1500);
 const WAIT: Duration = Duration::from_secs(10);
 
-static REGISTRY_MISS_LOG: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
-
-struct RegistryMissCapture;
-
-impl std::io::Write for RegistryMissCapture {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        REGISTRY_MISS_LOG.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 /// What the relay can reach when the hook arrives; either can be restored later.
 struct Setup {
     provider_timeout: Option<Duration>,
@@ -146,11 +131,6 @@ fn prompt_submit_payload(session: &str, prompt: &str) -> serde_json::Value {
         "prompt": prompt,
         "prompt_id": PROMPT_ID,
     })
-}
-
-/// Delivers a UserPromptSubmit through the hook server's HTTP route.
-async fn post_hook(hooks: &HookServerState, session: &str, prompt: &str) {
-    post_aliased_hook(hooks, session, session, prompt).await;
 }
 
 async fn post_aliased_hook(hooks: &HookServerState, command: &str, session: &str, prompt: &str) {

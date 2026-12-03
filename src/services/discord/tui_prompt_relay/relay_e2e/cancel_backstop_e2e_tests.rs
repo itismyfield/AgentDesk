@@ -17,8 +17,6 @@ use crate::services::provider::{CancelToken, ProviderKind};
 
 const WAIT: Duration = Duration::from_secs(15);
 const Q: &str = "i6016 preserved queued question [cancel-reclaim-q]";
-const HEAD: &str = "i6016 previous turn head already visible";
-const TAIL: &str = "i6016 previous turn undelivered tail";
 const CLAUDE: ProviderKind = ProviderKind::Claude;
 
 fn fixture_env_lock() -> SharedTestEnvLockGuard {
@@ -391,10 +389,6 @@ exit 0
         std::fs::write(self.root.join("pane.next"), format!("{state}\n")).unwrap();
         std::fs::rename(self.root.join("pane.next"), self.root.join("pane")).unwrap();
     }
-
-    fn writes(&self) -> String {
-        std::fs::read_to_string(self.root.join("tmux-writes")).unwrap_or_default()
-    }
 }
 
 fn idle_pane(row: &str) -> String {
@@ -408,8 +402,6 @@ fn idle_pane(row: &str) -> String {
 struct Watcher {
     _task: AbortOnDrop<()>,
     cancelled: Arc<AtomicBool>,
-    paused: Arc<AtomicBool>,
-    heartbeat: Arc<std::sync::atomic::AtomicI64>,
     tmux: String,
     transcript: PathBuf,
     root: PathBuf,
@@ -435,22 +427,6 @@ impl Watcher {
     fn pane(&self, state: &str) {
         std::fs::write(self.root.join("pane.next"), format!("{state}\n")).unwrap();
         std::fs::rename(self.root.join("pane.next"), self.root.join("pane")).unwrap();
-    }
-
-    async fn pause(&self) {
-        self.paused.store(true, Ordering::SeqCst);
-        let at = discord::tmux_watcher_now_ms();
-        assert!(
-            wait_until(WAIT, {
-                let heartbeat = self.heartbeat.clone();
-                move || {
-                    let heartbeat = heartbeat.clone();
-                    Box::pin(async move { heartbeat.load(Ordering::Acquire) > at })
-                }
-            })
-            .await,
-            "the watcher observed its pause before pending bytes were appended"
-        );
     }
 
     fn generation(&self) {
@@ -540,18 +516,16 @@ exit 0
             tmux.clone(),
             0,
             cancelled.clone(),
-            paused.clone(),
+            paused,
             resume_offset,
             pause_epoch,
             turn_delivered,
-            heartbeat.clone(),
+            heartbeat,
             restored,
         ));
         let watcher = Self {
             _task: AbortOnDrop(Some(task)),
             cancelled,
-            paused,
-            heartbeat,
             tmux,
             transcript,
             root,
@@ -724,63 +698,4 @@ fn restart_restores_q_and_inflight_then_runs_q_once() {
             );
         }
     });
-}
-
-/// The actual CLI stub records stdin, then waits on this fixture-owned FIFO before replying.
-struct ProviderPause {
-    fifo: PathBuf,
-    entered: PathBuf,
-}
-
-impl ProviderPause {
-    fn install(h: &RelayE2eHarness) -> Self {
-        let fifo = h.root.path().join("provider-q-release.fifo");
-        let entered = h.root.path().join("provider-q-received");
-        assert!(
-            std::process::Command::new("mkfifo")
-                .arg(&fifo)
-                .status()
-                .unwrap()
-                .success()
-        );
-        let stub = h.root.path().join("claude-stub");
-        let script = std::fs::read_to_string(&stub).unwrap();
-        let boundary = "echo '{\"type\":\"system\",\"subtype\":\"init\"";
-        assert_eq!(script.matches(boundary).count(), 1);
-        let gate = format!(
-            "printf ready > '{}'\nread -r released < '{}'\n{boundary}",
-            entered.display(),
-            fifo.display()
-        );
-        std::fs::write(&stub, script.replace(boundary, &gate)).unwrap();
-        Self { fifo, entered }
-    }
-
-    fn write_release(path: &Path) -> bool {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new()
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(path)
-            .is_ok_and(|mut fifo| fifo.write_all(b"release\n").is_ok())
-    }
-
-    async fn release(&self) {
-        let fifo = self.fifo.clone();
-        assert!(
-            wait_until(WAIT, move || {
-                let fifo = fifo.clone();
-                Box::pin(async move { Self::write_release(&fifo) })
-            })
-            .await,
-            "the actual waiting provider accepted its fixture release"
-        );
-    }
-}
-
-impl Drop for ProviderPause {
-    fn drop(&mut self) {
-        let _ = Self::write_release(&self.fifo);
-    }
 }

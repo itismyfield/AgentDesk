@@ -60,28 +60,3 @@ fn delayed_codex_rehydration_restores_one_idle_watcher_pg() {
             assert_eq!(submitted.cancel_and_join_all().await.len(), 1);
         });
 }
-
-fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
-        .on_thread_start(|| dedupe::binding_events::set_test_root(Some(&install::root())))
-        .enable_all()
-        .build()
-        .unwrap()
-}
-
-async fn tick(fixture: &Fixture) {
-    let mut next = tokio::time::Instant::now();
-    codex_source_phase(fixture.shared(), &mut next).await;
-}
-
-async fn cold(channel: u64) -> Fixture {
-    let fixture = Fixture::new(channel, true).await;
-    std::fs::remove_file(&fixture.install.output).unwrap();
-    fixture.cold_memory();
-    fixture
-}
-
-async fn boot(fixture: &Fixture) {
-    crate::services::discord::tmux::restore_tmux_watchers(&fixture.install.http, fixture.shared())
-        .await;
-}

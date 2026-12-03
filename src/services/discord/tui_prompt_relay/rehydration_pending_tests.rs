@@ -135,36 +135,6 @@ impl Pane {
         );
     }
 
-    /// Sends the file-less C's /clear with `request` and returns the hook's status.
-    fn clear_to(&self, ingress: &Ingress, c: &str, request: &str) -> u16 {
-        let clear = serde_json::json!({
-            "session_id": c, "source": "clear", "transcript_path": self.path(c),
-        });
-        ingress.claude_hook("SessionStart", &self.a, &clear, Some(request))
-    }
-
-    fn prompt_to(&self, ingress: &Ingress, c: &str) -> u16 {
-        let prompt = serde_json::json!({ "session_id": c, "transcript_path": self.path(c) });
-        ingress.claude_hook("UserPromptSubmit", &self.a, &prompt, Some(&uuid()))
-    }
-
-    /// Writes C's transcript a minute newer than `bound`'s and lets the deferred poll adopt it.
-    fn adopt_newer(&self, c: &str, bound: &str) {
-        let bound = std::fs::metadata(self.path(bound))
-            .unwrap()
-            .modified()
-            .unwrap();
-        let c_file = std::fs::File::options()
-            .write(true)
-            .open(self.touch(c))
-            .unwrap();
-        c_file
-            .set_modified(bound + std::time::Duration::from_secs(60))
-            .unwrap();
-        retry_deferred_claude_adoptions();
-        self.expect_bound(c);
-    }
-
     fn last_record(&self) -> BindingTarget {
         forget_channel_for_tests(self.channel);
         let log = records_strict(self.channel).unwrap().unwrap();

@@ -71,26 +71,6 @@ fn n1a_confirmed_direct_prompt_posts_only_its_notice() {
     });
 }
 
-fn install_fake_tmux(root: &std::path::Path) -> crate::config::TestEnvVarGuard {
-    use std::os::unix::fs::PermissionsExt;
-    assert!(
-        crate::config::shared_test_env_lock().try_lock().is_err(),
-        "fixture must hold shared env lock before PATH mutation"
-    );
-    let path = root.join("tmux");
-    let calls = root.join("n1a-tmux-calls");
-    let script = format!(
-        "#!/bin/sh\n[ \"$1\" = -u ] && shift\nprintf '%s\\n' \"$*\" >> '{}'\n\
-         case \"$1\" in has-session) exit 0;; list-panes) echo 0; exit 0;; esac\n\
-         exit 97\n",
-        calls.display()
-    );
-    std::fs::write(&path, script).expect("fake tmux");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
-        .expect("executable fake tmux");
-    crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("PATH", root)
-}
-
 #[cfg(test)]
 #[cfg(unix)]
 #[path = "claude_idle_o_transition_tests.rs"]

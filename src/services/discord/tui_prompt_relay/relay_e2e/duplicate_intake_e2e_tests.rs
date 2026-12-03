@@ -3,7 +3,6 @@ use crate::services::discord::queue_io::input_ingress as ingress;
 use crate::services::discord::runtime_store;
 
 const FIRST: &str = "핸드오프 첫 메시지";
-const SECOND: &str = "핸드오프 다른 메시지";
 
 async fn fixture() -> Busy {
     let busy = owner_fixture_with_health(true).await;

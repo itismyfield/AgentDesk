@@ -19,8 +19,6 @@ use super::super::tests::{
 };
 use super::release_reclaimable_stale_synthetic_mailbox_owner_if_current;
 
-const REAL_OWNER: u64 = 5_997_007;
-
 // Keep the global event ring isolated while checking both invariant outcomes.
 #[test]
 fn witnessless_reclaim_records_the_i20_violation_and_a_witnessed_one_does_not() {

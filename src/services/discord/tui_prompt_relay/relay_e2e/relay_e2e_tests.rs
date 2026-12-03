@@ -391,11 +391,6 @@ impl RelayE2eHarness {
         tokio::spawn(async move { boxed_intake(&ctx, &event, &data).await })
     }
 
-    /// Answers `thread` as a guild thread of the fixture channel.
-    pub(super) fn add_thread(&self, thread: u64) {
-        self.mock.add_thread(thread, CHANNEL_ID);
-    }
-
     /// Production intake of a user message on its own task, for scenarios that act
     /// while it runs; [`Self::deliver_user_message`] awaits it.
     pub(super) fn spawn_user_message(
@@ -621,21 +616,6 @@ impl RelayE2eHarness {
 
     pub(super) fn answer_notes_with(&self, answer: discord_mock::NoteAnswer) {
         *self.mock.note_answer.lock().expect("note answer") = answer;
-    }
-
-    /// Holds the next non-placeholder POST open until [`Self::release_held_note`].
-    pub(super) fn hold_next_note(&self) {
-        self.mock.hold_next_note.store(true, Ordering::SeqCst);
-    }
-
-    pub(super) async fn wait_for_held_note(&self, timeout: Duration) -> bool {
-        tokio::time::timeout(timeout, self.mock.note_held.notified())
-            .await
-            .is_ok()
-    }
-
-    pub(super) fn release_held_note(&self) {
-        self.mock.release_held_note.notify_one();
     }
 
     /// Holds the next history `GET` open until [`Self::release_held_history`].

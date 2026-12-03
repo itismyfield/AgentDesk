@@ -65,12 +65,6 @@ pub(crate) fn record(session: &str, key: &str, at: &str, body: &str, sdk: bool) 
 }
 
 impl Pane {
-    pub(crate) fn new(root: &Path, channel: u64) -> Self {
-        Self::with_tmux(root, channel, format!("scope-source-{channel}"))
-    }
-    pub(crate) fn with_tmux(root: &Path, channel: u64, tmux: String) -> Self {
-        Self::build(root, channel, tmux, false)
-    }
     fn build(root: &Path, channel: u64, tmux: String, pending: bool) -> Self {
         let (a, b) = (
             uuid::Uuid::new_v4().to_string(),

@@ -15,7 +15,6 @@ use tokio::net::TcpListener;
 
 const TMUX: &str = "c3r-fenced-admission";
 const OTHER_TMUX: &str = "c3r-fenced-admission-other";
-type Pause = std::sync::Mutex<Option<(u64, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>;
 /// The mailbox slot, the active counter and the turn start clock.
 type Slot = (Option<MessageId>, Option<String>, usize, Option<Instant>);
 
@@ -212,25 +211,6 @@ impl Case {
         let snapshot = mailbox_snapshot(&self.shared, self.channel).await;
         assert_eq!(snapshot.active_turn_nonce, Some(nonce.clone()));
         nonce
-    }
-
-    /// Park the claim at `pause`, run `between`, then let it finish.
-    async fn claim_paused(&self, anchor: u64, pause: &Pause, between: impl FnOnce()) -> bool {
-        let entered = Arc::new(tokio::sync::Notify::new());
-        let resume = Arc::new(tokio::sync::Notify::new());
-        *pause.lock().unwrap() = Some((self.channel.get(), entered.clone(), resume.clone()));
-        let case = (self.shared.clone(), self.channel, self.output.clone());
-        let mut claiming = tokio::spawn(claim(case, anchor, TMUX));
-        tokio::select! {
-            _ = entered.notified() => {}
-            _ = &mut claiming => {
-                pause.lock().unwrap().take();
-                panic!("the claim finished before reaching the pause");
-            }
-        }
-        between();
-        resume.notify_one();
-        claiming.await.expect("claim task")
     }
 }
 

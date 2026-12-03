@@ -24,7 +24,6 @@ mod turn_mode;
 
 const WAIT: Duration = Duration::from_secs(10);
 const QUEUE_UNKNOWN: &str = "⚠️ 메시지 큐 저장 중 오류가 감지되어 접수 표시를 생략했어.";
-const UNCONFIRMED: &str = "❓ 터미널 입력을 확인하지 못했습니다. 중복이면 무시하세요.";
 
 /// A Discord id of a message sent moments ago, distinct within this process.
 fn fresh_id() -> u64 {
@@ -130,11 +129,6 @@ fn on_disk(message: u64) -> Option<String> {
     let entries = ring["entries"].as_array()?.iter();
     let mut entries = entries.filter(|entry| entry["message_id"].as_u64() == Some(message));
     entries.next().map(|entry| entry["outcome"].to_string())
-}
-
-fn in_memory(message: u64) -> Option<InjectionOutcome> {
-    let now = std::time::Instant::now();
-    disposition::terminal(Some(&ProviderKind::Claude), MessageId::new(message), now)
 }
 
 /// A message an injection already took ends at the lookup however the channel stands: held
@@ -285,15 +279,6 @@ async fn a_handback_that_never_lands_ends_the_message_with_a_notice_pg() {
     let left = vec!["meanwhile".to_string()];
     rt.finish().await;
     assert_eq!(observed, (failed, left, vec![], None, 1, 1));
-}
-
-/// Whether intake recorded `message` as a consumed text command.
-fn consumed(message: u64) -> bool {
-    let root = crate::services::discord::runtime_store::last_message_root().expect("runtime root");
-    let path = root
-        .join("claude")
-        .join(format!("{CHANNEL_ID}.consumed.json"));
-    std::fs::read_to_string(path).is_ok_and(|raw| raw.contains(&message.to_string()))
 }
 
 /// The announce bot, which agent-to-agent sends post as.

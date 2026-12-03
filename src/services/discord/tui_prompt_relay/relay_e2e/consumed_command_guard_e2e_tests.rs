@@ -17,12 +17,6 @@ enum Phase {
     Two,
 }
 
-fn record_path() -> std::path::PathBuf {
-    let root = runtime_store::last_message_root().expect("an isolated runtime root");
-    root.join(PROVIDER_KEY)
-        .join(format!("{}.consumed.json", super::CHANNEL_ID))
-}
-
 /// Keep the scanner before the incoming scenario while the live cursor tracks the active turn.
 fn leave_the_scan_to_phase2(harness: &RelayE2eHarness, active: u64, frontier: u64, newest: u64) {
     runtime_store::save_last_message_id(PROVIDER_KEY, super::CHANNEL_ID, newest);

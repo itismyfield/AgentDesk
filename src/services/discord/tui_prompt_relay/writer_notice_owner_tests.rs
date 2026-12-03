@@ -116,23 +116,3 @@ async fn a_confirmed_claude_terminal_input_leaves_its_notice_to_the_writer_once_
     // The writer owns only the human input class; a slash control keeps its live note.
     assert_eq!(post("/loop inspect relay").await, 1);
 }
-
-/// A scheduled fire the hook can read off its transcript row, as Claude Code 2.1.325 marks it.
-fn scheduled_fire(dir: &std::path::Path, text: &str) -> ObservedTuiPrompt {
-    let prompt_id = format!("writer-notice-fire-{}", uuid::Uuid::new_v4());
-    let transcript = dir.join(format!("{prompt_id}.jsonl"));
-    let row = serde_json::json!({"type":"user", "isMeta":true, "promptId":prompt_id,
-        "uuid":format!("{prompt_id}-row"), "promptSource":"system",
-        "wakeupSource":"schedule_wakeup", "scheduledTaskId":"abbf09df",
-        "turnOrigin":"scheduled", "message":{"role":"user","content":text}});
-    std::fs::write(&transcript, format!("{row}\n")).unwrap();
-    scheduled_prompt::note_hook_transcript(
-        "claude",
-        Some(prompt_id.as_str()),
-        &serde_json::json!({"transcript_path": transcript}),
-    );
-    ObservedTuiPrompt {
-        hook_prompt_id: Some(prompt_id.clone()),
-        ..observed(&prompt_id, text)
-    }
-}

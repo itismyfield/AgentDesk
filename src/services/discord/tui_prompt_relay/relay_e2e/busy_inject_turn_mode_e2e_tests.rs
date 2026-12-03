@@ -227,30 +227,6 @@ async fn owner_fixture_with_health(with_health: bool) -> Busy {
     }
 }
 
-struct OwnerWakePause {
-    channel: ChannelId,
-    previous: Option<Arc<dyn Fn() + Send + Sync>>,
-}
-
-impl OwnerWakePause {
-    fn new(channel: ChannelId) -> Self {
-        let previous = crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests(
-            channel,
-            Some(Arc::new(|| {})),
-        );
-        Self { channel, previous }
-    }
-}
-
-impl Drop for OwnerWakePause {
-    fn drop(&mut self) {
-        crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests(
-            self.channel,
-            self.previous.take(),
-        );
-    }
-}
-
 /// The scripted pane also answers the owner's liveness and physical identity reads.
 fn owner_tmux(
     pane: &InjectPane,

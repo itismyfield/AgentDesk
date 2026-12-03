@@ -14,7 +14,6 @@ use tokio::sync::Notify;
 
 const MESSAGE: u64 = 940_487_400_051_910;
 const PENDING: &str = "%E2%8F%B3";
-const QUEUED: &str = "%F0%9F%93%AC";
 const DEADLINE: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Debug)]
@@ -57,31 +56,6 @@ impl EffectProbe {
 
     fn effects(&self) -> Vec<Effect> {
         self.history.lock().unwrap().clone()
-    }
-
-    fn assert_queue_only(&self, emoji: &str) {
-        self.assert_no_pending();
-        let history = self.effects();
-        assert!(
-            history.iter().all(|effect| effect.path.contains(emoji)),
-            "only the authoritative queue marker: {history:?}"
-        );
-        assert_eq!(
-            history
-                .iter()
-                .filter(|effect| effect.method == axum::http::Method::PUT)
-                .count(),
-            1,
-            "one queue marker add: {history:?}"
-        );
-    }
-
-    fn assert_no_pending(&self) {
-        let history = self.effects();
-        assert!(
-            history.iter().all(|e| !e.path.contains(PENDING)),
-            "refused admission must never emit Pending, even transiently: {history:?}"
-        );
     }
 }
 

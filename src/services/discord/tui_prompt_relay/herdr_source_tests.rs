@@ -269,12 +269,6 @@ impl Herdr {
         ))
     }
 
-    fn restarted(&self, reader: &Pane) -> HerdrSourceAttach {
-        let (pool, owner, channel) = (&self.pool, &self.owner, self.channel);
-        self.rt
-            .block_on(attach_restarted_herdr_source(pool, owner, channel, reader))
-    }
-
     fn row(&self) -> (Option<HostedState>, Option<Value>) {
         let raw: Option<Value> = self.rt.block_on(async {
             sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE channel_id = $1")
@@ -311,19 +305,6 @@ impl Herdr {
     pub(crate) fn bound(&self) -> Option<TuiRuntimeBinding> {
         runtime_binding_for_tmux_session(self.logical())
     }
-
-    /// What a dcserver restart forgets: the bindings in memory and the cached log writer.
-    fn restart(&self) {
-        reset_state_for_tests();
-        forget_channel_for_tests(self.channel);
-    }
-
-    /// A UserPromptSubmit of the launched session naming `next` as its transcript.
-    pub(crate) fn switch_hook(&self, launched: &str, next: &str, id: &str) -> u16 {
-        let payload = self.ingress.payload(next, None);
-        self.ingress
-            .claude_hook("UserPromptSubmit", launched, &payload, Some(id))
-    }
 }
 
 impl Drop for Herdr {
@@ -335,14 +316,6 @@ impl Drop for Herdr {
             db.drop().await;
         });
     }
-}
-
-/// Puts a copy at `path` that exists before the old file goes, so the two inodes differ on any
-/// filesystem; a delete and recreate may get the same inode back.
-fn replace(path: &std::path::Path) {
-    let next = path.with_extension("next");
-    std::fs::copy(path, &next).unwrap();
-    std::fs::rename(&next, path).unwrap();
 }
 
 fn source_of(event: &BindingEvent) -> Option<&SourceId> {
@@ -497,54 +470,6 @@ fn herdr_launch_attach_logs_before_it_publishes_and_binds_only_on_its_own_source
             old_path.display().to_string()
         );
     }
-}
-
-/// Logs `session`'s file as a verified Source under `nonce`'s spawn marker.
-fn log_source(herdr: &Herdr, nonce: &str, session: &str) {
-    let path = herdr.ingress.transcript(session);
-    let source = SourceId {
-        session_id: session.into(),
-        path,
-        dev: 1,
-        ino: 1,
-    };
-    log_under(herdr, nonce, session, "startup", |proposal| {
-        binding_events::record_verified(proposal, &source).unwrap();
-    });
-}
-
-/// Records under `nonce`'s spawn marker, then puts back the marker the launch left.
-fn log_under(
-    herdr: &Herdr,
-    nonce: &str,
-    session: &str,
-    source: &str,
-    record: impl FnOnce(&binding_events::Proposal),
-) {
-    let marker = crate::services::tmux_common::session_temp_path(herdr.logical(), "spawn_nonce");
-    let launched = std::fs::read_to_string(&marker).unwrap();
-    std::fs::write(&marker, nonce).unwrap();
-    let hook = binding_events::HookSignal::from_payload_for_test(
-        "session_start",
-        &json!({"source": source}),
-    );
-    let path = herdr.ingress.path(session).display().to_string();
-    let proposal = binding_events::Proposal {
-        channel_id: herdr.channel,
-        provider: "claude",
-        tmux_session: herdr.logical(),
-        session_id: Some(session),
-        path: &path,
-        replaced: None,
-        cause: binding_events::CauseSource::Hook(hook.cause_for_test()),
-        hook: Some(&hook),
-    };
-    with_tmux_source_authority(herdr.logical(), |_| record(&proposal));
-    std::fs::write(&marker, launched).unwrap();
-}
-
-fn admitted(herdr: &Herdr) -> bool {
-    crate::services::tui_prompt_dedupe::herdr_claim_admission(herdr.logical(), true).is_ok()
 }
 
 /// The gateway side of an O writer host reading the binding log the launch wrote; the posts

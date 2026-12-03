@@ -93,7 +93,6 @@ struct Incident {
     token: Arc<CancelToken>,
     source: PathBuf,
     panel_id: u64,
-    queued: u64,
     events: Receiver<TurnCompletionEvent>,
 }
 
@@ -223,7 +222,6 @@ impl Incident {
             token,
             source,
             panel_id,
-            queued,
             events,
         }
     }

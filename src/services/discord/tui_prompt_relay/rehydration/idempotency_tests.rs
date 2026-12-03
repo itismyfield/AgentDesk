@@ -117,41 +117,11 @@ fn second_rehydration_is_noop_and_preserves_stream_row_identity() {
     });
 }
 
-#[derive(Clone, Default)]
-struct LogSink(Arc<std::sync::Mutex<Vec<u8>>>);
-
-impl std::io::Write for LogSink {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogSink {
     type Writer = LogSink;
 
     fn make_writer(&'a self) -> Self::Writer {
         self.clone()
-    }
-}
-
-/// Pins the Codex periodic pass's tmux view for this thread and clears it on unwind.
-struct PinnedTmuxView;
-
-impl PinnedTmuxView {
-    fn live(sessions: &[&str]) -> Self {
-        CODEX_PASS_TMUX_VIEW.set(Some(sessions.iter().map(ToString::to_string).collect()));
-        Self
-    }
-}
-
-impl Drop for PinnedTmuxView {
-    fn drop(&mut self) {
-        CODEX_PASS_TMUX_VIEW.set(None);
     }
 }
 

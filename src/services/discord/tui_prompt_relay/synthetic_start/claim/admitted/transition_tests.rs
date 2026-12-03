@@ -74,15 +74,6 @@ impl Fixture {
             relay_owner_kind: RelayOwnerKind::None,
         }
     }
-
-    async fn assert_quiet(&self) {
-        let actor = crate::services::discord::mailbox_snapshot(&self.shared, self.channel).await;
-        assert!(actor.cancel_token.is_none());
-        assert!(actor.active_user_message_id.is_none());
-        assert!(
-            inflight::load_inflight_state_read_only(&self.provider, self.channel.get()).is_none()
-        );
-    }
 }
 
 impl Fixture {

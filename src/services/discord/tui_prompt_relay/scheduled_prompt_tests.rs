@@ -64,13 +64,6 @@ impl Fire {
     fn row(&self, row: &str) -> String {
         row.replace(REAL_PROMPT_ID, &self.prompt_id)
     }
-
-    fn write(&self, rows: &[&str]) {
-        append(
-            &self.transcript,
-            &rows.iter().map(|row| self.row(row)).collect::<Vec<_>>(),
-        );
-    }
 }
 
 fn append(path: &Path, rows: &[String]) {
