@@ -1,4 +1,5 @@
 use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
 
 pub fn test_runtime_lock() -> MutexGuard<'static, ()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -14,14 +15,19 @@ pub struct AsyncRuntimeLock {
 }
 
 pub fn async_test_runtime_lock() -> AsyncRuntimeLock {
+    // PostgreSQL tests can hold the lock across several consecutive waits.
+    const LOCK_WAIT_CAP: Duration = Duration::from_secs(120);
+
     let (locked, wait_locked) = std::sync::mpsc::channel();
     let (release, wait_release) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
         let _guard = test_runtime_lock();
         let _ = locked.send(());
-        let _ = wait_release.recv();
+        let _ = wait_release.recv_timeout(LOCK_WAIT_CAP);
     });
-    wait_locked.recv().expect("runtime lock holder thread");
+    wait_locked
+        .recv_timeout(LOCK_WAIT_CAP)
+        .expect("runtime lock holder thread");
     AsyncRuntimeLock { _release: release }
 }
 
