@@ -860,7 +860,7 @@ mod tests {
         }
     }
 
-    /// #8487 verify-8487: a not-sent copy of a first input settled in the same generation never
+    /// A not-sent copy of a first input settled in the same generation never
     /// finishes cleanup, so it must not hold the settled residue forever.
     #[cfg(unix)]
     #[tokio::test]
