@@ -1072,6 +1072,14 @@ health_turn_snapshot() {
     "http://${ADK_DEFAULT_LOOPBACK}:${port}/api/health/detail" 2>/dev/null) || return 1
   [ -n "$health_json" ] || return 1
 
+  # #8339 S0: 5th field = in-flight antigravity turns. `agy -p` runs as a
+  # dcserver pipe child with no session to reattach, so a restart kills it.
+  # A self-hosted deploy's own channel is excluded (it can never drain).
+  local self_channel=""
+  if [ "${AGENTDESK_DEPLOY_DETACHED_CHILD:-0}" = "1" ]; then
+    self_channel="${AGENTDESK_REPORT_CHANNEL_ID:-}"
+  fi
+
   if _health_json_has_jq; then
     # Require global_active and global_finalizing to be PRESENT (not just
     # non-zero). If the body is missing them — for instance because we hit
@@ -1082,23 +1090,19 @@ health_turn_snapshot() {
     ' >/dev/null 2>&1; then
       return 1
     fi
-    # #8339 S0: 5th field = in-flight antigravity turns. `agy -p` runs as a
-    # dcserver pipe child with no session to reattach, so a restart kills it.
-    # A self-hosted deploy's own channel is excluded (it can never drain).
-    local self_channel=""
-    if [ "${AGENTDESK_DEPLOY_DETACHED_CHILD:-0}" = "1" ]; then
-      self_channel="${AGENTDESK_REPORT_CHANNEL_ID:-}"
-    fi
     printf '%s\n' "$health_json" | jq -r --arg self "$self_channel" '
       def mailbox_in_flight:
         (.has_cancel_token == true)
         or (.inflight_state_present == true)
         or (.relay_stall_state == "active_foreground_stream");
+      def agy_mine:
+        select((.provider == "antigravity")
+          and (($self == "") or ((.channel_id | tonumber? // -1) != ($self | tonumber? // -2))));
+      # -1 = unknown: no in-flight agy seen, but an agy mailbox read went unanswered.
       def agy_active:
-        [(.mailboxes // [])[] | select(
-          (.provider == "antigravity") and mailbox_in_flight
-          and (($self == "") or ((.channel_id | tonumber? // -1) != ($self | tonumber? // -2)))
-        )] | length;
+        ([(.mailboxes // [])[] | agy_mine | select(mailbox_in_flight)] | length) as $n
+        | if $n == 0 and ([(.mailbox_observation_failures // [])[] | agy_mine] | length) > 0
+          then -1 else $n end;
       def provider_active:
         [(.providers // [])[] | (.active_turns // 0)] | add // 0;
       def mailbox_active:
@@ -1136,19 +1140,33 @@ health_turn_snapshot() {
   if printf '%s' "$health_json" | grep -Eq '"active_turns"[[:space:]]*:[[:space:]]*[1-9][0-9]*|"has_cancel_token"[[:space:]]*:[[:space:]]*true|"inflight_state_present"[[:space:]]*:[[:space:]]*true|"bridge_inflight_present"[[:space:]]*:[[:space:]]*true|"mailbox_has_cancel_token"[[:space:]]*:[[:space:]]*true|"relay_stall_state"[[:space:]]*:[[:space:]]*"active_foreground_stream"'; then
     runtime_active=1
   fi
-  # jq-less agy evidence (0/1, no self-channel exclusion): split the body at
-  # each "provider" key and look for in-flight evidence in an antigravity piece.
+  # jq-less agy count, same meaning as the jq path: walk each array element and
+  # keep only its top-level text, so key order and nested objects do not matter.
   local agy_active
-  agy_active=$(printf '%s' "$health_json" | awk '{
-    gsub(/"provider"[[:space:]]*:[[:space:]]*"/, "\n&")
-    n = split($0, parts, "\n")
-    for (i = 1; i <= n; i++) {
-      if (parts[i] ~ /^"provider"[[:space:]]*:[[:space:]]*"antigravity"/ \
-          && parts[i] ~ /"has_cancel_token"[[:space:]]*:[[:space:]]*true|"inflight_state_present"[[:space:]]*:[[:space:]]*true|"relay_stall_state"[[:space:]]*:[[:space:]]*"active_foreground_stream"/) {
-        found = 1
+  agy_active=$(printf '%s' "$health_json" | awk -v self="$self_channel" '
+    function agy(m, inflight,   id) {
+      if (m !~ /"provider"[[:space:]]*:[[:space:]]*"antigravity"/) return 0
+      if (self != "" && match(m, /"channel_id"[[:space:]]*:[[:space:]]*"?[0-9]+/)) {
+        id = substr(m, RSTART, RLENGTH); sub(/^[^:]*:[[:space:]]*"?/, "", id)
+        if (id == self) return 0
       }
+      return !inflight || m ~ /"has_cancel_token"[[:space:]]*:[[:space:]]*true|"inflight_state_present"[[:space:]]*:[[:space:]]*true|"relay_stall_state"[[:space:]]*:[[:space:]]*"active_foreground_stream"/
     }
-  } END { print (found ? 1 : 0) }')
+    function scan(key, inflight,   s, n, i, c, d, q, e, top, hits) {
+      if (!match(body, "\"" key "\"[[:space:]]*:[[:space:]]*\\[")) return 0
+      s = substr(body, RSTART + RLENGTH); n = length(s)
+      for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1)
+        if (q) { if (e) e = 0; else if (c == "\\") e = 1; else if (c == "\"") q = 0 }
+        else if (c == "\"") q = 1
+        else if (c == "{" || c == "[") { if (++d == 1) top = ""; continue }
+        else if (c == "}" || c == "]") { if (d == 0) break; if (--d == 0) hits += agy(top, inflight); continue }
+        if (d == 1) top = top c
+      }
+      return hits
+    }
+    { body = body $0 "\n" }
+    END { n = scan("mailboxes", 1); if (n == 0 && scan("mailbox_observation_failures", 0) > 0) n = -1; print n + 0 }')
   echo "${active:-0} ${finalizing:-0} ${queue_depth:-0} ${runtime_active:-0} ${agy_active:-0}"
 }
 
@@ -1955,6 +1973,7 @@ request_restart_drain_mode_or_fail() {
   # in-flight response. Callers (e.g. e2e wrappers) pass their E2E
   # channels via `exempt_csv` or AGENTDESK_RESTART_EXEMPT_CHANNELS so the
   # E2E scenarios themselves still work.
+  [ "$source" != "deploy-release" ] || _recheck_agy_pipe_turns_before_restart "$scope" "$port"
   if ! guard_no_foreign_active_turns_or_warn "$port" "$exempt_csv"; then
     return 1
   fi
@@ -2121,19 +2140,19 @@ ADK_AGY_PIPE_DRAIN_MAX_WAIT_SECS=3600
 
 _wait_for_agy_pipe_turns_to_drain() {
   local scope="$1" port="$2" poll_secs="$3"
-  local agy_waited=0
-  [ "${agy_active:-0}" -gt 0 ] || return 0
+  local agy_waited=0 snap a f q r g
+  [ "${agy_active:-0}" -gt 0 ] 2>/dev/null || return 0
   echo "DEPLOY_AGY_DRAIN_WAIT scope=${scope} agy_turns=${agy_active} max_wait=${ADK_AGY_PIPE_DRAIN_MAX_WAIT_SECS}s"
   while [ "${agy_active:-0}" -gt 0 ] && [ "$agy_waited" -lt "$ADK_AGY_PIPE_DRAIN_MAX_WAIT_SECS" ]; do
     sleep "$poll_secs"
     agy_waited=$(( agy_waited + poll_secs ))
-    if ! read -r active finalizing queue_depth runtime_active agy_active <<EOF
-$(health_turn_snapshot "$port")
+    # A failed read or an unanswered agy mailbox (-1) is "unknown", not "ended".
+    snap=$(health_turn_snapshot "$port") || continue
+    read -r a f q r g <<EOF
+$snap
 EOF
-    then
-      echo "⚠ [gate] ${scope} health unreadable during agy drain wait after ${agy_waited}s — proceeding due to AGENTDESK_SKIP_TURN_DRAIN=1"
-      return 0
-    fi
+    case "$g" in ''|*[!0-9]*) continue ;; esac
+    active=$a finalizing=$f queue_depth=$q runtime_active=$r agy_active=$g
   done
   if [ "${agy_active:-0}" -gt 0 ]; then
     echo "DEPLOY_AGY_DRAIN_TIMEOUT scope=${scope} agy_turns=${agy_active} waited=${agy_waited}s — treating as stuck, proceeding"
@@ -2141,6 +2160,16 @@ EOF
     echo "▸ [gate] ${scope} in-flight agy turns ended (${agy_waited}s)"
   fi
   return 0
+}
+
+# An agy turn started after the first gate (e.g. during migrations) would be cut
+# by restart_pending; recheck right before requesting it, with the same wait.
+_recheck_agy_pipe_turns_before_restart() {
+  local active=0 finalizing=0 queue_depth=0 runtime_active=0 agy_active=0
+  read -r active finalizing queue_depth runtime_active agy_active <<EOF || return 0
+$(health_turn_snapshot "$2")
+EOF
+  _wait_for_agy_pipe_turns_to_drain "$1" "$2" 2
 }
 
 wait_for_live_turns_to_drain_or_fail() {

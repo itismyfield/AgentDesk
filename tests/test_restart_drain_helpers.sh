@@ -535,8 +535,12 @@ assert_eq "skip=1 + zero live turns returns 0" "0" "$rc"
 # pipe child with no session to reattach, so a restart kills it. Regression for
 # the 12-02 23:55 deploy that cut a long -ag turn: skip=1 must still wait for
 # that turn (only), bounded, and stay unchanged when none is in flight.
-AGY_BODY_ACTIVE='{"global_active":1,"global_finalizing":0,"queue_depth":0,"mailboxes":[{"provider":"antigravity","channel_id":555,"has_cancel_token":true,"inflight_state_present":true,"relay_stall_state":"active_foreground_stream","relay_health":{"provider":"antigravity","mailbox_has_cancel_token":true}}]}'
-AGY_BODY_IDLE='{"global_active":0,"global_finalizing":0,"queue_depth":0,"mailboxes":[{"provider":"antigravity","channel_id":555,"has_cancel_token":false,"inflight_state_present":false,"relay_stall_state":"idle","relay_health":{"provider":"antigravity","mailbox_has_cancel_token":false}}]}'
+# Bodies use the production key order (serde_json::Value sorts keys, so
+# has_cancel_token precedes provider) — the jq-less fallback must not depend on it.
+AGY_BODY_ACTIVE='{"global_active":1,"global_finalizing":0,"mailboxes":[{"agent_turn_status":"active","channel_id":555,"frontier_provenance":{"provider":"x"},"has_cancel_token":true,"inflight_state_present":false,"provider":"antigravity","queue_depth":0,"relay_health":{"bridge_inflight_present":false,"mailbox_has_cancel_token":true},"relay_stall_state":"orphan_pending_token"}],"queue_depth":0}'
+AGY_BODY_IDLE='{"global_active":0,"global_finalizing":0,"mailboxes":[{"agent_turn_status":"idle","channel_id":555,"has_cancel_token":false,"inflight_state_present":false,"provider":"antigravity","queue_depth":0,"relay_health":{"bridge_inflight_present":false,"mailbox_has_cancel_token":false},"relay_stall_state":"idle"}],"queue_depth":0}'
+# A 2nd claude mailbox carrying antigravity-looking nested values must not count.
+AGY_BODY_UNOBSERVED='{"global_active":0,"global_finalizing":0,"mailbox_observation_failures":[{"channel_id":555,"observation_failure":"timeout","provider":"antigravity","read":"mailbox"}],"mailboxes":[{"channel_id":556,"has_cancel_token":false,"provider":"claude","relay_health":{"provider":"antigravity","has_cancel_token":true}}],"queue_depth":0}'
 mkdir -p "$TMP_FIXTURE_DIR/bin_agy_drains"
 printf '0' >"$TMP_FIXTURE_DIR/agy_calls"
 cat >"$TMP_FIXTURE_DIR/bin_agy_drains/curl" <<EOF
@@ -613,6 +617,78 @@ set -e
 unset -f _launchd_job_state
 assert_eq "7h self agy turn returns 0" "0" "$rc"
 assert_eq "7h self agy turn is not waited on" "1" "$(cat "$TMP_FIXTURE_DIR/agy_calls")"
+
+# 7i: jq-less fallback reads the production key order, counts only top-level
+# mailbox fields, excludes the self channel, and reports an unobserved
+# antigravity mailbox as unknown (-1) rather than idle.
+mkdir -p "$TMP_FIXTURE_DIR/bin_body"
+cat >"$TMP_FIXTURE_DIR/bin_body/curl" <<EOF
+#!/usr/bin/env bash
+cat "$TMP_FIXTURE_DIR/body.json"
+EOF
+chmod +x "$TMP_FIXTURE_DIR/bin_body/curl"
+saved_has_jq=$(declare -f _health_json_has_jq)
+_health_json_has_jq() { return 1; }
+printf '%s' "$AGY_BODY_ACTIVE" >"$TMP_FIXTURE_DIR/body.json"
+out=$(PATH="$TMP_FIXTURE_DIR/bin_body:$PATH" health_turn_snapshot 0 2>/dev/null || true)
+assert_eq "7i jq-less agy evidence in production key order" "1" "${out##* }"
+out=$(PATH="$TMP_FIXTURE_DIR/bin_body:$PATH" AGENTDESK_DEPLOY_DETACHED_CHILD=1 \
+  AGENTDESK_REPORT_CHANNEL_ID=555 health_turn_snapshot 0 2>/dev/null || true)
+assert_eq "7i jq-less fallback excludes the self channel" "0" "${out##* }"
+printf '%s' "$AGY_BODY_UNOBSERVED" >"$TMP_FIXTURE_DIR/body.json"
+out=$(PATH="$TMP_FIXTURE_DIR/bin_body:$PATH" health_turn_snapshot 0 2>/dev/null || true)
+assert_eq "7i jq-less unobserved agy mailbox is unknown" "-1" "${out##* }"
+eval "$saved_has_jq"
+out=$(PATH="$TMP_FIXTURE_DIR/bin_body:$PATH" health_turn_snapshot 0 2>/dev/null || true)
+assert_eq "7i jq unobserved agy mailbox is unknown" "-1" "${out##* }"
+
+# 7j: during the agy wait, one failed health read and one read where the agy
+# mailbox went unobserved are "unknown", not "turn ended" — keep waiting.
+printf '0' >"$TMP_FIXTURE_DIR/agy_calls"
+mkdir -p "$TMP_FIXTURE_DIR/bin_agy_flaky"
+cat >"$TMP_FIXTURE_DIR/bin_agy_flaky/curl" <<EOF
+#!/usr/bin/env bash
+n=\$(( \$(cat "$TMP_FIXTURE_DIR/agy_calls") + 1 ))
+printf '%s' "\$n" >"$TMP_FIXTURE_DIR/agy_calls"
+case "\$n" in
+  1) printf '%s' '$AGY_BODY_ACTIVE' ;;
+  2) exit 28 ;;
+  3) printf '%s' '$AGY_BODY_UNOBSERVED' ;;
+  4) printf '%s' '$AGY_BODY_ACTIVE' ;;
+  *) printf '%s' '$AGY_BODY_IDLE' ;;
+esac
+EOF
+chmod +x "$TMP_FIXTURE_DIR/bin_agy_flaky/curl"
+_launchd_job_state() { echo "running"; }
+set +e
+out=$(PATH="$TMP_FIXTURE_DIR/bin_agy_flaky:$PATH" AGENTDESK_SKIP_TURN_DRAIN=1 \
+  wait_for_live_turns_to_drain_or_fail "release" "test.label" 0 5 1 2>&1)
+rc=$?
+set -e
+unset -f _launchd_job_state
+assert_eq "7j flaky health during agy wait returns 0" "0" "$rc"
+assert_eq "7j keeps waiting through unknown reads until the turn ends" "5" "$(cat "$TMP_FIXTURE_DIR/agy_calls")"
+assert_eq "7j still one DEPLOY_AGY_DRAIN_WAIT line" "1" "$(printf '%s\n' "$out" | grep -c '^DEPLOY_AGY_DRAIN_WAIT ')"
+
+# 7k: an agy turn started after the first gate (e.g. during migrations) gets the
+# same wait right before deploy-release requests restart_pending; the restart
+# skill path is unchanged. The foreign-turn guard is stubbed to stop there.
+saved_guard=$(declare -f guard_no_foreign_active_turns_or_warn)
+guard_no_foreign_active_turns_or_warn() { return 1; }
+for src in deploy-release agentdesk-restart; do
+  printf '0' >"$TMP_FIXTURE_DIR/agy_calls"
+  set +e
+  out=$(PATH="$TMP_FIXTURE_DIR/bin_agy_drains:$PATH" \
+    request_restart_drain_mode_or_fail release test.label 0 "$TMP_FIXTURE_DIR/rt" "$src" 2>&1)
+  set -e
+  if [ "$src" = "deploy-release" ]; then
+    assert_eq "7k deploy-release rechecks agy and waits before restart_pending" "1" "$(printf '%s\n' "$out" | grep -c '^DEPLOY_AGY_DRAIN_WAIT scope=release ')"
+    assert_eq "7k deploy-release polls until the late agy turn ends" "3" "$(cat "$TMP_FIXTURE_DIR/agy_calls")"
+  else
+    assert_eq "7k restart skill does not take the agy recheck" "0" "$(cat "$TMP_FIXTURE_DIR/agy_calls")"
+  fi
+done
+eval "$saved_guard"
 
 echo "== Test 8: #5245 Phase 2A-S — canonical root and rollback proof =="
 TMP_D=$(mktemp -d)
