@@ -31,16 +31,18 @@ fn close_operator(
         HerdrTerminateResult, TerminateRefusal,
     };
 
-    let (target, fence) = warrant.into_parts();
+    let (target, fence, placed) = warrant.into_parts();
     if !crate::config_live_reload::current()
         .is_some_and(|config| config.runtime.herdr_terminate_enabled == Some(true))
     {
         target.discard_pin();
         return HerdrTerminateResult::Refused(TerminateRefusal::Disabled);
     }
-    let judged = match fence.as_ref() {
-        Some(fence) => target.pin_terminate_fenced(fence),
-        None => target.pin_terminate(),
+    let judged = match (fence, placed) {
+        (Some(fence), Some(placed)) => placed.pin(fence),
+        (Some(fence), None) => target.pin_terminate_fenced(fence),
+        (None, None) => target.pin_terminate(),
+        (None, Some(_)) => Err(super::HerdrGateRefusal::ExecutionClosing),
     };
     if let Err(why) = judged {
         return HerdrTerminateResult::Refused(TerminateRefusal::Gate(why));

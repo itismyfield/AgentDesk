@@ -144,6 +144,30 @@ pub async fn input_hold(
     .map_err(|e| e.to_string())
 }
 
+#[cfg(unix)]
+pub async fn pending_unproven(
+    pool: &sqlx::PgPool,
+    channel: u64,
+    nonce: &str,
+) -> Result<i64, String> {
+    let key = format!("pending-unproven:{channel}:{nonce}");
+    let body = "⚠️ Claude 세션의 시작 또는 종료를 확인하지 못해 입력을 대기열에 보관하고 있습니다. 상태가 확인되면 자동으로 이어집니다.";
+    let text = crate::domain::outbound::alert_origin::prepend_operational_alert_origin(body);
+    enqueue_outbox_pg_returning_id_with_persistent_dedupe(
+        pool,
+        OutboxMessage {
+            target: &format!("channel:{channel}"),
+            content: &text,
+            bot: "claude",
+            source: "retained_input_notice",
+            reason_code: Some("pending.unproven"),
+            session_key: Some(&key),
+        },
+    )
+    .await
+    .map_err(|error| error.to_string())
+}
+
 #[cfg(any(test, feature = "test-support"))]
 pub fn is_non_turn(text: &str) -> bool {
     super::super::dispatch_policy::has_non_turn_provenance(text)

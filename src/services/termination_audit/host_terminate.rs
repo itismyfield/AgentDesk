@@ -65,6 +65,7 @@ pub mod herdr_terminate {
             Self {
                 target,
                 fence: None,
+                placed: None,
             }
         }
         pub fn issue_fenced(
@@ -74,6 +75,18 @@ pub mod herdr_terminate {
             Self {
                 target,
                 fence: Some(fence),
+                placed: None,
+            }
+        }
+
+        pub fn issue_placed(
+            placed: crate::services::session_host::herdr_gate::placed_pending::PlacedPendingClose,
+            fence: &'a crate::services::session_host::TerminationFence,
+        ) -> Self {
+            Self {
+                target: placed.target.clone(),
+                fence: Some(fence),
+                placed: Some(placed),
             }
         }
     }
