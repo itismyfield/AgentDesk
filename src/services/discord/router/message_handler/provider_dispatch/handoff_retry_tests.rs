@@ -610,7 +610,7 @@ mod held_once_tests {
     use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
     use crate::services::discord::queue_io::input_owner::drive::{self, Front, Handoff};
     use crate::services::provider::ProviderKind;
-    use crate::services::turn_orchestrator::{ChannelMailboxRegistry, PendingQueueItem};
+    use crate::services::turn_orchestrator::PendingQueueItem;
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use serde_json::json;
     use std::fs;
@@ -622,8 +622,9 @@ mod held_once_tests {
     async fn re_judging_one_hold_reaches_its_notice_and_marker_once() {
         let _root = crate::config::TestRuntimeRootGuard::new();
         let channel = 8_458_301;
-        let registry = ChannelMailboxRegistry::default();
-        let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
+        // The owner's notice and marker read the channel through the runtime's own mailbox.
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let mailbox = shared.mailbox(poise::serenity_prelude::ChannelId::new(channel));
         let dir = crate::services::discord::runtime_store::discord_pending_queue_root().unwrap();
         let path = dir.join(format!("codex/held-once/{channel}.json"));
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -663,7 +664,6 @@ mod held_once_tests {
                 Err(format!("NotSent({:?})", HOLDS[look]))
             })
         });
-        let shared = crate::services::discord::make_shared_data_for_tests();
         let at = (ProviderKind::Codex, channel);
         let drive = owner_drive((mailbox.clone(), None), at, idle, Some(shared));
         // The first notice's post fails on a closed port; later looks have a working client.
@@ -675,7 +675,7 @@ mod held_once_tests {
             .ratelimiter_disabled(true)
             .build();
         let _dead = crate::services::discord::shared_state::test_rest::install(Arc::new(dead));
-        let (mut stored, mut rest) = (Vec::new(), None);
+        let (mut stored, mut rest, mut repeats) = (Vec::new(), None, Vec::new());
         for look in 1..=HOLDS.len() {
             if look == 2 {
                 let mock = crate::services::discord::shared_state::test_rest::recording_mock;
@@ -689,6 +689,10 @@ mod held_once_tests {
             };
             await_within(reached, WAIT_CAP).await;
             stored.push(fs::read(&path).unwrap());
+            if look == 6 {
+                let (log, _) = rest.as_ref().unwrap();
+                repeats = log.lock().unwrap().clone();
+            }
         }
         assert_eq!(
             spy::seen(channel),
@@ -698,15 +702,11 @@ mod held_once_tests {
         // Re-judging the first hold rewrote nothing the owner keeps durably.
         assert!(stored[1..=5].windows(2).all(|w| w[0] == w[1]));
         let requests = rest.unwrap().0.lock().unwrap().clone();
-        let count = |method: &str| requests.iter().filter(|(m, _)| m == method).count();
+        assert!(repeats.is_empty(), "the repeats sent nothing: {repeats:?}");
+        let posts = requests.iter().filter(|(m, _)| m == "POST").count();
         assert_eq!(
-            count("POST"),
-            0,
+            posts, 0,
             "a failed notice is not posted again: {requests:?}"
-        );
-        assert!(
-            count("PUT") <= 1,
-            "at most one marker reaction: {requests:?}"
         );
         let state = mailbox.v2_request(|slot| slot.as_ref().unwrap().json());
         let state = state.await.unwrap();
