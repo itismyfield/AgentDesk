@@ -54,7 +54,7 @@ pub fn classify(provider: ShadowProvider, record: &Value) -> Vec<RecordFact> {
 }
 
 /// Classifies replay using the identity version stored with the frame.
-pub(crate) fn classify_with_version(
+pub fn classify_with_version(
     provider: ShadowProvider,
     record: &Value,
     identity_version: u32,

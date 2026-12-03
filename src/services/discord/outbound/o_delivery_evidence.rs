@@ -149,16 +149,19 @@ async fn verify<P: DiscordPort>(
     }
     let channel = plan.pieces.first()?.key.channel_id;
 
-    let required = plan
+    let required: Vec<_> = plan
         .pieces
         .iter()
         .enumerate()
-        .filter(|(_, piece)| piece.body_end > sent);
-    let required_count = required.clone().count();
+        .filter(|(_, piece)| piece.body_end > sent)
+        .map(|(position, piece)| (position, piece.clone()))
+        .collect();
+    let required_count = required.len();
     if required_count == 0 {
         return None;
     }
     let pending: Vec<_> = required
+        .into_iter()
         .filter(|(position, _)| !progress.exact.contains_key(position))
         .collect();
     let shared_reads = progress.shared.as_ref();
