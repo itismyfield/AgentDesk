@@ -21,13 +21,6 @@ impl Drop for AtomicStampFailureGuard {
     }
 }
 
-#[cfg(all(test, unix))]
-pub(super) fn fail_guarded_runtime_atomic_stamp_on_call(call: usize) -> AtomicStampFailureGuard {
-    assert!(call > 0, "fault-injected stamp call is one-based");
-    TEST_ATOMIC_STAMP_FAILURE_COUNTDOWN.set(Some(call));
-    AtomicStampFailureGuard
-}
-
 #[cfg(any(test, feature = "test-support"))]
 fn injected_atomic_stamp_failure() -> bool {
     TEST_ATOMIC_STAMP_FAILURE_COUNTDOWN.with(|countdown| match countdown.get() {

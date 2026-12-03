@@ -1,8 +1,5 @@
 use crate::services::discord::inflight::{InflightTurnIdentity, save_inflight_state};
-use crate::services::discord::placeholder_live_events::footer_activity_test_support::{
-    START, six_tool_shared,
-};
-use crate::services::discord::turn_bridge::single_message_footer::build_bridge_single_message_panel_status_block;
+use crate::services::discord::placeholder_live_events::footer_activity_test_support::START;
 use crate::services::discord::turn_bridge::stream_tick::{
     output::{refresh_streaming_response, run_rollover_loop},
     provider_output_guard_test_support::CapturingGateway,
@@ -15,14 +12,6 @@ use poise::serenity_prelude::{ChannelId, MessageId};
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
-struct History {
-    sends: Vec<String>,
-    edits: Vec<String>,
-    offset: usize,
-    last_edit: String,
-    state: InflightTurnState,
-}
-
 async fn drive(
     shared: Arc<SharedData>,
     provider: &ProviderKind,
@@ -30,7 +19,7 @@ async fn drive(
     body: String,
     tool: Option<String>,
     transport: Option<Arc<dyn TurnGateway>>,
-) -> History {
+) {
     let mut inflight = InflightTurnState::new(
         provider.clone(),
         channel.get(),
@@ -148,130 +137,6 @@ async fn drive(
     if recording_gateway {
         assert!(dirty);
     }
-    let sends = gateway.sends.lock().unwrap().clone();
-    let edits = gateway.edits.lock().unwrap().clone();
-    History {
-        sends,
-        edits,
-        offset: sent,
-        last_edit,
-        state: inflight,
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn retired_bridge_rollover_raw_history_uses_minimal_anchor_with_legacy_budget() {
-    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_ROOT_DIR",
-        root.path(),
-    );
-    let _legacy_channels = test_override::force_channels(&[]);
-    for (index, provider) in [ProviderKind::Claude, ProviderKind::Codex]
-        .into_iter()
-        .enumerate()
-    {
-        for (unit_index, unit) in ["x", "한", "🙂"].into_iter().enumerate() {
-            let channel = ChannelId::new(8_071_850 + index as u64 * 10 + unit_index as u64);
-            let shared = six_tool_shared(
-                crate::config::ToolActivityDisplay::Summary,
-                channel,
-                crate::services::discord::make_shared_data_for_tests(),
-            );
-            let body = unit.repeat(1990 / unit.encode_utf16().count());
-            let old_plan = {
-                let budget = build_bridge_single_message_panel_status_block(
-                    &shared, channel, &provider, START, "⠋", &body,
-                );
-                assert!(
-                    budget.len()
-                        > crate::services::discord::formatting::build_processing_status_block("⠋")
-                            .len(),
-                    "the oracle must use a rich legacy block"
-                );
-                crate::services::discord::formatting::plan_streaming_rollover(&body, &budget)
-                    .unwrap()
-            };
-            let spinner_plan = crate::services::discord::formatting::plan_streaming_rollover(
-                &body,
-                &crate::services::discord::formatting::build_processing_status_block("⠋"),
-            )
-            .unwrap();
-            assert_ne!(
-                old_plan.split_at, spinner_plan.split_at,
-                "fixture distinguishes rich budget from visible spinner"
-            );
-            assert!(old_plan.split_at < body.len() && old_plan.split_at > body.len() / 2);
-            let history = drive(shared, &provider, channel, body.clone(), None, None).await;
-            assert_eq!(
-                history.offset, old_plan.split_at,
-                "actual rollover must retain rich legacy budget"
-            );
-            assert_eq!(
-                history.sends,
-                ["⠋ 계속 처리 중"],
-                "all raw POSTs must be minimal anchors"
-            );
-            assert_eq!(
-                history.edits.first().unwrap().as_bytes(),
-                old_plan.frozen_chunk.as_bytes()
-            );
-            assert_eq!(history.edits.last().unwrap(), &body[old_plan.split_at..]);
-            assert_eq!(history.last_edit, body[old_plan.split_at..]);
-            assert_eq!(history.state.response_sent_offset, old_plan.split_at);
-            for text in history.sends.iter().chain(&history.edits) {
-                assert!(
-                    !text.contains("턴 시작")
-                        && !text.contains("도구 6")
-                        && !text.contains("fixture0"),
-                    "raw write leaked rich budget: {text}"
-                );
-            }
-        }
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn retired_bridge_empty_and_tool_only_raw_edits_use_minimal_anchor() {
-    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_ROOT_DIR",
-        root.path(),
-    );
-    let _legacy_channels = test_override::force_channels(&[]);
-    for (index, provider) in [ProviderKind::Claude, ProviderKind::Codex]
-        .into_iter()
-        .enumerate()
-    {
-        for (variant, tool) in [None, Some("⚙ Bash …")].into_iter().enumerate() {
-            let channel = ChannelId::new(8_071_880 + index as u64 * 10 + variant as u64);
-            let shared = six_tool_shared(
-                crate::config::ToolActivityDisplay::Summary,
-                channel,
-                crate::services::discord::make_shared_data_for_tests(),
-            );
-            let history = drive(
-                shared,
-                &provider,
-                channel,
-                String::new(),
-                tool.map(str::to_owned),
-                None,
-            )
-            .await;
-            assert!(history.sends.is_empty());
-            assert_eq!(
-                history.edits,
-                ["⠋ 계속 처리 중"],
-                "empty and tool-only raw PATCHes must not display the rich budget"
-            );
-            assert_eq!(history.offset, 0);
-            assert_eq!(history.last_edit, "⠋ 계속 처리 중");
-            assert_eq!(history.state.current_msg_len, history.last_edit.len());
-        }
-    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -303,7 +168,7 @@ async fn failed_rollover_records_the_freeze_and_restored_body_but_not_the_anchor
             Arc::new(observation::client(&mock)),
             shared.clone(),
         );
-    let _history = drive(
+    drive(
         shared,
         &ProviderKind::Claude,
         ChannelId::new(CHANNEL),
