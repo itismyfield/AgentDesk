@@ -1091,7 +1091,7 @@ async fn readers_s1a_unsafe_missing_never_retires() {
         } else {
             assert!(matches!(failed, Err(WriterAlarm::Halted { .. })), "{case}");
         }
-        // A parked historical source stays parked across boots (#8527); nothing else changes.
+        // A parked historical source stays parked across boots; nothing else changes.
         let before = crate::services::tui_o::store::spool::Cursor {
             retired: matches!(case, "no_witness" | "old_witness"),
             ..before
@@ -1115,7 +1115,7 @@ async fn readers_s1a_unsafe_missing_never_retires() {
     }
 }
 
-/// #8527: a deleted superseded transcript was parked (and warned) again on every boot.
+/// A deleted superseded transcript was parked (and warned) again on every boot.
 #[tokio::test(start_paused = true)]
 async fn readers_parked_historical_missing_source_parks_once_across_boots() {
     use super::super::super::{ReaderConfig, rotation::Sources};

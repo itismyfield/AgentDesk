@@ -590,7 +590,7 @@ impl<B: BindingEvents> Sources<B> {
             return false;
         }
         let captured_through = cursor.captured_through;
-        // A named superseded source does not come back, so its park lasts across boots (#8527).
+        // A named superseded source does not come back, so its park lasts across boots.
         // An unnamed one may still be an alias a later binding names (`bind_old`): stays in memory.
         let durable = superseded && !reader.source.session_id.is_empty();
         if durable && store.set_retired(&reader.source, true).is_err() {
