@@ -80,9 +80,7 @@ src/services/discord/queue_io/queued_head_inject_tests.rs
 src/services/discord/recovery_engine/herdr_row_end_rig_tests.rs
 src/services/discord/recovery_engine/manual_rebind/herdr_withheld_tests.rs
 src/services/discord/recovery_engine/producer_resume/proof_tests.rs
-src/services/discord/recovery_engine/rebind_runtime/codex_relay_generation_tests.rs
 src/services/discord/recovery_engine/restore_inflight.rs
-src/services/discord/recovery_engine/restore_inflight/host_probe_tests.rs
 src/services/discord/recovery_engine/terminal_watcher.rs
 src/services/discord/replay_policy/live/observer_tests.rs
 src/services/discord/router/intake_dispatch/initial_fresh_tests.rs

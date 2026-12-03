@@ -357,7 +357,8 @@ pub(crate) fn refusal(
 #[path = "observation_ingress_tests.rs"]
 pub mod tests;
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
+#[cfg(windows)]
 mod windows_tests {
     use crate::services::claude_tui::source_verify::{
         ClaudeHookSource, SourceHistory, SourceRejection, SourceVerdict, observe_transcript,
