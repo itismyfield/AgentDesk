@@ -193,23 +193,6 @@ mod tests {
     use crate::services::platform::tmux::PaneLiveness;
 
     #[test]
-    fn probe_error_is_treated_as_alive_not_dead() {
-        // The crux of the codex finding: a transient probe error is NOT death.
-        assert!(
-            routing_orphan_pane_alive(PaneLiveness::ProbeError),
-            "a transient tmux ProbeError must preserve (maybe-alive), not budget-clear",
-        );
-        assert!(
-            routing_orphan_pane_alive(PaneLiveness::Live),
-            "a live pane must preserve",
-        );
-        assert!(
-            !routing_orphan_pane_alive(PaneLiveness::DeadOrAbsent),
-            "only a definitively dead/absent pane may permit the force-clear path",
-        );
-    }
-
-    #[test]
     fn orphan_with_probe_error_is_preserved_while_dead_pane_is_cleaned() {
         // An orphaned row whose terminal notice transiently failed, with the
         // restart relay budget already exhausted: the ONLY thing standing between

@@ -35,26 +35,23 @@ pub(super) fn at(ledger: &LedgerState, serial: u64) -> Option<Pending> {
     })
 }
 
-pub(super) fn candidates(ledger: &LedgerState) -> impl Iterator<Item = Pending> + '_ {
-    let first = super::pending(ledger);
-    let from = first.as_ref().map_or(ledger.next_serial(), |root| {
+pub(super) fn after_first<'a>(
+    ledger: &'a LedgerState,
+    first: Option<&Pending>,
+) -> impl Iterator<Item = Pending> + 'a {
+    let from = first.map_or(ledger.next_serial(), |root| {
         root.root_serial.saturating_add(1)
     });
-    first.into_iter().chain(
-        ledger
-            .budget_roots(from)
-            .filter_map(move |serial| at(ledger, serial)),
-    )
+    ledger
+        .budget_roots(from)
+        .filter_map(move |serial| at(ledger, serial))
 }
 
-pub(super) fn for_piece(
+pub(super) fn for_notice(
     ledger: &LedgerState,
     piece: &PieceWork,
     mark: Option<&LocalRetryMark>,
 ) -> Option<Pending> {
-    if !is_notice(piece) {
-        return candidates(ledger).find(|root| !is_notice(&root.piece));
-    }
     let serial = match mark {
         Some(LocalRetryMark::Attempt { root_serial }) => *root_serial,
         _ => ledger.latest_piece(&piece.unit_key, piece.index)?.0,

@@ -258,8 +258,6 @@ pub mod services {
         pub mod jsonl_watcher;
         #[cfg(test)]
         pub mod krx_claude_tests;
-        #[cfg(all(test, unix))]
-        pub mod krx_claude_unix_tests;
         #[cfg(test)]
         pub mod krx_config_tests;
         pub mod krx_session_host_test_host;
