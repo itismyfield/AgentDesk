@@ -178,6 +178,10 @@ pub(in crate::services::discord) fn request(
     {
         return;
     }
+    #[cfg(test)]
+    if let Some(end) = BEFORE_CLAIM.take() {
+        end();
+    }
     let Some(claim) = Claim::take(channel.get()) else {
         return;
     };
@@ -200,24 +204,34 @@ pub(in crate::services::discord) fn request(
                     "herdr_server_replaced",
                 );
             }
-            Err(error) => {
-                tracing::warn!(
-                    provider = provider.as_str(),
-                    channel_id = channel.get(),
-                    %error,
-                    "herdr_server_replaced"
-                );
-                if failed(&shared, channel.get()) {
-                    tracing::warn!(
-                        provider = provider.as_str(),
-                        channel_id = channel.get(),
-                        failures = FAILURE_CAP,
-                        "herdr_server_replaced_capped"
-                    );
-                }
-            }
+            Err(error) => recovery_failed(&shared, &provider, channel, &error),
         }
     });
+}
+
+/// Warns the failure and counts it while the recovery still holds its claim.
+fn recovery_failed(shared: &SharedData, provider: &ProviderKind, channel: ChannelId, error: &str) {
+    tracing::warn!(
+        provider = provider.as_str(),
+        channel_id = channel.get(),
+        %error,
+        "herdr_server_replaced"
+    );
+    if failed(shared, channel.get()) {
+        tracing::warn!(
+            provider = provider.as_str(),
+            channel_id = channel.get(),
+            failures = FAILURE_CAP,
+            "herdr_server_replaced_capped"
+        );
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Runs once where a request takes its claim, as a recovery ending there would.
+    static BEFORE_CLAIM: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 async fn recover(

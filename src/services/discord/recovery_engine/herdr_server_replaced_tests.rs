@@ -188,3 +188,37 @@ async fn herdr_server_replacement_stops_after_five_failures_until_a_success_pg()
     drop(capture);
     fx.close().await;
 }
+
+/// #8516 review: a fifth failure that ends between a request's cap check and its claim still
+/// stops that request.
+#[tokio::test(flavor = "current_thread")]
+async fn a_fifth_failure_ending_before_the_claim_stops_the_request_pg() {
+    let mut fx = Fx::new(make_shared_data_for_tests_with_storage).await;
+    Arc::get_mut(&mut fx.shared).unwrap().token_hash = "raced-token".into();
+    fx.bound().await;
+    let channel = ChannelId::new(CHANNEL);
+    for n in 1..=4 {
+        let before = ensured_on_this_thread();
+        request(&fx.shared, &ProviderKind::Claude, channel);
+        assert_eq!(asked_since(before).await, 1, "failure {n} asks");
+        poll_within(
+            async || {
+                Claim::take(CHANNEL)
+                    .map(drop)
+                    .ok_or_else(|| "recovery still runs".to_owned())
+            },
+            WAIT_CAP,
+            "Herdr server-replacement failure",
+        )
+        .await
+        .unwrap();
+    }
+    let shared = fx.shared.clone();
+    let fifth = move || recovery_failed(&shared, &ProviderKind::Claude, channel, "fifth");
+    BEFORE_CLAIM.set(Some(Box::new(fifth)));
+    let before = ensured_on_this_thread();
+    request(&fx.shared, &ProviderKind::Claude, channel);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(ensured_on_this_thread(), before, "a sixth recovery ran");
+    fx.close().await;
+}
