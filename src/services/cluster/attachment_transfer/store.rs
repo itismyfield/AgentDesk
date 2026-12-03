@@ -62,7 +62,7 @@ pub async fn put(
         })
 }
 
-pub(crate) async fn put_checked(
+pub async fn put_checked(
     pool: &PgPool,
     validated: &ValidatedAttachmentBundle,
 ) -> Result<BundleRef, ReadError> {

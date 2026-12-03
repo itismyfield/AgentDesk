@@ -4,7 +4,7 @@
 
 pub mod materialize;
 pub mod store;
-pub(crate) mod staged {
+pub mod staged {
     //! Local attachment custody during a PG outage. A queue reference is published only after
     //! the complete, validated bundle reaches disk.
     use super::{AttachmentBundleV1, ValidatedAttachmentBundle, store, uploads::StagedBundle};
@@ -25,7 +25,7 @@ pub(crate) mod staged {
         }
     }
 
-    pub(crate) async fn save(bundle: ValidatedAttachmentBundle) -> Result<StagedBundle, String> {
+    pub async fn save(bundle: ValidatedAttachmentBundle) -> Result<StagedBundle, String> {
         store::check_limits(bundle.as_bundle())?;
         tokio::task::spawn_blocking(move || {
             let body = serde_json::to_string(bundle.as_bundle()).map_err(|e| e.to_string())?;
@@ -47,7 +47,7 @@ pub(crate) mod staged {
         .map_err(|e| e.to_string())?
     }
 
-    pub(crate) async fn load(reference: StagedBundle) -> Result<ValidatedAttachmentBundle, String> {
+    pub async fn load(reference: StagedBundle) -> Result<ValidatedAttachmentBundle, String> {
         tokio::task::spawn_blocking(move || {
             let (_, path) = reference.file()?;
             let body = std::fs::read(path).map_err(|e| e.to_string())?;

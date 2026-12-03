@@ -99,7 +99,7 @@ pub enum IntakeBlockedReason {
 }
 
 impl IntakeBlockedReason {
-    pub(crate) fn postgres(stage: &'static str, error: sqlx::Error) -> Self {
+    pub fn postgres(stage: &'static str, error: sqlx::Error) -> Self {
         if let Some(reason) = TransientIntake::postgres(stage, &error) {
             tracing::warn!(stage, %error, "intake Postgres observation unavailable");
             Self::Transient(reason)

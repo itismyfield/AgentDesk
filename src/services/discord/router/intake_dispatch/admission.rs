@@ -97,9 +97,12 @@ pub(crate) async fn admit_text_intake(
     submission: &IntakeSubmission,
 ) -> IntakeAdmission {
     #[cfg(unix)]
-    if let Some(hold) =
-        super::herdr_consent::admission::check(deps, &submission.provider, &submission.request)
-            .await
+    if let Some(hold) = super::super::herdr_consent::admission::check(
+        deps,
+        &submission.provider,
+        &submission.request,
+    )
+    .await
     {
         return IntakeAdmission::ConsentHeld(Box::new(hold));
     }
@@ -251,22 +254,20 @@ pub(crate) async fn admit_text_intake(
     let self_instance_id =
         crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
     let request_owner_id = request.request_owner.get().to_string();
-    let node_override = match super::super::commands::channel_node_override(
-        deps.shared,
-        request.channel_id,
-    )
-    .await
-    {
-        Ok(home) => home,
-        Err(detail) => {
-            return IntakeAdmission::Blocked {
-                reason: IntakeBlockedReason::RoutingDependencyFailed { detail },
-            };
-        }
-    };
+    let node_override =
+        match super::super::super::commands::channel_node_override(deps.shared, request.channel_id)
+            .await
+        {
+            Ok(home) => home,
+            Err(detail) => {
+                return IntakeAdmission::Blocked {
+                    reason: IntakeBlockedReason::RoutingDependencyFailed { detail },
+                };
+            }
+        };
     let turn_kind = match request.turn_kind {
-        super::TurnKind::Foreground => "foreground",
-        super::TurnKind::BackgroundTrigger => "background_trigger",
+        super::super::TurnKind::Foreground => "foreground",
+        super::super::TurnKind::BackgroundTrigger => "background_trigger",
     };
     let replay_sources = checkpoint_waits_for_admission(request.channel_id).then(|| {
         replay_admission::discord_input(

@@ -142,12 +142,12 @@ mod retry {
                 && crate::services::tui_input::input_key::is_discord_key(input.get())
                 && still_pending(&shared, channel, input).await
             {
-                let nonce = format!("hold-{input}");
-                match crate::services::discord::http::send_channel_message_with_nonce(
-                    &http,
-                    channel,
-                    "잠시 연결이 불안정해 입력을 보관했어요. 연결이 돌아오면 이어서 처리할게요.",
-                    &nonce,
+                let notice = poise::serenity_prelude::CreateMessage::new()
+                    .content("잠시 연결이 불안정해 입력을 보관했어요. 연결이 돌아오면 이어서 처리할게요.")
+                    .nonce(poise::serenity_prelude::model::channel::Nonce::String(format!("hold-{input}")))
+                    .enforce_nonce(true);
+                match crate::services::discord::http::dispatch_channel_message(
+                    &http, channel, notice,
                 )
                 .await
                 {
