@@ -317,6 +317,10 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
         }
         return match reads.exact {
             HostedLookup::Missing if clean => Scope::HerdrFirstCreate,
+            // A disconnected pre-hosting row never held an execution; the first turn installs one.
+            HostedLookup::Found(found) if clean && found.legacy_disconnected() => {
+                Scope::HerdrFirstCreate
+            }
             HostedLookup::Found(found)
                 if quiet
                     && retired_marker

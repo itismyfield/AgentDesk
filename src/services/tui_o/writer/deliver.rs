@@ -681,14 +681,15 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
     async fn record_outcome(&mut self, serial: u64, payload: &str, outcome: PostOutcome) -> Step {
         let entry = match outcome {
             PostOutcome::Created(message) if message.author_id == self.port.bot_id() => {
-                if message.content != payload {
+                let content_matches = message.content.trim() == payload.trim();
+                if !content_matches {
                     self.alarms
                         .raise(self.channel, WriterAlarm::ContentTransform { serial });
                 }
                 LedgerEntry::Posted {
                     serial,
                     msg_id: message.id,
-                    confirmation: (message.id != 0 && message.content == payload)
+                    confirmation: (message.id != 0 && content_matches)
                         .then(|| {
                             self.store
                                 .ledger()

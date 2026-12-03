@@ -972,6 +972,7 @@ class NestedHolderTests(TokenTestCase):
         (scenario.parent / "lib").mkdir(exist_ok=True)
         shutil.copy2(SCRIPTS / "lib/deploy_allow_degraded.sh", scenario.parent / "lib")
         shutil.copy2(SCRIPTS / "lib/deploy_preexisting_degraded.sh", scenario.parent / "lib")
+        shutil.copy2(SCRIPTS / "lib/deploy_peer_verdict.sh", scenario.parent / "lib")
         scenario.write_text(
             self.deploy_head('touch "$A_STARTED"\nuntil [ -e "$A_GO" ]; do sleep 0.05; done\n')
             + '"$TEST_PY" -c "$LOCK_WAIT" "$DEPLOY_LOCK" 20 "$A_WAITING" "$A_REACHED"\n')
@@ -1016,6 +1017,7 @@ class NestedHolderTests(TokenTestCase):
         (script.parent / "lib").mkdir()
         shutil.copy2(SCRIPTS / "lib/deploy_allow_degraded.sh", script.parent / "lib")
         shutil.copy2(SCRIPTS / "lib/deploy_preexisting_degraded.sh", script.parent / "lib")
+        shutil.copy2(SCRIPTS / "lib/deploy_peer_verdict.sh", script.parent / "lib")
         script.write_text(self.deploy_head() + f'touch "{passed}"\n')
         self.assertEqual(bt.EXIT_NESTED, NESTED_STATUS, "the guard below matches the literal")
         for verdict, marked, want in ((73, True, 73), (1, True, 0), (0, True, 0), (73, False, 0)):
