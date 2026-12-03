@@ -623,13 +623,24 @@ pub(super) fn settle_binds(snapshot: &mut SnapshotV2, key: &AttemptRef, now: u64
 pub(super) const RECEIPT_CAP: usize = 256;
 
 impl SnapshotV2 {
-    /// Every receipt counts toward `RECEIPT_CAP`; the oldest ones over it leave, logged before
-    /// they go, except a receipt a live bind still reads or a withdrawn routine ticket's seal.
-    pub(super) fn cap_receipts(&mut self, queue: &std::path::Path) {
+    /// Every receipt counts toward `RECEIPT_CAP`; the oldest removable ones over it leave, logged
+    /// before they go. `fresh`, the receipt this write adds, a withdrawn routine ticket's seal, a
+    /// receipt whose input is still in flight, and one whose bind carries a run's execution context
+    /// stay; an ordinary ticket only settled remains removable, so settled tickets cannot hold the
+    /// queue over the cap.
+    pub(super) fn cap_receipts(&mut self, queue: &std::path::Path, fresh: Option<&str>) {
         let over = self.admission_receipts.len().saturating_sub(RECEIPT_CAP);
+        let held = |b: &AdmissionBind| {
+            !matches!(b.at, BindAt::Settled { .. })
+                || b.context.as_ref().is_some_and(|c| c.execution.is_some())
+        };
         let kept = |r: &String| {
-            self.routine_withdrawals.contains_key(r)
-                || self.admission_binds.iter().any(|b| b.receipt == *r)
+            fresh == Some(r.as_str())
+                || self.routine_withdrawals.contains_key(r)
+                || self
+                    .admission_binds
+                    .iter()
+                    .any(|b| b.receipt == *r && held(b))
         };
         let targets: Vec<String> = (self.admission_receipts.iter())
             .filter(|r| !kept(r))
@@ -646,6 +657,8 @@ impl SnapshotV2 {
             "queued input v2: dropping admission receipts over the cap"
         );
         self.admission_receipts.retain(|r| !targets.contains(r));
+        self.admission_binds
+            .retain(|b| !targets.contains(&b.receipt));
     }
 }
 
@@ -668,8 +681,8 @@ impl Owner {
             .checked_add(1)
             .ok_or_else(|| AdmitError::NotCommitted("admission sequence exhausted".into()))?;
         if let Some(receipt) = receipt {
-            next.admission_receipts.push(receipt);
-            next.cap_receipts(&self.path);
+            next.admission_receipts.push(receipt.clone());
+            next.cap_receipts(&self.path, Some(&receipt));
         }
         self.commit(next).map_err(|error| {
             if self.pending.is_some() {

@@ -96,6 +96,7 @@ impl Owner {
         next.prune_readiness_holds();
         super::migration::anchor_terminals(&mut next, now);
         super::source_admission::expire_binds(&mut next, now);
+        next.cap_receipts(&self.path, None);
         next.terminal_identities
             .retain(|terminal| now.saturating_sub(terminal.settled_at_ms) < 86_400_000);
         self.commit(next)?;
