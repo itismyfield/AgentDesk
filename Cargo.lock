@@ -40,6 +40,7 @@ dependencies = [
  "libc",
  "notify",
  "poise",
+ "pulldown-cmark",
  "rand 0.8.8",
  "regex",
  "reqwest",

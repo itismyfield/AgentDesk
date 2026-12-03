@@ -48,6 +48,7 @@ hex = "0.4"
 libc = "0.2"
 notify = "7"
 poise = { version = "0.7", default-features = false, features = ["cache", "chrono", "handle_panics"] }
+pulldown-cmark = "0.9.6"
 rand = "0.8"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream", "form", "query"] }
