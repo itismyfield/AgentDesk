@@ -743,7 +743,7 @@ fn test_009_dual_processing_fails() {
 #[test]
 fn opencode_restore_is_always_fresh_packet() {
     assert_eq!(
-        session_mode_for_provider(&ProviderKind::OpenCode),
+        session_mode_for_provider(&ProviderKind::from_str_or_unsupported("opencode")),
         RestoreSessionMode::Fresh
     );
     let packet = format_restore_packet(

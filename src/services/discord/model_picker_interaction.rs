@@ -152,7 +152,7 @@ pub(super) async fn handle_model_picker_interaction(
                 ctx,
                 serenity::CreateInteractionResponse::Message(
                     serenity::CreateInteractionResponseMessage::new()
-                        .content("Model override is only supported for Claude, Codex, OpenCode, and Qwen channels.")
+                        .content("Model override is only supported for Claude, Codex, and Qwen channels.")
                         .ephemeral(true),
                 ),
             )

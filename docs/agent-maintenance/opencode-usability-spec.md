@@ -1,8 +1,13 @@
+---
+deprecated: true
+---
+
 # OpenCode Usability Parity Spec
 
 <!-- doc-path-refs: external packages/opencode/ -->
 
-> Status: PR #95 implementation spec and status record
+> Status: retired. OpenCode was removed as a provider (#8466 C); this records the former contract.
+> Earlier status: PR #95 implementation spec and status record
 >
 > Last refreshed: 2026-07-31 (against `main` @ `8a2e18726`).
 >

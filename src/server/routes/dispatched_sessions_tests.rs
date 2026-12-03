@@ -33,7 +33,7 @@ fn resume_transcript_home(cwd: &std::path::Path, session_id: &str) -> tempfile::
     home
 }
 
-fn install_missing_tmux_probe() -> (tempfile::TempDir, crate::config::TestEnvVarGuard) {
+pub(super) fn install_missing_tmux_probe() -> (tempfile::TempDir, crate::config::TestEnvVarGuard) {
     install_tmux_probe("echo 'no server running on test socket' >&2\nexit 1")
 }
 

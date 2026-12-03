@@ -30,14 +30,14 @@ fn capture_logs<T>(run: impl FnOnce() -> T) -> (T, String) {
 }
 
 #[test]
-fn opencode_publication_failures_keep_config_state_and_observations() {
+fn qwen_publication_failures_keep_config_state_and_observations() {
     // Isolate HOME changes and the first ENOSPC observation from parallel tests.
-    const CHILD: &str = "AGENTDESK_TEST_OPENCODE_PUBLICATION_CHILD";
+    const CHILD: &str = "AGENTDESK_TEST_QWEN_PUBLICATION_CHILD";
     if std::env::var_os(CHILD).is_none() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "services::mcp_config::atomic_write_tests::opencode_publication_failures_keep_config_state_and_observations",
+                "services::mcp_config::atomic_write_tests::qwen_publication_failures_keep_config_state_and_observations",
                 "--nocapture",
             ])
             .env(CHILD, "1")
@@ -70,12 +70,12 @@ fn opencode_publication_failures_keep_config_state_and_observations() {
             auth: None,
         },
     );
-    let path = opencode_config_path().unwrap();
+    let path = qwen_config_path().unwrap();
     let state = crate::runtime_layout::config_dir(&crate::config::runtime_root().unwrap())
-        .join(OPENCODE_SYNC_STATE_FILE);
+        .join(QWEN_SYNC_STATE_FILE);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(state.parent().unwrap()).unwrap();
-    let old = r#"{"mcp":{},"preserve":"old config"}"#;
+    let old = r#"{"mcpServers":{},"preserve":"old config"}"#;
     let old_state = r#"{"managed_servers":[]}"#;
     std::fs::write(&path, old).unwrap();
     std::fs::write(&state, old_state).unwrap();
@@ -88,7 +88,7 @@ fn opencode_publication_failures_keep_config_state_and_observations() {
     ] {
         for errno in [5, 28] {
             let fault = FaultGuard::new(&path, stage, errno);
-            let (result, logs) = capture_logs(|| sync_opencode_mcp_servers(&config));
+            let (result, logs) = capture_logs(|| sync_qwen_mcp_servers(&config));
             if errno == 28 {
                 assert!(crate::services::disk_monitor::enospc_recent());
             }
@@ -105,7 +105,7 @@ fn opencode_publication_failures_keep_config_state_and_observations() {
             assert!(!logs.contains("agentdesk::inflight_write"));
             if errno == 28 {
                 assert!(
-                    logs.contains("agentdesk::services::discord::runtime_store:   ["),
+                    logs.contains("::services::discord::runtime_store:   ["),
                     "{logs}"
                 );
                 let message = format!(
@@ -120,15 +120,15 @@ fn opencode_publication_failures_keep_config_state_and_observations() {
             drop(fault);
         }
     }
-    sync_opencode_mcp_servers(&config).unwrap();
+    sync_qwen_mcp_servers(&config).unwrap();
     let published: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     assert_eq!(published["preserve"], "old config");
     assert_eq!(
-        published["mcp"]["fixture"]["url"],
+        published["mcpServers"]["fixture"]["httpUrl"],
         "http://fixture.test/mcp"
     );
     assert_eq!(
-        load_opencode_sync_state_from_path(&state).managed_servers,
+        load_qwen_sync_state_from_path(&state).managed_servers,
         vec!["fixture"]
     );
     drop(home_guard);
