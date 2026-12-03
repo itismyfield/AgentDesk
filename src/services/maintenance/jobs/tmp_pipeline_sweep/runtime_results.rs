@@ -46,7 +46,7 @@ pub(super) fn sweep(root: &Path, now: SystemTime) {
     );
 }
 
-/// Standby nodes never run catch-up, so their checkpoint scans need the 7-day rule here (#8473).
+/// Standby nodes never run catch-up, so their checkpoint scans need the 7-day rule here.
 fn last_message_checkpoints(root: &Path) -> usize {
     let Ok(providers) = fs::read_dir(root) else {
         return 0;
