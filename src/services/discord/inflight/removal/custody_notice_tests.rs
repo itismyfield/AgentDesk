@@ -497,7 +497,7 @@ async fn boot_output_notice_waits_for_tui_o_replay_pg() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
-async fn custody_notice_finishes_after_writer_exits_abnormally_pg() {
+async fn custody_notice_waits_for_writer_start_and_finishes_after_abort_pg() {
     use super::custody_notice::spawn_boot_custody_notice;
     use crate::services::discord::inflight::stale_read_test_support::CLAUDE;
     use crate::services::tui_o::writer::{host, progress};
@@ -508,15 +508,29 @@ async fn custody_notice_finishes_after_writer_exits_abnormally_pg() {
     let channel = 841;
     let _writer = replay_pending(&env, channel);
     super::boot_custody::preserve_before_boot_reap(&env.dir(), &CLAUDE);
-    host::after_actor_abort_for_test(channel, async {
-        assert!(host::process_readiness().is_hosted(channel));
-        assert!(progress::read(channel).is_none());
-        let task = spawn_boot_custody_notice(&CLAUDE, Some(pool.clone())).unwrap();
-        await_within(task, Duration::from_secs(5)).await.unwrap();
-    })
+    let (starting, ()) = host::after_actor_abort_for_test(
+        channel,
+        async {
+            assert!(host::process_readiness().is_hosted(channel));
+            assert!(host::process_readiness().undelivered(channel).is_none());
+            assert!(progress::read(channel).is_none());
+            enqueue_custody_notices(&custody(&env), &CLAUDE, Some(&pool)).await
+        },
+        async {
+            assert!(host::process_readiness().is_hosted(channel));
+            assert!(progress::read(channel).is_none());
+            age_tree(&custody(&env), chrono::Utc::now().timestamp() - 61);
+            let task = spawn_boot_custody_notice(&CLAUDE, Some(pool.clone())).unwrap();
+            await_within(task, Duration::from_secs(5)).await.unwrap();
+        },
+    )
     .await;
     let notices = rows(&pool).await;
     finish(db, pool).await;
+    assert_eq!(
+        starting, 0,
+        "a claimed writer still starting can replay the turn"
+    );
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].0, format!("channel:{channel}"));
 }
