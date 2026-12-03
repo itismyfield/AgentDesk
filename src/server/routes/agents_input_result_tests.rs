@@ -209,7 +209,7 @@ async fn owner_records_alone_answer_for_every_bound_channel_pg() {
     assert_eq!(
         body["terminal"],
         json!({"outcome": "cancelled", "confirmed_at": "2026-10-28T01:02:03+00:00",
-            "final_answer_text": null, "final_answer_boundary": null, "final_answer_source": null}),
+            "final_answer_text": null, "final_answer_boundary": null, "final_answer_source": "none"}),
         "a committed receipt answers even while the row is still on disk"
     );
 
@@ -227,7 +227,7 @@ async fn owner_records_alone_answer_for_every_bound_channel_pg() {
     let (status, body) = local_get(&app, &ask("G-archived")).await;
     assert_eq!(
         (status, body["terminal"]["outcome"].as_str()),
-        (StatusCode::OK, Some("empty")),
+        (StatusCode::OK, Some("failed")),
         "{body}"
     );
 
@@ -441,7 +441,7 @@ async fn ask_answer(app: &Router, origin: &str) -> Value {
 }
 
 /// A completed agy headless execution reports the exact body its terminal `Done` carried, bound
-/// to that execution's own transcript record; every other end, or no end yet, reports null.
+/// to its transcript. An execution without a verified answer reports failure or cancellation.
 #[tokio::test(flavor = "current_thread")]
 async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
     use crate::db::turns::TerminalOutcome;
@@ -503,27 +503,26 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
         "{body}"
     );
 
-    // Cancelled, failed and empty ends report null, never an empty string, even when the
-    // transcript holds a result event.
-    let nulls = json!([null, null, null]);
+    // A result event alone does not establish a final answer for these receipts.
+    let no_answer = json!([null, null, "none"]);
     let answer_fields = |body: &Value| {
         let t = &body["terminal"];
         json!([
-            t["final_answer_text"],
-            t["final_answer_boundary"],
+            t.get("final_answer_text").unwrap(),
+            t.get("final_answer_boundary").unwrap(),
             t["final_answer_source"]
         ])
     };
-    for (message, origin, outcome) in [
-        (11, "G-cancelled", TerminalOutcome::Cancelled),
-        (12, "G-failed", TerminalOutcome::Failed),
-        (13, "G-empty", TerminalOutcome::Empty),
+    for (message, origin, outcome, reported) in [
+        (11, "G-cancelled", TerminalOutcome::Cancelled, "cancelled"),
+        (12, "G-failed", TerminalOutcome::Failed, "failed"),
+        (13, "G-empty", TerminalOutcome::Empty, "failed"),
     ] {
         persist_transcript(&pool, &turn(message), "antigravity", &["partial words"]).await;
         commit_receipt(&pool, &turn(message), "antigravity", origin, outcome).await;
         let body = ask_answer(&app, origin).await;
-        assert_eq!(body["terminal"]["outcome"], outcome.as_str(), "{body}");
-        assert_eq!(answer_fields(&body), nulls, "{origin}: {body}");
+        assert_eq!(body["terminal"]["outcome"], reported, "{body}");
+        assert_eq!(answer_fields(&body), no_answer, "{origin}: {body}");
     }
 
     // Only the execution's own record answers; two results are ambiguous, and Claude/Codex
@@ -557,8 +556,8 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
     .await;
     for origin in ["G-no-record", "G-two-results", "G-claude"] {
         let body = ask_answer(&app, origin).await;
-        assert_eq!(body["terminal"]["outcome"], "completed", "{body}");
-        assert_eq!(answer_fields(&body), nulls, "{origin}: {body}");
+        assert_eq!(body["terminal"]["outcome"], "failed", "{body}");
+        assert_eq!(answer_fields(&body), no_answer, "{origin}: {body}");
     }
 
     // Retention moves the transcript; the archived record still answers.

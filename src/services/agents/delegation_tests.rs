@@ -27,7 +27,12 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
     let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let origin = |worker| DelegationOrigin::new(7_000_001, worker).unwrap().id();
-    let (done, stopped, failed) = (origin("worker-a"), origin("worker-a"), origin("worker-b"));
+    let (done, stopped, failed, unanswered) = (
+        origin("worker-a"),
+        origin("worker-a"),
+        origin("worker-b"),
+        origin("worker-b"),
+    );
     let events = json!([{"kind": "result", "status": "success", "content": "Final: 42"}]);
     sqlx::query(
         "INSERT INTO session_transcripts (turn_id, channel_id, provider, events_json)
@@ -78,8 +83,15 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         .execute(&pool)
         .await
         .unwrap();
+    end_turn(
+        &pool,
+        "discord:7340901:7",
+        &[&unanswered],
+        TerminalOutcome::Completed,
+    )
+    .await;
 
-    assert_eq!(publish_result_cards(&pool).await.unwrap(), 3);
+    assert_eq!(publish_result_cards(&pool).await.unwrap(), 4);
     let cards = || async {
         let rows: Vec<(String, String, String)> = sqlx::query_as(
             "SELECT target, bot, content FROM message_outbox
@@ -91,7 +103,7 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         rows
     };
     let staged = cards().await;
-    assert_eq!(staged.len(), 3, "{staged:?}");
+    assert_eq!(staged.len(), 4, "{staged:?}");
     for (target, bot, _) in &staged {
         assert_eq!(
             (target.as_str(), bot.as_str()),
@@ -102,6 +114,7 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         ("✅ 완료", "Final: 42", &done),
         ("⏹ 중단됨", "<#7340901>", &stopped),
         ("❌ 실패", "<#7340901>", &failed),
+        ("❌ 실패", "<#7340901>", &unanswered),
     ];
     for ((_, _, content), (outcome, body, origin)) in staged.iter().zip(expect) {
         let has = |part: &str| content.contains(part);
