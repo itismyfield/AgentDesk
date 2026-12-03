@@ -73,6 +73,24 @@ impl LatencyWindow {
     }
 }
 
+/// Wraps a `samples(at, ms)` query in the bucket aggregation; `$4` is the
+/// KST offset and `$5` the bucket width in seconds.
+macro_rules! latency_bucket_sql {
+    ($samples:literal) => {
+        concat!(
+            "WITH samples AS (",
+            $samples,
+            ") SELECT (floor((extract(epoch FROM at) + $4) / $5) * $5 - $4)::bigint AS bucket_epoch,
+                COUNT(*)::bigint AS samples,
+                percentile_cont(0.5) WITHIN GROUP (ORDER BY ms) AS p50,
+                percentile_cont(0.95) WITHIN GROUP (ORDER BY ms) AS p95,
+                MAX(ms) AS max_ms
+             FROM samples
+             GROUP BY 1"
+        )
+    };
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LatencyScope {
     Turn,
@@ -102,19 +120,19 @@ impl LatencyScope {
         }
     }
 
-    /// `samples(at, ms)` CTE body. `$1` window start, `$2` optional agent id,
+    /// Bucket query over this scope's samples. `$1` window start, `$2` optional agent id,
     /// `$3` window end. The relay scope maps an agent to its configured
     /// channels plus the channels/threads its turns ran in during the window.
-    fn samples_sql(self) -> &'static str {
+    fn bucket_sql(self) -> &'static str {
         match self {
-            Self::Turn => {
+            Self::Turn => latency_bucket_sql!(
                 "SELECT finished_at AS at, duration_ms::double precision AS ms
                  FROM turns
                  WHERE finished_at >= $1 AND finished_at < $3
                    AND duration_ms IS NOT NULL AND duration_ms >= 0
                    AND ($2::text IS NULL OR agent_id = $2)"
-            }
-            Self::DiscordRelay => {
+            ),
+            Self::DiscordRelay => latency_bucket_sql!(
                 "SELECT e.created_at AS at,
                         (e.payload_json->>'turn_start_to_first_relay_ms')::double precision AS ms
                  FROM observability_events e
@@ -133,7 +151,7 @@ impl LatencyScope {
                        SELECT t.thread_id FROM turns t
                        WHERE t.agent_id = $2 AND t.finished_at >= $1 AND t.thread_id IS NOT NULL
                    ))"
-            }
+            ),
         }
     }
 }
@@ -173,18 +191,7 @@ pub(crate) async fn load_latency_range(
     let first_bucket = bucket_floor(now.timestamp(), step) - (count - 1) * step;
     let start = DateTime::from_timestamp(first_bucket, 0).unwrap_or(now);
     let end = DateTime::from_timestamp(first_bucket + count * step, 0).unwrap_or(now);
-    let sql = format!(
-        "WITH samples AS ({samples})
-         SELECT (floor((extract(epoch FROM at) + $4) / $5) * $5 - $4)::bigint AS bucket_epoch,
-                COUNT(*)::bigint AS samples,
-                percentile_cont(0.5) WITHIN GROUP (ORDER BY ms) AS p50,
-                percentile_cont(0.95) WITHIN GROUP (ORDER BY ms) AS p95,
-                MAX(ms) AS max_ms
-         FROM samples
-         GROUP BY 1",
-        samples = scope.samples_sql()
-    );
-    let rows = sqlx::query(&sql)
+    let rows = sqlx::query(scope.bucket_sql())
         .bind(start)
         .bind(agent_id.as_deref())
         .bind(end)
