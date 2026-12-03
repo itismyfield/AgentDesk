@@ -135,17 +135,18 @@ The retry timer's mailbox look can fail (`mailbox unreachable`,
 `src/services/turn_orchestrator/queued_head/v2/actor.rs:86-106`). Before this change a failed look
 only raised the backoff and re-armed the timer, so a mailbox that stayed unreachable kept the
 timer alive for good. Now consecutive failed looks of one `(channel, id)` key are counted apart
-from the journal's own `failures`, and the fifth (the handoff budget, `LOOKUP_CAP`) stops the
-timer with one WARN carrying the channel, the failure and the count. The key is already free at
+from the journal's own `failures`, and the third (`LOOKUP_CAP`; the backoff is unchanged) stops
+the timer with one WARN carrying the channel, the failure and the count. The key is already free at
 that point, so a later input or recovery arms a fresh chain. A successful look resets the count;
-one that finds neither the journal nor the front clears the timer with a DEBUG. No failed look
+one that finds neither the journal nor the front stops the timer with one WARN. No new user
+notice: the ordinary catch-up path informs the person. No failed look
 changes the input, the journal or its saved deadline.
 
 | Model step | Code |
 |---|---|
 | `Hold` arms the timer (`armed`, fresh chain at `lookErr = 0`) | `claude_handoff.rs:423` `schedule` -> `:440-445` `arm` key |
 | `Tick` (deadline passes, timer asleep) | `claude_handoff.rs:465-474` |
-| `LookOk` (due: recover and wake; gone: DEBUG clear) | `claude_handoff.rs:477-500`, `:508` |
+| `LookOk` (due: recover and wake; gone: WARN and stop) | `claude_handoff.rs:477-500`, `:508` |
 | `LookFail` (count; re-arm below the cap, WARN and stop at it) | `claude_handoff.rs:475`, `:501-507` |
 | `Boot` (timer dies; recovery re-arms a pending deadline) | `native_input.rs:188,208` -> `claude_handoff.rs:564` `recover` -> `:586` |
 

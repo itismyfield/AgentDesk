@@ -424,7 +424,7 @@ pub fn schedule(shared: Shared, channel: Channel, id: String, failures: u32) {
     arm(shared, channel, id, failures, 0);
 }
 /// Consecutive failed mailbox lookups of one timer key, apart from the journal's own failures.
-const LOOKUP_CAP: u32 = 5;
+const LOOKUP_CAP: u32 = 3;
 /// One mailbox turn of a handoff timer; a test fault stands in for an unreachable mailbox.
 async fn look<T>(
     channel: Channel,
@@ -505,9 +505,9 @@ fn arm(shared: Shared, channel: Channel, id: String, failures: u32, lookups: u32
                 "handoff retry timer stopped: mailbox lookup failures reached cap"
             ),
             Err(_) => arm(shared, channel, id, failures, lookups.saturating_add(1)),
-            Ok(None) => tracing::debug!(
+            Ok(None) => tracing::warn!(
                 channel_id = channel.get(),
-                "handoff retry timer cleared: journal and front gone"
+                "handoff retry timer stopped: journal and front gone"
             ),
         }
     });

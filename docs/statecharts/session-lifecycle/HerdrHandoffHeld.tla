@@ -23,6 +23,8 @@ Split == Policy \in {"held2", "fixed"}
 Shared == Policy # "fixed" \/ Mutant = "SharedBudget"
 \* A queue-only removal deleted the journal of its input before this design.
 QueueDrops == Policy # "fixed" \/ Mutant = "QueueCancelDropsCustody"
+\* Consecutive failed mailbox looks that stop a retry timer (LOOKUP_CAP, claude_handoff.rs:427).
+LookupCap == 3
 Owner == IF spender = 0 THEN orig ELSE spender
 Init == /\ journal = TRUE /\ orig = 1 /\ ended = Ended /\ up = (Host = "herdr")
         /\ failures \in 0..Cap /\ spender = 0 /\ wait = 0
@@ -132,18 +134,18 @@ Tick == /\ wait > 0 /\ (wait > 1 \/ ~armed) /\ wait' = wait - 1
         /\ UNCHANGED <<journal, orig, ended, up, failures, spender, q, holds, looks, delivered, retained, told, wrong, early, booted, armed, lookErr>>
 \* The timer wakes at its deadline and its mailbox look succeeds (claude_handoff.rs:477-496): the
 \* due journal or front hands over to `recover`/`owner_wake` (claude_handoff.rs:497-500), a vanished
-\* one clears the key with a DEBUG (claude_handoff.rs:508). A deadline moved later re-arms at zero
+\* one stops the timer with one WARN (claude_handoff.rs:508). A deadline moved later re-arms at zero
 \* failures (claude_handoff.rs:496); in this model that is the same Hold-armed deadline again.
 LookOk == /\ armed /\ wait <= 1 /\ armed' = FALSE /\ lookErr' = 0 /\ wait' = 0
           /\ UNCHANGED <<journal, orig, ended, up, failures, spender, q, holds, looks, delivered, retained, told, wrong, early, booted>>
 \* The mailbox look fails (actor.rs:86-106 `mailbox unreachable`; claude_handoff.rs:501-507). The
 \* key is already free (claude_handoff.rs:475); the failure is counted apart from the journal's own
-\* `failures`, and the Cap-th (LOOKUP_CAP, claude_handoff.rs:427) consecutive one stops the timer
+\* `failures`, and the LookupCap-th consecutive one stops the timer
 \* with one WARN instead of re-arming; a later input or recovery arms a fresh chain.
 \* Input, journal and its saved deadline are untouched. LookupForever re-arms on every failure.
-LookFail == /\ armed /\ wait <= 1 /\ (lookErr < Cap \/ Mutant = "LookupForever")
-            /\ lookErr' = Min(lookErr + 1, Cap + 1)
-            /\ armed' = (lookErr' < Cap \/ Mutant = "LookupForever")
+LookFail == /\ armed /\ wait <= 1 /\ (lookErr < LookupCap \/ Mutant = "LookupForever")
+            /\ lookErr' = Min(lookErr + 1, LookupCap + 1)
+            /\ armed' = (lookErr' < LookupCap \/ Mutant = "LookupForever")
             /\ UNCHANGED <<journal, orig, ended, up, failures, spender, wait, q, holds, looks, delivered, retained, told, wrong, early, booted>>
 Notice == /\ \E i \in Ids: retained[i] = 1 /\ told[i] = 0
           /\ told' = [i \in Ids |-> retained[i]]
@@ -157,7 +159,7 @@ Spec == Init /\ [][Next]_vars /\ WF_vars(Arrive) /\ WF_vars(Rejudge) /\ WF_vars(
 TypeOK == /\ journal \in BOOLEAN /\ ended \in BOOLEAN /\ up \in BOOLEAN /\ wrong \in BOOLEAN
           /\ early \in BOOLEAN /\ booted \in BOOLEAN /\ orig \in Ids /\ spender \in 0..N
           /\ failures \in 0..Cap /\ wait \in 0..(2^Cap) /\ holds \in 0..(Cap + 1)
-          /\ looks \in [Ids -> 0..(Cap + 1)] /\ armed \in BOOLEAN /\ lookErr \in 0..(Cap + 1)
+          /\ looks \in [Ids -> 0..(Cap + 1)] /\ armed \in BOOLEAN /\ lookErr \in 0..(LookupCap + 1)
           /\ q \in [Ids -> {"incoming", "queued", "delivered", "retained", "cancelled"}]
 InputOnce == \A i \in Ids: delivered[i] + retained[i] <= 1
 \* No silent loss: an input that left the queue was delivered, retained or cancelled by its person.
@@ -179,7 +181,7 @@ CustodyKept == (Mapped /\ ~ended) => journal
 \* No retry deadline stays armed once no input waits.
 QuietWhenEmpty == (Front > N) => wait = 0
 \* Consecutive mailbox lookup failures alone never keep a timer armed past the cap.
-LookupStops == lookErr >= Cap => ~armed
+LookupStops == lookErr >= LookupCap => ~armed
 \* A failed mailbox look changes no input, journal, count or saved deadline. An action property:
 \* statecharts_tlc.py runs only liveness PROPERTY entries, so check it with plain TLC (PROPERTY
 \* LookupKeepsInput on HerdrHandoffHeldLookupCap.cfg).

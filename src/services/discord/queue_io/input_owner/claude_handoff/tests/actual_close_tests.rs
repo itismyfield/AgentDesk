@@ -634,7 +634,7 @@ async fn handoff_mailbox_retry_stops_at_lookup_cap() {
     let tried = fault.tried();
     tokio::time::sleep(std::time::Duration::from_secs(3_600)).await;
     assert_eq!(fault.tried(), tried, "timer re-armed after the cap");
-    assert_eq!(tried, 10, "five rounds of deadline and live lookups");
+    assert_eq!(tried, 6, "three rounds of deadline and live lookups");
     assert!(!retry_waiting(channel.get(), &journal));
     drop(fault);
 
@@ -649,6 +649,6 @@ async fn handoff_mailbox_retry_stops_at_lookup_cap() {
         .filter(|line| line.contains("WARN") && line.contains("8516002"))
         .collect();
     assert_eq!(warnings.len(), 1, "{logs}");
-    assert!(warnings[0].contains("lookup_failures=5"), "{logs}");
+    assert!(warnings[0].contains("lookup_failures=3"), "{logs}");
     assert!(warnings[0].contains("mailbox unreachable"), "{logs}");
 }
