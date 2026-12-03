@@ -750,13 +750,13 @@ fn public_expired_relay_ledgers_never_move_ok_and_default_to_an_empty_vector() {
         "server_up": true,
         "fully_recovered": true,
         "degraded_reasons": [],
-        "expired_relay_ledgers": ["relay_verdict_expired_codex_1479671301387059200"],
+        "expired_relay_ledgers": ["relay_verdict_expired_codex_1424242424242424242"],
     }));
     assert_eq!(expired_only["ok"], json!(true));
     assert_eq!(expired_only["degraded"], json!(false));
     assert_eq!(
         expired_only["expired_relay_ledgers"],
-        json!(["relay_verdict_expired_codex_1479671301387059200"])
+        json!(["relay_verdict_expired_codex_1424242424242424242"])
     );
 
     let absent = public_health_json(json!({
