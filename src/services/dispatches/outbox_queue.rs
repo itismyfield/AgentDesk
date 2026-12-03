@@ -443,6 +443,7 @@ pub async fn dispatch_outbox_loop(
             // turn relay.
             let snapshot = crate::db::postgres::pressure_snapshot(notifier.pg_pool.as_ref());
             if pressure.yield_tick(snapshot, &claim_owner, Instant::now()) {
+                crate::logging::pg_census::record_yield(notifier.pg_pool.as_ref(), snapshot);
                 continue;
             }
 
