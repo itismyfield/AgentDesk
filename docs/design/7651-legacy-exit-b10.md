@@ -49,14 +49,21 @@ TUI claim은 [channel_gate.rs:244](../../src/services/tui_o/cutover/channel_gate
 
 ## 관측
 
-2026-12-04 07:16–07:19 KST에 WSL 접근 경로를 확인했다. WSL의 `~/.adk/release/logs`는 없었고 레인 브리프에 WSL 로그 사본 경로가 없었다. 운영 관측 창은 미확보이며 모니터의 이전 수치는 이번 관측에 합산하지 않았다. 요청 결과는 `OBS_PENDING 코디 실행`이다.
+2026-12-04 07:28 KST에 코디가 맥·미니에서 `4e2fb200b7`의 관측 블록을 대리 실행했다. 각 노드의 최근 24시간을 대상으로 HTTP GET과 `dcserver.stdout.log*` 읽기만 사용했다. `ch-053`은 그 실행에서 붙인 채널 별칭이다.
 
-| 관측 항목 | WSL 결과 | 운영에서 남길 값과 판정 |
+| 노드 | 관측 창 (UTC) | Census와 로그 경계 |
 |---|---|---|
-| Released/Deferred, warm 첫 인수 | INCONCLUSIVE | 호스트·부팅·채널 별칭별 selection과 adoption을 맞춘다. `PendingReleased`는 최초 Legacy claim에 의한 release로 따로 표시한다. W17을 포함한 본문 request의 `result/confirmed`만 확인된 사용 횟수로 센다. `begin`, `not_sent`, 불확실 결과는 기존 evaluator 판정과 함께 따로 표기한다. warm 후보는 cursor/Legacy 대기 기록으로 식별하고, 같은 채널의 init 또는 deferred commit 증거가 있을 때 완료를 센다. `BodySource`가 `unknown`으로 둔 `session_temperature`는 미분류다. |
-| Headless outbox | INCONCLUSIVE | 호스트·부팅별 rollout 설정 증거, exact/TTL-0 row, 본문 인수, `sent`, 실패 시 outbox·inflight·원본 PG 보관처와 미확인 수를 각각 남긴다. Exact key는 해당 row가 그 경로를 탔다는 증거다. Process thread의 강제 exact 때문에 그 자체로 rollout 플래그가 켜졌다고 볼 수 없다. Worker 시작은 활성 처리 증거이고 개별 body 인수는 enqueue/row 증거가 필요하다. |
-| 재시작 뒤 대기 | INCONCLUSIVE | 같은 재시작·episode를 이어 실제 `composer_busy`, 옛 행 hold, receipt commit/mark 대기, writer 준비 대기 각각의 건수와 관측 시간을 남긴다. `ending_busy`의 `phase`는 행 정산 task의 상태다. `spent`·`phases`와 다음 원본 진행을 대조하고, 같은 구간을 중복 합산하지 않는다. |
-| 사람·봇·헤드리스·직접 입력별 안내 생산자 도달 | INCONCLUSIVE | 출처별로 확인된 중단 episode를 분모로, `restart_notice` phase·기록 실패·O writer settle 및 미분류를 센다. 출처는 intake/native 증거로 확인한다. `BodySource.input_origin`의 `managed`는 사람과 봇을 구별하지 못하고 `external_adopted`만으로 직접 입력을 입증할 수 없다. `settled`의 Delivered/Refused/Unknown과 producer 도달을 각각 집계한다. |
+| 맥 | 2026-12-02 22:28:30Z ~ 2026-12-03 22:28:30Z | 로컬 census `FAIL`을 보존한다. 창은 `INCONCLUSIVE`다. `complete`가 성립하지 않았고 `tui_turns`·`o_ack` 분모가 없었다. 출력의 `restarts=0`은 이 불완전한 census의 값이다. 읽은 로그의 양끝은 창을 감쌌다. |
+| 미니 | 2026-12-02 22:28:57Z ~ 2026-12-03 22:28:57Z | 로컬 census와 창, 로그 경계가 모두 `INCONCLUSIVE`다. 로그 경계가 실패한 구체적 이유는 확인되지 않았다. |
+
+| 관측 항목 | 판정 | 확인된 신호와 근거 |
+|---|---|---|
+| Released/Deferred, warm 첫 인수 | **확인** — 맥의 Deferred 대기 1건. **INCONCLUSIVE** — 채널별 사용 횟수와 warm 첫 인수 완료. | 맥 `ch-053`에서 2026-12-03 20:47:28.405587Z에 `deferred_wait`가 기록됐다. 본문 `result/confirmed`와 warm init 또는 commit 증거가 확보되지 않아 나머지 채널과 횟수는 미확인이다. 미니는 로그 경계와 census 모두 불완전하다. |
+| Headless outbox | **확인** — 맥의 worker 시작과 headless prompt 준비 신호. **INCONCLUSIVE** — rollout 플래그의 실제 값, 본문 내구 인수·`sent`, 실패 시 보관처. | 맥에서 `outbox_worker` 26건, `headless_prompt_prep` 24건이 기록됐다. 양 노드 모두 outbox 행 표본을 확보하지 못했다. 이 수치는 로그 신호 횟수다. |
+| 재시작 뒤 대기 | **INCONCLUSIVE** — 대기 episode와 원인별 근거 부족. | 맥에서 `composer_busy`, 옛 행 hold, receipt commit/mark 대기, writer 준비에 해당하는 신호를 확보하지 못했다. `deferred_wait` 1건은 adoption 대기다. 미니에서 창을 확인할 수 없어 원인별 건수와 지속 시간은 미확인이다. |
+| 사람·봇·헤드리스·직접 입력별 안내 생산자 도달 | **INCONCLUSIVE** — 출처별 중단 episode 분모와 생산자 도달 증거 부족. | 맥에서 `restart_notice` 관련 신호를 확보하지 못했다. 양 노드에서 사람·봇·헤드리스·직접 입력을 중단과 연결할 수 없었고, 미니의 로그 경계도 불완전하다. |
+
+양 노드에서 TUI legacy 본문 전송 0건과 headless 본문의 내구 인수는 각각 미확인이다. manifest 누락·boot 연결 단절·잘린 기록은 `INCONCLUSIVE`로 두며, 로그 신호 미검출과 빠진 분모를 운영 0건으로 환산하지 않는다.
 
 현재 생산자 범위는 재시작으로 끊긴 이전 Herdr 행이다. Claude와 Herdr가 켜진 Codex의 대상 행 중 `NoTerminal`이고 O 소유이며 정확한 episode가 있을 때 B0 intent를 기록한다. 사람·봇·HTTP/routine이 그 실행과 행을 실제로 만들었다면 같은 조건을 통과한다. 실제 process의 output/종료와 TUI 직접 입력의 native 증거는 각각 별도 경로에 있으며, 대응 Herdr 행을 입증할 수 없는 경우 안내 도달을 미확인으로 남긴다. [herdr_row_end.rs:59](../../src/services/discord/recovery_engine/herdr_row_end.rs#L59), [outcome.rs:47](../../src/services/discord/recovery_engine/herdr_row_end/outcome.rs#L47), [BodySource의 출처](../../src/services/discord/outbound/body_census.rs#L133), [row end 진단](../../src/services/discord/recovery_engine/herdr_row_end/diagnostics.rs#L171)
 
