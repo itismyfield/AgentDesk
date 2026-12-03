@@ -375,6 +375,7 @@ async fn confirmed_external_claude_turn_keeps_the_front_until_one_submission() {
     rig.assistant("external turn still running");
     let tmux = ScriptedTmux::new(&view("", false));
     tmux.set_dead(false);
+    tmux.enable_pinned_input();
     let registry = ChannelMailboxRegistry::default();
     let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(CHANNEL));
     mailbox
@@ -423,10 +424,11 @@ async fn confirmed_external_claude_turn_keeps_the_front_until_one_submission() {
             Box::pin(async {})
         })),
         handoff: {
-            let (mailbox, session, nonce, clock) = (
+            let (mailbox, session, nonce, root, clock) = (
                 mailbox.clone(),
                 rig.session.clone(),
                 rig.ctx.execution_nonce.clone(),
+                rig.ctx.owner_runtime_root.clone(),
                 clock.clone(),
             );
             Arc::new(move |front: Front| {
@@ -438,7 +440,7 @@ async fn confirmed_external_claude_turn_keeps_the_front_until_one_submission() {
                     attempt: json!({
                         "nonce": uuid::Uuid::new_v4().simple().to_string(), "provider":"claude",
                         "target":{"host":"tmux", "owner":session, "execution_nonce":nonce,
-                            "root":crate::services::tmux_common::current_tmux_owner_marker()},
+                            "root":root},
                         "source":{"kind":"pre_source", "expected_session_id":null,
                             "expected_transcript":null, "binding_watermark":null},
                     }),
