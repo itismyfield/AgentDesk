@@ -296,6 +296,10 @@ async fn herdr_launch_commits_pending_then_marker_then_one_create_and_fills_that
     assert_eq!(decoded(stored(&pool).await), HostedRecord::Known(filled));
     assert_eq!(host.creates.load(Ordering::SeqCst), 1);
     assert_eq!(host.through_port.load(Ordering::SeqCst), 1);
+    // The workspace is named by the channel alone; the execution goes as its token.
+    let sent = host.requests.lock().unwrap()[0].clone();
+    let channel = owner(CHANNEL).logical_key;
+    assert_eq!((sent.label, sent.nonce), (channel, execution_nonce.clone()));
     // The probe is tied to the pane, the nonce and the server the create went to.
     let probed = host.probed.lock().unwrap().clone();
     assert_eq!(probed.len(), 1);

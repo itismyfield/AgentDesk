@@ -281,6 +281,13 @@ pub enum HerdrRequest {
         label: String,
         focus: bool,
     },
+    /// Names the execution outside the label; Herdr drops it on restart.
+    #[serde(rename = "workspace.report_metadata")]
+    WorkspaceReportMetadata {
+        workspace_id: String,
+        source: String,
+        tokens: std::collections::BTreeMap<String, String>,
+    },
 }
 
 impl HerdrRequest {
@@ -336,6 +343,18 @@ pub struct HerdrWorkspace {
     pub label: String,
     pub pane_count: u32,
     pub tab_count: u32,
+    /// Read loosely: a token shape this build does not know must not fail the snapshot.
+    #[serde(default)]
+    pub tokens: serde_json::Value,
+}
+
+/// The workspace token that names the launch's execution nonce.
+pub const LAUNCH_TOKEN: &str = "adk_launch";
+
+impl HerdrWorkspace {
+    pub fn launch_token(&self) -> Option<String> {
+        self.tokens.get(LAUNCH_TOKEN)?.as_str().map(str::to_owned)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

@@ -157,9 +157,10 @@ impl<F: HerdrFraming> HerdrSocketTransport<F> {
                 _ => {
                     let wire: serde_json::Value = serde_json::from_slice(&frame)
                         .map_err(|error| HerdrTransportError::NotSent(error.to_string()))?;
-                    wire.pointer("/params/pane_id")
-                        .and_then(serde_json::Value::as_str)
-                        .is_some_and(|pane_id| owner.contains_pane(pane_id))
+                    let param = |key| wire.pointer(key).and_then(serde_json::Value::as_str);
+                    param("/params/pane_id").is_some_and(|pane| owner.contains_pane(pane))
+                        || param("/params/workspace_id")
+                            .is_some_and(|workspace| owner.contains_workspace(workspace))
                 }
             };
             if !admitted {

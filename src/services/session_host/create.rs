@@ -247,6 +247,7 @@ mod tests {
                 herdr_session: "agentdesk".into(),
             },
             label: "AgentDesk-claude-hosted#n1".into(),
+            nonce: "0123456789abcdef0123456789abcdef".into(),
             cwd: "/tmp".into(),
             command: "bash launch.sh".into(),
             restore_off_witness: ServerWitness::for_test(1),

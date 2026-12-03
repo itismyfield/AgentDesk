@@ -52,6 +52,7 @@ impl HerdrLaunchHost for PolicyLauncher {
         self.io.create(&HerdrCreateRequest {
             endpoint: request.endpoint.clone(),
             label: request.label.clone(),
+            nonce: request.nonce.clone(),
             cwd: request.cwd.clone(),
             command: request.command.clone(),
             restore_off_witness: request.permit.witness_for_test().clone(),

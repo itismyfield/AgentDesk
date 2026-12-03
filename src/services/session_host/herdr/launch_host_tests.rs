@@ -279,6 +279,7 @@ fn verified_request(
     HerdrCreateRequest {
         endpoint,
         label: "AgentDesk-claude-x".into(),
+        nonce: "0123456789abcdef0123456789abcdef".into(),
         cwd: cwd.to_path_buf(),
         command: "bash /run/launch.sh".into(),
         restore_off_witness: reading.admitted_witness().expect("E7 off"),
@@ -305,15 +306,22 @@ fn socket_launch_types_the_command_into_the_server_that_created_the_pane() {
             pane_id: "w1:p1".into()
         }
     );
+    // The launch token is on the workspace before the command is typed.
+    let methods = server
+        .methods()
+        .into_iter()
+        .filter(|method| method != "ping");
+    let methods: Vec<String> = methods.collect();
+    let order = [
+        "workspace.create",
+        "workspace.report_metadata",
+        "pane.send_input",
+    ];
+    assert_eq!(methods, order);
     assert_eq!(
-        server.methods(),
-        [
-            "ping",
-            "ping",
-            "workspace.create",
-            "ping",
-            "pane.send_input"
-        ]
+        server.request("workspace.report_metadata"),
+        Some(json!({"workspace_id": "w1", "source": "agentdesk",
+            "tokens": {"adk_launch": "0123456789abcdef0123456789abcdef"}}))
     );
     std::thread::sleep(Duration::from_millis(200));
     for (request, bytes) in server.conns.lock().unwrap().iter() {
@@ -335,6 +343,27 @@ fn socket_launch_types_the_command_into_the_server_that_created_the_pane() {
             json!({"cwd": cwd.display().to_string(), "label": "AgentDesk-claude-x", "focus": false})
         )
     );
+}
+
+// A launch token Herdr did not take leaves the pane without the command.
+#[test]
+fn socket_launch_types_nothing_when_the_launch_token_is_not_recorded() {
+    let (_dir, cwd) = workdir();
+    let cwd_text = cwd.display().to_string();
+    let server = serve(Box::new(move |request, _| {
+        match request["method"].as_str() {
+            Some("workspace.create") => json!({"type": "workspace_created", "root_pane": {
+                "pane_id": "w1:p1", "workspace_id": "w1", "tab_id": "w1:t1", "revision": 0,
+                "cwd": cwd_text
+            }}),
+            Some("workspace.report_metadata") => json!({"type": "workspace_info"}),
+            _ => json!({"type": "ok"}),
+        }
+    }));
+    let host = launch_host(&server);
+    let request = verified_request(&server, &host, &cwd);
+    assert_eq!(unconfirmed_pane(&host.create(&request)), Some("w1:p1"));
+    assert_eq!(server.request("pane.send_input"), None);
 }
 
 // Once the pane exists, a replaced server, a lost or foreign E7 reading, or another cwd
@@ -819,6 +848,7 @@ fn test_instance_socket_launch_records_owned_pair_before_input_and_fences_foreig
         let request = HerdrCreateRequest {
             endpoint: endpoint.clone(),
             label: label.clone(),
+            nonce: "0123456789abcdef0123456789abcdef".into(),
             cwd: cwd.clone(),
             command: "bash /run/launch.sh".into(),
             restore_off_witness: witness.clone(),
@@ -979,6 +1009,7 @@ fn test_instance_socket_launch_records_owned_pair_before_input_and_fences_foreig
         let request = HerdrCreateRequest {
             endpoint,
             label,
+            nonce: "0123456789abcdef0123456789abcdef".into(),
             cwd,
             command: "bash /run/launch.sh".into(),
             restore_off_witness: witness,

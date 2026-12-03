@@ -455,6 +455,12 @@ mod owner {
             self.workspaces.iter().any(|owned| owned.pane_id == pane)
         }
 
+        pub(crate) fn contains_workspace(&self, workspace: &str) -> bool {
+            self.workspaces
+                .iter()
+                .any(|owned| owned.workspace_id == workspace)
+        }
+
         fn valid(&self, instance: &TestInstance) -> bool {
             let start = match self.daemon.start_identity {
                 RecordedStart::Darwin { seconds, micros } => seconds > 0 && micros < 1_000_000,

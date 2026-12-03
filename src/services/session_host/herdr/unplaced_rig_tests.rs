@@ -61,6 +61,7 @@ struct Workspace {
     id: String,
     label: String,
     panes: Vec<String>,
+    tokens: Value,
 }
 
 /// What the server holds; a pane write other than input removes its pane.
@@ -122,22 +123,14 @@ impl Herdr {
         let shell = self.spawn(1, vec!["HOME=/x".into()]);
         self.shells.insert(pane.clone(), shell);
         let (label, panes) = (label.to_owned(), vec![pane.clone()]);
-        self.workspaces.push(Workspace { id, label, panes });
+        let tokens = Value::Null;
+        self.workspaces.push(Workspace {
+            id,
+            label,
+            panes,
+            tokens,
+        });
         pane
-    }
-
-    /// Another pane in `pane`'s workspace, as a person splits it.
-    fn split(&mut self, pane: &str) -> String {
-        let shell = self.spawn(1, vec!["HOME=/x".into()]);
-        let workspace = self
-            .workspaces
-            .iter_mut()
-            .find(|w| w.panes.iter().any(|p| p == pane));
-        let workspace = workspace.unwrap();
-        let split = format!("{}:p{}", workspace.id, workspace.panes.len() + 1);
-        workspace.panes.push(split.clone());
-        self.shells.insert(split.clone(), shell);
-        split
     }
 
     /// The pane's shell runs a provider whose environment names `context`.
@@ -199,7 +192,8 @@ impl Herdr {
                     })
                     .collect();
                 let workspaces: Vec<Value> = self.workspaces.iter().map(|w| json!({
-                    "workspace_id": w.id, "label": w.label, "pane_count": w.panes.len(), "tab_count": 1
+                    "workspace_id": w.id, "label": w.label, "pane_count": w.panes.len(), "tab_count": 1,
+                    "tokens": w.tokens
                 })).collect();
                 json!({"type": "session_snapshot", "snapshot": {"version": "0.9.3", "protocol": 22,
                     "panes": panes, "workspaces": workspaces}})
@@ -224,6 +218,16 @@ impl Herdr {
                 let cwd = params["cwd"].clone();
                 json!({"type": "workspace_created", "root_pane": {"pane_id": created,
                     "workspace_id": created.split(':').next(), "tab_id": "t1", "revision": 0, "cwd": cwd}})
+            }
+            // A launch from before the token records none.
+            "workspace.report_metadata" if !self.bare_labels => {
+                let id = params["workspace_id"].as_str();
+                let workspace = self
+                    .workspaces
+                    .iter_mut()
+                    .find(|w| Some(w.id.as_str()) == id);
+                workspace.unwrap().tokens = params["tokens"].clone();
+                json!({"type": "ok"})
             }
             "pane.send_input" => {
                 self.inputs += 1;
@@ -462,34 +466,20 @@ fn other_execution(rig: &Rig) -> (String, PathBuf) {
     (nonce, PreparedIncarnation::create(context).unwrap().path)
 }
 
+/// A create whose reply was lost never got its launch token, so its shell under the
+/// channel's label names no launch: the Pending retires at once and the shell is left to the idle
+/// close, while a fresh launch carries its own token.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_lost_create_reply_leaves_one_shell_that_is_removed_before_one_fresh_launch_pg() {
+async fn a_lost_create_reply_leaves_a_tokenless_shell_and_the_pending_retires_pg() {
     let rig = Rig::new().await;
     let host = rig.host();
     let n = rig.lost_create(&host).await;
-    let residue = {
+    {
         let herdr = rig.state();
-        assert_eq!(
-            (herdr.inputs, herdr.labels()),
-            (0, vec![workspace_marker(KEY, &n)])
-        );
-        herdr.workspaces[0].panes[0].clone()
-    };
-    let pending = rig.record().await;
-
-    // A removal the server does not carry out is not confirmed: the row stays and nothing launches.
-    rig.state().ignore_removals = true;
-    let held = rig.resolve(&host, &n).await;
-    assert!(
-        matches!(held, Resolution::Held(ref why) if why.contains("not confirmed")),
-        "{held:?}"
-    );
-    assert_eq!(rig.record().await, pending);
-    rig.state().ignore_removals = false;
-
+        assert_eq!((herdr.inputs, herdr.labels()), (0, vec![KEY.to_string()]));
+        assert_eq!(herdr.workspaces[0].tokens, Value::Null);
+    }
     assert_eq!(rig.resolve(&host, &n).await, Resolution::Retired);
-    assert_eq!(rig.state().removed, vec![residue]);
-    assert!(rig.state().workspaces.is_empty());
     assert_eq!(
         (rig.record().await.state, rig.record().await.execution_nonce),
         (HostedState::Retired, n.clone())
@@ -506,12 +496,12 @@ async fn a_lost_create_reply_leaves_one_shell_that_is_removed_before_one_fresh_l
     };
     {
         let herdr = rig.state();
+        assert_eq!(herdr.labels(), vec![KEY.to_string(); 2]);
+        assert_eq!(herdr.workspaces[1].tokens, json!({"adk_launch": m}));
         assert_eq!(
-            herdr.labels(),
-            vec![workspace_marker(KEY, &m)],
-            "one pane for the channel"
+            (herdr.creates, herdr.inputs, herdr.removed.len()),
+            (2, 1, 0)
         );
-        assert_eq!((herdr.creates, herdr.inputs), (2, 1));
     }
     rig.end().await;
 }
@@ -639,7 +629,7 @@ fn panes_the_resolver_cannot_attribute_hold_the_row_and_are_never_written_pg() {
             PathBuf::from(&rig.owner.runtime_root).join("runtime/binding_contexts/claude");
         let own_context = contexts.join(format!("{n}.json"));
         let (m, m_context) = other_execution(&rig);
-        let (orphan, elsewhere, earlier, person, user, split) = {
+        let (orphan, elsewhere, earlier, person, user) = {
             let mut herdr = rig.state();
             herdr.run(&own, &own_context);
             let orphan = herdr.workspace(&workspace_marker(KEY, &m));
@@ -651,20 +641,11 @@ fn panes_the_resolver_cannot_attribute_hold_the_row_and_are_never_written_pg() {
                 &uuid::Uuid::new_v4().simple().to_string(),
             ));
             let person = herdr.workspace("notes");
+            // A shell under the channel's label with no launch token is no one's launch.
             let user = herdr.workspace(KEY);
-            let split = herdr.split(&own);
-            (orphan, elsewhere, earlier, person, user, split)
+            (orphan, elsewhere, earlier, person, user)
         };
         let pending = rig.record().await;
-        for (why, removed) in [("residue_touched", split), ("legacy_unattributed", user)] {
-            let held = rig.resolve(&host, &n).await;
-            assert!(
-                matches!(held, Resolution::Held(ref reason) if reason.contains(why)),
-                "{why}: {held:?}"
-            );
-            unchanged(&rig, &pending, why).await;
-            rig.state().drop_pane(&removed);
-        }
         // A context this runtime cannot read is not someone else's: the row stays held.
         let m_bytes = std::fs::read(&m_context).unwrap();
         std::fs::write(&m_context, b"{").unwrap();
@@ -726,7 +707,7 @@ fn panes_the_resolver_cannot_attribute_hold_the_row_and_are_never_written_pg() {
                 "M closed once, nothing launched"
             );
             let left: Vec<&String> = herdr.workspaces.iter().flat_map(|w| &w.panes).collect();
-            for kept in [&earlier, &person, &own, &elsewhere] {
+            for kept in [&earlier, &person, &own, &elsewhere, &user] {
                 assert!(left.contains(&kept), "{kept}: {left:?}");
             }
         }
@@ -861,15 +842,15 @@ async fn a_resolver_that_holds_the_lease_excludes_the_next_until_it_retires_pg()
         (current.state, current.execution_nonce.as_str()),
         (HostedState::Pending, m.as_str())
     );
-    assert_eq!(rig.state().labels(), vec![workspace_marker(KEY, &m)]);
+    assert_eq!(rig.state().labels(), vec![KEY.to_string(); 2]);
     assert_eq!(
         rig.state().removed.len(),
-        1,
-        "only the lost create's shell was removed"
+        0,
+        "the lost create's shell is left to the idle close"
     );
     {
         let herdr = rig.state();
-        let pane = &herdr.workspaces[0].panes[0];
+        let pane = &herdr.workspaces[1].panes[0];
         assert!(
             herdr
                 .foreground(pane)

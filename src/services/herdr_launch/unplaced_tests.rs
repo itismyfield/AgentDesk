@@ -45,6 +45,7 @@ fn pane(id: &str, label: &str, occupant: PaneOccupant) -> ChannelPane {
     ChannelPane {
         pane_id: id.into(),
         label: label.into(),
+        token: None,
         pristine: true,
         occupant,
     }
@@ -99,7 +100,7 @@ fn context_of(path: &Path) -> Result<Option<BindingContext>, String> {
 }
 
 fn judged(panes: &[ChannelPane]) -> Plan {
-    judge(panes, &owner(), N, created(), &context_of)
+    judge(panes, &owner(), N, &context_of)
 }
 
 fn held(plan: &Plan) -> bool {
@@ -154,12 +155,6 @@ fn a_pane_that_cannot_be_attributed_holds_the_row() {
     for case in cases {
         assert!(held(&judged(std::slice::from_ref(&case))), "{case:?}");
     }
-    // A bare shell read as starting half a second before N's context may have started after it.
-    let near = [pane("p1", KEY, shell(at(999, 500)))];
-    assert_eq!(
-        judged(&near),
-        Plan::Held("pane p1: legacy_unattributed".into())
-    );
     let several = [
         pane("p1", &marked(N), provider(N)),
         pane("p2", KEY, provider(N)),
@@ -204,6 +199,27 @@ fn unrecorded_executions_come_before_adoption_and_foreign_panes_are_ignored() {
     ];
     assert_eq!(judged(&panes), Plan::Orphans(vec![(M.into(), "p2".into())]));
     assert_eq!(judged(&panes[2..]), Plan::Retire);
+}
+
+/// A launch names its execution by the launch token under the bare channel label; a
+/// shell under that label with no token is no one's launch, even one started after the context.
+#[test]
+fn a_launch_token_under_the_channel_label_names_the_execution() {
+    let token = |nonce: &str, occupant| ChannelPane {
+        token: Some(nonce.into()),
+        ..pane("p1", KEY, occupant)
+    };
+    let adopt = Plan::Adopt {
+        pane_id: "p1".into(),
+    };
+    assert_eq!(judged(&[token(N, provider(N))]), adopt);
+    let orphan = Plan::Orphans(vec![(M.into(), "p1".into())]);
+    assert_eq!(judged(&[token(M, provider(M))]), orphan);
+    assert!(held(&judged(&[token(M, provider(N))])));
+    assert_eq!(
+        judged(&[pane("p1", KEY, shell(at(1_001, 0)))]),
+        Plan::Retire
+    );
 }
 
 /// Answers E7 `Off`, and blocks its create until the test lets it go.
