@@ -532,11 +532,9 @@ async fn codex_start_behind_pane_turn(channel: u64, lose_rollout: bool) {
             .mailbox
             .v2_request(|slot| Ok(slot.as_ref().unwrap().settle_due()));
         assert_eq!(due.await.unwrap(), None, "the previous deadline is spent");
-        let _restore = bend(&rig, channel, Rollout::BoundMissing);
-        append_at(
-            &rig.transcript.with_extension("away"),
-            &answer_for("native-turn", "the pane turn finished"),
-        );
+        let away = rig.transcript.with_extension("away");
+        fs::rename(&rig.transcript, &away).unwrap();
+        append_at(&away, &answer_for("native-turn", "the pane turn finished"));
         // Two unreadable looks in a row reopen the clock.
         tokio::time::sleep(Duration::from_secs(7)).await;
 
