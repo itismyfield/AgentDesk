@@ -166,6 +166,14 @@ emit('result', status='SUCCESS', response=answer)
             let started = host.start(channel, "routine", Some(metadata), reservation).await.unwrap();
             host.native_started(index + 1).await;
             host.settled(channel).await;
+            let completed: Vec<_> = crate::services::discord::turn_bridge::STREAM_TEST_EVENTS
+                .lock().unwrap().iter()
+                .filter(|(id, _)| *id == channel.get())
+                .filter_map(|(_, event)| event.strip_prefix("done-body="))
+                .filter_map(|event| event.rsplit_once('/'))
+                .map(|(body, _)| body.to_owned())
+                .collect();
+            assert_eq!(completed, [format!("{:?}", format!("{answer}\n"))], "completed routine answer");
             let posted: Vec<String> = sqlx::query_scalar("SELECT content FROM message_outbox WHERE source = 'headless_turn' AND target = $1 ORDER BY id")
                 .bind(format!("channel:{channel}")).fetch_all(&host.pool).await.unwrap();
             if answer == "NO_REPLY" {
@@ -177,9 +185,6 @@ emit('result', status='SUCCESS', response=answer)
                 }).collect();
                 assert!(errors.is_empty(), "unexpected quiet-turn #5938 errors: {errors:?}");
             } else {
-                let completed: String = sqlx::query_scalar("SELECT assistant_message FROM session_transcripts WHERE turn_id = $1")
-                    .bind(&started.turn_id).fetch_one(&host.pool).await.unwrap();
-                assert_eq!(completed, answer, "completed routine answer");
                 assert_eq!(posted.len(), 1, "routine outbox: {posted:?}");
                 assert!(crate::services::discord::session_banner::relays_body(&posted[0], answer), "routine outbox: {posted:?}");
             }
