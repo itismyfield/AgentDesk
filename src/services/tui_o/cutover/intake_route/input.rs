@@ -1,31 +1,41 @@
 //! Fresh admission is only for input; ordinary writer readiness retains its own meaning.
 
-use super::{IntakeRoute, RuntimeHandoffKind};
+use super::{IntakeRoute, RemoteWriter, RuntimeHandoffKind};
 use crate::services::tui_o::writer::host;
 use crate::services::tui_prompt_dedupe::clear_relaunch;
 
 pub async fn for_input_placement(provider: &str, channel: u64) -> IntakeRoute {
-    placement(provider, Some(channel)).await
+    observe_input_placement(provider, channel)
+        .await
+        .unwrap_or_else(RemoteWriter::hold)
 }
 
 pub async fn text_for_input_placement(provider: &str, channel: &str) -> IntakeRoute {
-    placement(provider, channel.parse().ok()).await
+    placement(provider, channel.parse().ok())
+        .await
+        .unwrap_or_else(RemoteWriter::hold)
 }
 
-async fn placement(provider: &str, channel: Option<u64>) -> IntakeRoute {
+pub async fn observe_input_placement(
+    provider: &str,
+    channel: u64,
+) -> Result<IntakeRoute, RemoteWriter> {
+    placement(provider, Some(channel)).await
+}
+
+async fn placement(provider: &str, channel: Option<u64>) -> Result<IntakeRoute, RemoteWriter> {
     if let Some(channel) = channel
         && let Err(detail) = super::super::resolve_reserved_child(provider, channel).await
     {
-        return IntakeRoute::Hold(detail);
+        return Ok(IntakeRoute::Hold(detail));
     }
     if !channel.is_some_and(|channel| selected_codex_input(provider, channel)) {
-        return match channel {
-            Some(channel) => super::route_for_placement(provider, channel),
-            None => super::placed(provider, None),
-        };
+        return super::placed_with(provider, channel, super::judge);
     }
     let provider = provider.to_owned();
-    blocking_route(move || super::placed_with(&provider, channel, judge)).await
+    tokio::task::spawn_blocking(move || super::placed_with(&provider, channel, judge))
+        .await
+        .unwrap_or_else(|error| Ok(observation_failed(error)))
 }
 
 /// A claimed row keeps its adoption; only its current intake eligibility is checked again.
@@ -76,7 +86,11 @@ pub fn selected_codex_input(provider: &str, channel: u64) -> bool {
 async fn blocking_route(work: impl FnOnce() -> IntakeRoute + Send + 'static) -> IntakeRoute {
     tokio::task::spawn_blocking(work)
         .await
-        .unwrap_or_else(|error| IntakeRoute::Hold(format!("O input observation failed: {error}")))
+        .unwrap_or_else(observation_failed)
+}
+
+fn observation_failed(error: tokio::task::JoinError) -> IntakeRoute {
+    IntakeRoute::Hold(format!("O input observation failed: {error}"))
 }
 
 fn judge(provider: &str, channel: u64, kind: RuntimeHandoffKind) -> IntakeRoute {

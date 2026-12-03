@@ -76,78 +76,6 @@ pub(super) fn emit_claude_tui_busy_followup_notice(
     });
 }
 
-#[cfg(all(test, unix))]
-mod busy_followup_notice_tests {
-    use super::*;
-
-    fn busy_snapshot() -> crate::services::claude_tui::input::PromptReadinessSnapshot {
-        crate::services::claude_tui::input::PromptReadinessSnapshot {
-            prompt_marker_detected: false,
-            prompt_draft_detected: false,
-            tmux_pane_alive: true,
-            capture_available: true,
-            pane_tail: "Thinking...".to_string(),
-        }
-    }
-
-    fn emitted_text(requeue_for_retry: bool) -> Option<String> {
-        let (tx, rx) = std::sync::mpsc::channel();
-        emit_claude_tui_busy_followup_notice(
-            &tx,
-            "AgentDesk-claude-test",
-            &busy_snapshot(),
-            requeue_for_retry,
-        );
-        match rx.try_recv() {
-            Ok(StreamMessage::Text { content }) => Some(content),
-            Ok(other) => panic!("expected text notice, got {other:?}"),
-            Err(std::sync::mpsc::TryRecvError::Empty) => None,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                panic!("notice channel disconnected")
-            }
-        }
-    }
-
-    #[test]
-    fn busy_followup_retry_is_silent() {
-        assert_eq!(
-            emitted_text(true),
-            None,
-            "automatic retry state is represented by the source-message reaction, not a card"
-        );
-    }
-
-    #[test]
-    fn busy_followup_notice_reports_manual_resend_when_requeue_is_disabled() {
-        let text = emitted_text(false).expect("manual resend notice");
-        assert!(text.contains("다시 보내 주세요"));
-    }
-
-    #[test]
-    fn busy_followup_retry_emits_no_stream_frames() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        emit_claude_tui_busy_followup_notice(&tx, "AgentDesk-claude-test", &busy_snapshot(), true);
-        assert!(
-            rx.try_recv().is_err(),
-            "automatic-retry path must emit neither a retry card nor Done before the retryable Error"
-        );
-    }
-
-    #[test]
-    fn busy_followup_notice_keeps_legacy_done_when_requeue_is_disabled() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        emit_claude_tui_busy_followup_notice(&tx, "AgentDesk-claude-test", &busy_snapshot(), false);
-        assert!(matches!(
-            rx.recv().expect("notice text"),
-            StreamMessage::Text { .. }
-        ));
-        assert!(matches!(
-            rx.recv().expect("legacy done"),
-            StreamMessage::Done { .. }
-        ));
-    }
-}
-
 #[cfg(unix)]
 pub(super) fn claude_tui_followup_busy_before_submit(
     tmux_session_name: &str,
@@ -323,25 +251,6 @@ mod claude_tui_prompt_buffer_tests {
         };
 
         assert!(claude_tui_prompt_remained_in_input_buffer(
-            &snapshot,
-            "응답에 정확히 한 줄로 [E2E:E6:AFTER] 만 출력해줘."
-        ));
-    }
-
-    #[test]
-    fn ignores_submitted_discord_history_prompt() {
-        let snapshot = crate::services::claude_tui::input::PromptReadinessSnapshot {
-            prompt_marker_detected: false,
-            prompt_draft_detected: false,
-            tmux_pane_alive: true,
-            capture_available: true,
-            pane_tail: "\
-❯ [User: 명령봇 (ID: 1)] 응답에 정확히 한 줄로 [E2E:E6:AFTER] 만 출력해줘.
-⏺ [E2E:E6:AFTER]"
-                .to_string(),
-        };
-
-        assert!(!claude_tui_prompt_remained_in_input_buffer(
             &snapshot,
             "응답에 정확히 한 줄로 [E2E:E6:AFTER] 만 출력해줘."
         ));

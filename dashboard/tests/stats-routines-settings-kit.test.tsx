@@ -84,8 +84,8 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-describe("Slice 4 — Stats: one-click Claude account switch, email masking, BreakdownChart & KpiChart defaultIndex", () => {
-  it("masks emails by default, sorts measured spare accounts ahead of unmeasured ones, maps 7d Fable, and switches accounts", async () => {
+describe("Slice 4 — Stats: one-click Claude account switch, account labels, BreakdownChart & KpiChart defaultIndex", () => {
+  it("shows server labels, sorts measured spare accounts ahead of unmeasured ones, maps 7d Fable, and switches by slot", async () => {
     let activeNum = 1;
     serve({
       "GET /api/claude-accounts": () => ({
@@ -95,7 +95,7 @@ describe("Slice 4 — Stats: one-click Claude account switch, email masking, Bre
           accounts: [
             {
               number: 1,
-              email: "operator.long@example.com",
+              label: "#1",
               active: activeNum === 1,
               usage: {
                 fiveHour: { pct: 98, resetsAt: new Date(Date.now() + 3600_000).toISOString() },
@@ -105,13 +105,13 @@ describe("Slice 4 — Stats: one-click Claude account switch, email masking, Bre
             },
             {
               number: 2,
-              email: "unmeasured@example.com",
+              label: "#2",
               active: activeNum === 2,
               usage: null,
             },
             {
               number: 3,
-              email: "spare@example.com",
+              label: "#3",
               active: activeNum === 3,
               usage: { fiveHour: { pct: 18 }, sevenDay: { pct: 25 } },
             },
@@ -125,10 +125,10 @@ describe("Slice 4 — Stats: one-click Claude account switch, email masking, Bre
       },
     });
 
-    const view = await render(<StatsAccountLimits t={koT} locale="ko-KR" allowSwitch defaultMasked />);
+    const view = await render(<StatsAccountLimits t={koT} locale="ko-KR" allowSwitch />);
 
-    expect(view.textContent).toContain("oper***@example.com");
-    expect(view.textContent).not.toContain("operator.long@example.com");
+    expect(view.textContent).toContain("#1 · 사용 중");
+    expect(view.querySelector("[data-testid='stats-claude-mask-toggle']")).toBeNull();
     expect(view.textContent).toContain("7일 상위 모델 (Fable)");
     expect(view.textContent).toContain("비활성 슬롯 · 전환하거나 새로고침하면 측정돼요");
 
@@ -137,14 +137,9 @@ describe("Slice 4 — Stats: one-click Claude account switch, email masking, Bre
       .map((el) => el.getAttribute("data-testid"));
     expect(switchButtons).toEqual(["stats-claude-switch-3", "stats-claude-switch-2"]);
 
-    const maskToggle = view.querySelector<HTMLButtonElement>("[data-testid='stats-claude-mask-toggle']")!;
-    await act(async () => maskToggle.click());
-    expect(view.textContent).toContain("operator.long@example.com");
-    await act(async () => maskToggle.click());
-    expect(view.textContent).toContain("oper***@example.com");
-
     const switchBtn = view.querySelector<HTMLButtonElement>("[data-testid='stats-claude-switch-3']")!;
     await act(async () => switchBtn.click());
+    expect(view.querySelector("[data-testid='stats-claude-switch-confirm']")?.textContent).toContain("#3");
     const confirmBtn = view.querySelector<HTMLButtonElement>("[data-testid='stats-claude-switch-submit']")!;
     await act(async () => confirmBtn.click());
     await settle();
@@ -152,6 +147,7 @@ describe("Slice 4 — Stats: one-click Claude account switch, email masking, Bre
     const switchCalls = calls.filter((c) => c.key === "POST /api/claude-accounts/switch");
     expect(switchCalls).toHaveLength(1);
     expect(switchCalls[0].body).toEqual({ account: "3" });
+    expect(view.textContent).toContain("#3 · 사용 중");
     expect(view.querySelector("[data-testid='stats-claude-switch-feedback']")?.textContent).toContain("계정 #3로 전환했어요.");
   });
 
