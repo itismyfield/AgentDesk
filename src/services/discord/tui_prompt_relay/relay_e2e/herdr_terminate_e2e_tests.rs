@@ -1,5 +1,5 @@
 //! A registered Herdr channel whose execution was retired starts its queued input once
-//! through the real kickoff (#8588).
+//! through the real kickoff.
 
 use std::time::Duration;
 
