@@ -85,12 +85,16 @@ impl Owner {
         let hold = snapshot.readiness_hold(original);
         let started =
             (hold.map(|hold| hold.started_at_ms)).or_else(|| self.granted_start(original))?;
+        // A regrant that found no stored hold restarts the grant's clock, not the notice's.
+        let member = refused::refused_member(original);
+        let pinned = snapshot.hold_notice(&member).and_then(|n| n.started_at_ms);
+        let started = pinned.unwrap_or(started);
         let cause = hold.map_or(readiness_hold::FIRST_ATTEMPT, |hold| hold.cause.as_str());
         let discord = person
             .flatten()
             .all(|c| c["origin"] != "imessage" && c["origin"] != "headless");
         Some(Target {
-            member: refused::refused_member(original),
+            member,
             started,
             cause: cause.into(),
             reply_to: discord.then_some(original.message_id),
@@ -125,6 +129,7 @@ impl Owner {
             || HoldNotice::new(&target.member),
             |at| next.hold_notices[at].clone(),
         );
+        notice.started_at_ms.get_or_insert(target.started);
         let stage = match notice.pending {
             Some(stage) if notice.next_try_ms.is_some_and(|at| at <= now) => {
                 notice.tries = notice.tries.saturating_add(1);
@@ -194,6 +199,7 @@ impl HoldNotice {
         Self {
             identity: member.identity.clone(),
             fingerprint: member.fingerprint.clone(),
+            started_at_ms: None,
             stage: 0,
             pending: None,
             next_try_ms: None,
