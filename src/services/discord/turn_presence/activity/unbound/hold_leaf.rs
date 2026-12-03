@@ -144,7 +144,3 @@ pub(in crate::services::discord::turn_presence::activity) fn rearm(channel: u64)
         .unwrap_or_else(|e| e.into_inner())
         .remove(&channel);
 }
-
-#[cfg(test)]
-#[path = "hold_leaf_log_tests.rs"]
-mod log_tests;

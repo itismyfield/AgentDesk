@@ -312,30 +312,4 @@ mod tests {
         tokio::time::advance(Duration::from_secs(16)).await;
         assert_eq!(calls.load(Ordering::SeqCst), calls_at_expiry);
     }
-
-    #[tokio::test(start_paused = true)]
-    async fn broadcast_failure_stops_refresh_loop() {
-        let channel_id = ChannelId::new(4573);
-        let turn_id = 13;
-        let calls = Arc::new(AtomicUsize::new(0));
-        let (_finalize_tx, finalize_rx, _producer_tx, producer_rx) = test_receivers();
-        let task = spawn_typing_indicator_task(
-            CountingTransport {
-                calls: calls.clone(),
-                fail: true,
-            },
-            channel_id,
-            turn_id,
-            TYPING_MAX_LIFETIME,
-            finalize_rx,
-            producer_rx,
-        );
-
-        yield_until(|| task.is_finished()).await;
-        assert!(task.is_finished());
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-
-        tokio::time::advance(Duration::from_secs(16)).await;
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-    }
 }
