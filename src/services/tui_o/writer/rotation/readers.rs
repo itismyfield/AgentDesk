@@ -3,6 +3,7 @@
 use super::*;
 use crate::logging::observation::{Change, Observations};
 use std::sync::LazyLock;
+use std::time::Instant as WallInstant;
 
 fn log_source_parked(
     provider: ShadowProvider,
@@ -56,8 +57,9 @@ impl<B: BindingEvents> Sources<B> {
         wall_now: SystemTime,
         check_clock: &dyn Fn() -> SystemTime,
     ) -> Result<(), WriterAlarm> {
-        let started = std::time::Instant::now();
+        let started = WallInstant::now();
         let mut records = 0;
+        let mut body_read = Duration::ZERO;
         if self.reader_config.is_some() {
             self.observe_clock(wall_now)?;
             writer
@@ -125,17 +127,22 @@ impl<B: BindingEvents> Sources<B> {
                 let source = cursor.source.clone();
                 self.raised.push(WriterAlarm::BoundaryPending { source });
             }
+            // The spool scan reads and decodes frames between calls to the visitor.
+            let mut reading = WallInstant::now();
             let replay =
                 writer
                     .store()
                     .for_each_frame(&cursor.source, |frame, identity_version| {
+                        body_read += reading.elapsed();
                         if let SpoolFrame::Record(record) = frame {
                             records += 1;
                             captured_any = true;
                             self.owe(deriver, owed, &cursor.source, &record, identity_version);
                         }
+                        reading = WallInstant::now();
                     });
             replay.map_err(halted("spool replay"))?;
+            body_read += reading.elapsed();
             let missing = matches!(
                 Fingerprint::path(&cursor.source),
                 Err((SourceAnomalyKind::Missing, _))
@@ -300,6 +307,7 @@ impl<B: BindingEvents> Sources<B> {
             records,
             self.replayed,
             started.elapsed().as_millis() as u64,
+            body_read.as_millis() as u64,
         );
         Ok(())
     }

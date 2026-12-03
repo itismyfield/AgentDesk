@@ -348,7 +348,7 @@ pub(crate) async fn deliver_owed<P: DiscordPort, L: DeliveryLease, A: AlarmSink>
             writer.boot.drained();
         }
         if let Some(summary) = log.refilter_after_open(writer.store().ledger()) {
-            writer.boot.replay("refilter", 0, summary, 0);
+            writer.boot.replay("refilter", 0, summary, 0, 0);
             delivered(writer, log);
             at = 0;
             budget.yield_if_due().await;

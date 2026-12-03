@@ -428,7 +428,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             None
         };
         if let Some(summary) = summary {
-            self.writer.boot.replay("refilter", 0, summary, 0);
+            self.writer.boot.replay("refilter", 0, summary, 0, 0);
             return true;
         }
         false

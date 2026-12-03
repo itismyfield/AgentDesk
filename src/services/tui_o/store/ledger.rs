@@ -6,6 +6,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::ops::Range;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -818,6 +819,7 @@ fn replay(
     unsent: Option<&Unsent>,
     mut before_truncate: impl FnMut(),
 ) -> Result<(LedgerState, bool), StoreError> {
+    let started = Instant::now();
     let mut state = LedgerState::starting_at(initial_anchor);
     let file = OpenOptions::new().read(true).write(true).open(path)?;
     // Refuse recovery while an operator is writing; replay, the withdraw check and every cut share
@@ -827,12 +829,17 @@ fn replay(
     let (mut offset, mut line) = (0u64, Vec::new());
     // The last complete line waits here until the next read shows whether it ends the file.
     let mut held: Option<(u64, LedgerLine)> = None;
-    loop {
+    let mut body_read = Duration::ZERO;
+    let mut records = 0u64;
+    let withdrew = loop {
+        // Payload is inline in the JSON, so reading it includes reading and decoding the line.
+        let reading = Instant::now();
         line.clear();
         let read = reader.read_until(b'\n', &mut line)?;
         if read == 0 {
+            body_read += reading.elapsed();
             let Some((start, last)) = held else {
-                return Ok((state, false));
+                break false;
             };
             if withdrawable(&state, &last.entry, unsent) {
                 #[cfg(any(test, feature = "test-support"))]
@@ -843,27 +850,43 @@ fn replay(
                 reader.get_ref().sync_all()?;
                 #[cfg(any(test, feature = "test-support"))]
                 super::durable::fault::note_withdrawn(path);
-                return Ok((state, true));
+                break true;
             }
             state.apply(last.at, last.entry);
-            return Ok((state, false));
+            break false;
         }
         if line.last() != Some(&b'\n') {
+            body_read += reading.elapsed();
             if let Some((_, last)) = held {
                 state.apply(last.at, last.entry);
             }
             before_truncate();
             reader.get_ref().set_len(offset)?;
             reader.get_ref().sync_all()?;
-            return Ok((state, false));
+            break false;
         }
         let parsed: LedgerLine = serde_json::from_slice(&line)
             .map_err(|error| damage(format!("ledger byte {offset}: {error}")))?;
+        body_read += reading.elapsed();
+        records += 1;
         if let Some((_, last)) = held.replace((offset, parsed)) {
             state.apply(last.at, last.entry);
         }
         offset += read as u64;
-    }
+    };
+    drop(reader);
+    drop(file);
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let body_read_ms = body_read.as_millis() as u64;
+    tracing::info!(
+        ledger = %path.display(),
+        records,
+        elapsed_ms,
+        body_read_ms,
+        other_ms = elapsed_ms.saturating_sub(body_read_ms),
+        "[tui_o] ledger replay timing"
+    );
+    Ok((state, withdrew))
 }
 
 #[cfg(test)]

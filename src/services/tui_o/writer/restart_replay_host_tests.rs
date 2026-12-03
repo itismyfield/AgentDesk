@@ -172,6 +172,10 @@ async fn observe_host(settled: usize) -> (Duration, usize) {
         .find(|event| event.stage == "resume_replay")
         .unwrap();
     assert_eq!(resumed.details.records, settled as u64 + 1);
+    assert_eq!(
+        resumed.details.body_read_ms + resumed.details.other_ms,
+        resumed.elapsed_ms
+    );
     assert_eq!(resumed.details.replay.posted, settled);
     assert_eq!(
         resumed.details.replay.kept,

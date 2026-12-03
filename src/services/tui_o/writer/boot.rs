@@ -29,6 +29,8 @@ mod details {
     #[derive(Clone, Debug, Default)]
     pub struct Details {
         pub records: u64,
+        pub body_read_ms: u64,
+        pub other_ms: u64,
         pub done: u64,
         pub prepared: u64,
         pub serial: u64,
@@ -138,14 +140,17 @@ impl Trace {
         stage: &'static str,
         records: u64,
         summary: ReplaySummary,
-        elapsed: u64,
+        elapsed_ms: u64,
+        body_read_ms: u64,
     ) {
         self.emit(
             stage,
             "ok",
-            elapsed,
+            elapsed_ms,
             Details {
                 records,
+                body_read_ms,
+                other_ms: elapsed_ms.saturating_sub(body_read_ms),
                 replay: summary,
                 ..Details::default()
             },
@@ -170,6 +175,8 @@ impl Trace {
             elapsed_ms,
             boot_ms = run.started.elapsed().as_millis() as u64,
             records = details.records,
+            body_read_ms = details.body_read_ms,
+            other_ms = details.other_ms,
             drain_steps = details.done,
             new_prepared = details.prepared,
             serial = details.serial,
@@ -189,6 +196,7 @@ impl Trace {
                     channel: run.channel,
                     stage,
                     status,
+                    elapsed_ms,
                     details,
                 });
             }
@@ -238,6 +246,7 @@ pub struct Event {
     pub channel: u64,
     pub stage: &'static str,
     pub status: &'static str,
+    pub elapsed_ms: u64,
     pub details: Details,
 }
 
