@@ -337,3 +337,29 @@ fn custody_retention_boundary_and_symlinks_never_follow_external_paths() {
     );
     assert!(fs::symlink_metadata(&dir).unwrap().is_symlink());
 }
+
+#[cfg(all(test, unix))]
+#[tokio::test(flavor = "current_thread")]
+async fn custody_notice_finishes_after_writer_exits_abnormally_pg() {
+    use super::custody_notice::spawn_boot_custody_notice;
+    use crate::services::discord::inflight::stale_read_test_support::CLAUDE;
+    use crate::services::tui_o::writer::{host, progress};
+    use crate::test_support::wait::await_within;
+    use std::time::Duration;
+
+    let (env, db, pool) = harness("custody notice after writer abort").await.unwrap();
+    let channel = 841;
+    let _writer = replay_pending(&env, channel);
+    super::boot_custody::preserve_before_boot_reap(&env.dir(), &CLAUDE);
+    host::after_actor_abort_for_test(channel, async {
+        assert!(host::process_readiness().is_hosted(channel));
+        assert!(progress::read(channel).is_none());
+        let task = spawn_boot_custody_notice(&CLAUDE, Some(pool.clone())).unwrap();
+        await_within(task, Duration::from_secs(5)).await.unwrap();
+    })
+    .await;
+    let notices = rows(&pool).await;
+    finish(db, pool).await;
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].0, format!("channel:{channel}"));
+}

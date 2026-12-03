@@ -931,6 +931,38 @@ async fn publish(
     })
 }
 
+/// Runs a fixture after an aborted actor leaves its host reservation behind.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn after_actor_abort_for_test<T>(
+    channel: u64,
+    run: impl std::future::Future<Output = T>,
+) -> T {
+    let readiness = process_readiness();
+    let claim = readiness
+        .claim(channel)
+        .expect("fixture channel already hosted");
+    let (gate, gate_rx) = watch::channel(GatewayOwnership::Lost);
+    let (resumed, resumed_rx) = watch::channel(false);
+    let (stop, stop_rx) = watch::channel(false);
+    let actor = tokio::spawn(std::future::pending());
+    actor.abort();
+    publish(
+        channel,
+        &claim,
+        (gate_rx, resumed_rx, stop_rx),
+        (actor, &stop),
+        || {},
+        || {},
+    )
+    .await;
+    assert!(!claim.settled.load(Ordering::SeqCst));
+    drop((gate, resumed));
+    claim.clear(false);
+    let result = run.await;
+    claim.release();
+    result
+}
+
 /// A gateway stand-in for tests that drive the real host: every POST is recorded with its
 /// channel, and each channel binds the one source it was given.
 #[cfg(any(test, feature = "test-support"))]
