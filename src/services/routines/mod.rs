@@ -12,7 +12,7 @@ pub mod action;
 pub mod agent_executor;
 pub mod discord_log;
 pub mod discord_port;
-pub(crate) mod due;
+mod due;
 pub mod execution_mode;
 pub mod fresh_session_reaper;
 pub mod legacy_body_census;
@@ -29,6 +29,7 @@ pub mod store;
 pub use action::{RoutineAction, validate_routine_action};
 pub use agent_executor::RoutineAgentExecutor;
 pub use discord_log::{RoutineDiscordLogger, RoutineLifecycleEvent};
+pub use due::{DueTickOptions, run_due_tick_with_options};
 pub use loader::{
     RoutineScriptLoader, discover_routine_script_refs, unregistered_routine_script_refs,
 };

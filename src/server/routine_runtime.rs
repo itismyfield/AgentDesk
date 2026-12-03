@@ -14,9 +14,8 @@ pub(super) async fn run(
     instance_id: &str,
 ) {
     use crate::services::routines::{
-        RoutineAction, RoutineStore, after_startup_grace,
-        due::{DueTickOptions, run_due_tick_with_options},
-        poll_agent_turns,
+        DueTickOptions, RoutineAction, RoutineStore, after_startup_grace, poll_agent_turns,
+        run_due_tick_with_options,
     };
     let boot = tokio::time::Instant::now();
     let Some(tick_interval_secs) = std::num::NonZeroU64::new(tick_interval_secs) else {

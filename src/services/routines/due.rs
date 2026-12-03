@@ -10,10 +10,10 @@ use super::{
     execute_claimed_script_run,
 };
 
-pub(crate) struct DueTickOptions<'a> {
-    pub(crate) max_due_per_tick: u32,
-    pub(crate) pause_on_terminal_failure: bool,
-    pub(crate) instance_id: Option<&'a str>,
+pub struct DueTickOptions<'a> {
+    pub max_due_per_tick: u32,
+    pub pause_on_terminal_failure: bool,
+    pub instance_id: Option<&'a str>,
 }
 
 pub async fn run_due_tick(
@@ -40,7 +40,7 @@ pub async fn run_due_tick(
     .await
 }
 
-pub(crate) async fn run_due_tick_with_options(
+pub async fn run_due_tick_with_options(
     store: &RoutineStore,
     loader: &RoutineScriptLoader,
     routine_dirs: &[PathBuf],

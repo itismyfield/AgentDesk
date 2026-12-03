@@ -24,12 +24,12 @@ async fn record(store: &RoutineStore, run_id: &str, key: &str, text: &str) {
     }
 }
 
-pub(crate) enum RunEntryPath {
+pub enum RunEntryPath {
     Scheduled,
     Manual,
 }
 
-pub(crate) async fn started(
+pub async fn started(
     store: &RoutineStore,
     claimed: &ClaimedRoutineRun,
     entry_path: RunEntryPath,
