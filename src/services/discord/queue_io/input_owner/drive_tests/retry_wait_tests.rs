@@ -5,7 +5,7 @@ use crate::services::discord::queue_io::input_owner::held_watch;
 use crate::services::turn_orchestrator::RetryWaitCause;
 use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
 
-/// #8458: re-judging one hold, whatever detail its error carries, logs once and keeps the watch
+/// Re-judging one hold, whatever detail its error carries, logs once and keeps the watch
 /// it has; a watch that ended takes the next probe, and A→B→A or a new original is a new hold.
 #[tokio::test]
 async fn repeated_wakes_of_one_typed_hold_warn_and_arm_once_until_its_hold_changes() {
