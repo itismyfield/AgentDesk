@@ -1,6 +1,5 @@
-//! Launch of a recorded relay: the host pane runs the relay, the relay owns the provider's pipes
-//! and lifetime, and AgentDesk is only a client of its endpoint. Ending, crashing or deploying
-//! AgentDesk drops that connection; the relay and the provider keep running.
+//! The host pane runs the recorded relay, which owns the provider's pipes and lifetime.
+//! AgentDesk connects as a client. The relay and provider survive its exit, crash, or redeploy.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
@@ -59,9 +58,8 @@ pub struct CreateView<'a> {
 }
 
 impl RelayLaunch {
-    /// Writes the private spec under `root/<nonce>/`. `provider` is the destination's own
-    /// launch (auth overlay, unset keys, cwd, app-data-dir, auto-update and permission flags), so
-    /// the relay starts `agy acp` with exactly the environment the direct child would get.
+    /// Writes a private spec under `root/<nonce>/` using the destination's direct `agy acp` launch.
+    /// It keeps the auth overlay, unset keys, cwd, app-data-dir, auto-update and permission flags.
     pub fn prepare(
         root: &Path,
         plan: RecordedStdio,

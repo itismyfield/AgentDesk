@@ -462,9 +462,8 @@ pub async fn launch_herdr_session(
     launch_herdr_session_as(pool, launch, (CHANNEL_OWNER, None), prepare, host).await
 }
 
-/// As [`launch_herdr_session`] for the destination's canonical owner, whose row is of kind
-/// `identity`. A recorded `relay` must plan this owner, kind and endpoint, and its nonce becomes
-/// the execution's; its create is admitted against that plan.
+/// Like [`launch_herdr_session`] for the destination's canonical row of kind `identity`.
+/// A `relay` plan must match the owner, kind and endpoint. It sets the nonce and validates create.
 pub async fn launch_herdr_session_as(
     pool: &PgPool,
     launch: HerdrLaunch,

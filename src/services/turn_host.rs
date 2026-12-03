@@ -515,9 +515,8 @@ async fn configured_plan(
     })
 }
 
-/// A recorded relay turn on a configured channel: its plan's endpoint and owner, the local node,
-/// a readable row no other owner holds, and the admission switch. The relay's output writer is not
-/// judged here.
+/// For a configured relay turn, checks the endpoint, local node, row readability and ownership,
+/// and the admission switch. Output writer readiness is outside this check.
 async fn recorded_turn(
     pool: Option<&PgPool>,
     plan: &RecordedStdio,
