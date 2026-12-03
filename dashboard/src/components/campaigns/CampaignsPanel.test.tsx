@@ -604,8 +604,12 @@ it("renders AgentStateMachine and AgentMetroMap for ledger campaigns with runnin
   expect(container.querySelector('[aria-label="Summary"]')?.textContent).not.toContain("Done");
   await act(async () => button("Pipeline").click());
   expect(container.querySelector(".aui-agent-state-machine")).not.toBeNull();
-  expect(container.querySelector(".aui-agent-metro-map")).not.toBeNull();
+  expect(container.querySelector(".aui-agent-metro-map")).toBeNull();
   expect(page()).toContain("Preview built-in 9-stage template");
+  const metroTab = Array.from(container.querySelectorAll<HTMLButtonElement>("[role=\"tab\"]")).find((b) => b.textContent?.includes("Active map"))!;
+  await act(async () => metroTab.click());
+  expect(container.querySelector(".aui-agent-state-machine")).toBeNull();
+  expect(container.querySelector(".aui-agent-metro-map")).not.toBeNull();
 });
 
 it("defaults large campaign swimlanes (>24 tasks) to active-only, hides finished lanes, and toggles to all tasks", async () => {

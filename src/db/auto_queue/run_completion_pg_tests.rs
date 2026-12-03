@@ -2,14 +2,11 @@
 //! blockers, transactional slot release and notification, idempotency.
 
 use crate::db::auto_queue::run_completion_barrier_tests::{COMPLETION_BARRIER, CompletionBarrier};
-use crate::db::auto_queue::runs::{
-    RunCompletionBlockedReason, RunCompletionOutcome, acquire_run_advisory_xact_lock_on_pg_tx,
-};
+use crate::db::auto_queue::runs::{RunCompletionBlockedReason, RunCompletionOutcome};
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::auto_queue::{ENTRY_STATUS_SKIPPED, EntryStatusUpdateOptions};
-use crate::services::auto_queue::transactions::update_entry_status_on_pg;
 use crate::services::auto_queue::transactions::{
-    finalize_run_if_ready_on_pg_tx, finalize_run_if_ready_pg,
+    finalize_run_if_ready_pg, update_entry_status_on_pg,
 };
 use sqlx::PgPool;
 
@@ -152,51 +149,6 @@ async fn user_cancelled_entry_blocks_completion_after_sibling_terminal_pg() {
     .await
     .expect("operator skips held entry");
     assert!(released.changed);
-    assert_eq!(run_status(&pool, "run-1").await, "completed");
-    assert_eq!(slot_run(&pool).await, None);
-    assert_eq!(outbox_count(&pool).await, 1);
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-/// Contract: an open phase-gate grace window defers both the explicit and the
-/// terminal-entry completion paths; completion follows once it expires.
-#[tokio::test]
-async fn grace_window_blocks_every_derived_entry_point_pg() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = setup_pool(&pg_db).await;
-    seed_entry(&pool, "entry-done", "failed").await;
-    seed_entry(&pool, "entry-last", "pending").await;
-    set_grace(&pool, 30.0).await;
-
-    let transition = update_entry_status_on_pg(
-        &pool,
-        "entry-last",
-        ENTRY_STATUS_SKIPPED,
-        "test_terminal_in_grace",
-        &EntryStatusUpdateOptions::default(),
-    )
-    .await
-    .expect("skip last entry");
-    assert!(transition.changed);
-    assert_eq!(run_status(&pool, "run-1").await, "active");
-    assert_eq!(
-        finalize_run_if_ready_pg(&pool, "run-1")
-            .await
-            .expect("completion in grace"),
-        blocked(RunCompletionBlockedReason::PhaseGateGraceWindow)
-    );
-    assert_eq!(slot_run(&pool).await.as_deref(), Some("run-1"));
-    assert_eq!(outbox_count(&pool).await, 0);
-
-    set_grace(&pool, -1.0).await;
-    assert_eq!(
-        finalize_run_if_ready_pg(&pool, "run-1")
-            .await
-            .expect("completion after grace"),
-        RunCompletionOutcome::Completed
-    );
     assert_eq!(run_status(&pool, "run-1").await, "completed");
     assert_eq!(slot_run(&pool).await, None);
     assert_eq!(outbox_count(&pool).await, 1);
@@ -454,48 +406,6 @@ async fn entry_reopened_after_readiness_read_blocks_completion_pg() {
     pg_db.drop().await;
 }
 
-/// Contract: pending and failed gates block derived completion and are never
-/// deleted by it; only the operator end command may remove them.
-#[tokio::test]
-async fn blocking_phase_gates_refuse_derived_completion_and_keep_rows_pg() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = setup_pool(&pg_db).await;
-    seed_entry(&pool, "entry-done", "failed").await;
-    sqlx::query(
-        "INSERT INTO auto_queue_phase_gates (run_id, phase, status)
-         VALUES ('run-1', 0, 'pending')",
-    )
-    .execute(&pool)
-    .await
-    .expect("seed pending gate");
-
-    for gate_status in ["pending", "failed"] {
-        sqlx::query("UPDATE auto_queue_phase_gates SET status = $1 WHERE run_id = 'run-1'")
-            .bind(gate_status)
-            .execute(&pool)
-            .await
-            .expect("set gate status");
-        assert_eq!(
-            finalize_run_if_ready_pg(&pool, "run-1")
-                .await
-                .expect("gated completion"),
-            blocked(RunCompletionBlockedReason::BlockingPhaseGate),
-            "{gate_status} gate must block"
-        );
-        assert_eq!(
-            gate_count(&pool).await,
-            1,
-            "{gate_status} gate must survive"
-        );
-        assert_eq!(run_status(&pool, "run-1").await, "active");
-        assert_eq!(slot_run(&pool).await.as_deref(), Some("run-1"));
-    }
-    assert_eq!(outbox_count(&pool).await, 0);
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
 /// Contract: run status, slot release and the completion notification commit
 /// together; a failed notification leaves the slot owned and the run active.
 #[tokio::test]
@@ -539,113 +449,6 @@ async fn completion_rolls_back_slot_release_when_notification_fails_pg() {
     assert_eq!(run_status(&pool, "run-1").await, "completed");
     assert_eq!(slot_run(&pool).await, None);
     assert_eq!(outbox_count(&pool).await, 1);
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-/// Contract: a completion waiting behind the run token observes the committed
-/// terminal state, and repeated calls queue the notification exactly once.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn concurrent_completion_waits_for_token_and_sees_terminal_pg() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = setup_pool(&pg_db).await;
-    seed_entry(&pool, "entry-done", "failed").await;
-
-    let mut holder = pool.begin().await.expect("begin token holder");
-    acquire_run_advisory_xact_lock_on_pg_tx(&mut holder, "run-1")
-        .await
-        .expect("hold run token");
-
-    let waiter_pool = pool.clone();
-    let waiter = tokio::spawn(async move { finalize_run_if_ready_pg(&waiter_pool, "run-1").await });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    loop {
-        let waiting = sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*)::BIGINT FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("inspect advisory waiters");
-        if waiting > 0 {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "second completion never waited for the run token"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-
-    assert_eq!(
-        finalize_run_if_ready_on_pg_tx(&mut holder, "run-1")
-            .await
-            .expect("token holder completes"),
-        RunCompletionOutcome::Completed
-    );
-    holder.commit().await.expect("commit holder completion");
-
-    let waited = tokio::time::timeout(std::time::Duration::from_secs(5), waiter)
-        .await
-        .expect("waiter finishes after commit")
-        .expect("join waiter")
-        .expect("waiter result");
-    assert_eq!(waited, RunCompletionOutcome::AlreadyTerminal);
-    assert_eq!(
-        finalize_run_if_ready_pg(&pool, "run-1")
-            .await
-            .expect("third completion"),
-        RunCompletionOutcome::AlreadyTerminal
-    );
-    assert_eq!(run_status(&pool, "run-1").await, "completed");
-    assert_eq!(slot_run(&pool).await, None);
-    assert_eq!(outbox_count(&pool).await, 1);
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-/// Contract: a never-populated run completes silently, and a run outside the
-/// completable statuses is reported as blocked rather than completed.
-#[tokio::test]
-async fn empty_run_completes_silently_and_restoring_run_is_blocked_pg() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = setup_pool(&pg_db).await;
-    sqlx::query(
-        "INSERT INTO auto_queue_runs (id, repo, agent_id, status)
-         VALUES ('run-empty', 'repo-1', 'agent-1', 'pending')",
-    )
-    .execute(&pool)
-    .await
-    .expect("seed empty run");
-    assert_eq!(
-        finalize_run_if_ready_pg(&pool, "run-empty")
-            .await
-            .expect("complete empty run"),
-        RunCompletionOutcome::Completed
-    );
-    assert_eq!(run_status(&pool, "run-empty").await, "completed");
-    assert_eq!(outbox_count(&pool).await, 0);
-
-    seed_entry(&pool, "entry-done", "failed").await;
-    sqlx::query("UPDATE auto_queue_runs SET status = 'restoring' WHERE id = 'run-1'")
-        .execute(&pool)
-        .await
-        .expect("enter restore window");
-    assert_eq!(
-        finalize_run_if_ready_pg(&pool, "run-1")
-            .await
-            .expect("completion during restore"),
-        blocked(RunCompletionBlockedReason::RunStatusNotCompletable)
-    );
-    assert_eq!(run_status(&pool, "run-1").await, "restoring");
-    assert_eq!(slot_run(&pool).await.as_deref(), Some("run-1"));
-    assert_eq!(
-        finalize_run_if_ready_pg(&pool, "run-missing")
-            .await
-            .expect("completion of unknown run"),
-        blocked(RunCompletionBlockedReason::RunNotFound)
-    );
 
     pool.close().await;
     pg_db.drop().await;

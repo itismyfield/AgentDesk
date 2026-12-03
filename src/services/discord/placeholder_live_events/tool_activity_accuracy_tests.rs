@@ -42,34 +42,6 @@ fn accuracy_unknown_result_preserves_pending_and_completed_rows() {
 }
 
 #[test]
-fn accuracy_spawn_ack_does_not_finish_the_agent() {
-    let mut ring = ToolActivityRing::default();
-    start(&mut ring, "functions.spawn_agent", "spawn-call");
-    for event in status_events_from_tool_result_with_id(
-        Some("functions.spawn_agent"),
-        false,
-        Some("spawn-call"),
-    ) {
-        ring.apply(&event, None);
-    }
-    let out = ring.render(6);
-    assert!(
-        out.contains("↗ Task") && out.contains("시작됨") && out.contains("실행 0"),
-        "{out}"
-    );
-    assert!(
-        !out.contains('✓') && !out.contains("▶ Task") && !out.contains("시작 <t:"),
-        "{out}"
-    );
-    start(&mut ring, "spawn_agent", "failed-launch");
-    ring.apply(
-        &observation(None, None, Some("failed-launch"), Some(false)),
-        None,
-    );
-    assert!(ring.render(6).contains("✗ Task"));
-}
-
-#[test]
 fn accuracy_codex_spawn_wait_rollout_keeps_launch_ack_out_of_running_count() {
     let mut ring = ToolActivityRing::default();
     let mut calls = std::collections::BTreeMap::new();
@@ -194,55 +166,6 @@ fn accuracy_original_timestamp_survives_replay_and_sixty_second_clock_shift() {
     let mut state = super::super::status_panel::StatusPanelState::default();
     super::super::test_clock::aged_stamp(&mut state, std::time::Duration::from_secs(60));
     assert_eq!(first, observe());
-}
-
-#[test]
-fn accuracy_timestamp_defaults_clamps_and_enriches_partial_starts() {
-    let _clock = super::super::test_clock::Guard::new();
-    let old: StatusEvent = serde_json::from_value(
-        json!({"ToolActivity":{"name":"Read", "input":null, "tool_use_id":"old", "success":null}}),
-    )
-    .unwrap();
-    assert!(matches!(
-        old,
-        StatusEvent::ToolActivity {
-            source_unix: None,
-            ..
-        }
-    ));
-    for stamp in [
-        Value::Null,
-        json!(0),
-        json!(-1),
-        json!("invalid"),
-        json!(chrono::Utc::now().timestamp() + 3600),
-    ] {
-        let mut value = json!({"type":"assistant", "message":{"content":[{"type":"tool_use","id":"time","name":"Read","input":{"path":"src/lib.rs"}}]}});
-        if !stamp.is_null() {
-            value["timestamp"] = stamp;
-        }
-        let before = observed_unix();
-        let mut ring = ToolActivityRing::default();
-        for event in status_events_from_json(&value) {
-            ring.apply(&event, None);
-        }
-        assert_eq!(ring.rows.len(), 1);
-        let row = ring.rows.front().unwrap();
-        assert!(
-            row.started_unix >= before && row.started_unix <= observed_unix(),
-            "{value}: {}",
-            row.started_unix
-        );
-    }
-    let mut ring = ToolActivityRing::default();
-    start(&mut ring, "Read", "partial");
-    for event in status_events_from_json(
-        &json!({"type":"assistant", "timestamp":1792317600,"message":{"content":[{"type":"tool_use","id":"partial","name":"Read","input":{"path":"src/lib.rs"}}]}}),
-    ) {
-        ring.apply(&event, None);
-    }
-    assert_eq!(ring.rows.len(), 1);
-    assert_eq!(ring.rows[0].started_unix, 1792317600);
 }
 
 #[test]

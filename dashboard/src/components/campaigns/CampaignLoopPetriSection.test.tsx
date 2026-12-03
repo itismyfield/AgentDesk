@@ -75,9 +75,11 @@ describe("CampaignLoopPetriSection", () => {
 
     const model = buildCampaignLoopModel(tasks, undefined, tr);
     expect(model.steps.map((s) => s.id)).toEqual(["plan", "build", "review", "repair", "merge"]);
+    expect(model.steps.find((s) => s.id === "plan")?.status).toBe("done");
     expect(model.steps.find((s) => s.id === "build")?.status).toBe("running");
     expect(model.steps.find((s) => s.id === "review")?.status).toBe("failed");
     expect(model.steps.find((s) => s.id === "repair")?.status).toBe("running");
+    expect(model.steps.find((s) => s.id === "merge")?.status).toBe("done");
 
     const repairLoop = model.loops.find((l) => l.from === "repair" && l.to === "build");
     const reviewLoop = model.loops.find((l) => l.from === "review" && l.to === "build");

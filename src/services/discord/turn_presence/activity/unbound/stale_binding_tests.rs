@@ -322,6 +322,14 @@ impl RecoveryFixture {
         let (answer, _, _) = self.read().await;
         assert_eq!(answer, observed(Activity::Unknown, reason));
     }
+    async fn alias(&self, key: &str) {
+        sqlx::query("INSERT INTO session_key_aliases (session_key, session_id) VALUES ($1, $2)")
+            .bind(key)
+            .bind(self.row_id)
+            .execute(self.pool())
+            .await
+            .unwrap();
+    }
     fn inflight_path(&self) -> PathBuf {
         inflight::inflight_state_path(
             &inflight::inflight_runtime_root().unwrap(),
@@ -476,6 +484,7 @@ async fn s1_canonical_missing_namespace_or_tuple_mismatch_keeps_hold_pg() {
         "read-error",
     ];
     for (offset, case) in cases.into_iter().enumerate() {
+        eprintln!("canonical lookup case={case}");
         let fixture =
             RecoveryFixture::connect_and_migrate_fixture(69_185_120 + offset as u64).await;
         fixture.positive().await;
@@ -512,14 +521,7 @@ async fn s1_canonical_missing_namespace_or_tuple_mismatch_keeps_hold_pg() {
                 .await
                 .unwrap();
             if matches!(case, "legacy" | "key-token" | "key-provider" | "key-host") {
-                sqlx::query(
-                    "INSERT INTO session_key_aliases (session_key, session_id) VALUES ($1, $2)",
-                )
-                .bind(&fixture.key)
-                .bind(fixture.row_id)
-                .execute(fixture.pool())
-                .await
-                .unwrap();
+                fixture.alias(&fixture.key).await;
                 let exact = load_hosted_execution_pg(
                     fixture.pool(),
                     HostedLookupKey::SessionKey(&fixture.key),
@@ -601,8 +603,26 @@ async fn s1_canonical_missing_namespace_or_tuple_mismatch_keeps_hold_pg() {
                 _ => unreachable!(),
             }
         }
+        if case == "missing" {
+            fixture.positive().await;
+            fixture.inventory(&[&fixture.old_name]);
+            fixture.hold("watcher_unbound").await;
+            continue;
+        }
+        if matches!(
+            case,
+            "row-token" | "row-provider" | "row-channel" | "row-kind"
+        ) {
+            // Both lookups miss until the mismatched row becomes visible at the historical key.
+            fixture.positive().await;
+            let historical_key = adk_session::build_namespaced_session_key(
+                &fixture.shared.token_hash,
+                &ProviderKind::Claude,
+                &fixture.old_name,
+            );
+            fixture.alias(&historical_key).await;
+        }
         fixture.hold("session_identity_unresolved").await;
-        eprintln!("S1_CANONICAL_HOLD case={case}");
     }
 }
 

@@ -567,6 +567,53 @@ mod tests {
         drop((producer_lock, lock, guard));
     }
 
+    #[tokio::test]
+    async fn runtime_hygiene_startup_records_stay_until_the_census_window_passes_them() {
+        use sha2::{Digest, Sha256};
+
+        let temp = tempfile::tempdir().unwrap();
+        let guard = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
+        let startup = temp.path().join("runtime/doctor/startup");
+        let census = temp.path().join("legacy_body_census");
+        fs::create_dir_all(&startup).unwrap();
+        fs::create_dir(&census).unwrap();
+        fs::write(temp.path().join("runtime/dcserver.pid"), "42").unwrap();
+        let id = "00000000-0000-4000-8000-000000000001";
+        let now = SystemTime::now();
+        let ago = |days: u64| now - Duration::from_secs(days * 24 * 60 * 60);
+        let at = |days| ago(days).duration_since(SystemTime::UNIX_EPOCH).unwrap();
+        // 8 and 30 days are both past the 7-day rule; a window of unknown start keeps both.
+        let records = [(8, "41-1.json"), (30, "41-2.json")];
+        for (days, name) in records {
+            fs::write(startup.join(name), "{}").unwrap();
+            set_mtime(startup.join(name), ago(days));
+        }
+        for (window, kept) in [
+            (None, [true, true]),
+            (Some(25), [true, false]),
+            (Some(1), [false, false]),
+        ] {
+            if let Some(days) = window {
+                let start = at(days).as_millis() as u64;
+                let coverage = serde_json::json!({"boot_id":id,"started_at_ms":start});
+                let header = serde_json::json!({"coverage_start":coverage}).to_string() + "\n";
+                let digest = hex::encode(Sha256::digest(&header));
+                let head = serde_json::json!({"boot_id":id,"header_digest":digest});
+                fs::write(census.join(format!("{id}.jsonl")), header).unwrap();
+                fs::write(census.join("HEAD"), head.to_string()).unwrap();
+            }
+            super::run(super::Config {
+                tmp_root: temp.path().into(),
+                ..super::Config::default_runtime()
+            })
+            .await
+            .unwrap();
+            let left = records.map(|(_, name)| startup.join(name).exists());
+            assert_eq!(left, kept, "window began {window:?} days ago");
+        }
+        drop(guard);
+    }
+
     fn prefixes() -> Vec<String> {
         APPROVED_NAME_PREFIXES
             .iter()

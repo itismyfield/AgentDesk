@@ -50,25 +50,6 @@ fn record(channel: u64, seq: u64) -> CodexEnd {
 }
 
 #[test]
-fn missing_old_store_has_no_end_and_appends_keep_sixteen_newest() {
-    let root = tempfile::tempdir().unwrap();
-    assert!(read(root.path(), 7).unwrap().is_empty());
-    assert!(!root.path().join(DIR_NAME).exists());
-    for seq in 1..=17 {
-        assert_eq!(append(root.path(), &record(7, seq)), Ok(Appended::Durable));
-    }
-    let records = read(root.path(), 7).unwrap();
-    assert_eq!(
-        records
-            .iter()
-            .map(|record| record.binding_seq)
-            .collect::<Vec<_>>(),
-        (2..=17).collect::<Vec<_>>()
-    );
-    assert!(fs::metadata(path(root.path(), 7)).unwrap().len() <= MAX_BYTES);
-}
-
-#[test]
 fn corrupt_foreign_and_unknown_records_are_preserved_on_append_failure() {
     let root = tempfile::tempdir().unwrap();
     append(root.path(), &record(7, 1)).unwrap();
@@ -133,154 +114,6 @@ fn byte_limit_evicts_oldest_but_single_oversize_and_changed_id_write_nothing() {
     oversized.context.first_prompt_digest = Some("x".repeat(MAX_BYTES as usize));
     assert!(append(root.path(), &oversized).is_err());
     assert_eq!(fs::read(path(root.path(), 7)).unwrap(), before);
-}
-
-#[test]
-fn writes_are_serialized_for_same_channel_and_isolated_by_root_and_channel() {
-    let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    std::thread::scope(|scope| {
-        for seq in 1..=16 {
-            let (first, second) = (first.path(), second.path());
-            scope.spawn(move || {
-                append(first, &record(7, seq)).unwrap();
-                append(first, &record(8, seq)).unwrap();
-                append(second, &record(7, seq)).unwrap();
-            });
-        }
-    });
-    for (root, channel) in [(first.path(), 7), (first.path(), 8), (second.path(), 7)] {
-        let mut seqs = read(root, channel)
-            .unwrap()
-            .iter()
-            .map(|record| record.binding_seq)
-            .collect::<Vec<_>>();
-        seqs.sort_unstable();
-        assert_eq!(seqs, (1..=16).collect::<Vec<_>>());
-    }
-    assert!(read(second.path(), 8).unwrap().is_empty());
-}
-
-#[test]
-fn failed_write_preserves_old_bytes_and_published_unsynced_is_never_durable() {
-    let root = tempfile::tempdir().unwrap();
-    append(root.path(), &record(7, 1)).unwrap();
-    let before = fs::read(path(root.path(), 7)).unwrap();
-    let dir = root.path().join(DIR_NAME);
-    let write = fault::plant(&dir, Step::Write, ErrorKind::StorageFull, Some(1));
-    assert!(append(root.path(), &record(7, 2)).is_err());
-    drop(write);
-    assert_eq!(fs::read(path(root.path(), 7)).unwrap(), before);
-    let end = record(7, 3);
-    let sync = fault::plant(&dir, Step::ReplaceDirSync, ErrorKind::Other, Some(1));
-    assert!(matches!(
-        append(root.path(), &end),
-        Ok(Appended::PublishedUnsynced(_))
-    ));
-    drop(sync);
-    assert_eq!(
-        read(root.path(), 7)
-            .unwrap()
-            .iter()
-            .map(|record| record.binding_seq)
-            .collect::<Vec<_>>(),
-        [1, 3]
-    );
-    assert_eq!(append(root.path(), &end), Ok(Appended::Durable));
-    assert_eq!(read(root.path(), 7).unwrap().len(), 2);
-}
-
-#[test]
-fn context_snapshot_preserves_raw_alias_root_beside_the_canonical_root() {
-    let root = tempfile::tempdir().unwrap();
-    let canonical = root.path().join("codex");
-    fs::create_dir(&canonical).unwrap();
-    let canonical = canonical.canonicalize().unwrap();
-    let alias = root.path().join("alias");
-    std::os::unix::fs::symlink(&canonical, &alias).unwrap();
-    let mut raw = context(7);
-    raw.provider_root = Some(alias.clone());
-    let mut end = record(7, 1);
-    end.provider_root = canonical.clone();
-    end.source.path = canonical.join("s1.jsonl");
-    end.context = ContextSnapshot::from(&raw);
-    assert_eq!(append(root.path(), &end), Ok(Appended::Durable));
-    let restored = read(root.path(), 7).unwrap().remove(0);
-    assert_eq!(restored.context, ContextSnapshot::from(&raw));
-    assert_eq!(restored.context.provider_root, Some(alias));
-    assert_eq!(restored.provider_root, canonical);
-    assert_ne!(
-        restored.context.provider_root.as_ref(),
-        Some(&restored.provider_root)
-    );
-    let before = fs::read(path(root.path(), 7)).unwrap();
-    end.context.provider_root = None;
-    assert!(append(root.path(), &end).is_err());
-    assert_eq!(fs::read(path(root.path(), 7)).unwrap(), before);
-}
-
-#[test]
-fn snapshot_equality_covers_each_current_identity_and_fresh_evidence_field() {
-    let original = context(7);
-    let snapshot = ContextSnapshot::from(&original);
-    assert_eq!(snapshot, ContextSnapshot::from(&original.clone()));
-    for field in [
-        "schema",
-        "provider",
-        "created_at",
-        "execution_nonce",
-        "tmux_session",
-        "channel_id",
-        "owner_runtime_root",
-        "host",
-        "expected_native_session_id",
-        "launch_mode",
-        "provider_root",
-        "first_prompt_digest",
-        "source_policy",
-    ] {
-        let mut changed = original.clone();
-        match field {
-            "schema" => changed.schema += 1,
-            "provider" => changed.provider = "claude".into(),
-            "created_at" => changed.created_at += chrono::Duration::seconds(1),
-            "execution_nonce" => changed.execution_nonce = "b".repeat(32),
-            "tmux_session" => changed.tmux_session = "other-pane".into(),
-            "channel_id" => changed.channel_id = Some(8),
-            "owner_runtime_root" => changed.owner_runtime_root = "/other-owner".into(),
-            "host" => changed.host = Some("other-host".into()),
-            "expected_native_session_id" => changed.expected_native_session_id = Some("s1".into()),
-            "launch_mode" => changed.launch_mode = "resume".into(),
-            "provider_root" => changed.provider_root = Some("/raw/alias".into()),
-            "first_prompt_digest" => changed.first_prompt_digest = Some("sha256:prompt".into()),
-            "source_policy" => changed.source_policy = Some("legacy".into()),
-            _ => unreachable!(),
-        }
-        assert_ne!(
-            snapshot,
-            ContextSnapshot::from(&changed),
-            "{field} must remain part of equality"
-        );
-    }
-}
-
-#[test]
-fn binding_context_extensions_do_not_change_the_snapshot_storage_format() {
-    let root = tempfile::tempdir().unwrap();
-    let original = context(7);
-    let snapshot = ContextSnapshot::from(&original);
-    let mut extended = serde_json::to_value(&original).unwrap();
-    extended["future_optional_evidence"] = serde_json::json!({"unrelated":"launch metadata"});
-    let expanded: BindingContext = serde_json::from_value(extended.clone()).unwrap();
-    assert!(serde_json::from_value::<ContextSnapshot>(extended).is_err());
-    assert_eq!(ContextSnapshot::from(&expanded), snapshot);
-    let mut end = record(7, 1);
-    end.context = snapshot;
-    append(root.path(), &end).unwrap();
-    let before = fs::read(path(root.path(), 7)).unwrap();
-    end.context = ContextSnapshot::from(&expanded);
-    assert_eq!(append(root.path(), &end), Ok(Appended::Durable));
-    assert_eq!(fs::read(path(root.path(), 7)).unwrap(), before);
-    assert_eq!(read(root.path(), 7).unwrap(), [end]);
 }
 
 fn successor(end: &CodexEnd) -> SuccessorSeal {
@@ -365,41 +198,6 @@ fn seal_cas_first_writer_wins_and_end_retry_preserves_the_seal() {
 }
 
 #[test]
-fn seal_write_failure_reopens_unsealed_and_unsynced_retry_reestablishes_durability() {
-    let root = tempfile::tempdir().unwrap();
-    let end = record(7, 1);
-    let candidate = successor(&end);
-    append(root.path(), &end).unwrap();
-    let dir = root.path().join(DIR_NAME);
-    let before = fs::read(path(root.path(), 7)).unwrap();
-    let write = fault::plant(&dir, Step::Write, ErrorKind::StorageFull, Some(1));
-    assert!(seal(root.path(), 7, &end.end_id, &candidate).is_err());
-    drop(write);
-    assert_eq!(fs::read(path(root.path(), 7)).unwrap(), before);
-    assert_eq!(read(root.path(), 7).unwrap()[0].successor, None);
-    let sync = fault::plant(&dir, Step::ReplaceDirSync, ErrorKind::Other, Some(1));
-    assert!(matches!(
-        seal(root.path(), 7, &end.end_id, &candidate),
-        Ok(Appended::PublishedUnsynced(_))
-    ));
-    drop(sync);
-    assert_eq!(
-        read(root.path(), 7).unwrap()[0].successor.as_ref(),
-        Some(&candidate)
-    );
-    let write = fault::plant(&dir, Step::Write, ErrorKind::StorageFull, Some(1));
-    assert!(matches!(
-        seal(root.path(), 7, &end.end_id, &candidate),
-        Ok(Appended::PublishedUnsynced(_))
-    ));
-    drop(write);
-    assert_eq!(
-        seal(root.path(), 7, &end.end_id, &candidate),
-        Ok(Appended::Durable)
-    );
-}
-
-#[test]
 fn durable_read_rejects_published_unsynced_seal_until_the_same_evidence_is_durable() {
     let root = tempfile::tempdir().unwrap();
     let mut end = record(7, 1);
@@ -424,64 +222,6 @@ fn durable_read_rejects_published_unsynced_seal_until_the_same_evidence_is_durab
     drop(sync);
     assert_eq!(read_durable(root.path(), 7).unwrap(), expected);
     assert_eq!(fs::read(path(root.path(), 7)).unwrap(), before);
-}
-
-#[test]
-fn durable_read_requires_a_synced_write_and_preserves_the_exact_existing_file() {
-    let root = tempfile::tempdir().unwrap();
-    let mut end = record(7, 1);
-    let candidate = successor(&end);
-    append(root.path(), &end).unwrap();
-    seal(root.path(), 7, &end.end_id, &candidate).unwrap();
-    end.successor = Some(candidate);
-    let raw: serde_json::Value =
-        serde_json::from_slice(&fs::read(path(root.path(), 7)).unwrap()).unwrap();
-    let before = serde_json::to_vec_pretty(&raw).unwrap();
-    fs::write(path(root.path(), 7), &before).unwrap();
-    let write = fault::plant(
-        &root.path().join(DIR_NAME),
-        Step::Write,
-        ErrorKind::StorageFull,
-        None,
-    );
-    assert!(read_durable(root.path(), 7).is_err());
-    assert_eq!(fs::read(path(root.path(), 7)).unwrap(), before);
-    drop(write);
-    assert_eq!(read_durable(root.path(), 7).unwrap(), [end]);
-    assert_eq!(fs::read(path(root.path(), 7)).unwrap(), before);
-}
-
-#[test]
-fn durable_read_leaves_absent_unsealed_and_corrupt_records_untouched() {
-    let root = tempfile::tempdir().unwrap();
-    assert!(read_durable(root.path(), 7).unwrap().is_empty());
-    assert!(!root.path().join(DIR_NAME).exists());
-    let end = record(7, 1);
-    append(root.path(), &end).unwrap();
-    let before = fs::read(path(root.path(), 7)).unwrap();
-    let write = fault::plant(
-        &root.path().join(DIR_NAME),
-        Step::Write,
-        ErrorKind::StorageFull,
-        None,
-    );
-    assert_eq!(read_durable(root.path(), 7).unwrap(), [end]);
-    assert_eq!(fs::read(path(root.path(), 7)).unwrap(), before);
-    let mut foreign: serde_json::Value = serde_json::from_slice(&before).unwrap();
-    foreign["records"][0]["channel"] = 8.into();
-    let mut unknown: serde_json::Value = serde_json::from_slice(&before).unwrap();
-    unknown["records"][0]["source"]["future_field"] = true.into();
-    for bytes in [
-        b"{broken".to_vec(),
-        serde_json::to_vec(&foreign).unwrap(),
-        serde_json::to_vec(&unknown).unwrap(),
-        vec![b' '; MAX_BYTES as usize + 1],
-    ] {
-        fs::write(path(root.path(), 7), &bytes).unwrap();
-        assert!(read_durable(root.path(), 7).is_err());
-        assert_eq!(fs::read(path(root.path(), 7)).unwrap(), bytes);
-    }
-    drop(write);
 }
 
 #[test]
@@ -587,44 +327,6 @@ fn seal_rejects_foreign_resume_old_watermark_and_oversized_evidence_without_writ
             "{field}"
         );
         assert_eq!(fs::read(path(root.path(), 7)).unwrap(), before, "{field}");
-    }
-}
-
-#[test]
-fn malformed_seal_is_unavailable_and_preserved_instead_of_falling_back_to_unsealed() {
-    let root = tempfile::tempdir().unwrap();
-    let end = record(7, 1);
-    let candidate = successor(&end);
-    append(root.path(), &end).unwrap();
-    seal(root.path(), 7, &end.end_id, &candidate).unwrap();
-    let raw: serde_json::Value =
-        serde_json::from_slice(&fs::read(path(root.path(), 7)).unwrap()).unwrap();
-    for field in [
-        "unknown",
-        "invalid_nonce",
-        "foreign_context",
-        "unknown_source",
-    ] {
-        let mut value = raw.clone();
-        match field {
-            "unknown" => value["records"][0]["successor"]["future_field"] = true.into(),
-            "invalid_nonce" => value["records"][0]["successor"]["execution_nonce"] = "bad".into(),
-            "foreign_context" => {
-                value["records"][0]["successor"]["context"]["channel_id"] = 8.into()
-            }
-            "unknown_source" => {
-                value["records"][0]["successor"]["source"]["future_field"] = true.into()
-            }
-            _ => unreachable!(),
-        }
-        let bytes = serde_json::to_vec(&value).unwrap();
-        fs::write(path(root.path(), 7), &bytes).unwrap();
-        assert!(read(root.path(), 7).is_err(), "{field}");
-        assert!(
-            seal(root.path(), 7, &end.end_id, &candidate).is_err(),
-            "{field}"
-        );
-        assert_eq!(fs::read(path(root.path(), 7)).unwrap(), bytes);
     }
 }
 

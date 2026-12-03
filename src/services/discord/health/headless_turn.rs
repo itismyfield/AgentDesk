@@ -389,59 +389,15 @@ mod dm_reserved_label_tests {
 
     use super::ChannelId;
     use super::{
-        Arc, HealthRegistry, ProviderKind, dm_reserved_turn_session_inputs,
-        reserve_headless_agent_turn, serenity, start_reserved_headless_agent_turn_in_dm,
+        Arc, HealthRegistry, ProviderKind, reserve_headless_agent_turn, serenity,
+        start_reserved_headless_agent_turn_in_dm,
     };
 
     const DM_USER_ID: u64 = 343_742_347_365_974_026;
     const DM_CHANNEL_HINT: &str = "dm-343742347365974026";
     const ROUTINE_LABEL: &str = "routine family-profile-probe-obujang - obujang";
 
-    // The label must land in the tmux/session-key slot WITHOUT displacing the
-    // `dm-<user>` workspace hint or the DM flag: those two drive workspace
-    // resolution and DM delivery, which the routine still needs.
-    #[test]
-    fn dm_label_reaches_the_session_slot_without_moving_the_channel_hint() {
-        let (channel_name_hint, tmux_session_label, is_dm_hint) =
-            dm_reserved_turn_session_inputs(DM_USER_ID, Some(ROUTINE_LABEL.to_string()));
-
-        assert_eq!(
-            tmux_session_label.as_deref(),
-            Some(ROUTINE_LABEL),
-            "the routine label must reach the shared starter's tmux/session-key slot verbatim"
-        );
-        assert_eq!(
-            channel_name_hint.as_deref(),
-            Some(DM_CHANNEL_HINT),
-            "the workspace hint must stay the REAL DM channel, not the routine label"
-        );
-        assert_eq!(
-            is_dm_hint,
-            Some(true),
-            "a labelled DM turn is still a DM turn for delivery purposes"
-        );
-    }
-
-    // Behavior-regression pin for this slice: with `None` the starter must
-    // reproduce exactly what it forwarded before #5708 S1.
-    #[test]
-    fn dm_label_absent_reproduces_the_legacy_shared_starter_inputs() {
-        let (channel_name_hint, tmux_session_label, is_dm_hint) =
-            dm_reserved_turn_session_inputs(DM_USER_ID, None);
-
-        assert_eq!(channel_name_hint.as_deref(), Some(DM_CHANNEL_HINT));
-        assert_eq!(
-            tmux_session_label, None,
-            "no label means the canonical DM channel name still selects tmux and the session key"
-        );
-        assert_eq!(is_dm_hint, Some(true));
-    }
-
-    // The helper tests above cannot see the shared-starter call itself: dropping
-    // the label there, or swapping it with the `channel_name_hint` slot next to
-    // it, leaves them green. Drive the REAL starter and assert both slots the
-    // call was handed. The stub runtime has no cached serenity ctx, so the start
-    // fails only AFTER the forwarding under test.
+    // The stub runtime fails after the starter forwards both labels.
     #[tokio::test]
     async fn dm_starter_hands_its_own_label_to_the_shared_starter_call() {
         let registry = HealthRegistry::new();

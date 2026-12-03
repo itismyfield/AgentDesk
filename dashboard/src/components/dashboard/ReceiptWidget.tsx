@@ -117,6 +117,14 @@ export default function ReceiptWidget({ t }: { t: TFunction }) {
     { id: "month", label: t({ ko: "이번 달", en: "This Month", ja: "今月", zh: "本月" }) },
     { id: "all", label: t({ ko: "전체", en: "All", ja: "全期間", zh: "全部" }) },
   ];
+  const localizePeriodBadge = (raw: string): string => {
+    const key = raw.trim().toLowerCase();
+    if (key === "today") return periods[0].label;
+    if (key === "this week" || key === "week") return periods[1].label;
+    if (key === "this month" || key === "month") return periods[2].label;
+    if (key === "all" || key === "all time") return periods[3].label;
+    return raw;
+  };
   const title = t({ ko: "토큰 영수증", en: "Token Receipt", ja: "トークンレシート", zh: "代币收据" });
 
   const periodPicker = (
@@ -150,7 +158,7 @@ export default function ReceiptWidget({ t }: { t: TFunction }) {
   return (
     <SectionCard title={title} aside={
       <div className="ml-auto flex flex-wrap items-center gap-2">
-        <Chip tone="neutral">{viewData.period_label}</Chip>
+        <Chip tone="neutral">{localizePeriodBadge(viewData.period_label)}</Chip>
         {loading ? <Chip tone="warn">{t({ ko: "갱신 중", en: "Syncing", ja: "更新中", zh: "更新中" })} · {loadingSeconds}s</Chip> : null}
         <Button variant="secondary" size="sm" onClick={() => setExpanded((prev) => !prev)}>
           {expanded ? t({ ko: "접기", en: "Collapse", ja: "閉じる", zh: "收起" }) : t({ ko: "영수증 펼치기", en: "Expand Receipt", ja: "レシートを開く", zh: "展开收据" })}
