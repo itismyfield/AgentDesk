@@ -2,11 +2,12 @@
 //! `!restart` and `!stop` work through intake, a removed name only gets an answer, other `!` is chat.
 
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use poise::serenity_prelude as serenity;
 
-use super::RelayE2eHarness;
 use super::stop_command_catch_up_e2e::{assert_no_unhandled, hold_a_turn, recent_snowflake_base};
+use super::{RelayE2eHarness, wait_until};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::services::discord::host_defer_gate::tests::ScriptedTmux;
 
@@ -92,5 +93,41 @@ async fn a_clear_stays_a_command_and_never_reaches_chat() {
     );
     assert_eq!(harness.provider_starts(), 0);
     assert_eq!(replies_to(&harness, clear).len(), 1);
+    assert_no_unhandled(&harness);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn announce_bot_restart_restarts_the_session() {
+    let harness = harness_with_announce().await;
+    harness.answer_placeholders_immediately();
+    let _tmux = ScriptedTmux::install();
+    let restart = recent_snowflake_base() | 1;
+
+    from_announce(&harness, restart, "!restart").await;
+
+    let replies = replies_to(&harness, restart);
+    assert_eq!(
+        replies.first().map(String::as_str),
+        Some("♻ 세션 재시작 중...")
+    );
+    let result = replies.last().expect("a restart result");
+    assert!(
+        result.starts_with("♻ 세션 재시작 요청 결과 (provider=claude)."),
+        "{replies:?}"
+    );
+    assert!(
+        result.contains("인사말 turn이 시작됐습니다."),
+        "{replies:?}"
+    );
+    let seeded = wait_until(Duration::from_secs(15), {
+        let root = harness.root.path().to_path_buf();
+        move || {
+            let inputs = std::fs::read_to_string(root.join(super::PROVIDER_INPUTS_FILE));
+            let seeded = inputs.is_ok_and(|inputs| inputs.contains("세션 재시작 완료"));
+            Box::pin(async move { seeded })
+        }
+    })
+    .await;
+    assert!(seeded, "the restart's seed turn reaches the provider");
     assert_no_unhandled(&harness);
 }

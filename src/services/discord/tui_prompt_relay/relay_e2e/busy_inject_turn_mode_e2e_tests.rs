@@ -167,6 +167,10 @@ async fn bb_live_rollover_uses_real_intake_and_redelivery_is_not_reinjected_pg()
     );
 }
 
+async fn owner_fixture() -> Busy {
+    owner_fixture_with_health(false).await
+}
+
 async fn owner_fixture_with_health(with_health: bool) -> Busy {
     let env = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let mut db = None;
@@ -224,6 +228,30 @@ async fn owner_fixture_with_health(with_health: bool) -> Busy {
         pane: InjectPane::new(CHANNEL_ID, "off"),
         _gate: hook::open_gate(CHANNEL_ID),
         rt,
+    }
+}
+
+struct OwnerWakePause {
+    channel: ChannelId,
+    previous: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl OwnerWakePause {
+    fn new(channel: ChannelId) -> Self {
+        let previous = crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests(
+            channel,
+            Some(Arc::new(|| {})),
+        );
+        Self { channel, previous }
+    }
+}
+
+impl Drop for OwnerWakePause {
+    fn drop(&mut self) {
+        crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests(
+            self.channel,
+            self.previous.take(),
+        );
     }
 }
 
@@ -358,6 +386,31 @@ async fn owner_install(rt: &Runtime, pane: &InjectPane, active: bool) {
     );
 }
 
+/// ADOPTS belongs to the spawned handler task, just as the event itself does.
+async fn owner_deliver(rt: &Runtime, message: u64, text: &str) {
+    let event = serenity::FullEvent::Message {
+        new_message: user_message(message, text),
+    };
+    let (ctx, data) = (rt.h.ctx.clone(), rt.h.clone_data());
+    tokio::time::timeout(
+        WAIT,
+        tokio::spawn(async move {
+            crate::services::discord::queue_io::input_ingress::ADOPTS
+                .scope(true, super::super::boxed_intake(&ctx, &event, &data))
+                .await
+        }),
+    )
+    .await
+    .expect("the actual owner intake task finishes")
+    .expect("owner intake task")
+    .expect("owner accepts the original");
+    assert_eq!(
+        hook::seen(message).offers,
+        0,
+        "an installed owner bypasses the legacy offer"
+    );
+}
+
 async fn owner_snapshot(shared: &Arc<crate::services::discord::SharedData>) -> serde_json::Value {
     shared
         .mailbox(ChannelId::new(CHANNEL_ID))
@@ -367,6 +420,227 @@ async fn owner_snapshot(shared: &Arc<crate::services::discord::SharedData>) -> s
         })
         .await
         .unwrap()
+}
+
+fn owner_marks(shared: &crate::services::discord::SharedData, message: u64) -> Vec<char> {
+    let mut visible = std::collections::BTreeSet::new();
+    for op in shared
+        .turn_view_reconciler
+        .ops()
+        .into_iter()
+        .filter(|op| op.target.message_id.get() == message)
+    {
+        if op.add {
+            visible.insert(op.emoji);
+        } else {
+            visible.remove(&op.emoji);
+        }
+    }
+    visible.into_iter().collect()
+}
+
+async fn owner_busy_receipts(active: bool) {
+    let busy = owner_fixture().await;
+    let rt = &busy.rt;
+    let _path = owner_tmux(&busy.pane, &rt.h._env_lock);
+    assert!(
+        crate::services::claude_tui::hook_server::current_hook_endpoint().is_none(),
+        "the isolated owner fixture starts without a hook endpoint"
+    );
+    assert!(rt.h.proxy.starts_with("http://127.0.0.1:"));
+    let _endpoint = crate::services::claude_tui::hook_server::publish_hook_endpoint(format!(
+        "{}/claude-hook",
+        rt.h.proxy
+    ));
+    busy.pane.set(InjectPane::TRANSCRIPT, &format!("{}\n{}\n",
+        serde_json::json!({"type":"user","uuid":"owner-native","message":{"content":"go"}}),
+        serde_json::json!({"type":"assistant","uuid":"owner-answer","apiBlockIndex":0,"message":{"id":"owner-answer","content":[{"type":"text","text":"working"}]}})));
+    assert!(
+        crate::services::tui_turn_state::observe_claude_jsonl_turn_state(
+            &busy.pane.path(InjectPane::TRANSCRIPT)
+        )
+        .is_busy(),
+        "the native busy fixture must have an open transcript turn"
+    );
+    owner_install(rt, &busy.pane, active).await;
+    let events = tempfile::tempdir().unwrap();
+    let _events = BindingRoot::enter(events.path());
+    let session = busy.pane.session();
+    let _ready = ReadyPane::mark(&session);
+    let _confirmed = bind_turn_mode_transcript(
+        &rt.h.shared,
+        &ProviderKind::Claude,
+        CHANNEL_ID,
+        &session,
+        &busy.pane.path(InjectPane::TRANSCRIPT),
+    );
+    let presence = Arc::new(LiveSupervisor::new(
+        rt.h.shared.clone(),
+        ProviderKind::Claude,
+        CHANNEL_ID,
+    ));
+    assert!(supervisor::observes(&ProviderKind::Claude, CHANNEL_ID));
+    assert!(
+        wait_until(WAIT, || {
+            let presence = presence.clone();
+            Box::pin(async move {
+                presence.tick().await;
+                presence.state()["activity"] == "busy"
+            })
+        })
+        .await,
+        "the real transcript reader must first observe Busy: {}",
+        presence.state()
+    );
+    let ids = [fresh_id(), fresh_id()];
+    let pause = OwnerWakePause::new(ChannelId::new(CHANNEL_ID));
+    owner_deliver(rt, ids[0], "owner front input").await;
+    owner_deliver(rt, ids[1], "owner follower input").await;
+    let queued = owner_snapshot(&rt.h.shared).await;
+    assert_eq!(
+        queued["items"].as_array().unwrap().len(),
+        2,
+        "owner queue before wake: {queued}; hooks={:?}; notices={:?}; tmux={:?}",
+        ids.map(hook::seen),
+        rt.notices(),
+        busy.pane.read("log")
+    );
+    assert_eq!(queued["items"][0]["message_id"], ids[0]);
+    assert_eq!(queued["items"][1]["message_id"], ids[1]);
+    assert_eq!(
+        rt.h.shared
+            .mailbox(ChannelId::new(CHANNEL_ID))
+            .v2_request(|slot| { Ok(slot.as_ref().unwrap().followers().len()) })
+            .await
+            .unwrap(),
+        1,
+        "the front claim must contain the second original as a merging follower"
+    );
+    assert_eq!(
+        rt.h.shared
+            .mailbox(ChannelId::new(CHANNEL_ID))
+            .has_active_turn()
+            .await
+            .unwrap(),
+        active
+    );
+    drop(pause);
+    crate::services::discord::router::message_handler::owner_wake(
+        &rt.h.shared,
+        ChannelId::new(CHANNEL_ID),
+    );
+    assert!(
+        wait_until(WAIT, || {
+            let shared = rt.h.shared.clone();
+            Box::pin(async move {
+                let snapshot = owner_snapshot(&shared).await;
+                snapshot["items"].as_array().unwrap().is_empty()
+                    && snapshot["head_injection"].is_null()
+                    && snapshot["retained_inputs"].as_array().unwrap().is_empty()
+                    && ids.iter().all(|id| {
+                        snapshot["terminal_identities"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|entry| entry["identity"]["primary"].as_u64() == Some(*id))
+                    })
+            })
+        })
+        .await,
+        "the owner must settle both originals as delivered before checking their UI: snapshot={}; keys={:?}; hooks={:?}; tmux={:?}",
+        owner_snapshot(&rt.h.shared).await,
+        busy.pane.keys(),
+        ids.map(hook::seen),
+        busy.pane.read("log")
+    );
+    assert_eq!(
+        busy.pane.keys(),
+        ["paste-buffer", "send-keys"],
+        "one actual paste and Enter for the merged unit"
+    );
+    let pasted = busy.pane.read("buffer").expect("the actual pasted frame");
+    assert!(pasted.contains("owner front input") && pasted.contains("owner follower input"));
+    assert_eq!(
+        rt.h.provider_starts(),
+        0,
+        "the native busy pane must not start a provider process"
+    );
+    let reads = busy.pane.read("log").unwrap();
+    assert!(
+        reads.contains("list-panes") && reads.contains("#{pid} #{session_id}"),
+        "the owner must observe the live execution and physical pane"
+    );
+    if !active {
+        assert!(
+            !rt.h
+                .shared
+                .mailbox(ChannelId::new(CHANNEL_ID))
+                .has_active_turn()
+                .await
+                .unwrap(),
+            "a person input joins the native turn without opening a mailbox turn"
+        );
+        let ops = rt.h.shared.turn_view_reconciler.ops();
+        assert!(
+            ops.iter()
+                .all(|op| !ids.contains(&op.target.message_id.get()) || op.emoji != '⏳'),
+            "joining the native turn must not add or roll back an interim hourglass"
+        );
+    }
+    assert!(
+        wait_until(WAIT, || {
+            let shared = rt.h.shared.clone();
+            Box::pin(async move { ids.iter().all(|id| owner_marks(&shared, *id) == ['➕']) })
+        })
+        .await,
+        "a successful installed-owner busy write must mark every original with only plus"
+    );
+    {
+        let presence = presence;
+        let before_idle = rt.h.shared.turn_view_reconciler.ops().len();
+        let mut transcript = std::fs::OpenOptions::new()
+            .append(true)
+            .open(busy.pane.path(InjectPane::TRANSCRIPT))
+            .unwrap();
+        writeln!(
+            transcript,
+            "{}",
+            serde_json::json!({"type":"system","subtype":"turn_duration"})
+        )
+        .unwrap();
+        busy.pane.idle();
+        assert!(
+            wait_until(WAIT, || {
+                let presence = presence.clone();
+                let shared = rt.h.shared.clone();
+                Box::pin(async move {
+                    presence.tick().await;
+                    presence.state()["activity"] == "idle"
+                        && ids
+                            .iter()
+                            .all(|id| owner_marks(&shared, *id) == ['✅', '➕'])
+                })
+            })
+            .await,
+            "real Idle must keep each owner receipt and add completion"
+        );
+        assert!(
+            rt.h.shared
+                .turn_view_reconciler
+                .ops()
+                .iter()
+                .skip(before_idle)
+                .filter(|op| ids.contains(&op.target.message_id.get()))
+                .all(|op| op.add && op.emoji == '✅'),
+            "Idle must never delete the owner receipt"
+        );
+    }
+    rt.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reg_7832_owner_active_busy_observed_marks_front_and_follower_pg() {
+    owner_busy_receipts(true).await;
 }
 
 #[path = "duplicate_intake_e2e_tests.rs"]

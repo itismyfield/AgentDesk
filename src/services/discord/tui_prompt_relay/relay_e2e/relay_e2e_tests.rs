@@ -31,6 +31,14 @@ pub(in crate::services::discord) mod discord_mock;
 #[cfg(unix)]
 #[path = "herdr_stop_activation_http_e2e_tests.rs"]
 mod herdr_stop_activation_http_e2e;
+#[cfg(test)]
+#[cfg(unix)]
+#[path = "herdr_terminate_e2e_tests.rs"]
+mod herdr_terminate_e2e;
+#[cfg(test)]
+#[cfg(unix)]
+#[path = "herdr_terminate_o_e2e_tests.rs"]
+mod herdr_terminate_o_e2e;
 #[path = "n1a_turn_mode_tests.rs"]
 pub(in crate::services::discord) mod n1a_turn_mode;
 #[path = "pending_admission_e2e_tests.rs"]
