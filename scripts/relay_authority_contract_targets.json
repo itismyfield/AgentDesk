@@ -382,6 +382,7 @@
         "cargo",
         "test",
         "--lib",
+        "--package=adk-upper-relay",
         "services::discord::tui_prompt_relay::tests::scenario_census_e2e"
       ],
       "minimum": 4,
