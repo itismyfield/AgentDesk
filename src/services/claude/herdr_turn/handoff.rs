@@ -158,6 +158,19 @@ pub(super) fn launched_source(
     );
     launch.provider_root = home.map(|home| home.join("projects"));
     let outcome = runtime.block_on(launch_herdr_session(turn.pool, launch, prepare, host));
+    if let Ok(HerdrLaunchOutcome::Launched {
+        execution_nonce,
+        evidence: Err(EvidenceGap::NoneYet),
+        ..
+    }) = &outcome
+    {
+        return Err(super::retry_probe::unproven(
+            turn,
+            &session_id,
+            execution_nonce,
+            "herdr launch recorded its pane but has no provider evidence yet",
+        ));
+    }
     let nonce = launched(outcome).map_err(|e| launch_error("admit_create_evidence", e))?;
     let cancel = turn.cancel.as_deref();
     session_started(

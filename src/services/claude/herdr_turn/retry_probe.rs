@@ -28,6 +28,22 @@ pub(super) fn refused(
     armed(turn, session_id, cause.refusal(detail))
 }
 
+pub(super) fn unproven(
+    turn: &HerdrTurn<'_>,
+    session_id: &str,
+    nonce: &str,
+    detail: &str,
+) -> String {
+    refused(
+        turn,
+        session_id,
+        Cause::PendingUnproven {
+            nonce: nonce.into(),
+        },
+        detail,
+    )
+}
+
 /// Leaves the read of the cause `error` names, if it names one, for the owner's wait.
 pub(super) fn armed(turn: &HerdrTurn<'_>, session_id: &str, error: String) -> String {
     if let Some(cause) = Cause::from_refusal(&error) {

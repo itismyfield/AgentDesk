@@ -119,7 +119,8 @@ where
                         "owner cleanup retained: {response:?}"
                     ))
                 }
-            });
+            })
+            .for_clear();
             let terminated = terminate_explicit_herdr(request, shared.clone(), pool).await;
             #[cfg(test)]
             eprintln!("owner cleanup Herdr termination: {terminated:?}");
