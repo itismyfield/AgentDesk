@@ -486,8 +486,6 @@ pub(in crate::services::discord::router) async fn worker(
             .pg_pool
             .as_ref()
             .ok_or_else(|| handoff("worker custody database unavailable"))?;
-        #[cfg(test)]
-        tests::before_record().await;
         // Any record attempt may have published; only earlier failures retain rollback authority.
         recording = true;
         let consent = hold

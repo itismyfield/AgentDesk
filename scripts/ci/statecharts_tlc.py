@@ -18,6 +18,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from collections import Counter
@@ -464,9 +465,9 @@ def config_timeout(cfg: str, default: float) -> float:
     return max(default, CONFIG_TIMEOUTS.get(cfg, (default, ""))[0])
 
 
-def coverage_problems(selected: list[str], results: list[dict]) -> list[str]:
+def coverage_problems(selected: list[str], results: list[dict], pending: list[str] = ()) -> list[str]:
     problems = []
-    if Counter(row["cfg"] for row in results) != Counter(selected):
+    if Counter([row["cfg"] for row in results] + list(pending)) != Counter(selected):
         problems.append("config coverage mismatch: missing, duplicate or unexpected results")
     problems += [f"{row['cfg']}: no TLC runs recorded" for row in results if row["runs"] < 1]
     return problems
@@ -485,16 +486,19 @@ def aggregate_reports(directory: Path, selected: list[str], count: int) -> dict:
     reports = list(latest.values())
     if Counter(r["shard_index"] for r in reports) != Counter(range(count)):
         raise CheckError("shard coverage mismatch: missing, duplicate or unexpected reports")
-    results, problems = [], []
+    results, pending, problems = [], [], []
     for report in reports:
         if report["shard_count"] != count or report["selected"] != selected:
             raise CheckError("shards disagree with the current config selection or shard count")
         problems += report["problems"]
-        problems += coverage_problems(shard_configs(selected, report["shard_index"], count), report["results"])
+        problems += coverage_problems(shard_configs(selected, report["shard_index"], count),
+                                      report["results"], report["pending"])
         results.extend(report["results"])
-    problems += coverage_problems(selected, results)
+        pending.extend(report["pending"])
+    problems += coverage_problems(selected, results, pending)
+    problems += [f"INCOMPLETE {cfg}: TLC did not finish before the shard stopped" for cfg in sorted(pending)]
     started = min(r["started"] for r in reports)
-    return {"results": results, "problems": problems, "selected": selected,
+    return {"results": results, "pending": pending, "problems": problems, "selected": selected,
             "seconds": max(r["started"] + r["seconds"] for r in reports) - started}
 
 
@@ -508,7 +512,7 @@ def emit_summary(text: str, summary: Path | None) -> None:
 def summarize(report: dict, selected_count: int, summary: Path | None) -> None:
     rows = report["results"]
     text = (f"## Statecharts TLC\n\n{'FAIL' if report['problems'] else 'PASS'}: "
-            f"{len(rows)}/{selected_count} configs; elapsed {report['seconds']:.1f}s.\n\n"
+            f"{len(rows)}/{selected_count} configs, {len(report['pending'])} incomplete; elapsed {report['seconds']:.1f}s.\n\n"
             "### Slowest 10 configs\n\n| cfg | seconds | limit | TLC runs |\n|---|---:|---:|---:|\n")
     for row in sorted(rows, key=lambda r: (-r["seconds"], r["cfg"]))[:10]:
         text += f"| {row['cfg']} | {row['seconds']:.1f} | {row['limit_seconds']:g} | {row['runs']} |\n"
@@ -574,13 +578,20 @@ def main(argv: list[str] | None = None) -> int:
     all_selected = selected
     selected = shard_configs(all_selected, args.shard_index, args.shard_count)
 
-    def finish_shard(rows: list[dict]) -> int:
+    def write_report(rows: list[dict], pending: list[str], report_problems: list[str]) -> dict:
         report = {"shard_index": args.shard_index, "shard_count": args.shard_count,
                   "run_attempt": int(os.environ.get("GITHUB_RUN_ATTEMPT", "1")),
                   "selected": all_selected, "started": wall_started, "seconds": time.monotonic() - started,
-                  "results": rows, "problems": problems}
+                  "results": rows, "pending": pending, "problems": report_problems}
         if args.report_json:
-            args.report_json.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+            # Atomic replace: a shard stopped mid-write keeps its last complete report.
+            part = args.report_json.with_name(args.report_json.name + ".part")
+            part.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+            os.replace(part, args.report_json)
+        return report
+
+    def finish_shard(rows: list[dict]) -> int:
+        report = write_report(rows, [], problems)
         if all_selected:
             summarize(report, len(selected), args.summary)
         elif not problems:
@@ -603,9 +614,25 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("tla2tools.jar not found: pass --jar or set TLA2TOOLS")
     results = []
 
+    def row(result: Result) -> dict:
+        return {"cfg": result.cfg, "status": "fail" if result.problems() else "pass", "seconds": result.seconds,
+                "runs": result.runs, "limit_seconds": config_timeout(result.cfg, args.timeout)}
+
+    # Each finished config rewrites the report, so a job stopped by a time limit or cancel still
+    # leaves the finished configs to compare and the unfinished ones listed as pending.
+    lock, finished, base_problems = threading.Lock(), [], list(problems)
+    write_report([], list(selected), base_problems)
+
     def check(cfg: str) -> Result:
         module, rules = expected[cfg]
-        return check_cfg(root, cfg, module, rules, args.java, Path(args.jar).resolve(), config_timeout(cfg, args.timeout))
+        result = check_cfg(root, cfg, module, rules, args.java, Path(args.jar).resolve(), config_timeout(cfg, args.timeout))
+        with lock:
+            finished.append((cfg, result))
+            done = sorted(finished, key=lambda item: item[0])
+            names = {name for name, _ in done}
+            write_report([row(r) for _, r in done], [name for name in selected if name not in names],
+                         base_problems + [p for _, r in done for p in r.problems()])
+        return result
 
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         for result in pool.map(check, selected):
@@ -619,8 +646,7 @@ def main(argv: list[str] | None = None) -> int:
         actual = "ERROR" if r.error else (", ".join(sorted(r.broken)) or "-")
         print(f"| {r.cfg} | {', '.join(sorted(r.expected)) or '-'} | {actual} | {r.seconds:.1f} |")
     print(f"\ntotal {time.monotonic() - started:.1f}s, {len(results)} configs")
-    rows = [{"cfg": r.cfg, "seconds": r.seconds, "runs": r.runs,
-             "limit_seconds": config_timeout(r.cfg, args.timeout)} for r in results]
+    rows = [row(r) for r in results]
     problems += coverage_problems(selected, rows)
     return finish_shard(rows)
 

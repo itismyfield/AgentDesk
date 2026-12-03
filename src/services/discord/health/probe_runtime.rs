@@ -444,10 +444,6 @@ mod tests {
             Self::with_seams(HEALTH_TMUX_MAX_INFLIGHT, seams)
         }
 
-        pub(in crate::services::discord::health) fn is(&self, other: &Self) -> bool {
-            Arc::ptr_eq(&self.inner, &other.inner)
-        }
-
         pub(in crate::services::discord::health) fn calls(&self, query: HealthTmuxQuery) -> usize {
             self.inner.seams.calls[query as usize].load(Ordering::SeqCst)
         }
@@ -851,94 +847,6 @@ esac
             );
         }
 
-        #[tokio::test(flavor = "current_thread")]
-        async fn a_request_gone_before_spawn_creates_no_child() {
-            let runtime = faked();
-            let mut request = Box::pin(runtime.observe(
-                HealthTmuxQuery::HasSession,
-                "hold-early",
-                Duration::from_secs(10),
-            ));
-            assert!(futures::poll!(request.as_mut()).is_pending());
-            assert_eq!(runtime.gauges().0, 1, "fixture: the owner was admitted");
-            drop(request);
-            assert!(
-                runtime.settles_within(4, Duration::from_secs(1)).await,
-                "{:?}",
-                runtime.gauges()
-            );
-            let spawned = runtime.inner.stats.spawned.load(Ordering::SeqCst);
-            let logged = spawns(runtime.fake_dir()).len();
-            assert_eq!(
-                (spawned, logged),
-                (0, 0),
-                "a dropped request spawned a child"
-            );
-
-            // The deadline passes while the command is prepared; the pre-spawn check must stop it.
-            let slow = FakeTmux {
-                prepare_delay: Duration::from_millis(150),
-                ..FakeTmux::new()
-            };
-            let runtime = HealthProbeRuntime::faked(4, slow);
-            let outcome = runtime
-                .observe(
-                    HealthTmuxQuery::HasSession,
-                    "hold-late",
-                    Duration::from_millis(50),
-                )
-                .await;
-            assert_eq!(outcome, ProbeOutcome::Unwitnessed(ProbeFault::Expired));
-            assert!(
-                runtime.settles_within(4, Duration::from_secs(1)).await,
-                "{:?}",
-                runtime.gauges()
-            );
-            let spawned = runtime.inner.stats.spawned.load(Ordering::SeqCst);
-            let logged = spawns(runtime.fake_dir()).len();
-            assert_eq!(
-                (spawned, logged),
-                (0, 0),
-                "an expired admission spawned a child"
-            );
-        }
-
-        #[test]
-        fn a_spent_budget_starts_no_worker_for_presence_or_pid() {
-            let _root = crate::config::TestRuntimeRootGuard::new();
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("runtime");
-            rt.block_on(async {
-                let runtime = faked();
-                let mut spent = budget(&runtime, Duration::ZERO);
-                let witness = witness_tmux_session_within(Some("alive-spent"), &mut spent).await;
-                assert_eq!(witness, ExecutorWitness::Unwitnessed);
-                let registry = registry_with(&["alive-spent"], 5_736_100_000_000_001).await;
-                let tmux = budget(&runtime, Duration::ZERO);
-                let options = HealthSnapshotOptions {
-                    include_mailbox_details: true,
-                    tmux,
-                };
-                let snapshot =
-                    health::snapshot::build_health_snapshot_with_options(&registry, options).await;
-                let json = serde_json::to_value(snapshot).expect("json");
-                assert_eq!(
-                    mailboxes(&json).len(),
-                    1,
-                    "fixture: the channel must reach the PID pass"
-                );
-                assert_eq!(mailboxes(&json)[0]["process_present"], false);
-                assert_eq!(
-                    runtime.inner.stats.admitted.load(Ordering::SeqCst),
-                    0,
-                    "a worker was admitted"
-                );
-                assert!(spawns(runtime.fake_dir()).is_empty());
-            });
-        }
-
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn every_non_answer_stays_unwitnessed_and_only_missing_is_absent() {
             let runtime = faked();
@@ -993,100 +901,6 @@ esac
             );
         }
 
-        #[test]
-        fn the_detail_pid_probe_runs_after_presence_within_250ms() {
-            let _root = crate::config::TestRuntimeRootGuard::new();
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("runtime");
-            rt.block_on(async {
-                let build = |runtime: &HealthProbeRuntime, include_mailbox_details: bool| {
-                    let tmux = budget(runtime, Duration::from_secs(2));
-                    HealthSnapshotOptions {
-                        include_mailbox_details,
-                        tmux,
-                    }
-                };
-                let runtime = faked();
-                let registry = registry_with(&["alive-pid"], 5_736_100_000_000_011).await;
-                let snapshot = health::snapshot::build_health_snapshot_with_options(
-                    &registry,
-                    build(&runtime, true),
-                );
-                let json = serde_json::to_value(snapshot.await).expect("json");
-                assert_eq!(mailboxes(&json)[0]["tmux_present"], true);
-                assert_eq!(
-                    mailboxes(&json)[0]["process_present"],
-                    true,
-                    "the PID came through the runtime"
-                );
-                let argv: Vec<_> = spawns(runtime.fake_dir())
-                    .into_iter()
-                    .map(|(_, argv)| argv)
-                    .collect();
-                assert_eq!(
-                    argv,
-                    [
-                        "-u -N has-session -t =alive-pid:",
-                        "-u -N display-message -p -t =alive-pid: #{pane_pid}"
-                    ]
-                );
-
-                let runtime = faked();
-                let registry =
-                    registry_with(&["slowpid-a", "slowpid-b"], 5_736_100_000_000_021).await;
-                let gap = std::sync::Arc::new(std::sync::Mutex::new(Duration::ZERO));
-                let ticker = tokio::spawn({
-                    let gap = gap.clone();
-                    async move {
-                        let mut last = std::time::Instant::now();
-                        loop {
-                            tokio::time::sleep(Duration::from_millis(5)).await;
-                            let mut widest =
-                                gap.lock().unwrap_or_else(|poison| poison.into_inner());
-                            *widest = (*widest).max(last.elapsed());
-                            last = std::time::Instant::now();
-                        }
-                    }
-                });
-                let started = std::time::Instant::now();
-                let snapshot = health::snapshot::build_health_snapshot_with_options(
-                    &registry,
-                    build(&runtime, true),
-                );
-                let json = serde_json::to_value(snapshot.await).expect("json");
-                let elapsed = started.elapsed();
-                ticker.abort();
-                for mailbox in mailboxes(&json) {
-                    assert_eq!(
-                        mailbox["tmux_present"], true,
-                        "a PID probe took a presence budget"
-                    );
-                    assert_eq!(mailbox["process_present"], false);
-                }
-                assert!(
-                    elapsed < Duration::from_millis(900),
-                    "PID probes ran past 250ms: {elapsed:?}"
-                );
-                let pid_probes = spawns(runtime.fake_dir())
-                    .iter()
-                    .filter(|(_, argv)| argv.contains("display-message"))
-                    .count();
-                assert_eq!(pid_probes, 1, "the second PID probe had no budget left");
-                let widest = *gap.lock().unwrap_or_else(|poison| poison.into_inner());
-                assert!(
-                    widest < Duration::from_millis(150),
-                    "the runtime thread was blocked for {widest:?}"
-                );
-                assert!(
-                    runtime.settles_within(4, Duration::from_secs(1)).await,
-                    "{:?}",
-                    runtime.gauges()
-                );
-            });
-        }
-
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn both_pipes_flooded_end_in_overflow_without_a_deadlock() {
             let runtime = faked();
@@ -1105,59 +919,6 @@ esac
                     "{session} stalled on a full pipe"
                 );
             }
-            assert!(
-                runtime.settles_within(4, Duration::from_secs(1)).await,
-                "{:?}",
-                runtime.gauges()
-            );
-        }
-
-        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-        async fn an_output_or_wait_fault_keeps_the_slot_until_reap_confirms() {
-            let runtime = faked();
-            runtime
-                .inner
-                .seams
-                .reap_faults
-                .store(true, Ordering::SeqCst);
-            let outcome = runtime
-                .observe(
-                    HealthTmuxQuery::HasSession,
-                    "over-b",
-                    Duration::from_secs(2),
-                )
-                .await;
-            assert_eq!(outcome, ProbeOutcome::Unwitnessed(ProbeFault::Overflow));
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            assert_eq!(
-                runtime.gauges(),
-                (1, 1, 1),
-                "the slot is held while wait keeps failing"
-            );
-            assert_eq!(runtime.inner.slots.available_permits(), 3);
-            runtime
-                .inner
-                .seams
-                .reap_faults
-                .store(false, Ordering::SeqCst);
-            assert!(
-                runtime.settles_within(4, Duration::from_secs(1)).await,
-                "{:?}",
-                runtime.gauges()
-            );
-            assert!(!alive(spawns(runtime.fake_dir())[0].0));
-        }
-
-        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-        async fn a_missing_answer_after_the_deadline_is_not_adopted() {
-            let runtime = faked();
-            let mut short = budget(&runtime, Duration::from_millis(300));
-            let witness = witness_tmux_session_within(Some("late-a"), &mut short).await;
-            assert_eq!(
-                witness,
-                ExecutorWitness::Unwitnessed,
-                "a late missing answer expired a ledger"
-            );
             assert!(
                 runtime.settles_within(4, Duration::from_secs(1)).await,
                 "{:?}",

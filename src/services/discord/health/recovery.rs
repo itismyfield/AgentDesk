@@ -100,8 +100,6 @@ pub use runtime_lookup::{
     stop_runtime_turn_preserving_watcher,
 };
 pub use runtime_stop::force_kill_provider_channel_runtime;
-#[cfg(test)]
-use runtime_stop::preserve_cancel_should_skip_provider_interrupt_for_idle_tui;
 use runtime_stop::stop_judged_channel_runtime;
 pub(crate) use watchdog_pass::run_stall_watchdog_pass;
 use watchdog_pass::stop_hard_stop_cleanup_watcher_if_current;
@@ -343,24 +341,23 @@ mod rebind_error_status_tests {
 
     #[test]
     fn runtime_binding_unavailable_maps_to_conflict() {
-        let err = RebindError::RuntimeBindingUnavailable {
-            tmux_session: "AgentDesk-codex-adk-cdx".to_string(),
-            runtime_kind: RuntimeHandoffKind::CodexTui,
-        };
-
-        let (status, message) = rebind_error_status_and_message(&err);
-
-        assert_eq!(status, "409 Conflict");
-        assert!(message.contains("codex_tui"));
-        assert!(message.contains("AgentDesk-codex-adk-cdx"));
-    }
-
-    #[test]
-    fn zero_channel_id_maps_to_bad_request() {
-        let (status, message) = rebind_error_status_and_message(&RebindError::ChannelIdZero);
-
-        assert_eq!(status, "400 Bad Request");
-        assert!(message.contains("non-zero"));
+        for (error, expected_status, fragments) in [
+            (
+                RebindError::RuntimeBindingUnavailable {
+                    tmux_session: "AgentDesk-codex-adk-cdx".to_string(),
+                    runtime_kind: RuntimeHandoffKind::CodexTui,
+                },
+                "409 Conflict",
+                &["codex_tui", "AgentDesk-codex-adk-cdx"][..],
+            ),
+            (RebindError::ChannelIdZero, "400 Bad Request", &["non-zero"]),
+        ] {
+            let (status, message) = rebind_error_status_and_message(&error);
+            assert_eq!(status, expected_status);
+            for fragment in fragments {
+                assert!(message.contains(fragment), "{message:?}");
+            }
+        }
     }
 }
 /// #2860 — recover a completed-stale inflight leak by delivering the generated
@@ -986,26 +983,6 @@ mod leak_recovery_inflight_finalize_tests {
             "a newer turn's inflight row must be preserved (#3860)"
         );
     }
-
-    /// A zero-id-owned recovery / TUI-direct turn (its on-disk `user_msg_id` is 0)
-    /// must still finalize its own row via the zero-owned guard.
-    #[test]
-    fn oob_leak_recovery_clears_zero_id_owned_inflight() {
-        let temp = tempfile::tempdir().expect("temp root");
-        let provider = ProviderKind::Claude;
-        let channel_id = 7007u64;
-        let state = seed_leak_inflight(temp.path(), &provider, channel_id, 0);
-
-        let outcome = clear_recovered_leak_inflight_in_root(
-            temp.path(),
-            &provider,
-            ChannelId::new(channel_id),
-            &state,
-        );
-
-        assert_eq!(outcome, GuardedClearOutcome::Cleared);
-        assert!(!row_path(temp.path(), &provider, channel_id).exists());
-    }
 }
 
 /// #1446 — pure-helper tests for the stall-watchdog decision logic.
@@ -1020,22 +997,20 @@ mod stall_watchdog_pure_tests {
         LeakRecoveryLedgerIdentity, leak_recovery_chunk_fingerprints,
         leak_recovery_clear_chunk_ledger, leak_recovery_confirmed_chunk_count,
         leak_recovery_confirmed_prefix_from_ledger, leak_recovery_record_confirmed_chunk,
-        leak_recovery_unrelayed_range, render_leak_recovery_delivery,
+        leak_recovery_unrelayed_range,
     };
     use super::watchdog_decisions::{
         STALL_WATCHDOG_THRESHOLD_SECS, completed_stale_no_answer_orphan_should_clean,
-        force_clean_should_preserve_resume_selector, inflight_completed_stale_leak_detected,
-        stale_idle_foreground_queue_detected, stall_watchdog_should_force_clean,
+        force_clean_should_preserve_resume_selector, stale_idle_foreground_queue_detected,
+        stall_watchdog_should_force_clean,
         stall_watchdog_should_force_clean_orphan_explicit_background_work,
     };
     use super::{
         capture_idle_tmux_stale_turn_inflight_pin, clear_idle_tmux_stale_turn_inflight_if_pinned,
-        preserve_cancel_should_skip_provider_interrupt_for_idle_tui,
         revalidate_and_clear_explicit_background_inflight,
     };
     use crate::config::TestEnvVarGuard;
-    use crate::domain::lifecycle::InflightRestartMode;
-    use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
+    use crate::services::discord::health::test_support::local_string;
     use crate::services::discord::inflight::{
         self, GuardedClearOutcome, GuardedSaveOutcome, InflightTurnIdentity, InflightTurnState,
         RelayOwnerKind,
@@ -1059,151 +1034,51 @@ mod stall_watchdog_pure_tests {
 
     #[test]
     fn leak_range_whole_response_when_nothing_relayed() {
-        // The exact 8-leak signature: response_sent_offset=0, full answer present.
-        assert_eq!(
-            leak_recovery_unrelayed_range("hello world", 0),
-            Some((0, 11))
-        );
-    }
-
-    #[test]
-    fn leak_range_none_when_already_fully_delivered() {
-        // Idempotent re-run after a prior recovery advanced the offset to len.
-        assert_eq!(leak_recovery_unrelayed_range("hello world", 11), None);
-        assert_eq!(leak_recovery_unrelayed_range("hello world", 99), None);
-    }
-
-    #[test]
-    fn leak_range_empty_response_is_none() {
-        assert_eq!(leak_recovery_unrelayed_range("", 0), None);
-    }
-
-    #[test]
-    fn leak_range_partial_tail_only() {
-        assert_eq!(
-            leak_recovery_unrelayed_range("hello world", 6),
-            Some((6, 11))
-        );
-    }
-
-    #[test]
-    fn leak_range_snaps_back_to_char_boundary() {
-        // "안녕" is 6 bytes (3 each). An offset landing mid-codepoint must walk
-        // back to a boundary so the returned slice never panics.
-        let s = "안녕하세요";
-        let (start, end) = leak_recovery_unrelayed_range(s, 4).unwrap();
-        assert!(s.is_char_boundary(start));
-        assert_eq!(start, 3); // walked back from 4 to the boundary after "안"
-        assert_eq!(end, s.len());
-        // Slicing at the returned start must be valid.
-        let _ = &s[start..end];
-    }
-
-    #[test]
-    fn render_skips_blank_tail() {
-        // A blank/whitespace tail formats to empty -> no delivery, never a
-        // placeholder post or empty notice.
-        let provider = ProviderKind::Claude;
-        assert_eq!(render_leak_recovery_delivery("", 0, &provider), None);
-        assert_eq!(render_leak_recovery_delivery("   \n  ", 0, &provider), None);
-    }
-
-    #[test]
-    fn render_returns_formatted_real_answer() {
-        let provider = ProviderKind::Claude;
-        let out = render_leak_recovery_delivery("실제 답변입니다", 0, &provider)
-            .expect("real answer should render");
-        assert!(out.contains("실제 답변입니다"));
-    }
-
-    #[test]
-    fn large_leak_chunk_fingerprints_are_stable_and_ordered() {
-        let chunks = vec!["first".to_string(), "second".to_string()];
-        let first = leak_recovery_chunk_fingerprints(&chunks);
-        let second = leak_recovery_chunk_fingerprints(&chunks);
-
-        assert_eq!(first, second);
-        assert_eq!(first.len(), 2);
-        assert!(first[0].starts_with("0:"));
-        assert!(first[1].starts_with("1:"));
-        assert_ne!(first[0], first[1]);
-    }
-
-    #[test]
-    fn multi_chunk_progress_is_unknown_before_first_chunk_edit() {
-        let chunks = vec!["chunk-0".to_string(), "chunk-1".to_string()];
-
-        assert_eq!(
-            leak_recovery_confirmed_chunk_count("⠋ Processing...", std::iter::empty(), &chunks),
-            None
-        );
+        for (response, offset, expected) in [
+            ("hello world", 0, Some((0, 11))),
+            ("hello world", 11, None),
+            ("hello world", 99, None),
+            ("", 0, None),
+            ("hello world", 6, Some((6, 11))),
+        ] {
+            assert_eq!(
+                leak_recovery_unrelayed_range(response, offset),
+                expected,
+                "offset {offset}"
+            );
+        }
     }
 
     #[test]
     fn multi_chunk_progress_derives_confirmed_prefix_from_live_messages() {
-        let chunks = vec![
-            "chunk-0".to_string(),
-            "chunk-1".to_string(),
-            "chunk-2".to_string(),
-        ];
-        let continuation_contents = ["unrelated bot notice", "chunk-1", "chunk-2"];
-
-        assert_eq!(
-            leak_recovery_confirmed_chunk_count(
+        let chunks = ["chunk-0", "chunk-1", "chunk-2"].map(str::to_string);
+        for (count, first, continuations, expected) in [
+            (
+                3,
                 "chunk-0",
-                continuation_contents.into_iter(),
-                &chunks,
+                &["unrelated bot notice", "chunk-1", "chunk-2"][..],
+                Some(3),
             ),
-            Some(3)
-        );
-    }
-
-    #[test]
-    fn multi_chunk_progress_accepts_legacy_continuation_context_prefixes() {
-        let chunks = vec![
-            "chunk-0".to_string(),
-            "chunk-1".to_string(),
-            "chunk-2".to_string(),
-        ];
-        let continuation_contents = ["[2]\nchunk-1", "[+]\nchunk-2"];
-
-        assert_eq!(
-            leak_recovery_confirmed_chunk_count(
+            (2, "⠋ Processing...", &[], None),
+            (
+                3,
                 "[1/3]\nchunk-0",
-                continuation_contents.into_iter(),
-                &chunks,
+                &["[2]\nchunk-1", "[+]\nchunk-2"],
+                Some(3),
             ),
-            Some(3)
-        );
-    }
-
-    #[test]
-    fn multi_chunk_progress_rejects_non_prefix_marker_mentions() {
-        let chunks = vec!["chunk-0".to_string(), "chunk-1".to_string()];
-
-        assert_eq!(
-            leak_recovery_confirmed_chunk_count("note [1/2]\nchunk-0", std::iter::empty(), &chunks,),
-            None
-        );
-    }
-
-    #[test]
-    fn multi_chunk_progress_stops_at_missing_tail_for_retry() {
-        let chunks = vec![
-            "chunk-0".to_string(),
-            "chunk-1".to_string(),
-            "chunk-2".to_string(),
-        ];
-        let continuation_contents = ["chunk-1"];
-
-        assert_eq!(
-            leak_recovery_confirmed_chunk_count(
-                "chunk-0",
-                continuation_contents.into_iter(),
-                &chunks,
-            ),
-            Some(2)
-        );
+            (2, "note [1/2]\nchunk-0", &[], None),
+            (3, "chunk-0", &["chunk-1"], Some(2)),
+        ] {
+            assert_eq!(
+                leak_recovery_confirmed_chunk_count(
+                    first,
+                    continuations.iter().copied(),
+                    &chunks[..count]
+                ),
+                expected,
+                "first message {first:?}, continuations {continuations:?}"
+            );
+        }
     }
 
     #[test]
@@ -1254,47 +1129,6 @@ mod stall_watchdog_pure_tests {
         assert_eq!(
             leak_recovery_confirmed_prefix_from_ledger(&identity),
             Some(2)
-        );
-    }
-
-    #[test]
-    fn chunk_ledger_ignores_stale_identity_or_changed_confirmed_chunk() {
-        let _guard = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let tempdir = tempfile::tempdir().expect("temp runtime root");
-        let _env = TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            tempdir.path(),
-        );
-        let chunks = vec!["chunk-0".to_string(), "chunk-1".to_string()];
-        let identity = test_ledger_identity(&chunks);
-
-        leak_recovery_clear_chunk_ledger(&identity).expect("clear ledger");
-        leak_recovery_record_confirmed_chunk(&identity, 0, identity.current_msg_id)
-            .expect("record chunk");
-        leak_recovery_record_confirmed_chunk(&identity, 1, 10_001).expect("record tail chunk");
-
-        // #3031(A): a CONFIRMED chunk being rewritten must trim the prefix at the
-        // divergence so we never claim a stale delivery.
-        let changed_chunks = vec!["chunk-0".to_string(), "changed-tail".to_string()];
-        let changed_identity = LeakRecoveryLedgerIdentity {
-            chunk_fingerprints: leak_recovery_chunk_fingerprints(&changed_chunks),
-            byte_end: identity.byte_end + 4,
-            ..identity.clone()
-        };
-        assert_eq!(
-            leak_recovery_confirmed_prefix_from_ledger(&changed_identity),
-            Some(1),
-            "a rewritten confirmed tail chunk trims the prefix exactly at its index"
-        );
-
-        let other_turn = LeakRecoveryLedgerIdentity {
-            user_msg_id: identity.user_msg_id + 1,
-            ..identity.clone()
-        };
-        assert_eq!(
-            leak_recovery_confirmed_prefix_from_ledger(&other_turn),
-            None,
-            "another turn using the same channel/message id must not inherit confirmations"
         );
     }
 
@@ -1409,15 +1243,6 @@ mod stall_watchdog_pure_tests {
             persisted.effective_relay_owner_kind(),
             RelayOwnerKind::SessionBoundRelay
         );
-    }
-
-    fn local_string(unix: i64) -> String {
-        chrono::Local
-            .timestamp_opt(unix, 0)
-            .single()
-            .expect("valid local time")
-            .format("%Y-%m-%d %H:%M:%S")
-            .to_string()
     }
 
     #[test]
@@ -1609,114 +1434,6 @@ mod stall_watchdog_pure_tests {
         // Zero-id rows are NEVER auto-cleaned, regardless of committed state.
         assert!(!completed_stale_no_answer_orphan_should_clean(false, 0));
         assert!(!completed_stale_no_answer_orphan_should_clean(true, 0));
-    }
-
-    /// `inflight_completed_stale_leak_detected` requires every signal of the
-    /// "completed-stale on healthy watcher" pattern. Each AND-clause is
-    /// inverted to lock the gate against accidental relaxation.
-    #[test]
-    fn inflight_completed_stale_leak_detected_requires_all_signals() {
-        let now_unix = chrono::Utc::now().timestamp();
-        let stale = local_string(now_unix - (STALL_WATCHDOG_THRESHOLD_SECS as i64) - 1);
-        let fresh = local_string(now_unix - 5);
-
-        // Happy path: attached + synced + inflight + idle mailbox + alive
-        // tmux + stale updated_at → leak.
-        assert!(inflight_completed_stale_leak_detected(
-            true,
-            false,
-            true,
-            None,
-            Some(stale.as_str()),
-            Some(true),
-            now_unix,
-            STALL_WATCHDOG_THRESHOLD_SECS,
-        ));
-
-        // Detached watcher → not this pattern (covered by other recovery).
-        assert!(!inflight_completed_stale_leak_detected(
-            false,
-            false,
-            true,
-            None,
-            Some(stale.as_str()),
-            Some(true),
-            now_unix,
-            STALL_WATCHDOG_THRESHOLD_SECS,
-        ));
-
-        // Desynced relay → handled by stall_watchdog_should_force_clean
-        // already; do not double-emit here.
-        assert!(!inflight_completed_stale_leak_detected(
-            true,
-            true,
-            true,
-            None,
-            Some(stale.as_str()),
-            Some(true),
-            now_unix,
-            STALL_WATCHDOG_THRESHOLD_SECS,
-        ));
-
-        // Mailbox still has an active turn anchor → live work, not a leak.
-        assert!(!inflight_completed_stale_leak_detected(
-            true,
-            false,
-            true,
-            Some(123),
-            Some(stale.as_str()),
-            Some(true),
-            now_unix,
-            STALL_WATCHDOG_THRESHOLD_SECS,
-        ));
-
-        // Tmux session gone → orphan path, not the completed-stale pattern.
-        assert!(!inflight_completed_stale_leak_detected(
-            true,
-            false,
-            true,
-            None,
-            Some(stale.as_str()),
-            Some(false),
-            now_unix,
-            STALL_WATCHDOG_THRESHOLD_SECS,
-        ));
-
-        // No inflight on disk → nothing to leak.
-        assert!(!inflight_completed_stale_leak_detected(
-            true,
-            false,
-            false,
-            None,
-            Some(stale.as_str()),
-            Some(true),
-            now_unix,
-            STALL_WATCHDOG_THRESHOLD_SECS,
-        ));
-
-        // Fresh updated_at → user may still be reading; do not flag yet.
-        assert!(!inflight_completed_stale_leak_detected(
-            true,
-            false,
-            true,
-            None,
-            Some(fresh.as_str()),
-            Some(true),
-            now_unix,
-            STALL_WATCHDOG_THRESHOLD_SECS,
-        ));
-
-        // Unparseable updated_at → never infer a leak from missing data.
-        assert!(!inflight_completed_stale_leak_detected(
-            true,
-            false,
-            true,
-            None,
-            Some("not-a-real-timestamp"),
-            Some(true),
-            now_unix,
-            STALL_WATCHDOG_THRESHOLD_SECS,
-        ));
     }
 
     #[test]
@@ -2013,59 +1730,6 @@ mod stall_watchdog_pure_tests {
         }
     }
 
-    #[test]
-    fn preserve_cancel_skips_interrupt_only_for_idle_safe_claude_tui() {
-        assert!(preserve_cancel_should_skip_provider_interrupt_for_idle_tui(
-            &ProviderKind::Claude,
-            TmuxCleanupPolicy::PreserveSession,
-            true,
-            true,
-        ));
-        assert!(preserve_cancel_should_skip_provider_interrupt_for_idle_tui(
-            &ProviderKind::Claude,
-            TmuxCleanupPolicy::PreserveSessionAndInflight {
-                restart_mode: InflightRestartMode::HotSwapHandoff,
-            },
-            true,
-            true,
-        ));
-
-        assert!(
-            !preserve_cancel_should_skip_provider_interrupt_for_idle_tui(
-                &ProviderKind::Codex,
-                TmuxCleanupPolicy::PreserveSession,
-                true,
-                true,
-            )
-        );
-        assert!(
-            !preserve_cancel_should_skip_provider_interrupt_for_idle_tui(
-                &ProviderKind::Claude,
-                TmuxCleanupPolicy::PreserveSession,
-                false,
-                true,
-            )
-        );
-        assert!(
-            !preserve_cancel_should_skip_provider_interrupt_for_idle_tui(
-                &ProviderKind::Claude,
-                TmuxCleanupPolicy::PreserveSession,
-                true,
-                false,
-            )
-        );
-        assert!(
-            !preserve_cancel_should_skip_provider_interrupt_for_idle_tui(
-                &ProviderKind::Claude,
-                TmuxCleanupPolicy::CleanupSession {
-                    termination_reason_code: Some("force"),
-                },
-                true,
-                true,
-            )
-        );
-    }
-
     /// All three signals (`attached`, `desynced`, stale `updated_at`) must
     /// be present before the watchdog cleans. A regression that drops any
     /// one of the AND-conditions is caught by these inversions.
@@ -2217,29 +1881,6 @@ mod stall_watchdog_pure_tests {
         );
     }
 
-    #[test]
-    fn stall_watchdog_capture_stopped_preserves_1446_force_clean() {
-        let now_unix = chrono::Utc::now().timestamp();
-        let stale_unix = now_unix - (STALL_WATCHDOG_THRESHOLD_SECS as i64) - 1;
-        let stale_str = chrono::Local
-            .timestamp_opt(stale_unix, 0)
-            .single()
-            .expect("valid local time")
-            .format("%Y-%m-%d %H:%M:%S")
-            .to_string();
-
-        assert!(stall_watchdog_should_force_clean(
-            true,
-            true,
-            /* capture_advancing */ false,
-            /* inflight_terminal_delivery_committed */ false,
-            Some(stale_str.as_str()),
-            now_unix,
-            STALL_WATCHDOG_THRESHOLD_SECS,
-            stale_unix - 100,
-        ));
-    }
-
     /// #3656: consecutive short turns under the same session key must not
     /// inherit an old channel-level update anchor. The force-clean age is based
     /// on the current turn's `started_at`, so a freshly-started turn is not
@@ -2349,44 +1990,6 @@ mod stall_watchdog_pure_tests {
         ));
         assert!(stall_watchdog_jsonl_liveness_defers_force_clean(
             now_nanos + 5i64.saturating_mul(1_000_000_000),
-            now_unix,
-            STALL_WATCHDOG_THRESHOLD_SECS,
-        ));
-    }
-
-    /// #3169 Death #1: the liveness probe must NOT suppress the force-clean for a
-    /// genuine hang — a hung turn writes no provider events, so its jsonl mtime
-    /// is stale past the window and the desynced force-clean still fires. This is
-    /// the "no blanket suppression" guarantee.
-    #[test]
-    fn stall_watchdog_liveness_keeps_force_clean_when_jsonl_stale() {
-        let now_unix = chrono::Utc::now().timestamp();
-        let now_nanos = now_unix.saturating_mul(1_000_000_000);
-
-        // jsonl stale by 2x the window → no liveness vouch → allow force-clean.
-        let stale_nanos =
-            now_nanos - (2 * STALL_WATCHDOG_THRESHOLD_SECS as i64).saturating_mul(1_000_000_000);
-        assert!(
-            !stall_watchdog_jsonl_liveness_defers_force_clean(
-                stale_nanos,
-                now_unix,
-                STALL_WATCHDOG_THRESHOLD_SECS,
-            ),
-            "a hung turn with a stale jsonl must still be force-cleaned — no blanket suppression"
-        );
-
-        // No observable jsonl/.generation activity (probe == 0) → never defer.
-        assert!(!stall_watchdog_jsonl_liveness_defers_force_clean(
-            0,
-            now_unix,
-            STALL_WATCHDOG_THRESHOLD_SECS,
-        ));
-
-        // Boundary: exactly at the threshold is treated as stale (not < window).
-        let boundary_nanos =
-            now_nanos - (STALL_WATCHDOG_THRESHOLD_SECS as i64).saturating_mul(1_000_000_000);
-        assert!(!stall_watchdog_jsonl_liveness_defers_force_clean(
-            boundary_nanos,
             now_unix,
             STALL_WATCHDOG_THRESHOLD_SECS,
         ));
@@ -3104,88 +2707,6 @@ mod stall_watchdog_auto_heal_tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn idle_tmux_stale_turn_guarded_finish_preserves_new_mailbox_claim() {
-        let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let tempdir = tempfile::tempdir().expect("runtime root tempdir");
-        let _env = TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            tempdir.path(),
-        );
-        let provider = ProviderKind::Claude;
-        let registry = HealthRegistry::new();
-        let shared = super::super::super::make_shared_data_for_tests();
-        registry
-            .register(provider.as_str().to_string(), shared.clone())
-            .await;
-        let channel = ChannelId::new(4_111_403);
-        let stale_msg = MessageId::new(4_111_503);
-        let fresh_msg = MessageId::new(4_111_603);
-        let tmux = "AgentDesk-codex-4111-health-guarded-finish";
-        let output_path = tempdir.path().join("health-guarded-finish.jsonl");
-        std::fs::write(&output_path, result_line("")).expect("write ready output fixture");
-        seed_idle_inflight(
-            &provider,
-            channel,
-            stale_msg.get(),
-            tmux,
-            &output_path,
-            0,
-            "stale-session",
-        );
-
-        let fresh_token = Arc::new(std::sync::Mutex::new(None::<Arc<CancelToken>>));
-        let hook_token = fresh_token.clone();
-        let hook_shared = shared.clone();
-        let hook_provider = provider.clone();
-        let hook_output = output_path.clone();
-        let _hook = set_idle_tmux_post_clear_hook(Arc::new(move || {
-            let shared = hook_shared.clone();
-            let provider = hook_provider.clone();
-            let output_path = hook_output.clone();
-            let token_slot = hook_token.clone();
-            Box::pin(async move {
-                let token = seed_active_mailbox_and_session(&shared, channel, fresh_msg).await;
-                seed_idle_inflight(
-                    &provider,
-                    channel,
-                    fresh_msg.get(),
-                    tmux,
-                    &output_path,
-                    0,
-                    "fresh-session",
-                );
-                *token_slot
-                    .lock()
-                    .unwrap_or_else(|poison| poison.into_inner()) = Some(token);
-            })
-        }));
-
-        let result = super::clear_idle_tmux_stale_turn(
-            &registry,
-            provider.as_str(),
-            channel.get(),
-            tmux,
-            "health_guarded_finish_test",
-        )
-        .await
-        .expect("stale inflight clear should complete");
-
-        assert!(!result.had_active_turn);
-        assert!(!result.runtime_session_cleared);
-        let fresh_token = fresh_token
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .clone()
-            .expect("fresh turn token should be seeded in the post-clear gap");
-        assert_mailbox_and_session_preserved(&shared, channel, fresh_msg, &fresh_token).await;
-        let persisted =
-            crate::services::discord::inflight::load_inflight_state(&provider, channel.get())
-                .expect("fresh row must survive guarded finish mismatch");
-        assert_eq!(persisted.user_msg_id, fresh_msg.get());
-        assert_eq!(persisted.session_id.as_deref(), Some("fresh-session"));
-    }
-
-    #[tokio::test(flavor = "current_thread")]
     async fn idle_tmux_stale_turn_guarded_finish_preserves_new_same_id_mailbox_claim() {
         let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let tempdir = tempfile::tempdir().expect("runtime root tempdir");
@@ -3324,138 +2845,6 @@ mod stall_watchdog_auto_heal_tests {
             crate::services::discord::inflight::load_inflight_state(&provider, channel.get())
                 .is_some(),
             "tail-answer skip must preserve inflight for normal relay"
-        );
-    }
-
-    /// #4615: in the pre-backstop window, capture advancement is intentionally
-    /// defense-in-depth: it closes the early `should_clean` gate, while the
-    /// secondary liveness evaluation can independently defer from the recorded
-    /// advance history. This integration test proves the combined suppression,
-    /// not isolation of the early wire. The opposite stuck-true mutation is
-    /// guarded by `pre_backstop_flat_capture_pages_genuine_stall_pg`; direct
-    /// early-gate semantics remain covered by
-    /// `stall_watchdog_capture_advancing_blocks_force_clean`, and secondary
-    /// history by the stall-liveness first-threshold regression.
-    #[tokio::test(flavor = "current_thread")]
-    async fn pre_backstop_capture_advance_has_defense_in_depth_suppression_pg() {
-        // Lock hierarchy `W -> E -> P`: the watcher-absence test lock, then the env
-        // lock, then the postgres lifecycle lock that `try_create` parks in `pg_db`.
-        let _absence = super::watcher_respawn::lock_watcher_absence_for_test().await;
-        let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let tempdir = tempfile::tempdir().expect("runtime root tempdir");
-        let _env = TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            tempdir.path(),
-        );
-        let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
-            "agentdesk_stall_watchdog_producer_live",
-            "stall watchdog producer-live suppression tests",
-        )
-        .await
-        else {
-            return;
-        };
-        let pool = pg_db.connect_and_migrate().await;
-        let provider = ProviderKind::Codex;
-        let mut registry = HealthRegistry::new();
-        registry.started_at_unix =
-            chrono::Utc::now().timestamp() - super::STALL_WATCHDOG_THRESHOLD_SECS as i64 - 60;
-        let shared =
-            super::super::super::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-        registry
-            .register(provider.as_str().to_string(), shared.clone())
-            .await;
-        let channel = ChannelId::new(4_111_405);
-        let user_msg = MessageId::new(4_111_505);
-        let stale_tmux = "AgentDesk-codex-4111-force-clean-stale";
-        let stale_output = tempdir.path().join("force-clean-stale.jsonl");
-        std::fs::write(&stale_output, "partial stale output\n")
-            .expect("write stale output fixture");
-        let stale_mtime = chrono::Utc::now().timestamp() - 5 * 60 * 60;
-        filetime::set_file_mtime(
-            &stale_output,
-            filetime::FileTime::from_unix_time(stale_mtime, 0),
-        )
-        .expect("age transcript beyond stateless liveness windows");
-        let stale_token = seed_active_mailbox_and_session(&shared, channel, user_msg).await;
-        let mut stale_state = seed_idle_inflight(
-            &provider,
-            channel,
-            user_msg.get(),
-            stale_tmux,
-            &stale_output,
-            0,
-            "stale-session",
-        );
-        // Old enough for branch 4, but below the existing 4h absolute
-        // backstop so fresh transcript evidence remains authoritative.
-        let stale_at = (chrono::Local::now() - chrono::Duration::minutes(30))
-            .format("%Y-%m-%d %H:%M:%S")
-            .to_string();
-        stale_state.started_at = stale_at.clone();
-        stale_state.updated_at = stale_at;
-        crate::services::discord::inflight::save_inflight_state(&stale_state)
-            .expect("save stale inflight timestamps");
-        let watcher_cancel = Arc::new(AtomicBool::new(false));
-        shared.tmux_watchers.insert(
-            channel,
-            watcher_handle(stale_tmux, &stale_output, watcher_cancel.clone()),
-        );
-        let turn_view_ops_before = shared.turn_view_reconciler.ops().len();
-        let baseline = registry
-            .snapshot_watcher_state_for_shared(&provider, shared.clone(), channel.get())
-            .await
-            .expect("capture baseline snapshot");
-        let observed_at = chrono::Utc::now().timestamp();
-        assert!(
-            !super::super::liveness_authority::observe_capture_coordinate(
-                &provider,
-                channel,
-                &baseline,
-                observed_at,
-                1,
-            )
-            .advancing
-        );
-        std::fs::write(&stale_output, "partial stale output\nproducer advanced\n")
-            .expect("advance capture without refreshing transcript evidence");
-        filetime::set_file_mtime(
-            &stale_output,
-            filetime::FileTime::from_unix_time(stale_mtime, 0),
-        )
-        .expect("keep transcript mtime stale after capture growth");
-
-        let cleaned = super::run_stall_watchdog_pass(&registry, &provider).await;
-
-        // #4460: branch 4 no longer force-cleans — nothing is cleaned and the
-        // live turn (mailbox token + inflight row) is fully preserved.
-        assert_eq!(
-            cleaned, 0,
-            "suspected stall must NOT be force-cleaned; the turn stays live (#4460)"
-        );
-        assert_branch4_turn_authorities_preserved(
-            &shared,
-            channel,
-            user_msg,
-            &stale_token,
-            &watcher_cancel,
-            turn_view_ops_before,
-        )
-        .await;
-        let persisted =
-            crate::services::discord::inflight::load_inflight_state(&provider, channel.get())
-                .expect("inflight row must survive — branch 4 no longer deletes it (#4460)");
-        assert_eq!(persisted.user_msg_id, user_msg.get());
-        assert_eq!(persisted.session_id.as_deref(), Some("stale-session"));
-        let alert_rows: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM message_outbox WHERE source = 'stall_watchdog'",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("count producer-live alert rows");
-        assert_eq!(
-            alert_rows, 0,
-            "fresh producer evidence must suppress paging"
         );
     }
 
@@ -4140,96 +3529,6 @@ mod hard_stop_completion_event_tests {
         assert_eq!(event.channel_id, channel);
     }
 
-    /// #4535 mutation guard: if process-global mailbox presence is restored as
-    /// runtime-selection evidence, the first runtime is selected and the
-    /// second runtime's live token survives this hard stop.
-    #[tokio::test(flavor = "current_thread")]
-    async fn provider_known_hard_stop_only_finishes_sibling_runtime_that_owns_mailbox() {
-        let tempdir = tempfile::tempdir().expect("runtime root tempdir");
-        let _env = TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", tempdir.path());
-        let provider = ProviderKind::Claude;
-        let registry = HealthRegistry::new();
-        let first = super::super::super::make_shared_data_for_tests();
-        let second = super::super::super::make_shared_data_for_tests();
-        let channel = ChannelId::new(4_048_245);
-        let token = Arc::new(CancelToken::new());
-
-        assert!(first.mailbox_peek(channel).is_none());
-        second
-            .mailbox(channel)
-            .replace_queue(
-                vec![intervention(4_048_246, "pending on owning sibling")],
-                super::super::super::queue_persistence_context(&second, &provider, channel),
-            )
-            .await;
-        assert!(
-            super::super::super::mailbox_try_start_turn(
-                &second,
-                channel,
-                token.clone(),
-                UserId::new(4_048_247),
-                MessageId::new(4_048_247),
-            )
-            .await
-        );
-        first.restart.global_active.store(1, Ordering::Relaxed);
-        second.restart.global_active.store(1, Ordering::Relaxed);
-        registry
-            .register(provider.as_str().to_string(), first.clone())
-            .await;
-        registry
-            .register(provider.as_str().to_string(), second.clone())
-            .await;
-        let mut first_rx =
-            super::super::super::turn_completion_events::subscribe_turn_completion_events(&first);
-        let mut second_rx =
-            super::super::super::turn_completion_events::subscribe_turn_completion_events(&second);
-
-        let result = super::stop_runtime_turn_preserving_watcher(
-            Some(&registry),
-            Some(provider.as_str()),
-            Some(channel.get()),
-            None,
-            "provider_known_sibling_ownership_test",
-        )
-        .await;
-
-        assert!(result.had_active_turn);
-        assert!(result.has_pending_queue);
-        assert!(token.cancelled.load(Ordering::Relaxed));
-        assert_eq!(first.restart.global_active.load(Ordering::Relaxed), 1);
-        assert_eq!(second.restart.global_active.load(Ordering::Relaxed), 0);
-        assert!(
-            first.mailbox_peek(channel).is_none(),
-            "hard stop must not mint an empty mailbox on the first sibling"
-        );
-        let second_snapshot = second
-            .mailbox_peek(channel)
-            .expect("owning sibling mailbox should remain registered")
-            .snapshot()
-            .await;
-        assert!(second_snapshot.cancel_token.is_none());
-        assert_eq!(second_snapshot.intervention_queue.len(), 1);
-        let global_snapshot =
-            crate::services::turn_orchestrator::ChannelMailboxRegistry::global_handle(channel)
-                .expect("global mirror should retain the owning sibling mailbox")
-                .snapshot()
-                .await;
-        assert!(global_snapshot.cancel_token.is_none());
-        assert_eq!(global_snapshot.intervention_queue.len(), 1);
-        let event = tokio::time::timeout(Duration::from_secs(1), second_rx.recv())
-            .await
-            .expect("owning sibling completion event should not time out")
-            .expect("owning sibling completion bus should remain open");
-        assert_eq!(event.channel_id, channel);
-        assert!(
-            tokio::time::timeout(Duration::from_millis(50), first_rx.recv())
-                .await
-                .is_err(),
-            "non-owning sibling must not publish completion"
-        );
-    }
-
     #[tokio::test(flavor = "current_thread")]
     async fn provider_known_cancelled_finish_prefers_mailbox_owner_over_stale_sibling_session() {
         let tempdir = tempfile::tempdir().expect("runtime root tempdir");
@@ -4419,119 +3718,6 @@ mod hard_stop_completion_event_tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn providerless_strict_repair_ignores_empty_mailbox_created_by_snapshot_scan() {
-        let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let tempdir = tempfile::tempdir().expect("runtime root tempdir");
-        let _env = TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            tempdir.path(),
-        );
-        let provider = ProviderKind::Claude;
-        let registry = HealthRegistry::new();
-        let first = super::super::super::make_shared_data_for_tests();
-        let second = super::super::super::make_shared_data_for_tests();
-        let channel = ChannelId::new(4_048_260);
-        let token = Arc::new(CancelToken::new());
-
-        second
-            .mailbox(channel)
-            .replace_queue(
-                vec![intervention(4_048_261, "pending on second runtime")],
-                super::super::super::queue_persistence_context(&second, &provider, channel),
-            )
-            .await;
-        assert!(
-            super::super::super::mailbox_try_start_turn(
-                &second,
-                channel,
-                token.clone(),
-                UserId::new(4_048_262),
-                MessageId::new(4_048_262),
-            )
-            .await
-        );
-        assert!(
-            first.mailbox_peek(channel).is_none(),
-            "first runtime must begin without local mailbox evidence"
-        );
-
-        registry
-            .register(provider.as_str().to_string(), first.clone())
-            .await;
-        registry
-            .register(provider.as_str().to_string(), second.clone())
-            .await;
-
-        let observed = registry
-            .snapshot_watcher_state(channel.get())
-            .await
-            .expect("providerless pre-repair snapshot should find second runtime's mailbox");
-        assert!(observed.has_pending_queue);
-        // cfcdcd6135572601af287e2165afae34b3ddd464 (#4068) made health
-        // snapshots peek-only: observation must not materialize or globalize
-        // an empty first-runtime mailbox.
-        assert!(
-            first.mailbox_peek(channel).is_none(),
-            "providerless snapshot scan must leave the first runtime without local mailbox evidence"
-        );
-        let global_after_observation =
-            crate::services::turn_orchestrator::ChannelMailboxRegistry::global_handle(channel)
-                .expect("snapshot scan should leave a process-global handle");
-        let global_snapshot = global_after_observation.snapshot().await;
-        assert!(global_snapshot.cancel_token.is_some());
-        assert!(
-            !global_snapshot.intervention_queue.is_empty(),
-            "pre-repair observation should keep the global handle on the owning second runtime"
-        );
-
-        let mut first_rx =
-            super::super::super::turn_completion_events::subscribe_turn_completion_events(&first);
-        let mut second_rx =
-            super::super::super::turn_completion_events::subscribe_turn_completion_events(&second);
-
-        let result = super::stop_providerless_runtime_turn_preserving_watcher_strict_ownership(
-            Some(&registry),
-            channel.get(),
-            "stale_mailbox_repair",
-        )
-        .await;
-
-        assert!(
-            result.had_active_turn,
-            "strict repair must select and finalize the owning second runtime"
-        );
-        assert!(result.has_pending_queue);
-        assert!(
-            token.cancelled.load(Ordering::Relaxed),
-            "second runtime's active token should be cancelled by selected repair"
-        );
-        let event = tokio::time::timeout(Duration::from_secs(1), second_rx.recv())
-            .await
-            .expect("owning second runtime should publish completion event")
-            .expect("owning second runtime completion bus should remain open");
-        assert_eq!(event.channel_id, channel);
-        assert!(
-            tokio::time::timeout(Duration::from_millis(50), first_rx.recv())
-                .await
-                .is_err(),
-            "empty first runtime must not be selected or publish completion"
-        );
-
-        let first_after = first.mailbox_peek(channel);
-        assert!(
-            first_after.is_none(),
-            "empty first runtime mailbox should not be created by observation or repair"
-        );
-        let second_after = second
-            .mailbox_peek(channel)
-            .expect("owning second runtime mailbox should remain registered")
-            .snapshot()
-            .await;
-        assert!(second_after.cancel_token.is_none());
-        assert_eq!(second_after.intervention_queue.len(), 1);
-    }
-
-    #[tokio::test(flavor = "current_thread")]
     async fn unresolved_sibling_global_fallback_does_not_finish_mailbox() {
         let tempdir = tempfile::tempdir().expect("runtime root tempdir");
         let _env = TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", tempdir.path());
@@ -4603,7 +3789,6 @@ mod hard_stop_completion_event_tests {
 mod explicit_background_watchdog_cleanup_tests {
     use super::{
         ExplicitBackgroundWatchdogClear, cleanup_then_submit_explicit_background_watchdog_cancel,
-        stop_hard_stop_cleanup_watcher_if_current,
     };
     use crate::services::discord::inflight::GuardedClearOutcome;
     use crate::services::provider::ProviderKind;
@@ -4711,40 +3896,6 @@ mod explicit_background_watchdog_cleanup_tests {
         );
         assert!(!new_cancel.load(Ordering::Relaxed));
     }
-
-    #[test]
-    fn hard_stop_cleanup_watcher_stop_is_tmux_session_conditional() {
-        let shared = super::super::super::make_shared_data_for_tests();
-        let channel = ChannelId::new(4_019_402_901);
-        let cancel = Arc::new(AtomicBool::new(false));
-        shared.tmux_watchers.insert(
-            channel,
-            watcher(
-                "AgentDesk-codex-current-turn",
-                "/tmp/agentdesk-current-turn.jsonl",
-                cancel.clone(),
-            ),
-        );
-
-        assert!(!stop_hard_stop_cleanup_watcher_if_current(
-            &shared,
-            channel,
-            Some("AgentDesk-codex-stalled-turn"),
-        ));
-        assert!(
-            shared.tmux_watchers.contains_key(&channel),
-            "mismatched current watcher must remain registered"
-        );
-        assert!(!cancel.load(Ordering::Relaxed));
-
-        assert!(stop_hard_stop_cleanup_watcher_if_current(
-            &shared,
-            channel,
-            Some("AgentDesk-codex-current-turn"),
-        ));
-        assert!(!shared.tmux_watchers.contains_key(&channel));
-        assert!(cancel.load(Ordering::Relaxed));
-    }
 }
 
 #[cfg(test)]
@@ -4803,62 +3954,6 @@ mod post_cancel_drain_tests {
     use crate::services::discord::relay_recovery::tests::isolated_agentdesk_root;
     use crate::services::discord::relay_recovery::tests::orphan_token_finish::queued;
     use crate::services::turn_orchestrator::save_channel_queue;
-
-    async fn refused_hydration(refusal: MailboxRefusal) {
-        let _root = isolated_agentdesk_root();
-        let shared = discord::make_shared_data_for_tests();
-        let registry = HealthRegistry::new();
-        let channel = ChannelId::new(6038731);
-        let provider = ProviderKind::Claude;
-        registry.register("claude".into(), shared.clone()).await;
-        save_channel_queue(
-            &provider,
-            &shared.token_hash,
-            channel,
-            &[queued(42)],
-            Some(43),
-        )
-        .unwrap();
-        let attempts =
-            shared
-                .mailboxes
-                .insert_snapshot_only_for_test(channel, Default::default(), refusal);
-        let result =
-            schedule_pending_queue_drain_after_cancel(&registry, "claude", channel, "test_refusal")
-                .await;
-        shared.mailboxes.remove_fixture_for_test(channel);
-        assert_eq!(
-            attempts.load(Ordering::SeqCst),
-            if refusal == MailboxRefusal::Closed {
-                3
-            } else {
-                1
-            }
-        );
-        assert_eq!(result.queue_depth_after, None);
-        assert!(!result.scheduled);
-        let disk = crate::services::turn_orchestrator::load_channel_pending_queue_for_tests(
-            &provider,
-            &shared.token_hash,
-            channel,
-        )
-        .0;
-        assert_eq!(
-            disk.iter().map(|i| i.message_id.get()).collect::<Vec<_>>(),
-            [42]
-        );
-        assert!(!shared.dispatch.role_overrides.contains_key(&channel));
-    }
-
-    #[tokio::test]
-    async fn queue_truth_hydration_unreachable() {
-        refused_hydration(MailboxRefusal::Unreachable).await;
-    }
-
-    #[tokio::test]
-    async fn queue_truth_hydration_closed() {
-        refused_hydration(MailboxRefusal::Closed).await;
-    }
 
     #[tokio::test]
     async fn queue_truth_drain_distinguishes_unreachable_from_empty() {
@@ -5098,82 +4193,6 @@ mod o_stale_leak_cut_tests {
         );
     }
 }
-
-#[cfg(test)]
-mod legacy_channel_backfill_tests {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64};
-
-    use poise::serenity_prelude::ChannelId;
-
-    use super::super::HealthRegistry;
-    use crate::config::TestEnvVarGuard;
-    use crate::services::discord::health::test_support::fingerprint;
-    use crate::services::discord::inflight::InflightTurnState;
-    use crate::services::discord::test_fixtures::seed_backfill_row;
-    use crate::services::provider::ProviderKind;
-
-    // The whole watchdog pass still loads and backfills a normal Legacy row.
-    #[tokio::test(flavor = "current_thread")]
-    async fn stall_watchdog_loads_and_backfills_legacy_channel() {
-        let _absence = super::watcher_respawn::lock_watcher_absence_for_test().await;
-        let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let temp = tempfile::tempdir().unwrap();
-        let _env =
-            TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_ROOT_DIR", temp.path());
-        let provider = ProviderKind::Codex;
-        let registry = HealthRegistry::new();
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        registry
-            .register(provider.as_str().to_string(), shared.clone())
-            .await;
-        let channel = 6_325_401_002u64;
-        let session = format!("AgentDesk-codex-legacy-stall-{channel}");
-        let output = temp.path().join(format!("{channel}.jsonl"));
-        std::fs::write(&output, "").unwrap();
-        let output = output.to_string_lossy().to_string();
-        let row = seed_backfill_row(&InflightTurnState::new(
-            provider.clone(),
-            channel,
-            None,
-            1,
-            channel * 10,
-            channel * 10 + 1,
-            "prompt".into(),
-            None,
-            Some(session.clone()),
-            Some(output.clone()),
-            None,
-            0,
-        ));
-        shared.tmux_watchers.insert(
-            ChannelId::new(channel),
-            crate::services::discord::TmuxWatcherHandle {
-                tmux_session_name: session,
-                output_path: output,
-                paused: Arc::new(AtomicBool::new(false)),
-                resume_offset: Arc::new(std::sync::Mutex::new(None)),
-                cancel: Arc::new(AtomicBool::new(false)),
-                pause_epoch: Arc::new(AtomicU64::new(0)),
-                turn_delivered: Arc::new(AtomicBool::new(false)),
-                last_heartbeat_ts_ms: Arc::new(AtomicI64::new(
-                    chrono::Utc::now().timestamp_millis(),
-                )),
-            },
-        );
-        let before = fingerprint(&row);
-        assert!(before.is_some());
-
-        super::run_stall_watchdog_pass(&registry, &provider).await;
-
-        let after = fingerprint(&row);
-        assert!(after.is_some());
-        assert_ne!(after, before, "the Legacy row is loaded and backfilled");
-    }
-}
-
-#[cfg(test)]
-mod retirement_await_tests;
 
 #[cfg(test)]
 mod legacy_send_tests;

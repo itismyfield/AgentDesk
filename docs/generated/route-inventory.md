@@ -223,7 +223,7 @@
 | `GET` | `/api/pipeline/stages` | `pipeline::get_stages` | `src/server/routes/pipeline.rs:86` | `src/server/routes/domains/ops.rs:105` |
 | `PUT` | `/api/pipeline/stages` | `pipeline::put_stages` | `src/server/routes/pipeline.rs:106` | `src/server/routes/domains/ops.rs:105` |
 | `POST` | `/api/pm-decision` | `kanban::pm_decision` | `src/server/routes/kanban.rs:1262` | `src/server/routes/domains/kanban.rs:60` |
-| `GET` | `/api/policies` | `agents_crud::list_policies` | `src/server/routes/agents_crud.rs:1050` | `src/server/routes/domains/agents.rs:46` |
+| `GET` | `/api/policies` | `agents_crud::list_policies` | `src/server/routes/agents_crud.rs:1051` | `src/server/routes/domains/agents.rs:46` |
 | `GET` | `/api/prompt-manifest/retention` | `prompt_manifest_retention::get_retention_status` | `src/server/routes/prompt_manifest_retention.rs:36` | `src/server/routes/domains/ops.rs:159` |
 | `GET` | `/api/provider-auth-profiles` | `provider_auth_profiles::list_provider_auth_profiles` | `src/server/routes/provider_auth_profiles.rs:62` | `src/server/routes/domains/integrations.rs:50` |
 | `POST` | `/api/provider-auth-profiles/{provider}/login-complete` | `provider_auth_profiles::login_complete` | `src/server/routes/provider_auth_profiles.rs:242` | `src/server/routes/domains/integrations.rs:58` |

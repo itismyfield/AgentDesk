@@ -1,6 +1,28 @@
 //! Explicit reader policy, leaving the existing actor on its legacy path.
 
 use super::*;
+use crate::logging::observation::{Change, Observations};
+use std::sync::LazyLock;
+
+fn log_source_parked(
+    provider: ShadowProvider,
+    channel: u64,
+    source: &SourceId,
+    captured_through: Option<u64>,
+) {
+    type Source = (ShadowProvider, u64, SourceId);
+    static OBSERVATIONS: LazyLock<Observations<Source, Option<u64>>> =
+        LazyLock::new(Observations::default);
+    let change = OBSERVATIONS.record((provider, channel, source.clone()), captured_through);
+    if let Some(captured_through) = captured_through {
+        crate::logging::observation::log_observation!(
+            change, WARN, target: module_path!(), channel, path = %source.path.display(), captured_through,
+            "[tui_o] missing source parked; later bytes cannot be recovered"
+        );
+    } else if change == Change::Changed {
+        tracing::info!(channel, path = %source.path.display(), "[tui_o] parked source reopened");
+    }
+}
 
 impl<B: BindingEvents> Sources<B> {
     /// Applies operator-resolved boundaries, re-derives every retained spool with predecessors
@@ -137,6 +159,9 @@ impl<B: BindingEvents> Sources<B> {
                 }
                 Err(failed) => return Err(failed.halt_at(&cursor.source)),
             };
+            if capture.is_some() {
+                log_source_parked(self.provider, self.channel, &cursor.source, None);
+            }
             let mut reader = Reader::new(cursor.source.clone(), capture);
             reader.captured_any = captured_any
                 || !writer
@@ -564,9 +589,12 @@ impl<B: BindingEvents> Sources<B> {
         {
             return false;
         }
-        tracing::warn!(channel = self.channel, path = %reader.source.path.display(),
-            captured_through = cursor.captured_through,
-            "[tui_o] missing source parked; later bytes cannot be recovered");
+        log_source_parked(
+            self.provider,
+            self.channel,
+            &reader.source,
+            Some(cursor.captured_through),
+        );
         self.readers[index].parked = true;
         true
     }

@@ -43,10 +43,7 @@ async fn ended_effect_read_stops_deferring_at_once() {
     );
     drop(second);
     assert!(!pending_at(OVERLAPPING, Instant::now()), "last read ended");
-}
 
-#[test]
-fn running_effect_read_defers_only_within_its_own_bound() {
     const CHANNEL: u64 = 72_530_005;
     let start = Instant::now();
     let _first = begin_at(CHANNEL, start);

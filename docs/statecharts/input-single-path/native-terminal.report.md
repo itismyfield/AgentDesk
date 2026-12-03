@@ -103,8 +103,8 @@ source가 비어 있으면 같은 ticket의 source 보강을 받아들여 AnyKey
 
 ## 반례를 코드에 대응시킨 결과
 
-1. BeforeInterrupt: own membership 준비 → strict interrupt row → Prompt barrier가 먼저 true → native close 결과/cleanup 불가. 실제 PG ledger의 membership 640..1001/interrupt 1001..1207 및 native.rs:452,563,635와 일치한다.
-2. BeforeRaw: complete cursor C → execution Ended → strict whole tail C..L이 capture/decoder에 전달되지 않음 → 결과 None/row 잔존. capture.rs:384,403과 native.rs:491, source_evidence의 through 관문에 대응한다. 이전 HTTP raw trial은 O 답 게시 후 row 잔존을 실제 관측했으며 private seed 자체를 덤프한 증거는 아니었다.
+1. BeforeInterrupt: own membership 준비 → strict interrupt row → Prompt barrier가 먼저 true → native close 결과/cleanup 불가. 실제 PG ledger의 membership 640..1001/interrupt 1001..1207 및 input_facts/native.rs:462, input_facts/native/projection/fold.rs:123,187과 일치한다.
+2. BeforeRaw: complete cursor C → execution Ended → strict whole tail C..L이 capture/decoder에 전달되지 않음 → 결과 None/row 잔존. capture.rs:384,403과 input_facts/native.rs:506, source_evidence의 through 관문에 대응한다. 이전 HTTP raw trial은 O 답 게시 후 row 잔존을 실제 관측했으며 private seed 자체를 덤프한 증거는 아니었다.
 3. AllowPartial/NoEndGuard/AdvanceCapture: 완전하지 않은 tail 또는 미확인 E를 proof로 만들거나 capture cursor를 L로 늘리면 각각 안전 규칙이 깨진다. 이를 고치는 guard는 설계의 strict whole JSON + exact Ended + 별도 terminal range다.
 4. NoLineage/NoStampRecheck: foreign scope 또는 재관측된 version 변화 뒤 old proof를 쓰면 RED. 실제 구현에서는 full ticket/Source/nonce와 observed/current stamp가 담당한다.
 5. NoBootRetry/NoDurableOrdering: 후보 소실 뒤 복구를 부르지 않으면 liveness RED, 결과 flush 전에 지우면 safety RED. 결과 전/후 boot cfg 및 파일 가독성 회복 cfg는 GREEN이다.

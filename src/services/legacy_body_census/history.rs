@@ -6,6 +6,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Write},
     path::Path,
+    time::{Duration, SystemTime},
 };
 
 pub(super) fn append_line(file: &mut impl Write, record: &Value) -> std::io::Result<()> {
@@ -229,6 +230,31 @@ pub(super) fn prepare_with_sync(
     status.header = header;
     status.ready = published;
     Ok(file)
+}
+
+/// When the window of the published journal began; `None` when no census ever ran under `root`.
+pub fn coverage_start(root: &Path) -> std::io::Result<Option<SystemTime>> {
+    let invalid = || std::io::Error::from(std::io::ErrorKind::InvalidData);
+    let dir = root.join("legacy_body_census");
+    if !dir.try_exists()? {
+        return Ok(None);
+    }
+    let head: Value = serde_json::from_slice(&fs::read(dir.join("HEAD"))?)?;
+    let id = head["boot_id"]
+        .as_str()
+        .filter(|id| uuid::Uuid::parse_str(id).is_ok())
+        .ok_or_else(invalid)?;
+    let mut line = Vec::new();
+    BufReader::new(File::open(dir.join(format!("{id}.jsonl")))?).read_until(b'\n', &mut line)?;
+    if head["header_digest"] != hex::encode(Sha256::digest(&line)) {
+        return Err(invalid());
+    }
+    let header: Value = serde_json::from_slice(&line)?;
+    let start = header["coverage_start"]["started_at_ms"].as_u64();
+    start
+        .and_then(|ms| SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(ms)))
+        .map(Some)
+        .ok_or_else(invalid)
 }
 
 pub(super) fn lock_writer(root: &Path) -> std::io::Result<File> {

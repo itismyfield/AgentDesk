@@ -183,11 +183,21 @@ export function StatsAccountLimits({ t, locale, allowSwitch = false, defaultMask
             <div className="flex flex-col gap-2" data-testid="stats-claude-switch-bar">
               <div className="flex flex-wrap items-center gap-1.5">
                 <Cap className="mr-1">{t(msg("빠른 계정 전환", "Quick account change"))}</Cap>
-                {spareAccounts.map((a) => (
-                  <Button key={a.number} size="sm" variant="secondary" icon={<ArrowRightLeft size={13} />} disabled={switching} data-testid={`stats-claude-switch-${a.number}`} onClick={() => { setSwitchFeedback(null); setConfirmAccount(a); }}>
-                    {t(msg(`#${a.number} 전환`, `Use #${a.number}`))}{typeof a.usage?.fiveHour?.pct === "number" ? ` · ${Math.round(a.usage.fiveHour.pct)}%` : ""}
-                  </Button>
-                ))}
+                {spareAccounts.map((a) => {
+                  const fivePct = typeof a.usage?.fiveHour?.pct === "number" ? a.usage.fiveHour.pct : null;
+                  const sevenPct = typeof a.usage?.sevenDay?.pct === "number" ? a.usage.sevenDay.pct : null;
+                  const sevenBottleneck = sevenPct !== null && sevenPct >= 80 && (fivePct === null || sevenPct > fivePct);
+                  const pctSuffix = sevenBottleneck
+                    ? ` · ${t(msg("7일", "7d"))} ${Math.round(sevenPct)}%`
+                    : fivePct !== null || sevenPct !== null
+                      ? ` · ${Math.round(Math.max(fivePct ?? 0, sevenPct ?? 0))}%`
+                      : "";
+                  return (
+                    <Button key={a.number} size="sm" variant="secondary" icon={<ArrowRightLeft size={13} />} disabled={switching} data-testid={`stats-claude-switch-${a.number}`} onClick={() => { setSwitchFeedback(null); setConfirmAccount(a); }}>
+                      {t(msg(`#${a.number} 전환`, `Use #${a.number}`))}{pctSuffix}
+                    </Button>
+                  );
+                })}
               </div>
               {confirmAccount ? (
                 <Well className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs" data-testid="stats-claude-switch-confirm">

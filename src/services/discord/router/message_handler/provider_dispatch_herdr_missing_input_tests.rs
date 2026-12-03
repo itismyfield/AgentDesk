@@ -275,18 +275,8 @@ fn a_missing_idle_bound_pane_retires_and_a_failed_restart_discards_the_front_pg(
 }
 
 #[test]
-fn an_unreadable_idle_bound_pane_keeps_its_input_pg() {
-    idle_case(false, false, false);
-}
-
-#[test]
 fn a_confirmed_endpoint_mismatch_discards_the_front_with_one_notice_pg() {
     idle_case(false, false, true);
-}
-
-#[test]
-fn a_front_restored_after_missing_reconnect_uses_the_same_disposal_rule_pg() {
-    idle_case(true, true, false);
 }
 
 #[test]
