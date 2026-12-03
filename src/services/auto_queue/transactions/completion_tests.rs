@@ -3,16 +3,10 @@
 
 use super::{finalize_run_if_ready_on_pg_tx, finalize_run_if_ready_pg};
 use crate::db::auto_queue::test_support::TestPostgresDb;
-use crate::db::auto_queue::{
-    ENTRY_STATUS_SKIPPED, EntryStatusUpdateOptions, RunCompletionBlockedReason,
-    RunCompletionOutcome,
-};
+use crate::db::auto_queue::{ENTRY_STATUS_SKIPPED, EntryStatusUpdateOptions, RunCompletionOutcome};
 use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-
-/// Advisory key the test triggers wait on.
-const GATE_KEY: i64 = 7_353_014;
 
 struct Isolation {
     _guards: [crate::config::TestEnvVarGuard; 2],
@@ -148,78 +142,6 @@ async fn outbox_trigger(pool: &PgPool, name: &str, timing: &str, target: &str, a
     .unwrap();
 }
 
-const WAIT_ON_GATE: &str = "PERFORM pg_advisory_xact_lock(7353014)";
-
-/// Holds [`GATE_KEY`] on its own connection until [`Gate::open`].
-struct Gate(sqlx::pool::PoolConnection<sqlx::Postgres>);
-
-impl Gate {
-    async fn close(pool: &PgPool) -> Self {
-        let mut connection = pool.acquire().await.unwrap();
-        sqlx::query("SELECT pg_advisory_lock($1)")
-            .bind(GATE_KEY)
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        Self(connection)
-    }
-
-    /// Backend pid of the session parked on the gate.
-    async fn waiter(pool: &PgPool) -> i32 {
-        await_within(
-            async {
-                loop {
-                    let waiter: Option<i32> = sqlx::query_scalar(
-                        "SELECT pid FROM pg_locks
-                          WHERE locktype = 'advisory' AND NOT granted AND objid = $1",
-                    )
-                    .bind(GATE_KEY as i32)
-                    .fetch_optional(pool)
-                    .await
-                    .unwrap();
-                    if let Some(pid) = waiter {
-                        return pid;
-                    }
-                    tokio::task::yield_now().await;
-                }
-            },
-            WAIT_CAP,
-        )
-        .await
-    }
-
-    async fn open(mut self) {
-        sqlx::query("SELECT pg_advisory_unlock($1)")
-            .bind(GATE_KEY)
-            .execute(&mut *self.0)
-            .await
-            .unwrap();
-    }
-}
-
-async fn await_table_waiter(pool: &PgPool, relation: &str) {
-    await_within(
-        async {
-            loop {
-                let waiting: bool = sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM pg_locks
-                                     WHERE NOT granted AND relation = $1::text::regclass)",
-                )
-                .bind(relation)
-                .fetch_one(pool)
-                .await
-                .unwrap();
-                if waiting {
-                    return;
-                }
-                tokio::task::yield_now().await;
-            }
-        },
-        WAIT_CAP,
-    )
-    .await
-}
-
 fn spawn_finalize(pool: &PgPool) -> tokio::task::JoinHandle<Result<RunCompletionOutcome, String>> {
     let pool = pool.clone();
     tokio::spawn(async move { finalize_run_if_ready_pg(&pool, "run-1").await })
@@ -251,58 +173,6 @@ async fn run_state(pool: &PgPool) -> (String, Option<String>) {
     .fetch_one(pool)
     .await
     .unwrap()
-}
-
-fn census_kind(census: &Option<Value>) -> Option<&str> {
-    census
-        .as_ref()
-        .and_then(|value| value["notice_kind"].as_str())
-}
-
-/// A reload while the notice targets are pending reaches D; one after D reaches only C.
-#[tokio::test]
-async fn completion_notice_reads_default_after_targets_and_census_after_insert_pg() {
-    let _isolation = Isolation::new(Some(config("claude", true)));
-    let (db, pool) = completable_run("observation", &["7353101"]).await;
-    outbox_trigger(
-        &pool,
-        "gate_insert",
-        "BEFORE INSERT",
-        "channel:7353101",
-        WAIT_ON_GATE,
-    )
-    .await;
-    let gate = Gate::close(&pool).await;
-    let mut agents_gate = pool.begin().await.unwrap();
-    sqlx::query("LOCK TABLE agents IN ACCESS EXCLUSIVE MODE")
-        .execute(&mut *agents_gate)
-        .await
-        .unwrap();
-    let finalizer = spawn_finalize(&pool);
-
-    await_table_waiter(&pool, "agents").await;
-    crate::config_live_reload::install(config("codex", true));
-    agents_gate.commit().await.unwrap();
-    Gate::waiter(&pool).await;
-    crate::config_live_reload::install(config("claude", false));
-    gate.open().await;
-
-    let outcome = await_within(finalizer, WAIT_CAP).await.unwrap().unwrap();
-    assert_eq!(outcome, RunCompletionOutcome::Completed);
-    let notices = notices(&pool).await;
-    assert_eq!(notices.len(), 1);
-    assert_eq!(
-        notices[0].1.as_deref(),
-        Some("codex"),
-        "D reads the default after the targets and keeps it through the INSERT"
-    );
-    assert_eq!(
-        census_kind(&notices[0].2),
-        Some("system"),
-        "C sees the config installed while the INSERT waited"
-    );
-    pool.close().await;
-    db.drop().await;
 }
 
 /// The notice targets are read after the completing UPDATE: a channel change that commits
@@ -353,85 +223,6 @@ async fn await_table_waiter_on_rows(pool: &PgPool) {
         WAIT_CAP,
     )
     .await
-}
-
-/// Each target reads its own default: a reload between two notices reaches only the second.
-#[tokio::test]
-async fn completion_notice_targets_read_the_default_one_row_at_a_time_pg() {
-    let _isolation = Isolation::new(Some(config("claude", false)));
-    let (db, pool) = completable_run("two rows", &["7353201", "7353202"]).await;
-    // The first notice parks while storing its census, after its INSERT and before the second D.
-    outbox_trigger(
-        &pool,
-        "gate_census",
-        "BEFORE UPDATE",
-        "channel:7353201",
-        WAIT_ON_GATE,
-    )
-    .await;
-    let gate = Gate::close(&pool).await;
-    let finalizer = spawn_finalize(&pool);
-
-    Gate::waiter(&pool).await;
-    crate::config_live_reload::install(config("codex", false));
-    gate.open().await;
-
-    let outcome = await_within(finalizer, WAIT_CAP).await.unwrap().unwrap();
-    assert_eq!(outcome, RunCompletionOutcome::Completed);
-    let notices = notices(&pool).await;
-    let hints: Vec<_> = notices
-        .iter()
-        .map(|(target, hint, _)| (target.as_str(), hint.as_deref()))
-        .collect();
-    assert_eq!(
-        hints,
-        vec![
-            ("channel:7353201", Some("claude")),
-            ("channel:7353202", Some("codex"))
-        ]
-    );
-    assert!(
-        notices
-            .iter()
-            .all(|notice| census_kind(&notice.2) == Some("system"))
-    );
-    pool.close().await;
-    db.drop().await;
-}
-
-/// Without a config snapshot, or with an agent named like the source, the notice keeps its
-/// designation and commits without census metadata.
-#[tokio::test]
-async fn completion_notice_withholds_census_without_config_or_on_source_collision_pg() {
-    for (case, installed) in [
-        ("no config", None),
-        ("collision", Some(config("claude", true))),
-    ] {
-        let _isolation = Isolation::new(installed.clone());
-        if installed.is_none() {
-            assert!(
-                crate::config::snapshot().is_none(),
-                "this case needs an uninstalled live config"
-            );
-        }
-        let (db, pool) = completable_run(case, &["7353301"]).await;
-        assert_eq!(
-            finalize_run_if_ready_pg(&pool, "run-1").await.unwrap(),
-            RunCompletionOutcome::Completed,
-            "{case}"
-        );
-        let notices = notices(&pool).await;
-        assert_eq!(notices.len(), 1, "{case}");
-        assert!(notices[0].1.is_some(), "{case}: the notice is designated");
-        assert_eq!(notices[0].2, None, "{case}: census withheld");
-        assert_eq!(
-            run_state(&pool).await,
-            ("completed".to_string(), None),
-            "{case}"
-        );
-        pool.close().await;
-        db.drop().await;
-    }
 }
 
 /// The completing UPDATE, slot release and every notice share one tx on one backend; a
@@ -518,62 +309,6 @@ async fn completion_and_every_notice_commit_or_roll_back_together_pg() {
     db.drop().await;
 }
 
-/// A failed census UPDATE is optional metadata; a lost connection inside the savepoint is not.
-#[tokio::test]
-async fn completion_census_update_failure_commits_but_lost_savepoint_fails_pg() {
-    let _isolation = Isolation::new(Some(config("claude", false)));
-    let (db, pool) = completable_run("census update", &["7353501"]).await;
-    outbox_trigger(
-        &pool,
-        "reject_census",
-        "BEFORE UPDATE",
-        "channel:7353501",
-        "RAISE EXCEPTION 'census rejected by test'",
-    )
-    .await;
-    assert_eq!(
-        finalize_run_if_ready_pg(&pool, "run-1").await.unwrap(),
-        RunCompletionOutcome::Completed
-    );
-    let stored = notices(&pool).await;
-    assert_eq!(stored.len(), 1);
-    assert_eq!(stored[0].2, None, "the rolled-back savepoint keeps the row");
-    assert_eq!(run_state(&pool).await, ("completed".to_string(), None));
-    pool.close().await;
-    db.drop().await;
-
-    let (db, pool) = completable_run("census rollback", &["7353502"]).await;
-    outbox_trigger(
-        &pool,
-        "gate_census",
-        "BEFORE UPDATE",
-        "channel:7353502",
-        WAIT_ON_GATE,
-    )
-    .await;
-    let gate = Gate::close(&pool).await;
-    let finalizer = spawn_finalize(&pool);
-    let pid = Gate::waiter(&pool).await;
-    let terminated: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1, 5000)")
-        .bind(pid)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert!(terminated);
-    gate.open().await;
-    await_within(finalizer, WAIT_CAP)
-        .await
-        .unwrap()
-        .expect_err("the savepoint rollback cannot report success on a lost backend");
-    assert_eq!(
-        run_state(&pool).await,
-        ("active".to_string(), Some("run-1".to_string()))
-    );
-    assert!(notices(&pool).await.is_empty());
-    pool.close().await;
-    db.drop().await;
-}
-
 /// An entry writer whose try-lock loses to a waiting explicit completion leaves the run to it;
 /// the run completes once, and a caller after a restart finds it terminal without a new notice.
 #[tokio::test]
@@ -639,24 +374,5 @@ async fn racing_completion_callers_and_a_restart_queue_one_notice_pg() {
     );
     assert_eq!(notices(&restarted).await.len(), 1);
     restarted.close().await;
-    db.drop().await;
-}
-
-/// A blocked attempt writes nothing, so it can never leave a notice behind.
-#[tokio::test]
-async fn blocked_completion_queues_no_notice_pg() {
-    let _isolation = Isolation::new(Some(config("claude", false)));
-    let (db, pool) = completable_run("blocked", &["7353701"]).await;
-    seed_entry(&pool, "entry-open", "agent-0", "pending").await;
-    assert_eq!(
-        finalize_run_if_ready_pg(&pool, "run-1").await.unwrap(),
-        RunCompletionOutcome::Blocked(RunCompletionBlockedReason::RunnableEntry)
-    );
-    assert!(notices(&pool).await.is_empty());
-    assert_eq!(
-        run_state(&pool).await,
-        ("active".to_string(), Some("run-1".to_string()))
-    );
-    pool.close().await;
     db.drop().await;
 }

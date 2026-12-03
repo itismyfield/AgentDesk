@@ -31,9 +31,7 @@ src/services/claude.rs
 src/services/claude/herdr_turn/provider_terminal_tests.rs
 src/services/claude/herdr_turn/start_offset_tests.rs
 src/services/codex_tmux_wrapper/reconnect_tests.rs
-src/services/codex_tui/execution_end/attempt_tests.rs
 src/services/codex_tui/host_input.rs
-src/services/codex_tui/input.rs
 src/services/codex_tui/rollout_tail.rs
 src/services/codex_tui/rollout_tail/following_source_tests.rs
 src/services/codex_tui/rollout_tail/parser/herdr_terminal_tests.rs
