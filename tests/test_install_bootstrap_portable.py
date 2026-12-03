@@ -310,6 +310,30 @@ INSTALL_COMMITTED=1
         for group in ("dependencies", "devDependencies"):
             self.assertEqual(importer.get(group), manifest.get(group), f"pnpm importer drift: {group}")
 
+    def test_dashboard_lockfiles_resolve_patched_router_and_ws(self):
+        dashboard = ROOT / "dashboard"
+        npm_packages = json.loads((dashboard / "package-lock.json").read_text(encoding="utf-8"))["packages"]
+        pnpm_lock = (dashboard / "pnpm-lock.yaml").read_text(encoding="utf-8")
+
+        for package, minimum in (("react-router", (8, 3, 1)), ("ws", (8, 23, 0))):
+            npm_path = f"node_modules/{package}"
+            npm_versions = {
+                entry["version"] for path, entry in npm_packages.items()
+                if path == npm_path or path.endswith(f"/{npm_path}")
+            }
+            pnpm_versions = set(re.findall(
+                rf"^  {re.escape(package)}@([^\s(:]+)(?:\([^\s]*\))?:", pnpm_lock, re.MULTILINE
+            ))
+
+            for lockfile, versions in (("npm", npm_versions), ("pnpm", pnpm_versions)):
+                with self.subTest(package=package, lockfile=lockfile):
+                    self.assertTrue(versions, "package missing from lockfile")
+                    for version in versions:
+                        self.assertRegex(version, r"^\d+\.\d+\.\d+$")
+                        self.assertGreaterEqual(tuple(map(int, version.split("."))), minimum)
+            with self.subTest(package=package):
+                self.assertEqual(npm_versions, pnpm_versions)
+
     @unittest.skipIf(os.name == "nt", "behavioral dashboard toolchain guard uses POSIX paths")
     def test_dashboard_toolchain_guard_rejects_an_old_node(self):
         if shutil.which("bash") is None:
