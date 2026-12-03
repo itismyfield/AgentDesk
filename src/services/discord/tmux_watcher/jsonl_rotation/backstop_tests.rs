@@ -355,10 +355,8 @@ fn crossing_both_rungs_at_once_reports_only_the_error() {
     );
 }
 
-/// #8472 (category ①): a Claude Code-owned transcript at 105 MB refused 63 times as
-/// `not_owned` raised the 5x-cap ERROR. AgentDesk is right not to rotate a
-/// provider-owned file, so with ample disk nothing fires; only a volume under 10%
-/// free is worth an alarm. A file of unproven owner keeps the cap ladder.
+/// After 63 `not_owned` refusals, a 105 MB Claude Code transcript triggered a 5x-cap error.
+/// Provider-owned files alarm only below 10% free disk. Unproven ownership keeps the cap ladder.
 #[test]
 fn not_owned_refusals_alarm_only_on_low_disk() {
     use adk_runtime::services::disk_monitor::DiskSpaceSnapshot;

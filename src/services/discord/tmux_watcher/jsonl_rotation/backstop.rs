@@ -250,9 +250,8 @@ fn advance_rotation_refusal_ladder(
 /// Free share of the file's volume under which a provider-owned jsonl is worth an alarm.
 const NOT_OWNED_LOW_DISK_FREE_PERCENT: u64 = 10;
 
-/// A provider-owned (`Foreign`) refusal is the correct outcome (the provider owns that transcript),
-/// not a cap left unenforced, so it climbs no rung. The only thing worth an operator
-/// is the volume running out: alarm once when free space drops under 10% (#8472).
+/// Refusing to rotate a provider-owned transcript skips the cap ladder.
+/// Alarm once if the volume has less than 10% free space.
 fn advance_not_owned_refusal(
     ladder: &mut RotationRefusalLadder,
     disk: Option<adk_runtime::services::disk_monitor::DiskSpaceSnapshot>,
