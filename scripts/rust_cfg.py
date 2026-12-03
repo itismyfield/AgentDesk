@@ -289,6 +289,11 @@ def cfg_conditions_gate(conditions: Iterable[str]) -> str | None:
     return None
 
 
+def file_is_test_only(chains: set[tuple[str, ...]] | None) -> bool:
+    """Classify an inventoried file using the inherited cfg chain of every mount."""
+    return bool(chains) and all(cfg_conditions_gate(chain) is not None for chain in chains)
+
+
 def attribute_conditions(attributes: str) -> tuple[str, ...]:
     """Raw cfg bodies an attribute run gates on, with ``cfg_attr(C, cfg(G))`` as ``any(not(C), all(G))``."""
     text = _strip_comments(attributes)
