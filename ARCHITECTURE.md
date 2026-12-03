@@ -1432,7 +1432,7 @@ src/
 │   │   │   └── tests.rs
 │   │   ├── node_registry/
 │   │   │   ├── leader_lease.rs
-│   │   │   └── leader_lease_tests.rs
+│   │   │   └── tests.rs
 │   │   ├── pre_accept_sweep/
 │   │   │   └── tests.rs
 │   │   ├── readiness/

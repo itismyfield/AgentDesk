@@ -256,7 +256,3 @@ async fn preferred_heartbeat(
     .fetch_optional(pool)
     .await
 }
-
-#[cfg(test)]
-#[path = "leader_lease_tests.rs"]
-mod tests;
