@@ -5,7 +5,14 @@ impl Stamp {
     pub async fn publish<R>(&self, watch: &Mutex<Watch>, publish: impl FnOnce() -> R) -> Option<R> {
         self.publish_checked(watch, || ())?;
         if let Some(snapshot) = &self.snapshot {
-            if !Box::pin(snapshot.revalidate(self.namespace.as_ref()?)).await {
+            // A reused read was judged on the database earlier; only its other inputs are reread.
+            let namespace = self.namespace.as_ref()?;
+            let current = if self.reused {
+                Box::pin(snapshot.still(namespace)).await
+            } else {
+                Box::pin(snapshot.revalidate(namespace)).await
+            };
+            if !current {
                 return None;
             }
         }

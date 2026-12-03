@@ -231,11 +231,50 @@ async fn restarted_herdr_channel_drains_only_an_admitted_bound_run_without_a_wat
     assert!(wrong.is_empty(), "{wrong:?}");
 }
 
+/// Leaves the tmux markers an ended local run of `name` leaves behind.
+fn ended_markers(name: &str) {
+    for (marker, value) in [
+        ("host_kind", "tmux"),
+        (
+            crate::services::tmux_common::TMUX_RUNTIME_KIND_TEMP_EXT,
+            "claude_tui",
+        ),
+        ("spawn_nonce", "old"),
+    ] {
+        let path = marker_path(name, marker);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, value).unwrap();
+    }
+}
+
+/// One supervisor tick's read and publication; returns its answer and the SQL it ran.
+async fn tick(
+    rig: &Rig,
+) -> (
+    crate::services::discord::turn_presence::activity::Observed,
+    u64,
+) {
+    let read = async {
+        let reading = reading_now(&rig.shared, &ProviderKind::Claude, rig.channel).await;
+        reading.publish_if_current(|| ()).await;
+        reading.observed
+    };
+    crate::logging::pg_census::count_all_statements(read).await
+}
+
+// #8591: a Herdr Legacy row, a local nameless history and a thread registered through its parent
+// all drain at boot; #8468: a second tick on unchanged inputs reads no PG.
 #[tokio::test(flavor = "current_thread")]
 async fn restarted_channel_with_only_ended_session_evidence_drains_without_notice_pg() {
     let provider = ProviderKind::Claude;
+    crate::services::discord::turn_presence::activity::unbound::live::reuse_for_tests();
     let mut results = Vec::new();
-    for (id, legacy) in [(71_340_300, true), (71_340_301, false)] {
+    let rows = [
+        (71_340_300, true, false),
+        (71_340_301, false, false),
+        (71_340_302, false, true),
+    ];
+    for (id, legacy, thread) in rows {
         let rig = Rig::new_on(
             crate::services::discord::make_shared_data_for_tests_with_storage,
             id,
@@ -279,25 +318,24 @@ async fn restarted_channel_with_only_ended_session_evidence_drains_without_notic
             .await
             .unwrap();
         } else {
-            unname(&rig, id);
-            for (marker, value) in [
-                ("host_kind", "tmux"),
-                (
-                    crate::services::tmux_common::TMUX_RUNTIME_KIND_TEMP_EXT,
-                    "claude_tui",
-                ),
-                ("spawn_nonce", "old"),
-            ] {
-                let path = marker_path(&name, marker);
-                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                std::fs::write(path, value).unwrap();
+            let parent = if thread { id + 1_000 } else { id };
+            unname(&rig, parent);
+            if thread {
+                let parent = poise::serenity_prelude::ChannelId::new(parent);
+                crate::services::discord::session_runtime::remember_thread_parent_for_tests(
+                    rig.channel,
+                    parent,
+                );
             }
+            ended_markers(&name);
         }
         let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
-        let boot = reading_now(&rig.shared, &provider, rig.channel)
-            .await
-            .observed;
-        let (reason, taken) = settle_and_take(&rig, legacy).await;
+        let (boot, first) = tick(&rig).await;
+        let (again, second) = tick(&rig).await;
+        eprintln!(
+            "I8591_PG_PER_TICK legacy={legacy} thread={thread} first={first} second={second}"
+        );
+        let (reason, taken) = settle_and_take(&rig, (legacy, thread)).await;
         let notice = NoticeProbe::new(id);
         let now = tokio::time::Instant::now();
         let grace = std::time::Duration::from_secs(61);
@@ -311,78 +349,46 @@ async fn restarted_channel_with_only_ended_session_evidence_drains_without_notic
             .tick(reading_now(&rig.shared, &provider, rig.channel).await, now)
             .await;
         results.push((
-            legacy,
-            boot.activity,
-            boot.reason,
-            reason,
-            taken,
-            notice.notice_count(),
+            (legacy, thread),
+            (boot.activity, boot.reason, again.reason),
+            (first > 0, second),
+            (reason, taken, notice.notice_count()),
         ));
     }
+    let drained = (Activity::Idle, "no_session", "no_session");
+    let settled = ("no_session", true, 0);
     assert_eq!(
         results,
         [
-            (true, Activity::Idle, "no_session", "no_session", true, 0),
-            (false, Activity::Idle, "no_session", "no_session", true, 0),
+            ((true, false), drained, (true, 0), settled),
+            ((false, false), drained, (true, 0), settled),
+            ((false, true), drained, (true, 0), settled),
         ]
     );
 }
 
-/// #8591: a thread whose only trace is a nameless historical binding, registered through its
-/// parent alone; the boot reading with the parent known, or with the parent read failing.
-async fn thread_boot(id: u64, parent_known: bool) -> (Activity, &'static str, usize) {
-    let provider = ProviderKind::Claude;
+/// #8591: a thread with only a nameless history, registered through its parent alone, whose
+/// parent read fails; returns the boot reading and how often the thread was read.
+#[tokio::test(flavor = "current_thread")]
+async fn restarted_thread_whose_parent_read_fails_keeps_hold_pg() {
+    let id = 71_340_410;
     let make = crate::services::discord::make_shared_data_for_tests_with_storage;
     let rig = Rig::new_on(make, id, false, false).await;
-    let (name, parent) = (rig.name(), id + 1);
+    let name = rig.name();
     rig.shared.core.lock().await.sessions.remove(&rig.channel);
     rig.history(&name);
-    unname(&rig, parent);
-    for (marker, value) in [
-        ("host_kind", "tmux"),
-        (
-            crate::services::tmux_common::TMUX_RUNTIME_KIND_TEMP_EXT,
-            "claude_tui",
-        ),
-        ("spawn_nonce", "old"),
-    ] {
-        let path = marker_path(&name, marker);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, value).unwrap();
-    }
-    let parent = poise::serenity_prelude::ChannelId::new(parent);
+    unname(&rig, id + 1_000);
+    ended_markers(&name);
     // A message body where a channel is due: the parent read fails.
     let (log, _rest) =
         crate::services::discord::shared_state::test_rest::recording_mock(1, id).await;
-    if parent_known {
-        crate::services::discord::session_runtime::remember_thread_parent_for_tests(
-            rig.channel,
-            parent,
-        );
-    }
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
-    let boot = reading_now(&rig.shared, &provider, rig.channel)
+    let boot = reading_now(&rig.shared, &ProviderKind::Claude, rig.channel)
         .await
         .observed;
-    let reads = log
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|r| *r == &("GET".into(), id))
-        .count();
-    (boot.activity, boot.reason, reads)
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn restarted_thread_with_nameless_history_reads_its_registered_parent_pg() {
-    let (activity, reason, reads) = thread_boot(71_340_400, true).await;
-    assert_eq!((activity, reason, reads), (Activity::Idle, "no_session", 0));
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn restarted_thread_whose_parent_read_fails_keeps_hold_pg() {
-    let (activity, reason, reads) = thread_boot(71_340_410, false).await;
-    assert_ne!(activity, Activity::Idle, "{reason}");
+    let log = log.lock().unwrap();
+    let reads = log.iter().filter(|r| *r == &("GET".into(), id)).count();
+    assert_ne!(boot.activity, Activity::Idle, "{}", boot.reason);
     assert!(reads > 0, "the thread parent was never read");
 }
 

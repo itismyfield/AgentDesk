@@ -543,24 +543,29 @@ fn bound_to(config: &Config, channel: u64) -> Vec<(&str, &crate::config::AgentCh
     let all = config.agents.iter().flat_map(|a| a.channels.iter());
     all.filter(|(_, b)| id(b) == Some(channel)).collect()
 }
-/// The channel whose registration speaks for `channel`: itself when registered, else a thread's
-/// parent (known, or read once); an unread parent leaves the thread, which registers nothing.
+/// The channel whose registration speaks for `channel` without a Discord read: itself when
+/// registered, else a thread's parent this process already knows.
+fn known_registration(config: &Config, channel: poise::serenity_prelude::ChannelId) -> Option<u64> {
+    if !bound_to(config, channel.get()).is_empty() {
+        return Some(channel.get());
+    }
+    crate::services::discord::session_runtime::known_thread_parent(channel)
+}
+/// [`known_registration`], else a thread's parent read once; an unread parent leaves the thread,
+/// which registers nothing.
 async fn registration_channel(
     shared: &crate::services::discord::SharedData,
     config: &Config,
     channel: poise::serenity_prelude::ChannelId,
 ) -> u64 {
-    use crate::services::discord::session_runtime::{checked_thread_parent, known_thread_parent};
-    if !bound_to(config, channel.get()).is_empty() {
-        return channel.get();
-    }
-    if let Some(parent) = known_thread_parent(channel) {
-        return parent;
+    if let Some(registration) = known_registration(config, channel) {
+        return registration;
     }
     let Some(http) = shared.serenity_http_or_token_fallback() else {
         return channel.get();
     };
-    let parent = checked_thread_parent(&http, channel).await.ok().flatten();
+    let checked = crate::services::discord::session_runtime::checked_thread_parent;
+    let parent = checked(&http, channel).await.ok().flatten();
     parent.map_or(channel.get(), |parent| parent.get())
 }
 fn registered_tui(config: &Config, channel: u64, provider: &ProviderKind) -> bool {
