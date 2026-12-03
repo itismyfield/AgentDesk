@@ -2,7 +2,10 @@
 
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::future::Future;
+use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
 
 use crate::db::postgres::PressureSnapshot;
 
@@ -23,8 +26,9 @@ const ACQUIRE_TARGET: &str = "sqlx::pool::acquire";
 const PATH_TARGET: &str = "agentdesk::pg_census";
 const MAX_FINGERPRINTS: usize = 4_096;
 const MAX_SUMMARY_BYTES: usize = 128;
-// One sample per outbox tick (0.5-5s apart).
+// Four minutes of history at the one-second sampling period.
 const MAX_SAMPLES: usize = 240;
+const SAMPLE_PERIOD: Duration = Duration::from_secs(1);
 
 static PRODUCTION: OnceLock<Census> = OnceLock::new();
 
@@ -43,9 +47,10 @@ pub fn record_outcome(path: &'static str, outcome: &'static str) {
         .or_default() += 1;
 }
 
-/// Called on every outbox tick with the runtime pool's snapshot. SQLx 0.9 exposes no waiter count.
-pub fn sample_pool(pool: &PgPool, snapshot: PressureSnapshot) {
-    production().sample(pool_key(pool), snapshot);
+/// Runs `work` while sampling the runtime pool on its own timer. Sampling never borrows a
+/// connection, so samples keep landing while `work` waits in acquire. SQLx 0.9 exposes no waiter count.
+pub async fn sampling_pool_while<T>(pool: &PgPool, work: impl Future<Output = T>) -> T {
+    production().sample_while(pool, SAMPLE_PERIOD, work).await
 }
 
 // Clones of one pool share its connect options; a separately opened pool does not.
@@ -187,6 +192,26 @@ impl Census {
             .unwrap_or_else(|error| error.into_inner())
     }
 
+    async fn sample_while<T>(
+        &self,
+        pool: &PgPool,
+        period: Duration,
+        work: impl Future<Output = T>,
+    ) -> T {
+        let mut work = pin!(work);
+        let mut ticks = tokio::time::interval(period);
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                biased;
+                output = &mut work => return output,
+                _ = ticks.tick() => {
+                    self.sample(pool_key(pool), crate::db::postgres::pressure_snapshot(pool));
+                }
+            }
+        }
+    }
+
     fn sample(&self, pool: usize, snapshot: PressureSnapshot) {
         let mut counts = self.counts();
         if counts.sampled_pool != pool {
@@ -198,6 +223,7 @@ impl Census {
             let open = counts.open.iter().filter(|(_, open)| **open > 0);
             let mut open_paths: Vec<_> = open.map(|(path, &n)| (path.clone(), n)).collect();
             open_paths.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            // Caller attribution approximates from open pg_path spans, not from acquire state.
             // Process-wide live caller paths, most open first.
             counts.last_yield = Some(json!({
                 "sampled_at": Utc::now(),
@@ -552,6 +578,39 @@ pub(crate) mod tests {
             (&other["pool_samples"], &other["last_yield"]),
             (&Value::Null, &Value::Null)
         );
+    }
+
+    // #8468 review P1-3: a drain waiting in acquire must not stall the pool sample history.
+    #[tokio::test(flavor = "current_thread")]
+    async fn census_samples_pool_while_drain_waits_for_a_connection() {
+        let db = TestPostgresDb::create().await;
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&db.database_url)
+            .await
+            .unwrap();
+        let census = Census::new(16);
+        let held = pool.acquire().await.unwrap();
+        let release = async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            drop(held);
+        };
+        let drain = census.sample_while(&pool, std::time::Duration::from_millis(20), async {
+            pool.acquire().await.map(drop)
+        });
+        let ((), acquired) = tokio::join!(release, drain);
+        acquired.unwrap();
+
+        let json = census_json(Some(&census), Some(&pool));
+        let exhausted = json["pool_samples"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|sample| (&sample["size"], &sample["idle"]) == (&json!(1), &json!(0)))
+            .count();
+        pool.close().await;
+        db.drop().await;
+        assert!(exhausted >= 5, "{json}");
     }
 
     #[test]
