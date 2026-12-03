@@ -69,7 +69,6 @@ pub(in crate::services::discord) struct ReactionLifecycleError {
 }
 
 impl ReactionLifecycleError {
-    #[cfg(not(any(test, feature = "test-support")))]
     pub(in crate::services::discord) fn status(&self) -> Option<u16> {
         self.status
     }
@@ -81,7 +80,7 @@ impl ReactionLifecycleError {
         }
     }
 
-    fn from_serenity(error: serenity::Error) -> Self {
+    pub(in crate::services::discord) fn from_serenity(error: serenity::Error) -> Self {
         let status = match &error {
             serenity::Error::Http(http_error) => {
                 http_error.status_code().map(|status| status.as_u16())

@@ -193,63 +193,23 @@ impl TurnViewReconciler {
                 || INJECTION_REACTIONS.contains(&emoji)
         );
         #[cfg(any(test, feature = "test-support"))]
-        if let Some(route) = self.test_reaction_route.get() {
-            return match route {
+        let result = if let Some(route) = self.test_reaction_route.get() {
+            match route {
                 reaction_hook_test_support::Route::Record(_) => {
                     tokio::task::yield_now().await;
                     self.record_reaction_op(target, emoji, add, identity);
-                    TurnViewDelivery::Delivered
+                    return TurnViewDelivery::Delivered;
                 }
                 reaction_hook_test_support::Route::Http(_) => {
                     reaction_hook_test_support::deliver_http(route.http(), target, emoji, add).await
                 }
-            };
-        }
-        #[cfg(not(any(test, feature = "test-support")))]
-        {
-            let result = if add {
-                reaction_lifecycle::try_add_reaction_raw_with_shared_detailed(
-                    &identity.http,
-                    shared,
-                    target.channel_id,
-                    target.message_id,
-                    emoji,
-                )
-                .await
-            } else {
-                reaction_lifecycle::try_remove_reaction_raw_with_shared_detailed(
-                    &identity.http,
-                    shared,
-                    target.channel_id,
-                    target.message_id,
-                    emoji,
-                )
-                .await
-            };
-            if let Err(error) = result {
-                tracing::warn!(
-                    channel_id = target.channel_id.get(),
-                    message = target.message_id.get(),
-                    target_kind = ?target.kind,
-                    identity = identity.label,
-                    emoji = %emoji,
-                    add,
-                    source,
-                    error = %error,
-                    "turn view reaction apply failed"
-                );
-                return TurnViewDelivery::from_reaction_error_status(error.status());
             }
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            if self.test_http_reactions.load(Ordering::Relaxed) {
-                let http = shared
-                    .serenity_http_or_token_fallback()
-                    .expect("HTTP reaction tests must install a local REST client");
-                return reaction_hook_test_support::deliver_http(&http, target, emoji, add).await;
-            }
-            let _ = (shared, source);
+        } else if self.test_http_reactions.load(Ordering::Relaxed) {
+            let http = shared
+                .serenity_http_or_token_fallback()
+                .expect("HTTP reaction tests must install a local REST client");
+            reaction_hook_test_support::deliver_http(&http, target, emoji, add).await
+        } else {
             tokio::task::yield_now().await;
             let delivery = self
                 .test_deliveries
@@ -258,11 +218,43 @@ impl TurnViewReconciler {
                 .pop_front()
                 .unwrap_or(TurnViewDelivery::Delivered);
             self.record_reaction_op(target, emoji, add, identity);
-            delivery
-        }
+            return delivery;
+        };
         #[cfg(not(any(test, feature = "test-support")))]
-        {
-            TurnViewDelivery::Delivered
-        }
+        let result = if add {
+            reaction_lifecycle::try_add_reaction_raw_with_shared_detailed(
+                &identity.http,
+                shared,
+                target.channel_id,
+                target.message_id,
+                emoji,
+            )
+            .await
+        } else {
+            reaction_lifecycle::try_remove_reaction_raw_with_shared_detailed(
+                &identity.http,
+                shared,
+                target.channel_id,
+                target.message_id,
+                emoji,
+            )
+            .await
+        };
+
+        let Err(error) = result else {
+            return TurnViewDelivery::Delivered;
+        };
+        tracing::warn!(
+            channel_id = target.channel_id.get(),
+            message = target.message_id.get(),
+            target_kind = ?target.kind,
+            identity = identity.label,
+            emoji = %emoji,
+            add,
+            source,
+            error = %error,
+            "turn view reaction apply failed"
+        );
+        TurnViewDelivery::from_reaction_error_status(error.status())
     }
 }
