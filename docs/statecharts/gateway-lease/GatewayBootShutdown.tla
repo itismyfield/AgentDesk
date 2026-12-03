@@ -21,7 +21,10 @@
 EXTENDS Naturals
 CONSTANTS Mode, Providers, LeaseEnds, LeaseCanFail, Refusable
 VARIABLES term, done, busy, c, cHeard, cCounted, oCounted, mark, termAtGate
+VARIABLES generation, phase, run, owner, signals
 vars == <<term, done, busy, c, cHeard, cCounted, oCounted, mark, termAtGate>>
+agyVars == <<generation, phase, run, owner, signals>>
+allVars == <<vars, agyVars>>
 
 CStates == {"gate", "wait", "ready", "lease", "started", "stopped", "failed", "refused"}
 TypeOK == /\ term \in BOOLEAN /\ done \in {"no", "exit", "killed"} /\ busy \in BOOLEAN
@@ -91,14 +94,51 @@ CRefusedSlot == /\ Mode = "r3" /\ c = "refused" /\ mark /\ ~cCounted /\ Live /\ 
 Next == Term \/ OHandle \/ ClearBusy \/ CAttempt \/ CWaitEnd \/ CRetry \/ CReady \/ CLeaseEnd
         \/ CHandle \/ CRefusedSlot
 
-Spec == Init /\ [][Next]_vars
-        /\ WF_vars(OHandle) /\ WF_vars(ClearBusy) /\ WF_vars(CAttempt) /\ WF_vars(CWaitEnd)
-        /\ WF_vars(CRetry) /\ WF_vars(CReady) /\ WF_vars(CHandle) /\ WF_vars(CRefusedSlot)
-        /\ IF LeaseEnds THEN WF_vars(CLeaseEnd) ELSE TRUE
 
 \* ---- rules ----
 \* A gate that decided after the shutdown request starts no runtime.
 NoStartAfterTerm == ~(c \in {"ready", "lease", "started"} /\ termAtGate)
 \* The process ends after SIGTERM: the last slot holder exits or the default action kills it.
 BarrierEnds == term ~> (done # "no")
+\* #8621: agy --print custody, independently checked by GatewayBootShutdownAgy.cfg.
+\* 2 = other node, 3 = unselected generation, 4 = unmarked.
+AgyControls == {2, 3, 4}
+
+AgyInit == /\ generation = 0 /\ phase = "boot" /\ run = "absent" /\ owner = 0
+           /\ signals = {}
+
+Spec == (Init /\ AgyInit) /\ [][Next /\ UNCHANGED agyVars]_allVars
+        /\ WF_vars(OHandle) /\ WF_vars(ClearBusy) /\ WF_vars(CAttempt) /\ WF_vars(CWaitEnd)
+        /\ WF_vars(CRetry) /\ WF_vars(CReady) /\ WF_vars(CHandle) /\ WF_vars(CRefusedSlot)
+        /\ IF LeaseEnds THEN WF_vars(CLeaseEnd) ELSE TRUE
+
+AgyAccept == /\ phase = "boot" /\ run = "absent" /\ phase' = "accepting"
+             /\ UNCHANGED <<generation, run, owner, signals>>
+AgyRecord == /\ phase = "accepting" /\ run = "absent"
+             /\ run' = "recorded" /\ owner' = generation
+             /\ UNCHANGED <<generation, phase, signals>>
+AgySpawn == /\ phase = "accepting" /\ run = "recorded" /\ owner = generation
+            /\ run' = "live" /\ UNCHANGED <<generation, phase, owner, signals>>
+AgyCrash == /\ generation = 0 /\ phase = "accepting" /\ phase' = "dead"
+            /\ UNCHANGED <<generation, run, owner, signals>>
+AgyBoot == /\ phase = "dead" /\ generation = 0 /\ generation' = 1 /\ phase' = "boot"
+           /\ UNCHANGED <<run, owner, signals>>
+AgyHold == /\ phase = "boot" /\ run \in {"recorded", "live"} /\ owner # generation
+           /\ phase' = "held" /\ UNCHANGED <<generation, run, owner, signals>>
+AgyRequest(target) ==
+    /\ \/ /\ phase = "boot" /\ owner # generation
+       \/ /\ phase = "accepting" /\ owner = generation
+    /\ target = owner /\ run \in {"recorded", "live"} /\ run' = "requested"
+    /\ signals' = signals \cup {target}
+    /\ UNCHANGED <<generation, phase, owner>>
+AgyConfirm == /\ run = "requested" /\ run' = "confirmed"
+              /\ UNCHANGED <<generation, phase, owner, signals>>
+AgyRemove == /\ run = "confirmed" /\ run' = "absent"
+             /\ UNCHANGED <<generation, phase, owner, signals>>
+AgyNext == AgyAccept \/ AgyRecord \/ AgySpawn \/ AgyCrash \/ AgyBoot \/ AgyHold
+           \/ (\E target \in (0..1) \cup AgyControls : AgyRequest(target))
+           \/ AgyConfirm \/ AgyRemove
+AgySpec == (Init /\ AgyInit) /\ [][AgyNext /\ UNCHANGED vars]_allVars
+AgyNoOldGroupAtIntake == phase = "accepting" /\ run # "absent" => owner = generation
+AgyNoForeignSignal == signals \cap AgyControls = {}
 =============================================================================

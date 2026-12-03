@@ -1,4 +1,17 @@
 //! Platform startup resource limits.
+
+#[cfg(unix)]
+pub(super) fn initialize_agy_ownership(
+    singleton: &crate::services::dcserver_singleton::Singleton,
+) -> Option<crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot> {
+    let owner = singleton.recovery_root();
+    crate::services::stream_json_cli::child_ownership::initialize(
+        crate::config::runtime_root().as_deref(),
+        owner.as_ref(),
+    );
+    owner
+}
+
 /// Raise the process file-descriptor soft limit toward `desired`, clamped to
 /// the inherited hard limit. Best-effort: logs and continues on failure so the
 /// server never refuses to start over an rlimit tweak.
