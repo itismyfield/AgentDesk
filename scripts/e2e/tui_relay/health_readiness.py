@@ -15,6 +15,8 @@ QUEUE_REASON = re.compile(r"provider:([a-z0-9_-]+):pending_queue_depth:([1-9][0-
 TARGET_QUEUE = re.compile(r"target_mailbox:([a-z0-9_-]+):pending_queue_depth<=([1-9][0-9]*)\Z")
 CHANNEL_NUMBER = r"[1-9][0-9]{0,19}"
 RETENTION_REASON = re.compile(rf"tui_o:reader_retention_stalled:({CHANNEL_NUMBER})")
+# Every other writer alarm is raised as `tui_o:<kind>:<channel>`, so the reason itself names its owner.
+TUI_O_REASON = re.compile(rf"tui_o:[a-z][a-z0-9_]*:({CHANNEL_NUMBER})")
 RELAY_UNKNOWN_REASON = re.compile(
     rf"relay_verdict_unknown_(?:claude|codex|opencode|qwen|grok|antigravity)_({CHANNEL_NUMBER})")
 
@@ -158,6 +160,9 @@ def classify_degraded_reasons(body, target_channel):
             code, channels = PREFIX, presence.get(reason, set())
         elif match := RETENTION_REASON.fullmatch(reason):
             code, channels = "tui_o:reader_retention_stalled", {channel_id(match[1])}
+        elif reason.startswith("tui_o:"):
+            match = TUI_O_REASON.fullmatch(reason)
+            code, channels = "tui_o", {channel_id(match[1])} if match else set()
         elif match := RELAY_UNKNOWN_REASON.fullmatch(reason):
             code, channels = "relay_verdict_unknown", {channel_id(match[1])}
         elif reason.startswith("herdr_") and ATOM.fullmatch(reason):

@@ -63,7 +63,7 @@ scenario = next(
 )
 counts = {expand_markers(m, run_id): 1 for m in scenario.get("report_marker_counts", [])}
 status, reason = "pass", None
-if mode == "withheld":
+if mode.endswith("withheld"):
     counts = {m: (0 if m.endswith(":AFTER_CLEAR]") else 1) for m in counts}
     status, reason = "fail", "assertion: timeout waiting for Discord text"
 row = {"cell": args.cell, "channel_id": args.channel_id, "run_id": run_id, "id": args.filter, "status": status, "reason": reason, "marker_counts": counts}
@@ -89,11 +89,24 @@ report = {"coverage_class_violations": [], "cell": args.cell, "channel_id": args
 (output / f"report.{args.cell}.json").write_text(json.dumps(report), encoding="utf-8")
 log = Path(os.environ["FAKE_SERVER_LOG"])
 fixture = Path(os.environ["FIXTURES"]) / (
-    "codex-warm-followup-kill.dcserver.log" if mode == "warm_kill" else "turns-clean.dcserver.log"
+    "codex-warm-followup-kill.dcserver.log" if "warm_kill" in mode else "turns-clean.dcserver.log"
 )
-if mode == "rotated":
+if mode == "warm_kill_then_rotated":
+    # The failure lands in the start file, which logrotate then renames away.
+    with log.open("a", encoding="utf-8") as handle:
+        handle.write(fixture.read_text(encoding="utf-8"))
+    log.rename(log.with_name(log.name + ".1"))
+    fixture = fixture.with_name("turns-clean.dcserver.log")
+elif mode == "warm_kill_then_copytruncate":
+    # src/logging.rs rotate_log_files: copy the log to .1, then truncate it in place.
+    with log.open("a", encoding="utf-8") as handle:
+        handle.write(fixture.read_text(encoding="utf-8"))
+    log.with_name(log.name + ".1").write_bytes(log.read_bytes())
+    log.open("w").close()
+    fixture = fixture.with_name("turns-clean.dcserver.log")
+elif mode.startswith("rotated"):
     log.unlink()
-elif mode == "rewritten":
+elif mode.startswith("rewritten"):
     log.write_text("", encoding="utf-8")
 with log.open("a", encoding="utf-8") as handle:
     handle.write(fixture.read_text(encoding="utf-8"))
@@ -224,10 +237,37 @@ grep -q '^COVERAGE=E-50=FAIL E-51=pass$' "$root/out" || fail_test "withheld: cov
 grep -q '^FAIL: relay E-50 cell=claude-tui result=FAIL path=tui deliveries T1=1 T2=1 AFTER_CLEAR=0 .*AFTER_CLEAR body withheld after !clear (0 deliveries)' "$root/evidence" \
     || fail_test "withheld: FAIL line missing"
 
-# 4. A log replaced mid-run leaves no excerpt: FAIL, never PASS. A recreated file
-# may reuse the inode (ext4 does) and an in-place rewrite keeps it.
-# No start watermark (log missing, no hash tool) is not evidence either.
-for mode in rotated rewritten log_absent no_fingerprint; do
+# 4. A log replaced mid-run leaves no excerpt, so its counters are unobserved: never PASS,
+# and not a FAIL when the delivered bodies pass. A recreated file may reuse the inode
+# (ext4 does) and an in-place rewrite keeps it; the head fingerprint tells both apart.
+for mode in rotated rewritten; do
+    root=$(run_case "$mode" 1509350490461180105 "$two_cells" 0 FAKE_MODE_E_50="$mode")
+    grep -q '^RC=0$' "$root/out" || fail_test "$mode: rc $(cat "$root/out")"
+    grep -q '^COVERAGE=E-50=unobserved E-51=pass$' "$root/out" || fail_test "$mode: coverage $(cat "$root/out")"
+    grep -q '^relay E-50 cell=claude-tui result=UNOBSERVED path=tui deliveries T1=1 T2=1 AFTER_CLEAR=1 log=replaced' "$root/evidence" \
+        || fail_test "$mode: unobserved line missing $(cat "$root/evidence")"
+    ! grep -q '^FAIL:' "$root/evidence" || fail_test "$mode: false FAIL"
+    # A delivery failure seen in the report stays FAIL even when the log was also replaced.
+    root=$(run_case "${mode}_withheld" 1509350490461180105 "$two_cells" 0 FAKE_MODE_E_50="${mode}_withheld")
+    grep -q '^COVERAGE=E-50=FAIL E-51=pass$' "$root/out" || fail_test "${mode}_withheld: coverage $(cat "$root/out")"
+    grep -q '^FAIL: relay E-50 .*AFTER_CLEAR body withheld' "$root/evidence" || fail_test "${mode}_withheld: not FAIL"
+done
+# Failure evidence the replaced log still holds keeps the FAIL: the counters it shows
+# were written during the run, so a rotation never hides a warm follow-up kill.
+# The run bytes of the start file count too, even after logrotate renamed it away or
+# dcserver's own rotation copied it to .1 and truncated it in place.
+for mode in rotated_warm_kill rewritten_warm_kill warm_kill_then_rotated warm_kill_then_copytruncate; do
+    root=$(run_case "$mode" 1509350490461180105 "$two_cells" 0 FAKE_MODE_E_51="$mode")
+    grep -q '^RC=1$' "$root/out" || fail_test "$mode: rc $(cat "$root/out")"
+    grep -q '^COVERAGE=E-50=pass E-51=FAIL$' "$root/out" || fail_test "$mode: coverage $(cat "$root/out")"
+    grep -q '^FAIL: relay E-51 cell=codex-tui result=FAIL path=tui deliveries T1=1 T2=1 AFTER_CLEAR=1 log=replaced composer_not_detected=2 warm_followup_kill=2 cold_resume=2;' "$root/evidence" \
+        || fail_test "$mode: FAIL line missing $(cat "$root/evidence")"
+    ! grep -q 'result=UNOBSERVED' "$root/evidence" || fail_test "$mode: reported unobserved"
+    grep -q 'relay E-51 cell=codex-tui result=FAIL' "$root/alert" 2>/dev/null || fail_test "$mode: alert lacks the scenario line"
+    grep -q 'turn scenarios: E-50=pass E-51=FAIL' "$root/alert" 2>/dev/null || fail_test "$mode: alert lacks turn coverage"
+done
+# No start watermark (log missing, no hash tool) is not evidence either: FAIL.
+for mode in log_absent no_fingerprint; do
     root=$(run_case "$mode" 1509350490461180105 "$two_cells" 0 FAKE_MODE_E_50="$mode")
     grep -q '^FAIL: relay E-50 .*dcserver log excerpt unavailable' "$root/evidence" || fail_test "$mode: not fail-closed"
 done
