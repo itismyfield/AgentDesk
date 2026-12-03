@@ -426,7 +426,7 @@ fn reader_pins_the_ledger_and_lease_operands_5464_c1() {
 
 pub(super) const LOST_BODY: &str =
     "the assistant answer the sink declined and the watcher could not send";
-const LOST_CHANNEL: u64 = 1_479_671_298_497_183_835;
+const LOST_CHANNEL: u64 = 8_476_001;
 pub(super) const SENT_PREFIX: usize = 4_096;
 const GENERATION_MTIME_NS: i64 = 1_758_000_000_000_000_000;
 
@@ -455,7 +455,7 @@ fn orphan_facts() -> OrphanTerminalFrameFacts<'static> {
         startup_snapshot_authority: false,
         tmux_session_name: SESSION,
         placeholder_msg_id: Some(serenity::MessageId::new(5_941_000)),
-        request_owner_user_id: Some(343_742_347_365_974_026),
+        request_owner_user_id: Some(8_476_002),
     }
 }
 
@@ -746,7 +746,7 @@ fn the_dead_letter_row_preserves_the_unsent_tail_and_the_delivery_channel_5941()
         "the tail, not the whole response"
     );
     assert_eq!(row.channel_id, LOST_CHANNEL.to_string());
-    assert_eq!(row.author_id.as_deref(), Some("343742347365974026"));
+    assert_eq!(row.author_id.as_deref(), Some("8476002"));
     assert_eq!(row.message_id.as_deref(), Some("5941000"));
     assert_eq!(row.reason, "reason-under-test");
 
