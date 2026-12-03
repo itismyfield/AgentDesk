@@ -3,7 +3,7 @@
 #[cfg(unix)]
 use std::fs::{self, File, OpenOptions};
 #[cfg(unix)]
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -13,6 +13,8 @@ use sha2::{Digest, Sha256};
 
 #[cfg(unix)]
 const LIMIT: usize = 1024 * 1024;
+#[cfg(unix)]
+const SIDECAR_ATTEMPTS: usize = 8;
 #[derive(Clone)]
 pub struct Directory(pub Option<PathBuf>);
 
@@ -45,7 +47,7 @@ fn ensure_dir(path: &Path) -> Result<(), String> {
 }
 
 #[cfg(unix)]
-fn private_file(path: &Path, write: bool, fresh: bool) -> Result<File, String> {
+fn private_file(path: &Path, write: bool, fresh: bool) -> io::Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .write(write)
@@ -54,13 +56,47 @@ fn private_file(path: &Path, write: bool, fresh: bool) -> Result<File, String> {
         .truncate(false)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|e| e.to_string())?;
-    let meta = file.metadata().map_err(|e| e.to_string())?;
+        .open(path)?;
+    let meta = file.metadata()?;
     if !meta.is_file() || meta.mode() & 0o777 != 0o600 {
-        return Err("snapshot/lock must be a regular 0600 file".into());
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "snapshot/lock must be a regular 0600 file",
+        ));
     }
     Ok(file)
+}
+
+#[cfg(unix)]
+fn lock_sidecar(path: &Path, write: bool, opened: impl Fn(&File)) -> io::Result<Option<File>> {
+    for _ in 0..SIDECAR_ATTEMPTS {
+        let lock = match private_file(path, write, false) {
+            Ok(lock) => lock,
+            Err(error) if !write && error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        opened(&lock);
+        if write {
+            lock.lock()?;
+        } else {
+            lock.lock_shared()?;
+        }
+
+        // A waiter can acquire the old lock after the sidecar has been replaced.
+        let held = lock.metadata()?;
+        match fs::symlink_metadata(path) {
+            Ok(current) if (held.dev(), held.ino()) == (current.dev(), current.ino()) => {
+                return Ok(Some(lock));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        // Closing this fd releases the stale lock before reopening the path.
+    }
+    Err(io::Error::other(
+        "policy sidecar changed during all lock attempts",
+    ))
 }
 
 #[cfg(unix)]
@@ -173,7 +209,7 @@ impl Directory {
             if !meta.is_file() {
                 return Err("snapshot must be a regular file".into());
             }
-            let file = private_file(&path, false, false)?;
+            let file = private_file(&path, false, false).map_err(|e| e.to_string())?;
             let mut bytes = Vec::new();
             file.take(LIMIT as u64 + 1)
                 .read_to_end(&mut bytes)
@@ -200,15 +236,7 @@ impl Directory {
         opened: impl Fn(&File),
     ) -> Result<Option<Vec<u8>>, String> {
         let path = self.path(key, "lock")?;
-        match fs::symlink_metadata(&path) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return self.read(key),
-            Err(error) => return Err(self.failure(key, error)),
-            Ok(_) => {}
-        }
-        let lock = private_file(&path, false, false).map_err(|error| self.failure(key, error))?;
-        opened(&lock);
-        lock.lock_shared()
-            .map_err(|error| self.failure(key, error))?;
+        let _lock = lock_sidecar(&path, false, opened).map_err(|error| self.failure(key, error))?;
         self.read(key)
     }
 
@@ -231,9 +259,7 @@ impl Directory {
             ensure_dir(path.parent().ok_or("missing store parent")?)?;
             self.root()?;
             let lock_path = self.path(key, "lock")?;
-            let lock = private_file(&lock_path, true, false)?;
-            opened(&lock);
-            lock.lock().map_err(|e| e.to_string())?;
+            let _lock = lock_sidecar(&lock_path, true, opened).map_err(|e| e.to_string())?;
             let previous = self.read(key)?;
             let next = update(previous.clone())?;
             if next.len() > LIMIT {
@@ -243,7 +269,7 @@ impl Directory {
                 return Ok(next);
             }
             let pending = self.path(key, "pending")?;
-            let mut marker = private_file(&pending, true, true)?;
+            let mut marker = private_file(&pending, true, true).map_err(|e| e.to_string())?;
             let mut persist_started = false;
             let publication = (|| {
                 marker
