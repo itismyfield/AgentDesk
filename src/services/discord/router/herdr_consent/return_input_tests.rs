@@ -523,7 +523,6 @@ async fn returned_inputs_roll_back_twice_and_each_original_runs_once_in_fifo() {
     }
 }
 
-struct Broken;
 impl PeerSource for Broken {
     fn snapshot(
         &self,
@@ -535,9 +534,6 @@ impl PeerSource for Broken {
     }
 }
 
-struct Peer(Option<Arc<dyn PeerSource>>);
-impl Peer {
-}
 impl Drop for Peer {
     fn drop(&mut self) {
         TEST_SOURCE.with(|current| *current.borrow_mut() = self.0.take());

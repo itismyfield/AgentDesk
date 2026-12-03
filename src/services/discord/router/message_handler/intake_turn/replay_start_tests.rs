@@ -6,14 +6,8 @@ use super::super::provider_dispatch::{
 use super::*;
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::replay_disposition::write::{self, BeginFrom, CanonicalInput, EffectProjection};
-use crate::services::discord::admin_host_guard::tests::{Recorder, StatusAnswer, api_child};
+use crate::services::discord::admin_host_guard::tests::Recorder;
 use crate::services::discord::replay_policy::activation::test_activation as policy_activation;
-use crate::services::discord::replay_policy::live::{RawObservation, Seen};
-use crate::services::discord::replay_policy::permit::EffectTarget;
-use crate::services::discord::replay_policy::{ExactHandoff, ExactRetry, RetryPermit};
-use crate::services::discord::router::intake_dispatch::replay_admission::{
-    input_hash, test_activation,
-};
 use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
 use std::time::Duration;
 
@@ -23,35 +17,8 @@ mod kickoff_tests {
     //! Exercises late start, durable handback and queue views through actual kickoff.
 
     use super::*;
-    use crate::services::cluster::attachment_transfer::uploads::{PendingUploads, Upload};
-    use crate::services::cluster::attachment_transfer::{
-        self as attachments, AttachmentBundleV1, AttachmentEntryV1, AttachmentMessageIdentity,
-    };
-    use crate::services::discord::{
-        Intervention, queue_dispatch, queue_marker, queue_reactions, queued_placeholders_store,
-        runtime_store,
-    };
-    use crate::services::turn_orchestrator::{
-        self, InterventionMode, SourceMessageQueuedGeneration,
-    };
-
-    async fn kickoff(
-        host: &Host,
-        channel: ChannelId,
-    ) -> crate::services::discord::IdleQueueKickoffChannelOutcome {
-        queue_dispatch::kickoff::kickoff_idle_queue_channel(
-            &crate::services::discord::router::IntakeDeps {
-                http: &host.api.http,
-                cache: None,
-                ctx_for_chained_dispatch: None,
-                shared: &host.shared,
-                token: "input-b-test",
-            },
-            &ProviderKind::Claude,
-            channel,
-        )
-        .await
-    }
+    use crate::services::discord::queue_dispatch;
+    use crate::services::turn_orchestrator;
 
 }
 
@@ -563,60 +530,4 @@ async fn start_with_terminal_timing<T>(
     (output, started.map(|prompt| (prompt, release_provider)))
 }
 
-struct PausedIntake {
-    prompt: SubmittedPrompt,
-    release: std::sync::mpsc::Sender<()>,
-    completed: tokio::sync::oneshot::Receiver<()>,
-}
-
-impl PausedIntake {
-}
-
-/// The receipt stored under the Discord request key, and its current attempt and projection.
-async fn receipt(host: &Host, channel: ChannelId, message: u64) -> Option<(i64, String, String)> {
-    let key = format!("discord:claude:{channel}:{message}");
-    sqlx::query_as(
-        "SELECT id, replay_disposition, replay_episode_nonce FROM intake_outbox
-          WHERE replay_request_key = $1",
-    )
-    .bind(key)
-    .fetch_optional(&host.pool)
-    .await
-    .unwrap()
-}
-
-/// A started receipt of `key` over `sources`, its attempt and nonce, as an earlier start left it.
-async fn started(
-    host: &Host,
-    key: String,
-    channel: ChannelId,
-    sources: Vec<String>,
-    text: &str,
-) -> (write::ExactAttempt, String) {
-    let input = CanonicalInput {
-        request_key: key,
-        provider: "claude".into(),
-        channel: channel.to_string(),
-        sources,
-        original_text: text.into(),
-        owner_id: "7".into(),
-        agent_id: String::new(),
-        attachments: serde_json::json!([]),
-        reply_context: RetryPromptContext::raw(None).requeue(),
-        provenance: "new_input",
-    };
-    let receipt = write::register_or_reuse(&host.pool, &input, "node-a")
-        .await
-        .unwrap();
-    let nonce = receipt.episode_nonce.unwrap();
-    let binding = serde_json::json!({});
-    let effect = EffectProjection {
-        effect_target: "earlier-start",
-        input_hash: "earlier",
-        binding: &binding,
-    };
-    let from = BeginFrom::Registered { nonce: &nonce };
-    let ack = write::begin(&host.pool, receipt.id, from, &effect, "incarnation-a").await;
-    (ack.unwrap().into_parts().0, nonce)
-}
 

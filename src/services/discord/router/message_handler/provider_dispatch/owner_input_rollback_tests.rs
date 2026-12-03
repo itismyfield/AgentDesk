@@ -406,13 +406,6 @@ async fn owned_front_on_a_busy_pane_is_pasted_once_without_completion() {
     drop(drive);
 }
 
-async fn owed_drops(
-    mailbox: &ChannelMailboxHandle,
-) -> Vec<crate::services::turn_orchestrator::OwedDrop> {
-    let read = mailbox.v2_request(|slot| Ok(slot.as_ref().ok_or("no owner")?.owed_drops()));
-    read.await.unwrap()
-}
-
 async fn next_settle(
     settled: &mut tokio::sync::mpsc::UnboundedReceiver<Result<(), String>>,
     trace: &Trace,

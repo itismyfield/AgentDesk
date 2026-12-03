@@ -1,5 +1,4 @@
 use super::*;
-use crate::services::discord::session_runtime::rebind_channel_session;
 use crate::services::provider::ProviderKind;
 use poise::serenity_prelude::ChannelId;
 

@@ -26,9 +26,7 @@ use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE,
 use crate::services::session_host::{EvidenceGap, HerdrTarget, RestoreResume, ServerWitness};
 use crate::services::tui_o::writer::test_support::{O_CHANNEL, ODrive};
 use crate::services::tui_prompt_dedupe::binding_context::HookBindingEnvelope;
-use crate::services::tui_prompt_dedupe::binding_events::{
-    BindingTarget, SourceId, binding_events_since,
-};
+use crate::services::tui_prompt_dedupe::binding_events::SourceId;
 
 const CHANNEL: u64 = O_CHANNEL;
 const TOKEN: &str = "discord_0123456789abcdef";
@@ -498,15 +496,6 @@ fn started_lines(turn: &str, text: &str) -> Vec<Value> {
     ]
 }
 
-/// The pane's provider answers turn `turn` with `text` once `sends` pane writes arrived.
-fn reply(fx: &Fixture, path: &Path, sends: usize, turn: &str, text: &str) {
-    if wait_for(&fx.finished, "the follow-up", || {
-        fx.rig.sends().len() == sends
-    }) {
-        append(path, &turn_lines(turn, text));
-    }
-}
-
 fn screen(text: &str) -> Value {
     json!({"type": "pane_read", "read": {
         "pane_id": PANE, "workspace_id": "w1", "tab_id": "w1:1", "source": "recent_unwrapped",
@@ -550,14 +539,6 @@ fn an_unclear_first_write_keeps_the_hold_and_the_next_prompt_writes_nothing_pg()
     assert!(second.unwrap_err().contains("input held"));
     assert_eq!(fx.rig.sends(), prompt_sends()[..1]);
     assert_eq!(fx.row(), Some(HostedState::Pending));
-}
-
-fn session_key(provider: &ProviderKind) -> String {
-    format!(
-        "{}/{TOKEN}/mac-mini:AgentDesk-{}-dash",
-        provider.as_str(),
-        provider.as_str()
-    )
 }
 
 #[path = "provider_dispatch_codex_herdr_retired_tests.rs"]

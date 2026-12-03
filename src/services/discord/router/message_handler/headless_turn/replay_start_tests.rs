@@ -2,7 +2,6 @@
 use super::*;
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::services::discord::admin_host_guard::tests::{api_child, intake_replay_rt};
-use crate::services::discord::replay_policy::activation::test_activation;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{health, mailbox_snapshot};
 use std::os::unix::fs::PermissionsExt;
@@ -340,34 +339,6 @@ sys.exit(result.returncode)
     }
 }
 
-impl Host {
-
-    async fn disposition(&self, expected: &str) -> serde_json::Value {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(35);
-        loop {
-            crate::server::outbox_worker::drain_message_outbox_once(
-                &Arc::new(self.pool.clone()),
-                &self.registry,
-                "p5-disposition-fixture-drain",
-            )
-            .await;
-            let row: Option<(String, serde_json::Value)> = sqlx::query_as(
-                "SELECT replay_disposition, replay_preserved FROM intake_outbox WHERE replay_disposition IS NOT NULL ORDER BY id LIMIT 1")
-                .fetch_optional(&self.pool).await.unwrap();
-            if let Some((disposition, preserved)) = row
-                && disposition == expected
-            {
-                return preserved;
-            }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "never reached {expected}; native starts={}",
-                self.starts()
-            );
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    }
-}
 
 /// A fresh headless start whose durable context boundary does not land fails before it clears
 /// the provider session or starts anything native, so the channel keeps its session.

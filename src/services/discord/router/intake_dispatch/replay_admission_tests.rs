@@ -1,9 +1,7 @@
 use super::replay_admission::*;
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::replay_disposition::write::{self, CanonicalInput, WriteError};
-use crate::services::discord::replay_policy::live::{RawObservation, Seen};
 use crate::services::discord::replay_policy::permit::EffectTarget;
-use crate::services::discord::replay_policy::{ReplayDecision, decide_stale};
 use sqlx::PgPool;
 
 fn request(key: &str, sources: &[&str]) -> CanonicalInput {

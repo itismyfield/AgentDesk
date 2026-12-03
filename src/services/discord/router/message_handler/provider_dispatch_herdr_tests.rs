@@ -36,7 +36,6 @@ use crate::services::turn_host::force_switch_for_test;
 
 const CHANNEL: u64 = 1_479_671_301_387_059_301;
 const TOKEN: &str = "discord_0123456789abcdef";
-const NONCE: &str = "0123456789abcdef0123456789abcdef";
 const LIMIT: Duration = Duration::from_secs(30);
 
 /// The launch's Herdr side: E7 off, one created pane, its evidence; it reports each nonce.
@@ -335,55 +334,6 @@ impl Fixture {
 
     fn logical(&self) -> &str {
         &self.owner.logical_key
-    }
-
-    /// A Bound execution of `NONCE` on the rig's pane, its `.host_kind` marker and attached source,
-    /// as a launched turn leaves them.
-    fn bound(&self) -> HostedExecution {
-        let marker = crate::services::tmux_common::session_temp_path(self.logical(), "host_kind");
-        std::fs::write(marker, "herdr").unwrap();
-        let session = uuid();
-        let transcript = self.ingress.transcript(&session);
-        append(
-            &transcript,
-            &[
-                json!({"type":"user","sessionId":session,"message":{"role":"user","content":"previous turn"}}),
-                json!({"type":"assistant","sessionId":session,"message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"done"}]}}),
-                json!({"type":"system","subtype":"turn_duration","sessionId":session}),
-            ],
-        );
-        crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
-            self.logical(),
-            claude(&transcript, &session),
-        );
-        crate::services::claude_tui::readiness::test_support::pre_source(
-            self.logical(),
-            &transcript,
-        );
-        HostedExecution {
-            schema: 1,
-            state: HostedState::Bound,
-            execution_nonce: NONCE.into(),
-            location: Some(HostedLocation {
-                host: "herdr".into(),
-                execution_node: NODE.into(),
-                endpoint_config_key: KEY.into(),
-                socket_addr: self.rig.socket().display().to_string(),
-                named_session: SESSION.into(),
-                pane_id: PANE.into(),
-            }),
-            expected: Some(expected(NONCE)),
-            source_ref: SourceRef {
-                runtime_root: self.owner.runtime_root.clone(),
-                channel: self.owner.channel_id.clone(),
-                provider: "claude".into(),
-                logical_key: self.owner.logical_key.clone(),
-                execution_nonce: NONCE.into(),
-                initial_source: None,
-                baseline_event_seq: None,
-            },
-            owner: self.owner.clone(),
-        }
     }
 
     fn row(&self) -> Option<HostedState> {
@@ -728,34 +678,6 @@ impl Started {
 /// The channel's canonical session key, as the row stores it and dispatch names it.
 fn session_key(owner: &HostedOwner) -> String {
     format!("claude/{TOKEN}/{NODE}:{}", owner.logical_key)
-}
-
-/// Runs `body` while a thread carrying the rig's registry answers `launcher`'s evidence reads
-/// through the production pane view: a launch probes on a blocking thread that carries none.
-fn with_rig_reads<R>(fx: &Fixture, launcher: &Launcher, body: impl FnOnce() -> R) -> R {
-    fx.rig.show_panes(&[PANE]);
-    let (reads, read) = std::sync::mpsc::channel::<PaneRead>();
-    *launcher.reads.lock().unwrap() = Some(reads);
-    let done = AtomicBool::new(false);
-    let (rig, owner, done_ref) = (&fx.rig, &fx.owner, &done);
-    std::thread::scope(|scope| {
-        scope.spawn(move || {
-            let _registry = rig.registry_on_this_thread();
-            while !done_ref.load(Ordering::SeqCst) {
-                let Ok((nonce, location, reply)) = read.recv_timeout(Duration::from_millis(20))
-                else {
-                    continue;
-                };
-                let record = pending_on(owner, &nonce, Some(location), None);
-                let view = herdr_endpoints().view(&record).expect("the rig's endpoint");
-                let _ = reply.send(view.read_execution());
-            }
-        });
-        let result = body();
-        *launcher.reads.lock().unwrap() = None;
-        done.store(true, Ordering::SeqCst);
-        result
-    })
 }
 
 /// Execution `nonce` of `owner` in Pending, at `location` with `expected`, as a launch writes it.

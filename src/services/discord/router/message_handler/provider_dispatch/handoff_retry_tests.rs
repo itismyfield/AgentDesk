@@ -1,23 +1,9 @@
-use super::super::super::owner_input::herdr_tests::{
-    HerdrOwner, ObservedRegistration as Registration, live_source,
-};
+use super::super::super::owner_input::herdr_tests::{HerdrOwner, live_source};
 use super::*;
-use crate::db::dispatched_sessions::hosted_execution::{
-    self as hosted, HostedObservation, HostedState,
-};
-use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::codex_tui::busy_inject::{TurnVerdict, read_turn};
-use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
-use crate::services::discord::queue_io::input_owner::{claude_handoff, notice, target};
-use crate::services::session_host::herdr_socket_rig_tests::NODE;
-use crate::services::tui_prompt_dedupe::{
-    TuiRuntimeBinding, clear_tmux_runtime_binding, register_tmux_runtime_binding,
-};
+use crate::db::dispatched_sessions::hosted_execution::{HostedObservation, HostedState};
 use crate::services::turn_host::{HerdrTurnPlan, TurnHost};
 use serde_json::Value;
 
-#[derive(Clone, Default)]
-pub(super) struct Trace(pub(super) Arc<std::sync::Mutex<Vec<u8>>>);
 impl std::io::Write for Trace {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         self.0.lock().unwrap().extend_from_slice(bytes);
@@ -26,66 +12,6 @@ impl std::io::Write for Trace {
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
-}
-async fn state(mailbox: &ChannelMailboxHandle) -> Value {
-    mailbox
-        .v2_request(|slot| slot.as_ref().ok_or("owner")?.json())
-        .await
-        .unwrap()
-}
-
-/// A rollout whose model turn `turn` still runs.
-fn rollout(dir: &std::path::Path, native: &str, turn: &str) -> std::path::PathBuf {
-    let path = dir.join(format!("rollout-2026-11-26T09-13-34-{native}.jsonl"));
-    let event = |payload: Value| format!("{}\n", json!({"type":"event_msg","payload":payload}));
-    let context = json!({"type":"turn_context","payload":{"turn_id":turn,
-        "sandbox_policy":{"type":"danger-full-access"}}});
-    let body = event(json!({"type":"task_started","turn_id":turn,"root_turn_id":turn}))
-        + &format!("{context}\n")
-        + &event(json!({"type":"item_completed","turn_id":turn,"item":{"type":"UserMessage"}}));
-    std::fs::write(&path, body).unwrap();
-    path
-}
-
-/// The row a turn on `logical` holds as intake seeded it; on Herdr it names no path.
-fn row(logical: &str, output: Option<String>) -> InflightTurnState {
-    let text = "turn a".to_string();
-    let native = Some("row-native".to_string());
-    let (name, tmux) = (Some("adk-cdx".to_string()), Some(logical.to_string()));
-    InflightTurnState::new(
-        ProviderKind::Codex,
-        8_426,
-        name,
-        7,
-        1,
-        0,
-        text,
-        native,
-        tmux,
-        output,
-        None,
-        0,
-    )
-}
-
-fn host(owner: &HerdrOwner, provider: &str, state: HostedState) -> TurnHost {
-    let row = Some(HostedObservation::known_fixture(
-        owner.record(provider, state),
-    ));
-    TurnHost::Herdr(Box::new(HerdrTurnPlan {
-        endpoint: owner.endpoint(),
-        row,
-        bootstrap: false,
-    }))
-}
-
-fn source(
-    provider: ProviderKind,
-    host: &TurnHost,
-    row: &InflightTurnState,
-) -> Option<(String, Option<String>)> {
-    let session = row.tmux_session_name.clone().unwrap_or_default();
-    live_source(provider, host, &session, row)
 }
 
 mod clock_tests {

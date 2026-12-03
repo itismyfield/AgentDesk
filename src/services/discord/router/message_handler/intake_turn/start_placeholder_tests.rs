@@ -5,7 +5,7 @@ use super::super::super::provider_dispatch::{COUNTED_DISPATCHES, INPUT_PROMPT_PR
 use super::*;
 use crate::services::discord::admin_host_guard::tests::api_child;
 use crate::services::discord::test_fixtures::discord_http::{MockDiscord, message_json};
-use crate::services::discord::{inflight, queue_dispatch, status_panel_orphan_store};
+use crate::services::discord::{inflight, queue_dispatch};
 use axum::http::Method;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -20,7 +20,6 @@ struct Discord {
     mock: MockDiscord,
     channel: ChannelId,
     minted: Arc<Mutex<Vec<u64>>>,
-    failing_deletes: Arc<AtomicBool>,
     seeded: BTreeMap<u64, String>,
 }
 
@@ -56,7 +55,6 @@ impl Discord {
             mock,
             channel,
             minted,
-            failing_deletes,
             seeded,
         }
     }
@@ -119,16 +117,6 @@ impl Discord {
             .iter()
             .filter_map(|request| request.strip_prefix(&prefix)?.trim().parse().ok())
             .collect()
-    }
-
-    /// Requests of `method` that named message `id`, whatever their answer.
-    fn attempts(&self, method: &str, id: u64) -> usize {
-        let target = format!("{method} {}/{id} ", self.messages_path());
-        self.mock
-            .requests_for(self.channel.get())
-            .iter()
-            .filter(|request| request.starts_with(&target))
-            .count()
     }
 
     fn posted(&self) -> usize {

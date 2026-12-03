@@ -1199,10 +1199,7 @@ pub(in crate::services::discord) async fn start_idle_for_test(
 }
 
 #[cfg(test)]
-pub(in crate::services::discord) use tests::idle::{
-    RootRecoveryDriveEvent, claimed_root_recovery_launch, install_root_recovery_drive_probe,
-    install_root_recovery_launch,
-};
+pub(in crate::services::discord) use tests::idle::install_root_recovery_launch;
 
 /// An owner front's turn, registered from this turn's own host and pane: a running Claude pane
 /// takes it through the busy entry, an idle pane's AI turn is read on this turn's sender.
@@ -1413,14 +1410,6 @@ fn reply_once(settled: Option<Settled>) -> Reply {
 
 #[cfg(test)]
 static REGISTERED: Mutex<Vec<(u64, Registration)>> = Mutex::new(Vec::new());
-
-/// The next turn on `channel` goes to the owner.
-#[cfg(test)]
-fn register(channel: u64, registration: Registration) {
-    let mut registered = REGISTERED.lock().unwrap_or_else(|e| e.into_inner());
-    registered.retain(|(id, _)| *id != channel);
-    registered.push((channel, registration));
-}
 
 /// How dispatch goes on after the owner looked at the turn.
 pub(super) enum Taken {

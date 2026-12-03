@@ -5,11 +5,7 @@ use crate::services::turn_orchestrator::{
     InterventionMode, SourceMessageQueuedGeneration, SourceMessageTextSegment,
 };
 use poise::serenity_prelude::{self as serenity, ChannelId, MessageId, UserId};
-use std::{
-    cell::RefCell,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{cell::RefCell, sync::Arc, time::Instant};
 
 struct UploadHook {
     channel: ChannelId,

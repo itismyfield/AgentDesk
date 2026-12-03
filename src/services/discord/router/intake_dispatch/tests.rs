@@ -4,18 +4,10 @@ use std::sync::Arc;
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId, UserId};
 
-use super::{
-    IntakeAdmission, IntakeOrigin, IntakeSubmission, QueuedAdmissionDisposition,
-    admission_for_decision, dispatch_skill_intake, dispatch_text_intake,
-};
+use super::{IntakeAdmission, IntakeOrigin, IntakeSubmission};
 use crate::db::auto_queue::test_support::TestPostgresDb;
-use crate::db::intake_outbox_status::IntakeOutboxStatus;
-use crate::services::cluster::intake_router_hook::{
-    IntakeRouterDecision, IntakeRoutingMode, ResolvedSessionOwner,
-};
-use crate::services::cluster::intake_routing_config::OwnerAuthorityChannelOptIn;
 use crate::services::discord::router::message_handler::{IntakeDeps, IntakeRequest};
-use crate::services::discord::router::{TurnKind, admit_queued_intake};
+use crate::services::discord::router::TurnKind;
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 
@@ -249,7 +241,5 @@ async fn raw_attachment_foreign_owner_blocks_before_outbox_or_local_state_pg() {
 
 #[cfg(test)]
 mod snapshot_tests {
-    use super::*;
-    use crate::config::snapshot_reader_support::{Fixture, isolated};
 
 }

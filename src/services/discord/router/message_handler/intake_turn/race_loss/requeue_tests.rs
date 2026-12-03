@@ -1,7 +1,4 @@
 use super::*;
-use crate::services::discord::test_fixtures::discord_http::MockDiscord;
-
-struct EnvReset(Option<std::ffi::OsString>);
 
 impl Drop for EnvReset {
     fn drop(&mut self) {

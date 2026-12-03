@@ -66,17 +66,6 @@ fn answer_for(turn: &str, text: &str) -> String {
     )
 }
 
-fn complete(turn: Option<&str>) -> String {
-    row(json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":turn}}))
-}
-
-fn abort(turn: Option<&str>) -> String {
-    row(
-        json!({"type":"event_msg","payload":{"type":"turn_aborted","turn_id":turn,
-        "reason":"interrupted"}}),
-    )
-}
-
 fn bridge_probe(rig: &IntakeRig) -> tokio::sync::oneshot::Receiver<()> {
     let (completed, bridge) = tokio::sync::oneshot::channel();
     *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE

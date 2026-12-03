@@ -203,20 +203,3 @@ async fn s2f_lost_claim_replays_its_resolved_route() {
     shared.mailboxes.remove_fixture_for_test(ids.parent);
 }
 
-fn queued(id: u64, text: &str, route: Option<QueuedRoute>) -> Intervention {
-    let item = build_race_requeued_intervention(
-        UserId::new(7),
-        MessageId::new(id),
-        text,
-        false,
-        None,
-        false,
-        true,
-        Vec::new(),
-    );
-    match route {
-        Some(route) => item.with_route(route),
-        None => item,
-    }
-}
-

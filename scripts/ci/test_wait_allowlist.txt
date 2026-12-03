@@ -81,7 +81,6 @@ src/services/discord/replay_policy/live/observer_tests.rs
 src/services/discord/router/intake_dispatch/queued/transition_busy_tests.rs
 src/services/discord/router/message_handler/provider_dispatch_codex_herdr_tests.rs
 src/services/discord/router/message_handler/provider_dispatch_herdr_tests.rs
-src/services/discord/router/message_handler/provider_dispatch_idle_stash_tests.rs
 src/services/discord/router/message_handler/root_replaced_recovery_tests.rs
 src/services/discord/runtime_bootstrap/gateway_handback_mock.rs
 src/services/discord/runtime_bootstrap/o_writer_host_takeover_tests.rs

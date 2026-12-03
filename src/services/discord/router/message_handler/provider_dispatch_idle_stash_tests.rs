@@ -13,14 +13,6 @@ use serenity::all::ChannelId;
 use std::path::Path;
 use std::time::Duration;
 
-fn managed(
-    channel: u64,
-    session: &str,
-    transcript: &Path,
-) -> (InflightTurnState, ManagedSubmission) {
-    managed_request(channel, session, transcript, channel + 10, PROMPT)
-}
-
 fn managed_request(
     channel: u64,
     session: &str,
@@ -59,48 +51,6 @@ fn managed_request(
     );
     crate::services::claude_tui::readiness::test_support::pre_source(session, transcript);
     (row, cap)
-}
-
-fn submit(
-    cap: &ManagedSubmission,
-    session: &str,
-    transcript: &Path,
-    warm: bool,
-) -> Result<(), String> {
-    let token = Arc::new(crate::services::provider::CancelToken::new());
-    let (stop, stopped) = std::sync::mpsc::channel();
-    let timer_token = token.clone();
-    let timer = std::thread::spawn(move || {
-        if stopped.recv_timeout(Duration::from_secs(3)).is_err() {
-            timer_token
-                .cancelled
-                .store(true, std::sync::atomic::Ordering::SeqCst);
-        }
-    });
-    let result = guarded_outcome::with_owner(Some(cap.observer()), || {
-        submission_fence::with_scope(Some(cap.fence()), || {
-            if warm {
-                input::send_warm_followup_owned(session, PROMPT, Some(&token))
-            } else {
-                input::send_prompt_with_readiness(
-                    session,
-                    PROMPT,
-                    input::PromptReadinessKind::FreshTurn,
-                    Some(&token),
-                )
-            }
-        })
-    })
-    .map_err(guarded_outcome::SubmissionError::into_legacy);
-    let _ = stop.send(());
-    timer.join().unwrap();
-    if result.is_ok() {
-        let root = transcript.parent().unwrap();
-        wait("managed Enter", || {
-            events(root).iter().any(|event| event == "Enter")
-        });
-    }
-    result
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]

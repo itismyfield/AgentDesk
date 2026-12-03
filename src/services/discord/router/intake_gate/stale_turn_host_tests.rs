@@ -6,11 +6,10 @@ use std::sync::atomic::Ordering;
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
 use super::*;
-use crate::services::discord::admin_host_guard::tests::{Host, ModeTmux, Tmux};
+use crate::services::discord::admin_host_guard::tests::{ModeTmux, Tmux};
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::host_defer_gate::tests::{map_channel, postgres};
 use crate::services::discord::host_teardown_fixture_test_host::shared_on;
-use crate::services::discord::host_teardown_gate::test_support::channel_key;
 use crate::services::provider::CancelToken;
 use crate::services::provider::cancel_token_cleanup::authority::TmuxBinding;
 
@@ -108,17 +107,6 @@ async fn stale_thread(
     let parent = ChannelId::new(thread.get() + 10);
     shared.dispatch.thread_parents.insert(parent, thread);
     (shared, registry, token, parent)
-}
-
-fn mapped(shared: &SharedData, parent: ChannelId) -> Option<ChannelId> {
-    (shared.dispatch.thread_parents.get(&parent)).map(|thread| *thread.value())
-}
-
-/// Whether `token` still holds `channel`, uncancelled.
-async fn holds(shared: &Arc<SharedData>, channel: ChannelId, token: &Arc<CancelToken>) -> bool {
-    let after = crate::services::discord::mailbox_snapshot(shared, channel).await;
-    let owned = (after.cancel_token.as_ref()).is_some_and(|held| Arc::ptr_eq(held, token));
-    owned && !token.cancelled.load(Ordering::Relaxed)
 }
 
 // Two cleans racing on one witness release A once: one counter decrement, one completion.

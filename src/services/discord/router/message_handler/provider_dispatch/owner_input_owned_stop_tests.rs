@@ -1,6 +1,6 @@
 //! Owner busy inputs reach stop through admission, intake, the pane's Enter and the text command.
 use super::*;
-use crate::services::discord::{Data, inflight};
+use crate::services::discord::Data;
 use poise::serenity_prelude::{Message, MessageId, UserId};
 use std::io::Write;
 use std::sync::atomic::Ordering;
@@ -15,16 +15,11 @@ struct StopRig {
     intake: IntakeRig,
     session: String,
     sid: String,
-    opener_end: u64,
 }
 
 impl StopRig {
     async fn new(id: u64, marker: Option<&str>) -> Self {
         Self::build(id, marker, false).await
-    }
-
-    async fn idle(id: u64) -> Self {
-        Self::build(id, None, true).await
     }
 
     async fn build(id: u64, marker: Option<&str>, idle: bool) -> Self {
@@ -49,7 +44,6 @@ impl StopRig {
         let opener = json!({"type":"user","uuid":"external-opener","sessionId":sid,
             "message":{"role":"user","content":"external parent"}});
         let opener = format!("{opener}\n");
-        let opener_end = opener.len() as u64;
         fs::create_dir_all(intake.transcript.parent().unwrap()).unwrap();
         if idle {
             fs::write(&intake.transcript, IDLE).unwrap();
@@ -96,7 +90,6 @@ impl StopRig {
             intake,
             session,
             sid,
-            opener_end,
         }
     }
 

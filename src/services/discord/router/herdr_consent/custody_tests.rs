@@ -391,10 +391,6 @@ fn live_outbox_custody_sink_passes_shared_durable_conformance_pg() {
         });
 }
 
-struct AckFailure<'a> {
-    sink: &'a mut LiveSink,
-    marker: std::path::PathBuf,
-}
 #[async_trait::async_trait]
 impl CustodySink for AckFailure<'_> {
     async fn release(&mut self, key: &SettlementKey, intent: &IntentRef) -> Result<(), String> {

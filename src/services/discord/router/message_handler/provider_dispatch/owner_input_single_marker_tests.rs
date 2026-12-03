@@ -1,7 +1,5 @@
 use super::*;
-use crate::services::discord::turn_view_reconciler as view;
 use crate::test_support::wait::{WAIT_CAP, await_within};
-use poise::serenity_prelude::{self as serenity, MessageId, UserId};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 fn pause_next_load(rig: &IntakeRig) -> tokio::net::UnixListener {

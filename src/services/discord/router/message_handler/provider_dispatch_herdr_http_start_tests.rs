@@ -454,14 +454,7 @@ pub(super) struct OutputGate {
     release: tokio::sync::Notify,
 }
 
-impl OutputGate {
-    fn open(&self) {
-        self.held.store(false, Ordering::SeqCst);
-        self.release.notify_one();
-    }
-}
 
-struct OutputGateRelease(Arc<OutputGate>);
 impl Drop for OutputGateRelease {
     fn drop(&mut self) {
         self.0.open();

@@ -1,8 +1,7 @@
 //! The owner's busy Codex tmux branch from `provider_dispatch::execute`: a real pane drawing a
 //! captured busy Codex screen under a traced tmux, the owner's actor, and the pane's own record.
-use super::tests::{AUTHOR, NAME, PROMPT, Rig, owned};
+use super::tests::{AUTHOR, NAME, PROMPT, Rig};
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::services::claude_tui::input::submission::tests::wait;
 use crate::services::provider::ProviderKind;
 use crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixture;
@@ -14,12 +13,6 @@ const ROWS: usize = 40;
 fn fixture(name: &str) -> String {
     let dir = Path::new(crate::runtime_layout::REPO_ROOT).join("tests/fixtures/codex_busy_inject");
     fs::read_to_string(dir.join(name)).unwrap()
-}
-
-/// A pane that draws the bottom of a captured busy, or idle, Codex screen with the cursor in its
-/// empty composer; a paste is recorded and drawn in the composer, and each Enter is recorded.
-fn codex_renderer(f: &Fixture, name: &str, idle: bool) -> std::path::PathBuf {
-    codex_renderer_in(f, name, idle, None)
 }
 
 /// As `codex_renderer`, with the pane's process started in `dir` when given.
@@ -100,13 +93,4 @@ while True:
     root
 }
 
-impl Rig {
-    fn codex(&self) -> Result<(), String> {
-        self.dispatch(ProviderKind::Codex, target::Phase::Busy, &self.transcript())
-    }
-
-    fn frame(&self) -> String {
-        busy_inject::frame("discord", AUTHOR, NAME, &self.nonce, PROMPT)
-    }
-}
 
