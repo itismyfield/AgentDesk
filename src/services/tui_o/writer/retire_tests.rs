@@ -1043,7 +1043,7 @@ async fn readers_s1a_unsafe_missing_never_retires() {
         let retained = || {
             let base = cursor_dir.parent().unwrap();
             let mut files = std::collections::BTreeMap::new();
-            for directory in ["spool"] {
+            for directory in ["cursor", "spool"] {
                 for entry in std::fs::read_dir(base.join(directory)).unwrap() {
                     let path = entry.unwrap().path();
                     files.insert(path.clone(), std::fs::read(path).unwrap());
@@ -1082,7 +1082,7 @@ async fn readers_s1a_unsafe_missing_never_retires() {
         if matches!(case, "no_witness" | "old_witness") {
             assert!(failed.is_ok(), "historical missing source may park: {case}");
             assert!(s.is_parked(&old), "{case}");
-            assert_eq!(retained(), retained_before.unwrap(), "spool kept {case}");
+            assert_eq!(retained(), retained_before.unwrap(), "retained {case}");
         } else if matches!(case, "recent" | "partial" | "latest") {
             assert!(
                 matches!(&failed, Err(WriterAlarm::HaltedMissingSource { source, .. }) if source == &old),
@@ -1091,11 +1091,6 @@ async fn readers_s1a_unsafe_missing_never_retires() {
         } else {
             assert!(matches!(failed, Err(WriterAlarm::Halted { .. })), "{case}");
         }
-        // A parked historical source stays parked across boots (#8527); nothing else changes.
-        let before = crate::services::tui_o::store::spool::Cursor {
-            retired: matches!(case, "no_witness" | "old_witness"),
-            ..before
-        };
         assert_eq!(w.store().cursor(&old).unwrap(), &before, "{case}");
         drop(fault);
         assert_eq!(h.channel().cursor(&old).unwrap(), &before, "durable {case}");
@@ -1115,9 +1110,44 @@ async fn readers_s1a_unsafe_missing_never_retires() {
     }
 }
 
-/// #8527: a deleted superseded transcript was parked (and warned) again on every boot.
+/// A boot over the deleted, already superseded A (log A→B→A→C) parks A and still reaches C.
 #[tokio::test(start_paused = true)]
-async fn readers_parked_historical_missing_source_parks_once_across_boots() {
+async fn readers_parked_superseded_rebind_still_follows_to_current() {
+    use super::super::super::{ReaderConfig, rotation::Sources};
+    let (h, path, old, bindings) = started(&row("m0", "before"));
+    let (_, new) = transcript(&path, "next.jsonl", "s2", b"");
+    let (_, current) = transcript(&path, "third.jsonl", "s3", b"");
+    bindings.commit(hop_at(2, "tmux", Some(&old), &new, BindingCause::Clear, ""));
+    let policy = Some(ReaderConfig { dormant: true });
+    drop(reader_engine(&h, bindings.clone(), policy));
+    bindings.commit(hop_at(3, "tmux", Some(&new), &old, BindingCause::Clear, ""));
+    bindings.commit(hop_at(
+        4,
+        "tmux",
+        Some(&old),
+        &current,
+        BindingCause::Clear,
+        "",
+    ));
+    std::fs::remove_file(&path).unwrap();
+    let mut w = h.writer();
+    let mut s =
+        Sources::new(CHANNEL, ShadowProvider::Claude, bindings).with_readers(policy.unwrap());
+    let mut d = UnitDeriver::new(CHANNEL, ShadowProvider::Claude);
+    s.resume_at(
+        &mut w,
+        &mut d,
+        &mut VecDeque::new(),
+        std::time::SystemTime::now(),
+    )
+    .unwrap();
+    s.follow(&mut w).unwrap();
+    assert_eq!(h.channel().binding_checkpoint().unwrap(), Some(4));
+}
+
+/// With the binding log unreadable, a parked-earlier A that was bound again and deleted halts.
+#[tokio::test(start_paused = true)]
+async fn readers_parked_then_rebound_missing_source_halts_while_log_unreadable() {
     use super::super::super::{ReaderConfig, rotation::Sources};
     use std::time::{Duration, SystemTime};
     let (h, path, old, bindings) = started(&row("m0", "before"));
@@ -1129,31 +1159,32 @@ async fn readers_parked_historical_missing_source_parks_once_across_boots() {
         .set_modified(stale)
         .unwrap();
     bindings.commit(hop_at(2, "tmux", Some(&old), &new, BindingCause::Clear, ""));
-    let (mut s, mut w, mut d, mut owed) = reader_engine_at(
-        &h,
-        bindings.clone(),
-        Some(ReaderConfig { dormant: true }),
-        now,
-    );
+    let policy = ReaderConfig { dormant: true };
+    let (mut s, mut w, mut d, mut owed) = reader_engine_at(&h, bindings.clone(), Some(policy), now);
     s.capture(&mut w, &mut d, &mut owed).unwrap();
     reader_tend(&mut s, &mut w, now).await.unwrap();
-    std::fs::remove_file(&path).unwrap();
     drop((s, w, d, owed));
     let at = now + Duration::from_secs(24 * 3600);
-    let mut parked = Vec::new();
-    for _ in 0..2 {
+    let boot = |bindings: &Arc<FakeBindings>| {
         let mut w = h.writer();
-        let mut s = Sources::new(CHANNEL, ShadowProvider::Claude, bindings.clone())
-            .with_readers(ReaderConfig { dormant: true });
+        let mut s =
+            Sources::new(CHANNEL, ShadowProvider::Claude, bindings.clone()).with_readers(policy);
         let mut d = UnitDeriver::new(CHANNEL, ShadowProvider::Claude);
-        s.resume_at(&mut w, &mut d, &mut VecDeque::new(), at)
-            .unwrap();
-        parked.push(s.is_parked(&old));
-    }
-    // The "missing source parked" warning fires only when a reader parks: once, not per boot.
-    assert_eq!(parked, [true, false]);
-    assert!(h.channel().cursor(&old).unwrap().retired);
-    assert!(h.port.posts().is_empty());
+        let booted = s.resume_at(&mut w, &mut d, &mut VecDeque::new(), at);
+        (booted.and_then(|()| s.follow(&mut w)), s.is_parked(&old))
+    };
+    let aside = path.with_file_name("aside.jsonl");
+    std::fs::rename(&path, &aside).unwrap();
+    assert!(matches!(boot(&bindings), (Ok(()), true)));
+    std::fs::rename(&aside, &path).unwrap();
+    bindings.commit(hop_at(3, "tmux", Some(&new), &old, BindingCause::Clear, ""));
+    std::fs::remove_file(&path).unwrap();
+    bindings.fail(Some("binding log unreadable"));
+    let (failed, _) = boot(&bindings);
+    assert!(
+        matches!(&failed, Err(WriterAlarm::HaltedMissingSource { source, .. }) if source == &old),
+        "{failed:?}"
+    );
 }
 
 #[tokio::test(start_paused = true)]
