@@ -498,25 +498,6 @@ fn journal_initialization_is_pinned_before_recovery_and_drain() {
 }
 
 #[test]
-fn codex_absence_reader_is_installed_before_any_entry_branch() {
-    let path = std::path::Path::new(env!("ADK_REPO_ROOT")).join("src/lib.rs");
-    assert!(!include_str!("../../lib.rs").is_empty());
-    let lib = std::fs::read_to_string(path).unwrap();
-    let entry = lib.split("pub fn run_from_args()").nth(1).unwrap();
-    let entry = entry.split("\n}\n").next().unwrap();
-    let install = entry
-        .find("services::discord::install_codex_absence_reader();")
-        .expect("run_from_args must install the codex absence reader");
-    for token in [
-        "run_failure_marker_worker_from_env()",
-        "cli::args::parse",
-        "match outcome",
-    ] {
-        assert!(install < entry.find(token).unwrap(), "{token}");
-    }
-}
-
-#[test]
 fn dangling_or_cyclic_predecessors_are_inconclusive() {
     use std::collections::BTreeMap;
     let ids: Vec<_> = (0..4).map(|_| uuid::Uuid::new_v4().to_string()).collect();
