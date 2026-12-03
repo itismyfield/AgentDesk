@@ -7,12 +7,10 @@ use crate::services::discord::inflight::{self, InflightTurnState};
 use crate::services::discord::recovery_engine;
 use crate::services::discord::{mailbox_snapshot, make_shared_data_for_tests};
 use crate::services::tui_prompt_dedupe::{ExternalInputRelayLease, TuiRuntimeBinding};
-use crate::services::turn_orchestrator::ActiveTurnKind;
 use axum::{Json, body::Bytes, http::Uri};
 use poise::serenity_prelude::UserId;
 use serde_json::Value;
 use std::time::Instant;
-use synthetic_start::bridge_handoff::ADMISSION_PAUSE;
 use tokio::net::TcpListener;
 
 const TMUX: &str = "c3r-fenced-admission";

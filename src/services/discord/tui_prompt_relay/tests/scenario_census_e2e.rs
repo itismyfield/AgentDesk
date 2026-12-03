@@ -6,7 +6,6 @@
 //! deleting or reclassifying a file fails here instead of quietly moving the
 //! executed count.
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc;
 

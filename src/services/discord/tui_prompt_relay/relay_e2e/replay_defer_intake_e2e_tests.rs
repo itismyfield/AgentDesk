@@ -1,10 +1,9 @@
 //! Gateway lookup failures preserve durable input custody even with new producers off.
 //! Deferral never reports custody it does not have, and restored lookup permits one dispatch.
 
-use super::{CHANNEL_ID, RelayE2eHarness, discord_mock::user_message};
+use super::{CHANNEL_ID, RelayE2eHarness};
 use crate::db::auto_queue::test_support::TestPostgresDb;
-use crate::services::discord::replay_policy::activation::test_activation;
-use crate::services::discord::{advance_last_message_checkpoint, runtime_store};
+use crate::services::discord::runtime_store;
 use poise::serenity_prelude::{ChannelId, MessageId};
 
 const MESSAGE_ID: u64 = 940_487_400_006_002;

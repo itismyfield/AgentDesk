@@ -85,5 +85,3 @@ async fn boot(fixture: &Fixture) {
     crate::services::discord::tmux::restore_tmux_watchers(&fixture.install.http, fixture.shared())
         .await;
 }
-
-use crate::services::discord::tmux::restore_retry;

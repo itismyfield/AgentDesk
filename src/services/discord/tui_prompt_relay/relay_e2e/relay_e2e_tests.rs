@@ -39,6 +39,8 @@ mod pending_admission_e2e;
 mod prompt_identity_e2e;
 #[path = "queue_recovery_e2e_tests.rs"]
 mod queue_recovery_e2e;
+#[path = "registered_bootstrap_e2e_tests.rs"]
+mod registered_bootstrap_e2e;
 #[path = "replay_defer_intake_e2e_tests.rs"]
 mod replay_defer_intake_e2e;
 #[path = "stale_resume_retry_e2e_tests.rs"]

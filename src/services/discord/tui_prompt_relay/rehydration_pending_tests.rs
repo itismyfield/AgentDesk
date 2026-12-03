@@ -1,13 +1,9 @@
 //! The rehydrate pass restores a durable Pending after a restart with no hook to redo it.
 use super::*;
-use crate::services::claude_tui::hook_server::adoption_retry::{
-    deferred_adoption_count, reset_deferred_adoptions_for_tests,
-};
+use crate::services::claude_tui::hook_server::adoption_retry::reset_deferred_adoptions_for_tests;
 use crate::services::claude_tui::hook_server::retry_deferred_claude_adoptions;
 use crate::services::tui_prompt_dedupe::pending::{
-    CHANNEL_MAPPING_TTL, ExactPathWait, PendingRestore, age_channel_mapping_for_tests,
-    expire_channel_mapping_for_tests, expire_runtime_binding_for_tests, last_restore_outcome,
-    reset_restore_outcomes_for_tests,
+    ExactPathWait, PendingRestore, last_restore_outcome, reset_restore_outcomes_for_tests,
 };
 use crate::services::tui_prompt_dedupe::{
     register_launched_tmux_runtime_binding, resolve_tmux_session_name,

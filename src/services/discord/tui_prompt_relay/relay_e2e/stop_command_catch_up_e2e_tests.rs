@@ -3,11 +3,9 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use super::{AbortOnDrop, RelayE2eHarness};
 use crate::services::discord::Error;
-use crate::services::discord::catch_up::retry_state::arm_catch_up_retry_for_tests;
 use crate::services::provider::CancelToken;
 
 /// A snowflake base minted 30s ago, inside both catch-up age windows.

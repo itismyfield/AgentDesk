@@ -6,9 +6,7 @@ use crate::services::cluster::stream_relay::{
     RelaySink, RelaySinkError, RelaySinkOutcome, StreamFrame,
 };
 use crate::services::discord::inflight;
-use crate::services::discord::session_relay_sink::tests::idle_relay_harness::{
-    IdleRelayHarness, PAYLOAD, live_watcher,
-};
+use crate::services::discord::session_relay_sink::tests::idle_relay_harness::live_watcher;
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 use tokio::sync::Notify;
 

@@ -1,14 +1,13 @@
 //! The live record lands before the handler, catch-up re-reads it under the record lock
 //! right before the enqueue commit, and a broken record never settles anything.
 
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use super::discord_mock::{BOT_ID, HistoryQuery};
 use super::stop_command_catch_up_e2e::{
     assert_no_unhandled, hold_a_turn, queued_ids, recent_snowflake_base, stop_the_turn_with,
 };
-use super::{PROVIDER_KEY, RelayE2eHarness, wait_until};
+use super::{PROVIDER_KEY, RelayE2eHarness};
 use crate::services::discord::catch_up::consumed_commands::test_gate::{self, Stage};
 use crate::services::discord::runtime_store;
 

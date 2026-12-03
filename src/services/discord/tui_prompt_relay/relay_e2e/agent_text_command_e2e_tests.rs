@@ -2,12 +2,11 @@
 //! `!restart` and `!stop` work through intake, a removed name only gets an answer, other `!` is chat.
 
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use poise::serenity_prelude as serenity;
 
+use super::RelayE2eHarness;
 use super::stop_command_catch_up_e2e::{assert_no_unhandled, hold_a_turn, recent_snowflake_base};
-use super::{RelayE2eHarness, wait_until};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::services::discord::host_defer_gate::tests::ScriptedTmux;
 

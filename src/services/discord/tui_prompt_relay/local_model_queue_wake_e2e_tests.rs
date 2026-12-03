@@ -9,7 +9,7 @@ use std::time::Duration;
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId};
 
-use super::relay_e2e::{self, CHANNEL_ID, RelayE2eHarness};
+use super::relay_e2e::{self, RelayE2eHarness};
 
 const A_MESSAGE_ID: u64 = 940_487_400_000_011;
 const B_MESSAGE_ID: u64 = 940_487_400_000_012;

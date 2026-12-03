@@ -4,7 +4,6 @@ use crate::services::discord::inflight::{
     save_stream_tick_state_if_bridge_authority,
 };
 use crate::services::tui_prompt_dedupe as dedupe;
-use std::sync::atomic::AtomicUsize;
 
 const SESSION: &str = "AgentDesk-codex-5755-idempotency";
 const CHANNEL: u64 = 5755;

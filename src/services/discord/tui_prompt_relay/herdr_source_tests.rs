@@ -18,9 +18,9 @@ use crate::services::herdr_launch::{
     unset_herdr_env_before_exec,
 };
 use crate::services::provider::ProviderKind;
+use crate::services::session_host::HerdrMismatch;
 use crate::services::session_host::HerdrPaneEvidence;
 use crate::services::session_host::{EvidenceGap, RestoreResume, ServerWitness};
-use crate::services::session_host::{HerdrMismatch, HerdrUnknown};
 use crate::services::tui_o::shadow::capture::file_identity;
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 use crate::services::tui_prompt_dedupe::binding_events::{
@@ -29,7 +29,7 @@ use crate::services::tui_prompt_dedupe::binding_events::{
 use crate::services::tui_prompt_dedupe::{
     register_tmux_runtime_binding, reset_state_for_tests, runtime_binding_for_tmux_session,
 };
-use HerdrExecutionMatch::{Match, Mismatch, Unknown};
+use HerdrExecutionMatch::{Match, Mismatch};
 
 const CHANNEL: &str = "1479671301387059300";
 const PANE: &str = "pane-7";

@@ -1,7 +1,4 @@
 use super::*;
-use crate::services::discord::recovery_engine::{
-    ManualRebindOverrides, RebindError, rebind_inflight_for_channel,
-};
 use crate::services::tui_o::turn_mode::TestConfirmation;
 use crate::services::tui_prompt_dedupe::ObservedTuiPrompt;
 

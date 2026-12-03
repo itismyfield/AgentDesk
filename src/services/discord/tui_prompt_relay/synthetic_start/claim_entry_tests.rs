@@ -4,13 +4,12 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use ::serenity::model::id::{MessageId, UserId};
+use ::serenity::model::id::MessageId;
 use poise::serenity_prelude::ChannelId;
 
-use crate::services::discord::inflight::{self, InflightTurnState, TurnSource};
-use crate::services::discord::{mailbox_snapshot, mailbox_try_start_turn_kinded};
+use crate::services::discord::inflight::{self};
+use crate::services::discord::mailbox_try_start_turn_kinded;
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::tui_prompt_dedupe::ExternalInputRelayLease;
 use crate::services::turn_orchestrator::ActiveTurnKind;
 
 use super::super::stale_reclaim;
