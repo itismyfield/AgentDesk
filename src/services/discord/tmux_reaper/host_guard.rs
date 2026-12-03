@@ -1,7 +1,9 @@
 //! Host guard pieces the tmux reaper's automatic teardowns take before a state change.
 //! They reuse the keyed sessions-row gate; a failed tmux probe never reads as absent.
 
+use std::future::Future;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
 use poise::serenity_prelude::ChannelId;
@@ -11,6 +13,8 @@ use super::super::adk_session::build_namespaced_session_key;
 use super::super::host_teardown_gate::shared_teardown;
 use super::super::inflight::{KeyedTeardown, keyed_teardown};
 use super::super::session_identity::tmux_name_from_session_key;
+use crate::services::cluster::node_registry::resolve_self_instance_id_without_config;
+use crate::services::platform::tmux::list_session_names;
 use crate::services::provider::{ProviderKind, parse_provider_and_channel_from_tmux_name};
 use crate::services::session_host::{
     HostPresence, HostSessionRef, InteractiveSessionHost, TmuxHost,
@@ -51,6 +55,60 @@ pub(super) fn tmux_session_not_missing(name: String) -> BoxFuture<'static, bool>
             _ => true,
         }
     })
+}
+
+/// Runs cleanup only when the list succeeds within the caller's wait budget.
+pub(super) async fn with_reaper_list<F: Future<Output = ()>>(
+    caller: &'static str,
+    clean: impl FnOnce(Vec<String>) -> F,
+) -> bool {
+    with_reaper_list_using(caller, list_session_names, clean).await
+}
+
+pub(super) async fn with_reaper_list_using<F: Future<Output = ()>>(
+    caller: &'static str,
+    list: impl FnOnce() -> Result<Vec<String>, String> + Send + 'static,
+    clean: impl FnOnce(Vec<String>) -> F,
+) -> bool {
+    let lookup_id = uuid::Uuid::new_v4();
+    let instance_id = resolve_self_instance_id_without_config();
+    let started = Instant::now();
+    tracing::info!(%lookup_id, caller, %instance_id, phase = "started", "tmux reaper list");
+
+    let dispatch = tracing::dispatcher::get_default(Clone::clone);
+    let worker_instance_id = instance_id.clone();
+    let list = tokio::task::spawn_blocking(move || {
+        let listed = list();
+        let (result, error) = match &listed {
+            Ok(_) => ("ok", None),
+            Err(error) => ("command_error", Some(error.as_str())),
+        };
+        // The caller can time out before the blocking lookup returns.
+        tracing::dispatcher::with_default(&dispatch, || {
+            tracing::info!(%lookup_id, caller, instance_id = %worker_instance_id,
+                phase = "completed", result, error, elapsed_ms = started.elapsed().as_millis(),
+                "tmux reaper list");
+        });
+        listed
+    });
+
+    match tokio::time::timeout(Duration::from_secs(10), list).await {
+        Ok(Ok(Ok(names))) => {
+            clean(names).await;
+            true
+        }
+        Ok(Ok(Err(_))) => false,
+        Ok(Err(error)) => {
+            tracing::warn!(%lookup_id, caller, %instance_id, phase = "join_error",
+                %error, elapsed_ms = started.elapsed().as_millis(), "tmux reaper list");
+            false
+        }
+        Err(_) => {
+            tracing::warn!(%lookup_id, caller, %instance_id, phase = "wait_timeout",
+                elapsed_ms = started.elapsed().as_millis(), "tmux reaper list");
+            false
+        }
+    }
 }
 
 /// The fresh-routine backstop's gate: each row a run recorded as owning `session_name` is
