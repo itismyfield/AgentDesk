@@ -69,3 +69,32 @@ fn automatic_codex_age_real_native_mirrors_and_terminal_fallback_are_pure() {
     assert_eq!(std::fs::read(&cursor.source.path).unwrap(), before);
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
 }
+
+#[test]
+fn automatic_codex_age_operating_rollout_016x_activity_is_known_and_maximal() {
+    let fixture =
+        include_str!("../../../../../tests/fixtures/codex_retention/activity_rollout_016x.jsonl");
+    let mut rows: Vec<Value> = fixture
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    rows[0]["payload"]["id"] = json!(SESSION);
+    rows[0]["payload"]["session_id"] = json!(SESSION);
+    for row in &mut rows {
+        if row["payload"].get("thread_id").is_some() {
+            row["payload"]["thread_id"] = json!(SESSION);
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    let cursor = native(root.path(), &rows[0], &rows[1..]);
+    assert_eq!(
+        age(&cursor, root.path()),
+        Some(at("2026-10-01T00:00:11Z")),
+        "[ba:r2:operating_activity] all native non-header activity contributes"
+    );
+    let last = age(&cursor, root.path());
+    let exact = at("2026-10-01T00:00:11Z") + Duration::from_secs(7 * 24 * 60 * 60);
+    assert!(!old_enough(last, exact - Duration::from_nanos(1)));
+    assert!(old_enough(last, exact));
+    assert!(old_enough(last, exact + Duration::from_nanos(1)));
+}
