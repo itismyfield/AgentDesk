@@ -754,33 +754,54 @@ mod telemetry_latency_range {
         relay_event(&pool, "111", Some("r-a2"), relay_at, 90_000).await;
         // Legacy rows (pre turn_id stamping) attribute through the turn whose run
         // covers them in that channel: 444 was a2's hours earlier, a1's now.
-        for (turn_id, agent_id, started, finished) in [
+        // In 555, a1 finished just before the row was flushed and a2 started
+        // right after: both could have emitted it, so it stays unattributed.
+        let ms = Duration::milliseconds;
+        for (turn_id, agent_id, channel, started, finished) in [
             (
                 "legacy-a2",
                 "a2",
+                "444",
                 now - Duration::hours(3),
                 now - Duration::minutes(170),
             ),
             (
                 "legacy-a1",
                 "a1",
+                "444",
                 now - Duration::minutes(30),
                 now - Duration::minutes(5),
+            ),
+            (
+                "adjacent-a1",
+                "a1",
+                "555",
+                relay_at - Duration::minutes(2),
+                relay_at - ms(700),
+            ),
+            (
+                "adjacent-a2",
+                "a2",
+                "555",
+                relay_at - ms(600),
+                relay_at + Duration::seconds(19),
             ),
         ] {
             sqlx::query(
                 "INSERT INTO turns (turn_id, channel_id, agent_id, started_at, finished_at)
-                 VALUES ($1, '444', $2, $3, $4)",
+                 VALUES ($1, $5, $2, $3, $4)",
             )
             .bind(turn_id)
             .bind(agent_id)
             .bind(started)
             .bind(finished)
+            .bind(channel)
             .execute(&pool)
             .await
             .unwrap();
         }
         relay_event(&pool, "444", None, relay_at, 300).await;
+        relay_event(&pool, "555", None, relay_at, 700).await;
         // No turn covers this legacy row: counted only unfiltered.
         relay_event(&pool, "111", None, relay_at, 50).await;
         insert_event(
@@ -813,7 +834,7 @@ mod telemetry_latency_range {
         assert_eq!(relay["target_ms"], 30_000);
         assert_eq!(relay["scope"], "discord_relay");
         assert_eq!(relay["source"], "turn_bridge.turn_start_to_first_relay_ms");
-        assert_eq!(relay["buckets"][24]["count"], 6);
+        assert_eq!(relay["buckets"][24]["count"], 7);
         assert_eq!(relay["buckets"][24]["max_ms"], 90_000);
         let relay_a1 = load(
             &pool,

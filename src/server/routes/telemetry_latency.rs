@@ -132,12 +132,14 @@ impl LatencyScope {
     /// Bucket query over this scope's samples. `$1` window start, `$2` optional
     /// agent id, `$3` window end (`now`). Relay samples are attributed to an
     /// agent through the turn that emitted them (`observability_events.turn_id`).
-    /// Rows recorded before the turn id was stamped fall back to the latest turn
-    /// whose run covers the event in that channel/thread: a channel runs one turn
-    /// at a time and the bridge emits at loop exit, before `finished_at` is
-    /// persisted (60s slack covers the 1s event flush; the 10 min upper bound
-    /// keeps the lookup an `idx_turns_finished_at` range scan). Uncovered rows
-    /// stay unattributed and count only unfiltered.
+    /// Rows recorded before the turn id was stamped are attributed only when
+    /// every turn that could have emitted them in that channel/thread belongs to
+    /// one agent. The bridge emits at loop exit, before `finished_at` is
+    /// persisted, so a candidate started before the row and finished within 60s
+    /// before (event flush lag) to 10 min after it (the bound also keeps the
+    /// lookup an `idx_turns_finished_at` range scan). Rows with no candidate or
+    /// candidates from several agents stay unattributed and count only
+    /// unfiltered.
     fn bucket_sql(self) -> &'static str {
         match self {
             Self::Turn => latency_bucket_sql!(
@@ -160,13 +162,16 @@ impl LatencyScope {
                            WHERE t.turn_id = e.turn_id AND t.agent_id = $2
                        )
                        ELSE (
-                           SELECT t.agent_id FROM turns t
+                           SELECT CASE
+                               WHEN COUNT(*) = COUNT(t.agent_id)
+                                AND COUNT(DISTINCT t.agent_id) = 1
+                               THEN MIN(t.agent_id)
+                           END
+                           FROM turns t
                            WHERE (t.channel_id = e.channel_id OR t.thread_id = e.channel_id)
                              AND t.started_at <= e.created_at
                              AND t.finished_at >= e.created_at - interval '60 seconds'
                              AND t.finished_at <= e.created_at + interval '10 minutes'
-                           ORDER BY t.started_at DESC
-                           LIMIT 1
                        ) = $2
                    END)"
             ),
