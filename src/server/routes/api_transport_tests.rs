@@ -105,6 +105,7 @@ fn claude_accounts_get_omits_raw_cli_identity() {
                 "fiveHour": {"pct": 0, "resetsAt": reset, "metadata": {"private": secret}},
                 "sevenDay": {"pct": 23, "resetsAt": email},
                 "7d Fable": {"pct": 64, "resetsAt": reset, "metadata": {"private": secret}},
+                "scoped": [{"name": "Sonnet", "pct": 39, "resetsAt": reset, "private": secret}],
                 "unapprovedWindow": {"pct": 12, "resetsAt": reset, "private": secret}
             }
         }, {
@@ -162,11 +163,15 @@ fn claude_accounts_get_omits_raw_cli_identity() {
         assert_eq!(account["usage"]["fiveHour"]["pct"], 0.0);
         assert_eq!(account["usage"]["fiveHour"]["resetsAt"], reset);
         assert_eq!(account["usage"]["sevenDay"]["pct"], 23.0);
+        assert!(account["usage"]["sevenDay"]["resetsAt"].is_null());
         assert_eq!(account["usage"]["7d Fable"]["pct"], 64.0);
+        assert_eq!(account["usage"]["7d Sonnet"]["pct"], 39.0);
+        assert!(account["usage"].get("unapprovedWindow").is_none());
         assert_eq!(body["accounts"][1]["usageStatus"], "token_expired");
     }
     assert_eq!(stale["usageDataStale"], true);
     assert_eq!(stale["staleCode"], "refresh_failed");
+    assert_eq!(stale["staleReason"], "Claude usage refresh failed");
     assert_eq!(failure["code"], "execution_failure");
 }
 
