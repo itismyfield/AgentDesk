@@ -34,20 +34,6 @@ fn skips(report: &ManifestAuditReport) -> Vec<&'static str> {
 }
 
 #[test]
-fn only_the_bare_wildcard_is_reserved() {
-    let raw: Vec<String> = ["  agentdesk ", "", "   ", "*", "ch-*", "claude"]
-        .iter()
-        .map(ToString::to_string)
-        .collect();
-    // `ch-*` is a glob the Python distributor expands; this audit must not
-    // reinterpret it, and blanks follow the existing trim/drop handling.
-    assert_eq!(
-        pinned_agent_ids(&raw),
-        ids(&["agentdesk", "ch-*", "claude"])
-    );
-}
-
-#[test]
 fn union_covers_db_only_ids_and_a_failed_source_stops_grading() {
     let temp = tempfile::tempdir().unwrap();
     let manifest = manifest_at(temp.path(), r#"{"skills":{"s":{"agents":["db-only"]}}}"#);
@@ -272,23 +258,6 @@ fn both_keys_are_answered_in_both_manifest_locations() {
     );
     let report = audit(&["agentdesk"], roster, roster, vec![legacy_nested]);
     assert_eq!(skips(&report), vec![NESTED_ID_MISMATCH]);
-}
-
-#[test]
-fn manifest_paths_read_the_runtime_root_and_the_process_home() {
-    // The home half carries three of the four directory roots, so resolving it
-    // away leaves the runtime root alone and every manifest under the other
-    // roots reads as absent rather than as unread.
-    let (root, home) = manifest_path_sources();
-    assert_eq!(root, crate::config::runtime_root());
-    let home = home.expect("$HOME resolves on every host this audit runs on");
-    assert_eq!(Some(&home), dirs::home_dir().as_ref());
-    let home_roots = skill_roots(None, Some(home.clone()));
-    assert_eq!(home_roots.len(), 4, "{home_roots:?}");
-    assert_eq!(
-        default_manifest_paths(),
-        skill_manifest_paths(root, Some(home))
-    );
 }
 
 #[test]

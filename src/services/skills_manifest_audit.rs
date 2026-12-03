@@ -1,4 +1,4 @@
-//! Manifest-to-agent-roster audit for managed skill manifests.
+//! Skill root discovery and manifest-to-agent-roster audit for managed skills.
 //!
 //! Nothing is graded until its premise is confirmed at runtime; an unconfirmed premise
 //! becomes a named skip in `audit_skipped` instead of a guess.
@@ -6,10 +6,8 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
-
-use super::skills_api::{SkillRootKind, skill_roots};
 
 /// Both existence sources are empty, so every id would look dead.
 const EMPTY_ROSTER: &str = "empty_roster";
@@ -118,6 +116,71 @@ fn pinned_agent_ids(raw: &[String]) -> BTreeSet<String> {
         .filter(|value| !value.is_empty())
         .map(ToString::to_string)
         .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SkillRootKind {
+    ManagedDirectory,
+    CachedDirectory,
+    Directory,
+    MarkdownFile,
+}
+
+fn push_skill_root(
+    roots: &mut Vec<(PathBuf, SkillRootKind)>,
+    seen: &mut HashSet<PathBuf>,
+    path: PathBuf,
+    kind: SkillRootKind,
+) {
+    if seen.insert(path.clone()) {
+        roots.push((path, kind));
+    }
+}
+
+/// List roots in discovery order, keeping the first kind for duplicate paths.
+pub(crate) fn skill_roots(
+    runtime_root: Option<PathBuf>,
+    home: Option<PathBuf>,
+) -> Vec<(PathBuf, SkillRootKind)> {
+    let mut roots = Vec::new();
+    let mut seen_roots = HashSet::new();
+    if let Some(runtime_root) = runtime_root {
+        push_skill_root(
+            &mut roots,
+            &mut seen_roots,
+            crate::runtime_layout::managed_skills_root(&runtime_root),
+            SkillRootKind::CachedDirectory,
+        );
+    }
+    if let Some(home) = home {
+        push_skill_root(
+            &mut roots,
+            &mut seen_roots,
+            home.join("ObsidianVault")
+                .join("RemoteVault")
+                .join("99_Skills"),
+            SkillRootKind::ManagedDirectory,
+        );
+        push_skill_root(
+            &mut roots,
+            &mut seen_roots,
+            home.join(".adk").join("release").join("skills"),
+            SkillRootKind::CachedDirectory,
+        );
+        push_skill_root(
+            &mut roots,
+            &mut seen_roots,
+            home.join(".codex").join("skills"),
+            SkillRootKind::Directory,
+        );
+        push_skill_root(
+            &mut roots,
+            &mut seen_roots,
+            home.join(".claude").join("commands"),
+            SkillRootKind::MarkdownFile,
+        );
+    }
+    roots
 }
 
 /// Only directory roots carry a `manifest.json`; the markdown-file root must not.

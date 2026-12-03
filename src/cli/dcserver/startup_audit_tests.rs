@@ -1,6 +1,6 @@
 use super::spawn_skill_manifest_audit_once;
-use crate::server::routes::skills_manifest_audit::{
-    audit_skill_manifest_agents, build_manifest_audit_request,
+use crate::services::skills_manifest_audit::{
+    DirectoryScope, audit_skill_manifest_agents, build_manifest_audit_request,
 };
 use std::collections::BTreeSet;
 use std::sync::{
@@ -36,10 +36,7 @@ async fn stale_agent_and_unlisted_skill_emit_one_boot_warning_in_same_process() 
                     ids.clone(),
                     Some(ids.clone()),
                     Some(ids),
-                    vec![(
-                        manifest,
-                        crate::server::routes::skills_manifest_audit::DirectoryScope::OwnManifest,
-                    )],
+                    vec![(manifest, DirectoryScope::OwnManifest)],
                 ))
                 .warning()
             },
@@ -81,10 +78,7 @@ async fn clean_audit_emits_no_boot_warning_and_scheduling_never_waits_for_inspec
                 ids.clone(),
                 Some(ids.clone()),
                 Some(ids),
-                vec![(
-                    manifest,
-                    crate::server::routes::skills_manifest_audit::DirectoryScope::OwnManifest,
-                )],
+                vec![(manifest, DirectoryScope::OwnManifest)],
             ))
             .warning()
         },

@@ -884,8 +884,6 @@ src/
 │   │   ├── settings.rs
 │   │   ├── skill_usage_analytics.rs
 │   │   ├── skills_api.rs
-│   │   ├── skills_manifest_audit.rs
-│   │   ├── skills_manifest_audit_tests.rs
 │   │   ├── stats.rs
 │   │   ├── termination_events.rs
 │   │   ├── transcript_rotation.rs
@@ -5731,6 +5729,8 @@ src/
 │   ├── session_resume.rs
 │   ├── session_selector_validity.rs
 │   ├── settings.rs
+│   ├── skills_manifest_audit.rs
+│   ├── skills_manifest_audit_tests.rs
 │   ├── stale_turn_reconciler.rs
 │   ├── task_completion_v1.rs
 │   ├── terminal_status_formatting.rs

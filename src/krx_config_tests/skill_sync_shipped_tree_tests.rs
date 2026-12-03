@@ -1,10 +1,12 @@
-//! Shipped skills-tree test that audits through the root skills-manifest route, moved out of KRX
-//! runtime_layout.
+//! Audit the shipped skills tree through the shared manifest audit service.
 
 use crate::runtime_layout::{
     SkillSyncReport,
     copy_skill_dir_resolving_symlinks_for_test as copy_skill_dir_resolving_symlinks,
     managed_skills_manifest_path, managed_skills_root, sync_managed_skills,
+};
+use crate::services::skills_manifest_audit::{
+    DirectoryScope, audit_skill_manifest_agents, build_manifest_audit_request,
 };
 use std::collections::BTreeSet;
 use std::fs;
@@ -33,17 +35,15 @@ fn shipped_skills_tree_links_nothing_and_revives_no_stale_link() {
         crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &home);
     let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("skills");
     copy_skill_dir_resolving_symlinks(&shipped, &managed_skills_root(&root)).unwrap();
-    let audit = crate::server::routes::skills_manifest_audit::audit_skill_manifest_agents(
-        crate::server::routes::skills_manifest_audit::build_manifest_audit_request(
-            ["live".to_string()].into(),
-            Some(["live".to_string()].into()),
-            Some(BTreeSet::new()),
-            vec![(
-                managed_skills_manifest_path(&root),
-                crate::server::routes::skills_manifest_audit::DirectoryScope::OwnManifest,
-            )],
-        ),
-    );
+    let audit = audit_skill_manifest_agents(build_manifest_audit_request(
+        ["live".to_string()].into(),
+        Some(["live".to_string()].into()),
+        Some(BTreeSet::new()),
+        vec![(
+            managed_skills_manifest_path(&root),
+            DirectoryScope::OwnManifest,
+        )],
+    ));
     assert_eq!(
         audit.warning(),
         None,

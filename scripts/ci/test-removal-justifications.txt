@@ -3875,3 +3875,5 @@ agentdesk voice::utils::tests::passes_through_relative_paths_without_tilde | rem
 agentdesk voice::utils::tests::preserves_non_tilde_path_text_exactly | removed | Voice removed: the Discord voice-channel runtime, STT/TTS, voice routes and voice config this test covered were deleted
 agentdesk voice::utils::tests::preserves_tilde_path_component_trailing_space | removed | Voice removed: the Discord voice-channel runtime, STT/TTS, voice routes and voice config this test covered were deleted
 agentdesk voice::utils::tests::returns_input_when_no_tilde | removed | Voice removed: the Discord voice-channel runtime, STT/TTS, voice routes and voice config this test covered were deleted
+agentdesk server::routes::skills_manifest_audit::tests::manifest_paths_read_the_runtime_root_and_the_process_home | removed | keep-essential-tests-1202: directly compares internal path helpers to their delegates
+agentdesk server::routes::skills_manifest_audit::tests::only_the_bare_wildcard_is_reserved | removed | keep-essential-tests-1202: internal selector helper unit test, audit wildcard behavior covered at report boundary
