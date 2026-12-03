@@ -232,7 +232,7 @@ fn a_front_behind_a_long_turn_is_delivered_untold_and_unretained() {
     }
 }
 
-/// #8459: every grant of a held front with no stored hold restarted the episode clock, so the
+/// Every grant of a held front with no stored hold restarted the episode clock, so the
 /// in-flight 30 s post's answer was refused and each retry posted a new message.
 #[test]
 fn regrants_of_one_held_original_post_its_notice_once_and_edit_it() {
