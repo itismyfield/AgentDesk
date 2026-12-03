@@ -105,7 +105,7 @@ impl StoredExecutionDefinition {
             runner: self
                 .runner
                 .clone()
-                .map(super::trigger::without_engine_state)
+                .map(super::action::without_engine_state)
                 .unwrap_or_else(|| quickjs_runner(&self.script_ref)),
             headless_failure_notice_limit: self.headless_failure_notice_limit,
         }

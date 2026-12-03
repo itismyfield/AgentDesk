@@ -2180,7 +2180,7 @@ impl RoutineStore {
         .bind(
             new_routine
                 .checkpoint
-                .map(super::trigger::without_engine_state),
+                .map(super::action::without_engine_state),
         )
         .bind(discord_thread_id)
         .bind(new_routine.timeout_secs)
@@ -2284,7 +2284,7 @@ impl RoutineStore {
         .bind(update_next_due_at)
         .bind(next_due_at)
         .bind(patch.checkpoint.is_some())
-        .bind(patch.checkpoint.flatten().map(super::trigger::without_engine_state))
+        .bind(patch.checkpoint.flatten().map(super::action::without_engine_state))
         .bind(discord_thread_id_was_set)
         .bind(discord_thread_id.flatten())
         .bind(timeout_secs_was_set)

@@ -44,7 +44,7 @@ pub async fn execute_claimed_script_run(
     let checkpoint = claimed
         .checkpoint
         .clone()
-        .map(trigger::without_engine_state);
+        .map(super::super::action::without_engine_state);
     let fresh_context_guaranteed = pre_provider_fresh_context_guaranteed();
     let agent = load_tick_agent_context(store, claimed.agent_id.as_deref()).await?;
     let observations = match store
