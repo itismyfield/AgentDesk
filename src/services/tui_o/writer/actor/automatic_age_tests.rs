@@ -33,3 +33,26 @@ fn automatic_age_reads_dialogue_up_to_exactly_the_byte_budget() {
     let at = last_dialogue(&cursor(dir.path(), &bytes));
     assert_eq!((over, at), (None, Some(timestamp("2026-09-27T00:00:00Z"))));
 }
+
+#[test]
+fn automatic_age_reads_captured_claude_rows_and_uses_the_latest_dialogue() {
+    let fixture = include_str!(
+        "../../../../../tests/fixtures/hook_payload/claude-2.1.283.transcript-shapes.jsonl"
+    );
+    let mut bytes = Vec::new();
+    for line in fixture.lines() {
+        let captured: serde_json::Value = serde_json::from_str(line).unwrap();
+        serde_json::to_writer(&mut bytes, &captured["record"]).unwrap();
+        bytes.push(b'\n');
+    }
+    bytes.extend_from_slice(
+        b"{\"type\":\"queue-operation\",\"timestamp\":\"2026-10-23T00:00:00Z\"}\n",
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let cursor = cursor(dir.path(), &bytes);
+    assert_eq!(
+        last_dialogue(&cursor),
+        Some(timestamp("2026-09-27T12:06:35.524Z"))
+    );
+    assert_eq!(std::fs::read(&cursor.source.path).unwrap(), bytes);
+}
