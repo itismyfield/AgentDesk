@@ -2369,7 +2369,6 @@ agentdesk services::discord::tui_prompt_relay::synthetic_start::tests::real_owne
 agentdesk services::discord::tui_prompt_relay::synthetic_start::tests::stale_synthetic_owner_live_inflight_still_skips_reclaim | removed | keep-essential-tests-1202: 6범주 밖
 agentdesk services::discord::tui_prompt_relay::synthetic_start::tests::stale_synthetic_owner_replaced_requires_same_tmux_session | removed | keep-essential-tests-1202: 6범주 밖
 agentdesk services::discord::tui_prompt_relay::synthetic_start::tests::stamped_source_witness_refuses_a_delegated_relay_row | removed | keep-essential-tests-1202: 6범주 밖
-agentdesk services::discord::tui_prompt_relay::synthetic_start::tests::witnessless_reclaim_records_the_i20_violation_and_a_witnessed_one_does_not | removed | keep-essential-tests-1202: 6범주 밖
 agentdesk services::discord::tui_prompt_relay::synthetic_start::tests::young_rowless_synthetic_owner_is_not_reclaimed | removed | keep-essential-tests-1202: 6범주 밖
 agentdesk services::discord::tui_prompt_relay::synthetic_start_wiring::codex_tests::a_codex_observation_begun_before_the_takeover_persists_no_start_after_confirmation | removed | keep-essential-tests-1202: 6범주 밖
 agentdesk services::discord::tui_prompt_relay::synthetic_start_wiring::codex_tests::a_codex_observation_resumed_after_confirmation_persists_no_start | removed | keep-essential-tests-1202: 6범주 밖

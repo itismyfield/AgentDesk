@@ -527,51 +527,7 @@ mod tests {
         assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 1);
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn stale_synthetic_owner_finalized_row_reclaims_for_new_turn() {
-        let root = tempfile::tempdir().expect("runtime root");
-        let _env = crate::config::set_agentdesk_root_for_test(root.path());
-        let provider = ProviderKind::Claude;
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let channel_id = ChannelId::new(4_018_203);
-        let tmux = "AgentDesk-claude-4018-finalized";
-        let stale_id = MessageId::new(4_018_303);
-        let next_id = MessageId::new(4_018_403);
-        let stale_token = seed_synthetic_mailbox_owner(&shared, channel_id, stale_id).await;
-        let state = synthetic_state(channel_id, stale_id, tmux, true);
-        inflight::save_inflight_state(&state).expect("save finalized synthetic inflight");
-
-        let reclaimed = release_reclaimable_stale_synthetic_mailbox_owner_if_current(
-            &shared,
-            &provider,
-            channel_id,
-            tmux,
-            stale_id,
-            Some(synthetic_owner()),
-            ActiveTurnKind::Background,
-            young_owner_started_at(),
-            stale_token.turn_nonce().map(str::to_owned),
-            next_id,
-        )
-        .await;
-        assert!(
-            reclaimed,
-            "finalized synthetic inflight row remains positively stale without age gate"
-        );
-        assert!(stale_token.cancelled.load(Ordering::Relaxed));
-        assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
-
-        let next_claimed = mailbox_try_start_turn_kinded(
-            &shared,
-            channel_id,
-            Arc::new(CancelToken::new()),
-            synthetic_owner(),
-            next_id,
-            ActiveTurnKind::Background,
-        )
-        .await;
-        assert!(next_claimed, "new synthetic turn must claim after reclaim");
-    }
+    include!("synthetic_start/stale_reclaim_witness_tests.rs");
 
     #[tokio::test(flavor = "current_thread")]
     async fn claim_adopting_existing_mailbox_does_not_increment_global_active() {

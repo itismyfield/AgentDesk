@@ -233,6 +233,12 @@ fn scenario(replaced: bool, split_tick: bool) -> (Output, Output) {
 // once to A, and B's output and cursors equal those of B alone.
 #[test]
 fn a_replaced_runtime_relays_through_its_own_routing_and_output() {
+    let _tracing = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_test_writer()
+            .with_max_level(tracing::Level::DEBUG)
+            .finish(),
+    );
     let _env_lock = crate::config::shared_test_env_lock()
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());

@@ -272,7 +272,10 @@ async fn append_answer(requests: &Requests, codex: &CodexChannel, split_tick: bo
                 })
         })
         .await,
-        "split tick must observe the body PATCH before completion: {:?}",
+        "{} split tick must observe the body PATCH before completion (tail starts: {}, body scans: {}): {:?}",
+        codex.tmux,
+        tail_starts(codex.channel),
+        poll_notes(&codex.tmux, PollNote::BodyScan),
         requests.lock().unwrap()
     );
     append(
