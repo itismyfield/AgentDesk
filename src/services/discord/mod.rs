@@ -14,6 +14,7 @@ pub(crate) use adk_engine::services::discord::busy_followup_retry_store;
 pub(crate) mod session_locator_fixture_test_support;
 // #3479 item-2: restart-gap message recovery extracted to its catch-up sibling.
 mod catch_up;
+mod remote_o_hold;
 pub(crate) use adk_runtime::services::discord::codex_absence;
 mod commands;
 #[cfg(test)]

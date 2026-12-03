@@ -129,6 +129,14 @@ pub(in crate::services::discord) async fn mark_done(
     let done =
         crate::services::discord::turn_view_reconciler::note_intake_turn_completed_via_shared;
     let channel = serenity::ChannelId::new(row.channel_id);
+    if !row.source_message_ids.is_empty() {
+        crate::services::discord::remote_o_hold::record_completion(
+            shared,
+            channel,
+            &row.source_message_ids,
+        )
+        .await;
+    }
     done(shared, channel, message, row.born_generation, "o_turn_done").await;
 }
 

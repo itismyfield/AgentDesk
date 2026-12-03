@@ -12,8 +12,9 @@
 \*        (mutation: shows the keepalive yield is the only return path while N serves).
 EXTENDS Naturals
 CONSTANTS Mode, MaxRestarts, Refusable
-VARIABLES lease, pRt, nRt, blocker, queued, pRestarts, nRestarts, sawPreferredHolder, refused, checkpointed
-runtime == <<lease, pRt, nRt, blocker, queued, pRestarts, nRestarts, refused, checkpointed>>
+VARIABLES lease, pRt, nRt, blocker, queued, pRestarts, nRestarts, sawPreferredHolder, refused, checkpointed, remote
+leaseRuntime == <<lease, pRt, nRt, blocker, queued, pRestarts, nRestarts, refused, checkpointed>>
+runtime == <<leaseRuntime, remote>>
 vars == <<runtime, sawPreferredHolder>>
 
 PStates == {"down", "booting", "dead", "waiting", "serving"}
@@ -26,6 +27,8 @@ TypeOK == /\ lease \in {"free", "P", "N"} /\ pRt \in PStates /\ nRt \in NStates
 Init == /\ lease = "P" /\ pRt = "serving" /\ nRt = "standby"
         /\ blocker = "none" /\ queued = FALSE /\ pRestarts = 0 /\ nRestarts = 0 /\ sawPreferredHolder = FALSE
         /\ refused = FALSE /\ checkpointed = FALSE
+        /\ remote = [held |-> FALSE, expired |-> FALSE, warned |-> FALSE,
+                     visible |-> FALSE, deliveries |-> 0]
 
 \* The backend keeps advertising the same provider after P acquires.
 PWaiting == pRt = "waiting"
@@ -97,16 +100,41 @@ Deliver == /\ queued /\ lease = "P" /\ pRt = "serving" /\ queued' = FALSE
            /\ checkpointed' = TRUE
            /\ UNCHANGED <<lease, pRt, nRt, blocker, pRestarts, nRestarts, refused>>
 
-Next == /\ \/ PRestart \/ PBoot \/ PPrepare \/ PRefuse \/ PAcquire \/ ClearBlocker
-           \/ NRestart \/ NBoot \/ NStart \/ NYieldEnd \/ NAfterGrace \/ NStandbyTake \/ NKeepaliveYield
-           \/ Arrive \/ Deliver
-        /\ sawPreferredHolder' = ((NStart \/ NYieldEnd) /\ lease = "P")
+LeaseNext == /\ \/ PRestart \/ PBoot \/ PPrepare \/ PRefuse \/ PAcquire \/ ClearBlocker
+                \/ NRestart \/ NBoot \/ NStart \/ NYieldEnd \/ NAfterGrace \/ NStandbyTake \/ NKeepaliveYield
+                \/ Arrive \/ Deliver
+             /\ sawPreferredHolder' = ((NStart \/ NYieldEnd) /\ lease = "P")
+             /\ UNCHANGED remote
+
+\* #8487: P can have the gateway while the PG execution owner is N.
+\* One source, with a deadline that survives either node's restart.
+Disabled == FALSE
+Enabled == TRUE
+ModelRemote == Disabled
+DeadlineNotice == Disabled
+RemoteArrive == /\ ModelRemote /\ lease = "P" /\ ~remote.held
+                /\ remote' = [remote EXCEPT !.held = TRUE]
+RemoteExpire == /\ remote.held /\ ~remote.expired /\ remote.deliveries = 0
+                /\ remote' = [remote EXCEPT !.expired = TRUE]
+RemoteDeliver == /\ remote.held /\ lease = "N" /\ remote.deliveries = 0
+                 /\ remote' = [remote EXCEPT !.deliveries = @ + 1]
+RemoteWarn == /\ DeadlineNotice /\ lease # "free" /\ remote.expired
+              /\ remote.deliveries = 0 /\ ~remote.warned
+              /\ remote' = [remote EXCEPT !.warned = TRUE, !.visible = TRUE]
+RemoteClear == /\ lease # "free" /\ remote.visible /\ remote.deliveries > 0
+               /\ remote' = [remote EXCEPT !.visible = FALSE]
+RemoteNext == /\ RemoteArrive \/ RemoteExpire \/ RemoteDeliver \/ RemoteWarn \/ RemoteClear
+              /\ UNCHANGED <<leaseRuntime, sawPreferredHolder>>
+
+Next == LeaseNext \/ RemoteNext
 
 \* PAcquire is strong-fair: the lock is free only between N's unlock and N's own retry.
 Spec == Init /\ [][Next]_vars
-        /\ WF_runtime(PBoot) /\ WF_runtime(PPrepare) /\ WF_runtime(PRefuse) /\ SF_runtime(PAcquire)
-        /\ WF_runtime(ClearBlocker) /\ WF_runtime(NBoot) /\ WF_runtime(NStart) /\ WF_runtime(NYieldEnd)
-        /\ WF_runtime(NAfterGrace) /\ WF_runtime(NStandbyTake) /\ WF_runtime(NKeepaliveYield) /\ WF_runtime(Deliver)
+        /\ WF_leaseRuntime(PBoot) /\ WF_leaseRuntime(PPrepare) /\ WF_leaseRuntime(PRefuse) /\ SF_leaseRuntime(PAcquire)
+        /\ WF_leaseRuntime(ClearBlocker) /\ WF_leaseRuntime(NBoot) /\ WF_leaseRuntime(NStart) /\ WF_leaseRuntime(NYieldEnd)
+        /\ WF_leaseRuntime(NAfterGrace) /\ WF_leaseRuntime(NStandbyTake) /\ WF_leaseRuntime(NKeepaliveYield) /\ WF_leaseRuntime(Deliver)
+        /\ WF_remote(RemoteExpire) /\ SF_remote(RemoteDeliver)
+        /\ WF_remote(RemoteWarn) /\ WF_remote(RemoteClear)
 
 \* ---- rules ----
 LeaseMatchesRuntime == /\ (lease = "P") <=> (pRt = "serving")
@@ -122,4 +150,8 @@ UnreadSourcePreserved == queued => (~refused /\ ~checkpointed)
 
 \* An input queued on the Foreign holder does not stay queued forever.
 ForeignQueueDrains == [](queued => <>~queued)
+RemoteHoldResolves == [](remote.held => <>(remote.deliveries = 1 \/ remote.warned))
+RemoteNoticeClears == [](remote.deliveries = 1 => <>~remote.visible)
+RemoteAtMostOnce == remote.deliveries <= 1
+RemoteNoticeAfterDeadline == remote.warned => remote.expired
 =============================================================================

@@ -333,6 +333,8 @@ gateway-lease/GatewayLeaseAfter.cfg	GatewayLease	-	-
 gateway-lease/GatewayLeaseAfterRefused.cfg	GatewayLease	-	ForeignQueueDrains,LeaseReturnsToPreferred
 gateway-lease/GatewayLeaseBefore.cfg	GatewayLease	-	ForeignQueueDrains,LeaseReturnsToPreferred
 gateway-lease/GatewayLeaseNoYield.cfg	GatewayLease	-	ForeignQueueDrains,LeaseReturnsToPreferred
+gateway-lease/GatewayLeaseRemoteBefore.cfg	GatewayLease	-	RemoteHoldResolves
+gateway-lease/GatewayLeaseRemoteFixed.cfg	GatewayLease	-	-
 gateway-lease/GatewayTenureAgeAfter.cfg	GatewayTenureAge	-	-
 gateway-lease/GatewayTenureAgeBefore.cfg	GatewayTenureAge	NoTenureAgeOut	-
 gateway-lease/GatewayTenureDesign.cfg	GatewayTenureQueue	-	-

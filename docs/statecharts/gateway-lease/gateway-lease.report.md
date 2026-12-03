@@ -63,9 +63,10 @@ The preferred node's restart-pending standby (`gateway_lease.rs:304-311`) is not
 
 `Arrive` leaves the original Discord source unread. `UnreadSourcePreserved` checks
 that the pending source has neither a user refusal nor a checkpoint advance.
-`Deliver` settles it on P. The lease model follows configured home handback.
-The Discord implementation also accepts a remote PG execution-owner observation
-and gives it precedence over the configured home.
+`Deliver` settles it on P for configured home handback. The separate `remote`
+record models a channel whose active PG execution owner is N while P serves
+the Discord gateway. This execution observation takes precedence over configured
+home.
 
 | Model transition | Code coordinate |
 |---|---|
@@ -79,20 +80,26 @@ and gives it precedence over the configured home.
 | `NYieldEnd`, `NAfterGrace` | `src/services/discord/runtime_bootstrap/gateway_lease.rs:153`, `:183`, `:522` |
 | `NStandbyTake` | `src/services/discord/runtime_bootstrap/gateway_lease_recovery.rs:634` |
 | `NKeepaliveYield` | `src/services/discord/runtime_bootstrap/gateway_lease.rs:804`, `:822` |
-| `Arrive` | `src/services/tui_o/ownership/execution.rs:137`, `src/services/tui_o/cutover.rs:402`, `src/services/tui_o/cutover/intake_route.rs:106`, `src/services/discord/router/intake_dispatch/notice.rs:48` |
+| `Arrive` | `src/services/tui_o/cutover/intake_route.rs:48` configured home branch, `src/services/discord/router/intake_dispatch/writer_hold.rs:92`, `src/services/discord/router/intake_dispatch/notice.rs:48` |
 | `Deliver` | `src/services/discord/catch_up.rs:515`, `src/services/discord/catch_up/phase1_sweep.rs:131`, `:224`, `src/services/discord/catch_up/phase2_sweep.rs:133`, `:502` |
+| `RemoteArrive` | `src/services/tui_o/ownership/execution.rs:137` reads the active execution owner and `src/services/tui_o/cutover/intake_route.rs:48` distinguishes it from configured home. `src/services/discord/router/intake_dispatch/writer_hold.rs:92` calls `src/services/discord/remote_o_hold.rs:15` before returning the silent hold. |
+| `RemoteExpire` | `src/services/discord/remote_o_hold.rs:15` sets a 120-second PG deadline. The sweep at `:86` selects expired, unwarned rows. |
+| `RemoteWarn` | `src/services/discord/runtime_bootstrap/framework_setup.rs:122` starts the 15-second sweep on the gateway. `src/services/discord/remote_o_hold.rs:86` serializes each source and `:168` adds one Discord warning reaction. |
+| `RemoteDeliver` | `src/services/discord/runtime_bootstrap.rs:452` starts a standby without history catch-up, which explains the Before trace. On gateway acquisition, `src/services/discord/catch_up/tenure_gate.rs:14` and `src/services/discord/runtime_bootstrap/framework_setup.rs:117` run the existing sweeps. `src/services/discord/catch_up/o_threads.rs:102` and `:151` recheck the current owner, and both phases use existing source-identity deduplication. |
+| `RemoteClear` | `src/services/discord/turn_view_reconciler/api.rs:367` records exact completion. `src/services/discord/outbound/completed_turn_ledger/o_pending.rs:121` includes merged sources. `src/services/discord/remote_o_hold.rs:86` also reads normal PG replay receipts and removes the warning. |
 
 | Discord entry | Remote hold and custody | Original source recovery |
 |---|---|---|
-| Live text | `src/services/discord/router/intake_gate.rs:585` checks before busy outbox or queue effects. `:1389` runs the central live path. `src/services/discord/router/intake_dispatch.rs:594` and `:692` retain the checkpoint on a writer hold. | Home fetches the original Discord message ID. |
+| Live text and busy bypass | `src/services/discord/router/intake_gate.rs:585` calls `intake_gate/gate.rs:38` before busy outbox or queue effects. `intake_dispatch/writer_hold.rs:11` records the PG deadline with the live message ID. `intake_gate.rs:1389` enters central live intake and `intake_dispatch.rs:594` and `:692` retain the checkpoint. | The authorized writer fetches the original Discord message ID. |
 | O-only pre-checkpoint gate | `src/services/discord/router/intake_gate.rs:1305` includes resolved children. `:1393` enters `src/services/discord/router/intake_dispatch.rs:626` before advancing the checkpoint. | The original remains in Discord through the hold. |
 | Discord attachments | `src/services/discord/router/intake_gate.rs:638` admits before local download. `src/services/discord/router/intake_dispatch.rs:647` and `:692` retain the checkpoint. | Home bundles attachments from the original message. A bundle failure keeps recovery retryable. `src/services/discord/catch_up/o_threads.rs:151`. |
-| Home catch-up | `src/services/discord/runtime_bootstrap/framework_setup.rs:117` starts the periodic sweep and `src/services/discord/catch_up/tenure_gate.rs:14` runs it at boot. `src/services/discord/catch_up.rs:515` drops confirmed remote candidates and adds active O children. | `src/services/discord/catch_up/o_threads.rs:12` checks the child's listing before silence. `:84` reuses Discord parent verification via `src/services/tui_o/cutover.rs:165`. Both sweep phases deduplicate the original ID against mailbox and settled evidence before recovery. |
+| Home catch-up | `src/services/discord/runtime_bootstrap/framework_setup.rs:117` starts the periodic sweep and `src/services/discord/catch_up/tenure_gate.rs:14` runs it at boot. `src/services/discord/catch_up.rs:515` drops confirmed remote candidates and adds active O children. | `src/services/discord/catch_up/o_threads.rs:12` checks the child's listing for configured home. `:84` reuses Discord parent verification via `src/services/tui_o/cutover.rs:165`. Both sweep phases deduplicate the original ID against mailbox and settled evidence before recovery. |
+| Deadline and completion | `src/services/discord/runtime_bootstrap/framework_setup.rs:122` starts the deadline sweep. `src/services/discord/remote_o_hold.rs:86` keeps a closed source key after cleanup. | A completed source suppresses a pending warning and clears an existing warning. A repeated gateway event for a closed source reuses its key. |
 
-For unregistered children the remote node confirms the checked parent and the
-child's presence in Discord's active-thread listing. A missing or unreadable
-listing retains the regular writer-block path. Catch-up uses its existing
-recent-message limits for children without a checkpoint.
+For configured home, an unregistered child still needs its checked parent and
+its presence in Discord's active-thread listing. For a PG owner the persisted
+source ID allows the deadline warning directly on the original, independent
+of thread listing. Catch-up uses its existing recent-message limits.
 
 `foreign_o_input_waits_for_home` is category ② (delivery invariant). On
 `e43dc448bfa6ff5245c71b61b7ad47bc8d472729` the configured-home and PG-owner rows
@@ -103,6 +110,30 @@ The ordinary writer-block row also posted one refusal. The test lives in the
 TLC 1.7.4 with `GatewayLeaseAfter.cfg` checked `UnreadSourcePreserved` and
 `ForeignQueueDrains`: 577 distinct states, 2,093 generated, no errors.
 `Before`, `AfterRefused`, and `NoYield` still report temporal counterexamples.
+
+### PG execution owner deadline
+
+`GatewayLeaseRemoteBefore.cfg` violates `RemoteHoldResolves`. P receives the
+source while the lease remains on P and N ends in standby. Time passes and
+the source remains unread, with zero deliveries and no warning. TLC found
+2,745 distinct states (10,729 generated) before reporting the counterexample.
+
+`GatewayLeaseRemoteFixed.cfg` checks `RemoteHoldResolves`, `RemoteNoticeClears`,
+`RemoteAtMostOnce`, `RemoteNoticeAfterDeadline` and `LeaseReturnsToPreferred`.
+TLC checked 4,336 distinct states (16,894 generated) without error.
+
+The deadline chooses the user notification allowed by condition ③. Changing
+the active PG owner could revoke an existing execution permit and would require
+the owner-transfer and session-retirement protocol. The existing authorized
+writer can recover the unread source. When it reaches completion, the warning
+reaction is removed. Discord coalesces repeated PUTs from the same bot on the
+same message and emoji. PG retains the closed source key across handback and
+replay. Host polymorphism does not apply because the deadline belongs to
+Discord intake routing and operates independently of the session host.
+
+`foreign_o_input_deadline_warns_once_and_owner_recovers_once_pg` is category ①
+(regression) and ② (delivery invariant). It drives the real PG observation,
+live intake, deadline sweep, repeated owner catch-up, and completion callback.
 
 ## Boot gate and SIGTERM (#8351 rounds 3-4)
 

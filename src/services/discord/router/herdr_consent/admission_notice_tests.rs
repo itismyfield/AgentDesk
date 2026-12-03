@@ -202,15 +202,7 @@ async fn foreign_o_input_waits_for_home() {
     let pg_owned = configured + 1;
     let blocked = configured + 2;
     execution::tests::admission(&pool, "claude", pg_owned, remote).await;
-    let config = serde_json::from_value(serde_json::json!({
-        "server": {},
-        "cluster": {"enabled": true, "instance_id": local, "gateway_preferred_instance_id": local},
-        "agents": [{"id": "pg-owned", "name": "fixture", "channels": {
-            "claude": {"id": pg_owned.to_string(), "runtime": "tui"}
-        }}],
-        "tui_o": {"writer": {"channels": [pg_owned]}}
-    }))
-    .unwrap();
+    let config = pg_owned_o_config(pg_owned, local);
     let mut actual = Vec::new();
     for (case, channel) in [
         ("configured home", configured),
@@ -252,6 +244,135 @@ async fn foreign_o_input_waits_for_home() {
             ("writer blocked", 1, 0, vec![], None),
         ]
     );
+}
+
+fn pg_owned_o_config(channel: u64, local: &str) -> crate::config::Config {
+    serde_json::from_value(serde_json::json!({
+        "server": {},
+        "cluster": {"enabled": true, "instance_id": local, "gateway_preferred_instance_id": local},
+        "agents": [{"id": "pg-owned", "name": "fixture", "channels": {
+            "claude": {"id": channel.to_string(), "runtime": "tui"}
+        }}],
+        "tui_o": {"writer": {"channels": [channel]}}
+    }))
+    .unwrap()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn foreign_o_input_deadline_warns_once_and_owner_recovers_once_pg() {
+    use crate::services::cluster::node_registry::SELF_INSTANCE_ID;
+    use crate::services::discord::{catch_up, remote_o_hold, runtime_bootstrap::owner_execution};
+    use crate::services::tui_o::{channel_policy::BootChannels, cutover, ownership::execution};
+    use axum::http::Method;
+
+    let mut f = Fixture::new().await;
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    f.shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let channel = discord_mock::CHANNEL_ID;
+    let provider = ProviderKind::Claude;
+    let local = SELF_INSTANCE_ID
+        .get()
+        .map_or("notice-local", String::as_str);
+    let remote = "notice-remote";
+    let _boot = cutover::test_override::force_boot(
+        BootChannels::validate(&pg_owned_o_config(channel, local)).unwrap(),
+    );
+    execution::tests::admission(&pool, provider.as_str(), channel, remote).await;
+    owner_execution::prepare(&provider, Some(&pool)).await;
+
+    let now = chrono::Utc::now();
+    let source = ((now.timestamp_millis() as u64 - 1_420_070_400_000) << 22) | 121;
+    let checkpoint = Arc::new(AtomicUsize::new(0));
+    let warning = serenity::ReactionType::Unicode("⚠️".into()).as_data();
+    let path = format!("/api/v10/channels/{channel}/messages/{source}/reactions/{warning}/@me");
+    let expired = now + chrono::Duration::minutes(3);
+    assert!(f.live(source, &checkpoint).await.is_none());
+    remote_o_hold::sweep(&f.http, &f.shared, &provider, now)
+        .await
+        .unwrap();
+    assert!(f.state.reaction_requests(&path).is_empty());
+
+    // Two deadline passes, with an intervening Discord re-delivery, still post one warning.
+    remote_o_hold::sweep(&f.http, &f.shared, &provider, expired)
+        .await
+        .unwrap();
+    assert!(f.live(source, &checkpoint).await.is_none());
+    remote_o_hold::sweep(&f.http, &f.shared, &provider, expired)
+        .await
+        .unwrap();
+    assert_eq!(f.state.reaction_requests(&path), [Method::PUT]);
+    assert_eq!(checkpoint.load(Ordering::SeqCst), 0);
+    assert!(f.held_sources().is_empty());
+    assert_eq!(f.notices(), 0);
+
+    // The owner gains the gateway while a second source is still within its wait.
+    let early = source + 1;
+    assert!(f.live(early, &checkpoint).await.is_none());
+    let boot = cutover::boot_snapshot().unwrap();
+    let permit = execution::read(&pool, provider.as_str(), channel, remote, || Ok(false))
+        .await
+        .unwrap();
+    boot.install_execution(channel, Some(Ok(permit.unwrap())));
+    let history = [source, early].map(|id| {
+        let mut message =
+            discord_mock::history_message_json(id, &format!("original held prompt {id}"), false);
+        message["timestamp"] = serde_json::json!(now.to_rfc3339());
+        message
+    });
+    f.state.replace_history(Vec::from(history));
+    {
+        let mut settings = f.shared.settings.write().await;
+        settings.owner_user_id = Some(discord_mock::USER_ID);
+        settings.allow_all_users = true;
+    }
+    crate::services::discord::runtime_store::save_last_message_id(
+        provider.as_str(),
+        channel,
+        source - 1,
+    );
+    for _ in 0..2 {
+        catch_up::catch_up_missed_messages(&f.http, &f.shared, &provider).await;
+        assert_eq!(f.held_sources(), [source, early]);
+    }
+
+    // Exercise the completion callback used by the owner when this original runs.
+    for id in [source, early] {
+        let _ =
+            crate::services::discord::turn_view_reconciler::note_intake_turn_completed_via_shared(
+                &f.shared,
+                ChannelId::new(channel),
+                MessageId::new(id),
+                f.shared.restart.current_generation,
+                "foreign_o_hold_test",
+            )
+            .await;
+    }
+    owner_execution::prepare(&provider, Some(&pool)).await;
+    assert!(f.live(source, &checkpoint).await.is_none());
+    remote_o_hold::sweep(&f.http, &f.shared, &provider, expired)
+        .await
+        .unwrap();
+    remote_o_hold::sweep(&f.http, &f.shared, &provider, expired)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.state.reaction_requests(&path),
+        [Method::PUT, Method::DELETE]
+    );
+    let early_path =
+        format!("/api/v10/channels/{channel}/messages/{early}/reactions/{warning}/@me");
+    assert!(
+        !f.state
+            .reaction_requests(&early_path)
+            .contains(&Method::PUT)
+    );
+
+    drop(boot);
+    drop(f);
+    pool.close().await;
+    db.drop().await;
 }
 
 #[tokio::test(flavor = "current_thread")]

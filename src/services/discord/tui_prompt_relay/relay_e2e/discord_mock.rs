@@ -80,6 +80,7 @@ pub(in crate::services::discord) struct DiscordMockState {
     message_edits: Arc<Mutex<Vec<(u64, String)>>>,
     /// Every message id a `DELETE` named, in order.
     deleted: Arc<Mutex<Vec<u64>>>,
+    reactions: Arc<Mutex<Vec<(String, Method)>>>,
     /// Messages a single-message `GET` answers until deleted; any other id stays unhandled.
     seeded: Arc<Mutex<std::collections::HashMap<u64, String>>>,
     extra_channels: Arc<Mutex<std::collections::HashSet<u64>>>,
@@ -121,6 +122,7 @@ impl DiscordMockState {
             channel_posts: Arc::new(Mutex::new(Vec::new())),
             message_edits: Arc::new(Mutex::new(Vec::new())),
             deleted: Arc::new(Mutex::new(Vec::new())),
+            reactions: Arc::default(),
             seeded: Arc::new(Mutex::new(std::collections::HashMap::new())),
             extra_channels: Arc::new(Mutex::new(std::collections::HashSet::new())),
             threads: Arc::new(Mutex::new(std::collections::HashMap::new())),
@@ -213,6 +215,20 @@ impl DiscordMockState {
     /// Every message id a `DELETE` named, in order.
     pub(in crate::services::discord) fn deleted(&self) -> Vec<u64> {
         self.deleted.lock().expect("deleted").clone()
+    }
+
+    pub(in crate::services::discord) fn replace_history(&self, history: Vec<Value>) {
+        *self.history.lock().expect("mock history") = history;
+    }
+
+    pub(in crate::services::discord) fn reaction_requests(&self, path: &str) -> Vec<Method> {
+        self.reactions
+            .lock()
+            .expect("reaction requests")
+            .iter()
+            .filter(|(seen, _)| seen == path)
+            .map(|(_, method)| method.clone())
+            .collect()
     }
 
     pub(in crate::services::discord) fn allow_channel(&self, channel_id: u64) {
@@ -667,6 +683,11 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
         && path.contains("/messages/")
         && path.contains("/reactions/")
     {
+        state
+            .reactions
+            .lock()
+            .expect("reaction requests")
+            .push((path.to_owned(), method));
         return StatusCode::NO_CONTENT.into_response();
     }
     let message_id = path

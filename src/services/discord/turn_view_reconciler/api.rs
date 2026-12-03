@@ -371,6 +371,7 @@ pub(in crate::services::discord) async fn note_intake_turn_completed_via_shared(
     generation: u64,
     source: &'static str,
 ) -> bool {
+    super::super::remote_o_hold::record_completion(shared, channel_id, &[message_id.get()]).await;
     note_intake_turn_via_shared(
         shared,
         channel_id,
