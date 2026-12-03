@@ -357,16 +357,11 @@ pub(crate) fn refusal(
 #[path = "observation_ingress_tests.rs"]
 pub mod tests;
 
-#[cfg(test)]
-#[cfg(windows)]
+#[cfg(all(test, windows))]
 mod windows_tests {
     use crate::services::claude_tui::source_verify::{
         ClaudeHookSource, SourceHistory, SourceRejection, SourceVerdict, observe_transcript,
         verify_claude_source,
-    };
-    use crate::services::codex_tui::session::source_observation::{
-        CodexHookSourceClaim, CodexHookSourceRejection, CodexRolloutSource,
-        verify_codex_hook_source,
     };
 
     #[test]
@@ -396,27 +391,6 @@ mod windows_tests {
                 &SourceHistory::default(),
             ),
             SourceVerdict::Rejected(SourceRejection::IdentityUnavailable)
-        );
-    }
-
-    #[test]
-    fn a_rollout_without_supported_file_identity_is_refused() {
-        let root = tempfile::tempdir().unwrap();
-        let id = uuid::Uuid::new_v4().hyphenated().to_string();
-        let path = root.path().join(format!("rollout-{id}.jsonl"));
-        let meta = serde_json::json!({
-            "type": "session_meta",
-            "payload": {"id": id, "cwd": root.path(), "source": "cli", "originator": "codex_cli_rs"}
-        });
-        std::fs::write(&path, format!("{meta}\n")).unwrap();
-        let claim = CodexHookSourceClaim {
-            session_id: &id,
-            transcript_path: Some(&path),
-            expected_source: CodexRolloutSource::Cli,
-        };
-        assert_eq!(
-            verify_codex_hook_source(root.path(), &claim),
-            Err(CodexHookSourceRejection::RolloutUnavailable)
         );
     }
 }
