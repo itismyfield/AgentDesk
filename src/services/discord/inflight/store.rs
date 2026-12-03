@@ -510,9 +510,7 @@ fn validate_inflight_state_for_save_with_offset_inputs(
     // violation; the enforcing variant lives in the standby/refresh path.
     let last_offset_monotonic = !same_turn_identity || state.last_offset >= existing.last_offset;
 
-    // #3552: enforce-skip or a legitimate rewind selects WARN below; anything
-    // else selects ERROR. A same-turn full reset (empty body, offset 0) is
-    // allowed by signature; a genuine regression always carries a non-empty body.
+    // A same-turn full reset (empty body, offset 0) is allowed by signature.
     let is_legitimate_full_reset =
         same_turn_identity && state.full_response.is_empty() && state.response_sent_offset == 0;
     // #4110: terminal-error reset / dead-watcher reclaim intentionally lower a
@@ -532,39 +530,45 @@ fn validate_inflight_state_for_save_with_offset_inputs(
         last_offset_monotonic,
         is_legitimate_delivery_rewind,
     );
-    // #3933: WARN when the enforce guard skips the write OR the rewind
-    // classifier permits it; this only changes the severity label, not the
-    // enforce guard or debug tripwire below.
-    let warn_downgrade_selected = enforce_skips_backward_write || is_legitimate_delivery_rewind;
-    let offset_monotonic_severity = offset_monotonic_invariant_severity(warn_downgrade_selected);
+    const STALE_OFFSET_MESSAGE: &str = "Skipped stale inflight offset write";
+    let offset_monotonic_severity = if enforce_skips_backward_write {
+        ObsSeverity::Debug
+    } else {
+        offset_monotonic_invariant_severity(is_legitimate_delivery_rewind)
+    };
 
     if !monotonic_offset {
+        let (message, severity) = if enforce_skips_backward_write {
+            (STALE_OFFSET_MESSAGE, offset_monotonic_severity)
+        } else if is_legitimate_full_reset {
+            ("Reset legacy inflight body and offset", ObsSeverity::Debug)
+        } else {
+            (
+                "inflight response_sent_offset must not move backwards for the same turn identity",
+                offset_monotonic_severity,
+            )
+        };
         record_inflight_invariant_with_severity(
             false,
             state,
             "response_sent_offset_monotonic",
             code_location,
-            "inflight response_sent_offset must not move backwards for the same turn identity",
+            message,
             serde_json::json!({
                 "previous": existing.response_sent_offset,
                 "next": state.response_sent_offset,
                 "same_turn_identity": same_turn_identity,
                 "path": path.display().to_string(),
                 "delivery_rewind_reason": delivery_rewind_reason.map(InflightDeliveryRewindReason::as_str),
-                // #5500: lets a stored event be triaged after the fact.
-                // `full_reset_signature_matched` is a SHAPE test (same_turn_identity
-                // + empty full_response + offset 0), not proof of legitimacy. Pair
-                // is exhaustive for WARN: enforce_skips_backward_write → skipped;
-                // only full_reset_signature_matched → proceeded (mutually
-                // exclusive); neither → #4110 reasoned rewind. Missing key = older
-                // event, never "false".
+                // These flags distinguish a skipped write from a permitted
+                // empty-body reset. The reason field identifies marked rewinds.
                 "full_reset_signature_matched": is_legitimate_full_reset,
                 "enforce_skips_backward_write": enforce_skips_backward_write,
                 "response_offset": response_offset_details(
                     state, offset_in_bounds, Some(&existing), code_location, offset_inputs,
                 ),
             }),
-            offset_monotonic_severity,
+            severity,
         );
     }
     // #3933: a write the enforce guard is about to SKIP never persists, so the
@@ -575,22 +579,22 @@ fn validate_inflight_state_for_save_with_offset_inputs(
         "inflight response_sent_offset must not move backwards for the same turn identity"
     );
 
+    let last_offset_message = if enforce_skips_backward_write && monotonic_offset {
+        STALE_OFFSET_MESSAGE
+    } else {
+        "inflight last_offset must not move backwards for the same turn identity"
+    };
     record_inflight_invariant_with_severity(
         last_offset_monotonic,
         state,
         "last_offset_monotonic",
         code_location,
-        "inflight last_offset must not move backwards for the same turn identity",
+        last_offset_message,
         serde_json::json!({
             "previous": existing.last_offset,
             "next": state.last_offset,
             "same_turn_identity": same_turn_identity,
             "path": path.display().to_string(),
-            // #5500: same discriminators as above (one severity decision for
-            // both invariants) — explain THIS event's severity, not its
-            // offsets. #3933's signature says nothing about last_offset; the
-            // #4110 rewind can't fire here (needs last_offset_monotonic, false
-            // here), so WARN is always exactly one of these keys.
             "full_reset_signature_matched": is_legitimate_full_reset,
             "enforce_skips_backward_write": enforce_skips_backward_write,
         }),
@@ -618,16 +622,7 @@ fn validate_inflight_state_for_save_with_offset_inputs(
         }),
     );
 
-    // Enforce the same-turn backward-write guard; the violation was already
-    // recorded above at WARN.
-    if enforce_skips_backward_write {
-        tracing::warn!(
-            "#3416 enforce: skipped backward inflight write at {}",
-            path.display()
-        );
-        return false;
-    }
-    true
+    !enforce_skips_backward_write
 }
 
 /// Reads + deserializes the inflight row at `path` while the caller holds the
