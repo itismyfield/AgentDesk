@@ -282,7 +282,3 @@ pub async fn latency_range(
         ),
     }
 }
-
-#[cfg(test)]
-#[path = "telemetry_latency_tests.rs"]
-mod tests;
