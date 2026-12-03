@@ -1,4 +1,14 @@
 use chrono::{DateTime, Duration, Utc};
+
+static RED_FAILS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+macro_rules! soft_eq {
+    ($l:expr, $r:expr) => {{
+        let (l, r) = (&$l, &$r);
+        if l != r {
+            RED_FAILS.lock().unwrap().push(format!("line {}: {} = {:?}, want {:?}", line!(), stringify!($l), l, r));
+        }
+    }};
+}
 use serde_json::Value;
 use sqlx::PgPool;
 
@@ -168,30 +178,30 @@ async fn latency_range_contract_buckets_percentiles_and_filters_pg() {
 
     // 24h: [now-24h, now] → 25 hourly buckets, the first and last partial.
     let day = load(&pool, LatencyWindow::Day, LatencyScope::Turn, None, now).await;
-    assert_eq!(day["target_ms"], 60_000);
-    assert_eq!(day["bucket_ms"], 3_600_000);
-    assert_eq!(day["source"], "turns.duration_ms");
-    assert_eq!(day["window_start"], "2026-12-02T10:30:00Z");
-    assert_eq!(day["window_end"], "2026-12-03T10:30:00Z");
+    soft_eq!(day["target_ms"], 60_000);
+    soft_eq!(day["bucket_ms"], 3_600_000);
+    soft_eq!(day["source"], "turns.duration_ms");
+    soft_eq!(day["window_start"], "2026-12-02T10:30:00Z");
+    soft_eq!(day["window_end"], "2026-12-03T10:30:00Z");
     let buckets = day["buckets"].as_array().unwrap();
-    assert_eq!(buckets.len(), 25);
-    assert_eq!(buckets[0]["bucket_start"], "2026-12-02T10:00:00Z");
-    assert_eq!(buckets[24]["bucket_start"], "2026-12-03T10:00:00Z");
+    soft_eq!(buckets.len(), 25);
+    soft_eq!(buckets[0]["bucket_start"], "2026-12-02T10:00:00Z");
+    soft_eq!(buckets[24]["bucket_start"], "2026-12-03T10:00:00Z");
     // 23h45m ago (10:45 yesterday) is inside the window.
-    assert_eq!(buckets[0]["count"], 1);
-    assert_eq!(buckets[0]["max_ms"], 777);
+    soft_eq!(buckets[0]["count"], 1);
+    soft_eq!(buckets[0]["max_ms"], 777);
     // The future row (10:40 today) is outside the window.
     let latest = &buckets[24];
-    assert_eq!(latest["count"], 101);
-    assert_eq!(latest["p50_ms"], reference_percentile(&durations, 0.5));
-    assert_eq!(latest["p95_ms"], reference_percentile(&durations, 0.95));
-    assert_eq!(latest["max_ms"], *durations.last().unwrap() as i64);
-    assert_eq!(buckets[22]["bucket_start"], "2026-12-03T08:00:00Z");
-    assert_eq!(buckets[22]["count"], 1);
+    soft_eq!(latest["count"], 101);
+    soft_eq!(latest["p50_ms"], reference_percentile(&durations, 0.5));
+    soft_eq!(latest["p95_ms"], reference_percentile(&durations, 0.95));
+    soft_eq!(latest["max_ms"], *durations.last().unwrap() as i64);
+    soft_eq!(buckets[22]["bucket_start"], "2026-12-03T08:00:00Z");
+    soft_eq!(buckets[22]["count"], 1);
     // NULL durations skipped; 25h/6d23h/7d10m-old rows outside 24h.
-    assert_eq!(total_count(&day), 101 + 1 + 1 + 2);
-    assert_eq!(buckets[1]["count"], 0);
-    assert!(buckets[1]["p50_ms"].is_null() && buckets[1]["max_ms"].is_null());
+    soft_eq!(total_count(&day), 101 + 1 + 1 + 2);
+    soft_eq!(buckets[1]["count"], 0);
+    soft_eq!(buckets[1]["p50_ms"].is_null() && buckets[1]["max_ms"].is_null(), true);
 
     // Interpolated percentiles: [100, 200] → p50 150, p95 195.
     let a3 = load(
@@ -202,22 +212,22 @@ async fn latency_range_contract_buckets_percentiles_and_filters_pg() {
         now,
     )
     .await;
-    assert_eq!(a3["agent_id"], "a3");
-    assert_eq!(total_count(&a3), 2);
-    assert_eq!(a3["buckets"][19]["p50_ms"], 150);
-    assert_eq!(a3["buckets"][19]["p95_ms"], 195);
+    soft_eq!(a3["agent_id"], "a3");
+    soft_eq!(total_count(&a3), 2);
+    soft_eq!(a3["buckets"][19]["p50_ms"], 150);
+    soft_eq!(a3["buckets"][19]["p95_ms"], 195);
 
     // 7d: [now-7d, now] → 29 six-hour buckets aligned to 00/06/12/18 KST.
     let week = load(&pool, LatencyWindow::Week, LatencyScope::Turn, None, now).await;
     let week_buckets = week["buckets"].as_array().unwrap();
-    assert_eq!(week["bucket_ms"], 21_600_000);
-    assert_eq!(week_buckets.len(), 29);
-    assert_eq!(week_buckets[0]["bucket_start"], "2026-11-26T09:00:00Z");
-    assert_eq!(week_buckets[28]["bucket_start"], "2026-12-03T09:00:00Z");
+    soft_eq!(week["bucket_ms"], 21_600_000);
+    soft_eq!(week_buckets.len(), 29);
+    soft_eq!(week_buckets[0]["bucket_start"], "2026-11-26T09:00:00Z");
+    soft_eq!(week_buckets[28]["bucket_start"], "2026-12-03T09:00:00Z");
     // 6d23h ago is in; 7d10m ago shares the first bucket but precedes the window.
-    assert_eq!(week_buckets[0]["count"], 1);
-    assert_eq!(week_buckets[0]["max_ms"], 888);
-    assert_eq!(total_count(&week), 101 + 1 + 1 + 1 + 1 + 2);
+    soft_eq!(week_buckets[0]["count"], 1);
+    soft_eq!(week_buckets[0]["max_ms"], 888);
+    soft_eq!(total_count(&week), 101 + 1 + 1 + 1 + 1 + 2);
 
     // discord_relay: channel 111 is reused by a1 then a2; attribution follows turn_id.
     for (turn_id, agent_id) in [
@@ -270,11 +280,11 @@ async fn latency_range_contract_buckets_percentiles_and_filters_pg() {
         now,
     )
     .await;
-    assert_eq!(relay["target_ms"], 30_000);
-    assert_eq!(relay["scope"], "discord_relay");
-    assert_eq!(relay["source"], "turn_bridge.turn_start_to_first_relay_ms");
-    assert_eq!(relay["buckets"][24]["count"], 5);
-    assert_eq!(relay["buckets"][24]["max_ms"], 90_000);
+    soft_eq!(relay["target_ms"], 30_000);
+    soft_eq!(relay["scope"], "discord_relay");
+    soft_eq!(relay["source"], "turn_bridge.turn_start_to_first_relay_ms");
+    soft_eq!(relay["buckets"][24]["count"], 5);
+    soft_eq!(relay["buckets"][24]["max_ms"], 90_000);
     let relay_a1 = load(
         &pool,
         LatencyWindow::Day,
@@ -283,9 +293,9 @@ async fn latency_range_contract_buckets_percentiles_and_filters_pg() {
         now,
     )
     .await;
-    assert_eq!(relay_a1["buckets"][24]["count"], 3);
-    assert_eq!(relay_a1["buckets"][24]["p50_ms"], 400);
-    assert_eq!(relay_a1["buckets"][24]["max_ms"], 600);
+    soft_eq!(relay_a1["buckets"][24]["count"], 3);
+    soft_eq!(relay_a1["buckets"][24]["p50_ms"], 400);
+    soft_eq!(relay_a1["buckets"][24]["max_ms"], 600);
     let relay_a2 = load(
         &pool,
         LatencyWindow::Day,
@@ -294,9 +304,12 @@ async fn latency_range_contract_buckets_percentiles_and_filters_pg() {
         now,
     )
     .await;
-    assert_eq!(total_count(&relay_a2), 1);
-    assert_eq!(relay_a2["buckets"][24]["p50_ms"], 90_000);
+    soft_eq!(total_count(&relay_a2), 1);
+    soft_eq!(relay_a2["buckets"][24]["p50_ms"], 90_000);
 
+    let fails = RED_FAILS.lock().unwrap().clone();
+    for f in &fails { eprintln!("RED_FAIL {f}"); }
+    assert!(fails.is_empty(), "{} RED failures", fails.len());
     pool.close().await;
     db.drop().await;
 }
