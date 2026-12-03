@@ -1,6 +1,5 @@
-//! #2827: a scheduled run of a migrated-launchd routine whose shell entrypoint is gone is
-//! blocked after the claim — its tick never runs, only that routine is paused — while the
-//! other due routine in the same tick still runs.
+//! A missing entrypoint pauses the claimed migrated-launchd routine before its script runs.
+//! Another routine due in the same tick still runs.
 use super::*;
 
 #[tokio::test(flavor = "current_thread")]
