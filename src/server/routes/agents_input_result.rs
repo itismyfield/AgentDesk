@@ -14,6 +14,7 @@ use super::auth::HumanInputCaller;
 use crate::db::agents::AgentChannelBindings;
 use crate::services::agents::input_result::{
     FinalAnswer, InputResult, MAX_ORIGIN_ID_LEN, OriginChannel, final_answer, lookup,
+    reported_outcome,
 };
 use crate::services::provider::ProviderKind;
 
@@ -135,18 +136,16 @@ fn result_body(
             channel_id,
             execution_id,
         } => (channel_id.to_string(), execution_id, Value::Null),
-        InputResult::Terminal(receipt) => (
-            receipt.channel_id,
-            receipt.turn_id,
-            json!({
-                "outcome": receipt.terminal_outcome,
+        InputResult::Terminal(receipt) => {
+            let terminal = json!({
+                "outcome": reported_outcome(&receipt, answer.as_ref()).as_str(),
                 "confirmed_at": receipt.terminal_confirmed_at.to_rfc3339(),
-                // All three null unless the execution completed with a verified final record.
                 "final_answer_text": answer.as_ref().map(|a| a.text.as_str()),
                 "final_answer_boundary": answer.as_ref().map(|a| &a.boundary),
-                "final_answer_source": answer.as_ref().map(|a| a.source),
-            }),
-        ),
+                "final_answer_source": answer.as_ref().map_or("none", |a| a.source),
+            });
+            (receipt.channel_id, receipt.turn_id, terminal)
+        }
     };
     json!({
         "ok": true,

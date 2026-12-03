@@ -7,7 +7,8 @@ use serde_json::Value;
 use sqlx::PgPool;
 
 use super::input_result::{
-    final_answer, start_metadata_with_delegation, start_metadata_with_origin,
+    FinalAnswer, final_answer, reported_outcome, start_metadata_with_delegation,
+    start_metadata_with_origin,
 };
 use crate::config::{AgentChannel, Config};
 use crate::db::turns::OriginReceipt;
@@ -262,9 +263,13 @@ fn status_line(state: &Value) -> String {
 
 /// The card for one ended delegation: its outcome and the verified final answer, else a pointer
 /// to the worker channel.
-fn result_card(origin: &DelegationOrigin, receipt: &OriginReceipt, answer: Option<&str>) -> String {
-    let outcome = outcome_label(&receipt.terminal_outcome);
-    let body = match answer {
+fn result_card(
+    origin: &DelegationOrigin,
+    receipt: &OriginReceipt,
+    answer: Option<&FinalAnswer>,
+) -> String {
+    let outcome = outcome_label(reported_outcome(receipt, answer).as_str());
+    let body = match answer.map(|answer| answer.text.as_str()) {
         Some(text) if text.chars().count() > ANSWER_PREVIEW_CHARS => {
             let cut: String = text.chars().take(ANSWER_PREVIEW_CHARS).collect();
             format!(
@@ -321,7 +326,7 @@ pub async fn publish_result_cards(pool: &PgPool) -> Result<usize, String> {
             terminal_confirmed_at,
         };
         let answer = final_answer(pool, &receipt).await?;
-        let content = result_card(&origin, &receipt, answer.as_ref().map(|a| a.text.as_str()));
+        let content = result_card(&origin, &receipt, answer.as_ref());
         let target = format!("channel:{}", origin.requester_channel);
         let message = OutboxMessage {
             target: &target,

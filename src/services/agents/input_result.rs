@@ -208,6 +208,15 @@ pub struct FinalAnswer {
     pub source: &'static str,
 }
 
+/// The outcome shown to result consumers after checking for a verified answer.
+pub fn reported_outcome(receipt: &OriginReceipt, answer: Option<&FinalAnswer>) -> TerminalOutcome {
+    match receipt.terminal_outcome.as_str() {
+        "cancelled" => TerminalOutcome::Cancelled,
+        "completed" if answer.is_some() => TerminalOutcome::Completed,
+        _ => TerminalOutcome::Failed,
+    }
+}
+
 /// Read from the ended execution's own transcript, live or archived; None unless it completed and
 /// that record holds exactly one non-blank result from a listed provider.
 pub async fn final_answer(
