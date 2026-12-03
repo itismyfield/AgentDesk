@@ -63,6 +63,7 @@ print(json.dumps(dict(event='result', status='SUCCESS', conversation_id=conversa
             None,
             3,
             &ProviderChoice { provider: Some("antigravity".into()), model: Some("model-a".into()) },
+            None,
         ).await.unwrap();
         let key = headless_session_key(&host.shared, channel, &provider, None, None).await.unwrap();
         for (index, (patch, replace, expected_model, expected_session)) in [
@@ -259,6 +260,7 @@ async fn routine_lifecycle_thread_uses_the_selected_provider_parent_pg() {
                 provider: Some("codex".into()),
                 model: None,
             },
+            None,
         )
         .await
         .unwrap();

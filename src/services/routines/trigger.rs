@@ -14,6 +14,13 @@ use crate::utils::format::safe_prefix;
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 const CHECK_OUTPUT_LIMIT: usize = 4096;
 
+pub(super) fn without_engine_state(mut value: Value) -> Value {
+    if let Some(object) = value.as_object_mut() {
+        object.remove("$adk");
+    }
+    value
+}
+
 pub(super) fn run_check(script: &LoadedRoutineScript) -> Value {
     let started = Instant::now();
     let mut trigger = match check_output(script) {

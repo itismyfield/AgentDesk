@@ -2,12 +2,13 @@
 use super::*;
 
 #[derive(sqlx::FromRow)]
-pub(super) struct ClosingRun {
-    pub(super) routine_id: String,
-    pub(super) schedule: Option<String>,
-    pub(super) next_due_at: Option<DateTime<Utc>>,
-    pub(super) started_at: DateTime<Utc>,
-    pub(super) result_json: Option<Value>,
+struct ClosingRun {
+    routine_id: String,
+    schedule: Option<String>,
+    next_due_at: Option<DateTime<Utc>>,
+    started_at: DateTime<Utc>,
+    result_json: Option<Value>,
+    from_hook: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -62,7 +63,8 @@ impl RoutineStore {
 
         let target: Option<ClosingRun> = sqlx::query_as(
             r#"
-            SELECT r.id AS routine_id, r.schedule, r.next_due_at, rr.started_at, rr.result_json
+            SELECT r.id AS routine_id, r.schedule, r.next_due_at, rr.started_at, rr.result_json,
+                   COALESCE(rr.run_spec->>'source' = 'hook', FALSE) AS from_hook
             FROM routine_runs rr
             JOIN routines r ON r.id = rr.routine_id
             WHERE rr.id = $1
@@ -85,13 +87,16 @@ impl RoutineStore {
             next_due_at: current_next_due_at,
             started_at,
             result_json: current_result_json,
+            from_hook,
         }) = target
         else {
             tx.commit().await?;
             return Ok(false);
         };
         result_json = preserve_fresh_context_evidence(result_json, current_result_json.as_ref());
-        let scheduled_next_due_at = if close.next_due_at.should_update() {
+        let scheduled_next_due_at = if from_hook {
+            None
+        } else if close.next_due_at.should_update() {
             close.next_due_at.value()
         } else if let Some(schedule) = schedule.as_deref() {
             match current_next_due_at {
@@ -114,7 +119,7 @@ impl RoutineStore {
             None
         };
         let should_update_next_due_at =
-            close.next_due_at.should_update() || scheduled_next_due_at.is_some();
+            !from_hook && (close.next_due_at.should_update() || scheduled_next_due_at.is_some());
 
         let routine_updated = sqlx::query(
             r#"

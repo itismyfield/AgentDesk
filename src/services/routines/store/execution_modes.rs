@@ -11,6 +11,7 @@ impl RoutineStore {
         tx: &mut Transaction<'_, Postgres>,
         run_id: &str,
         routine_id: &str,
+        from_hook: bool,
     ) -> Result<()> {
         let row: ClaimDefinitionRow = sqlx::query_as(
             "SELECT id, execution_mode, runner, execution_strategy, script_ref,
@@ -22,9 +23,13 @@ impl RoutineStore {
         .fetch_one(&mut **tx)
         .await
         .map_err(|e| anyhow!("claim routine {routine_id}: read definition: {e}"))?;
+        let mut spec = row.run_spec();
+        if from_hook {
+            spec["source"] = json!("hook");
+        }
         sqlx::query("UPDATE routine_runs SET run_spec = $2 WHERE id = $1")
             .bind(run_id)
-            .bind(row.run_spec())
+            .bind(spec)
             .execute(&mut **tx)
             .await
             .map_err(|e| anyhow!("claim routine {routine_id}: pin run_spec: {e}"))?;
