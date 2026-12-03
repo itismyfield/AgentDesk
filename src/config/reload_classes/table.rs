@@ -42,6 +42,7 @@ pub const FIELDS: &[FieldReload] = &[
     row("agents.*.name_ko", SeededAtBoot, "`src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.name_ko)"),
     row("agents.*.provider", SeededAtBoot, "`src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.provider)"),
     row("agents.*.channels.*.id", SeededAtBoot, "`src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (discord_channel_id/alt/cc/cdx)"),
+    row("agents.*.channels.*.owner_id", Live, "`src/services/discord/delegation_card.rs` component"),
     row("agents.*.channels.*.name", SeededAtBoot, "`src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (target fallback when id absent)"),
     row("agents.*.channels.*.aliases", SeededAtBoot, "`src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (target fallback only when id and name absent)"),
     row("agents.*.channels.*.prompt_file", Live, "`src/services/discord/agentdesk_config.rs` role_binding_from_channel (resolve_role_binding reads the validated snapshot)"),
