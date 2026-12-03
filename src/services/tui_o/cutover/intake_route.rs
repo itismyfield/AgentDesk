@@ -26,8 +26,7 @@ pub enum IntakeRoute {
 #[derive(Debug)]
 pub struct RemoteWriter {
     pub owner: String,
-    pub detail: String,
-    pub pg_owner: bool,
+    detail: String,
 }
 
 impl RemoteWriter {
@@ -57,7 +56,6 @@ pub(super) fn remote_in(
         return Some(RemoteWriter {
             owner: view.remote_owner?,
             detail: view.permit.err()?,
-            pg_owner: true,
         });
     }
     let super::Site::Foreign { home } = snapshot.site() else {
@@ -66,7 +64,6 @@ pub(super) fn remote_in(
     Some(RemoteWriter {
         owner: home.clone(),
         detail: format!("O channel {channel} is served only on O home {home}"),
-        pg_owner: false,
     })
 }
 

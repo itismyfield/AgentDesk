@@ -129,15 +129,7 @@ pub(in crate::services::discord) async fn mark_done(
     let done =
         crate::services::discord::turn_view_reconciler::note_intake_turn_completed_via_shared;
     let channel = serenity::ChannelId::new(row.channel_id);
-    done(
-        shared,
-        channel,
-        message,
-        &row.source_message_ids,
-        row.born_generation,
-        "o_turn_done",
-    )
-    .await;
+    done(shared, channel, message, row.born_generation, "o_turn_done").await;
 }
 
 pub async fn capture(provider: &ProviderKind, row: &InflightTurnState) {

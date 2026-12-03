@@ -582,7 +582,7 @@ pub(in crate::services::discord) async fn handle_event(
                 return Ok(());
             }
 
-            if gate::consumes_before_intake(ctx, data, new_message, text).await {
+            if gate::consumes_before_intake(data, new_message, text).await {
                 return Ok(());
             }
 

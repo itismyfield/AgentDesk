@@ -36,7 +36,6 @@ use super::*;
 
 /// Runs after authorization, before the busy queue and attachment branches.
 pub(super) async fn consumes_before_intake(
-    ctx: &serenity::Context,
     data: &Data,
     message: &serenity::Message,
     text: &str,
@@ -45,13 +44,15 @@ pub(super) async fn consumes_before_intake(
     {
         return true;
     }
-    super::super::intake_dispatch::writer_hold::finish_remote_live(
-        &ctx.http,
-        &data.shared,
-        &data.provider,
-        message,
-    )
-    .await
+    let channel = message.channel_id.get();
+    let Some(remote) = crate::services::tui_o::cutover::intake_route::remote_writer(
+        data.provider.as_str(),
+        channel,
+    ) else {
+        return false;
+    };
+    tracing::info!(%channel, owner = %remote.owner, "O input left unread for its remote writer");
+    true
 }
 
 pub(super) fn o_destination(channel: serenity::ChannelId) -> bool {

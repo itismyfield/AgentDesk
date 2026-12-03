@@ -29,21 +29,6 @@ pub(super) async fn notify_blocked_intake(
     submission: &IntakeSubmission,
     reason: &IntakeBlockedReason,
 ) {
-    notify_blocked_source(
-        deps.http,
-        &submission.provider,
-        submission.request.channel_id,
-        reason,
-    )
-    .await;
-}
-
-pub(super) async fn notify_blocked_source(
-    http: &std::sync::Arc<poise::serenity_prelude::Http>,
-    provider: &crate::services::provider::ProviderKind,
-    channel_id: poise::serenity_prelude::ChannelId,
-    reason: &IntakeBlockedReason,
-) {
     let (detail, recovery) = match reason {
         IntakeBlockedReason::RemoteOWriter { .. } => return,
         IntakeBlockedReason::NonPortableAttachmentForeignOwner { owner_instance_id } => (
@@ -97,7 +82,8 @@ pub(super) async fn notify_blocked_source(
             "기존 세션을 stop/clear한 뒤 다시 보내세요.",
         ),
     };
-    let key = (provider.as_str().to_string(), channel_id.get());
+    let channel_id = submission.request.channel_id;
+    let key = (submission.provider.as_str().to_string(), channel_id.get());
     let now = Instant::now();
     if !claim_blocked_notice_slot(key, now) {
         return;
@@ -106,9 +92,12 @@ pub(super) async fn notify_blocked_source(
     let content = format!(
         "⛔ {detail} 잘못된 노드에 새 세션을 만들지 않도록 turn을 시작하지 않았습니다. {recovery}"
     );
-    if let Err(error) =
-        crate::services::discord::http::send_channel_message(http.as_ref(), channel_id, &content)
-            .await
+    if let Err(error) = crate::services::discord::http::send_channel_message(
+        deps.http.as_ref(),
+        channel_id,
+        &content,
+    )
+    .await
     {
         tracing::warn!(%error, "[intake_dispatch] failed to send blocked-intake notice");
     }

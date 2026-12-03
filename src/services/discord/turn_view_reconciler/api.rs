@@ -364,15 +364,14 @@ async fn note_intake_turn_via_shared(
         .await
 }
 
-pub async fn note_intake_turn_completed_via_shared(
+pub(in crate::services::discord) async fn note_intake_turn_completed_via_shared(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     message_id: MessageId,
-    source_message_ids: &[u64],
     generation: u64,
     source: &'static str,
 ) -> bool {
-    let marked = note_intake_turn_via_shared(
+    note_intake_turn_via_shared(
         shared,
         channel_id,
         message_id,
@@ -380,15 +379,7 @@ pub async fn note_intake_turn_completed_via_shared(
         TurnViewState::Completed,
         source,
     )
-    .await;
-    super::super::remote_o_hold::record_completion(
-        shared,
-        channel_id,
-        message_id,
-        source_message_ids,
-    )
-    .await;
-    marked
+    .await
 }
 
 pub(in crate::services::discord) async fn note_intake_turn_failed_via_shared(

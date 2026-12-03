@@ -34,7 +34,7 @@ mod local_turn;
 mod notice;
 mod policy_channel;
 mod queued;
-pub(super) mod writer_hold;
+mod writer_hold;
 #[cfg(test)]
 pub(super) use queued::transition_busy_tests::after_upload_take;
 pub(crate) mod replay_admission;

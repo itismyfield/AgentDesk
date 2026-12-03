@@ -119,11 +119,6 @@ pub(super) async fn run_bot_framework_setup(
         &shared_for_tmux,
         &provider_for_setup,
     );
-    super::super::remote_o_hold::spawn(
-        ctx.http.clone(),
-        shared_for_tmux.clone(),
-        provider_for_setup.clone(),
-    );
 
     // Background: periodic cleanup for stale Discord upload files
     super::spawns::run_bot_spawn_upload_cleanup(&provider_for_setup);

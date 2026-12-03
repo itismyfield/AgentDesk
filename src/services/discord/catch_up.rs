@@ -65,7 +65,7 @@ mod deps;
 mod frontier_evidence;
 pub(in crate::services::discord) mod handled_command;
 mod held_range;
-pub(super) mod o_threads;
+mod o_threads;
 mod phase1_sweep;
 mod phase2;
 mod phase2_sweep;
