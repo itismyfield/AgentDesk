@@ -1928,7 +1928,7 @@ async fn canonical_identity_foreign_handoff_insufficient_evidence_stays_divergen
         return;
     };
     let pool = test_db.migrate().await;
-    let channel = "1490141485167808532";
+    let channel = "100000000000000011";
     let live = "claude/discord_0123456789abcdef/mac-book:AgentDesk-claude-current";
     // Both rows live, one terminal spelled twice, or no live row stay refused.
     for (status, old_host, old_tmux, live_status) in [
