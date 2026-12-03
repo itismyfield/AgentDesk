@@ -9,7 +9,9 @@
 //! chosen `SidecarLauncher` action runs locally on the Mac that hosts this
 //! dcserver and over SSH on the other one.
 
-use std::process::Stdio;
+use std::future::Future;
+use std::io;
+use std::process::{Output, Stdio};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
@@ -260,7 +262,14 @@ async fn run_sidecar_action(mac: &str, action: &str, device: &str) -> (bool, Str
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    match tokio::time::timeout(SIDECAR_ACTION_TIMEOUT, cmd.output()).await {
+    wait_for_sidecar_action(|| cmd.output()).await
+}
+
+async fn wait_for_sidecar_action<F>(execute: impl FnOnce() -> F) -> (bool, String)
+where
+    F: Future<Output = io::Result<Output>>,
+{
+    match tokio::time::timeout(SIDECAR_ACTION_TIMEOUT, execute()).await {
         Ok(Ok(output)) => {
             let stdout = String::from_utf8_lossy(&output.stdout);
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -426,6 +435,32 @@ pub(super) async fn handle_sidecar_interaction(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sidecar_wait_observability_records_timeout_once() {
+        use crate::test_support::wait::{WAIT_CAP, await_within};
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        let logs = crate::logging::tests::capture_logs_with_default_filter(|| {
+            let result = runtime.block_on(await_within(
+                wait_for_sidecar_action(std::future::pending),
+                WAIT_CAP,
+            ));
+            assert_eq!(result, (false, "시간 초과(20s)".to_string()));
+        });
+        let warnings: Vec<_> = logs
+            .lines()
+            .filter(|line| line.trim_start().starts_with("WARN "))
+            .collect();
+        assert_eq!(warnings.len(), 1, "{logs}");
+        assert!(warnings[0].contains("Sidecar wait timed out"), "{logs}");
+        assert!(warnings[0].contains("execution_result=\"unconfirmed\""), "{logs}");
+        assert!(!logs.contains("Sidecar execution completed"), "{logs}");
+    }
 
     /// Local/SSH routing follows the real host names of both Macs; an
     /// unrecognised host keeps the previous mac-book default.
