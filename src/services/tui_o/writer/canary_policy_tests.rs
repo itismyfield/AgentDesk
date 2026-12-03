@@ -1,7 +1,7 @@
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_o::shadow::capture::SourceCapture;
 use crate::services::tui_o::shadow::{
-    CaptureOutcome, CaptureSource, MAX_READ_BYTES, ShadowProvider, SourceId, UnitKey, UnitKind,
+    CaptureOutcome, CaptureSource, MAX_READ_BYTES, ShadowProvider, SourceId,
 };
 use crate::services::tui_o::store::InitSource;
 use crate::services::tui_o::store::ledger::LedgerEntry;
