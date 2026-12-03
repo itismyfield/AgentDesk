@@ -10,6 +10,7 @@ pub async fn for_input_placement(provider: &str, channel: u64) -> IntakeRoute {
         .unwrap_or_else(|_| super::writer_unready(channel))
 }
 
+#[cfg(test)]
 pub async fn text_for_input_placement(provider: &str, channel: &str) -> IntakeRoute {
     placement(provider, channel.parse().ok(), false)
         .await

@@ -29,7 +29,9 @@ pub(super) async fn route(
     let timeout = super::super::switch_timeout();
     match switch(pool, ctx, pair, timeout).await {
         Ok(decision) => decision,
-        Err(error) => Some(required_block(format!("input fallback: {error}"))),
+        Err(error) => Some(IntakeRouterDecision::Blocked {
+            reason: IntakeBlockedReason::postgres("input fallback", error),
+        }),
     }
 }
 

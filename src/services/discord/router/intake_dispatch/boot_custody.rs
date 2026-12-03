@@ -7,17 +7,19 @@ use crate::services::tui_o::ownership::GatewayOwnership;
 use crate::services::tui_o::{cutover, ownership, writer::host};
 
 mod retry {
-    use std::sync::LazyLock;
+    use std::sync::{Arc, LazyLock};
     use std::time::Duration;
 
     use dashmap::DashSet;
-
-    use poise::serenity_prelude::{ChannelId, MessageId};
+    use poise::serenity_prelude::{ChannelId, Http, MessageId};
+    use tokio::time::{Instant, sleep_until};
 
     use super::{IntakeDeps, ProviderKind, intake_route, ownership, queue_io};
     use crate::services::discord::{SharedData, mailbox_snapshot, task_supervisor};
     use intake_route::TransientIntake;
 
+    const NOTICE_AFTER: Duration = Duration::from_secs(30);
+    const RECHECK: Duration = Duration::from_secs(2);
     type Source = (String, String, ChannelId, MessageId);
     static WATCHING: LazyLock<DashSet<Source>> = LazyLock::new(DashSet::new);
 
@@ -29,13 +31,14 @@ mod retry {
         }
     }
 
-    pub(super) fn start(
+    pub(in crate::services::discord::router::intake_dispatch) fn start(
         deps: &IntakeDeps<'_>,
         provider: ProviderKind,
         (channel, input): (ChannelId, MessageId),
-        _reason: TransientIntake,
+        reason: TransientIntake,
     ) {
         let shared = deps.shared.clone();
+        let http = deps.http.clone();
         let key = (
             shared.token_hash.clone(),
             provider.as_str().to_owned(),
@@ -46,22 +49,19 @@ mod retry {
             return;
         }
         let watch = Watch(key);
-        let mut lease = ownership::gate(provider.as_str()).subscribe();
-        task_supervisor::spawn_observed("transient_writer_retry", async move {
+        let deadline = Instant::now() + NOTICE_AFTER;
+        let lease = ownership::gate(provider.as_str()).subscribe();
+        tracing::info!(
+            provider = provider.as_str(),
+            channel_id = channel.get(),
+            input_id = input.get(),
+            reason_class = "transient",
+            ?reason,
+            "intake_hold"
+        );
+        task_supervisor::spawn_observed("transient_intake_retry", async move {
             let _watch = watch;
-            while still_pending(&shared, channel, input).await {
-                if intake_route::classify_input_placement(provider.as_str(), channel.get())
-                    .await
-                    .is_ok()
-                {
-                    queue_io::schedule_writer_ready_queue_kick(shared, provider, channel);
-                    break;
-                }
-                tokio::select! {
-                    _ = lease.changed() => {},
-                    () = tokio::time::sleep(Duration::from_secs(2)) => {},
-                }
-            }
+            retry(shared, provider, channel, input, http, deadline, lease).await;
         });
     }
 
@@ -88,8 +88,95 @@ mod retry {
                 .iter()
                 .any(|item| item.message_id == input || item.source_message_ids.contains(&input))
     }
-}
 
+    async fn ready(shared: &SharedData, provider: &ProviderKind, channel: ChannelId) -> bool {
+        if ownership::gate(provider.as_str()).current() == ownership::GatewayOwnership::Unknown {
+            return false;
+        }
+        tokio::time::timeout(RECHECK, async {
+            if let Some(pool) = &shared.pg_pool
+                && sqlx::query("SELECT 1").execute(pool).await.is_err()
+            {
+                return false;
+            }
+            intake_route::classify_input_placement(provider.as_str(), channel.get())
+                .await
+                .is_ok()
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    async fn retry(
+        shared: Arc<SharedData>,
+        provider: ProviderKind,
+        channel: ChannelId,
+        input: MessageId,
+        http: Arc<Http>,
+        deadline: Instant,
+        mut lease: tokio::sync::watch::Receiver<ownership::GatewayOwnership>,
+    ) {
+        let mut was_ready = false;
+        let mut noticed = false;
+        while still_pending(&shared, channel, input).await {
+            let available = ready(&shared, &provider, channel).await;
+            if available && !was_ready {
+                tracing::info!(
+                    provider = provider.as_str(),
+                    channel_id = channel.get(),
+                    input_id = input.get(),
+                    reason_class = "transient",
+                    "intake_hold recovered"
+                );
+                queue_io::schedule_writer_ready_queue_kick(
+                    shared.clone(),
+                    provider.clone(),
+                    channel,
+                );
+            }
+            was_ready = available;
+            let now = Instant::now();
+            if !available
+                && !noticed
+                && now >= deadline
+                && crate::services::tui_input::input_key::is_discord_key(input.get())
+                && still_pending(&shared, channel, input).await
+            {
+                let notice = poise::serenity_prelude::CreateMessage::new()
+                    .content("잠시 연결이 불안정해 입력을 보관했어요. 연결이 돌아오면 이어서 처리할게요.")
+                    .nonce(poise::serenity_prelude::model::channel::Nonce::String(format!("hold-{input}")))
+                    .enforce_nonce(true);
+                match crate::services::discord::http::dispatch_channel_message(
+                    &http, channel, notice,
+                )
+                .await
+                {
+                    Ok(message) => {
+                        noticed = true;
+                        tracing::info!(
+                            provider = provider.as_str(),
+                            channel_id = channel.get(),
+                            input_id = input.get(),
+                            notice_id = message.id.get(),
+                            reason_class = "transient",
+                            notice_kind = "custody",
+                            "intake_notice_posted"
+                        );
+                    }
+                    Err(error) => {
+                        tracing::warn!(provider = provider.as_str(), channel_id = channel.get(), input_id = input.get(),
+                    %error, "intake_hold notice send failed")
+                    }
+                }
+            }
+            let next = now + RECHECK;
+            tokio::select! {
+                () = sleep_until(if now < deadline { next.min(deadline) } else { next }) => {},
+                _ = lease.changed() => {},
+            }
+        }
+    }
+}
 pub(super) fn watch_transient(
     deps: &IntakeDeps<'_>,
     submission: &IntakeSubmission,

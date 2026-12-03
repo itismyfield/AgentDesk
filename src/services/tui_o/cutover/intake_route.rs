@@ -5,6 +5,7 @@
 use crate::services::agent_protocol::RuntimeHandoffKind;
 
 mod input;
+#[cfg(test)]
 pub use input::text_for_input_placement;
 pub use input::{
     classify_input_placement, classify_text_input_placement, for_claimed_input,
@@ -26,6 +27,20 @@ pub enum TransientIntake {
     GatewayLease,
     ExecutionRead,
     WriterStarting,
+    Postgres(&'static str),
+}
+
+impl TransientIntake {
+    pub fn postgres(stage: &'static str, error: &sqlx::Error) -> Option<Self> {
+        let transient = matches!(error, sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut)
+            || error
+                .as_database_error()
+                .and_then(|error| error.code())
+                .is_some_and(|code| {
+                    code.starts_with("08") || matches!(code.as_ref(), "57P01" | "57P02" | "57P03")
+                });
+        transient.then_some(Self::Postgres(stage))
+    }
 }
 
 pub fn route(provider: &str, channel: u64) -> IntakeRoute {

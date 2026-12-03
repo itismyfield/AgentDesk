@@ -149,15 +149,15 @@ async fn release_and_assert_one_effect(f: &Fixture) {
 #[tokio::test(flavor = "current_thread")]
 async fn writer_boot_native_gateway_redelivery_starts_one_original_after_ready_pg() {
     const CASE: &str = "boot_input_gateway_tests::writer_boot_native_gateway_redelivery_starts_one_original_after_ready_pg";
+    const HELD: &str = "잠시 연결이 불안정해 입력을 보관했어요. 연결이 돌아오면 이어서 처리할게요.";
     if !cutover::test_override::isolated_binding_case(&format!(
         "{}::{CASE}",
         module_path!().rsplit_once("::").unwrap().0
     )) {
         return;
     }
-    {
-        let channel = 73_369_541;
-        scenario(CASE, channel, "mac-a", |f| {
+    for (channel, elapsed, notices) in [(73_369_541, 5, 0), (73_369_542, 31, 1)] {
+        scenario(CASE, channel, "mac-a", move |f| {
             Box::pin(async move {
                 prepare_gateway(f).await;
                 f.live(ProviderKind::Codex).await.unwrap();
@@ -184,37 +184,42 @@ async fn writer_boot_native_gateway_redelivery_starts_one_original_after_ready_p
                         .intake_dedup
                         .contains_key(&format!("mid:{}", f.message))
                 );
-                f.release.add_permits(1);
-                crate::test_support::wait::poll_within(
-                    async || {
-                        host::channel_accepts(f.channel)
-                            .then_some(())
-                            .ok_or_else(|| "writer has not published readiness".into())
-                    },
-                    Duration::from_secs(5),
-                    "writer readiness while the gateway lease is unknown",
-                )
-                .await
-                .unwrap();
-                let snapshot = crate::services::discord::mailbox_snapshot(
-                    &f.shared,
-                    serenity::ChannelId::new(f.channel),
-                )
-                .await;
-                assert!(
-                    snapshot
-                        .pending_user_dispatch
-                        .is_some_and(|id| id.get() == f.message)
-                        || snapshot
-                            .intervention_queue
-                            .iter()
-                            .any(|item| item.message_id.get() == f.message),
-                    "writer wake retains the original in the queue or its dispatch reservation"
-                );
-                assert_eq!(f.effects.load(Ordering::SeqCst), 0);
+                tokio::time::pause();
+                tokio::time::advance(Duration::from_secs(elapsed)).await;
+                tokio::time::resume();
+                if notices > 0 {
+                    crate::test_support::wait::poll_within(
+                        async || {
+                            (f.gateway_posts.post_count(f.channel, HELD) == 1)
+                                .then_some(())
+                                .ok_or_else(|| "custody notice has not arrived".into())
+                        },
+                        Duration::from_secs(5),
+                        "Discord custody notice",
+                    )
+                    .await
+                    .unwrap();
+                    assert_one_custody(f);
+                    deliver_gateway(f, &event).await;
+                } else {
+                    f.release.add_permits(1);
+                    crate::test_support::wait::poll_within(
+                        async || {
+                            host::channel_accepts(f.channel)
+                                .then_some(())
+                                .ok_or_else(|| "writer has not published readiness".into())
+                        },
+                        Duration::from_secs(5),
+                        "writer readiness while the gateway lease is unknown",
+                    )
+                    .await
+                    .unwrap();
+                    assert_one_custody(f);
+                }
                 f.global.reacquired().unwrap();
                 release_and_assert_one_effect(f).await;
                 deliver_gateway(f, &event).await;
+                assert_eq!(f.gateway_posts.post_count(f.channel, HELD), notices);
                 assert!(
                     f.gateway_posts
                         .written_texts()
