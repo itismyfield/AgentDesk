@@ -73,7 +73,16 @@ pub(super) fn provider(kind: &ProviderKind) -> Option<ShadowProvider> {
 }
 
 pub(super) fn build(root: &Path, query: Query<'_>, deadline: Instant) -> Option<Manifest> {
-    build_with_prefix_limit(root, query, deadline, PREFIX_CAP as u64)
+    build_with_prefix_limit(root, query, deadline, PREFIX_CAP as u64, false)
+}
+
+/// Cover the whole retained slice, including output after a soft Claude stop.
+pub(in crate::services::discord) fn build_replay(
+    root: &Path,
+    query: Query<'_>,
+    deadline: Instant,
+) -> Option<Manifest> {
+    build_with_prefix_limit(root, query, deadline, PREFIX_CAP as u64, true)
 }
 
 /// Frame and fixed guards are read afresh; receipt readback proves the delivered body.
@@ -344,6 +353,7 @@ fn build_with_prefix_limit(
     query: Query<'_>,
     deadline: Instant,
     prefix_limit: u64,
+    through_frame_end: bool,
 ) -> Option<Manifest> {
     let cursor = delivery_evidence::source(root, query.channel, query.path, query.file)?;
     let (start, end) = query.range;
@@ -426,7 +436,7 @@ fn build_with_prefix_limit(
         cursor.prefix_hash,
         selected,
         deadline,
-        false,
+        through_frame_end,
     )
 }
 
