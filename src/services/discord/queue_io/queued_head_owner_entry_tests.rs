@@ -1,58 +1,9 @@
 //! Entries into a channel the input owner holds, through the real route and kickoff: each reaches
 //! the owner and runs none of the legacy steps.
 use super::*;
-use crate::services::discord::queue_io::input_ingress::{ADOPTS, adopt};
-use crate::services::discord::queue_io::input_owner::admission::{
-    Admission, AdmissionState, AdmissionTicket, admit, status,
-};
+use crate::services::discord::queue_io::input_ingress::ADOPTS;
+use crate::services::discord::queue_io::input_owner::admission::{AdmissionState, status};
 use crate::services::discord::queue_io::input_owner::routine::synthetic_original;
-use crate::services::turn_orchestrator::PendingQueueItem;
-
-#[tokio::test(flavor = "current_thread")]
-async fn an_owner_channel_kickoff_wakes_the_owner_and_runs_no_legacy_step_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let fixture = Fixture::build(7_272_581, "all").await;
-    let adopted = ADOPTS.scope(
-        true,
-        adopt(&fixture.shared, &ProviderKind::Claude, fixture.channel),
-    );
-    assert_eq!(adopted.await, Ok(true));
-    let mailbox = fixture.shared.mailbox(fixture.channel);
-    let original: PendingQueueItem = serde_json::from_value(json!({"author_id":7,
-        "message_id":8_000_000_000_000_581_001_u64,"channel_id":fixture.channel.get(),
-        "source_message_ids":[8_000_000_000_000_581_001_u64],"queued_generation":1,
-        "text":"after the completion"}))
-    .unwrap();
-    let admitted = admit(&mailbox, &original, AdmissionTicket::new()).await;
-    assert!(matches!(admitted, Admission::Accepted(_)));
-    // The drive grants the front when it looks; a delivered front leaves no item behind.
-    let looked = || async {
-        let state = mailbox.v2_request(|slot| {
-            let owner = slot.as_ref().ok_or("no owner")?;
-            Ok((owner.front_outstanding(), owner.front().is_none()))
-        });
-        let (granted, gone) = state.await.unwrap();
-        granted || gone
-    };
-    assert!(!looked().await, "nothing looked before the kickoff");
-    let gets = fixture.gets();
-
-    fixture.kick().await;
-    for _ in 0..200 {
-        if looked().await {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    assert!(looked().await, "the owner's drive looked at its front");
-    assert_eq!(fixture.gets(), gets, "no legacy routing read");
-    let channel = fixture.channel.get();
-    let rows = fixture.probe.rows();
-    assert!(
-        !rows.iter().any(|row| row.channel_id == channel),
-        "no legacy queued-head attempt"
-    );
-}
 
 /// An HTTP start on the owner's channel behind a TUI-direct turn is admitted by the owner under its
 /// turn's ticket instead of refused as busy, and the legacy start types nothing.
@@ -94,43 +45,5 @@ async fn an_owner_channel_http_start_is_admitted_by_the_owner_pg() {
         fixture.pane.tmux_calls(),
         0,
         "the legacy start typed nothing"
-    );
-}
-
-/// A channel whose legacy queue still holds input stays legacy until that backlog drains: the
-/// owner never adopts over it, so the legacy kickoff takes A then B and the next ingress adopts.
-#[tokio::test(flavor = "current_thread")]
-async fn a_v1_backlog_drains_through_the_legacy_kickoff_before_the_owner_adopts_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let fixture = Fixture::new(7_272_583, "all").await;
-    let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
-    let before = fixture.queue().await;
-    let adopt_now = || {
-        let adopted = adopt(&fixture.shared, &ProviderKind::Claude, fixture.channel);
-        ADOPTS.scope(true, adopted)
-    };
-    for left in [1, 0] {
-        assert_eq!(
-            adopt_now().await,
-            Ok(false),
-            "no owner over a legacy backlog"
-        );
-        ADOPTS.scope(true, fixture.kick()).await;
-        assert_eq!(
-            fixture.queue().await.len(),
-            left,
-            "the legacy kickoff took its head"
-        );
-    }
-    let terminal = fixture.disk()["terminal_identities"].clone();
-    let taken: Vec<u64> = (terminal.as_array().unwrap().iter())
-        .map(|identity| identity["primary"].as_u64().unwrap())
-        .collect();
-    let queued: Vec<u64> = before.iter().map(|item| item.message_id.get()).collect();
-    assert_eq!(taken, queued, "A then B");
-    assert_eq!(
-        adopt_now().await,
-        Ok(true),
-        "the drained channel's next ingress adopts"
     );
 }

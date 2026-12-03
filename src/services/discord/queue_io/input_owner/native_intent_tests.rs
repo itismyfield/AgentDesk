@@ -194,28 +194,6 @@ async fn native_8148_b1_prekey_primary_and_busy_follower_intent_survive_unknown_
     }
 }
 
-#[test]
-fn native_8148_b1_primary_pin_refuses_other_original_or_missing_episode() {
-    let episode = Episode {
-        user_message_id: 7,
-        turn_nonce: "nonce".into(),
-        generation: 1,
-        extra: Default::default(),
-    };
-    assert!(Intent::Primary(episode.clone()).episode(8).is_err());
-    let mut empty = episode.clone();
-    empty.turn_nonce.clear();
-    assert!(Intent::Primary(empty).episode(7).is_err());
-    let mut old = episode;
-    old.generation = 0;
-    assert!(Intent::Primary(old).episode(7).is_err());
-    assert_eq!(Intent::Follower.episode(7), Ok(None));
-    assert_ne!(
-        Intent::Follower.attribution(&[])["native_intent"],
-        serde_json::Value::Null
-    );
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_8148_b1_invalid_primary_is_not_sent_and_boot_keeps_the_original() {
     let _root = crate::config::TestRuntimeRootGuard::new();

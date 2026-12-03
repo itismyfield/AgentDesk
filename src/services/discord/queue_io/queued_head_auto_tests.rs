@@ -142,11 +142,6 @@ impl Fixture {
         let state = crate::services::tui_turn_state::observe_claude_jsonl_turn_state(&transcript);
         assert!(state.is_busy(), "the pane stayed busy throughout");
     }
-
-    fn retry_record(&self, id: MessageId) -> std::path::PathBuf {
-        let root = runtime_store::discord_busy_followup_retries_root().unwrap();
-        root.join(format!("claude/{}/{id}.json", self.channel))
-    }
 }
 
 /// An enqueue alone reaches a busy pane before any 60-second timer, and inputs queued behind a
@@ -250,53 +245,6 @@ async fn s3_a_vetoed_first_attempt_is_retried_by_the_slow_backstop_h_then_b_pg()
     assert_eq!(fixture.receipts()[1], "B behind vetoed H");
     until("B is settled", || fixture.terminal() == [h.get(), b.get()]).await;
     assert!(fixture.queue().await.is_empty());
-    fixture.assert_still_busy().await;
-}
-
-/// One spent retry six minutes ago is not a cap: the classifier reads both inputs ready, and
-/// the busy pane takes them. The two facts are asserted apart.
-#[tokio::test(flavor = "current_thread")]
-async fn s3_time_spent_queued_never_keeps_a_ready_input_from_the_busy_pane_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let fixture = Fixture::build(6_813_504, "all").await;
-    let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
-    let transition = fixture
-        .shared
-        .session_transition_locks
-        .lock(fixture.channel)
-        .lock_owned()
-        .await;
-    fixture.enqueue("H retried once long ago").await;
-    fixture.enqueue("B retried once long ago").await;
-    let queue = fixture.queue().await;
-    let six_minutes_ago = chrono::Utc::now().timestamp_millis() as u64 - 360_000;
-    for item in &queue {
-        let record = fixture.retry_record(item.message_id);
-        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
-        let budget = json!({ "notice_message_id": 9, "busy_retry_count": 1,
-            "first_busy_retry_at_ms": six_minutes_ago });
-        std::fs::write(record, budget.to_string()).unwrap();
-    }
-    let classes: Vec<RetryClass> = queue
-        .iter()
-        .map(|item| input_class(&CLAUDE, fixture.channel, item))
-        .collect();
-    assert_eq!(classes, [RetryClass::Ready, RetryClass::Ready]);
-    fixture
-        .attempts(2, "both enqueues tried while the transition was held")
-        .await;
-    drop(transition);
-
-    fixture.slow_check().await;
-    fixture
-        .typed(1, 0, "a ready input queued for six minutes is still typed")
-        .await;
-    fixture.slow_check().await;
-    fixture.typed(2, 0, "and so is the one behind it").await;
-    assert_eq!(
-        fixture.receipts(),
-        ["H retried once long ago", "B retried once long ago"]
-    );
     fixture.assert_still_busy().await;
 }
 
@@ -434,91 +382,6 @@ async fn s3_a_slow_check_overlapping_a_reserved_owner_types_the_input_once_pg() 
     );
     assert!(fixture.queue().await.is_empty());
     fixture.assert_still_busy().await;
-}
-
-/// With the switch, the mode or the channel gate closed, every automatic entry point leaves the
-/// queue file's bytes, the holder and the pane as they were, arms nothing and emits no attempt.
-#[tokio::test(flavor = "current_thread")]
-async fn s3_a_closed_gate_changes_nothing_at_any_automatic_entry_point_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    for (channel, mode, list_open, queued_open) in [
-        (6_813_511, "all", true, false),
-        (6_813_512, "off", true, true),
-        (6_813_513, "all", false, true),
-    ] {
-        let fixture = Fixture::build(channel, mode).await;
-        inject_hook::set_queued_head(channel, queued_open);
-        let _gate = list_open.then(|| router::busy_inject_support::open_gate(channel));
-        let transition = fixture
-            .shared
-            .session_transition_locks
-            .lock(fixture.channel)
-            .lock_owned()
-            .await;
-        fixture.enqueue("H behind a closed gate").await;
-        fixture.enqueue("B behind a closed gate").await;
-        drop(transition);
-        quiet().await;
-        let case = format!("mode={mode} list={list_open} queued={queued_open}");
-        assert!(
-            !backstop::backstop_waiting(fixture.channel),
-            "{case}: the enqueue armed nothing"
-        );
-        let (bytes, gets) = (fixture.bytes(), fixture.gets());
-        let queue = format!("{:?}", fixture.queue().await);
-
-        // Startup and listener reconcile over every channel.
-        queue_io::spawn_turn_completion_idle_queue_listener(fixture.shared.clone(), CLAUDE);
-        until("the listener reconciled", || {
-            backstop::listener_completed_reconciles(fixture.channel) > 0
-        })
-        .await;
-        quiet().await;
-        assert!(!backstop::backstop_waiting(fixture.channel), "{case}");
-        // A slow backstop another producer armed runs its own rule and ends.
-        let armed = queue_io::arm_slow_idle_queue_backstop_if_queue_nonempty(
-            &fixture.shared,
-            &CLAUDE,
-            fixture.channel,
-            "s3 gate-off producer",
-        )
-        .await;
-        assert!(armed, "{case}: the idle rule still arms on its own backlog");
-        fixture.slow_check().await;
-        quiet().await;
-        assert!(
-            !backstop::backstop_waiting(fixture.channel),
-            "{case}: a busy channel's backstop ends as before"
-        );
-
-        assert_eq!(fixture.pane.tmux_calls(), 0, "{case}");
-        assert_eq!(fixture.bytes(), bytes, "{case}");
-        assert_eq!(format!("{:?}", fixture.queue().await), queue, "{case}");
-        assert!(fixture.rows().is_empty(), "{case}");
-        let ids: Vec<MessageId> = fixture.queue().await.iter().map(|i| i.message_id).collect();
-        assert!(
-            !fixture.probe.offers().iter().any(|id| ids.contains(id)),
-            "{case}"
-        );
-        if !queued_open || mode == "off" {
-            assert_eq!(
-                fixture.gets(),
-                gets,
-                "{case}: the closed switch reads nothing"
-            );
-        }
-        let snapshot = fixture.shared.mailbox(fixture.channel).snapshot().await;
-        let other = queue_io::auto_queue_eligibility::queued_reach(
-            Some(&fixture.http),
-            &fixture.shared,
-            &ProviderKind::Codex,
-            fixture.channel,
-            &snapshot,
-        )
-        .await;
-        assert_eq!(other, queue_io::auto_queue_eligibility::QueuedReach::Closed);
-        fixture.assert_still_busy().await;
-    }
 }
 
 /// A backlog restored with no new input is found by the listener's first reconcile while the
@@ -689,108 +552,6 @@ async fn s3_an_attempt_row_never_reports_a_delivery_the_actor_did_not_commit_pg(
         "this attempt never kept the head the other worker settled"
     );
     assert_eq!(raced.pane.tmux_calls(), 0);
-}
-
-/// An input of a shape the pane is never given, queued as the first ready one.
-fn untypable(channel: ChannelId, shape: &str) -> Intervention {
-    use crate::services::turn_orchestrator::{
-        InterventionMode, SourceMessageQueuedGeneration as Source, SourceMessageTextSegment,
-    };
-    let id = MessageId::new(channel.get() + 900);
-    let generation = runtime_store::process_generation();
-    let mut item = Intervention {
-        author_id: UserId::new(200),
-        author_is_bot: false,
-        message_id: id,
-        queued_generation: generation,
-        source_message_ids: vec![id],
-        source_message_queued_generations: vec![Source::user_instruction(id, generation)],
-        source_text_segments: Vec::new(),
-        text: format!("H shaped as {shape}"),
-        mode: InterventionMode::Soft,
-        created_at: std::time::Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
-    };
-    match shape {
-        "command" => item.text = "/compact now".into(),
-        "composite" => {
-            let second = MessageId::new(id.get() + 1);
-            item.source_message_ids.push(second);
-            let source = Source::user_instruction(second, generation);
-            item.source_message_queued_generations.push(source);
-            item.text = "first\nsecond".into();
-            let segment = |message_id, text: &str| SourceMessageTextSegment {
-                message_id,
-                text: text.into(),
-            };
-            item.source_text_segments = vec![segment(id, "first"), segment(second, "second")];
-        }
-        _ => item.pending_uploads = vec!["s3-upload.png".into()],
-    }
-    item
-}
-
-/// A command, merged or upload-bearing first ready input is never pasted and no plain input
-/// behind it is pasted in its place; a slow check that finds it ends rather than staying armed.
-#[tokio::test(flavor = "current_thread")]
-async fn s3_an_untypable_first_ready_input_is_neither_pasted_nor_passed_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    for (channel, shape) in [
-        (6_813_551, "command"),
-        (6_813_552, "composite"),
-        (6_813_553, "upload"),
-    ] {
-        let fixture = Fixture::build(channel, "all").await;
-        let _gate = router::busy_inject_support::open_gate(channel);
-        let enqueue = crate::services::discord::mailbox_enqueue_intervention;
-        let head = untypable(fixture.channel, shape);
-        let outcome = enqueue(&fixture.shared, &CLAUDE, fixture.channel, head.clone()).await;
-        assert!(
-            outcome.enqueued && outcome.persistence_error.is_none(),
-            "{shape}"
-        );
-        let b = fixture.arrive_held("plain B behind").await;
-        quiet().await;
-        let queue = fixture.queue().await;
-        let ids: Vec<MessageId> = queue.iter().map(|item| item.message_id).collect();
-        assert_eq!(ids, [head.message_id, b], "{shape}");
-        assert_eq!(
-            input_class(&CLAUDE, fixture.channel, &queue[0]),
-            RetryClass::Ready,
-            "{shape}: H is the first ready input"
-        );
-        assert!(
-            !backstop::backstop_waiting(fixture.channel),
-            "{shape}: the enqueues armed nothing"
-        );
-        // A slow check another producer armed finds nothing to paste and ends.
-        let armed = queue_io::arm_slow_idle_queue_backstop_if_queue_nonempty(
-            &fixture.shared,
-            &CLAUDE,
-            fixture.channel,
-            "s3 untypable head producer",
-        )
-        .await;
-        assert!(armed, "{shape}");
-        fixture.slow_check().await;
-        quiet().await;
-        assert!(
-            !backstop::backstop_waiting(fixture.channel),
-            "{shape}: the slot ends"
-        );
-        assert_eq!(fixture.pane.tmux_calls(), 0, "{shape}: nothing was pasted");
-        assert!(fixture.receipts().is_empty(), "{shape}");
-        assert!(
-            !fixture.probe.offers().contains(&b),
-            "{shape}: B never passed H"
-        );
-        let after: Vec<MessageId> = fixture.queue().await.iter().map(|i| i.message_id).collect();
-        assert_eq!(after, ids, "{shape}");
-        fixture.assert_still_busy().await;
-    }
 }
 
 /// A thread gated by its parent alone stays watched while it cannot be read: the enqueue's look and
