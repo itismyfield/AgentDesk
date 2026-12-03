@@ -4,7 +4,12 @@ use crate::services::tui_prompt_dedupe;
 #[cfg(unix)]
 use crate::services::tui_prompt_dedupe::{binding_context, binding_events};
 use chrono::{DateTime, Utc};
+use std::io::ErrorKind;
 use std::path::Path;
+
+pub(super) fn transcript_missing(_path: &Path, kind: ErrorKind) -> bool {
+    kind == ErrorKind::NotFound
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Evidence {
