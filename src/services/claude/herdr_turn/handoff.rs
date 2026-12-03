@@ -2,7 +2,7 @@
 use super::*;
 
 /// Preserve the wrapper's scheduling-refusal prefix while adding stages to launch errors.
-fn launch_error(stage: &str, error: String) -> String {
+pub(super) fn launch_error(stage: &str, error: String) -> String {
     if error.starts_with("NotSent(") {
         error
     } else {
@@ -158,7 +158,7 @@ pub(super) fn launched_source(
     );
     launch.provider_root = home.map(|home| home.join("projects"));
     let outcome = runtime.block_on(launch_herdr_session(turn.pool, launch, prepare, host));
-    let nonce = launched(outcome).map_err(|e| launch_error("admit_create_evidence", e))?;
+    let nonce = retry_probe::launch_outcome(turn, &session_id, outcome)?;
     let cancel = turn.cancel.as_deref();
     session_started(
         runtime,
