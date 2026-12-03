@@ -38,6 +38,136 @@ fn key(name: &str) -> String {
 }
 
 #[tokio::test]
+async fn session_webhook_keeps_newer_active_dispatch_pg() {
+    use crate::services::dispatched_sessions::{
+        HookSessionBody, HookSessionQuery, hook_session_with_query,
+    };
+    use axum::{
+        Json,
+        extract::{Query, State},
+        http::StatusCode,
+    };
+    use serde_json::json;
+
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::query("INSERT INTO kanban_cards (id, title) VALUES ('webhook-card', 'Webhook card')")
+        .execute(&pool)
+        .await
+        .expect("create card");
+    sqlx::query(
+        "INSERT INTO task_dispatches (id, kanban_card_id, status, created_at) VALUES
+         ('D1', 'webhook-card', 'completed', '2026-01-01T00:00:00Z'),
+         ('D2', 'webhook-card', 'dispatched', '2026-01-01T00:00:01Z')",
+    )
+    .execute(&pool)
+    .await
+    .expect("create ordered dispatches for the card");
+
+    let root = tempfile::tempdir().expect("test policy directory");
+    let mut config = crate::config::Config::default();
+    config.policies.dir = root.path().to_owned();
+    config.policies.hot_reload = false;
+    let state = crate::app_state::AppState::<()> {
+        pg_pool: Some(pool.clone()),
+        engine: crate::engine::PolicyEngine::new_without_pg_for_tests(&config)
+            .expect("create policy engine"),
+        config: std::sync::Arc::new(config),
+        broadcast_tx: crate::eventbus::new_broadcast(),
+        batch_buffer: Default::default(),
+        health_registry: None,
+        cluster_instance_id: None,
+    };
+    let session_key = key("AgentDesk-claude-dispatch-webhook");
+    let post = |status: &str,
+                dispatch: Option<&str>,
+                start: Option<&str>,
+                nonce: Option<&str>,
+                legacy: bool| {
+        let body: HookSessionBody = serde_json::from_value(json!({
+            "session_key": session_key,
+            "status": status,
+            "dispatch_id": dispatch,
+            "channel_id": CHANNEL,
+            "identity_kind": (!legacy).then_some("discord_channel"),
+            "discord_token_hash": (!legacy).then_some(TOKEN),
+            "turn_start_nonce": start,
+            "session_info": dispatch.unwrap_or("no-dispatch"),
+        }))
+        .expect("deserialize webhook body");
+        hook_session_with_query(
+            State(state.clone()),
+            Query(HookSessionQuery {
+                expected_turn_nonce: nonce.map(str::to_owned),
+            }),
+            Json(body),
+        )
+    };
+    let snapshot = || async {
+        sqlx::query_as::<_, (Option<String>, String, String)>(
+            "SELECT active_dispatch_id, status, session_info FROM sessions WHERE session_key = $1",
+        )
+        .bind(&session_key)
+        .fetch_one(&pool)
+        .await
+        .expect("read webhook session state")
+    };
+
+    post("turn_active", Some("D1"), Some("n1"), None, false)
+        .await
+        .unwrap();
+    assert_eq!(snapshot().await.0.as_deref(), Some("D1"));
+    post("turn_active", Some("D2"), Some("n2"), None, false)
+        .await
+        .unwrap();
+    let current = (Some("D2".into()), "turn_active".into(), "D2".into());
+    assert_eq!(snapshot().await, current);
+
+    for (status, nonce, legacy) in [
+        ("turn_active", None, false),
+        ("disconnected", None, true),
+        ("idle", Some("n2"), false),
+    ] {
+        assert_eq!(
+            post(status, Some("D1"), None, nonce, legacy)
+                .await
+                .unwrap()
+                .0,
+            StatusCode::OK
+        );
+        assert_eq!(snapshot().await, current, "late D1 {status} report");
+    }
+    let wrong_nonce = post("idle", Some("D1"), None, Some("n1"), false)
+        .await
+        .unwrap_err();
+    assert_eq!(wrong_nonce.status(), StatusCode::CONFLICT);
+    assert_eq!(snapshot().await, current);
+
+    post("turn_active", None, None, None, false).await.unwrap();
+    assert_eq!(
+        snapshot().await,
+        (
+            Some("D2".into()),
+            "turn_active".into(),
+            "no-dispatch".into()
+        )
+    );
+    post("idle", Some("D2"), None, Some("n2"), false)
+        .await
+        .unwrap();
+    assert_eq!(
+        snapshot().await,
+        (Some("D2".into()), "idle".into(), "D2".into())
+    );
+    post("disconnected", Some("D2"), None, None, false)
+        .await
+        .unwrap();
+    assert_eq!(snapshot().await, (None, "disconnected".into(), "D2".into()));
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn key_promotion_recreation_commits_primary_alias_and_outcome_pg() {
     let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let dir = tempfile::tempdir().unwrap();
