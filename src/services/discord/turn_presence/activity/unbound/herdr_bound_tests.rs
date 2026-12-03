@@ -263,7 +263,7 @@ async fn tick(
 }
 
 // #8591: a Herdr Legacy row, a local nameless history and a thread registered through its parent
-// all drain at boot; #8468: a second tick on unchanged inputs reads no PG.
+// all drain at boot; #8468: a second tick on unchanged inputs makes no Unbound PG read.
 #[tokio::test(flavor = "current_thread")]
 async fn restarted_channel_with_only_ended_session_evidence_drains_without_notice_pg() {
     let provider = ProviderKind::Claude;
@@ -356,11 +356,14 @@ async fn restarted_channel_with_only_ended_session_evidence_drains_without_notic
         ));
     }
     let drained = (Activity::Idle, "no_session", "no_session");
+    // A Herdr channel's tick still asks PG whether a run was admitted Bound (#7056) before any
+    // Unbound read; that canonical lookup is all the second tick reads.
+    let herdr_gate = 4;
     let settled = ("no_session", true, 0);
     assert_eq!(
         results,
         [
-            ((true, false), drained, (true, 0), settled),
+            ((true, false), drained, (true, herdr_gate), settled),
             ((false, false), drained, (true, 0), settled),
             ((false, true), drained, (true, 0), settled),
         ]
