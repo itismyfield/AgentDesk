@@ -587,10 +587,10 @@ fn local_registration(
     registration: u64,
     provider: &ProviderKind,
 ) -> bool {
+    use crate::config::session_hosts::has_herdr_endpoint;
     registered_tui(config, registration, provider)
-        && [channel, registration]
-            .iter()
-            .all(|id| crate::config::session_hosts::herdr_endpoint(*id).is_none())
+        && !has_herdr_endpoint(channel)
+        && !has_herdr_endpoint(registration)
 }
 
 #[cfg(any(test, feature = "test-support"))]

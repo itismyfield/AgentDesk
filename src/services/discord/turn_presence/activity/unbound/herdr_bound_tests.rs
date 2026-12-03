@@ -324,8 +324,8 @@ async fn thread_rest(
     (reads, guard)
 }
 
-// #8591: a Herdr Legacy row, a local nameless history and a thread registered through its parent,
-// whose parent no cache knows yet, all drain at boot.
+// A Herdr Legacy row, a local nameless history and a thread registered only through a parent no
+// cache knows yet all drain at boot without a notice.
 #[tokio::test(flavor = "current_thread")]
 async fn restarted_channel_with_only_ended_session_evidence_drains_without_notice_pg() {
     let provider = ProviderKind::Claude;
@@ -389,8 +389,8 @@ async fn restarted_channel_with_only_ended_session_evidence_drains_without_notic
     );
 }
 
-// Review P1 (#8591): once a Legacy row's Idle is published, a change only PG holds — the row
-// turning active — must reach the next tick instead of the old Idle being published again.
+// A change only PG holds after an Idle was published, a Legacy row turning active, reaches the
+// next tick; the old Idle is not published again.
 #[tokio::test(flavor = "current_thread")]
 async fn restarted_legacy_row_turning_active_in_pg_alone_is_read_next_tick_pg() {
     let make = crate::services::discord::make_shared_data_for_tests_with_storage;
@@ -415,8 +415,8 @@ async fn restarted_legacy_row_turning_active_in_pg_alone_is_read_next_tick_pg() 
     );
 }
 
-/// #8591: a thread with only a nameless history, registered through its parent alone, whose
-/// parent read fails; returns the boot reading and how often the thread was read.
+/// A thread with only a nameless history, registered only through its parent, stays on Hold
+/// when the parent read fails, and that read was attempted.
 #[tokio::test(flavor = "current_thread")]
 async fn restarted_thread_whose_parent_read_fails_keeps_hold_pg() {
     let id = 71_340_410;
