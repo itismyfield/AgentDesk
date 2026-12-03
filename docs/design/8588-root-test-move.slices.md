@@ -6,9 +6,9 @@ Refs #8588 · 설계 3판(d-8588-3) 후속 · 기준 트리 `origin/main` = `224
 
 - 루트 `agentdesk` lib-test가 장착하는 시험은 **5,213개, 시험 줄 422,937줄**이다(정적 계수, §1 방법). 함께 컴파일되는 루트 비시험 줄은 179,513줄이다.
 - CI Main의 `largest_hwm_process`(rustc agentdesk test)는 **13.7 GiB**(`59a4a5d657`)다. 10 GiB 미만으로 가려면 **3.7 GiB**를 더 줄여야 한다. memcgu 기울기 0.0146275 GiB/천 줄(설계 3판 부록 D)로 환산하면 약 **253k줄**을 옮겨야 한다(추정). 이는 루트 시험 줄의 60%다.
-- 무게 상위 8개 모듈(§1 표 1~8위)의 합이 254k줄로 추정 3.72 GiB에 해당한다. 상위 15개를 모두 옮기면 315k줄(추정 −4.61 GiB, 남는 값 ≈9.1 GiB)이다. **상위 8개를 모두 옮기는 것이 최소선이고, 9~15위는 여유분이다.**
+- 무게 상위 8개 모듈(§1 표 1~8위)의 합이 254k줄로 추정 3.72 GiB에 해당한다. 상위 15개를 모두 옮기면 315k줄(추정 −4.61 GiB, 남는 값 ≈9.1 GiB)이다. 이것은 필요한 규모를 보이는 수치이고 이동 순서가 아니다. 이동은 정리 착지 뒤 CI HWM이 10 GiB 이상일 때만 한다. 순서는 O=0 후보부터, 그다음 M/O 내림차순이다(§3.1 관문 G0). 현재 트리 추정으로는 §3.3의 19번 후보 부근에서 3.7 GiB에 닿는다.
 - 상위 15개 모두 **가시성 변경이 필요하다**(§2). 루트의 `services`·`server`가 비공개 모듈이기 때문이다(`src/lib.rs:134`, `src/lib.rs:141`). 외부 크레이트는 루트 항목을 `test-support` 개방 없이 하나도 볼 수 없다. 개방 없이 옮길 수 있는 것은 하위 크레이트 공개 API만 쓰는 시험 파일뿐이다. 그 하한은 67개 파일, 9.7k줄, 시험 114개다(§2.3).
-- 상위 시험 크레이트는 아직 없다(workspace 멤버 6개는 모두 하위, `Cargo.toml:9`). §2.1에서 신설 위치와 장착 방식을 제안한다. 첫 조각은 설계 3판대로 공통 배선과 `scenario_census_e2e`(개방 0)다.
+- 상위 시험 크레이트는 아직 없다(workspace 멤버 6개는 모두 하위, `Cargo.toml:9`). §2.1에서 신설 위치와 장착 방식을 제안한다. 첫 조각은 설계 3판대로 공통 배선과 `scenario_census_e2e`(개방 0)다. relay harness(`relay_e2e`)는 14개 영역 55개 사용자 파일이 모두 떠난 뒤에만 옮긴다(§3.4).
 - GCP 실측(§5): `agentdesk` lib-test 단위 **381.8 s**, rustc 최대 RSS **15.79 GiB**(incremental·jobs 기본값이라 CI 13.7 GiB와 조건이 다르다. 판정은 CI로만 한다).
 
 ## 1. 무게 순위 (상위 15)
@@ -54,7 +54,7 @@ Refs #8588 · 설계 3판(d-8588-3) 후속 · 기준 트리 `origin/main` = `224
   - 인라인 `#[cfg(test)] mod tests { … }`는 먼저 같은 디렉터리의 파일로 빼내는 동일성 이동을 거친다.
 - **초기화.** 각 상위 시험 실행 파일에 기존 `TEST_PROCESS_INIT`/`test_process`를 한 번 장착한다(`src/adk_engine_lib.rs:235-237`).
 - **묶음 단위.** 공유 시험 harness가 있으므로 크레이트 경계를 모듈 경계에 맞추지 않는다.
-  - harness는 `tui_prompt_relay/relay_e2e`(19,126줄, 장착 `src/services/discord/tui_prompt_relay.rs:839-841`)다. 이 harness를 `router` 19개, `tui_prompt_relay` 9개, `commands` 9개, `turn_presence` 5개, `runtime_bootstrap` 5개, `health` 4개, `turn_bridge` 2개, `herdr_terminate` 2개 파일이 쓴다.
+  - harness는 `tui_prompt_relay/relay_e2e`(19,126줄, 장착 `src/services/discord/tui_prompt_relay.rs:839-841`)다. 사용자는 14개 영역 55개 파일이다. 전수 목록과 이동 관문은 §3.4에 있다.
   - **권고:** `adk-upper-relay` 하나에 relay harness를 쓰는 discord 영역을 모은다. 이 크레이트 자체의 HWM이 10 GiB에 가까워지면 harness를 `adk-upper-harness` lib(비 `cfg(test)`)로 떼어 나눈다. `server/routes`는 `adk-upper-routes`로 따로 둔다.
   - harness를 쓰는 시험이 루트에 하나라도 남아 있는 동안 harness는 루트에 두고 `any(test, feature = "test-support")`로 연다. 이때 harness 줄은 이득에서 빼고(설계 3판 2단계), 마지막 사용자가 떠날 때 harness도 옮긴다.
 
@@ -110,38 +110,98 @@ Refs #8588 · 설계 3판(d-8588-3) 후속 · 기준 트리 `origin/main` = `224
 | `engine/ops` | 2 | 420 | 5 |
 | 그 밖 18개 모듈 | 55 | 4,106 | 38 |
 
-이 묶음만으로는 목표에 크게 못 미친다(0.14/3.7 GiB). 공통 배선을 개방 0으로 검증하는 데 쓰고(설계 3판 "M>0, O=0부터"), 무게가 큰 모듈과 묶어 조각당 이득을 올린다.
+이 묶음만으로는 목표에 크게 못 미친다(0.14/3.7 GiB). 그래도 설계 3판 순서 규칙(M>0, O=0부터)에 따라 S0b 직후, 모든 O>0 후보보다 먼저 옮긴다(§3.3 2행).
 
 ## 3. 조각표
 
-**규칙:**
-- 조각당 비시험 변경은 400줄 이하다. 세는 방법은 설계 3판 부록 D "조각 크기"를 따른다. 동일성 이동, 시험 전용 구간, 검증된 cfg 치환은 제외하고 새 접근자·이중 선언·재수출·Cargo·CI 변경은 센다.
-- 이동 줄은 리뷰에서 동일성만 본다.
-- 순서는 **무게 큰 순**이다. 단, S0(공통 배선)이 먼저다. relay harness를 쓰는 모듈은 harness 개방(S1)을 선행 조건으로 둔다.
-- 비시험 예상 줄의 산정식은 `4 × (루트 항목) + 2 × (super 경유 고유 항목 추정 = super 참조/3) + host·manifest 40`이다. 줄 수는 추정이고, 각 조각 착수 시 `vistool.py` shadow 실행으로 `O`를 확정한다.
-- 예상 HWM 감소는 `s × M`(추정)이다. 착지마다 실측해 `s`를 갱신하고 남은 순위를 다시 센다(설계 3판 4단계).
+### 3.1 선행 관문 G0 — 정리 착지 뒤에만 이동한다
 
-| 조각 | 내용 | 대상 크레이트 | 이동 시험 줄 M | 예상 비시험 줄 | 예상 루트 HWM 감소(추정) | 누적(추정) |
-|---|---|---|--:|--:|--:|--:|
-| S0a | CI 생산·소비 배선. 복수 archive, base 재빌드, `pr_nextest_wiring.rb` 기대값, `rust_test_sources.py`의 상위 패키지 루트 인식(설계 3판 3단계·부록 B) | — | 0 | 250~400 | 0 | 0 |
-| S0b | `adk-upper-relay` 골격 + `scenario_census_e2e` 이동(개방 0) + `TEST_PROCESS_INIT` 장착 | adk-upper-relay | 428 | 60~140 | 0.01 | 0.01 |
-| S1 | relay harness `relay_e2e`와 `tui_prompt_relay` 공용 시험 helper를 `any(test, feature="test-support")`로 개방(루트 잔류). 시험 이동 없음 | (루트) | 0 | 150~300 | 0 | 0.01 |
-| S2a~S2d | **router** 550시험. 하위 디렉터리별 4분할(`message_handler`·`intake_gate`·`intake_dispatch`·그 밖). 루트 항목 51 + super 경유 ≈130 | adk-upper-relay | 67,001 | 4×(250~350) | 0.98 | 0.99 |
-| S3a~S3c | **tui_prompt_relay** 483시험(relay_e2e 제외분 24.3k 먼저, harness 자신 19.1k는 마지막 사용자 이동 뒤 S12) | adk-upper-relay | 24,275 | 3×(200~350) | 0.36 | 1.35 |
-| S4a~S4b | **server/routes** 345시험 | adk-upper-routes(신설, S0b 골격 재사용) | 31,705 | 2×(250~350) | 0.46 | 1.81 |
-| S5a~S5b | **health** 325시험 + 부록 C 훅 동등성 점검 | adk-upper-relay | 27,199 | 2×(300~400) | 0.40 | 2.21 |
-| S6 | **commands** 260시험 | adk-upper-relay | 23,122 | 250~400 | 0.34 | 2.55 |
-| S7 | **runtime_bootstrap** 340시험 | adk-upper-relay(또는 HWM 임박 시 adk-upper-boot) | 21,867 | 220~350 | 0.32 | 2.87 |
-| S8 | **turn_bridge** DL host 272시험 | adk-upper-relay | 20,938 | 120~200 | 0.31 | 3.18 |
-| S9a~S9b | **discord 직속** 353시험(제품 cfg(test) 199곳이라 codemod 검증분 제외해도 2분할) | adk-upper-relay | 19,272 | 2×(200~350) | 0.28 | 3.46 |
-| S10 | **turn_presence** DL host 135시험 | adk-upper-relay | 11,942 | 80~150 | 0.17 | 3.63 |
-| S11 | **catch_up** 194시험 + `test_gate` 훅 동등성 | adk-upper-relay | 11,000 | 150~250 | 0.16 | 3.79 |
-| S12 | relay harness `relay_e2e` 자체(모든 사용자 이동 뒤, 루트 개방 철회) | adk-upper-relay | 19,126 | 60~150 | 0.28 | **4.07** |
-| S13 | session_relay_sink + turn_finalizer + herdr_terminate + queue_io(낮은 O 묶음, 루트 항목 합 23) | adk-upper-relay | 31,274 | 200~350 | 0.46 | 4.53 |
-| S14 | auto_queue(KE host) + §2.3 개방 0 잔여 파일(앞 조각과 겹치는 약 0.8k줄 포함, 착수 시 제외) | adk-upper-store(신설) | 15,958 | 100~200 | 0.23 | 4.76 |
+설계 3판 착지 순서 1~2항을 그대로 따른다. 아래 3.3의 표는 **확정 순서가 아니다.** 현재 트리(`2240535c50`)에서 센 **후보 목록**이다.
+
+1. **#8463 정리 착지 확인.** `git merge-base --is-ancestor "$P" origin/main`으로 정리가 착지한 SHA `P`가 main에 있는지 확인한다.
+2. **CI 측정.** `P`의 main CI `runner-memory`에서 루트 `largest_hwm_process`를 읽는다(§5-1).
+   - **10 GiB 미만이면 이동은 0건이고 이 계획은 닫는다.**
+   - 10 GiB 이상이면 3으로 간다.
+3. **재계수.** `P`에서 설계 3판 부록 D의 재계수로 후보마다 M, O, M/O를 다시 센다.
+   - 정적 장착 추적과 dep-info로 M을 센다.
+   - `vistool.py` shadow 실행으로 O를 확정한다(세 플랫폼 고유 선언 수).
+   - 아래 표의 M·O는 이 재계수로 **대체된다.**
+4. **순서 규칙**(설계 3판 2항):
+   - M>0, O=0 후보를 먼저 둔다.
+   - 그다음은 M/O 내림차순, 동률이면 큰 M부터다.
+   - 루트에 계속 장착되는 helper 줄과 앞 조각에서 이미 빠진 줄은 M에서 뺀다.
+   - O=0 후보를 O>0 후보 뒤에 두지 않는다.
+5. **착지마다 반복.** 각 이동 착지 SHA에서 루트와 도입한 상위 패키지를 각각 잰다. 남은 후보의 순위를 다시 세고, 모두 10 GiB 미만이면 멈춘다.
+
+### 3.2 공통 규칙
+
+- 조각당 비시험 변경은 400줄 이하다. 세는 방법은 설계 3판 부록 D "조각 크기"를 따른다.
+  - 동일성 이동, 시험 전용 구간, `test_support_verify.py`로 검증한 cfg 치환은 제외한다.
+  - 새 접근자·이중 선언·재수출·Cargo·CI 변경은 센다.
+  - 이동 줄은 리뷰에서 동일성만 본다.
+- 비시험 예상 줄은 개방 항목당 약 4줄(이중 선언)에 host·manifest 약 40줄을 더한 추정이다. O 추정값이 약 90을 넘는 후보는 하위 디렉터리 단위로 나눈다. 나눈 조각마다 파일 목록, M, O, 비시험 줄, 예상 감소를 G0-3 재계수 시점에 따로 적는다.
+- 예상 HWM 감소는 `s × M`(s = 0.0146275 GiB/천 줄, **추정**)이다. 착지 실측 두 점으로 `s`를 갱신한다.
+
+### 3.3 후보 목록 (현재 트리 추정, G0에서 재계수)
+
+**값의 출처:**
+- O 추정 = §2.2의 루트 항목 수 + ⌈`super::` 참조 수 / 3⌉. 컴파일러 확정 전의 상한 쪽 추정이다.
+- **H**(relay harness 사용자)는 3.4의 harness 규칙을 받는다.
+- 첫 H 후보 앞에는 harness 개방 조각 **H0**가 온다(시험 이동 없음, 루트 잔류 개방). 사용자가 참조하는 harness 경로는 정적 계수로 고유 11개다. 여러 줄 import를 감안해 O는 11~40, 비시험 줄은 60~200으로 본다.
+- tui_prompt_relay의 M은 census(S0b, 428줄)와 harness(19,126줄)를 뺀 값이다.
+
+| 순 | 후보 | M(시험 줄) | O 추정 | M/O | H | 예상 감소(추정) | 누적(추정) | 예상 비시험 줄·분할 |
+|--:|---|--:|--:|--:|:-:|--:|--:|---|
+| — | **S0a** CI 생산·소비 배선(설계 3판 3단계·부록 B, §5-1 증거 형식 포함) | 0 | — | — | | 0 | 0 | 250~400 |
+| 1 | **S0b** `adk-upper-relay` 골격 + `scenario_census_e2e` + `TEST_PROCESS_INIT` | 428 | 0 | ∞ | | 0.01 | 0.01 | 60~140 |
+| 2 | **O=0 잔여** 67개 파일(§2.3; 크레이트별 1~2조각) | 9,703 | 0 | ∞ | | 0.14 | 0.15 | 크레이트당 40~120 |
+| 3 | turn_finalizer (DL host) | 7,942 | 3 | 2,647 | | 0.12 | 0.26 | 60~100 |
+| 4 | auto_queue (KE host) | 6,255 | 5 | 1,251 | | 0.09 | 0.36 | 60~100 |
+| — | **H0** harness `relay_e2e` 개방(루트 잔류) | 0 | 11~40 | — | | 0 | 0.36 | 60~200 |
+| 5 | turn_presence (DL host) | 11,942 | 14 | 853 | H | 0.17 | 0.53 | 80~120 |
+| 6 | turn_bridge (DL host) | 20,938 | 27 | 775 | H | 0.31 | 0.84 | 120~200 |
+| 7 | db/auto_queue | 4,598 | 7 | 657 | | 0.07 | 0.90 | 60~100 |
+| 8 | queue_io (DL host) | 7,426 | 12 | 619 | H | 0.11 | 1.01 | 80~100 |
+| 9 | recovery_engine (DL host) | 5,350 | 9 | 594 | H | 0.08 | 1.09 | 60~100 |
+| 10 | tmux_watcher (DL host) | 5,292 | 10 | 529 | H | 0.08 | 1.17 | 60~100 |
+| 11 | herdr_terminate (DL host) | 7,471 | 15 | 498 | H | 0.11 | 1.28 | 80~120 |
+| 12 | routines (KE host) | 4,918 | 11 | 447 | | 0.07 | 1.35 | 60~100 |
+| 13 | server/routes (`adk-upper-routes` 신설) | 31,705 | 85 | 373 | | 0.46 | 1.81 | 2분할 × 200~300 |
+| 14 | router | 67,001 | 182 | 368 | H | 0.98 | 2.79 | 4분할(`message_handler`·`intake_gate`·`intake_dispatch`·그 밖) × 200~350 |
+| 15 | runtime_bootstrap | 21,867 | 68 | 322 | H | 0.32 | 3.11 | 200~350 |
+| 16 | commands | 23,122 | 79 | 293 | H | 0.34 | 3.45 | 250~400 |
+| 17 | health(+부록 C 훅 동등성) | 27,199 | 112 | 243 | H | 0.40 | 3.85 | 2분할 × 250~350 |
+| 18 | watchers | 1,845 | 8 | 231 | H | 0.03 | 3.88 | 60~80 |
+| 19 | discord 직속 | 19,272 | 85 | 227 | H | 0.28 | 4.16 | 2분할 × 200~300 |
+| 20 | catch_up(+`test_gate` 훅 동등성) | 11,000 | 55 | 200 | | 0.16 | 4.32 | 150~250 |
+| 21 | session_relay_sink | 8,435 | 47 | 179 | H | 0.12 | 4.44 | 150~250 |
+| 22 | tui_prompt_relay(census·harness 제외) | 23,847 | 186 | 128 | H | 0.35 | 4.79 | 3분할 × 200~350 |
+| 23 | relay_recovery | 5,302 | 65 | 82 | | 0.08 | 4.87 | 200~300 |
+| 끝 | **HZ** harness `relay_e2e` 이동 + H0 개방 철회(3.4 관문 뒤) | 19,126 | 0(철회) | — | | 0.28 | 5.15 | 60~150 |
+
+- §2.3의 O=0 파일 가운데 약 0.8k줄은 routes·session_relay_sink·discord 직속·router·recovery_engine 안에 있다. 그 줄은 2행에서 이미 옮기므로 G0 재계수 때 해당 후보의 M에서 뺀다.
+- 추정으로는 19번 후보 부근(누적 3.85~4.16)에서 CI 13.7 GiB 기준 3.7 GiB 감소에 닿는다. 다만 실제 멈춤 지점은 착지마다의 CI 실측으로 정한다.
+- 추정 M/O 순서상 harness 사용자가 아닌 후보가 앞에 많다. 따라서 H0 비용은 첫 H 후보(5번)에서 한 번 치른다. HZ 전까지 harness 19,126줄은 루트에 남으므로 이득에 넣지 않는다.
+
+### 3.4 harness `relay_e2e` 관문
+
+- **현재 사용자 전수**(`grep -rlE 'relay_e2e\b' src --include=*.rs`에서 harness 자신 `tui_prompt_relay/relay_e2e/` 제외): 55개 파일, 14개 영역이다.
+  - router 19
+  - commands 9
+  - runtime_bootstrap 5
+  - turn_presence 5
+  - health 4(`health/test_support.rs` 포함)
+  - turn_bridge 2
+  - herdr_terminate 2
+  - tui_prompt_relay 2(장착점 `src/services/discord/tui_prompt_relay.rs:839-841` 제외 시 1)
+  - discord 직속 2(`admin_host_guard_tests.rs`, 장착 파일 `tui_prompt_relay.rs`)
+  - queue_io 1, recovery_engine 1, session_relay_sink 1, tmux_watcher 1, watchers 1
+  - 이 목록은 §2.1 초판의 8개 영역보다 넓다. 초판은 4단계 디렉터리 집계에서 queue_io·recovery_engine·session_relay_sink·tmux_watcher·watchers·discord 직속을 빠뜨렸다.
+- **HZ 착수 조건.** 같은 grep과 HZ 직전 SHA의 `cargo check -p agentdesk --lib --tests`(harness 장착을 끊은 초안)로 확인한다. 루트에 남은 사용자가 **0**이고 컴파일 오류가 **0**이어야 한다. 하나라도 남으면 그 사용자 파일을 HZ 앞의 조각으로 먼저 옮긴다. 옮길 수 없으면 harness를 루트에 두고 HZ를 취소한다(이득 0으로 기록).
+- **H 후보 일부만 옮긴 채 멈춘 경우**에도 harness는 루트에 남는다. 따라서 harness 19,126줄은 HZ 전까지 어떤 누적 추정에도 넣지 않는다.
 
 **판정과 중단:**
-- 각 착지 SHA에서 루트 HWM < 10 GiB이고 도입한 상위 크레이트 각각도 < 10 GiB이면 그 지점에서 **이동을 멈춘다**(설계 3판 DoD 1행). 추정으로는 S10~S11(누적 3.63~3.79)이 3.7 GiB 경계다.
+- 각 착지 SHA에서 루트 HWM < 10 GiB이고 도입한 상위 크레이트 각각도 < 10 GiB이면 그 지점에서 **이동을 멈춘다**(설계 3판 DoD 1행).
 - 상위 크레이트(`adk-upper-relay`) 자신의 HWM이 한도에 가까워지면 다음 조각부터 대상 크레이트를 새로 연다(`adk-upper-relay2` 등). 이 경우 공유 harness는 `adk-upper-harness` lib로 분리한다.
 - 동등성·가시성을 지키지 못하는 묶음은 루트에 둔다. 후보가 소진되면 설계 3판의 libsplit3로 넘어간다.
 
@@ -161,6 +221,9 @@ Refs #8588 · 설계 3판(d-8588-3) 후속 · 기준 트리 `origin/main` = `224
 ## 5. 측정 방법 고정
 
 1. **착지 판정은 CI 아티팩트로만 한다.** main 실행의 `runner-memory` 아티팩트에서 `Archive` 단계의 `largest_hwm_process`(rustc `agentdesk` test, `scripts/ci/runner-memory.sh:156-176`)를 본다. 루트와 도입한 상위 패키지를 별도 Cargo 호출로 빌드하므로(설계 3판 부록 B) 각 호출의 표본을 따로 기록한다. 판정 표본이 cache hit이거나 metadata-only면 무효다.
+   - **증거 형식(S0a에서 생산).** 착지 증거 한 행은 `(SHA, 패키지, Cargo 호출 인자, rustc 단위 = 크레이트 이름·--test 여부, 종료 코드, 최대 RSS KiB, 경과 s, 산출 실행 파일 경로와 SHA-256, archive SHA-256)`다.
+   - 각 패키지의 archive 생산 호출 안에서 rustc `--test` 단위의 종료 0과 실행 파일 생성을 같은 행에 묶는다. 실행 파일 해시가 그 archive 안의 해시와 같을 때만 유효 표본이다(설계 3판 부록 D "유효 링크 표본"). `runner-memory.sh`의 job 단위 cgroup peak·OOM 증분은 보조 열로 붙인다.
+   - `largest_hwm_process`가 다른 패키지의 rustc를 가리키거나 해시 대응이 없으면 그 패키지의 판정은 "표본 없음"이다. 이 경우 설계 3판 중단 조건대로 그 패키지만 재링크한다.
 2. **로컬·GCP 측정이 필요하면** `cargo clean -p agentdesk` 뒤 `cargo test -p agentdesk --lib --no-run`으로 lib-test 단위를 **전체 재컴파일·재링크**한다.
    - `touch` 방식은 금지다. memhwm-1203에서 재링크가 일어나지 않아 7.6 GiB로 잘못 잰 사례가 있다.
    - 상위 패키지는 `cargo clean -p <상위>` 뒤 `cargo test -p <상위> --lib --no-run`으로 잰다.
