@@ -1411,6 +1411,14 @@ fn reply_once(settled: Option<Settled>) -> Reply {
 #[cfg(test)]
 static REGISTERED: Mutex<Vec<(u64, Registration)>> = Mutex::new(Vec::new());
 
+/// The next turn on `channel` goes to the owner.
+#[cfg(test)]
+fn register(channel: u64, registration: Registration) {
+    let mut registered = REGISTERED.lock().unwrap_or_else(|e| e.into_inner());
+    registered.retain(|(id, _)| *id != channel);
+    registered.push((channel, registration));
+}
+
 /// How dispatch goes on after the owner looked at the turn.
 pub(super) enum Taken {
     /// The owner ran or refused the input; no driver runs.

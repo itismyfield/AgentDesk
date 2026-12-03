@@ -17,6 +17,8 @@ use std::sync::Arc;
 mod busy_operation;
 pub(in super::super) use busy_operation::{ObservedRegistration, live_source};
 
+const PROMPT: &str = "owner herdr first prompt";
+
 /// An owner over a real Herdr rig whose provider runs `execution` under the logical session
 /// `logical`, with one admitted original on `channel`.
 pub(in super::super) struct HerdrOwner {
@@ -189,3 +191,8 @@ impl HerdrOwner {
     }
 }
 
+/// Herdr input admitted on this thread, as on an unstopped node.
+fn admit_herdr_here() {
+    let stop = std::env::temp_dir().join(format!("adk-oh-none-{}", uuid::Uuid::new_v4()));
+    std::mem::forget(force_for_test(Admission::new(true, Some(stop))));
+}
