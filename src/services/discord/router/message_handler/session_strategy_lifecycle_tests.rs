@@ -94,9 +94,9 @@ async fn claimed_runtime_refresh_adopts_late_resume_binding() {
 #[test]
 fn herdr_restart_classifies_reconnect_without_restore_banner() {
     use crate::services::discord::placeholder_live_events::PlaceholderLiveEvents;
-    use crate::services::observability::turn_lifecycle::TurnEvent;
     use crate::services::discord::router::turn_start::planned_session_strategy_event;
     use crate::services::discord::turn_bridge::process_resumed_event;
+    use crate::services::observability::turn_lifecycle::TurnEvent;
 
     let selected = "provider-session-123";
     for provider in [ProviderKind::Claude, ProviderKind::Codex] {
