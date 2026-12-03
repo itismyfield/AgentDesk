@@ -1,9 +1,11 @@
 //! Restore execution authority before any local watcher or actor can resume.
 use super::*;
+use crate::logging::pg_census;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::writer::binding::{BindingEvents, ChannelBindingLog};
 use crate::services::tui_o::{cutover, ownership::execution};
+use std::future::Future;
 
 struct RefreshDiagnostic {
     held_since: std::time::Instant,
@@ -67,6 +69,23 @@ fn record_readmission(provider: &str, channel: u64) {
     }
 }
 
+async fn read_with_deadline<T, E>(
+    path: &'static str,
+    read: impl Future<Output = Result<T, E>>,
+) -> Result<Result<T, E>, tokio::time::error::Elapsed> {
+    // The caller's path span already attributes the SQL; only the outcome is new.
+    let result = tokio::time::timeout(Duration::from_secs(3), read).await;
+    pg_census::record_outcome(
+        path,
+        match &result {
+            Ok(Ok(_)) => "success",
+            Ok(Err(_)) => "failure",
+            Err(_) => "timeout",
+        },
+    );
+    result
+}
+
 pub(super) async fn prepare(provider: &ProviderKind, pool: Option<&sqlx::PgPool>) {
     let Some(snapshot) = cutover::boot_snapshot() else {
         return;
@@ -92,7 +111,7 @@ pub(super) async fn prepare(provider: &ProviderKind, pool: Option<&sqlx::PgPool>
                 let read = execution::read(pool, provider.as_str(), channel, local, || {
                     legacy_present(provider, channel, shadow)
                 });
-                tokio::time::timeout(Duration::from_secs(3), read)
+                read_with_deadline("owner_execution.prepare", read)
                     .await
                     .map_err(|_| "execution owner PG read timed out".to_owned())
                     .and_then(|r| r)
@@ -161,8 +180,8 @@ pub(super) async fn refresh(provider: &ProviderKind, pool: Option<&sqlx::PgPool>
             continue;
         }
         let result = match (pool, &local) {
-            (Some(pool), Ok(local)) => tokio::time::timeout(
-                Duration::from_secs(3),
+            (Some(pool), Ok(local)) => read_with_deadline(
+                "owner_cleanup.execution_refresh",
                 execution::read_observation(pool, provider.as_str(), channel, local, || {
                     legacy_present(provider, channel, shadow)
                 }),
