@@ -392,7 +392,7 @@ const MIRROR_TIMEOUT_MESSAGE: &str = "host check timed out; mirror kept";
 
 /// Scope the summary to one synchronous rehydration pass on the blocking pool.
 #[cfg(unix)]
-pub(super) fn with_mirror_timeout_summary(provider: &ProviderKind, rehydrate: impl FnOnce()) {
+pub fn with_mirror_timeout_summary(provider: &ProviderKind, rehydrate: impl FnOnce()) {
     struct PassGuard<'a> {
         provider: &'a ProviderKind,
         previous: Option<MirrorTimeoutPass>,
