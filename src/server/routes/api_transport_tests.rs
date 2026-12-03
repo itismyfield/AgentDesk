@@ -73,6 +73,124 @@ fn request(method: &str, path: &str, peer: &str, body: &str) -> Request<Body> {
     req
 }
 
+#[test]
+fn claude_accounts_public_response_omits_raw_identity() {
+    use crate::server::ClaudeRateLimitRefreshOutcome;
+    use crate::services::cswap::{ClaudeAccountsResponse, ClaudeAccountsStatus, CswapError};
+    use claude_accounts_api::{list_response, switch_response};
+
+    let identity = "synthetic.operator@example.invalid";
+    let cli_extra = "synthetic-cli-extra";
+    let reset = "2026-12-03T11:00:00+09:00";
+    let now = chrono::DateTime::parse_from_rfc3339(reset)
+        .unwrap()
+        .to_utc();
+    let error = CswapError::CommandFailed {
+        status: "exit status: 1".into(),
+        stderr: format!("failed to refresh {identity}"),
+        stdout: cli_extra.into(),
+    };
+    let cached = ClaudeAccountsResponse {
+        schema_version: 1,
+        status: ClaudeAccountsStatus::UsageDataStale,
+        hostname: "fixture-node".into(),
+        instance_id: None,
+        fetched_at: now,
+        served_at: now,
+        cache_ttl_seconds: 60,
+        usage_data_stale: true,
+        stale_reason: Some(error.to_string()),
+        active_account_number: Some(2),
+        accounts: serde_json::from_value(json!([{
+            "number": 2, "email": identity, "active": true, "usageStatus": "ok",
+            "organizationName": identity,
+            "usageFetchedAt": identity,
+            "usageAgeSeconds": 5.4,
+            "usage": {
+                "fiveHour": {"pct": 25.0, "resetsAt": reset, "extra": {"debug": cli_extra}},
+                "sevenDay": {"pct": null, "resetsAt": identity},
+                "scoped": [
+                    {"name": "Fable", "pct": 64.0, "resetsAt": reset, "email": identity},
+                    {"name": identity, "pct": 88.0}
+                ],
+                "diagnostic": {"pct": 42.0, "detail": cli_extra}
+            }
+        }]))
+        .unwrap(),
+    };
+    let (list_status, list) = list_response(Ok(cached), "fixture-node".into(), None);
+    let (error_status, failure) = list_response(Err(error), "fixture-node".into(), None);
+    let (missing_status, missing) =
+        list_response(Err(CswapError::NotInstalled), "fixture-node".into(), None);
+    let switched = serde_json::from_value(json!({
+        "switched": true, "from": {"email": identity}, "to": 2,
+        "reason": identity, "debug": {"identity": cli_extra}
+    }))
+    .unwrap();
+    let (switch_status, switch) = switch_response(
+        switched,
+        "fixture-node".into(),
+        None,
+        now,
+        Some(ClaudeRateLimitRefreshOutcome {
+            triggered: true,
+            dispatch_gate_refreshed: false,
+            refreshed_at: None,
+            reason: Some("refresh_scheduled"),
+            error: Some(identity.into()),
+        }),
+    );
+
+    for (description, body) in [
+        ("stale list", &list),
+        ("CLI error", &failure),
+        ("missing CLI", &missing),
+        ("switch", &switch),
+    ] {
+        let serialized = body.0.to_string();
+        assert!(
+            !serialized.contains(identity),
+            "{description} contains raw identity"
+        );
+        assert!(
+            !serialized.contains(cli_extra),
+            "{description} contains raw CLI data"
+        );
+    }
+    assert_eq!(list_status, StatusCode::OK);
+    assert_eq!(list["status"], "usage_data_stale");
+    assert_eq!(list["usageDataStale"], true);
+    assert_eq!(list["activeAccountNumber"], 2);
+    assert_eq!(list["staleReason"], "cswap usage refresh failed");
+    let account = &list["accounts"][0];
+    assert_eq!(account["number"], 2);
+    assert_eq!(account["label"], "#2");
+    assert_eq!(account["active"], true);
+    assert_eq!(account["usageAgeSeconds"], 5.4);
+    assert!(account["usageFetchedAt"].is_null());
+    assert_eq!(
+        account["usage"]["fiveHour"],
+        json!({"pct": 25.0, "resetsAt": reset})
+    );
+    assert_eq!(
+        account["usage"]["sevenDay"],
+        json!({"pct": null, "resetsAt": null})
+    );
+    assert_eq!(
+        account["usage"]["7d Fable"],
+        json!({"pct": 64.0, "resetsAt": reset})
+    );
+    assert_eq!(error_status, StatusCode::BAD_GATEWAY);
+    assert_eq!(failure["code"], "execution_failure");
+    assert_eq!(missing_status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(missing["code"], "not_installed");
+    assert_eq!(switch_status, StatusCode::OK);
+    assert_eq!(switch["switched"], true);
+    assert!(switch["from"].is_null());
+    assert_eq!(switch["to"], 2);
+    assert_eq!(switch["rateLimitRefresh"]["triggered"], true);
+}
+
 #[tokio::test]
 async fn tailnet_read_and_control_route_matrix_pg() {
     let root = crate::config::TestRuntimeRootGuard::new();

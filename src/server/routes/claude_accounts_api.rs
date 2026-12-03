@@ -1,9 +1,13 @@
 use axum::{Json, extract::State, http::StatusCode};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
-use crate::services::cswap::{CswapError, CswapService};
+use crate::server::ClaudeRateLimitRefreshOutcome;
+use crate::services::cswap::{
+    ClaudeAccount, ClaudeAccountUsage, ClaudeAccountUsageWindow, ClaudeAccountsResponse,
+    CswapError, CswapService, CswapSwitchResult,
+};
 
 use super::AppState;
 
@@ -18,29 +22,108 @@ pub async fn get_claude_accounts(State(state): State<AppState>) -> (StatusCode, 
     let instance_id = state.cluster_instance_id.clone();
     let service = CswapService::global();
 
-    match service
+    let result = service
         .list_accounts(hostname.clone(), instance_id.clone())
-        .await
-    {
-        Ok(response) => match serde_json::to_value(&response) {
-            Ok(value) => (StatusCode::OK, Json(value)),
-            Err(error) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({
-                    "status": "execution_failure",
-                    "code": "serialization_failure",
-                    "hostname": hostname,
-                    "instanceId": instance_id,
-                    "fetchedAt": Utc::now(),
-                    "error": format!("serialize claude accounts response: {error}"),
-                })),
-            ),
-        },
-        Err(error) => (
-            status_for_error(&error),
-            Json(error_body(error, hostname, instance_id)),
-        ),
+        .await;
+    list_response(result, hostname, instance_id)
+}
+
+pub(super) fn list_response(
+    result: Result<ClaudeAccountsResponse, CswapError>,
+    hostname: String,
+    instance_id: Option<String>,
+) -> (StatusCode, Json<Value>) {
+    match result {
+        Ok(response) => (StatusCode::OK, Json(public_list(response))),
+        Err(error) => error_response(&error, hostname, instance_id),
     }
+}
+
+fn public_list(response: ClaudeAccountsResponse) -> Value {
+    let accounts: Vec<_> = response.accounts.iter().map(public_account).collect();
+    let mut body = json!({
+        "schemaVersion": response.schema_version,
+        "status": response.status,
+        "hostname": response.hostname,
+        "fetchedAt": response.fetched_at,
+        "servedAt": response.served_at,
+        "cacheTtlSeconds": response.cache_ttl_seconds,
+        "usageDataStale": response.usage_data_stale,
+        "activeAccountNumber": response.active_account_number,
+        "accounts": accounts,
+    });
+    if let Some(instance_id) = response.instance_id {
+        body["instanceId"] = json!(instance_id);
+    }
+    if response.usage_data_stale {
+        body["staleReason"] = json!("cswap usage refresh failed");
+    }
+    body
+}
+
+fn valid_timestamp(raw: Option<&str>) -> Option<&str> {
+    raw.filter(|value| DateTime::parse_from_rfc3339(value).is_ok())
+}
+
+fn public_account(account: &ClaudeAccount) -> Value {
+    let label = account
+        .number
+        .map_or_else(|| "Claude account".to_owned(), |n| format!("#{n}"));
+    let usage_status = match account.usage_status.as_deref() {
+        Some("ok") => Some("ok"),
+        Some(raw) => {
+            let status = raw.to_ascii_lowercase();
+            if status.contains("expir") || status.contains("auth") {
+                Some("auth_expired")
+            } else if ["err", "fail", "unavail", "rate"]
+                .iter()
+                .any(|part| status.contains(*part))
+            {
+                Some("unavailable")
+            } else {
+                None
+            }
+        }
+        None => None,
+    };
+    json!({
+        "number": account.number,
+        "label": label,
+        "active": account.active,
+        "usageStatus": usage_status,
+        "usage": account.usage.as_ref().map(public_usage),
+        "usageFetchedAt": valid_timestamp(account.usage_fetched_at.as_deref()),
+        "usageAgeSeconds": account.usage_age_seconds,
+    })
+}
+
+fn public_window(pct: Option<f64>, resets_at: Option<&str>) -> Value {
+    json!({"pct": pct, "resetsAt": valid_timestamp(resets_at)})
+}
+
+fn public_usage(usage: &ClaudeAccountUsage) -> Value {
+    let window =
+        |input: &ClaudeAccountUsageWindow| public_window(input.pct, input.resets_at.as_deref());
+    let mut body = json!({
+        "fiveHour": usage.five_hour.as_ref().map(window),
+        "sevenDay": usage.seven_day.as_ref().map(window),
+    });
+    let scoped = usage.extra.get("scoped").and_then(Value::as_array);
+    for (key, name) in [
+        ("7d Fable", "Fable"),
+        ("7d Opus", "Opus"),
+        ("7d Sonnet", "Sonnet"),
+    ] {
+        let raw = usage
+            .extra
+            .get(key)
+            .filter(|value| value.is_object())
+            .or_else(|| scoped?.iter().find(|item| item["name"] == name));
+        if let Some(raw) = raw {
+            body[key] = public_window(raw["pct"].as_f64(), raw["resetsAt"].as_str());
+        }
+    }
+    body
 }
 
 /// POST /api/claude-accounts/switch — switch this node's global Claude auth.
@@ -52,6 +135,7 @@ pub async fn switch_claude_account(
     let instance_id = state.cluster_instance_id.clone();
     let service = CswapService::global();
 
+    let requested_slot = body.account.trim().parse::<u64>().ok();
     let result = match service.switch_account(&body.account).await {
         Ok(result) => result,
         Err(error) => {
@@ -61,15 +145,11 @@ pub async fn switch_claude_account(
                 timestamp = %failed_at.to_rfc3339(),
                 node = %hostname,
                 instance_id = ?instance_id,
-                requested_account = %body.account,
+                requested_slot = ?requested_slot,
                 code = error.code(),
-                error = %error,
                 "Claude account switch failed via dashboard"
             );
-            return (
-                status_for_error(&error),
-                Json(error_body(error, hostname, instance_id)),
-            );
+            return error_response(&error, hostname, instance_id);
         }
     };
 
@@ -79,104 +159,120 @@ pub async fn switch_claude_account(
         timestamp = %switched_at.to_rfc3339(),
         node = %hostname,
         instance_id = ?instance_id,
-        requested_account = %body.account,
+        requested_slot = ?requested_slot,
         switched = result.switched,
-        from = ?result.from,
-        to = ?result.to,
-        reason = ?result.reason,
+        from_slot = ?switch_slot(result.from.as_ref()),
+        to_slot = ?switch_slot(result.to.as_ref()),
         "Claude account switch requested via dashboard"
     );
 
-    let rate_limit_refresh = if let Some(pg_pool) = state.pg_pool.clone() {
-        match serde_json::to_value(crate::server::spawn_claude_rate_limit_refresh_if_leader(
-            pg_pool,
-        )) {
-            Ok(value) => value,
-            Err(error) => json!({
-                "triggered": false,
-                "dispatchGateRefreshed": false,
-                "refreshedAt": null,
-                "reason": "serialization_failure",
-                "error": error.to_string(),
-            }),
-        }
-    } else {
-        json!({
-            "triggered": false,
-            "dispatchGateRefreshed": false,
-            "refreshedAt": null,
-            "reason": "postgres_pool_unavailable",
-            "error": null,
-        })
-    };
-
-    let mut response = match serde_json::to_value(&result) {
-        Ok(Value::Object(map)) => map,
-        Ok(value) => {
-            let mut map = Map::new();
-            map.insert("cswap".to_string(), value);
-            map
-        }
-        Err(error) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({
-                    "status": "execution_failure",
-                    "code": "serialization_failure",
-                    "hostname": hostname,
-                    "instanceId": instance_id,
-                    "switchedAt": switched_at,
-                    "error": format!("serialize cswap switch response: {error}"),
-                })),
-            );
-        }
-    };
-
-    response.insert("schemaVersion".to_string(), json!(1));
-    response.insert("status".to_string(), json!("ok"));
-    response.insert("hostname".to_string(), json!(hostname));
-    response.insert("instanceId".to_string(), json!(instance_id));
-    response.insert("switchedAt".to_string(), json!(switched_at));
-    response.insert("rateLimitRefresh".to_string(), rate_limit_refresh);
-
-    (StatusCode::OK, Json(Value::Object(response)))
+    let rate_limit_refresh = state
+        .pg_pool
+        .clone()
+        .map(crate::server::spawn_claude_rate_limit_refresh_if_leader);
+    switch_response(
+        result,
+        hostname,
+        instance_id,
+        switched_at,
+        rate_limit_refresh,
+    )
 }
 
-fn status_for_error(error: &CswapError) -> StatusCode {
-    match error {
-        CswapError::NotInstalled => StatusCode::SERVICE_UNAVAILABLE,
-        CswapError::Timeout { .. } => StatusCode::GATEWAY_TIMEOUT,
-        CswapError::AccountRequired => StatusCode::BAD_REQUEST,
-        CswapError::SwitchInProgress => StatusCode::CONFLICT,
+pub(super) fn switch_response(
+    result: CswapSwitchResult,
+    hostname: String,
+    instance_id: Option<String>,
+    switched_at: DateTime<Utc>,
+    rate_limit_refresh: Option<ClaudeRateLimitRefreshOutcome>,
+) -> (StatusCode, Json<Value>) {
+    let (triggered, dispatch_gate_refreshed, refreshed_at, reason) = rate_limit_refresh.map_or(
+        (false, false, None, Some("postgres_pool_unavailable")),
+        |refresh| {
+            (
+                refresh.triggered,
+                refresh.dispatch_gate_refreshed,
+                refresh.refreshed_at,
+                refresh.reason,
+            )
+        },
+    );
+    (
+        StatusCode::OK,
+        Json(json!({
+            "schemaVersion": 1,
+            "status": "ok",
+            "hostname": hostname,
+            "instanceId": instance_id,
+            "switchedAt": switched_at,
+            "switched": result.switched,
+            "from": switch_slot(result.from.as_ref()),
+            "to": switch_slot(result.to.as_ref()),
+            "rateLimitRefresh": {
+                "triggered": triggered,
+                "dispatchGateRefreshed": dispatch_gate_refreshed,
+                "refreshedAt": refreshed_at,
+                "reason": reason,
+                "error": null,
+            },
+        })),
+    )
+}
+
+fn switch_slot(value: Option<&Value>) -> Option<u64> {
+    let value = value?;
+    value.as_u64().or_else(|| value.as_str()?.parse().ok())
+}
+
+fn error_response(
+    error: &CswapError,
+    hostname: String,
+    instance_id: Option<String>,
+) -> (StatusCode, Json<Value>) {
+    let (http_status, status, message) = match error {
+        CswapError::NotInstalled => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "not_installed",
+            "cswap is not installed or is not executable",
+        ),
+        CswapError::SwitchInProgress => (
+            StatusCode::CONFLICT,
+            "switch_in_progress",
+            "another Claude account switch is already in progress",
+        ),
+        CswapError::Timeout { .. } => (
+            StatusCode::GATEWAY_TIMEOUT,
+            "execution_failure",
+            "cswap timed out",
+        ),
+        CswapError::AccountRequired => (
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            "account is required",
+        ),
         CswapError::CommandFailed { .. }
         | CswapError::Exec(_)
         | CswapError::InvalidUtf8(_)
-        | CswapError::Json(_) => StatusCode::BAD_GATEWAY,
-    }
-}
-
-fn error_body(error: CswapError, hostname: String, instance_id: Option<String>) -> Value {
-    let status = match error {
-        CswapError::NotInstalled => "not_installed",
-        CswapError::SwitchInProgress => "switch_in_progress",
-        CswapError::Timeout { .. }
-        | CswapError::CommandFailed { .. }
-        | CswapError::Exec(_)
-        | CswapError::InvalidUtf8(_)
-        | CswapError::Json(_) => "execution_failure",
-        CswapError::AccountRequired => "bad_request",
+        | CswapError::Json(_) => (
+            StatusCode::BAD_GATEWAY,
+            "execution_failure",
+            "cswap could not complete the request",
+        ),
     };
-    json!({
-        "schemaVersion": 1,
-        "status": status,
-        "code": error.code(),
-        "hostname": hostname,
-        "instanceId": instance_id,
-        "fetchedAt": Utc::now(),
-        "error": error.to_string(),
-        "install": {
-            "command": "uv tool install claude-swap",
-            "binaryHint": "~/.local/bin/cswap"
-        }
-    })
+    (
+        http_status,
+        Json(json!({
+            "schemaVersion": 1,
+            "status": status,
+            "code": error.code(),
+            "hostname": hostname,
+            "instanceId": instance_id,
+            "fetchedAt": Utc::now(),
+            "error": message,
+            "install": {
+                "command": "uv tool install claude-swap",
+                "binaryHint": "~/.local/bin/cswap"
+            }
+        })),
+    )
 }
