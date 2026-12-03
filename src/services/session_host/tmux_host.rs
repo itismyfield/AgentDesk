@@ -199,6 +199,14 @@ impl TmuxHost {
 }
 
 impl InteractiveSessionHost for TmuxHost {
+    #[cfg(unix)]
+    fn prepare_created_input_source(
+        &self,
+        source: super::CreatedInputSource<'_>,
+    ) -> Result<(), String> {
+        source.prepare_tmux()
+    }
+
     fn kind(&self) -> HostKind {
         HostKind::Tmux
     }

@@ -218,6 +218,57 @@ fn launch_cause(
     Some(cause)
 }
 
+#[cfg(unix)]
+pub(crate) fn prepare_created_claude_pane(
+    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+    channel: u64,
+    binding: TuiRuntimeBinding,
+    launch: &binding_context::PreparedIncarnation,
+    nonce: &str,
+    already_bound: impl FnOnce() -> Result<bool, String>,
+) -> Result<(), String> {
+    launch
+        .validate(authority.session())
+        .map_err(|error| error.to_string())?;
+    let session = binding
+        .session_id
+        .as_deref()
+        .ok_or("created input session missing")?;
+    if launch.context.execution_nonce != nonce
+        || !matches!(
+            launch_cause(authority, channel, &binding, Some(&launch.path)),
+            Some(CauseSource::Launch)
+        )
+        || !launch.context.provider_root.as_ref().is_some_and(|root| {
+            crate::services::claude_tui::source_verify::is_top_level_transcript(
+                root,
+                std::path::Path::new(&binding.output_path),
+                session,
+            )
+        })
+    {
+        return Err("created input launch evidence changed".into());
+    }
+    if !already_bound()? {
+        let key = (authority.session().to_owned(), Some(nonce.to_owned()));
+        begin_pane_registration(&key, &binding);
+        let published = register_rehydrated_under_source_authority(
+            authority,
+            "claude",
+            channel,
+            binding,
+            Record::Stat,
+            CauseSource::Launch,
+        )
+        .is_some_and(Persisted::published);
+        finish_under_authority(&key, published);
+        if !published {
+            return Err("created input binding publication unconfirmed".into());
+        }
+    }
+    Ok(())
+}
+
 /// `register_claude_pane_with` for a caller that holds the pane's source authority across its
 /// own judgment, so the registration and its completion land in that same hold.
 pub fn register_claude_pane_under_source_authority(

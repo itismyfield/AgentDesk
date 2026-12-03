@@ -36,10 +36,19 @@ pub(crate) fn logged_by(
         })
 }
 
-/// A Herdr launch resuming the source its pane already names is still a new execution there: its
-/// first record names it, so the row can bind it. Every other repeat of a source stays unchanged.
-pub(super) fn resumes_under_new_execution(p: &Proposal, logged: Option<&str>) -> bool {
+/// A proved launch records its own execution even when it resumes the same transcript.
+pub(super) fn starts_new_execution(p: &Proposal, logged: Option<&str>) -> bool {
     p.provider == "claude"
         && matches!(p.cause, CauseSource::Launch)
-        && herdr_resume_launch(p.tmux_session).is_some_and(|nonce| logged != Some(nonce.as_str()))
+        && matches!(observe_spawn_nonce_marker(p.tmux_session),
+            SpawnNonceMarker::Known(nonce) if logged != Some(nonce.as_str()))
+}
+
+pub(super) fn pending_for_launch<'a>(
+    p: &Proposal,
+    pane: &'a PaneState,
+) -> Option<&'a BindingEvent> {
+    pane.pending
+        .as_ref()
+        .filter(|_| !starts_new_execution(p, pane.nonce.as_deref()))
 }

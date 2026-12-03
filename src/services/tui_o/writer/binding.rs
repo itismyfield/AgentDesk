@@ -34,6 +34,18 @@ pub enum BindingTarget {
     },
 }
 
+impl BindingTarget {
+    pub fn session_path(&self) -> (&str, &std::path::Path) {
+        match self {
+            Self::Source(source) => (&source.session_id, &source.path),
+            Self::Pending {
+                payload_session_id,
+                payload_transcript_path,
+            } => (payload_session_id, payload_transcript_path),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BindingEvidence {
     pub hook_event: String,
@@ -134,6 +146,55 @@ pub struct ChannelBindingLog {
 impl ChannelBindingLog {
     pub fn new(channel: u64, provider: ShadowProvider) -> Self {
         Self { channel, provider }
+    }
+
+    /// The latest Bound of this execution, including a resolution of that same Bound.
+    /// A later replacement or a rejection closing it makes the source unavailable.
+    pub fn current_bound(
+        &self,
+        owner: &str,
+        nonce: &str,
+    ) -> Result<Option<(u64, BindingTarget)>, String> {
+        let events = self.binding_history(self.channel)?;
+        if (1..).zip(&events).any(|(seq, event)| seq != event.seq) {
+            return Err("cold source binding history has a sequence gap".into());
+        }
+        let owned = events.iter().filter(|e| e.tmux_session == owner);
+        let Some((seq, mut target)) = owned.clone().rev().find_map(|event| match &event.record {
+            BindingRecord::Bound { new, .. } if event.execution_nonce == nonce => {
+                Some((event.seq, new.clone()))
+            }
+            _ => None,
+        }) else {
+            return Ok(None);
+        };
+        for event in owned.filter(|e| e.seq > seq) {
+            match &event.record {
+                BindingRecord::Bound { .. } => return Err("cold source binding superseded".into()),
+                BindingRecord::Resolved {
+                    resolves_seq,
+                    source,
+                } => {
+                    if event.execution_nonce != nonce
+                        || *resolves_seq != seq
+                        || !matches!(target, BindingTarget::Pending { .. })
+                        || target.session_path()
+                            != (source.session_id.as_str(), source.path.as_path())
+                    {
+                        return Err("cold source resolution changed".into());
+                    }
+                    target = BindingTarget::Source(source.clone());
+                }
+                BindingRecord::Rejected {
+                    closes: Some(closed),
+                    ..
+                } if *closed == seq => {
+                    return Err("cold source binding closed".into());
+                }
+                _ => {}
+            }
+        }
+        Ok(Some((seq, target)))
     }
 
     fn own(

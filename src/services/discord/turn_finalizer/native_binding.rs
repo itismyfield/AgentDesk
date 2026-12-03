@@ -28,41 +28,47 @@ pub async fn pin_source(
     {
         return Err("cold source domain changed".into());
     }
-    let events = ChannelBindingLog::new(ticket.channel_id, ShadowProvider::Claude)
-        .binding_history(ticket.channel_id)?;
-    let target = &ticket.key["attempt"]["target"];
-    let event = events
-        .iter()
-        .rev()
-        .find(|e| {
-            e.tmux_session == target["owner"] && matches!(e.record, BindingRecord::Bound { .. })
+    let owner = ticket.key["attempt"]["target"]["owner"]
+        .as_str()
+        .ok_or("cold source owner missing")?;
+    let pin = crate::services::tmux_common::with_tmux_source_authority(owner, |_| {
+        read_pre_key_pin(ticket, owner)
+    })?;
+    let mailbox = shared.mailbox(ChannelId::new(ticket.channel_id));
+    let ticket = ticket.clone();
+    mailbox
+        .v2_request(move |slot| {
+            slot.as_mut()
+                .ok_or("cold source owner missing")?
+                .pin_source(ticket, pin)
         })
+        .await
+}
+
+fn read_pre_key_pin(ticket: &Ticket, owner: &str) -> Result<PreKeyPin, String> {
+    let target = &ticket.key["attempt"]["target"];
+    let nonce = target["execution_nonce"]
+        .as_str()
+        .filter(|nonce| !nonce.is_empty())
+        .ok_or("cold source nonce missing")?;
+    let (binding_seq, binding) = ChannelBindingLog::new(ticket.channel_id, ShadowProvider::Claude)
+        .current_bound(owner, nonce)?
         .ok_or("cold source binding not recorded")?;
-    if event.execution_nonce != target["execution_nonce"] {
+    let context = binding_context::execution_context("claude", nonce)?;
+    if target["host"] == "tmux"
+        && (target["root"] != context.owner_runtime_root
+            || binding_context::observe_spawn_nonce_marker(owner)
+                != binding_context::SpawnNonceMarker::Known(nonce.into()))
+    {
         return Err("cold source execution changed".into());
     }
-    let (session, path) = match &event.record {
-        BindingRecord::Bound {
-            new:
-                BindingTarget::Pending {
-                    payload_session_id,
-                    payload_transcript_path,
-                },
-            ..
-        } => (payload_session_id.clone(), payload_transcript_path.clone()),
-        BindingRecord::Bound {
-            new: BindingTarget::Source(source),
-            ..
-        } => (source.session_id.clone(), source.path.clone()),
-        _ => return Err("cold source binding unavailable".into()),
-    };
-    let context = binding_context::execution_context("claude", &event.execution_nonce)?;
-    if context.tmux_session != event.tmux_session
+    let (session, path) = binding.session_path();
+    if context.tmux_session != owner
         || context.channel_id != Some(ticket.channel_id)
         || !context
             .provider_root
             .as_ref()
-            .is_some_and(|root| is_top_level_transcript(root, &path, &session))
+            .is_some_and(|root| is_top_level_transcript(root, path, session))
     {
         return Err("cold source launch path changed".into());
     }
@@ -77,37 +83,37 @@ pub async fn pin_source(
     {
         return Err("cold source expectation changed".into());
     }
-    let (offset, file) = boundary(&path)?;
+    let (offset, file) = boundary(path)?;
+    if let BindingTarget::Source(source) = &binding
+        && file != Some([source.dev, source.ino])
+    {
+        return Err("cold source file identity changed".into());
+    }
     if let Some([dev, ino]) = file.filter(|_| offset != 0) {
         verify_source(&SourceId {
-            session_id: session.clone(),
-            path: path.clone(),
+            session_id: session.into(),
+            path: path.into(),
             dev,
             ino,
         })?;
     }
-    let pin = PreKeyPin {
-        binding_seq: event.seq,
-        session_id: session,
-        transcript: path,
+    Ok(PreKeyPin {
+        binding_seq,
+        session_id: session.into(),
+        transcript: path.into(),
         offset,
         file,
         owner_root: context.owner_runtime_root,
-    };
-    let mailbox = shared.mailbox(ChannelId::new(ticket.channel_id));
-    let ticket = ticket.clone();
-    mailbox
-        .v2_request(move |slot| {
-            slot.as_mut()
-                .ok_or("cold source owner missing")?
-                .pin_source(ticket, pin)
-        })
-        .await
+    })
 }
 
 fn boundary(path: &std::path::Path) -> Result<(u64, Option<[u64; 2]>), String> {
-    use std::os::unix::fs::MetadataExt;
-    let mut file = match std::fs::File::open(path) {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let mut file = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+    {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((0, None)),
         Err(e) => return Err(format!("cold source boundary unreadable: {e}")),

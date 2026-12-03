@@ -18,6 +18,10 @@ pub trait InteractiveSessionHost: Send + Sync {
     fn create(&self, request: super::create::HostCreate<'_>) -> super::create::CreateOutcome {
         super::create::create(self.kind(), request)
     }
+    #[cfg(unix)]
+    fn prepare_created_input_source(&self, _: super::CreatedInputSource<'_>) -> Result<(), String> {
+        Err("created input source unavailable".into())
+    }
     fn kind(&self) -> HostKind;
     fn capabilities(&self) -> HostCapabilities;
     fn idle_cleanup_support(&self) -> Result<(), &'static str> {

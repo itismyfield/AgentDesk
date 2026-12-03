@@ -1,5 +1,6 @@
 //! First prompt receipt and response observation have separate lifetimes.
 use super::*;
+use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 
 pub struct Submitted {
     start_offset: u64,
@@ -74,10 +75,36 @@ pub(super) fn submit_owned(
     fresh_turn_start_offset: u64,
     cancel_token: Option<std::sync::Arc<CancelToken>>,
     tmux_session_name: &str,
-    resolved_session_id: &str,
+    (resolved_session_id, launch): (&str, Option<&PreparedIncarnation>),
 ) -> Result<Submitted, crate::services::claude_tui::owner_input::OwnedLaunch> {
     use crate::services::claude_tui::owner_input::{self, Lineage, OwnedLaunch};
-    let target = owner_input::created_tmux_target("claude", tmux_session_name)?;
+    use crate::services::session_host::{CreatedInputSource, InteractiveSessionHost, TmuxHost};
+    let held = |detail: String| {
+        SubmissionError::Held(crate::services::claude_tui::input::PreparationHold {
+            target: tmux_session_name.into(),
+            reason: "composer_not_ready",
+            phase: crate::services::claude_tui::input::EffectPhase::BeforePayload,
+            detail,
+            modal: false,
+            unproven: None,
+        })
+    };
+    let target = owner_input::created_tmux_target("claude", tmux_session_name).map_err(held)?;
+    if let Some(launch) = launch {
+        TmuxHost
+            .prepare_created_input_source(CreatedInputSource {
+                channel: launch
+                    .context
+                    .channel_id
+                    .ok_or_else(|| held("created input channel missing".into()))?,
+                owner: tmux_session_name,
+                nonce: target["execution_nonce"].as_str().unwrap_or_default(),
+                session: resolved_session_id,
+                transcript: std::path::Path::new(transcript_path_string),
+                launch: Some(launch),
+            })
+            .map_err(held)?;
+    }
     let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
     let (ticket, transcript, session) = (
         slot.clone(),
@@ -194,7 +221,7 @@ pub fn submit_owned_for_test(
         fresh_turn_start_offset,
         cancel_token,
         tmux_session_name,
-        resolved_session_id,
+        (resolved_session_id, None),
     )
 }
 
@@ -202,7 +229,7 @@ pub fn submit_owned_for_test(
 pub fn submit_spawned_for_test(
     hook: crate::services::claude_tui::owner_input::LaunchHook,
     transcript: &str,
-    launch: &crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation,
+    launch: &PreparedIncarnation,
 ) -> Result<Submitted, crate::services::claude_tui::owner_input::OwnedLaunch> {
     submit_owned(
         hook,
@@ -210,11 +237,14 @@ pub fn submit_spawned_for_test(
         0,
         None,
         &launch.context.tmux_session,
-        launch
-            .context
-            .expected_native_session_id
-            .as_deref()
-            .unwrap(),
+        (
+            launch
+                .context
+                .expected_native_session_id
+                .as_deref()
+                .unwrap(),
+            Some(launch),
+        ),
     )
 }
 

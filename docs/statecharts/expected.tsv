@@ -1239,6 +1239,9 @@ input-single-path/NativePreparationClearReadOnlyBefore.cfg	NativeInputPreparatio
 input-single-path/NativePreparationClearReadOnlyFixed.cfg	NativeInputPreparation	-	-
 input-single-path/NativePreparationClearRouteBefore.cfg	NativeInputPreparation	ClearReadOnlyKeepsIntent	-
 input-single-path/NativePreparationClearRouteFixed.cfg	NativeInputPreparation	-	-
+input-single-path/NativePreparationCreatedBindingFixed.cfg	NativeInputPreparation	-	-
+input-single-path/NativePreparationCreatedBindingOldOnly.cfg	NativeInputPreparation	-	-
+input-single-path/NativePreparationCreatedBindingReplaced.cfg	NativeInputPreparation	-	-
 input-single-path/NativePreparationDropNotSent.cfg	NativeInputPreparation	NoSilentLoss	-
 input-single-path/NativePreparationFixed.cfg	NativeInputPreparation	-	-
 input-single-path/NativePreparationHostedBefore.cfg	NativeInputPreparation	HostedIdentityBeforeKey	HostedEventuallyUnblocks

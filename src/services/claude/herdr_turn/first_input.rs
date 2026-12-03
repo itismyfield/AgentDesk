@@ -135,6 +135,21 @@ pub(super) fn submit_owned(
         .clone()
         .ok_or("herdr turn: the execution has no pane")?;
     let logical = turn.owner.logical_key.clone();
+    if lineage != crate::services::claude_tui::owner_input::Lineage::Existing
+        && crate::services::tui_o::writer::host::channel_accepts(turn.channel_id)
+    {
+        use crate::services::session_host::{CreatedInputSource, HostKind, host_for};
+        host_for(HostKind::Herdr)
+            .prepare_created_input_source(CreatedInputSource {
+                channel: turn.channel_id,
+                owner: &logical,
+                nonce: &attached.nonce,
+                session: &attached.session_id,
+                transcript: &attached.transcript,
+                launch: None,
+            })
+            .map_err(|error| before_payload(&logical, &error, None).into_legacy())?;
+    }
     let target = serde_json::json!({"host":"herdr","owner":logical,"root":socket,
         "execution_nonce":attached.nonce});
     let transcript = attached.transcript.display().to_string();

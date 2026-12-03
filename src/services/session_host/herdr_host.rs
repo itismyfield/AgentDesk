@@ -231,6 +231,14 @@ impl<T: HerdrTransport> HerdrHost<T> {
 }
 
 impl<T: HerdrTransport> InteractiveSessionHost for HerdrHost<T> {
+    #[cfg(unix)]
+    fn prepare_created_input_source(
+        &self,
+        source: super::CreatedInputSource<'_>,
+    ) -> Result<(), String> {
+        source.require_bound()
+    }
+
     fn kind(&self) -> HostKind {
         HostKind::Herdr
     }
@@ -327,6 +335,14 @@ fn no_endpoint<R>() -> Result<R, HostError> {
 }
 
 impl InteractiveSessionHost for UnconfiguredHerdrHost {
+    #[cfg(unix)]
+    fn prepare_created_input_source(
+        &self,
+        source: super::CreatedInputSource<'_>,
+    ) -> Result<(), String> {
+        source.require_bound()
+    }
+
     fn kind(&self) -> HostKind {
         HostKind::Herdr
     }

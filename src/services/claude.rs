@@ -1843,7 +1843,7 @@ fn execute_streaming_local_tui_tmux(
         session_id: resolved_session_id.clone(),
         raw_session_id: Some(resolved_session_id.clone()),
     });
-    run_claude_tui_fresh_turn_and_finalize(
+    fresh_lifecycle::run_claude_tui_fresh_turn_and_finalize(
         &transcript_path,
         &transcript_path_string,
         sender,
@@ -1853,7 +1853,7 @@ fn execute_streaming_local_tui_tmux(
         &resolved_session_id,
         report_channel_id,
         prompt,
-        &owner_path,
+        (&owner_path, Some(&prepared)),
     )
 }
 #[cfg(unix)]
@@ -1893,33 +1893,6 @@ pub fn tmux_tui_turn_for_tests(
         None,
         endpoint,
     )
-}
-#[cfg(unix)]
-#[allow(clippy::too_many_arguments)]
-fn run_claude_tui_fresh_turn_and_finalize(
-    transcript_path: &std::path::Path,
-    transcript_path_string: &str,
-    sender: Sender<StreamMessage>,
-    cancel_token: Option<std::sync::Arc<CancelToken>>,
-    tmux_session_name: &str,
-    teardown: Option<&TeardownClearance>,
-    resolved_session_id: &str,
-    report_channel_id: Option<u64>,
-    prompt: &str,
-    owner_path: &str,
-) -> Result<(), String> {
-    fresh_lifecycle::run(fresh_lifecycle::FreshTurn {
-        transcript_path,
-        transcript_path_string,
-        sender,
-        cancel_token,
-        tmux_session_name,
-        teardown,
-        resolved_session_id,
-        report_channel_id,
-        prompt,
-        owner_path,
-    })
 }
 #[cfg(unix)]
 fn remove_claude_tui_owner_marker_after_teardown(owner_path: &str) {

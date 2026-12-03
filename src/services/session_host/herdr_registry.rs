@@ -58,6 +58,14 @@ fn gated() -> Result<HostMutation, HostError> {
 }
 
 impl InteractiveSessionHost for ReadOnlyHerdrHost {
+    #[cfg(unix)]
+    fn prepare_created_input_source(
+        &self,
+        source: super::CreatedInputSource<'_>,
+    ) -> Result<(), String> {
+        self.0.prepare_created_input_source(source)
+    }
+
     fn kind(&self) -> HostKind {
         self.0.kind()
     }

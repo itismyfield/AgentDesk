@@ -4,9 +4,11 @@ CONSTANT Mode
 VARIABLES phase, role, pin, prepared, anyKey, original, result, source, restored, admitted, review
 BaseVars == <<phase, role, pin, prepared, anyKey, original, result, source, restored, admitted>>
 vars == <<BaseVars, review>>
+CreatedBinding == Mode \in {"CreatedBindingFixed", "CreatedBindingOldOnly", "CreatedBindingReplaced"}
 Init == /\ phase = "Intent" /\ role \in {"Primary", "Follower"}
         /\ pin = "None" /\ prepared = FALSE /\ anyKey = FALSE /\ original = TRUE
-        /\ result = "None" /\ source = "PreSource" /\ restored = FALSE /\ admitted = FALSE
+        /\ result = "None" /\ source = (IF CreatedBinding THEN "OldBound" ELSE "PreSource")
+        /\ restored = FALSE /\ admitted = FALSE
         /\ review \in [pc:{0}, kind:{"Taken","Attached"}, member:{"None"}, firstProof:{0}, proofs:{{}}, fifo:{TRUE}, taken:{FALSE}, pending:{TRUE}, receipts:{IF Mode \in {"StampBefore","StampFixed"} THEN {} ELSE {"two"}}, version:{0}, readVersion:{0}, stored:{"None"}, prefixStep : {0}, prefixReads : {0}, seed : {"Absent"}, prefixHash : {Mode \notin {"PrefixHashBefore", "PrefixHashFixed", "SupplyPrefixBefore", "SupplyPrefixFixed"}}, prefixFifo : {Mode \notin {"PrefixFifoBefore", "PrefixFifoFixed"}}, prefixLease : {1}, clearStep : {0}, clearOwner : (IF Mode \in {"ClearOwnerBefore", "ClearOwnerFixed"} THEN {FALSE, TRUE} ELSE {Mode \in {"ClearRouteBefore", "ClearRouteFixed"}}), clearDenied : {Mode \notin {"ClearRouteBefore", "ClearRouteFixed"}}, clearReadOnly : {Mode \in {"ClearReadOnlyBefore", "ClearReadOnlyFixed", "ClearRouteBefore", "ClearRouteFixed"}}, clearLease : {1}, clearRows : {1}, clearSignal : {FALSE}, clearIntents : {0}, clearHead : {FALSE}, unwindIdentity : (IF Mode \in {"ActivationForeignBefore", "ActivationForeignFixed"} THEN {"own", "other_message", "old_generation", "other_actor", "rebound"} ELSE {"own"}), available : {TRUE, FALSE}, producerOn : {FALSE}, bridgeOn : {FALSE}, hostOn : {FALSE}, ticketExecution : {"N1", "N2"}, nativeBinding : {0}, supplyTicket : {Mode \notin {"SupplyTicketBefore", "SupplyTicketFixed"}}, supplySource : {Mode \notin {"SupplySourceBefore", "SupplySourceFixed"}}, supplyKey : {Mode \notin {"SupplyKeyBefore", "SupplyKeyFixed"}}, supplyStamp : {Mode \notin {"SupplyStampBefore", "SupplyStampFixed"}}, bStep : {0}, bBatch : {FALSE}, bCompact : {FALSE}, bBatchResult : {"None"}, bCommits : {0}, bOwn : {Mode \in {"BarrierSelfBefore", "BarrierSelfFixed"}}, bOwnFirst : {Mode = "BarrierOwnFirstFixed"}, bAmbiguous : {FALSE}, hCaptured : {FALSE}, hClosed : {FALSE}, hReceipt : {FALSE}, hDurable : {FALSE}, hBarrier : {FALSE}, hUnrelated : {FALSE}, hVersion : {0}, hObserved : {0}, hRead : {FALSE}, hCommitVersion : {0}, hResultVersion : {0}, hWrites : {0}, hResults : {0}, hInjected : {0}, hNext : {0}, hRestarted : {FALSE}, hFlush : {Mode \notin {"HostedDurabilityBefore", "HostedDurabilityFixed", "HostedPendingBefore", "HostedPendingFixed", "HostedBarrierBefore", "HostedBarrierFixed"}}, hValid : (IF Mode \in {"HostedGuardBefore", "HostedGuardFixed"} THEN {"Good", "BadSource", "BadNonce", "BadUuid", "BadRange", "BadMembership", "BadHash", "Meta", "NoKey"} ELSE {"Good"}), hOtherOwner : {Mode \in {"HostedCollisionBefore", "HostedCollisionFixed"}}, hRace : (IF Mode \in {"HostedControlBefore", "HostedControlFixed"} THEN {"Cancel", "Terminate", "Clear", "Stop", "Release"} ELSE {"None"}), hControl : {FALSE}, hq : {[pc |-> 0, stage |-> [i \in {"A","B"} |-> IF i = "A" THEN "Waiting" ELSE "Absent"],
           fifo |-> <<"A">>, seen |-> [i \in {"A","B"} |-> FALSE],
           actual |-> [i \in {"A","B"} |-> "None"], member |-> [i \in {"A","B"} |-> FALSE],
@@ -18,17 +20,29 @@ Init == /\ phase = "Intent" /\ role \in {"Primary", "Follower"}
           lastActual |-> "None", lastTaken |-> "None", wrongDequeue |-> FALSE,
           flush |-> Mode \notin {"HostedQueueDurableBefore","HostedQueueDurableFixed"}, reads |-> 1]}]
 Prepare == /\ phase = "Intent"
+           /\ (~CreatedBinding \/ source \in {"CurrentBound", "Superseded"})
            /\ phase' = "Prepared" /\ prepared' = TRUE
            /\ pin' = IF role = "Primary" \/ Mode = "BorrowBusy" THEN "Primary" ELSE "None"
            /\ UNCHANGED <<role, anyKey, original, result, source, restored, admitted, review>>
 AnyKey == /\ (phase = "Prepared" \/ (Mode = "KeyBeforePrepare" /\ phase = "Intent"))
+          /\ (~CreatedBinding \/ source = "CurrentPinned")
           /\ phase' = "Unknown" /\ anyKey' = TRUE
           /\ UNCHANGED <<role, pin, prepared, original, result, source, restored, admitted, review>>
 NotSent == /\ phase \in {"Intent", "Prepared"} /\ ~anyKey
+           /\ (~CreatedBinding \/ Mode = "CreatedBindingOldOnly" \/ source = "Superseded")
            /\ phase' = "NotSent" /\ original' = (Mode # "DropNotSent")
            /\ UNCHANGED <<role, pin, prepared, anyKey, result, source, restored, admitted, review>>
-RuntimeReady == /\ source = "PreSource" /\ source' = "Bound"
+RuntimeReady == /\ IF CreatedBinding
+                      THEN /\ Mode # "CreatedBindingOldOnly" /\ source = "OldBound"
+                           /\ source' = "CurrentBound"
+                      ELSE /\ source = "PreSource" /\ source' = "Bound"
                 /\ UNCHANGED <<phase, role, pin, prepared, anyKey, original, result, restored, admitted, review>>
+PinRuntime == /\ CreatedBinding /\ prepared /\ source = "CurrentBound"
+              /\ source' = "CurrentPinned"
+              /\ UNCHANGED <<phase, role, pin, prepared, anyKey, original, result, restored, admitted, review>>
+ReplaceRuntime == /\ Mode = "CreatedBindingReplaced" /\ ~anyKey
+                  /\ source \in {"CurrentBound", "CurrentPinned"} /\ source' = "Superseded"
+                  /\ UNCHANGED <<phase, role, pin, prepared, anyKey, original, result, restored, admitted, review>>
 Restart == /\ phase \in {"Prepared", "Unknown", "NotSent"} /\ ~restored
            /\ restored' = TRUE
            /\ UNCHANGED <<phase, role, pin, prepared, anyKey, original, result, source, admitted, review>>
@@ -86,12 +100,17 @@ StampOwn == /\ Mode \in {"StampBefore","StampFixed"} /\ review.pc = 4
             /\ UNCHANGED BaseVars
 Next == StampRead \/ StampReceipt \/ StampCommit \/ StampRetry \/ StampOwn \/ NativeTypedAdmission \/ Prepare \/ AnyKey \/ NotSent \/ RuntimeReady \/ Restart \/ Done
         \/ ReceiptOne \/ ReceiptCloseOne \/ ReceiptTwo \/ PopAll \/ SecondDequeue \/ SecondClose \/ PendingOpen \/ PendingClose
+        \/ PinRuntime \/ ReplaceRuntime
 Spec == Init /\ [][Next]_vars /\ WF_vars(Prepare) /\ WF_vars(AnyKey)
         /\ WF_vars(StampRead) /\ WF_vars(StampReceipt) /\ WF_vars(StampCommit) /\ WF_vars(StampRetry) /\ WF_vars(StampOwn)
         /\ WF_vars(NotSent) /\ WF_vars(RuntimeReady) /\ WF_vars(Restart)
         /\ WF_vars(ReceiptOne) /\ WF_vars(ReceiptCloseOne) /\ WF_vars(ReceiptTwo)
         /\ WF_vars(PopAll) /\ WF_vars(SecondDequeue) /\ WF_vars(SecondClose)
         /\ WF_vars(PendingOpen) /\ WF_vars(PendingClose) /\ WF_vars(NativeTypedAdmission)
+        /\ WF_vars(PinRuntime) /\ WF_vars(ReplaceRuntime)
+CreatedKeyRequiresCurrentPin == CreatedBinding /\ anyKey => source = "CurrentPinned"
+FirstInputEventuallyKeyed == <>anyKey
+InvalidBindingEventuallyHeld == (source = "Superseded" \/ Mode = "CreatedBindingOldOnly") ~> (phase = "NotSent" /\ ~anyKey)
 NoKeyBeforePrepare == anyKey => prepared
 FollowerNoAuthority == role = "Follower" => pin = "None"
 NoSilentLoss == original

@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::claude_tui::owner_input::OwnedLaunch;
+use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn fresh_hold_for_tests(
@@ -19,7 +20,7 @@ pub fn fresh_hold_for_tests(
         "held-sid",
         None,
         prompt,
-        owner.to_str().unwrap(),
+        (owner.to_str().unwrap(), None),
     )
 }
 
@@ -44,37 +45,24 @@ pub fn run_claude_tui_fresh_turn_and_finalize_for_test(
         resolved_session_id,
         report_channel_id,
         prompt,
-        owner_path,
+        (owner_path, None),
     )
 }
 
-pub(super) struct FreshTurn<'a> {
-    pub(super) transcript_path: &'a std::path::Path,
-    pub(super) transcript_path_string: &'a str,
-    pub(super) sender: Sender<StreamMessage>,
-    pub(super) cancel_token: Option<std::sync::Arc<CancelToken>>,
-    pub(super) tmux_session_name: &'a str,
-    pub(super) teardown: Option<&'a TeardownClearance>,
-    pub(super) resolved_session_id: &'a str,
-    pub(super) report_channel_id: Option<u64>,
-    pub(super) prompt: &'a str,
-    pub(super) owner_path: &'a str,
-}
-
 /// Fresh holds retain the pane and owner; other failures keep their teardown policy.
-pub(super) fn run(turn: FreshTurn<'_>) -> Result<(), String> {
-    let FreshTurn {
-        transcript_path,
-        transcript_path_string,
-        sender,
-        cancel_token,
-        tmux_session_name,
-        teardown,
-        resolved_session_id,
-        report_channel_id,
-        prompt,
-        owner_path,
-    } = turn;
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_claude_tui_fresh_turn_and_finalize(
+    transcript_path: &std::path::Path,
+    transcript_path_string: &str,
+    sender: Sender<StreamMessage>,
+    cancel_token: Option<std::sync::Arc<CancelToken>>,
+    tmux_session_name: &str,
+    teardown: Option<&TeardownClearance>,
+    resolved_session_id: &str,
+    report_channel_id: Option<u64>,
+    prompt: &str,
+    (owner_path, launch): (&str, Option<&PreparedIncarnation>),
+) -> Result<(), String> {
     // Skip any transcript bytes that predate this launch. Resume and fresh
     // turns both need this guard because a reused/colliding session_id can
     // leave stale JSONL on disk even when the launch is intentionally fresh.
@@ -91,7 +79,7 @@ pub(super) fn run(turn: FreshTurn<'_>) -> Result<(), String> {
         sender.clone(),
         cancel_token,
         tmux_session_name,
-        resolved_session_id,
+        (resolved_session_id, launch),
         prompt,
     );
     let fresh_turn_result = match fresh_turn_result {
@@ -194,7 +182,7 @@ fn run_claude_tui_fresh_turn_with_ready_retry(
     sender: Sender<StreamMessage>,
     cancel_token: Option<std::sync::Arc<CancelToken>>,
     tmux_session_name: &str,
-    resolved_session_id: &str,
+    (resolved_session_id, launch): (&str, Option<&PreparedIncarnation>),
     prompt: &str,
 ) -> Result<(ReadOutputResult, ReadHarvestStats, u64), OwnedLaunch> {
     let submitted = match crate::services::claude_tui::owner_input::launch_hook() {
@@ -205,7 +193,7 @@ fn run_claude_tui_fresh_turn_with_ready_retry(
             fresh_turn_start_offset,
             cancel_token.clone(),
             tmux_session_name,
-            resolved_session_id,
+            (resolved_session_id, launch),
         )?,
         None => super::first_input::submit(
             transcript_path_string,

@@ -21,7 +21,7 @@ use crate::services::claude_tui::source_verify::{
 };
 pub use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::shadow::capture::file_identity;
-use herdr_resume::resumes_under_new_execution;
+use herdr_resume::starts_new_execution;
 pub(crate) use herdr_resume::{herdr_resume_launch, logged_by};
 pub const BINDING_EVENTS_DIR: &str = "binding_events";
 pub mod claude_fold;
@@ -879,7 +879,7 @@ impl Writer {
         });
         let old = pane.current.clone().or(replaced);
         let payload_session_id = session.unwrap_or_default().to_owned();
-        let pending = pane.pending.as_ref();
+        let pending = herdr_resume::pending_for_launch(p, pane);
         let pending = pending.filter(|e| pending_matches(e, session, p.path));
         // A verified source is no change only once its record is pinned and no Pending waits on it.
         let refresh = matches!(
@@ -917,7 +917,7 @@ impl Writer {
             .is_some_and(|current| same_source(current, session, p.path, file))
             && !unsettled
             && !reclaim
-            && !resumes_under_new_execution(p, pane.nonce.as_deref())
+            && !starts_new_execution(p, pane.nonce.as_deref())
         {
             return Planned::Keep(Committed::Unchanged);
         } else {

@@ -23,8 +23,12 @@ pub mod herdr {
 mod consumer_guard;
 mod create;
 pub use create::HostCreate;
+#[cfg(unix)]
+mod created_input;
 #[cfg(any(test, feature = "test-support"))]
 pub use create::create_in_effect;
+#[cfg(unix)]
+pub use created_input::CreatedInputSource;
 pub mod herdr_gate;
 pub mod herdr_host;
 pub mod herdr_registry;
