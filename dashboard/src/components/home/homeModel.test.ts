@@ -169,7 +169,7 @@ describe("home to-dos", () => {
     const health: HomeHealth = {
       status: "degraded",
       degraded_reasons: [
-        "turn_presence_unknown:claude:1490141479707086938:none:1:60",
+        "turn_presence_unknown:claude:1000000000000000056:none:1:60",
         "turn_presence_unknown:claude:1490141479707086939:none:1:60",
       ],
     };

@@ -51,7 +51,7 @@ describe("connection status rows", () => {
     const health: HealthResponse = {
       status: "degraded",
       degraded_reasons: [
-        "relay_verdict_unknown_antigravity_1490141479707086938",
+        "relay_verdict_unknown_antigravity_1000000000000000056",
         "relay_verdict_unknown_antigravity_1490141479707086939",
       ],
     };
@@ -60,7 +60,7 @@ describe("connection status rows", () => {
       expect.objectContaining({
         label: "antigravity 응답 전달 확인 안 됨",
         count: 2,
-        rawKey: "relay_verdict_unknown_antigravity_1490141479707086938, relay_verdict_unknown_antigravity_1490141479707086939",
+        rawKey: "relay_verdict_unknown_antigravity_1000000000000000056, relay_verdict_unknown_antigravity_1490141479707086939",
       }),
     ]);
     const items = connectionItems(
@@ -77,7 +77,7 @@ describe("connection status rows", () => {
       expect.objectContaining({
         title: "antigravity 응답 전달 확인 안 됨",
         count: 2,
-        tooltip: "relay_verdict_unknown_antigravity_1490141479707086938, relay_verdict_unknown_antigravity_1490141479707086939",
+        tooltip: "relay_verdict_unknown_antigravity_1000000000000000056, relay_verdict_unknown_antigravity_1490141479707086939",
       }),
     ]);
   });
