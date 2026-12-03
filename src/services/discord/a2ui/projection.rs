@@ -55,7 +55,11 @@ impl HiddenProjection {
     }
 }
 
-pub async fn record_projection<'e>(
+pub async fn record_keep(pool: &PgPool, unit: &UnitKey) -> Result<bool, sqlx::Error> {
+    record_projection(pool, unit, &Projection::Keep).await
+}
+
+pub(super) async fn record_projection<'e>(
     executor: impl PgExecutor<'e>,
     unit: &UnitKey,
     projection: &Projection,
@@ -80,13 +84,10 @@ pub async fn load_projection(
     pool: &PgPool,
     unit: &UnitKey,
 ) -> Result<Option<Projection>, sqlx::Error> {
-    let row: Option<(Option<Json<HiddenProjection>>,)> =
-        sqlx::query_as("SELECT hide FROM a2ui_unit_projection WHERE unit_key = $1")
+    let row: Option<Option<Json<HiddenProjection>>> =
+        sqlx::query_scalar("SELECT hide FROM a2ui_unit_projection WHERE unit_key = $1")
             .bind(Json(unit))
             .fetch_optional(pool)
             .await?;
-    Ok(row.map(|(hide,)| match hide {
-        Some(Json(hide)) => Projection::HideV1(hide),
-        None => Projection::Keep,
-    }))
+    Ok(row.map(|hide| hide.map_or(Projection::Keep, |Json(hide)| Projection::HideV1(hide))))
 }

@@ -8,9 +8,9 @@ CREATE TABLE a2ui_unit_projection (
 CREATE TABLE discord_a2ui_cards (
     unit_key JSONB NOT NULL REFERENCES a2ui_unit_projection (unit_key),
     block_index BIGINT NOT NULL CHECK (block_index >= 0),
-    surface_id TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'claimed'
-        CHECK (status IN ('claimed', 'posted', 'failed', 'fallback_pending')),
+    status TEXT NOT NULL DEFAULT 'await_body'
+        CHECK (status IN ('await_body', 'claimed', 'posted', 'fallback_pending')),
+    body_message_id TEXT,
     card_message_id TEXT UNIQUE,
     snapshot JSONB NOT NULL,
     revision BIGINT NOT NULL DEFAULT 0 CHECK (revision >= 0),
@@ -18,7 +18,8 @@ CREATE TABLE discord_a2ui_cards (
     original_fence TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (unit_key, block_index),
-    UNIQUE (unit_key, surface_id),
+    CHECK (status NOT IN ('claimed', 'posted') OR body_message_id IS NOT NULL),
+    CHECK (status <> 'await_body' OR body_message_id IS NULL),
     CHECK ((status = 'posted') = (card_message_id IS NOT NULL))
 );
 

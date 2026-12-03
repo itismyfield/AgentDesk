@@ -125,7 +125,7 @@ fn a2ui_fence_recognizes_only_one_top_level_create() {
     assert_eq!(detected.surface.id(), "summary");
     assert_eq!(detected.original_json, format!("{json}\n"));
     assert_eq!(&body[detected.fence_range.clone()], fence);
-    let mut remaining = body.clone();
+    let mut remaining = body;
     remaining.replace_range(detected.fence_range, "");
     assert_eq!(remaining, "결과\n\n끝");
     assert!(super::detect_surface(&fence.replace('\n', "\r\n")).is_some());
@@ -168,17 +168,15 @@ fn a2ui_fence_recognizes_only_one_top_level_create() {
 }
 
 #[tokio::test]
-async fn a2ui_pg_claim_and_revision_cas_keep_one_winner() {
-    use super::store::{CardKey, CardStatus, claim, compare_and_swap, load};
+async fn a2ui_pg_capture_waits_for_body_and_keeps_one_winner() {
+    use super::projection::{HiddenProjection, Projection, load_projection, record_keep};
+    use super::store::{CapturedBlock, CardKey, CardStatus, capture_unit, compare_and_swap, load};
     use crate::db::dispatch_test_db::DispatchPostgresTestDb;
-    use crate::test_support::wait::{WAIT_CAP, await_within};
-
-    use super::projection::{
-        HiddenProjection, Projection, capture_enabled, load_projection, record_projection,
-    };
     use crate::services::tui_o::shadow::{
         ShadowProvider, UnitKey, UnitKind, unit_plan::digest_pieces,
     };
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use sqlx::types::Json;
 
     let db = DispatchPostgresTestDb::create("adk_a2ui", "A2UI card store").await;
     let pool = db.connect_and_migrate().await;
@@ -192,105 +190,89 @@ async fn a2ui_pg_claim_and_revision_cas_keep_one_winner() {
         unit: &unit,
         block_index: 0,
     };
-    let pieces = digest_pieces(vec![("body".into(), 4)]).unwrap();
-    let hide =
-        Projection::HideV1(HiddenProjection::new("card\nbody", vec![0..4], 1, pieces).unwrap());
-    assert!(!capture_enabled(false, false));
-    assert!(!capture_enabled(true, true));
-    assert!(capture_enabled(true, false));
-    assert!(
-        record_projection(&pool, &unit, &Projection::Keep)
-            .await
-            .unwrap()
-    );
-    assert!(!record_projection(&pool, &unit, &hide).await.unwrap());
+    let raw = create_surface_envelope().to_string();
+    let fence = format!("```a2ui\n{raw}\n```");
+    let snapshot = Surface::new(&create_surface_envelope()).unwrap().snapshot();
+    let blocks = [CapturedBlock {
+        snapshot: &snapshot,
+        original_json: &raw,
+        original_fence: &fence,
+    }];
+    let hide = || {
+        let pieces = digest_pieces(vec![("body".into(), 4)]).unwrap();
+        HiddenProjection::new(
+            &format!("body\n{fence}"),
+            std::iter::once(5..5 + fence.len()).collect(),
+            1,
+            pieces,
+        )
+        .unwrap()
+    };
+    let capture = || capture_unit(&pool, &unit, hide(), &blocks);
+    let (first, second) = await_within(async { tokio::try_join!(capture(), capture()) }, WAIT_CAP)
+        .await
+        .unwrap();
+    assert_ne!(first, second);
+    assert!(!record_keep(&pool, &unit).await.unwrap());
     assert_eq!(
         load_projection(&pool, &unit).await.unwrap(),
-        Some(Projection::Keep)
+        Some(Projection::HideV1(hide()))
     );
-    let hidden_unit = UnitKey {
-        native_key: "hidden".into(),
-        ..unit.clone()
-    };
-    assert!(record_projection(&pool, &hidden_unit, &hide).await.unwrap());
-    assert!(
-        !record_projection(&pool, &hidden_unit, &Projection::Keep)
-            .await
-            .unwrap()
+
+    let captured = load(&pool, &key).await.unwrap().unwrap();
+    assert_eq!(
+        captured.status,
+        CardStatus::AwaitBody,
+        "capture must await the last body piece"
     );
     assert_eq!(
-        load_projection(&pool, &hidden_unit).await.unwrap(),
-        Some(hide)
+        (
+            captured.body_message_id,
+            captured.card_message_id,
+            captured.revision
+        ),
+        (None, None, 0)
     );
-    let key = CardKey {
-        unit: &hidden_unit,
-        ..key
-    };
-    let envelope = create_surface_envelope();
-    let original = serde_json::to_string_pretty(&envelope).unwrap();
-    let compact = envelope.to_string();
-    let snapshot = Surface::new(&envelope).unwrap().snapshot();
-    let competing = await_within(
-        async {
-            tokio::try_join!(
-                claim(
-                    &pool,
-                    &key,
-                    "summary",
-                    &snapshot,
-                    &original,
-                    "original fence"
-                ),
-                claim(&pool, &key, "summary", &snapshot, &compact, "compact fence")
-            )
-        },
-        WAIT_CAP,
+    assert_eq!(
+        (captured.original_json, captured.original_fence),
+        (raw, fence)
+    );
+    assert_eq!(
+        compare_and_swap(&pool, &key, 0, &snapshot).await.unwrap(),
+        None
+    );
+
+    // Seed the posted state consumed by the snapshot CAS.
+    sqlx::query(
+        "UPDATE discord_a2ui_cards SET status = 'posted', body_message_id = '1',
+                 card_message_id = '2' WHERE unit_key = $1 AND block_index = 0",
     )
+    .bind(Json(&unit))
+    .execute(&pool)
     .await
     .unwrap();
-    assert_ne!(competing.0, competing.1);
-
-    let initial = load(&pool, &key).await.unwrap().unwrap();
-    assert_eq!((initial.status, initial.revision), (CardStatus::Claimed, 0));
-    let winning_json = if competing.0 { &original } else { &compact };
-    assert_eq!(&initial.original_json, winning_json);
-    assert_eq!(initial.snapshot, snapshot);
-
     let mut edited = snapshot.clone();
     edited["createSurface"]["dataModel"] = json!({"selected": "first"});
     let (first, second) = await_within(
         async {
             tokio::try_join!(
-                compare_and_swap(&pool, &key, 0, CardStatus::Posted, Some("123"), &edited),
-                compare_and_swap(&pool, &key, 0, CardStatus::Posted, Some("456"), &snapshot),
+                compare_and_swap(&pool, &key, 0, &edited),
+                compare_and_swap(&pool, &key, 0, &snapshot)
             )
         },
         WAIT_CAP,
     )
     .await
     .unwrap();
-    let (message_id, winning_snapshot) = match (first, second) {
-        (Some(1), None) => ("123", edited),
-        (None, Some(1)) => ("456", snapshot),
+    let winner = match (first, second) {
+        (Some(1), None) => edited,
+        (None, Some(1)) => snapshot,
         outcome => panic!("expected one revision winner, got {outcome:?}"),
     };
     let posted = load(&pool, &key).await.unwrap().unwrap();
-    assert_eq!((posted.status, posted.revision), (CardStatus::Posted, 1));
-    assert_eq!(posted.card_message_id.as_deref(), Some(message_id));
-    assert_eq!(posted.snapshot, winning_snapshot);
-    assert_eq!(posted.original_json, initial.original_json);
-    assert_eq!(posted.original_fence, initial.original_fence);
-    assert!(
-        !claim(
-            &pool,
-            &key,
-            "summary",
-            &winning_snapshot,
-            &original,
-            "duplicate fence"
-        )
-        .await
-        .unwrap()
+    assert_eq!(
+        (posted.status, posted.revision, posted.snapshot),
+        (CardStatus::Posted, 1, winner)
     );
     pool.close().await;
     db.drop().await;
@@ -319,18 +301,12 @@ fn discord_surface_limits_are_enforced_at_render_boundary() {
 
     let cases: Vec<Value> = serde_json::from_str(CASES).unwrap();
     let mut picker_card = cases[0]["create"].clone();
-    let nodes = picker_card["createSurface"]["components"]
-        .as_array()
-        .unwrap();
-    let index = nodes
-        .iter()
-        .position(|node| node["component"] == "ChoicePicker")
-        .unwrap();
+    let picker = "/createSurface/components/1/options";
     for count in [0, 1, 25, 26] {
         let options: Vec<_> = (0..count)
             .map(|index| json!({"label":"option","value":format!("option-{index}")}))
             .collect();
-        picker_card["createSurface"]["components"][index]["options"] = json!(options);
+        *picker_card.pointer_mut(picker).unwrap() = json!(options);
         assert_eq!(
             Surface::new(&picker_card).is_ok(),
             (1..=25).contains(&count),

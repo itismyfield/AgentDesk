@@ -993,7 +993,7 @@
     },
     {
       "path": "migrations/postgres/0205_discord_a2ui_cards.sql",
-      "sha256": "6dfad3847851575a3439ca49ae2338b64aa375647e4ee09e5ad9f968fb429301",
+      "sha256": "531ba4265d6225ffcd0bdcb0bed7a7940e5a859e05ae1381258a6c2e565d0116",
       "version": 205
     }
   ],
