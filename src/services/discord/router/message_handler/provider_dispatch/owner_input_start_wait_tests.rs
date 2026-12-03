@@ -163,7 +163,7 @@ impl Orphan {
         Self {
             channel,
             nonce: format!("{channel:032x}"),
-            owner: format!("AgentDesk-claude-orphan-{channel}"),
+            owner: ProviderKind::Claude.build_tmux_session_name(&format!("orphan-{channel}")),
             token: make(None).token_hash.clone(),
             history: Registry::at(root.join("injected_frames.json")),
             records: Vec::new(),
@@ -273,6 +273,7 @@ impl Orphan {
         owner.discord_token_hash.clone_from(&self.token);
         owner.logical_key = owner_name.into();
         owner.owner_node = herdr::NODE.into();
+        owner.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
         let mut record = rows::test_support::record(&owner, nonce, state);
         if state != HostedState::Pending {
             record.expected = Some(self.rig.expected(nonce));
@@ -607,6 +608,110 @@ impl std::io::Write for Logs {
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn reconnected_start_wait_logs_held_reason_pg() {
+    use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+    use crate::services::discord::host_defer_gate::tests::{map_channel, postgres};
+    use crate::services::herdr_launch::o_store_for_test;
+    use crate::services::tui_o::{cutover, ownership::OwnershipGate};
+    use crate::services::tui_o::{shadow, writer::host};
+    use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
+    use std::sync::Arc;
+
+    let guard = crate::config::TestRuntimeRootGuard::new();
+    let root = guard.path().join("runtime");
+    let (db, pool) = postgres().await;
+    let orphan = Orphan::new(&root, 8_512_001, &pool);
+    let channel = ChannelId::new(orphan.channel);
+    let name = format!("orphan-{}", orphan.channel);
+    let _registry = orphan.rig.registry_on_this_thread();
+    let config = serde_json::from_value(json!({
+        "server": {},
+        "agents": [{"id": "reconnected-start", "name": "Reconnected start", "provider": "claude",
+            "channels": {"claude": {"id": orphan.channel.to_string(), "name": name, "runtime": "tui"}}}],
+        "cluster": {"instance_id": herdr::NODE},
+        "session_hosts": {"herdr": {
+            "endpoints": {(herdr::KEY): {"execution_node": herdr::NODE,
+                "socket_path": orphan.rig.socket(), "herdr_home": "/adk/herdr",
+                "herdr_session": herdr::SESSION}},
+            "channels": {(orphan.channel.to_string()): herdr::KEY}
+        }}
+    }))
+    .unwrap();
+    let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+    orphan.seed(&MATCH).await;
+    orphan.rig.answer(
+        "pane.read",
+        json!({"type":"pane_read", "read": {
+            "pane_id":herdr::PANE, "source":"recent_unwrapped", "text":"❯ ",
+            "revision":1, "truncated":false
+        }}),
+    );
+    let shared = orphan.boot(&root).await;
+    map_channel(&shared, channel, &name).await;
+
+    let _output = cutover::test_override::force_channels(&[(orphan.channel, ClaudeTui)]);
+    o_store_for_test(guard.path(), &[orphan.channel]);
+    // The writer's fixture source has no binding to the reconnected execution.
+    let path = guard.path().join("writer.jsonl");
+    std::fs::write(&path, "").unwrap();
+    let source = shadow::binding_reader::source_id_for("writer", &path).unwrap();
+    let gate = Arc::new(OwnershipGate::default());
+    gate.acquired();
+    let mut writers = host::start_managed(
+        shadow::ShadowProvider::Claude,
+        true,
+        cutover::boot_ownership(),
+        || host::HostParts {
+            io: host::test_io::TestHost::new([(orphan.channel, source)]),
+            runtime_root: Some(guard.path().to_path_buf()),
+            gate,
+            readiness: host::process_readiness(),
+        },
+    );
+    let writer = writers.pop().expect("start the channel writer");
+    poll_within(
+        async || {
+            host::channel_accepts(orphan.channel)
+                .then_some(())
+                .ok_or_else(|| "writer is not accepting output".into())
+        },
+        WAIT_CAP,
+        "channel writer readiness",
+    )
+    .await
+    .unwrap();
+
+    let logs = Logs::default();
+    let output = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::INFO)
+        .with_writer(move || output.clone())
+        .finish();
+    crate::logging::test_capture::pin_callsite_interest();
+    let capture = tracing::subscriber::set_default(subscriber);
+    let wait = super::super::start_waits(&shared, channel, &json!({"origin":"headless"})).await;
+    drop(capture);
+    assert_eq!(wait.cause(), Some(Screen::Unknown));
+    let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    let event = logs
+        .lines()
+        .find(|line| {
+            line.contains("INFO ")
+                && line.contains("start dead-Bound recovery waits")
+                && line.contains("reason=\"retire: ProviderRunning\"")
+        })
+        .unwrap_or_else(|| panic!("missing ProviderRunning INFO event: {logs}"));
+
+    await_within(writer.stop_and_join(), WAIT_CAP)
+        .await
+        .unwrap();
+    pool.close().await;
+    db.drop().await;
+    assert!(event.contains("held_reason=\"source_missing\""), "{event}");
 }
 
 /// Today's contract, for the change that keeps a deleted row's end evidence to revise: the spawn
