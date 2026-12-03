@@ -8,6 +8,7 @@
 # Unscoped rows keep the existing whole-test rules; a loss with no matching reason fails.
 # Rows that match no loss or continuing platform exclusion warn on every platform.
 adk-discord services::discord::host_key_derivation::ke_tests::exec_ops_circuit_evidence::alpha_policy_receipt_and_busy_precede_handoff | removed | keep-essential-tests-1202: 6범주 밖
+adk-discord services::discord::inflight::save_store::identity_gate::stream_loop_patch::tests::response_offset::stream_save_logs_monotonic_warn_offset_inputs | removed | Replaced by stream_save_logs_stale_offset_at_debug_without_warnings after #8491 moved guarded stale offsets from WARN to DEBUG.
 adk-discord services::discord::krx_session_host_test_host::herdr_gate::a_failed_gate_check_writes_nothing_and_names_why | removed | keep-essential-tests-1202: 6범주 밖
 adk-discord services::discord::krx_session_host_test_host::herdr_gate::a_herdr_followup_retire_is_refused_and_kills_nothing | removed | keep-essential-tests-1202: 6범주 밖
 adk-discord services::discord::krx_session_host_test_host::herdr_gate::ctrl_s_is_the_herdr_stash_key | removed | keep-essential-tests-1202: 6범주 밖
@@ -34,7 +35,6 @@ adk-discord services::discord::krx_session_host_test_host::herdr_gate::policy::p
 adk-discord services::discord::krx_session_host_test_host::herdr_gate::policy::policy_user_grant_allows_all_mutations_without_current_file_policy | removed | keep-essential-tests-1202: 6범주 밖
 adk-discord services::discord::krx_session_host_test_host::herdr_gate::root_replaced_tests::replaced_root_end_requires_a_replaced_lone_shell | removed | keep-essential-tests-1202: 6범주 밖
 adk-discord services::discord::krx_session_host_test_host::herdr_gate::the_boot_registry_holds_only_this_nodes_endpoints | removed | keep-essential-tests-1202: 6범주 밖
-adk-discord services::discord::inflight::save_store::identity_gate::stream_loop_patch::tests::response_offset::stream_save_logs_monotonic_warn_offset_inputs | removed | Replaced by stream_save_logs_stale_offset_at_debug_without_warnings after #8491 moved guarded stale offsets from WARN to DEBUG.
 adk-discord services::discord::krx_tui_o_test_host::ledger_input_notices::enriching_an_unknown_key_still_checks_the_retained_full_prompt | removed | keep-essential-tests-1202: 6범주 밖
 adk-discord services::discord::krx_tui_o_test_host::ledger_input_notices::legacy_import_rejects_any_noncanonical_or_conflicting_same_key_evidence | removed | keep-essential-tests-1202: 6범주 밖
 adk-discord services::discord::krx_tui_o_test_host::ledger_input_notices::materialized_prompt_digest_and_native_key_conflicts_preserve_first_evidence | removed | keep-essential-tests-1202: 6범주 밖
@@ -827,6 +827,11 @@ adk-runtime db::dispatched_session_canonical_identity::tests::safe_legacy_promot
 adk-runtime db::dispatched_sessions::hosted_execution::tests::hosted_execution_decode_keeps_unreadable_payloads_unknown | removed | keep-essential-tests-1202: 6범주 밖
 adk-runtime db::dispatched_sessions::provider_resume_fence::tests::legacy_locator_clear_fences_without_rewriting_ownership_or_selectors_pg | removed | keep-essential-tests-1202: 6범주 밖
 adk-runtime services::claude_tui::readiness::tests::compact_tests::compact_completion_preserves_root_continuation_and_rejects_unowned_commands | removed | renamed to compact_completion_preserves_root_continuation_and_accepts_unowned_manual_completion: a manual /compact completion without an owned reservation now makes the session ready (#8335)
+adk-runtime services::mcp_config::atomic_write_tests::opencode_publication_failures_keep_config_state_and_observations | removed | renamed to qwen_publication_failures_keep_config_state_and_observations: the same atomic publication contract now runs through the Qwen MCP sync after the OpenCode sync was deleted (#8466 C)
+adk-runtime services::opencode::* | removed | opencode provider retired (#8466 C): services/opencode (HTTP serve adapter, warm-server pool, SSE reader) was deleted with the provider; old values read as Unsupported
+adk-runtime services::provider_auth::tests::opencode_auth_store_requires_non_empty_object | removed | opencode provider retired (#8466 C): the OpenCode credential file reader was deleted
+adk-runtime services::provider_auth::tests::opencode_config_api_key_source_accepts_literal_and_resolved_env_template | removed | opencode provider retired (#8466 C): the OpenCode credential file reader was deleted
+adk-runtime services::provider_auth_profile::tests::opencode_empty_home_creates_xdg_children_only | removed | opencode provider retired (#8466 C): the OpenCode XDG profile home layout was deleted
 adk-runtime services::session_host::consumer_guard::tests::automatic_state_change_verdict_for_every_host_state | removed | keep-essential-tests-1202: 6범주 밖
 adk-runtime services::session_host::consumer_guard::tests::policy_probe_defers_every_non_legacy_host_without_probing | removed | keep-essential-tests-1202: 6범주 밖
 adk-runtime services::session_host::herdr::autostart::candidate::tests::a_version_run_must_exit_zero_within_the_output_limit | removed | keep-essential-tests-1202: 6범주 밖
@@ -1153,11 +1158,6 @@ adk-runtime services::tui_o::store::tool_card_switch::tests::actual_persisted_to
 adk-runtime services::tui_o::store::tool_card_switch::tests::global_gate_is_live_and_overrides_saved_on_without_rewriting_it | removed | keep-essential-tests-1202: 6범주 밖
 adk-runtime services::tui_o::store::tool_card_switch::tests::live_toggle_updates_all_readers_and_persists_for_restart | removed | keep-essential-tests-1202: 6범주 밖
 adk-runtime services::tui_o::store::tool_card_switch::tests::published_unsynced_updates_file_watch_status_and_restart_but_unpublished_does_not | removed | keep-essential-tests-1202: 6범주 밖
-adk-runtime services::mcp_config::atomic_write_tests::opencode_publication_failures_keep_config_state_and_observations | removed | renamed to qwen_publication_failures_keep_config_state_and_observations: the same atomic publication contract now runs through the Qwen MCP sync after the OpenCode sync was deleted (#8466 C)
-adk-runtime services::opencode::* | removed | opencode provider retired (#8466 C): services/opencode (HTTP serve adapter, warm-server pool, SSE reader) was deleted with the provider; old values read as Unsupported
-adk-runtime services::provider_auth::tests::opencode_auth_store_requires_non_empty_object | removed | opencode provider retired (#8466 C): the OpenCode credential file reader was deleted
-adk-runtime services::provider_auth::tests::opencode_config_api_key_source_accepts_literal_and_resolved_env_template | removed | opencode provider retired (#8466 C): the OpenCode credential file reader was deleted
-adk-runtime services::provider_auth_profile::tests::opencode_empty_home_creates_xdg_children_only | removed | opencode provider retired (#8466 C): the OpenCode XDG profile home layout was deleted
 agentdesk cli::dcserver::replay_recovery::tests::p5_singleton_requires_exclusive_ownership_across_processes | removed | relocated to services::dcserver_singleton::tests::p5_singleton_requires_exclusive_ownership_across_processes
 agentdesk cli::dcserver::tests::lock_pid_write_removes_stale_suffix | removed | relocated to services::dcserver_singleton::tests::lock_pid_write_removes_stale_suffix
 agentdesk cli::doctor::health::health_classification_tests::opencode_warm_server_reason_codes_classify_without_serve_overlap | removed | opencode provider retired (#8466 C): the warm-server degraded reason codes it classified are no longer emitted
