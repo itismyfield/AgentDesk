@@ -1,14 +1,11 @@
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row, postgres::PgRow};
 
-use crate::utils::api::clamp_api_limit;
-
 pub(super) async fn list_card_transcripts_pg(
     pool: &PgPool,
     card_id: &str,
-    limit: usize,
+    limit: i64,
 ) -> Result<Vec<Value>, String> {
-    let limit = clamp_api_limit(Some(limit)) as i64;
     let rows = sqlx::query(
         "SELECT st.id::BIGINT AS id,
                 st.turn_id,

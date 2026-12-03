@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
+use crate::utils::api::clamp_api_limit;
+
 /// Accepted `on_failure` values for a `pipeline_stages` row.
 pub const STAGE_ON_FAILURE_VALUES: &[&str] =
     &["escalate", "retry-with-backoff", "fallback-stage", "fail"];
@@ -305,9 +307,13 @@ impl<'a> PipelineRouteService<'a> {
         limit: usize,
     ) -> Result<Vec<Value>, PipelineRouteError> {
         self.ensure_card_exists(card_id).await?;
-        transcripts::list_card_transcripts_pg(self.pool, card_id, limit)
-            .await
-            .map_err(|error| PipelineRouteError::Database(format!("transcripts: {error}")))
+        transcripts::list_card_transcripts_pg(
+            self.pool,
+            card_id,
+            clamp_api_limit(Some(limit)) as i64,
+        )
+        .await
+        .map_err(|error| PipelineRouteError::Database(format!("transcripts: {error}")))
     }
 
     pub async fn effective_pipeline(
