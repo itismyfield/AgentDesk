@@ -62,14 +62,6 @@ pub fn local_trace(name: &str) -> LocalTrace {
         process: crate::services::session_backend::process_session_pid(name),
     }
 }
-fn read_optional(path: Option<std::path::PathBuf>) -> Result<Option<Vec<u8>>, String> {
-    let path = path.ok_or("runtime path unavailable")?;
-    match std::fs::read(path) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.to_string()),
-    }
-}
 // Preserve registration precedence without config hardening or recovery-catalog mutation.
 pub fn registrations() -> Result<Vec<RegisteredChannelBinding>, String> {
     let mut bindings = BTreeMap::new();
@@ -333,6 +325,7 @@ pub struct Snapshot {
     core_basis: CoreExecutionBasis,
     runtime_root: Option<std::path::PathBuf>,
     config: Arc<Config>,
+    registration: u64,
     pub files: Files,
     pub exact: HostedLookup,
     pub canonical: HostedLookup,
@@ -350,6 +343,7 @@ impl Snapshot {
         ports: Arc<LivePorts>,
     ) -> Result<Self, String> {
         let config = crate::config_live_reload::current().ok_or("host config unavailable")?;
+        let registration = super::registration_channel(shared, &config, channel).await;
         let runtime_root = crate::config::runtime_root();
         let core_basis = {
             let core = shared.core.lock().await;
@@ -387,7 +381,7 @@ impl Snapshot {
         .await;
         let mut canonical_target = if matches!(canonical, HostedLookup::Found(_))
             && files.binding_only()
-            && local_registration(&config, channel.get(), provider)
+            && local_registration(&config, channel.get(), registration, provider)
         {
             Some(canonical_target::collect(pool, provider, &shared.token_hash, channel.get()).await)
         } else {
@@ -422,7 +416,8 @@ impl Snapshot {
         }
         let legacy_absence = match name {
             Some(name)
-                if exact != canonical && local_registration(&config, channel.get(), provider) =>
+                if exact != canonical
+                    && local_registration(&config, channel.get(), registration, provider) =>
             {
                 Some(
                     Box::pin(legacy_divergence::collect(
@@ -451,6 +446,7 @@ impl Snapshot {
             core_basis,
             runtime_root,
             config,
+            registration,
             files,
             exact,
             canonical,
@@ -509,6 +505,7 @@ impl Snapshot {
         self.runtime_root == other.runtime_root
             && self.basis == other.basis
             && Arc::ptr_eq(&self.config, &other.config)
+            && self.registration == other.registration
             && self.files.same(&other.files)
             && self.exact == other.exact
             && self.canonical == other.canonical

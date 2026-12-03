@@ -328,6 +328,64 @@ async fn restarted_channel_with_only_ended_session_evidence_drains_without_notic
     );
 }
 
+/// #8591: a thread whose only trace is a nameless historical binding, registered through its
+/// parent alone; the boot reading with the parent known, or with the parent read failing.
+async fn thread_boot(id: u64, parent_known: bool) -> (Activity, &'static str, usize) {
+    let provider = ProviderKind::Claude;
+    let make = crate::services::discord::make_shared_data_for_tests_with_storage;
+    let rig = Rig::new_on(make, id, false, false).await;
+    let (name, parent) = (rig.name(), id + 1);
+    rig.shared.core.lock().await.sessions.remove(&rig.channel);
+    rig.history(&name);
+    unname(&rig, parent);
+    for (marker, value) in [
+        ("host_kind", "tmux"),
+        (
+            crate::services::tmux_common::TMUX_RUNTIME_KIND_TEMP_EXT,
+            "claude_tui",
+        ),
+        ("spawn_nonce", "old"),
+    ] {
+        let path = marker_path(&name, marker);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, value).unwrap();
+    }
+    let parent = poise::serenity_prelude::ChannelId::new(parent);
+    // A message body where a channel is due: the parent read fails.
+    let (log, _rest) =
+        crate::services::discord::shared_state::test_rest::recording_mock(1, id).await;
+    if parent_known {
+        crate::services::discord::session_runtime::remember_thread_parent_for_tests(
+            rig.channel,
+            parent,
+        );
+    }
+    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
+    let boot = reading_now(&rig.shared, &provider, rig.channel)
+        .await
+        .observed;
+    let reads = log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| *r == &("GET".into(), id))
+        .count();
+    (boot.activity, boot.reason, reads)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn restarted_thread_with_nameless_history_reads_its_registered_parent_pg() {
+    let (activity, reason, reads) = thread_boot(71_340_400, true).await;
+    assert_eq!((activity, reason, reads), (Activity::Idle, "no_session", 0));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn restarted_thread_whose_parent_read_fails_keeps_hold_pg() {
+    let (activity, reason, reads) = thread_boot(71_340_410, false).await;
+    assert_ne!(activity, Activity::Idle, "{reason}");
+    assert!(reads > 0, "the thread parent was never read");
+}
+
 #[path = "herdr_chain_tests.rs"]
 mod chain;
 

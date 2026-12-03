@@ -530,13 +530,41 @@ fn raw_evidence(
         ..SessionTargetEvidence::unread()
     }
 }
+fn read_optional(path: Option<std::path::PathBuf>) -> Result<Option<Vec<u8>>, String> {
+    let path = path.ok_or("runtime path unavailable")?;
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+fn bound_to(config: &Config, channel: u64) -> Vec<(&str, &crate::config::AgentChannel)> {
+    let id = |b: &crate::config::AgentChannel| b.channel_id().and_then(|id| id.parse().ok());
+    let all = config.agents.iter().flat_map(|a| a.channels.iter());
+    all.filter(|(_, b)| id(b) == Some(channel)).collect()
+}
+/// The channel whose registration speaks for `channel`: itself when registered, else a thread's
+/// parent (known, or read once); an unread parent leaves the thread, which registers nothing.
+async fn registration_channel(
+    shared: &crate::services::discord::SharedData,
+    config: &Config,
+    channel: poise::serenity_prelude::ChannelId,
+) -> u64 {
+    use crate::services::discord::session_runtime::{checked_thread_parent, known_thread_parent};
+    if !bound_to(config, channel.get()).is_empty() {
+        return channel.get();
+    }
+    if let Some(parent) = known_thread_parent(channel) {
+        return parent;
+    }
+    let Some(http) = shared.serenity_http_or_token_fallback() else {
+        return channel.get();
+    };
+    let parent = checked_thread_parent(&http, channel).await.ok().flatten();
+    parent.map_or(channel.get(), |parent| parent.get())
+}
 fn registered_tui(config: &Config, channel: u64, provider: &ProviderKind) -> bool {
-    let bindings: Vec<_> = config
-        .agents
-        .iter()
-        .flat_map(|a| a.channels.iter())
-        .filter(|(_, b)| b.channel_id().and_then(|id| id.parse::<u64>().ok()) == Some(channel))
-        .collect();
+    let bindings = bound_to(config, channel);
     !bindings.is_empty()
         && bindings.iter().all(|(name, binding)| {
             let name = binding
@@ -547,9 +575,17 @@ fn registered_tui(config: &Config, channel: u64, provider: &ProviderKind) -> boo
             name == provider.as_str() && channel_effective_tui_request(config, binding, &name)
         })
 }
-fn local_registration(config: &Config, channel: u64, provider: &ProviderKind) -> bool {
-    registered_tui(config, channel, provider)
-        && crate::config::session_hosts::herdr_endpoint(channel).is_none()
+/// `registration` is what [`registration_channel`] read for `channel`; neither may be Herdr's.
+fn local_registration(
+    config: &Config,
+    channel: u64,
+    registration: u64,
+    provider: &ProviderKind,
+) -> bool {
+    registered_tui(config, registration, provider)
+        && [channel, registration]
+            .iter()
+            .all(|id| crate::config::session_hosts::herdr_endpoint(*id).is_none())
 }
 
 #[cfg(any(test, feature = "test-support"))]

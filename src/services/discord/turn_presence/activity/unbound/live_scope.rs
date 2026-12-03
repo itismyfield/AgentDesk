@@ -18,7 +18,7 @@ impl Files {
 
 impl Snapshot {
     fn historical_scope(&self, candidates: &Candidates) -> Scope {
-        if !registered_tui(&self.config, self.channel.get(), &self.provider) {
+        if !registered_tui(&self.config, self.registration, &self.provider) {
             return Scope::Hold("historical_scope_unresolved");
         }
         let prefix = self.provider.build_tmux_session_name("");
@@ -118,8 +118,12 @@ impl Snapshot {
                 && matches!(self.files.row, Ok(None))
                 && self.exact == HostedLookup::Missing
                 && self.canonical == HostedLookup::Missing
-                && local_registration(&self.config, self.channel.get(), &self.provider)
-            {
+                && local_registration(
+                    &self.config,
+                    self.channel.get(),
+                    self.registration,
+                    &self.provider,
+                ) {
                 HostScope {
                     result: Scope::LocalNameless,
                     ..hold("unused")
