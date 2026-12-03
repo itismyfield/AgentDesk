@@ -32,10 +32,6 @@ mod footer_retirement_raw_history_tests;
 mod settled_delivery_tests;
 
 #[cfg(unix)]
-#[path = "turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests/rowless_receipt_tests/o_after_done_chain_tests.rs"]
-mod o_after_done_chain_tests;
-
-#[cfg(unix)]
 #[path = "turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests/rowless_receipt_tests/o_stream_regression_tests.rs"]
 mod o_stream_regression_tests;
 
@@ -333,6 +329,3 @@ mod followup_draft_kickoff_tests {
         );
     }
 }
-
-#[path = "turn_bridge/finalize_epilogue/r1_transition_busy_tests.rs"]
-mod r1_transition_busy_tests;

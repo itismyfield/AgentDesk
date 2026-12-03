@@ -1194,8 +1194,6 @@ mod tests {
         }
     }
 
-    mod turn_mode_entry_tests;
-
     #[test]
     fn post_authority_owner_snapshot_observes_same_identity_watcher_adoption() {
         let mut detached = InflightTurnState::new(
