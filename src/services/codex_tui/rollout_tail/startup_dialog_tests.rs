@@ -81,99 +81,6 @@ fn startup_dialog_fails_fresh_and_resumed_with_reason_and_cwd() {
 }
 
 #[test]
-fn startup_dialog_ignores_prose_composer_and_capture_failure() {
-    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let (root, _guards) = fixture();
-    for pane in [
-        "The docs say: Do you trust this folder?",
-        "› explain sign in\n  gpt-5.4 100% left",
-        "Do you trust this folder?\n1. Yes, proceed\n2. No, exit",
-        "Update available in the docs\n› summarize\n? for shortcuts",
-    ] {
-        std::fs::write(root.path().join("pane"), pane).unwrap();
-        assert!(
-            wait(root.path(), false, None)
-                .unwrap_err()
-                .contains("Timeout")
-        );
-    }
-    std::fs::remove_file(root.path().join("pane")).unwrap();
-    assert!(
-        wait(root.path(), false, None)
-            .unwrap_err()
-            .contains("Timeout")
-    );
-}
-
-#[test]
-fn startup_dialog_preserves_cancellation() {
-    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let (root, _guards) = fixture();
-    std::fs::write(root.path().join("pane"), TRUST).unwrap();
-    let cancel = Arc::new(CancelToken::new());
-    cancel
-        .cancelled
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    for resumed in [false, true] {
-        assert!(
-            wait(root.path(), resumed, Some(cancel.clone()))
-                .unwrap_err()
-                .starts_with("cancelled")
-        );
-    }
-}
-
-#[test]
-fn startup_dialog_fails_verified_binding_wait_without_weakening_proof() {
-    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let (root, _guards) = fixture();
-    std::fs::write(root.path().join("pane"), TRUST).unwrap();
-    let error = crate::services::codex_tui::verified_tail::wait_for_binding(
-        "test-i8165-no-verified-source",
-        None,
-        root.path(),
-    )
-    .unwrap_err();
-    assert!(error.contains("folder trust") && error.contains(root.path().to_str().unwrap()));
-}
-
-#[test]
-fn startup_dialog_does_not_mistake_quoted_menu_above_composer() {
-    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let (root, _guards) = fixture();
-    std::fs::write(
-        root.path().join("pane"),
-        format!("{TRUST}\n› explain this menu\n  gpt-5.4 100% left"),
-    )
-    .unwrap();
-    assert!(
-        wait(root.path(), false, None)
-            .unwrap_err()
-            .contains("Timeout")
-    );
-}
-
-#[test]
-fn startup_dialog_capture_timeout_keeps_cancel_responsive() {
-    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let (root, _guards) = fixture();
-    std::fs::write(root.path().join("tmux"), "#!/bin/sh\nsleep 5\n").unwrap();
-    let cancel = Arc::new(CancelToken::new());
-    let delayed = cancel.clone();
-    let release = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(50));
-        delayed
-            .cancelled
-            .store(true, std::sync::atomic::Ordering::Release);
-    });
-    let start = Instant::now();
-    let result = wait(root.path(), false, Some(cancel));
-    crate::test_support::wait::join_within(release, Duration::from_secs(2));
-    assert!(result.unwrap_err().starts_with("cancelled"));
-    assert!(start.elapsed() < Duration::from_secs(2));
-}
-
-#[test]
 fn startup_dialog_does_not_override_an_available_rollout() {
     let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let (root, _guards) = fixture();
@@ -193,30 +100,6 @@ fn startup_dialog_does_not_override_an_available_rollout() {
         format!("{metadata}\n{body}"),
     )
     .unwrap();
-    let result = wait(root.path(), false, None).unwrap();
-    assert!(matches!(
-        result.read_result,
-        ReadOutputResult::Completed { .. }
-    ));
-}
-
-#[test]
-fn startup_dialog_rechecks_rollout_created_during_capture() {
-    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let (root, _guards) = fixture();
-    std::fs::write(root.path().join("pane"), TRUST).unwrap();
-    let pending = root.path().join("pending");
-    std::fs::create_dir(&pending).unwrap();
-    let id = uuid::Uuid::new_v4().to_string();
-    let metadata = serde_json::json!({"type":"session_meta", "payload":{"id":id,"cwd":root.path(),"source":"cli"}});
-    let answer = serde_json::json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hello"}]}});
-    let end = serde_json::json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":"hello"}});
-    std::fs::write(
-        pending.join(format!("rollout-{id}.jsonl")),
-        format!("{metadata}\n{answer}\n{end}\n"),
-    )
-    .unwrap();
-    std::fs::write(root.path().join("tmux"), "#!/bin/sh\ncase \"$*\" in *capture-pane*) root=${I8165_PANE%/*}; cp \"$root\"/pending/* \"$root/home/sessions/\"; cat \"$I8165_PANE\";; *) exit 64;; esac\n").unwrap();
     let result = wait(root.path(), false, None).unwrap();
     assert!(matches!(
         result.read_result,

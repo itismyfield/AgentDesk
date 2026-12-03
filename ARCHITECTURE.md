@@ -207,7 +207,6 @@ src/
 │   │   ├── run_admission.rs
 │   │   ├── run_admission_pg_tests.rs
 │   │   ├── run_completion_barrier_tests.rs
-│   │   ├── run_completion_contract_tests.rs
 │   │   ├── run_completion_pg_tests.rs
 │   │   ├── run_owner_guard.rs
 │   │   ├── run_owner_guard_pg_tests.rs
@@ -1569,8 +1568,6 @@ src/
 │   │   │   ├── checkpoint.rs
 │   │   │   ├── source_observation.rs
 │   │   │   └── source_observation_tests.rs
-│   │   ├── verified_tail/
-│   │   │   └── diagnostic_tests.rs
 │   │   ├── warm_followup/
 │   │   │   ├── submit.rs
 │   │   │   └── verified_warm_tests.rs

@@ -432,7 +432,7 @@ launchd unload나 test job pause가 운영 dcserver 중단·배포 중단을 뜻
 
 ### 5.1 처분·재시도
 
-기존 배포의 healthy 후 fail-open 불변식은 `scripts/deploy-release.sh:4870`–:4876에 있다.
+기존 배포의 healthy 후 fail-open 불변식은 `scripts/deploy-release.sh:4696–4700`에 있다.
 이번 작업으로 rollback/peer 전파 차단/다음 배포 차단을 붙이지 않는다. PASS→FAIL 비교는
 같은 assertion version·qualifier·provider model/profile의 마지막 complete PASS를 기준으로 한다.
 첫 실패는 NEW_FAIL, 비교 가능한 과거 PASS가 없는데 regression이라고 단정하지 않는다.
