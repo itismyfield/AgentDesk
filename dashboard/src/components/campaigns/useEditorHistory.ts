@@ -2,15 +2,19 @@ import { useCallback, useEffect, useRef } from "react";
 
 /** Shared history state key for full-window campaign editors (relations & pipeline). */
 export const EDITOR_HISTORY_KEY = "adkCampaignEditor";
+const PUSHED_EDITOR_KEY = "adkCampaignEditorPushed";
 const LEGACY_PIPELINE_KEY = "adkPipelineEditor";
 
 let tokenSeq = 0;
+const documentToken = Math.random().toString(36).slice(2);
+const newEditorToken = () => `ed-${documentToken}-${++tokenSeq}`;
 const orphanedTokens = new Set<string>();
 
 function stripEditorMarks(state: unknown): Record<string, unknown> {
   if (!state || typeof state !== "object") return {};
   const next = { ...(state as Record<string, unknown>) };
   delete next[EDITOR_HISTORY_KEY];
+  delete next[PUSHED_EDITOR_KEY];
   delete next[LEGACY_PIPELINE_KEY];
   return next;
 }
@@ -54,17 +58,17 @@ export function useEditorHistory({ active, enabled = true, editorUrl, onBack }: 
     if (!active || !enabled) { wasActive.current = active; return; }
     closedRef.current = false;
     const existing = currentEditorToken();
-    const token = existing && !orphanedTokens.has(existing) ? existing : `ed-${++tokenSeq}`;
+    const token = existing && !orphanedTokens.has(existing) ? existing : newEditorToken();
     orphanedTokens.delete(token);
     tokenRef.current = token;
     const nextState = { ...stripEditorMarks(window.history.state), [EDITOR_HISTORY_KEY]: token };
     if (!wasActive.current && existing !== token) {
       pushedRef.current = true;
-      window.history.pushState(nextState, "", urlRef.current ?? window.location.href);
+      window.history.pushState({ ...nextState, [PUSHED_EDITOR_KEY]: true }, "", urlRef.current ?? window.location.href);
     } else if (existing !== token) {
       pushedRef.current = false;
       window.history.replaceState(nextState, "", urlRef.current ?? window.location.href);
-    }
+    } else pushedRef.current = window.history.state?.[PUSHED_EDITOR_KEY] === true;
     wasActive.current = true;
     return () => {
       if (!closedRef.current && pushedRef.current && tokenRef.current && !live.current) orphanedTokens.add(tokenRef.current);
@@ -73,9 +77,9 @@ export function useEditorHistory({ active, enabled = true, editorUrl, onBack }: 
 
   const restoreEntry = useCallback(() => {
     if (!enabled) return;
-    const token = tokenRef.current ?? `ed-${++tokenSeq}`;
+    const token = tokenRef.current ?? newEditorToken();
     tokenRef.current = token; pushedRef.current = true;
-    window.history.pushState({ ...stripEditorMarks(window.history.state), [EDITOR_HISTORY_KEY]: token }, "", urlRef.current ?? window.location.href);
+    window.history.pushState({ ...stripEditorMarks(window.history.state), [EDITOR_HISTORY_KEY]: token, [PUSHED_EDITOR_KEY]: true }, "", urlRef.current ?? window.location.href);
   }, [enabled]);
 
   const releaseEntry = useCallback(() => {

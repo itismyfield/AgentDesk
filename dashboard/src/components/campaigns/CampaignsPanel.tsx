@@ -96,7 +96,7 @@ export default function CampaignsPanel({ language }: { language: string }) {
   const [node, setNode] = useState<string | null>(linked?.node ?? null);
   const [detailView, setDetailView] = useState<CampaignDetailView>(() => linked?.view ?? "overview");
   // The ledger relations editor's scope while it is open, tied to the campaign it opened on; an orphaned entry reached via
-  // browser Back after navigating away stays closed (draft preserved in memory) so Back does not spin in place (P2-4).
+  // browser Back after navigating away stays closed (draft kept in the tab) so Back does not spin in place (P2-4).
   const [edit, setEdit] = useState<{ campaign: string; scope: EditScope } | null>(() =>
     linked?.mode === "legacy" && linked.edit && !isOrphanedEditorEntry() ? { campaign: linked.campaign, scope: linked.edit } : null,
   );
@@ -177,17 +177,18 @@ export default function CampaignsPanel({ language }: { language: string }) {
     : selectedId ? { mode, campaign: selectedId, node, ...viewField, ...editing ? { edit: editing } : {} } : null;
   const query = tab === "queue" ? queueLocationQuery(queueCard) : location ? campaignLocationQuery(location) : null;
   const phone = useIsMobile();
+  const [home] = useState(() => window.location.pathname);
   const targetEditorUrl = editing && selectedId
-    ? `${window.location.pathname}${campaignLocationQuery({ mode: "legacy", campaign: selectedId, node, ...viewField, edit: editing })}`
+    ? `${home}${campaignLocationQuery({ mode: "legacy", campaign: selectedId, node, ...viewField, edit: editing })}`
     : undefined;
   const restoreRelationsRef = useRef<() => void>(() => {});
   const relationsHistory = useEditorHistory({
     active: !!editing,
-    enabled: !phone,
+    enabled: !phone && samePage(window.location.pathname, home),
     editorUrl: targetEditorUrl,
     onBack: () => {
       if (leave.current) restoreRelationsRef.current();
-      leaveEditor(() => setEditing(null));
+      leaveEditor(closeRelationsEditor);
     },
   });
   restoreRelationsRef.current = relationsHistory.restoreEntry;
@@ -198,7 +199,6 @@ export default function CampaignsPanel({ language }: { language: string }) {
   const startEdit = (scope: EditScope) => {
     if (selectedId) setEditing(scope);
   };
-  const [home] = useState(() => window.location.pathname);
   const currentPathname = window.location.pathname;
   const currentSearch = window.location.search;
   useEffect(() => {

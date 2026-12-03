@@ -157,3 +157,56 @@ cd docs/statecharts/campaign-execution
 ```
 
 README 색인은 `index.d/campaign-pipeline.md`와 `python3 scripts/ci/statechart_index.py`로만 생성했다.
+
+## 같은 탭의 편집 초안 (#8369)
+
+브라우저 탭에 보관하는 초안은 관계도와 서버 파이프라인에 각각 적용된다. 아래 좌표는 이 변경을 적용한 코드 기준이다. `DC`는 `dashboard/src/components/campaigns`다.
+
+```mermaid
+stateDiagram-v2
+    state "편집 중" as Editing
+    state "탭에 보관" as Kept
+    state "새로고침 후 복원" as Restored
+    state "편집 재개" as Resumed
+    state "제거" as Removed
+    Editing --> Kept: 첫 변경과 이후 변경마다 기록
+    Kept --> Kept: 편집 결정 없이 레일 이동
+    Kept --> Restored: 새 문서에서 같은 키 읽기
+    Restored --> Resumed: 관계도 열기 또는 파이프라인 이어서 편집
+    Resumed --> Kept: 편집 계속
+    Kept --> Removed: 저장 성공 또는 명시적 버림
+    Resumed --> Removed: 저장 성공 또는 명시적 버림
+    Restored --> Removed: 파이프라인 대기 초안 버림
+```
+
+| 전이 | 관계도 | 서버 파이프라인 |
+|---|---|---|
+| 편집 중 → 보관 | `DC/CampaignRelationsEditor.tsx:140`에서 `{base, edits, ties}`를 쓰고 `DC/relationsEditorModel.ts:232`에서 캠페인 키를 고른다. | `DC/usePipelineEditor.ts:81,92`에서 `{base, revision, draft}`와 마지막 PUT의 body 및 key를 기록한다. `:124`는 PUT 호출 전에 같은 사본을 갱신한다. |
+| 보관 → 보관 | `DC/editorDraftStorage.ts:32`에서 편집 내용을 반영할 때 탭에 쓴다. 레일 이동에 따른 언마운트에도 그 사본이 남는다. | 같은 저장소 경계를 사용한다. `DC/usePipelineEditor.ts:146`에서 응답 유실 또는 5xx를 받으면 마지막 요청도 보관한다. |
+| 보관 → 새로고침 후 복원 | `DC/CampaignRelations.tsx:130`에서 초안 유무를 확인하고 `DC/relationsEditorModel.ts:226`에서 초안을 읽는다. | `DC/usePipelineEditor.ts:24,45`에서 탭의 초안을 읽는다. `DC/CampaignPipeline.tsx:437`에 저장 대기 안내와 기준 revision을 표시한다. |
+| 복원 → 편집 재개 | `DC/CampaignRelationsEditor.tsx:77`에서 기준본, 편집, 케이블타이를 함께 읽는다. | `DC/CampaignPipeline.tsx:400`의 ‘이어서 편집’이 `DC/usePipelineEditor.ts:170`에서 초안과 마지막 요청을 올린다. |
+| 보관·복원·재개 → 제거 | `DC/CampaignRelationsEditor.tsx:256`의 완료 처리와 `:279,291`의 버림에서 제거한다. 서버 저장 후 브라우저에 쓰지 못한 타이만 있으면 그 타이를 남긴다. | `DC/usePipelineEditor.ts:96,103,120,135,196`에서 대기 초안 버림, 최신본으로 교체, 저장 성공, 버리고 나가기를 처리한다. |
+| Back 취소 → 편집 유지, 승인 → 닫기 | `DC/CampaignsPanel.tsx:185`에서 항목을 복구하고, 닫기 승인 시 `:195`를 통해 복구한 항목을 소비한다. | `DC/usePipelineEditor.ts:103,107,196`에서 같은 절차를 사용한다. 공통 항목의 복구·해제는 `DC/useEditorHistory.ts:78,85`에 있다. |
+
+불변 규칙
+
+- 초안 키에는 편집기 종류와 캠페인 ID가 모두 들어간다. 확정된 편집 변경은 새로고침 전에 `sessionStorage`에 기록한다. 저장소가 차단되거나 용량이 부족하면 현재 문서의 메모리 사본으로 레일 이동을 지원하며 새 문서 복원은 브라우저가 저장을 받아들인 경우에 가능하다. 삭제·응답 처리에서 현재 초안의 동일성 검사를 사용해 늦은 응답으로 다른 편집 사본을 덮지 않는다. `DC/editorDraftStorage.ts:7,17,32`
+- 관계도는 복원한 기준본으로 최신 원장과 필드 충돌을 검사하고 최신 revision으로 저장한다. 원장 revision이 이동해 409가 나면 다시 최신본을 읽는다. 파이프라인은 복원한 기준 revision을 서버에 보내며 `stale_definition`을 받으면 충돌을 표시한다. 최신 revision을 기준으로 덮어쓰는 작업은 사용자가 해당 저장 버튼을 선택할 때만 일어난다. `DC/CampaignRelationsEditor.tsx:209`, `dashboard/src/api/campaigns.ts:282`, `DC/usePipelineEditor.ts:124,151`, `src/server/routes/server_campaigns/pipeline.rs:168`, `src/services/campaign_execution/control.rs:29,349`
+- 파이프라인은 복원 뒤 기존 검증 요청을 수행할 수 있다. PUT은 사용자 저장 동작에서만 보낸다. 마지막 요청의 revision과 draft를 직렬화한 body가 그대로이면 저장한 idempotency key를 다시 쓴다. JSON 객체의 순서를 유지해 같은 PUT body를 만들고, 서버가 확정 거절하면 마지막 키를 지운다. `DC/usePipelineEditor.ts:24,64,124,146`, `dashboard/src/api/serverCampaignPipeline.ts:77,82`, `src/services/campaign_execution/control.rs:191,202`
+- 사이트 안에서 만든 편집기 항목과 첫 방문 딥링크는 `history.state`에서 구별한다. 새 문서에서도 이 구분을 읽는다. Back 취소 시 편집기를 복원하고, 승인 시 복원한 항목을 한 번 소비해 다음 Back이 앞선 화면으로 간다. `DC/useEditorHistory.ts:59,78,85,102`
+
+### 탭 초안 진입점 전수표
+
+| 편집기 | 진입점 | 초안 경계 |
+|---|---|---|
+| 관계도 | 보기의 편집·이어서 편집, 새로고침 및 편집 URL 직접 열기 | `DC/CampaignRelations.tsx:516`, `DC/CampaignsPanel.tsx:100,199,440`, `DC/CampaignRelationsEditor.tsx:77` |
+| 관계도 | 검사기 제목·이슈·선행 바꾸기, 캔버스 연결·선 삭제 | `DC/CampaignRelationsEditor.tsx:195,298,509,582,611`이 편집을 `:170`으로 모아 `:140`에서 기록 |
+| 관계도 | 타이 추가·묶기·분리·이동, 범위 전환, 실행 취소 | `DC/CampaignRelationsEditor.tsx:179,201,528,599,605,618,622`의 선택 범위별 초안을 `:140`에서 기록 |
+| 관계도 | 저장·충돌 뒤 최신값 채택, 복원 초안 버리기, 나가기 대화 상자 | `DC/CampaignRelationsEditor.tsx:256,278,279,291,540,560,562,572,652,654` |
+| 관계도 | 화면 레일, 캠페인 및 화면 탭 전환, 브라우저 Back | `dashboard/src/app/AppShell.tsx:351,579,681`, `DC/CampaignsPanel.tsx:185,308,452`, `DC/CampaignRelationsEditor.tsx:286` |
+| 파이프라인 | 서버 파이프라인 화면 열기, 편집·이어서 편집, 초안 버리기 | `DC/CampaignsPanel.tsx:425`, `DC/CampaignPipeline.tsx:310,399,400,401,402,437` |
+| 파이프라인 | 상태·전환의 생성·연결·삽입·변경·삭제, 실행 취소 | `DC/CampaignPipeline.tsx:365,382,388,397,515,526`, `DC/PipelineEditor.tsx:89,103,160,199,212`에서 `DC/usePipelineEditor.ts:171,179`로 모아 `:92`에서 기록 |
+| 파이프라인 | 저장, 충돌 뒤 최신 revision 위에 저장 또는 초안 폐기 | `DC/CampaignPipeline.tsx:398,412,413`에서 `DC/usePipelineEditor.ts:120,124` 호출 |
+| 파이프라인 | 캠페인으로 닫기, 화면 레일 및 화면 탭 전환, 브라우저 Back | `DC/CampaignPipeline.tsx:421,547,551,552`, `dashboard/src/app/AppShell.tsx:351,579,681`, `DC/CampaignsPanel.tsx:427,452`, `DC/usePipelineEditor.ts:75,107,195,196` |
+
+회귀 시험 범주 ① — `dashboard/tests/critical-path-pipeline.test.tsx:574`의 표 시험 두 행은 두 편집기의 실제 변경을 새 모듈 인스턴스에서 복원하고 저장·버림 뒤 다시 열어 확인한다. `origin/main`에서 두 행 모두 RED, 변경 적용 뒤 GREEN이다.

@@ -2,7 +2,7 @@
 import { act, useEffect, type CSSProperties, type ComponentType, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { campaignSchema } from "../src/api/campaigns";
+import { campaignSchema, getCampaignDetail, saveCampaignNodes } from "../src/api/campaigns";
 import { serverCampaignDocumentSchema } from "../src/api/serverCampaigns";
 import {
   campaignPipelineSchema,
@@ -35,6 +35,12 @@ import { resetOrphanedEditorEntries } from "../src/components/campaigns/useEdito
 
 vi.mock("../src/app/shellFocus", () => ({
   useShellFocus: vi.fn(),
+}));
+
+vi.mock("../src/api/campaigns", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/api/campaigns")>()),
+  getCampaignDetail: vi.fn(),
+  saveCampaignNodes: vi.fn(),
 }));
 
 vi.mock("../src/api/serverCampaignPipeline", async (importOriginal) => ({
@@ -563,4 +569,74 @@ describe("Pipeline in-place state insertion, multi-step Undo, and FSM bottleneck
     expect(rf?.getAttribute("data-node-count")).toBe("9"); // 8 states + 1 event
     expect(undoBtn!.disabled).toBe(true);
   });
+});
+
+it.each(["relations", "pipeline"] as const)("restores an edited %s draft after reload and removes it on save or discard", async (kind) => {
+  const campaign = adkCriticalPathDemoCampaign;
+  const isPipeline = kind === "pipeline";
+  const title = "새로고침으로 복원할 제목";
+  const leave = { current: null };
+  const click = (element: HTMLElement) => act(async () => element.click());
+  const button = (name: string) => [...document.querySelectorAll("button")].find((element) => element.textContent?.trim() === name);
+  const select = () => click(container.querySelector<HTMLElement>(`[data-rf-node="${isPipeline ? "implement" : "n3"}"]`)!);
+  const input = () => container.querySelector<HTMLInputElement>(`aside[aria-label="${isPipeline ? "파이프라인 편집" : "선택 작업"}"] input`)!;
+  const render = async () => {
+    const { default: Pipeline } = await import("../src/components/campaigns/CampaignPipeline");
+    const { default: Relations } = await import("../src/components/campaigns/CampaignRelationsEditor");
+    await act(async () => root.render(isPipeline ?
+      <Pipeline source={{ kind: "server", id: srvPipelineBottleneckDocument.view.campaign_id,
+        stamp: srvPipelineBottleneckDocument.view.as_of, sequence: srvPipelineBottleneckDocument.view.last_event_sequence }} tr={koTr} /> :
+      <Relations campaign={campaign} scope={{ kind: "group", key: "관계도 UI" }} onScope={vi.fn()}
+        onExit={vi.fn()} onSaved={vi.fn()} leave={leave} tr={koTr} />));
+  };
+  const reload = async () => {
+    // Copy the tab's storage before unmounting and reload the modules to lose their in-memory state.
+    const entries = Array.from({ length: sessionStorage.length }, (_, index) => {
+      const key = sessionStorage.key(index)!;
+      return [key, sessionStorage.getItem(key)!] as const;
+    });
+    await act(async () => root.unmount());
+    sessionStorage.clear();
+    for (const [key, value] of entries) sessionStorage.setItem(key, value);
+    vi.resetModules();
+    root = createRoot(container);
+    await render();
+  };
+  const change = async () => {
+    if (isPipeline) await click(button("편집")!);
+    await select();
+    await setInputValue(input(), title);
+    expect(container.textContent).toContain("저장 안 됨");
+  };
+  const continueDraft = async () => {
+    if (isPipeline) {
+      const resume = button("이어서 편집");
+      expect(resume).toBeDefined();
+      await click(resume!);
+    }
+    await select();
+    expect(input().value).toBe(title);
+  };
+  const expectNoDraft = () => expect(button(isPipeline ? "이어서 편집" : "버리기")).toBeUndefined();
+
+  sessionStorage.clear();
+  vi.resetModules();
+  vi.mocked(getCampaignDetail).mockResolvedValue({ campaign, live: {}, read: 1 });
+  vi.mocked(saveCampaignNodes).mockImplementation(async (base, nodes) => ({ ...base, nodes, revision: base.revision + 1 }));
+  await render();
+  await change();
+  await reload();
+  vi.mocked(validateServerCampaignPipeline).mockClear();
+  await continueDraft();
+  if (isPipeline) await act(async () => { await vi.waitFor(() => expect(validateServerCampaignPipeline).toHaveBeenCalled()); });
+  await click(button("저장")!);
+  expect(isPipeline ? saveServerCampaignPipeline : saveCampaignNodes).toHaveBeenCalledOnce();
+  await reload();
+  expectNoDraft();
+
+  await change();
+  await reload();
+  await click(button(isPipeline ? "초안 버리기" : "버리기")!);
+  await reload();
+  expectNoDraft();
 });

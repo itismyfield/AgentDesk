@@ -226,7 +226,10 @@ it("asks before leaving with changes, warns on reload, and keeps an undecided dr
   await click(named("Discard and leave"));
   expect(proceed).toHaveBeenCalled();
   expect(onExit).not.toHaveBeenCalled();
+  expect(keptDraft(base.id)).toBeNull();
 
+  await act(async () => flow.props!.onConnect({ source: "A", target: "C", sourceHandle: null, targetHandle: null }));
+  await tieAt("B->C");
   await act(async () => root.unmount());
   expect([keptDraft(base.id)?.edits, Object.keys(keptDraft(base.id)!.ties)]).toEqual([{ C: { dependencies: ["B", "A"] } }, ["group:G"]]);
   expect(asks()).toBe(true);

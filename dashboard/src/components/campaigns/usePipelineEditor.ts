@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { z } from "zod";
 import {
-  getServerCampaignPipeline, pipelineRefusal, saveServerCampaignPipeline, validateServerCampaignPipeline,
+  getServerCampaignPipeline, pipelineRefusal, pipelineSchema, saveServerCampaignPipeline, validateServerCampaignPipeline,
   type CampaignPipeline as Detail, type PipelineDefinition, type PipelineDiagnostic,
 } from "../../api/serverCampaignPipeline";
 import type { Tr } from "./campaignPresentation";
+import { createEditorDraftStore } from "./editorDraftStorage";
 import { diagnosticPlace, draftChanges } from "./pipelineEdit";
-import { warnBeforeUnload } from "./relationsEditorModel";
 import { newIdempotencyKey, rejectionText } from "./serverCampaignModel";
 import { useEditorHistory } from "./useEditorHistory";
 
@@ -15,18 +16,20 @@ type Sent = { body: string; key: string };
 export type Checks = { errors: PipelineDiagnostic[]; warnings: PipelineDiagnostic[]; pending: boolean; failed: string | null };
 export type Notice = { kind: "saved"; revision: number } | { kind: "lost" } | { kind: "error"; text: string } | { kind: "conflict"; latest: Detail };
 
-/** Drafts left without a decision (another page, the back button) for this tab's session, by campaign. They live only
- * in memory, so while any is kept a reload or close asks first; its own listener keeps the editor's removal from dropping it. */
-const kept = new Map<string, Edit & { sent: { current: Sent | null } }>();
-const keptGuard = (event: BeforeUnloadEvent) => warnBeforeUnload(event);
+type Kept = { edit: Edit; sent: Sent | null };
+const keptSchema = z.object({
+  edit: z.object({ base: pipelineSchema, revision: z.number().int(), draft: pipelineSchema }),
+  sent: z.object({ body: z.string(), key: z.string() }).nullable(),
+});
+const drafts = createEditorDraftStore<Kept>("pipeline", (value) => {
+  if (!keptSchema.safeParse(value).success) return null;
+  // Keep the serialized draft's property order for exact request matching after reload.
+  const { edit, sent } = value as z.infer<typeof keptSchema>;
+  return { edit: { ...edit, past: [] }, sent };
+}, ({ edit: { base, revision, draft }, sent }) => JSON.stringify({ edit: { base, revision, draft }, sent }));
+
 const watchers = new Set<() => void>();
 const tell = () => { for (const watcher of watchers) watcher(); };
-/** Keeps or drops a campaign's draft and tells every editor on screen, so one that came back meanwhile stops offering it. */
-const store = (id: string, value: Edit & { sent: { current: Sent | null } } | null) => {
-  if (value) kept.set(id, value); else if (!kept.delete(id)) return;
-  if (kept.size) window.addEventListener("beforeunload", keptGuard); else window.removeEventListener("beforeunload", keptGuard);
-  tell();
-};
 /** Saves that landed after their page left, by campaign: the page showing it next reads it again and says so. */
 const landed = new Map<string, number>();
 const watch = (watcher: () => void) => { watchers.add(watcher); return () => { watchers.delete(watcher); }; };
@@ -39,7 +42,7 @@ export function usePipelineEditor({ id, runtime, detail, reload, leave, entry, t
   entry: boolean; tr: Tr;
 }) {
   const [edit, setEdit] = useState<Edit | null>(null);
-  const waiting = useSyncExternalStore(watch, () => id ? kept.get(id) ?? null : null);
+  const waiting = useSyncExternalStore(drafts.subscribe, () => id ? drafts.get(id) : null);
   const arrived = useSyncExternalStore(watch, () => id ? landed.get(id) ?? null : null);
   const [checks, setChecks] = useState<Checks | null>(null);
   const [saving, setSaving] = useState(false);
@@ -67,24 +70,30 @@ export function usePipelineEditor({ id, runtime, detail, reload, leave, entry, t
   // While a save is out the draft holds still, whatever asks to change it: what it sends is what closes.
   const busy = useRef(false);
 
-  // Leaving with unsaved changes (or while saving): the page asks through `leave` (tabs, another campaign), a reload or close through beforeunload.
+  // In-page navigation asks through `leave`, while the tab store guards reload.
   const ask = useCallback((proceed: () => void) => setLeaving(() => proceed), []);
   useEffect(() => {
     if (!leave || (!dirty && !saving)) return;
     leave.current = ask;
     return () => { leave.current = null; };
   }, [leave, dirty, saving, ask]);
-  useEffect(() => {
-    if (!dirty && !saving) return;
-    window.addEventListener("beforeunload", warnBeforeUnload);
-    return () => window.removeEventListener("beforeunload", warnBeforeUnload);
-  }, [dirty, saving]);
-
-  // Leaving any other way keeps the draft to pick up later; a decision (save, discard, close) clears `keep` first.
-  const keep = useRef<Edit | null>(null);
-  keep.current = dirty ? edit : null;
-  useEffect(() => () => { if (id && keep.current) store(id, { ...keep.current, sent }); }, [id]);
-  const forget = () => { if (id) store(id, null); };
+  const kept = useRef<Kept | null>(null);
+  const remember = useCallback((next: Edit): Kept => {
+    if (kept.current?.edit === next && kept.current.sent === sent.current) return kept.current;
+    const snapshot = { edit: next, sent: sent.current };
+    kept.current = snapshot;
+    if (id) drafts.set(id, snapshot);
+    return snapshot;
+  }, [id]);
+  const dropOwned = useCallback(() => {
+    if (id && kept.current) drafts.set(id, null, kept.current);
+    kept.current = null;
+  }, [id]);
+  useLayoutEffect(() => {
+    if (edit && dirty) remember(edit);
+    else if (!busy.current) dropOwned();
+  }, [edit, dirty, remember, dropOwned]);
+  const forget = () => { if (id) drafts.set(id, null); };
   useEffect(() => { if (!id || arrived === null) return; landed.delete(id); setNotice({ kind: "saved", revision: arrived }); reload(); }, [id, arrived]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const live = useRef(true);
@@ -92,14 +101,14 @@ export function usePipelineEditor({ id, runtime, detail, reload, leave, entry, t
   const releaseRef = useRef<() => void>(() => {});
   const restoreRef = useRef<() => void>(() => {});
   const stop = () => {
-    keep.current = null; checked.current = null; setEdit(null); setChecks(null); sent.current = null;
+    dropOwned(); checked.current = null; setEdit(null); setChecks(null); sent.current = null;
     releaseRef.current();
   };
   const history = useEditorHistory({
     active: !!edit,
     enabled: entry,
     onBack: () => {
-      if (!keep.current && !busy.current) { stop(); return; }
+      if (!dirty && !busy.current) { stop(); return; }
       restoreRef.current();
       setLeaving(() => stop);
     },
@@ -107,31 +116,38 @@ export function usePipelineEditor({ id, runtime, detail, reload, leave, entry, t
   releaseRef.current = history.releaseEntry;
   restoreRef.current = history.restoreEntry;
 
-  const open = (next: Edit) => { forget(); setNotice(null); setEdit(next); };
-  const begin = (from: Detail) => open({ base: from.pipeline, revision: from.definition_revision, draft: from.pipeline, past: [] });
+  const open = (next: Edit) => { setNotice(null); setEdit(next); };
+  const begin = (from: Detail) => {
+    forget(); kept.current = null; sent.current = null;
+    open({ base: from.pipeline, revision: from.definition_revision, draft: from.pipeline, past: [] });
+  };
   const save = async (over?: Detail) => {
-    if (!edit || !id || saving) return;
-    const revision = over?.definition_revision ?? edit.revision;
-    if (over) setEdit({ ...edit, base: over.pipeline, revision, past: [] });
-    const body = JSON.stringify([revision, edit.draft]);
+    if (!edit || !id || busy.current) return;
+    const next = over ? { ...edit, base: over.pipeline, revision: over.definition_revision, past: [] } : edit;
+    if (over) setEdit(next);
+    const body = JSON.stringify([next.revision, next.draft]);
     const key = sent.current?.body === body ? sent.current.key : newIdempotencyKey();
     sent.current = { body, key };
+    const request = remember(next);
     setSaving(true); busy.current = true;
     setNotice(null);
     try {
-      const result = await saveServerCampaignPipeline(id, revision, edit.draft, key);
-      // The page may have gone while waiting and kept this draft; it is saved now.
-      store(id, null);
-      if (!live.current) { landed.set(id, result.definition_revision); tell(); }
-      setLeaving(null);
-      stop();
-      if (live.current) setNotice({ kind: "saved", revision: result.definition_revision });
-      reload();
+      const result = await saveServerCampaignPipeline(id, next.revision, next.draft, key);
+      if (live.current) {
+        setLeaving(null);
+        stop();
+        setNotice({ kind: "saved", revision: result.definition_revision });
+        reload();
+      } else {
+        drafts.set(id, null, request);
+        landed.set(id, result.definition_revision); tell();
+      }
     } catch (cause) {
       const refusal = pipelineRefusal(cause);
       if (!refusal || refusal.status >= 500) { if (live.current) setNotice({ kind: "lost" }); return; }
       sent.current = null;
-      if (!live.current) return;
+      if (!live.current) { drafts.set(id, { edit: next, sent: null }, request); return; }
+      remember(next);
       if (refusal.rejection === "stale_definition") {
         // The newer graph shows beside the draft; the draft itself is never overwritten.
         const latest = await getServerCampaignPipeline(id).catch(() => null);
@@ -148,11 +164,10 @@ export function usePipelineEditor({ id, runtime, detail, reload, leave, entry, t
   };
 
   return {
-    edit, changes, dirty, canUndo, checks, saving, notice, leaving, waiting,
+    edit, changes, dirty, canUndo, checks, saving, notice, leaving, waiting: waiting?.edit ?? null,
     begin, save, forget,
     /** Picks up the kept draft over the revision it was made against; a save then reports any newer one as a conflict. */
-    // The key travels with a kept draft (by reference, so an answer that came after leaving still counts).
-    resume: () => { if (waiting) { const { sent: last, ...next } = waiting; open({ ...next, past: next.past ?? [] }); sent.current = last.current; } },
+    resume: () => { if (waiting) { kept.current = waiting; sent.current = waiting.sent; open(waiting.edit); } },
     update: (change: (draft: PipelineDefinition) => PipelineDefinition) => {
       if (busy.current) return;
       setEdit((current) => {

@@ -1,6 +1,8 @@
-import type { Campaign, CampaignNode } from "../../api/campaigns";
+import { z } from "zod";
+import { campaignSchema, type Campaign, type CampaignNode } from "../../api/campaigns";
 import { campaignGroup, campaignTaskNumber, campaignTaskTitle, safeCampaignLink } from "./campaignModel";
 import type { GraphViewSettings } from "./campaignGraphRouting";
+import { createEditorDraftStore } from "./editorDraftStorage";
 
 /** What the editor draws: one group, or a task with its dependencies and dependents up to `depth` steps out. */
 export type EditScope = { kind: "group"; key: string } | { kind: "task"; id: string; depth: number };
@@ -209,16 +211,23 @@ export function adoptLatest(latest: Campaign, edits: Edits, conflicts: Conflict[
   return next;
 }
 
-export const warnBeforeUnload = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
-
-/** Unsaved edits and ties kept for this tab's session when the editor goes away without a decision (palette, shortcut,
- * another page). They live only in memory, so while any is kept a reload or close asks first, whatever page the tab shows. */
-type KeptDraft = { base: Campaign; edits: Edits; ties: TieDrafts };
-const kept = new Map<string, KeptDraft>();
-// Its own listener, not the editor's: a listener is one per function, so sharing one would let either side's removal
-// drop the other's warning (a restored draft, or another campaign's editor saving while a draft is kept).
-const keptGuard = (event: BeforeUnloadEvent) => warnBeforeUnload(event);
-const guard = () => kept.size ? window.addEventListener("beforeunload", keptGuard) : window.removeEventListener("beforeunload", keptGuard);
-export const keepDraft = (draft: KeptDraft) => { kept.set(draft.base.id, draft); guard(); };
-export const keptDraft = (campaignId: string) => kept.get(campaignId) ?? null;
-export const dropKeptDraft = (campaignId: string) => { kept.delete(campaignId); guard(); };
+export type RelationsDraft = { base: Campaign; edits: Edits; ties: TieDrafts };
+const edgeSchema = z.tuple([z.string(), z.string()]);
+const viewSchema = z.object({
+  ties: z.array(z.object({ id: z.string(), position: z.object({ x: z.number(), y: z.number() }), strandOrder: z.array(edgeSchema) })),
+  routes: z.array(z.object({ edge: edgeSchema, via: z.array(z.string()) })),
+  showOriginal: z.boolean(),
+});
+const relationsDraftSchema = z.object({
+  base: z.lazy(() => campaignSchema),
+  edits: z.record(z.string(), z.object({ dependencies: z.array(z.string()).optional(), title: z.string().optional(), issue_url: z.string().nullable().optional() })),
+  ties: z.record(z.string(), z.object({ base: viewSchema, view: viewSchema })),
+});
+const drafts = createEditorDraftStore<RelationsDraft>("relations", (value, id) => {
+  const { data } = relationsDraftSchema.safeParse(value);
+  if (!data || data.base.id !== id || Object.keys(data.edits).some((key) => !data.base.nodes.some((node) => node.id === key))) return null;
+  return data;
+});
+export const keptDraft = drafts.get;
+export const keepDraft = (draft: RelationsDraft, expected?: RelationsDraft) => drafts.set(draft.base.id, draft, expected);
+export const dropKeptDraft = (id: string, expected?: RelationsDraft) => drafts.set(id, null, expected);

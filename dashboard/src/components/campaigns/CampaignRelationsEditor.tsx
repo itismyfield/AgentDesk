@@ -1,5 +1,5 @@
 import { ArrowLeft, Cable, LayoutGrid, MousePointer2, Plus, Route, Spline, Undo2, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { Background, MarkerType, ReactFlow, getViewportForBounds, type Edge, type Node, type ReactFlowInstance } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { getCampaignDetail, saveCampaignNodes, type Campaign } from "../../api/campaigns";
@@ -24,7 +24,7 @@ import { RelationsTaskNode, RelationsTieNode, type TaskNodeData, type TieMenu, t
 import { nodeMarker } from "./StatusMarker";
 import {
   MAX_DEPTH, adoptLatest, applyEdits, editCounts, editField, fieldErrors, findCycles, isLocked, keepDraft, layoutTasks, parseScope, rebaseEdits, scopeKey,
-  NODE_WIDTH, dropKeptDraft, keptDraft, scopeTasks, tieChanges, warnBeforeUnload, taskLabel, taskName, type Conflict, type EditField, type EditScope, type Edits, type TieDrafts,
+  NODE_WIDTH, dropKeptDraft, keptDraft, scopeTasks, tieChanges, taskLabel, taskName, type Conflict, type EditField, type EditScope, type Edits, type RelationsDraft, type TieDrafts,
 } from "./relationsEditorModel";
 
 const NODE_TYPES = { relationsTask: RelationsTaskNode, relationsTie: RelationsTieNode };
@@ -74,7 +74,6 @@ export default function CampaignRelationsEditor({ campaign, scope, onScope, onEx
   campaign: Campaign; scope: EditScope; onScope: (scope: EditScope) => void; onExit: () => void;
   onSaved: (campaign: Campaign) => void; leave: LeaveGuard; tr: Tr;
 }) {
-  // Read here, dropped after mount: a kept draft is used once and comes back only if this editor leaves undecided again.
   const [kept] = useState(() => keptDraft(campaign.id));
   const [base, setBase] = useState(kept?.base ?? campaign);
   const [edits, setEdits] = useState<Edits>(kept?.edits ?? {});
@@ -137,6 +136,14 @@ export default function CampaignRelationsEditor({ campaign, scope, onScope, onEx
   const tieCount = tieChanges(ties);
   const pending = changed + tieCount;
   const dirty = pending > 0;
+  const keep = useRef(kept);
+  useLayoutEffect(() => {
+    // A reload can discard the entire document without calling an unmount cleanup.
+    const previous = keep.current;
+    keep.current = dirty ? { base, edits, ties } : null;
+    if (keep.current) keepDraft(keep.current);
+    else if (previous) dropKeptDraft(campaign.id, previous);
+  }, [base, edits, ties, dirty, campaign.id]);
   const invalid = Object.keys(edits).flatMap((id) => [...fieldErrors(byId.get(id)!, edits[id])].map((field) => ({ id, field })));
   const errors = cycles.length + invalid.length;
   const label = (id: string) => byId.get(id) ? taskLabel(byId.get(id)!) : id;
@@ -243,14 +250,24 @@ export default function CampaignRelationsEditor({ campaign, scope, onScope, onEx
       .filter((step, index, all) => JSON.stringify(step) !== (index + 1 < all.length ? JSON.stringify(all[index + 1]) : now)));
     setTies(left); typing.current = null; setTieReads((count) => count + 1);
     if (failed.length) setProblem({ text: tr("케이블타이를 저장하지 못했어요. 다시 저장해 보세요.", "Could not save the cable ties. Try saving again.") });
-    return failed.length === 0;
+    return left;
   };
   /** The ledger first (only when a field changed), then the ties; a refused or conflicting write leaves the ties unsaved. */
   const save = async (): Promise<boolean> => {
+    const previous = keep.current;
     setSaving(true); setProblem(null);
     try {
       const saved = changed ? await saveNodes() : base;
-      return saved !== null && writeTies(saved);
+      if (!saved) return false;
+      const left = writeTies(saved);
+      if (previous) {
+        const remaining: RelationsDraft | null = tieChanges(left) ? { base: saved, edits: {}, ties: left } : null;
+        if (remaining) keepDraft(remaining, previous);
+        else dropKeptDraft(campaign.id, previous);
+        keep.current = remaining;
+      }
+      setRestored(false);
+      return Object.keys(left).length === 0;
     } catch (cause) {
       const busy = cause instanceof ApiRequestError && cause.status === 409;
       setProblem({ text: busy ? tr("캠페인이 계속 바뀌고 있어요. 잠시 뒤 다시 저장해 보세요.", "The campaign keeps changing. Try saving again shortly.")
@@ -259,27 +276,23 @@ export default function CampaignRelationsEditor({ campaign, scope, onScope, onEx
     } finally { setSaving(false); }
   };
   const adopt = (latest: Campaign, conflicts: Conflict[]) => { reset(latest, adoptLatest(latest, edits, conflicts)); setProblem(null); };
-  const discard = () => { reset(campaign, {}); setTies({}); setRestored(false); };
+  const discard = () => {
+    if (keep.current) dropKeptDraft(campaign.id, keep.current);
+    keep.current = null;
+    reset(campaign, {}); setTies({}); setRestored(false);
+  };
 
-  // Leaving with unsaved changes: the parent asks through `leave`, a reload or close through beforeunload, and an
-  // unmount without a decision (palette, shortcut) keeps the draft, ties included, for this tab's session.
-  const keep = useRef<{ base: Campaign; edits: Edits; ties: TieDrafts } | null>(null);
-  keep.current = dirty ? { base, edits, ties } : null;
+  // The tab store guards reload. In-page navigation asks for a decision through `leave`.
   const request = useCallback((proceed: () => void) => keep.current ? setLeaving(() => proceed) : proceed(), []);
   useEffect(() => {
     leave.current = dirty ? request : null;
     return () => { leave.current = null; };
   }, [dirty, request, leave]);
-  useEffect(() => {
-    if (!dirty) return;
-    window.addEventListener("beforeunload", warnBeforeUnload);
-    return () => window.removeEventListener("beforeunload", warnBeforeUnload);
-  }, [dirty]);
-  useEffect(() => { dropKeptDraft(campaign.id); return () => { if (keep.current) keepDraft(keep.current); }; }, [campaign.id]);
   const decide = async (choice: "discard" | "save") => {
     const proceed = leaving;
     if (choice === "save" && !(await save())) { setLeaving(null); return; }
-    keep.current = null; setLeaving(null); proceed?.();
+    if (choice === "discard") discard();
+    setLeaving(null); proceed?.();
   };
 
   const pick = (id: string) => {

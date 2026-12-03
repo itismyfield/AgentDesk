@@ -8,7 +8,7 @@ export type PipelineComparison = z.infer<typeof comparisonSchema>;
 type Condition = PipelineComparison | { all: Condition[] };
 const conditionSchema: z.ZodType<Condition> = z.lazy(() => z.union([comparisonSchema, z.looseObject({ all: z.array(conditionSchema) })]));
 
-const pipelineSchema = z.looseObject({
+export const pipelineSchema = z.looseObject({
   start: z.string(),
   states: z.array(z.looseObject({
     id: z.string(), kind: z.string(), title: z.string().nullish(), owner: z.string().nullish(), instructions: z.string().nullish(),
