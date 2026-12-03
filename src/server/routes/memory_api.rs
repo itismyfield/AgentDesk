@@ -592,6 +592,64 @@ mod request_body_tests {
         assert_eq!(body.channel_name.as_deref(), Some("adk-cdx"));
     }
 
+    #[test]
+    fn memento_workspace_from_channel_workspace_uses_path_basename() {
+        use crate::config::snapshot_reader_support::{Fixture, isolated};
+        use crate::services::memory::with_memento_test_endpoint;
+        use crate::test_support::wait::{WAIT_CAP, await_within};
+        use axum::{Router, routing::post};
+
+        isolated(|| {
+            let fixture = Fixture::new();
+            fixture.write(
+                "agents:\n  - id: memory-scope\n    name: Memory scope\n    channels:\n      claude:\n        id: '4242'\n        workspace: '~/.adk/release/workspaces/project-agentdesk'\n",
+            );
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let (record, mut workspaces) = tokio::sync::mpsc::unbounded_channel();
+                    let app = Router::new().route(
+                        "/mcp",
+                        post(move |Json(body): Json<Value>| {
+                            let record = record.clone();
+                            async move {
+                                if body["params"]["name"] == "remember" {
+                                    record
+                                        .send(body["params"]["arguments"]["workspace"].clone())
+                                        .unwrap();
+                                }
+                                (
+                                    [("mcp-session-id", "scope-fixture")],
+                                    Json(json!({
+                                        "jsonrpc": "2.0",
+                                        "id": body["id"],
+                                        "result": {"content": [{"type": "text", "text": "{\"success\":true}"}]}
+                                    })),
+                                )
+                            }
+                        }),
+                    );
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let endpoint = format!("http://{}/mcp", listener.local_addr().unwrap());
+                    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+                    let body = RememberBody {
+                        content: "confirmed fixture fact".into(),
+                        topic: "scope".into(),
+                        kind: "fact".into(),
+                        channel_id: Some(4242),
+                        ..Default::default()
+                    };
+                    let remember = with_memento_test_endpoint(endpoint, memento_remember(&body));
+                    await_within(remember, WAIT_CAP).await.unwrap();
+                    server.abort();
+
+                    assert_eq!(workspaces.try_recv().unwrap(), "agentdesk-project-agentdesk");
+                });
+        });
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn memory_recall_forget_handlers_use_local_when_memento_runtime_unavailable() {
         let env = memory_env_guard();
