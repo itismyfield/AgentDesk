@@ -134,9 +134,8 @@ impl Trace {
     fn mark(&self, stage: Stage) {
         let offset = self.started.elapsed().as_millis() as u64 + 1;
         let first = |slot: usize| {
-            self.marks[slot]
-                .compare_exchange(0, offset, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
+            self.marks[slot].store(offset, Ordering::Release);
+            true
         };
         if stage == Stage::Route {
             let _ = first(1) || first(4);
