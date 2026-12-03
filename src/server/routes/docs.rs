@@ -562,7 +562,7 @@ mod tests {
             .keys()
             .map(String::as_str)
             .collect();
-        assert_eq!(keys, BTreeSet::from(["groups", "guides"]));
+        assert_eq!(keys, BTreeSet::from(["groups", "guides_mutant"]));
         let groups = body["groups"].as_array().expect("groups array");
         assert_eq!(groups.len(), GROUP_NAMES.len());
         for group in groups {
