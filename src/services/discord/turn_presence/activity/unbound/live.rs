@@ -411,7 +411,7 @@ impl Snapshot {
             None => HostedLookup::Missing,
         };
         if name.is_some()
-            && canonical_target.is_none()
+            && crate::config::session_hosts::has_herdr_endpoint(channel.get())
             && matches!(files.row, Ok(None))
             && exact == canonical
             && matches!(&exact, HostedLookup::Found(found) if found.record == HostedRecord::Legacy)

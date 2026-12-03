@@ -81,7 +81,8 @@ impl Snapshot {
             (HostedLookup::Found(row), HostedLookup::Found(_))
                 if self.exact == self.canonical
                     && row.record == HostedRecord::Legacy
-                    && matches!(self.files.row, Ok(None)) =>
+                    && matches!(self.files.row, Ok(None))
+                    && crate::config::session_hosts::has_herdr_endpoint(self.channel.get()) =>
             {
                 name.filter(|name| {
                     self.canonical_target.as_ref().is_some_and(|target| {

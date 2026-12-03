@@ -46,3 +46,5 @@ Base `9d60fd0b33ef`, Refs #8591 #8328. The restart configuration models the two 
 TLC 1.7.4 checked 9,542 generated states and 5,216 distinct states for `TurnPresenceRestart.cfg`. Both invariants and all three temporal properties passed.
 
 The existing PG canonical-lookup test now expects `Idle/no_session` when both locators miss and inventory is empty. A deleted row and a row outside the requested tuple at an unrelated key both leave only binding history in scope. A live historical pane still yields `watcher_unbound`. The tuple-mismatch cases also attach the historical key to the foreign row and assert `session_identity_unresolved` when that mismatch is visible. The invalid primary keys, ambiguous result, and failed read retain their Hold assertions.
+
+The disconnected Legacy row can select `HistoricalInventory` only on a channel with a configured Herdr endpoint (`activity/unbound/live.rs:413`, `activity/unbound/live_scope.rs:80`). The local path retains the completed-scheduled exclusion. On `02d2583c159b`, the new PG regression selected one test and failed with `Unknown/watcher_unbound` instead of `Idle/no_session` after idle cleanup and scheduled completion.
