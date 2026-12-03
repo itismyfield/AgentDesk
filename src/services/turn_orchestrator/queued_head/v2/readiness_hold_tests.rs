@@ -283,7 +283,7 @@ fn deliver(owner: &mut Owner, now: u64) {
     owner.settle(&key, true, now).unwrap();
 }
 
-/// #8459 DoD: a restart's first input (cold session) posts no readiness notice for 60 s; ready
+/// A restart's first input (cold session) posts no readiness notice for 60 s; ready
 /// within it tells nothing, past it posts as before. A session that delivered here keeps 30 s.
 #[test]
 fn a_cold_first_input_waits_the_grace_before_its_hold_notice() {

@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 /// When each stage falls due after the episode's start.
 pub(crate) const HOLD_NOTICE_MS: [u64; 2] = [30_000, 120_000];
 /// A cold session's first input after a restart posts no notice before this: a launch that
-/// proves ready within it tells nothing (#8459).
+/// proves ready within it tells nothing.
 pub(crate) const COLD_GRACE_MS: u64 = 60_000;
 /// A claimed request's first retry: longer than the deduper's wait for a request in flight.
 const CLAIM_RETRY_MS: u64 = 15_000;
