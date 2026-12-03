@@ -17,7 +17,7 @@ use crate::{
     },
     domain::tool_text::redact_sensitive_for_placeholder,
     error::{AppError, AppResult, ErrorCode},
-    services::routines::search::search_routines,
+    services::routines::search_routines,
     utils::redact::redact_known_secrets,
 };
 

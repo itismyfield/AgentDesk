@@ -1,11 +1,11 @@
 //! Shared ranking for the small projections owned by each search source.
 
-use sqlx::PgPool;
+use sqlx::{AssertSqlSafe, PgPool};
 
-pub(crate) const KIND_LIMIT: usize = 10;
+pub const KIND_LIMIT: usize = 10;
 
 #[derive(sqlx::FromRow)]
-pub(crate) struct SearchRow {
+pub struct SearchRow {
     pub id: String,
     pub title: String,
     pub status: Option<String>,
@@ -16,7 +16,7 @@ pub(crate) struct SearchRow {
 
 /// The projection is static SQL supplied by the owner. The search term is bound
 /// separately and matched literally, including SQL wildcard characters.
-pub(crate) async fn search_rows(
+pub async fn search_rows(
     pool: &PgPool,
     term: &str,
     projection: &'static str,
@@ -45,7 +45,7 @@ pub(crate) async fn search_rows(
          ORDER BY rank, item.id
          LIMIT $2"
     );
-    sqlx::query_as(&sql)
+    sqlx::query_as(AssertSqlSafe(sql))
         .bind(term)
         .bind(KIND_LIMIT as i64)
         .fetch_all(pool)

@@ -14,7 +14,7 @@ pub async fn list_registered_repo_ids_pg(pool: &PgPool) -> Result<Vec<String>, S
         .map_err(|error| format!("list registered repos from postgres: {error}"))
 }
 
-pub(crate) async fn search_cards(pool: &PgPool, term: &str) -> Result<Vec<SearchRow>, sqlx::Error> {
+pub async fn search_cards(pool: &PgPool, term: &str) -> Result<Vec<SearchRow>, sqlx::Error> {
     // The unfiltered board includes all undeleted cards until a repo is registered.
     search_rows(
         pool,
@@ -29,7 +29,7 @@ pub(crate) async fn search_cards(pool: &PgPool, term: &str) -> Result<Vec<Search
     .await
 }
 
-pub(crate) async fn search_pull_requests(
+pub async fn search_pull_requests(
     pool: &PgPool,
     term: &str,
 ) -> Result<Vec<SearchRow>, sqlx::Error> {

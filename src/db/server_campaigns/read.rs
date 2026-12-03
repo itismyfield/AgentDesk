@@ -115,7 +115,7 @@ pub async fn get_for_worker(
     get_in(tx, id).await
 }
 
-pub(crate) async fn search_server_campaigns(
+pub async fn search_server_campaigns(
     pool: &PgPool,
     term: &str,
 ) -> Result<Vec<SearchRow>, sqlx::Error> {

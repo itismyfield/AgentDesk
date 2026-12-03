@@ -338,7 +338,7 @@ fn checkpoint(id: String, mut input: CampaignInput, previous: Option<&Campaign>)
     }
 }
 
-pub(crate) async fn search_legacy_campaigns(
+pub async fn search_legacy_campaigns(
     pool: &PgPool,
     term: &str,
 ) -> Result<Vec<SearchRow>, sqlx::Error> {

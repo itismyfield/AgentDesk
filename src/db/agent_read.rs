@@ -5,10 +5,7 @@ use sqlx::PgPool;
 
 use super::search::{SearchRow, search_rows};
 
-pub(crate) async fn search_agents(
-    pool: &PgPool,
-    term: &str,
-) -> Result<Vec<SearchRow>, sqlx::Error> {
+pub async fn search_agents(pool: &PgPool, term: &str) -> Result<Vec<SearchRow>, sqlx::Error> {
     search_rows(
         pool,
         term,
