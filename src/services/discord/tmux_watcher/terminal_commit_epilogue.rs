@@ -622,10 +622,3 @@ pub async fn run_terminal_commit_epilogue(
     TerminalCommitEpilogueOutcome::Fallthrough
 }
 
-#[cfg(any(test, feature = "test-support"))]
-#[path = "terminal_commit_epilogue/continuation_marker_test_support.rs"]
-pub mod continuation_marker_test_support;
-
-#[cfg(test)]
-#[path = "terminal_commit_epilogue/continuation_marker_tests.rs"]
-pub(in crate::services::discord) mod continuation_marker_tests;

@@ -454,10 +454,6 @@ exit 0
     }
 
     impl Harness {
-        pub fn watcher_cancel_token(&self) -> Arc<AtomicBool> {
-            self.watcher.as_ref().unwrap().cancel.clone()
-        }
-
         /// [`Harness::new`] on the caller's runtime.
         pub async fn on_shared(case: u64, seed: &str, shared: Arc<SharedData>) -> Self {
             let root = std::env::var("AGENTDESK_ROOT_DIR").unwrap();
@@ -643,19 +639,6 @@ exit 0
                 .lines()
                 .filter(|line| line.contains(&self.tmux))
                 .count()
-        }
-
-        /// Fake `tmux` calls naming this session since the last take, oldest first.
-        pub fn take_tmux_calls(&self) -> Vec<String> {
-            let root = std::env::var("AGENTDESK_ROOT_DIR").unwrap();
-            let log = format!("{root}/tmux-calls");
-            let calls = std::fs::read_to_string(&log).unwrap_or_default();
-            let _ = std::fs::remove_file(log);
-            calls
-                .lines()
-                .filter(|line| line.contains(&self.tmux))
-                .map(str::to_string)
-                .collect()
         }
 
         pub fn watcher_finished(&self) -> bool {

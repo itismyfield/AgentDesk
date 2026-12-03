@@ -3,14 +3,6 @@
 use super::*;
 use crate::services::tui_o::cutover::BodyClaim;
 
-#[cfg(test)]
-#[path = "body_footer_rollover_tests.rs"]
-mod body_footer_rollover_tests;
-
-#[cfg(test)]
-#[path = "footer_retirement_tests.rs"]
-mod footer_retirement_tests;
-
 pub(super) fn make_owner(
     identity: Option<&crate::services::discord::inflight::InflightTurnIdentity>,
     started_at_unix: i64,

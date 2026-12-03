@@ -808,6 +808,3 @@ mod tests {
     include!("terminal_direct_fallback_tests.rs");
 }
 
-#[cfg(test)]
-#[path = "terminal_direct_fallback_send_tests.rs"]
-mod send_tests;

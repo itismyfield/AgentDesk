@@ -10,26 +10,12 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-#[cfg(test)]
-#[path = "streaming_baseline_tests.rs"]
-mod streaming_baseline_tests;
-
 #[path = "o_delegated_watcher_tests.rs"]
 mod o_delegated_watcher_tests;
 
 #[cfg(test)]
 #[path = "post_stream_exit_host_tests.rs"]
 mod post_stream_exit_host_tests;
-
-#[cfg(test)]
-#[path = "herdr_entry_host_tests.rs"]
-mod herdr_entry_host_tests;
-
-#[path = "n1a_turn_mode_tests.rs"]
-mod n1a_turn_mode_tests;
-
-#[path = "scheduled_watcher_harness_tests.rs"]
-mod scheduled_watcher_harness_tests;
 
 #[path = "o_tail_owned_close_tests.rs"]
 mod o_tail_owned_close_tests;

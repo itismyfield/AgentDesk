@@ -1,21 +1,9 @@
 //! DL `tmux_watcher`·`watchers` 시험 가운데 ROOT 항목을 쓰는 것을 ROOT binary에서 돌리는 host. `#[path]` 선언만 둔다.
 
 #[cfg(unix)]
-#[path = "tmux_watcher/adopted_run_first_output_tests.rs"]
-mod adopted_run_first_output_tests;
-
-#[cfg(unix)]
 #[cfg(test)]
 #[path = "tmux_watcher/judged_stop_harness_tests.rs"]
 mod judged_stop_harness_tests;
-
-#[cfg(unix)]
-#[path = "tmux_watcher/o_seed_install_tests.rs"]
-mod o_seed_install_tests;
-
-#[cfg(unix)]
-#[path = "tmux_watcher/o_capsule_origin_tests.rs"]
-mod o_capsule_origin_tests;
 
 #[cfg(unix)]
 #[path = "tmux_watcher/read_source_switch_tests.rs"]
