@@ -25,9 +25,11 @@ use crate::services::discord::relay_health::RelayHealthSnapshot;
 use crate::services::provider::ProviderKind;
 
 use super::super::session_enrichment::ExecutorWitness;
+use super::super::snapshot::health_observation::PolaritySinks;
 use super::coverage::{CoverageProvenanceCounts, CoverageReport};
 use super::divergence::{CoordinateObservation, RowCoordinateDivergence, divergence};
 use super::external_verdict::ExternalRelayVerdict;
+use super::idle_unobserved;
 use super::ledger::{LedgerObligation, ReachabilityLedger, ledger_path, read_ledger_snapshot_at};
 use super::ledger_ttl::{EXPIRED_REASON, expired_without_a_producer};
 use super::observation::REACHABILITY_OBSERVATION_INTERVAL_SECS;
@@ -826,12 +828,11 @@ fn transcript_liveness(
 /// is authority this switch was not given.
 pub(in crate::services::discord) fn apply_relay_verdict_polarity(
     composite_governs_polarity: bool,
+    quiescent: bool,
     relay_verdict: &RelayVerdict,
     provider: &str,
     channel_id: u64,
-    degraded_reasons: &mut Vec<String>,
-    expired_relay_ledgers: &mut Vec<String>,
-    status: &mut super::super::snapshot::HealthStatus,
+    sinks: &mut PolaritySinks<'_>,
 ) {
     if !composite_governs_polarity || relay_verdict.permits_health() {
         return;
@@ -844,11 +845,17 @@ pub(in crate::services::discord) fn apply_relay_verdict_polarity(
     // `degraded_reasons`, so the channel stays visible without pinning the
     // node non-GREEN forever.
     if relay_verdict.abstains_from_health_polarity() {
-        expired_relay_ledgers.push(entry);
+        sinks.expired_relay_ledgers.push(entry);
         return;
     }
-    degraded_reasons.push(entry);
-    *status = status.worsen(super::super::snapshot::HealthStatus::Degraded);
+    if idle_unobserved::withdraws(relay_verdict, quiescent) {
+        sinks.idle_unobserved_relays.push(entry);
+        return;
+    }
+    sinks.degraded_reasons.push(entry);
+    *sinks.status = sinks
+        .status
+        .worsen(super::super::snapshot::HealthStatus::Degraded);
 }
 
 #[cfg(test)]

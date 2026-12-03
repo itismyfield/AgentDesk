@@ -19,7 +19,10 @@ pub(super) async fn health_response(state: &AppState, detailed: bool) -> Respons
             serde_json::to_value(snapshot).unwrap_or_else(|_| serde_json::json!({})),
         )
     };
-    registry_response(state, registry, detailed, deadline, snapshot).await
+    let response = registry_response(state, registry, detailed, deadline, snapshot);
+    #[cfg(unix)]
+    let response = health::HealthRegistry::owner_evidence_scope(response);
+    response.await
 }
 
 /// The registry arm; `snapshot` runs alongside the initial reads, then the late reads use
@@ -34,6 +37,10 @@ pub(super) async fn registry_response(
     let alongside = async {
         let (status, json) = snapshot.await;
         let late = db_collection::read_late(state, detailed, &json, deadline).await;
+        // Last, so neither a mailbox read nor a database read waits on it.
+        #[cfg(unix)]
+        let (status, json) =
+            health::HealthRegistry::settle_owner_evidence(status, json, deadline).await;
         (status, json, late)
     };
     let (initial, snapshot) =
