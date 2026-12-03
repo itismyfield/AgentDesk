@@ -15,6 +15,7 @@ use super::inflight::{
 use super::turn_finalizer::{FinalizeContext, TerminalEvent};
 use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
 use crate::services::provider::ProviderKind;
+use crate::services::tui_input::input_key::is_discord_key;
 
 #[cfg(test)]
 #[path = "receipt_settle_tests.rs"]
@@ -81,11 +82,28 @@ async fn commit_terminal(
         provider: provider.as_str(),
         session_key: state.session_key.as_deref(),
         started_at: Some(state.started_at.as_str()),
-        consumed_origin_ids: &state.input_origin_ids,
+        consumed_origin_ids: &receipt_origins(state, outcome),
         outcome,
         confirmed_at,
     };
     Some(commit(pool, &receipt).await)
+}
+
+/// The start request's origins plus the Discord keys of messages settled by a completed merge.
+pub(in crate::services::discord) fn receipt_origins(
+    state: &InflightTurnState,
+    outcome: TerminalOutcome,
+) -> Vec<String> {
+    if outcome != TerminalOutcome::Completed {
+        return state.input_origin_ids.clone();
+    }
+    let merged = state
+        .source_message_ids
+        .iter()
+        .filter(|&&id| id != 0 && id != state.user_msg_id)
+        .map(|&id| crate::db::turns::discord_turn_id(state.channel_id, id));
+    let origins = state.input_origin_ids.iter().cloned();
+    origins.chain(merged).collect()
 }
 
 fn execution_key(state: &InflightTurnState) -> (String, String) {
@@ -205,7 +223,8 @@ pub(in crate::services::discord) async fn settle_terminal(
 }
 
 /// After a failed commit: marks the row so it stays until its receipt is recorded. True keeps
-/// the row, even unmarked when the mark cannot be written; a row naming no origin may go.
+/// the row, even unmarked when the mark cannot be written; a row owing neither an origin nor a
+/// Discord completion may go.
 pub(in crate::services::discord) fn keep_marked(
     state: &InflightTurnState,
     stamp: TerminalReceiptStamp,
@@ -215,7 +234,7 @@ pub(in crate::services::discord) fn keep_marked(
     }
     let Some(provider) = state
         .provider_kind()
-        .filter(|_| state.owes_origin_receipt())
+        .filter(|_| state.owes_origin_receipt() || owes_discord_completion(state, stamp.outcome))
     else {
         tracing::warn!(
             channel_id = state.channel_id,
@@ -239,6 +258,11 @@ pub(in crate::services::discord) fn keep_marked(
         );
     }
     true
+}
+
+/// A completed Discord input is settled across nodes only by its receipt, origins or not.
+fn owes_discord_completion(state: &InflightTurnState, outcome: TerminalOutcome) -> bool {
+    outcome == TerminalOutcome::Completed && is_discord_key(state.user_msg_id)
 }
 
 async fn native_held(shared: &SharedData, state: &InflightTurnState) -> bool {
