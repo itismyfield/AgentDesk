@@ -29,12 +29,40 @@ pub(super) async fn settle(
     if error != "NotSent(\"owner_start_failed\")"
         && let Some(hold) = ingress::Hold::from_refusal(error)
     {
+        #[cfg(test)]
+        spy::note(channel, 0);
         ingress::handoff_held(shared, provider, id, original, hold).await;
     }
     if error.starts_with("NotSent(") {
         let handback = super::super::super::super::intake_gate::busy_inject::handback_originals;
         let originals = handback(shared, id, original).await;
+        #[cfg(test)]
+        spy::note(channel, 1);
         let note = super::super::super::busy_retry::note_unsent_front;
         note(shared, provider, id, &originals, result).await;
+    }
+}
+
+/// Counts, per channel, the hold-notice candidates and handback markers a refusal reached.
+#[cfg(test)]
+pub(in crate::services::discord) mod spy {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+
+    static SEEN: LazyLock<Mutex<HashMap<u64, [usize; 2]>>> = LazyLock::new(Mutex::default);
+
+    pub(super) fn note(channel: u64, effect: usize) {
+        SEEN.lock().unwrap().entry(channel).or_default()[effect] += 1;
+    }
+
+    /// The (notice candidates, markers) `channel` reached so far.
+    pub fn seen(channel: u64) -> (usize, usize) {
+        let [notices, markers] = SEEN
+            .lock()
+            .unwrap()
+            .get(&channel)
+            .copied()
+            .unwrap_or_default();
+        (notices, markers)
     }
 }

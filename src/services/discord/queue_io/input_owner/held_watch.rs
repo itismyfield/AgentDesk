@@ -44,6 +44,8 @@ struct Watch {
     generation: u64,
     message: u64,
     probe: Option<ScreenProbe>,
+    /// The newest probe of the same hold, read once the watched probe ends.
+    spare: Option<ScreenProbe>,
     stats: Option<WatchStats>,
     running: bool,
     #[cfg(any(test, feature = "test-support"))]
@@ -142,18 +144,6 @@ pub fn has_watch(channel: u64) -> bool {
         .is_some_and(|watch| watch.armed.is_some() || watch.probe.is_some() || watch.running)
 }
 
-/// Whether a live watch already reads the hold of `message`; a stale or ended one does not.
-pub fn watching(channel: u64, message: u64) -> bool {
-    (watches().get(&channel)).is_some_and(|watch| watch.running && watch.message == message)
-}
-
-/// Drops the probe a repeated refusal left, so the watch that reads the same hold stays.
-pub fn disarm(channel: u64) {
-    if let Some(watch) = watches().get_mut(&channel) {
-        watch.armed = None;
-    }
-}
-
 /// Leaves the probe of the pane that just refused `channel`'s front, for the drive to watch.
 pub fn arm(channel: u64, probe: ScreenProbe) {
     watches().entry(channel).or_default().armed = Some(probe);
@@ -162,6 +152,12 @@ pub fn arm(channel: u64, probe: ScreenProbe) {
 /// Watches the pane that held `message` until its screen would submit, then wakes the drive once.
 /// One task runs per channel; a newer hold replaces the one it watches, never ending with it.
 pub fn watch(drive: Arc<Drive>, message: u64) {
+    rewatch(drive, message, false);
+}
+
+/// As [`watch`], except that a re-judgement of the same hold keeps the live watch of `message`
+/// and leaves the new probe as its spare, taken over if that watch ends; decided under one lock.
+pub fn rewatch(drive: Arc<Drive>, message: u64, same_hold: bool) {
     {
         let mut all = watches();
         let Some(watch) = all.get_mut(&drive.channel) else {
@@ -170,6 +166,11 @@ pub fn watch(drive: Arc<Drive>, message: u64) {
         let Some(probe) = watch.armed.take() else {
             return;
         };
+        if same_hold && watch.running && watch.message == message {
+            watch.spare = Some(probe);
+            return;
+        }
+        watch.spare = None;
         watch.finish_stats(drive.channel, "replaced");
         watch.generation += 1;
         watch.stats = Some(WatchStats::new());
@@ -228,7 +229,14 @@ pub fn watch(drive: Arc<Drive>, message: u64) {
                     watch.warn_if_long(channel);
                     watch.probe = probe;
                 }
+                Verdict::End if watch.spare.is_some() => {
+                    watch.finish_stats(channel, "end");
+                    watch.generation += 1;
+                    watch.stats = Some(WatchStats::new());
+                    watch.probe = watch.spare.take();
+                }
                 Verdict::End | Verdict::Wake => {
+                    watch.spare = None;
                     let waking = look == Verdict::Wake;
                     watch.finish_stats(channel, if waking { "wake" } else { "end" });
                     watch.running = false;

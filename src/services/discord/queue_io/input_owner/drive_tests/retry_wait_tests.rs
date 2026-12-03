@@ -6,7 +6,8 @@ use crate::services::turn_orchestrator::RetryWaitCause;
 use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
 
 /// #8458: re-judging one hold, whatever detail its error carries, logs once and keeps the watch
-/// it has; a watch that ended takes the next probe, and A→B→A or a new original is a new hold.
+/// it has, whose end hands on to the newest probe; a watch already gone takes the next probe, and
+/// A→B→A or a new original is a new hold.
 #[tokio::test]
 async fn repeated_wakes_of_one_typed_hold_warn_and_arm_once_until_its_hold_changes() {
     use crate::services::provider::ProviderKind;
@@ -108,6 +109,13 @@ async fn repeated_wakes_of_one_typed_hold_warn_and_arm_once_until_its_hold_chang
             );
             let first = await_within(reads.recv(), WAIT_CAP).await;
             assert_eq!(first, Some(0), "the same hold keeps its first watch");
+            // That watch ended while the repeats ran: the newest repeat's probe is not lost.
+            let spare = await_within(reads.recv(), WAIT_CAP).await;
+            assert_eq!(
+                spare,
+                Some(4),
+                "the ended watch hands on to the newest probe"
+            );
             let ended = async {
                 while held_watch::has_watch(channel) {
                     tokio::time::sleep(Duration::from_millis(10)).await;
