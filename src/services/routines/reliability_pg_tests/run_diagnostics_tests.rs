@@ -347,6 +347,92 @@ async fn i8117_due_manual_and_poll_store_without_diagnostic_wire_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn i8484_run_diagnostics_projects_placement_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let store = store(&pool);
+    insert_boot_agent(&pool).await;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("placement.js");
+    std::fs::write(
+        &path,
+        "agentdesk.routines.register({name:'placement',tick(){return {action:'agent',prompt:'fixture'};}});",
+    )
+    .unwrap();
+    let loader = RoutineScriptLoader::new().unwrap();
+    let mut definition = new_routine("placement", Some("boot-agent"), Some("6551999"));
+    definition.script_ref = loader.load_script(root.path(), &path).unwrap();
+    let execution = ExecutionDefinition {
+        mode: RoutineExecutionMode::Thread,
+        runner: json!({"kind": "quickjs", "script_ref": definition.script_ref}),
+    };
+    let routine = store
+        .attach_routine_with_execution(definition, Some(&execution), 3)
+        .await
+        .unwrap();
+    let shared_pool = Arc::new(pool.clone());
+    let executor = build_routine_agent_executor(
+        shared_pool.clone(),
+        Some(Arc::new(HealthRegistry::new())),
+        60,
+    );
+    let logger = build_routine_discord_logger(shared_pool, None);
+    let outcomes = run_due_tick(
+        &store,
+        &loader,
+        &[root.path().into()],
+        Some(&executor),
+        Some(&logger),
+        1,
+        false,
+    )
+    .await
+    .unwrap();
+    let runs = store.list_runs(&routine.id, 10).await.unwrap();
+    let outbox: i64 = sqlx::query_scalar("SELECT count(*) FROM message_outbox")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    db.drop().await;
+
+    let [outcome] = outcomes.as_slice() else {
+        panic!("expected one deferred outcome: {outcomes:?}");
+    };
+    let [run] = runs.as_slice() else {
+        panic!("expected one saved run: {runs:?}");
+    };
+    assert_eq!(outcome.status, "deferred", "{outcome:?}");
+    assert_eq!(run.id, outcome.run_id);
+    assert_eq!(run.status, "running");
+    assert_eq!(run.result_json, outcome.result_json);
+    assert_eq!(
+        run.result_json.as_ref().unwrap()["deferred_reason"],
+        "provider_not_ready"
+    );
+    assert!(run.discord_message_id.is_none());
+    assert_eq!(outbox, 0);
+
+    let node = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+    let started = run.discord_log_sections["started"].as_str().unwrap();
+    assert!(
+        started.contains(&format!("execution_node: {node}")),
+        "{started}"
+    );
+    assert!(started.contains("execution_mode: thread"), "{started}");
+    assert!(started.contains("execution_strategy: fresh"), "{started}");
+    let saved_outcome = run.discord_log_sections["outcome"].as_str().unwrap();
+    assert!(
+        saved_outcome.contains("deferred_reason: provider_not_ready"),
+        "{saved_outcome}"
+    );
+    assert!(
+        !saved_outcome.contains("execution_backend:"),
+        "{saved_outcome}"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn i8117_diagnostic_storage_failure_is_sticky_in_run_api_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
