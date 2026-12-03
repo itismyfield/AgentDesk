@@ -67,10 +67,10 @@ fn database(error: sqlx::Error) -> AppError {
 }
 
 fn parse_date(field: &str, value: &str) -> AppResult<NaiveDate> {
-    // chrono accepts short and space-padded fields, so only a canonical round trip passes.
+    // chrono accepts short, space-padded and signed extended-year fields: 10 bytes that round-trip.
     let parsed = NaiveDate::parse_from_str(value, "%Y-%m-%d")
         .ok()
-        .filter(|date| date.format("%Y-%m-%d").to_string() == value);
+        .filter(|date| value.len() == 10 && date.format("%Y-%m-%d").to_string() == value);
     parsed.ok_or_else(|| AppError::bad_request(format!("{field} must be a YYYY-MM-DD date")))
 }
 
