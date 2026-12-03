@@ -591,9 +591,8 @@ async fn exact_close_interleaves_with_idle_keep_without_closing_the_remaining_pe
     old.assert_no_input();
 }
 
-/// A handoff timer counts each failed mailbox look in a row, resets on an answered one, and stops
-/// at the fifth (a wake or a deadline look) with one WARN and no further look, leaving the held
-/// input and journal as they were; a timer whose journal and front are gone clears at DEBUG.
+/// A handoff timer resets on an answered lookup and stops at five consecutive wake or deadline failures.
+/// It warns once and preserves held input and journal. With neither journal nor front, it clears at DEBUG.
 #[tokio::test(start_paused = true)]
 async fn handoff_mailbox_retry_stops_at_lookup_cap() {
     use crate::services::discord::queue_io::input_owner::claude_handoff::hook_tests::fail_lookups;
