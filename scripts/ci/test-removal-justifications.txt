@@ -192,7 +192,6 @@ adk-discord services::discord::placeholder_live_events::tests::task_notification
 adk-discord services::discord::placeholder_live_events::tests::task_notification_xml_workflow_gates_workflow_end_on_terminal_status | removed | keep-essential-tests-1202: 6범주 밖
 adk-discord services::discord::placeholder_live_events::tests::tool_prefix_is_a_closed_static_label_set | removed | keep-essential-tests-1202: 6범주 밖
 adk-discord services::discord::placeholder_live_events::tests::tool_use_unknown_pretty_json_falls_back_to_compact_not_brace | removed | keep-essential-tests-1202: 6범주 밖
-adk-discord services::discord::placeholder_live_events::tests::truncate_chars_with_marker_never_exceeds_max_chars_on_degenerate_budgets | removed | keep-essential-tests-1202: 6범주 밖
 adk-discord services::discord::placeholder_live_events::tests::truncate_panel_drops_trailing_fenced_section_whole_when_over_limit | removed | keep-essential-tests-1202: 6범주 밖
 adk-discord services::discord::placeholder_live_events::tests::truncate_panel_fence_safe_when_single_section_overflows | removed | keep-essential-tests-1202: 6범주 밖
 adk-discord services::discord::placeholder_live_events::tests::turn_request_anchor_cleared_on_session_reset | removed | keep-essential-tests-1202: 6범주 밖
