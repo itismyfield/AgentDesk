@@ -8,8 +8,10 @@ pub use super::turn_summary::SummaryInputs;
 use super::turn_summary::TurnSummaryRun;
 use crate::services::tui_o::shadow::identity::{RecordFact, UnitContent, classify_with_version};
 use crate::services::tui_o::shadow::seal::{SealOutcome, SealRegistry};
-use crate::services::tui_o::shadow::unit_plan::{UnitPlan, plan, split_payload};
-use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, UnitKey, UnitKind};
+use crate::services::tui_o::shadow::unit_plan::{UnitPlan, plan_with_version, split_payload};
+use crate::services::tui_o::shadow::{
+    CapturedRecord, ShadowProvider, THINKING_LABEL_VERSION, UnitKey, UnitKind,
+};
 
 /// Ledger reason for a tool call left to Legacy's live panel.
 pub const TOOL_CALL_PANEL: &str = "tool_call_panel";
@@ -266,7 +268,7 @@ impl UnitDeriver {
                             .or_else(|| code_mode_exec_failed(&value)),
                         ShadowProvider::Antigravity => None,
                     };
-                    out.extend(self.unit(unit_key, content, meta, failed));
+                    out.extend(self.unit(unit_key, content, meta, failed, identity_version));
                 }
                 RecordFact::Blocked(reason) => out.push(Derived::Blocked { reason }),
                 RecordFact::Announced(native_key, kind) => {
@@ -359,6 +361,7 @@ impl UnitDeriver {
         content: UnitContent,
         meta: Option<ToolMeta>,
         failed: Option<bool>,
+        identity_version: u32,
     ) -> Vec<Derived> {
         if self.cards.is_some()
             && unit_key.kind == UnitKind::Tool
@@ -368,10 +371,12 @@ impl UnitDeriver {
                 reason: "native tool key contains reserved card separator".into(),
             }];
         }
-        let planned = match plan(&content) {
-            Ok(planned) => planned,
-            Err(reason) => return vec![Derived::Blocked { reason }],
-        };
+        // Keep the pre-repair seal for repeated native keys across the spool version boundary.
+        let planned =
+            match plan_with_version(&content, identity_version.min(THINKING_LABEL_VERSION)) {
+                Ok(planned) => planned,
+                Err(reason) => return vec![Derived::Blocked { reason }],
+            };
         match self.seals.seal(&unit_key, &planned) {
             SealOutcome::First => {}
             SealOutcome::Repeat => return Vec::new(),
@@ -424,7 +429,7 @@ impl UnitDeriver {
             return out;
         }
         let thinking = matches!(content, UnitContent::Thinking(_));
-        let (pieces, labelled) = split_payload(&content);
+        let (pieces, labelled) = split_payload(&content, identity_version);
         let piece = |(index, (payload, _))| {
             Derived::Piece(PieceWork {
                 output_origin: None,
