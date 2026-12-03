@@ -198,8 +198,14 @@ fn claude_accounts_public_response_omits_raw_identity() {
     let missing = serde_json::to_value(missing.0).unwrap();
     for (description, body) in [("missing CLI", &missing), ("switch", &switch.0)] {
         let serialized = body.to_string();
-        assert!(!serialized.contains(email), "{description} contains raw identity");
-        assert!(!serialized.contains(secret), "{description} contains raw CLI data");
+        assert!(
+            !serialized.contains(email),
+            "{description} contains raw identity"
+        );
+        assert!(
+            !serialized.contains(secret),
+            "{description} contains raw CLI data"
+        );
     }
     assert_eq!(missing_status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(missing["code"], "not_installed");
