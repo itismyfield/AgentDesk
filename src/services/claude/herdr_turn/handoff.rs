@@ -173,7 +173,14 @@ pub(super) fn launched_source(
             .block_on(provider_resume_fence::release_pg(turn.pool, &captured))
             .map_err(|error| launch_error("release_resume_fence", error))?;
     }
-    attach(turn, runtime, ports, &nonce, &session_id).map_err(|e| launch_error("attach", e))
+    attach(
+        turn,
+        runtime,
+        ports,
+        &nonce,
+        (&session_id, resumed.is_some()),
+    )
+    .map_err(|e| launch_error("attach", e))
 }
 
 fn current_session(

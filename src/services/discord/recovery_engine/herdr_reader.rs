@@ -469,7 +469,11 @@ async fn reconnect(
         Some(reader) => attach(pool, &record.owner, channel, &reader).await,
         None => attach(pool, &record.owner, channel, &NoHerdrEndpoint).await,
     };
-    tracing::info!(channel, ?attached, "herdr reconnect after restart");
+    if matches!(attached, HerdrSourceAttach::Published { bound: true, .. }) {
+        tracing::info!(channel, provider = %record.owner.provider, ?attached, reason = "live_reconnected", "herdr reconnect after restart");
+    } else {
+        tracing::info!(channel, provider = %record.owner.provider, ?attached, "herdr reconnect after restart");
+    }
     attached
 }
 
