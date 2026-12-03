@@ -179,7 +179,7 @@ async fn receipt_cleanup_case(queue_guard: bool, protected: bool) {
     let tmux = ModeTmux::install();
     tmux.serve(Tmux::Dead);
     let (db, pool) = postgres().await;
-    let provider = ProviderKind::OpenCode;
+    let provider = ProviderKind::Grok;
     let (shared, _registry) = registered_runtime(&pool, &provider).await;
     let channel = ChannelId::new(1_479_671_344_000_020_001);
     map_channel(&shared, channel, "b3b2-stale").await;
@@ -262,7 +262,7 @@ async fn s3act_b3b_stale_turn_b_stops_cleanup_after_protected_delete_pg() {
 
 use super::thread_guard_test_api::{clean, witness};
 
-/// A confirmed-legacy OpenCode thread with stale turn A (finalizer id pinned) mapped from a parent:
+/// A confirmed-legacy Grok thread with stale turn A (finalizer id pinned) mapped from a parent:
 /// the runtime, its registry, A's token and the parent.
 async fn stale_thread(
     pool: &sqlx::PgPool,
@@ -274,7 +274,7 @@ async fn stale_thread(
     Arc<CancelToken>,
     ChannelId,
 ) {
-    let provider = ProviderKind::OpenCode;
+    let provider = ProviderKind::Grok;
     let (shared, registry) = registered_runtime(pool, &provider).await;
     map_channel(&shared, thread, label).await;
     let token = stale_turn(&shared, &provider, thread, None).await;
@@ -289,7 +289,7 @@ async fn stale_thread(
 }
 
 fn legacy_row(channel: ChannelId) -> Option<Vec<u8>> {
-    std::fs::read(inflight_path(&ProviderKind::OpenCode, channel)).ok()
+    std::fs::read(inflight_path(&ProviderKind::Grok, channel)).ok()
 }
 
 fn mapped(shared: &SharedData, parent: ChannelId) -> Option<ChannelId> {
@@ -311,7 +311,7 @@ async fn thread_guard_keeps_an_episode_readopted_after_the_witness_pg() {
     let tmux = ModeTmux::install();
     tmux.serve(Tmux::Dead);
     let (db, pool) = postgres().await;
-    let provider = ProviderKind::OpenCode;
+    let provider = ProviderKind::Grok;
     let thread = ChannelId::new(1_479_671_344_000_030_001);
     let (shared, _registry, token, parent) = stale_thread(&pool, thread, "i6199-readopt").await;
     let w = witness(&shared, &provider, thread)
@@ -356,7 +356,7 @@ async fn thread_guard_drops_only_witnessed_parents_still_on_the_thread_pg() {
     let tmux = ModeTmux::install();
     tmux.serve(Tmux::Dead);
     let (db, pool) = postgres().await;
-    let provider = ProviderKind::OpenCode;
+    let provider = ProviderKind::Grok;
     let thread = ChannelId::new(1_479_671_344_000_031_001);
     let (shared, _registry, token, parent) = stale_thread(&pool, thread, "i6199-routes").await;
     let other = ChannelId::new(thread.get() + 20);
@@ -396,7 +396,7 @@ async fn thread_guard_never_touches_a_row_naming_another_channel_pg() {
     let tmux = ModeTmux::install();
     tmux.serve(Tmux::Dead);
     let (db, pool) = postgres().await;
-    let provider = ProviderKind::OpenCode;
+    let provider = ProviderKind::Grok;
     let thread = ChannelId::new(1_479_671_344_000_033_001);
     let (shared, _registry, token, parent) = stale_thread(&pool, thread, "i6199-key").await;
     let other = ChannelId::new(thread.get() + 20);
@@ -436,7 +436,7 @@ async fn thread_guard_racing_cleans_release_once_pg() {
     let tmux = ModeTmux::install();
     tmux.serve(Tmux::Dead);
     let (db, pool) = postgres().await;
-    let provider = ProviderKind::OpenCode;
+    let provider = ProviderKind::Grok;
     let thread = ChannelId::new(1_479_671_344_000_034_001);
     let (shared, _registry, token, parent) = stale_thread(&pool, thread, "i6199-race").await;
     shared.restart.global_active.store(2, Ordering::Relaxed);
@@ -473,13 +473,13 @@ async fn thread_guard_clean_requests_no_session_kill_pg() {
     let tmux = ModeTmux::install();
     tmux.serve(Tmux::Dead);
     let (db, pool) = postgres().await;
-    let provider = ProviderKind::OpenCode;
+    let provider = ProviderKind::Grok;
     let thread = ChannelId::new(1_479_671_344_000_035_001);
     let (shared, _registry, token, parent) = stale_thread(&pool, thread, "i6199-kill").await;
     let w = witness(&shared, &provider, thread)
         .await
         .expect("an admitted stale thread");
-    let name = "AgentDesk-opencode-i6199-shared".to_string();
+    let name = "AgentDesk-grok-i6199-shared".to_string();
     *token.tmux_binding.lock().unwrap() = Some(TmuxBinding::NameOnly { name });
     take_requested_intents_for_test();
 
@@ -502,7 +502,7 @@ async fn thread_guard_keeps_the_successor_route_across_a_watcher_exit_row_clear_
     let tmux = ModeTmux::install();
     tmux.serve(Tmux::Dead);
     let (db, pool) = postgres().await;
-    let provider = ProviderKind::OpenCode;
+    let provider = ProviderKind::Grok;
     let thread = ChannelId::new(1_479_671_344_000_036_001);
     let (shared, _registry, _a, parent) = stale_thread(&pool, thread, "i6199-exit").await;
     let w = witness(&shared, &provider, thread)
@@ -567,7 +567,7 @@ async fn thread_guard_clears_the_witnessed_row_from_the_thread_file_only_pg() {
     let tmux = ModeTmux::install();
     tmux.serve(Tmux::Dead);
     let (db, pool) = postgres().await;
-    let provider = ProviderKind::OpenCode;
+    let provider = ProviderKind::Grok;
     let thread = ChannelId::new(1_479_671_344_000_037_001);
     let (shared, _registry, token, parent) = stale_thread(&pool, thread, "i6199-cas-key").await;
     let other = ChannelId::new(thread.get() + 20);

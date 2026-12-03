@@ -22,7 +22,6 @@ Examples:
 | `agent-cc`    | claude   | `AgentDesk-claude-agent-cc`        |
 | `dev-cdx`     | codex    | `AgentDesk-codex-dev-cdx`          |
 | `research-gm` | gemini   | `AgentDesk-gemini-research-gm`     |
-| `sandbox-oc`  | opencode | `AgentDesk-opencode-sandbox-oc`    |
 | `sandbox-qw`  | qwen     | `AgentDesk-qwen-sandbox-qw`        |
 
 The CLI is the source of truth — never hard-code these names in scripts.
@@ -55,7 +54,7 @@ The session name has three segments joined by `-`:
 1. **Fixed prefix** `AgentDesk` (constant `TMUX_SESSION_PREFIX` in
    `src/services/provider.rs`).
 2. **Provider id** — the lowercase id from the provider registry:
-   `claude` | `codex` | `gemini` | `opencode` | `qwen`.
+   `claude` | `codex` | `qwen` | `grok` | `antigravity`.
 3. **Sanitized channel** — the Discord channel name / stable channel
    identifier with:
    - every character that is not `[A-Za-z0-9_-]` replaced by `-`,

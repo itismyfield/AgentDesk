@@ -670,11 +670,7 @@ fn public_health_json_omits_opencode_warm_server_array() {
         }
     }));
 
-    let opencode = public.get("opencode").expect("opencode summary present");
-    assert_eq!(opencode["warm_server_count"], 2);
-    assert_eq!(opencode["warm_server_active_sessions"], 3);
-    assert_eq!(opencode["warm_server_suspicious_count"], 1);
-    assert!(opencode.get("warm_servers").is_none());
+    assert!(public.get("opencode").is_none());
     let text = public.to_string();
     assert!(!text.contains("12345"));
     assert!(!text.contains("54321"));

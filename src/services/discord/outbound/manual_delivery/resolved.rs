@@ -186,6 +186,7 @@ mod origin_tests {
     use crate::services::cluster::intake_router_hook::owner_record::{
         OwnerIdentity, custody, output,
     };
+    use crate::services::provider::supported_provider_ids;
     use std::sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -207,7 +208,7 @@ mod origin_tests {
             _: &str,
         ) -> Result<String, DispatchMessagePostError> {
             let mut guarded = true;
-            for provider in ["claude", "codex", "opencode", "qwen", "grok", "antigravity"] {
+            for provider in supported_provider_ids() {
                 let mut tx = self.pool.begin().await.unwrap();
                 let available: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
                     .bind(OwnerIdentity::new(provider, channel).advisory_key())
@@ -285,7 +286,7 @@ mod origin_tests {
             .unwrap();
         assert!(
             client.guarded.load(Ordering::SeqCst),
-            "actual legacy POST must retain every provider owner lock"
+            "actual legacy POST must retain every supported provider owner lock"
         );
         let staged = {
             let client = client.clone();

@@ -142,7 +142,6 @@ fn detect_provider_file_auth(provider: &str, spec: &ProviderAuthSpec) -> Option<
     match provider {
         "claude" => detect_claude_oauth_source(),
         "codex" => detect_codex_access_token_source(),
-        "opencode" => detect_opencode_file_auth(),
         "qwen" => detect_qwen_file_auth(spec),
         "grok" => detect_grok_auth_source(),
         _ => None,
@@ -277,60 +276,6 @@ fn qwen_settings_credential_source(value: &serde_json::Value, env_keys: &[&str])
     None
 }
 
-fn detect_opencode_file_auth() -> Option<String> {
-    let auth_store = xdg_base_dir("XDG_DATA_HOME", ".local/share")
-        .map(|base| base.join("opencode").join("auth.json"));
-    if let Some(path) = auth_store {
-        if let Some(value) = read_json_path(&path) {
-            if opencode_auth_store_has_credentials(&value) {
-                return Some("file:~/.local/share/opencode/auth.json".to_string());
-            }
-        }
-    }
-
-    let config_path = xdg_base_dir("XDG_CONFIG_HOME", ".config")
-        .map(|base| base.join("opencode").join("opencode.json"))?;
-    let value = read_json_path(&config_path)?;
-    opencode_config_api_key_source(&value)
-        .map(|source| format!("file:~/.config/opencode/opencode.json {source}"))
-}
-
-/// `opencode auth login` persists credentials as a non-empty JSON object keyed
-/// by provider id.
-fn opencode_auth_store_has_credentials(value: &serde_json::Value) -> bool {
-    value.as_object().is_some_and(|store| !store.is_empty())
-}
-
-/// opencode.json providers may embed `options.apiKey` either as a literal or
-/// as an `{env:VAR}` template that resolves against the process environment.
-fn opencode_config_api_key_source(value: &serde_json::Value) -> Option<String> {
-    let providers = value.get("provider")?.as_object()?;
-    for (provider_id, config) in providers {
-        let Some(api_key) = config
-            .get("options")
-            .and_then(|options| options.get("apiKey"))
-            .and_then(|key| key.as_str())
-            .map(str::trim)
-            .filter(|key| !key.is_empty())
-        else {
-            continue;
-        };
-        if let Some(env_key) = api_key
-            .strip_prefix("{env:")
-            .and_then(|rest| rest.strip_suffix('}'))
-        {
-            if env_value_present(env_key.trim()) {
-                return Some(format!(
-                    "provider.{provider_id}.options.apiKey env:{env_key}"
-                ));
-            }
-            continue;
-        }
-        return Some(format!("provider.{provider_id}.options.apiKey"));
-    }
-    None
-}
-
 fn detect_json_token_source(path: &str, keys: &[&str]) -> Option<String> {
     let expanded = expanded_auth_path(path)?;
     let value = read_json_path(&expanded)?;
@@ -434,16 +379,6 @@ fn expanded_auth_path(raw: &str) -> Option<PathBuf> {
     Some(PathBuf::from(raw))
 }
 
-fn xdg_base_dir(env_key: &str, home_fallback: &str) -> Option<PathBuf> {
-    if let Ok(base) = std::env::var(env_key) {
-        let base = base.trim();
-        if !base.is_empty() {
-            return Some(PathBuf::from(base));
-        }
-    }
-    dirs::home_dir().map(|home| home.join(home_fallback))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -494,54 +429,6 @@ mod tests {
         assert_eq!(parse_env_assignment_key("# QWEN_API_KEY=abc"), None);
         assert_eq!(parse_env_assignment_key("QWEN_API_KEY="), None);
         assert_eq!(parse_env_assignment_key("1BAD=abc"), None);
-    }
-
-    #[test]
-    fn opencode_auth_store_requires_non_empty_object() {
-        assert!(opencode_auth_store_has_credentials(&serde_json::json!({
-            "anthropic": { "type": "oauth" }
-        })));
-        assert!(!opencode_auth_store_has_credentials(&serde_json::json!({})));
-        assert!(!opencode_auth_store_has_credentials(&serde_json::json!([])));
-    }
-
-    #[test]
-    fn opencode_config_api_key_source_accepts_literal_and_resolved_env_template() {
-        let _guard = env_guard();
-        let literal = serde_json::json!({
-            "provider": {
-                "nvidia-kimi": { "options": { "apiKey": "secret", "baseURL": "https://x" } }
-            }
-        });
-        assert_eq!(
-            opencode_config_api_key_source(&literal).as_deref(),
-            Some("provider.nvidia-kimi.options.apiKey")
-        );
-
-        let templated = serde_json::json!({
-            "provider": {
-                "custom": { "options": { "apiKey": "{env:AGENTDESK_OPENCODE_TEST_KEY}" } }
-            }
-        });
-        unsafe {
-            std::env::remove_var("AGENTDESK_OPENCODE_TEST_KEY");
-        }
-        assert_eq!(opencode_config_api_key_source(&templated), None);
-        unsafe {
-            std::env::set_var("AGENTDESK_OPENCODE_TEST_KEY", "token");
-        }
-        assert_eq!(
-            opencode_config_api_key_source(&templated).as_deref(),
-            Some("provider.custom.options.apiKey env:AGENTDESK_OPENCODE_TEST_KEY")
-        );
-        unsafe {
-            std::env::remove_var("AGENTDESK_OPENCODE_TEST_KEY");
-        }
-
-        let empty = serde_json::json!({
-            "provider": { "custom": { "options": { "apiKey": "  " } } }
-        });
-        assert_eq!(opencode_config_api_key_source(&empty), None);
     }
 
     #[test]

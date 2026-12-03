@@ -105,7 +105,9 @@ pub(crate) fn classify_degraded_reason(raw: &str) -> ClassifiedReason {
             severity: Severity::Error,
             fix_safety: FixSafety::ReadOnly,
             security_exposure: SecurityExposure::OperationalMetadata,
-            summary: format!("provider {provider} reconcile has not completed within its threshold"),
+            summary: format!(
+                "provider {provider} reconcile has not completed within its threshold"
+            ),
             next_step: format!(
                 "inspect {provider} recovery/reconcile progress in dcserver logs; deploys stay blocked until it completes"
             ),
@@ -149,28 +151,6 @@ pub(crate) fn classify_degraded_reason(raw: &str) -> ClassifiedReason {
             security_exposure: SecurityExposure::OperationalMetadata,
             summary: format!("provider {provider} is recovering {count} channel(s)"),
             next_step: "wait for recovery or inspect stale recovery markers".to_string(),
-        },
-        ["opencode_warm_server", "suspicious_active_leak", count] => ClassifiedReason {
-            raw: raw.to_string(),
-            subsystem: "provider_runtime",
-            severity: Severity::Warning,
-            fix_safety: FixSafety::ReadOnly,
-            security_exposure: SecurityExposure::OperationalMetadata,
-            summary: format!(
-                "{count} resident OpenCode warm server(s) show suspicious active-session evidence"
-            ),
-            next_step: "inspect opencode.warm_servers[] in /api/health/detail; this is evidence-only, no automatic repair is performed".to_string(),
-        },
-        ["opencode_warm_server", "stopped_resident", count] => ClassifiedReason {
-            raw: raw.to_string(),
-            subsystem: "provider_runtime",
-            severity: Severity::Warning,
-            fix_safety: FixSafety::ReadOnly,
-            security_exposure: SecurityExposure::OperationalMetadata,
-            summary: format!(
-                "{count} resident OpenCode warm server(s) have a stopped process and will be evicted on next reuse"
-            ),
-            next_step: "inspect opencode.warm_servers[] running/pid fields in /api/health/detail".to_string(),
         },
         ["dispatch_outbox_oldest_pending_age", age] => ClassifiedReason {
             raw: raw.to_string(),
@@ -397,26 +377,6 @@ mod health_classification_tests {
 
         let reason_invalid = classify_degraded_reason("disk_low_free_bytes:invalid");
         assert_eq!(reason_invalid.summary, "disk has low free bytes: invalid");
-    }
-
-    /// [TEST-004] resident warm-pool reason codes classify to provider_runtime
-    /// (Warning/ReadOnly) and are NOT the generic catch-all, and are distinct
-    /// from the fresh-serve probe check.
-    #[test]
-    fn opencode_warm_server_reason_codes_classify_without_serve_overlap() {
-        let leak = classify_degraded_reason("opencode_warm_server:suspicious_active_leak:2");
-        assert_eq!(leak.subsystem, "provider_runtime");
-        assert_eq!(leak.severity, Severity::Warning);
-        assert_eq!(leak.fix_safety, FixSafety::ReadOnly);
-        assert!(leak.summary.contains('2'));
-        // Not the generic catch-all (which echoes the raw string as summary).
-        assert_ne!(leak.summary, leak.raw);
-
-        let stopped = classify_degraded_reason("opencode_warm_server:stopped_resident:1");
-        assert_eq!(stopped.subsystem, "provider_runtime");
-        assert_eq!(stopped.severity, Severity::Warning);
-        assert_eq!(stopped.fix_safety, FixSafety::ReadOnly);
-        assert_ne!(stopped.summary, stopped.raw);
     }
 
     #[test]

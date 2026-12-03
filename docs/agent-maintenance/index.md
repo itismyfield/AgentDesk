@@ -64,9 +64,8 @@
 - [`multinode-two-node-smoke.md`](multinode-two-node-smoke.md) — two-node
   smoke that separates CI-reproducible multinode invariants from the physical
   two-machine runtime check.
-- [`opencode-usability-spec.md`](opencode-usability-spec.md) — implementation
-  contract for raising OpenCode's Discord-facing usability toward Claude/Codex
-  parity, including prompt/output safety, SSE text handling, and MCP sync.
+- [`opencode-usability-spec.md`](opencode-usability-spec.md) — retired record
+  of the former OpenCode provider contract; the provider was removed.
 - [`t5-t6-removal-inventory.md`](t5-t6-removal-inventory.md) — #5464 (#5071 T5)
   §12-2 teardown inventory: what each T5 slice replaced (or explicitly did not),
   so the T6 removal pass is a marker grep rather than a new census. The repo copy

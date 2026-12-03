@@ -216,14 +216,6 @@ pub const PROVIDER_UPDATE_STRATEGIES: &[ProviderCliUpdateStrategy] = &[
         allow_candidate_path_change: false,
     },
     ProviderCliUpdateStrategy {
-        provider: "opencode",
-        install_source: "npm-global",
-        command_argv: &["npm", "install", "-g", "opencode-ai"],
-        expected_binary_name: "opencode",
-        mutates_in_place: true,
-        allow_candidate_path_change: false,
-    },
-    ProviderCliUpdateStrategy {
         provider: "qwen",
         install_source: "pip-user",
         command_argv: &["pip", "install", "--user", "--upgrade", "qwen-cli"],

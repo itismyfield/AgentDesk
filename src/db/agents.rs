@@ -217,14 +217,16 @@ mod tests {
 
     #[test]
     fn retired_gemini_binding_is_refused_with_reason_instead_of_default_provider() {
-        let bindings = binding("gemini", "1470000000000000001");
+        for id in ["gemini", "opencode"] {
+            let bindings = binding(id, "1470000000000000001");
 
-        assert_eq!(bindings.resolved_primary_provider_kind(), None);
-        let error = bindings.require_primary_provider("gm-agent").unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "agent gm-agent provider 'gemini' is retired; its binding does not run"
-        );
+            assert_eq!(bindings.resolved_primary_provider_kind(), None);
+            let error = bindings.require_primary_provider("old-agent").unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("agent old-agent provider '{id}' is retired; its binding does not run")
+            );
+        }
     }
 
     #[test]
