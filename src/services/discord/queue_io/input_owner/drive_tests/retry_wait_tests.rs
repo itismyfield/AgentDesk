@@ -156,12 +156,6 @@ fn answered(answer: Result<Option<u64>, String>) -> Answer {
     Box::pin(async move { answer.map(|id| id.map(MessageId::new)) })
 }
 
-/// Sleeps until `ms` after `start` on the channel's pinned owner clock.
-async fn at(channel: u64, start: u64, ms: u64) {
-    let now = super::super::test_clock::now(channel).unwrap();
-    tokio::time::sleep(Duration::from_millis((start + ms).saturating_sub(now))).await;
-}
-
 /// A drive whose granted front stays in its first leaf, the owner clock pinned at `start`.
 async fn waiting_drive(
     registry: &ChannelMailboxRegistry,
