@@ -232,3 +232,57 @@ async fn a_cut_source_submits_nothing_until_a_reopened_seed_reads_new_rows_pg() 
     );
     rig.close().await;
 }
+
+use crate::services::discord::turn_finalizer::terminal_handler::native_supply;
+use native_supply::native_resubmit::submits;
+
+/// Holds the outbox, then polls until the saved result's cleanup has been tried once.
+async fn held_cleanup(rig: &mut Rig) -> sqlx::pool::PoolConnection<sqlx::Postgres> {
+    rig.custody().await;
+    let held = rig.pool.acquire().await.unwrap();
+    poll(&mut rig.capture, &rig.port).await;
+    poll(&mut rig.capture, &rig.port).await;
+    let owed = rig.saved();
+    assert!(owed.outcome.is_some() && !owed.cleanup_complete);
+    held
+}
+
+/// #8385: every idle poll resubmitted the held cleanup. Unchanged, it is not submitted; one
+/// registry write submits it exactly once, and that try finishes it.
+#[tokio::test]
+async fn a_held_cleanup_is_resubmitted_only_after_its_registry_changes_pg() {
+    let mut rig = Rig::new(83850023, true).await;
+    let held = held_cleanup(&mut rig).await;
+    let before = submits(rig.f.ticket.channel_id);
+    for _ in 0..3 {
+        poll(&mut rig.capture, &rig.port).await;
+    }
+    assert_eq!(submits(rig.f.ticket.channel_id), before);
+    drop(held);
+    let mut other = rig.f.input.clone();
+    other["attempt"]["nonce"] = serde_json::json!("attempt-unrelated");
+    // A planned frame with no source: a write no native classification reads.
+    other["attempt"]["source"] = serde_json::json!({"kind":"planned"});
+    rig.f.history.prepare("unrelated", &other).unwrap();
+    poll(&mut rig.capture, &rig.port).await;
+    assert_eq!(submits(rig.f.ticket.channel_id), before + 1);
+    assert!(rig.saved().cleanup_complete);
+    rig.close().await;
+}
+
+/// A port built by a restart or boot restore keeps no stamp from the one before it.
+#[tokio::test]
+async fn a_new_port_submits_the_cleanup_its_predecessor_held_back_pg() {
+    let mut rig = Rig::new(83850024, true).await;
+    let held = held_cleanup(&mut rig).await;
+    let channel = rig.f.ticket.channel_id;
+    let before = submits(channel);
+    poll(&mut rig.capture, &rig.port).await;
+    assert_eq!(submits(channel), before);
+    drop(held);
+    let fresh = native_supply::port(channel, rig.shared.clone(), rig.capture.bindings.clone());
+    poll(&mut rig.capture, &fresh).await;
+    assert_eq!(submits(channel), before + 1);
+    assert!(rig.saved().cleanup_complete);
+    rig.close().await;
+}
