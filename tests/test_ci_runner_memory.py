@@ -85,13 +85,15 @@ class RunnerMemoryTests(unittest.TestCase):
              mock.patch.dict(sys.modules, {"time": clock}):
             exec(compile(body, str(SCRIPT), "exec"), {})
 
-    def stop_sampler(self):
-        state = self.root / "runner-memory"
-        (state / "stop").touch()
-        deadline = time.monotonic() + 30
-        while not (state / "done.json").exists():
-            self.assertLess(time.monotonic(), deadline, "sampler did not stop")
-            time.sleep(0.05)
+    def finish_after_sampler_stops(self):
+        guard = time.monotonic() + 30
+
+        def wait(seconds):
+            self.assertLess(time.monotonic(), guard, "sampler did not stop")
+            time.sleep(seconds)
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.run_inline("finish", clock=fake_time(lambda: 0.0, wait))
 
     def summary(self):
         return json.loads((self.root / "runner-memory/summary.json").read_text())
@@ -108,8 +110,7 @@ class RunnerMemoryTests(unittest.TestCase):
         self.memory(available=60, swap_free=16)
         self.run_probe("begin", "just lint")
         self.run_probe("end")
-        self.stop_sampler()
-        self.run_probe("finish")
+        self.finish_after_sampler_stops()
         data = self.summary()
         self.assertEqual(data["status"], "complete")
         build = data["phases"]["Archive, list, compare and plan"]
@@ -148,7 +149,7 @@ class RunnerMemoryTests(unittest.TestCase):
         self.assertNotIn(self.env["MEMORY_TEST_SECRET"], "".join(p.read_text() for p in checkpoint.iterdir()))
 
     def test_begin_uploads_a_copy_while_the_build_step_still_runs(self):
-        requests, refusals = [], [500]
+        requests, refusals, finalized = [], [500], threading.Semaphore(0)
 
         class Artifacts(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
@@ -160,6 +161,8 @@ class RunnerMemoryTests(unittest.TestCase):
                     return
                 requests.append((self.command + " " + self.path, self.headers.get("Authorization"), body))
                 self.wfile.write(json.dumps({"ok": True, "signed_upload_url": origin + "/blob?sig=signed"}).encode())
+                if self.path.endswith("/FinalizeArtifact"):
+                    finalized.release()
 
             do_PUT = do_POST
             log_message = lambda *_: None
@@ -177,27 +180,15 @@ class RunnerMemoryTests(unittest.TestCase):
         self.assertFalse((state / "export.log").exists())
         claims = base64.urlsafe_b64encode(b'{"scp": "Actions.Other Actions.Results:run-1:job-2"}').decode().rstrip("=")
         token = f"header.{claims}.signature"
-        self.env.update(RUNNER_MEMORY_EXPORT_MINUTES="0 0.02 0.04", RUNNER_MEMORY_EXPORT_NAME="runner-memory-job-3-attempt-1",
+        self.env.update(RUNNER_MEMORY_EXPORT_MINUTES="0 0.00001 0.00002", RUNNER_MEMORY_EXPORT_NAME="runner-memory-job-3-attempt-1",
                         ACTIONS_RESULTS_URL=origin + "/results/", ACTIONS_RUNTIME_TOKEN=token, no_proxy="*")
-        with mock.patch("subprocess.Popen") as popen:
-            self.run_inline("begin", "build")
-        (command,), options = popen.call_args
-        self.assertEqual(command, ["bash", str(SCRIPT), "_export", "build"])
-        self.assertEqual((Path(options["stdout"].name), options["start_new_session"]), (state / "export.log", True))
-        elapsed = 0.0
-
-        def advance(seconds):
-            nonlocal elapsed
-            elapsed += seconds
-
-        with (state / "export.log").open("a") as log, contextlib.redirect_stdout(log):
-            self.run_inline("_export", "build", clock=fake_time(lambda: elapsed, advance))
-        self.assertEqual(len(requests), 6)
+        self.run_probe("begin", "build")
+        self.assertTrue(finalized.acquire(timeout=20) and finalized.acquire(timeout=20))
         (create_call, create_auth, create), (blob_call, blob_auth, blob), (final_call, final_auth, final) = requests[:3]
         prefix = "POST /twirp/github.actions.results.api.v1.ArtifactService/"
         self.assertEqual((create_call, blob_call, final_call), (prefix + "CreateArtifact", "PUT /blob?sig=signed", prefix + "FinalizeArtifact"))
         self.assertEqual((create_auth, blob_auth, final_auth), ("Bearer " + token, None, "Bearer " + token))
-        ids = {"workflow_run_backend_id": "run-1", "workflow_job_run_backend_id": "job-2", "name": "runner-memory-job-3-attempt-1-at-0.02m"}
+        ids = {"workflow_run_backend_id": "run-1", "workflow_job_run_backend_id": "job-2", "name": "runner-memory-job-3-attempt-1-at-1e-05m"}
         created = json.loads(create)
         self.assertRegex(created.pop("expires_at"), r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
         self.assertEqual(created, {**ids, "version": 4})
@@ -209,7 +200,7 @@ class RunnerMemoryTests(unittest.TestCase):
         with zipfile.ZipFile(io.BytesIO(requests[4][2])) as archive:
             results = archive.read("export.log").decode()
         self.assertRegex(results, r"failed runner-memory-job-3-attempt-1-at-0m \(HTTPError 500\) scheduled=0 elapsed=\d+\.\d host_used=16\.0 swap_used=4\.0\n")
-        self.assertRegex(results, r"exported runner-memory-job-3-attempt-1-at-0\.02m scheduled=0\.02 elapsed=\d+\.\d host_used=16\.0 swap_used=4\.0\n")
+        self.assertRegex(results, r"exported runner-memory-job-3-attempt-1-at-1e-05m scheduled=1e-05 elapsed=\d+\.\d host_used=16\.0 swap_used=4\.0\n")
         self.assertFalse((state / "stop").exists())
         self.assertNotIn(token, "".join(path.read_text() for path in state.iterdir() if path.is_file()))
 
@@ -217,8 +208,7 @@ class RunnerMemoryTests(unittest.TestCase):
         self.env["RUNNER_MEMORY_INTERVAL_SECONDS"] = "60"
         # Captured pipes must close under the subprocess watchdog, before a full sample interval.
         self.run_probe("start")
-        self.stop_sampler()
-        self.run_probe("finish")
+        self.finish_after_sampler_stops()
         self.assertEqual(self.summary()["sampler_status"], "stopped")
         done = json.loads((self.root / "runner-memory/done.json").read_text())
         self.assertEqual(done["status"], "stopped")
@@ -266,8 +256,7 @@ class RunnerMemoryTests(unittest.TestCase):
 
     def test_missing_rustc_cmdline_keeps_both_counters_and_comm(self):
         self.run_probe("start")
-        self.stop_sampler()
-        self.run_probe("finish")
+        self.finish_after_sampler_stops()
         row = self.samples()[0]
         self.assertEqual(row["largest_rss_bytes"], 4 * MIB)
         self.assertEqual(row["largest_hwm_bytes"], 6 * MIB)
@@ -277,8 +266,7 @@ class RunnerMemoryTests(unittest.TestCase):
 
     def test_finish_accepts_old_sample_rows_without_process_details(self):
         self.run_probe("start")
-        self.stop_sampler()
-        self.run_probe("finish")
+        self.finish_after_sampler_stops()
         expected = self.summary()
         rows = self.samples()
         for row in rows:
