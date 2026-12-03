@@ -19,12 +19,14 @@ from pathlib import Path
 
 try:
     from ci.rust_test_inflow import audit_test_files, is_rust_source
+    from ci.rust_test_sources import lib_inventory
     from ci.source_guard_rows import parse_source_guard_rows
-    from rust_cfg import find_test_only_cfg_attribute
+    from rust_cfg import file_is_test_only, find_test_only_cfg_attribute
 except ModuleNotFoundError:  # imported from a repo-root unittest
     from scripts.ci.rust_test_inflow import audit_test_files, is_rust_source
+    from scripts.ci.rust_test_sources import lib_inventory
     from scripts.ci.source_guard_rows import parse_source_guard_rows
-    from scripts.rust_cfg import find_test_only_cfg_attribute
+    from scripts.rust_cfg import file_is_test_only, find_test_only_cfg_attribute
 
 
 PRODUCTION_PREFIXES = (
@@ -437,7 +439,7 @@ def risky_integer_column(column: str) -> bool:
 
 
 def audit_unwrap_panic(lines: list[AddedLine]) -> list[str]:
-    findings: list[str] = []
+    candidates: list[tuple[AddedLine, str]] = []
     for added in lines:
         if (
             not is_selected_production_path(added.path)
@@ -452,11 +454,24 @@ def audit_unwrap_panic(lines: list[AddedLine]) -> list[str]:
             continue
         for pattern, label in UNWRAP_PATTERNS:
             if pattern.search(added.text):
-                findings.append(
-                    f"{added.path}:{added.line_no}: new production {label}; "
-                    "handle the error or add `agentdesk-audit: allow-unwrap` with rationale"
-                )
-    return findings
+                candidates.append((added, label))
+    if not candidates:
+        return []
+
+    try:
+        file_cfg_texts = lib_inventory(Path.cwd()).file_cfg_texts
+    except (OSError, ValueError):
+        # An unreadable inventory cannot justify an exemption.
+        file_cfg_texts = {}
+    test_files = {
+        path for path in {added.path for added, _ in candidates}
+        if file_is_test_only(file_cfg_texts.get(Path(path).resolve()))
+    }
+    return [
+        f"{added.path}:{added.line_no}: new production {label}; "
+        "handle the error or add `agentdesk-audit: allow-unwrap` with rationale"
+        for added, label in candidates if added.path not in test_files
+    ]
 
 
 def audit_migration_integers(lines: list[AddedLine]) -> list[str]:
