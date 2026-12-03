@@ -66,7 +66,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
 url = { version = "2", optional = true }
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
-zstd = { version = "=0.13.3", default-features = false, optional = true }
+zstd = { version = "=0.13.4", default-features = false, optional = true }
 
 [dev-dependencies]
 adk-base = { path = "../adk-base", features = ["test-support"] }
@@ -80,4 +80,4 @@ tokio = { version = "1", features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
-zstd = { version = "=0.13.3", default-features = false }
+zstd = { version = "=0.13.4", default-features = false }

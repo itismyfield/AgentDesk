@@ -320,6 +320,10 @@ if run_check guards "User feature map static check"; then
 "$PYTHON" -m unittest tests.test_user_feature_map_static
 fi
 
+if run_check guards "Rust dependency advisories"; then
+bash scripts/ci/check-rust-advisories.sh --pr
+fi
+
 if run_check guards "Isolated instance declaration tests"; then
 "$PYTHON" -m unittest tests.test_dev_instance
 "$PYTHON" -m unittest tests.test_dev_instance_files
