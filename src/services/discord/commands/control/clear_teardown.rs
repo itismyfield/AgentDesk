@@ -226,7 +226,8 @@ async fn end_herdr(
         }
         drop(exclusion);
         TerminationResult::Retired
-    });
+    })
+    .for_clear();
     drop(transition.take());
     let result = terminate_explicit_herdr(request, shared.clone(), pool).await;
     if let Ok(cleared) = forgotten.await {
