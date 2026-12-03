@@ -370,31 +370,19 @@ async fn incident_13651_13652_13653_fixtures_replay_at_most_once_pg() {
     let Some(pool) = pool("agentdesk_message_outbox_redrive_incident_4424").await else {
         return;
     };
-    for (id, target, session) in [
-        (
-            13651,
-            "channel:1479671301387059200",
-            "catch_up_too_old:1479671301387059200:1524946021082337372",
-        ),
-        (
-            13652,
-            "channel:1490141485167808532",
-            "catch_up_too_old:1490141485167808532:1523549852120645634",
-        ),
-        (
-            13653,
-            "channel:1479671298497183835",
-            "catch_up_too_old:1479671298497183835:1525020393935605842",
-        ),
+    for (id, channel, message) in [
+        (13651, "100000000000000051", "100000000000000054"),
+        (13652, "100000000000000052", "100000000000000055"),
+        (13653, "100000000000000053", "100000000000000056"),
     ] {
         seed(
             &pool,
             id,
             "failed",
             "catch_up_too_old",
-            target,
+            &format!("channel:{channel}"),
             "catch-up notice",
-            session,
+            &format!("catch_up_too_old:{channel}:{message}"),
             None,
         )
         .await;
