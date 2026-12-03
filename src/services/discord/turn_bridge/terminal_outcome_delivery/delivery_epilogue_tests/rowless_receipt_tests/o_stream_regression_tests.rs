@@ -672,6 +672,3 @@ async fn i7453_foreign_owner_stops_before_finalize_pg() {
         live_case("answer".into(), false, "foreign").await;
     }
 }
-
-
-
