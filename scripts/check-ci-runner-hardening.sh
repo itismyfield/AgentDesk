@@ -8,50 +8,6 @@ error() {
   fail=1
 }
 
-# Ruby and its YAML/JSON/Digest libraries load once; each check runs in its own
-# fork with fresh ARGV, cwd and stdout, so no check sees another's state (#8475).
-ruby_dir="$(mktemp -d)"
-trap 'rm -rf "$ruby_dir"' EXIT
-ruby_server=0
-if command -v ruby >/dev/null 2>&1 && mkfifo "$ruby_dir/req" "$ruby_dir/resp"; then
-  ruby -rdigest -ryaml -rjson -e '
-    $stdout.sync = true
-    while (cwd = $stdin.gets("\0"))
-      script, out, argc = Array.new(3) { $stdin.gets("\0").chomp("\0") }
-      args = Array.new(Integer(argc)) { $stdin.gets("\0").chomp("\0") }
-      pid = fork do
-        Dir.chdir(cwd.chomp("\0"))
-        $stdin.reopen(File::NULL)
-        $stdout.reopen(out, "w")
-        ARGV.replace(args)
-        load File.expand_path(script)
-      end
-      Process.wait(pid)
-      puts($?.exited? ? $?.exitstatus : 1)
-    end
-  ' <"$ruby_dir/req" >"$ruby_dir/resp" &
-  exec 8>"$ruby_dir/req" 9<"$ruby_dir/resp"
-  ruby_server=1
-fi
-
-# run_ruby - ARGS (script on stdin) or run_ruby FILE.rb ARGS, like `ruby`.
-run_ruby() {
-  local script="$1" status
-  shift
-  if [ "$script" = - ]; then
-    script="$ruby_dir/script.rb"
-    cat >"$script"
-  fi
-  if [ "$ruby_server" != 1 ]; then
-    ruby "$script" "$@"
-    return
-  fi
-  printf '%s\0' "$PWD" "$script" "$ruby_dir/out" "$#" "$@" >&8
-  IFS= read -r status <&9 || status=1
-  cat "$ruby_dir/out"
-  return "$status"
-}
-
 python3 scripts/ci/nested_libtest.py check || error "nested libtest declarations must pass validation"
 python3 scripts/ci/cargo_test_filters.py || error "main, nightly and Windows warm cargo test commands must not carry a name filter"
 
@@ -74,7 +30,7 @@ readonly RUNNER_MEMORY_STEPS_JSON='{
 }'
 
 validate_runner_memory_wiring() {
-  if ! run_ruby - "$RUNNER_MEMORY_STEPS_JSON" "$pr_workflow" "$main_workflow" "$nightly_workflow" <<'RUBY'
+  if ! ruby - "$RUNNER_MEMORY_STEPS_JSON" "$pr_workflow" "$main_workflow" "$nightly_workflow" <<'RUBY'
 require "yaml"
 require "json"
 specs = JSON.parse(ARGV.shift)
@@ -133,7 +89,7 @@ verify_helper_hash() {
     error "missing $helper"
     return 1
   fi
-  if ! actual="$(run_ruby - "$helper" <<<'print Digest::SHA256.file(ARGV.fetch(0)).hexdigest')"; then
+  if ! actual="$(ruby -rdigest -e 'print Digest::SHA256.file(ARGV.fetch(0)).hexdigest' "$helper")"; then
     error "cannot hash $helper"
     return 1
   fi
@@ -149,7 +105,7 @@ validate_pr_debug_envs() {
     return
   fi
 
-  if ! run_ruby - "$pr_workflow" "$RUNNER_MEMORY_STEPS_JSON" "$WSL_RUST_BUILD_RUNNER" <<'RUBY'
+  if ! ruby - "$pr_workflow" "$RUNNER_MEMORY_STEPS_JSON" "$WSL_RUST_BUILD_RUNNER" <<'RUBY'
 require "yaml"
 require "json"
 require "digest"
@@ -1038,17 +994,17 @@ verify_helper_hash scripts/ci/pr_nextest_wiring.rb fa1a71c6481545a49693ebaa90ff0
 verify_helper_hash .github/actions/pr-nextest-setup/action.yml eb2bed4b88d18e067175c1e4055471116da4b9fceb849a16e267dc5fe4686965 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 888892db12a7fa0173b7f211571a255f84c619f6045fd15c8fe841fd2fd3f5a8 || exit 1
 verify_helper_hash scripts/ci/preinstalled_tools_wiring.rb 277aaaa2a32c76dec58a97b9d89f4fa407dce4627d2bb588ed8ca9d01af26538 || exit 1
-run_ruby scripts/ci/preinstalled_tools_wiring.rb .github/workflows/ci-pr.yml .github/workflows/ci-main.yml || error "self-hosted install-action steps must sit behind a matching preinstalled-tool check"
+ruby scripts/ci/preinstalled_tools_wiring.rb .github/workflows/ci-pr.yml .github/workflows/ci-main.yml || error "self-hosted install-action steps must sit behind a matching preinstalled-tool check"
 validate_runner_memory_wiring
 validate_main_script_check_shards() {
-  if ! run_ruby scripts/ci/main_script_check_shards.rb "$main_workflow" "$RUNNER_MEMORY_STEPS_JSON"; then
+  if ! ruby scripts/ci/main_script_check_shards.rb "$main_workflow" "$RUNNER_MEMORY_STEPS_JSON"; then
     error "$main_workflow must preserve fail-closed giant-file selector and evidence wiring across every script-check shard"
   fi
 }
 validate_main_script_check_shards
 
 validate_main_lint_and_nextest() {
-  if ! run_ruby - "$main_workflow" "$pr_workflow" "$nightly_workflow" "$RUNNER_MEMORY_STEPS_JSON" "$WSL_LINT_RUNNER" <<'RUBY'
+  if ! ruby - "$main_workflow" "$pr_workflow" "$nightly_workflow" "$RUNNER_MEMORY_STEPS_JSON" "$WSL_LINT_RUNNER" <<'RUBY'
 require "yaml"
 require "json"
 require "digest"
@@ -1162,7 +1118,7 @@ RUBY
 validate_main_lint_and_nextest
 
 validate_windows_cache_warm() {
-  if ! run_ruby - "$warm_workflow" "$pr_workflow" "$main_workflow" <<'RUBY'
+  if ! ruby - "$warm_workflow" "$pr_workflow" "$main_workflow" <<'RUBY'
 require "yaml"
 warm_path, pr_path, ci_main_path = ARGV
 warm = YAML.load_file(warm_path)
@@ -1242,7 +1198,7 @@ validate_windows_cache_warm
 # A GitHub release outage must not stop PR jobs: sccache falls back to an uncached build and
 # ripgrep to the OS package manager, each with a warning annotation so the fallback stays visible.
 validate_tool_download_fallbacks() {
-  if ! run_ruby - "$pr_workflow" "$sccache_action" <<'RUBY'
+  if ! ruby - "$pr_workflow" "$sccache_action" <<'RUBY'
 require "yaml"
 pr_path, action_path = ARGV
 errors = []
@@ -1334,7 +1290,7 @@ validate_workflow_job_policy() {
   fi
 
   while IFS= read -r -d '' workflow; do
-    if ! run_ruby - "$workflow" "$main_workflow" "$pr_workflow" "$WSL_RUST_BUILD_RUNNER" "$WSL_LINT_RUNNER" <<'RUBY'
+    if ! ruby - "$workflow" "$main_workflow" "$pr_workflow" "$WSL_RUST_BUILD_RUNNER" "$WSL_LINT_RUNNER" <<'RUBY'
 require "yaml"
 require "json"
 
@@ -1507,7 +1463,7 @@ validate_required_check_publishers() {
     workflows+=("$workflow")
   done < <(workflow_files)
 
-  if ! run_ruby - "$pr_workflow" "$REQUIRED_CHECKS_JSON" "${workflows[@]}" <<'RUBY'
+  if ! ruby - "$pr_workflow" "$REQUIRED_CHECKS_JSON" "${workflows[@]}" <<'RUBY'
 require "yaml"
 require "json"
 

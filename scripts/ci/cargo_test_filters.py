@@ -25,8 +25,6 @@ LIBTEST_VALUE = frozenset({"--skip", "--logfile", "--format", "--color", "-Z", "
                            "--shuffle-seed"})
 CONTROL = frozenset({";", "&&", "||", "|", "&", "(", ")", "do", "done", "then", "fi"})
 REDIRECT = re.compile(r"\d*[<>]")
-# libyaml when present: this runs in every hardening check (#8475).
-SAFE_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 
 def commands(script):
@@ -64,7 +62,7 @@ def filters(words):
 def findings(repo_root):
     errors = []
     for relative in WORKFLOWS:
-        document = yaml.load((repo_root / relative).read_text("utf-8"), Loader=SAFE_LOADER) or {}
+        document = yaml.safe_load((repo_root / relative).read_text("utf-8")) or {}
         for job_id, job in (document.get("jobs") or {}).items():
             for step in (job or {}).get("steps") or []:
                 run = step.get("run") if isinstance(step, dict) else None

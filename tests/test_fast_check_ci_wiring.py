@@ -26,13 +26,6 @@ CI_RUNNER_HARDENING_SHA256 = re.search(
     r"pin scripts/check-ci-runner-hardening\.sh ([0-9a-f]{64})", PR_WORKFLOW.read_text(encoding="utf-8")
 ).group(1)
 NESTED_CHECKER_STUB = "import sys\nassert sys.argv[1:] == ['check'], 'nested checker must receive check'\n"
-# libyaml when present: these tests reparse ci-pr.yml in loops (#8475).
-YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
-
-
-def load_yaml(text: str):
-    return yaml.load(text, Loader=YAML_LOADER)
-
 
 MIRROR_IF = "${{ !github.event.pull_request.draft && !cancelled() }}"
 JUDGE_IF = "${{ always() }}"
@@ -249,12 +242,12 @@ def workflow_paths(root: Path = REPO_ROOT) -> tuple[Path, ...]:
 
 
 def paths_filter_definitions(workflow: str) -> dict[str, list[str]]:
-    parsed = load_yaml(workflow)
+    parsed = yaml.safe_load(workflow)
     steps = parsed["jobs"]["changes"]["steps"]
     filter_step = next(
         step for step in steps if step.get("uses") == "dorny/paths-filter@v3"
     )
-    return load_yaml(filter_step["with"]["filters"])
+    return yaml.safe_load(filter_step["with"]["filters"])
 
 
 def just_recipe_commands(justfile: str, recipe_name: str) -> tuple[str, ...]:
@@ -275,7 +268,7 @@ def just_recipe_commands(justfile: str, recipe_name: str) -> tuple[str, ...]:
 
 class FastCheckCiWiringTests(unittest.TestCase):
     def test_draft_pr_defers_every_runner_except_the_required_judge(self) -> None:
-        document = load_yaml(PR_WORKFLOW.read_text(encoding="utf-8"))
+        document = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))
         self.assertEqual(document[True]["pull_request"], {
             "types": ["opened", "synchronize", "reopened", "ready_for_review"],
         })
@@ -297,7 +290,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
                     self.assertEqual(eval_step_if(condition, context), eval_step_if(original, context), job_id)
 
     def test_draft_judge_fails_before_checkout_and_leaves_ready_judgment_intact(self) -> None:
-        judge = load_yaml(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["required_contexts"]
+        judge = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["required_contexts"]
         self.assertEqual(judge["if"], JUDGE_IF)
         draft, checkout = judge["steps"][:2]
         self.assertEqual(draft["name"], "Reject draft PR")
@@ -315,7 +308,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
         baseline = self.run_hardening_fixture(workflow)
         self.assertEqual(baseline.returncode, 0, baseline.stderr)
-        jobs = load_yaml(workflow)["jobs"]
+        jobs = yaml.safe_load(workflow)["jobs"]
         for job_id in jobs:
             job = job_block(workflow, job_id)
             if job_id == "required_contexts":
@@ -342,7 +335,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertNotIn("done < <(git ls-files)\n", guard)
 
     def test_verified_skip_is_shared_by_independent_rust_jobs_and_mirrors(self) -> None:
-        jobs = load_yaml(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+        jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
         verified = ("steps.comment_only.outcome == 'success' && "
                     "steps.comment_only.outputs.comment_only == 'true' && "
                     "steps.comment_only.outputs.rust_tests_skip == 'true'")
@@ -361,7 +354,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
                     }), skip != "true")
 
     def test_rust_comment_skip_retains_compile_and_lint_checks(self) -> None:
-        outputs = load_yaml(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["changes"]["outputs"]
+        outputs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["changes"]["outputs"]
         cases = (("rust comments", "false", "success", "true", True),
                  ("missing lint proof", None, "success", "true", True),
                  ("empty lint proof", "", "success", "true", True),
@@ -382,7 +375,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
 
     def test_pr_lint_runner_is_the_ubuntu_compile_and_policy_lane(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
-        jobs = load_yaml(workflow)["jobs"]
+        jobs = yaml.safe_load(workflow)["jobs"]
         self.assertNotIn("check_fast", jobs)
         job = jobs["lint"]
 
@@ -506,13 +499,13 @@ class FastCheckCiWiringTests(unittest.TestCase):
             "identity_guarded_save_rejects_stale_write_against_newer_turn",
         ):
             self.assertIn(selector, selectors)
-        jobs = load_yaml(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+        jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
         for job_id in ("rust_build", "test_evidence"):
             runs = " ".join(str(step.get("run", "")) for step in jobs[job_id]["steps"])
             self.assertIn("nextest_ci.py selector-audit --plan", runs, job_id)
 
     def test_pg15_owner_proof_follows_execution_gate_after_successful_build(self) -> None:
-        jobs = load_yaml(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+        jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
         self.assertEqual(jobs["pg15_owner_proof"]["needs"], ["changes", "rust_build"])
         for rust_tests in ("true", "false"):
             for result in ("success", "failure", "cancelled", "skipped"):
@@ -525,7 +518,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
     def test_fast_targeted_context_fails_closed_on_each_pg15_outcome_its_gate_forbids(self) -> None:
         sys.path.insert(0, str(REPO_ROOT / "scripts/ci"))
         import nextest_required
-        judge = load_yaml(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["required_contexts"]
+        judge = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["required_contexts"]
         self.assertIn("pg15_owner_proof", judge["needs"])
         red = {
             ("true", "success"): False, ("true", "skipped"): True,
@@ -543,7 +536,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 self.assertEqual(not ok, expected_red, lines)
 
     def test_pg15_owner_proof_runs_the_exact_ids_on_a_postgres_15_server(self) -> None:
-        job = load_yaml(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["pg15_owner_proof"]
+        job = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["pg15_owner_proof"]
         self.assertEqual(job["env"]["POSTGRES_SERVICE_IMAGE"], "postgres:15")
         names = [step.get("name") for step in job["steps"]]
         order = ["Start PostgreSQL service", "Require PostgreSQL 15 server",
@@ -587,7 +580,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
             self.assertEqual(exact, (REPO_ROOT / path).read_text(encoding="utf-8").split())
 
     def test_pg15_imports_the_current_run_archive_without_a_build(self) -> None:
-        jobs = load_yaml(PR_WORKFLOW.read_text())["jobs"]
+        jobs = yaml.safe_load(PR_WORKFLOW.read_text())["jobs"]
         job = jobs["pg15_owner_proof"]
         self.assertEqual(job["needs"], ["changes", "rust_build"])
         downloads = [s for s in job["steps"] if s.get("uses", "").startswith("actions/download-artifact")]
@@ -606,7 +599,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
     def test_lint_build_limit_reaches_the_cargo_process(self) -> None:
         for workflow in (PR_WORKFLOW, REPO_ROOT / ".github/workflows/ci-main.yml"):
             with self.subTest(workflow=workflow.name), tempfile.TemporaryDirectory() as temp:
-                job = load_yaml(workflow.read_text())["jobs"]["lint"]
+                job = yaml.safe_load(workflow.read_text())["jobs"]["lint"]
                 self.assertEqual(job.get("env", {}).get("CARGO_BUILD_JOBS"), "2")
                 step = next(s for s in job["steps"] if s.get("name") == "just lint")
                 self.assertNotIn("CARGO_BUILD_JOBS", step.get("env", {}))
@@ -647,7 +640,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         for name in ("rust_or_policy", "rust_compile", "cross_os_rust"):
             with self.subTest(filter=name):
                 self.assertTrue(selects(filters[name], "crates/adk-store/Cargo.toml"))
-        jobs = load_yaml(workflow)["jobs"]
+        jobs = yaml.safe_load(workflow)["jobs"]
         check, targets = jobs["check_fast_cross_os"], jobs["check_fast_cross_os_targets"]
         python_step_name = (
             "Provision Python 3.11 (tomllib owner for rust_test_sources)"
@@ -722,7 +715,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 self.assertNotEqual(self.run_hardening_fixture(mutated).returncode, 0)
 
     def test_windows_nextest_consumers_follow_its_single_install(self) -> None:
-        steps = load_yaml(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"][
+        steps = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"][
             "check_fast_cross_os_targets"
         ]["steps"]
         installs = [index for index, step in enumerate(steps) if step.get("name") == "Install cargo-nextest"]
@@ -741,7 +734,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
     def test_engine_runtime_lease_and_frontier_owners_select_windows(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
         filters = paths_filter_definitions(workflow)
-        jobs = load_yaml(workflow)["jobs"]
+        jobs = yaml.safe_load(workflow)["jobs"]
         for path in (
             "src/services/engine_runtime/mod.rs",
             "src/services/engine_runtime/relay_state.rs",
@@ -852,7 +845,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
 
     def test_inflight_lock_primitive_triggers_required_native_windows_lane(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
-        jobs = load_yaml(workflow)["jobs"]
+        jobs = yaml.safe_load(workflow)["jobs"]
         cross_os = jobs["check_fast_cross_os"]
         owner_paths = (
             "src/services/discord/inflight/store.rs",
@@ -938,7 +931,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertEqual(non_lib, ["cargo test --bins --test '*' -- --skip _pg --skip pg_ --skip postgres",
                                    "cargo test --doc ClaudeBinary"])
 
-        main_jobs = load_yaml(MAIN_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+        main_jobs = yaml.safe_load(MAIN_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
         lint_run = next(step["run"] for step in main_jobs["lint"]["steps"] if step.get("name") == "just lint")
         observed = next(line.strip().split(" | tee ")[0] for line in lint_run.splitlines() if line.strip().startswith("cargo clippy "))
         self.assertEqual(observed.replace(" --message-format=json", ""), just_recipe_commands(justfile, "lint")[0])
@@ -976,7 +969,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
 
     def test_windows_nightly_runs_both_native_phases_with_separate_time_budgets(self) -> None:
         import shlex
-        jobs = load_yaml(NIGHTLY_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+        jobs = yaml.safe_load(NIGHTLY_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
         job = jobs["full_windows"]
         steps = [step for step in job["steps"] if "nextest-native.sh" in step.get("run", "")]
         self.assertEqual([shlex.split(step["run"])[-1] for step in steps], ["prepare", "run"])
@@ -995,7 +988,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
 
     def test_relay_authority_contract_job_uses_pinned_recipe(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
-        mutation = load_yaml(workflow)["jobs"]["relay_authority_mutations"]
+        mutation = yaml.safe_load(workflow)["jobs"]["relay_authority_mutations"]
         self.assertEqual(mutation["if"], RUST_REQUIRED_IF)
         self.assertEqual(mutation["needs"], "changes")
         self.assertEqual(mutation["runs-on"], "ubuntu-latest")
@@ -1061,13 +1054,13 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertEqual(fetch.get("timeout-minutes"), 10)
 
     def test_mutation_job_prepares_online_dependencies_before_offline_mutations(self) -> None:
-        job = load_yaml(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"][
+        job = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"][
             "relay_authority_mutations"
         ]
         self.assert_mutation_dependency_preparation(job)
 
     def test_required_judge_backstops_judge_and_gate_content_hashes(self) -> None:
-        jobs = load_yaml(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+        jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
         gate_sha = hashlib.sha256((REPO_ROOT / "scripts/check-ci-runner-hardening.sh").read_bytes()).hexdigest()
         judge_sha = hashlib.sha256((REPO_ROOT / "scripts/ci/nextest_required.py").read_bytes()).hexdigest()
         self.assertEqual(gate_sha, CI_RUNNER_HARDENING_SHA256)
@@ -1091,7 +1084,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
         scripts_job = job_block(workflow, "scripts")
         aggregate = step_block(scripts_job, "Run script checks")
-        parsed_steps = load_yaml(workflow)["jobs"]["scripts"]["steps"]
+        parsed_steps = yaml.safe_load(workflow)["jobs"]["scripts"]["steps"]
         parsed_aggregate = [
             step for step in parsed_steps if step.get("name") == "Run script checks"
         ]
@@ -1181,7 +1174,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertIn('GFP_REFRESH_DOCS=1 "$PYTHON" scripts/giant_file_progress.py', aggregate)
         self.assertNotIn('"$PYTHON" scripts/generate_inventory_docs.py\n', aggregate)
         self.assertIn("tests.test_giant_file_progress tests.test_inventory_giant_split", aggregate)
-        parsed_pr = load_yaml(workflow)
+        parsed_pr = yaml.safe_load(workflow)
         run_step = next(step for step in parsed_pr["jobs"]["scripts"]["steps"]
                         if step.get("name") == "Run script checks")
         expected_pr_env = {"GFP_EVENT_NAME": "${{ github.event_name }}",
@@ -1194,7 +1187,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         upload = next(step for step in parsed_pr["jobs"]["scripts"]["steps"] if step.get("name") == "Upload giant-file progress evidence")
         self.assertEqual(upload["if"], "always()")
         self.assertEqual(upload["with"]["path"], "target/giant-file-progress/evidence.json")
-        main_steps = load_yaml(MAIN_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["scripts"]["steps"]
+        main_steps = yaml.safe_load(MAIN_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["scripts"]["steps"]
         main_run = next(step for step in main_steps if step.get("name") == "Run script checks")
         self.assertEqual(main_run["env"]["GFP_CANDIDATE_SHA"], "${{ github.sha }}")
         self.assertEqual(main_run["env"]["GFP_REF"], "${{ github.ref }}")
@@ -1450,7 +1443,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
 
     def test_required_job_needs_closure_has_role_specific_scheduling_policy(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
-        jobs = load_yaml(workflow)["jobs"]
+        jobs = yaml.safe_load(workflow)["jobs"]
         built = "${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success'"
         n_gate = built + " }}"
         rust_gate = "${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_build == 'true' }}"
@@ -1501,7 +1494,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0, result.stderr)
 
     def test_change_surfaces_wiring_table_is_the_exact_judge_closure(self) -> None:
-        jobs = load_yaml(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+        jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
         doc = (REPO_ROOT / "docs/agent-maintenance/change-surfaces.md").read_text(encoding="utf-8")
         blocks = re.findall(r"<!-- required-gate-wiring -->\n(.*?)\n *<!-- /required-gate-wiring -->", doc, re.S)
         self.assertEqual(len(blocks), 1, "change-surfaces.md must hold exactly one judge wiring table")
@@ -1657,7 +1650,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 self.assertIn("content hash mismatch", result.stderr)
 
     def test_required_jobs_hash_backstops_reject_judge_and_gate_mutations(self) -> None:
-        jobs = load_yaml(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+        jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
         run = next(step["run"] for step in jobs["required_contexts"]["steps"] if step.get("name") == "Verify pinned judge and CI structure")
         pin_only = run.rsplit("\nscripts/check-ci-runner-hardening.sh\n", 1)[0]
         judge = (REPO_ROOT / "scripts/ci/nextest_required.py").read_text(encoding="utf-8")
@@ -1792,7 +1785,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
 
     def test_required_pr_steps_cannot_be_silently_disabled(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
-        jobs = load_yaml(workflow)["jobs"]
+        jobs = yaml.safe_load(workflow)["jobs"]
         protected_steps = {
             "scripts": (
                 (
@@ -2002,7 +1995,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertEqual(entries.get("SCCACHE_GHA_ENABLED"), "")
 
     def test_nightly_macos_sccache_reset_writes_both_empty_values(self) -> None:
-        workflow = load_yaml(NIGHTLY_WORKFLOW.read_text(encoding="utf-8"))
+        workflow = yaml.safe_load(NIGHTLY_WORKFLOW.read_text(encoding="utf-8"))
         disable = next(
             step for step in workflow["jobs"]["full_macos"]["steps"]
             if step.get("name") == "Disable sccache on macOS"
@@ -2059,7 +2052,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         # The lib-test rustc runs 20+ minutes after the last cached request; hardening pins only the PR env.
         for path in (PR_WORKFLOW, MAIN_WORKFLOW, NIGHTLY_WORKFLOW):
             with self.subTest(workflow=path.name):
-                env = load_yaml(path.read_text(encoding="utf-8"))["env"]
+                env = yaml.safe_load(path.read_text(encoding="utf-8"))["env"]
                 self.assertEqual(env.get("SCCACHE_IDLE_TIMEOUT"), "0")
 
     def test_test_lane_baseline_uses_candidate_snapshot_refs(self) -> None:
@@ -2091,7 +2084,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         sys.path.insert(0, str(REPO_ROOT / "scripts/ci"))
         import nextest_required
         self.assertIn("Script checks", nextest_required.CONTEXTS)
-        self.assertEqual(load_yaml(pr_workflow)["jobs"]["required_contexts"]["name"], nextest_required.GATE)
+        self.assertEqual(yaml.safe_load(pr_workflow)["jobs"]["required_contexts"]["name"], nextest_required.GATE)
         self.assertRegex(
             job_block(pr_workflow, "scripts"),
             r"(?m)^          TEST_LANE_BASELINE_REF: HEAD\^1$",
@@ -2414,7 +2407,7 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_windows_warm_times_out_steps_before_advisory_job(self) -> None:
-        job = load_yaml(WARM_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["windows_cache_warm"]
+        job = yaml.safe_load(WARM_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["windows_cache_warm"]
         self.assertIs(job["continue-on-error"], True)
         compile_steps = [step for step in job["steps"] if "cargo" in step.get("run", "")]
         self.assertEqual(len(compile_steps), 2)
@@ -2773,7 +2766,7 @@ jobs:
 
 class StatechartsMatrixWorkflowTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.workflow = load_yaml((REPO_ROOT / ".github/workflows/statecharts-tlc.yml").read_text())
+        self.workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/statecharts-tlc.yml").read_text())
         self.tlc = self.workflow["jobs"]["tlc"]
         self.summary = self.workflow["jobs"]["summary"]
 
