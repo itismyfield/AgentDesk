@@ -180,7 +180,9 @@ CustodyKept == (Mapped /\ ~ended) => journal
 QuietWhenEmpty == (Front > N) => wait = 0
 \* Consecutive mailbox lookup failures alone never keep a timer armed past the cap.
 LookupStops == lookErr >= Cap => ~armed
-\* A failed mailbox look changes no input, journal, count or saved deadline.
+\* A failed mailbox look changes no input, journal, count or saved deadline. An action property:
+\* statecharts_tlc.py runs only liveness PROPERTY entries, so check it with plain TLC (PROPERTY
+\* LookupKeepsInput on HerdrHandoffHeldLookupCap.cfg).
 LookupKeepsInput == [][LookFail => UNCHANGED <<journal, orig, ended, up, failures, spender, wait, q, holds, looks, delivered, retained, told>>]_vars
 \* Liveness: every input is delivered, or retained and told, or cancelled by its person.
 FrontProgress == <> (\A i \in Ids: q[i] \in {"delivered", "retained", "cancelled"}

@@ -126,7 +126,7 @@ violation matched.
 | SharedBudget (mutant) | one count per journal | RED OwnBudget, QuietWhenEmpty |
 | NoRelease (mutant) | a left channel's ended journal is kept | RED EndedLeftDelivers |
 | AlwaysLeft, ReleaseUnended (mutants) | a journal is dropped too early | RED OnlyEndedLeftReleased |
-| LookupCap | host refuses; mailbox looks may fail | GREEN (LookupStops, LookupKeepsInput) |
+| LookupCap | host refuses; mailbox looks may fail | GREEN (LookupStops; LookupKeepsInput by plain TLC) |
 | LookupForever (mutant) | every failed look re-arms the timer | RED LookupStops |
 
 ## Mailbox lookup failures of the retry timer (#8516)
@@ -152,7 +152,7 @@ changes the input, the journal or its saved deadline.
 | Rule | Meaning |
 |---|---|
 | `LookupStops` (safety) | at the cap a timer is no longer armed |
-| `LookupKeepsInput` (action) | a failed look changes no input, journal, count or deadline |
+| `LookupKeepsInput` (action, plain TLC only) | a failed look changes no input, journal, count or deadline |
 
 Every entry point that arms the timer:
 
