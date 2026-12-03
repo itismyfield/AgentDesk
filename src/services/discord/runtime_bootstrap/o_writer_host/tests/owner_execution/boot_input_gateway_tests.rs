@@ -317,8 +317,14 @@ async fn foreign_o_input_recovers_once_after_handback_pg() {
         |f| {
             Box::pin(async move {
                 use crate::services::discord::{advance_last_message_checkpoint, catch_up};
-                use crate::test_support::wait::{WAIT_CAP, await_within};
+                use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
 
+                let subscriber = tracing_subscriber::fmt()
+                    .with_test_writer()
+                    .with_max_level(tracing::Level::INFO)
+                    .with_ansi(false)
+                    .finish();
+                let _trace = tracing::subscriber::set_default(subscriber);
                 prepare_gateway(f).await;
                 let provider = ProviderKind::Claude;
                 let channel = serenity::ChannelId::new(f.channel);
@@ -363,14 +369,51 @@ async fn foreign_o_input_recovers_once_after_handback_pg() {
                     );
                 }
 
+                let expected = f.request();
+                let effects = f.effects.clone();
+                let _effect = herdr_consent::override_boot_effect_for_tests(move |request| {
+                    assert_eq!(request.user_msg_id, expected.user_msg_id);
+                    assert_eq!(request.user_text, expected.user_text);
+                    effects.fetch_add(1, Ordering::SeqCst);
+                    Ok(crate::services::cluster::intake_turn::IntakeExecution::Executed)
+                });
+                f.release.add_permits(1);
+                poll_within(
+                    async || {
+                        host::channel_accepts(f.channel)
+                            .then_some(())
+                            .ok_or_else(|| "home writer is still starting".into())
+                    },
+                    WAIT_CAP,
+                    "home writer readiness",
+                )
+                .await
+                .unwrap();
                 await_within(
-                    catch_up::catch_up_missed_messages(&history.http, &f.shared, &provider),
+                    Box::pin(catch_up::catch_up_missed_messages(
+                        &history.http,
+                        &f.shared,
+                        &provider,
+                    )),
                     WAIT_CAP,
                 )
                 .await;
                 assert!(history.state.returned.lock().unwrap().contains(&f.message));
-                assert_one_custody(f);
-                release_and_assert_one_effect(f).await;
+                poll_within(
+                    async || {
+                        (f.effects.load(Ordering::SeqCst) == 1 && f.disk().is_empty())
+                            .then_some(())
+                            .ok_or_else(|| "the recovered original has not drained once".into())
+                    },
+                    WAIT_CAP,
+                    "home catch-up execution",
+                )
+                .await
+                .unwrap();
+                assert_eq!(
+                    f.shared.last_message_ids.get(&channel).map(|id| *id),
+                    Some(f.message)
+                );
                 await_within(
                     catch_up::catch_up_missed_messages(&history.http, &f.shared, &provider),
                     WAIT_CAP,

@@ -121,7 +121,7 @@ paths below.
 - Category ②, replacement. `foreign_o_input_recovers_once_after_handback_pg`
   exercises an actual PG owner observation, receives the source on the other
   node, and recovers that same ID through Discord history on the home. It checks
-  one durable queue entry, one provider effect and no second effect after a
+  the settled checkpoint, one provider effect and no second effect after a
   repeated sweep. The fixture switches the node's execution view to reproduce
   handback while TLC covers the lease transition.
 
