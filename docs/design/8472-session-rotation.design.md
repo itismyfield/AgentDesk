@@ -226,7 +226,7 @@ POST는 본문과 receipt를 저장할 뿐 종료·기동을 허가하지 않는
 
 ### 4.1 공통 인터페이스
 
-`transcript_rotation/machine.rs`와 `recovery.rs`는 `InteractiveSessionHost`와 capabilities만 사용한다. HostKind, tmux 이름 규칙, Herdr pane 종류를 검사하지 않는다.
+회전 상태 기계 모듈(transcript_rotation 아래 machine, 예정)과 `recovery.rs`는 `InteractiveSessionHost`와 capabilities만 사용한다. HostKind, tmux 이름 규칙, Herdr pane 종류를 검사하지 않는다.
 
 | 계약 | 의미 | 분류 |
 |---|---|---|
@@ -766,7 +766,7 @@ PG CAS와 Owner 파일은 하나의 트랜잭션이 아니다. clear와 겹쳐 �
 | R26 | `src/services/discord/router/message_handler/provider_dispatch/owner_input/native_input.rs:188–214` | 일반 wake 전 회전 복원 |
 | R27 | `src/services/discord/runtime_bootstrap/queued_recovery.rs:54–58,335–343` | Gateway·worker 복구와 intake 개방 |
 | R28 | `src/services/discord/queue_io/input_owner/notice.rs:8–35,90–112` 및 `retained_notice.rs:47` | 회전 NoticeIntent·persistent dedupe·receipt |
-| R29 | `src/services/transcript_rotation/machine.rs`, `recovery.rs`, `drain.rs` [신규] | host 종류를 모르는 공통 상태기계 |
+| R29 | 회전 상태 기계 모듈(transcript_rotation 아래 machine, 예정), `recovery.rs`, `drain.rs` [신규] | host 종류를 모르는 공통 상태기계 |
 
 ### 9.2 직접 입력과 완료 경계
 
