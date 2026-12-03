@@ -30,7 +30,7 @@ function safe<T>(promise: Promise<T>, fallback: T): Promise<T> {
 
 export async function fetchDashboardBootstrap(): Promise<BootstrapData> {
   const [agents, settings] = await Promise.all([
-    safe(api.getAgents(), [] as Agent[]),
+    api.getAgents(),
     safe(api.getSettings(), DEFAULT_SETTINGS as Partial<CompanySettings>),
   ]);
   return {
