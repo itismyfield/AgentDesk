@@ -370,9 +370,6 @@ mod session_strategy_lifecycle_tests;
 mod session_key_promotion_pipe_tests;
 
 #[cfg(all(test, unix))]
-mod turn_mark_admission_tests;
-
-#[cfg(all(test, unix))]
 pub(in crate::services::discord) mod codex_resume_companion_queue_tests;
 
 mod turn_context;

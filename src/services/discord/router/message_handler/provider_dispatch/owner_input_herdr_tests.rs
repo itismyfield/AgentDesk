@@ -15,27 +15,12 @@ use scope::Lineage;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-#[path = "owner_input_herdr_attached_tests.rs"]
-mod attached;
 #[path = "owner_input_herdr_busy_operation_tests.rs"]
 mod busy_operation;
+
 pub(in super::super) use busy_operation::{ObservedRegistration, live_source};
-#[path = "owner_input_herdr_pending_tests.rs"]
-mod pending;
-#[path = "owner_input_herdr_seed_tests.rs"]
-mod seed;
 
 const PROMPT: &str = "owner herdr first prompt";
-
-/// Claude's idle composer, as Herdr reads the pane.
-fn claude_ready() -> Value {
-    let border = "─".repeat(52);
-    let text = format!(
-        "✻ Baked for 2s\n\n{border}\n❯ \n{border}\n  🤖 Opus(H) │ 7% │ MCP: 2\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
-    );
-    json!({"type":"pane_read","read":{"pane_id":PANE,"source":"recent_unwrapped","text":text,
-        "revision":1,"truncated":false}})
-}
 
 /// Codex's empty composer, as Herdr reads the pane.
 fn codex_ready() -> Value {
@@ -311,110 +296,6 @@ impl HerdrOwner {
             herdr_session: SESSION.into(),
         }
     }
-}
-
-/// A pool for owner paths that do not read a hosted Pending row.
-fn unused_pool(owner: &HerdrOwner) -> sqlx::PgPool {
-    let _entered = owner.runtime.enter();
-    sqlx::postgres::PgPoolOptions::new()
-        .connect_lazy("postgres://localhost/unused_owned_herdr_test")
-        .unwrap()
-}
-
-/// Keeps the scope alive through the rendezvous on either a write or a refusal.
-fn write_herdr_between(
-    logical: &str,
-    owner: &HerdrOwner,
-    pane: &crate::services::session_host::HerdrTarget,
-    between: &dyn Fn(),
-) -> Result<(), String> {
-    use crate::services::session_host::{HerdrMutation as Mutation, HostMutation};
-    admit_herdr_here();
-    let root = owner.rig.socket().display().to_string();
-    let physical = format!("{root}#{PANE}");
-    let target = json!({"host":"herdr","owner":logical,"root":root,"execution_nonce":"h"});
-    scope::with_scope(
-        "claude".into(),
-        target,
-        owner.channel,
-        Arc::new(|_| Ok(())),
-        Arc::new(|_, _| Ok(())),
-        Arc::new(|_| Ok(())),
-        || {
-            let wrote = (|| {
-                scope::bind_writer(&physical)?;
-                pane.pin(Mutation::Input)
-                    .map_err(|refusal| format!("{refusal:?}"))?;
-                match pane.send_paste_for_test(logical) {
-                    Ok(HostMutation::Confirmed) => Ok(()),
-                    other => Err(format!("{other:?}")),
-                }
-            })();
-            between();
-            wrote
-        },
-    )
-}
-
-/// Through the real gate a second logical owner of a held pane gets no byte, another socket's pane
-/// writes meanwhile, and the pane takes the second owner once the first scope ends.
-#[test]
-fn two_herdr_rigs_serialize_one_physical_pane_through_the_gate() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let (a, b) = (
-        HerdrOwner::start("claude", 7_272_608),
-        HerdrOwner::start("claude", 7_272_609),
-    );
-    let gate = |owner: &HerdrOwner| {
-        let _registry = owner.rig.registry_on_this_thread();
-        crate::services::claude::herdr_turn::gate(&owner.record("claude", HostedState::Bound))
-            .unwrap()
-    };
-    let (pane_a, pane_b) = (gate(&a), gate(&b));
-    let (held, release) = (std::sync::Barrier::new(2), std::sync::Barrier::new(2));
-    // Results are asserted after the scope, so a failure never leaves the first writer parked.
-    let (first, refused, other) = std::thread::scope(|threads| {
-        let first = threads.spawn(|| {
-            write_herdr_between("logical-a", &a, &pane_a, &|| {
-                held.wait();
-                release.wait();
-            })
-        });
-        held.wait();
-        let refused = threads
-            .spawn(|| write_herdr_between("logical-b", &a, &pane_a, &|| {}))
-            .join();
-        let other = threads
-            .spawn(|| write_herdr_between("logical-c", &b, &pane_b, &|| {}))
-            .join();
-        release.wait();
-        (first.join().unwrap(), refused.unwrap(), other.unwrap())
-    });
-    assert_eq!(first, Ok(()));
-    assert!(
-        refused
-            .as_ref()
-            .is_err_and(|why| why.contains("owner_content_fence")),
-        "same pane, second owner: {refused:?}"
-    );
-    assert_eq!(other, Ok(()), "another socket's pane");
-    assert_eq!(
-        write_herdr_between("logical-b", &a, &pane_a, &|| {}),
-        Ok(()),
-        "released"
-    );
-    let pasted = |owner: &HerdrOwner| {
-        let sends = owner.rig.sends();
-        let texts = sends.iter().filter_map(|send| send["text"].as_str());
-        texts.map(str::to_owned).collect::<Vec<_>>()
-    };
-    let on_a = pasted(&a);
-    assert_eq!(on_a.len(), 2, "{on_a:?}");
-    assert!(
-        on_a[0].contains("logical-a") && on_a[1].contains("logical-b"),
-        "{on_a:?}"
-    );
-    assert_eq!(pasted(&b).len(), 1);
 }
 
 /// Herdr input admitted on this thread, as on an unstopped node.

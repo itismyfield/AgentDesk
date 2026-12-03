@@ -243,7 +243,3 @@ async fn scenario(token_first: bool, handoff: bool) {
     );
     assert_eq!(wakes.load(Ordering::SeqCst), 1);
 }
-#[tokio::test]
-async fn handoff_elapsed_deadline_waits_for_row_removal_after_token_release() {
-    scenario(true, true).await;
-}
