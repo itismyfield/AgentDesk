@@ -33,13 +33,13 @@ impl TurnTokenUsage {
 }
 
 #[derive(Clone, Copy, Default)]
-pub(crate) struct StoredTurnTokenCounts {
+pub struct StoredTurnTokenCounts {
     pub input_tokens: Option<i64>,
     pub output_tokens: Option<i64>,
 }
 
 /// Load counts for the selected transcript turns. A default zero has no measurement evidence.
-pub(crate) async fn load_turn_token_counts_pg(
+pub async fn load_turn_token_counts_pg(
     pool: &PgPool,
     turn_ids: &[&str],
 ) -> Result<HashMap<String, StoredTurnTokenCounts>, sqlx::Error> {
