@@ -58,9 +58,9 @@ def _relay(path):
             continue
         command = lane["command"]
         floor = lane["minimum"]
-        # An upper test package is named as --package=<name> before the filter.
+        # A lane outside the root package names it as --package=<name> before the filter.
         package = (isinstance(command, list) and len(command) == 5 and isinstance(command[3], str)
-                   and command[3].startswith("--package=adk-upper-"))
+                   and command[3].startswith("--package=adk-"))
         if (lane["status"] != "active" or not isinstance(command, list)
                 or command[:3] != ["cargo", "test", "--lib"] or len(command) != 4 + package
                 or type(floor) is not int or floor < 1):

@@ -57,9 +57,9 @@ class Lane:
 
 
     @property
-    def binary(self) -> str | None:
-        """The lib binary a `--package=<name>` command tests; without one a filter matches in any lib binary."""
-        return next((item[len(PACKAGE_OPTION):] for item in self.command if item.startswith(PACKAGE_OPTION)), None)
+    def binary(self) -> str:
+        """The lib binary the command tests: `--package=<name>`, else the root package `cargo test` runs."""
+        return next((item[len(PACKAGE_OPTION):] for item in self.command if item.startswith(PACKAGE_OPTION)), ROOT_BINARY)
 
     @property
     def filters(self) -> list[str]:
@@ -394,24 +394,21 @@ def nextest_test_names(path: Path) -> list[tuple[str, str]]:
 
 
 def select_lane(lane: Lane, names: Sequence[str | tuple[str, str]]) -> LaneResult:
-    """libtest selection: a test runs when its name contains any filter, in the named package's binary only.
+    """libtest selection in the binary the command builds: a test runs when its name contains any filter.
     A bare name belongs to the root binary."""
     ids = [(ROOT_BINARY, item) if isinstance(item, str) else item for item in names]
     selected = [name for binary, name in ids
-                if lane.binary in (None, binary) and any(item in name for item in lane.filters)]
+                if binary == lane.binary and any(item in name for item in lane.filters)]
     return LaneResult(lane, len(selected))
 
 
 def lane_source_failures(lanes: Sequence[Lane], repo_root: Path) -> list[str]:
-    """Each lane must find its floor of tests in the sources of the binary it names (any lib binary if none)."""
-    sys.path.insert(0, str(Path(__file__).resolve().parent / "ci"))
-    import rust_test_sources as sources
+    """Each declared command, run as written, must compile at least its floor of tests from the sources."""
     failures = []
     for lane in lanes:
         try:
-            binaries = [lane.binary] if lane.binary else list(sources.workspace_lib_roots(repo_root))
-            ids = [(binary, name) for binary in binaries
-                   for name in compiled_tests(repo_root, None if binary == ROOT_BINARY else binary)]
+            ids = [(lane.binary, name)
+                   for name in compiled_tests(repo_root, None if lane.binary == ROOT_BINARY else lane.binary)]
         except (OSError, ValueError, KeyError) as error:
             failures.append(f"lane {lane.name}: cannot read the lib test sources: {error}")
             continue

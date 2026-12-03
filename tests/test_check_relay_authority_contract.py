@@ -229,7 +229,7 @@ class ManifestContract(unittest.TestCase):
         self.assertEqual([lane.minimum for lane in selected], [1, 1, 1, 1, 1, 15, 1])
         self.assertIn("t5-structural-signal-authority-teardown", {gap["name"] for gap in gaps})
         # One listed test per declared floor unit, so dropping a lane's tests drops it below its floor.
-        names = [(lane.binary or "agentdesk", f"{lane.command[-1]}::case{index}") for lane in lanes for index in range(lane.minimum)]
+        names = [(lane.binary, f"{lane.command[-1]}::case{index}") for lane in lanes for index in range(lane.minimum)]
         self.assertEqual([contract.failures_for(contract.select_lane(lane, names)) for lane in lanes], [[]] * len(lanes))
         for lane in selected:
             with self.subTest(lane=lane.name):
@@ -491,7 +491,7 @@ class AuthoritySurfaceContract(unittest.TestCase):
             self.assertEqual(contract.lib_test_ids(root), {"tests::linux_case"})
 
     def test_a_lane_command_must_compile_its_floor_in_the_package_it_names(self) -> None:
-        # A lane that names an upper package must find its tests in that package's binary, not elsewhere.
+        # A lane finds its floor only in the package its command builds; without one, the root package.
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / "src").mkdir()
@@ -511,8 +511,12 @@ class AuthoritySurfaceContract(unittest.TestCase):
                 "lane census (cargo test --lib --package=adk-upper-x kept::): selected 0 tests",
                 "lane census (cargo test --lib --package=adk-upper-x kept::): selected 0 below declared minimum 1",
             ])
+            self.assertEqual(contract.lane_source_failures([lane("moved::")], root), [
+                "lane census (cargo test --lib moved::): selected 0 tests",
+                "lane census (cargo test --lib moved::): selected 0 below declared minimum 1",
+            ])
             self.assertEqual(contract.lane_source_failures(
-                [lane("--package=adk-upper-x", "moved::"), lane("moved::"), lane("kept::")], root), [])
+                [lane("--package=adk-upper-x", "moved::"), lane("kept::")], root), [])
 
     def test_checked_in_surface_passes_the_declaration_check(self) -> None:
         rc, output = self.check()
