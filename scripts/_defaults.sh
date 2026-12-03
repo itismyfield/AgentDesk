@@ -2136,9 +2136,10 @@ request_restart_drain_mode_or_fail() {
   return 0
 }
 
-# #8339 S0 agy pipe-turn drain (temporary; remove when S5 lands).
+# #8339 S0 agy pipe-turn drain (temporary; remove when S5 lands). Release
+# copies ship _defaults.sh without lib/ (queue batch only), so tolerate absence.
 # shellcheck source=/dev/null
-. "$(dirname "${BASH_SOURCE[0]}")/lib/agy_pipe_drain.sh"
+[ ! -f "$(dirname "${BASH_SOURCE[0]}")/lib/agy_pipe_drain.sh" ] || . "$(dirname "${BASH_SOURCE[0]}")/lib/agy_pipe_drain.sh"
 
 wait_for_live_turns_to_drain_or_fail() {
   local scope="$1"

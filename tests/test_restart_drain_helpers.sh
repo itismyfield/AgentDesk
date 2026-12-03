@@ -749,6 +749,13 @@ done
 unset -f _launchd_job_state
 eval "$saved_guard"
 _no_agy_recheck
+# 7n: release staging/packaging copies only _defaults.sh + queue-stability-batch.sh
+# (no scripts/lib/), so sourcing a lone _defaults.sh under set -e must succeed.
+REL_SHAPE=$(mktemp -d)
+cp "$DEFAULTS_SH" "$REL_SHAPE/_defaults.sh"
+run_rc bash -c 'set -euo pipefail; . "$1/_defaults.sh"; echo SOURCED' _ "$REL_SHAPE"
+assert_eq "7n release-shaped _defaults.sh (no lib/) sources under set -e" "0" "$RUN_RC"
+rm -rf "$REL_SHAPE"
 
 echo "== Test 8: #5245 Phase 2A-S — canonical root and rollback proof =="
 TMP_D=$(mktemp -d)
