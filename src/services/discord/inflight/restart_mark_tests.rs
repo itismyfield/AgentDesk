@@ -280,6 +280,7 @@ fn agy_print_restart_reaps_only_the_previous_local_generation() {
     use std::os::unix::{fs::PermissionsExt, process::CommandExt};
     use std::path::Path;
     use std::process::{Child, Command, Stdio};
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     use crate::services::agent_protocol::StreamMessage;
