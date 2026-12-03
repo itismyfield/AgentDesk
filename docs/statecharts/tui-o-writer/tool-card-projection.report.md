@@ -1,0 +1,35 @@
+# Claude TUI 도구 카드 투영
+
+구현 SHA `cbf774ef29ea9f332b1bb1ffc7dc59bf08387035`. Refs #8523.
+
+[상태 차트](tool-card-projection.chart.mmd) · [TLA+ 모델](WriterToolCardProjection.tla) · [TLC 구성](WriterToolCardProjection.cfg)
+
+TLC 2.19 (tla2tools 1.7.4)는 도달 상태 577개를 검사했다. 실패 Poll 표시, 새 빈 카드의 게시 0건, 기존 Prepared 저장 바이트 보존, 카드 키별 게시 최대 1건이 모두 성립했다. 모델은 고정된 카드 키 하나에 Poll과 선택적인 REPL을 두고 처음 게시와 크래시 재생을 검사한다. 저장 바이트는 줄의 튜플로 추상화한다. 재전송 전에는 읽을 수 있는 이력에서 부재를 확인한 경우를 모델링한다. 콘텐츠 마스킹과 일반 Claude 카드 바이트는 Rust 회귀 시험에서 비교한다.
+
+## 모델 전이와 코드 좌표
+
+| 모델 전이 | 구현 |
+| --- | --- |
+| `Observe` | [tool_cards.rs:60](../../../src/services/tui_o/writer/tool_cards.rs#L60)에서 Claude 도구 이름과 요약을 읽는다. [tool_cards.rs:109](../../../src/services/tui_o/writer/tool_cards.rs#L109)에서 기존 카드 멤버 처분을 낸다. |
+| `Resolve` | [identity.rs:237](../../../src/services/tui_o/shadow/identity.rs#L237)에서 native 결과의 ID와 실패를 읽는다. [pieces.rs:400](../../../src/services/tui_o/writer/pieces.rs#L400)과 [tool_cards.rs:144](../../../src/services/tui_o/writer/tool_cards.rs#L144)에서 같은 ID의 행을 확정한다. |
+| `Project` | [tool_cards.rs:163](../../../src/services/tui_o/writer/tool_cards.rs#L163)에서 마지막 멤버로 `#card` 키를 만들고, [tool_cards.rs:206](../../../src/services/tui_o/writer/tool_cards.rs#L206)에서 성공·무요약 Poll을 표시에서 거른다. 확정되지 않은 행은 `?`로 남는다. |
+| `ExcludeEmpty` | [usage_footer.rs:73](../../../src/services/tui_o/writer/deliver/usage_footer.rs#L73)에서 새 빈 카드를 `tool_card_empty`로 정산한다. [owed.rs:102](../../../src/services/tui_o/writer/owed.rs#L102)에서 키를 기준으로 전체 멤버를 닫고 [owed.rs:274](../../../src/services/tui_o/writer/owed.rs#L274)에서 exclusion을 확인한다. |
+| `PrepareVisible`, `PostPrepared` | [usage_footer.rs:85](../../../src/services/tui_o/writer/deliver/usage_footer.rs#L85)에서 일반 발송으로 들어간다. [deliver.rs:565](../../../src/services/tui_o/writer/deliver.rs#L565)에서 Prepared를 기록하고 같은 요청 바이트로 POST한다. 재시도도 [local_retry.rs:22](../../../src/services/tui_o/writer/local_retry.rs#L22)에서 기존 저장 바이트를 불러온다. |
+| `Crash` | [readers.rs:135](../../../src/services/tui_o/writer/rotation/readers.rs#L135)에서 재시작 후 보관 레코드를 기존 투영에 다시 넣는다. |
+| `RecordPosted`, `ConfirmMissing` | [deliver.rs:696](../../../src/services/tui_o/writer/deliver.rs#L696)에서 응답을 정산한다. [deliver.rs:763](../../../src/services/tui_o/writer/deliver.rs#L763)에서 열린 Prepared는 저장 바이트로 이력을 대조한다. 외부 재시도에는 기존 재시도 판단이 적용된다. |
+| `SkipAcked` | [replay.rs:15](../../../src/services/tui_o/writer/replay.rs#L15)와 [owed.rs:274](../../../src/services/tui_o/writer/owed.rs#L274)에서 Posted·Excluded를 걸러낸다. 직접 전달에서도 [usage_footer.rs:31](../../../src/services/tui_o/writer/deliver/usage_footer.rs#L31)의 기존 처분을 먼저 확인한다. |
+
+## 진입점 전수표
+
+| 진입점 | 코드와 적용 |
+| --- | --- |
+| 라이브 native 레코드 캡처 | [retained_capture.rs:112](../../../src/services/tui_o/writer/rotation/retained_capture.rs#L112)에서 [rotation/owe.rs:111](../../../src/services/tui_o/writer/rotation/owe.rs#L111)의 공통 파생을 거친다. |
+| 보관 레코드 재생 및 Claude 경계 확정 | [readers.rs:135](../../../src/services/tui_o/writer/rotation/readers.rs#L135), [claude_boundary.rs:61](../../../src/services/tui_o/writer/rotation/claude_boundary.rs#L61), [claude_boundary.rs:130](../../../src/services/tui_o/writer/rotation/claude_boundary.rs#L130)이 같은 파생을 사용한다. |
+| 도구 추가 | [tool_cards.rs:109](../../../src/services/tui_o/writer/tool_cards.rs#L109)에서 14개·1,800 UTF-16 단위 제한 또는 panel 처분으로 기존 그룹을 닫는다. 경계의 길이 계산은 이전 바이트를 사용한다. |
+| 결과 확정 | [tool_cards.rs:152](../../../src/services/tui_o/writer/tool_cards.rs#L152)에서 8개 이상이고 전부 결과가 붙었으면 그룹을 닫는다. |
+| 턴 경계 또는 게시할 본문 | [pieces.rs:281](../../../src/services/tui_o/writer/pieces.rs#L281)의 prompt·turn start·idle, [pieces.rs:413](../../../src/services/tui_o/writer/pieces.rs#L413)의 게시 대상 본문이 그룹을 닫는다. |
+| 재시작에 의한 물리 종료 | [pieces.rs:173](../../../src/services/tui_o/writer/pieces.rs#L173)와 [tool_cards.rs:190](../../../src/services/tui_o/writer/tool_cards.rs#L190)에서 종료 키에 해당하는 멤버만 닫는다. |
+| 일반 전달 및 검증된 owed 전달 | [actor.rs:458](../../../src/services/tui_o/writer/actor.rs#L458)과 [owed.rs:289](../../../src/services/tui_o/writer/owed.rs#L289)는 [deliver.rs:488](../../../src/services/tui_o/writer/deliver.rs#L488)로 합류한다. 열린 Prepared를 정산한 후 카드의 전달 처분을 확인한다. |
+| 저장된 payload 재시도 | [local_retry.rs:83](../../../src/services/tui_o/writer/local_retry.rs#L83)의 단일 로컬 재시도와 [usage_footer.rs:52](../../../src/services/tui_o/writer/deliver/usage_footer.rs#L52)의 승인된 재전송은 저장 바이트를 사용한다. |
+
+회귀 시험 `claude_repl_card_hides_only_empty_successful_poll`은 ① 이슈 RED→GREEN, ② 전달 보장, ④ 자격 증명 보호에 해당한다. 한 시험에서 게시 경계와 업그레이드 재생을 함께 검증하므로 제품 코드보다 시험 줄이 많다. [시험](../../../src/services/tui_o/writer/tool_card_replay_tests.rs#L315)
