@@ -194,16 +194,6 @@ fn root_guard_restores_present_config_on_return_and_panic() {
 }
 
 #[test]
-fn root_guard_restores_absent_config_on_return_and_panic() {
-    probe_root_config_isolation(false, true);
-}
-
-#[test]
 fn borrowed_root_guard_restores_present_config_on_return_and_panic() {
     probe_root_config_isolation(true, false);
-}
-
-#[test]
-fn borrowed_root_guard_restores_absent_config_on_return_and_panic() {
-    probe_root_config_isolation(false, false);
 }

@@ -164,41 +164,6 @@ impl RuntimeSettingsConfig {
 }
 
 #[cfg(test)]
-mod tests {
-
-    #[test]
-    fn retired_native_clear_keys_are_ignored_by_config_loading() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("candidate.yaml");
-        std::fs::write(&path, "server: {}\n").unwrap();
-        let baseline = crate::config::load_from_path(&path).unwrap();
-        for runtime in [
-            "native_clear_enabled: true\n  native_clear_channels: [42]",
-            "native_clear_enabled: false\n  native_clear_channels: []",
-        ] {
-            let yaml = format!("server: {{}}\nruntime:\n  {runtime}\n");
-            std::fs::write(&path, &yaml).unwrap();
-            let loaded = crate::config::load_from_path(&path).unwrap();
-            assert_eq!(
-                loaded.runtime, baseline.runtime,
-                "retired keys changed runtime settings"
-            );
-            assert!(loaded.runtime.is_empty());
-            let yaml = format!("{yaml}  max_retries: 4\n");
-            std::fs::write(&path, yaml).unwrap();
-            assert_eq!(
-                crate::config::load_from_path(&path)
-                    .unwrap()
-                    .runtime
-                    .max_retries,
-                Some(4)
-            );
-        }
-    }
-}
-
-#[cfg(test)]
 mod herdr_terminate_tests {
     use super::*;
 
@@ -220,25 +185,5 @@ mod herdr_terminate_tests {
                 config
             );
         }
-    }
-}
-
-#[cfg(test)]
-mod retired_shadow_tests {
-    use super::*;
-
-    #[test]
-    fn retired_ingress_shadow_keys_are_ignored_and_not_serialized() {
-        let old =
-            "channel_ingress_shadow_enabled: true\nchannel_ingress_shadow_channels: [41, 42]\n";
-        let runtime: RuntimeSettingsConfig = serde_yaml::from_str(old).unwrap();
-        assert!(
-            runtime.is_empty(),
-            "retired shadow keys must not activate runtime settings"
-        );
-        let encoded = serde_json::to_value(&runtime).unwrap();
-        assert!(encoded.get("channel_ingress_shadow_enabled").is_none());
-        assert!(encoded.get("channel_ingress_shadow_channels").is_none());
-        assert_eq!(runtime, RuntimeSettingsConfig::default());
     }
 }

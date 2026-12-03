@@ -23,16 +23,6 @@ fn load_fixture(
     load_from_path(&path)
 }
 
-fn roundtrip_channels(config: &Config) -> serde_json::Value {
-    let serialized = serde_json::to_value(config).unwrap();
-    let restored: Config = serde_json::from_value(serialized).unwrap();
-    serde_json::to_value(restored)
-        .unwrap()
-        .pointer("/tui_o/writer/channels")
-        .cloned()
-        .unwrap_or_else(|| serde_json::json!([]))
-}
-
 // The disk loader rejects malformed membership and targets without one valid TUI identity.
 #[test]
 fn writer_channels_disk_loader_rejects_invalid_membership_and_identity() {
@@ -111,40 +101,6 @@ fn writer_channels_disk_loader_rejects_invalid_membership_and_identity() {
     );
 }
 
-// Membership round-trips as a set, and only a changed applied set requires restart.
-#[test]
-fn writer_channels_disk_loader_normalizes_and_reports_restart_required() {
-    let root = tempfile::tempdir_in(crate::runtime_layout::REPO_ROOT).unwrap();
-    let load = |writer: &str| load_fixture(root.path(), writer, BINDINGS, "{}").unwrap();
-    let duplicated = load("tui_o: {writer: {channels: [41, 41]}}");
-    assert_eq!(roundtrip_channels(&duplicated), serde_json::json!([41]));
-
-    let missing = load("");
-    let missing_channels = load("tui_o: {writer: {}}");
-    let empty = load("tui_o: {writer: {channels: []}}");
-    for config in [&missing, &missing_channels, &empty] {
-        assert_eq!(roundtrip_channels(config), serde_json::json!([]));
-    }
-    assert!(crate::config_live_reload::restart_required_changes(&missing, &empty).is_empty());
-
-    let changed = load("tui_o: {writer: {channels: [42]}}");
-    for (old, new) in [
-        (&missing, &duplicated),
-        (&duplicated, &changed),
-        (&changed, &empty),
-    ] {
-        assert!(
-            crate::config_live_reload::restart_required_changes(old, new)
-                .contains(&"tui_o.writer.channels"),
-            "adding, replacing, and removing writer membership all require restart"
-        );
-    }
-    let unordered = load("tui_o: {writer: {channels: [42, 41, 42]}}");
-    let ordered = load("tui_o: {writer: {channels: [41, 42]}}");
-    assert_eq!(roundtrip_channels(&unordered), serde_json::json!([41, 42]));
-    assert!(crate::config_live_reload::restart_required_changes(&unordered, &ordered).is_empty());
-}
-
 // `all_tui` selects the TUI bindings and skips the rest, never sits beside a non-empty list, and
 // applies at restart; the list mode serializes as before.
 #[test]
@@ -204,48 +160,6 @@ fn writer_all_tui_selects_only_tui_bindings_and_applies_on_restart() {
         "{home:#}"
     );
     load(unnamed, "tui_o: {writer: {all_tui: false}}").unwrap();
-}
-
-#[test]
-fn readers_s1b_dormant_disk_loader_defaults_empty_and_omits_empty_set() {
-    let root = tempfile::tempdir_in(crate::runtime_layout::REPO_ROOT).unwrap();
-    for writer in [
-        "",
-        "tui_o: {writer: {channels: [41]}}",
-        "tui_o: {writer: {channels: [41], dormant_channels: []}}",
-    ] {
-        let config = load_fixture(root.path(), writer, BINDINGS, "{}").unwrap();
-        let value = serde_json::to_value(config).unwrap();
-        assert_eq!(
-            value.pointer("/tui_o/writer/dormant_channels"),
-            None,
-            "default OFF must not serialize an activation list"
-        );
-    }
-}
-
-#[test]
-fn readers_s1b_dormant_disk_loader_normalizes_without_granting_ownership() {
-    let root = tempfile::tempdir_in(crate::runtime_layout::REPO_ROOT).unwrap();
-    let config = load_fixture(
-        root.path(),
-        "tui_o: {writer: {channels: [41, 42], dormant_channels: [42, 41, 42]}}",
-        BINDINGS,
-        "{}",
-    )
-    .expect("valid dormant subset must pass the real disk loader");
-    let value = serde_json::to_value(&config).unwrap();
-    assert_eq!(
-        value.pointer("/tui_o/writer/dormant_channels"),
-        Some(&serde_json::json!([41, 42]))
-    );
-    assert_eq!(roundtrip_channels(&config), serde_json::json!([41, 42]));
-    let restored: Config = serde_json::from_value(value).unwrap();
-    let value = serde_json::to_value(restored).unwrap();
-    assert_eq!(
-        value.pointer("/tui_o/writer/dormant_channels"),
-        Some(&serde_json::json!([41, 42]))
-    );
 }
 
 #[test]

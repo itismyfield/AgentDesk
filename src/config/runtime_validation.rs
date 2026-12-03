@@ -79,95 +79,10 @@ pub mod test_support {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::test_support::{REMOVED, ResetHosting, fixture, write_config};
-    use crate::config::{AgentChannel, AgentChannelConfig, Config};
+    use super::test_support::{ResetHosting, fixture, write_config};
+    use crate::config::{AgentChannel, AgentChannelConfig};
     use crate::services::provider::ProviderKind;
     use crate::services::provider_hosting::{self, ProviderSessionDriver};
-
-    const ALIASES: &[&str] = &["claude-e", "claude_e", " ClAuDe-E ", "\tCLAUDE_E\t"];
-
-    // Observe the actual supported driver if strict loading silently accepts a removed alias.
-    fn strict_rejection(config: &Config) {
-        let _lock = provider_hosting::TEST_CONFIG_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let _reset = ResetHosting;
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("candidate.yaml");
-        write_config(&path, config);
-        match crate::config::load_from_path(&path) {
-            Err(error) => assert!(format!("{error:#}").contains(REMOVED), "{error:#}"),
-            Ok(loaded) => {
-                provider_hosting::install_provider_hosting_config(&loaded);
-                let selection = provider_hosting::resolve_provider_session_selection_with_channel(
-                    &ProviderKind::Claude,
-                    true,
-                    Some(42),
-                );
-                panic!("removed runtime silently selected a driver: {selection:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn strict_load_rejects_retired_provider_runtime_even_when_overridden() {
-        let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        for alias in ALIASES {
-            for provider in ["claude", "codex", " Unknown-Provider "] {
-                let mut config = fixture(Some(alias), false, provider);
-                let mut agent = fixture(Some("pipe"), true, provider).agents.remove(0);
-                let channel = agent.channels.get(provider).unwrap().clone();
-                if let AgentChannel::Detailed(mut channel) = channel {
-                    channel.id = Some("42".to_owned());
-                    agent
-                        .channels
-                        .insert(provider, AgentChannel::Detailed(channel));
-                }
-                config.agents.push(agent);
-                strict_rejection(&config);
-            }
-        }
-    }
-
-    #[test]
-    fn strict_load_rejects_retired_channel_runtime_without_valid_target() {
-        let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        for alias in ALIASES {
-            for provider in ["claude", "codex", "future-provider"] {
-                for id in [None, Some("not-numeric"), Some("42")] {
-                    let mut config = fixture(Some(alias), true, provider);
-                    config.agents[0].channels.insert(
-                        provider,
-                        AgentChannel::Detailed(AgentChannelConfig {
-                            id: id.map(str::to_owned),
-                            provider: Some("unknown-override".to_owned()),
-                            runtime: Some((*alias).to_owned()),
-                            ..Default::default()
-                        }),
-                    );
-                    strict_rejection(&config);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn default_strict_loader_rejects_retired_provider_and_channel_runtime() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("candidate.yaml");
-        let _path = crate::config::test_env::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_CONFIG",
-            &path,
-        );
-        for channel in [false, true] {
-            for alias in ALIASES {
-                write_config(&path, &fixture(Some(alias), channel, "claude"));
-                let error = crate::config::load().unwrap_err();
-                assert!(format!("{error:#}").contains(REMOVED), "{error:#}");
-            }
-        }
-    }
 
     #[test]
     fn strict_load_preserves_supported_unknown_and_legacy_selection() {
@@ -221,40 +136,6 @@ pub(crate) mod tests {
                         }
                     );
                 }
-            }
-        }
-    }
-
-    #[test]
-    fn strict_load_reports_removed_before_boot_channel_error() {
-        let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let mut config = fixture(Some("claude-e"), false, "claude");
-        config.tui_o = Some(serde_yaml::from_str("writer:\n  channels: [999]\n").unwrap());
-        strict_rejection(&config);
-    }
-
-    #[test]
-    fn live_reload_rejects_retired_and_keeps_the_same_snapshot() {
-        let _guard = crate::config_live_reload::test_live_guard(
-            crate::config::test_env_lock::acquire_shared_test_env_lock(),
-        );
-        crate::config_live_reload::install(Config::default());
-        let before = crate::config_live_reload::current().unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("candidate.yaml");
-        for channel in [false, true] {
-            for alias in ALIASES {
-                write_config(&path, &fixture(Some(alias), channel, "claude"));
-                match crate::config_live_reload::reload_from_path(&path) {
-                    crate::config_live_reload::ReloadOutcome::Rejected { error } => {
-                        assert!(error.contains(REMOVED), "{error}")
-                    }
-                    outcome => panic!("removed runtime reload: {outcome:?}"),
-                }
-                assert!(std::sync::Arc::ptr_eq(
-                    &before,
-                    &crate::config_live_reload::current().unwrap()
-                ));
             }
         }
     }

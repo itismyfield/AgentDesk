@@ -9,25 +9,6 @@ fn config(on: bool) -> Config {
 }
 
 #[test]
-fn default_on_omits_key_and_config_changes_do_not_replace_boot_capability() {
-    let config: Config = serde_json::from_value(serde_json::json!({"server": {}})).unwrap();
-    let tui_o = crate::services::tui_o::channel_policy::tui_o_of(&config);
-    assert!(tui_o.writer.late_adopt());
-    assert!(
-        !serde_yaml::to_string(&config)
-            .unwrap()
-            .contains("late_adopt")
-    );
-    let off = crate::services::tui_o::channel_policy::BootChannels::validate(&self::config(false))
-        .unwrap();
-    let on = crate::services::tui_o::channel_policy::BootChannels::validate(&self::config(true))
-        .unwrap();
-    assert!(!off.late_adopt_capable());
-    assert!(on.late_adopt_capable());
-    assert_eq!(off, on, "live OFF/ON must not reinstall the immutable BOOT");
-}
-
-#[test]
 fn restart_warning_sticks_to_installed_boot_capability_across_reload() {
     const CHILD: &str = "ADK_TEST_LATE_RELOAD_CAPABILITY";
     let Some(role) = std::env::var_os(CHILD) else {

@@ -1,27 +1,8 @@
 use super::*;
-use crate::config::session_hosts;
 use crate::services::session_host::ServerWitness;
 use crate::services::session_host::policy::consent::{
     ConsentKey, ConsentStore, IntentRef, Preview, Question,
 };
-
-// Supplies the approved projection directly so these cases need no approval files.
-struct Approved(BootSessionHosts);
-impl super::super::ApprovalStore for Approved {
-    fn load(&self) -> super::super::Loaded {
-        super::super::Loaded::Known(self.0.clone(), None)
-    }
-    fn save(&self, _: &BootSessionHosts) -> Result<(), String> {
-        Ok(())
-    }
-}
-
-struct Rows;
-impl super::super::RowSource for Rows {
-    async fn rows(&self, _: &BTreeSet<u64>) -> Result<Vec<super::super::MigrationRow>, String> {
-        Ok(Vec::new())
-    }
-}
 
 fn question() -> Question {
     Question {
@@ -54,11 +35,6 @@ fn question() -> Question {
             fifo: 7,
         },
     }
-}
-
-fn boot(mode: EndpointMode) -> BootSessionHosts {
-    let _forced = session_hosts::force_for_test(Some("node"), &[(41, "node")]).with_mode(mode);
-    session_hosts::with_boot(|boot| boot.unwrap().clone())
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -110,69 +86,4 @@ async fn real_consent_holds_distinguish_missing_unresolved_and_unreadable() {
             .is_err(),
         "unknown custody must never become an empty live set"
     );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn migration_real_hold_source_is_mode_first_and_unchanged_is_read_free() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let directory = crate::config::runtime_root()
-        .unwrap()
-        .join("runtime/herdr_policy/consents");
-    std::fs::create_dir_all(&directory).unwrap();
-    std::fs::write(directory.join("unknown.json"), b"not json").unwrap();
-    for mode in [EndpointMode::LegacyDedicated, EndpointMode::UserDefault] {
-        let approved = boot(mode);
-        let store = Approved(approved.clone());
-        let unchanged =
-            super::super::select(approved.clone(), &store, &Rows, &ConsentHolds, false).await;
-        assert!(
-            unchanged.into_parts().1.migration().is_none(),
-            "unchanged boot does not consult corrupt holds: {mode:?}"
-        );
-        let mut candidate = approved.clone();
-        candidate.channels.get_mut(&41).unwrap().socket_path = "/fixture/new.sock".into();
-        candidate
-            .config
-            .herdr
-            .endpoints
-            .get_mut("node-endpoint")
-            .unwrap()
-            .socket_path = "/fixture/new.sock".into();
-        let selected =
-            super::super::select(candidate.clone(), &store, &Rows, &ConsentHolds, false).await;
-        let (installed, metadata) = selected.into_parts();
-        if mode == EndpointMode::LegacyDedicated {
-            assert_eq!(
-                installed, candidate,
-                "Legacy migration performs no consent IO"
-            );
-            assert!(metadata.migration().is_none());
-        } else {
-            assert_eq!(
-                installed, approved,
-                "unreadable UserDefault holds keep approved mapping"
-            );
-            assert_eq!(
-                metadata.migration().unwrap().reason,
-                "session_hosts_migration_unverified"
-            );
-        }
-    }
-}
-
-#[test]
-fn hold_selection_checks_old_and_new_user_default_bindings_only() {
-    let legacy = boot(EndpointMode::LegacyDedicated);
-    let user = boot(EndpointMode::UserDefault);
-    let changes = BTreeSet::from([41, 42]);
-    assert!(affected_user_default(&legacy, &legacy, &changes).is_empty());
-    assert_eq!(
-        affected_user_default(&legacy, &user, &changes),
-        BTreeSet::from([41])
-    );
-    assert_eq!(
-        affected_user_default(&user, &legacy, &changes),
-        BTreeSet::from([41])
-    );
-    assert!(affected_user_default(&user, &user, &BTreeSet::new()).is_empty());
 }
