@@ -37,11 +37,11 @@ mod tests {
     use crate::services::turn_orchestrator::ActiveTurnKind;
     use ::serenity::model::id::{MessageId, UserId};
 
-    fn synthetic_owner() -> UserId {
+    pub(super) fn synthetic_owner() -> UserId {
         UserId::new(TUI_DIRECT_SYNTHETIC_OWNER_USER_ID)
     }
 
-    fn old_owner_started_at() -> Option<chrono::DateTime<chrono::Utc>> {
+    pub(super) fn old_owner_started_at() -> Option<chrono::DateTime<chrono::Utc>> {
         Some(
             chrono::Utc::now()
                 - chrono::Duration::seconds(
@@ -50,11 +50,11 @@ mod tests {
         )
     }
 
-    fn young_owner_started_at() -> Option<chrono::DateTime<chrono::Utc>> {
+    pub(super) fn young_owner_started_at() -> Option<chrono::DateTime<chrono::Utc>> {
         Some(chrono::Utc::now())
     }
 
-    fn synthetic_state(
+    pub(super) fn synthetic_state(
         channel_id: ChannelId,
         user_msg_id: MessageId,
         tmux_session_name: &str,
@@ -280,7 +280,7 @@ mod tests {
         ));
     }
 
-    async fn seed_synthetic_mailbox_owner(
+    pub(super) async fn seed_synthetic_mailbox_owner(
         shared: &Arc<SharedData>,
         channel_id: ChannelId,
         user_msg_id: MessageId,
@@ -312,7 +312,7 @@ mod tests {
     /// `..._turn_nonce_impl_in_root` body through
     /// `clear_inflight_state_if_matches_identity_turn_nonce`, differing only in
     /// `exact_nonce`.)
-    async fn seed_rowless_synthetic_owner(
+    pub(super) async fn seed_rowless_synthetic_owner(
         shared: &Arc<SharedData>,
         provider: &ProviderKind,
         channel_id: ChannelId,
@@ -526,8 +526,6 @@ mod tests {
         assert!(!stale_token.cancelled.load(Ordering::Relaxed));
         assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 1);
     }
-
-    include!("synthetic_start/stale_reclaim_witness_tests.rs");
 
     #[tokio::test(flavor = "current_thread")]
     async fn claim_adopting_existing_mailbox_does_not_increment_global_active() {
