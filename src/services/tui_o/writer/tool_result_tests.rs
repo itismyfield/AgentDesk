@@ -285,7 +285,7 @@ fn image_row(id: &str, images: &[(&str, &str)]) -> CapturedRecord {
 const PNG: (&str, &str) = ("image/png", "iVBORw0KGgo=");
 const JPEG: (&str, &str) = ("image/jpeg", "/9j/");
 
-fn image_work(writer: &Writer, row: &CapturedRecord) -> Vec<Derived> {
+fn image_work(writer: &mut Writer, row: &CapturedRecord) -> Vec<Derived> {
     super::super::actor::fresh_resume::configured_deriver(
         writer.channel(),
         ShadowProvider::Claude,
@@ -306,13 +306,13 @@ async fn tool_image_post_restart_never_reposts_an_attempted_or_committed_image()
     drop(writer);
 
     let mut writer = harness.writer();
-    for item in image_work(&writer, &old) {
+    for item in image_work(&mut writer, &old) {
         assert_eq!(writer.deliver(&item).await, Step::Done);
     }
     assert!(harness.port.posts().is_empty());
 
     let new = image_row("new-call", &[PNG]);
-    let work = image_work(&writer, &new);
+    let work = image_work(&mut writer, &new);
     let image = work
         .first()
         .expect("the row owes an image before its exclusion");
@@ -331,7 +331,7 @@ async fn tool_image_post_restart_never_reposts_an_attempted_or_committed_image()
     drop(writer);
 
     let mut writer = harness.writer();
-    for item in image_work(&writer, &new) {
+    for item in image_work(&mut writer, &new) {
         assert_eq!(writer.deliver(&item).await, Step::Done);
     }
     assert_eq!(harness.port.attachments.lock().unwrap().len(), 1);
@@ -345,13 +345,13 @@ async fn tool_image_post_same_hash_is_sent_once_across_calls_and_restart() {
     for id in ["one", "two"] {
         let mut writer = harness.writer();
         let row = image_row(id, &[PNG]);
-        for item in image_work(&writer, &row) {
+        for item in image_work(&mut writer, &row) {
             assert_eq!(writer.deliver(&item).await, Step::Done);
         }
         assert!(writer.store().ledger().excluded(&key(id)).is_some());
         assert_eq!(harness.port.attachments.lock().unwrap().len(), 1, "{id}");
     }
-    let restarted = harness.writer();
+    let mut restarted = harness.writer();
     let ledger = restarted.store().ledger();
     assert_eq!(ledger.next_serial(), 1);
     assert!(matches!(
@@ -372,7 +372,7 @@ async fn tool_image_post_attachment_refusal_skips_only_that_attachment() {
         .unwrap()
         .push_back(Reply::Refused(403));
     let mut writer = harness.writer();
-    for item in image_work(&writer, &image_row("two-images", &[PNG, JPEG])) {
+    for item in image_work(&mut writer, &image_row("two-images", &[PNG, JPEG])) {
         assert_eq!(writer.deliver(&item).await, Step::Done);
     }
     assert_eq!(
@@ -381,7 +381,7 @@ async fn tool_image_post_attachment_refusal_skips_only_that_attachment() {
     );
     drop(writer);
 
-    let writer = harness.writer();
+    let mut writer = harness.writer();
     let ledger = writer.store().ledger();
     assert!(matches!(ledger.piece(0).unwrap().outcome.as_ref(),
         Some(PieceOutcome::Unresolved(reason)) if reason == "image_refused:403"));
@@ -400,7 +400,7 @@ async fn tool_image_post_attachment_refusal_skips_only_that_attachment() {
 async fn tool_image_post_gateway_refusal_leaves_the_image_eligible() {
     let harness = Harness::new();
     let mut writer = harness.writer();
-    let work = image_work(&writer, &image_row("waits", &[PNG]));
+    let work = image_work(&mut writer, &image_row("waits", &[PNG]));
     assert_eq!(writer.deliver(&work[0]).await, Step::NoGateway);
     assert_eq!(writer.store().ledger().next_serial(), 0);
     assert!(harness.port.posts().is_empty());
@@ -433,7 +433,7 @@ fn tool_image_post_open_image_closes_at_boot_without_lookup() {
     drop(store);
     harness.port.say(BOT, "same caption");
 
-    let writer = harness.writer();
+    let mut writer = harness.writer();
     let ledger = writer.store().ledger();
     assert!(ledger.unresolved().is_none());
     assert!(matches!(
