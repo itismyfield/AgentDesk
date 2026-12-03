@@ -214,8 +214,13 @@ fn format_for_discord_sanitizes_provider_reuse_user_prefixed_subagent_3777() {
 The prior authoritative Discord, role, and tool instructions already present in this \
 Codex thread still apply. Treat only this turn's user request, reply context, uploaded \
 files, and memory recall below as new actionable input.\n\n\
-[User: 0hbujang (ID: 343742347365974026)] \
+[User: fixtureuser (ID: 100000000000018476)] \
 <subagent_notification>{\"agent_path\":\"/tmp/private-agent\",\"status\":{\"completed\":\"Review complete.\"}}</subagent_notification>";
+
+    assert!(
+        input.contains("[User: fixtureuser (ID: 100000000000018476)] "),
+        "expected a synthetic Discord user prefix"
+    );
 
     let output = format_for_discord_with_provider(input, &ProviderKind::Codex);
     assert!(output.contains("Subagent completed"));
@@ -234,7 +239,7 @@ The prior authoritative Discord, role, and tool instructions already present in 
 Codex thread still apply. Treat only this turn's user request, reply context, uploaded \
 files, and memory recall below as new actionable input.\n\n\
 No response requested.\n\
-[User: 0hbujang (ID: 343742347365974026)] \
+[User: fixtureuser (ID: 100000000000018476)] \
 <subagent_notification>{\"agent_path\":\"/tmp/private-agent\",\"status\":{\"completed\":\"Review complete.\"}}</subagent_notification>";
 
     let output = format_for_discord_with_provider(input, &ProviderKind::Codex);
