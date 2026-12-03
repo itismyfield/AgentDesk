@@ -1679,11 +1679,11 @@ mod tests {
             "work".to_string(),
             Some(1485506232256168011),
             "1501968633650483271",
-            Some("1490141479707086938"),
+            Some("1111111111111111111"),
         );
         assert_eq!(
             valid.url.as_deref(),
-            Some("https://discord.com/channels/1490141479707086938/1501968633650483271")
+            Some("https://discord.com/channels/1111111111111111111/1501968633650483271")
         );
 
         let bad_guild = thread_link_view(
@@ -1700,7 +1700,7 @@ mod tests {
             "work".to_string(),
             Some(1485506232256168011),
             "thread-work-completed",
-            Some("1490141479707086938"),
+            Some("1111111111111111111"),
         );
         assert!(bad_thread.url.is_none());
         assert_eq!(bad_thread.thread_id, "thread-work-completed");
