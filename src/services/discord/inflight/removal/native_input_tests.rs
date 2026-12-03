@@ -1204,8 +1204,11 @@ async fn barrier_record_of_another_inode_holds_only_its_channel() {
     use crate::services::discord::turn_finalizer::native_prepare::BootInputs;
     let env = Env::new();
     let (held, ready) = (85360002, 85360003);
-    let (root, file) = barred_boot(&env, held, |[dev, ino]| [dev, ino + 1]);
-    barred_boot(&env, ready, |file| file);
+    let (root, _) = barred_boot(&env, ready, |file| file);
+    let history = fs::read(root.join("injected_frames.json")).unwrap();
+    // The refused record lives only in custody; a foreign history identity would refuse B's setup.
+    let (_, file) = barred_boot(&env, held, |[dev, ino]| [dev, ino + 1]);
+    fs::write(root.join("injected_frames.json"), history).unwrap();
     assert!(native_boot_records(&root, &CLAUDE).is_err());
     let plan = BootInputs::prepare(&root, 2).expect("one refused record refused the boot");
     assert!(
@@ -1217,11 +1220,12 @@ async fn barrier_record_of_another_inode_holds_only_its_channel() {
     let finalizer = &shared.turn_finalizer;
     assert!(finalizer.native_boot_ready(ChannelId::new(ready)).await);
     assert!(!finalizer.native_boot_ready(ChannelId::new(held)).await);
-    let kept = fs::read_to_string(root.join("injected_frames.json")).unwrap();
-    assert!(
-        kept.contains(&file),
-        "the refused identity is not rewritten"
-    );
+    let entries = |dir: PathBuf| fs::read_dir(dir).into_iter().flatten().flatten();
+    let copies = entries(root.join("discord_custody/claude")).flat_map(|e| entries(e.path()));
+    let mut copies = copies.flat_map(|revision| entries(revision.path()));
+    let refused =
+        |copy: fs::DirEntry| fs::read_to_string(copy.path()).is_ok_and(|c| c.contains(&file));
+    assert!(copies.any(refused), "the refused copy is kept");
 }
 
 #[path = "native_custody_wait_tests.rs"]
