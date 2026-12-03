@@ -299,7 +299,7 @@ impl Port {
     }
     async fn submit(&self, id: &str, job: Job) -> Result<bool, String> {
         #[cfg(any(test, feature = "test-support"))]
-        native_resubmit::count_submit(self.channel);
+        native_resubmit::count_try(self.channel);
         let done = match job {
             Job::Abstain(_) => return Ok(false),
             Job::Live(work, history) => {
@@ -502,6 +502,8 @@ impl Port {
         origin: NoticeOrigin,
         (live, boot): Custody,
     ) -> Result<bool, String> {
+        #[cfg(any(test, feature = "test-support"))]
+        native_resubmit::count_try(self.channel);
         self.origin(&origin)?;
         if observed.binding.channel_id != self.channel
             || observed.binding.source != origin.record.source

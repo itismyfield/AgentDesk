@@ -234,7 +234,8 @@ async fn a_cut_source_submits_nothing_until_a_reopened_seed_reads_new_rows_pg() 
 }
 
 use crate::services::discord::turn_finalizer::terminal_handler::native_supply;
-use native_supply::native_resubmit::submits;
+use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+use native_supply::native_resubmit::tries;
 
 /// Holds the outbox, then polls until the saved result's cleanup has been tried once.
 async fn held_cleanup(rig: &mut Rig) -> sqlx::pool::PoolConnection<sqlx::Postgres> {
@@ -247,26 +248,75 @@ async fn held_cleanup(rig: &mut Rig) -> sqlx::pool::PoolConnection<sqlx::Postgre
     held
 }
 
-/// #8385: every idle poll resubmitted the held cleanup. Unchanged, it is not submitted; one
-/// registry write submits it exactly once, and that try finishes it.
+/// Returns the held connection and waits until the pool can hand it out again.
+async fn release(rig: &Rig, held: sqlx::pool::PoolConnection<sqlx::Postgres>) {
+    drop(held);
+    let free = async {
+        while rig.pool.num_idle() == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    await_within(free, WAIT_CAP).await.unwrap();
+}
+
+/// A planned frame with no source: a registry write no native classification reads.
+fn unrelated_write(rig: &Rig) {
+    let mut other = rig.f.input.clone();
+    other["attempt"]["nonce"] = serde_json::json!("attempt-unrelated");
+    other["attempt"]["source"] = serde_json::json!({"kind":"planned"});
+    rig.f.history.prepare("unrelated", &other).unwrap();
+}
+
+/// #8385: every idle poll resubmitted the held cleanup. Unchanged, past the old 15s floor too,
+/// it is not submitted. A registry write, then the outbox freeing, each submit it exactly once,
+/// and the second try finishes it.
 #[tokio::test]
-async fn a_held_cleanup_is_resubmitted_only_after_its_registry_changes_pg() {
+async fn a_held_cleanup_is_resubmitted_only_after_what_it_read_changes_pg() {
     let mut rig = Rig::new(83850023, true).await;
+    let channel = rig.f.ticket.channel_id;
     let held = held_cleanup(&mut rig).await;
-    let before = submits(rig.f.ticket.channel_id);
+    let before = tries(channel);
+    poll(&mut rig.capture, &rig.port).await;
+    tokio::time::sleep(Duration::from_secs(16)).await;
+    for _ in 0..2 {
+        poll(&mut rig.capture, &rig.port).await;
+    }
+    assert_eq!(tries(channel), before);
+    unrelated_write(&rig);
+    poll(&mut rig.capture, &rig.port).await;
+    poll(&mut rig.capture, &rig.port).await;
+    assert_eq!(tries(channel), before + 1);
+    assert!(!rig.saved().cleanup_complete);
+    release(&rig, held).await;
+    poll(&mut rig.capture, &rig.port).await;
+    poll(&mut rig.capture, &rig.port).await;
+    assert_eq!(tries(channel), before + 2);
+    assert!(rig.saved().cleanup_complete);
+    rig.close().await;
+}
+
+/// #8385: unsettled evidence the offer refuses was offered again on every poll. Kept unchanged
+/// it is not offered, and one registry write offers it exactly once; it stays unsettled.
+#[tokio::test]
+async fn unsettled_evidence_is_offered_again_only_after_its_registry_changes_pg() {
+    let mut rig = Rig::new(83850025, false).await;
+    let channel = rig.f.ticket.channel_id;
+    // Custody from another generation: the offer refuses it before saving any result.
+    let (mut key, actor) = rig.turn.clone();
+    key.generation += 1;
+    supply_register(&rig.f, &rig.shared, key, Some(actor)).await;
+    poll(&mut rig.capture, &rig.port).await;
+    let before = tries(channel);
+    assert!(before > 0, "the evidence reached the offer");
     for _ in 0..3 {
         poll(&mut rig.capture, &rig.port).await;
     }
-    assert_eq!(submits(rig.f.ticket.channel_id), before);
-    drop(held);
-    let mut other = rig.f.input.clone();
-    other["attempt"]["nonce"] = serde_json::json!("attempt-unrelated");
-    // A planned frame with no source: a write no native classification reads.
-    other["attempt"]["source"] = serde_json::json!({"kind":"planned"});
-    rig.f.history.prepare("unrelated", &other).unwrap();
+    assert_eq!(tries(channel), before);
+    unrelated_write(&rig);
     poll(&mut rig.capture, &rig.port).await;
-    assert_eq!(submits(rig.f.ticket.channel_id), before + 1);
-    assert!(rig.saved().cleanup_complete);
+    poll(&mut rig.capture, &rig.port).await;
+    assert_eq!(tries(channel), before + 1);
+    assert!(rig.saved().outcome.is_none());
     rig.close().await;
 }
 
@@ -274,15 +324,16 @@ async fn a_held_cleanup_is_resubmitted_only_after_its_registry_changes_pg() {
 #[tokio::test]
 async fn a_new_port_submits_the_cleanup_its_predecessor_held_back_pg() {
     let mut rig = Rig::new(83850024, true).await;
-    let held = held_cleanup(&mut rig).await;
     let channel = rig.f.ticket.channel_id;
-    let before = submits(channel);
+    let held = held_cleanup(&mut rig).await;
+    let before = tries(channel);
     poll(&mut rig.capture, &rig.port).await;
-    assert_eq!(submits(channel), before);
-    drop(held);
+    assert_eq!(tries(channel), before);
     let fresh = native_supply::port(channel, rig.shared.clone(), rig.capture.bindings.clone());
     poll(&mut rig.capture, &fresh).await;
-    assert_eq!(submits(channel), before + 1);
+    assert_eq!(tries(channel), before + 1);
+    release(&rig, held).await;
+    poll(&mut rig.capture, &fresh).await;
     assert!(rig.saved().cleanup_complete);
     rig.close().await;
 }

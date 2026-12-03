@@ -1,10 +1,10 @@
 //! A held native job is submitted again only once what it read has changed (#8385).
 use super::*;
 use crate::services::provider::{CancelToken, ProviderKind};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::SystemTime;
 
-/// The longest an unchanged stamp holds a job back; it bounds waits on state no stamp names.
-const FLOOR: Duration = Duration::from_secs(15);
+/// More remembered jobs than this are forgotten together, so each is tried once more.
+const KEPT: usize = 256;
 
 /// An `Arc` compared by identity. Holding it keeps its address from being reused.
 #[derive(Clone)]
@@ -18,7 +18,8 @@ impl PartialEq for Same {
 type Offered = (Observation, Observation, usize, NoticeOrigin);
 
 /// What a job was last tried against. A registry write, custody change, newly held job, turn
-/// owner change or inflight row write makes it differ. A new port starts with no stamps.
+/// owner change, inflight row write or the outbox pool regaining a free connection makes it
+/// differ. Nothing expires by time. A new port starts with no stamps.
 #[derive(Clone, PartialEq)]
 pub(super) struct Stamp {
     registries: Vec<u64>,
@@ -26,27 +27,29 @@ pub(super) struct Stamp {
     pending: Vec<String>,
     owner: Option<(Option<u64>, Option<String>, Option<Same>)>,
     row: Option<(u64, Option<SystemTime>)>,
+    pool: Option<bool>,
     offer: Option<Offered>,
 }
 
 #[derive(Default)]
-pub(super) struct Seen(Mutex<HashMap<String, (Stamp, Instant)>>);
+pub(super) struct Seen(Mutex<HashMap<String, Stamp>>);
 
 impl Seen {
     /// True while `id` was last tried against this same stamp.
     pub(super) fn holds(&self, id: &str, stamp: &Stamp) -> bool {
         let seen = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        seen.get(id)
-            .is_some_and(|(seen, at)| seen == stamp && at.elapsed() < FLOOR)
+        seen.get(id).is_some_and(|seen| seen == stamp)
     }
 
     /// A finished job is forgotten. Any other result waits for its stamp to change.
     pub(super) fn record(&self, id: String, stamp: Stamp, result: &Result<bool, String>) {
         let mut seen = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        seen.retain(|_, (_, at)| at.elapsed() < FLOOR);
+        if seen.len() >= KEPT {
+            seen.clear();
+        }
         match result {
             Ok(true) => seen.remove(&id),
-            _ => seen.insert(id, (stamp, Instant::now())),
+            _ => seen.insert(id, stamp),
         };
     }
 }
@@ -95,12 +98,16 @@ impl Port {
             })
             .and_then(|path| std::fs::metadata(path).ok())
             .map(|meta| (meta.len(), meta.modified().ok()));
+        // A connection could be taken without waiting; a refused notice retries when this turns.
+        let pool = (self.shared.pg_pool.as_ref())
+            .map(|pool| pool.num_idle() > 0 || pool.size() < pool.options().get_max_connections());
         Ok(Stamp {
             registries,
             custody,
             pending,
             owner,
             row,
+            pool,
             offer,
         })
     }
@@ -131,7 +138,7 @@ static SUBMITS: std::sync::LazyLock<Mutex<HashMap<u64, usize>>> =
     std::sync::LazyLock::new(Default::default);
 
 #[cfg(any(test, feature = "test-support"))]
-pub(super) fn count_submit(channel: u64) {
+pub(super) fn count_try(channel: u64) {
     *SUBMITS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -139,9 +146,9 @@ pub(super) fn count_submit(channel: u64) {
         .or_default() += 1;
 }
 
-/// How many times this channel's held jobs reached `submit`.
+/// How many times this channel's held jobs reached an offer or a submit.
 #[cfg(any(test, feature = "test-support"))]
-pub fn submits(channel: u64) -> usize {
+pub fn tries(channel: u64) -> usize {
     let submits = SUBMITS.lock().unwrap_or_else(|e| e.into_inner());
     submits.get(&channel).copied().unwrap_or(0)
 }
