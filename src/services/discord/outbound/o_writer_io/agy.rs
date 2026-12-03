@@ -39,8 +39,7 @@ impl Transport for GatewayPort {
             payload_hash: piece.payload_hash,
         });
         use super::super::notification_policy::{NoticeClass, scoped};
-        let class = match piece.payload
-            == crate::services::tui_o::writer::agy_delivery::DONE_FOOTER
+        let class = match piece.payload == crate::services::tui_o::writer::agy_delivery::DONE_FOOTER
         {
             true => NoticeClass::Progress,
             false => NoticeClass::Answer,
