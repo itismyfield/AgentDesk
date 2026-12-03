@@ -1,4 +1,4 @@
-//! Policy config and KV reads through real QuickJS contexts and PostgreSQL.
+//! Policy config, KV, and DB reads through real QuickJS contexts and PostgreSQL.
 
 use std::time::Duration;
 
@@ -79,6 +79,48 @@ fn policy_selects(proxy: &PgWireProxy) -> usize {
         .iter()
         .filter(|sql| sql.contains("FROM kv_meta") && sql.contains("WHERE key = $1"))
         .count()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn policy_query_warns_on_first_slow_observation() {
+    let db = TestPostgresDb::create().await;
+    let proxy = PgWireProxy::start(&db.database_url, Duration::from_millis(120)).await;
+    let pool = proxy.pool(1);
+    let js = Js::new(&pool);
+
+    crate::logging::test_capture::pin_callsite_interest();
+    let output = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_ansi(false)
+        .without_time()
+        .with_writer(std::sync::Mutex::new(output.reopen().unwrap()))
+        .finish();
+    let answer = tracing::subscriber::with_default(subscriber, || {
+        js.eval(
+            r#"JSON.stringify([
+                agentdesk.db.query('SELECT ? AS slow_observation_value', [1]),
+                agentdesk.db.query('SELECT ? AS slow_observation_value;', [2]),
+                agentdesk.db.query('SELECT ? AS other_slow_observation_value', [3])
+            ])"#,
+        )
+    });
+    drop(js);
+    pool.close().await;
+    drop(proxy);
+    db.drop().await;
+
+    assert_eq!(
+        answer,
+        r#"[[{"slow_observation_value":1}],[{"slow_observation_value":2}],[{"other_slow_observation_value":3}]]"#
+    );
+    let logs = std::fs::read_to_string(output.path()).unwrap();
+    let levels: Vec<_> = logs
+        .lines()
+        .filter(|line| line.contains("policy db query slow"))
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    assert_eq!(levels, ["WARN", "DEBUG", "WARN"], "{logs}");
 }
 
 /// Waits for a condition the database or proxy reaches on its own, failing after `WAIT`.
