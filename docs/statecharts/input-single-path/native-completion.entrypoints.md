@@ -99,7 +99,7 @@ The original 27 configurations cover the reviewed S1 design. Four repair configu
 
 The model starts with the first input's waiting reactions. The recording step can replace them with ✅ after a durable `Executed` result, an exact current inflight row, and a verified source read. Live and boot use the message ID and birth generation from that row. Boot registers the bot token before restore so the reconciler can reach Discord REST while the gateway is starting. Ordinary recording still runs on the same transcript, selector, scheduled-outcome and work-dispatch rules.
 
-The existing orphan sweep lists prior-generation waiting views with a matching executed and cleaned-up native primary. It logs all candidates before attempting removal. Under each target lock it rechecks the view, mailbox, inflight, pending start, queue and unsettled native custody. A V2 read error defers cleanup. It removes ⏳ and 📬 with the saved identity. Successful removal retires the view, and a transient failure keeps it for retry. The candidate and resolved events carry Discord channel and message IDs for the E-50 comparison.
+The existing orphan sweep lists prior-generation waiting views with a matching executed and cleaned-up native primary. It logs all candidates before attempting removal. Under each target lock it rechecks the view, mailbox, inflight, pending start, queue and unsettled native custody. An unreadable history snapshot defers cleanup. A registration that fails validation is logged and skipped while the sweep processes the remaining records. It removes ⏳ and 📬 with the saved identity. Successful removal retires the view, and a transient failure keeps it for retry. The candidate and resolved events carry Discord channel and message IDs for the E-50 comparison.
 
 | First-input entry | Coordinate | Reaction effect |
 |---|---|---|
@@ -110,7 +110,7 @@ The existing orphan sweep lists prior-generation waiting views with a matching e
 | Late boot result and saved boot retry | `src/services/discord/turn_finalizer/native_supply.rs:331`, `src/services/discord/turn_finalizer/native_restore.rs:106`, `src/services/discord/turn_finalizer/native_restore.rs:215` | Both enter the same recording step. |
 | Shared native completion | `src/services/discord/turn_finalizer/native_completion.rs:22`, `:74`, `src/services/discord/outbound/completed_turn_ledger/o_pending.rs:136` | The durable proof and current row authorize ✅ on the original message. |
 | Bridge completion with O delivery | `src/services/discord/turn_bridge/terminal_outcome_delivery.rs:1027`, `src/services/discord/outbound/completed_turn_ledger/o_pending.rs:125` | The bridge still checks current O ownership before marking its input done. |
-| Historical cleanup from the periodic placeholder sweep | `src/services/discord/placeholder_sweeper/tick.rs:93`, `src/services/discord/turn_view_reconciler/orphan_sweep/intake.rs:19`, `:158` | Removes the old waiting reactions after logging the candidates and rechecking custody under the target lock. |
+| Historical cleanup from the periodic placeholder sweep | `src/services/discord/placeholder_sweeper/tick.rs:93`, `src/services/discord/turn_view_reconciler/orphan_sweep/intake.rs:21`, `:158` | Removes the old waiting reactions after logging the candidates and rechecking custody under the target lock. |
 
 | TLA+ transition | Code coordinate |
 |---|---|

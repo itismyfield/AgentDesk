@@ -107,7 +107,16 @@ pub fn settled_first_inputs(
         if snapshot.version != 3 {
             return Err("native frame history requires a v3 envelope".into());
         }
-        settlement.validate(registration)?;
+        if let Err(error) = settlement.validate(registration) {
+            tracing::warn!(
+                provider,
+                channel_id = settlement.ticket.channel_id,
+                message_id = registration.key["identity"]["primary"].as_u64(),
+                %error,
+                "skipping invalid native settlement during intake sweep"
+            );
+            continue;
+        }
         if settlement.cleanup_complete
             && settlement
                 .outcome
