@@ -107,14 +107,14 @@ Rules:
 | Model transition | Implementation |
 | --- | --- |
 | `AgyInit`, `AgyBoot` | Singleton acquisition and ownership initialization at `src/cli/dcserver.rs:896` and `src/cli/dcserver/startup.rs:4` |
-| `AgyAccept`, `AgyHold` | Boot records checked at `src/services/stream_json_cli/child_ownership/unix.rs:221`; the launch gate checks the result at `src/services/stream_json_cli/child_ownership/unix.rs:420` |
+| `AgyAccept`, `AgyHold` | Boot records checked at `src/services/stream_json_cli/child_ownership/unix.rs:221`; the launch gate checks the result at `src/services/stream_json_cli/child_ownership/unix.rs:421` |
 | `AgyRecord` | Guardian readiness, private FIFO, ownership record publication and activation at `src/services/stream_json_cli/child_ownership/unix.rs:322` |
-| `AgySpawn` | CLI joins the guardian's group at `src/services/stream_json_cli/child_ownership/unix.rs:438` |
+| `AgySpawn` | CLI joins the guardian's group at `src/services/stream_json_cli/child_ownership/unix.rs:439` |
 | `AgyCrash` | Parent-only forced death exercised in `src/services/discord/runtime_bootstrap/shutdown_sigterm_tests.rs:461` |
 | `AgyFence("SIGTERM")` | `src/services/discord/runtime_bootstrap/shutdown.rs:22` |
 | `AgyFence("restart_pending")` | `src/services/discord/runtime_bootstrap/spawns.rs:378` |
 | `AgyRequest` | Generation and scope checks at `src/services/stream_json_cli/child_ownership/unix.rs:221`, FIFO identity validation at `src/services/stream_json_cli/child_ownership/unix.rs:165`, and the guardian's own-group signal at `src/services/stream_json_cli/child_ownership/unix.rs:29` |
-| `AgyConfirm` | The group has no executing members at `src/services/stream_json_cli/child_ownership/unix.rs:148`. Zombies cannot execute, and the live runtime also waits on its guardian at `src/services/stream_json_cli/child_ownership/unix.rs:379`. |
+| `AgyConfirm` | The group has no executing members at `src/services/stream_json_cli/child_ownership/unix.rs:148`. Zombies cannot execute, and the live runtime also waits on its guardian at `src/services/stream_json_cli/child_ownership/unix.rs:380`. |
 | `AgyRemove` | Atomic record retirement at `src/services/stream_json_cli/child_ownership/unix.rs:191` |
 | `AgyNotice` | Exact inflight partial-response handoff at `src/services/discord/inflight/restart_mark.rs:201` or confirmed terminal replacement in `src/services/discord/turn_bridge/terminal_outcome_delivery/cancel_prompt_replace.rs:271` |
 | `AgyExit` | SIGTERM waits at `src/services/discord/runtime_bootstrap/shutdown.rs:33`. The deferred restart waits at `src/services/discord/runtime_bootstrap/spawns.rs:414` before publishing proof. The requester confirms the captured runtime's disappearance at `src/cli/dcserver_restart_wait.rs:160`. |

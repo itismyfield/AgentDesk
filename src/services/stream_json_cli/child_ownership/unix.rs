@@ -3,7 +3,7 @@ use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -323,6 +323,7 @@ impl Group {
         let nonce = Uuid::new_v4();
         let stage = tempfile::Builder::new()
             .prefix(".stage-")
+            .permissions(fs::Permissions::from_mode(0o700))
             .tempdir_in(&runtime.records)?;
         let fifo = stage.path().join("stop");
         let c_fifo = CString::new(fifo.as_os_str().as_bytes()).map_err(io::Error::other)?;
