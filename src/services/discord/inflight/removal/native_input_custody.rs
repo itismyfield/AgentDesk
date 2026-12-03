@@ -117,6 +117,7 @@ pub(in crate::services::discord) fn preserve_native_before_discard(
 }
 
 /// Every boot record, refusing when any one of them does not decode.
+#[cfg(test)]
 pub(in crate::services::discord) fn native_boot_records(
     root: &Path,
     provider: &ProviderKind,

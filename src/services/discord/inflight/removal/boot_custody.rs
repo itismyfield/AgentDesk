@@ -517,12 +517,13 @@ fn before_segment_copy(source: &Path) {
     }
 }
 
+#[cfg(all(test, unix))]
+pub(in crate::services::discord) use native_input_custody::native_boot_records;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) use native_input_custody::persist_native_boot_record;
 #[cfg(unix)]
 pub(in crate::services::discord) use native_input_custody::{
-    native_boot_records, native_boot_records_held, persist_native_boot_record_off_worker,
-    preserve_native_before_discard,
+    native_boot_records_held, persist_native_boot_record_off_worker, preserve_native_before_discard,
 };
 
 pub fn inflight_runtime_root() -> Option<PathBuf> {
