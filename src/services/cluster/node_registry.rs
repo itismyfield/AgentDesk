@@ -457,9 +457,8 @@ fn spawn_heartbeat_loop(
 
 const DB_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// #8520: reports DB reachability changes from one dedicated session outside the pool and
-/// every lease, so pool reconnects cannot hide a cut. That is one more PG connection per node,
-/// separate from #8468 pool saturation because it is not a pool member.
+/// Probes DB reachability through one dedicated connection per node, outside the pool and leases.
+/// Pool reconnects cannot mask an outage from this probe.
 async fn run_db_probe(
     options: sqlx::postgres::PgConnectOptions,
     instance_id: String,

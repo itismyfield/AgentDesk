@@ -66,8 +66,8 @@
 | `POST` | `/api/channels/{id}/queued-inputs/cancel` | `queued_inputs_api::cancel_queued_inputs` | `src/server/routes/queued_inputs_api.rs:108` | `src/server/routes/domains/runtime.rs:116` |
 | `POST` | `/api/channels/{id}/relay-recovery` | `health_api::relay_recovery_handler` | `src/server/routes/health_api.rs:911` | `src/server/routes/domains/runtime.rs:124` |
 | `GET` | `/api/channels/{id}/watcher-state` | `queue_api::get_watcher_state` | `src/server/routes/queue_api.rs:273` | `src/server/routes/domains/runtime.rs:120` |
-| `GET` | `/api/claude-accounts` | `claude_accounts_api::get_claude_accounts` | `src/server/routes/claude_accounts_api.rs:16` | `src/server/routes/domains/integrations.rs:42` |
-| `POST` | `/api/claude-accounts/switch` | `claude_accounts_api::switch_claude_account` | `src/server/routes/claude_accounts_api.rs:47` | `src/server/routes/domains/integrations.rs:46` |
+| `GET` | `/api/claude-accounts` | `claude_accounts_api::get_claude_accounts` | `src/server/routes/claude_accounts_api.rs:21` | `src/server/routes/domains/integrations.rs:42` |
+| `POST` | `/api/claude-accounts/switch` | `claude_accounts_api::switch_claude_account` | `src/server/routes/claude_accounts_api.rs:234` | `src/server/routes/domains/integrations.rs:46` |
 | `POST` | `/api/cluster/gateway/release` | `cluster::release_gateway` | `src/server/routes/cluster.rs:331` | `src/server/routes/domains/runtime.rs:32` |
 | `GET` | `/api/cluster/issue-specs` | `cluster::list_issue_specs` | `src/server/routes/cluster.rs:442` | `src/server/routes/domains/ops.rs:88` |
 | `POST` | `/api/cluster/issue-specs/upsert` | `cluster::upsert_issue_spec` | `src/server/routes/cluster.rs:453` | `src/server/routes/domains/ops.rs:89` |

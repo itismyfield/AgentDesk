@@ -1652,6 +1652,7 @@ src/
 │   │   │   ├── i7441_tests.rs
 │   │   │   ├── injected_catch_up_tests.rs
 │   │   │   ├── merged_alias_tests.rs
+│   │   │   ├── o_threads.rs
 │   │   │   ├── owner_pending_recovery_tests.rs
 │   │   │   ├── phase1_sweep.rs
 │   │   │   ├── phase2.rs
@@ -2671,7 +2672,8 @@ src/
 │   │   │   │   ├── replay_admission.rs
 │   │   │   │   ├── replay_admission_tests.rs
 │   │   │   │   ├── skill.rs
-│   │   │   │   └── tests.rs
+│   │   │   │   ├── tests.rs
+│   │   │   │   └── writer_hold.rs
 │   │   │   ├── intake_gate/
 │   │   │   │   ├── busy_inject/
 │   │   │   │   │   └── payload_tests.rs
