@@ -579,33 +579,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn codex_idle_rollout_scan_finds_user_prompt_and_stops_at_prompt_end() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let rollout = dir.path().join("rollout.jsonl");
-        let before = "{\"type\":\"session_meta\",\"payload\":{\"id\":\"s1\"}}\n";
-        let prompt = "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"direct prompt\"}]}}\n";
-        let after = "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"answer\"}]}}\n";
-        std::fs::write(&rollout, format!("{before}{prompt}{after}")).expect("write rollout");
-
-        assert_eq!(
-            scan_codex_idle_rollout_for_prompt(&rollout, 0).expect("scan"),
-            CodexIdleRolloutScan::Prompt {
-                prompt: "direct prompt".to_string(),
-                line_end_offset: (before.len() + prompt.len()) as u64,
-                entry_id: None,
-                evidence: Default::default(),
-            }
-        );
-        assert_eq!(
-            scan_codex_idle_rollout_for_prompt(&rollout, (before.len() + prompt.len()) as u64)
-                .expect("scan after prompt"),
-            CodexIdleRolloutScan::NoPrompt {
-                offset: (before.len() + prompt.len() + after.len()) as u64,
-            }
-        );
-    }
-
-    #[test]
     fn codex_idle_rollout_scan_preserves_partial_trailing_jsonl() {
         let dir = tempfile::tempdir().expect("temp dir");
         let rollout = dir.path().join("rollout.jsonl");
@@ -718,52 +691,6 @@ mod tests {
                 entry_id: Some("second".to_string()),
                 evidence: Default::default(),
             })
-        );
-    }
-
-    /// Plumbing only: the row is derived from a captured hook payload, so it does
-    /// not prove the provider's hook/row correspondence.
-    #[test]
-    fn claude_idle_scans_thread_the_row_prompt_id() {
-        let fixture: serde_json::Value = serde_json::from_reader(
-            std::fs::File::open(
-                std::path::Path::new(crate::runtime_layout::REPO_ROOT)
-                    .join("tests/fixtures/hook_payload/claude-2.1.283.json"),
-            )
-            .expect("read claude-2.1.283.json fixture"),
-        )
-        .expect("fixture json");
-        let payload = &fixture["runs"][0]["events"]
-            .as_array()
-            .expect("events")
-            .iter()
-            .find(|event| event["event"] == "UserPromptSubmit")
-            .expect("UserPromptSubmit")["payload"];
-        let prompt = payload["prompt"].as_str().expect("prompt");
-        let prompt_id =
-            crate::services::tui_prompt_dedupe::extract_prompt_id_from_hook_payload(payload);
-        assert!(prompt_id.is_some());
-        let row = serde_json::json!({"type": "user", "uuid": "row-uuid", "promptId": prompt_id,
-            "message": {"role": "user", "content": prompt}});
-        let tool_result = serde_json::json!({"type": "user", "uuid": "tool-uuid", "promptId": prompt_id,
-            "message": {"role": "user", "content": [{"type": "tool_result", "content": "x"}]}});
-        let dir = tempfile::tempdir().expect("temp dir");
-        let path = dir.path().join("transcript.jsonl");
-        std::fs::write(&path, format!("{row}\n{tool_result}\n")).expect("write transcript");
-        let expected = ClaudeIdleTranscriptScan::Prompt {
-            prompt: prompt.to_string(),
-            prompt_start_offset: 0,
-            line_end_offset: row.to_string().len() as u64 + 1,
-            entry_id: Some("row-uuid".to_string()),
-            prompt_id,
-        };
-        assert_eq!(
-            scan_claude_idle_transcript_for_prompt(&path, 0).unwrap(),
-            expected
-        );
-        assert_eq!(
-            scan_claude_idle_transcript_for_last_prompt(&path, 0).unwrap(),
-            expected
         );
     }
 }

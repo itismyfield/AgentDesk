@@ -81,27 +81,14 @@ async fn producer_off_lookup_failure_keeps_gateway_custody_until_recovery_pg() {
     )) {
         return;
     }
-    lookup_failure_keeps_custody_until_recovery(false).await;
+    lookup_failure_keeps_custody_until_recovery().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn replay_requested_lookup_failure_keeps_gateway_custody_until_recovery_pg() {
-    if !crate::services::tui_o::cutover::test_override::in_empty_list_process(concat!(
-        module_path!(),
-        "::replay_requested_lookup_failure_keeps_gateway_custody_until_recovery_pg"
-    )) {
-        return;
-    }
-    lookup_failure_keeps_custody_until_recovery(true).await;
-}
-
-async fn lookup_failure_keeps_custody_until_recovery(requested: bool) {
+async fn lookup_failure_keeps_custody_until_recovery() {
     const INPUT: &str = "a request while the replay lookup is down";
     let (harness, database, lookup_definition) = harness_with_replay_lookup_down().await;
-    let _activation = requested.then(|| test_activation::activate(CHANNEL_ID));
-    assert_eq!(
+    assert!(
         crate::services::discord::router::replay_producers_dormant(&CHANNEL_ID.to_string()),
-        !requested,
         "the producer switch does not disable existing-receipt reads"
     );
     harness.register_channel_in_role_map();

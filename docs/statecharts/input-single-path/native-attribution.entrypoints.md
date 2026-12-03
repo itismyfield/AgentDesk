@@ -395,7 +395,7 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/tui_prompt_relay/relay_e2e/thread_guard_host_e2e.rs:456` | `thread_guard_keeps_a_successor_admitted_after_the_witness_pg` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/tui_prompt_relay/relay_e2e/thread_guard_host_e2e.rs:477` | `thread_guard_keeps_a_successor_admitted_after_the_witness_pg` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/tui_prompt_relay/relay_e2e/thread_guard_host_e2e.rs:618` | `thread_guard_keeps_a_successor_route_published_after_the_release_pg` | ProjectionSave(Inject / native observation, 기존 identity fence) |
-| `src/services/discord/tui_prompt_relay/synthetic_start.rs:2138` | `finish_tui_direct_synthetic_turn_if_current` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
+| `src/services/discord/tui_prompt_relay/synthetic_start.rs` | `finish_tui_direct_synthetic_turn_if_current` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/tui_prompt_relay/synthetic_start/bridge_handoff.rs:277` | `refresh_existing` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/turn_bridge/bridge_entry_persist.rs:300` | `persist_bridge_entry_inflight_state` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/turn_bridge/bridge_entry_persist.rs:321` | `persist_bridge_entry_inflight_state` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |

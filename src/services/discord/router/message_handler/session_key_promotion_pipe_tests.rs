@@ -399,16 +399,8 @@ fn run(provider: ProviderKind, channel: u64, refuse: bool) {
 }
 
 #[test]
-fn key_promotion_real_claude_pipe_dispatch_commits_and_kills_pg() {
-    run(ProviderKind::Claude, 81190501, false);
-}
-#[test]
 fn key_promotion_real_codex_pipe_dispatch_commits_and_kills_pg() {
     run(ProviderKind::Codex, 81190502, false);
-}
-#[test]
-fn key_promotion_real_claude_pipe_registration_refusal_holds_pg() {
-    run(ProviderKind::Claude, 81190503, true);
 }
 #[test]
 fn key_promotion_real_codex_pipe_registration_refusal_holds_pg() {

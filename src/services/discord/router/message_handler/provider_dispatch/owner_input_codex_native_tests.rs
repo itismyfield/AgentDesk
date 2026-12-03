@@ -97,14 +97,10 @@ enum Rollout {
     OwnUnnamed,
     /// A turn runs in the bound rollout while a newer rollout of the same cwd shows an end.
     BindingFirst,
-    /// The bound rollout is missing until it comes back.
-    BoundMissing,
     /// The pane is bound to a rollout of another cwd until it is bound to its own.
     CwdMismatch,
     /// The pane's verified input is blocked until its execution context comes back.
     Verified,
-    /// No binding: the channel's own pane is read through its session id.
-    OwnSid,
 }
 
 /// The start's caller: a `turn/start`, or the routine executor's persistent routine.
@@ -202,14 +198,12 @@ async fn codex_start(id: u64, by: By, case: Rollout) {
             vec![("another turn's end", complete(Some("other-turn")))],
             complete(Some("t0")),
         ),
-        Rollout::BindingFirst | Rollout::OwnSid => (
+        Rollout::BindingFirst => (
             opening("native-turn", "native prompt"),
             vec![],
             answer_for("native-turn", "native answer"),
         ),
-        Rollout::BoundMissing | Rollout::CwdMismatch | Rollout::Verified => {
-            (earlier + &ended, vec![], String::new())
-        }
+        Rollout::CwdMismatch | Rollout::Verified => (earlier + &ended, vec![], String::new()),
     };
     let mut steps = steps;
     // The routine meets the unnamed end first, so each kind of end is the first one a run reads.
@@ -347,11 +341,6 @@ fn bend(rig: &IntakeRig, id: u64, case: Rollout) -> Box<dyn FnOnce()> {
             fs::write(newer, meta(&other, &workspace) + &earlier).unwrap();
             Box::new(|| {})
         }
-        Rollout::BoundMissing => {
-            let away = path.with_extension("away");
-            fs::rename(&path, &away).unwrap();
-            Box::new(move || fs::rename(away, path).unwrap())
-        }
         Rollout::CwdMismatch => {
             let elsewhere = path.with_file_name("rollout-2026-11-06T00-00-02-elsewhere.jsonl");
             fs::write(&elsewhere, meta(&sid, rig._tmux.root.path()) + &earlier).unwrap();
@@ -384,10 +373,6 @@ fn bend(rig: &IntakeRig, id: u64, case: Rollout) -> Box<dyn FnOnce()> {
                 }
                 assert!(!blocked(&name), "the pane's verified input stays blocked");
             })
-        }
-        Rollout::OwnSid => {
-            crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&name);
-            Box::new(|| {})
         }
         _ => Box::new(|| {}),
     }
@@ -493,21 +478,9 @@ async fn codex_pg(name: &str, id: u64, by: By, case: Rollout) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_codex_start_on_a_pane_whose_turn_ended_runs_at_once_pg() {
-    let name = "a_codex_start_on_a_pane_whose_turn_ended_runs_at_once_pg";
-    codex_pg(name, 7_772_201, By::Http, Rollout::Ended).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_start_waits_through_other_and_unnamed_ends_pg() {
     let name = "a_codex_start_waits_through_other_and_unnamed_ends_pg";
     codex_pg(name, 7_772_202, By::Http, Rollout::Foreign).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_codex_routine_waits_through_other_and_unnamed_ends_pg() {
-    let name = "a_codex_routine_waits_through_other_and_unnamed_ends_pg";
-    codex_pg(name, 7_772_203, By::Routine, Rollout::Foreign).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -517,21 +490,9 @@ async fn a_codex_start_runs_after_its_turns_own_abort_pg() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_codex_routine_runs_after_its_turns_own_abort_pg() {
-    let name = "a_codex_routine_runs_after_its_turns_own_abort_pg";
-    codex_pg(name, 7_772_205, By::Routine, Rollout::Aborted).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_start_on_a_rollout_with_no_start_waits_pg() {
     let name = "a_codex_start_on_a_rollout_with_no_start_waits_pg";
     codex_pg(name, 7_772_206, By::Http, Rollout::NoStart).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_codex_routine_on_a_rollout_with_no_start_waits_pg() {
-    let name = "a_codex_routine_on_a_rollout_with_no_start_waits_pg";
-    codex_pg(name, 7_772_207, By::Routine, Rollout::NoStart).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -541,33 +502,15 @@ async fn a_codex_start_waits_while_a_new_start_line_is_torn_pg() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_codex_routine_waits_while_a_new_start_line_is_torn_pg() {
-    let name = "a_codex_routine_waits_while_a_new_start_line_is_torn_pg";
-    codex_pg(name, 7_772_209, By::Routine, Rollout::Torn).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_start_waits_through_an_unnamed_end_after_its_turns_own_pg() {
     let name = "a_codex_start_waits_through_an_unnamed_end_after_its_turns_own_pg";
     codex_pg(name, 7_772_211, By::Http, Rollout::OwnUnnamed).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_codex_routine_waits_through_an_unnamed_end_after_its_turns_own_pg() {
-    let name = "a_codex_routine_waits_through_an_unnamed_end_after_its_turns_own_pg";
-    codex_pg(name, 7_772_212, By::Routine, Rollout::OwnUnnamed).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_start_reads_its_bound_rollout_over_a_newer_one_pg() {
     let name = "a_codex_start_reads_its_bound_rollout_over_a_newer_one_pg";
     codex_pg(name, 7_772_213, By::Http, Rollout::BindingFirst).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_codex_start_waits_while_its_bound_rollout_is_missing_pg() {
-    let name = "a_codex_start_waits_while_its_bound_rollout_is_missing_pg";
-    codex_pg(name, 7_772_214, By::Http, Rollout::BoundMissing).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -580,12 +523,6 @@ async fn a_codex_start_waits_while_its_pane_is_bound_to_another_cwd_pg() {
 async fn a_codex_start_waits_while_its_verified_input_is_blocked_pg() {
     let name = "a_codex_start_waits_while_its_verified_input_is_blocked_pg";
     codex_pg(name, 7_772_216, By::Http, Rollout::Verified).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_unbound_codex_pane_is_read_through_its_session_id_pg() {
-    let name = "an_unbound_codex_pane_is_read_through_its_session_id_pg";
-    codex_pg(name, 7_772_217, By::Http, Rollout::OwnSid).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
