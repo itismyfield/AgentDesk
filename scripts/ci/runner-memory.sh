@@ -285,7 +285,7 @@ def finish():
                 if value is not None:
                     previous = phase["max"][key]
                     phase["max"][key] = value if previous is None else max(previous, value)
-            # Each package's archive Cargo call is a phase of its own (#8588), so this names its rustc.
+            # Each package's archive Cargo call is a phase of its own, so this names its rustc.
             if "largest_hwm_process" in row and row.get("largest_hwm_bytes") == phase["max"]["largest_hwm_bytes"]:
                 phase["largest_hwm_process"] = row["largest_hwm_process"]
         def maximum(key):

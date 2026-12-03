@@ -78,7 +78,7 @@ echo "::warning title=nextest baseline fallback::$reason; building the base plan
 echo "nextest baseline fallback: $reason; the base plan was built in this job" >>"$summary"
 printf 'version = 1\n' >"$work/no-retries.toml"
 set +e
-# The head's archive step on the base tree: the same Cargo calls (#8588) and one merged list.
+# The head's archive step on the base tree: the same Cargo calls and one merged list.
 script="$PWD/scripts/ci/nextest_ci.py"
 (cd "$work/src" && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" python3 "$script" archive \
   --output "$work/base-archives" --workspace-remap "$work/src") 2>&1 | tee "$work/base-build.log"

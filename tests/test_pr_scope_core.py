@@ -65,7 +65,7 @@ class CoreScopeTests(unittest.TestCase):
             select_core_ids(self.repo, replacements)
 
     def test_relay_lane_moved_to_an_upper_test_package_still_selects_its_tests(self):
-        # #8588: scenario_census_e2e left the root binary for adk-upper-relay.
+        # `scenario_census_e2e` left the root binary for adk-upper-relay.
         manifest = self.repo / "scripts/relay_authority_contract_targets.json"
         doc = json.loads(manifest.read_text())
         doc["lanes"][0]["command"] = ["cargo", "test", "--lib", "--package=adk-upper-relay", "mod::relay_"]

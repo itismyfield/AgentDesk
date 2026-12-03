@@ -245,7 +245,7 @@ class RunnerMemoryTests(unittest.TestCase):
         self.run_probe("start")
         self.run_probe("finish")
         expected = self.summary()
-        # Old rows name no process, so their phases carry no per-phase process (#8588).
+        # Old rows name no process, so their phases carry no per-phase process.
         for phase in expected["phases"].values():
             phase.pop("largest_hwm_process")
         rows = self.samples()

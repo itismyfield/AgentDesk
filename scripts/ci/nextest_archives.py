@@ -1,4 +1,4 @@
-"""Build, list and run one nextest archive per Cargo call (#8588).
+"""Build, list and run one nextest archive per Cargo call.
 
 The root package and its member crates stay in one Cargo call, as before. Each upper test package
 (`crates/adk-upper-*`) is archived by a Cargo call of its own: its dev-dependency on the root's

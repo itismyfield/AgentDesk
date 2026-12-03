@@ -58,7 +58,7 @@ class Lane:
 
     @property
     def binary(self) -> str:
-        """The lib binary the command tests: the root unless it names `--package=<upper package>` (#8588)."""
+        """The lib binary the command tests: the root unless it names `--package=<upper package>`."""
         return next((item[len(PACKAGE_OPTION):] for item in self.command if item.startswith(PACKAGE_OPTION)), ROOT_BINARY)
 
     @property

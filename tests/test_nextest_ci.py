@@ -1605,7 +1605,7 @@ esac
 
 
 class MultiArchiveNativeScript(NativeScript):
-    """#8588: the root and an upper test package archive in separate Cargo calls; the plan, the worker
+    """The root and an upper test package archive in separate Cargo calls; the plan, the worker
     preflight, the run and the audit must cover both archives or fail."""
 
     UPPER = "adk-upper-x"

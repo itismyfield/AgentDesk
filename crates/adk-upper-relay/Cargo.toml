@@ -5,7 +5,7 @@ edition = "2024"
 license = "MIT"
 publish = false
 
-# Relay lib tests moved off the root lib-test binary (#8588); the crate is empty outside `cargo test`.
+# Relay lib tests moved off the root lib-test binary; the crate is empty outside `cargo test`.
 [lib]
 path = "../../src/upper_relay_lib.rs"
 

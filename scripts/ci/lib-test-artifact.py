@@ -167,7 +167,7 @@ def prepare_nextest(directory, source, root=ROOT):
         raise ValueError("nextest checkout/build/run contract mismatch")
     extract = source / "extract"
     listing = None
-    # Root and upper test packages are archived by separate Cargo calls (#8588).
+    # Root and upper test packages are archived by separate Cargo calls.
     for entry in nextest_ci.nextest_archives.plan_archives(identity):
         archive = source / entry["file"]
         if _checksum(archive) != entry["sha256"]:

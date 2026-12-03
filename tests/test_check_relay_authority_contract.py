@@ -491,7 +491,7 @@ class AuthoritySurfaceContract(unittest.TestCase):
             self.assertEqual(contract.lib_test_ids(root), {"tests::linux_case"})
 
     def test_a_lane_command_must_compile_its_floor_in_the_package_it_names(self) -> None:
-        # #8588: a lane left on `cargo test --lib` after its tests moved to an upper package ran 0 tests.
+        # A lane left on `cargo test --lib` after its tests moved to an upper package ran 0 tests.
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / "src").mkdir()
