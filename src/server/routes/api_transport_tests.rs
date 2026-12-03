@@ -144,7 +144,7 @@ async fn search_requires_auth_and_redacts_results_pg() {
     let response = get(path, true).await;
     let elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
     assert_eq!(response.status(), StatusCode::OK);
-    eprintln!("search fixture server time {elapsed_ms:.2} ms (target 50 ms)");
+    eprintln!("search fixture first request {elapsed_ms:.2} ms (target 50 ms)");
     let body = to_bytes(response.into_body(), 1_000_000).await.unwrap();
     let raw = std::str::from_utf8(&body).unwrap();
     for sensitive in [
@@ -205,6 +205,12 @@ async fn search_requires_auth_and_redacts_results_pg() {
         );
     }
     assert_eq!(get(path, false).await.status(), StatusCode::UNAUTHORIZED);
+
+    let started = std::time::Instant::now();
+    let warm_status = get(path, true).await.status();
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
+    assert_eq!(warm_status, StatusCode::OK);
+    eprintln!("search fixture warm request {elapsed_ms:.2} ms (target 50 ms)");
 
     for (path, first_id) in [
         ("/api/search?q=%238377", Some("fixture/adk#8377")),

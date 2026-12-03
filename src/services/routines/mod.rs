@@ -22,6 +22,7 @@ pub mod run_diagnostics;
 pub mod runtime;
 pub mod runtime_config;
 pub mod script_refs;
+pub(crate) mod search;
 pub mod session_control;
 pub mod store;
 
