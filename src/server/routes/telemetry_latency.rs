@@ -135,8 +135,9 @@ impl LatencyScope {
     /// Rows recorded before the turn id was stamped fall back to the latest turn
     /// whose run covers the event in that channel/thread: a channel runs one turn
     /// at a time and the bridge emits at loop exit, before `finished_at` is
-    /// persisted (60s slack covers the 1s event flush). Uncovered rows stay
-    /// unattributed and count only unfiltered.
+    /// persisted (60s slack covers the 1s event flush; the 10 min upper bound
+    /// keeps the lookup an `idx_turns_finished_at` range scan). Uncovered rows
+    /// stay unattributed and count only unfiltered.
     fn bucket_sql(self) -> &'static str {
         match self {
             Self::Turn => latency_bucket_sql!(
@@ -163,6 +164,7 @@ impl LatencyScope {
                            WHERE (t.channel_id = e.channel_id OR t.thread_id = e.channel_id)
                              AND t.started_at <= e.created_at
                              AND t.finished_at >= e.created_at - interval '60 seconds'
+                             AND t.finished_at <= e.created_at + interval '10 minutes'
                            ORDER BY t.started_at DESC
                            LIMIT 1
                        ) = $2
