@@ -127,7 +127,8 @@ struct Claim(u64);
 impl Claim {
     fn take(channel: u64) -> Option<Self> {
         let mut claimed = RECOVERING.lock().unwrap_or_else(PoisonError::into_inner);
-        claimed.insert(channel).then_some(Self(channel))
+        // Built only once inserted: a refused one would drop, and so unlock, under this guard.
+        claimed.insert(channel).then(|| Self(channel))
     }
 }
 
