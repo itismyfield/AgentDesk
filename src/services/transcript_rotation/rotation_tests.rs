@@ -542,14 +542,15 @@ fn rotation_snapshot_restores_exact_effects() {
         .stage_rotation(1, copy(&fresh_handoff), clock())
         .unwrap();
     let written = std::fs::read(&path).unwrap();
-    let rebooted = owner(&path);
+    let mut rebooted = owner(&path);
     assert_eq!(std::fs::read(&path).unwrap(), written);
     let restored = rebooted.snapshot.rotation.as_ref().unwrap();
     assert_eq!(restored.op_id, fresh.op_id);
     assert_eq!(restored.native_session_id, fresh.native_session_id);
     assert_eq!(restored.barrier.as_ref(), Some(&barrier));
     assert_eq!(
-        restored.submission.as_ref().map(|stored| &stored.receipt),
-        Some(&fresh_receipt)
+        rebooted.stage_rotation(1, fresh_handoff, clock()).unwrap(),
+        fresh_receipt
     );
+    assert_eq!(std::fs::read(&path).unwrap(), written);
 }
