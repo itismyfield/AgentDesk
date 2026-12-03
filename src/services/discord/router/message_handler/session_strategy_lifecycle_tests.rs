@@ -133,6 +133,68 @@ fn herdr_restart_classifies_reconnect_without_restore_banner() {
     }
 }
 
+// #8280: a Herdr turn start keeps its fresh lifecycle, with its recovery count; only a stored
+// selector, which the new process has yet to prove it resumed, records nothing here.
+#[cfg(unix)]
+#[tokio::test]
+async fn herdr_turn_start_keeps_fresh_lifecycle_and_defers_selector_resume_pg() {
+    use crate::services::turn_host::{HerdrTurnPlan, TurnHost};
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await.expect("migrate");
+    let shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let endpoint = crate::services::herdr_launch::HerdrLaunchEndpoint {
+        execution_node: "node".into(),
+        config_key: "herdr".into(),
+        socket_addr: "/tmp/herdr.sock".into(),
+        herdr_session: "agentdesk".into(),
+    };
+    let plan = HerdrTurnPlan {
+        endpoint,
+        row: None,
+        bootstrap: false,
+    };
+    let host = TurnHost::Herdr(Box::new(plan));
+    let channel = serenity::ChannelId::new(4_794_011);
+    let selector = Some("provider-session-123".to_string());
+    let cases = [
+        ("fresh", (None, "new_provider_session", None), Some(None)),
+        (
+            "recovery",
+            (None, "new_provider_session", Some(3)),
+            Some(Some(3)),
+        ),
+        ("selector", (selector, "selector_loaded", None), None),
+    ];
+    for (turn, selection, expected) in cases {
+        emit_planned_session_strategy(
+            &shared,
+            channel,
+            turn,
+            Some("key"),
+            None,
+            (&selection, &host, None),
+        )
+        .await;
+        let rows: Vec<(String, Option<i64>)> = sqlx::query_as(
+            "SELECT kind, (details_json->>'recoveryMessageCount')::bigint FROM turn_lifecycle_events
+             WHERE channel_id = $1 AND turn_id = $2",
+        )
+        .bind(channel.get().to_string())
+        .bind(turn)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let expected: Vec<_> = expected
+            .into_iter()
+            .map(|count| ("session_fresh".to_string(), count))
+            .collect();
+        assert_eq!(rows, expected, "{turn}");
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
 #[cfg(unix)]
 #[test]
 fn claude_tui_structured_busy_followup_blocks_before_prompt_submit() {
