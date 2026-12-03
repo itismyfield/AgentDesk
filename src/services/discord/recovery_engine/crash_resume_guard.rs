@@ -247,6 +247,10 @@ mod tests {
     #[test]
     fn resume_required_holds_for_the_readopted_crash_turn() {
         with_readopted_crash_turn(|state, _root| {
+            assert!(
+                state.request_owner_user_id == 100_000_000_000_000_022,
+                "the re-adopted crash turn must use the synthetic requester ID"
+            );
             assert!(crash_readopt_live_relay_resume_required(&state));
         });
     }
