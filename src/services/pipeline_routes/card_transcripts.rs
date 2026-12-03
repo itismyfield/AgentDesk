@@ -3,7 +3,7 @@ use sqlx::{PgPool, Row};
 
 use crate::db::turns::load_turn_token_counts_pg;
 use crate::services::transcript_view::TranscriptView;
-use crate::utils::api::clamp_api_limit;
+use crate::utils::api_limit::clamp_api_limit;
 
 pub(super) async fn list_card_transcripts_pg(
     pool: &PgPool,
