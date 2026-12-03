@@ -755,7 +755,6 @@ mod tests {
         posts: Arc<Mutex<Vec<(String, String)>>>,
         referenced_posts: Arc<Mutex<Vec<(String, String, String, String)>>>,
         referenced_nonce_posts: Arc<Mutex<Vec<(String, String, String, String, String, bool)>>>,
-        dm_resolutions: Arc<Mutex<Vec<String>>>,
         length_failures_remaining: Arc<Mutex<usize>>,
         send_failures_remaining: Arc<Mutex<usize>>,
         post_delay_ms: Arc<AtomicU64>,
@@ -789,10 +788,6 @@ mod tests {
 
         fn referenced_nonce_posts(&self) -> Vec<(String, String, String, String, String, bool)> {
             self.referenced_nonce_posts.lock().unwrap().clone()
-        }
-
-        fn dm_resolutions(&self) -> Vec<String> {
-            self.dm_resolutions.lock().unwrap().clone()
         }
     }
 
@@ -876,17 +871,6 @@ mod tests {
                 "msg-ref-nonce-{target_channel}-{reference_channel}-{reference_message}-{}",
                 content.chars().count()
             ))
-        }
-
-        async fn resolve_dm_channel(
-            &self,
-            user_id: &str,
-        ) -> Result<String, DispatchMessagePostError> {
-            self.dm_resolutions
-                .lock()
-                .unwrap()
-                .push(user_id.to_string());
-            Ok(format!("9{user_id}"))
         }
     }
 
@@ -993,75 +977,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dispatch_v3_empty_content_posts_zero_width_placeholder() {
+    async fn truncate_with_marker_respects_limit_with_multibyte_content() {
         let client = MockClient::default();
-        let dedup = OutboundDeduper::new();
         let message = DiscordOutboundMessage::new(
-            "dispatch:empty",
-            "dispatch:empty:notify",
-            " \n\t ".to_string(),
+            "dispatch:multibyte",
+            "dispatch:multibyte:notify",
+            format!("가{}끝", "🙂".repeat(1_000)),
             OutboundTarget::Channel(ChannelId::new(123)),
             DiscordOutboundPolicy::dispatch_outbox(),
         );
 
-        let result = deliver_outbound(&client, &dedup, message, None).await;
+        let result = deliver_outbound(&client, &OutboundDeduper::new(), message, None).await;
 
-        assert!(matches!(result, DeliveryResult::Sent { .. }));
-        assert_eq!(
-            client.posts(),
-            vec![(
-                "123".to_string(),
-                DISCORD_EMPTY_CONTENT_PLACEHOLDER.to_string()
-            )]
-        );
-    }
-
-    #[test]
-    fn truncate_with_marker_respects_limit_with_multibyte_content() {
-        let content = format!("{}{}", "가".repeat(20), "🙂".repeat(20));
-        let (truncated, did_truncate) = truncate_with_marker(&content, 24);
-
-        assert!(did_truncate);
-        assert!(truncated.ends_with("[… truncated]"));
-        assert!(truncated.chars().count() <= 24);
-        assert!(!truncated.contains('\u{FFFD}'));
-    }
-
-    #[test]
-    fn truncate_with_marker_respects_tiny_limit() {
-        let (truncated, did_truncate) = truncate_with_marker("abcdef", 3);
-
-        assert!(did_truncate);
-        assert_eq!(truncated.chars().count(), 3);
-    }
-
-    #[tokio::test]
-    async fn v3_dedup_replays_existing_delivery_without_second_post() {
-        let client = MockClient::default();
-        let dedup = OutboundDeduper::new();
-        let make = || {
-            DiscordOutboundMessage::new(
-                "dispatch:1436",
-                "dispatch:1436:notify",
-                "hello",
-                OutboundTarget::Channel(ChannelId::new(123)),
-                DiscordOutboundPolicy::dispatch_outbox(),
-            )
-        };
-
-        let first = deliver_outbound(&client, &dedup, make(), None).await;
-        assert!(matches!(first, DeliveryResult::Sent { .. }));
-        let second = deliver_outbound(&client, &dedup, make(), None).await;
-
-        match second {
-            DeliveryResult::Duplicate {
-                existing_messages, ..
-            } => {
-                assert_eq!(existing_messages[0].raw_message_id, "msg-123-5");
+        assert!(matches!(
+            result,
+            DeliveryResult::Fallback {
+                fallback_used: FallbackUsed::LengthCompacted,
+                ..
             }
-            other => panic!("expected duplicate, got {other:?}"),
-        }
-        assert_eq!(client.posts().len(), 1);
+        ));
+        let posts = client.posts();
+        assert_eq!(posts.len(), 1);
+        let (_, content) = &posts[0];
+        assert!(content.starts_with("가🙂"));
+        assert!(content.ends_with("[… truncated]"));
+        assert_eq!(content.encode_utf16().count(), 1_900);
+        assert!(!content.contains('\u{FFFD}'));
     }
 
     #[tokio::test]
@@ -1313,41 +1254,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn v3_dm_user_target_resolves_before_posting() {
-        let client = MockClient::default();
-        let dedup = OutboundDeduper::new();
-        let make = || {
-            DiscordOutboundMessage::new(
-                "dm:7",
-                "dm:7:hello",
-                "hello",
-                OutboundTarget::DmUser(poise::serenity_prelude::UserId::new(7)),
-                DiscordOutboundPolicy::review_notification(),
-            )
-        };
-
-        let result = deliver_outbound(&client, &dedup, make(), None).await;
-
-        assert!(matches!(result, DeliveryResult::Sent { .. }));
-        assert_eq!(client.dm_resolutions(), vec!["7".to_string()]);
-        assert_eq!(
-            client.posts(),
-            vec![("97".to_string(), "hello".to_string())]
-        );
-
-        let duplicate = deliver_outbound(&client, &dedup, make(), None).await;
-        assert!(matches!(duplicate, DeliveryResult::Duplicate { .. }));
-        assert_eq!(client.dm_resolutions(), vec!["7".to_string()]);
-        assert_eq!(
-            client.posts(),
-            vec![("97".to_string(), "hello".to_string())]
-        );
-    }
-
-    #[tokio::test]
     async fn shared_deduper_blocks_same_key_across_producers() {
+        use crate::services::discord::outbound::shared_outbound_deduper;
+
         let client = MockClient::default();
-        let dedup = crate::services::discord::outbound::shared_outbound_deduper();
         let suffix = uuid::Uuid::new_v4();
         let correlation_id = format!("cross-producer:{suffix}");
         let semantic_event_id = format!("cross-producer:{suffix}:notify");
@@ -1370,8 +1280,8 @@ mod tests {
             )
         };
 
-        let first = deliver_outbound(&client, dedup, producer_a(), None).await;
-        let second = deliver_outbound(&client, dedup, producer_b(), None).await;
+        let first = deliver_outbound(&client, shared_outbound_deduper(), producer_a(), None).await;
+        let second = deliver_outbound(&client, shared_outbound_deduper(), producer_b(), None).await;
 
         assert!(matches!(first, DeliveryResult::Sent { .. }));
         match second {

@@ -7,11 +7,11 @@ from bisect import bisect_right
 from pathlib import Path
 
 try:
-    from rust_cfg import find_test_only_cfg_attributes as _cfg_test_only_matches
-    from rust_lex import StripState, cfg_item_end, strip_line
+    from rust_cfg import CFG_ATTR_START_RE, find_test_only_cfg_attributes as _cfg_test_only_matches
+    from rust_lex import RustSource, StripState, cfg_item_end, strip_line
 except ModuleNotFoundError:
-    from scripts.rust_cfg import find_test_only_cfg_attributes as _cfg_test_only_matches
-    from scripts.rust_lex import StripState, cfg_item_end, strip_line
+    from scripts.rust_cfg import CFG_ATTR_START_RE, find_test_only_cfg_attributes as _cfg_test_only_matches
+    from scripts.rust_lex import RustSource, StripState, cfg_item_end, strip_line
 
 # Anchor item keywords to item positions so function-pointer fields still
 # terminate their test-only region at the following comma.
@@ -54,11 +54,12 @@ def _only_inner_attributes_before(code: str, end: int) -> bool:
 
 
 def production_lines(path: Path, *, parameter_gates: set[int] | None = None, gate_start: int | None = None,
-                     parameter_ranges: dict[int, int] | None = None, handled_gates: set[int] | None = None):
+                     parameter_ranges: dict[int, int] | None = None, handled_gates: set[int] | None = None,
+                     parsed: RustSource | None = None):
     """Yield production-line metadata; optionally collect parameter cfg offsets for one gate."""
     state = StripState()
-    raw_lines = path.read_text(encoding="utf-8").splitlines()
-    code_lines = [strip_line(raw, state).ljust(len(raw)) for raw in raw_lines]
+    raw_lines = (parsed.text if parsed is not None else path.read_text(encoding="utf-8")).splitlines()
+    code_lines = parsed.code_lines if parsed is not None else [strip_line(raw, state).ljust(len(raw)) for raw in raw_lines]
     line_starts: list[int] = []
     offset = 0
     for code in code_lines:
@@ -241,14 +242,19 @@ def production_lines(path: Path, *, parameter_gates: set[int] | None = None, gat
         yield lineno, code, countable
 
 
-def _production_text(path: Path, *, handled_gates: set[int] | None = None) -> str:
+def _production_text(path: Path, *, handled_gates: set[int] | None = None, parsed: RustSource | None = None) -> str:
     """Return stripped production text while preserving cross-line chains."""
+
+    if parsed is not None:
+        code = "\n".join(parsed.code_lines)
+        if not CFG_ATTR_START_RE.search(code):
+            return code
 
     try:
         from generate_inventory_docs import ParseError, scan_balanced
     except ModuleNotFoundError:
         from scripts.generate_inventory_docs import ParseError, scan_balanced
-    classified = list(production_lines(path, handled_gates=handled_gates))
+    classified = list(production_lines(path, handled_gates=handled_gates, parsed=parsed))
     lines = [
         code if countable else " " * len(code)
         for _line, code, countable in classified
@@ -259,7 +265,7 @@ def _production_text(path: Path, *, handled_gates: set[int] | None = None) -> st
         line_starts.append(offset)
         offset += len(line) + 1
     full_code = "\n".join(code for _line, code, _countable in classified)
-    source = "\n".join(path.read_text(encoding="utf-8").splitlines())
+    source = "\n".join((parsed.text if parsed is not None else path.read_text(encoding="utf-8")).splitlines())
     for match in _cfg_test_only_matches(full_code, source=source):
         if handled_gates and match.start() in handled_gates:
             continue

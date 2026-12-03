@@ -93,6 +93,17 @@ pub(super) fn forget_logged(path: &Path, marker: Option<&HookRelayFailureMarker>
     remove_reported_marker(path);
 }
 
+pub(super) fn remove_drained_marker(path: &Path, marker: &HookRelayFailureMarker) {
+    tracing::info!(
+        filename = ?path.file_name().unwrap_or(path.as_os_str()),
+        provider = %marker.provider,
+        event = %marker.event,
+        session_id = %marker.session_id,
+        "draining tui hook relay failure marker"
+    );
+    remove_reported_marker(path);
+}
+
 fn remove_reported_marker(path: &Path) {
     if let Err(error) = unlink_failure_marker(path)
         && error.kind() != ErrorKind::NotFound
