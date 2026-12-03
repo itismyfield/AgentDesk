@@ -1,6 +1,7 @@
 //! O posts the body: an anchored turn's completion and stop remove its own placeholder, a turn-mode
 //! turn sends Discord nothing for it, and a TUI binding left out of the selection holds it.
 use super::*;
+use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
 
 const LISTED_CHANNEL_ID: u64 = DRIVER_CHANNEL_ID + 7;
 
