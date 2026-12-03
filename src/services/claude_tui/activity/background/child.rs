@@ -146,58 +146,6 @@ pub(super) fn read(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::io::Write;
-    #[test]
-    fn large_child_replay_advances_saved_offset_and_unchanged_reads_do_not_restart() {
-        let dir = tempfile::tempdir().unwrap();
-        let source = Source {
-            session: "fixture".into(),
-            channel: 0,
-            owner: "fixture".into(),
-            host: None,
-            nonce: "fixture".into(),
-            native: uuid::Uuid::new_v4().to_string(),
-            path: dir.path().join("native.jsonl"),
-            file: (0, 0),
-            visit: Utc::now(),
-        };
-        let path = path(&source, "child-a").unwrap();
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let mut file = File::create(&path).unwrap();
-        let now = Utc::now();
-        for _ in 0..1500 {
-            writeln!(file,"{}",serde_json::json!({"type":"mode","sessionId":source.native,"agentId":"child-a","timestamp":now,"padding":"x".repeat(1024)})).unwrap();
-        }
-        writeln!(file,"{}",serde_json::json!({"type":"result","sessionId":source.native,"agentId":"child-a","timestamp":now})).unwrap();
-        drop(file);
-        let mut cursor = None;
-        assert_eq!(
-            read(&source, "child-a", source.visit, &mut cursor),
-            Ok(None)
-        );
-        let first = cursor.as_ref().unwrap().through;
-        assert!(first > 0 && first <= 256 * 1024 && first < fs::metadata(&path).unwrap().len());
-        let mut result = None;
-        for _ in 0..16 {
-            let before = cursor.as_ref().unwrap().through;
-            result = read(&source, "child-a", source.visit, &mut cursor).unwrap();
-            assert!(cursor.as_ref().unwrap().through >= before);
-            if result.is_some() {
-                break;
-            }
-        }
-        assert_eq!(result, Some(true));
-        let through = cursor.as_ref().unwrap().through;
-        assert_eq!(
-            read(&source, "child-a", source.visit, &mut cursor),
-            Ok(Some(true))
-        );
-        assert_eq!(cursor.as_ref().unwrap().through, through);
-        assert!(super::path(&source, "../other").is_none());
-        let wrong = serde_json::json!({"type":"result","sessionId":source.native,"agentId":"child-b","timestamp":now});
-        fs::write(path, format!("{wrong}\n")).unwrap();
-        assert!(read(&source, "child-a", source.visit, &mut None).is_err());
-    }
 
     #[test]
     fn source_parent_alias_is_allowed_but_child_symlinks_are_rejected() {

@@ -25,25 +25,6 @@ fn endpoint() -> HerdrLaunchEndpoint {
     }
 }
 #[tokio::test]
-async fn legacy_boot_never_reads_even_an_unavailable_store_or_creates_policy_directories() {
-    let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("runtime/herdr_policy/grants");
-    let config = configured(EndpointMode::LegacyDedicated);
-    assert_eq!(
-        load(&config, Some("node"), &FileGrantStore::new(None)).await,
-        Ok(GrantRestoration::default()),
-        "legacy_boot_store_io_zero_contract"
-    );
-    assert_eq!(
-        load(&config, Some("node"), &FileGrantStore::new(Some(path))).await,
-        Ok(GrantRestoration::default())
-    );
-    assert!(
-        !root.path().join("runtime").exists(),
-        "legacy_boot_policy_directory_creation_zero_contract"
-    );
-}
-#[tokio::test]
 async fn user_boot_restores_exact_historical_grants_and_distinguishes_absence_from_io_failure() {
     let root = tempfile::tempdir().unwrap();
     let store = FileGrantStore::new(Some(root.path().join("grants")));

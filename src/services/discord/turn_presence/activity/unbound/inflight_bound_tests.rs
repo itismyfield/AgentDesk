@@ -195,41 +195,28 @@ fn write_row(id: u64, name: &str) {
     std::fs::write(&path, serde_json::to_vec(&row).unwrap()).unwrap();
 }
 
-// A turn of a session relaunched by /resume or a restart reads busy before any watcher claims it,
-// so presence holds no Unknown and no notice can start.
-#[tokio::test(flavor = "current_thread")]
-async fn relaunched_tmux_turn_reads_its_own_session_busy_without_a_watcher_pg() {
-    let observed = Relaunched::new(74_240_100, Case::Own)
-        .await
-        .observed()
-        .await;
-    assert_eq!(observed, ("open", "busy".to_owned(), None));
-}
-
 // Inputs that do not all name one session of this channel, or leave its owner unresolved, keep
 // the Unbound identity Hold, so its Unknown and notice stay.
 #[tokio::test(flavor = "current_thread")]
 async fn relaunched_tmux_turn_keeps_the_identity_hold_when_inputs_disagree_pg() {
+    let own = ("open", "busy".to_owned(), None);
     let held = Some((
         "session_identity_unresolved".to_owned(),
         Some("candidate_inflight".to_owned()),
     ));
     let unresolved = ("session_identity_unresolved", "unknown".to_owned(), held);
     let mut wrong = Vec::new();
-    for (index, case) in [
-        Case::RowConflict,
-        Case::ForeignOwner,
-        Case::CanonicalElsewhere,
-        Case::NoSessionRow,
-        Case::RegisteredConflict,
-        Case::ForeignClaimUnread,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let fixture = Relaunched::new(74_240_110 + index as u64, case).await;
-        let observed = fixture.observed().await;
-        if observed != unresolved {
+    for (id, case, expected) in [
+        (74_240_100, Case::Own, &own),
+        (74_240_110, Case::RowConflict, &unresolved),
+        (74_240_111, Case::ForeignOwner, &unresolved),
+        (74_240_112, Case::CanonicalElsewhere, &unresolved),
+        (74_240_113, Case::NoSessionRow, &unresolved),
+        (74_240_114, Case::RegisteredConflict, &unresolved),
+        (74_240_115, Case::ForeignClaimUnread, &unresolved),
+    ] {
+        let observed = Relaunched::new(id, case).await.observed().await;
+        if &observed != expected {
             wrong.push((case, observed));
         }
     }
@@ -827,7 +814,10 @@ async fn actual_stream_tick_and_heartbeat_stay_busy_through_notice_grace_but_for
             fixture.rig.channel,
         )
         .await;
-        assert_eq!(reading.observed.activity, Activity::Unknown);
+        assert_eq!(
+            reading.observed,
+            observed(Activity::Unknown, "session_identity_unresolved")
+        );
         probe
             .tick(
                 reading,
@@ -835,7 +825,7 @@ async fn actual_stream_tick_and_heartbeat_stay_busy_through_notice_grace_but_for
             )
             .await;
     }
-    assert_eq!(probe.notice_count(), 1);
+    assert_eq!(probe.notice_count(), 0);
 }
 #[tokio::test(flavor = "current_thread")]
 async fn continuous_progress_in_both_collection_windows_keeps_busy_pg() {

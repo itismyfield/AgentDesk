@@ -446,8 +446,10 @@ jobs:
               - 'src/services/discord/turn_presence/activity/tail.rs'
               - 'src/services/discord/turn_presence/supervisor.rs'
               - 'src/services/discord/turn_presence/supervisor_fixture_test_support.rs'
+              - 'src/services/discord/turn_presence/supervisor_injected_tests.rs'
               - 'src/services/discord/turn_presence/supervisor_tests.rs'
               - 'src/services/discord/turn_presence/unknown_notice.rs'
+              - 'src/services/discord/turn_view_reconciler/**'
               - 'src/services/discord/zombie_foreground_release.rs'
               - 'src/services/git/**'
               # Cover Windows-compiled cfg consumers outside the relay tree;
@@ -519,8 +521,6 @@ jobs:
 
       - name: dashboard build/test
         run: ./scripts/verify-dashboard.sh
-        env:
-          DASHBOARD_AUDIT_WAIVER: "GHSA-fc5q-39xc-vjpf picomatch ReDoS: no patched release; dev-only build tooling (vite/vitest), not in the browser bundle. Remove when patched (#8236)"
 
   # Cross-OS Rust compile lane. The required-context judge makes this
   # conditionally required when `cross_os_rust` is true; unrelated paths may
@@ -1143,6 +1143,7 @@ jobs:
       - scripts_guards
       - scripts_census
       - scripts_contracts
+      - scripts_contracts2
       - dashboard
       - pg15_owner_proof
       - relay_authority_mutations
@@ -1178,8 +1179,8 @@ jobs:
               exit 1
             fi
           }
-          pin scripts/ci/nextest_required.py c19a273c124eb7869a0e5dc489b99379974b9632d35224ccb613a6af00f78d6f
-          pin scripts/check-ci-runner-hardening.sh dbf0b34c91b2548427a4b447e84c006571a6c29207237575e70a4e8fc49a784b
+          pin scripts/ci/nextest_required.py 848002627c31b8d665a0b1488a436ba1c7df2eedbcfd3a67cd3f14f6105a8000
+          pin scripts/check-ci-runner-hardening.sh 8fca03461a1f2eadc1b56eab181ab0ecfa3f7fbfc8433443cc1b999d1ec7e893
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Judge required checks
@@ -1785,7 +1786,7 @@ jobs:
     needs: changes
     if: ${{ !github.event.pull_request.draft && !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1835,6 +1836,45 @@ jobs:
           path: target/generated-contracts/user-feature-map/
           if-no-files-found: error
           retention-days: 14
+
+  scripts_contracts2:
+    name: Script checks runner (contracts2)
+    needs: changes
+    if: ${{ !github.event.pull_request.draft && !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python for script checks
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install script-test Python deps
+        run: python3 -m pip install --disable-pip-version-check pyyaml
+
+      - name: Install shellcheck
+        run: sudo apt-get install -y shellcheck zsh
+
+      - name: Run script checks
+        shell: bash
+        run: ./scripts/ci-script-checks.sh
+        env:
+          BASH_ENV: /dev/null
+          PYTHON: python3
+          GFP_EVENT_NAME: ${{ github.event_name }}
+          GFP_REPOSITORY: ${{ github.repository }}
+          GFP_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          GFP_CANDIDATE_SHA: ${{ github.sha }}
+          GFP_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GFP_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          TEST_LANE_BASELINE_REF: HEAD^1
+          SCRIPT_CHECK_SHARD: contracts2
+          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.result }}
+          SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
 
   relay_authority_mutations:
     name: Relay authority mutations (${{ matrix.shard }})

@@ -7,8 +7,10 @@ use axum::{
 
 use super::super::{
     ApiRouter, AppState, campaigns, departments, escalation, home_metrics, protected_api_domain,
-    server_campaigns, settings, stats,
+    search, server_campaigns, settings, stats,
 };
+
+pub(in crate::server::routes) mod human_waits;
 
 // Category: admin
 
@@ -33,6 +35,7 @@ fn campaign_router() -> ApiRouter {
 
 fn server_campaign_router() -> ApiRouter {
     Router::new()
+        .route("/human-waits", get(human_waits::list_human_waits))
         .route(
             "/server-campaigns",
             get(server_campaigns::list).post(server_campaigns::create),
@@ -84,6 +87,7 @@ fn server_campaign_router() -> ApiRouter {
 pub(crate) fn router(state: AppState) -> ApiRouter {
     protected_api_domain(
         Router::new()
+            .route("/search", get(search::get))
             .merge(campaign_router())
             .merge(server_campaign_router())
             .route(

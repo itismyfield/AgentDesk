@@ -1,30 +1,16 @@
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use super::tests::BindingRoot;
 use super::*;
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_o::store::restart_end::{self, RestartEnd};
-use crate::services::tui_prompt_dedupe::binding_events as p5;
 
 pub(super) const LABEL: &str = "fixture-effort-restart";
 pub(super) const NONCE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-
-struct BindingRoot(Option<PathBuf>);
-impl BindingRoot {
-    fn new(root: &Path) -> Self {
-        let saved = p5::test_root();
-        p5::set_test_root(Some(root));
-        Self(saved)
-    }
-}
-impl Drop for BindingRoot {
-    fn drop(&mut self) {
-        p5::set_test_root(self.0.as_deref());
-    }
-}
 
 pub(super) struct Fixture {
     _binding_root: BindingRoot,
@@ -36,7 +22,7 @@ pub(super) struct Fixture {
 impl Fixture {
     pub(super) fn new(channel: u64, records: &[Value]) -> Self {
         let root = tempfile::tempdir().unwrap();
-        let guard = BindingRoot::new(root.path());
+        let guard = BindingRoot::enter(root.path());
         let path = root.path().join("parent.jsonl");
         std::fs::write(&path, "").unwrap();
         append(&path, records);
@@ -157,27 +143,27 @@ pub(super) fn append(path: &Path, records: &[Value]) -> u64 {
 
 #[test]
 fn same_source_open_without_closer_progresses_after_exact_end() {
-    let fixture = Fixture::new(8_109_220_001, &[prompt("old")]);
-    let cutoff = std::fs::metadata(&fixture.binding.source.path)
-        .unwrap()
-        .len();
-    fixture.store_end(&fixture.end("old", cutoff, cutoff));
-    let watch = fixture.boot();
-    let (answer, stamp) = fixture.ask(&watch);
-    assert_eq!(answer, observed(Activity::Idle, "effort_restart_ended"));
-    assert_eq!(
-        stamp.unwrap().closed.unwrap_err().reason,
-        "effort_restart_ended"
-    );
-}
-
-#[test]
-fn native_closed_boundary_keeps_its_existing_meaning() {
-    let fixture = Fixture::new(8_109_220_002, &[prompt("old"), native_end()]);
-    let watch = fixture.boot();
-    let (answer, stamp) = fixture.ask(&watch);
-    assert_eq!(answer, observed(Activity::Idle, "closed"));
-    let closed = stamp.unwrap().closed.unwrap();
-    assert_eq!(closed.source, fixture.binding.source.path);
-    assert!(!closed.aborted);
+    {
+        let fixture = Fixture::new(8_109_220_001, &[prompt("old")]);
+        let cutoff = std::fs::metadata(&fixture.binding.source.path)
+            .unwrap()
+            .len();
+        fixture.store_end(&fixture.end("old", cutoff, cutoff));
+        let watch = fixture.boot();
+        let (answer, stamp) = fixture.ask(&watch);
+        assert_eq!(answer, observed(Activity::Idle, "effort_restart_ended"));
+        assert_eq!(
+            stamp.unwrap().closed.unwrap_err().reason,
+            "effort_restart_ended"
+        );
+    }
+    {
+        let fixture = Fixture::new(8_109_220_002, &[prompt("old"), native_end()]);
+        let watch = fixture.boot();
+        let (answer, stamp) = fixture.ask(&watch);
+        assert_eq!(answer, observed(Activity::Idle, "closed"));
+        let closed = stamp.unwrap().closed.unwrap();
+        assert_eq!(closed.source, fixture.binding.source.path);
+        assert!(!closed.aborted);
+    }
 }

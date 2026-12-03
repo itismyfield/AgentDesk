@@ -235,6 +235,7 @@ impl TurnViewReconciler {
         &self,
         shared: Arc<SharedData>,
         channel: ChannelId,
+        aborted: bool,
     ) {
         let messages = self
             .injected
@@ -243,7 +244,7 @@ impl TurnViewReconciler {
             .unwrap_or_else(|error| error.into_inner())
             .remove(&channel)
             .unwrap_or_default();
-        if messages.is_empty() {
+        if aborted || messages.is_empty() {
             return;
         }
         super::super::task_supervisor::spawn_observed("busy_inject_reaction_cleanup", async move {

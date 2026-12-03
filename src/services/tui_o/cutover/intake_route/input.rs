@@ -1,31 +1,41 @@
 //! Fresh admission is only for input; ordinary writer readiness retains its own meaning.
 
-use super::{IntakeRoute, RuntimeHandoffKind};
+use super::{IntakeRoute, RemoteWriter, RuntimeHandoffKind};
 use crate::services::tui_o::writer::host;
 use crate::services::tui_prompt_dedupe::clear_relaunch;
 
 pub async fn for_input_placement(provider: &str, channel: u64) -> IntakeRoute {
-    placement(provider, Some(channel)).await
+    observe_input_placement(provider, channel)
+        .await
+        .unwrap_or_else(RemoteWriter::hold)
 }
 
 pub async fn text_for_input_placement(provider: &str, channel: &str) -> IntakeRoute {
-    placement(provider, channel.parse().ok()).await
+    placement(provider, channel.parse().ok())
+        .await
+        .unwrap_or_else(RemoteWriter::hold)
 }
 
-async fn placement(provider: &str, channel: Option<u64>) -> IntakeRoute {
+pub async fn observe_input_placement(
+    provider: &str,
+    channel: u64,
+) -> Result<IntakeRoute, RemoteWriter> {
+    placement(provider, Some(channel)).await
+}
+
+async fn placement(provider: &str, channel: Option<u64>) -> Result<IntakeRoute, RemoteWriter> {
     if let Some(channel) = channel
         && let Err(detail) = super::super::resolve_reserved_child(provider, channel).await
     {
-        return IntakeRoute::Hold(detail);
+        return Ok(IntakeRoute::Hold(detail));
     }
     if !channel.is_some_and(|channel| selected_codex_input(provider, channel)) {
-        return match channel {
-            Some(channel) => super::route_for_placement(provider, channel),
-            None => super::placed(provider, None),
-        };
+        return super::placed_with(provider, channel, super::judge);
     }
     let provider = provider.to_owned();
-    blocking_route(move || super::placed_with(&provider, channel, judge)).await
+    tokio::task::spawn_blocking(move || super::placed_with(&provider, channel, judge))
+        .await
+        .unwrap_or_else(|error| Ok(observation_failed(error)))
 }
 
 /// A claimed row keeps its adoption; only its current intake eligibility is checked again.
@@ -76,7 +86,11 @@ pub fn selected_codex_input(provider: &str, channel: u64) -> bool {
 async fn blocking_route(work: impl FnOnce() -> IntakeRoute + Send + 'static) -> IntakeRoute {
     tokio::task::spawn_blocking(work)
         .await
-        .unwrap_or_else(|error| IntakeRoute::Hold(format!("O input observation failed: {error}")))
+        .unwrap_or_else(observation_failed)
+}
+
+fn observation_failed(error: tokio::task::JoinError) -> IntakeRoute {
+    IntakeRoute::Hold(format!("O input observation failed: {error}"))
 }
 
 fn judge(provider: &str, channel: u64, kind: RuntimeHandoffKind) -> IntakeRoute {
@@ -99,8 +113,6 @@ fn judge_at(
         if kind != RuntimeHandoffKind::CodexTui {
             return super::writer_route(channel);
         }
-        #[cfg(any(test, feature = "test-support"))]
-        probe(channel);
         if clear_relaunch::successor_unproved_for_channel(channel) {
             reason = "successor_unproved";
             return IntakeRoute::Hold(format!("O channel {channel} successor_unproved"));
@@ -156,54 +168,5 @@ fn note(
             reason,
             "[tui_o] input admission held"
         );
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub struct InputProbe {
-    pub channel: u64,
-    pub entered: std::sync::mpsc::Sender<std::thread::ThreadId>,
-    pub scheduled: tokio::sync::oneshot::Sender<()>,
-    pub release: std::sync::mpsc::Receiver<()>,
-}
-
-#[cfg(any(test, feature = "test-support"))]
-static PROBE: std::sync::Mutex<Option<InputProbe>> = std::sync::Mutex::new(None);
-
-#[cfg(any(test, feature = "test-support"))]
-pub struct ProbeGuard;
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn install_probe(probe: InputProbe) -> ProbeGuard {
-    let mut slot = PROBE.lock().unwrap();
-    assert!(slot.is_none(), "an O input probe is already installed");
-    *slot = Some(probe);
-    ProbeGuard
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl Drop for ProbeGuard {
-    fn drop(&mut self) {
-        PROBE.lock().unwrap().take();
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn probe(channel: u64) {
-    let probe = {
-        let mut slot = PROBE.lock().unwrap();
-        if slot.as_ref().is_some_and(|probe| probe.channel == channel) {
-            slot.take()
-        } else {
-            None
-        }
-    };
-    if let Some(probe) = probe {
-        probe.entered.send(std::thread::current().id()).unwrap();
-        let _ = probe.scheduled.send(());
-        probe
-            .release
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("the test must release its O input probe");
     }
 }

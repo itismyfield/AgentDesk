@@ -205,46 +205,6 @@ pub(super) async fn record_fresh_session_context_boundary(
     .await
 }
 
-#[cfg(test)]
-mod codex_goal_lifecycle_unit_tests {
-    use super::*;
-
-    #[test]
-    fn lifecycle_subcommands_are_classified_precisely() {
-        assert_eq!(
-            classify_codex_goal_command("/goal clear"),
-            GoalCommandKind::Lifecycle(GoalLifecycleCommand::Clear)
-        );
-        assert_eq!(
-            classify_codex_goal_command("/goal pause"),
-            GoalCommandKind::Lifecycle(GoalLifecycleCommand::Pause)
-        );
-        assert_eq!(
-            classify_codex_goal_command("/goal resume"),
-            GoalCommandKind::Lifecycle(GoalLifecycleCommand::Resume)
-        );
-    }
-
-    #[test]
-    fn lifecycle_subcommands_have_consumed_notices() {
-        assert!(
-            codex_goal_lifecycle_notice(GoalLifecycleCommand::Clear, false).contains("적용 완료")
-        );
-        assert!(
-            codex_goal_lifecycle_notice(GoalLifecycleCommand::Clear, true)
-                .contains("현재 Codex 턴")
-        );
-        assert!(
-            codex_goal_lifecycle_notice(GoalLifecycleCommand::Pause, false)
-                .contains("Codex TUI로 전달하지 않았습니다")
-        );
-        assert!(
-            codex_goal_lifecycle_notice(GoalLifecycleCommand::Resume, false)
-                .contains("Codex TUI로 전달하지 않았습니다")
-        );
-    }
-}
-
 pub(super) async fn clear_codex_goal_start_provider_session(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,

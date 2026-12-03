@@ -250,7 +250,7 @@ pub(in crate::services::discord) fn owner_drive(
                         .await
                 }
                 Ok(_) => {
-                    let mut cause = Screen::Blocked;
+                    let mut cause = Screen::ActiveTurn;
                     let active = match mailbox.has_active_turn().await {
                         // A person's start also waits behind a durable external holder.
                         Ok(false) if !synthetic => {
@@ -752,7 +752,7 @@ mod preclaim_wait;
 mod start_wait;
 
 /// Why a start waits unclaimed: a later event wakes it, or a read of its pane's native turn does.
-/// Either carries the read that holds it: only a live turn's (`Blocked`) stops its delay clock.
+/// Either carries the read that holds it: only a verified active turn stops its delay clock.
 enum Wait {
     Go,
     Event(Screen),
@@ -764,13 +764,39 @@ enum Wait {
 /// Whether a start must wait for its pane's idle: a turn AgentDesk did not start holds the channel,
 /// or the pane the start would take runs a native turn, cannot be read or cannot be named yet.
 async fn start_waits(shared: &Shared, channel: ChannelId, context: &Value) -> Wait {
-    if !crate::services::discord::turn_finalizer::native_prepare::boot_ready(shared, channel).await
-    {
-        return Wait::Event(Screen::Unknown);
-    }
+    use crate::services::discord::receipt_settle::settle_marked_row;
+    use crate::services::discord::recovery_engine::{herdr_row_end, herdr_server_replaced};
+    use crate::services::discord::turn_finalizer::native_prepare::boot_ready;
     use crate::services::discord::turn_presence::activity::{Activity, activity_now};
+    if !boot_ready(shared, channel).await {
+        // An earlier execution may exit without retiring or changing its native input's ledger.
+        let shared = shared.clone();
+        let read = move || {
+            if tokio::runtime::Handle::current().block_on(boot_ready(&shared, channel)) {
+                Screen::Ready
+            } else {
+                Screen::Unknown
+            }
+        };
+        return Wait::Watch(Screen::Unknown, Box::new(read));
+    }
     let (provider, id) = (&shared.provider, channel.get());
-    if let Some(cause) = start_wait::durable_hold(provider, id) {
+    let mut hold = start_wait::durable_hold(provider, id);
+    if hold == Some(Screen::Unknown) && settle_marked_row(shared, provider, id).await {
+        // A concurrent successor keeps its own hold.
+        hold = start_wait::durable_hold(provider, id);
+    }
+    if let Some(cause) = hold {
+        if cause == Screen::Unknown {
+            start_wait::wake_after_row(shared, channel);
+            herdr_server_replaced::demand(shared, id);
+            herdr_row_end::request_row_end(
+                shared,
+                provider,
+                channel,
+                herdr_row_end::RowEndAsk::Input,
+            );
+        }
         return Wait::Event(cause);
     }
     match start_wait::observe(shared, channel, context).await {
@@ -781,7 +807,7 @@ async fn start_waits(shared: &Shared, channel: ChannelId, context: &Value) -> Wa
     }
     if crate::services::tui_o::turn_mode::transcript_turns(id) {
         match activity_now(shared, provider, channel).await.activity {
-            Activity::Busy => return Wait::Event(Screen::Blocked),
+            Activity::Busy => return Wait::Event(Screen::ActiveTurn),
             Activity::Unknown => return Wait::Event(Screen::Unknown),
             Activity::Idle => {}
         }
@@ -847,8 +873,8 @@ fn native_wait(provider: &ProviderKind, target: NativeTarget) -> Wait {
     let provider = provider.clone();
     let read = move || native_read(&provider, &target);
     match read() {
-        cause @ (Screen::Blocked | Screen::Unknown) => Wait::Watch(cause, Box::new(read)),
         Screen::Ready | Screen::Gone => Wait::Go,
+        cause => Wait::Watch(cause, Box::new(read)),
     }
 }
 
@@ -883,7 +909,7 @@ fn native_read(provider: &ProviderKind, target: &NativeTarget) -> Screen {
     };
     match observe_claude_jsonl_turn_state(&path) {
         TuiTurnState::Idle => Screen::Ready,
-        TuiTurnState::Streaming | TuiTurnState::UserSubmitted => Screen::Blocked,
+        TuiTurnState::Streaming | TuiTurnState::UserSubmitted => Screen::ActiveTurn,
         // Session markers with no tool waiting read idle once the composer would take a send.
         TuiTurnState::Unknown => {
             use crate::services::claude_tui::input::{
@@ -905,7 +931,7 @@ fn codex_read(target: &NativeTarget) -> Screen {
     let cwd = crate::services::tmux_diagnostics::tmux_session_pane_cwd(&target.tmux);
     match super::super::tui_followup::codex_verdict(&target.tmux, cwd.as_deref()) {
         Some(Verdict::Idle(_)) => return Screen::Ready,
-        Some(Verdict::Busy(_)) => return Screen::Blocked,
+        Some(Verdict::Busy(_)) => return Screen::ActiveTurn,
         Some(Verdict::Gone) => return Screen::Gone,
         Some(Verdict::Unknown(_)) => return Screen::Unknown,
         None => {}
@@ -913,7 +939,7 @@ fn codex_read(target: &NativeTarget) -> Screen {
     let end = super::super::tui_followup::codex_native_end;
     match end(&target.tmux, target.session_id.as_deref()) {
         NativeEnd::Ended => Screen::Ready,
-        NativeEnd::Open => Screen::Blocked,
+        NativeEnd::Open => Screen::ActiveTurn,
         NativeEnd::NoStart | NativeEnd::Unknown => Screen::Unknown,
     }
 }
@@ -1217,7 +1243,7 @@ pub(super) fn execute_owned(
         };
         let screen = native_read(turn.provider, &target);
         read = Some(screen == Screen::Ready);
-        if let Screen::Blocked | Screen::Unknown = screen {
+        if let Screen::ActiveTurn | Screen::Unknown = screen {
             let nonce = turn.cancel.turn_nonce().map(str::to_string);
             let at = (turn.channel_id, nonce);
             let probe = late_probe(turn.provider.clone(), target, mailbox.clone(), at);

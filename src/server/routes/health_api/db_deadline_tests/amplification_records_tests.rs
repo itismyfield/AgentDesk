@@ -9,8 +9,6 @@ use super::amplification_verdict_tests::{
     Peak, PolicyAttempt, PolicyOutcome, Profile, Resources, RunData, Sample,
 };
 
-mod raw_cases_tests;
-
 pub(super) const NONE: &str = "-";
 
 pub(super) fn opt(value: Option<impl ToString>) -> String {

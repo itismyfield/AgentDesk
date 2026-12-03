@@ -379,7 +379,7 @@ export function IntegrationSettings({
       <header className="aui-integration-settings-header">
         <span className="aui-integration-settings-logo" aria-hidden="true"><LogoMark logo={logo} name={name} /></span>
         <div className="aui-integration-settings-heading"><div><h2 dir="auto">{name}</h2>{typeof count === 'number' && Number.isFinite(count) && <span className="aui-integration-settings-count">{count.toLocaleString('en-US', { maximumFractionDigits: 3 })}</span>}</div><p dir="auto" title={values.enabled && meta ? meta : undefined}>{values.enabled ? meta : text.paused}</p></div>
-        {(onToggle || reason) && <button ref={toggleRef} type="button" role="switch" aria-checked={values.enabled} aria-label={text.sync(name)} onClick={toggle} className="aui-integration-settings-switch" {...inert}><span><span /></span></button>}
+        {onToggle && <button ref={toggleRef} type="button" role="switch" aria-checked={values.enabled} aria-label={text.sync(name)} onClick={toggle} className="aui-integration-settings-switch" {...inert}><span><span /></span></button>}
       </header>
       {reason && <p id={reasonId} className="aui-integration-settings-reason" dir="auto">{reason}</p>}
       {!hideFields && <div ref={settingsRef} className="aui-integration-settings-collapse" data-open={values.enabled} inert={!values.enabled} aria-hidden={!values.enabled}>

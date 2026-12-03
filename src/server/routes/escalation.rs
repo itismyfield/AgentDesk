@@ -605,6 +605,7 @@ pub async fn emit_escalation(
 #[cfg(test)]
 mod manual_decision_gate_tests {
     use super::*;
+    use crate::server::routes::api_transport_tests::pg_policy_engine;
     use axum::{
         Json, Router,
         extract::{Path, State},
@@ -700,18 +701,6 @@ mod manual_decision_gate_tests {
             "notify-token\n",
         )
         .unwrap();
-    }
-
-    fn test_engine_with_pg(pg_pool: sqlx::PgPool) -> crate::engine::PolicyEngine {
-        let mut config = crate::config::Config::default();
-        config.policies.dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("policies");
-        config.policies.hot_reload = false;
-        crate::engine::PolicyEngine::new_with_pg(
-            &config,
-            Some(pg_pool),
-            crate::services::discord::health::slot_row_host_refusal,
-        )
-        .unwrap()
     }
 
     struct EscalationPgDatabase {
@@ -850,7 +839,7 @@ mod manual_decision_gate_tests {
         let buf = crate::eventbus::spawn_batch_flusher(tx.clone());
         let mut state = AppState {
             pg_pool: Some(pool.clone()),
-            engine: test_engine_with_pg(pool.clone()),
+            engine: pg_policy_engine(pool.clone()),
             config: std::sync::Arc::new(crate::config::Config::default()),
             broadcast_tx: tx,
             batch_buffer: buf,
@@ -920,7 +909,7 @@ mod manual_decision_gate_tests {
         let buf = crate::eventbus::spawn_batch_flusher(tx.clone());
         AppState {
             pg_pool: Some(pool.clone()),
-            engine: test_engine_with_pg(pool.clone()),
+            engine: pg_policy_engine(pool.clone()),
             config: std::sync::Arc::new(config),
             broadcast_tx: tx,
             batch_buffer: buf,
@@ -996,67 +985,5 @@ mod manual_decision_gate_tests {
         server.abort();
         pool.close().await;
         pg_db.drop().await;
-    }
-}
-
-#[cfg(test)]
-mod retired_settings_route_tests {
-    use crate::server::routes::AppState;
-    use axum::{
-        body::Body,
-        extract::ConnectInfo,
-        http::{Request, StatusCode},
-    };
-    use tower::ServiceExt;
-
-    fn loopback_request(method: &str, path: &str, body: &str) -> Request<Body> {
-        let mut request = Request::builder()
-            .method(method)
-            .uri(path)
-            .header("content-type", "application/json")
-            .body(Body::from(body.to_string()))
-            .unwrap();
-        request.extensions_mut().insert(ConnectInfo(
-            "127.0.0.1:1234".parse::<std::net::SocketAddr>().unwrap(),
-        ));
-        request
-    }
-
-    /// The routing-settings API is gone; the emit route stays mounted.
-    #[tokio::test]
-    async fn escalation_settings_route_is_gone_and_emit_stays_mounted() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut config = crate::config::Config::default();
-        config.policies.dir = dir.path().join("policies");
-        config.policies.hot_reload = false;
-        config.data.dir = dir.path().join("data");
-        std::fs::create_dir_all(&config.policies.dir).unwrap();
-        let state = AppState {
-            engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
-            config: std::sync::Arc::new(config),
-            pg_pool: None,
-            broadcast_tx: crate::eventbus::new_broadcast(),
-            batch_buffer: Default::default(),
-            health_registry: None,
-            cluster_instance_id: None,
-        };
-        let app = super::super::compose_api_router(state.clone()).with_state(state);
-        for (method, body) in [("GET", ""), ("PUT", r#"{"mode":"user"}"#)] {
-            let response = app
-                .clone()
-                .oneshot(loopback_request(method, "/settings/escalation", body))
-                .await
-                .unwrap();
-            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method}");
-        }
-        let emit = app
-            .oneshot(loopback_request(
-                "POST",
-                "/internal/escalation/emit",
-                r#"{"card_id":"card-1","reasons":["needs a person"]}"#,
-            ))
-            .await
-            .unwrap();
-        assert_eq!(emit.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 }

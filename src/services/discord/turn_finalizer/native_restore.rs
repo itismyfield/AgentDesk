@@ -542,7 +542,9 @@ pub(super) async fn restore(
         {
             input.settled = true;
         }
-        entry.native_boot_inputs.insert(id, input);
+        let now_settled = input.settled;
+        let previous = entry.native_boot_inputs.insert(id, input);
+        let released = now_settled && previous.is_some_and(|known| !known.settled);
         let settled = entry.native_boot_inputs.values().all(|input| input.settled);
         entry.completion_admission.native_input = Some(settled);
         entry.phase = if settled {
@@ -558,6 +560,13 @@ pub(super) async fn restore(
             } else {
                 entry.completion_admission.queue_eligible_published = true;
             }
+        }
+        if released {
+            crate::services::discord::queue_io::input_owner::closed::wake_waiting_owner(
+                shared,
+                key.channel_id,
+            )
+            .await;
         }
     }
     failure.map_or(Ok(()), Err)

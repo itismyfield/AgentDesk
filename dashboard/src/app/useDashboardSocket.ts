@@ -11,11 +11,11 @@ type RawDashboardSocketEvent = Partial<WSEvent> & {
   id?: unknown;
 };
 
-// Envelope id (numeric string assigned by BroadcastBus on the server). Tracked so
+// Envelope id (`<incarnation>-<seq>` assigned by BroadcastBus on the server). Tracked so
 // we can ask the server to replay any events that were emitted while we were
 // disconnected — see #2050 P1 finding 2.
 export interface WSEventWithId extends WSEvent {
-  /** Server-assigned envelope id (numeric string), if present. */
+  /** Server-assigned envelope id (`<incarnation>-<seq>`), if present. */
   id?: string;
 }
 
@@ -47,6 +47,9 @@ const MAX_SEEN_EVENT_IDS_PER_SOCKET = 1_024;
 export function isNumericEventId(id: string): boolean {
   return /^\d+$/.test(id);
 }
+
+// `<incarnation>-<seq>`: the sequence only orders ids minted by the same server process.
+const INCARNATION_EVENT_ID = /^(.+)-(\d+)$/;
 
 onCredentialChange(() => {
   try { window.localStorage.removeItem(LAST_EVENT_ID_STORAGE_KEY); } catch { /* storage is optional */ }
@@ -193,9 +196,11 @@ export function useDashboardSocket(onEvent: (event: WSEvent) => void) {
       // Per-socket dedupe & cursor state so server restarts or out-of-order sends never drop unique events.
       const seenEventIds = new Set<string>();
       let maxSocketNumericId: bigint | null = null;
+      let maxSocketSequence: { incarnation: string; sequence: bigint } | null = null;
       resetSocketState = () => {
         seenEventIds.clear();
         maxSocketNumericId = null;
+        maxSocketSequence = null;
       };
 
       ws.onopen = () => {
@@ -224,7 +229,21 @@ export function useDashboardSocket(onEvent: (event: WSEvent) => void) {
                 nextCursorId = dedupeKey;
               }
             } else {
-              nextCursorId = event.id;
+              const match = INCARNATION_EVENT_ID.exec(event.id);
+              if (match === null) {
+                nextCursorId = event.id;
+              } else {
+                const [, incarnation, digits] = match;
+                const sequence = BigInt(digits);
+                if (
+                  maxSocketSequence === null ||
+                  maxSocketSequence.incarnation !== incarnation ||
+                  sequence > maxSocketSequence.sequence
+                ) {
+                  maxSocketSequence = { incarnation, sequence };
+                  nextCursorId = event.id;
+                }
+              }
             }
           }
           recordEventMeta(nextCursorId);

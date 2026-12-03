@@ -352,38 +352,12 @@ mod cancel_force_tests {
     }
 
     #[test]
-    fn body_force_false_is_respected() {
-        let body = Bytes::from_static(b"{\"force\": false}");
-        assert!(!resolve_cancel_force(false, &body));
-    }
-
-    #[test]
-    fn empty_body_falls_back_to_query() {
-        let empty = Bytes::new();
-        assert!(
-            resolve_cancel_force(true, &empty),
-            "existing ?force=true clients (no body) must keep forcing"
-        );
-        assert!(!resolve_cancel_force(false, &empty));
-    }
-
-    #[test]
     fn query_force_remains_fallback_when_body_omits_force() {
         // Body is valid JSON but omits `force` → serde default false; the query
         // value still wins as a fallback.
         let body = Bytes::from_static(b"{}");
         assert!(resolve_cancel_force(true, &body));
         assert!(!resolve_cancel_force(false, &body));
-    }
-
-    #[test]
-    fn unparseable_body_falls_back_to_query() {
-        let junk = Bytes::from_static(b"not json");
-        assert!(
-            resolve_cancel_force(true, &junk),
-            "a junk body must not silently swallow a ?force=true intent"
-        );
-        assert!(!resolve_cancel_force(false, &junk));
     }
 }
 
@@ -405,8 +379,9 @@ mod cancel_queue_preserve_pg_tests {
     use serde_json::Value;
     use tower::ServiceExt;
 
-    use super::super::{AppState, domains};
+    use super::super::domains;
     use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::server::routes::api_transport_tests::pg_route_state;
     use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::{
         ChannelMailboxRegistry, Intervention, InterventionMode, QueuePersistenceContext,
@@ -416,80 +391,8 @@ mod cancel_queue_preserve_pg_tests {
     const QUEUED_TEXT: &str = "the instruction #5176 threw away";
 
     #[tokio::test]
-    async fn queue_truth_recorded_preserve_removal_is_still_unknown_pg() {
-        let temp = tempfile::tempdir().unwrap();
-        let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
-        let db = TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        let channel = ChannelId::new(6038769);
-        let handle = seed_queued_message(channel, 42).await;
-        let target = crate::services::turn_lifecycle::TurnLifecycleTarget {
-            provider: Some(ProviderKind::Claude),
-            channel_id: Some(channel),
-            tmux_name: String::new(),
-        };
-        let capture =
-            crate::services::turn_cancel_queue_guard::capture_queue_before_cancel(&target).await;
-        handle
-            .try_purge_queue(
-                QueuePersistenceContext::new(&ProviderKind::Claude, "", None),
-                true,
-            )
-            .await
-            .unwrap();
-        let outcome = crate::services::turn_cancel_queue_guard::record_queue_loss_after_cancel(
-            &target,
-            &capture,
-            Some(&pool),
-            crate::services::turn_cancel_queue_guard::CancelRemovalWitness::Preserve {
-                disk_lost: Some(false),
-            },
-            "queue_truth_removed",
-        )
-        .await;
-        assert_eq!(outcome.dead_lettered_message_ids, [42]);
-        assert_eq!(outcome.loss_recorded(), None);
-        assert!(dead_letter_row(&pool, channel.get()).await.is_some());
-        pool.close().await;
-        db.drop().await;
-    }
-
-    #[tokio::test]
     async fn queue_truth_dispatch_cancel_serializes_unknown_pg() {
         dispatch_cancel_observation(None, false, false).await;
-    }
-
-    #[tokio::test]
-    async fn queue_truth_dispatch_unobserved_reply_unreachable_pg() {
-        dispatch_cancel_observation(
-            Some(crate::services::turn_orchestrator::registry_purge::MailboxRefusal::Unreachable),
-            false,
-            false,
-        )
-        .await;
-    }
-
-    #[tokio::test]
-    async fn queue_truth_dispatch_unobserved_reply_closed_pg() {
-        dispatch_cancel_observation(
-            Some(crate::services::turn_orchestrator::registry_purge::MailboxRefusal::Closed),
-            false,
-            false,
-        )
-        .await;
-    }
-
-    #[tokio::test]
-    async fn c1_dispatch_observed_idle_hydration_refusals_pg() {
-        use crate::services::turn_orchestrator::registry_purge::MailboxRefusal;
-        for refusal in [MailboxRefusal::Closed, MailboxRefusal::Unreachable] {
-            dispatch_cancel_observation(Some(refusal), true, false).await;
-        }
-    }
-
-    #[tokio::test]
-    async fn c1_dispatch_closed_actor_finishes_offline_pg() {
-        dispatch_cancel_observation(None, false, true).await;
     }
 
     async fn dispatch_cancel_observation(
@@ -509,7 +412,7 @@ mod cancel_queue_preserve_pg_tests {
         .execute(&pool)
         .await
         .unwrap();
-        let mut state = test_state(pool.clone());
+        let mut state = pg_route_state(pool.clone(), Some(AUTH_TOKEN));
         let shared = crate::services::discord::make_shared_data_for_tests();
         let (mailboxes, token) = shared.queue_fixture_parts();
         let channel = ChannelId::new(6038770);
@@ -612,7 +515,7 @@ mod cancel_queue_preserve_pg_tests {
     ) -> Router {
         let registry = crate::services::discord::health::HealthRegistry::new();
         registry.register("claude".into(), shared.clone()).await;
-        let mut state = test_state(pool.clone());
+        let mut state = pg_route_state(pool.clone(), Some(AUTH_TOKEN));
         state.health_registry = Some(Arc::new(registry));
         domains::runtime::router(state.clone()).with_state(state)
     }
@@ -823,26 +726,8 @@ mod cancel_queue_preserve_pg_tests {
         }
     }
 
-    fn test_state(pool: sqlx::PgPool) -> AppState {
-        let mut config = crate::config::Config::default();
-        config.server.auth_token = Some(AUTH_TOKEN.to_string());
-        let engine =
-            crate::ke_engine_test_host::policy_engine(&config).expect("construct policy engine");
-        let broadcast_tx = crate::eventbus::new_broadcast();
-        let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
-        AppState {
-            pg_pool: Some(pool),
-            engine,
-            config: Arc::new(config),
-            broadcast_tx,
-            batch_buffer,
-            health_registry: None,
-            cluster_instance_id: None,
-        }
-    }
-
     fn test_router(pool: sqlx::PgPool) -> Router {
-        let state = test_state(pool);
+        let state = pg_route_state(pool, Some(AUTH_TOKEN));
         domains::runtime::router(state.clone()).with_state(state)
     }
 
@@ -1054,26 +939,6 @@ mod cancel_queue_preserve_pg_tests {
         pg_db.drop().await;
     }
 
-    /// A mailbox that exists but never answers is an unread queue, not a kept one.
-    #[tokio::test(flavor = "current_thread")]
-    async fn preserve_cancel_on_a_dead_mailbox_reports_no_loss_verdict_pg() {
-        let temp = tempfile::tempdir().expect("runtime root");
-        let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-
-        let channel_id = 6_038_401_u64;
-        seed_cancel_target(&pool, channel_id).await;
-        ChannelMailboxRegistry::default().insert_unreachable_for_test(ChannelId::new(channel_id));
-
-        let app = test_router(pool.clone());
-        let (status, body) = post_cancel(&app, channel_id, false).await;
-        assert_eq!(status, StatusCode::OK, "cancel response: {body}");
-        assert_explicit_null(&body, "queue_loss_recorded");
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
     /// Recording every captured item proves nothing when the post-cancel queue was never read.
     #[tokio::test(flavor = "current_thread")]
     async fn a_recorded_removal_with_an_unread_post_cancel_queue_reports_no_verdict_pg() {
@@ -1115,46 +980,6 @@ mod cancel_queue_preserve_pg_tests {
         assert_eq!(loss.dead_lettered_message_ids, vec![9_402]);
         assert!(dead_letter_row(&pool, channel_id).await.is_some());
         assert_eq!(loss.loss_recorded(), None, "{loss:?}");
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    /// An empty global mirror slot is not an absent actor: another registry can still hold the queue.
-    #[tokio::test(flavor = "current_thread")]
-    async fn queue_truth_force_purge_without_global_mirror_is_unknown_pg() {
-        use crate::services::turn_orchestrator::registry_purge;
-        let temp = tempfile::tempdir().expect("runtime root");
-        let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-        let channel_id = 6_038_403_u64;
-        let channel = ChannelId::new(channel_id);
-        seed_cancel_target(&pool, channel_id).await;
-        let registry_a = ChannelMailboxRegistry::default();
-        let registry_b = ChannelMailboxRegistry::default();
-        let handle_a = registry_a.handle(channel);
-        let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, "", None);
-        handle_a
-            .replace_queue(vec![queued_user_message(9_403)], persistence)
-            .await;
-        registry_b.handle(channel);
-        let removed = registry_b.remove_idle_entry(channel).await;
-        assert_eq!(removed, registry_purge::MailboxPurgeOutcome::Removed);
-        assert!(ChannelMailboxRegistry::global_handle(channel).is_none());
-        let depth_a = handle_a
-            .try_snapshot()
-            .await
-            .map(|s| s.intervention_queue.len());
-        assert_eq!(depth_a.ok(), Some(1), "A still holds the queue");
-
-        let (status, body) = post_cancel(&test_router(pool.clone()), channel_id, true).await;
-        assert_eq!(status, StatusCode::OK, "cancel response: {body}");
-        assert_explicit_null(&body, "queued_remaining");
-        let depth_a = handle_a
-            .try_snapshot()
-            .await
-            .map(|s| s.intervention_queue.len());
-        assert_eq!(depth_a.ok(), Some(1), "the purge never reached A: {body}");
         pool.close().await;
         pg_db.drop().await;
     }

@@ -42,8 +42,6 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
             // Discord API-heavy inflight/thread-map recovery passes.
             boot_catch_up(&http_for_tmux, &shared_for_tmux2, &provider_for_restore).await;
 
-            gc_stale_fixed_working_sessions(&shared_for_tmux2).await;
-
             let stale_cards_to_delete = super::queued_recovery::restore_queued_and_inflight_work(
                 &http_for_tmux,
                 &shared_for_tmux2,
@@ -129,6 +127,7 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
                 provider = %provider_for_restore.as_str(),
                 "  [{ts}] ✓ Reconcile complete — intake open"
             );
+            gc_stale_fixed_working_sessions(&shared_for_tmux2).await;
         } // end of !is_utility_bot recovery block
 
         // Kick off again to drain messages queued during reconcile window

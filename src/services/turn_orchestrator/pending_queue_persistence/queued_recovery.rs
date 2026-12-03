@@ -196,8 +196,6 @@ pub fn read_catalog(provider: &ProviderKind, token_hash: &str) -> SnapshotCatalo
         }
     };
     for entry in entries {
-        #[cfg(any(test, feature = "test-support"))]
-        let entry = scan_fault::take(&dir, scan_fault::Point::Entry).map_or(entry, Err);
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) => {
@@ -240,10 +238,6 @@ pub fn read_catalog(provider: &ProviderKind, token_hash: &str) -> SnapshotCatalo
 }
 
 fn read_queue_dir(dir: &super::Path) -> io::Result<fs::ReadDir> {
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(error) = scan_fault::take(dir, scan_fault::Point::ReadDir) {
-        return Err(error);
-    }
     fs::read_dir(dir)
 }
 
@@ -258,37 +252,5 @@ pub(super) fn report_scan_errors(provider: &ProviderKind, errors: &[String]) {
     );
     for error in errors {
         tracing::warn!(provider = provider.as_str(), %error, "pending queue recovery scan error");
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-mod scan_fault {
-    use std::cell::RefCell;
-    use std::io;
-    use std::path::{Path, PathBuf};
-
-    #[derive(Clone, Copy, PartialEq)]
-    pub(super) enum Point {
-        ReadDir,
-        Entry,
-    }
-
-    pub(super) type Fault = (PathBuf, Point, io::ErrorKind);
-    thread_local! {
-        pub(super) static ARMED: RefCell<Option<Fault>> = const { RefCell::new(None) };
-    }
-
-    pub(super) fn take(dir: &Path, point: Point) -> Option<io::Error> {
-        ARMED.with(|armed| {
-            let mut armed = armed.borrow_mut();
-            if !armed
-                .as_ref()
-                .is_some_and(|(path, stage, _)| path == dir && *stage == point)
-            {
-                return None;
-            }
-            let (_, _, kind) = armed.take().expect("matching scan fault is armed");
-            Some(io::Error::new(kind, "injected pending queue scan error"))
-        })
     }
 }

@@ -24,10 +24,7 @@ use crate::services::session_host::autostart::spawn::{self as autostart, Ensured
 use crate::services::session_host::{GrantedServer, PaneProvider, PaneReading, herdr_endpoints};
 
 /// The channel's user_default endpoint, only when this node executes it.
-pub(in crate::services::discord) fn local_endpoint(
-    shared: &SharedData,
-    channel: u64,
-) -> Option<HerdrLaunchEndpoint> {
+pub fn local_endpoint(shared: &SharedData, channel: u64) -> Option<HerdrLaunchEndpoint> {
     let launch = (shared.runtime_ports.consent_endpoint)(channel)?;
     let local = crate::config::session_hosts::local_node();
     (local.as_deref() == Some(launch.execution_node.as_str())).then_some(launch)
@@ -154,20 +151,27 @@ pub(in crate::services::discord) fn request(
     let (shared, provider) = (shared.clone(), provider.clone());
     super::task_supervisor::spawn_observed("herdr_server_replaced", async move {
         let _claim = claim;
-        let outcome = recover(&shared, &provider, channel).await;
-        tracing::info!(
-            provider = provider.as_str(),
-            channel_id = channel.get(),
-            ?outcome,
-            "herdr_server_replaced"
-        );
-        if outcome.is_ok() {
-            super::schedule_deferred_idle_queue_kickoff_immediate(
-                shared.clone(),
-                provider.clone(),
-                channel,
-                "herdr_server_replaced",
-            );
+        match recover(&shared, &provider, channel).await {
+            outcome @ Ok(()) => {
+                tracing::info!(
+                    provider = provider.as_str(),
+                    channel_id = channel.get(),
+                    ?outcome,
+                    "herdr_server_replaced"
+                );
+                super::schedule_deferred_idle_queue_kickoff_immediate(
+                    shared.clone(),
+                    provider.clone(),
+                    channel,
+                    "herdr_server_replaced",
+                );
+            }
+            Err(error) => tracing::warn!(
+                provider = provider.as_str(),
+                channel_id = channel.get(),
+                %error,
+                "herdr_server_replaced"
+            ),
         }
     });
 }

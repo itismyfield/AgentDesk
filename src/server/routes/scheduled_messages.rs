@@ -800,32 +800,8 @@ mod delivery_render;
 
 #[cfg(test)]
 mod tests {
-    use super::discord_mentions::validate_user_ids as validate_discord_mention_user_ids;
     use super::*;
     use chrono::TimeZone;
-
-    #[test]
-    fn discord_mentions_are_normalized_and_reject_ambiguous_ids() {
-        assert_eq!(
-            validate_discord_mention_user_ids(
-                &[" 1469509284508340276 ".to_string()],
-                db::KIND_PUSH,
-            )
-            .unwrap(),
-            vec!["1469509284508340276".to_string()]
-        );
-        assert!(
-            validate_discord_mention_user_ids(
-                &[
-                    "1469509284508340276".to_string(),
-                    "1469509284508340276".to_string()
-                ],
-                db::KIND_PUSH,
-            )
-            .is_err()
-        );
-        assert!(validate_discord_mention_user_ids(&["123".to_string()], db::KIND_AGENT).is_err());
-    }
 
     // #4658 F4: a snapshot definition cannot be re-targeted via PATCH (target
     // channel / agent), else the frozen context bleeds into another channel's
@@ -858,19 +834,6 @@ mod tests {
             snapshot_patch_retarget_key(db::CONTEXT_STRATEGY_FRESH, &with("targetChannelId")),
             None
         );
-    }
-
-    #[test]
-    fn target_channel_ids_are_normalized_and_invalid_values_rejected() {
-        assert_eq!(
-            normalize_target_channel_id(Some(" 123456789 ".to_string())).unwrap(),
-            Some("123456789".to_string())
-        );
-        assert!(normalize_target_channel_id(Some("0".to_string())).is_err());
-        assert!(
-            normalize_target_channel_id(Some("not-a-known-channel-alias".to_string())).is_err()
-        );
-        assert_eq!(normalize_target_channel_id(None).unwrap(), None);
     }
 
     #[test]

@@ -146,12 +146,12 @@ cleanup_python_probe
 trap - EXIT
 
 CURRENT_CHECK=""
-# PR CI runs one shard per job; an unset SCRIPT_CHECK_SHARD runs every check.
-SCRIPT_CHECK_SHARDS=(guards census contracts cargo)
+# PR and main CI run one shard per job; an unset SCRIPT_CHECK_SHARD runs every check.
+SCRIPT_CHECK_SHARDS=(guards census contracts contracts2 cargo)
 SCRIPT_CHECK_SHARD="${SCRIPT_CHECK_SHARD:-}"
 if [ "$#" -gt 0 ]; then
   if [ "$#" -ne 2 ] || [ "$1" != --shard ] || [ -z "$2" ]; then
-    echo "Usage: $0 [--shard <guards|census|contracts|cargo>]" >&2
+    echo "Usage: $0 [--shard <guards|census|contracts|contracts2|cargo>]" >&2
     exit 2
   fi
   SCRIPT_CHECK_SHARD="$2"
@@ -249,7 +249,7 @@ run_check() {
 script_check_active=""
 script_check_last_command=""
 script_check_guard() {
-  local registration='^run_check [a-z]+ "[^"$`\\]*"$' previous="$script_check_last_command"
+  local registration='^run_check [a-z][a-z0-9]* "[^"$`\\]*"$' previous="$script_check_last_command"
   script_check_last_command="$BASH_COMMAND"
   # Inside the ERR/EXIT trap, BASH_COMMAND still names the command that was
   # interrupted, which this guard already admitted on its previous event.
@@ -318,6 +318,10 @@ fi
 
 if run_check guards "User feature map static check"; then
 "$PYTHON" -m unittest tests.test_user_feature_map_static
+fi
+
+if run_check guards "Rust dependency advisories"; then
+bash scripts/ci/check-rust-advisories.sh --pr
 fi
 
 if run_check guards "Isolated instance declaration tests"; then
@@ -676,7 +680,7 @@ if run_check contracts "User feature map generation contract"; then
 "$PYTHON" -m unittest tests.test_generate_user_feature_map
 fi
 
-if run_check contracts "Fast compile check PR/main/nightly split contract (#4747)"; then
+if run_check contracts2 "Fast compile check PR/main/nightly split contract (#4747)"; then
 "$PYTHON" -m unittest tests.test_fast_check_ci_wiring
 fi
 
@@ -687,6 +691,7 @@ fi
 if run_check contracts "Union list merge guard and required CI contract"; then
 "$PYTHON" scripts/ci/list_merge_guard.py --ci
 "$PYTHON" -m unittest tests.test_list_merge_guard
+"$PYTHON" -m unittest scripts.ci.test_list_merge
 fi
 
 if run_check contracts "Script checks input selection contract"; then
@@ -848,9 +853,13 @@ fi
 
 if run_check contracts "Session anchor CLI tests"; then
 "$PYTHON" -m unittest scripts.__tests__.test_session_anchor
+"$PYTHON" -m unittest scripts.__tests__.test_token_daily_report
 fi
 
-if run_check contracts "Build token serialization tests (#5663)"; then
+if run_check contracts2 "Build token serialization tests (#5663)"; then
+# The pinned toolchain is installed on first cargo use; on this shard that would be inside the build-token
+# test and its "syncing channel updates" stderr would replace the token message it asserts on.
+cargo --version >/dev/null
 "$PYTHON" -m unittest tests.test_package_release
 # Observe executed Cargo calls; the older scanner remains a repository inventory.
 "$PYTHON" scripts/check_release_token_wiring.py

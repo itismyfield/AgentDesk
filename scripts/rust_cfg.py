@@ -365,7 +365,8 @@ def _module_subtree(roots: Iterable[Path], declarations_by_parent: dict) -> set[
 
 
 def demote_uncomposed_feature_mounts(
-    declarations_by_parent: dict, read_text: Callable[[Path], str]
+    declarations_by_parent: dict, read_text: Callable[[Path], str], *,
+    read_code: Callable[[Path], str] | None = None,
 ) -> dict:
     """Keep a feature-dependent mount test-only only when it stays so joined with its chain and files."""
     if not any(d.feature_dependent for ds in declarations_by_parent.values() for d in ds):
@@ -377,10 +378,13 @@ def demote_uncomposed_feature_mounts(
         if path not in file_gates:
             try:
                 text = read_text(path)
+                if read_code is None:
+                    state = StripState()
+                    code = "\n".join(strip_line(line, state).ljust(len(line)) for line in text.split("\n"))
+                else:
+                    code = read_code(path)
             except (OSError, UnicodeDecodeError):
-                text = ""
-            state = StripState()
-            code = "\n".join(strip_line(line, state).ljust(len(line)) for line in text.split("\n"))
+                text = code = ""
             file_gates[path] = [gate for _, gate in _active_cfg_attributes(code, text)]
         return file_gates[path]
 

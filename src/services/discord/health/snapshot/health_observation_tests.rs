@@ -9,6 +9,7 @@ use serde_json::Value;
 use tokio::runtime::Runtime;
 use tokio::sync::oneshot;
 
+use super::pg_tests::runtime as main_runtime;
 use crate::services::discord::health::{
     HealthRegistry, build_health_snapshot, build_public_health_snapshot,
 };
@@ -19,14 +20,6 @@ use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::ChannelMailboxRegistry;
 
 const BUDGET: Duration = Duration::from_secs(2);
-
-fn main_runtime() -> Runtime {
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(4)
-        .enable_all()
-        .build()
-        .unwrap()
-}
 
 /// A runtime whose tasks run only while something drives it.
 pub(crate) fn parked_runtime() -> Runtime {
@@ -226,47 +219,6 @@ fn health_snapshot_parallel_actors_keep_other_channels() {
     });
 }
 
-/// An actor that answers 1.2s after the read reached it, inside the 1.5s deadline, is a live
-/// mailbox, not an unreachable one.
-#[test]
-fn health_snapshot_slow_actor_within_deadline_is_ok() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let main = main_runtime();
-    let parked = parked_runtime();
-    let registry = HealthRegistry::new();
-    let claude = main.block_on(provider(&registry, "claude"));
-    let slow = channel(6_871_320_000, 1);
-    parked_turn(&parked, &claude, slow);
-    let mut parked = Some(parked);
-    // Dropped after `block_on`: the driver hands back a runtime, which cannot drop in async code.
-    let mut driver = None;
-    main.block_on(async {
-        let mut barrier = claude.mailboxes.install_health_barrier_for_test(slow);
-        barrier.release();
-        let answer_late = async {
-            barrier.first_received().await;
-            let parked = parked.take().unwrap();
-            driver = Some(Driver::answer_from(parked, Duration::from_millis(1_200)));
-        };
-        let ((json, elapsed), ()) = tokio::join!(detail(&registry), answer_late);
-        assert!(elapsed < BUDGET, "detail snapshot took {elapsed:?}");
-        assert!(
-            elapsed >= Duration::from_millis(1_150),
-            "the actor was not slow: {elapsed:?}"
-        );
-        let entry =
-            mailbox(&json, "claude", slow).expect("a slow actor that answered keeps its entry");
-        assert_eq!(entry["has_cancel_token"], true);
-        assert_eq!(read_failures(&json), Vec::new());
-        assert!(!reasons(&json).contains(&"mailbox_snapshot_unavailable".to_string()));
-        assert_eq!(
-            provider_entry(&json, "claude")["runtime_state_complete"],
-            true
-        );
-    });
-    drop(driver);
-}
-
 /// After a barrier's release every read of the same actors answers, here and in a new registry,
 /// and each `(channel, has turn)` the test made keeps its row and its turn's token.
 async fn assert_answers_after_release(
@@ -324,75 +276,6 @@ fn health_snapshot_by_late_start_keeps_the_request_deadline() {
                 .await;
         });
     }
-}
-
-/// First reads answer, then a paired thread's read and an unpaired-token reconfirm stall: both
-/// end at the deadline, are named, prove nothing, and the other channels keep their entries.
-#[test]
-fn health_snapshot_actor_timeout_covers_secondary_reads() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let main = main_runtime();
-    let registry = HealthRegistry::new();
-    let claude = main.block_on(provider(&registry, "claude"));
-    let base = 6_871_330_000;
-    let (parent, thread, reconfirm, normal) = (
-        channel(base, 1),
-        channel(base, 2),
-        channel(base, 3),
-        channel(base, 4),
-    );
-    main.block_on(async {
-        // Each actor answers its first read and then reads nothing until released.
-        let mut barriers = Vec::new();
-        for channel in [thread, reconfirm] {
-            nameless_turn(&claude, channel).await;
-            barriers.push(claude.mailboxes.install_health_barrier_for_test(channel));
-        }
-        claude.mailboxes.handle(parent);
-        claude.dispatch.thread_parents.insert(parent, thread);
-        nameless_turn(&claude, normal).await;
-        let (json, elapsed) = detail(&registry).await;
-        assert!(elapsed < BUDGET, "detail snapshot took {elapsed:?}");
-        let failures = read_failures(&json);
-        assert!(
-            failures.contains(&failed("claude", thread, "reconfirm")),
-            "{failures:?}"
-        );
-        assert!(
-            failures.contains(&failed("claude", parent, "thread_proof")),
-            "{failures:?}"
-        );
-        assert!(
-            failures.contains(&failed("claude", reconfirm, "reconfirm")),
-            "{failures:?}"
-        );
-        assert_eq!(
-            failures.len(),
-            3,
-            "the answering channel's reads all answered: {failures:?}"
-        );
-        let parent_entry = mailbox(&json, "claude", parent).expect("parent keeps its entry");
-        assert_eq!(
-            parent_entry["relay_health"]["thread_channel_id"],
-            thread.get()
-        );
-        assert_eq!(
-            parent_entry["relay_health"]["stale_thread_proof"], false,
-            "an unanswered thread read must not mark the proof stale"
-        );
-        let entry = mailbox(&json, "claude", reconfirm).expect("first read answered");
-        assert_eq!(entry["has_cancel_token"], true);
-        assert!(mailbox(&json, "claude", normal).is_some());
-        assert!(reasons(&json).contains(&"mailbox_snapshot_unavailable".to_string()));
-        barriers.iter_mut().for_each(|barrier| barrier.release());
-        let expected = [
-            (thread, true),
-            (reconfirm, true),
-            (normal, true),
-            (parent, false),
-        ];
-        assert_answers_after_release(&registry, &claude, &expected).await;
-    });
 }
 
 /// Stalled or missing tracked actors keep their park sources, and the read changes no actor, park

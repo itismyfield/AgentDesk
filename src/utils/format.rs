@@ -1,5 +1,10 @@
 use super::home_path::expand_user_path;
 
+pub fn is_no_reply_only(text: &str) -> bool {
+    let mut tokens = text.split_whitespace().peekable();
+    tokens.peek().is_some() && tokens.all(|token| token.eq_ignore_ascii_case("NO_REPLY"))
+}
+
 pub fn normalize_line_separators(text: &str) -> String {
     text.replace("\r\n", "\n")
         .replace(['\r', '\u{2028}', '\u{2029}'], "\n")

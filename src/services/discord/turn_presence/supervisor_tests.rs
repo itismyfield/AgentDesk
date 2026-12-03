@@ -119,8 +119,7 @@ async fn unknown_for_a_minute_notices_once_per_cause_spell() {
     assert!(status(channel).unwrap()["unknown_notice"]["posted_at"].is_string());
 }
 
-/// An unaffected Unknown posts nothing yet still shows in health; waiting input gets the overdue
-/// notice at once, and the same cause stays at one notice while the input leaves and returns.
+/// An unaffected Unknown appears in health and the first waiting input gets its own grace.
 #[tokio::test(start_paused = true)]
 async fn unknown_without_input_notices_only_when_a_waiting_head_is_affected() {
     let channel = 6_200_031;
@@ -143,10 +142,16 @@ async fn unknown_without_input_notices_only_when_a_waiting_head_is_affected() {
 
     *lock(&fake.head) = Some(7);
     tick_settled(&supervisor, channel).await;
-    assert_eq!(fake.notice_secs(), [1801]);
+    assert!(fake.notices().is_empty());
+    tokio::time::advance(Duration::from_secs(59)).await;
+    tick_settled(&supervisor, channel).await;
+    assert!(fake.notices().is_empty());
+    tokio::time::advance(Duration::from_secs(1)).await;
+    tick_settled(&supervisor, channel).await;
+    assert_eq!(fake.notice_secs(), [1861]);
     tokio::time::advance(NOTICE_EVERY).await;
     tick_settled(&supervisor, channel).await;
-    assert_eq!(fake.notice_secs(), [1801]);
+    assert_eq!(fake.notice_secs(), [1861]);
 
     let last_notice = lock(&presence).last_notice_at;
     let posted = status(channel).unwrap()["unknown_notice"]["posted_at"].clone();
@@ -155,7 +160,7 @@ async fn unknown_without_input_notices_only_when_a_waiting_head_is_affected() {
     tick_settled(&supervisor, channel).await;
     *lock(&fake.head) = Some(8);
     tick_settled(&supervisor, channel).await;
-    assert_eq!(fake.notice_secs(), [1801], "the same cause is noticed once");
+    assert_eq!(fake.notice_secs(), [1861], "the same cause is noticed once");
     assert_eq!(lock(&presence).last_notice_at, last_notice);
     assert_eq!(
         status(channel).unwrap()["unknown_notice"]["posted_at"],
@@ -420,46 +425,40 @@ async fn the_live_owner_wake_hands_the_queued_front_to_the_owner_drive() {
     assert!(handed, "the owner drive granted its front");
 }
 
-/// A waiting input's notice that takes 30 seconds holds neither another channel's typing nor stop.
+/// A slow effect on one channel leaves another channel's typing cadence intact.
 #[tokio::test(start_paused = true)]
 async fn a_slow_notice_holds_only_its_own_channel() {
-    let (unknown, busy) = (6_200_014, 6_200_015);
-    let _confirmed = (TestConfirmation::new(unknown), TestConfirmation::new(busy));
-    let fake = Fake::new(&[unknown, busy], BUSY);
-    fake.set(unknown, UNKNOWN);
-    *lock(&fake.head) = Some(7);
-    *lock(&fake.notice_delay) = Some(Duration::from_secs(30));
-    let run = supervise(&fake);
-    wait(70).await;
-    fake.set(busy, IDLE);
-    wait(30).await;
-    run.abort();
-    assert_eq!(fake.notice_secs(), [60]);
-    assert_eq!(
-        fake.typed_secs(busy),
-        (0..70)
-            .step_by(TYPING_EVERY.as_secs() as usize)
-            .collect::<Vec<_>>()
-    );
-}
-
-/// One channel's slow send never delays another channel's typing.
-#[tokio::test(start_paused = true)]
-async fn a_slow_send_holds_only_its_own_channel() {
-    let (slow, fast) = (6_200_009, 6_200_010);
-    let _confirmed = (TestConfirmation::new(slow), TestConfirmation::new(fast));
-    let fake = Fake::new(&[slow, fast], BUSY);
-    lock(&fake.typing_delay).insert(slow, Duration::from_secs(100));
-    let run = supervise(&fake);
-    wait(20).await;
-    run.abort();
-    assert_eq!(fake.typed_secs(slow), [0]);
-    assert_eq!(
-        fake.typed_secs(fast),
-        (0..20)
-            .step_by(TYPING_EVERY.as_secs() as usize)
-            .collect::<Vec<_>>()
-    );
+    for (slow, fast, notice, duration) in [
+        (6_200_014, 6_200_015, true, 70),
+        (6_200_009, 6_200_010, false, 20),
+    ] {
+        let _confirmed = (TestConfirmation::new(slow), TestConfirmation::new(fast));
+        let fake = Fake::new(&[slow, fast], BUSY);
+        if notice {
+            fake.set(slow, UNKNOWN);
+            *lock(&fake.head) = Some(7);
+            *lock(&fake.notice_delay) = Some(Duration::from_secs(30));
+        } else {
+            lock(&fake.typing_delay).insert(slow, Duration::from_secs(100));
+        }
+        let run = supervise(&fake);
+        wait(duration).await;
+        if notice {
+            fake.set(fast, IDLE);
+            wait(30).await;
+            assert_eq!(fake.notice_secs(), [60]);
+        } else {
+            assert_eq!(fake.typed_secs(slow), [0]);
+        }
+        run.abort();
+        assert!(run.await.unwrap_err().is_cancelled());
+        assert_eq!(
+            fake.typed_secs(fast),
+            (0..duration)
+                .step_by(TYPING_EVERY.as_secs() as usize)
+                .collect::<Vec<_>>()
+        );
+    }
 }
 
 /// A reading a later poll moved past publishes nothing: no transition, no typing, no wake.
