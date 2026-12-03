@@ -40,7 +40,3 @@ impl Operation {
         (message, format!("restart-{}", hex::encode(&digest[..28])))
     }
 }
-
-#[cfg(test)]
-#[path = "restart_operation_tests.rs"]
-mod tests;

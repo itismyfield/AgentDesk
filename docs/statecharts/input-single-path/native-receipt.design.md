@@ -178,7 +178,7 @@ flowchart LR
 | Cancel: `episode_identity.rs:300` → `policy_close.rs:72` | control 결과가 먼저면 늦은 receipt는 역사적 확인만 추가. Cancelled를 Executed로 바꾸지 않음 |
 | Terminate: 같은 파일 `:442` | token/row 삭제의 기존 admission 유지. receipt가 새 cleanup 권한을 만들지 않음 |
 | clear: `clear_channel.rs:141`와 V2 owner 위임 | Release의 native admission·read-only 거절/signal 보존, #8153 owner clear_all 의미를 함께 유지. Preserve는 receipt debt를 삭제하는 우회가 아님 |
-| stop: `episode_identity.rs:729`, `discord/commands/stop.rs:52,98` | 기존 native stop/control 증거와 first-result CAS가 결정. receipt는 stop 또는 closer가 아님 |
+| stop: `episode_identity.rs`, `discord/commands/stop.rs:52,98` | 기존 native stop/control 증거와 first-result CAS가 결정. receipt는 stop 또는 closer가 아님 |
 | operator release: `discord/turn_lease.rs` → 기존 mailbox finish/control | 새 명령 없이 기존 경로만. successor가 정리 권한을 승계했으면 기존 debt 종결 규칙을 유지 |
 | 공통 소비: `turn_finalizer/native_policy.rs:132,155,225` | 같은 registry lock/CAS 직렬화. 결과 먼저/receipt 먼저 둘 다 원본 결과 1. 비소유자의 lease/row/counter/wake 변경 0 |
 
