@@ -574,6 +574,7 @@ class Classifier:
                 keep_a.append(u)
         uses_r = [u for u in keep_r if u.kind == "use"]
         uses_a = [u for u in keep_a if u.kind == "use"]
+        in_place_pairs = []
         # A `use` that only changed its visibility is vis; any other changed `use` keeps no attributes
         # (a cfg on a `use` decides which builds have the binding).
         for r in list(uses_r):
@@ -581,6 +582,7 @@ class Classifier:
             if a is not None:
                 uses_r.remove(r)
                 uses_a.remove(a)
+                in_place_pairs.append((r, a))
                 self.in_place(r, a)
         for u in uses_r + uses_a:
             if u.tokens and u.tokens[0] == "#":
@@ -598,9 +600,10 @@ class Classifier:
                 a = match.pop(0)
                 rest_r.remove(r)
                 rest_a.remove(a)
+                in_place_pairs.append((r, a))
                 self.in_place(r, a)
                 self.v.inplace += 1
-        self.macro_order()
+        self.macro_order(in_place_pairs)
         pairs, moves = self.pair(rest_r, rest_a)
         for r, a in pairs:
             self.equivalent(r, a, moves)
@@ -620,17 +623,31 @@ class Classifier:
         self.v.vis += r.nocfg != a.nocfg
         self.v.cfg += r.novis != a.novis
 
-    def macro_order(self):
-        """`macro_rules!` is textually scoped: a file holding one keeps the order of the units it keeps."""
+    def macro_order(self, in_place_pairs):
+        """Keep the order of retained units in files that can define textually scoped macros."""
+        labels = {}
+        for n, (before, after) in enumerate(in_place_pairs):
+            if before.path == after.path:
+                labels[id(before)] = labels[id(after)] = n
         heads = {s.path: s for s in self.head}
+        definition_tokens = {"macro_rules", "macro_use", "include"}
         for shape in self.base:
             other = heads.get(shape.path)
-            if other is None or not any(u.name.startswith("macro_rules!") for u in shape.units + other.units):
+            if other is None:
                 continue
-            common = collections.Counter(u.raw for u in shape.units) & collections.Counter(u.raw for u in other.units)
-            order = lambda units: [u.raw for u in units if common[u.raw]]
-            if order(shape.units) != order(other.units):
-                self.v.c(shape.path, 1, "units reordered in a file with `macro_rules!`")
+            units = shape.units + other.units
+            if any(u.name.startswith("macro_rules!") for u in units):
+                reason = "units reordered in a file with `macro_rules!`"
+            elif any(id(u) in labels for u in units) and any(
+                u.kind == "macro" or (u.kind != "fn" and definition_tokens.intersection(u.raw)) for u in units
+            ):
+                reason = "units reordered in a file that may define a textually scoped macro"
+            else:
+                continue
+            before, after = ([labels.get(id(u), u.raw) for u in s.units] for s in (shape, other))
+            common = collections.Counter(before) & collections.Counter(after)
+            if [u for u in before if common[u]] != [u for u in after if common[u]]:
+                self.v.c(shape.path, 1, reason)
 
     def key(self, u, with_module):
         name = u.name if u.name else " ".join(u.tokens[:12])
