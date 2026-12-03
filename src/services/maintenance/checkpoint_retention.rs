@@ -1,5 +1,5 @@
-use crate::services::discord::runtime_store::checkpoint_lock::CheckpointLock;
-use crate::services::maintenance::runtime_retention;
+use super::runtime_retention;
+use adk_runtime::services::discord::runtime_store::checkpoint_lock::CheckpointLock;
 use std::{
     collections::HashSet,
     fs,

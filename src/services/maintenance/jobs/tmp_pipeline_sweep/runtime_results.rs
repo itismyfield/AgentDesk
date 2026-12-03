@@ -55,7 +55,7 @@ fn last_message_checkpoints(root: &Path) -> usize {
         .flatten()
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
         .map(|entry| {
-            crate::services::discord::checkpoint_retention::prune_stale_checkpoint_files(
+            crate::services::maintenance::checkpoint_retention::prune_stale_checkpoint_files(
                 &entry.path(),
                 runtime_retention::RETENTION,
             )

@@ -224,7 +224,6 @@ pub mod services {
         pub(crate) use adk_runtime::services::discord::session_transition;
 
         pub mod busy_followup_retry_store;
-        pub mod checkpoint_retention;
         pub mod inject_disposition;
         pub mod internal_api;
         pub mod recovery_known_ids;
