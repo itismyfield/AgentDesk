@@ -76,7 +76,7 @@ impl Owner {
             .map_or("", |(_, digest)| digest);
         let joined = format!("{}{whole}", ticket.prefix());
         alias.receipt = joined;
-        if next.admission_receipts.contains(&alias.receipt) {
+        if next.knows_receipt(&alias.receipt) {
             return Ok(Some(Admitted::Duplicate));
         }
         let receipt = alias.receipt.clone();
@@ -113,8 +113,7 @@ impl Owner {
     pub(crate) fn seed_status(&self, ticket: &Ticket) -> SeedStatus {
         let prefix = ticket.prefix();
         let snapshot = &self.snapshot;
-        let Some(receipt) = (snapshot.admission_receipts.iter()).find(|r| r.starts_with(&prefix))
-        else {
+        let Some(receipt) = snapshot.ticket_receipt(&prefix) else {
             return SeedStatus::Absent;
         };
         let binds = || {

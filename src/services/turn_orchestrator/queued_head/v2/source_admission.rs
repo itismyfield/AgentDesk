@@ -251,11 +251,10 @@ impl Custody {
     ) -> Result<Admitted, AdmitError> {
         let receipt = ticket.receipt(&self.original);
         let prefix = ticket.prefix();
-        let named = |receipts: &[String]| receipts.iter().find(|r| r.starts_with(&prefix)).cloned();
+        let named = |snapshot: &SnapshotV2| snapshot.ticket_receipt(&prefix).cloned();
         // Read before any recovery: a refusal leaves the snapshot and the candidate as they were.
-        let committed = named(&owner.snapshot.admission_receipts);
-        let candidate =
-            (owner.pending.as_ref()).and_then(|(_, next)| named(&next.admission_receipts));
+        let committed = named(&owner.snapshot);
+        let candidate = (owner.pending.as_ref()).and_then(|(_, next)| named(next));
         if [&committed, &candidate]
             .into_iter()
             .flatten()
@@ -269,7 +268,7 @@ impl Custody {
         if unsettled && owner.recover().is_err() && owner.pending.is_some() {
             return Err(AdmitError::Pending);
         }
-        if owner.snapshot.admission_receipts.contains(&receipt) {
+        if owner.snapshot.knows_receipt(&receipt) {
             self.state = State::Done;
             return Ok(owner.acknowledge(&receipt).unwrap_or(Admitted::Duplicate));
         }
@@ -339,8 +338,7 @@ impl Owner {
         let prefix = ticket.prefix();
         let candidate = self.pending.as_ref().map(|(_, next)| next);
         for snapshot in std::iter::once(&self.snapshot).chain(candidate) {
-            let receipts = snapshot.admission_receipts.iter();
-            let Some(receipt) = receipts.into_iter().find(|r| r.starts_with(&prefix)) else {
+            let Some(receipt) = snapshot.ticket_receipt(&prefix) else {
                 continue;
             };
             let inputs = snapshot.head_injection.iter();
@@ -359,10 +357,10 @@ impl Owner {
     /// Where `ticket` stands, read from the committed snapshot and the unconfirmed candidate only.
     pub(crate) fn admission_status(&self, ticket: &Ticket) -> TicketStatus {
         let prefix = ticket.prefix();
-        let names = |receipts: &[String]| receipts.iter().any(|r| r.starts_with(&prefix));
-        if names(&self.snapshot.admission_receipts) {
+        let names = |snapshot: &SnapshotV2| snapshot.ticket_receipt(&prefix).is_some();
+        if names(&self.snapshot) {
             TicketStatus::Committed
-        } else if (self.pending.as_ref()).is_some_and(|(_, next)| names(&next.admission_receipts)) {
+        } else if (self.pending.as_ref()).is_some_and(|(_, next)| names(next)) {
             TicketStatus::Pending
         } else {
             TicketStatus::Absent
@@ -377,7 +375,7 @@ impl Owner {
     ) -> Result<TurnBind, String> {
         let receipt = ticket.receipt(original);
         let prefix = ticket.prefix();
-        match (self.snapshot.admission_receipts.iter()).find(|r| r.starts_with(&prefix)) {
+        match self.snapshot.ticket_receipt(&prefix) {
             None => return Ok(TurnBind::Absent),
             Some(found) if *found != receipt => {
                 return Err("the ticket names another original".into());
@@ -623,42 +621,38 @@ pub(super) fn settle_binds(snapshot: &mut SnapshotV2, key: &AttemptRef, now: u64
 pub(super) const RECEIPT_CAP: usize = 256;
 
 impl SnapshotV2 {
-    /// Every receipt counts toward `RECEIPT_CAP`; the oldest removable ones over it leave, logged
-    /// before they go. `fresh`, the receipt this write adds, a withdrawn routine ticket's seal, a
-    /// receipt whose input is still in flight, and one whose bind carries a run's execution context
-    /// stay; an ordinary ticket only settled remains removable, so settled tickets cannot hold the
-    /// queue over the cap.
-    pub(super) fn cap_receipts(&mut self, queue: &std::path::Path, fresh: Option<&str>) {
+    /// Keeps exactly the newest `RECEIPT_CAP` receipts, logging the ones that leave. A ticket's
+    /// evidence does not live in this cache: its binds and a withdrawal seal stay, and
+    /// `known_receipts` still answers for the receipt they name.
+    pub(super) fn cap_receipts(&mut self, queue: &std::path::Path) {
         let over = self.admission_receipts.len().saturating_sub(RECEIPT_CAP);
-        let held = |b: &AdmissionBind| {
-            !matches!(b.at, BindAt::Settled { .. })
-                || b.context.as_ref().is_some_and(|c| c.execution.is_some())
-        };
-        let kept = |r: &String| {
-            fresh == Some(r.as_str())
-                || self.routine_withdrawals.contains_key(r)
-                || self
-                    .admission_binds
-                    .iter()
-                    .any(|b| b.receipt == *r && held(b))
-        };
-        let targets: Vec<String> = (self.admission_receipts.iter())
-            .filter(|r| !kept(r))
-            .take(over)
-            .cloned()
-            .collect();
-        if targets.is_empty() {
+        if over == 0 {
             return;
         }
+        let targets: Vec<String> = self.admission_receipts.drain(..over).collect();
         tracing::warn!(
             queue = %queue.display(),
             count = targets.len(),
             receipts = ?targets,
             "queued input v2: dropping admission receipts over the cap"
         );
-        self.admission_receipts.retain(|r| !targets.contains(r));
-        self.admission_binds
-            .retain(|b| !targets.contains(&b.receipt));
+    }
+
+    /// Receipts the queue still answers for: the capped cache, then any a bind or a withdrawal
+    /// seal names after the cache let it go.
+    pub(super) fn known_receipts(&self) -> impl Iterator<Item = &String> + '_ {
+        let binds = self.admission_binds.iter().map(|b| &b.receipt);
+        (self.admission_receipts.iter())
+            .chain(binds)
+            .chain(self.routine_withdrawals.keys())
+    }
+
+    pub(super) fn knows_receipt(&self, receipt: &str) -> bool {
+        self.known_receipts().any(|r| r == receipt)
+    }
+
+    pub(super) fn ticket_receipt(&self, prefix: &str) -> Option<&String> {
+        self.known_receipts().find(|r| r.starts_with(prefix))
     }
 }
 
@@ -681,12 +675,8 @@ impl Owner {
             .checked_add(1)
             .ok_or_else(|| AdmitError::NotCommitted("admission sequence exhausted".into()))?;
         if let Some(receipt) = receipt {
-            next.admission_receipts.push(receipt.clone());
-            next.cap_receipts(&self.path, Some(&receipt));
-            // Every older receipt is protected: refuse before writing rather than exceed the cap.
-            if next.admission_receipts.len() > RECEIPT_CAP {
-                return Err(AdmitError::Full);
-            }
+            next.admission_receipts.push(receipt);
+            next.cap_receipts(&self.path);
         }
         self.commit(next).map_err(|error| {
             if self.pending.is_some() {
@@ -982,12 +972,8 @@ impl Owner {
         for snapshot in
             std::iter::once(&self.snapshot).chain(self.pending.iter().map(|(_, next)| next))
         {
-            if snapshot
-                .admission_receipts
-                .iter()
-                .any(|r| r.starts_with(&ticket.prefix()))
-            {
-                if !snapshot.admission_receipts.contains(&receipt)
+            if snapshot.ticket_receipt(&ticket.prefix()).is_some() {
+                if !snapshot.knows_receipt(&receipt)
                     || Self::context_in(snapshot, &receipt) != Some(&expected)
                 {
                     return Err(AdmitError::Conflict(
@@ -999,7 +985,7 @@ impl Owner {
         if self.pending.is_some() && self.recover().is_err() && self.pending.is_some() {
             return Err(AdmitError::Pending);
         }
-        if self.snapshot.admission_receipts.contains(&receipt) {
+        if self.snapshot.knows_receipt(&receipt) {
             return Custody::with_ticket(original, ticket).advance(self);
         }
         let seed = ChannelMailboxHandle::restart_seed_input(expected.execution.as_ref());
