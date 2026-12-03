@@ -31,6 +31,19 @@ pub enum NodeStatus {
     Skipped,
 }
 
+/// Structured workflow step, separate from the free-text `stage` note.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum NodePhase {
+    Design,
+    Implement,
+    Review,
+    Repair,
+    LandingPrep,
+    Ci,
+    DeployCheck,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct EvidenceRecord {
     pub summary: String,
@@ -48,6 +61,9 @@ pub struct NodeInput {
     pub title: String,
     pub status: NodeStatus,
     pub stage: String,
+    /// Null on documents written before the field existed.
+    #[serde(default)]
+    pub phase: Option<NodePhase>,
     #[serde(default)]
     pub group: Option<String>,
     pub round: u32,
@@ -102,6 +118,9 @@ pub struct Node {
     #[serde(flatten)]
     pub input: NodeInput,
     pub updated_at: DateTime<Utc>,
+    /// Repair legs started: each write that moves `phase` into `repair` adds one.
+    #[serde(default)]
+    pub attempts: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_closed_from: Option<AutoClosedFrom>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -325,9 +344,16 @@ fn checkpoint(id: String, mut input: CampaignInput, previous: Option<&Campaign>)
                     .map_or(now, |old| old.updated_at);
                 let (auto_closed_from, issue_drift) =
                     old.map_or((None, None), |old| carry_server_fields(old, &input));
+                let old_phase = old.and_then(|old| old.input.phase);
+                let repair_started =
+                    input.phase == Some(NodePhase::Repair) && old_phase != Some(NodePhase::Repair);
+                let attempts = old
+                    .map_or(0, |old| old.attempts)
+                    .saturating_add(u32::from(repair_started));
                 Node {
                     input,
                     updated_at,
+                    attempts,
                     auto_closed_from,
                     issue_drift,
                 }
