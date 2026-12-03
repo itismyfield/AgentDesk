@@ -6,8 +6,6 @@ use crate::services::turn_orchestrator::{
 };
 use std::path::Path;
 
-const SOURCE: &str = "intake_view_retention";
-
 pub(super) async fn sweep(
     reconciler: &TurnViewReconciler,
     shared: &SharedData,
@@ -108,7 +106,8 @@ async fn clear_locked(
     {
         return false;
     }
-    let Some(current) = reconciler.load_persisted_target(target, shared, SOURCE) else {
+    let Some(current) = reconciler.load_persisted_target(target, shared, INTAKE_RETENTION_SOURCE)
+    else {
         return false;
     };
     if !current.applied.terminal()
@@ -121,14 +120,14 @@ async fn clear_locked(
                 false,
                 &current.legacy_queue_reactions,
                 &current.identity,
-                SOURCE,
+                INTAKE_RETENTION_SOURCE,
             )
             .await
             == TurnViewDelivery::Failed
     {
         return false;
     }
-    reconciler.discard_target_locked(target, SOURCE, lock);
+    reconciler.discard_target_locked(target, INTAKE_RETENTION_SOURCE, lock);
     matches!(fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
 }
 
