@@ -131,8 +131,12 @@ impl LatencyScope {
 
     /// Bucket query over this scope's samples. `$1` window start, `$2` optional
     /// agent id, `$3` window end (`now`). Relay samples are attributed to an
-    /// agent through the turn that emitted them (`observability_events.turn_id`);
-    /// rows recorded before the turn id was stamped count only unfiltered.
+    /// agent through the turn that emitted them (`observability_events.turn_id`).
+    /// Rows recorded before the turn id was stamped fall back to the latest turn
+    /// whose run covers the event in that channel/thread: a channel runs one turn
+    /// at a time and the bridge emits at loop exit, before `finished_at` is
+    /// persisted (60s slack covers the 1s event flush). Uncovered rows stay
+    /// unattributed and count only unfiltered.
     fn bucket_sql(self) -> &'static str {
         match self {
             Self::Turn => latency_bucket_sql!(
@@ -149,10 +153,20 @@ impl LatencyScope {
                  WHERE e.created_at >= $1 AND e.created_at <= $3
                    AND e.event_type = 'bridge_latency_spans'
                    AND jsonb_typeof(e.payload_json->'turn_start_to_first_relay_ms') = 'number'
-                   AND ($2::text IS NULL OR e.turn_id IN (
-                       SELECT t.turn_id FROM turns t
-                       WHERE t.agent_id = $2 AND t.finished_at >= $1
-                   ))"
+                   AND ($2::text IS NULL OR CASE
+                       WHEN e.turn_id IS NOT NULL THEN EXISTS (
+                           SELECT 1 FROM turns t
+                           WHERE t.turn_id = e.turn_id AND t.agent_id = $2
+                       )
+                       ELSE (
+                           SELECT t.agent_id FROM turns t
+                           WHERE (t.channel_id = e.channel_id OR t.thread_id = e.channel_id)
+                             AND t.started_at <= e.created_at
+                             AND t.finished_at >= e.created_at - interval '60 seconds'
+                           ORDER BY t.started_at DESC
+                           LIMIT 1
+                       ) = $2
+                   END)"
             ),
         }
     }
