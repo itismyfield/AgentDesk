@@ -1604,6 +1604,10 @@ src/
 │   │   ├── tests.rs
 │   │   └── types.rs
 │   ├── discord/
+│   │   ├── a2ui/
+│   │   │   ├── mod.rs
+│   │   │   ├── render.rs
+│   │   │   └── tests.rs
 │   │   ├── abandon_request_store/
 │   │   │   └── probe_contract_tests.rs
 │   │   ├── adk_session/
@@ -4839,6 +4843,7 @@ src/
 │   │   │   │   │   ├── native_receipt.rs
 │   │   │   │   │   ├── native_support.rs
 │   │   │   │   │   ├── native_tests.rs
+│   │   │   │   │   ├── native_validation.rs
 │   │   │   │   │   ├── read_stamp.rs
 │   │   │   │   │   ├── read_stamp_tests.rs
 │   │   │   │   │   └── s4_tests.rs

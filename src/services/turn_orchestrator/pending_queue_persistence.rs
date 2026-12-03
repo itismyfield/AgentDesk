@@ -21,6 +21,7 @@ pub use queued_recovery::v2_channels;
 pub use queued_recovery::{load_pending_queues_checked, queue_holds_source, v2_held_sources};
 
 const STALE_PENDING_QUEUE_TMP_AGE: Duration = Duration::from_secs(60);
+const RECOVERY_LOG_TARGET: &str = module_path!();
 
 /// Serializable form of a queued intervention for disk persistence.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -764,23 +765,7 @@ pub fn load_pending_queues(
     HashMap<ChannelId, ChannelId>,
 ) {
     let loaded = load_pending_queues_checked(provider, token_hash);
-    queued_recovery::report_scan_errors(provider, &loaded.scan_errors);
-    if !loaded.quarantined.is_empty() {
-        tracing::warn!(
-            provider = provider.as_str(),
-            quarantined_channels = loaded.quarantined.len(),
-            "pending queue recovery kept quarantined channels"
-        );
-        for (channel, error) in &loaded.quarantined {
-            tracing::warn!(channel_id = channel.get(), %error, "pending queue recovery quarantined channel");
-        }
-    }
-    for channel in &loaded.v2_idle {
-        tracing::info!(
-            channel_id = channel.get(),
-            "pending queue recovery left a V2 file holding no input"
-        );
-    }
+    queued_recovery::report_recovery(provider, token_hash, &loaded);
     (loaded.queues, loaded.overrides)
 }
 
@@ -788,7 +773,7 @@ pub fn load_pending_queues(
 pub struct PendingQueueRecovery {
     pub(crate) queues: HashMap<ChannelId, Vec<Intervention>>,
     pub(crate) overrides: HashMap<ChannelId, ChannelId>,
-    pub(crate) quarantined: Vec<(ChannelId, String)>,
+    pub(crate) quarantined: Vec<(ChannelId, queued_recovery::QuarantineReason)>,
     /// V2 files whose retained inputs no owner owes and that hold nothing else; logged, not restored.
     pub(crate) v2_idle: Vec<ChannelId>,
     pub(crate) scan_errors: Vec<String>,
