@@ -62,11 +62,7 @@ async fn a_notice_retry_budget_does_not_hold_fresh_body_with_repost_on_or_off() 
         let Derived::Piece(body_piece) = &body else {
             panic!("body fixture")
         };
-        assert!(local_retry::may_prepare(
-            writer.store().ledger(),
-            body_piece,
-            None
-        ));
+        assert!(local_retry::may_prepare(writer.store(), None, body_piece, None));
         assert_eq!(writer.deliver(&body).await, Step::Done);
         assert_eq!(harness.port.posts(), ["body behind notice debt"]);
         assert_eq!(original.load(Ordering::SeqCst), usize::from(repost));
