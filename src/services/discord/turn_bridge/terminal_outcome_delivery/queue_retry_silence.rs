@@ -49,7 +49,7 @@ mod tests {
             ProviderKind::Codex,
             5_938_012,
             None,
-            343_742_347_365_974_026,
+            42_001,
             77_010,
             18,
             String::new(),
@@ -79,6 +79,10 @@ mod tests {
     #[test]
     fn silencing_a_requeued_response_emits_a_body_mutation_record() {
         let mut row = silenced_row();
+        assert!(
+            row.request_owner_user_id == 42_001,
+            "the requeue fixture must use the synthetic requester ID"
+        );
         let mut local = String::from("COUNT-001\nCOUNT-002\n");
         let logs = captured_logs(|| {
             super::apply(true, false, &mut local, &mut row);
