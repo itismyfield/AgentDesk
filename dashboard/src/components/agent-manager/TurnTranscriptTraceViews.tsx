@@ -85,22 +85,44 @@ export function parsePayloadOrRaw(content: string | null | undefined): unknown {
   }
 }
 
+const CALL_ERROR_RE = /\b(fail|failed|error|err|reject|rejected|denied|timeout)\b/;
+const CALL_WAIT_RE = /\b(wait|waiting|ask|pending|approval|confirm|queued)\b/;
+const CALL_RUN_RE = /\b(running|active|in_progress|working)\b/;
+
+export function isTranscriptTurnSettled(
+  transcript: api.SessionTranscript,
+  events: api.SessionTranscriptEvent[],
+): boolean {
+  return (
+    Boolean(transcript.assistant_message?.trim()) ||
+    events.some((ev) => ev.kind === "result" || ev.kind === "assistant")
+  );
+}
+
 export function resolveTranscriptCallStatus(
   event: api.SessionTranscriptEvent,
   result?: api.SessionTranscriptEvent | null,
+  options?: { settled?: boolean },
 ): CallStatus {
-  const raw = `${event.status ?? ""} ${result?.status ?? ""}`.toLowerCase();
-  if (
-    event.is_error ||
-    result?.is_error ||
-    event.kind === "error" ||
-    /fail|error|err|reject|denied|timeout/.test(raw)
-  ) {
+  if (event.is_error || result?.is_error || event.kind === "error") {
     return "failed";
   }
-  if (/wait|ask|pending|approval|confirm|queued/.test(raw)) return "waiting";
-  if (/run|active|in_progress|progress|working/.test(raw)) return "running";
+  if (result) {
+    const resRaw = (result.status ?? "").toLowerCase();
+    if (CALL_ERROR_RE.test(resRaw)) return "failed";
+    if (CALL_WAIT_RE.test(resRaw)) return "waiting";
+    if (CALL_RUN_RE.test(resRaw)) return options?.settled ? "done" : "running";
+    return "done";
+  }
+  const evRaw = (event.status ?? "").toLowerCase();
+  if (CALL_ERROR_RE.test(evRaw)) return "failed";
+  if (CALL_WAIT_RE.test(evRaw)) return "waiting";
+  if (CALL_RUN_RE.test(evRaw)) return options?.settled ? "done" : "running";
   return "done";
+}
+
+function spanWeightFromChars(chars: number, base = 1): number {
+  return base + Math.min(6, Math.floor(Math.log2(Math.max(1, chars) + 1) / 2));
 }
 
 function toSpanStatus(status: CallStatus): NetworkCallStatus & FlameNodeStatus {
@@ -298,6 +320,7 @@ export function buildTurnNetworkTrace(
   const agentName =
     transcript.agent_id?.trim() || providerMeta?.name || tr("에이전트", "Agent");
   const { pairedResultForUse, usedResult } = pairTranscriptToolEvents(events);
+  const settled = isTranscriptTurnSettled(transcript, events);
   const promptText = transcript.user_message?.trim() || "";
   let attachedPrompt = false;
 
@@ -322,9 +345,10 @@ export function buildTurnNetworkTrace(
     if (event.kind === "tool_use") {
       const resultIdx = pairedResultForUse[i];
       const paired = resultIdx >= 0 ? events[resultIdx] : null;
-      const status = toSpanStatus(resolveTranscriptCallStatus(event, paired));
+      const status = toSpanStatus(resolveTranscriptCallStatus(event, paired, { settled }));
       const reqSource = event.content.trim() ? event.content : event.summary;
       const resSource = paired ? (paired.content.trim() ? paired.content : paired.summary) : null;
+      const byteCount = (reqSource?.length ?? 0) + (resSource?.length ?? 0);
       const errSource =
         status === "failed"
           ? paired?.content ||
@@ -338,47 +362,49 @@ export function buildTurnNetworkTrace(
         detail: concisePreview(event.summary || paired?.summary),
         kind: "tool",
         status,
-        weight: paired ? 2 : 1,
+        weight: spanWeightFromChars(byteCount, paired ? 2 : 1),
         request: parsePayloadOrRaw(reqSource),
         response: parsePayloadOrRaw(resSource),
         error: errSource,
         tokensIn: estimateTextTokens(reqSource),
         tokensOut: paired ? estimateTextTokens(resSource) : undefined,
-        bytes: (reqSource?.length ?? 0) + (resSource?.length ?? 0),
+        bytes: byteCount,
       });
     } else if (event.kind === "tool_result") {
       if (usedResult[i]) continue;
-      const status = toSpanStatus(resolveTranscriptCallStatus(event));
+      const status = toSpanStatus(resolveTranscriptCallStatus(event, null, { settled }));
       const resSource = event.content.trim() ? event.content : event.summary;
+      const byteCount = resSource?.length ?? 0;
       rawEntries.push({
         name: event.tool_name || tr("도구 결과", "Tool result"),
         detail: concisePreview(event.summary),
         kind: "tool",
         status,
-        weight: 1,
+        weight: spanWeightFromChars(byteCount),
         response: parsePayloadOrRaw(resSource),
         error:
           status === "failed"
             ? resSource || tr("도구 실행 오류", "Tool execution failed")
             : undefined,
         tokensOut: estimateTextTokens(resSource),
-        bytes: resSource?.length ?? 0,
+        bytes: byteCount,
       });
     } else if (
       event.kind === "thinking" ||
       event.kind === "assistant" ||
       event.kind === "result"
     ) {
-      const status = toSpanStatus(resolveTranscriptCallStatus(event));
+      const status = toSpanStatus(resolveTranscriptCallStatus(event, null, { settled }));
       const bodySource = event.content.trim() ? event.content : event.summary;
       const includePrompt = !attachedPrompt && promptText.length > 0;
       if (includePrompt) attachedPrompt = true;
+      const byteCount = (includePrompt ? promptText.length : 0) + (bodySource?.length ?? 0);
       rawEntries.push({
         name: eventTitle(event, tr),
         detail: concisePreview(event.summary || event.content),
         kind: "llm",
         status,
-        weight: 1,
+        weight: spanWeightFromChars(byteCount),
         request: includePrompt ? parsePayloadOrRaw(promptText) : undefined,
         response: parsePayloadOrRaw(bodySource),
         error:
@@ -387,37 +413,39 @@ export function buildTurnNetworkTrace(
             : undefined,
         tokensIn: includePrompt ? estimateTextTokens(promptText) : undefined,
         tokensOut: estimateTextTokens(bodySource),
-        bytes: (includePrompt ? promptText.length : 0) + (bodySource?.length ?? 0),
+        bytes: byteCount,
       });
     } else if (event.kind === "error") {
       const bodySource = event.content.trim() ? event.content : event.summary;
+      const byteCount = bodySource?.length ?? 0;
       rawEntries.push({
         name: event.tool_name || eventTitle(event, tr),
         detail: concisePreview(event.summary || event.content),
         kind: event.tool_name ? "tool" : "llm",
         status: "failed",
-        weight: 1,
+        weight: spanWeightFromChars(byteCount),
         response: parsePayloadOrRaw(bodySource),
         error: bodySource || tr("오류", "Error"),
         tokensOut: estimateTextTokens(bodySource),
-        bytes: bodySource?.length ?? 0,
+        bytes: byteCount,
       });
     } else {
-      const status = toSpanStatus(resolveTranscriptCallStatus(event));
+      const status = toSpanStatus(resolveTranscriptCallStatus(event, null, { settled }));
       const bodySource = event.content.trim() ? event.content : event.summary;
+      const byteCount = bodySource?.length ?? 0;
       rawEntries.push({
         name: event.tool_name || eventTitle(event, tr),
         detail: concisePreview(event.summary || event.content),
         kind: "tool",
         status,
-        weight: 1,
+        weight: spanWeightFromChars(byteCount),
         response: parsePayloadOrRaw(bodySource),
         error:
           status === "failed"
             ? bodySource || tr("오류", "Error")
             : undefined,
         tokensOut: estimateTextTokens(bodySource),
-        bytes: bodySource?.length ?? 0,
+        bytes: byteCount,
       });
     }
   }
@@ -467,6 +495,7 @@ export function buildTurnFlameRoot(
   const providerMeta = normalizeBudgetProvider(transcript.provider);
   const modelName = providerMeta?.name;
   const { pairedResultForUse, usedResult } = pairTranscriptToolEvents(events);
+  const settled = isTranscriptTurnSettled(transcript, events);
 
   interface RawFlameLeaf {
     name: string;
@@ -487,7 +516,7 @@ export function buildTurnFlameRoot(
     if (event.kind === "tool_use") {
       const resultIdx = pairedResultForUse[i];
       const paired = resultIdx >= 0 ? events[resultIdx] : null;
-      const status = toSpanStatus(resolveTranscriptCallStatus(event, paired));
+      const status = toSpanStatus(resolveTranscriptCallStatus(event, paired, { settled }));
       const toolName = event.tool_name || paired?.tool_name || tr("도구", "Tool");
       const chars = estimateEventChars(event) + (paired ? estimateEventChars(paired) : 0);
       rawLeaves.push({
@@ -495,7 +524,7 @@ export function buildTurnFlameRoot(
         kind: "tool",
         tool: toolName,
         status,
-        weight: paired ? 2 : 1,
+        weight: spanWeightFromChars(chars, paired ? 2 : 1),
         tokens: chars > 0 ? Math.ceil(chars / 4) : 0,
         detail: concisePreview(event.summary || paired?.summary || event.content),
         error:
@@ -509,7 +538,7 @@ export function buildTurnFlameRoot(
       });
     } else if (event.kind === "tool_result") {
       if (usedResult[i]) continue;
-      const status = toSpanStatus(resolveTranscriptCallStatus(event));
+      const status = toSpanStatus(resolveTranscriptCallStatus(event, null, { settled }));
       const toolName = event.tool_name || tr("도구 결과", "Tool result");
       const chars = estimateEventChars(event);
       rawLeaves.push({
@@ -517,7 +546,7 @@ export function buildTurnFlameRoot(
         kind: "tool",
         tool: toolName,
         status,
-        weight: 1,
+        weight: spanWeightFromChars(chars),
         tokens: chars > 0 ? Math.ceil(chars / 4) : 0,
         detail: concisePreview(event.summary || event.content),
         error:
@@ -530,14 +559,14 @@ export function buildTurnFlameRoot(
       event.kind === "assistant" ||
       event.kind === "result"
     ) {
-      const status = toSpanStatus(resolveTranscriptCallStatus(event));
+      const status = toSpanStatus(resolveTranscriptCallStatus(event, null, { settled }));
       const chars = estimateEventChars(event);
       rawLeaves.push({
         name: eventTitle(event, tr),
         kind: "llm",
         model: modelName,
         status,
-        weight: 1,
+        weight: spanWeightFromChars(chars),
         tokens: chars > 0 ? Math.ceil(chars / 4) : 0,
         detail: concisePreview(event.summary || event.content),
         error:
@@ -554,13 +583,13 @@ export function buildTurnFlameRoot(
         tool: event.tool_name ?? undefined,
         model: isToolError ? undefined : modelName,
         status: "failed",
-        weight: 1,
+        weight: spanWeightFromChars(chars),
         tokens: chars > 0 ? Math.ceil(chars / 4) : 0,
         detail: concisePreview(event.summary || event.content),
         error: event.content || event.summary || tr("오류", "Error"),
       });
     } else {
-      const status = toSpanStatus(resolveTranscriptCallStatus(event));
+      const status = toSpanStatus(resolveTranscriptCallStatus(event, null, { settled }));
       const chars = estimateEventChars(event);
       const label = event.tool_name || eventTitle(event, tr);
       rawLeaves.push({
@@ -568,7 +597,7 @@ export function buildTurnFlameRoot(
         kind: "tool",
         tool: event.tool_name || event.kind,
         status,
-        weight: 1,
+        weight: spanWeightFromChars(chars),
         tokens: chars > 0 ? Math.ceil(chars / 4) : 0,
         detail: concisePreview(event.summary || event.content),
         error:
@@ -748,6 +777,8 @@ function buildFlameLabels(tr: TranscriptTranslator): AgentFlameGraphLabels {
     sharePrefix: tr("점유율", "Share"),
     ownLabel: tr("자체", "Own"),
     totalLabel: tr("합산", "Total"),
+    modelLabel: tr("모델", "Model"),
+    toolLabel: tr("도구", "Tool"),
   };
 }
 

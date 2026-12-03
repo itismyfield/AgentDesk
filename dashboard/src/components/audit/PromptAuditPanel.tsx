@@ -448,22 +448,19 @@ export function PromptAuditDetail({ onOpenAnchors, ...detail }: AuditDetailProps
                     ))}
                   </div>
                 </div>
-                <div className="min-w-0 p-3 sm:p-4">
-                  <PiiRedaction
-                    key={`${agent.id}:${provider}:${redactionSummaryText}`}
-                    defaultMessage={redactionSummaryText}
-                    editable={false}
-                    names={[]}
-                    autoPlay={false}
-                    detect={(text) => detectServerMaskedSpans(text)}
-                    send={async () =>
-                      tr(
-                        `프롬프트 마스킹 감사 확인: 총 가림 ${count(data.masked_count)}곳 (마스킹 섹션 ${count(maskedSectionEntries.length)}개 / 전체 ${count(sections.length)}개). 원문 비밀값은 대시보드로 전송되지 않습니다.`,
-                        `Prompt masking audit verified: ${count(data.masked_count)} masked span(s) across ${count(maskedSectionEntries.length)} of ${count(sections.length)} section(s). Raw secrets never leave the server.`,
-                      )
-                    }
-                    model={{ name: tr(`${provider.toUpperCase()} 마스킹 감사`, `${provider.toUpperCase()} Redaction Audit`) }}
+                <div className="grid min-w-0 gap-2.5 p-3 sm:p-4">
+                  <CodeBlock
+                    code={redactionSummaryText}
+                    filename={tr(`${provider.toUpperCase()} 마스킹 미리보기`, `${provider.toUpperCase()} masked preview`)}
+                    wrap
+                    maxHeight={240}
                   />
+                  <p className="m-0 text-xs leading-5 text-[var(--fg-muted)]">
+                    {tr(
+                      `서버 경계에서 비밀값 ${count(data.masked_count)}곳(마스킹 섹션 ${count(maskedSectionEntries.length)}개 / 전체 ${count(sections.length)}개)을 *** 로 가린 뒤 전달했으며, 원문 비밀값은 대시보드로 전송되지 않습니다.`,
+                      `The server masked ${count(data.masked_count)} secret span(s) across ${count(maskedSectionEntries.length)} of ${count(sections.length)} section(s) with ***; raw secrets never leave the server.`,
+                    )}
+                  </p>
                 </div>
               </KitCard>
             </div>
