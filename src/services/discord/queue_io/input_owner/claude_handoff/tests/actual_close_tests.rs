@@ -591,9 +591,9 @@ async fn exact_close_interleaves_with_idle_keep_without_closing_the_remaining_pe
     old.assert_no_input();
 }
 
-/// #8516: a handoff timer counts each failed mailbox look in a row, resets on an answered one, and
-/// stops at the fifth with one WARN and no further look, leaving the held input and journal as
-/// they were; a timer whose journal and front are gone clears at DEBUG, not WARN.
+/// A handoff timer counts each failed mailbox look in a row, resets on an answered one, and stops
+/// at the fifth (a wake or a deadline look) with one WARN and no further look, leaving the held
+/// input and journal as they were; a timer whose journal and front are gone clears at DEBUG.
 #[tokio::test(start_paused = true)]
 async fn handoff_mailbox_retry_stops_at_lookup_cap() {
     use crate::services::discord::queue_io::input_owner::claude_handoff::hook_tests::fail_lookups;
@@ -630,7 +630,7 @@ async fn handoff_mailbox_retry_stops_at_lookup_cap() {
     let _log = tracing::subscriber::set_default(subscriber);
     let hour = std::time::Duration::from_secs(3_600);
     // Six rounds whose deadline look answers and wake look fails never reach two in a row; then
-    // every look fails and the fifth, a deadline look, ends the timer.
+    // every look fails, and the fifth in a row (counting the sixth wake) is a wake look.
     let script = [false, true].repeat(6);
     let fault = fail_lookups(channel.get(), &script, "mailbox unreachable");
     schedule(shared.clone(), channel, journal.clone(), 0);
@@ -640,8 +640,22 @@ async fn handoff_mailbox_retry_stops_at_lookup_cap() {
     assert_eq!(fault.tried(), tried, "timer re-armed after the cap");
     assert_eq!(
         tried,
-        12 + 5,
+        12 + 4,
         "reset on each answer, stop at the fifth failure"
+    );
+    assert!(!retry_waiting(channel.get(), &journal));
+    drop(fault);
+    // The stopped key is free: a fresh chain whose every look fails stops at its fifth, a
+    // deadline look, without sleeping toward another.
+    let fault = fail_lookups(channel.get(), &[], "mailbox unreachable");
+    schedule(shared.clone(), channel, journal.clone(), 0);
+    tokio::time::sleep(hour).await;
+    let tried = fault.tried();
+    tokio::time::sleep(hour).await;
+    assert_eq!(
+        (tried, fault.tried()),
+        (5, 5),
+        "deadline, wake, deadline, wake, deadline"
     );
     assert!(!retry_waiting(channel.get(), &journal));
     drop(fault);
@@ -662,9 +676,11 @@ async fn handoff_mailbox_retry_stops_at_lookup_cap() {
         .lines()
         .filter(|line| line.contains("WARN") && line.contains("8516002"))
         .collect();
-    assert_eq!(warnings.len(), 1, "{logs}");
-    assert!(warnings[0].contains("lookup_failures=5"), "{logs}");
-    assert!(warnings[0].contains("mailbox unreachable"), "{logs}");
+    assert_eq!(warnings.len(), 2, "one WARN per stopped chain: {logs}");
+    for warning in warnings {
+        assert!(warning.contains("lookup_failures=5"), "{logs}");
+        assert!(warning.contains("mailbox unreachable"), "{logs}");
+    }
     let cleared: Vec<_> = logs
         .lines()
         .filter(|line| line.contains("journal and front gone"))
