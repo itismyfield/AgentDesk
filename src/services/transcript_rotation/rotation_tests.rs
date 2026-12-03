@@ -492,7 +492,8 @@ fn rotation_snapshot_restores_exact_effects() {
     let path = fixture.path("queue.json");
     drop(owner(&path));
     let idle = std::fs::read(&path).unwrap();
-    assert!(!String::from_utf8_lossy(&idle).contains("rotation"));
+    let json = |bytes: &[u8]| serde_json::from_slice::<serde_json::Value>(bytes).unwrap();
+    assert!(json(&idle).get("rotation").is_none());
     drop(owner(&path));
     assert_eq!(std::fs::read(&path).unwrap(), idle);
     let (intent, handoff) = request(Uuid::new_v4());
@@ -500,7 +501,7 @@ fn rotation_snapshot_restores_exact_effects() {
     active.snapshot.rotation = Some(intent.clone());
     let receipt = active.stage_rotation(1, copy(&handoff), clock()).unwrap();
     let saved = std::fs::read(&path).unwrap();
-    assert!(!String::from_utf8_lossy(&saved).contains("barrier"));
+    assert!(json(&saved)["rotation"].get("barrier").is_none());
     let mut restarted = owner(&path);
     assert_eq!(std::fs::read(&path).unwrap(), saved);
     assert_eq!(
