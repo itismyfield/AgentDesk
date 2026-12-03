@@ -279,15 +279,7 @@ impl DiscordPort for GatewayPort {
                     return PostOutcome::Withheld(format!("attachment transport: {reason:?}"));
                 }
             };
-            let multipart = match attachment::multipart(channel, payload, bytes, filename) {
-                Ok(multipart) => multipart,
-                Err(error) => return PostOutcome::Withheld(format!("attachment payload: {error}")),
-            };
-            crate::services::legacy_body_census::request_context::census_scope(
-                None,
-                transport.post_attachment_once(channel, multipart),
-            )
-            .await
+            attachment::post(&transport, channel, payload, bytes, filename).await
         };
         policy::scoped(
             policy::unit_class(kind),
