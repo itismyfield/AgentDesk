@@ -2697,6 +2697,46 @@ mod stall_recovery_tests {
         );
     }
 
+    #[test]
+    fn inflight_malformed_json_graceful_skip() {
+        let temp = TempDir::new().unwrap();
+        let _env = crate::config::set_agentdesk_root_for_test(temp.path());
+        let root = temp.path();
+
+        let dir = root.join(ProviderKind::Claude.as_str());
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let valid_state = InflightTurnState::new(
+            ProviderKind::Claude,
+            111,
+            Some("adk-claude".to_string()),
+            222,
+            333,
+            444,
+            "hello".to_string(),
+            None,
+            Some("AgentDesk-claude-adk-claude".to_string()),
+            Some("/tmp/out.jsonl".to_string()),
+            Some("/tmp/in.fifo".to_string()),
+            0,
+        );
+        let valid_path = dir.join("111.json");
+        std::fs::write(&valid_path, serde_json::to_string(&valid_state).unwrap()).unwrap();
+
+        let malformed_path = dir.join("999.json");
+        std::fs::write(&malformed_path, "{ malformed json ]").unwrap();
+
+        let loaded = load_inflight_states_from_root(root, &ProviderKind::Claude);
+
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].channel_id, 111);
+        assert!(valid_path.exists());
+        assert!(
+            malformed_path.exists(),
+            "a read hides a malformed row, never unlinks it"
+        );
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn load_inflight_states_revalidates_malformed_row_under_lock() {
@@ -3061,6 +3101,54 @@ mod wave_a_cleanup_tests {
         let after = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
         assert_eq!(after.len(), 1);
         assert!(after[0].restart_mode.is_some());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn invalidate_stale_generation_revalidates_row_under_lock() {
+        use super::store::boot_observation::Probe;
+        use super::{inflight_state_path, lock_inflight_state_path};
+        use crate::test_support::wait::{WAIT_CAP, join_within, poll_within};
+
+        let temp = TempDir::new().unwrap();
+        let _env = crate::config::set_agentdesk_root_for_test(temp.path());
+        let mut stale = make_state(951, 77);
+        stale.restart_generation = Some(1);
+        save_inflight_state_in_root(temp.path(), &stale).expect("save stale");
+
+        let path = inflight_state_path(temp.path(), &ProviderKind::Codex, stale.channel_id);
+        let lock = lock_inflight_state_path(&path).unwrap();
+        let root = temp.path().to_path_buf();
+        let (_release, latch) = tokio::sync::oneshot::channel();
+        let probe = Probe::new(root.clone(), latch);
+        let invalidator = std::thread::spawn(move || {
+            invalidate_stale_generation_in_root(&root, &ProviderKind::Codex, 2)
+        });
+
+        poll_within(
+            async || match probe.counts().sources.get(&path) {
+                Some([locks, _, _]) if *locks > 0 => Ok(()),
+                _ => Err("invalidator has not reached the stale row's sidecar".into()),
+            },
+            WAIT_CAP,
+            "generation invalidation recheck",
+        )
+        .await
+        .unwrap();
+        let mut fresh = make_state(951, 78);
+        fresh.restart_generation = Some(2);
+        std::fs::write(&path, serde_json::to_string_pretty(&fresh).unwrap()).unwrap();
+        drop(lock);
+
+        let removed = join_within(invalidator, WAIT_CAP);
+        assert!(
+            removed.is_empty(),
+            "fresh same-generation row written before the delete lock was acquired must survive"
+        );
+        let after = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].restart_generation, Some(2));
+        assert_eq!(after[0].user_msg_id, 78);
     }
 
     #[test]
@@ -3465,6 +3553,23 @@ mod recovery_relay_attempts_tests {
     /// root set at the same moment).
     fn isolated_root_env(temp: &TempDir) -> crate::config::TestEnvVarGuard {
         crate::config::set_agentdesk_root_for_test(temp.path())
+    }
+
+    #[test]
+    fn finalizer_turn_id_uses_injected_prompt_and_round_trips() {
+        let temp = TempDir::new().unwrap();
+        let _env = isolated_root_env(&temp);
+        let mut state = make_state(932_932);
+        state.user_msg_id = 0;
+        state.current_msg_id = 0;
+        state.injected_prompt_message_id = Some(555_777);
+        save_inflight_state_in_root(temp.path(), &state).expect("save");
+
+        let loaded = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
+        assert_eq!(loaded[0].finalizer_turn_id, 555_777);
+
+        let reloaded = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
+        assert_eq!(reloaded[0].finalizer_turn_id, loaded[0].finalizer_turn_id);
     }
 
     #[test]

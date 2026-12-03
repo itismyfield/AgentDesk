@@ -152,3 +152,46 @@ async fn c2b_async_marking_marks_every_readable_row_and_reports_failed_and_unsee
     assert_eq!(event_failed, vec![failed_a, failed_b]);
     assert_eq!(event["incomplete"], true);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn marking_waits_on_a_row_lock_off_the_scheduler_thread() {
+    use super::super::store::boot_observation::Probe;
+    use crate::test_support::wait::{await_within, join_within, poll_within, recv_within};
+    use std::time::Duration;
+
+    let temp = tempfile::tempdir().unwrap();
+    let _env = crate::config::set_agentdesk_root_for_test(temp.path());
+    let provider = ProviderKind::Codex;
+    let root = inflight_runtime_root().unwrap();
+    let channel = 6_325_990;
+    save_inflight_state_in_root(&root, &row(channel)).unwrap();
+    let path = inflight_state_path(&root, &provider, channel);
+    let guard = lock_inflight_state_path(&path).unwrap();
+    let (_boot_release, boot_latch) = tokio::sync::oneshot::channel();
+    let probe = Probe::new(root, boot_latch);
+
+    let cap = Duration::from_secs(5);
+    let (release, release_request) = std::sync::mpsc::channel();
+    // The watchdog releases the sidecar even if marking blocks the only scheduler thread.
+    let releaser = std::thread::spawn(move || {
+        let _guard = guard;
+        recv_within(&release_request, cap);
+    });
+
+    let marking = mark_restart_mode_blocking(provider, InflightRestartMode::DrainRestart);
+    tokio::pin!(marking);
+    assert!(futures::poll!(marking.as_mut()).is_pending());
+    poll_within(
+        async || match probe.counts().sources.get(&path) {
+            Some([locks, _, _]) if *locks > 0 => Ok(()),
+            _ => Err("marking has not reached the held sidecar".into()),
+        },
+        cap,
+        "restart marking sidecar contention",
+    )
+    .await
+    .unwrap();
+    release.send(()).unwrap();
+    join_within(releaser, cap);
+    assert_eq!(await_within(marking, cap).await.marked, 1);
+}

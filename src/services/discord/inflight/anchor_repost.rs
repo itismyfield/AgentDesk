@@ -209,6 +209,7 @@ mod tests {
         bump_anchor_repost_attempts_if_matches_identity_in_root,
         mark_anchor_reposted_if_matches_identity_in_root,
     };
+    use crate::domain::lifecycle::InflightRestartMode;
     use crate::services::discord::recovery_paths::shared::anchor_repost_send_new_permitted;
     use crate::services::provider::ProviderKind;
 
@@ -410,6 +411,34 @@ mod tests {
         assert_eq!(
             stranger.anchor_repost_attempts, 0,
             "a blocked (mismatched) send must not consume the live turn's budget"
+        );
+    }
+
+    #[test]
+    fn mark_preserves_restart_marker() {
+        let temp = TempDir::new().unwrap();
+        let _env = crate::config::set_agentdesk_root_for_test(temp.path());
+        let mut state = make_state(391_804);
+        state.restart_mode = Some(InflightRestartMode::DrainRestart);
+        save_inflight_state_in_root(temp.path(), &state).expect("seed restart-marked row");
+        let identity = InflightTurnIdentity::from_state(&state);
+
+        assert_eq!(
+            mark_anchor_reposted_if_matches_identity_in_root(
+                temp.path(),
+                &ProviderKind::Codex,
+                state.channel_id,
+                &identity,
+                state.turn_start_offset,
+            ),
+            GuardedSaveOutcome::Saved,
+        );
+        let row = read_row(temp.path(), state.channel_id).expect("row persists");
+        assert!(row.anchor_reposted);
+        assert_eq!(
+            row.restart_mode,
+            Some(InflightRestartMode::DrainRestart),
+            "the restart marker must be preserved verbatim by the mark write"
         );
     }
 
