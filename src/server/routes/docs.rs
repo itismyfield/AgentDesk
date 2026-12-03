@@ -547,7 +547,7 @@ mod tests {
         );
     }
 
-    // #8463: root docs routes keep their top-level JSON contract.
+    // Root docs routes keep their top-level JSON contract.
     #[tokio::test]
     async fn root_docs_and_help_routes_keep_top_level_contract() {
         let router = Router::new()
