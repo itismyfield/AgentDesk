@@ -6,7 +6,7 @@ use crate::services::cluster::intake_router_hook::{
 };
 use crate::services::cluster::intake_routing_config::OwnerAuthorityChannelOptIn;
 use crate::services::provider::ProviderKind;
-use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
+use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute, TransientIntake};
 use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
 use poise::serenity_prelude as serenity;
 
@@ -129,6 +129,7 @@ pub(crate) enum IntakeAdmission {
     DeferredWriterBoot(
         Result<crate::services::cluster::attachment_transfer::uploads::PendingUploads, String>,
     ),
+    Transient(TransientIntake),
     /// An O Hold without local custody authority; it never settles a live checkpoint.
     WriterBlocked {
         reason: IntakeBlockedReason,
@@ -235,7 +236,9 @@ pub(crate) fn dispatch_o_hold_intake<'a, 'b: 'a>(
         let admission = admit_text_intake(deps, &submission).await;
         if matches!(
             &admission,
-            IntakeAdmission::DeferredWriterBoot(_) | IntakeAdmission::WriterBlocked { .. }
+            IntakeAdmission::DeferredWriterBoot(_)
+                | IntakeAdmission::Transient(_)
+                | IntakeAdmission::WriterBlocked { .. }
         ) {
             finish_deferred(deps, admission, submission, checkpoint).await
         } else {
@@ -257,6 +260,7 @@ pub(crate) async fn finish_nonlocal_attachment_admission(
         admission,
         IntakeAdmission::DeferredTurnMode(_)
             | IntakeAdmission::DeferredWriterBoot(_)
+            | IntakeAdmission::Transient(_)
             | IntakeAdmission::WriterBlocked { .. }
     );
     #[cfg(unix)]
@@ -287,6 +291,7 @@ fn admission_waits_for_custody(admission: &IntakeAdmission) -> bool {
         IntakeAdmission::ReplayDeferred(_)
             | IntakeAdmission::DeferredTurnMode(_)
             | IntakeAdmission::DeferredWriterBoot(_)
+            | IntakeAdmission::Transient(_)
             | IntakeAdmission::WriterBlocked { .. }
     )
 }
@@ -312,6 +317,9 @@ pub(crate) async fn finish_text_intake_admission(
     mut submission: IntakeSubmission,
 ) -> Result<(), super::super::Error> {
     match admission {
+        IntakeAdmission::Transient(reason) => {
+            boot_custody::retain_transient(deps, submission, reason).await?
+        }
         IntakeAdmission::DeferredWriterBoot(prepared) => {
             boot_custody::retain(deps, submission, prepared).await?;
         }
@@ -643,6 +651,6 @@ fn log_nonlocal_admission(admission: &IntakeAdmission, channel_id: &str, user_ms
             user_msg_id,
             "[intake_dispatch] queued until Codex turn mode is confirmed"
         ),
-        IntakeAdmission::Local(_) => {}
+        IntakeAdmission::Local(_) | IntakeAdmission::Transient(_) => {}
     }
 }

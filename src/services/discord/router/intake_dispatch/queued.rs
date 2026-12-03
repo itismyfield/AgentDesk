@@ -132,6 +132,10 @@ pub(crate) async fn admit_queued_intake(
         }
     };
     let writer_boot = matches!(&admission, IntakeAdmission::DeferredWriterBoot(_));
+    let transient = match &admission {
+        IntakeAdmission::Transient(reason) => Some(*reason),
+        _ => None,
+    };
     let local_permit = match admission {
         #[cfg(unix)]
         IntakeAdmission::ConsentHeld(hold) => {
@@ -193,6 +197,7 @@ pub(crate) async fn admit_queued_intake(
             return QueuedAdmissionDisposition::RejectedNonPortableAttachment;
         }
         IntakeAdmission::DeferredOpenRoute { .. }
+        | IntakeAdmission::Transient(_)
         | IntakeAdmission::DeferredWriterBoot(_)
         | IntakeAdmission::WriterBlocked { .. }
         | IntakeAdmission::DeferredTurnMode(_)
@@ -239,6 +244,11 @@ pub(crate) async fn admit_queued_intake(
                 super::super::super::queue_io::schedule_writer_ready_queue_kick(
                     deps.shared.clone(), submission.provider.clone(), channel_id,
                 );
+            }
+            if let Some(reason) = transient
+                && restored.persistence_error.is_none()
+            {
+                super::boot_custody::watch_transient(deps, &submission, reason);
             }
             return QueuedAdmissionDisposition::Deferred;
         }
@@ -336,6 +346,10 @@ pub(crate) async fn start_owner_front(
             finish_admitted_local(deps, permit, submission).await
         }
         IntakeAdmission::DeferredWriterBoot(_) => Err(super::WRITER_HELD.into()),
+        IntakeAdmission::Transient(reason) => {
+            super::boot_custody::watch_transient(deps, &submission, reason);
+            Err(super::WRITER_HELD.into())
+        }
         IntakeAdmission::DeferredTurnMode(_) => Err(super::TURN_MODE_AWAITED.into()),
         _ => Err("NotSent(\"owner_front_not_admitted\")".into()),
     }
