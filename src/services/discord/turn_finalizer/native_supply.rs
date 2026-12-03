@@ -16,7 +16,7 @@ pub(in crate::services::discord::turn_finalizer) mod native_abstain;
 #[path = "native_completion.rs"]
 pub mod native_completion;
 #[path = "native_resubmit.rs"]
-pub(in crate::services::discord) mod native_resubmit;
+pub mod native_resubmit;
 #[path = "native_terminal.rs"]
 pub mod native_terminal;
 #[path = "native_binding.rs"]
@@ -298,7 +298,7 @@ impl Port {
         .map_err(|e| e.to_string())?
     }
     async fn submit(&self, id: &str, job: Job) -> Result<bool, String> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         native_resubmit::count_submit(self.channel);
         let done = match job {
             Job::Abstain(_) => return Ok(false),

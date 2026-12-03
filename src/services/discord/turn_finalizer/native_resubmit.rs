@@ -126,11 +126,11 @@ pub(super) fn registries_of(live: &[NativePrepared], boot: bool) -> Result<Vec<R
     Ok(histories)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static SUBMITS: std::sync::LazyLock<Mutex<HashMap<u64, usize>>> =
     std::sync::LazyLock::new(Default::default);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn count_submit(channel: u64) {
     *SUBMITS
         .lock()
@@ -140,8 +140,8 @@ pub(super) fn count_submit(channel: u64) {
 }
 
 /// How many times this channel's held jobs reached `submit`.
-#[cfg(test)]
-pub(in crate::services::discord) fn submits(channel: u64) -> usize {
+#[cfg(any(test, feature = "test-support"))]
+pub fn submits(channel: u64) -> usize {
     let submits = SUBMITS.lock().unwrap_or_else(|e| e.into_inner());
     submits.get(&channel).copied().unwrap_or(0)
 }
