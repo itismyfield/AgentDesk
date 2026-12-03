@@ -6,6 +6,8 @@ use std::process::Output;
 use super::HostKind;
 #[cfg(unix)]
 use crate::domain::session_identity::managed::ManagedIdentity;
+#[cfg(unix)]
+use crate::services::agy_acp::relay::launch::{CreateView, RelayLaunch};
 use crate::services::herdr_launch::clear_epoch::EffectPermit;
 use crate::services::herdr_launch::policy::UserDefaultCreateRequest;
 use crate::services::herdr_launch::{HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchHost};
@@ -32,6 +34,9 @@ pub(super) enum Request<'a> {
     Tmux(TmuxCreate<'a>),
     Herdr(&'a dyn HerdrLaunchHost, &'a HerdrCreateRequest),
     HerdrUserDefault(&'a dyn HerdrLaunchHost, &'a UserDefaultCreateRequest),
+    /// A recorded relay's create, admitted against its plan before the inner create is sent.
+    #[cfg(unix)]
+    Recorded(&'a RelayLaunch, Box<Request<'a>>),
 }
 
 /// A prepared launch its owner already admitted. Only the tmux adapter builds the tmux forms; a
@@ -62,6 +67,13 @@ impl<'a> HostCreate<'a> {
         _held: &'a EffectPermit,
     ) -> Self {
         Self(Request::HerdrUserDefault(host, request))
+    }
+
+    /// The create starts `relay`'s pane command: only the planned server, endpoint, owner's
+    /// workspace and relay command pass; a host without recorded stdio sends nothing.
+    #[cfg(unix)]
+    pub fn recorded(self, relay: &'a RelayLaunch) -> Self {
+        Self(Request::Recorded(relay, Box::new(self.0)))
     }
 }
 
@@ -184,6 +196,11 @@ pub(super) fn create(kind: HostKind, request: HostCreate<'_>) -> CreateOutcome {
         (HostKind::Herdr, Request::HerdrUserDefault(host, request)) => {
             CreateOutcome::herdr(host.create_user_default(request))
         }
+        #[cfg(unix)]
+        (kind, Request::Recorded(relay, inner)) => match admit_recorded(kind, relay, &inner) {
+            Ok(()) => create(kind, HostCreate(*inner)),
+            Err(detail) => CreateOutcome::herdr(HerdrCreateOutcome::NotSent(detail)),
+        },
         (_, Request::Herdr(..) | Request::HerdrUserDefault(..)) => CreateOutcome::mismatch(
             Evidence::Herdr(HerdrCreateOutcome::NotSent(KIND_MISMATCH.into())),
         ),
@@ -194,6 +211,32 @@ pub(super) fn create(kind: HostKind, request: HostCreate<'_>) -> CreateOutcome {
     IN_PORT.set(entered);
     tracing::debug!(?kind, creation = ?outcome.creation, "host create effect");
     outcome
+}
+
+/// Only a Herdr create carries recorded stdio; tmux and the direct child have no relay pane.
+#[cfg(unix)]
+fn admit_recorded(kind: HostKind, relay: &RelayLaunch, inner: &Request<'_>) -> Result<(), String> {
+    let view = match inner {
+        Request::Herdr(_, request) => CreateView {
+            endpoint: &request.endpoint,
+            label: &request.label,
+            cwd: &request.cwd,
+            command: &request.command,
+            witness: &request.restore_off_witness,
+        },
+        Request::HerdrUserDefault(_, request) => CreateView {
+            endpoint: &request.endpoint,
+            label: &request.label,
+            cwd: &request.cwd,
+            command: &request.command,
+            witness: request.permit.witness(),
+        },
+        _ => return Err(KIND_MISMATCH.into()),
+    };
+    if kind != HostKind::Herdr {
+        return Err(KIND_MISMATCH.into());
+    }
+    relay.admit(view)
 }
 
 #[cfg(test)]
