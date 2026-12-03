@@ -7,6 +7,13 @@ use crate::logging::observation::{self, Change};
 const FAST_POLL: Duration = Duration::from_millis(500);
 const MAX_POLL: Duration = Duration::from_secs(5);
 
+#[derive(Default)]
+struct EpisodeTotals {
+    skip_count: u64,
+    drain_attempt_count: u64,
+    claim_count: u64,
+}
+
 pub(super) struct OutboxPressure {
     poll_interval: Duration,
     under_pressure: Option<bool>,
@@ -16,6 +23,7 @@ pub(super) struct OutboxPressure {
     skip_count: u64,
     drain_attempt_count: u64,
     claim_count: u64,
+    episode_totals: EpisodeTotals,
     last_completed_drain: Option<Instant>,
 }
 
@@ -29,6 +37,7 @@ impl OutboxPressure {
             skip_count: 0,
             drain_attempt_count: 0,
             claim_count: 0,
+            episode_totals: EpisodeTotals::default(),
             last_completed_drain: None,
         }
     }
@@ -55,6 +64,7 @@ impl OutboxPressure {
             }
             self.clear_since = None;
             if observation::record(&mut self.under_pressure, false) == Change::Changed {
+                let episode = std::mem::take(&mut self.episode_totals);
                 tracing::info!(
                     target: "agentdesk::services::dispatches::outbox_queue",
                     claim_owner,
@@ -62,6 +72,9 @@ impl OutboxPressure {
                     drain_attempt_count = self.drain_attempt_count,
                     claim_count = self.claim_count,
                     window_elapsed_ms = elapsed_ms(now, self.window_started),
+                    episode_skip_count = episode.skip_count,
+                    episode_drain_attempt_count = episode.drain_attempt_count,
+                    episode_claim_count = episode.claim_count,
                     "[dispatch-outbox] foreground pool pressure cleared; drain admitted"
                 );
             }
@@ -70,6 +83,7 @@ impl OutboxPressure {
         self.clear_since = None;
         let change = observation::record(&mut self.under_pressure, true);
         self.skip_count = self.skip_count.saturating_add(1);
+        self.episode_totals.skip_count = self.episode_totals.skip_count.saturating_add(1);
         let last_completed_drain_elapsed_ms = self
             .last_completed_drain
             .map(|completed| serde_json::Value::from(elapsed_ms(now, completed)))
@@ -107,9 +121,21 @@ impl OutboxPressure {
         batch: impl Future<Output = usize>,
         clock: impl FnOnce() -> Instant,
     ) {
+        // A drain admitted during the clear hold still belongs to the episode.
+        let in_episode = self.under_pressure == Some(true);
         self.drain_attempt_count = self.drain_attempt_count.saturating_add(1);
+        if in_episode {
+            self.episode_totals.drain_attempt_count =
+                self.episode_totals.drain_attempt_count.saturating_add(1);
+        }
         let processed = batch.await;
         self.claim_count = self.claim_count.saturating_add(processed as u64);
+        if in_episode {
+            self.episode_totals.claim_count = self
+                .episode_totals
+                .claim_count
+                .saturating_add(processed as u64);
+        }
         // Completion means the batch future returned, including an empty claim.
         // It does not establish successful DB work or notification delivery.
         self.last_completed_drain = Some(clock());
