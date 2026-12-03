@@ -534,8 +534,7 @@ pub fn parse_restart_dcserver_report_context(
                 let raw = args
                     .get(i + 1)
                     .ok_or_else(|| {
-                        "--report-provider requires one of: claude, codex, opencode, qwen"
-                            .to_string()
+                        "--report-provider requires one of: claude, codex, qwen".to_string()
                     })?
                     .clone();
                 report_provider = Some(raw);
@@ -567,7 +566,7 @@ pub fn parse_restart_dcserver_report_context(
         (Some(provider_raw), Some(channel_id), current_msg_id) => {
             let provider = ProviderKind::from_str(&provider_raw).ok_or_else(|| {
                 format!(
-                    "invalid value for --report-provider: {} (expected claude, codex, opencode, or qwen)",
+                    "invalid value for --report-provider: {} (expected claude, codex, or qwen)",
                     provider_raw
                 )
             })?;

@@ -291,3 +291,7 @@ pub async fn resume_previous_session(
 #[cfg(all(test, unix))]
 #[path = "dispatched_sessions_tests.rs"]
 mod tests;
+
+#[cfg(all(test, unix))]
+#[path = "dispatched_sessions_tests/retired_provider.rs"]
+mod retired_provider_tests;

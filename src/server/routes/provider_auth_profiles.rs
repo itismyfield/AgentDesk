@@ -467,7 +467,6 @@ fn account_payload(
 /// because its provider has no supported usage endpoint.
 fn unsupported_usage(provider: &ProviderKind) -> Option<Value> {
     let reason = match provider {
-        ProviderKind::OpenCode => "No OpenCode rate-limit telemetry source is implemented yet.",
         ProviderKind::Qwen => "No Qwen rate-limit telemetry source is implemented yet.",
         _ => return None,
     };

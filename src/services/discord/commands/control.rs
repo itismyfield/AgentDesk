@@ -77,10 +77,9 @@ fn managed_session_clear_behavior(provider: &ProviderKind) -> ManagedSessionClea
         ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Qwen => {
             ManagedSessionClearBehavior::ResetManagedProcess
         }
-        ProviderKind::Grok
-        | ProviderKind::Antigravity
-        | ProviderKind::OpenCode
-        | ProviderKind::Unsupported(_) => ManagedSessionClearBehavior::Noop,
+        ProviderKind::Grok | ProviderKind::Antigravity | ProviderKind::Unsupported(_) => {
+            ManagedSessionClearBehavior::Noop
+        }
     }
 }
 
@@ -90,10 +89,9 @@ fn managed_session_reset_behavior(provider: &ProviderKind) -> ManagedSessionRese
         ProviderKind::Codex | ProviderKind::Qwen => {
             ManagedSessionResetBehavior::ResetManagedProcess
         }
-        ProviderKind::Grok
-        | ProviderKind::Antigravity
-        | ProviderKind::OpenCode
-        | ProviderKind::Unsupported(_) => ManagedSessionResetBehavior::Noop,
+        ProviderKind::Grok | ProviderKind::Antigravity | ProviderKind::Unsupported(_) => {
+            ManagedSessionResetBehavior::Noop
+        }
     }
 }
 
