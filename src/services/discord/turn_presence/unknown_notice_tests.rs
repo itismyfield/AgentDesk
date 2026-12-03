@@ -155,7 +155,7 @@ async fn nonce_temporarily_unavailable_preserves_the_same_execution_receipt() {
 
 #[tokio::test(start_paused = true)]
 async fn actual_reason_or_hold_leaf_change_rearms_after_its_own_grace() {
-    for (channel, previous, next) in [
+    for (channel, previous, next, expected_posts) in [
         (
             7_180_104,
             nonce("A", "L1"),
@@ -165,6 +165,7 @@ async fn actual_reason_or_hold_leaf_change_rearms_after_its_own_grace() {
                 "facts_halted",
                 None,
             ),
+            2,
         ),
         (
             7_180_105,
@@ -180,19 +181,27 @@ async fn actual_reason_or_hold_leaf_change_rearms_after_its_own_grace() {
                 "session_identity_unresolved",
                 Some("hosted_active_or_unknown"),
             ),
+            0,
         ),
     ] {
         let (_root, owner) = isolated(channel);
         let sends = Sends::default();
-        first_notice(&owner, &previous, &sends).await;
+        update(&owner, Some(previous.clone()), &sends).await;
+        tokio::time::advance(Duration::from_secs(61)).await;
+        let prior_posts = expected_posts / 2;
+        update(&owner, Some(previous), &sends).await;
+        assert_eq!(lock(&sends).len(), prior_posts);
         update(&owner, Some(next.clone()), &sends).await;
         assert!(owner.posted_at().is_none());
         tokio::time::advance(Duration::from_secs(59)).await;
         update(&owner, Some(next.clone()), &sends).await;
-        assert_eq!(lock(&sends).len(), 1);
+        assert_eq!(lock(&sends).len(), prior_posts);
         tokio::time::advance(Duration::from_secs(2)).await;
-        update(&owner, Some(next), &sends).await;
-        assert_eq!(lock(&sends).len(), 2);
+        update(&owner, Some(next.clone()), &sends).await;
+        assert_eq!(lock(&sends).len(), expected_posts);
+        let health = owner.snapshot(Instant::now()).unwrap();
+        assert_eq!(health.reason, next.reason);
+        assert_eq!(health.hold_leaf.as_deref(), next.hold_leaf);
     }
 }
 
