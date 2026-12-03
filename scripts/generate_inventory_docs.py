@@ -18,13 +18,13 @@ try:
     from rust_cfg import attribute_conditions, cfg_conditions_gate, demote_uncomposed_feature_mounts
     from rust_cfg import feature_gates_under_negated_mounts as rust_cfg_feature_gates_under_negated_mounts
     from rust_cfg import cfg_requires_test as _shared_cfg_requires_test
-    from rust_lex import COMMENT, LITERAL, blank_segments
+    from rust_lex import COMMENT, LITERAL, RustSource, blank_segments
 except ModuleNotFoundError:  # loaded by path from another cwd
     sys.path.append(str(Path(__file__).resolve().parent))
     from rust_cfg import attribute_conditions, cfg_conditions_gate, demote_uncomposed_feature_mounts
     from rust_cfg import feature_gates_under_negated_mounts as rust_cfg_feature_gates_under_negated_mounts
     from rust_cfg import cfg_requires_test as _shared_cfg_requires_test
-    from rust_lex import COMMENT, LITERAL, blank_segments
+    from rust_lex import COMMENT, LITERAL, RustSource, blank_segments
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_ROOT = REPO_ROOT / "src"
@@ -789,12 +789,13 @@ def _module_file_declarations(
     text: str,
     *,
     parent_requires_test: bool = False,
+    views: tuple[str, str] | None = None,
 ) -> list[ModuleFileDeclaration]:
     declarations: list[ModuleFileDeclaration] = []
     contexts: list[_InlineModuleContext] = []
     if "mod" not in text:
         return declarations
-    code, view = _active_views(text)
+    code, view = views if views is not None else _active_views(text)
     for match in _MOD_DECL_RE.finditer(code):
         start = match.start()
         contexts = [context for context in contexts if start < context.end]
@@ -845,17 +846,15 @@ def test_only_module_files(
     *,
     all_files: Iterable[Path] | None = None,
     read_text_fn: Callable[[Path], str] = read_text,
+    parsed_sources: dict[Path, RustSource] | None = None,
 ) -> set[Path]:
     """Files whose module is declared *only* under a test-requiring cfg.
 
-    A file like ``src/server/routes/routes_tests/common.rs`` carries no
-    ``#[cfg(test)]`` of its own but is compiled solely because its parent
-    ``mod routes_tests;`` is gated behind ``#[cfg(all(test, …))]``. Such whole
-    subtrees are test fixtures and must be excluded from the production
-    giant-file surface (#3036). A module declared in *both* a production and a
-    test context (e.g. ``src/db/schema.rs``) stays production.
+    A test-gated parent excludes its whole fixture subtree from the production
+    giant-file surface (#3036). A module mounted in both contexts stays production.
     """
-
+    if parsed_sources is not None:
+        read_text_fn = lambda path: parsed_sources[path].text
     prod_file_items = list(production_files or production_rust_files())
     prod_by_resolved = {path.resolve(): path for path in prod_file_items}
     prod_files = list(prod_by_resolved)
@@ -871,9 +870,10 @@ def test_only_module_files(
             path,
             text,
             parent_requires_test=is_test_file(path),
+            views=parsed_sources[path].active_views if parsed_sources is not None else None,
         )
-    declarations_by_parent = demote_uncomposed_feature_mounts(declarations_by_parent, read_text_fn)
-
+    read_code = None if parsed_sources is None else lambda path: parsed_sources[path].cfg_code()
+    declarations_by_parent = demote_uncomposed_feature_mounts(declarations_by_parent, read_text_fn, read_code=read_code)
     result: set[Path] = set()
     while True:
         test_targets: set[Path] = set()

@@ -187,11 +187,6 @@ pub fn before_retry(shared: &Arc<SharedData>, action: impl FnOnce() + Send + 'st
         .before_retry = Some(Box::new(action));
 }
 
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn begin_for_test(shared: &Arc<SharedData>, http: &Arc<serenity::Http>) {
-    register(shared, http);
-}
-
 /// A tmux session found not live at startup, with the pane liveness that found it.
 pub(super) struct DeadSessionCleanup {
     pub(super) channel_id: u64,

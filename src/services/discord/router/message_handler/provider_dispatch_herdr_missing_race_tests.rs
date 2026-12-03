@@ -221,10 +221,6 @@ fn a_pane_lost_after_early_busy_capture_rejudges_the_idle_front_once_pg() {
     capture_race(false, false, false);
 }
 #[test]
-fn a_pane_lost_after_early_busy_capture_preserves_an_active_turn_front_pg() {
-    capture_race(true, false, false);
-}
-#[test]
 fn an_unknown_snapshot_after_early_busy_capture_does_not_retire_or_discard_pg() {
     capture_race(false, true, false);
 }

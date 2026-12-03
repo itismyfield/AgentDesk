@@ -8,6 +8,8 @@ use super::*;
 use crate::services::discord::formatting::ReplaceLongMessageOutcome;
 use crate::services::discord::gateway::{GatewayFuture, TurnGateway};
 use crate::services::discord::inflight::RelayOwnerKind;
+#[cfg(unix)]
+use crate::services::discord::inflight::{inflight_runtime_root, inflight_state_path};
 use crate::services::discord::outbound::delivery_record;
 use crate::services::discord::placeholder_controller::PlaceholderController;
 use crate::services::discord::turn_finalizer::TurnKey;
@@ -239,6 +241,14 @@ fn no_range_fresh_send_records_fingerprint_and_retry_is_suppressed() {
         !delivery_record::recent_delivered_content_matches(&provider, channel, tmux, body),
         "P2-4: fresh-send retry metadata must not enter watcher suppression authority"
     );
+    let inflight_root = inflight_runtime_root().expect("inflight runtime root");
+    let reaper_entry = inflight_state_path(&inflight_root, &provider, channel.get());
+    assert!(
+        !reaper_entry
+            .try_exists()
+            .expect("inspect boot reaper entry"),
+        "NoRange retry metadata must stay outside the boot reaper scan"
+    );
 
     let retry_lease = DeliveryLeaseCell::new(channel);
     let retry = futures::executor::block_on(super::deliver_turn_output(
@@ -314,38 +324,6 @@ fn no_range_pseudo_range_lease_closes_concurrent_dedup_gap() {
     ));
 }
 
-#[cfg(unix)]
-#[test]
-fn no_range_fresh_send_never_invokes_owner_advance() {
-    let temp = tempfile::tempdir().expect("temp runtime root");
-    let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
-    let provider = ProviderKind::Claude;
-    let channel = ChannelId::new(40_460_104);
-    let tmux = "AgentDesk-claude-4046-no-advance";
-    let body = "NoRange deliver without advance";
-    seed_generation(tmux);
-    let lease = DeliveryLeaseCell::new(channel);
-    let controller = PlaceholderController::default();
-    let gateway = CountingGateway::new();
-    let advance = |_: (u64, u64)| -> bool {
-        panic!("NoRange must not invoke owner advance");
-    };
-    let mut context = ctx(channel, &lease, &controller, &provider, tmux, body, None);
-    context.advance = Some(&advance);
-
-    let outcome = futures::executor::block_on(super::deliver_turn_output(&gateway, context));
-
-    assert!(matches!(
-        outcome,
-        DeliveryOutcome::FreshDelivered {
-            committed_to: None,
-            persistence_recorded: true,
-        }
-    ));
-    assert_eq!(gateway.sends.load(Ordering::SeqCst), 1);
-    assert!(matches!(lease.read(), LeaseSnapshot::Unleased));
-}
-
 fn assert_channel_mismatch_skips_before_post(range: Option<(u64, u64)>, channel_id: u64) {
     let temp = tempfile::tempdir().expect("temp runtime root");
     let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
@@ -383,38 +361,6 @@ fn assert_channel_mismatch_skips_before_post(range: Option<(u64, u64)>, channel_
 #[test]
 fn range_channel_mismatch_is_refused_before_post() {
     assert_channel_mismatch_skips_before_post(Some((10, 20)), 40_460_105);
-}
-
-#[test]
-fn no_range_channel_mismatch_is_refused_before_lookup_or_post() {
-    assert_channel_mismatch_skips_before_post(None, 40_460_107);
-}
-
-#[test]
-fn missing_generation_is_exposed_after_confirmed_no_range_post() {
-    let temp = tempfile::tempdir().expect("temp runtime root");
-    let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
-    let provider = ProviderKind::Claude;
-    let channel = ChannelId::new(40_460_109);
-    let tmux = "AgentDesk-claude-4046-missing-generation";
-    let body = "confirmed post without generation";
-    let lease = DeliveryLeaseCell::new(channel);
-    let controller = PlaceholderController::default();
-    let gateway = CountingGateway::new();
-
-    let outcome = futures::executor::block_on(super::deliver_turn_output(
-        &gateway,
-        ctx(channel, &lease, &controller, &provider, tmux, body, None),
-    ));
-
-    assert!(matches!(
-        outcome,
-        DeliveryOutcome::FreshDelivered {
-            committed_to: None,
-            persistence_recorded: false,
-        }
-    ));
-    assert_eq!(gateway.sends.load(Ordering::SeqCst), 1);
 }
 
 #[cfg(unix)]

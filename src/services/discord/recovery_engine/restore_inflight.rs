@@ -27,16 +27,9 @@ fn build_tmux_death_diagnostic(_name: &str, _output_path: Option<&str>) -> Optio
     None
 }
 
-fn recovery_output_path_with_tmux_fallback(
-    state: &inflight::InflightTurnState,
-    fallback_output: String,
-) -> Option<String> {
-    state
-        .output_path
-        .clone()
-        .filter(|path| !path.is_empty())
-        .or_else(|| (!fallback_output.is_empty()).then_some(fallback_output))
-}
+use super::state_extractors::{
+    recovery_output_path_with_tmux_fallback, restart_report_output_path, restore_tmux_session_name,
+};
 
 #[cfg(unix)]
 use super::herdr_row_end::held_at_restore;
@@ -306,16 +299,7 @@ pub async fn restore_inflight_states(
         // both the inflight state and the restart report, so the flush loop won't
         // overwrite the message with a generic follow-up.
         if restart_report_exists {
-            let output_path_for_check: Option<String> = state
-                .output_path
-                .clone()
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    state
-                        .channel_name
-                        .as_ref()
-                        .map(|name| tmux_runtime_paths(&provider.build_tmux_session_name(name)).0)
-                });
+            let output_path_for_check = restart_report_output_path(provider, &state);
             let restart_tmux_name = recovery_tmux_session_name(provider, &state);
             let completed_during_downtime_end = output_path_for_check
                 .as_deref()
@@ -942,11 +926,7 @@ pub async fn restore_inflight_states(
         let current_msg_id = optional_message_id(state.current_msg_id);
         let user_msg_id = optional_message_id(state.user_msg_id);
         let channel_name = state.channel_name.clone();
-        let tmux_session_name = state.tmux_session_name.clone().or_else(|| {
-            channel_name
-                .as_ref()
-                .map(|name| provider.build_tmux_session_name(name))
-        });
+        let tmux_session_name = restore_tmux_session_name(provider, &state);
         let channel_name = channel_name.or_else(|| {
             tmux_session_name.as_deref().and_then(|name| {
                 crate::services::provider::parse_provider_and_channel_from_tmux_name(name)
@@ -2430,132 +2410,12 @@ pub async fn restore_inflight_states(
 
 #[cfg(test)]
 mod tests {
-    pub(super) use super::ready_without_output_fixture_tests::recovery_state;
     use crate::domain::lifecycle::InflightRestartMode;
     use crate::services::agent_protocol::{RuntimeHandoffKind, StreamMessage};
     use crate::services::discord::inflight::{
         self, GuardedSaveOutcome, InflightTurnIdentity, InflightTurnState, RelayOwnerKind,
     };
     use crate::services::provider::ProviderKind;
-    use std::{
-        io::{self, Write},
-        sync::{Arc, Mutex},
-    };
-    use tracing_subscriber::fmt::MakeWriter;
-
-    #[derive(Clone)]
-    struct CapturingWriter(Arc<Mutex<Vec<u8>>>);
-
-    impl Write for CapturingWriter {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.0.lock().expect("capture log").extend_from_slice(buf);
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl<'a> MakeWriter<'a> for CapturingWriter {
-        type Writer = CapturingWriter;
-
-        fn make_writer(&'a self) -> Self::Writer {
-            self.clone()
-        }
-    }
-
-    fn capture_logs(run: impl FnOnce()) -> String {
-        let buffer = Arc::new(Mutex::new(Vec::new()));
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::INFO)
-            .with_ansi(false)
-            .without_time()
-            .with_writer(CapturingWriter(buffer.clone()))
-            .finish();
-        crate::logging::test_capture::pin_callsite_interest();
-        tracing::subscriber::with_default(subscriber, run);
-        String::from_utf8(buffer.lock().expect("captured logs").clone())
-            .expect("captured logs are utf8")
-    }
-
-    #[test]
-    fn restore_snapshot_warns_only_for_current_generation_rows() {
-        let _guard = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let provider = ProviderKind::Claude;
-        let mut prior = recovery_state(provider.clone(), 5_462_301);
-        prior.born_generation = 41;
-        crate::services::discord::runtime_store::set_process_generation_for_tests(Some(42));
-        let without_current = capture_logs(|| {
-            super::observe_restore_inflight_snapshot(
-                &provider,
-                &[prior.clone()],
-                std::time::Duration::from_millis(17),
-            );
-        });
-        assert!(without_current.contains("restore_inflight snapshot loaded"));
-        assert!(!without_current.contains("authored by the running process"));
-
-        let mut legacy = recovery_state(provider.clone(), 5_462_300);
-        legacy.born_generation = 0;
-        crate::services::discord::runtime_store::set_process_generation_for_tests(Some(0));
-        let with_zero_generation = capture_logs(|| {
-            super::observe_restore_inflight_snapshot(
-                &provider,
-                &[legacy],
-                std::time::Duration::from_millis(19),
-            );
-        });
-        assert!(!with_zero_generation.contains("authored by the running process"));
-
-        crate::services::discord::runtime_store::set_process_generation_for_tests(Some(42));
-        let mut current = recovery_state(provider.clone(), 5_462_302);
-        current.born_generation = 42;
-        let with_current = capture_logs(|| {
-            super::observe_restore_inflight_snapshot(
-                &provider,
-                &[prior, current],
-                std::time::Duration::from_millis(23),
-            );
-        });
-        assert!(with_current.contains("snapshot_rows=2"));
-        assert!(with_current.contains("boot_elapsed_ms=23"));
-        assert!(with_current.contains("authored by the running process"));
-        crate::services::discord::runtime_store::set_process_generation_for_tests(None);
-    }
-
-    #[test]
-    fn restore_reconcile_wrappers_preserve_current_rows_and_use_rebind_path() {
-        let _guard = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let root = tempfile::tempdir().expect("runtime root");
-        let _env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            root.path(),
-        );
-        let provider = ProviderKind::Claude;
-        let generation = 54_623;
-        crate::services::discord::runtime_store::set_process_generation_for_tests(Some(generation));
-
-        let mut normal = recovery_state(provider.clone(), 5_462_311);
-        normal.born_generation = generation;
-        inflight::save_inflight_state(&normal).expect("seed current normal row");
-        assert!(matches!(
-            inflight::clear_inflight_state_for_reconcile(&provider, &normal),
-            inflight::ReconcileClearOutcome::LiveGenerationSkipped { .. }
-        ));
-        assert!(inflight::load_inflight_state(&provider, normal.channel_id).is_some());
-
-        let mut rebind = recovery_state(provider.clone(), 5_462_312);
-        rebind.born_generation = generation.saturating_sub(1);
-        rebind.rebind_origin = true;
-        inflight::save_inflight_state(&rebind).expect("seed rebind row");
-        assert!(matches!(
-            inflight::clear_rebind_origin_for_reconcile(&provider, &rebind),
-            inflight::ReconcileClearOutcome::Delegated(inflight::GuardedClearOutcome::Cleared)
-        ));
-        assert!(inflight::load_inflight_state(&provider, rebind.channel_id).is_none());
-        crate::services::discord::runtime_store::set_process_generation_for_tests(None);
-    }
 
     fn generic_recovery_runtime_ready(
         shared: &std::sync::Arc<super::SharedData>,

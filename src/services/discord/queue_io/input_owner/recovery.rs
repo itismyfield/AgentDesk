@@ -24,7 +24,7 @@ pub async fn recover_installed(
 ) -> Result<usize, String> {
     let pre_key_hold = crate::services::claude_tui::owner_input::pre_key_hold_enabled(channel);
     handle
-        .v2_request(move |slot| slot.as_mut().ok_or("no input owner")?.tick(now))
+        .v2_request(move |slot| slot.as_mut().ok_or("no input owner")?.boot_tick(now))
         .await?;
     // A Decision original whose event failed leaves before the requeue could put it back.
     if let Some(pool) = pool {

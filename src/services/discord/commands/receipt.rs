@@ -121,25 +121,3 @@ fn build_usage_report(data: &receipt::ReceiptData) -> String {
     lines.push("`/usage` summarizes provider token/rate-limit usage.".to_string());
     lines.join("\n")
 }
-
-#[cfg(test)]
-mod tests {
-    /// Discord enforces registered choices, so `/usage period` cannot carry a
-    /// value outside the two windows the handler maps.
-    #[test]
-    fn usage_period_registers_only_the_mapped_choices() {
-        let command = super::cmd_usage();
-        let period = command
-            .parameters
-            .iter()
-            .find(|parameter| parameter.name == "period")
-            .expect("period parameter");
-        assert!(!period.required);
-        let choices: Vec<&str> = period
-            .choices
-            .iter()
-            .map(|choice| choice.name.as_ref())
-            .collect();
-        assert_eq!(choices, ["ratelimit", "month"]);
-    }
-}

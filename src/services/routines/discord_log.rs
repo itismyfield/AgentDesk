@@ -1149,7 +1149,7 @@ mod tests {
         assert!(message.contains("일시정지가"));
         assert!(message.contains("family-profile-probe-obujang"));
         assert!(message.contains("1d 6h"));
-        assert!(message.contains("/routines"));
+        assert!(message.contains("대시보드의 ‘루틴’ 화면"));
         assert!(!message.contains("routine agent turn timed out after 900 seconds"));
         assert!(message.contains("수동 resume"));
     }
@@ -1160,7 +1160,7 @@ mod tests {
         routine.last_result = None;
         let message = stale_paused_message(&routine, 2_700);
         assert!(message.contains("45m"));
-        assert!(message.contains("/routines"));
+        assert!(message.contains("대시보드의 ‘루틴’ 화면"));
         assert!(!message.contains("last:"));
     }
 

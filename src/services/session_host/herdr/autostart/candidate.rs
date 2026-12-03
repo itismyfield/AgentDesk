@@ -189,7 +189,3 @@ pub(crate) fn filesystem(path: &Path) -> Option<String> {
 pub(crate) fn filesystem(_path: &Path) -> Option<String> {
     None
 }
-
-#[cfg(test)]
-#[path = "candidate_tests.rs"]
-mod tests;

@@ -219,17 +219,14 @@ else
 fi
 
 echo "§6 the primary re-judges a peer keep-new with the peer's own baseline"
-definition=$(extract_function _wait_for_peer_deploy_verdict)
-[ -n "$definition" ] || { echo "missing function: _wait_for_peer_deploy_verdict" >&2; exit 1; }
-eval "$definition"
+# shellcheck source=/dev/null
+. "$REPO_ROOT/scripts/lib/deploy_peer_verdict.sh"
 export DEPLOY_PEER_VERDICT_TIMEOUT_SECS=0 DEPLOY_PEER_VERDICT_POLL_INTERVAL_SECS=1
 PEER_MARKER=success PEER_HEAD=target-head PEER_BODY="$KNOWN" PEER_BASELINE="kept:$SCHEMA_A,$SCHEMA_B"
-PEER_READERS=""
+PEER_READERS="" PEER_SMOKE=""
 _probe_peer_deploy_state() {
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' "$PEER_MARKER" fixture-marker "$PEER_HEAD" read \
-        false fixture-health "$PEER_BODY" "$PEER_BASELINE"
-    [ -z "$PEER_READERS" ] || printf '\t%s' "$PEER_READERS"
-    printf '\n'
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$PEER_MARKER" fixture-marker "$PEER_HEAD" read \
+        false fixture-health "$PEER_BODY" "$PEER_BASELINE" "$PEER_READERS" "$PEER_SMOKE"
 }
 _report_peer_verdict_failure() { printf '%s\n' "$@"; }
 peer_ok() {
@@ -282,12 +279,17 @@ expect_peer "a reader alarm exempt only on the primary fails on the peer" fail
 DEPLOY_PREEXISTING_READER_CHANNEL_IDS=""
 PEER_READERS='readers:222' PEER_BASELINE=none
 expect_peer "reader exemptions alone do not verify a peer without a keep-new baseline" fail
-PEER_BASELINE="kept:$SCHEMA_A" PEER_READERS='' PEER_BODY="$KNOWN"
+
+PEER_BASELINE="kept:$SCHEMA_A" PEER_READERS='readers:222' PEER_SMOKE='smoke:333'
+PEER_BODY=$(body "[\"$SCHEMA_A\",\"$READER_A\",\"tui_o:boundary_pending:333\"]")
+expect_peer "keep-new applies both peer lists before comparing the remaining blocker" ok
+PEER_SMOKE="" DEPLOY_E2E_SMOKE_CHANNEL_IDS=333
+expect_peer "primary-only smoke cannot remove a blocker from the peer's keep-new comparison" fail
+DEPLOY_E2E_SMOKE_CHANNEL_IDS=""
 
 echo "§7 the peer probe binds the baseline to the deploy log that carries the marker"
-definition=$(extract_function _probe_peer_deploy_state)
-[ -n "$definition" ] || { echo "missing function: _probe_peer_deploy_state" >&2; exit 1; }
-eval "$definition"
+# shellcheck source=/dev/null
+. "$REPO_ROOT/scripts/lib/deploy_peer_verdict.sh"
 export DEPLOY_SSH_CONNECT_TIMEOUT=1
 ssh() { local command="${*: -1}"; eval "${command/bash -lc/bash -c}"; }
 probe_baseline() {
@@ -313,6 +315,13 @@ expect_equal "a malformed reader list is dropped" \
     "$(PROBE_FIELD=9 probe_baseline "${READER_LINE}222|.*" "$KEEP_LINE")" 'readers:'
 expect_equal "a log without the reader line carries an empty list" \
     "$(PROBE_FIELD=9 probe_baseline "$KEEP_LINE")" 'readers:'
+SMOKE_LINE='▸ Smoke E2E channels whose reader-count or held-start alarm does not block health: '
+expect_equal "the peer log's smoke exemptions travel even with an empty body and reader list" \
+    "$(PROBE_FIELD=10 probe_baseline "${SMOKE_LINE}222|444" "$KEEP_LINE")" 'smoke:222|444'
+expect_equal "a malformed smoke list is dropped in full" \
+    "$(PROBE_FIELD=10 probe_baseline "${SMOKE_LINE}222: 444" "$KEEP_LINE")" 'smoke:'
+expect_equal "a log without the smoke line carries an empty list" \
+    "$(PROBE_FIELD=10 probe_baseline "$KEEP_LINE")" 'smoke:'
 
 if [ "$FAILURES" -gt 0 ]; then
     echo "$FAILURES failure(s)" >&2

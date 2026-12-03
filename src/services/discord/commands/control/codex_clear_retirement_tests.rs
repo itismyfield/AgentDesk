@@ -1,7 +1,10 @@
 //! Retirement changes only cold-launch admission, and only after a confirmed canary end.
 #![cfg(unix)]
 
-use super::codex_clear_relaunch_tests::CanaryFixture;
+use super::codex_clear_relaunch_tests::{
+    CanaryFixture,
+    absent_launch_tests::{auxiliary_tests::recorder, isolated},
+};
 use super::{ClearReport, clear_channel_session_state};
 use crate::services::claude_tui::hook_server::adoption_retry::DurableKind;
 use crate::services::claude_tui::hook_server::observation_ingress::{
@@ -418,37 +421,6 @@ async fn legacy_codex_turn_mode_unknown_keeps_existing_and_new_input_queued_pg()
     }
 }
 
-/// A Discord API stand-in that names the canary channel, so intake and the clear stay offline.
-async fn canary_api(
-    fixture: &mut CanaryFixture,
-) -> crate::services::discord::admin_host_guard::tests::Recorder {
-    let api = crate::services::discord::admin_host_guard::tests::Recorder::start_with(Arc::new(
-        |method, path| {
-            (method == axum::http::Method::GET
-                && path.ends_with(&format!("/channels/{CANARY_CHANNEL}")))
-            .then(|| {
-                json!({
-                    "id": CANARY_CHANNEL.to_string(), "type": 0,
-                    "name": "adk-codex-tui-e2e", "guild_id": "42000",
-                    "position": 0, "permission_overwrites": [], "nsfw": false,
-                    "parent_id": null
-                })
-            })
-        },
-    ))
-    .await;
-    crate::services::discord::internal_api::init(api.port, None);
-    Arc::get_mut(&mut fixture.shared).unwrap().api_port = api.port;
-    api
-}
-
-fn isolated(test: &str) -> bool {
-    crate::services::tui_o::cutover::test_override::in_empty_list_process(test)
-        && crate::services::discord::admin_host_guard::tests::api_child(
-            test.split_once("::").unwrap().1,
-        )
-}
-
 #[tokio::test(flavor = "current_thread")]
 async fn unretired_pin_in_shadow_mode_parks_restored_input_until_clear_pg() {
     let test = concat!(
@@ -476,7 +448,7 @@ async fn unretired_pin_with_an_old_boundary_parks_restored_input_until_clear_pg(
 async fn parked_until_clear(mode: crate::services::codex::CodexSourceMode) {
     use crate::services::turn_orchestrator::QueueIdentity;
     let mut fixture = CanaryFixture::new_in(mode).await;
-    let api = canary_api(&mut fixture).await;
+    let api = recorder(&mut fixture).await;
     let _hook = crate::services::claude_tui::hook_server::publish_hook_endpoint(format!(
         "http://127.0.0.1:{}",
         api.port
@@ -578,7 +550,7 @@ async fn clear_of_a_live_sessionless_canary_warns_without_retiring_pg() {
         return;
     }
     let mut fixture = CanaryFixture::new_in(crate::services::codex::CodexSourceMode::Shadow).await;
-    let api = canary_api(&mut fixture).await;
+    let api = recorder(&mut fixture).await;
     let channel = ChannelId::new(CANARY_CHANNEL);
     fixture.shared.core.lock().await.sessions.remove(&channel);
     let report = clear_channel_session_state(

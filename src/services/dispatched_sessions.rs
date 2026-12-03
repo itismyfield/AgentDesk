@@ -1,8 +1,8 @@
 use crate::app_state::AppState;
 use crate::db::dispatched_sessions as dispatched_sessions_db;
 use crate::db::session_agent_resolution::{
-    normalize_thread_channel_id, parse_thread_channel_id_from_session_key,
-    parse_thread_channel_name, resolve_agent_id_for_session_pg,
+    SessionAgentEvidence, normalize_thread_channel_id, parse_thread_channel_id_from_session_key,
+    parse_thread_channel_name, resolve_session_agent_pg,
 };
 use crate::db::session_status::{
     is_live_status, is_user_wait_status, normalize_incoming_session_status,
@@ -120,6 +120,9 @@ pub struct HookSessionBody {
     /// satisfy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel_id: Option<String>,
+    /// Numeric parent channel of a thread session, as the runtime confirmed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_channel_id: Option<String>,
     /// Explicit semantic owner kind. Omitted by old binaries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity_kind: Option<String>,

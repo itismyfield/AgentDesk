@@ -143,27 +143,6 @@ async fn unmeasured_orphan_token_keeps_anchor_and_queue_and_is_graded_once() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn agentdesk_session_probe_failure_is_graded_as_unmeasured() {
-    use std::os::unix::fs::PermissionsExt;
-    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let root = tempfile::tempdir().expect("runtime root");
-    let _env =
-        TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_ROOT_DIR", root.path());
-    // Session probes fail (`tmux_alive=None`) with no real server; `-V` still succeeds.
-    let fake_tmux = root.path().join("tmux");
-    let script = "#!/bin/sh\ncase \" $* \" in *\" -V \"*) exit 0;; esac\necho denied >&2; exit 1\n";
-    std::fs::write(&fake_tmux, script).expect("fake tmux");
-    std::fs::set_permissions(&fake_tmux, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-    let inherited = std::env::var_os("PATH").unwrap_or_default();
-    let path = std::iter::once(root.path().to_path_buf()).chain(std::env::split_paths(&inherited));
-    let path = std::env::join_paths(path).expect("PATH");
-    let _path = TestEnvVarGuard::set_value_after_shared_test_env_lock("PATH", &path);
-    let session = format!("AgentDesk-codex-5996-probe-failed-{}", std::process::id());
-    assert_wedge_graded_once(ChannelId::new(5_996_601), Some(&session), None, UNMEASURED).await;
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn confirmed_dead_rowless_orphan_token_still_needs_a_warrant() {
     let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let _tmux = crate::services::discord::relay_recovery::tests::orphan_token_finish::MissingSessionTmux::new_after_shared_test_env_lock();

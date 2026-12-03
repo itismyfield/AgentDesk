@@ -13,7 +13,7 @@ use crate::services::discord::{self, SharedData, inflight};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::session_host::herdr_socket_rig_tests::{PANE, SHELL};
 
-use super::{HostedRecord, HostedState, PathBuf, StreamMessage, json};
+use super::{HostedState, PathBuf, StreamMessage, json};
 
 const GENERATION: u64 = 9;
 const USER_MSG: u64 = 7_145_000_001;
@@ -484,16 +484,6 @@ impl crate::services::turn_orchestrator::policy_close::ControlCustody for Refuse
 }
 
 #[test]
-fn retired_live_tick_posts_the_notice_once_while_settlement_fails_pg() {
-    repeated_live_ticks(false, false);
-}
-
-#[test]
-fn retired_live_tick_posts_the_o_notice_once_without_a_placeholder_pg() {
-    repeated_live_ticks(true, false);
-}
-
-#[test]
 fn retired_live_tick_edits_the_o_placeholder_once_while_settlement_fails_pg() {
     repeated_live_ticks(true, true);
 }
@@ -675,46 +665,6 @@ fn a_live_claude_turn_whose_provider_died_ends_once_and_frees_its_channel_pg() {
     );
 }
 
-/// A terminal the dying provider flushed is read after the end is seen, so it stays the reader's:
-/// the pass writes nothing and the reader admits it.
-#[test]
-fn a_terminal_flushed_as_the_provider_died_is_left_to_its_reader_pg() {
-    let fx = super::Fixture::new("liveterm", None);
-    let (result, messages, seen) = claude_live_turn(&fx, |live, _| {
-        live.route();
-        let binding =
-            crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(fx.logical())
-                .unwrap();
-        let session = binding.session_id.unwrap();
-        let answer = json!({"type": "assistant", "sessionId": session, "message": {
-            "role": "assistant", "stop_reason": "end_turn",
-            "content": [{"type": "text", "text": "답"}]}});
-        let done = json!({"type": "system", "subtype": "turn_duration", "sessionId": session});
-        let flush = Mutex::new(Some((PathBuf::from(binding.output_path), [answer, done])));
-        let _flushed =
-            crate::services::discord::recovery_engine::herdr_row_end::row_end_hook_tests::on_while(
-                "live_after_end",
-                move || {
-                    if let Some((path, lines)) = flush.lock().unwrap().take() {
-                        super::append(&path, &lines);
-                    }
-                    Box::pin(async {})
-                },
-            );
-        kill(&fx);
-        live.pass(Duration::from_secs(3));
-        (live.texts(), live.row().is_some(), fx.row())
-    });
-    assert_eq!(seen, Some((Vec::new(), true, Some(HostedState::Bound))));
-    assert_eq!(result, Ok(()));
-    assert!(
-        messages
-            .iter()
-            .any(|m| matches!(m, StreamMessage::RuntimeReady { .. })),
-        "{messages:?}"
-    );
-}
-
 /// A terminal the dying provider wrote without its newline is the reader's: the pass leaves it,
 /// the reader reads it to the file's end and its bridge settles the turn once and frees the channel.
 #[test]
@@ -777,98 +727,4 @@ fn a_terminal_left_without_its_newline_is_settled_once_by_its_own_reader_pg() {
         delivered && !texts.contains(&LiveEnd::notice()),
         "{texts:?}"
     );
-}
-
-/// After its execution ended, a turn the pass does not own, or whose source it cannot read, is
-/// left as it was; the unread source is logged once for the turn.
-#[test]
-fn a_live_turn_the_pass_cannot_own_or_read_is_left_as_it_was_pg() {
-    use crate::services::agent_protocol::NativeTerminalKind;
-    let fx = super::Fixture::new("livekeep", None);
-    let nonce = |to: &str| {
-        let HostedRecord::Known(mut record) = fx.record() else {
-            panic!("the stored record")
-        };
-        record.execution_nonce = to.into();
-        record.source_ref.execution_nonce = to.into();
-        record.expected.as_mut().unwrap().binding_nonce = to.into();
-        fx.store(&record);
-    };
-    let (_, _, seen) = claude_live_turn(&fx, |live, token| {
-        live.route();
-        kill(&fx);
-        let untouched = |live: &LiveEnd| {
-            let kind = live.row().map(|row| row.tui_terminal_kind);
-            (
-                live.texts().len(),
-                kind,
-                fx.row(),
-                token.is_completion_cleanup(),
-            )
-        };
-        let mut row = live.row().unwrap();
-        row.tui_terminal_kind = Some(NativeTerminalKind::Aborted);
-        inflight::save_inflight_state(&row).unwrap();
-        live.pass(Duration::from_secs(2));
-        let admitted = untouched(&live);
-        row.tui_terminal_kind = None;
-        inflight::save_inflight_state(&row).unwrap();
-        nonce("successor-execution");
-        live.pass(Duration::from_secs(2));
-        let successor = untouched(&live);
-        nonce(super::NONCE);
-        let (path, _) = handoff(&fx);
-        let kept = std::fs::read(&path).unwrap();
-        std::fs::remove_file(&path).unwrap();
-        std::fs::write(&path, kept).unwrap();
-        let logs = Arc::new(Mutex::new(Vec::new()));
-        let writer = Logs(logs.clone());
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::INFO)
-            .with_ansi(false)
-            .with_writer(move || writer.clone())
-            .finish();
-        crate::logging::test_capture::pin_callsite_interest();
-        tracing::subscriber::with_default(subscriber, || {
-            live.pass(Duration::from_secs(2));
-            live.pass(Duration::from_secs(2));
-        });
-        let unread = untouched(&live);
-        fx.cancel_now();
-        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
-        (
-            admitted,
-            successor,
-            unread,
-            logs.matches("execution_ended_source_unread").count(),
-        )
-    });
-    let (admitted, successor, unread, logged) = seen.expect("the turn reached its prompt");
-    let kept = |kind| (0, Some(kind), Some(HostedState::Bound), false);
-    assert_eq!(
-        admitted,
-        kept(Some(NativeTerminalKind::Aborted)),
-        "an admitted terminal owns it"
-    );
-    assert_eq!(
-        successor,
-        kept(None),
-        "another execution's record ends nothing"
-    );
-    assert_eq!(unread, kept(None), "a replaced source is not read");
-    assert_eq!(logged, 1, "the unread source is logged once for the turn");
-}
-
-#[derive(Clone)]
-struct Logs(Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for Logs {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
 }

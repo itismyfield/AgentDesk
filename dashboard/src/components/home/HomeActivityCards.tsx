@@ -21,6 +21,12 @@ import { UsageMeter, type UsageMeterLabels } from "../../kit/pro/usage-meter";
 import { useNow } from "../../lib/useNow";
 import type { Agent, KanbanCard } from "../../types";
 import { cardTitle, labelForStatus } from "../agent-manager/kanban-utils";
+import {
+  CAMPAIGN_STAGES,
+  campaignStageStep,
+  campaignTaskNumber,
+  campaignTaskTitle,
+} from "../campaigns/campaignModel";
 import { STAGE_LABELS } from "../campaigns/serverCampaignModel";
 import {
   Cap, CardNote, CardSkeleton, Chip, HeaderLink, InspSection, MeterBar, Row, RowLink, SectionCard, StageTrack, toneText,
@@ -253,14 +259,14 @@ export function buildHomeActiveWorkModel({
       transit = {
         title: def?.title ?? activeNode.id,
         from: {
-          code: activeNode.id,
+          code: campaignTaskNumber({ id: activeNode.id }) ?? activeNode.id,
           label: doc.definition.title,
         },
         to: {
           code: session?.identity.session ?? stageLabel,
           label: session ? `${stageLabel} · ${session.identity.gate.host}` : stageLabel,
         },
-        progress: activeNode.runtime.disposition === "verifying" ? 0.8 : 0.55,
+        progress: activeNode.runtime.disposition === "verifying" ? 0.8 : 0.5,
         status: "running",
         agent: session
           ? { id: session.identity.session, name: session.identity.session }
@@ -276,17 +282,32 @@ export function buildHomeActiveWorkModel({
         const runningNode = legacy.nodes.find((n) => n.status === "running");
         if (!runningNode) continue;
         const assigneeLabel = resolveAgentLabel(runningNode.assignee);
+        const step = campaignStageStep(runningNode.stage);
+        const stageName =
+          step.index >= 0
+            ? tr(...CAMPAIGN_STAGES[step.index].label)
+            : tr("진행 중", "Running");
+        const toCode = assigneeLabel ?? stageName;
+        const toLabel = assigneeLabel
+          ? step.raw || stageName
+          : step.raw && step.raw !== stageName
+            ? step.raw
+            : tr("캠페인 단계 실행", "Campaign stage run");
+        const stageProgress =
+          step.index >= 0
+            ? Math.round(((step.index + 1) / (CAMPAIGN_STAGES.length + 1)) * 100) / 100
+            : 0.35;
         transit = {
-          title: runningNode.title?.trim() || runningNode.id || legacy.title,
+          title: campaignTaskTitle(runningNode).trim() || runningNode.id || legacy.title,
           from: {
-            code: runningNode.id || tr("원장", "Ledger"),
+            code: campaignTaskNumber(runningNode) ?? tr("원장", "Ledger"),
             label: legacy.title,
           },
           to: {
-            code: assigneeLabel ?? (runningNode.stage?.trim() || tr("진행 중", "Running")),
-            label: runningNode.stage?.trim() || tr("캠페인 실행", "Campaign run"),
+            code: toCode,
+            label: toLabel,
           },
-          progress: 0.55,
+          progress: stageProgress,
           status: "running",
           agent:
             runningNode.assignee && assigneeLabel
@@ -320,7 +341,7 @@ function buildIssueStackLabels(tr: Tr): Partial<AgentIssueStackLabels> {
   };
 }
 
-function buildRunTransitLabels(tr: Tr): Partial<RunTransitLabels> {
+function buildRunTransitLabels(tr: Tr, isCampaign = false): Partial<RunTransitLabels> {
   return {
     title: tr("활성 디스패치 진행", "Active dispatch transit"),
     actionLabel: tr("열기", "Open"),
@@ -331,7 +352,7 @@ function buildRunTransitLabels(tr: Tr): Partial<RunTransitLabels> {
     failed: tr("실패", "Failed"),
     running: tr("이동 중", "In transit"),
     empty: tr("실행 중인 디스패치가 없어요.", "No active dispatch in transit."),
-    defaultAgent: tr("에이전트", "Agent"),
+    defaultAgent: isCampaign ? tr("캠페인 작업", "Campaign task") : tr("에이전트", "Agent"),
     progressAria: (agent, from, to, pct, statusText) =>
       tr(
         `${agent}: ${from}에서 ${to}로 진행 ${pct}% (${statusText})`,
@@ -360,7 +381,8 @@ export function HomeActiveWorkCard({
     [agents, campaigns, cards, isKo, tr],
   );
   const issueLabels = useMemo(() => buildIssueStackLabels(tr), [tr]);
-  const transitLabels = useMemo(() => buildRunTransitLabels(tr), [tr]);
+  const isCampaignTransit = activeWork.transit?.href === "/campaigns";
+  const transitLabels = useMemo(() => buildRunTransitLabels(tr, isCampaignTransit), [isCampaignTransit, tr]);
 
   const hasIssues = activeWork.issues.length > 0;
   const hasTransit = activeWork.transit !== null;
@@ -601,6 +623,10 @@ export function HomeUsageCard({
     return tr(`${latestClock} 측정`, `measured ${latestClock}`);
   })();
   const rule = autoPauseRule(runtime.data);
+  const meters = [
+    { title: tr("공급자별 한도", "Limits by provider"), rows: rows.filter((row) => !row.displayOnly), rule, scale: pauseMeterScale(rule) },
+    { title: tr("표시 전용 한도", "Display-only limits"), rows: rows.filter((row) => row.displayOnly), rule: null, scale: {} },
+  ];
   const hasRows = Boolean(usage.data && rows.length > 0);
   const ruleText = rule
     ? rule.enabled && rule.pct !== null
@@ -643,14 +669,17 @@ export function HomeUsageCard({
         </>
       ) : (
         <InspSection className="gap-3 [&_.aui-usage-meter]:max-w-none!" style={USAGE_METER_STYLE}>
-          <UsageMeter
-            layout="limits"
-            title={tr("공급자별 한도", "Limits by provider")}
-            locale={isKo ? "ko-KR" : "en-US"}
-            limits={rows.map((row) => ({ group: row.group ?? undefined, label: row.label, used: row.pct, total: 100, unit: "%", detail: usageDetail(row, rule, tr) }))}
-            {...pauseMeterScale(rule)}
-            labels={usageLabels(tr, rule)}
-          />
+          {meters.filter((meter) => meter.rows.length > 0).map((meter) => (
+            <UsageMeter
+              key={meter.title}
+              layout="limits"
+              title={meter.title}
+              locale={isKo ? "ko-KR" : "en-US"}
+              limits={meter.rows.map((row) => ({ group: row.group ?? undefined, label: row.label, used: row.pct, total: 100, unit: "%", detail: usageDetail(row, meter.rule, tr) }))}
+              {...meter.scale}
+              labels={usageLabels(tr, meter.rule)}
+            />
+          ))}
           {pauseFooter}
         </InspSection>
       )}

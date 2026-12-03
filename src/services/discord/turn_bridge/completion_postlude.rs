@@ -505,6 +505,7 @@ pub(super) async fn run_completion_postlude(
         completion_guard.completion_signal(),
         preserve_inflight_for_cleanup_retry,
         bridge_skip_holder_owns_inflight,
+        state.body_held_for_child_writer,
     );
     crate::services::observability::emit_turn_finished_with_dispatch_kind(
         provider.as_str(),
@@ -586,8 +587,8 @@ pub(super) async fn run_completion_postlude(
                     crate::db::session_transcripts::discord_message_started_at_millis(user_msg_id),
             },
             routine_attempt_owns_turn.then_some(ctx.clear_fence),
-            // An isolated routine run keeps its evidence out of the channel's conversation.
-            !inflight_state.routine_presentation.isolated_run(),
+            // A silent isolated routine run keeps its evidence out of the channel's conversation.
+            !inflight_state.routine_presentation.out_of_conversation(),
         )
         .await
         {

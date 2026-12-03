@@ -1,18 +1,27 @@
 //! A delegation: a handoff whose origin names the requesting channel, which gets one result card
-//! per ended execution and `[상태]`/`[중단]` controls backed by input-result and turn/stop.
+//! per ended execution and `[상태]`/`[중단]` controls backed by input-result and the cancel of the
+//! channel turn it names.
 
+use poise::serenity_prelude::ChannelId;
 use serde_json::Value;
 use sqlx::PgPool;
 
-use super::input_result::{final_answer, start_metadata_with_origin};
+use super::input_result::{
+    final_answer, start_metadata_with_delegation, start_metadata_with_origin,
+};
+use crate::config::{AgentChannel, Config};
 use crate::db::turns::OriginReceipt;
 use crate::domain::outbound::outbox::OutboxMessage;
+use crate::services::channel_roles::config_projection::find_channel_binding;
 use crate::services::provider::ProviderKind;
 
-const ORIGIN_PREFIX: &str = "dlg:";
+pub(super) const ORIGIN_PREFIX: &str = "dlg:";
 const NONCE_LEN: usize = 16;
 /// Discord rejects a component whose custom_id is longer.
 const CUSTOM_ID_MAX: usize = 100;
+const STATUS_TAG: &str = "dlg-status";
+const MAX_ORIGIN_LEN: i32 = (CUSTOM_ID_MAX - STATUS_TAG.len() - 1) as i32;
+const RESULT_ORIGIN_PATTERN: &str = r"^dlg:[1-9][0-9]{0,19}:[0-9a-f]{16}:[A-Za-z0-9_.-]+$";
 const RESULT_DEDUPE_PREFIX: &str = "delegation-result:";
 /// Receipts older than this are left alone. It stays inside outbox retention, so a card that was
 /// sent and later pruned is never posted again.
@@ -109,8 +118,7 @@ pub async fn handoff_origin(
         return Err((422, "delegation_requester_has_no_channel"));
     };
     let origin = DelegationOrigin::new(channel, to_agent_id).map_err(|e| (400, e))?;
-    let metadata =
-        start_metadata_with_origin(metadata, Some(&origin.id())).map_err(|e| (400, e))?;
+    let metadata = start_metadata_with_delegation(metadata, &origin).map_err(|e| (400, e))?;
     let delegation = Delegation {
         origin,
         requester_provider,
@@ -127,7 +135,7 @@ pub enum Click {
 impl Click {
     pub fn custom_id(self, origin: &DelegationOrigin) -> String {
         let tag = match self {
-            Self::Status => "dlg-status",
+            Self::Status => STATUS_TAG,
             Self::Stop => "dlg-stop",
         };
         format!("{tag}|{}", origin.id())
@@ -141,7 +149,7 @@ pub fn parse_click(custom_id: &str) -> Option<(Click, DelegationOrigin)> {
     }
     let (tag, origin) = custom_id.split_once('|')?;
     let click = match tag {
-        "dlg-status" => Click::Status,
+        STATUS_TAG => Click::Status,
         "dlg-stop" => Click::Stop,
         _ => return None,
     };
@@ -150,20 +158,44 @@ pub fn parse_click(custom_id: &str) -> Option<(Click, DelegationOrigin)> {
 
 /// Who pressed a card control and where.
 pub struct Actor {
-    pub owner: Option<u64>,
-    pub user: u64,
-    pub channel: u64,
+    owner: Option<u64>,
+    user: u64,
+    channel: u64,
 }
 
-/// The existing APIs a card control calls: input-result to read, turn/stop to stop.
+impl Actor {
+    /// Resolves the owner from the exact channel where the interaction occurred.
+    pub fn for_card_click(
+        config: Option<&Config>,
+        bot_owner: Option<u64>,
+        user: u64,
+        channel: ChannelId,
+    ) -> Self {
+        let owner = config
+            .and_then(|config| find_channel_binding(config, channel, None))
+            .and_then(|(_, _, binding)| match binding {
+                AgentChannel::Detailed(binding) => binding.owner_id,
+                AgentChannel::Legacy(_) => None,
+            })
+            .or(bot_owner);
+        Self {
+            owner,
+            user,
+            channel: channel.get(),
+        }
+    }
+}
+
+/// The existing APIs a card control calls: input-result to read, the channel turn cancel to stop.
 #[async_trait::async_trait]
 pub trait DelegationControl {
     async fn input_result(&self, agent_id: &str, origin_id: &str) -> Result<Value, String>;
-    async fn stop(&self, agent_id: &str) -> Result<Value, String>;
+    /// A non-forced cancel of the turn on `channel_id`; each host stops its own way, queue kept.
+    async fn stop(&self, channel_id: &str) -> Result<Value, String>;
 }
 
 /// Only the owner pressing in the requesting channel may read or stop; a stop goes out only while
-/// input-result names a running execution, so a later press never reaches another turn.
+/// input-result names a running execution, and only to the channel that execution runs on.
 pub async fn click_reply(
     control: &(dyn DelegationControl + Sync),
     click: Click,
@@ -185,13 +217,22 @@ pub async fn click_reply(
     };
     let line = status_line(&state);
     let running = state["consumption"] == "consumed" && state["terminal"].is_null();
-    match click {
-        Click::Status => line,
-        Click::Stop if running => match control.stop(&origin.worker_agent).await {
+    let channel = state["channel_id"]
+        .as_str()
+        .filter(|id| running && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
+    match (click, channel) {
+        (Click::Status, _) => line,
+        (Click::Stop, Some(channel)) => match control.stop(channel).await {
+            // A Herdr holder that refused its `/stop` answers 200 with the turn still running.
+            Ok(answer) if answer["turn_status"] == "refused" => {
+                let reason = answer["reason"].as_str().or(answer["intent"].as_str());
+                let reason = reason.unwrap_or("refused");
+                format!("중단 요청이 받아들여지지 않았습니다: {reason}\n{line}")
+            }
             Ok(_) => format!("⏹ 중단을 요청했습니다.\n{line}"),
             Err(error) => format!("중단 요청이 받아들여지지 않았습니다: {error}\n{line}"),
         },
-        Click::Stop => format!("중단할 실행이 없습니다.\n{line}"),
+        (Click::Stop, None) => format!("중단할 실행이 없습니다.\n{line}"),
     }
 }
 
@@ -241,6 +282,7 @@ fn result_card(origin: &DelegationOrigin, receipt: &OriginReceipt, answer: Optio
 /// Stages a result card for each recently ended delegation without one, from committed receipts
 /// alone, so any writer or restart is covered; the origin-keyed dedupe keeps it to one.
 pub async fn publish_result_cards(pool: &PgPool) -> Result<usize, String> {
+    // Compare padded channel strings in byte order so even malformed values need no numeric cast.
     let due: Vec<(
         String,
         String,
@@ -252,13 +294,18 @@ pub async fn publish_result_cards(pool: &PgPool) -> Result<usize, String> {
                FROM turns t CROSS JOIN LATERAL unnest(t.consumed_origin_ids) AS o(origin)
               WHERE t.finished_at >= NOW() - make_interval(hours => $1)
                 AND t.terminal_outcome IS NOT NULL AND t.terminal_confirmed_at IS NOT NULL
-                AND o.origin LIKE 'dlg:%'
+                AND o.origin COLLATE \"C\" ~ $4
+                AND lpad(split_part(o.origin, ':', 2), 20, '0') COLLATE \"C\" <= $5
+                AND octet_length(o.origin) <= $6
                 AND NOT EXISTS (SELECT 1 FROM message_outbox m WHERE m.dedupe_key = $2 || o.origin)
               ORDER BY t.finished_at, t.turn_id LIMIT $3",
     )
     .bind(PUBLISH_WINDOW_HOURS)
     .bind(RESULT_DEDUPE_PREFIX)
     .bind(PUBLISH_BATCH)
+    .bind(RESULT_ORIGIN_PATTERN)
+    .bind(u64::MAX.to_string())
+    .bind(MAX_ORIGIN_LEN)
     .fetch_all(pool)
     .await
     .map_err(|error| format!("read ended delegations failed: {error}"))?;

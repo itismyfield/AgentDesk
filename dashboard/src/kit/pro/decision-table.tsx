@@ -713,7 +713,13 @@ export function DecisionTable({
 
                     {inputs.map((inp) => {
                       const rawCond = rule.when?.[inp.id];
-                      const displayCond = rawCond && rawCond.trim() !== "" ? rawCond : "-";
+                      let displayCond = rawCond && rawCond.trim() !== "" ? rawCond : "-";
+                      if (rawCond && inp.format) {
+                        const quoted = /^"(.*)"$/.exec(rawCond.trim());
+                        if (quoted) {
+                          try { displayCond = inp.format(quoted[1]); } catch { /* keep rawCond */ }
+                        }
+                      }
                       const cellRes = isRowRevealed ? evalRow?.cells[inp.id] ?? "skipped" : undefined;
 
                       return (

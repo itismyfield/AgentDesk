@@ -119,6 +119,7 @@ async fn bridge(
         spin_idx: 0,
         status_panel_generation: 0,
         preserve_inflight_for_cleanup_retry: true,
+        body_held_for_child_writer: false,
         tmux_last_offset: None,
         watcher_owner_channel_id: channel,
         bridge_relay_delegated_to_watcher: false,

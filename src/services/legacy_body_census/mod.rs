@@ -286,6 +286,7 @@ pub use cache::ProjectionCache;
 #[cfg(any(test, feature = "test-support"))]
 pub use collector::Collector;
 pub use evaluation::evaluate;
+pub use history::coverage_start;
 #[cfg(any(test, feature = "test-support"))]
 tokio::task_local! { static TEST_PROJECTION: (Arc<ProjectionCache>, i64); }
 #[cfg(any(test, feature = "test-support"))]

@@ -9,7 +9,6 @@ pub(in crate::services::discord) async fn restore_gateway_queues(
     let deferred_catch_up =
         crate::services::turn_orchestrator::clear_replay_channels(provider, &shared.token_hash);
     boot_catch_up(http, shared, provider).await;
-    gc_stale_fixed_working_sessions(shared).await;
     super::queued_recovery::restore_and_resume_catch_up(http, shared, provider, deferred_catch_up)
         .await
 }
@@ -133,6 +132,7 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
                 provider = %provider_for_restore.as_str(),
                 "  [{ts}] ✓ Reconcile complete — intake open"
             );
+            gc_stale_fixed_working_sessions(&shared_for_tmux2).await;
         } // end of !is_utility_bot recovery block
 
         // Kick off again to drain messages queued during reconcile window

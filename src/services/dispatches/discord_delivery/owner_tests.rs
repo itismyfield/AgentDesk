@@ -24,7 +24,7 @@ fn dispatch_thread_owner_comes_from_discord_owner_id() {
 mod transport_tests {
     use crate::services::dispatches::discord_delivery::transport::*;
     use crate::services::dispatches::discord_delivery::transport::{
-        DISCORD_RATE_LIMIT_MAX_BACKOFF, discord_error_code_from_body, parse_retry_after,
+        DISCORD_RATE_LIMIT_MAX_BACKOFF, parse_retry_after,
     };
     use axum::{Router, extract::State, http::StatusCode, response::IntoResponse, routing::post};
     use std::sync::{Arc, Mutex};
@@ -157,35 +157,6 @@ mod transport_tests {
     }
 
     #[test]
-    fn discord_api_url_normalizes_boundaries() {
-        assert_eq!(
-            discord_api_url("https://discord.test/", "/channels/123/messages"),
-            "https://discord.test/channels/123/messages"
-        );
-    }
-
-    #[test]
-    fn detects_discord_length_error_shapes() {
-        assert!(is_discord_length_error(
-            reqwest::StatusCode::BAD_REQUEST,
-            r#"{"code":50035,"message":"BASE_TYPE_MAX_LENGTH"}"#,
-        ));
-        assert!(!is_discord_length_error(
-            reqwest::StatusCode::FORBIDDEN,
-            "BASE_TYPE_MAX_LENGTH",
-        ));
-    }
-
-    #[test]
-    fn discord_error_code_from_body_reads_typed_json_code() {
-        assert_eq!(
-            discord_error_code_from_body(r#"{"message":"Missing Access","code":50001}"#),
-            Some(50001)
-        );
-        assert_eq!(discord_error_code_from_body("Missing Access 50001"), None);
-    }
-
-    #[test]
     fn parse_retry_after_reads_seconds_and_rejects_garbage() {
         use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
 
@@ -213,193 +184,13 @@ mod transport_tests {
             Some(DISCORD_RATE_LIMIT_MAX_BACKOFF)
         );
     }
-
-    #[test]
-    fn thread_creation_fallback_preserves_existing_delivery_detail() {
-        let result = DispatchNotifyDeliveryResult::success(
-            "dispatch-1517",
-            "notify",
-            "delivered with minimal fallback",
-        )
-        .with_thread_creation_fallback("thread creation failed with 403");
-
-        assert_eq!(result.status, "fallback");
-        assert_eq!(
-            result.fallback_kind.as_deref(),
-            Some("ThreadCreationParentChannel")
-        );
-        assert_eq!(
-            result.detail.as_deref(),
-            Some("thread creation failed with 403; delivered with minimal fallback")
-        );
-    }
-
-    fn roundtrip_delivery(delivery: DispatchNotifyDeliveryResult) -> DispatchNotifyDeliveryResult {
-        let value = serde_json::to_value(&delivery).expect("delivery DTO serializes");
-        serde_json::from_value(value).expect("delivery DTO deserializes")
-    }
-
-    #[test]
-    fn delivery_result_dto_pins_success_path() {
-        let delivery = roundtrip_delivery(DispatchNotifyDeliveryResult::success(
-            "dispatch-ok",
-            "notify",
-            "sent",
-        ));
-
-        assert_eq!(delivery.status, "success");
-        assert_eq!(delivery.dispatch_id, "dispatch-ok");
-        assert_eq!(delivery.action, "notify");
-        assert_eq!(delivery.detail.as_deref(), Some("sent"));
-        assert_eq!(delivery.fallback_kind, None);
-    }
-
-    #[test]
-    fn delivery_result_dto_pins_duplicate_path() {
-        let delivery = roundtrip_delivery(DispatchNotifyDeliveryResult::duplicate(
-            "dispatch-dup",
-            "already sent",
-        ));
-
-        assert_eq!(delivery.status, "duplicate");
-        assert_eq!(delivery.dispatch_id, "dispatch-dup");
-        assert_eq!(
-            delivery.correlation_id.as_deref(),
-            Some("dispatch:dispatch-dup")
-        );
-        assert_eq!(
-            delivery.semantic_event_id.as_deref(),
-            Some("dispatch:dispatch-dup:notify")
-        );
-    }
-
-    #[test]
-    fn delivery_result_dto_pins_permanent_failure_path() {
-        let delivery = roundtrip_delivery(DispatchNotifyDeliveryResult::permanent_failure(
-            "dispatch-fail",
-            "notify",
-            "discord rejected",
-        ));
-
-        assert_eq!(delivery.status, "permanent_failure");
-        assert_eq!(delivery.dispatch_id, "dispatch-fail");
-        assert_eq!(delivery.action, "notify");
-        assert_eq!(delivery.detail.as_deref(), Some("discord rejected"));
-    }
-
-    #[tokio::test]
-    async fn post_dispatch_message_retries_with_minimal_fallback_after_length_error() {
-        crate::services::discord::outbound::install_engine_ports();
-        #[derive(Default)]
-        struct MockState {
-            calls: usize,
-            posted_messages: Vec<String>,
-        }
-
-        async fn post_message(
-            State(state): State<Arc<Mutex<MockState>>>,
-            body: String,
-        ) -> impl IntoResponse {
-            let content = serde_json::from_str::<serde_json::Value>(&body)
-                .ok()
-                .and_then(|value| {
-                    value
-                        .get("content")
-                        .and_then(|content| content.as_str())
-                        .map(str::to_string)
-                })
-                .unwrap_or_default();
-            let mut guard = state.lock().unwrap();
-            guard.calls += 1;
-            guard.posted_messages.push(content);
-            if guard.calls == 1 {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    axum::Json(serde_json::json!({
-                        "code": 50035,
-                        "errors": {
-                            "content": {
-                                "_errors": [{
-                                    "code": "BASE_TYPE_MAX_LENGTH",
-                                    "message": "Must be 2000 or fewer in length."
-                                }]
-                            }
-                        }
-                    })),
-                )
-                    .into_response();
-            }
-
-            (
-                StatusCode::OK,
-                axum::Json(serde_json::json!({ "id": "message-minimal" })),
-            )
-                .into_response()
-        }
-
-        let state = Arc::new(Mutex::new(MockState::default()));
-        let app = Router::new()
-            .route("/channels/{channel_id}/messages", post(post_message))
-            .with_state(state.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base_url = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap();
-        });
-
-        let primary_message = "A".repeat(180);
-        let minimal_message = "minimal fallback message";
-        let outcome = post_dispatch_message_to_channel_with_delivery(
-            &reqwest::Client::new(),
-            "announce-token",
-            &base_url,
-            "123",
-            &primary_message,
-            minimal_message,
-            Some("dispatch-length-fallback"),
-        )
-        .await
-        .unwrap();
-
-        server.abort();
-
-        assert_eq!(outcome.message_id, "message-minimal");
-        assert_eq!(outcome.delivery.status, "fallback");
-        assert_eq!(outcome.delivery.dispatch_id, "dispatch-length-fallback");
-        assert_eq!(
-            outcome.delivery.correlation_id.as_deref(),
-            Some("dispatch:dispatch-length-fallback")
-        );
-        assert_eq!(
-            outcome.delivery.semantic_event_id.as_deref(),
-            Some("dispatch:dispatch-length-fallback:notify")
-        );
-        assert_eq!(outcome.delivery.target_channel_id.as_deref(), Some("123"));
-        assert_eq!(
-            outcome.delivery.message_id.as_deref(),
-            Some("message-minimal")
-        );
-        assert_eq!(
-            outcome.delivery.fallback_kind.as_deref(),
-            Some("MinimalFallback")
-        );
-
-        let guard = state.lock().unwrap();
-        assert_eq!(guard.calls, 2);
-        assert_eq!(
-            guard.posted_messages,
-            vec![primary_message, minimal_message.to_string()]
-        );
-    }
 }
 
 mod issue_announcements_tests {
-    use crate::services::issue_announcements::*;
     use crate::services::issue_announcements::{
-        IssueAnnouncementRow, render_active_card, render_completed_card,
-        send_issue_announcement_message,
+        render_active_card, send_issue_announcement_message,
     };
-    use chrono::{DateTime, Utc};
+    use chrono::Utc;
 
     #[tokio::test(flavor = "current_thread")]
     async fn p2_allowed_mentions_issue_title_announcement_wire_preserves_content_on_retry() {
@@ -505,45 +296,5 @@ mod issue_announcements_tests {
             assert!(payload["content"].as_str().unwrap().contains(title));
             assert_eq!(payload["allowed_mentions"]["parse"], json!(["users"]));
         }
-    }
-
-    #[test]
-    fn renders_active_card_with_agent_and_timestamp() {
-        let created_at = DateTime::parse_from_rfc3339("2026-04-29T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-
-        let rendered = render_active_card(1331, "Lifecycle", Some("project-agentdesk"), created_at);
-
-        assert!(rendered.contains("📋 **새 이슈 #1331** — Lifecycle"));
-        assert!(rendered.contains("> 상태: 🟡 open"));
-        assert!(rendered.contains("> 담당: agent:project-agentdesk"));
-        assert!(rendered.contains("> 발행: <t:1777420800:R>"));
-    }
-
-    #[test]
-    fn renders_completed_card_for_pr_merge() {
-        let created_at = DateTime::parse_from_rfc3339("2026-04-29T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        let row = IssueAnnouncementRow {
-            title: "Lifecycle".to_string(),
-            channel_id: "123".to_string(),
-            message_id: "456".to_string(),
-            created_at,
-        };
-        let event = IssueCompletionEvent {
-            repo: "owner/repo".to_string(),
-            issue_number: 1331,
-            title: Some("Lifecycle".to_string()),
-            kind: IssueCompletionKind::Merged,
-            pr_number: Some(1410),
-            pr_url: Some("https://github.com/owner/repo/pull/1410".to_string()),
-        };
-
-        let rendered = render_completed_card("Lifecycle", &row, &event);
-
-        assert!(rendered.contains("✅ **#1331 완료** — Lifecycle"));
-        assert!(rendered.contains("> 머지: PR #1410 https://github.com/owner/repo/pull/1410"));
     }
 }

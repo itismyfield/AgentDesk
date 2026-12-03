@@ -517,7 +517,7 @@ describe("provider summary, attention header, and active provider resolution", (
   it("removes department copy and collapses idle toolu_* subagent sessions in AgentsUnlinkedSessions modal", async () => {
     setViewport(false);
     const ko = (k: string) => k;
-    const baseKey = "claude/discord_1/mac-mini:AgentDesk-claude-adk-cc-t1570308839910412348";
+    const baseKey = "claude/discord_1/mac-mini:AgentDesk-claude-adk-cc-t9000000000000008476";
     const unlinked: DispatchedSession[] = [
       { id: "p1", session_key: baseKey, name: "adk-cc", provider: "claude", status: "working", last_seen_at: Date.now() } as DispatchedSession,
       ...["01A", "01B", "01C", "01D"].map((suffix, idx) => ({

@@ -12,6 +12,7 @@ use crate::services::tui_o::cutover::{
     BodyClaim, BodySend, BodySite, IdentityError, claim_then_send_at,
 };
 use crate::services::turn_orchestrator::captured_ready_delivery::CapturedReadyDeliveryWrite;
+use futures::future::BoxFuture;
 use tokio::sync::oneshot;
 
 pub(super) const RECOVERY_NEUTRAL_NOTICE: &str = "ℹ️ 이전 실행은 종료됐거나 입력 가능한 상태지만, 이전 요청의 완료 여부는 확인하지 못했습니다. 요청을 자동으로 다시 실행하지는 않았습니다.";
@@ -154,6 +155,9 @@ pub async fn relay_captured_recovery_terminal_notice_with_gateway(
     text: &str,
     gateway: &dyn super::super::gateway::TurnGateway,
 ) -> CapturedRecoveryDelivery {
+    if let Some(outcome) = relay_process_thread_body(shared, state, state.channel_id, text).await {
+        return outcome.into();
+    }
     // O posts this channel's TUI body: consume the captured range without sending or recording it.
     match o_owns_recovery_body(state, state.channel_id) {
         Ok(false) => {}
@@ -319,6 +323,48 @@ fn o_recovery_marker(
         .then(|| interrupted_recovery_message(state, "")))
 }
 
+async fn relay_process_thread_body(
+    shared: &Arc<SharedData>,
+    state: &super::inflight::InflightTurnState,
+    channel: u64,
+    text: &str,
+) -> Option<RecoveryRelayOutcome> {
+    state.routine_presentation.process_thread.as_ref()?;
+    relay_pinned_process_thread_body(shared, state, channel, text).await
+}
+
+#[inline(never)]
+fn relay_pinned_process_thread_body<'a>(
+    shared: &'a Arc<SharedData>,
+    state: &'a super::inflight::InflightTurnState,
+    channel: u64,
+    text: &'a str,
+) -> BoxFuture<'a, Option<RecoveryRelayOutcome>> {
+    Box::pin(async move {
+        if !carries_body(state, text) {
+            return state
+                .restore_process_thread_scope(channel)
+                .await
+                .err()
+                .map(|_| RecoveryRelayOutcome::TransientFailure);
+        }
+        let delivered = match super::inflight::opt_channel_id(channel) {
+            Some(channel) => {
+                super::super::turn_bridge::recover_routine_process_body(
+                    shared, state, channel, text,
+                )
+                .await
+            }
+            None => false,
+        };
+        Some(if delivered {
+            RecoveryRelayOutcome::Delivered
+        } else {
+            RecoveryRelayOutcome::TransientFailure
+        })
+    })
+}
+
 /// Recovered-body relay: unchanged for Legacy; on an O-owned channel only the marker, and
 /// without a recovery context so no delivery evidence is recorded for O's body.
 pub(super) async fn relay_recovery_body_to_placeholder(
@@ -330,6 +376,9 @@ pub(super) async fn relay_recovery_body_to_placeholder(
     text: &str,
     recovery_context: Option<&RecoveryDeliveryContext>,
 ) -> RecoveryRelayOutcome {
+    if let Some(outcome) = relay_process_thread_body(shared, state, channel_id.get(), text).await {
+        return outcome;
+    }
     let Ok(marker) = o_recovery_marker(state, channel_id) else {
         return RecoveryRelayOutcome::TransientFailure;
     };
@@ -381,6 +430,9 @@ pub(super) async fn relay_recovery_body_notice(
     state: &super::inflight::InflightTurnState,
     text: &str,
 ) -> RecoveryRelayOutcome {
+    if let Some(outcome) = relay_process_thread_body(shared, state, state.channel_id, text).await {
+        return outcome;
+    }
     let channel_id = super::inflight::opt_channel_id(state.channel_id);
     let owned = channel_id.map_or(Ok(false), |channel_id| {
         o_owns_recovery_body(state, channel_id.get())
@@ -783,7 +835,6 @@ mod no_anchored_placeholder_recovery_tests {
     //! assert the conversion helpers and the watcher-restore seed never panic
     //! and yield a sane "no placeholder, recover watcher/session" result.
     use super::inflight::{InflightTurnState, optional_message_id};
-    use super::optional_message_id as engine_optional_message_id;
     use crate::services::provider::ProviderKind;
 
     fn tui_direct_no_anchor_state() -> InflightTurnState {
@@ -823,38 +874,6 @@ mod no_anchored_placeholder_recovery_tests {
         assert!(super::recovery_inflight_needs_anchor_lifecycle_cleanup(
             &adopted
         ));
-    }
-
-    // A managed turn, or an external turn with a real anchored user message id,
-    // must NOT use the injected-anchor cleanup path.
-    #[test]
-    fn recovery_managed_or_anchored_turn_skips_anchor_cleanup() {
-        // Default turn_source (Managed) with user_msg_id == 0 is not external.
-        let managed = tui_direct_no_anchor_state();
-        assert!(!super::recovery_inflight_needs_anchor_lifecycle_cleanup(
-            &managed
-        ));
-
-        // External-input turn WITH a real anchored user message uses the normal
-        // ⏳ → ✅ block, not the anchor cleanup.
-        let mut anchored = tui_direct_no_anchor_state();
-        anchored.turn_source = super::inflight::TurnSource::ExternalInput;
-        anchored.user_msg_id = 777;
-        assert!(!super::recovery_inflight_needs_anchor_lifecycle_cleanup(
-            &anchored
-        ));
-    }
-
-    #[test]
-    fn optional_message_id_maps_zero_to_none_without_panicking() {
-        assert_eq!(optional_message_id(0), None);
-        assert_eq!(
-            optional_message_id(123),
-            Some(super::MessageId::new(123)),
-            "non-zero ids must still build a real MessageId"
-        );
-        // Reachable via the engine re-export used across the recovery loop.
-        assert_eq!(engine_optional_message_id(0), None);
     }
 
     #[test]

@@ -69,6 +69,8 @@ pub struct Owner {
     first_key_approved: Option<AttemptRef>,
     /// The uncapped original a grant started timing and that start; never persisted.
     granted: Option<(RefusedMember, u64)>,
+    /// Hold episodes already at their cap at boot and still awaiting a readiness judgement.
+    unread_boot_holds: Option<Vec<(RefusedMember, u64)>>,
     /// Diagnostic identity and successful commit count for this adoption; neither authorizes writes.
     incarnation: uuid::Uuid,
     last_success_sequence: u64,
@@ -278,6 +280,7 @@ impl Owner {
             due_refused: None,
             first_key_approved: None,
             granted: None,
+            unread_boot_holds: None,
             claim_number: 0,
             #[cfg(unix)]
             grant_number: 0,
@@ -303,11 +306,6 @@ impl Owner {
         owner.commit_under_lock(file, prepared)?;
         owner.project_slots();
         Ok(owner)
-    }
-
-    #[cfg(all(any(test, feature = "test-support"), unix))]
-    pub fn commit_for_tests(&mut self, next: SnapshotV2) -> Result<(), String> {
-        self.commit(next)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -398,6 +396,7 @@ impl Owner {
         next.bind_reserved();
         // A reserve that did not commit leaves the drive's right in place, so the drive stops.
         self.commit(next)?;
+        self.finish_boot_read(&reset[0]);
         self.reset_start_failures(&reset);
         self.revoke_front();
         Ok(key)

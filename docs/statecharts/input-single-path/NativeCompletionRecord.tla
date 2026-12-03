@@ -1,15 +1,15 @@
 -------------------- MODULE NativeCompletionRecord --------------------
 \* Completion records of a native-owned turn: transcript, channel session selector, scheduled
-\* outcome, work, cleanup order.
+\* outcome, work, first input reactions and cleanup order.
 EXTENDS Naturals
 CONSTANTS Mode, Scenario
 
 VARIABLES outcome, row, cleared, stage, ended, recorded, rows, scope, sched, schedWrites,
           afterClear, deleted, acked, booted, crashed, nativeWork, watcherWork, registry,
-          selector
+          selector, inputView, residueListed
 vars == <<outcome, row, cleared, stage, ended, recorded, rows, scope, sched, schedWrites,
           afterClear, deleted, acked, booted, crashed, nativeWork, watcherWork, registry,
-          selector>>
+          selector, inputView, residueListed>>
 
 Primary == Scenario # "Follower"
 EmptyBody == Scenario = "Empty"
@@ -43,23 +43,26 @@ Init == /\ outcome = "None" /\ row = TRUE /\ cleared = FALSE
         /\ afterClear = FALSE /\ deleted = FALSE /\ acked = FALSE
         /\ booted = TRUE /\ crashed = FALSE
         /\ nativeWork = FALSE /\ watcherWork = FALSE /\ registry = "Free"
-        /\ selector = "Empty"
+        /\ selector = "Empty" /\ inputView = "Waiting" /\ residueListed = FALSE
 
 Commit == /\ booted /\ outcome = "None"
           /\ outcome' = IF Scenario = "Cancelled" THEN "Cancelled" ELSE "Executed"
           /\ UNCHANGED <<row, cleared, stage, ended, recorded, rows, scope, sched, schedWrites,
-                         afterClear, deleted, acked, booted, crashed, nativeWork, watcherWork, registry, selector>>
+                         afterClear, deleted, acked, booted, crashed, nativeWork, watcherWork, registry, selector,
+                         inputView, residueListed>>
 
 AdjacentClear == /\ ClearScenario /\ row /\ ~deleted /\ stage = "Pending"
                  /\ row' = FALSE /\ cleared' = TRUE
                  /\ UNCHANGED <<outcome, stage, ended, recorded, rows, scope, sched, schedWrites,
-                                afterClear, deleted, acked, booted, crashed, nativeWork, watcherWork, registry, selector>>
+                                afterClear, deleted, acked, booted, crashed, nativeWork, watcherWork, registry, selector,
+                         inputView, residueListed>>
 
 \* The watcher's terminal-commit epilogue clears the row it re-read by identity and nonce.
 WatcherClear == /\ WatcherMayClear /\ booted /\ row /\ ~deleted
                 /\ row' = FALSE /\ deleted' = TRUE
                 /\ UNCHANGED <<outcome, cleared, stage, ended, recorded, rows, scope, sched, schedWrites,
-                               afterClear, acked, booted, crashed, nativeWork, watcherWork, registry, selector>>
+                               afterClear, acked, booted, crashed, nativeWork, watcherWork, registry, selector,
+                         inputView, residueListed>>
 
 \* The watcher's streaming finalizer completes a work dispatch with its own body. Without a row
 \* id that is the pre-existing path, whose body choice this model leaves out of scope.
@@ -68,7 +71,8 @@ WatcherCompleteWork == /\ WatcherMayComplete /\ booted /\ outcome = "Executed" /
                        /\ scope' = IF RowHasId THEN "Foreign" ELSE scope
                        /\ UNCHANGED <<outcome, row, cleared, stage, ended, recorded, rows, sched,
                                       schedWrites, afterClear, deleted, acked, booted, crashed,
-                                      nativeWork, registry, selector>>
+                                      nativeWork, registry, selector,
+                         inputView, residueListed>>
 
 \* Live and boot share one rule: the current matching row, never a stale capture.
 RowAvailable == row \/ (Mode = "CapturedFallback" /\ cleared)
@@ -85,6 +89,11 @@ StoresSelector == Eligible /\ Readable /\ WriteOk /\ ~cleared /\ Mode # "NoSelec
 CompletesWork == Eligible /\ Readable /\ ~EmptyBody /\ DispatchTurn
                  /\ (RowHasId \/ Mode = "NativeWithoutId")
 
+Residue == Scenario \in {"IntakeResidue", "UnreadableIntakeResidue", "HeldIntakeResidue"}
+ExactInput == Primary /\ Readable /\ Scenario # "ForeignInputSource"
+MarksInputDone == ExactInput /\ outcome = "Executed" /\ row /\ ~cleared
+                  /\ Mode # "NoInputReaction" /\ ~Residue
+
 Record == /\ booted /\ outcome # "None" /\ stage = "Pending" /\ ~acked
           /\ (Scenario # "BootEmptySessionMap" \/ crashed)
           /\ (Scenario # "RegistryContended" \/ registry = "Held")
@@ -100,19 +109,22 @@ Record == /\ booted /\ outcome # "None" /\ stage = "Pending" /\ ~acked
           \* A re-run sees its own earlier completion; a second writer is counted separately.
           /\ nativeWork' = (nativeWork \/ CompletesWork)
           /\ selector' = IF StoresSelector THEN "Run" ELSE selector
-          /\ UNCHANGED <<outcome, row, cleared, deleted, acked, booted, crashed, watcherWork, registry>>
+          /\ inputView' = IF MarksInputDone THEN "Done" ELSE inputView
+          /\ UNCHANGED <<outcome, row, cleared, deleted, acked, booted, crashed, watcherWork, registry, residueListed>>
 
 DeleteRow == /\ booted /\ outcome # "None" /\ row /\ registry # "Held"
              /\ (stage = "Done" \/ Mode = "NoRecordOrdering")
              /\ row' = FALSE /\ deleted' = TRUE
              /\ UNCHANGED <<outcome, cleared, stage, ended, recorded, rows, scope, sched,
-                            schedWrites, afterClear, acked, booted, crashed, nativeWork, watcherWork, registry, selector>>
+                            schedWrites, afterClear, acked, booted, crashed, nativeWork, watcherWork, registry, selector,
+                         inputView, residueListed>>
 
 Ack == /\ booted /\ outcome # "None" /\ ~row /\ ~acked
        /\ (stage = "Done" \/ Mode = "NoRecordOrdering")
        /\ acked' = TRUE
        /\ UNCHANGED <<outcome, row, cleared, stage, ended, recorded, rows, scope, sched,
-                      schedWrites, afterClear, deleted, booted, crashed, nativeWork, watcherWork, registry, selector>>
+                      schedWrites, afterClear, deleted, booted, crashed, nativeWork, watcherWork, registry, selector,
+                         inputView, residueListed>>
 
 \* A crash loses the in-memory stage; boot replays Record from the durable result.
 Crash == /\ ~crashed /\ booted /\ ~acked
@@ -121,27 +133,49 @@ Crash == /\ ~crashed /\ booted /\ ~acked
              \/ (Scenario = "CrashAfterDelete" /\ deleted))
          /\ crashed' = TRUE /\ booted' = FALSE /\ stage' = "Pending"
          /\ UNCHANGED <<outcome, row, cleared, ended, recorded, rows, scope, sched, schedWrites,
-                        afterClear, deleted, acked, nativeWork, watcherWork, registry, selector>>
+                        afterClear, deleted, acked, nativeWork, watcherWork, registry, selector,
+                         inputView, residueListed>>
 
 Boot == /\ crashed /\ ~booted /\ booted' = TRUE
         /\ UNCHANGED <<outcome, row, cleared, stage, ended, recorded, rows, scope, sched,
-                       schedWrites, afterClear, deleted, acked, crashed, nativeWork, watcherWork, registry, selector>>
+                       schedWrites, afterClear, deleted, acked, crashed, nativeWork, watcherWork, registry, selector,
+                         inputView, residueListed>>
 
 \* A foreign publication holds the shared history lock across the optional recorder read.
 HoldRegistry == /\ Scenario = "RegistryContended" /\ outcome = "Executed" /\ registry = "Free"
                 /\ registry' = "Held"
                 /\ UNCHANGED <<outcome, row, cleared, stage, ended, recorded, rows, scope, sched,
-                               schedWrites, afterClear, deleted, acked, booted, crashed, nativeWork, watcherWork, selector>>
+                               schedWrites, afterClear, deleted, acked, booted, crashed, nativeWork, watcherWork, selector, inputView, residueListed>>
 
 ReleaseRegistry == /\ registry = "Held" /\ stage = "Done" /\ registry' = "Released"
                    /\ UNCHANGED <<outcome, row, cleared, stage, ended, recorded, rows, scope, sched,
-                                  schedWrites, afterClear, deleted, acked, booted, crashed, nativeWork, watcherWork, selector>>
+                                  schedWrites, afterClear, deleted, acked, booted, crashed, nativeWork, watcherWork, selector, inputView, residueListed>>
+
+\* A prior generation left a waiting view after cleaning up the exact native execution.
+ListResidue == /\ Residue /\ acked /\ outcome = "Executed" /\ inputView = "Waiting"
+               /\ ~residueListed
+               /\ residueListed' = TRUE
+               /\ UNCHANGED <<outcome, row, cleared, stage, ended, recorded, rows, scope, sched,
+                              schedWrites, afterClear, deleted, acked, booted, crashed, nativeWork,
+                              watcherWork, registry, selector, inputView>>
+
+\* Model the fresh target-locked read: the row and native custody are gone after ack.
+\* The pending-start and queue probes are represented by HeldIntakeResidue.
+\* A failed V2 re-read also holds the view. Clearing never adds Done.
+ResidueRecheckAllows == ~row /\ acked /\ Scenario \notin {"UnreadableIntakeResidue", "HeldIntakeResidue"}
+ClearResidue == /\ residueListed /\ ResidueRecheckAllows /\ inputView = "Waiting"
+                /\ Mode # "NoResidueSweep"
+                /\ inputView' = "Cleared"
+                /\ UNCHANGED <<outcome, row, cleared, stage, ended, recorded, rows, scope, sched,
+                               schedWrites, afterClear, deleted, acked, booted, crashed, nativeWork,
+                               watcherWork, registry, selector, residueListed>>
 
 Next == Commit \/ AdjacentClear \/ WatcherClear \/ WatcherCompleteWork \/ Record \/ DeleteRow
-        \/ Ack \/ Crash \/ Boot \/ HoldRegistry \/ ReleaseRegistry
+        \/ Ack \/ Crash \/ Boot \/ HoldRegistry \/ ReleaseRegistry \/ ListResidue \/ ClearResidue
 Spec == Init /\ [][Next]_vars /\ WF_vars(Commit) /\ WF_vars(Record) /\ WF_vars(DeleteRow)
         /\ WF_vars(Ack) /\ WF_vars(Boot) /\ WF_vars(WatcherCompleteWork)
         /\ WF_vars(Crash) /\ WF_vars(HoldRegistry) /\ WF_vars(ReleaseRegistry)
+        /\ WF_vars(ListResidue) /\ WF_vars(ClearResidue)
 
 TranscriptRowAtMostOne == rows <= 1
 \* Transcript and work completion are both written from the run's own body only.
@@ -166,4 +200,10 @@ SelectorNotRevivedAfterClear == cleared => selector = "Empty"
 \* A fresh session's first turn is the only writer of its selector: the bridge postlude is skipped.
 SelectorEventuallyStored == (outcome = "Executed" /\ Primary /\ Readable /\ WriteOk /\ ~ClearScenario)
                             ~> selector = "Run"
+InputDoneNeedsExactExecution == inputView = "Done" => (outcome = "Executed" /\ ExactInput /\ ~cleared)
+IntakeResidueNeedsRecheck == inputView = "Cleared" => (residueListed /\ ResidueRecheckAllows)
+InputEventuallyDone == (outcome = "Executed" /\ ExactInput /\ ~ClearScenario /\ ~Residue)
+                       ~> inputView = "Done"
+SettledIntakeResidueEventuallyClears == (Residue /\ acked /\ outcome = "Executed")
+                                        ~> inputView = "Cleared"
 =============================================================================

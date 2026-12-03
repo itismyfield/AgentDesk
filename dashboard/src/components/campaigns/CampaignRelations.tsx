@@ -22,7 +22,8 @@ import CampaignGroupOverview, { buildCampaignGroupOverview, groupCycleText } fro
 import CampaignGroupTasks from "./CampaignGroupTasks";
 import { campaignRawEdges, rawEdgeId } from "./campaignGraphRouting";
 import CampaignNeighborhood from "./CampaignNeighborhood";
-import { campaignGroup, campaignTaskNumber, campaignTaskTitle, groupCampaignNodes } from "./campaignModel";
+import { campaignGroup, campaignStageStep,
+  campaignTaskNumber, campaignTaskTitle, groupCampaignNodes } from "./campaignModel";
 import { cleanBlocker, legacyTask } from "./campaignOverviewModel";
 import type { Tr } from "./campaignPresentation";
 import { loadCampaignView, storedEditorScopes } from "./campaignViewStorage";
@@ -242,7 +243,10 @@ export default function CampaignRelations({ campaign, live, selectedId, onOpen, 
   }, [activeOnly, grouped, campaign.nodes, live, tr]);
 
   const swimlaneLabels = useMemo(() => ({
-    progress: (done: number, total: number) => tr(`${done}/${total} 완료`, `${done} of ${total} done`),
+    progress: (done: number, total: number) =>
+      activeOnly
+        ? tr(`진행·막힘 ${total}개`, `${total} active / blocked`)
+        : tr(`${done}/${total} 완료`, `${done} of ${total} done`),
     waiting: tr("막힌 작업 확인 필요", "Blocked tasks need attention"),
     approve: tr("상세 열기", "Open details"),
     reject: tr("닫기", "Dismiss"),
@@ -264,7 +268,7 @@ export default function CampaignRelations({ campaign, live, selectedId, onOpen, 
       start: tr("시작", "Start"),
       end: tr("완료", "End"),
     },
-  }), [tr]);
+  }), [activeOnly, tr]);
 
   const ganttData = useMemo(() => {
     const fullWaves = computeTaskWaves(
@@ -314,16 +318,19 @@ export default function CampaignRelations({ campaign, live, selectedId, onOpen, 
               : taskView.status === "running"
                 ? "running"
                 : "pending";
+      const stepIdx = campaignStageStep(node.stage).index;
+      const stageRatio = stepIdx >= 6 ? 0.9 : stepIdx === 5 ? 0.8 : stepIdx === 4 ? 0.5 : stepIdx === 3 ? 0.6 : stepIdx === 2 ? 0.35 : 0;
+      const rawRatio = Math.max(taskView.marker.ratio || 0, stageRatio);
       const progress =
         taskView.status === "completed" || taskView.status === "skipped"
           ? 1
           : taskView.status === "running"
-            ? Math.max(0.25, Math.min(0.95, taskView.marker.ratio || 0.5))
+            ? Math.max(0.25, Math.min(0.95, rawRatio || 0.5))
             : isBlocked || Boolean(taskView.gate)
-              ? Math.max(0.15, taskView.marker.ratio || 0.2)
+              ? Math.max(0.15, Math.min(0.95, rawRatio || 0.2))
               : taskView.status === "failed"
-                ? 0.15
-                : 0;
+                ? Math.max(0.15, rawRatio)
+                : rawRatio;
       const statusOverride: GanttTask["statusOverride"] = isCyclic || taskView.status === "failed"
         ? "conflict"
         : taskView.status === "completed" || taskView.status === "skipped"

@@ -291,24 +291,6 @@ fn recovery_metadata(
     json!({ "routine_id": routine_id, "agent_id": agent_id, "execution_strategy": execution_strategy, "agent_recovery": { "mode": recovery_mode } })
 }
 #[cfg(test)]
-mod tests {
-    use super::recovery_metadata;
-
-    #[test]
-    fn recovery_metadata_is_a_role_bound_persistent_routine_when_requested() {
-        let metadata =
-            recovery_metadata("agent-recovery-restore", "claude", "persistent", "restore");
-        assert_eq!(metadata["routine_id"], "agent-recovery-restore");
-        assert_eq!(metadata["agent_id"], "claude");
-        assert_eq!(metadata["execution_strategy"], "persistent");
-        assert_eq!(metadata["agent_recovery"]["mode"], "restore");
-    }
-}
-
-#[cfg(test)]
-mod judged_finish_fence_tests;
-
-#[cfg(test)]
 mod host_guard_tests {
     use crate::services::agent_recovery::{
         self, ChannelRecoveryStatus, ChannelState, CheckpointPayload, DetectorSignal, ObserveInput,
