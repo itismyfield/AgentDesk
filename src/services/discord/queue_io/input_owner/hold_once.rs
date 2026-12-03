@@ -1,7 +1,5 @@
-//! A hold's side effects happen once: re-judging the same original, held for the same typed
-//! reason under the same mailbox actor and writer host claim, repeats no log, notice candidate,
-//! marker or watch arm. A→B→A or a new original generation is a new hold. Kept in process memory
-//! only, so a restart starts every hold afresh; durable notice claims still dedupe the post.
+//! A hold (same original, typed reason, mailbox actor, writer claim) logs, notices and arms once;
+//! A→B→A or a new original is a new hold, and this in-memory record resets on restart.
 #![cfg(unix)]
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
