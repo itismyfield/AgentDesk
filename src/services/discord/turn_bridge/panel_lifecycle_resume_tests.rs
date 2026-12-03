@@ -43,7 +43,8 @@ async fn a_process_resume_whose_check_fails_records_no_second_row_pg() {
         format!("GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO {role}"),
         format!("SET ROLE {role}"),
     ] {
-        sqlx::query(&sql).execute(&pool).await.unwrap();
+        let sql = sqlx::AssertSqlSafe(sql); // a generated role name, no input
+        sqlx::query(sql).execute(&pool).await.unwrap();
     }
     let again = record_process_resume_once(Some(&pool), channel, "turn-2", keys, resume).await;
     sqlx::query("RESET ROLE").execute(&pool).await.unwrap();
@@ -62,7 +63,8 @@ async fn a_process_resume_whose_check_fails_records_no_second_row_pg() {
         format!("REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM {role}"),
         format!("DROP ROLE {role}"),
     ] {
-        sqlx::query(&sql).execute(&pool).await.unwrap();
+        let sql = sqlx::AssertSqlSafe(sql); // a generated role name, no input
+        sqlx::query(sql).execute(&pool).await.unwrap();
     }
     pool.close().await;
     db.drop().await;
