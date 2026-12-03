@@ -33,7 +33,7 @@ use native_input::submit;
 
 mod busy_source;
 mod busy_turn;
-mod held_effects;
+pub(super) mod held_effects;
 #[path = "../intake_turn/owned_busy.rs"]
 pub(in crate::services::discord) mod owned_busy;
 
