@@ -1124,10 +1124,17 @@ async fn readers_parked_historical_missing_source_parks_once_across_boots() {
     let (_, new) = transcript(&path, "next.jsonl", "s2", b"");
     let now = SystemTime::now();
     let stale = now - Duration::from_secs(48 * 3600);
-    std::fs::File::open(&path).unwrap().set_modified(stale).unwrap();
+    std::fs::File::open(&path)
+        .unwrap()
+        .set_modified(stale)
+        .unwrap();
     bindings.commit(hop_at(2, "tmux", Some(&old), &new, BindingCause::Clear, ""));
-    let (mut s, mut w, mut d, mut owed) =
-        reader_engine_at(&h, bindings.clone(), Some(ReaderConfig { dormant: true }), now);
+    let (mut s, mut w, mut d, mut owed) = reader_engine_at(
+        &h,
+        bindings.clone(),
+        Some(ReaderConfig { dormant: true }),
+        now,
+    );
     s.capture(&mut w, &mut d, &mut owed).unwrap();
     reader_tend(&mut s, &mut w, now).await.unwrap();
     std::fs::remove_file(&path).unwrap();
@@ -1139,7 +1146,8 @@ async fn readers_parked_historical_missing_source_parks_once_across_boots() {
         let mut s = Sources::new(CHANNEL, ShadowProvider::Claude, bindings.clone())
             .with_readers(ReaderConfig { dormant: true });
         let mut d = UnitDeriver::new(CHANNEL, ShadowProvider::Claude);
-        s.resume_at(&mut w, &mut d, &mut VecDeque::new(), at).unwrap();
+        s.resume_at(&mut w, &mut d, &mut VecDeque::new(), at)
+            .unwrap();
         parked.push(s.is_parked(&old));
     }
     // The "missing source parked" warning fires only when a reader parks: once, not per boot.
