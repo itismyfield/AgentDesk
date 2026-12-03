@@ -1629,7 +1629,7 @@ async fn i8529_trimmed_post_response_confirms_split_pieces() {
     assert_eq!(f.get_calls.load(Ordering::SeqCst), 0);
 }
 
-/// #8529 DoD 3: a POST response differing only in edge whitespace raises no
+/// A POST response differing only in edge whitespace raises no
 /// `content_transform`; a response whose body actually changed raises exactly one.
 #[cfg(test)]
 #[tokio::test]
