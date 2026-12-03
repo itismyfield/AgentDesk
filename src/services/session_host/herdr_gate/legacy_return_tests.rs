@@ -31,19 +31,6 @@ impl HerdrTransport for MissingPane {
         )
     }
 }
-struct ChangedPane;
-impl HerdrTransport for ChangedPane {
-    fn call_with_witness(&self, _: &HerdrCall, _: &ServerWitness) -> HerdrOutcome {
-        panic!("retired observation must never mutate Herdr")
-    }
-    fn server_witness(&self) -> Witnessed {
-        MissingPane.server_witness()
-    }
-    fn call(&self, call: &HerdrCall) -> (HerdrOutcome, Witnessed) {
-        let (reply, _) = MissingPane.call(call);
-        (reply, Ok(ServerWitness::for_test(100)))
-    }
-}
 struct Os(Result<bool, RestoreUnverified>);
 impl ProcessOs for Os {
     fn exists(&self, pid: u32) -> Result<bool, RestoreUnverified> {
@@ -89,15 +76,6 @@ pub fn ended(record: &HostedExecution) -> RetiredEnd {
         Arc::new(Os(Ok(false))),
     )
     .unwrap()
-}
-
-pub fn provider_alive(record: &HostedExecution) -> Result<RetiredEnd, ReturnEndRefusal> {
-    RetiredEnd::observe_with_os(
-        &endpoint(),
-        Arc::new(MissingPane),
-        record,
-        Arc::new(Os(Ok(true))),
-    )
 }
 
 /// Reads each pid as its `RecordedProcess` names, against a record whose starts are

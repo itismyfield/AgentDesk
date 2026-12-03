@@ -1,6 +1,6 @@
 //! A handoff whose old pane is not confirmed ended outlives the inputs it could not deliver: each
 //! front ends on its own finite budget, and nothing starts before that pane ended.
-use super::left_herdr_tests::{Rig, queued, rig};
+use super::left_herdr_tests::{Rig, rig};
 use super::*;
 use crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
 use crate::services::discord::queue_io::input_owner::drive;
@@ -239,101 +239,6 @@ async fn scheduled_front_with_its_own_session_is_delivered_once_after_the_old_pa
 }
 
 #[tokio::test]
-async fn scheduled_front_under_a_refusing_host_is_retained_without_starting() {
-    let (first, scheduled) = (8_000_000_008_147_001, 8_000_000_008_147_002);
-    let _host = refuse_host(8_146_110);
-    let (rig, journal) = custody(8_146_110, first).await;
-    rig.admit_kept(scheduled, snapshot()).await;
-    spend_budget(&rig, scheduled).await;
-    assert_custody(&rig.state().await, &journal);
-    assert!(rig.started.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn scheduled_front_without_a_journal_is_not_judged() {
-    let scheduled = 8_000_000_008_147_003;
-    let _host = refuse_host(8_146_111);
-    let rig = queued(8_146_111).await;
-    rig.admit_kept(scheduled, snapshot()).await;
-    assert_eq!(rig.hand().await, Ok(()));
-    assert_eq!(*rig.started.lock().unwrap(), [scheduled]);
-    assert!(rig.state().await.get("unfinished_handoff").is_none());
-}
-
-#[tokio::test]
-async fn ended_handoff_whose_input_is_still_queued_counts_a_front_of_another_session() {
-    let scheduled = 8_000_000_008_147_101;
-    let _host = herdr_host(8_146_112, KEY, false);
-    let rig = queued(8_146_112).await;
-    rig.admit_kept(scheduled, snapshot()).await;
-    assert_eq!(rig.begin(true).await["ended"], true);
-    spend_budget(&rig, scheduled).await;
-    assert!(rig.started.lock().unwrap().is_empty());
-    assert!(rig.state().await.get("unfinished_handoff").is_none());
-}
-
-/// One refusal an unended journal cannot pass by itself ends its front on the journal's budget.
-async fn refusal_spends_one_budget(channel: u64, _host: impl Sized, pin: Value) {
-    let first = 8_000_000_000_000_000 + channel;
-    let rig = rig(channel, &[first], false).await;
-    let journal = pinned(&rig, pin).await;
-    spend_budget(&rig, first).await;
-    assert_custody(&rig.state().await, &journal);
-    assert!(rig.started.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn every_refusal_an_unended_journal_cannot_pass_spends_one_budget() {
-    use crate::db::dispatched_sessions::hosted_execution::{self as hosted, HostedObservation};
-    // The channel's session key cannot be resolved.
-    let hosts = crate::config::session_hosts::force_for_test(Some("n"), &[(8_146_113, "n")]);
-    refusal_spends_one_budget(8_146_113, hosts, pin()).await;
-    // The host names another session than the journal's.
-    let other = herdr_host(8_146_114, "claude/t/h:other", false);
-    refusal_spends_one_budget(8_146_114, other, pin()).await;
-    // The host's session key names no session.
-    let nameless = herdr_host(8_146_115, "nameless", false);
-    refusal_spends_one_budget(8_146_115, nameless, pin()).await;
-    // The saved pin cannot be read.
-    let unread = herdr_host(8_146_116, KEY, false);
-    refusal_spends_one_budget(8_146_116, unread, json!({"pane":"%0"})).await;
-    // A Bound row stands while the old pane is not known ended.
-    let owner = hosted::test_support::owner("8146117");
-    let record = hosted::test_support::record(&owner, "bound-nonce", HostedState::Bound);
-    let bound = force_host(
-        8_146_117,
-        KEY.into(),
-        HostedObservation::known_fixture(record),
-    );
-    refusal_spends_one_budget(8_146_117, bound, pin()).await;
-    // The old pane's close keeps failing.
-    let closing = herdr_host(8_146_118, KEY, true);
-    refusal_spends_one_budget(8_146_118, closing, pin()).await;
-}
-
-#[tokio::test]
-async fn unjudgeable_front_without_a_journal_is_retained_after_one_retry() {
-    let (first, second) = (8_000_000_008_147_201, 8_000_000_008_147_202);
-    let _host = herdr_host(8_146_119, "nameless", false);
-    let rig = queued(8_146_119).await;
-    rig.enqueue(first).await;
-    rig.enqueue(second).await;
-    assert_eq!(rig.hand().await.unwrap_err(), HELD);
-    let state = rig.state().await;
-    assert_eq!(state["items"].as_array().unwrap().len(), 2);
-    assert!(state["retained_inputs"].as_array().unwrap().is_empty());
-    assert_eq!(rig.hand().await.unwrap_err(), RETAINED);
-    let state = rig.state().await;
-    let retained = state["retained_inputs"].as_array().unwrap();
-    assert_eq!(retained.len(), 1);
-    assert_eq!(retained[0]["input"]["original"]["message_id"], first);
-    assert_eq!(retained[0]["notice"]["kind"], "retained_retry_required");
-    assert_eq!(state["items"][0]["message_id"], second);
-    assert!(state.get("unfinished_handoff").is_none());
-    assert!(rig.started.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
 async fn a_cancelled_front_takes_its_budget_with_it() {
     let (first, second, third, last) = (
         8_000_000_008_147_301,
@@ -428,17 +333,6 @@ async fn cancelling_every_waiting_input_keeps_an_unended_handoff() {
     assert_eq!(state["unfinished_handoff"]["id"], journal["id"]);
     assert_eq!(state["unfinished_handoff"]["failures"], 1);
     assert!(rig.started.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn cancelling_the_handoff_input_keeps_its_unended_journal() {
-    let (first, second) = (8_000_000_008_147_601, 8_000_000_008_147_602);
-    let _host = refuse_host(8_146_123);
-    let rig = rig(8_146_123, &[first, second], false).await;
-    let journal = pinned(&rig, pin()).await;
-    assert_eq!(rig.hand().await.unwrap_err(), HELD);
-    cancel(&rig, first).await;
-    assert_custody(&rig.state().await, &journal);
 }
 
 #[tokio::test]

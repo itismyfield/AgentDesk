@@ -249,6 +249,48 @@ describe("useDashboardSocket performance & replay contract", () => {
     expect(ws2.url).toContain("since=102");
   });
 
+  it("keeps the newest same-incarnation cursor when `<incarnation>-<seq>` frames arrive out of order", async () => {
+    vi.useFakeTimers();
+    const onEvent = vi.fn();
+
+    function Probe() {
+      useDashboardSocket(onEvent);
+      return null;
+    }
+
+    await act(async () => {
+      root.render(<Probe />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const ws1 = MockWebSocket.instances[0]!;
+    await act(async () => {
+      ws1.emitOpen();
+      ws1.emitMessage({ type: "kanban_card_updated", id: "a1-102", payload: { id: "card-102" } });
+      ws1.emitMessage({ type: "kanban_card_updated", id: "a1-101", payload: { id: "card-101" } });
+      ws1.emitMessage({ type: "kanban_card_updated", id: "a1-102", payload: { id: "card-102-dup" } });
+    });
+    expect(onEvent.mock.calls.map(([ev]) => (ev.payload as { id?: string }).id)).toEqual(["card-102", "card-101"]);
+
+    await act(async () => {
+      ws1.close();
+      await vi.advanceTimersByTimeAsync(1_500);
+    });
+    const ws2 = MockWebSocket.instances[1]!;
+    expect(ws2.url).toContain("since=a1-102");
+
+    // A restarted server mints a new incarnation; its low sequence becomes the cursor.
+    await act(async () => {
+      ws2.emitOpen();
+      ws2.emitMessage({ type: "kanban_card_updated", id: "b2-1", payload: { id: "after-restart-1" } });
+      ws2.close();
+      await vi.advanceTimersByTimeAsync(1_500);
+    });
+    expect(MockWebSocket.instances[2]!.url).toContain("since=b2-1");
+  });
+
   it("coalesces rapid bursts of WS messages and flushes pending event.id on pagehide, close, and cleanup (P2-1)", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-11-27T12:00:00Z"));
