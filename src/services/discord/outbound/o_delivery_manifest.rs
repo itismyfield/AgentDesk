@@ -23,6 +23,7 @@ use std::{
 use tokio::time::Instant;
 
 pub(super) const BODY_CAP: usize = 1024 * 1024;
+const NATIVE_PIECE_CAP: usize = 256;
 const SOURCE_CAP: usize = 2 * 1024 * 1024;
 pub(super) const PREFIX_CAP: usize = 64 * 1024 * 1024;
 #[cfg(any(test, feature = "test-support"))]
@@ -606,7 +607,7 @@ fn derive_lines(
                 return None;
             }
         }
-        if manifest.body.len() > BODY_CAP {
+        if manifest.body.len() > BODY_CAP || manifest.pieces.len() > NATIVE_PIECE_CAP {
             return None;
         }
         offset = record.end;
