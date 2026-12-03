@@ -1229,9 +1229,7 @@ IMPORTANT: Format your responses using Markdown for better readability:
                     StreamMessage::OutputOffset { offset } => {
                         debug_log(&format!("  >>> OutputOffset: {offset}"));
                     }
-                    StreamMessage::Thinking { .. } => {
-                        debug_log("  >>> Thinking block received");
-                    }
+                    StreamMessage::Thinking { .. } => debug_log("  >>> Thinking block received"),
                 }
 
                 // Send message to channel
