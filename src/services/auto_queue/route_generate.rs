@@ -875,7 +875,6 @@ mod deploy_gate_request_rejection_tests {
             crate::phase_gate::DEPLOY_GATE_UNAVAILABLE_REASON
         );
     }
-
 }
 
 #[cfg(test)]
@@ -965,7 +964,6 @@ mod dependency_hold_tests {
         pool.close().await;
         pg_db.drop().await;
     }
-
 }
 
 #[cfg(test)]

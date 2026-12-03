@@ -1354,7 +1354,6 @@ mod dispatch_terminal_sync_pg_tests {
         pool.close().await;
         pg_db.drop().await;
     }
-
 }
 
 #[cfg(test)]
