@@ -4839,8 +4839,8 @@ fn subagent_activity_refreshes_ttl_clock_so_live_slots_survive_render_sweep() {
     }
 }
 
-// A real Discord snowflake (well below the 8e18 synthetic floor).
-const ANCHOR_TEST_USER_MSG_ID: u64 = 1_520_312_799_245_504_542;
+// A fixture snowflake below the 8e18 synthetic-headless floor.
+const ANCHOR_TEST_USER_MSG_ID: u64 = 900_000_000_000_038_112;
 
 #[test]
 fn turn_request_anchor_survives_turn_reset() {
@@ -4852,12 +4852,12 @@ fn turn_request_anchor_survives_turn_reset() {
     events.set_turn_request_anchor(
         channel_id,
         Some(ANCHOR_TEST_USER_MSG_ID),
-        Some("1469870512812462284".into()),
+        Some("900000000000038111".into()),
     );
     events.clear_channel_preserving_footer_residuals(channel_id);
-    assert_eq!(
-        events.request_user_msg_id_for_test(channel_id),
-        Some(ANCHOR_TEST_USER_MSG_ID),
+    let panel = events.render_status_panel(channel_id, &ProviderKind::Claude, 1_700_000_000);
+    assert!(
+        panel.contains("/channels/900000000000038111/38111/900000000000038112"),
         "anchor must be preserved across the turn-content reset"
     );
 }
@@ -4871,7 +4871,7 @@ fn turn_request_anchor_cleared_on_tui_direct() {
     events.set_turn_request_anchor(
         channel_id,
         Some(ANCHOR_TEST_USER_MSG_ID),
-        Some("1469870512812462284".into()),
+        Some("900000000000038111".into()),
     );
     events.set_turn_request_anchor(channel_id, None, None);
     assert_eq!(events.request_user_msg_id_for_test(channel_id), None);
