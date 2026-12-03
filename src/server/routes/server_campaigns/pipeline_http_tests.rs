@@ -58,6 +58,30 @@ async fn pipeline_v1_has_one_existing_start() {
 }
 
 #[tokio::test]
+async fn pipeline_v2_names_unreachable_state() {
+    let mut pipeline = graph();
+    pipeline["states"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"orphan","kind":"end_failure"}));
+    diagnostic(
+        pipeline.clone(),
+        "STATE_UNREACHABLE",
+        "/states/2",
+        json!("orphan"),
+        Value::Null,
+    )
+    .await;
+
+    pipeline["transitions"][0]["retry"] = json!({"budget_id":"repairs","max":1,"then_to":"orphan"});
+    let (app, _dir) = app(None);
+    assert_eq!(
+        request(&app, "POST", VALIDATE, Some(json!({"pipeline":pipeline}))).await,
+        (StatusCode::OK, json!({"errors":[],"warnings":[]}))
+    );
+}
+
+#[tokio::test]
 async fn pipeline_v3_names_bad_targets_and_references() {
     let mut pipeline = graph();
     pipeline["transitions"][0]["to"] = json!("missing");
