@@ -39,16 +39,6 @@ fn key(name: &str) -> String {
 
 #[tokio::test]
 async fn session_webhook_keeps_newer_active_dispatch_pg() {
-    use crate::services::dispatched_sessions::{
-        HookSessionBody, HookSessionQuery, hook_session_with_query,
-    };
-    use axum::{
-        Json,
-        extract::{Query, State},
-        http::StatusCode,
-    };
-    use serde_json::json;
-
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     sqlx::query("INSERT INTO kanban_cards (id, title) VALUES ('webhook-card', 'Webhook card')")
@@ -64,44 +54,24 @@ async fn session_webhook_keeps_newer_active_dispatch_pg() {
     .await
     .expect("create ordered dispatches for the card");
 
-    let root = tempfile::tempdir().expect("test policy directory");
-    let mut config = crate::config::Config::default();
-    config.policies.dir = root.path().to_owned();
-    config.policies.hot_reload = false;
-    let state = crate::app_state::AppState::<()> {
-        pg_pool: Some(pool.clone()),
-        engine: crate::engine::PolicyEngine::new_without_pg_for_tests(&config)
-            .expect("create policy engine"),
-        config: std::sync::Arc::new(config),
-        broadcast_tx: crate::eventbus::new_broadcast(),
-        batch_buffer: Default::default(),
-        health_registry: None,
-        cluster_instance_id: None,
-    };
     let session_key = key("AgentDesk-claude-dispatch-webhook");
-    let post = |status: &str,
-                dispatch: Option<&str>,
-                start: Option<&str>,
-                nonce: Option<&str>,
-                legacy: bool| {
-        let body: HookSessionBody = serde_json::from_value(json!({
-            "session_key": session_key,
-            "status": status,
-            "dispatch_id": dispatch,
-            "channel_id": CHANNEL,
-            "identity_kind": (!legacy).then_some("discord_channel"),
-            "discord_token_hash": (!legacy).then_some(TOKEN),
-            "turn_start_nonce": start,
-            "session_info": dispatch.unwrap_or("no-dispatch"),
-        }))
-        .expect("deserialize webhook body");
-        hook_session_with_query(
-            State(state.clone()),
-            Query(HookSessionQuery {
-                expected_turn_nonce: nonce.map(str::to_owned),
-            }),
-            Json(body),
-        )
+    let post = async |status: &str,
+                      dispatch: Option<&str>,
+                      start: Option<&str>,
+                      nonce: Option<&str>,
+                      legacy: bool| {
+        let mut report = params_without_nonce(&session_key);
+        report.status = status;
+        report.active_dispatch_id = dispatch;
+        report.turn_start_nonce = start;
+        report.session_info = Some(dispatch.unwrap_or("no-dispatch"));
+        if let Some(nonce) = nonce {
+            upsert_hook_session_terminal_pg(&pool, report, Some(identity()), nonce).await
+        } else if legacy {
+            upsert_legacy_hook_session_pg(&pool, report).await
+        } else {
+            upsert_hook_session_with_identity_pg(&pool, report, Some(identity())).await
+        }
     };
     let snapshot = || async {
         sqlx::query_as::<_, (Option<String>, String, String)>(
@@ -128,19 +98,17 @@ async fn session_webhook_keeps_newer_active_dispatch_pg() {
         ("disconnected", None, true),
         ("idle", Some("n2"), false),
     ] {
-        assert_eq!(
-            post(status, Some("D1"), None, nonce, legacy)
-                .await
-                .unwrap()
-                .0,
-            StatusCode::OK
-        );
+        let replay = post(status, Some("D1"), None, nonce, legacy).await.unwrap();
         assert_eq!(snapshot().await, current, "late D1 {status} report");
+        assert!(!replay.applied, "late D1 {status} report");
     }
     let wrong_nonce = post("idle", Some("D1"), None, Some("n1"), false)
         .await
         .unwrap_err();
-    assert_eq!(wrong_nonce.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        wrong_nonce.conflict_kind(),
+        Some(SessionIdentityConflictKind::OwnershipMismatch)
+    );
     assert_eq!(snapshot().await, current);
 
     post("turn_active", None, None, None, false).await.unwrap();
