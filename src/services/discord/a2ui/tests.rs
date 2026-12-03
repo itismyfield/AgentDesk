@@ -120,14 +120,14 @@ fn a2ui_fence_recognizes_only_one_top_level_create() {
     let envelope = create_surface_envelope();
     let json = serde_json::to_string_pretty(&envelope).unwrap();
     let fence = format!("```a2ui\n{json}\n```");
-    let body = format!("결과\n{fence}\n끝");
+    let mut body = format!("결과\n{fence}\n끝");
     let detected = super::detect_surface(&body).unwrap();
     assert_eq!(detected.surface.id(), "summary");
     assert_eq!(detected.original_json, format!("{json}\n"));
     assert_eq!(&body[detected.fence_range.clone()], fence);
-    let mut remaining = body;
-    remaining.replace_range(detected.fence_range, "");
-    assert_eq!(remaining, "결과\n\n끝");
+    let range = detected.fence_range;
+    body.replace_range(range, "");
+    assert_eq!(body, "결과\n\n끝");
     assert!(super::detect_surface(&fence.replace('\n', "\r\n")).is_some());
 
     let prefix_lines = |prefix: &str| {
