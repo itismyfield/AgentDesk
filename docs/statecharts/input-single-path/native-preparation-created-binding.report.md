@@ -36,5 +36,5 @@ TLC 1.7.4로 안전성과 활성 속성을 검증했다. `CreatedBindingFixed`�
 
 - **①** `first_thread_input_after_restart_uses_current_execution`은 옛 nonce의 바인딩만 있던 스레드에 첫 입력을 보낸다. 현재 nonce의 pin과 paste·Enter 각 1회를 확인하며, 등록 뒤 nonce를 교체한 경우 두 키 효과를 0회로 확인한다.
 - **⑥** `NativePreparationCreatedBinding{Fixed,OldOnly,Replaced}.cfg`는 위 TLC 설정이다.
-- ⏳ 교차 검증은 `burn/i8459-notice`의 `b33c441783`과 기존 `regrants_of_one_held_original_post_its_notice_once_and_edit_it`을 기준으로 한다. 유효한 대상 크레이트는 `adk-engine`이며, `i8459-notice-t`의 0개 실행은 증거에서 제외한다.
+- ⏳ 교차 검증은 `burn/i8459-notice`의 `b33c441783`과 기존 `regrants_of_one_held_original_post_its_notice_once_and_edit_it`을 기준으로 한다. `adk-engine`에서 `i8459-notice-red3`는 해당 시험 1개가 실패했고 `i8459-notice-t2`는 같은 시험이 통과했다.
 - 배포 E2E는 이전 바인딩을 보존한 채 재시작한 같은 스레드에 첫 입력을 한 번 보내고, 입력 메시지 ID·답 본문 메시지 ID·배포 전체 SHA를 이 보고서에 남긴다.
