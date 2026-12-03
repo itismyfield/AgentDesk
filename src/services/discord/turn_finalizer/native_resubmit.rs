@@ -38,6 +38,24 @@ impl Seen {
     /// True while `id` was last tried against this same stamp.
     pub(super) fn holds(&self, id: &str, stamp: &Stamp) -> bool {
         let seen = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(old) = seen.get(id) {
+            eprintln!(
+                "STAMPDIFF id={id} reg={} cust={} pend={} owner={} row={} pool={} offer={} regs={:?}->{:?}",
+                old.registries != stamp.registries,
+                old.custody != stamp.custody,
+                old.pending != stamp.pending,
+                old.owner != stamp.owner,
+                old.row != stamp.row,
+                old.pool != stamp.pool,
+                old.offer != stamp.offer,
+                old.registries,
+                stamp.registries,
+            );
+            if let (Some(a), Some(b)) = (&old.offer, &stamp.offer) {
+                eprintln!("STAMPOFFER obs={} cur={} idx={} origin={}", a.0 != b.0, a.1 != b.1, a.2 != b.2, a.3 != b.3);
+                if a.1 != b.1 { eprintln!("STAMPCUR {:?}\n---\n{:?}", a.1, b.1); }
+            }
+        }
         seen.get(id).is_some_and(|seen| seen == stamp)
     }
 
