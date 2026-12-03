@@ -298,4 +298,219 @@ mod tests {
         }
         assert!(!create_in_effect());
     }
+    // ② #8339 S1b: a recorded relay's create reaches only the planned server for the planned
+    // owner; the relay it starts serves only its own execution and outlives AgentDesk's client.
+    #[cfg(unix)]
+    mod recorded_relay {
+        use std::path::Path;
+        use std::sync::{Arc, Mutex};
+
+        use super::*;
+        use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
+        use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
+        use crate::services::agy_acp::lifecycle_tests::{alive, fake_launch, pid_file};
+        use crate::services::agy_acp::plan::RecordedStdio;
+        use crate::services::agy_acp::relay::Controller;
+        use crate::services::agy_acp::relay::launch::serve;
+        use crate::services::herdr_launch::workspace_marker;
+        use crate::test_support::wait::WAIT_CAP;
+
+        type Served = tokio::task::JoinHandle<std::io::Result<()>>;
+
+        /// A pane that runs its command: the relay entry with the spec the command names.
+        struct Pane(tokio::runtime::Handle, Mutex<Option<Served>>);
+
+        impl HerdrLaunchHost for Pane {
+            fn mode(&self, _: &HerdrLaunchEndpoint) -> crate::config::session_hosts::EndpointMode {
+                crate::config::session_hosts::EndpointMode::LegacyDedicated
+            }
+            fn restore_resume(&self, _: &HerdrLaunchEndpoint) -> RestoreResume {
+                RestoreResume::On
+            }
+            fn create(&self, request: &HerdrCreateRequest) -> HerdrCreateOutcome {
+                let (_, spec) = request.command.rsplit_once(' ').unwrap();
+                let spec = spec.trim_matches('\'').to_owned();
+                let served = self.0.spawn(async move { serve(Path::new(&spec)).await });
+                *self.1.lock().unwrap() = Some(served);
+                HerdrCreateOutcome::Created {
+                    pane_id: "w1:p1".into(),
+                }
+            }
+            fn launch_evidence(&self, _: &EvidenceProbe) -> Result<ExpectedExecution, EvidenceGap> {
+                Err(EvidenceGap::UnknownEndpoint)
+            }
+        }
+
+        const CHANNEL: &str = "1479671301387059405";
+
+        fn endpoint() -> HerdrLaunchEndpoint {
+            HerdrLaunchEndpoint {
+                execution_node: "test-node".into(),
+                config_key: "herdr.default".into(),
+                socket_addr: "/adk/herdr.sock".into(),
+                herdr_session: "agentdesk".into(),
+            }
+        }
+
+        fn prepared(dir: &Path) -> RelayLaunch {
+            planned(
+                dir,
+                owner(CHANNEL),
+                SessionIdentityKind::DiscordChannel,
+                endpoint(),
+            )
+        }
+
+        fn planned(
+            dir: &Path,
+            owner: HostedOwner,
+            identity: SessionIdentityKind,
+            endpoint: HerdrLaunchEndpoint,
+        ) -> RelayLaunch {
+            let plan = RecordedStdio {
+                endpoint,
+                owner,
+                identity,
+                execution_nonce: uuid::Uuid::new_v4(),
+                witness: ServerWitness::for_test(1),
+            };
+            let provider = fake_launch(dir, "pane");
+            let entry = Path::new("/adk/bin/agentdesk");
+            RelayLaunch::prepare(&dir.join("relays"), plan, &provider, "cfg".into(), entry).unwrap()
+        }
+
+        fn request(relay: &RelayLaunch) -> HerdrCreateRequest {
+            HerdrCreateRequest {
+                endpoint: endpoint(),
+                label: workspace_marker(&owner(CHANNEL).logical_key, &relay.plan().nonce()),
+                cwd: relay.cwd().into(),
+                command: relay.command().into(),
+                restore_off_witness: ServerWitness::for_test(1),
+            }
+        }
+
+        fn create(
+            on: &dyn InteractiveSessionHost,
+            host: &dyn HerdrLaunchHost,
+            request: &HerdrCreateRequest,
+            relay: &RelayLaunch,
+        ) -> HostCreation {
+            let launching = clear_epoch::Launching::for_launch(&owner(CHANNEL)).unwrap();
+            let checked = launching.scope().check_epoch().unwrap();
+            let permit = checked.begin_effect().unwrap();
+            let create = HostCreate::herdr(host, request, &permit).recorded(relay);
+            on.create(create).creation
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_relay_launch_attaches_its_own_execution_and_outlives_its_client() {
+            let tmp = tempfile::tempdir_in("/tmp").unwrap();
+            let relay = prepared(tmp.path());
+            let pane = Pane(tokio::runtime::Handle::current(), Mutex::default());
+            let herdr = host_for(HostKind::Herdr);
+            let created = create(herdr, &pane, &request(&relay), &relay);
+            assert_eq!(created, HostCreation::Created("w1:p1".into()));
+            assert_eq!(relay.header().execution_nonce, relay.plan().execution_nonce);
+            let first = relay.attach(WAIT_CAP).await.unwrap();
+            let pid = pid_file(tmp.path(), "pane.log.pid");
+            drop(first);
+            // AgentDesk's side is gone; the relay still serves this execution and agy still runs.
+            let again = relay.attach(WAIT_CAP).await.unwrap();
+            assert!(again.barrier().start > 0);
+            assert!(alive(pid));
+            let mut foreign = relay.header().clone();
+            foreign.execution_nonce = uuid::Uuid::new_v4();
+            assert!(Controller::attach(relay.dir(), &foreign).await.is_err());
+            let served = pane.1.lock().unwrap().take().unwrap();
+            assert!(!served.is_finished());
+            drop(again);
+            assert_eq!(unsafe { libc::kill(-(pid as i32), libc::SIGKILL) }, 0);
+            tokio::time::timeout(WAIT_CAP, served)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+        }
+
+        // The Herdr launch acts only for the owner, row kind and endpoint the relay plan names:
+        // any other is refused before a row read, a Pending or a create.
+        #[tokio::test]
+        async fn a_relay_plan_for_another_owner_kind_or_endpoint_is_refused_before_any_io() {
+            use crate::services::herdr_launch::{
+                HerdrLaunch, HerdrLaunchCommand, HerdrLaunchError, RELAY_PLAN_DIFFERS,
+                launch_herdr_session_as,
+            };
+            use SessionIdentityKind::{DiscordChannel, ScheduledSnapshot};
+            let _root = crate::config::TestRuntimeRootGuard::new();
+            let pool = sqlx::postgres::PgPoolOptions::new()
+                .connect_lazy("postgres://127.0.0.1:1/unused")
+                .unwrap();
+            let tmp = tempfile::tempdir_in("/tmp").unwrap();
+            let mut other = owner(CHANNEL);
+            other.logical_key = "AgentDesk-claude-other".into();
+            let mut elsewhere = endpoint();
+            elsewhere.socket_addr = "/adk/other.sock".into();
+            let cases = [
+                (other, DiscordChannel, endpoint()),
+                (owner(CHANNEL), ScheduledSnapshot, endpoint()),
+                (owner(CHANNEL), DiscordChannel, elsewhere),
+            ];
+            for (owner, identity, planned_at) in cases {
+                let relay = planned(tmp.path(), owner, identity, planned_at);
+                let host = Arc::new(Replying(
+                    HerdrCreateOutcome::NotSent("unused".into()),
+                    Mutex::default(),
+                ));
+                let launch = HerdrLaunch {
+                    endpoint: Some(endpoint()),
+                    owner: super::owner(CHANNEL),
+                    channel_id: None,
+                    expected_native_session_id: None,
+                    resume: false,
+                    resume_start: None,
+                    provider_root: None,
+                    takeover_ended: |_, _, _| {},
+                };
+                let command = |_: &_| -> Result<HerdrLaunchCommand, String> {
+                    panic!("prepared for a refused relay plan")
+                };
+                let authority = (DiscordChannel, Some(Arc::new(relay)));
+                let launched =
+                    launch_herdr_session_as(&pool, launch, authority, command, host.clone());
+                let refused = HerdrLaunchError::Unsupported(RELAY_PLAN_DIFFERS);
+                assert_eq!(launched.await, Err(refused));
+                assert!(host.1.lock().unwrap().is_empty());
+            }
+        }
+
+        #[test]
+        fn a_relay_create_naming_another_server_owner_or_host_never_reaches_the_host() {
+            let tmp = tempfile::tempdir_in("/tmp").unwrap();
+            let relay = prepared(tmp.path());
+            let reply = HerdrCreateOutcome::Created {
+                pane_id: "w1:p1".into(),
+            };
+            let host = Replying(reply, Mutex::default());
+            let planned = request(&relay);
+            let other_server = HerdrCreateRequest {
+                restore_off_witness: ServerWitness::for_test(2),
+                ..planned.clone()
+            };
+            let other_owner = HerdrCreateRequest {
+                label: workspace_marker("AgentDesk-claude-other", &relay.plan().nonce()),
+                ..planned.clone()
+            };
+            let herdr = host_for(HostKind::Herdr);
+            for request in [&other_server, &other_owner] {
+                let created = create(herdr, &host, request, &relay);
+                assert!(matches!(created, HostCreation::NotSent(_)), "{request:?}");
+            }
+            let tmux = create(&TmuxHost, &host, &planned, &relay);
+            assert_eq!(tmux, HostCreation::NotSent(KIND_MISMATCH.into()));
+            assert!(host.1.lock().unwrap().is_empty());
+            let created = create(herdr, &host, &planned, &relay);
+            assert_eq!(created, HostCreation::Created("w1:p1".into()));
+            assert_eq!(*host.1.lock().unwrap(), [(planned, true)]);
+        }
+    }
 }
