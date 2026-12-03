@@ -275,7 +275,7 @@ def default_filter(tests):
 def _check_base_config(cfg):
     ci = cfg.get("profile", {}).get("ci", {})
     expected = {"default-filter": "all()", "retries": 0, "flaky-result": "fail",
-                "fail-fast": False, "test-threads": 1}
+                "fail-fast": False, "test-threads": 4}
     for key, value in expected.items():
         if type(ci.get(key)) is not type(value) or ci.get(key) != value:
             raise PlanError(f"base config profile.ci.{key} must be {value!r}, got {ci.get(key)!r}")
