@@ -20,10 +20,13 @@ repository is already clippy-clean.
 
 ## Current Staging
 
-`Cargo.toml` configures eleven deny entries: the `correctness` group and ten
-individual lints, `dbg_macro`, `todo`, `unimplemented`, `await_holding_lock`,
-`drop_non_drop`, `mistyped_literal_suffixes`, `large_enum_variant`,
-`result_large_err`, `too_many_arguments` and `type_complexity`.
+The root `Cargo.toml` defines eleven denies in `[workspace.lints.clippy]`.
+The `correctness` group and the individual lints `dbg_macro`, `todo`,
+`unimplemented`, `await_holding_lock`, `drop_non_drop`,
+`mistyped_literal_suffixes`, `large_enum_variant`, `result_large_err`,
+`too_many_arguments` and `type_complexity` apply to each package that opts in.
+Every workspace package, including `agentdesk`, opts in with
+`workspace = true` in its `[lints]` table. New packages need the same declaration.
 The authoritative staged command is
 `cargo clippy --workspace --all-targets --features adk-base/test-support -- -W clippy::all`.
 The trailing group level lowers the Cargo levels of group-member denies;
@@ -33,14 +36,13 @@ Effective denies for lib/bin under the staged command: `dbg_macro`, `todo`,
 `unimplemented`, `await_holding_lock`, `drop_non_drop`, `mistyped_literal_suffixes`
 and the `correctness` group.
 
-The first three are outside `clippy::all`. For the other entries, `src/lib.rs`
-and `src/main.rs` redeclare crate-level `#![deny(clippy::<lint>)]` attributes,
-which keep them denied under this argv. These attributes cover the lib/bin
-crates, including their unit tests; separate integration-test crates are not
-covered by those attributes. The library retains existing individual correctness
-allows for `absurd_extreme_comparisons` and `overly_complex_bool_expr`; the group
-deny does not remove them. Configured Cargo deny entries alone must not be
-mistaken for effective hard gates under this argv.
+The first three are outside `clippy::all`. Each package's library and binary
+crate roots use `#![deny(clippy::<lint>)]` for the other four entries to keep
+them denied under this command. The attributes cover those targets and their
+unit tests. Separate integration-test crates get their lint levels from Cargo
+and the command line. Individual allows for correctness lints such as
+`absurd_extreme_comparisons` and `overly_complex_bool_expr` still take precedence
+over the group deny where declared.
 
 Main and PR lint run this same invocation once, adding only Cargo's JSON output
 format. `check_clippy_warning_count.py` counts compiler warning diagnostics

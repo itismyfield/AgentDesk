@@ -18,7 +18,7 @@ fn turn(channel_id: u64, user_msg_id: u64) -> InflightTurnState {
         PROVIDER,
         channel_id,
         Some("adk-5951-s1".to_string()),
-        343_742_347_365_974_026,
+        42_001,
         user_msg_id,
         18,
         "user prompt".to_string(),
@@ -78,6 +78,10 @@ fn guarded_save_outcome_truth_table_separates_all_six_identity_mismatch_causes()
     // The value that authorizes repair: nothing on disk at all.
     let temp = tempfile::TempDir::new().expect("runtime root");
     let mut orphan = turn(5_951_000, 77_010);
+    assert!(
+        orphan.request_owner_user_id == 42_001,
+        "guarded-save fixture must use the synthetic requester ID"
+    );
     let row_absent =
         save_inflight_state_if_identity_unchanged_in_root(temp.path(), &mut orphan, CALLER);
     assert_eq!(row_absent, GuardedSaveOutcome::RowAbsent);

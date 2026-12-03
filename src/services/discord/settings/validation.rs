@@ -226,7 +226,7 @@ mod voice_channel_guard_tests {
     use super::*;
 
     // A normal text-channel binding for the owning (codex) agent.
-    const TEXT_CHANNEL_ID: u64 = 1479671301387059200;
+    const TEXT_CHANNEL_ID: u64 = 1900000000000847601;
     // An unrelated channel that is not in the allowlist.
     const UNRELATED_CHANNEL_ID: u64 = 1111111111111111111;
 
@@ -252,7 +252,7 @@ agents:
     provider: codex
     channels:
       codex:
-        id: "1479671301387059200"
+        id: "1900000000000847601"
         name: "adk-cdx"
 "#,
         )
