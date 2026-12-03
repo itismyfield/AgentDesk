@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::services::tui_o::store::tool_card_switch;
-use crate::services::tui_o::writer::pieces::TOOL_CALL_CARD;
 
 fn native(path: &Path, value: serde_json::Value) {
     append(path, format!("{value}\n").as_bytes());
@@ -14,33 +13,6 @@ fn started(path: &Path) {
         serde_json::json!({"type":"event_msg", "timestamp":"2026-10-20T00:00:00Z",
         "payload":{"type":"task_started", "turn_id":"scope-native-turn"}}),
     );
-}
-
-fn tool(path: &Path) {
-    native(
-        path,
-        serde_json::json!({"type":"response_item", "payload": {
-        "type":"function_call", "id":"scope-native-tool", "call_id":"scope-native-call",
-        "name":"functions.exec_command", "arguments":"{\"cmd\":\"cargo check\"}"}}),
-    );
-}
-
-fn body(path: &Path, id: &str, text: &str) {
-    native(
-        path,
-        serde_json::json!({"type":"response_item", "payload": {
-        "type":"message", "role":"assistant", "id":id,
-        "content":[{"type":"output_text", "text":text}]}}),
-    );
-}
-
-fn key(native: &str, kind: UnitKind) -> UnitKey {
-    UnitKey {
-        channel_id: CANARY_CHANNEL,
-        provider: ShadowProvider::Codex,
-        native_key: native.into(),
-        kind,
-    }
 }
 
 fn initial(source: &SourceId) -> Harness {

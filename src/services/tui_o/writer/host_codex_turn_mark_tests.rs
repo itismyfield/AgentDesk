@@ -1,8 +1,6 @@
 //! A fresh turn's admission boundary excludes older Legacy sends without excluding its own sends.
 
-use super::*;
 use crate::services::tui_o::channel_policy::Candidate;
-use crate::services::tui_o::writer::binding::BindingEvents;
 
 #[test]
 fn a_later_admission_wins_when_binding_reads_publish_in_reverse_order() {

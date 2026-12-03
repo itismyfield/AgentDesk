@@ -1,7 +1,7 @@
 //! A writer halted by a store write, driven through the real host: it waits, recovers its store as
 //! a restart would and starts again in process, unless the stop was permanent.
 
-use std::io::ErrorKind::{self, StorageFull};
+use std::io::ErrorKind::StorageFull;
 use std::time::Duration;
 
 use tokio::time::Instant;

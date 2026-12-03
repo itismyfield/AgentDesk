@@ -6,7 +6,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use chrono::{DateTime, TimeDelta, Utc};
 
 use super::*;
-use crate::services::tui_o::store::fault::{self};
 use crate::services::tui_o::writer::ReaderConfig;
 use crate::services::tui_o::writer::test_support::transition::*;
 use crate::services::tui_o::writer::transition_cleanup::{Request, Termination, Verdict};

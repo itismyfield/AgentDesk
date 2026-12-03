@@ -19,7 +19,6 @@ use crate::services::tui_o::writer::{
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use std::{future::Future, io::Write, sync::Mutex};
-use tokio::sync::watch;
 const CHANNEL: u64 = 7332099;
 type Holder = (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>);
 #[derive(Default)]

@@ -3,7 +3,6 @@
 
 use super::{
     WriterConfig, actor,
-    binding::{self},
     owed::test_support::owed_writer,
     source_read_support::{A, Fixture, append, polls, posted, unit},
 };

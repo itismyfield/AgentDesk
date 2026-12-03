@@ -1,5 +1,4 @@
 use super::*;
-use crate::services::tui_o::store::ledger::input_notices::NoticeEvidence;
 use crate::services::tui_o::writer::actor::notice_work::EVALUATIONS;
 
 /// Each native append reopens a pending notice, yet an unchanged history is neither read nor

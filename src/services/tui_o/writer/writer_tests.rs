@@ -5,9 +5,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use chrono::Utc;
-
-use super::confirm::{self};
 use super::deliver::{self, ChannelWriter, Step};
 use super::pieces::{self, Derived, PieceWork, UnitDeriver};
 use super::test_support::*;
@@ -15,6 +12,7 @@ use super::*;
 use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, UnitKey, UnitKind};
 use crate::services::tui_o::store::ledger::{LedgerEntry, PieceOutcome};
 use crate::services::tui_o::store::{ChannelStore, InitSource, Initialized};
+use chrono::Utc;
 
 /// A writer opened after a restart learns O's newest post from the recovered ledger.
 #[tokio::test(start_paused = true)]

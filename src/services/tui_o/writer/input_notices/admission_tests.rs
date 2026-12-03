@@ -3,7 +3,7 @@ use crate::services::tui_o::shadow::{ShadowProvider, SourceId, SourceRange, Unit
 use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_o::store::ledger::LedgerEntry;
 use crate::services::tui_o::store::ledger::input_notices::{NoticeEntry, NoticeEvidence};
-use crate::services::tui_o::store::{Initialized, OStore, StoreConfig, clear_end};
+use crate::services::tui_o::store::{Initialized, OStore, StoreConfig};
 use crate::services::tui_o::writer::input_notices::NoticeOrigin;
 use crate::services::tui_o::writer::input_notices::admission::*;
 use crate::services::tui_o::writer::pieces::PieceWork;

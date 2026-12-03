@@ -2,7 +2,6 @@ use crate::services::tui_o::store::ledger::LedgerEntry;
 use crate::services::tui_o::store::ledger::LocalRetryMark;
 use crate::services::tui_o::writer::local_retry::{self, LOCAL_RETRY_DELAY};
 use crate::services::tui_o::writer::test_support::*;
-use chrono::Utc;
 
 fn prepared(serial: u64, mark: Option<LocalRetryMark>) -> LedgerEntry {
     LedgerEntry::Prepared {

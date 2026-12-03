@@ -1,5 +1,4 @@
 use super::*;
-use crate::services::tui_o::channel_policy::Candidate;
 use crate::services::tui_o::writer::activation::test_hook;
 use tokio::time::Instant;
 const TICK: Duration = Duration::from_secs(5);

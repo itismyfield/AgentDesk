@@ -46,15 +46,6 @@ fn hook(next: &BindingContext, id: &str, path: &Path, event: &str) {
     assert!(!ingress.refused_for_test(), "{event}: {ingress:?}");
 }
 
-fn metadata(next: &BindingContext, id: &str, path: &Path, root: &Path) {
-    let at = (next.created_at + chrono::Duration::seconds(1)).to_rfc3339();
-    let row = serde_json::json!({"type":"session_meta", "timestamp":at,
-        "payload":{"id":id,"timestamp":at,"cwd":root,"source":"cli","originator":"codex_cli_rs"}});
-    let prompt = serde_json::json!({"type":"response_item", "payload":{
-        "type":"message", "role":"user", "content":[{"type":"input_text", "text":"warm proof input"}]}});
-    std::fs::write(path, format!("{row}\n{prompt}\n")).unwrap();
-}
-
 fn old_harness(source: &SourceId) -> Harness {
     let harness = Harness::build_channel(CANARY_CHANNEL, |_| {
         vec![InitSource {
@@ -93,7 +84,7 @@ async fn exercise(case: Case) {
     assert!(dedupe::clear_relaunch::fresh_scope_eligible(CANARY_CHANNEL));
     let harness = old_harness(&old);
     let old_cursor = harness.channel().cursor(&old).unwrap().clone();
-    let mut old_bytes = std::fs::read(&old.path).unwrap();
+    let old_bytes = std::fs::read(&old.path).unwrap();
     match case {
         Case::Preproof => {
             let next = next_context(root.path(), "verified");
@@ -108,7 +99,6 @@ async fn exercise(case: Case) {
             let pending = dedupe::binding_events::codex::read_ownership(&next).unwrap();
             assert!(pending.verified.is_none());
             assert_eq!(pending.pending.len(), 1);
-            let root_seq = pending.pending[0].seq;
             assert_eq!(
                 dedupe::binding_events::codex::latest_ownership(CANARY_CHANNEL, CANARY_TMUX)
                     .unwrap()

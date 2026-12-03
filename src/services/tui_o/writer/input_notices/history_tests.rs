@@ -1,5 +1,4 @@
 use super::{Projection, project, record};
-use crate::services::tui_input::human_frame::{self};
 
 /// Typed input showing an attempt-tagged header nobody recorded, alone or quoted mid-text, is a
 /// person's terminal input and gets its notice; the untagged relay header still gets none.

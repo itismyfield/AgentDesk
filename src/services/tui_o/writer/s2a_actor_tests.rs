@@ -1,6 +1,5 @@
 use super::*;
 use crate::services::provider::CancelToken;
-use crate::services::tui_o::store::fault::{self};
 use crate::services::tui_o::writer::actor;
 use crate::services::tui_prompt_dedupe::codex_verified::provenance::admission;
 
