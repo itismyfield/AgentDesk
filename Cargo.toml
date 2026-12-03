@@ -16,7 +16,10 @@ path = "src/lib.rs"
 name = "agentdesk"
 path = "src/main.rs"
 
-[lints.clippy]
+[lints]
+workspace = true
+
+[workspace.lints.clippy]
 # #2954 stage-1 hard gates. Full `-D warnings` is tracked separately because
 # the current tree still has existing clippy/rustc warning debt.
 dbg_macro = "deny"
