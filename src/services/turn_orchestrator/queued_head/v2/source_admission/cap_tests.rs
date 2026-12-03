@@ -4,22 +4,59 @@ use crate::services::turn_orchestrator::queued_head::v2::routine_settlement::Dis
 
 const NAMESPACE: &str = "routines";
 
-/// Admits `count` unticketed inputs one at a time and delivers each, as the queue serves them.
-async fn admit_and_deliver(handle: &Handle, count: u64) {
+type Admit = fn(&mut Owner, u64) -> Result<(), String>;
+
+/// Admits `count` inputs one at a time the way `admit` names and delivers each, as the queue
+/// serves them.
+async fn admit_and_deliver(handle: &Handle, count: u64, admit: Admit) {
     handle
         .v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("no owner")?;
             for n in 0..count {
-                let input = original(7_970_000 + n, &format!("filler {n}"));
-                Custody::new(&input)
-                    .advance(owner)
-                    .map_err(|e| format!("{e:?}"))?;
+                admit(owner, n)?;
                 deliver(owner, &format!("filler-{n}"))?;
             }
             Ok(())
         })
         .await
         .unwrap();
+}
+
+fn filler(n: u64) -> PendingQueueItem {
+    original(7_970_000 + n, &format!("filler {n}"))
+}
+
+/// An unticketed admission: its receipt has no bind.
+fn plain(owner: &mut Owner, n: u64) -> Result<(), String> {
+    Custody::new(&filler(n))
+        .advance(owner)
+        .map(drop)
+        .map_err(|e| format!("{e:?}"))
+}
+
+/// A Discord-style ticketed admission: delivery leaves a settled bind on its receipt.
+fn ticketed(owner: &mut Owner, n: u64) -> Result<(), String> {
+    Custody::with_ticket(&filler(n), Ticket::new(&format!("filler-{n}"))?)
+        .advance(owner)
+        .map(drop)
+        .map_err(|e| format!("{e:?}"))
+}
+
+/// A routine admission with its execution context; filler 0 is the known message A.
+fn routine(owner: &mut Owner, n: u64) -> Result<(), String> {
+    let input = if n == 0 { known_a() } else { filler(n) };
+    let ticket = Ticket::new(&format!("run-{n}"))?;
+    owner
+        .admit_with_context(&input, ticket, json!({"run_id":n,"origin":"routine"}))
+        .map(drop)
+        .map_err(|e| format!("{e:?}"))
+}
+
+const A: u64 = 7_969_100;
+const B: u64 = 7_969_200;
+
+fn known_a() -> PendingQueueItem {
+    original(A, "known A")
 }
 
 /// Reserves, arms, and settles the front input as delivered.
@@ -59,10 +96,11 @@ async fn settle(
         .unwrap()
 }
 
-/// #8519 regression: a routine delivered before 256 later inputs still settles as submitted while
-/// its settled bind lives, because the cap keeps the receipt that bind reads.
+/// #8519 regression: a routine delivered before 257 ticketed inputs still settles as submitted
+/// while its settled bind lives, and the cap still holds the queue at 256 receipts by dropping the
+/// oldest ordinary ones, in an order that survives a reload.
 #[tokio::test]
-async fn a_delivered_routine_settles_submitted_after_the_receipt_cap() {
+async fn a_delivered_routine_settles_submitted_while_settled_tickets_fill_the_cap() {
     let _root = TestRuntimeRootGuard::new();
     let (_registry, handle) = ticket_owner(727_381, NAMESPACE).await;
     let routine = original(7_969_001, "routine body");
@@ -75,10 +113,18 @@ async fn a_delivered_routine_settles_submitted_after_the_receipt_cap() {
         .v2_request(|slot| deliver(slot.as_mut().ok_or("no owner")?, "routine-a"))
         .await
         .unwrap();
-    admit_and_deliver(&handle, RECEIPT_CAP as u64).await;
+    // Ordinary tickets keep their settled binds for a day; 257 of them still leave 256 receipts.
+    admit_and_deliver(&handle, RECEIPT_CAP as u64 + 1, ticketed).await;
     let held = receipts(&handle).await;
     assert_eq!(held.len(), RECEIPT_CAP);
-    assert!(held[0].starts_with("tk:"), "{:?}", &held[..2]);
+    assert!(held[0].starts_with("tk:run-a:"), "{:?}", &held[..3]);
+    assert!(
+        held[1].starts_with("tk:filler-2:"),
+        "the two oldest removable receipts left first: {:?}",
+        &held[..3]
+    );
+    let restored = Owner::adopt(fixture_path(727_381), NAMESPACE.into()).unwrap();
+    assert_eq!(restored.snapshot.admission_receipts, held);
     assert_eq!(
         settle(&handle, &routine, &context).await,
         Disposition::Submitted
@@ -101,7 +147,7 @@ async fn a_withdrawn_routine_counts_inside_the_receipt_cap_and_stays_sealed() {
         settle(&handle, &routine, &context).await,
         Disposition::Withdrawn
     );
-    admit_and_deliver(&handle, RECEIPT_CAP as u64).await;
+    admit_and_deliver(&handle, RECEIPT_CAP as u64, plain).await;
     let held = receipts(&handle).await;
     assert_eq!(held.len(), RECEIPT_CAP);
     assert!(held[0].starts_with("tk:"), "{:?}", &held[..2]);
@@ -115,4 +161,40 @@ async fn a_withdrawn_routine_counts_inside_the_receipt_cap_and_stays_sealed() {
         settle(&handle, &routine, &context).await,
         Disposition::Withdrawn
     );
+}
+
+/// #8519 regression: when every older receipt is protected, an A+B admission that queues only B
+/// keeps its own fresh receipt, so a retry after an uncertain publish is acknowledged instead of
+/// refused as already known.
+#[tokio::test]
+async fn a_pending_partitioned_admission_keeps_its_fresh_receipt_on_retry() {
+    let _root = TestRuntimeRootGuard::new();
+    let channel = 727_383;
+    let (_registry, handle) = ticket_owner(channel, NAMESPACE).await;
+    admit_and_deliver(&handle, RECEIPT_CAP as u64, routine).await;
+    let mut whole = original(A, "known A\nfresh B");
+    whole.source_message_ids = vec![A, B];
+    whole.source_text_segments = serde_json::from_value(json!([
+        {"message_id":A,"text":"known A"},{"message_id":B,"text":"fresh B"}]))
+    .unwrap();
+    let watch = Watch::new(
+        &fixture_path(channel),
+        Plan {
+            fail: vec![Step::ParentSync],
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        handle.v2_admit_ticket(whole.clone(), "run-ab".into()).await,
+        Err(AdmitError::Pending)
+    );
+    drop(watch);
+    assert_eq!(
+        handle.v2_admit_ticket(whole, "run-ab".into()).await,
+        Ok(Admitted::Queued),
+        "the retry resolves the same receipt"
+    );
+    let (texts, held) = held(&handle).await;
+    assert_eq!(texts, ["fresh B"]);
+    assert!(held.last().unwrap().starts_with("tk:run-ab:"), "{held:?}");
 }
