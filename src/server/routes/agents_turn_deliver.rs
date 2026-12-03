@@ -13,6 +13,7 @@ use super::AppState;
 use super::agents_turn_target::{AgentTurnTarget, resolve_agent_turn_target};
 use super::auth::HumanInputCaller;
 use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
+use crate::services::agents::input_result::{MAX_ORIGIN_ID_LEN, validate_public_origin};
 use crate::services::discord::health::{
     HealthRegistry, HumanInputRequest, ThreadTurnRuntime, deliver_human_input, deliver_with_reply,
     preflight_human_input,
@@ -23,7 +24,6 @@ pub(super) mod agy_input;
 mod legacy_origin;
 mod origin_admission;
 
-const MAX_ORIGIN_ID_LEN: usize = 256;
 const MAX_SOURCE_LEN: usize = 64;
 
 #[derive(Debug, Deserialize)]
@@ -164,6 +164,10 @@ pub async fn deliver_turn_input(
     }
     let obligations_enabled = imsg_reply::enabled_for_source(admission_enabled(), &source);
     let raw_origin = body.origin_id;
+    if let Err(error) = validate_public_origin(raw_origin.as_deref()) {
+        super::imessage_input_notice::not_echoed(notice.as_deref(), 0, "deliver", error);
+        return bad_request(error);
+    }
     let origin_id = if obligations_enabled {
         raw_origin
             .clone()
