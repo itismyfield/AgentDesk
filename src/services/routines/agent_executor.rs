@@ -1122,20 +1122,14 @@ impl RoutineAgentExecutor {
             create_routine_thread(bot_http, provider_name, agent_id, parent_channel_id, &title)
                 .await?;
         let thread_id_string = thread_id.get().to_string();
-        if let Err(error) = store
+        let saved = store
             .update_run_discord_thread_id(&claimed.run_id, &thread_id_string)
-            .await
-        {
-            let warning = format!("persist routine discord_thread_id failed: {error}");
-            let _ = store
-                .record_discord_log_result(&claimed.run_id, "failed", Some(&warning))
-                .await;
-            tracing::warn!(
-                routine_id = claimed.routine_id,
-                run_id = claimed.run_id,
-                error = %warning,
-                "routine discord thread created but persistence failed"
-            );
+            .await;
+        if !matches!(saved, Ok(true)) {
+            // Fails as an unconfirmed create does: no provider starts and no second one is made.
+            let message = format!("routine discord thread {thread_id} not saved: {saved:?}");
+            let unsaved = poise::serenity_prelude::Error::Other("routine thread not saved");
+            return Err(start_deferral::thread_error(message, &unsaved, false));
         }
         Ok(RoutineThreadTarget {
             channel_id: thread_id,
