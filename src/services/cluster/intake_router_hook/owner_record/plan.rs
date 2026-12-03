@@ -177,7 +177,7 @@ pub(crate) async fn replan_stale(
     };
     let context = snapshot::Context {
         policy_channel: policy.into(),
-        pair,
+        pair: Some(pair),
         gateway: Some(
             crate::services::cluster::node_registry::resolve_self_instance_id_without_config(),
         ),

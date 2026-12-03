@@ -177,12 +177,10 @@ pub async fn promote(
     if readiness == SwitchReadiness::Wait && closing {
         return Ok(false);
     }
-    // A planned switch proves its home before it may retire, transfer or admit anything.
+    // A planned switch rechecks placement before retiring, transferring or admitting input.
     let plan = super::plan::read_on_tx(&mut tx, &id, delivery).await?;
     if let Some(plan) = plan.as_ref() {
-        if plan.target != target
-            || !super::snapshot::proof_holds_on_tx(&mut tx, &id, &plan.home_proof).await?
-        {
+        if plan.target != target || !super::snapshot::proof_holds_on_tx(&mut tx, &id, plan).await? {
             return Ok(false);
         }
     }

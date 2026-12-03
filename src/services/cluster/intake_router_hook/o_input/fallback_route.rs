@@ -105,7 +105,7 @@ async fn switch(
         .unwrap_or_default();
     let context = snapshot::Context {
         policy_channel: ctx.policy_channel_id.into(),
-        pair,
+        pair: Some(pair),
         gateway: Some(ctx.leader_instance_id.into()),
         auth_profile: crate::services::cluster::readiness::expected_auth_profile(
             ctx.provider,
