@@ -10382,7 +10382,7 @@
   },
   {
     "category": "ops",
-    "description": "List Claude account slots and known usage windows from the local cswap cache (60s TTL). Returns slot labels and validated reset times. Missing cswap returns HTTP 503 with an install hint.",
+    "description": "List Claude accounts with masked slot labels and usage from the 60s server cache. A failed refresh can return cached usage with status usage_data_stale. If cswap is absent, reports not_installed with an install hint.",
     "example": {
       "request": null,
       "response": {
@@ -10400,7 +10400,10 @@
                 "pct": 40,
                 "resetsAt": "2026-01-04T00:00:00Z"
               }
-            }
+            },
+            "usageAgeSeconds": 0,
+            "usageFetchedAt": "2026-01-01T00:00:00Z",
+            "usageStatus": "ok"
           }
         ],
         "activeAccountNumber": 2,

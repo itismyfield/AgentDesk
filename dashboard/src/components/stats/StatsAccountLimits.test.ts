@@ -1,11 +1,10 @@
 import { expect, it } from "vitest";
-import { accountLimits, claudeWindowLabel } from "./StatsAccountLimits";
+import { accountLimits } from "./StatsAccountLimits";
 import { msg } from "./statsModel";
 
 const t = (messages: ReturnType<typeof msg>) => messages.ko;
 
-it("keys each account window apart, explains unmeasured slots, uses server labels, and maps Fable", () => {
-  expect(claudeWindowLabel("7d Fable", t)).toBe("7일 상위 모델 (Fable)");
+it("groups usage windows by the server label and explains unmeasured slots", () => {
   const rows = accountLimits({
     accounts: [
       { number: 2, label: "#2", usage: { fiveHour: null, sevenDay: { pct: 99.6, resetsAt: "2026-11-23T02:30:00Z" } } },

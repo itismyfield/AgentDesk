@@ -84,8 +84,8 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-describe("Slice 4 — Stats: one-click Claude account switch, server account labels, BreakdownChart & KpiChart defaultIndex", () => {
-  it("renders slot labels, sorts measured spare accounts ahead of unmeasured ones, maps 7d Fable, and switches accounts", async () => {
+describe("Slice 4 — Stats: one-click Claude account switch, account labels, BreakdownChart & KpiChart defaultIndex", () => {
+  it("shows server labels, sorts measured spare accounts ahead of unmeasured ones, maps 7d Fable, and switches by slot", async () => {
     let activeNum = 1;
     serve({
       "GET /api/claude-accounts": () => ({
@@ -128,6 +128,7 @@ describe("Slice 4 — Stats: one-click Claude account switch, server account lab
     const view = await render(<StatsAccountLimits t={koT} locale="ko-KR" allowSwitch />);
 
     expect(view.textContent).toContain("#1 · 사용 중");
+    expect(view.querySelector("[data-testid='stats-claude-mask-toggle']")).toBeNull();
     expect(view.textContent).toContain("7일 상위 모델 (Fable)");
     expect(view.textContent).toContain("비활성 슬롯 · 전환하거나 새로고침하면 측정돼요");
 
@@ -136,10 +137,9 @@ describe("Slice 4 — Stats: one-click Claude account switch, server account lab
       .map((el) => el.getAttribute("data-testid"));
     expect(switchButtons).toEqual(["stats-claude-switch-3", "stats-claude-switch-2"]);
 
-    expect(view.querySelector("[data-testid='stats-claude-mask-toggle']")).toBeNull();
-
     const switchBtn = view.querySelector<HTMLButtonElement>("[data-testid='stats-claude-switch-3']")!;
     await act(async () => switchBtn.click());
+    expect(view.querySelector("[data-testid='stats-claude-switch-confirm']")?.textContent).toContain("#3");
     const confirmBtn = view.querySelector<HTMLButtonElement>("[data-testid='stats-claude-switch-submit']")!;
     await act(async () => confirmBtn.click());
     await settle();

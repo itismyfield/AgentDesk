@@ -12,10 +12,12 @@ import { loadRuntimeConfig, usePolled } from "../home/useHomeData";
 import { msg } from "./statsModel";
 
 export interface ClaudeWindow { pct?: number | null; resetsAt?: string | null }
-const SCOPED_WINDOWS = ["7d Fable", "7d Opus", "7d Sonnet"] as const;
+const BASE_WINDOWS = ["fiveHour", "sevenDay"] as const;
+const MODEL_WINDOWS = ["7d Fable", "7d Opus", "7d Sonnet"] as const;
+type ClaudeWindowKey = (typeof BASE_WINDOWS)[number] | (typeof MODEL_WINDOWS)[number];
 export interface ClaudeAccount {
-  number?: number | null; label?: string; active?: boolean; usageStatus?: string | null;
-  usage?: Partial<Record<"fiveHour" | "sevenDay" | typeof SCOPED_WINDOWS[number], ClaudeWindow | null>> | null;
+  number?: number | null; label: string; active?: boolean; usageStatus?: string | null;
+  usage?: Partial<Record<ClaudeWindowKey, ClaudeWindow | null>> | null;
 }
 export interface ClaudeAccountsResponse {
   hostname?: string; fetchedAt?: string; usageDataStale?: boolean; staleReason?: string | null;
@@ -39,7 +41,7 @@ export function claudeWindowLabel(rawKey: string, t: TFunction): string {
 
 export function unmeasuredWindowReason(account: ClaudeAccount, t: TFunction): string {
   const st = (account.usageStatus ?? "").toLowerCase();
-  if (st.includes("expir") || st.includes("auth") || st.includes("unauth")) return t(msg("인증 만료 · 재로그인 필요", "Sign-in expired · re-authenticate"));
+  if (st === "token_expired" || st === "auth_expired" || st === "relogin_required") return t(msg("인증 만료 · 재로그인 필요", "Sign-in expired · re-authenticate"));
   if (st.includes("err") || st.includes("fail") || st.includes("unavail") || st.includes("rate")) return t(msg("사용량 조회 실패 · 새로고침으로 재확인", "Usage check failed · refresh to retry"));
   if (!account.active && !account.usage) return t(msg("비활성 슬롯 · 전환하거나 새로고침하면 측정돼요", "Inactive slot · measured on switch or refresh"));
   return t(msg("최근 호출 없음 · 첫 요청 후 집계돼요", "No recent window activity · measured after first call"));
@@ -56,11 +58,10 @@ export function accountLimits(data: ClaudeAccountsResponse | null, t: TFunction,
   return (data?.accounts ?? []).flatMap((account) => {
     const name = account.label ?? t(msg(`계정 ${account.number ?? "-"}`, `Account ${account.number ?? "-"}`));
     const group = account.active ? `${name} · ${t(msg("사용 중", "In use", "使用中", "使用中"))}` : name;
-    const scoped = SCOPED_WINDOWS.filter((key) => account.usage?.[key] != null);
-    const windows = ["fiveHour", "sevenDay", ...scoped] as const;
+    const windows = [...BASE_WINDOWS, ...MODEL_WINDOWS.filter((key) => account.usage?.[key] != null)];
     return windows.map((key): UsageLimit => {
-      const label = claudeWindowLabel(key, t);
       const window = account.usage?.[key];
+      const label = claudeWindowLabel(key, t);
       const hasPct = typeof window?.pct === "number" && Number.isFinite(window.pct);
       const left = window?.resetsAt ? new Date(window.resetsAt).getTime() - now : Number.NaN;
       const detail = Number.isFinite(left)
@@ -127,6 +128,7 @@ export function StatsAccountLimits({ t, locale, allowSwitch = false, className }
   const fetchedAt = data?.fetchedAt ? new Date(data.fetchedAt).getTime() : Number.NaN;
   const stale = Boolean(data?.usageDataStale) || (Number.isFinite(fetchedAt) && now - fetchedAt > STALE_MS);
 
+  const labelFor = (a: ClaudeAccount) => a.label ?? `#${a.number}`;
 
   const runSwitch = async (target: ClaudeAccount) => {
     if (target.number == null || switching) return;
@@ -185,7 +187,7 @@ export function StatsAccountLimits({ t, locale, allowSwitch = false, className }
               </div>
               {confirmAccount ? (
                 <Well className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs" data-testid="stats-claude-switch-confirm">
-                  <span className="min-w-0 flex-1 text-[var(--fg)] [word-break:keep-all]">{t(msg(`활성 Claude 계정을 ${confirmAccount.label ?? `#${confirmAccount.number}`}로 바로 전환할까요?`, `Change active Claude account to ${confirmAccount.label ?? `#${confirmAccount.number}`}?`))}</span>
+                  <span className="min-w-0 flex-1 text-[var(--fg)] [word-break:keep-all]">{t(msg(`활성 Claude 계정을 ${labelFor(confirmAccount)}로 바로 전환할까요?`, `Change active Claude account to ${labelFor(confirmAccount)}?`))}</span>
                   <span className="flex shrink-0 items-center gap-1.5">
                     <Button size="sm" variant="ghost" disabled={switching} data-testid="stats-claude-switch-cancel" onClick={() => setConfirmAccount(null)}>{t(msg("취소", "Cancel"))}</Button>
                     <Button size="sm" variant="primary" loading={switching} disabled={switching} data-testid="stats-claude-switch-submit" onClick={() => void runSwitch(confirmAccount)}>{t(msg("전환 확인", "Confirm"))}</Button>

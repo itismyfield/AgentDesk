@@ -189,13 +189,13 @@ describe("dashboard widgets under token authentication", () => {
     serve({
       "GET /api/claude-accounts": () => ({
         status: 503,
-        body: { status: "not_installed", error: "cswap missing", install: { command: "uv tool install claude-swap" } },
+        body: { status: "not_installed", code: "not_installed", error: "cswap is not installed or is not executable", install: { command: "uv tool install claude-swap" } },
       }),
     });
     const view = await render(<StatsAccountLimits t={t} locale="en-US" />);
     expect(callsTo("GET /api/claude-accounts")).toHaveLength(1);
     expect(view.textContent).toContain("cswap is not installed");
-    expect(view.textContent).toContain("uv tool install claude-swap · cswap missing");
+    expect(view.textContent).toContain("uv tool install claude-swap · cswap is not installed or is not executable");
   });
 });
 
