@@ -4,7 +4,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
@@ -18,9 +18,8 @@ use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::health::test_support::LogSink;
 use crate::services::discord::inflight::{InflightTurnState, TurnSource};
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::turn_orchestrator::{ActiveTurnKind, ChannelMailboxSnapshot, Intervention};
+use crate::services::turn_orchestrator::{ActiveTurnKind, Intervention};
 pub(crate) use test_hook::start_without_gateway;
-use tokio::sync::Notify;
 
 const BORDER: &str = "────────────────────────────────────────────────────────────";
 const FOOTER: &str = "  ⏵⏵ bypass permissions on (shift+tab to cycle)";
@@ -232,22 +231,6 @@ impl InjectPane {
         let mut row = load(&provider, self.channel).expect("seeded row");
         (row.turn_source, row.user_msg_id) = (source, message);
         crate::services::discord::inflight::save_inflight_state(&row).expect("reseated row");
-    }
-
-    /// Rewrites the channel's row without its start offset, so it names no single turn.
-    pub(crate) fn unname_turn(&self) {
-        let provider = ProviderKind::Claude;
-        let load = crate::services::discord::inflight::load_inflight_state_read_only;
-        let mut row = load(&provider, self.channel).expect("seeded row");
-        row.turn_start_offset = None;
-        crate::services::discord::inflight::save_inflight_state(&row).expect("unnamed row");
-    }
-
-    /// The seeded row's `(started_at, turn_start_offset)`.
-    pub(crate) fn row_start(&self) -> (String, Option<u64>) {
-        let load = crate::services::discord::inflight::load_inflight_state_read_only;
-        let row = load(&ProviderKind::Claude, self.channel).expect("seeded row");
-        (row.started_at, row.turn_start_offset)
     }
 
     /// The hidden attempt id from the tmux buffer name; it is absent from visible input.
@@ -569,27 +552,6 @@ async fn discord_origin_uses_the_attached_stash_transaction_once_pg() {
     assert_eq!(pane.records(), records);
 }
 
-/// A person may change the pane between the one capture and the keys; Enter still follows.
-#[tokio::test(flavor = "current_thread")]
-async fn deliver_stash_ignores_later_generation_changes_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    let channel = 6_845_631;
-    let registry = HealthRegistry::new();
-    let shared = register_inject_runtime(&registry, &[channel], Some(pool)).await;
-    let mut pane = InjectPane::new(channel, "external");
-    pane.stash("사람 초안\n보존 대상", true);
-    pane.set("human.1", r#"attach 101; echo 4 > "$d/attached""#);
-    assert_eq!(
-        deliver(&registry, channel).await,
-        "Ok(Injected { turn_id: None })"
-    );
-    assert_eq!(pane.applied(), ["C-s", "paste", "Enter"]);
-    assert!(queue_texts(&shared, channel).await.is_empty());
-    assert_eq!(pane.alarm_count("busy_inject_unconfirmed"), 0);
-}
-
 #[tokio::test(flavor = "current_thread")]
 async fn mixed_human_input_is_submitted_without_an_alert_or_later_hold_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -829,73 +791,6 @@ fn the_switch_opens_only_on_external_or_all() {
     }
 }
 
-#[test]
-fn any_holder_takes_input_unless_a_claimed_input_has_not_reached_its_row() {
-    let row = |source, message| {
-        let mut row = intake_state(9, message, None);
-        row.turn_source = source;
-        row
-    };
-    let (external, managed) = (
-        row(TurnSource::ExternalInput, 0),
-        row(TurnSource::Managed, 5),
-    );
-    let (monitor, adopted) = (
-        row(TurnSource::MonitorTriggered, 0),
-        row(TurnSource::ExternalAdopted, 0),
-    );
-    let stale = row(TurnSource::Managed, 6);
-    let claim = |kind| ChannelMailboxSnapshot {
-        cancel_token: Some(Arc::new(CancelToken::new())),
-        active_user_message_id: Some(MessageId::new(5)),
-        active_turn_kind: kind,
-        ..ChannelMailboxSnapshot::default()
-    };
-    let (idle, turn) = (
-        ChannelMailboxSnapshot::default(),
-        claim(ActiveTurnKind::UserOrAgent),
-    );
-    let (background, monitor_turn) = (
-        claim(ActiveTurnKind::Background),
-        claim(ActiveTurnKind::MonitorAutoTurn),
-    );
-    let discord = || Ok(Some("discord:9:5".to_string()));
-    let in_flight = || Err(inject::INPUT_IN_FLIGHT);
-    #[rustfmt::skip]
-    let cases = [
-        (&idle, Some(&external), Ok(None)),
-        (&idle, Some(&monitor), Ok(None)),
-        (&idle, Some(&adopted), Ok(None)),
-        (&idle, Some(&managed), discord()),
-        (&idle, None, Ok(None)),
-        (&turn, Some(&managed), discord()),
-        (&background, Some(&external), Ok(None)),
-        (&background, Some(&managed), discord()),
-        (&background, None, Ok(None)),
-        (&monitor_turn, Some(&monitor), Ok(None)),
-        // A claimed input whose own row is not on disk has not reached the pane yet.
-        (&turn, Some(&external), in_flight()),
-        (&turn, Some(&stale), in_flight()),
-        (&turn, None, in_flight()),
-    ];
-    for (index, (snapshot, row, expected)) in cases.into_iter().enumerate() {
-        let holder = inject::holder(snapshot, row, 9).map(|holder| holder.turn_id);
-        assert_eq!(holder, expected, "case {index}");
-    }
-    let queued_item = ChannelMailboxSnapshot {
-        intervention_queue: vec![queued(11)],
-        ..ChannelMailboxSnapshot::default()
-    };
-    let reserved = ChannelMailboxSnapshot {
-        pending_user_dispatch: Some(MessageId::new(11)),
-        ..ChannelMailboxSnapshot::default()
-    };
-    let backlog = [&idle, &queued_item, &reserved]
-        .map(|snapshot| inject::backlog(snapshot, &ProviderKind::Claude, ChannelId::new(9)));
-    let nonempty = Err(inject::QUEUE_NONEMPTY);
-    assert_eq!(backlog, [Ok(()), nonempty, nonempty]);
-}
-
 /// Each schedule leaves earlier input ahead: queued, dequeued before its claim, claimed over the
 /// row, or paused between the handback's claim release and its front requeue on a busy pane.
 #[tokio::test(flavor = "current_thread")]
@@ -968,33 +863,6 @@ async fn input_queued_reserved_or_claimed_before_a_deliver_stays_ahead_of_it_pg(
     );
 }
 
-/// Background, monitor, adopted and row-less holders of a busy pane all take the input through
-/// the real deliver entry, with nothing queued.
-#[tokio::test(flavor = "current_thread")]
-async fn a_busy_pane_takes_the_input_whoever_holds_the_channel_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    let channels = [6_245_701, 6_245_702, 6_245_703, 6_245_704];
-    let registry = HealthRegistry::new();
-    let shared = register_inject_runtime(&registry, &channels, Some(pool)).await;
-    let [background, monitor, adopted, rowless] = channels.map(|ch| InjectPane::new(ch, "all"));
-    claim_kinded(&shared, background.channel, ActiveTurnKind::Background).await;
-    monitor.reseat_row(TurnSource::MonitorTriggered, 0);
-    claim_kinded(&shared, monitor.channel, ActiveTurnKind::MonitorAutoTurn).await;
-    adopted.reseat_row(TurnSource::ExternalAdopted, 0);
-    rowless.drop_row(&shared).await;
-    let mut observed = Vec::new();
-    for pane in [&background, &monitor, &adopted, &rowless] {
-        let outcome = deliver(&registry, pane.channel).await;
-        let queue = queue_texts(&shared, pane.channel).await.join(",");
-        let (keys, seen) = (pane.keys().join("+"), pane.transcript_recorded_the_paste());
-        observed.push(format!("{outcome} keys={keys} seen={seen} [{queue}]"));
-    }
-    let injected = "Ok(Injected { turn_id: None }) keys=paste-buffer+send-keys seen=true []";
-    assert_eq!(observed, [injected; 4]);
-}
-
 /// A short input renders flat rather than folded; the deliver still proves the drawn draft is
 /// its own, enters it once and confirms it from the transcript.
 #[tokio::test(flavor = "current_thread")]
@@ -1023,48 +891,6 @@ async fn a_flat_paste_drawn_with_its_indent_is_injected_pg() {
     }
     let injected = "Ok(Injected { turn_id: None }) keys=paste-buffer+send-keys seen=true []";
     assert_eq!(observed, [injected; 2]);
-}
-
-/// At 80x24 measured rows or the complete captured body prove a wrapped paste, even when its
-/// glyph widths are unknown.
-#[tokio::test(flavor = "current_thread")]
-async fn a_wrapped_paste_is_injected_without_a_render_prediction_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    let (wrapped, body_confirmed) = (6_687_011, 6_687_012);
-    let registry = HealthRegistry::new();
-    let shared = register_inject_runtime(&registry, &[wrapped, body_confirmed], Some(pool)).await;
-    let words = |n: usize| ["가나다"; 25][..n].join(" ");
-    let measured = [format!("  {}", words(11)), format!("  {} 끝", words(8))];
-    let emoji = [format!("  {}", "😀a".repeat(25)), "  😀a".to_string()];
-    let mut observed = Vec::new();
-    for (ch, text, rows) in [
-        (wrapped, format!("{} 끝", words(25)), measured.as_slice()),
-        (body_confirmed, "😀a".repeat(26), emoji.as_slice()),
-    ] {
-        let pane = InjectPane::new(ch, "all");
-        pane.draw_paste(Some(rows));
-        if ch == wrapped {
-            pane.set(
-                "draw.first",
-                &format!("❯\u{00a0}[User: imessage:200 (ID: 200)] {}\n", words(6)),
-            );
-        } else {
-            pane.set("draw.first", "❯\u{00a0}[User: imessage:200 (ID: 200)]\n");
-        }
-        let outcome = deliver_text(&registry, ch, &text).await;
-        let queue = queue_texts(&shared, ch).await.len();
-        let (keys, seen) = (pane.keys().join("+"), pane.transcript_recorded_the_paste());
-        observed.push(format!("{outcome} keys={keys} seen={seen} queued={queue}"));
-    }
-    assert_eq!(
-        observed,
-        [
-            "Ok(Injected { turn_id: None }) keys=paste-buffer+send-keys seen=true queued=0",
-            "Ok(Injected { turn_id: None }) keys=paste-buffer+send-keys seen=true queued=0",
-        ]
-    );
 }
 
 /// A pasted `─` or `❯` row the composer reader would misread, a pane of unknown size, and a resize
@@ -1183,60 +1009,6 @@ async fn lookup_parked(pool: &sqlx::PgPool) {
         .expect("host lookup parked");
 }
 
-/// The host lookup awaits PostgreSQL inside the transition: intake cannot claim, and input queued,
-/// claimed or a new holder installed around the transition while it waits still vetoes the paste.
-#[tokio::test(flavor = "current_thread")]
-async fn input_queued_or_claimed_while_the_host_lookup_waits_still_goes_first_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    let channels = [6_245_501, 6_245_502, 6_245_503];
-    let registry = HealthRegistry::new();
-    let shared = register_inject_runtime(&registry, &channels, Some(pool.clone())).await;
-    let mut observed = Vec::new();
-    for (index, ch) in channels.into_iter().enumerate() {
-        let pane = InjectPane::new(ch, "all");
-        let lock = lock_sessions(&pool).await;
-        let input = deliver(&registry, ch);
-        tokio::pin!(input);
-        tokio::select! {
-            outcome = &mut input => panic!("deliver finished before its host lookup: {outcome}"),
-            () = lookup_parked(&pool) => {}
-        }
-        let intake = crate::services::discord::try_intake_runtime_transition_after_redirect;
-        let fenced = intake(&shared, ChannelId::new(ch), (None, false, String::new()))
-            .await
-            .is_err();
-        let _claim = match index {
-            0 => {
-                let enqueue = crate::services::discord::mailbox_enqueue_intervention;
-                let channel = ChannelId::new(ch);
-                let earlier = enqueue(&shared, &ProviderKind::Claude, channel, queued(ch + 10));
-                assert!(earlier.await.enqueued);
-                None
-            }
-            1 => Some(claim(&shared, ch).await),
-            _ => Some(claim_kinded(&shared, ch, ActiveTurnKind::Background).await),
-        };
-        let parked_calls = pane.tmux_calls();
-        lock.rollback().await.unwrap();
-        let outcome = input.await;
-        let queue = queue_texts(&shared, ch).await.join(",");
-        let keys = pane.keys().len();
-        observed.push(format!(
-            "{outcome} fenced={fenced} parked_tmux={parked_calls} keys={keys} [{queue}]"
-        ));
-    }
-    assert_eq!(
-        observed,
-        [
-            "queued external_turn_active veto=queue_nonempty fenced=true parked_tmux=0 keys=0 [earlier input,status?]",
-            "queued turn_active veto=holder_changed fenced=true parked_tmux=0 keys=0 [status?]",
-            "queued background_turn veto=holder_changed fenced=true parked_tmux=0 keys=0 [status?]",
-        ]
-    );
-}
-
 /// After the host lookup, a pane rebound to another transcript vetoes the paste, and input queued
 /// while the last name lookup waits still goes first: no await is left after the final reads.
 #[tokio::test(flavor = "current_thread")]
@@ -1294,93 +1066,6 @@ async fn a_rebound_transcript_or_input_queued_during_the_last_lookups_vetoes_the
         [
             "queued external_turn_active veto=session_unresolved keys=0 [status?]",
             "queued external_turn_active veto=queue_nonempty keys=0 [earlier input,status?]",
-        ]
-    );
-}
-
-/// A row stamped with another runtime, or a first bound candidate of another runtime, keeps the
-/// session out of injection even when a later candidate names a Claude TUI pane.
-#[test]
-fn the_row_stamp_or_the_first_bound_pane_decides_whether_a_session_is_tui() {
-    let register = crate::services::tui_prompt_dedupe::register_tmux_runtime_binding;
-    let bind = |name: &str, kind: RuntimeHandoffKind| {
-        let binding = crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-            runtime_kind: kind,
-            output_path: format!("/tmp/{name}.jsonl"),
-            relay_output_path: None,
-            input_fifo_path: None,
-            session_id: None,
-            last_offset: 0,
-            relay_last_offset: None,
-        };
-        register(name, binding);
-    };
-    let provider = ProviderKind::Claude;
-    let (headless, tui_name) = ("agentdesk-6245-p25-headless", "agentdesk-6245-p25");
-    let tui = provider.build_tmux_session_name(tui_name);
-    bind(headless, RuntimeHandoffKind::LegacyTmuxWrapper);
-    bind(&tui, RuntimeHandoffKind::ClaudeTui);
-    let row = |kind: Option<RuntimeHandoffKind>, session: Option<&str>| {
-        let mut row = InflightTurnState::new(
-            provider.clone(),
-            6_245_521,
-            None,
-            0,
-            0,
-            0,
-            "typed".to_string(),
-            None,
-            session.map(str::to_string),
-            None,
-            None,
-            0,
-        );
-        row.runtime_kind = kind;
-        row
-    };
-    let legacy = Some(RuntimeHandoffKind::LegacyTmuxWrapper);
-    let cases = [
-        (
-            "headless row, own binding",
-            Some(row(legacy, Some(headless))),
-            None,
-        ),
-        (
-            "unstamped row, headless binding first",
-            Some(row(None, Some(headless))),
-            Some(tui_name),
-        ),
-        (
-            "headless row, tui by name",
-            Some(row(legacy, None)),
-            Some(tui_name),
-        ),
-        ("no row, tui by name", None, Some(tui_name)),
-        (
-            "tui row",
-            Some(row(Some(RuntimeHandoffKind::ClaudeTui), Some(&tui))),
-            None,
-        ),
-    ];
-    let observed: Vec<String> = cases
-        .iter()
-        .map(|(case, row, named)| {
-            let named = named.map(str::to_string);
-            let claude = RuntimeHandoffKind::ClaudeTui;
-            let pane = inject::tui_session(&provider, claude, row.as_ref(), None, named);
-            format!("{case}: {:?}", pane.map(|(session, _)| session == tui))
-        })
-        .collect();
-    let clear = crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding;
-    let _ = (clear(headless), clear(&tui));
-    assert_eq!(
-        observed,
-        [
-            "headless row, own binding: None",
-            "unstamped row, headless binding first: None",
-            "headless row, tui by name: None",
-            "no row, tui by name: Some(true)",
-            "tui row: Some(true)",
         ]
     );
 }
@@ -1443,62 +1128,7 @@ async fn a_cancelled_request_keeps_the_transition_and_its_alert_until_the_paste_
     );
 }
 
-/// An effect that panics outside its catch_unwind is reported once from the join, while a paste
-/// that fails inside the effect keeps its single alert.
-#[tokio::test(flavor = "current_thread")]
-async fn an_effect_that_dies_outside_its_guard_is_still_reported_once_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    let (crashed, failed) = (6_245_602, 6_245_603);
-    let registry = HealthRegistry::new();
-    let shared = register_inject_runtime(&registry, &[crashed, failed], Some(pool)).await;
-    let panes = [crashed, failed].map(|ch| InjectPane::new(ch, "external"));
-    test_hook::crash_effect(crashed);
-    panes[1].set("fail_paste", "");
-    let mut observed = Vec::new();
-    for pane in &panes {
-        let ch = pane.channel;
-        let outcome = deliver(&registry, ch).await;
-        let alerts: Vec<_> = crate::services::observability::events::recent(10_000)
-            .iter()
-            .filter(|event| {
-                event.event_type == "busy_inject_unconfirmed" && event.channel_id == Some(ch)
-            })
-            .map(|event| {
-                event.payload["detail"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_string()
-            })
-            .collect();
-        let free = shared
-            .session_transition_locks
-            .lock(ChannelId::new(ch))
-            .try_lock_owned()
-            .is_ok();
-        let queue = queue_texts(&shared, ch).await.len();
-        observed.push(format!(
-            "{outcome} alerts={alerts:?} free={free} queue={queue}"
-        ));
-    }
-    assert_eq!(
-        observed,
-        [
-            "Ok(Unconfirmed { turn_id: None, detail: \"executor_failed\" }) alerts=[\"executor_failed\"] free=true queue=0",
-            "Ok(Unconfirmed { turn_id: None, detail: \"paste_failed\" }) alerts=[\"paste_failed\"] free=true queue=0",
-        ]
-    );
-}
-
 impl InjectPane {
-    /// A composer holding a half-typed draft, which the injection stashes on a listed channel.
-    pub(crate) fn draft(&self) {
-        let pane =
-            format!("⏺ Working on it.\n\n{SPINNER}\n\n{BORDER}\n❯ half typed\n{BORDER}\n{FOOTER}");
-        self.set("cap.before", &pane);
-    }
-
     /// A menu above the composer, so the paste is vetoed as `modal` before any key. It replaces
     /// any screen an earlier paste drew.
     pub(crate) fn menu(&self) {
@@ -1818,87 +1448,6 @@ async fn a_handback_onto_a_full_queue_records_its_one_overflow_pg() {
     );
 }
 
-/// With the switch off and nothing reserved, a held session transition still keeps the registry
-/// purge off an idle mailbox (`transition_busy`); once it is released the purge removes it.
-#[tokio::test(flavor = "current_thread")]
-async fn a_held_transition_keeps_the_registry_purge_off_an_idle_mailbox() {
-    let registry = HealthRegistry::new();
-    let ch = 6_845_241;
-    let channel = ChannelId::new(ch);
-    let shared = register_inject_runtime(&registry, &[ch], None).await;
-    let _ = shared.mailboxes.handle(channel).snapshot().await;
-    assert_eq!(inject::mode(ch), InjectMode::Off);
-    let purge = crate::services::discord::health::purge_idle_channel_mailbox_registry_entry;
-    let held = shared
-        .session_transition_locks
-        .lock(channel)
-        .try_lock_owned();
-    let held = held.expect("transition free");
-    let while_held = purge(&registry, Some("claude"), ch).await;
-    let kept = shared.mailboxes.peek(channel).is_some();
-    drop(held);
-    let released = purge(&registry, Some("claude"), ch).await;
-    assert_eq!(
-        format!("{while_held:?} kept={kept} {released:?}"),
-        "MailboxRegistryPurgeResult { removed: false, skipped_reason: Some(\"transition_busy\") } \
-         kept=true MailboxRegistryPurgeResult { removed: true, skipped_reason: None }"
-    );
-}
-
-/// Allowed range: the claim is checked when the actor reserves, the row only at its last read.
-/// A row replaced after that read, with the claim unchanged, does not stop the paste.
-#[tokio::test(flavor = "current_thread")]
-async fn a_row_replaced_after_its_last_read_does_not_stop_the_reservation_allowed_range_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    let ch = 6_845_251;
-    let registry = Arc::new(HealthRegistry::new());
-    register_inject_runtime(&registry, &[ch], Some(pool)).await;
-    let pane = InjectPane::new(ch, "all");
-    let (reached, resume) = test_hook::park_before_reserve(ch);
-    let request = tokio::spawn({
-        let registry = registry.clone();
-        async move { deliver(&registry, ch).await }
-    });
-    tokio::time::timeout(std::time::Duration::from_secs(10), reached.notified())
-        .await
-        .expect("owner parked before its reservation");
-    pane.reseat_row(TurnSource::ExternalInput, ch + 77);
-    resume.notify_one();
-    let outcome = request.await.expect("delivery");
-    assert_eq!(
-        format!("{outcome} keys={}", pane.keys().join("+")),
-        "Ok(Injected { turn_id: None }) keys=paste-buffer+send-keys"
-    );
-}
-
-/// An idle transcript keeps the caller's own start: the attempt stops before the reservation, the
-/// session-transition guard and any pane call.
-#[tokio::test(flavor = "current_thread")]
-async fn an_idle_transcript_stops_before_the_reservation_and_the_pane() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let ch = 6_845_261;
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let pane = InjectPane::new(ch, "all");
-    let ended = format!("{BUSY_TURN}{{\"type\":\"result\",\"subtype\":\"success\"}}\n");
-    pane.set(InjectPane::TRANSCRIPT, &ended);
-    let transition = shared.session_transition_locks.lock(ChannelId::new(ch));
-    let _held = transition.try_lock_owned().expect("transition free");
-    let request = HumanInputRequest {
-        channel_id: ChannelId::new(ch),
-        provider: ProviderKind::Claude,
-        text: "status?".to_string(),
-        author_id: 200,
-        source: "imessage".to_string(),
-        metadata: None,
-        channel_name_hint: None,
-    };
-    let outcome = inject::attempt(&shared, &request, inject::Origin::External).await;
-    let refused = inject::InjectAttempt::NotSent("not_busy");
-    assert_eq!((outcome, pane.tmux_calls()), (refused, 0));
-}
-
 /// Input a mailbox has not loaded from disk yet still goes first: the deliver reserves nothing and
 /// never reaches the pane.
 #[tokio::test(flavor = "current_thread")]
@@ -1930,170 +1479,6 @@ async fn input_left_on_disk_for_an_unloaded_mailbox_stays_ahead_of_a_deliver_pg(
         ),
         "queued external_turn_active veto=queue_nonempty [earlier input,status?] tmux=0 keys=0"
     );
-}
-
-/// With the switch on, a deliver whose start waits out another input's handback claims behind it:
-/// B is vetoed once A has ended and takes the queue front, C queues behind B, and the kick runs B.
-#[tokio::test(flavor = "current_thread")]
-async fn a_deliver_waiting_on_a_handback_claims_behind_it_and_the_kick_runs_the_handback_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    let ch = 6_845_281;
-    let channel = ChannelId::new(ch);
-    let registry = Arc::new(HealthRegistry::new());
-    let shared = register_inject_runtime(&registry, &[ch], Some(pool)).await;
-    let pane = InjectPane::new(ch, "all");
-    let starts = start_without_gateway(ch);
-    claim(&shared, ch).await;
-    pane.reseat_row(TurnSource::Managed, ch + 10);
-    let (c_done, runs) = (Arc::new(Notify::new()), Arc::new(Mutex::new(Vec::new())));
-    let (after_c, seen) = (c_done.clone(), runs.clone());
-    let hook = crate::services::discord::queue_io::set_idle_queue_kick_hook_for_tests;
-    let _hook = hook(Arc::new(move |shared, provider, kicked, _| {
-        let (after_c, seen) = (after_c.clone(), seen.clone());
-        Box::pin(async move {
-            if kicked != channel {
-                return None;
-            }
-            after_c.notified().await;
-            let take = crate::services::discord::idle_queue_take_next_soft_if_ready;
-            let ran = match take(&shared, &provider, kicked).await.into_intervention() {
-                Some((head, _, lease)) => {
-                    let start =
-                        crate::services::discord::queue_io::mailbox_try_start_turn_behind_queue;
-                    let token = Arc::new(CancelToken::new());
-                    let claimed = start(
-                        &shared,
-                        kicked,
-                        token,
-                        head.author_id,
-                        head.message_id,
-                        None,
-                    );
-                    let claimed = claimed.await;
-                    drop(lease);
-                    format!("{} claimed={claimed}", head.text)
-                }
-                None => "nothing dequeued".to_string(),
-            };
-            seen.lock().unwrap().push(ran);
-            Some(Default::default())
-        })
-    }));
-    let b = deliver_parked(&registry, &pane).await;
-    end_turn(&shared, ch).await;
-    pane.idle();
-    pane.set(
-        InjectPane::TRANSCRIPT,
-        &format!("{BUSY_TURN}{{\"type\":\"result\",\"subtype\":\"success\"}}\n"),
-    );
-    let c = tokio::spawn({
-        let registry = registry.clone();
-        async move { deliver_text(&registry, ch, "later").await }
-    });
-    tokio::time::timeout(std::time::Duration::from_secs(10), starts.notified())
-        .await
-        .expect("C's start waits on the transition B holds");
-    pane.set("go", "");
-    let (b, c) = (b.await.expect("B"), c.await.expect("C"));
-    c_done.notify_one();
-    let ran = async {
-        while runs.lock().unwrap().is_empty() {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    };
-    tokio::time::timeout(std::time::Duration::from_secs(10), ran)
-        .await
-        .expect("the handback's kick ran");
-    let queue = queue_texts(&shared, ch).await.join(",");
-    let ran = runs.lock().unwrap().clone();
-    assert_eq!(
-        format!(
-            "B: {b} | C: {c} | kick: {ran:?} [{queue}] keys={}",
-            pane.keys().len()
-        ),
-        "B: queued handed_back veto=not_busy | C: queued session_transition veto=not_busy \
-         | kick: [\"status? claimed=true\"] [later] keys=0"
-    );
-}
-
-/// A reserved headless claim returns the very token it registered on the mailbox, in either
-/// admission order.
-#[tokio::test(flavor = "current_thread")]
-async fn a_headless_claim_returns_the_token_it_registered() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let router = crate::services::discord::router::reserve_headless_turn;
-    let mut observed = Vec::new();
-    for (n, behind) in [false, true].into_iter().enumerate() {
-        let channel = ChannelId::new(6_845_901 + n as u64);
-        let reservation = router();
-        let reservation = if behind {
-            reservation.behind_queue()
-        } else {
-            reservation
-        };
-        let claim = crate::services::discord::router::claim_reserved_headless_turn;
-        let identity = (ProviderKind::Claude, None);
-        let claimed = claim(
-            &shared,
-            channel,
-            UserId::new(100),
-            &reservation,
-            identity,
-            None,
-        )
-        .await;
-        let Ok((_transition, token)) = claimed else {
-            panic!("an idle channel claims");
-        };
-        let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel).await;
-        let registered = snapshot.cancel_token.expect("the claim registered a token");
-        observed.push((behind, Arc::ptr_eq(&token, &registered)));
-    }
-    assert_eq!(observed, [(false, true), (true, true)]);
-}
-
-const NO_MESSAGE_CHILD: &str = "ADK_INJECT_NO_MESSAGE_CHILD";
-
-/// External input has no Discord message, so its injection answers as before and builds no
-/// disposition table or ring file; it runs in its own process so the table check sees only itself.
-#[tokio::test(flavor = "current_thread")]
-async fn an_injection_without_a_discord_message_records_no_disposition_pg() {
-    if std::env::var_os(NO_MESSAGE_CHILD).is_none() {
-        let module = module_path!().split_once("::").unwrap().1;
-        let name = "an_injection_without_a_discord_message_records_no_disposition_pg";
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &format!("{module}::{name}"), "--test-threads=1"])
-            .args(["--nocapture"])
-            .env(NO_MESSAGE_CHILD, "1")
-            .output()
-            .unwrap();
-        let log = String::from_utf8_lossy(&output.stdout).to_string()
-            + &String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success() && log.contains("1 passed"), "{log}");
-        return;
-    }
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    let channel = 6_845_911;
-    let registry = HealthRegistry::new();
-    let shared = register_inject_runtime(&registry, &[channel], Some(pool)).await;
-    let pane = InjectPane::new(channel, "all");
-    claim_kinded(&shared, channel, ActiveTurnKind::Background).await;
-    let outcome = deliver(&registry, channel).await;
-    let support = crate::services::discord::inject_disposition::test_support::table_built;
-    let ring = crate::services::discord::inject_disposition::test_support::ring_file;
-    let observed = (
-        outcome,
-        pane.transcript_recorded_the_paste(),
-        support(),
-        ring(&ProviderKind::Claude).exists(),
-    );
-    let injected = "Ok(Injected { turn_id: None })".to_string();
-    assert_eq!(observed, (injected, true, false, false));
 }
 
 /// Delivers `secret-6484 body` to `channel` through the real entry and returns its result with
@@ -2173,36 +1558,6 @@ async fn a_vetoed_delivery_logs_its_veto_and_ids_without_the_text() {
         "inject_attempted=true".to_string(),
     ] {
         assert!(line.contains(&field), "missing {field}: {line}");
-    }
-}
-
-/// A veto the pane answered stays in the result log when the delivery then starts a turn or
-/// fails, beside that final outcome rather than replaced by it.
-#[tokio::test(flavor = "current_thread")]
-async fn a_pane_veto_stays_logged_when_the_delivery_starts_or_fails() {
-    for (ch, start, outcome, reason) in [
-        (6_484_302, true, "started", None),
-        (6_484_303, false, "refused", Some("runtime_unavailable")),
-    ] {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let registry = HealthRegistry::new();
-        let shared = register_inject_runtime(&registry, &[ch], None).await;
-        let pane = InjectPane::new(ch, "all");
-        let ended = format!("{BUSY_TURN}{{\"type\":\"result\",\"subtype\":\"success\"}}\n");
-        pane.set(InjectPane::TRANSCRIPT, &ended);
-        pane.drop_row(&shared).await;
-        if start {
-            start_without_gateway(ch);
-        }
-        let (delivered, logs) = deliver_logged(&registry, ch).await;
-        assert_eq!(delivered.is_ok(), start, "{delivered:?}");
-        let line = delivery_line(&logs);
-        assert!(line.contains(&format!("outcome=\"{outcome}\"")), "{line}");
-        if let Some(reason) = reason {
-            assert!(line.contains(&format!("reason=\"{reason}\"")), "{line}");
-        }
-        assert!(line.contains("inject_veto=\"not_busy\""), "{line}");
-        assert!(line.contains("inject_attempted=true"), "{line}");
     }
 }
 

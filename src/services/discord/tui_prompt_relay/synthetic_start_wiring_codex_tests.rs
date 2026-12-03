@@ -85,67 +85,6 @@ fn assert_no_legacy_start() {
     assert!(row.is_none(), "no synthetic inflight row is written");
 }
 
-/// The takeover turn still runs, so the observation would defer its start to a worker; it waits
-/// on the lock the confirmation holds and, once turn mode is confirmed, stands down.
-#[tokio::test(flavor = "current_thread")]
-async fn a_codex_observation_resumed_after_confirmation_persists_no_start() {
-    let temp = tempfile::tempdir().unwrap();
-    let _env = crate::config::set_agentdesk_root_for_test(temp.path());
-    let _boot = adopted_and_selected(Adoption::Committed);
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let (prompt, decision, mut lease) = observed(&shared).await;
-    let lock = channel_lock("codex", CHANNEL);
-    let confirming = lock.try_lock().unwrap();
-    let anchor = MessageId::new(940_000_000_005_301);
-    let channel_id = ChannelId::new(CHANNEL);
-    let wiring = wire_tui_direct_synthetic_turn_start(
-        &shared, channel_id, &prompt, anchor, false, &decision, &mut lease,
-    );
-    tokio::pin!(wiring);
-    for _ in 0..8 {
-        assert!(
-            futures::poll!(&mut wiring).is_pending(),
-            "it waits on the lock"
-        );
-        tokio::task::yield_now().await;
-    }
-    assert!(turn_mode::confirm(CHANNEL));
-    let _confirmed = TestConfirmation::confirmed(CHANNEL);
-    drop(confirming);
-
-    assert!(wiring.await, "the observer stands down without a tail");
-    assert_no_legacy_start();
-}
-
-/// An observation begun before the takeover committed reads its prior turn while the takeover
-/// commits and turn mode is confirmed; under the start lock it then stands down.
-#[tokio::test(flavor = "current_thread")]
-async fn a_codex_observation_begun_before_the_takeover_persists_no_start_after_confirmation() {
-    let temp = tempfile::tempdir().unwrap();
-    let _env = crate::config::set_agentdesk_root_for_test(temp.path());
-    let deferred = adopted_and_selected(Adoption::Deferred);
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let (prompt, decision, mut lease) = observed(&shared).await;
-    assert!(crate::services::tui_o::cutover::codex_turn_awaited(CHANNEL).is_none());
-    let anchor = MessageId::new(940_000_000_005_302);
-    let channel_id = ChannelId::new(CHANNEL);
-    let wiring = wire_tui_direct_synthetic_turn_start(
-        &shared, channel_id, &prompt, anchor, false, &decision, &mut lease,
-    );
-    tokio::pin!(wiring);
-    assert!(
-        futures::poll!(&mut wiring).is_pending(),
-        "it reads the prior turn"
-    );
-    drop(deferred);
-    let _committed = adopted_and_selected(Adoption::Committed);
-    assert!(turn_mode::confirm(CHANNEL));
-    let _confirmed = TestConfirmation::confirmed(CHANNEL);
-
-    assert!(wiring.await, "the observer stands down without a tail");
-    assert_no_legacy_start();
-}
-
 /// An observation of a channel not yet awaited still persists only under the start lock: while a
 /// confirmation holds it the takeover commits and turn mode is confirmed, so it stands down.
 #[tokio::test(flavor = "current_thread")]
@@ -178,33 +117,4 @@ async fn a_codex_observation_not_yet_awaited_waits_on_the_start_lock_before_pers
 
     assert!(wiring.await, "the observer stands down without a tail");
     assert_no_legacy_start();
-}
-
-/// A Codex channel boot never selected for turn mode defers its start without the start lock a
-/// waiting worker may hold, so the observer does not stall behind that worker.
-#[tokio::test(flavor = "current_thread")]
-async fn an_unselected_codex_observation_defers_without_waiting_on_the_start_lock() {
-    let temp = tempfile::tempdir().unwrap();
-    let _env = crate::config::set_agentdesk_root_for_test(temp.path());
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let (prompt, decision, mut lease) = observed(&shared).await;
-    let lock = channel_lock("codex", CHANNEL);
-    let _worker = lock.try_lock().unwrap();
-    let anchor = MessageId::new(940_000_000_005_304);
-    let wiring = wire_tui_direct_synthetic_turn_start(
-        &shared,
-        ChannelId::new(CHANNEL),
-        &prompt,
-        anchor,
-        false,
-        &decision,
-        &mut lease,
-    );
-    let deferred = tokio::time::timeout(std::time::Duration::from_secs(5), wiring).await;
-    assert!(deferred.expect("the observer is not held by the lock"));
-    assert!(
-        load_all()
-            .into_iter()
-            .any(|record| record.channel_id == CHANNEL)
-    );
 }

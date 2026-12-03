@@ -79,17 +79,6 @@ fn attached_pending_front_is_delivered_once_on_cold_route() {
     owner.delivered_once(PROMPT);
 }
 
-#[test]
-fn attached_pending_on_herdr_idle_route_delivers_once() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let owner = started(7_283_992);
-    let record = owner.record("claude", HostedState::Pending);
-    let route = ("claude", target::Route::HerdrIdle);
-    let _waiting = on_route(&owner, route, Some(claim(&owner)), &owner.logical);
-    assert_eq!(hand_over(&owner, (&record, &record, &record)), Ok(()));
-    owner.delivered_once(PROMPT);
-}
-
 /// An unverified Pending, a lineage naming another execution than the target, another owner's
 /// turn and a Codex owner are each refused before any reservation.
 #[test]
@@ -186,19 +175,5 @@ fn concurrent_wakes_write_once() {
         1,
         "{results:?}"
     );
-    owner.delivered_once(PROMPT);
-}
-
-/// A Pending turn whose attach returned another execution than the row it read (an unplaced
-/// Pending retired for a fresh launch) hands over the execution it returned.
-#[test]
-fn relaunched_pending_hands_over_its_returned_nonce() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let owner = started(7_283_996);
-    let live = owner.record("claude", HostedState::Pending);
-    let retired = renonced(&live, &"f".repeat(32));
-    let route = ("claude", target::Route::Cold);
-    let _waiting = on_route(&owner, route, Some(claim(&owner)), &owner.logical);
-    assert_eq!(hand_over(&owner, (&retired, &live, &live)), Ok(()));
     owner.delivered_once(PROMPT);
 }

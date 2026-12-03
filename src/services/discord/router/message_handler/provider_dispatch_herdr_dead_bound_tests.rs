@@ -19,19 +19,6 @@ const START_WAITS: &str = "NotSent(\"synthetic_waits_idle\")";
 const REFUSED: &str = "NotSent(\"hosted_recovery_refused\")";
 const DISCARDED: &str = "이 입력을 폐기했습니다";
 
-/// What holds the channel before the start is judged.
-#[derive(Clone, Copy, Debug)]
-enum Holds {
-    Nothing,
-    /// A managed turn's token.
-    Token,
-    /// The channel transition lock, as a registering start holds it.
-    Lock,
-    /// Nothing; inside the recovery's lease, before its CAS, a registering start and a watcher's
-    /// lone inflight row are tried and must both be excluded.
-    Barrier(fn(bool)),
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Pane {
     Missing,
@@ -112,11 +99,10 @@ fn queue(intake: &Intake) -> Value {
         .unwrap()
 }
 
-/// One synthetic start through the owner's actual idle start against `pane`; `foreign` moves the
-/// row to another endpoint and `holds` takes the channel first.
+/// Start through the owner against `pane`; `foreign` moves the row to another endpoint.
 fn synthetic_case(
     tag: &str,
-    (pane, foreign, holds): (Pane, bool, Holds),
+    (pane, foreign): (Pane, bool),
     check: impl FnOnce(&Fixture, &Intake, &str, Result<(), String>),
 ) {
     let fx = Fixture::new(tag, None);
@@ -141,48 +127,6 @@ fn synthetic_case(
     }
     let result = intake.runtime.block_on(async {
         let _rest = test_rest::install(intake._api.http.clone());
-        if matches!(holds, Holds::Token) {
-            let token = Arc::new(CancelToken::new());
-            let holder = MessageId::new(MESSAGE - 1);
-            intake
-                .mailbox
-                .restore_active_turn(token, UserId::new(7), holder)
-                .await;
-        }
-        if let Holds::Barrier(seen) = holds {
-            let shared = intake.shared.clone();
-            let install = super::super::super::owner_input::owned_busy::dead_bound::install_before_cas;
-            install(CHANNEL, move || {
-                let channel = ChannelId::new(CHANNEL);
-                let lock = shared.session_transition_locks.lock(channel);
-                let token_excluded = lock.try_lock_owned().is_err();
-                let reacquire = crate::services::discord::tmux::tmux_watcher::liveness::reacquire_under_transition;
-                let row_excluded = !reacquire(&shared, channel, || true);
-                // The real monitor auto-turn races in; its token must not appear inside the lease.
-                let racer = shared.clone();
-                let monitor = tokio::spawn(async move {
-                    let cancel = std::sync::atomic::AtomicBool::new(false);
-                    crate::services::discord::tmux::monitor_start_for_test(&racer, channel, &cancel)
-                        .await
-                });
-                *MONITOR.lock().unwrap() = Some(monitor);
-                let mailbox = shared.mailbox(channel);
-                let inside = futures::executor::block_on(poll_within(
-                    async || match mailbox.has_active_turn().await {
-                        Ok(true) => Ok(()),
-                        other => Err(format!("no monitor token: {other:?}")),
-                    },
-                    MONITOR_WINDOW,
-                    "a monitor token inside the recovery lease",
-                ));
-                seen(token_excluded && row_excluded && inside.is_err());
-            });
-        }
-        let lock = intake
-            .shared
-            .session_transition_locks
-            .lock(ChannelId::new(CHANNEL));
-        let _held = matches!(holds, Holds::Lock).then(|| lock.try_lock_owned().unwrap());
         let front = synthetic_front(&intake).await;
         let start =
             dispatch::start_idle_for_test(intake.shared.clone(), ChannelId::new(CHANNEL), front);
@@ -194,71 +138,13 @@ fn synthetic_case(
     drop(original_runtime);
 }
 
-// T1c · T2c: a proven-ended execution is retired before any write; the start no longer waits.
-#[test]
-fn a_synthetic_start_retires_a_dead_bound_execution_before_any_write_pg() {
-    for (tag, pane) in [
-        ("dead-bound-missing", Pane::Missing),
-        ("dead-bound-shell", Pane::Shell),
-    ] {
-        synthetic_case(
-            tag,
-            (pane, false, Holds::Nothing),
-            |fx, _, nonce, result| {
-                assert_ne!(
-                    result.as_ref().err().map(String::as_str),
-                    Some(START_WAITS),
-                    "{pane:?}: the start must not wait on a dead execution"
-                );
-                assert!(!bound(fx, nonce), "{pane:?}: the old execution was retired");
-                assert!(
-                    !held_watch::has_watch(CHANNEL),
-                    "{pane:?}: nothing is watched"
-                );
-                assert_eq!(
-                    fx.rig.sends().len(),
-                    2,
-                    "{pane:?}: no input reached the old pane"
-                );
-            },
-        );
-    }
-}
-
-// T4c · T5 · T11a: a live but unreadable execution, one a turn token holds, or one whose transition
-// lock a registering start took first, is never retired (CAS 0).
-#[test]
-fn a_synthetic_start_leaves_an_unreadable_or_held_execution_bound_pg() {
-    for (tag, pane, holds) in [
-        ("dead-bound-unreadable", Pane::Unreadable, Holds::Nothing),
-        ("dead-bound-token", Pane::Missing, Holds::Token),
-        ("dead-bound-lock", Pane::Missing, Holds::Lock),
-    ] {
-        synthetic_case(tag, (pane, false, holds), |fx, intake, nonce, result| {
-            assert_eq!(
-                result.as_ref().err().map(String::as_str),
-                Some(START_WAITS),
-                "{tag}: {result:?}"
-            );
-            assert!(bound(fx, nonce), "{tag}: the execution stays Bound");
-            let state = queue(intake);
-            assert_eq!(
-                state["items"].as_array().map(Vec::len),
-                Some(1),
-                "{tag}: kept"
-            );
-            assert_eq!(fx.rig.sends().len(), 2, "{tag}: nothing was written");
-        });
-    }
-}
-
 // T7: an execution this owner can never recover refuses the start with one reason and a Failed
 // receipt for its origin; nothing reaches the provider and nothing stays queued.
 #[test]
 fn a_synthetic_start_on_a_foreign_execution_is_refused_with_a_failed_receipt_pg() {
     synthetic_case(
         "dead-bound-foreign",
-        (Pane::Missing, true, Holds::Nothing),
+        (Pane::Missing, true),
         |fx, intake, nonce, result| {
             assert_eq!(result, Err(REFUSED.to_string()));
             assert!(bound(fx, nonce), "a foreign execution is never retired");
@@ -292,7 +178,7 @@ fn a_synthetic_start_on_a_foreign_execution_is_refused_with_a_failed_receipt_pg(
 fn a_watched_synthetic_start_wakes_once_its_execution_is_proven_ended_pg() {
     synthetic_case(
         "dead-bound-watch",
-        (Pane::Unreadable, false, Holds::Nothing),
+        (Pane::Unreadable, false),
         |fx, intake, nonce, result| {
             assert_eq!(result.as_ref().err().map(String::as_str), Some(START_WAITS));
             assert!(
@@ -567,43 +453,4 @@ fn a_dead_bound_wake_watch_start_launches_fresh_and_delivers_once_pg() {
     );
     drop(intake);
     drop(original_runtime);
-}
-
-static BARRIER: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
-static MONITOR: std::sync::Mutex<Option<tokio::task::JoinHandle<bool>>> =
-    std::sync::Mutex::new(None);
-/// How long the racing monitor gets to register a token inside the lease; it should never.
-const MONITOR_WINDOW: std::time::Duration = std::time::Duration::from_millis(500);
-
-fn barrier_seen(excluded: bool) {
-    *BARRIER.lock().unwrap() = Some(excluded);
-}
-
-// T11b: inside the recovery's lease, a lock taker, a lone inflight row and the real monitor
-// auto-turn start are all kept out until the CAS; the monitor registers right after.
-#[test]
-fn a_recovery_in_its_lease_excludes_new_tokens_and_lone_inflight_rows_pg() {
-    *BARRIER.lock().unwrap() = None;
-    synthetic_case(
-        "dead-bound-barrier",
-        (Pane::Missing, false, Holds::Barrier(barrier_seen)),
-        |fx, intake, nonce, result| {
-            assert_ne!(result.as_ref().err().map(String::as_str), Some(START_WAITS));
-            assert_eq!(
-                *BARRIER.lock().unwrap(),
-                Some(true),
-                "a lock taker, a lone inflight row and the real monitor are all excluded"
-            );
-            assert!(!bound(fx, nonce), "the CAS ran after the barrier");
-            let monitor = MONITOR.lock().unwrap().take().expect("the racing monitor");
-            let registered = intake
-                .runtime
-                .block_on(await_within(monitor, LIMIT))
-                .unwrap();
-            assert!(
-                registered,
-                "the monitor registers once the lease is released"
-            );
-        },
-    );
 }

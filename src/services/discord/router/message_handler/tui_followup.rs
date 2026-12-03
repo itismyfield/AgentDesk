@@ -160,68 +160,6 @@ pub(super) fn hosted_tui_draft_should_enter_provider_recovery(
         && snapshot.prompt_draft_detected
 }
 
-/// #3208: resolve the JSONL transcript for the Claude TUI session that is
-/// *actually* serving this channel's tmux session.
-///
-/// The naive resolution `claude_transcript_path(current_path, session_id)` is
-/// brittle in production:
-///   - `session_id` is frequently `None` / a non-UUID fingerprint on the
-///     Discord follow-up path (sessions resume via `runtime_cached_provider_session`
-///     and the real Claude session_id UUID is never carried into intake).
-///   - `current_path` is the channel's *configured* workspace, but the live TUI
-///     often runs in a rotating worktree (`worktrees/claude-adk-cc-<ts>`) — the
-///     DB-restored worktree cwd is ignored at turn start. The workspace project
-///     dir then holds only stale transcripts, so the probe reads `Unknown` (or a
-///     stale `Idle`), and the screen-marker fallback false-flags a genuinely
-///     idle (background-agents-running) turn as busy → the 45s readiness
-///     timeout in #3208.
-///
-/// #3212 (codex P1): the bare newest-in-cwd fallback (`latest_claude_transcript_for_cwd`
-/// with `UNIX_EPOCH` and an empty exclude) trusts newest mtime under the pane
-/// cwd with NO per-session identity. When two same-cwd sessions run
-/// concurrently it can adopt the WRONG transcript:
-///   - a finished OTHER session's Idle transcript → false-ready → injects a
-///     follow-up into a still-busy TUI, or
-///   - another still-Busy transcript → wrong queue / requeue loop.
-/// The fix establishes a strong per-session identity BEFORE the cwd-mtime
-/// fallback, and hardens the fallback itself.
-///
-/// Resolution order (strongest identity first):
-///   1. The live runtime binding's `output_path` for this tmux session — this
-///      is the watcher's output transcript for the *actual* session and is the
-///      only per-session identity we carry. Trusted when the file exists.
-///   2. `claude_transcript_path(current_path, session_id)` when it both has a
-///      valid UUID and the file exists (the happy path).
-///   3. newest UUID transcript under the live tmux pane's *actual* cwd
-///      (`pane_cwd`), then `current_path`, BUT only with:
-///        - a `launch_mtime_cutoff` floor (reject transcripts older than this
-///          session's launch — they belong to a prior session), and
-///        - the already-claimed transcripts (`exclude`) of OTHER live sessions
-///          filtered out, and
-///        - an ambiguity guard: when MORE THAN ONE qualifying transcript exists
-///          in a cwd and we have no stronger identity, we refuse to guess
-///          (return `None`) rather than risk false-ready / false-busy.
-// #3034: transcript-path resolver exercised by the session-strategy lifecycle
-// tests; the live followup path resolves transcripts elsewhere. Test contract.
-#[cfg(test)]
-#[cfg(unix)]
-pub(super) fn resolve_claude_followup_transcript_path(
-    current_path: Option<&str>,
-    session_id: Option<&str>,
-    pane_cwd: Option<&std::path::Path>,
-    claude_home: Option<&std::path::Path>,
-) -> Option<std::path::PathBuf> {
-    resolve_claude_followup_transcript_path_with_identity(
-        current_path,
-        session_id,
-        pane_cwd,
-        claude_home,
-        None,
-        Some(std::time::SystemTime::UNIX_EPOCH),
-        &std::collections::HashSet::new(),
-    )
-}
-
 /// #3212: identity-aware resolver. `runtime_binding` is the strongest per-session
 /// identity (the live watcher output transcript path); `launch_mtime_cutoff`
 /// floors the cwd-mtime fallback so a finished prior session's transcript is

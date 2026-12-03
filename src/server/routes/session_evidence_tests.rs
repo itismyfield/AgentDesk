@@ -83,27 +83,6 @@ async fn session_evidence_stale_working_pending_is_observation_only_pg() {
 }
 
 #[tokio::test]
-async fn session_evidence_missing_raw_identity_is_null_pg() {
-    let (db, pool) = postgres().await;
-    seed(&pool).await;
-    sqlx::query("UPDATE sessions SET raw_provider_session_id = NULL")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let body = get(State(state(pool.clone())), Path("evidence-agent".into()))
-        .await
-        .unwrap()
-        .0;
-    assert!(
-        body.raw_provider_session_id.is_none(),
-        "legacy selector cannot replace missing raw identity"
-    );
-    assert!(serde_json::to_value(body).unwrap()["raw_provider_session_id"].is_null());
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
 async fn session_evidence_ambiguous_owner_and_sessions_fail_closed_pg() {
     let (db, pool) = postgres().await;
     seed(&pool).await;

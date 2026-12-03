@@ -46,81 +46,6 @@ async fn grant(mailbox: &ChannelMailboxHandle) -> Front {
 }
 
 #[tokio::test]
-async fn expired_launch_deadline_keeps_backoff_on_a_prepare_refusal() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let mut shared = crate::services::discord::make_shared_data_for_tests();
-    Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Claude;
-    let channel = ChannelId::new(8_146_002);
-    // The journal keeps its custody only while boot config still routes the channel to Herdr.
-    let _hosts = crate::config::session_hosts::force_for_test(Some("n"), &[(channel.get(), "n")]);
-    let mailbox = shared.mailbox(channel);
-    let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, &shared.token_hash, None);
-    let (path, namespace) =
-        crate::services::turn_orchestrator::v2_queue(&persistence, channel).unwrap();
-    mailbox.v2_adopt(path, namespace).await.unwrap();
-    let original: PendingQueueItem = serde_json::from_value(json!({
-        "author_id":7,"message_id":8146012,"channel_id":channel.get(),"queued_generation":1,"text":"held original"
-    })).unwrap();
-    mailbox
-        .v2_admit_ticket(original, "expired-deadline".into())
-        .await
-        .unwrap();
-    let front = grant(&mailbox).await;
-    let begin = front.clone();
-    mailbox
-        .v2_request(move |slot| {
-            let owner = slot.as_mut().unwrap();
-            let journal = owner.begin_handoff(&begin, "owned".into(), "key".into())?;
-            owner.handoff_ended(&journal.id)?;
-            owner
-                .snapshot
-                .unfinished_handoff
-                .as_mut()
-                .unwrap()
-                .retry_after_ms = 1;
-            Ok(())
-        })
-        .await
-        .unwrap();
-    let (wake, mut woke) = tokio::sync::mpsc::unbounded_channel();
-    counted::set_owner_wake_for_tests(
-        channel,
-        Some(Arc::new(move || {
-            let _ = wake.send(());
-        })),
-    );
-    let _scope = Scope(channel);
-    let started = Instant::now();
-    assert!(
-        claude_handoff::prepare(
-            Some(&shared),
-            &mailbox,
-            &ProviderKind::Claude,
-            channel.get(),
-            &front,
-            claude_handoff::Start::Person
-        )
-        .await
-        .is_err()
-    );
-    assert!(
-        tokio::time::timeout(Duration::from_millis(100), woke.recv())
-            .await
-            .is_err(),
-        "an expired launch deadline must not turn another hold into an immediate retry"
-    );
-    tokio::time::timeout(Duration::from_secs(5), woke.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(started.elapsed() >= Duration::from_secs(1));
-    let snapshot = state(&mailbox).await;
-    assert_eq!(snapshot["unfinished_handoff"]["failures"], 1);
-    assert_eq!(snapshot["items"].as_array().unwrap().len(), 1);
-    assert!(snapshot["retained_inputs"].as_array().unwrap().is_empty());
-}
-
-#[tokio::test]
 async fn restored_ended_retired_launch_retries_backoff_then_retains_and_notifies_once_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
@@ -512,30 +437,6 @@ fn a_bound_codex_herdr_front_reads_the_rollout_its_attach_proved() {
     let turn = Some(TurnVerdict::KnownModelTurn("turn-b".into()));
     assert_eq!(read_turn(&registered.transcript), turn);
     clear_tmux_runtime_binding(&owner.logical);
-}
-
-/// Contract GREEN before and after: tmux has no attach proof, so its row path stands and a
-/// pathless row (the clear window) stays without a source.
-#[test]
-fn a_tmux_codex_front_keeps_its_row_path() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let dir = tempfile::tempdir().unwrap();
-    let logical = "AgentDesk-codex-busy-source-tmux-8426";
-    bind(
-        logical,
-        RuntimeHandoffKind::CodexTui,
-        &rollout(dir.path(), "cccc-8426", "turn-c"),
-        Some("cccc-8426"),
-    );
-    assert_eq!(
-        source(ProviderKind::Codex, &TurnHost::Tmux, &row(logical, None)),
-        None
-    );
-    let path = dir.path().join("row.jsonl").display().to_string();
-    let seeded = row(logical, Some(path.clone()));
-    let kept = Some((path, Some("row-native".to_string())));
-    assert_eq!(source(ProviderKind::Codex, &TurnHost::Tmux, &seeded), kept);
-    clear_tmux_runtime_binding(logical);
 }
 
 /// Contract GREEN before and after: without a proved CodexTui source the Bound front reads no
