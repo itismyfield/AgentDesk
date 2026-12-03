@@ -23,7 +23,8 @@ fn fixture_click(surface: &mut Surface, input: &Value) -> Result<Value, SurfaceE
 
 #[test]
 fn upstream_surface_wire_contract() {
-    let cases: Vec<Value> = serde_json::from_str(include_str!("cases.json")).unwrap();
+    let cases: Vec<Value> =
+        serde_json::from_str(include_str!("../../../../tests/fixtures/a2ui/cases.json")).unwrap();
     let mut count = 0;
     for case in &cases {
         let name = case["name"].as_str().unwrap();
