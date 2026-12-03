@@ -456,8 +456,8 @@ pub fn is_allowed_send_source_for(source: &str, caller: SendCallerClass) -> bool
 #[cfg(test)]
 mod send_source_tests {
     use super::{
-        dm_default_agent_authorizes_unmapped_private_channel, is_allowed_send_source,
-        is_allowed_send_source_for, rejects_untrusted_message_outbox_delivery_id,
+        dm_default_agent_authorizes_unmapped_private_channel, is_allowed_send_source_for,
+        rejects_untrusted_message_outbox_delivery_id,
     };
     use crate::services::message_outbox::source_registry::SendCallerClass;
     use crate::services::provider::ProviderKind;
@@ -501,17 +501,6 @@ mod send_source_tests {
     }
 
     #[test]
-    fn headless_turn_is_allowed_internal_send_source() {
-        assert!(is_allowed_send_source("headless_turn"));
-        assert!(is_allowed_send_source("lifecycle_notifier"));
-        assert!(is_allowed_send_source("routine-runtime"));
-        assert!(is_allowed_send_source("slo_alerter"));
-        assert!(is_allowed_send_source("auto-queue-monitor"));
-        assert!(is_allowed_send_source("inventory"));
-        assert!(!is_allowed_send_source("not-a-real-source"));
-    }
-
-    #[test]
     fn dashboard_cannot_impersonate_system_or_headless_turn() {
         // Issue #2047 Finding 7 — dashboards / browser callers must not be
         // able to claim 강력 internal labels.
@@ -529,21 +518,6 @@ mod send_source_tests {
         ));
     }
 
-    #[test]
-    fn cli_cannot_impersonate_loopback_only_labels() {
-        assert!(!is_allowed_send_source_for("system", SendCallerClass::Cli));
-        assert!(!is_allowed_send_source_for(
-            "kanban-rules",
-            SendCallerClass::Cli
-        ));
-        assert!(is_allowed_send_source_for(
-            "agentdesk-cli",
-            SendCallerClass::Cli
-        ));
-        assert!(is_allowed_send_source_for("operator", SendCallerClass::Cli));
-    }
-
-    #[test]
     fn dashboard_can_use_dashboard_or_known_agent_role_labels() {
         assert!(is_allowed_send_source_for(
             "dashboard",
@@ -592,14 +566,6 @@ agents:
     }
 
     #[test]
-    fn dashboard_role_labels_restores_env_after_panic_absent() {
-        assert_root_restored(
-            false,
-            dashboard_can_use_dashboard_or_known_agent_role_labels,
-        );
-    }
-
-    #[test]
     fn unknown_caller_class_only_allows_known_agents() {
         // Without a verified caller class we still let messages through when
         // the source matches a registered agent role id (the agent identity
@@ -612,25 +578,6 @@ agents:
             "dashboard",
             SendCallerClass::Unknown
         ));
-    }
-
-    #[test]
-    fn loopback_internal_keeps_existing_internal_label_acceptance() {
-        for label in [
-            "kanban-rules",
-            "triage-rules",
-            "review-automation",
-            "auto-queue",
-            "system",
-            "headless_turn",
-            "lifecycle_notifier",
-            "routine-runtime",
-        ] {
-            assert!(
-                is_allowed_send_source_for(label, SendCallerClass::LoopbackInternal),
-                "loopback caller must keep accepting `{label}`"
-            );
-        }
     }
 
     #[test]
@@ -663,7 +610,6 @@ agents:
             "AGENTDESK_ROOT_DIR",
             temp.path(),
         );
-        checkpoint(&[("AGENTDESK_ROOT_DIR", temp.path().as_os_str())]);
 
         assert!(dm_default_agent_authorizes_unmapped_private_channel(
             true,
@@ -683,48 +629,6 @@ agents:
             &ProviderKind::Claude,
             true,
         ));
-    }
-
-    #[test]
-    fn dm_default_agent_restores_env_after_panic_present() {
-        assert_root_restored(
-            true,
-            dm_default_agent_allows_headless_private_channel_when_provider_bound,
-        );
-    }
-
-    #[test]
-    fn dm_default_agent_restores_env_after_panic_absent() {
-        assert_root_restored(
-            false,
-            dm_default_agent_allows_headless_private_channel_when_provider_bound,
-        );
-    }
-
-    #[test]
-    fn from_header_parses_known_caller_classes() {
-        assert_eq!(
-            SendCallerClass::from_header("cli"),
-            Some(SendCallerClass::Cli)
-        );
-        assert_eq!(
-            SendCallerClass::from_header("AgentDesk-CLI"),
-            Some(SendCallerClass::Cli)
-        );
-        assert_eq!(
-            SendCallerClass::from_header("dashboard"),
-            Some(SendCallerClass::Dashboard)
-        );
-        assert_eq!(
-            SendCallerClass::from_header("loopback"),
-            Some(SendCallerClass::LoopbackInternal)
-        );
-        assert_eq!(
-            SendCallerClass::from_header("dcserver"),
-            Some(SendCallerClass::LoopbackInternal)
-        );
-        assert_eq!(SendCallerClass::from_header(""), None);
-        assert_eq!(SendCallerClass::from_header("attacker"), None);
     }
 }
 

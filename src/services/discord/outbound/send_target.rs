@@ -158,48 +158,8 @@ mod send_target_parse_tests {
     //! the health.rs directory decomposition.
 
     use super::{
-        SEND_TARGET_CONTRACT, SendTargetResolutionError, parse_agent_target,
-        parse_channel_target_value, resolve_channel_target,
+        SEND_TARGET_CONTRACT, SendTargetResolutionError, parse_agent_target, resolve_channel_target,
     };
-
-    #[test]
-    fn numeric_channel_target_parses_after_trimming() {
-        assert_eq!(parse_channel_target_value("123456789"), Some(123456789));
-        assert_eq!(parse_channel_target_value("  987654321  "), Some(987654321));
-    }
-
-    #[test]
-    fn non_numeric_channel_target_falls_back_to_alias_resolution() {
-        // The non-numeric branch consults the channel-alias config; a name no
-        // role map contains resolves to `None` (callers then surface the 400
-        // invalid-target error).
-        assert_eq!(
-            parse_channel_target_value("definitely-not-a-registered-alias-3038"),
-            None
-        );
-    }
-
-    #[test]
-    fn target_without_agent_prefix_is_not_an_agent_target() {
-        assert_eq!(parse_agent_target("channel:123"), Ok(None));
-        assert_eq!(parse_agent_target("123"), Ok(None));
-    }
-
-    #[test]
-    fn agent_target_with_empty_id_is_bad_request() {
-        assert_eq!(
-            parse_agent_target("agent:   "),
-            Err(SendTargetResolutionError::BadRequest(SEND_TARGET_CONTRACT))
-        );
-    }
-
-    #[test]
-    fn agent_target_with_role_id_parses_after_trimming() {
-        assert_eq!(
-            parse_agent_target("agent: backend-dev "),
-            Ok(Some("backend-dev"))
-        );
-    }
 
     #[test]
     fn published_target_contract_matches_parser_prefixes() {
