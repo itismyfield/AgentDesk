@@ -1277,6 +1277,12 @@
         "required": false,
         "type": "string"
       },
+      "notice_class": {
+        "description": "Purpose of the message for secretary-channel push: answer, progress, unrequested or reminder; without it the source label decides",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
       "source": {
         "description": "Source label allowed for the caller class: CLI uses agentdesk-cli/operator, dashboard uses dashboard or an agent role_id, and internal labels such as system/headless_turn require a loopback internal caller",
         "location": "body",
@@ -5737,6 +5743,56 @@
   },
   {
     "category": "ops",
+    "curl_example": "curl -H 'Authorization: Bearer <dashboard-token>' 'http://localhost:8787/api/search?q=8377'",
+    "description": "Read-only search using dashboard authentication. Returns up to 30 results, with at most 10 per kind (agent, campaign, card, pr, routine). Campaigns share the limit and carry source legacy or server. Matching is case-insensitive and literal. Exact IDs and numbers rank ahead of prefixes and substrings. Search covers IDs, names or titles, repository names and issue or PR numbers where present. PRs use the linked card title and a repo#number ID. Only undeleted cards and PRs linked to visible cards are returned. PRs require a registered repository. Result strings are redacted for secrets and email addresses. Each result has kind, id and title, plus status, repo and number when available. A database failure returns HTTP 500.",
+    "error_example": {
+      "request": {
+        "query": {
+          "q": "8377"
+        }
+      },
+      "response": {
+        "code": "database",
+        "context": {},
+        "error": "search database unavailable"
+      },
+      "scenario": "error",
+      "status": 500
+    },
+    "example": {
+      "request": {
+        "query": {
+          "q": "8377"
+        }
+      },
+      "response": {
+        "results": [
+          {
+            "id": "owner/repo#8377",
+            "kind": "pr",
+            "number": 8377,
+            "repo": "owner/repo",
+            "status": "create-pr",
+            "title": "Dashboard search"
+          }
+        ]
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "params": {
+      "q": {
+        "description": "Search term. Missing, empty or whitespace-only terms return an empty results array.",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/search"
+  },
+  {
+    "category": "ops",
     "description": "Get hourly Memento logical call counts and dedup hit rates",
     "example": {
       "request": {
@@ -8674,6 +8730,110 @@
     },
     "method": "GET",
     "path": "/api/channels/{id}/queue"
+  },
+  {
+    "category": "queue",
+    "description": "List the waiting mailbox inputs of a channel: the same inputs the /cancel-queued autocomplete offers (message_id, author_kind user|bot|synthetic, queued_at_ms, source queued|retained). Read-only; dispatches are listed by /api/channels/{id}/queue.",
+    "example": {
+      "request": {
+        "path": {
+          "id": "example-id-19d-03"
+        }
+      },
+      "response": {
+        "channel_id": "example-id-19d-03",
+        "count": 1,
+        "inputs": [
+          {
+            "author_id": "184405311681986560",
+            "author_kind": "bot",
+            "message_id": "1311000000000000001",
+            "queued_at_ms": 1764300000000,
+            "source": "queued",
+            "text": "announce: build finished"
+          }
+        ],
+        "provider": "claude"
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "params": {
+      "id": {
+        "description": "Discord channel ID",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "provider": {
+        "description": "Provider runtime to read when several hold a mailbox for the channel",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/channels/{id}/queued-inputs"
+  },
+  {
+    "category": "queue",
+    "description": "Cancel waiting mailbox inputs through the same functions /cancel-queued calls: one input by message_id, or every waiting input when message_id is absent. The running turn and its session are left alone. Confirmed removals get the 🚫 reaction. audit_missing lists message IDs whose cancel_queue_discard record failed; the cancellation still returns HTTP 200. A named V1 injection awaiting settlement appears in unconfirmed_reservations; a later unsent handback is audited when it settles. Outcome is cancelled (including when continuation_cancelled is true), not_waiting (no confirmed removal), or unconfirmed (HTTP 500, persistence unproven). HTTP 409 reports conflicting runtimes or provides owner_instance_id when the active turn belongs to another node.",
+    "example": {
+      "request": {
+        "body": {
+          "message_id": "1311000000000000001"
+        },
+        "path": {
+          "id": "example-id-19d-03"
+        }
+      },
+      "response": {
+        "audit_missing": [],
+        "channel_id": "example-id-19d-03",
+        "continuation_cancelled": false,
+        "error": null,
+        "kept": 0,
+        "outcome": "cancelled",
+        "provider": "claude",
+        "remaining": 0,
+        "removed": [
+          {
+            "author_id": "184405311681986560",
+            "author_kind": "bot",
+            "message_id": "1311000000000000001",
+            "queued_at_ms": 1764300000000,
+            "source": "queued",
+            "text": "announce: build finished"
+          }
+        ],
+        "removed_count": 1,
+        "unconfirmed_reservations": []
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "POST",
+    "params": {
+      "id": {
+        "description": "Discord channel ID",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "message_id": {
+        "description": "Waiting input to cancel (string or number); omit the field, or send no body, to cancel every waiting input. An explicit null is refused with 400; so is any key other than message_id and provider",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "provider": {
+        "description": "Provider runtime to act on when several hold a mailbox for the channel",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/channels/{id}/queued-inputs/cancel"
   },
   {
     "category": "ops",

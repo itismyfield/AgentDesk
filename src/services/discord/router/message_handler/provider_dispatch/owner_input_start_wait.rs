@@ -44,7 +44,32 @@ pub(super) fn durable_hold(provider: &ProviderKind, channel: u64) -> Option<Scre
     }
     load_inflight_state_read_only(provider, channel)
         .is_some_and(|row| row.turn_source != TurnSource::Managed)
-        .then_some(Screen::Blocked)
+        .then_some(Screen::ActiveTurn)
+}
+
+/// A removal (including an archive) re-runs normal admission, regardless of which recovery
+/// owner cleared the prior process's row.
+pub(super) fn wake_after_row(shared: &Shared, channel: ChannelId) {
+    use crate::services::discord::inflight::row_removed;
+    use crate::services::discord::recovery_engine::herdr_row_end::owner::holds_rest;
+    let provider = &shared.provider;
+    let id = channel.get();
+    let Some(removed) =
+        row_removed::when_channel_row_clears(provider, id, || holds_rest(provider, id))
+    else {
+        return;
+    };
+    let shared = std::sync::Arc::downgrade(shared);
+    tokio::spawn(async move {
+        if removed.await.is_ok()
+            && let Some(shared) = shared.upgrade()
+        {
+            crate::services::discord::queue_io::input_owner::closed::wake_waiting_owner(
+                &shared, channel,
+            )
+            .await;
+        }
+    });
 }
 
 /// Whether a start of `origin` runs under the channel's key; `None`: a routine's own context says.
@@ -101,11 +126,11 @@ pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value
         use crate::services::discord::turn_presence::activity::{Activity, activity_now};
         let screen = match activity_now(shared, provider, channel).await.activity {
             Activity::Idle => Screen::Ready,
-            Activity::Busy => Screen::Blocked,
+            Activity::Busy => Screen::ActiveTurn,
             Activity::Unknown => Screen::Unknown,
         };
         let alive = match screen {
-            Screen::Ready | Screen::Blocked if bound => execution_alive(&host).await,
+            Screen::Ready | Screen::ActiveTurn if bound => execution_alive(&host).await,
             _ => true,
         };
         (live_rollout(screen, bound, alive), None)
@@ -123,7 +148,7 @@ pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value
             claude_handoff::observe_busy(channel.get(), named, &host, &shared.token_hash);
         let screen = match observation.state() {
             BusyState::Idle => Screen::Ready,
-            BusyState::Busy => Screen::Blocked,
+            BusyState::Busy => Screen::ActiveTurn,
             BusyState::Held | BusyState::Legacy => Screen::Unknown,
         };
         (screen, logical)
@@ -156,7 +181,7 @@ pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value
 /// row it counts only while that execution is alive.
 fn live_rollout(screen: Screen, bound: bool, alive: bool) -> Screen {
     match screen {
-        Screen::Ready | Screen::Blocked if bound && !alive => Screen::Unknown,
+        Screen::Ready | Screen::ActiveTurn if bound && !alive => Screen::Unknown,
         screen => screen,
     }
 }
@@ -276,4 +301,4 @@ impl super::OwnerTurn {
 
 #[cfg(test)]
 #[path = "owner_input_start_wait_tests.rs"]
-mod tests;
+pub(super) mod tests;

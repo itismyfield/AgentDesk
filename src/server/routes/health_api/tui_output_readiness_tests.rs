@@ -99,6 +99,70 @@ fn reasons(body: &Value) -> Vec<&str> {
     reasons.iter().filter_map(Value::as_str).collect()
 }
 
+#[test]
+fn peer_deploy_uses_its_own_health_policy_evidence() {
+    let script = r#"
+        set -euo pipefail
+        . "$SCRIPTS/_defaults.sh"
+        . "$SCRIPTS/lib/deploy_preexisting_degraded.sh"
+        . "$SCRIPTS/lib/deploy_peer_verdict.sh"
+        unset AGENTDESK_DEPLOY_ALLOW_DEGRADED
+        DEPLOY_PEER_VERDICT_TIMEOUT_SECS=0
+        DEPLOY_PEER_VERDICT_POLL_INTERVAL_SECS=1
+        export DEPLOY_PREEXISTING_READER_CHANNEL_IDS=888 DEPLOY_E2E_SMOKE_CHANNEL_IDS=777
+
+        _probe_peer_deploy_state() {
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+                success complete target-head read false degraded "$body" none "$readers" "$smoke"
+        }
+
+        failed=0
+        while IFS=';' read -r name readers smoke alarms want; do
+            printf -v body '{"ok":false,"status":"degraded","db":true,"server_up":true,"dashboard":true,"fully_recovered":true,"degraded_reasons":%s}' "$alarms"
+            rc=0
+            verdict=$(_wait_for_peer_deploy_verdict fixture-peer log manifest 1 target-head) || rc=$?
+            if [ "$rc" != "$want" ]; then
+                printf '%s: expected peer exit %s, got %s\n%s\n' "$name" "$want" "$rc" "$verdict" >&2
+                failed=1
+            fi
+            if [[ "$name" == smoke-* ]]; then
+                primary_rc=0
+                DEPLOY_E2E_SMOKE_CHANNEL_IDS="${smoke#smoke:}" \
+                    health_json_is_ready "$body" 1 1 1 1 >/dev/null || primary_rc=$?
+                if [ "$rc" != "$primary_rc" ]; then
+                    printf '%s: peer exit %s differs from primary exit %s with the same smoke list\n' \
+                        "$name" "$rc" "$primary_rc" >&2
+                    failed=1
+                fi
+            fi
+        done <<'CASES'
+old-reader;readers:222;smoke:;["tui_o:too_many_readers:222"];0
+new-reader;readers:222;smoke:;["tui_o:too_many_readers:222","tui_o:too_many_readers:2220"];1
+malformed-reader;readers:222|;smoke:;["tui_o:too_many_readers:222"];1
+other-alarm;readers:222;smoke:;["tui_o:boundary_pending:222"];1
+smoke-peer-only;readers:;smoke:333;["tui_o:too_many_readers:333","tui_o:boundary_pending:333"];0
+smoke-primary-only;readers:;smoke:333;["tui_o:boundary_pending:777"];1
+smoke-malformed;readers:;smoke:333|;["tui_o:boundary_pending:333"];1
+CASES
+        exit "$failed"
+    "#;
+    let output = Command::new("bash")
+        .args(["-c", script])
+        .env(
+            "SCRIPTS",
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts"),
+        )
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "peer deploy verdict failed ({}):\n{}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+}
+
 #[tokio::test]
 async fn public_health_proves_the_tui_gateway_reason_to_the_readiness_predicate() {
     if !test_override::isolated_binding_case(concat!(

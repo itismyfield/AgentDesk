@@ -479,7 +479,7 @@ fn commit_fatal_exit(record: &FatalExhaustionRecord, shutdown: &Arc<AtomicBool>)
             worker = record.worker,
             recent_fatal_exits,
             window_secs = FATAL_CROSS_PROCESS_WINDOW.as_secs(),
-            "worker-local restart budget exhausted but the process already crash-looped on this worker within the window; holding Unhealthy(503) without exit for operator intervention"
+            "worker-local restart budget exhausted; cross-process guard is holding Unhealthy(503) for operator intervention"
         );
         return;
     }
@@ -545,7 +545,15 @@ fn record_and_check_cross_process_fatal_at(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let window_ms = FATAL_CROSS_PROCESS_WINDOW.as_millis() as i64;
-    let mut entries = load_fatal_ledger(path);
+    let mut entries = match load_fatal_ledger(path) {
+        Ok(entries) => entries,
+        Err(error) => {
+            tracing::warn!(path = %path.display(), %error, "failed to load worker fatal-exit ledger");
+            return CrossProcessDecision::HoldWithoutExit {
+                recent_fatal_exits: 0,
+            };
+        }
+    };
     // A future entry indicates backward wall-clock skew. Ignore it rather than
     // extending a stale crash-loop hold until the clock catches up.
     entries.retain(|entry| {
@@ -583,18 +591,12 @@ fn record_and_check_cross_process_fatal_at(
     CrossProcessDecision::Exit
 }
 
-fn load_fatal_ledger(path: &Path) -> Vec<FatalExitLedgerEntry> {
+fn load_fatal_ledger(path: &Path) -> io::Result<Vec<FatalExitLedgerEntry>> {
     match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
-        Err(error) => {
-            tracing::warn!(
-                path = %path.display(),
-                %error,
-                "failed to read worker fatal-exit ledger; treating as empty"
-            );
-            Vec::new()
-        }
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error),
     }
 }
 
@@ -1130,9 +1132,9 @@ mod tests {
     #[test]
     fn cross_process_guard_holds_when_ledger_persistence_fails() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let blocking_parent = dir.path().join("not-a-directory");
-        std::fs::write(&blocking_parent, b"file").expect("blocking parent file");
-        let path = blocking_parent.join(FATAL_EXIT_LEDGER_FILE);
+        let path = dir.path().join(FATAL_EXIT_LEDGER_FILE);
+        let temp_path = fatal_ledger_temp_path(&path).expect("temp path");
+        std::fs::create_dir(&temp_path).expect("block temp-file creation");
 
         assert_eq!(
             record_and_check_cross_process_fatal_at(&path, "dispatch_outbox", 1_000),
@@ -1140,6 +1142,44 @@ mod tests {
                 recent_fatal_exits: 0
             }
         );
+    }
+
+    #[test]
+    fn cross_process_guard_preserves_corrupt_ledger() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(FATAL_EXIT_LEDGER_FILE);
+        let corrupt = b"[{\"worker\":\"dispatch_outbox\"";
+        std::fs::write(&path, corrupt).expect("seed corrupt ledger");
+
+        let decision = record_and_check_cross_process_fatal_at(&path, "dispatch_outbox", 1_000);
+
+        assert_eq!(
+            std::fs::read(&path).expect("read ledger").as_slice(),
+            corrupt
+        );
+        assert_eq!(
+            decision,
+            CrossProcessDecision::HoldWithoutExit {
+                recent_fatal_exits: 0
+            }
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cross_process_guard_holds_when_ledger_cannot_be_read() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(FATAL_EXIT_LEDGER_FILE);
+        // Reading a self-referencing link fails, while replacing the link would succeed.
+        std::os::unix::fs::symlink(FATAL_EXIT_LEDGER_FILE, &path).expect("looping ledger link");
+
+        assert_eq!(
+            record_and_check_cross_process_fatal_at(&path, "dispatch_outbox", 1_000),
+            CrossProcessDecision::HoldWithoutExit {
+                recent_fatal_exits: 0
+            }
+        );
+        assert!(path.is_symlink());
     }
 
     #[test]
@@ -1232,11 +1272,12 @@ mod windows_contract {
             let dir = tempfile::tempdir().expect("temp dir");
             let path = dir.path().join(FATAL_EXIT_LEDGER_FILE);
 
+            assert!(!path.exists());
             assert_eq!(
                 record_and_check_cross_process_fatal_at(&path, "dispatch_outbox", 1_000),
                 CrossProcessDecision::Exit
             );
-            let persisted = load_fatal_ledger(&path);
+            let persisted = load_fatal_ledger(&path).expect("load persisted ledger");
             assert_eq!(persisted.len(), 1);
             assert_eq!(persisted[0].worker, "dispatch_outbox");
         }

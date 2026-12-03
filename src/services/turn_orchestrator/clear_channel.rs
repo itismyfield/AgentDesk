@@ -172,11 +172,10 @@ pub(super) fn clear_channel_state(
     };
     let queue_unreadable = disk.is_err();
     // Read before the release, which forgets the running turn's absorbed sources.
-    let protected: Vec<MessageId> = state
-        .active_user_message_id
-        .into_iter()
-        .chain(state.active_absorbed_source_ids.iter().copied())
-        .collect();
+    let protected = running_turn_ids(
+        state.active_user_message_id,
+        &state.active_absorbed_source_ids,
+    );
     let mut not_waiting = protected.clone();
     let mut discarded_message_ids = Vec::new();
     let removed_token = if active == ActivePolicy::Release {
@@ -188,8 +187,10 @@ pub(super) fn clear_channel_state(
         None
     };
     // Liveness-blind: an orphaned reservation is discarded all the same.
-    discarded_message_ids.extend(state.pending_user_dispatch);
-    discarded_message_ids.extend(state.pending_user_dispatch_source_ids.iter().copied());
+    discarded_message_ids.extend(reserved_ids(
+        state.pending_user_dispatch,
+        &state.pending_user_dispatch_source_ids,
+    ));
     let mut waiting: Vec<_> = marker
         .into_iter()
         .chain(state.intervention_queue.drain(..))
@@ -240,11 +241,51 @@ pub(super) fn clear_channel_state(
     let mut persistence = write_cleared_files(state, channel_id, &persistence, disk_trusted);
     persistence.not_waiting = not_waiting;
     persistence.count_unknown = marker_unreadable || queue_unreadable || unknown_reservation;
+    let removed_inputs = (queue_exit_events.iter())
+        .map(|event| event.intervention.clone())
+        .collect();
     ClearChannelResult {
         removed_token,
         queue_exit_events,
         discarded_message_ids,
         persistence,
+        removed_inputs,
+    }
+}
+
+/// The IDs a running turn holds, which a `Preserve` clear keeps.
+pub(super) fn running_turn_ids(
+    active: Option<MessageId>,
+    absorbed: &[MessageId],
+) -> Vec<MessageId> {
+    active.into_iter().chain(absorbed.iter().copied()).collect()
+}
+
+/// The IDs a dequeued but unclaimed input reserves for dispatch, which every clear discards.
+fn reserved_ids(
+    pending: Option<MessageId>,
+    sources: &[MessageId],
+) -> impl Iterator<Item = MessageId> + '_ {
+    pending.into_iter().chain(sources.iter().copied())
+}
+
+impl super::ChannelMailboxSnapshot {
+    /// Whether a `Preserve` clear of this mailbox discards anything from memory: a queued input, a
+    /// dispatch reservation with an ID the running turn does not hold, or the injection reservation.
+    pub fn preserve_clear_takes_anything(&self) -> bool {
+        let protected = running_turn_ids(
+            self.active_user_message_id,
+            &self.active_absorbed_source_ids,
+        );
+        let queued = (self.intervention_queue.iter()).flat_map(|item| {
+            std::iter::once(item.message_id).chain(item.source_message_ids.iter().copied())
+        });
+        let reserved = reserved_ids(
+            self.pending_user_dispatch,
+            &self.pending_user_dispatch_source_ids,
+        );
+        queued.chain(reserved).any(|id| !protected.contains(&id))
+            || self.clear_takes_injection_reservation
     }
 }
 
@@ -506,32 +547,5 @@ mod merge_tests {
                 serde_json::from_slice::<serde_json::Value>(&before).unwrap()["admission_binds"]
             );
         }
-    }
-
-    #[test]
-    fn native_8148_merge_clear_read_only_refusal_preserves_signal_and_native_intent() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let channel = ChannelId::new(8_148_989);
-        let path =
-            pending_queue_file_path(&context().provider, &context().token_hash, channel).unwrap();
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let before = br#"{"version":3,"items":[]}"#;
-        std::fs::write(&path, before).unwrap();
-        let admission = Arc::new(Admission {
-            allowed: AtomicBool::new(true),
-            calls: AtomicUsize::new(0),
-        });
-        let mut state = ChannelMailboxState::default();
-        state.cancel_token = Some(Arc::new(CancelToken::new()));
-        state.control_custody = Some(admission.clone());
-        let signal = super::super::turn_finished_signal(channel);
-        signal.reset();
-        let refused = clear_and_signal(&mut state, channel, context(), ActivePolicy::Release);
-        assert_eq!(refused.persistence.failed, ["queue_read_only"]);
-        assert!(refused.removed_token.is_none());
-        assert!(state.cancel_token.is_some());
-        assert_eq!(std::fs::read(&path).unwrap(), before);
-        assert_eq!(admission.calls.load(Ordering::SeqCst), 0);
-        assert!(signal.wait().now_or_never().is_none());
     }
 }

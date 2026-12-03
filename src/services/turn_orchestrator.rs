@@ -91,6 +91,8 @@ pub use headless_start::{
 use inbound_order::INBOUND_ORDER_FAIL_OPEN_AFTER;
 pub use inbound_order::TurnAdmissionOrder;
 use inbound_order::{claim_yields, pause_inbound_stall_for_turn};
+#[cfg(any(test, feature = "test-support"))]
+pub use injected_inputs::SettleOutcome;
 pub use injected_inputs::{
     ExpectedClaim, HANDBACK_NOT_WRITTEN, InjectionSettlement, ReserveOutcome,
 };
@@ -351,6 +353,8 @@ pub struct ChannelMailboxSnapshot {
     pub pending_user_dispatch_source_ids: Vec<MessageId>,
     /// #6035 — see the same-named field on `ChannelMailboxState`.
     pub active_absorbed_source_ids: Vec<MessageId>,
+    /// Whether a `Preserve` clear would discard the busy-injection reservation, judged in the actor.
+    pub clear_takes_injection_reservation: bool,
     pub claim_observation: ClaimObservation,
     pub pending_user_dispatch_since: Option<Instant>,
     pub pending_user_dispatch_lease_held_by_caller: bool,
@@ -392,6 +396,8 @@ pub struct ClearChannelResult {
     pub discarded_message_ids: Vec<MessageId>,
     /// The writes that needed their retry or never landed; the clear itself always commits.
     pub persistence: clear_channel::ClearPersistence,
+    /// The waiting inputs this clear removed, for a full cancel's own 🚫 and audit rows.
+    pub removed_inputs: Vec<Intervention>,
 }
 
 pub struct CancelActiveTurnResult {
@@ -969,14 +975,7 @@ impl ChannelMailboxHandle {
 
     #[cfg(any(test, feature = "test-support"))]
     pub async fn clear(&self, persistence: QueuePersistenceContext) -> ClearChannelResult {
-        self.clear_or_refused(persistence)
-            .await
-            .unwrap_or(ClearChannelResult {
-                removed_token: None,
-                queue_exit_events: Vec::new(),
-                discarded_message_ids: Vec::new(),
-                persistence: Default::default(),
-            })
+        self.clear_or_refused(persistence).await.unwrap_or_default()
     }
 
     /// #2706: queue-only purge. Drains the intervention queue without

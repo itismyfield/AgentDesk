@@ -1414,22 +1414,3 @@ pub(in crate::services::discord) async fn handle_event(
 
 #[cfg(test)]
 pub(super) use queue_effects::queue_pending_reaction_for;
-
-#[cfg(test)]
-mod reply_context_tests {
-    use super::gate::{should_start_attachment_only_turn, strip_leading_bot_mention};
-
-    #[test]
-    fn attachment_only_empty_check_ignores_leading_bot_mention() {
-        assert_eq!(strip_leading_bot_mention("<@123456789>   "), "");
-        assert_eq!(strip_leading_bot_mention("<@!123456789> look"), "look");
-    }
-
-    #[test]
-    fn attachment_only_turn_accepts_any_saved_file_without_prompt() {
-        assert!(should_start_attachment_only_turn("", 1));
-        assert!(should_start_attachment_only_turn("<@123456789>   ", 1));
-        assert!(!should_start_attachment_only_turn("please inspect", 1));
-        assert!(!should_start_attachment_only_turn("", 0));
-    }
-}

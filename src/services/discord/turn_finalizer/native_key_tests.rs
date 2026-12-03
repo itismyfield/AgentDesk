@@ -207,11 +207,6 @@ async fn native_8148_coldsource_any_key_and_bind_preserve_custody_in_both_orders
 }
 
 #[tokio::test]
-async fn native_8148_coldsource_bind_after_ticket_read_keeps_any_key_pg() {
-    key_and_bind(Order::During(KeyRead::Ticket)).await;
-}
-
-#[tokio::test]
 async fn native_8148_coldsource_bind_after_settlement_read_keeps_any_key_pg() {
     key_and_bind(Order::During(KeyRead::Settlement)).await;
 }

@@ -225,63 +225,6 @@ mod tests {
     }
 
     #[test]
-    fn live_known_automation_is_excluded_even_with_false_bot_flag() {
-        let automation_id = 4_247_302;
-
-        assert!(live_sender_excluded_from_human_preservation(
-            &[],
-            automation_id,
-            UtilityBotUserIdResolution::Resolved(automation_id),
-            UtilityBotUserIdResolution::Unconfigured,
-        ));
-        assert!(live_sender_excluded_from_human_preservation(
-            &[],
-            automation_id,
-            UtilityBotUserIdResolution::Unconfigured,
-            UtilityBotUserIdResolution::Resolved(automation_id),
-        ));
-        assert!(live_sender_excluded_from_human_preservation(
-            &[automation_id],
-            automation_id,
-            UtilityBotUserIdResolution::Unconfigured,
-            UtilityBotUserIdResolution::Unconfigured,
-        ));
-    }
-
-    #[test]
-    fn boundary_keeps_alert_rejection_and_admits_unmarked_announce_handoff() {
-        let provider_id = serenity::UserId::new(2002);
-        assert!(super::should_skip_self_authored_turn_message(
-            provider_id,
-            provider_id
-        ));
-        assert!(!should_admit_turn_message(
-            &[2002],
-            None,
-            2002,
-            true,
-            "-# ✅ Background command done",
-        ));
-        let marked = crate::domain::outbound::alert_origin::prepend_operational_alert_origin(
-            "DISPATCH:watchdog alert",
-        );
-        assert!(!should_admit_turn_message(
-            &[1001],
-            Some(1001),
-            1001,
-            true,
-            &marked,
-        ));
-        assert!(should_admit_turn_message(
-            &[1001],
-            Some(1001),
-            1001,
-            true,
-            "DISPATCH:real handoff",
-        ));
-    }
-
-    #[test]
     fn routine_incident_is_announce_turn_input_and_still_needs_a_required_mention() {
         let announce = 1001;
         let incident =

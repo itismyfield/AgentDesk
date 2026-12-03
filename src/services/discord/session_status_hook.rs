@@ -68,6 +68,9 @@ pub(super) async fn post_status(
         claude_session_id: None,
         session_id: None,
         channel_id: channel_id_string.clone(),
+        parent_channel_id: channel_id
+            .and_then(super::session_runtime::known_thread_parent)
+            .map(|id| id.to_string()),
         identity_kind: canonical.map(|identity| identity.identity_kind.to_string()),
         discord_token_hash: canonical.map(|identity| identity.discord_token_hash.to_string()),
         turn_start_nonce: None,

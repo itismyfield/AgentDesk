@@ -125,7 +125,3 @@ impl TaskCardPayload {
         ))
     }
 }
-
-#[cfg(test)]
-#[path = "card_render_tests.rs"]
-mod tests;

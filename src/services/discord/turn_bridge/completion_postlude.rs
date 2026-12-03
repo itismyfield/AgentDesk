@@ -586,8 +586,8 @@ pub(super) async fn run_completion_postlude(
                     crate::db::session_transcripts::discord_message_started_at_millis(user_msg_id),
             },
             routine_attempt_owns_turn.then_some(ctx.clear_fence),
-            // An isolated routine run keeps its evidence out of the channel's conversation.
-            !inflight_state.routine_presentation.isolated_run(),
+            // A silent isolated routine run keeps its evidence out of the channel's conversation.
+            !inflight_state.routine_presentation.out_of_conversation(),
         )
         .await
         {

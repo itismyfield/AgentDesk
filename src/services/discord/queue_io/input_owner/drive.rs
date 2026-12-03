@@ -10,10 +10,6 @@ use std::time::Duration;
 
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 
-#[cfg(test)]
-#[path = "drive/hold_episode_tests.rs"]
-mod hold_episode;
-
 /// The owner's granted front: its slot's ticket and the original.
 pub type Front = (Option<String>, PendingQueueItem);
 /// The right to reserve one front with the originals merged behind it when it was claimed, spent
@@ -76,7 +72,7 @@ fn staged(drive: &Drive) -> bool {
 }
 
 /// The owner's wall clock in milliseconds; a test pins it to its paused Tokio clock.
-fn wall_ms(channel: u64) -> u64 {
+pub(super) fn wall_ms(channel: u64) -> u64 {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(now) = test_clock::now(channel) {
         return now;
@@ -122,10 +118,10 @@ async fn run(lane: Arc<Lane>, drive: Arc<Drive>) {
     loop {
         lane.again.store(false, Ordering::SeqCst);
         let mut stalled = false;
-        while let Some(front) = grant(&drive, stalled).await {
+        while let Some((front, timed)) = grant(&drive, stalled).await {
             let message = front.1.message_id;
-            // The grant started the front's wait clock: its first notice is due during the handoff.
-            if staged(&drive) {
+            // Delay notices and eligible caps are due even while the handoff waits.
+            if timed {
                 arm_deadline(drive.clone());
             }
             let timing = crate::logging::intake_timing::span_for(message);
@@ -135,7 +131,7 @@ async fn run(lane: Arc<Lane>, drive: Arc<Drive>) {
             );
             let result = tracing::Instrument::instrument((drive.handoff)(front), timing).await;
             if let Err(error) = &result {
-                tracing::info!(channel_id = drive.channel, %error, "owner front not delivered");
+                tracing::warn!(channel_id = drive.channel, %error, "owner front not delivered");
             }
             // A front refused before any key for a reason a later look may clear waits for a real
             // wake (a turn boundary, new input, its pane's screen recovering) or its retry due.
@@ -233,7 +229,7 @@ async fn held(drive: &Drive, message: u64) -> bool {
 
 /// The owner's unattempted front, granted in the same actor turn that read it. After a failed
 /// handoff whose right the queue neither spent nor revoked the front has not moved: none is.
-async fn grant(drive: &Drive, stalled: bool) -> Option<Front> {
+async fn grant(drive: &Drive, stalled: bool) -> Option<(Front, bool)> {
     // The staged pre-key hold policy times a front's wait from its grant; off, no clock is read.
     let episode = staged(drive).then(|| wall_ms(drive.channel));
     let granted = drive
@@ -250,10 +246,13 @@ async fn grant(drive: &Drive, stalled: bool) -> Option<Front> {
             {
                 return Ok(None);
             }
-            if let (Some(front), Some(now)) = (&front, episode) {
-                owner.open_episode(front, now);
+            let Some(front) = front else {
+                return Ok(None);
+            };
+            if let Some(now) = episode {
+                owner.open_episode(&front, now);
             }
-            Ok(front)
+            Ok(Some((front, episode.is_some())))
         })
         .await;
     granted.unwrap_or_else(|error| {
@@ -279,6 +278,7 @@ pub async fn grant_stalled_for_tests(mailbox: ChannelMailboxHandle, channel: u64
         true,
     )
     .await
+    .map(|(front, _)| front)
 }
 
 /// Pins a test channel's owner wall clock to the paused Tokio clock, from `start_ms`.

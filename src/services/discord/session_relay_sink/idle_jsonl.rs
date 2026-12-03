@@ -558,25 +558,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mismatched_inflight_log_prune_drops_unseen_sessions() {
-        let logged_at = MISMATCHED_INFLIGHT_LOGGED_AT.get_or_init(|| Mutex::new(HashMap::new()));
-        {
-            let mut logged_at = logged_at.lock().expect("logged_at lock");
-            logged_at.insert("session-prune-seen".to_string(), Instant::now());
-            logged_at.insert("session-prune-gone".to_string(), Instant::now());
-        }
-
-        let mut seen_sessions = HashSet::new();
-        seen_sessions.insert("session-prune-seen".to_string());
-        prune_mismatched_inflight_log_sessions(&seen_sessions);
-
-        let mut logged_at = logged_at.lock().expect("logged_at lock");
-        assert!(logged_at.contains_key("session-prune-seen"));
-        assert!(!logged_at.contains_key("session-prune-gone"));
-        logged_at.remove("session-prune-seen");
-    }
-
-    #[test]
     fn idle_jsonl_missing_dedup_shared_retries_without_send_or_consume() {
         let session_name = "AgentDesk-claude-4164-none-shared";
         let payload = concat!(

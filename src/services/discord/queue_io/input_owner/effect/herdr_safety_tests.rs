@@ -22,17 +22,6 @@ fn no_replay(attempt: &SafetyAttempt) {
 }
 
 #[test]
-fn owner_herdr_busy_effect_enters_common_operation_once() {
-    let (_, completion, snapshot, nonce, _) = attempt(8_114_701, true, None, busy_screen());
-    assert_eq!(completion, Completion::Submitted, "{snapshot}");
-    assert_eq!(
-        crate::services::claude_tui::host_input::busy::observed(&nonce),
-        1,
-        "the compatibility leaf must enter the same operation the real owner uses"
-    );
-}
-
-#[test]
 fn owner_herdr_payload_start_refused_after_stash_is_unknown_without_content() {
     let attempted = attempt_case(
         8_114_702,

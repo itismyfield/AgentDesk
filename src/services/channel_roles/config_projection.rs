@@ -79,13 +79,12 @@ pub fn find_channel_binding<'a>(
 }
 
 pub fn binding_provider(
-    agent: &crate::config::AgentDef,
+    _agent: &crate::config::AgentDef,
     provider_key: &str,
     channel: &AgentChannel,
 ) -> Option<ProviderKind> {
     channel
         .provider()
-        .or_else(|| Some(agent.provider.clone()))
         .or_else(|| Some(provider_key.to_string()))
         .and_then(|raw| ProviderKind::from_str(&raw))
 }

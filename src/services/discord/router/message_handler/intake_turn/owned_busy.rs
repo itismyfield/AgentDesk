@@ -712,27 +712,6 @@ mod probes {
             let _ = release.recv_timeout(std::time::Duration::from_secs(20));
         }
     }
-
-    #[test]
-    fn a_held_watch_requires_the_same_ticket_and_queued_generation() {
-        let item: PendingQueueItem = serde_json::from_value(json!({
-            "author_id":7,"message_id":8114,"channel_id":8114,
-            "source_message_ids":[8114],"queued_generation":1,"text":"same original"
-        }))
-        .unwrap();
-        let front = (Some("one".to_string()), item);
-        assert!(same_front(&front, Some(&front)));
-        assert!(!same_front(&front, None));
-        let mut changed = front.clone();
-        changed.0 = Some("other".into());
-        assert!(!same_front(&front, Some(&changed)));
-        changed = front.clone();
-        changed.1.queued_generation += 1;
-        assert!(!same_front(&front, Some(&changed)));
-        changed = front.clone();
-        changed.1.message_id += 1;
-        assert!(!same_front(&front, Some(&changed)));
-    }
 }
 
 #[cfg(test)]

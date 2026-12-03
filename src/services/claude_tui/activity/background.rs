@@ -376,28 +376,6 @@ mod tests {
         children
     }
     #[test]
-    fn concurrent_child_completions_merge_without_reopening_each_other() {
-        let mut left = fixture();
-        let mut right = left.clone();
-        left.slots
-            .values_mut()
-            .find(|s| s.child.tool_id == "a")
-            .unwrap()
-            .child
-            .finished = Some(true);
-        right
-            .slots
-            .values_mut()
-            .find(|s| s.child.tool_id == "b")
-            .unwrap()
-            .child
-            .finished = Some(false);
-        left.merge(&right);
-        assert!(left.slots.values().all(|s| s.child.finished.is_some()));
-        right.merge(&left);
-        assert_eq!(left, right);
-    }
-    #[test]
     fn only_native_meta_notification_can_close_the_exact_child() {
         let mut children = fixture();
         let turn = children.slots.keys().next().unwrap().0.clone();

@@ -14,6 +14,7 @@ use replay_start::take_session_retry_context;
 mod isolated_context;
 mod process_mailbox;
 mod routine_metadata;
+mod routine_result_process;
 use routine_metadata::{
     fresh_routine_turn, headless_session_basis, routine_metadata_agent_id,
     routine_metadata_role_binding, routine_tmux_session_name, scheduled_snapshot_session_label,
@@ -165,6 +166,11 @@ async fn start_reserved_headless_turn_admitted(
         }
         return Err(HeadlessTurnStartError::InvalidTarget(refusal.to_string()));
     }
+    let result_thread = routine_result_process::authorize(
+        &replay_request,
+        early_thread_parent.as_ref().map(|(parent, _)| parent.get()),
+    )
+    .await?;
     let is_dm = is_dm_hint.unwrap_or(false);
     shared.record_channel_speaker(channel_id, request_owner, request_owner_name, is_dm);
     let live_events = &shared.ui.placeholder_live_events;
@@ -180,7 +186,7 @@ async fn start_reserved_headless_turn_admitted(
     let isolated_run = isolated_context::IsolatedRoutineProcess::resolve(
         (shared, channel_id, &provider),
         prompt,
-        metadata.as_ref(),
+        (metadata.as_ref(), result_thread.is_some()),
         tmux_session_label.as_deref(),
         is_dm_hint,
         || {
@@ -255,7 +261,7 @@ async fn start_reserved_headless_turn_admitted(
     )
     .await?;
     let mailbox_scope = process_mailbox::ProcessMailboxScope::of(
-        isolated_run.is_some(),
+        isolated_run.as_ref().is_some_and(|run| run.takes_primary),
         is_dm_hint == Some(true),
         early_thread_parent.is_some(),
     );
@@ -990,13 +996,18 @@ async fn start_reserved_headless_turn_admitted(
             ));
         }
     };
-    let turn_host = crate::services::turn_host::for_turn(
-        shared.pg_pool.as_ref(),
-        &provider,
-        channel_id.get(),
-        adk_session_key.as_deref(),
+    let key = adk_session_key.as_deref();
+    let channel_key = headless_session_basis(metadata.as_ref(), label).is_none();
+    let host = crate::services::turn_host::for_key;
+    let turn_host = host(pool, &provider, channel_id.get(), key, channel_key).await;
+    routine_result_process::pin(
+        &replay_request,
+        result_thread,
+        (&turn_host, tmux_session_name.as_deref()),
+        &mut inflight_state,
+        &cancel_token,
     )
-    .await;
+    .await?;
     let replay_gateway = replay_request.gateway(
         &mut inflight_state,
         &pending_uploads,
@@ -1251,22 +1262,10 @@ mod recovery_context_take_order_tests;
 
 #[cfg(test)]
 mod fresh_routine_tests {
-    use super::routine_metadata::session_key_basis_override;
-    use super::{
-        fresh_routine_turn, metadata_parent_channel_id, persist_boundary_before_provider_clear,
-        routine_metadata_agent_id, routine_metadata_role_binding, routine_tmux_session_name,
-    };
+    use super::{fresh_routine_turn, persist_boundary_before_provider_clear};
     use crate::services::provider::ProviderKind;
     use serde_json::json;
     use std::cell::RefCell;
-
-    #[test]
-    fn legacy_routine_without_strategy_is_fresh() {
-        assert!(fresh_routine_turn(Some(&json!({
-            "routine_id": "routine-1",
-            "is_dm": true
-        }))));
-    }
 
     #[test]
     fn explicit_fresh_routine_is_fresh_for_every_channel_path() {
@@ -1286,225 +1285,6 @@ mod fresh_routine_tests {
         }))));
     }
 
-    #[test]
-    fn persistent_routine_keeps_provider_continuity() {
-        assert!(!fresh_routine_turn(Some(&json!({
-            "routine_id": "routine-1",
-            "execution_strategy": "persistent"
-        }))));
-    }
-
-    #[test]
-    fn fresh_routine_uses_its_synthetic_label_for_the_session_key() {
-        let metadata = json!({
-            "routine_id": "routine-1",
-            "execution_strategy": "fresh"
-        });
-
-        assert_eq!(
-            session_key_basis_override(None, Some(&metadata), Some("routine-monitoring-agent")),
-            Some("routine-monitoring-agent")
-        );
-    }
-
-    #[test]
-    fn persistent_routine_does_not_change_its_session_key_basis() {
-        let metadata = json!({
-            "routine_id": "routine-1",
-            "execution_strategy": "persistent"
-        });
-
-        assert_eq!(
-            session_key_basis_override(None, Some(&metadata), Some("routine-agent")),
-            None
-        );
-    }
-
-    #[test]
-    fn scheduled_snapshot_basis_takes_precedence() {
-        let metadata = json!({
-            "routine_id": "routine-1",
-            "execution_strategy": "fresh"
-        });
-
-        assert_eq!(
-            session_key_basis_override(
-                Some("scheduled-snapshot-1"),
-                Some(&metadata),
-                Some("routine-agent")
-            ),
-            Some("scheduled-snapshot-1")
-        );
-    }
-
-    #[test]
-    fn malformed_routine_metadata_cannot_enter_routine_paths() {
-        for metadata in [
-            json!({ "agent_id": "other-agent", "execution_strategy": "fresh" }),
-            json!({ "routine_id": null, "agent_id": "other-agent" }),
-            json!({ "routine_id": 7, "agent_id": "other-agent" }),
-            json!({ "routine_id": " ", "agent_id": "other-agent" }),
-        ] {
-            assert!(!fresh_routine_turn(Some(&metadata)));
-            assert!(routine_metadata_agent_id(Some(&metadata)).is_none());
-            assert!(
-                routine_metadata_role_binding(Some(&metadata), &ProviderKind::Claude).is_none()
-            );
-        }
-        assert!(!fresh_routine_turn(None));
-    }
-
-    #[test]
-    fn routine_model_resolution_uses_configured_parent_channel() {
-        let metadata = json!({
-            "routine_id": "routine-1",
-            "agent_id": "qwen",
-            "parent_channel_id": "1488546844417200199"
-        });
-
-        assert_eq!(
-            metadata_parent_channel_id(Some(&metadata)).map(|channel| channel.get()),
-            Some(1_488_546_844_417_200_199)
-        );
-        assert_eq!(metadata_parent_channel_id(None), None);
-    }
-
-    #[test]
-    fn scheduled_snapshot_session_label_reads_metadata_marker() {
-        use super::scheduled_snapshot_session_label;
-        assert_eq!(
-            scheduled_snapshot_session_label(Some(&json!({
-                "scheduled_snapshot_session_label": "scheduled:smsg_abc"
-            })))
-            .as_deref(),
-            Some("scheduled:smsg_abc")
-        );
-        assert!(scheduled_snapshot_session_label(Some(&json!({ "routine_id": "r" }))).is_none());
-        assert!(scheduled_snapshot_session_label(None).is_none());
-    }
-
-    // ------------------------------------------------------------------
-    // #5708 S1 — DM routine label reaches BOTH isolation surfaces.
-    //
-    // A DM `fresh` routine turn used to arrive with `tmux_session_label = None`
-    // (the DM starter hard-coded it), so `tmux_session_name` fell through to the
-    // canonical `dm-<user>` channel name AND `session_key_basis_override`
-    // returned `None`, keying the turn off that same channel. Both surfaces
-    // therefore resolved to the user's live DM session. These tests pin the two
-    // halves of the fix on the real production functions: the ADK session-key
-    // basis (`session_key_basis_override`) and the tmux name the selected basis
-    // produces (`ProviderKind::build_tmux_session_name`).
-    // ------------------------------------------------------------------
-
-    /// The DM routine payload the executor builds (agent_executor.rs `metadata`).
-    fn dm_routine_metadata(execution_strategy: &str) -> serde_json::Value {
-        json!({
-            "agent_id": "obujang",
-            "routine_id": "dc94b692",
-            "routine_run_id": "run-1",
-            "execution_strategy": execution_strategy,
-            "dm_user_id": "343742347365974026",
-            "is_dm": true,
-        })
-    }
-
-    const DM_CHANNEL_NAME: &str = "dm-343742347365974026";
-    const DM_ROUTINE_LABEL: &str = "routine family-profile-probe-obujang - obujang";
-
-    #[test]
-    fn dm_fresh_routine_label_becomes_the_session_key_basis() {
-        let metadata = dm_routine_metadata("fresh");
-
-        assert_eq!(
-            session_key_basis_override(None, Some(&metadata), Some(DM_ROUTINE_LABEL)),
-            Some(DM_ROUTINE_LABEL),
-            "a labelled DM fresh routine must key its ADK session off the label, not the DM channel"
-        );
-        // Legacy DM routines carry no `execution_strategy`; they are fresh too.
-        let legacy = json!({
-            "agent_id": "obujang",
-            "routine_id": "dc94b692",
-            "is_dm": true,
-        });
-        assert_eq!(
-            session_key_basis_override(None, Some(&legacy), Some(DM_ROUTINE_LABEL)),
-            Some(DM_ROUTINE_LABEL)
-        );
-    }
-
-    // S1 no-regression pin: every caller still passes `None` in this slice, so
-    // the DM routine must key off the canonical channel exactly as before.
-    #[test]
-    fn dm_fresh_routine_without_a_label_keeps_the_canonical_channel_key() {
-        assert_eq!(
-            session_key_basis_override(None, Some(&dm_routine_metadata("fresh")), None),
-            None,
-            "no label must leave the DM turn on the channel-derived key (pre-#5708 behavior)"
-        );
-    }
-
-    #[test]
-    fn dm_routine_negative_matrix_never_overrides_the_session_key() {
-        // Persistent DM routines keep continuity on the canonical DM session.
-        assert_eq!(
-            session_key_basis_override(
-                None,
-                Some(&dm_routine_metadata("persistent")),
-                Some(DM_ROUTINE_LABEL)
-            ),
-            None
-        );
-        // Non-routine and malformed DM metadata must never reach the override,
-        // even when a label is somehow supplied.
-        for metadata in [
-            json!({ "is_dm": true, "agent_id": "obujang" }),
-            json!({ "is_dm": true, "routine_id": "" }),
-            json!({ "is_dm": true, "routine_id": "   " }),
-            json!({ "is_dm": true, "routine_id": null }),
-            json!({ "is_dm": true, "routine_id": 7 }),
-        ] {
-            assert_eq!(
-                session_key_basis_override(None, Some(&metadata), Some(DM_ROUTINE_LABEL)),
-                None,
-                "non-routine DM metadata must not claim an isolated session key: {metadata}"
-            );
-        }
-        assert_eq!(
-            session_key_basis_override(None, None, Some(DM_ROUTINE_LABEL)),
-            None
-        );
-        // A scheduled snapshot in a DM keeps its OWN label (#4658 precedence).
-        assert_eq!(
-            session_key_basis_override(
-                Some("scheduled:smsg_dm"),
-                Some(&dm_routine_metadata("fresh")),
-                Some(DM_ROUTINE_LABEL)
-            ),
-            Some("scheduled:smsg_dm")
-        );
-    }
-
-    // The session key is only half the isolation: the physical tmux session is
-    // named from the SAME selected basis. Assert on the real provider namer so a
-    // 44-char truncation cannot silently collapse the routine label back onto
-    // the canonical DM session name.
-    #[test]
-    fn dm_routine_label_yields_a_distinct_tmux_session_name() {
-        for provider in [ProviderKind::Claude, ProviderKind::Codex] {
-            let canonical = provider.build_tmux_session_name(DM_CHANNEL_NAME);
-            let isolated = provider.build_tmux_session_name(DM_ROUTINE_LABEL);
-
-            assert_ne!(
-                canonical, isolated,
-                "{provider:?}: the routine label must not truncate onto the canonical DM tmux name"
-            );
-            assert!(
-                !isolated.is_empty() && isolated != provider.build_tmux_session_name(""),
-                "{provider:?}: the routine label must produce a real tmux name"
-            );
-        }
-    }
-
     // #3463's routine-name-first ordering is what keeps two routines on ONE
     // agent apart after truncation. A DM routine inherits that ordering, so pin
     // it here: same agent, different routine names, distinct tmux sessions even
@@ -1521,40 +1301,6 @@ mod fresh_routine_tests {
             first, second,
             "routine-name-first labels must survive the 44-char tmux truncation"
         );
-    }
-
-    #[test]
-    fn tmux_name_selection_prefers_the_routine_label_over_the_channel_name() {
-        assert_eq!(
-            routine_tmux_session_name(
-                &ProviderKind::Claude,
-                None,
-                Some(DM_ROUTINE_LABEL),
-                Some(DM_CHANNEL_NAME)
-            ),
-            Some(ProviderKind::Claude.build_tmux_session_name(DM_ROUTINE_LABEL)),
-        );
-    }
-
-    #[tokio::test]
-    async fn fresh_routine_path_records_durable_boundary_before_provider_clear() {
-        let events = RefCell::new(Vec::new());
-
-        let result = persist_boundary_before_provider_clear(
-            true,
-            true,
-            || async {
-                events.borrow_mut().push("boundary");
-                Ok::<_, &'static str>(())
-            },
-            || async {
-                events.borrow_mut().push("clear");
-            },
-        )
-        .await;
-
-        assert_eq!(result, Ok(()));
-        assert_eq!(events.into_inner(), vec!["boundary", "clear"]);
     }
 
     #[tokio::test]

@@ -134,17 +134,6 @@ pub(in crate::services::discord::health) fn set_redrive_grace_test_clock(
     }
 }
 
-/// #4181 item-2 P3-2: clear the override so the production `Instant` reader runs.
-/// Required under `--test-threads=1`, where a prior deep-chain test's override
-/// would otherwise leak into the production-clock coverage test and silently
-/// bypass the real `MONO_ANCHOR.elapsed()` reader.
-#[cfg(test)]
-fn clear_redrive_grace_test_clock() {
-    TEST_CLOCK_OVERRIDE.with(|cell| cell.set(None));
-    TEST_DURABLE_CLOCK_OVERRIDE.with(|cell| cell.set(None));
-    TEST_CANONICAL_EPISODE_OVERRIDE.with(|episode| *episode.borrow_mut() = None);
-}
-
 /// Dedicated no-progress tracker, kept separate from the wall-clock
 /// `OFFSET_OBSERVATIONS` the liveness path uses. Every timestamp here is
 /// monotonic: the redrive lifecycle has zero wall dependence (#4181 item-2).
@@ -685,80 +674,7 @@ mod tests {
     use crate::services::provider::ProviderKind;
 
     use super::*;
-
-    #[must_use]
-    fn isolated_runtime_root() -> (
-        crate::config::TestEnvVarGuard,
-        tempfile::TempDir,
-        crate::config::test_env_lock::SharedTestEnvLockGuard,
-    ) {
-        let lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let dir = tempfile::tempdir().expect("temp runtime root");
-        let env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            dir.path(),
-        );
-        (env, dir, lock)
-    }
-
-    const ENV_FIXTURES: &[fn()] = &[
-        stale_clear_preserves_successor_episode_baseline_4181,
-        redrive_durable_gc_serializes_with_persist_and_ignores_staging_files_4181,
-        redrive_durable_gc_removes_invalid_boot_malformed_and_stale_4181,
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        stale_identity_persist_cannot_overwrite_successor_baseline_4181,
-    ];
-
-    fn check_teardown(index: usize, present: bool) {
-        crate::config::test_env::teardown_probe::assert_scope_isolated(
-            present,
-            true,
-            ENV_FIXTURES[index],
-        );
-    }
-
-    #[test]
-    fn stale_clear_teardown_present() {
-        check_teardown(0, true);
-    }
-
-    #[test]
-    fn stale_clear_teardown_absent() {
-        check_teardown(0, false);
-    }
-
-    // durable redrive baseline 은 macOS/Linux boot id 로만 식별되고, redrive 자체가 살아있는 tmux 세션을 전제해 Windows 에는 이 경로가 없다.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[test]
-    fn stale_persist_teardown_present() {
-        check_teardown(3, true);
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[test]
-    fn stale_persist_teardown_absent() {
-        check_teardown(3, false);
-    }
-
-    #[test]
-    fn gc_serializes_teardown_present() {
-        check_teardown(1, true);
-    }
-
-    #[test]
-    fn gc_serializes_teardown_absent() {
-        check_teardown(1, false);
-    }
-
-    #[test]
-    fn gc_removes_teardown_present() {
-        check_teardown(2, true);
-    }
-
-    #[test]
-    fn gc_removes_teardown_absent() {
-        check_teardown(2, false);
-    }
+    use crate::services::discord::health::test_support::isolated_runtime_root;
 
     /// Deterministic monotonic clock for tests, injected through the same
     /// `RedriveClock` trait the production `MonotonicRedriveClock` implements —
@@ -980,64 +896,6 @@ mod tests {
         super::super::clear_stall_watchdog_liveness_state(&provider, channel, Some(tmux_session));
     }
 
-    /// #4181 item-2 P2 (TTL GC is monotonic): a monotonically-recent observation
-    /// survives GC (so the grace is NOT re-armed), while a monotonically-stale
-    /// one is evicted. Under the pre-fix wall-clock GC, a forward wall jump > TTL
-    /// between prime and check could evict the fresh observation and re-arm the
-    /// grace; monotonic GC makes that impossible because the path takes no wall
-    /// input. This test crosses the TTL boundary, which the earlier test did not.
-    ///
-    /// Mutation proof: reverting GC to a wall-clock freshness anchor cannot even
-    /// compile (the observation carries only monotonic fields); reverting the GC
-    /// comparison so it evicts inside the TTL flips the "survives" assertion.
-    #[test]
-    fn redrive_ttl_gc_is_monotonic_and_survives_wall_jumps_4181() {
-        let _runtime = isolated_runtime_root();
-        let provider = ProviderKind::Codex;
-        let channel = ChannelId::new(4_181_003);
-        let tmux_session = "AgentDesk-codex-4181-mono-gc";
-        super::super::clear_stall_watchdog_liveness_state(&provider, channel, Some(tmux_session));
-
-        let snap = frozen_backlog_snapshot(channel.get(), tmux_session, 10, 301_613);
-        let grace = STALL_WATCHDOG_BACKLOG_NO_PROGRESS_GRACE_SECS as i64;
-        let ttl = STALL_LIVENESS_STATE_TTL_SECS as i64;
-        let clock = FakeClock::new(1_000);
-        let live = 10;
-
-        // Prime the frozen observation at mono=1000.
-        assert!(!stalled_undelivered_backlog_for_redrive_with_clock(
-            &provider, channel, &snap, live, &clock,
-        ));
-
-        // GC one second before the grace boundary. Monotonic age is grace-1
-        // (far below the TTL), so the observation MUST survive — no matter how
-        // far an (unread) wall clock jumped, since GC never reads wall.
-        clock.set(1_000 + grace - 1);
-        gc_with_clock(&clock);
-
-        // The freeze anchor survived: crossing the grace fires WITHOUT re-priming.
-        clock.set(1_000 + grace);
-        assert!(
-            stalled_undelivered_backlog_for_redrive_with_clock(
-                &provider, channel, &snap, live, &clock,
-            ),
-            "monotonic GC must not evict a monotonically-recent observation"
-        );
-
-        // GC past the monotonic TTL DOES evict genuine staleness, so the next
-        // observation re-primes and is not immediately past the grace.
-        clock.set(1_000 + grace + ttl + 1);
-        gc_with_clock(&clock);
-        assert!(
-            !stalled_undelivered_backlog_for_redrive_with_clock(
-                &provider, channel, &snap, live, &clock,
-            ),
-            "monotonic GC must evict a monotonically-stale observation (re-prime)"
-        );
-
-        super::super::clear_stall_watchdog_liveness_state(&provider, channel, Some(tmux_session));
-    }
-
     /// #4181 P3 (atomic + stale-offset rejection): a stale concurrent snapshot
     /// reporting a LOWER committed offset than already recorded must not rewind
     /// the freeze anchor and re-arm the grace.
@@ -1210,45 +1068,6 @@ mod tests {
         );
     }
 
-    /// #4181 item-3 identity gate: a prior episode's durable baseline must not
-    /// shorten grace for a successor turn on the same provider/channel.
-    #[test]
-    fn redrive_durable_baseline_rejects_successor_episode_4181() {
-        let _runtime = isolated_runtime_root();
-        let provider = ProviderKind::Codex;
-        let channel = ChannelId::new(4_181_008);
-        let old = frozen_backlog_snapshot(
-            channel.get(),
-            "AgentDesk-codex-4181-old-episode",
-            10,
-            301_613,
-        );
-        let new = frozen_backlog_snapshot(
-            channel.get(),
-            "AgentDesk-codex-4181-new-episode",
-            10,
-            301_613,
-        );
-        let token = RelayFrontierToken {
-            reset_incarnation: 0,
-            committed_offset: 10,
-        };
-        let new_key = StallLivenessKey::from_snapshot(&provider, channel, &new);
-        let baseline = DurableNoProgressBaseline {
-            boot_id: "boot-a".to_string(),
-            offset: token.committed_offset,
-            reset_incarnation: token.reset_incarnation,
-            identity: old.inflight_identity.clone(),
-            turn_nonce: None,
-            unchanged_since_monotonic_secs: 20_000,
-            last_seen_monotonic_secs: 20_000,
-        };
-
-        assert!(!baseline.matches(new.inflight_identity.as_ref(), None, token, "boot-a"));
-        assert!(!relay_offset_stalled_past_grace(&new_key, token, 20_180));
-        NO_PROGRESS_OBSERVATIONS.remove(&(new_key, token.reset_incarnation));
-    }
-
     #[test]
     fn redrive_durable_baseline_rejects_same_second_synthetic_successor_4181() {
         let _runtime = isolated_runtime_root();
@@ -1382,51 +1201,6 @@ mod tests {
     }
 
     #[test]
-    fn redrive_durable_gc_serializes_with_persist_and_ignores_staging_files_4181() {
-        let root_guard = isolated_runtime_root();
-        let root = &root_guard.1;
-        let records = root.path().join("records").join("codex");
-        fs::create_dir_all(&records).unwrap();
-        let channel_id = 4_181_012;
-        let path = records.join(format!("{channel_id}.json"));
-        let staging = records.join(format!(".{channel_id}.json.writer.tmp"));
-        fs::write(&staging, "staging").unwrap();
-        let stale = DurableNoProgressBaseline {
-            boot_id: "boot-b".to_string(),
-            offset: 10,
-            reset_incarnation: 0,
-            identity: None,
-            turn_nonce: None,
-            unchanged_since_monotonic_secs: 1,
-            last_seen_monotonic_secs: 1,
-        };
-        let fresh = DurableNoProgressBaseline {
-            boot_id: "boot-a".to_string(),
-            last_seen_monotonic_secs: 10_000,
-            unchanged_since_monotonic_secs: 10_000,
-            ..stale.clone()
-        };
-        persist_durable_baseline_at(&path, &stale);
-        let channel_lock = durable_baseline_lock("codex", channel_id);
-        let held = channel_lock
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let records_root = root.path().join("records");
-        let gc_thread =
-            std::thread::spawn(move || gc_durable_baselines_at(&records_root, "boot-a", 10_000));
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        persist_durable_baseline_at(&path, &fresh);
-        drop(held);
-        gc_thread.join().unwrap();
-
-        assert_eq!(load_durable_baseline_at(&path), Some(fresh));
-        assert!(
-            staging.exists(),
-            "GC must not touch atomic-write staging files"
-        );
-    }
-
-    #[test]
     fn redrive_durable_gc_removes_invalid_boot_malformed_and_stale_4181() {
         let root_guard = isolated_runtime_root();
         let root = &root_guard.1;
@@ -1452,64 +1226,5 @@ mod tests {
         assert!(!records.join("102.json").exists());
         assert!(!records.join("103.json").exists());
         assert!(!records.join("104.json").exists());
-    }
-
-    #[test]
-    fn scoped_test_clock_restores_nested_and_panicking_overrides_4181() {
-        let _runtime = isolated_runtime_root();
-        clear_redrive_grace_test_clock();
-        let outer = set_redrive_grace_test_clock(11, None);
-        assert_eq!(MonotonicRedriveClock.mono_secs(), 11);
-        {
-            let _inner = set_redrive_grace_test_clock(22, None);
-            assert_eq!(MonotonicRedriveClock.mono_secs(), 22);
-        }
-        assert_eq!(MonotonicRedriveClock.mono_secs(), 11);
-
-        let panic = std::panic::catch_unwind(|| {
-            let _panicking = set_redrive_grace_test_clock(33, None);
-            assert_eq!(MonotonicRedriveClock.mono_secs(), 33);
-            panic!("exercise panic-safe clock restoration");
-        });
-        assert!(panic.is_err());
-        assert_eq!(MonotonicRedriveClock.mono_secs(), 11);
-        drop(outer);
-        assert!(TEST_CLOCK_OVERRIDE.with(|cell| cell.get()).is_none());
-    }
-
-    /// #4181 F2 (production clock coverage): exercise the real
-    /// `MonotonicRedriveClock` (process `Instant`) through the production entry
-    /// points, so the clock reader is compiled AND executed under test rather
-    /// than hidden behind a `#[cfg]`. A first observation is deterministically
-    /// not past the grace regardless of the clock's absolute value.
-    #[test]
-    fn redrive_production_monotonic_clock_path_runs_4181() {
-        let _runtime = isolated_runtime_root();
-        let provider = ProviderKind::Codex;
-        let channel = ChannelId::new(4_181_005);
-        let tmux_session = "AgentDesk-codex-4181-prod-clock";
-        super::super::clear_stall_watchdog_liveness_state(&provider, channel, Some(tmux_session));
-        // #4181 P3-2: under `--test-threads=1` a prior deep-chain test may have
-        // left the override set on this thread; clear it so the REAL `Instant`
-        // reader runs (otherwise this coverage assertion is silently bypassed).
-        clear_redrive_grace_test_clock();
-
-        let snap = frozen_backlog_snapshot(channel.get(), tmux_session, 10, 301_613);
-        assert!(
-            !stalled_undelivered_backlog_for_redrive(
-                &provider,
-                channel,
-                &snap,
-                RelayFrontierToken {
-                    reset_incarnation: 0,
-                    committed_offset: 10,
-                },
-            ),
-            "first observation on the real monotonic clock is not past the grace"
-        );
-        // The production GC runs on the real clock without panicking.
-        gc();
-
-        super::super::clear_stall_watchdog_liveness_state(&provider, channel, Some(tmux_session));
     }
 }

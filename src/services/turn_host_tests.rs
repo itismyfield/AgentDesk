@@ -223,7 +223,7 @@ async fn the_first_judgement_passes_only_a_tmux_policy_unread() {
             keys.fetch_add(1, Ordering::Relaxed);
             Some(SESSION_KEY.to_owned())
         };
-        let refusal = refusal_before_turn(None, &ProviderKind::Claude, channel, key).await;
+        let refusal = refusal_before_turn(None, &ProviderKind::Claude, channel, key, true).await;
         (refusal, keys.load(Ordering::Relaxed) - before)
     };
     assert_eq!(judged(tmux_child).await, (None, 0));
@@ -250,6 +250,16 @@ async fn a_threads_final_judgement_is_recorded_for_its_synchronous_readers_pg() 
     // A refused judgement forgets the execution; it is not left reading tmux.
     seed(&pool, recorded(HostedState::Pending)).await;
     assert!(matches!(judge().await, TurnHost::Refused(_)));
+    assert_eq!(current_execution_cached(child), Execution::Unknown);
+    let isolated = for_key(
+        Some(&pool),
+        &ProviderKind::Claude,
+        child,
+        Some("claude/discord_0123456789abcdef/test-node:AgentDesk-claude-isolated"),
+        false,
+    )
+    .await;
+    assert!(matches!(isolated, TurnHost::Tmux));
     assert_eq!(current_execution_cached(child), Execution::Unknown);
     pool.close().await;
     db.drop().await;

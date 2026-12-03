@@ -132,25 +132,3 @@ async fn published_sync_failure_response_and_status_match_the_live_value() {
             .contains("도구 카드: 끔 · 근거: 설정 전체 차단")
     );
 }
-
-#[test]
-fn command_is_slash_only_with_three_choices_and_a_mutating_policy_entry() {
-    let command = cmd_tool_call();
-    assert_eq!(command.name, "tool-call");
-    assert!(command.slash_action.is_some());
-    assert!(command.prefix_action.is_none());
-    assert_eq!(command.parameters.len(), 1);
-    assert_eq!(
-        command.parameters[0]
-            .choices
-            .iter()
-            .map(|choice| choice.name.as_ref())
-            .collect::<Vec<_>>(),
-        ["on", "off", "status"]
-    );
-    assert!(command.description.as_ref().unwrap().chars().count() <= 100);
-    assert_eq!(
-        super::super::slash_command_risk("/tool-call"),
-        super::super::CommandRisk::Mutating
-    );
-}

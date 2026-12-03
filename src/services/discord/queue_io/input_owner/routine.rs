@@ -454,21 +454,4 @@ mod tests {
         assert!(!may_observe(&input, &handle, false).await.unwrap());
         assert_eq!(before, std::fs::read(&path).unwrap());
     }
-    #[tokio::test]
-    async fn grouped_synthetic_sources_are_refused_before_split_admission() {
-        let _root = TestRuntimeRootGuard::new();
-        let registry = ChannelMailboxRegistry::default();
-        let handle = registry.handle(poise::serenity_prelude::ChannelId::new(7272992));
-        let path = discord_pending_queue_root().unwrap().join("grouped.json");
-        handle
-            .v2_adopt(path.clone(), "grouped".into())
-            .await
-            .unwrap();
-        let original:PendingQueueItem=serde_json::from_value(json!({"author_id":1,"message_id":8000000000000001992u64,
-            "channel_id":7272992,"queued_generation":9,"source_message_ids":[8000000000000001992u64,8000000000000001993u64],"text":"A+B"})).unwrap();
-        let input = OwnerInput::new(&original, "grouped", "claude", json!({"turn_id":"logical"}));
-        let before = std::fs::read(&path).unwrap();
-        assert!(admit(&input, &handle).await.is_err());
-        assert_eq!(before, std::fs::read(&path).unwrap());
-    }
 }

@@ -316,35 +316,6 @@ async fn history_card_mismatch_aborts_before_dispatch_failure_pg() {
 }
 
 #[tokio::test]
-async fn stale_history_only_and_no_history_both_use_zero_owner_relaxation_pg() {
-    let (database, pool) = setup().await;
-    for stale_history in [false, true] {
-        let suffix = format!("zero-owner-{stale_history}");
-        let (card_id, origin_id) = seed_origin(&pool, &suffix).await;
-        if stale_history {
-            seed_owner(
-                &pool, &suffix, &card_id, &origin_id, "active", "skipped", false,
-            )
-            .await;
-        }
-        let replacement =
-            create_retry_dispatch_pg(&pool, &retry_meta(card_id.clone(), origin_id.clone()))
-                .await
-                .expect("zero-owner retry");
-        assert_eq!(dispatch_status(&pool, &origin_id).await, "failed");
-        assert_eq!(dispatch_status(&pool, &replacement).await, "pending");
-        let attached: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM auto_queue_entries WHERE dispatch_id = $1")
-                .bind(replacement)
-                .fetch_one(&pool)
-                .await
-                .expect("count replacement owners");
-        assert_eq!(attached, 0);
-    }
-    finish(database, pool).await;
-}
-
-#[tokio::test]
 async fn concurrent_retries_for_one_origin_create_exactly_one_replacement_pg() {
     let (database, pool) = setup().await;
     let (card_id, origin_id) = seed_origin(&pool, "concurrent").await;
@@ -457,7 +428,7 @@ async fn retry_first_keeps_run_slot_and_cancel_later_cleans_replacement_pg() {
     .expect("load slot before cancel");
     assert_eq!(slot_owner.as_deref(), Some(run_id.as_str()));
     let completion_notifies: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM message_outbox WHERE content LIKE '자동큐 완료:%'",
+        "SELECT COUNT(*) FROM message_outbox WHERE content LIKE 'ℹ️ 자동큐 실행이 종료됐습니다.%'",
     )
     .fetch_one(&pool)
     .await

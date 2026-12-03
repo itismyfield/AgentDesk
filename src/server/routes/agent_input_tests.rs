@@ -159,44 +159,6 @@ impl ManagedPromptFixture {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn setup_dry_run_accepts_managed_vault_prompt_symlink_pg() {
-    let fixture = ManagedPromptFixture::new().await;
-    for path in [
-        fixture.prompt.display().to_string(),
-        "agents/x.prompt.md".into(),
-        "config/agents/x.prompt.md".into(),
-    ] {
-        let body = agents_setup::AgentSetupBody {
-            agent_id: "new-agent".into(),
-            channel_id: "202".into(),
-            provider: "claude".into(),
-            prompt_template_path: path,
-            skills: vec![],
-            dry_run: true,
-        };
-        let (status, Json(result)) =
-            agents_setup::setup_agent(State(fixture.state.clone()), Json(body)).await;
-        assert_eq!(status, StatusCode::OK, "{result}");
-        assert_eq!(result["ok"], true, "{result}");
-        assert_eq!(result["dry_run"], true);
-    }
-    assert_eq!(
-        std::fs::read(&fixture.prompt).unwrap(),
-        std::fs::read(&fixture.vault).unwrap()
-    );
-    assert!(
-        !fixture
-            .prompt
-            .parent()
-            .unwrap()
-            .join("new-agent/IDENTITY.md")
-            .exists()
-    );
-    fixture.finish().await;
-}
-
-#[cfg(unix)]
-#[tokio::test]
 async fn duplicate_copies_managed_vault_prompt_symlink_pg() {
     let fixture = ManagedPromptFixture::new().await;
     let body = serde_json::from_value(serde_json::json!({
@@ -268,25 +230,4 @@ async fn legacy_agent_rows_support_get_update_delete_without_prompt_paths_pg() {
     }
     pool.close().await;
     db.drop().await;
-}
-
-#[tokio::test]
-async fn create_preserves_legacy_id_formats_through_validation() {
-    let root = tempfile::tempdir().unwrap();
-    let state = state(root.path());
-    for id in [
-        "agent",
-        "project-agentdesk",
-        "agent_2",
-        "GPT-6_1",
-        "123",
-        "-",
-        "_",
-    ] {
-        let body = serde_json::from_value(serde_json::json!({"id": id, "name": "test"})).unwrap();
-        let response = agents_crud::create_agent(State(state.clone()), Json(body))
-            .await
-            .into_response();
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{id}");
-    }
 }

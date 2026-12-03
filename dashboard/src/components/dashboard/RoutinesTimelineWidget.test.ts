@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RoutineRecord } from "../../api";
 import {
+  buildRoutineDistinguishers,
   describeRoutinePurpose,
   describeRoutineSchedule,
   sortRoutinesChronologically,
@@ -241,5 +242,23 @@ describe("RoutinesTimelineWidget helpers", () => {
     expect(selectedModel?.isSelected).toBe(true);
     expect(selectedModel?.startMin).toBe(900);
     expect(selectedModel?.endMin).toBe(940);
+  });
+
+  it("extracts differing name tokens for routines that share the same purpose", () => {
+    const pair = buildRoutineDistinguishers([
+      "daily-briefing-alpha-ag",
+      "daily-briefing-beta-ag",
+    ]);
+    expect(pair.get("daily-briefing-alpha-ag")).toBe("alpha");
+    expect(pair.get("daily-briefing-beta-ag")).toBe("beta");
+
+    const partial = buildRoutineDistinguishers([
+      "sync-alpha-daily",
+      "sync-beta-daily",
+      "sync-alpha-weekly",
+    ]);
+    expect(partial.get("sync-alpha-daily")).toBe("alpha-daily");
+    expect(partial.get("sync-beta-daily")).toBe("beta");
+    expect(partial.get("sync-alpha-weekly")).toBe("weekly");
   });
 });
