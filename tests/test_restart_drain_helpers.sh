@@ -305,7 +305,7 @@ out=$(PATH="$TMP_FIXTURE_DIR/bin_full:$PATH" health_turn_snapshot 8791 2>/dev/nu
 rc=$?
 set -e
 assert_eq "snapshot returns 0 with counters present + Origin sent" "0" "$rc"
-assert_eq "snapshot prints 'active finalizing queue_depth runtime_active'" "2 1 3 0" "$out"
+assert_eq "snapshot prints 'active finalizing queue_depth runtime_active agy_active'" "2 1 3 0 0" "$out"
 
 echo "== Test 5e: provider-active evidence blocks queued-only restart classification =="
 mkdir -p "$TMP_FIXTURE_DIR/bin_provider_active"
@@ -319,7 +319,7 @@ out=$(PATH="$TMP_FIXTURE_DIR/bin_provider_active:$PATH" health_turn_snapshot 0 2
 rc=$?
 set -e
 assert_eq "snapshot detects runtime active evidence even when global_active is zero" "0" "$rc"
-assert_eq "snapshot prints runtime_active=1 for provider/mailbox evidence" "0 0 1 1" "$out"
+assert_eq "snapshot prints runtime_active=1 for provider/mailbox evidence" "0 0 1 1 0" "$out"
 _launchd_job_state() { echo "running"; }
 set +e
 PATH="$TMP_FIXTURE_DIR/bin_provider_active:$PATH" \
@@ -530,6 +530,89 @@ rc=$?
 set -e
 unset -f _launchd_job_state
 assert_eq "skip=1 + zero live turns returns 0" "0" "$rc"
+
+# 7e-7h: #8339 S0 — an in-flight antigravity (`agy -p`) turn is a dcserver
+# pipe child with no session to reattach, so a restart kills it. Regression for
+# the 12-02 23:55 deploy that cut a long -ag turn: skip=1 must still wait for
+# that turn (only), bounded, and stay unchanged when none is in flight.
+AGY_BODY_ACTIVE='{"global_active":1,"global_finalizing":0,"queue_depth":0,"mailboxes":[{"provider":"antigravity","channel_id":555,"has_cancel_token":true,"inflight_state_present":true,"relay_stall_state":"active_foreground_stream","relay_health":{"provider":"antigravity","mailbox_has_cancel_token":true}}]}'
+AGY_BODY_IDLE='{"global_active":0,"global_finalizing":0,"queue_depth":0,"mailboxes":[{"provider":"antigravity","channel_id":555,"has_cancel_token":false,"inflight_state_present":false,"relay_stall_state":"idle","relay_health":{"provider":"antigravity","mailbox_has_cancel_token":false}}]}'
+mkdir -p "$TMP_FIXTURE_DIR/bin_agy_drains"
+printf '0' >"$TMP_FIXTURE_DIR/agy_calls"
+cat >"$TMP_FIXTURE_DIR/bin_agy_drains/curl" <<EOF
+#!/usr/bin/env bash
+n=\$(( \$(cat "$TMP_FIXTURE_DIR/agy_calls") + 1 ))
+printf '%s' "\$n" >"$TMP_FIXTURE_DIR/agy_calls"
+if [ "\$n" -le 2 ]; then printf '%s' '$AGY_BODY_ACTIVE'; else printf '%s' '$AGY_BODY_IDLE'; fi
+EOF
+chmod +x "$TMP_FIXTURE_DIR/bin_agy_drains/curl"
+_launchd_job_state() { echo "running"; }
+set +e
+out=$(PATH="$TMP_FIXTURE_DIR/bin_agy_drains:$PATH" \
+  AGENTDESK_SKIP_TURN_DRAIN=1 \
+  wait_for_live_turns_to_drain_or_fail "release" "test.label" 0 5 1 2>&1)
+rc=$?
+set -e
+assert_eq "7e skip=1 + in-flight agy turn returns 0 once it ends" "0" "$rc"
+assert_eq "7e skip=1 + in-flight agy turn polls until it ends" "3" "$(cat "$TMP_FIXTURE_DIR/agy_calls")"
+assert_eq "7e one DEPLOY_AGY_DRAIN_WAIT line" "1" "$(printf '%s\n' "$out" | grep -c '^DEPLOY_AGY_DRAIN_WAIT ')"
+assert_eq "7e no DEPLOY_AGY_DRAIN_TIMEOUT line" "0" "$(printf '%s\n' "$out" | grep -c 'DEPLOY_AGY_DRAIN_TIMEOUT')"
+
+# 7f: the agy turn never ends -> stop at the cap, report it, proceed.
+mkdir -p "$TMP_FIXTURE_DIR/bin_agy_stuck"
+cat >"$TMP_FIXTURE_DIR/bin_agy_stuck/curl" <<EOF
+#!/usr/bin/env bash
+printf '%s' '$AGY_BODY_ACTIVE'
+EOF
+chmod +x "$TMP_FIXTURE_DIR/bin_agy_stuck/curl"
+saved_agy_cap="${ADK_AGY_PIPE_DRAIN_MAX_WAIT_SECS:-}"
+ADK_AGY_PIPE_DRAIN_MAX_WAIT_SECS=2
+set +e
+out=$(PATH="$TMP_FIXTURE_DIR/bin_agy_stuck:$PATH" \
+  AGENTDESK_SKIP_TURN_DRAIN=1 \
+  wait_for_live_turns_to_drain_or_fail "release" "test.label" 0 5 1 2>&1)
+rc=$?
+set -e
+ADK_AGY_PIPE_DRAIN_MAX_WAIT_SECS="$saved_agy_cap"
+assert_eq "7f stuck agy turn proceeds after cap" "0" "$rc"
+assert_eq "7f one DEPLOY_AGY_DRAIN_TIMEOUT line" "1" "$(printf '%s\n' "$out" | grep -c '^DEPLOY_AGY_DRAIN_TIMEOUT ')"
+assert_eq "7f DEPLOY_AGY_DRAIN_WAIT printed once, not per poll" "1" "$(printf '%s\n' "$out" | grep -c '^DEPLOY_AGY_DRAIN_WAIT ')"
+
+# 7g: only a non-agy (reattachable) turn is in flight -> unchanged: one
+# snapshot, no agy wait line.
+mkdir -p "$TMP_FIXTURE_DIR/bin_claude_only"
+printf '0' >"$TMP_FIXTURE_DIR/claude_calls"
+cat >"$TMP_FIXTURE_DIR/bin_claude_only/curl" <<EOF
+#!/usr/bin/env bash
+n=\$(( \$(cat "$TMP_FIXTURE_DIR/claude_calls") + 1 ))
+printf '%s' "\$n" >"$TMP_FIXTURE_DIR/claude_calls"
+printf '%s' '{"global_active":1,"global_finalizing":0,"queue_depth":0,"mailboxes":[{"provider":"claude","channel_id":556,"has_cancel_token":true,"relay_health":{"provider":"claude","mailbox_has_cancel_token":true}}]}'
+EOF
+chmod +x "$TMP_FIXTURE_DIR/bin_claude_only/curl"
+set +e
+out=$(PATH="$TMP_FIXTURE_DIR/bin_claude_only:$PATH" \
+  AGENTDESK_SKIP_TURN_DRAIN=1 \
+  wait_for_live_turns_to_drain_or_fail "release" "test.label" 0 5 1 2>&1)
+rc=$?
+set -e
+assert_eq "7g skip=1 + non-agy turn only returns 0" "0" "$rc"
+assert_eq "7g skip=1 + non-agy turn only takes one snapshot" "1" "$(cat "$TMP_FIXTURE_DIR/claude_calls")"
+assert_eq "7g no agy drain line" "0" "$(printf '%s\n' "$out" | grep -c 'DEPLOY_AGY_DRAIN_')"
+
+# 7h: the agy turn is the operator's own deploy turn (self-hosted detached
+# child on that channel) -> it can never drain during this run; do not wait.
+printf '0' >"$TMP_FIXTURE_DIR/agy_calls"
+set +e
+out=$(PATH="$TMP_FIXTURE_DIR/bin_agy_drains:$PATH" \
+  AGENTDESK_SKIP_TURN_DRAIN=1 \
+  AGENTDESK_DEPLOY_DETACHED_CHILD=1 \
+  AGENTDESK_REPORT_CHANNEL_ID=555 \
+  wait_for_live_turns_to_drain_or_fail "release" "test.label" 0 5 1 2>&1)
+rc=$?
+set -e
+unset -f _launchd_job_state
+assert_eq "7h self agy turn returns 0" "0" "$rc"
+assert_eq "7h self agy turn is not waited on" "1" "$(cat "$TMP_FIXTURE_DIR/agy_calls")"
 
 echo "== Test 8: #5245 Phase 2A-S — canonical root and rollback proof =="
 TMP_D=$(mktemp -d)

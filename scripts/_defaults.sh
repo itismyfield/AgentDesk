@@ -1082,7 +1082,23 @@ health_turn_snapshot() {
     ' >/dev/null 2>&1; then
       return 1
     fi
-    printf '%s\n' "$health_json" | jq -r '
+    # #8339 S0: 5th field = in-flight antigravity turns. `agy -p` runs as a
+    # dcserver pipe child with no session to reattach, so a restart kills it.
+    # A self-hosted deploy's own channel is excluded (it can never drain).
+    local self_channel=""
+    if [ "${AGENTDESK_DEPLOY_DETACHED_CHILD:-0}" = "1" ]; then
+      self_channel="${AGENTDESK_REPORT_CHANNEL_ID:-}"
+    fi
+    printf '%s\n' "$health_json" | jq -r --arg self "$self_channel" '
+      def mailbox_in_flight:
+        (.has_cancel_token == true)
+        or (.inflight_state_present == true)
+        or (.relay_stall_state == "active_foreground_stream");
+      def agy_active:
+        [(.mailboxes // [])[] | select(
+          (.provider == "antigravity") and mailbox_in_flight
+          and (($self == "") or ((.channel_id | tonumber? // -1) != ($self | tonumber? // -2)))
+        )] | length;
       def provider_active:
         [(.providers // [])[] | (.active_turns // 0)] | add // 0;
       def mailbox_active:
@@ -1097,7 +1113,8 @@ health_turn_snapshot() {
         (.global_active // 0),
         (.global_finalizing // 0),
         (.queue_depth // 0),
-        (if (provider_active + mailbox_active) > 0 then 1 else 0 end)
+        (if (provider_active + mailbox_active) > 0 then 1 else 0 end),
+        agy_active
       ] | @tsv
     ' 2>/dev/null | tr '\t' ' '
     return
@@ -1119,7 +1136,20 @@ health_turn_snapshot() {
   if printf '%s' "$health_json" | grep -Eq '"active_turns"[[:space:]]*:[[:space:]]*[1-9][0-9]*|"has_cancel_token"[[:space:]]*:[[:space:]]*true|"inflight_state_present"[[:space:]]*:[[:space:]]*true|"bridge_inflight_present"[[:space:]]*:[[:space:]]*true|"mailbox_has_cancel_token"[[:space:]]*:[[:space:]]*true|"relay_stall_state"[[:space:]]*:[[:space:]]*"active_foreground_stream"'; then
     runtime_active=1
   fi
-  echo "${active:-0} ${finalizing:-0} ${queue_depth:-0} ${runtime_active:-0}"
+  # jq-less agy evidence (0/1, no self-channel exclusion): split the body at
+  # each "provider" key and look for in-flight evidence in an antigravity piece.
+  local agy_active
+  agy_active=$(printf '%s' "$health_json" | awk '{
+    gsub(/"provider"[[:space:]]*:[[:space:]]*"/, "\n&")
+    n = split($0, parts, "\n")
+    for (i = 1; i <= n; i++) {
+      if (parts[i] ~ /^"provider"[[:space:]]*:[[:space:]]*"antigravity"/ \
+          && parts[i] ~ /"has_cancel_token"[[:space:]]*:[[:space:]]*true|"inflight_state_present"[[:space:]]*:[[:space:]]*true|"relay_stall_state"[[:space:]]*:[[:space:]]*"active_foreground_stream"/) {
+        found = 1
+      }
+    }
+  } END { print (found ? 1 : 0) }')
+  echo "${active:-0} ${finalizing:-0} ${queue_depth:-0} ${runtime_active:-0} ${agy_active:-0}"
 }
 
 assert_restart_helpers_loaded() {
@@ -2083,6 +2113,36 @@ request_restart_drain_mode_or_fail() {
   return 0
 }
 
+# #8339 S0 (temporary; remove when S5 lands): skip=1 relies on silent reattach,
+# but an `agy -p` turn is a dcserver pipe child with nothing to reattach.
+# Wait for in-flight antigravity turns only, bounded so a stuck turn cannot
+# block the deploy. Reuses the caller's snapshot locals (dynamic scope).
+ADK_AGY_PIPE_DRAIN_MAX_WAIT_SECS=3600
+
+_wait_for_agy_pipe_turns_to_drain() {
+  local scope="$1" port="$2" poll_secs="$3"
+  local agy_waited=0
+  [ "${agy_active:-0}" -gt 0 ] || return 0
+  echo "DEPLOY_AGY_DRAIN_WAIT scope=${scope} agy_turns=${agy_active} max_wait=${ADK_AGY_PIPE_DRAIN_MAX_WAIT_SECS}s"
+  while [ "${agy_active:-0}" -gt 0 ] && [ "$agy_waited" -lt "$ADK_AGY_PIPE_DRAIN_MAX_WAIT_SECS" ]; do
+    sleep "$poll_secs"
+    agy_waited=$(( agy_waited + poll_secs ))
+    if ! read -r active finalizing queue_depth runtime_active agy_active <<EOF
+$(health_turn_snapshot "$port")
+EOF
+    then
+      echo "⚠ [gate] ${scope} health unreadable during agy drain wait after ${agy_waited}s — proceeding due to AGENTDESK_SKIP_TURN_DRAIN=1"
+      return 0
+    fi
+  done
+  if [ "${agy_active:-0}" -gt 0 ]; then
+    echo "DEPLOY_AGY_DRAIN_TIMEOUT scope=${scope} agy_turns=${agy_active} waited=${agy_waited}s — treating as stuck, proceeding"
+  else
+    echo "▸ [gate] ${scope} in-flight agy turns ended (${agy_waited}s)"
+  fi
+  return 0
+}
+
 wait_for_live_turns_to_drain_or_fail() {
   local scope="$1"
   local label="$2"
@@ -2102,9 +2162,9 @@ wait_for_live_turns_to_drain_or_fail() {
   # maintenance window, post-incident strict mode).
   local skip_drain="${AGENTDESK_SKIP_TURN_DRAIN:-1}"
   local waited=0
-  local active=0 finalizing=0 queue_depth=0 runtime_active=0 live_turns=0 job_state=""
+  local active=0 finalizing=0 queue_depth=0 runtime_active=0 agy_active=0 live_turns=0 job_state=""
 
-  if ! read -r active finalizing queue_depth runtime_active <<EOF
+  if ! read -r active finalizing queue_depth runtime_active agy_active <<EOF
 $(health_turn_snapshot "$port")
 EOF
   then
@@ -2122,6 +2182,10 @@ EOF
     echo "  You opted into strict drain via AGENTDESK_SKIP_TURN_DRAIN=0;"
     echo "  remove that override (default=1) if a brief stream hiccup is acceptable."
     return 1
+  fi
+
+  if [ "$skip_drain" = "1" ]; then
+    _wait_for_agy_pipe_turns_to_drain "$scope" "$port" "$poll_secs"
   fi
 
   live_turns=$(( active + finalizing ))
@@ -2166,7 +2230,7 @@ EOF
   while [ "$effective_live" -gt 0 ] && [ "$waited" -lt "$max_wait" ]; do
     sleep "$poll_secs"
     waited=$(( waited + poll_secs ))
-    if ! read -r active finalizing queue_depth runtime_active <<EOF
+    if ! read -r active finalizing queue_depth runtime_active agy_active <<EOF
 $(health_turn_snapshot "$port")
 EOF
     then
