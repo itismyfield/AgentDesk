@@ -83,6 +83,7 @@ fn wait_for_tmux_output(
 
 mod availability;
 mod instance_scope;
+mod session_list;
 pub use instance_scope::{input_command, validate_target};
 pub mod health_probe;
 pub(crate) mod session_identity;
@@ -700,19 +701,8 @@ pub fn capture_pane_with_escapes(session_name: &str, scroll_back: i32) -> Option
         .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
 }
 
-/// List all tmux session names.
-pub fn list_session_names() -> Result<Vec<String>, String> {
-    let out = tmux_output(["list-sessions", "-F", "#{session_name}"])
-        .map_err(|e| format!("tmux list-sessions failed: {e}"))?;
-    if !out.status.success() {
-        return Err("tmux list-sessions returned non-zero".to_string());
-    }
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter(|l| !l.is_empty() && validate_target(l).is_ok())
-        .map(|l| l.to_string())
-        .collect())
-}
+pub use session_list::list_session_names;
+pub(crate) use session_list::list_session_names_with_timeout;
 
 /// A single tmux session as enumerated by [`list_sessions_with_pane_command`].
 /// Field order mirrors the tmux `-F` format string in that helper.
