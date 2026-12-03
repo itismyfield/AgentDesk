@@ -7,7 +7,7 @@ use axum::{
 
 use super::super::{
     ApiRouter, AppState, campaigns, departments, escalation, home_metrics, protected_api_domain,
-    server_campaigns, settings, stats,
+    search, server_campaigns, settings, stats,
 };
 
 // Category: admin
@@ -84,6 +84,7 @@ fn server_campaign_router() -> ApiRouter {
 pub(crate) fn router(state: AppState) -> ApiRouter {
     protected_api_domain(
         Router::new()
+            .route("/search", get(search::get))
             .merge(campaign_router())
             .merge(server_campaign_router())
             .route(

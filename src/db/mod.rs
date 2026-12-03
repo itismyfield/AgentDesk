@@ -47,6 +47,7 @@ pub use adk_store::provider_session_prompts;
 pub mod relay_dead_letter;
 pub mod replay_disposition;
 pub mod scheduled_messages;
+pub mod search;
 pub mod server_campaigns;
 pub mod session_agent_resolution;
 pub mod session_evidence;
