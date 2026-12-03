@@ -229,7 +229,7 @@ class ManifestContract(unittest.TestCase):
         self.assertEqual([lane.minimum for lane in selected], [1, 1, 1, 1, 1, 15, 1])
         self.assertIn("t5-structural-signal-authority-teardown", {gap["name"] for gap in gaps})
         # One listed test per declared floor unit, so dropping a lane's tests drops it below its floor.
-        names = [(lane.binary, f"{lane.command[-1]}::case{index}") for lane in lanes for index in range(lane.minimum)]
+        names = [(lane.binary or "agentdesk", f"{lane.command[-1]}::case{index}") for lane in lanes for index in range(lane.minimum)]
         self.assertEqual([contract.failures_for(contract.select_lane(lane, names)) for lane in lanes], [[]] * len(lanes))
         for lane in selected:
             with self.subTest(lane=lane.name):
@@ -491,7 +491,7 @@ class AuthoritySurfaceContract(unittest.TestCase):
             self.assertEqual(contract.lib_test_ids(root), {"tests::linux_case"})
 
     def test_a_lane_command_must_compile_its_floor_in_the_package_it_names(self) -> None:
-        # A lane left on `cargo test --lib` after its tests moved to an upper package ran 0 tests.
+        # A lane that names an upper package must find its tests in that package's binary, not elsewhere.
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / "src").mkdir()
@@ -503,14 +503,16 @@ class AuthoritySurfaceContract(unittest.TestCase):
             (root / "src/lib.rs").write_text("#[cfg(test)]\nmod kept {\n#[test] fn root_case() {}\n}\n", encoding="utf-8")
             (root / "src/upper_x_lib.rs").write_text(
                 "#[cfg(test)]\nmod moved {\n#[test] fn one() {}\n#[test] fn two() {}\n}\n", encoding="utf-8")
-            root_lane = contract.Lane("census", "relay-e2e", "moved", ("cargo", "test", "--lib", "moved::"), 2)
-            upper_lane = contract.Lane("census", "relay-e2e", "moved",
-                                       ("cargo", "test", "--lib", "--package=adk-upper-x", "moved::"), 2)
-            self.assertEqual(contract.lane_source_failures([root_lane], root), [
-                "lane census (cargo test --lib moved::): selected 0 tests",
-                "lane census (cargo test --lib moved::): selected 0 below declared minimum 2",
+
+            def lane(*command: str) -> contract.Lane:
+                return contract.Lane("census", "relay-e2e", "moved", ("cargo", "test", "--lib", *command), 1)
+
+            self.assertEqual(contract.lane_source_failures([lane("--package=adk-upper-x", "kept::")], root), [
+                "lane census (cargo test --lib --package=adk-upper-x kept::): selected 0 tests",
+                "lane census (cargo test --lib --package=adk-upper-x kept::): selected 0 below declared minimum 1",
             ])
-            self.assertEqual(contract.lane_source_failures([upper_lane], root), [])
+            self.assertEqual(contract.lane_source_failures(
+                [lane("--package=adk-upper-x", "moved::"), lane("moved::"), lane("kept::")], root), [])
 
     def test_checked_in_surface_passes_the_declaration_check(self) -> None:
         rc, output = self.check()

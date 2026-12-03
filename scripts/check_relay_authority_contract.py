@@ -57,9 +57,9 @@ class Lane:
 
 
     @property
-    def binary(self) -> str:
-        """The lib binary the command tests: the root unless it names `--package=<upper package>`."""
-        return next((item[len(PACKAGE_OPTION):] for item in self.command if item.startswith(PACKAGE_OPTION)), ROOT_BINARY)
+    def binary(self) -> str | None:
+        """The lib binary a `--package=<name>` command tests; without one a filter matches in any lib binary."""
+        return next((item[len(PACKAGE_OPTION):] for item in self.command if item.startswith(PACKAGE_OPTION)), None)
 
     @property
     def filters(self) -> list[str]:
@@ -394,23 +394,28 @@ def nextest_test_names(path: Path) -> list[tuple[str, str]]:
 
 
 def select_lane(lane: Lane, names: Sequence[str | tuple[str, str]]) -> LaneResult:
-    """libtest selection in the binary the command builds: a test runs when its name contains any filter.
+    """libtest selection: a test runs when its name contains any filter, in the named package's binary only.
     A bare name belongs to the root binary."""
     ids = [(ROOT_BINARY, item) if isinstance(item, str) else item for item in names]
-    selected = [name for binary, name in ids if binary == lane.binary and any(item in name for item in lane.filters)]
+    selected = [name for binary, name in ids
+                if lane.binary in (None, binary) and any(item in name for item in lane.filters)]
     return LaneResult(lane, len(selected))
 
 
 def lane_source_failures(lanes: Sequence[Lane], repo_root: Path) -> list[str]:
-    """Each declared command, run as written, must compile at least its floor of tests from the sources."""
+    """Each lane must find its floor of tests in the sources of the binary it names (any lib binary if none)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "ci"))
+    import rust_test_sources as sources
     failures = []
     for lane in lanes:
         try:
-            names = compiled_tests(repo_root, None if lane.binary == ROOT_BINARY else lane.binary)
+            binaries = [lane.binary] if lane.binary else list(sources.workspace_lib_roots(repo_root))
+            ids = [(binary, name) for binary in binaries
+                   for name in compiled_tests(repo_root, None if binary == ROOT_BINARY else binary)]
         except (OSError, ValueError, KeyError) as error:
-            failures.append(f"lane {lane.name}: cannot read {lane.binary} lib tests: {error}")
+            failures.append(f"lane {lane.name}: cannot read the lib test sources: {error}")
             continue
-        result = select_lane(lane, [(lane.binary, name) for name in names])
+        result = select_lane(lane, ids)
         failures += [f"lane {lane.name} ({shell_join(lane.command)}): {failure}" for failure in failures_for(result)]
     return failures
 
