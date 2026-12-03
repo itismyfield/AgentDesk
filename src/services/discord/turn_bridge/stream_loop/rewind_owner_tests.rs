@@ -261,6 +261,10 @@ async fn rejected_error_rewind_reloads_the_owner_and_next_tick_loses_authority()
         "the strict fence reloaded the durable body"
     );
     let durable_after_tick = load_inflight_state(&provider, channel.get()).expect("winner remains");
+    assert!(
+        durable_after_tick.request_owner_user_id == 42_001,
+        "the durable row retained the fixture requester"
+    );
     assert_eq!(
         StreamRelayAuthority::from_state(&durable_after_tick),
         winner_authority
