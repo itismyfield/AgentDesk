@@ -9,7 +9,7 @@ fn post_loop_state() -> InflightTurnState {
         ProviderKind::Codex,
         44_259,
         Some("adk-test".to_string()),
-        343_742_347_365_974_026,
+        100_000_000_000_000_068,
         77_010,
         18,
         "user prompt".to_string(),
@@ -39,6 +39,10 @@ fn post_loop_finalize_saves_require_matching_identity() {
     save_inflight_state(&original).expect("seed current turn row");
     let original = load_inflight_state(&ProviderKind::Codex, original.channel_id)
         .expect("persisted current turn row");
+    assert!(
+        original.request_owner_user_id == 100_000_000_000_000_068,
+        "persisted current turn row must retain the synthetic requester ID"
+    );
 
     let mut same_turn_finalize = original.clone();
     same_turn_finalize.long_running_placeholder_active = false;
