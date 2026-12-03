@@ -292,30 +292,30 @@ mod tests {
             Scenario {
                 channel_id: 1_479_662_682_909_966_490,
                 provider: ProviderKind::Claude,
-                owner: 343_742_347_365_974_026,
-                tmux_name: "AgentDesk-claude-dm-343742347365974026",
+                owner: 900_000_000_000_084_760,
+                tmux_name: "AgentDesk-claude-dm-900000000000084760",
                 // Exercise the legacy-row fallback from exact tmux identity.
                 session_fixture: SessionFixture::TmuxFallback,
                 expected_bot: "claude",
-                expected_mention: Some(343_742_347_365_974_026),
+                expected_mention: Some(900_000_000_000_084_760),
             },
             Scenario {
                 channel_id: 1_479_662_682_909_966_491,
                 provider: ProviderKind::Codex,
-                owner: 343_742_347_365_974_026,
-                tmux_name: "AgentDesk-codex-dm-343742347365974026",
+                owner: 900_000_000_000_084_760,
+                tmux_name: "AgentDesk-codex-dm-900000000000084760",
                 session_fixture: SessionFixture::Persisted,
                 expected_bot: "codex",
-                expected_mention: Some(343_742_347_365_974_026),
+                expected_mention: Some(900_000_000_000_084_760),
             },
             Scenario {
                 channel_id: 1_504_455_726_595_051_591,
                 provider: ProviderKind::Codex,
-                owner: 343_742_347_365_974_026,
+                owner: 900_000_000_000_084_760,
                 tmux_name: "AgentDesk-codex-adk-cc",
                 session_fixture: SessionFixture::Persisted,
                 expected_bot: "notify",
-                expected_mention: Some(343_742_347_365_974_026),
+                expected_mention: Some(900_000_000_000_084_760),
             },
             Scenario {
                 channel_id: 1_504_455_726_595_051_592,
@@ -338,46 +338,46 @@ mod tests {
             Scenario {
                 channel_id: 1_479_662_682_909_966_494,
                 provider: ProviderKind::Codex,
-                owner: 343_742_347_365_974_026,
-                tmux_name: "AgentDesk-codex-dm-343742347365974026",
+                owner: 900_000_000_000_084_760,
+                tmux_name: "AgentDesk-codex-dm-900000000000084760",
                 // A corrupt/wrong-provider persisted key must fall through to
                 // the exact tmux identity rather than selecting the wrong bot.
                 session_fixture: SessionFixture::CorruptWrongProvider,
                 expected_bot: "codex",
-                expected_mention: Some(343_742_347_365_974_026),
+                expected_mention: Some(900_000_000_000_084_760),
             },
             Scenario {
                 channel_id: 1_479_662_682_909_966_496,
                 provider: ProviderKind::Codex,
-                owner: 343_742_347_365_974_026,
-                tmux_name: "AgentDesk-codex-dm-343742347365974026",
+                owner: 900_000_000_000_084_760,
+                tmux_name: "AgentDesk-codex-dm-900000000000084760",
                 // Provider equality alone is insufficient: a stale public
                 // key for the same provider must not downgrade a DM alert.
                 session_fixture: SessionFixture::CorruptSameProviderGuild,
                 expected_bot: "codex",
-                expected_mention: Some(343_742_347_365_974_026),
+                expected_mention: Some(900_000_000_000_084_760),
             },
             Scenario {
                 channel_id: 1_504_455_726_595_051_596,
                 provider: ProviderKind::Codex,
-                owner: 343_742_347_365_974_026,
+                owner: 900_000_000_000_084_760,
                 tmux_name: "AgentDesk-codex-adk-cc",
                 // Conversely, a stale same-provider DM key must not upgrade a
                 // public informational alert to the provider bot.
                 session_fixture: SessionFixture::CorruptSameProviderDm,
                 expected_bot: "notify",
-                expected_mention: Some(343_742_347_365_974_026),
+                expected_mention: Some(900_000_000_000_084_760),
             },
             Scenario {
                 channel_id: 1_479_662_682_909_966_495,
                 provider: ProviderKind::Claude,
-                owner: 343_742_347_365_974_026,
-                tmux_name: "AgentDesk-claude-dm-343742347365974026",
+                owner: 900_000_000_000_084_760,
+                tmux_name: "AgentDesk-claude-dm-900000000000084760",
                 // Legacy/corrupt rows may have neither persisted provider
                 // identity. The runtime channel binding remains authoritative.
                 session_fixture: SessionFixture::ChannelBindingFallback,
                 expected_bot: "claude",
-                expected_mention: Some(343_742_347_365_974_026),
+                expected_mention: Some(900_000_000_000_084_760),
             },
         ];
 
@@ -394,7 +394,7 @@ mod tests {
                 SessionFixture::Persisted | SessionFixture::TmuxFallback => {}
                 SessionFixture::CorruptWrongProvider => {
                     state.session_key = Some(
-                        "claude/wrong/host:AgentDesk-claude-dm-343742347365974026".to_string(),
+                        "claude/wrong/host:AgentDesk-claude-dm-900000000000084760".to_string(),
                     );
                 }
                 SessionFixture::CorruptSameProviderGuild => {
@@ -402,7 +402,7 @@ mod tests {
                 }
                 SessionFixture::CorruptSameProviderDm => {
                     state.session_key =
-                        Some("codex/wrong/host:AgentDesk-codex-dm-343742347365974026".to_string());
+                        Some("codex/wrong/host:AgentDesk-codex-dm-900000000000084760".to_string());
                 }
                 SessionFixture::ChannelBindingFallback => {
                     state.session_key = None;
@@ -418,7 +418,7 @@ mod tests {
                             pending_uploads: Vec::new(),
                             cleared: false,
                             channel_id: Some(scenario.channel_id),
-                            channel_name: Some("dm-343742347365974026".to_string()),
+                            channel_name: Some("dm-900000000000084760".to_string()),
                             category_name: None,
                             last_active: tokio::time::Instant::now(),
                             worktree: None,
@@ -507,7 +507,7 @@ mod tests {
         let pool = pg_db.connect_and_migrate().await;
         let shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         let provider = ProviderKind::Claude;
-        let (channel, owner) = (44_610, 343_742_347_365_974_026);
+        let (channel, owner) = (44_610, 900_000_000_000_084_760);
         let row = inflight_fixture(&provider, channel, owner, "AgentDesk-claude-adk-cc", true);
         let why = "O가 이 턴의 답을 다 보냈는데 턴이 닫히지 않았습니다";
         for turn in [1_568_364_968_263_557_225, 1_568_364_968_263_557_225, 7] {
