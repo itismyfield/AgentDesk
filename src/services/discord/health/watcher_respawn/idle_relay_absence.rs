@@ -217,7 +217,7 @@ mod tests {
         name.to_string()
     }
 
-    const ADK_CC_CHANNEL: u64 = 1_479_671_298_497_183_835;
+    const ADK_CC_CHANNEL: u64 = 4_000_000_000_008_477_300;
 
     /// Ten personal sessions and a watched one cost no provider read; the one bound,
     /// unwatched session costs exactly one.

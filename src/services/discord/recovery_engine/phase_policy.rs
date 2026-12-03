@@ -155,9 +155,9 @@ mod tests {
 
         let mut state = inflight::InflightTurnState::new(
             ProviderKind::Codex,
-            1_479_671_301_387_059_200,
+            4_000_000_000_008_477_400,
             Some("adk-cdx".to_string()),
-            343_742_347_365_974_026,
+            900_000_000_008_476_100,
             1_518_710_986_180_137_051,
             1_518_719_883_708_207_285,
             "diagnose relay".to_string(),

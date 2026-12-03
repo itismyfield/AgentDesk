@@ -1011,7 +1011,7 @@ mod tests {
             ProviderKind::Codex,
             channel_id,
             Some("adk-test".to_string()),
-            343_742_347_365_974_026,
+            900_000_000_008_476_100,
             77_010,
             18,
             "user prompt".to_string(),
@@ -1175,7 +1175,7 @@ mod tests {
             ProviderKind::Codex,
             54_370,
             Some("adk-test".to_string()),
-            343_742_347_365_974_026,
+            900_000_000_008_476_100,
             0, // user_msg_id == 0
             0,
             "id0 offsetless prompt".to_string(),

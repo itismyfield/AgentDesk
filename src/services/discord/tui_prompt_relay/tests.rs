@@ -590,7 +590,7 @@ async fn task_notification_status_only_preserves_existing_turn_request_anchor() 
     shared.ui.placeholder_live_events.set_turn_request_anchor(
         channel_id,
         Some(existing_anchor),
-        Some("1469870512812462284".into()),
+        Some("4000000000008476100".into()),
     );
     let prompt = ObservedTuiPrompt {
         hosted_source: None,
@@ -2372,7 +2372,7 @@ fn idle_bridge_stands_down_for_every_resolved_non_bridge_synthetic_claim() {
     let root = tempfile::tempdir().expect("runtime root");
     let _env = crate::config::set_agentdesk_root_for_test(root.path());
     let tmux = "AgentDesk-codex-adk-cdx-4455";
-    let channel = ChannelId::new(1_479_671_301_387_059_200);
+    let channel = ChannelId::new(4_000_000_000_008_477_400);
     let lease = ExternalInputRelayLease::unassigned(Some(channel.get()));
     let mut state = build_tui_direct_synthetic_inflight_state(
         ProviderKind::Codex,

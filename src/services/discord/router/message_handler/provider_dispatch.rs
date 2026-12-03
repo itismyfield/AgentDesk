@@ -1027,7 +1027,7 @@ pub(super) mod tests {
         use crate::services::herdr_launch::{force_writer_accepts, o_store_for_test};
         use crate::services::tui_prompt_dedupe::binding_context::tests;
         use std::os::unix::fs::PermissionsExt;
-        const CHANNEL: u64 = 1_490_141_479_707_086_938;
+        const CHANNEL: u64 = 4_000_000_000_008_477_700;
         let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let (root, _env) = tests::fixture_after_shared_test_env_lock();
         let _tmux = tests::fake_tmux(root.path());

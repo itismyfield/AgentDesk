@@ -14,11 +14,11 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 
 /// The channel and message a standby kept in its queue file when it fenced during a handback.
-const CHANNEL: u64 = 1_509_350_490_461_180_105;
+const CHANNEL: u64 = 4_000_000_000_008_478_100;
 const MESSAGE: u64 = 1_569_308_719_030_865_952;
 /// That file's admission receipt begins with this ticket, derived from provider, channel, sources.
 const KEPT_TICKET: &str = "tk:discord-513bb3abdb41af218d4d4ffcf73fa0c3";
-const ANNOUNCE_BOT: u64 = 1_479_017_284_805_722_200;
+const ANNOUNCE_BOT: u64 = 4_000_000_000_008_477_100;
 const RETIRED_LOG: &str = "owner front retired";
 
 /// Restores the config before the root guard releases the shared environment lock.

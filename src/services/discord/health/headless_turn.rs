@@ -393,8 +393,8 @@ mod dm_reserved_label_tests {
         start_reserved_headless_agent_turn_in_dm,
     };
 
-    const DM_USER_ID: u64 = 343_742_347_365_974_026;
-    const DM_CHANNEL_HINT: &str = "dm-343742347365974026";
+    const DM_USER_ID: u64 = 900_000_000_008_476_100;
+    const DM_CHANNEL_HINT: &str = "dm-900000000008476100";
     const ROUTINE_LABEL: &str = "routine family-profile-probe-obujang - obujang";
 
     // The stub runtime fails after the starter forwards both labels.

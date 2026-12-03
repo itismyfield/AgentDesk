@@ -347,7 +347,7 @@ mod tests {
     fn detects_provider_reuse_user_prefixed_subagent_notifications_3777() {
         let raw =
             r#"<subagent_notification>{"status":{"completed":"done"}}</subagent_notification>"#;
-        let prefixed = format!("{RESUMED_PREFIX}[User: 0hbujang (ID: 343742347365974026)] {raw}");
+        let prefixed = format!("{RESUMED_PREFIX}[User: 0hbujang (ID: 900000000008476100)] {raw}");
         assert!(is_start_anchored_subagent_notification(&prefixed));
         assert!(
             sanitize_start_anchored_subagent_notification(&prefixed)
@@ -377,12 +377,12 @@ mod tests {
         );
 
         let user_prefixed = format!(
-            "{RESUMED_PREFIX}[User: 0hbujang (ID: 343742347365974026)] No response requested.\n{raw}"
+            "{RESUMED_PREFIX}[User: 0hbujang (ID: 900000000008476100)] No response requested.\n{raw}"
         );
         assert!(is_start_anchored_subagent_notification(&user_prefixed));
 
         let chrome_before_user = format!(
-            "{RESUMED_PREFIX}No response requested.\n[User: 0hbujang (ID: 343742347365974026)] {raw}"
+            "{RESUMED_PREFIX}No response requested.\n[User: 0hbujang (ID: 900000000008476100)] {raw}"
         );
         assert!(is_start_anchored_subagent_notification(&chrome_before_user));
         assert!(streaming_rollover_should_skip(&chrome_before_user));
@@ -412,9 +412,9 @@ mod tests {
             "<subagent_notification>{\"status\":{\"completed\":\"x\"}}</subagent_notification>";
         use crate::services::tui_input::human_frame::{history, plain_inject};
         let _runtime = crate::config::TestRuntimeRootGuard::new();
-        let frame = plain_inject("", "343742347365974026", "0hbujang", "abcdef12", xml);
+        let frame = plain_inject("", "900000000008476100", "0hbujang", "abcdef12", xml);
         let transcript = tempfile::NamedTempFile::new().unwrap();
-        let who = ("claude", "card-pane", "abcdef12", "343742347365974026");
+        let who = ("claude", "card-pane", "abcdef12", "900000000008476100");
         history::register(who, transcript.path(), 0, &frame).unwrap();
         assert!(!is_start_anchored_subagent_notification(&frame));
         assert!(sanitize_start_anchored_subagent_notification(&frame).is_none());

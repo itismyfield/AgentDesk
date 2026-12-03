@@ -721,7 +721,7 @@ pub(crate) mod provider_output_guard_tests {
             ProviderKind::Codex,
             channel_id,
             Some("stream-tick-anchor".to_string()),
-            343_742_347_365_974_026,
+            900_000_000_008_476_100,
             user_msg_id,
             0,
             "anchor prompt".to_string(),

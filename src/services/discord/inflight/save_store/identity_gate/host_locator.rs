@@ -60,7 +60,7 @@ mod tests {
             ProviderKind::Claude,
             channel_id,
             Some("adk-hosted".to_string()),
-            343_742_347_365_974_026,
+            900_000_000_008_476_100,
             77_010,
             18,
             "hosted binding".to_string(),

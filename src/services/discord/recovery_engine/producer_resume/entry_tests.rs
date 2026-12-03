@@ -23,7 +23,7 @@ use crate::services::discord::{self, SharedData, TmuxWatcherHandle};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tui_prompt_dedupe::{self as dedupe, TuiRuntimeBinding};
 
-const OWNER: u64 = 343_742_347_365_974_026;
+const OWNER: u64 = 900_000_000_008_476_100;
 const SESSION: &str = "resume-entry-session";
 const NATIVE_TURN: &str = "resume-entry-native-turn";
 const PROMPT: &str = "continue this exact managed turn";

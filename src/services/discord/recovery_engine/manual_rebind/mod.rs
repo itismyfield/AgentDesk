@@ -1056,7 +1056,7 @@ mod post_work_evidence_tests {
     fn synthetic_rebind_origin_row_is_watcher_owned() {
         let state = inflight::InflightTurnState::new(
             ProviderKind::Claude,
-            1_479_671_298_497_183_835,
+            4_000_000_000_008_477_300,
             Some("adk-cc".to_string()),
             0, // request_owner_user_id — no originating Discord user
             0, // user_msg_id

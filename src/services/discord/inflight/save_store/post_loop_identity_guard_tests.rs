@@ -9,7 +9,7 @@ fn post_loop_state() -> InflightTurnState {
         ProviderKind::Codex,
         44_259,
         Some("adk-test".to_string()),
-        343_742_347_365_974_026,
+        900_000_000_008_476_100,
         77_010,
         18,
         "user prompt".to_string(),

@@ -180,6 +180,24 @@ Destructive scenarios require both `--allow-destructive` and
 scenario target or override that disagrees with the port is refused before any
 send. Thread scenarios need `--thread-channel-id`.
 
+For live E-9, E-19, E-53, E-54 and E-63 steps that use `operator_baseline`, set
+`AGENTDESK_E2E_RELAY_POLICY` in the runner's environment from the private
+deployment configuration. Its `allowed_degraded_reasons` array lists the exact
+approved health reasons, including their channel suffixes. Use an empty array
+when no reasons are approved. The same array applies to restart and final
+health checks that request the baseline.
+
+Live `claude-tui` E-22 reads `e22_channel_id` from the same JSON object. Set it
+to the dedicated channel approved for the duplicate-marker exception. Pass
+the scenario's target separately with `--channel-id`. The two IDs must match
+for the exception to apply. For example, with fictional IDs:
+
+```bash
+export AGENTDESK_E2E_RELAY_POLICY='{"allowed_degraded_reasons":["tui_o:released:42"],"e22_channel_id":"43"}'
+```
+
+Dry runs and the Herdr cases use their existing configuration paths.
+
 `E-11` and `E-17` have `cells: []` and are owned by the matrix orchestrator;
 the single-cell driver does not execute them. For that matrix, pass the isolated
 environment's own configuration and runtime root explicitly:

@@ -30,7 +30,7 @@ fn seed(actor_nonce: Option<&str>, durable_nonce: Option<&str>, shape: Shape) ->
         ProviderKind::Codex,
         CHANNEL,
         Some("adk-7219".into()),
-        343_742_347_365_974_026,
+        900_000_000_008_476_100,
         7_219_101,
         0,
         "same identity, another episode".into(),

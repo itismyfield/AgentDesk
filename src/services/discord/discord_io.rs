@@ -524,7 +524,7 @@ async fn deliver_channel_message(
 mod tests {
     use super::*;
 
-    const USER_ID: u64 = 343_742_347_365_974_026;
+    const USER_ID: u64 = 900_000_000_008_476_100;
     const OTHER_OWNER_ID: u64 = 343_742_347_365_974_030;
 
     struct PolicyCase {

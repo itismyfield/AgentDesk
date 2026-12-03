@@ -610,7 +610,7 @@ mod tests {
             ProviderKind::Codex,
             channel_id,
             Some("adk-4259-r3".to_string()),
-            343_742_347_365_974_026,
+            900_000_000_008_476_100,
             user_msg_id,
             18,
             "stream loop patch".to_string(),
