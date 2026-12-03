@@ -363,7 +363,7 @@ fn an_o_channel_body_emptied_by_a_stream_arm_saves_no_consumed_offset() {
             provider.clone(),
             channel.get(),
             Some("o-cleared-body".into()),
-            343_742_347_365_974_026,
+            1_000_000_000_005_951_001,
             77_491,
             18,
             "prompt".into(),
