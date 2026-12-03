@@ -127,6 +127,7 @@ pub(in crate::services::discord) fn second_handle_try_lock(
         .read(true)
         .write(true)
         .create(true)
+        .truncate(false)
         .open(inflight_state_lock_path(path))
         .map_err(std::fs::TryLockError::Error)?;
     file.try_lock()
@@ -195,6 +196,7 @@ fn open_inflight_lock_file(path: &Path) -> Result<fs::File, String> {
         .read(true)
         .write(true)
         .create(true)
+        .truncate(false)
         .open(&lock_path)
         .map_err(|e| e.to_string())
 }

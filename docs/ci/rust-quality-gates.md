@@ -40,9 +40,10 @@ The first three are outside `clippy::all`. Each package's library and binary
 crate roots use `#![deny(clippy::<lint>)]` for the other four entries to keep
 them denied under this command. The attributes cover those targets and their
 unit tests. Separate integration-test crates get their lint levels from Cargo
-and the command line. Individual allows for correctness lints such as
-`absurd_extreme_comparisons` and `overly_complex_bool_expr` still take precedence
-over the group deny where declared.
+and the command line. Workspace library and binary roots leave
+`absurd_extreme_comparisons`, `let_underscore_future`, `overly_complex_bool_expr`
+and `suspicious_open_options` unsuppressed. An individual exception takes
+precedence at the function or statement that declares it and must include a reason.
 
 Main and PR lint run this same invocation once, adding only Cargo's JSON output
 format. `check_clippy_warning_count.py` counts compiler warning diagnostics

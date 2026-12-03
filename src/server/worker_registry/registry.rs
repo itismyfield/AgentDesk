@@ -107,7 +107,7 @@ impl SupervisedWorkerRegistry {
         match spec.id {
             ServerWorkerId::GithubSync => {
                 let sync_interval = self.config.github.sync_interval_minutes;
-                if sync_interval <= 0 {
+                if sync_interval == 0 {
                     self.log_skip(spec, "github.sync_interval_minutes <= 0");
                     return Ok(None);
                 }

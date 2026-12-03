@@ -25,12 +25,7 @@ pub fn lock_record_path(record_path: &Path) -> Result<DeliveryRecordLock, String
     if let Some(parent) = lock_path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .open(&lock_path)
-        .map_err(|e| e.to_string())?;
+    let file = open_lock_sidecar(&lock_path)?;
     #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;
@@ -40,4 +35,15 @@ pub fn lock_record_path(record_path: &Path) -> Result<DeliveryRecordLock, String
         }
     }
     Ok(DeliveryRecordLock { _file: file })
+}
+
+/// Opens or creates a lock sidecar, preserving any existing contents.
+pub fn open_lock_sidecar(path: &Path) -> Result<fs::File, String> {
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(|error| error.to_string())
 }
