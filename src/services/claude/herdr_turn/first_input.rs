@@ -44,6 +44,7 @@ impl Attached {
             transcript,
             target,
             bound,
+            resumed: false,
             awaiting_clear,
             physical,
         }

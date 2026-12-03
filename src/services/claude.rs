@@ -1220,6 +1220,7 @@ IMPORTANT: Format your responses using Markdown for better readability:
                     }
                     StreamMessage::TmuxReady { .. }
                     | StreamMessage::RuntimeReady { .. }
+                    | StreamMessage::ProviderProcessResumed { .. }
                     | StreamMessage::ProcessReady { .. } => {
                         debug_log(
                             "  >>> TmuxReady/RuntimeReady/ProcessReady (ignored in direct execution)",
