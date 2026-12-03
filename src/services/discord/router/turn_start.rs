@@ -425,12 +425,14 @@ pub(super) fn planned_session_strategy_event(
     cli_was_just_spawned: bool,
     recovery_message_count: Option<usize>,
 ) -> Option<TurnEvent> {
-    if awaits_proof {
-        return None;
-    }
     let provider_session_id = provider_session_id
         .map(str::trim)
         .filter(|value| !value.is_empty());
+    // A selector on a Herdr turn is not a resume until the new process proves it; a fresh
+    // start has nothing to prove and keeps its lifecycle.
+    if awaits_proof && provider_session_id.is_some() {
+        return None;
+    }
     let reason = match reason {
         "selector_loaded" => "db_provider_session_restored",
         _ => reason,
