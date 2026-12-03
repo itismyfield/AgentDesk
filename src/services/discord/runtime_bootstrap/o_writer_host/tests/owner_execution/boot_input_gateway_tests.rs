@@ -169,7 +169,10 @@ async fn writer_boot_native_gateway_redelivery_starts_one_original_after_ready_p
                     deliver_gateway(f, &event).await;
                     let posts = f.gateway_posts.written_texts();
                     assert_eq!(
-                        (posts.iter().any(|text| text.starts_with("⛔")), f.disk().len()),
+                        (
+                            posts.iter().any(|text| text.starts_with("⛔")),
+                            f.disk().len()
+                        ),
                         (false, 1),
                         "Unknown lease must retain exactly one original without a blocked notice"
                     );
