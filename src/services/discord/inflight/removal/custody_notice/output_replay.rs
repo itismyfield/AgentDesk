@@ -63,12 +63,12 @@ pub(super) async fn observe(notice: &Notice) -> Verdict {
         let position = progress::read(slice.channel);
         let starting = match position {
             Some(position) => position.debt != 0 || position.unsealed,
-            // A claim can outlive an aborted actor. Only the actor's open publication
-            // can establish liveness while the first replay position is still unavailable.
-            None if readiness.is_hosted(slice.channel) => readiness
-                .undelivered(slice.channel)
-                .is_some_and(|view| view.published.has_changed().is_ok()),
-            None => recently_preserved(notice),
+            // Before tracking and after an actor abort can both leave a claim without a
+            // publication. Give that state only the existing startup window.
+            None => readiness.undelivered(slice.channel).map_or_else(
+                || recently_preserved(notice),
+                |view| view.published.has_changed().is_ok(),
+            ),
         };
         let (root, slice) = (root.to_path_buf(), slice.clone());
         return tokio::task::spawn_blocking(move || read(&root, &slice, starting))
