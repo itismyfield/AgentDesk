@@ -302,16 +302,16 @@ fn clear_with_an_existing_file_requires_activity_after_its_length() {
 
 #[test]
 fn clear_with_a_stat_error_cannot_admit_a_later_typed_turn() {
+    use std::io::ErrorKind;
     let _root = crate::config::TestRuntimeRootGuard::new();
     let r = Rig::new();
     let project = r.path.parent().unwrap();
     fs::remove_dir(project).unwrap();
     fs::File::create(project).unwrap();
-    assert_eq!(
-        fs::metadata(&r.path).unwrap_err().kind(),
-        std::io::ErrorKind::NotADirectory
-    );
+    assert!(fs::metadata(&r.path).is_err());
+    assert!(!clear::transcript_missing(&r.path, ErrorKind::NotFound));
     r.hook("clear");
+    assert!(!r.ready());
     fs::remove_file(project).unwrap();
     fs::create_dir(project).unwrap();
     typed(&r);
