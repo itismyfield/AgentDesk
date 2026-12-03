@@ -11,6 +11,9 @@ use crate::db::postgres::AdvisoryLockLease;
 use crate::services::cluster::dispatch_hooks::DispatchQueueHooks;
 use crate::services::cluster::session_routing::worker_api_base_url_from_capabilities;
 
+mod leader_lease;
+use leader_lease::LeaderLease;
+
 pub const CLUSTER_LEADER_ADVISORY_LOCK_ID: i64 = 7_801_100;
 
 pub use super::capability_routing::{
@@ -125,6 +128,7 @@ pub async fn bootstrap(
     config: &Config,
     pg_pool: Option<PgPool>,
     hooks: DispatchQueueHooks,
+    wait_for_leader_workers: fn() -> BoxFuture<'static, ()>,
 ) -> ClusterRuntime {
     if !config.cluster.enabled {
         tracing::info!("[cluster] disabled; running in standalone hub mode");
@@ -145,11 +149,14 @@ pub async fn bootstrap(
     let _ = SELF_INSTANCE_ID.set(instance_id.clone());
     let hostname = crate::services::platform::hostname_short();
     let configured_role = config.cluster.role;
-    let auto_leader_eligible =
-        configured_role != ClusterRole::Auto || auto_node_can_attempt_leadership(config);
-    let mut leader_lease = match configured_role {
+    let leader_eligible = match configured_role {
+        ClusterRole::Runner => false,
+        ClusterRole::Auto => auto_node_can_attempt_leadership(config),
+        ClusterRole::Hub => true,
+    };
+    let leader_lease = match configured_role {
         ClusterRole::Runner => None,
-        ClusterRole::Auto if !auto_leader_eligible => {
+        ClusterRole::Auto if !leader_eligible => {
             tracing::info!(
                 instance_id,
                 "[cluster] auto node has no configured Discord gateway token; registering as runner standby"
@@ -248,8 +255,14 @@ pub async fn bootstrap(
         config.cluster.heartbeat_interval_secs,
         config.cluster.lease_ttl_secs,
         leader_active.clone(),
-        leader_lease.take(),
-        auto_leader_eligible,
+        LeaderLease::new(
+            leader_lease,
+            config.cluster.preferred_leader.as_deref(),
+            &instance_id,
+            leader_eligible,
+            leader_active.clone(),
+            wait_for_leader_workers,
+        ),
     );
 
     let runtime = ClusterRuntime {
@@ -315,13 +328,10 @@ fn spawn_heartbeat_loop(
     heartbeat_interval_secs: u64,
     lease_ttl_secs: u64,
     leader_active: Arc<AtomicBool>,
-    mut leader_lease: Option<AdvisoryLockLease>,
-    leader_eligible: bool,
+    mut leader_lease: LeaderLease,
 ) {
     let interval_secs = heartbeat_interval_secs.max(1);
     let stale_threshold_secs = lease_ttl_secs.max(interval_secs * 3);
-    let leader_eligible =
-        leader_eligible && matches!(configured_role, ClusterRole::Hub | ClusterRole::Auto);
     let resource_recorder = super::machine_resources::store::spawn_recorder(
         pool.clone(),
         instance_id.clone(),
@@ -329,44 +339,17 @@ fn spawn_heartbeat_loop(
     );
     crate::services::resident_loops::spawn_resident("cluster_node_heartbeat", async move {
         let mut interval = tokio::time::interval(Duration::from_secs(interval_secs));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         interval.tick().await;
         // #3651: throttle for the leader-only stale-GC backpressure yield log.
         let mut last_pressure_log = Instant::now() - crate::db::postgres::BACKPRESSURE_LOG_THROTTLE;
         loop {
-            interval.tick().await;
-            if let Some(lease) = leader_lease.as_mut()
-                && let Err(error) = lease.keepalive().await
-            {
-                tracing::warn!("[cluster] leader lease keepalive failed: {error}");
-                leader_active.store(false, Ordering::Release);
-                leader_lease = None;
-            }
-            // Live failover: if this node is eligible to lead and currently is
-            // not leader, retry the advisory lock. Picks up leadership when the
-            // previous leader's session is gone (Postgres releases the lock on
-            // session disconnect), without waiting for a dcserver restart.
-            if leader_eligible && leader_lease.is_none() && !leader_active.load(Ordering::Acquire) {
-                match AdvisoryLockLease::try_acquire(
-                    &pool,
-                    CLUSTER_LEADER_ADVISORY_LOCK_ID,
-                    "cluster-leader",
-                )
-                .await
-                {
-                    Ok(Some(new_lease)) => {
-                        tracing::info!(
-                            instance_id,
-                            "[cluster] acquired leader advisory lock via failover"
-                        );
-                        leader_lease = Some(new_lease);
-                        leader_active.store(true, Ordering::Release);
-                    }
-                    Ok(None) => {}
-                    Err(error) => {
-                        tracing::warn!("[cluster] leader lease retry failed: {error}");
-                    }
-                }
-            }
+            leader_lease
+                .wait_until_heartbeat(&pool, &instance_id, &mut interval)
+                .await;
+            leader_lease
+                .on_heartbeat(&pool, &instance_id, interval_secs)
+                .await;
             let current_effective_role = if leader_active.load(Ordering::Acquire) {
                 ClusterRole::Hub
             } else {

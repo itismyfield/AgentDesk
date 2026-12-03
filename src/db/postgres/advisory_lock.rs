@@ -66,6 +66,31 @@ impl AdvisoryLockLease {
         Self::try_acquire_with_application_name(pool, lock_id, label, None, None, |_| {}).await
     }
 
+    pub(crate) async fn acquire_waiting(
+        pool: &PgPool,
+        lock_id: i64,
+        label: impl Into<String>,
+        application_name: &str,
+    ) -> Result<Self, String> {
+        let label = label.into();
+        let options = (*pool.connect_options())
+            .clone()
+            .application_name(application_name);
+        let mut conn = PgConnection::connect_with(&options)
+            .await
+            .map_err(|error| format!("{label} acquire advisory lock connection: {error}"))?;
+        sqlx::query("SELECT pg_advisory_lock($1)")
+            .bind(lock_id)
+            .execute(&mut conn)
+            .await
+            .map_err(|error| format!("{label} wait for advisory lock: {error}"))?;
+        Ok(Self {
+            conn,
+            lock_id,
+            label,
+        })
+    }
+
     /// Acquire under PostgreSQL `application_name`; with `idle_expiry` the server ends the
     /// session after that long without a statement, so a vanished holder cannot keep the lock.
     #[cfg(any(test, feature = "test-support"))]

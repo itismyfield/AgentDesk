@@ -13,6 +13,8 @@ cluster:
   # With clustering disabled, the dashboard shows This computer / Standalone.
   enabled: false
   role: auto
+  # Set the same eligible node's instance_id on cluster members for leader failback.
+  # preferred_leader: "example-main-node"
   runtime_profile: full
   # Optional operator-owned settings per node. Keys match runner `instance_id`
   # first, then hostname for dispatch caps. Authenticated session forwarding is
