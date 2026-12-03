@@ -1347,7 +1347,13 @@ mod tests {
 
     /// A provider whose idle, unobserved channel still owns `sessions` without a watcher.
     #[cfg(unix)]
-    async fn owner_only(registry: &HealthRegistry, sessions: &[&str]) -> ChannelId {
+    async fn owner_only(
+        registry: &HealthRegistry,
+        sessions: &[&str],
+    ) -> (
+        ChannelId,
+        std::sync::Arc<crate::services::discord::SharedData>,
+    ) {
         let shared = crate::services::discord::make_shared_data_for_tests();
         let channel = ChannelId::new(NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
         shared.mailboxes.handle(channel);
@@ -1355,8 +1361,8 @@ mod tests {
             let owners = &shared.tmux_watchers;
             assert!(owners.retain_owner_during_session_rebind(session, channel));
         }
-        registry.register("claude".into(), shared).await;
-        channel
+        registry.register("claude".into(), shared.clone()).await;
+        (channel, shared)
     }
 
     /// A build over the fake tmux, whose sessions answer by the prefix of their name.
@@ -1383,7 +1389,7 @@ mod tests {
         runtime.block_on(async {
             let probes = HealthProbeRuntime::over_fake_tmux(4, false);
             let registry = HealthRegistry::new();
-            let owner = owner_only(&registry, &["hold-owner"]).await;
+            let (owner, _) = owner_only(&registry, &["hold-owner"]).await;
             let next = crate::services::discord::make_shared_data_for_tests();
             let parent =
                 ChannelId::new(NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
@@ -1412,26 +1418,39 @@ mod tests {
     }
 
     /// One absent owner does not speak for the next, nor does a check the deadline cut; a vote that
-    /// is withdrawn takes the degradation only it caused.
+    /// is withdrawn takes the degradation only it caused. #8478 review P1-1: the absence and the
+    /// idle channel must hold together, so a turn or an owner arriving after the observation keeps
+    /// the vote the absent owners alone would withdraw.
     #[cfg(unix)]
     #[test]
     fn every_owner_binding_must_be_witnessed_absent_before_the_deadline() {
+        use crate::services::discord::host_teardown_gate::test_support::nameless_turn;
+
         let _root = crate::config::TestRuntimeRootGuard::new();
         let _source_guard = set_relay_verdict_source_for_tests(RelayVerdictSource::Composite);
         let runtime = tokio::runtime::Runtime::new().expect("test runtime");
         let (degraded, healthy) = (HealthStatus::Degraded, HealthStatus::Healthy);
-        for (second, millis, other, settled) in [
-            ("slowpid-present", 10_000, None, (1, degraded)),
-            ("unknown-failed", 10_000, None, (1, degraded)),
-            ("hold-unanswered", 500, None, (1, degraded)),
-            ("gone-too", 10_000, None, (0, healthy)),
-            ("gone-too", 10_000, Some("other"), (1, degraded)),
+        for (second, millis, other, late, settled) in [
+            ("slowpid-present", 10_000, None, "", (1, degraded)),
+            ("unknown-failed", 10_000, None, "", (1, degraded)),
+            ("hold-unanswered", 500, None, "", (1, degraded)),
+            ("gone-too", 10_000, None, "", (0, healthy)),
+            ("gone-too", 10_000, Some("other"), "", (1, degraded)),
+            ("gone-too", 10_000, None, "turn", (1, degraded)),
+            ("gone-too", 10_000, None, "gone-late", (1, degraded)),
         ] {
             let case = HealthRegistry::owner_evidence_scope(async {
                 let probes = HealthProbeRuntime::over_fake_tmux(4, false);
                 let registry = HealthRegistry::new();
-                let owner = owner_only(&registry, &["gone-first", second]).await;
+                let (owner, shared) = owner_only(&registry, &["gone-first", second]).await;
                 built_over(&probes, &registry).await;
+                match late {
+                    "turn" => drop(nameless_turn(&shared, owner).await),
+                    "" => {}
+                    late => assert!(
+                        (shared.tmux_watchers).retain_owner_during_session_rebind(late, owner)
+                    ),
+                }
                 let vote = format!("relay_verdict_unknown_claude_{owner}");
                 let reasons: Vec<_> = std::iter::once(vote.as_str()).chain(other).collect();
                 let json = serde_json::json!({"degraded_reasons": reasons});
@@ -1441,7 +1460,7 @@ mod tests {
             });
             let (status, json) = runtime.block_on(case);
             let left = json["degraded_reasons"].as_array().unwrap().len();
-            assert_eq!((left, status), settled, "{second} {other:?}");
+            assert_eq!((left, status), settled, "{second} {other:?} {late}");
         }
     }
 
