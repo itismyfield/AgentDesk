@@ -15,8 +15,10 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 pub const MAX_READ_BYTES: u64 = 1024 * 1024;
+pub const THINKING_LABEL_VERSION: u32 = 9;
+pub const THINKING_FENCE_REPAIR_VERSION: u32 = 10;
 /// Raised when unit identity, turn extraction or historical rules change; old samples do not mix.
-pub const IDENTITY_VERSION: u32 = 9;
+pub const IDENTITY_VERSION: u32 = THINKING_FENCE_REPAIR_VERSION;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
