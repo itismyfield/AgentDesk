@@ -21,7 +21,9 @@ impl Slice {
         episode: &Value,
         provider: &ProviderKind,
     ) -> Option<Self> {
-        if !entry["error"].is_null() || !entry["copy"].is_string() {
+        // The manifest records the source coordinates even when the custody copy exceeds its
+        // budget. Replay checks the live source against the writer's captured prefix.
+        if entry["source_changed"] == true {
             return None;
         }
         let start = entry["offset"].as_u64()?;
