@@ -9,7 +9,9 @@
 //! chosen `SidecarLauncher` action runs locally on the Mac that hosts this
 //! dcserver and over SSH on the other one.
 
-use std::process::Stdio;
+use std::future::Future;
+use std::io;
+use std::process::{Output, Stdio};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
@@ -24,7 +26,7 @@ const SIDECAR_FALLBACK_LOCAL_MAC: &str = "mac-book";
 
 /// How long a posted picker stays interactive before it is considered stale.
 const SIDECAR_PENDING_TTL: Duration = Duration::from_secs(30 * 60);
-/// Hard cap on how long a connect/disconnect (incl. SSH) may run.
+/// How long to wait for connect/disconnect output (including SSH).
 const SIDECAR_ACTION_TIMEOUT: Duration = Duration::from_secs(20);
 /// Cap on the device-listing probe. Generous enough for the SSH probe; the
 /// local probe returns near-instantly so it never approaches this.
@@ -92,12 +94,12 @@ fn sidecar_launcher(
     mac: &str,
     local_args: &[&str],
     remote_command: &str,
-) -> Option<tokio::process::Command> {
+) -> Option<(tokio::process::Command, &'static str)> {
     if mac == sidecar_local_mac() {
         let bin = format!("{}/bin/SidecarLauncher", home_dir());
         let mut c = tokio::process::Command::new(bin);
         c.args(local_args);
-        return Some(c);
+        return Some((c, "local"));
     }
     let host = SIDECAR_MACS.into_iter().find(|known| *known == mac)?;
     let mut c = tokio::process::Command::new("/usr/bin/ssh");
@@ -113,22 +115,70 @@ fn sidecar_launcher(
         host,
         remote_command,
     ]);
-    Some(c)
+    Some((c, "ssh"))
+}
+
+async fn observe_sidecar_output<F>(
+    action: &str,
+    target_node: &str,
+    transport: &str,
+    budget: Duration,
+    execute: impl FnOnce() -> F,
+) -> Result<io::Result<Output>, tokio::time::error::Elapsed>
+where
+    F: Future<Output = io::Result<Output>>,
+{
+    let run_id = uuid::Uuid::new_v4();
+    tracing::info!(%run_id, action, target_node, transport, "Sidecar execution starting");
+
+    let started = tokio::time::Instant::now();
+    let result = tokio::time::timeout(budget, execute()).await;
+    let elapsed_ms = started.elapsed().as_millis();
+    match &result {
+        Ok(Ok(output)) => {
+            let execution_result = if output.status.success() {
+                "success"
+            } else {
+                "nonzero_exit"
+            };
+            tracing::info!(
+                %run_id, action, target_node, transport, elapsed_ms, execution_result,
+                exit_code = ?output.status.code(),
+                "Sidecar execution completed"
+            );
+        }
+        Ok(Err(_)) => tracing::info!(
+            %run_id, action, target_node, transport, elapsed_ms, execution_result = "io_error",
+            "Sidecar execution error"
+        ),
+        Err(_) => tracing::warn!(
+            %run_id, action, target_node, transport, elapsed_ms, execution_result = "unconfirmed",
+            "Sidecar wait timed out"
+        ),
+    }
+    result
 }
 
 /// List Sidecar-connectable devices as seen by the given host Mac.
 /// Returns empty on timeout/error; the caller falls back to a static option.
 pub(in crate::services::discord) async fn list_sidecar_devices_on(mac: &str) -> Vec<String> {
-    let Some(mut cmd) = sidecar_launcher(mac, &["devices"], "~/bin/SidecarLauncher devices") else {
+    let Some((mut cmd, transport)) =
+        sidecar_launcher(mac, &["devices"], "~/bin/SidecarLauncher devices")
+    else {
         return Vec::new();
     };
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let output = match tokio::time::timeout(SIDECAR_DEVICES_TIMEOUT, cmd.output()).await {
-        Ok(Ok(out)) => out,
-        _ => return Vec::new(),
-    };
+    let output =
+        match observe_sidecar_output("list", mac, transport, SIDECAR_DEVICES_TIMEOUT, || {
+            cmd.output()
+        })
+        .await
+        {
+            Ok(Ok(out)) => out,
+            _ => return Vec::new(),
+        };
     String::from_utf8_lossy(&output.stdout)
         .lines()
         .map(str::trim)
@@ -253,14 +303,26 @@ fn sidecar_remote_command(action: &str, device: &str) -> String {
 /// Returns `(success, detail)` where detail is trimmed stdout/stderr.
 async fn run_sidecar_action(mac: &str, action: &str, device: &str) -> (bool, String) {
     let remote = sidecar_remote_command(action, device);
-    let Some(mut cmd) = sidecar_launcher(mac, &[action, device], &remote) else {
+    let Some((mut cmd, transport)) = sidecar_launcher(mac, &[action, device], &remote) else {
         return (false, format!("알 수 없는 호스트: {mac}"));
     };
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    match tokio::time::timeout(SIDECAR_ACTION_TIMEOUT, cmd.output()).await {
+    wait_for_sidecar_action(mac, action, transport, || cmd.output()).await
+}
+
+async fn wait_for_sidecar_action<F>(
+    mac: &str,
+    action: &str,
+    transport: &str,
+    execute: impl FnOnce() -> F,
+) -> (bool, String)
+where
+    F: Future<Output = io::Result<Output>>,
+{
+    match observe_sidecar_output(action, mac, transport, SIDECAR_ACTION_TIMEOUT, execute).await {
         Ok(Ok(output)) => {
             let stdout = String::from_utf8_lossy(&output.stdout);
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -426,6 +488,35 @@ pub(super) async fn handle_sidecar_interaction(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sidecar_wait_observability_records_timeout_once() {
+        use crate::test_support::wait::{WAIT_CAP, await_within};
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        let logs = crate::logging::tests::capture_logs_with_default_filter(|| {
+            let result = runtime.block_on(await_within(
+                wait_for_sidecar_action("mac-mini", "connect", "ssh", std::future::pending),
+                WAIT_CAP,
+            ));
+            assert_eq!(result, (false, "시간 초과(20s)".to_string()));
+        });
+        let warnings: Vec<_> = logs
+            .lines()
+            .filter(|line| line.trim_start().starts_with("WARN "))
+            .collect();
+        assert_eq!(warnings.len(), 1, "{logs}");
+        assert!(warnings[0].contains("Sidecar wait timed out"), "{logs}");
+        assert!(
+            warnings[0].contains("execution_result=\"unconfirmed\""),
+            "{logs}"
+        );
+        assert!(!logs.contains("Sidecar execution completed"), "{logs}");
+    }
 
     /// Local/SSH routing follows the real host names of both Macs; an
     /// unrecognised host keeps the previous mac-book default.
