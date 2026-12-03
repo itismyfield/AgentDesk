@@ -3,7 +3,7 @@ use chrono::Utc;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::services::cswap::{CswapError, CswapService};
+use crate::services::cswap::{ClaudeAccountsResponse, CswapError, CswapService};
 
 use super::AppState;
 
@@ -18,10 +18,18 @@ pub async fn get_claude_accounts(State(state): State<AppState>) -> (StatusCode, 
     let instance_id = state.cluster_instance_id.clone();
     let service = CswapService::global();
 
-    match service
+    let result = service
         .list_accounts(hostname.clone(), instance_id.clone())
-        .await
-    {
+        .await;
+    list_response(result, hostname, instance_id)
+}
+
+pub(super) fn list_response(
+    result: Result<ClaudeAccountsResponse, CswapError>,
+    hostname: String,
+    instance_id: Option<String>,
+) -> (StatusCode, Json<Value>) {
+    match result {
         Ok(response) => match serde_json::to_value(&response) {
             Ok(value) => (StatusCode::OK, Json(value)),
             Err(error) => (
