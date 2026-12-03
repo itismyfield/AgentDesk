@@ -1833,6 +1833,12 @@ fn execute_streaming_local_tui_tmux(
         ),
     )?;
     drop(fence);
+    tui_session_launch::register_reserved_thread_launch(
+        report_channel_id,
+        tmux_session_name,
+        &prepared,
+        (&resolved_session_id, &transcript_path),
+    );
     if let Some(starts) = starts.as_mut() {
         let nonce = &prepared.context.execution_nonce;
         let cancel = cancel_token.as_deref();

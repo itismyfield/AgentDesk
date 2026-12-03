@@ -28,6 +28,13 @@ pub(crate) fn install_thread_writer_policy(
     let _ = THREAD_WRITER_POLICY.set((launch, reserve));
 }
 
+/// The production Claude thread writer policy, for tests in crates that mount the writer.
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub fn install_claude_thread_writer_policy_for_test() {
+    use crate::services::tui_o::cutover::claude_thread;
+    install_thread_writer_policy(claude_thread::launch_policy, claude_thread::reserve_resume);
+}
+
 /// A cold launch with default settings for `channel_id`, for tests outside this module.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub fn prepare_and_create_claude_tui_session_for_test(
@@ -194,6 +201,32 @@ fn thread_resume_for(channel: Option<u64>) -> Option<(u64, ReserveThreadResume)>
     let channel = channel?;
     let (launch, reserve) = THREAD_WRITER_POLICY.get()?;
     launch(channel).map(|_| (channel, *reserve))
+}
+
+/// #8118: a thread whose writer reserves its body registers the created pane before its first
+/// input, as a rehydrate pass would later from the launch script; until then the launch's hooks
+/// were refused and the writer had no verified source.
+#[cfg(unix)]
+pub fn register_reserved_thread_launch(
+    channel: Option<u64>,
+    tmux_session_name: &str,
+    prepared: &PreparedIncarnation,
+    (native_session_id, transcript): (&str, &std::path::Path),
+) -> bool {
+    let Some((channel, _)) = thread_resume_for(channel) else {
+        return false;
+    };
+    use crate::services::session_host::{CreatedInputSource, InteractiveSessionHost, TmuxHost};
+    TmuxHost
+        .prepare_created_input_source(CreatedInputSource {
+            channel,
+            owner: tmux_session_name,
+            nonce: &prepared.context.execution_nonce,
+            session: native_session_id,
+            transcript,
+            launch: Some(prepared),
+        })
+        .is_ok()
 }
 
 pub(super) fn record_locked_turn(tmux: &str) {
