@@ -356,6 +356,56 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn i8454_target_sweep_observes_child_exit() {
+        use tracing::instrument::WithSubscriber;
+
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(log.reopen().unwrap())
+            .finish();
+        with_fake_cargo_sweep(
+            "printf 'sweep stdout fixture\\n'\nprintf 'sweep stderr fixture\\n' >&2\nexit 17",
+            |result| {
+                let error = result.unwrap_err().to_string();
+                assert_eq!(
+                    error,
+                    "cargo sweep failed (exit status: 17): sweep stderr fixture"
+                );
+
+                let logs = std::fs::read_to_string(log.path()).unwrap();
+                let events: Vec<_> = logs
+                    .lines()
+                    .filter(|line| line.contains("cargo sweep child"))
+                    .collect();
+                let [started, exited] = events.as_slice() else {
+                    panic!("expected one cargo sweep child start and one exit, got {events:?}");
+                };
+                assert!(started.contains("cargo sweep child started"), "{started}");
+                assert!(exited.contains("cargo sweep child exited"), "{exited}");
+                assert!(exited.contains("exit_status=exit status: 17"), "{exited}");
+                assert!(
+                    exited.split_whitespace().any(|field| {
+                        field
+                            .strip_prefix("elapsed_ms=")
+                            .is_some_and(|ms| ms.parse::<u128>().is_ok())
+                    }),
+                    "{exited}"
+                );
+                assert!(
+                    !logs.contains("sweep stdout fixture")
+                        && !logs.contains("sweep stderr fixture"),
+                    "{logs}"
+                );
+            },
+        )
+        .with_subscriber(subscriber)
+        .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn target_sweep_rejects_remove_warning_with_success_exit() {
         with_fake_cargo_sweep(
             "printf '[WARN] Failed to remove: \"target/debug/deps/example\" Permission denied\\n'\n\
