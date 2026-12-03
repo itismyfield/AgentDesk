@@ -42,8 +42,6 @@ jobs:
       # Playwright was removed from the repo on 2026-11-25; use agent-browser for local browser verification.
       - name: dashboard build/test (PR gate path)
         run: ./scripts/verify-dashboard.sh
-        env:
-          DASHBOARD_AUDIT_WAIVER: "GHSA-fc5q-39xc-vjpf picomatch ReDoS: no patched release; dev-only build tooling (vite/vitest), not in the browser bundle. Remove when patched (#8236)"
 
   full_macos:
     name: Full tests (macos-latest)
