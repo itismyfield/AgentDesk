@@ -116,7 +116,7 @@ fn create_surface_envelope() -> Value {
 }
 
 #[test]
-fn a2ui_fence_recognizes_only_one_top_level_create() {
+fn a2ui_fence_recognizes_top_level_creates_in_order() {
     let envelope = create_surface_envelope();
     let json = serde_json::to_string_pretty(&envelope).unwrap();
     let fence = format!("```a2ui\n{json}\n```");
@@ -129,6 +129,11 @@ fn a2ui_fence_recognizes_only_one_top_level_create() {
     body.replace_range(range, "");
     assert_eq!(body, "결과\n\n끝");
     assert!(super::detect_surface(&fence.replace('\n', "\r\n")).is_some());
+    let second_fence = fence.replace("summary", "details");
+    assert!(
+        super::detect_surface(&format!("{fence}\n{second_fence}")).is_some(),
+        "two valid top-level A2UI fences must be accepted together"
+    );
 
     let prefix_lines = |prefix: &str| {
         fence
@@ -161,7 +166,6 @@ fn a2ui_fence_recognizes_only_one_top_level_create() {
         ("array", format!("```a2ui\n[{json}]\n```")),
         ("second document", format!("```a2ui\n{json}\n{json}\n```")),
         ("second create key", duplicate_key),
-        ("second fence", format!("{fence}\n{fence}")),
     ] {
         assert!(super::detect_surface(&body).is_none(), "{label}");
     }
