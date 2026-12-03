@@ -40,6 +40,8 @@ mod usage_footer;
 // Test seams for the writer tests mounted in the discord-layer test host.
 #[cfg(any(test, feature = "test-support"))]
 mod test_access;
+#[cfg(any(test, feature = "test-support"))]
+pub use test_access::{forget_posted_for_tests, last_posted, note_posted_for_tests};
 
 /// A POST still unanswered by then is treated as uncertain and settled from history.
 pub const POST_TIMEOUT: Duration = Duration::from_secs(60);
@@ -63,32 +65,6 @@ pub(crate) type Admission<'a> = (&'a EpisodePermissionRecord, &'a OwedOrigin);
 
 /// Highest message id O posted per channel in this process; Legacy keeps its live panel below it.
 static LAST_POSTED: LazyLock<Mutex<HashMap<u64, u64>>> = LazyLock::new(Mutex::default);
-
-// Tests read the position they set as a late-O-post stimulus; no production path reads it.
-#[cfg(any(test, feature = "test-support"))]
-pub fn last_posted(channel: u64) -> Option<u64> {
-    let posted = LAST_POSTED
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    posted.get(&channel).copied()
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn note_posted_for_tests(channel: u64, msg_id: u64) {
-    note_posted(channel, msg_id);
-}
-
-/// What a process restart does to the in-memory position; the guard keeps other restarts out.
-#[cfg(any(test, feature = "test-support"))]
-pub fn forget_posted_for_tests(channel: u64) -> std::sync::MutexGuard<'static, ()> {
-    static RESTARTS: Mutex<()> = Mutex::new(());
-    let restart = RESTARTS.lock().unwrap_or_else(|poison| poison.into_inner());
-    LAST_POSTED
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .remove(&channel);
-    restart
-}
 
 /// A restarted process learns O's newest post from the recovered ledger, not a later post.
 pub fn seed_last_posted(channel: u64, ledger: &LedgerState) {
