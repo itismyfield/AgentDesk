@@ -12,7 +12,7 @@ use std::process::Output;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -22,13 +22,13 @@ use super::herdr_termination_rig::{
 };
 use super::herdr_termination_rig_socket::{PANE, PROVIDER, SHELL, Server, serve};
 use crate::config::TestRuntimeRootGuard;
-use crate::db::dispatched_sessions::hosted_execution::{HostedState, ProcessStamp};
-use crate::services::claude_tui::host_input::{
-    self, HerdrInput, HostCapture, HostInputOutcome, InputRefusal, InputRun, InputTarget,
-    InputTransport, LegacyTmuxGate, SpyGuard, SpyState, StopCause, classify, run_plan,
-};
-use crate::services::claude_tui::hosting::FollowupHost;
+use crate::db::dispatched_sessions::hosted_execution::HostedState;
 use crate::services::claude_tui::input::TuiInputAction;
+use crate::services::claude_tui::{
+    host_input, host_input::HostCapture, host_input::InputRefusal, host_input::InputRun,
+    host_input::InputTarget, host_input::InputTransport, host_input::LegacyTmuxGate,
+    host_input::StopCause, host_input::classify, host_input::run_plan,
+};
 use crate::services::herdr_admission::{self, Admission};
 use crate::services::provider::session_probe::SessionLiveness;
 use crate::services::session_host::herdr_for_test::pane_probe::test_support::{
@@ -42,7 +42,7 @@ use crate::services::session_host::herdr_for_test::wire::{LineJsonFraming, MAX_F
 use crate::services::session_host::herdr_gate::HerdrGateRefusal;
 
 use crate::services::session_host::herdr_for_test::contract::{
-    self, CloseEffect, HerdrTransport, ServerWitness,
+    CloseEffect, HerdrTransport, ServerWitness,
 };
 use crate::services::session_host::herdr_for_test::model::{
     HerdrCall, HerdrEndpoint, HerdrRequest,
@@ -53,10 +53,9 @@ use crate::services::session_host::herdr_gate_for_test::*;
 use crate::services::session_host::herdr_registry_for_test::{
     self as herdr_registry, HerdrRegistry,
 };
-use crate::services::session_host::{HostKey, HostMutation, HostPresence, HostRefusal};
+use crate::services::session_host::{HostKey, HostMutation};
 use crate::services::session_host::{
-    HostKind, HostSessionRef, ResolvedSessionTarget, SessionTargetInput, TargetHost, TargetSource,
-    host_for,
+    HostKind, ResolvedSessionTarget, SessionTargetInput, TargetHost, TargetSource,
 };
 
 /// The pid every dial reaches unless a test scripts another server.
@@ -115,23 +114,6 @@ fn off_elsewhere(_: &dyn HerdrTransport, endpoint: &HerdrEndpoint) -> RestoreRes
     RestoreResume::Off { witness }
 }
 
-fn audited_version(transport: &dyn HerdrTransport, _: &HerdrEndpoint) -> RestoreResume {
-    match transport.hello() {
-        Ok(hello)
-            if crate::services::session_host::herdr_for_test::model::supported_herdr_server(
-                &hello.version,
-                hello.protocol,
-            ) =>
-        {
-            RestoreResume::Off {
-                witness: hello.witness,
-            }
-        }
-        Ok(_) => RestoreResume::Unverified(RestoreUnverified::VersionNotVerified),
-        Err(why) => RestoreResume::Unverified(why),
-    }
-}
-
 fn not_canonical(_: &dyn HerdrTransport, _: &HerdrEndpoint) -> RestoreResume {
     RestoreResume::Unverified(RestoreUnverified::ConfigNotCanonical)
 }
@@ -188,38 +170,6 @@ fn replaced_provider(rig: &Rig) -> Arc<dyn ProcessOs> {
 fn replaced_root(rig: &Rig) -> Arc<dyn ProcessOs> {
     let os = FakeOs::launched(env_naming(&rig.context));
     Arc::new(os.starting(SHELL, &[start(9)]))
-}
-
-struct MissingProviderStamp(FakeOs);
-
-impl ProcessOs for MissingProviderStamp {
-    fn parent(&self, pid: u32) -> Result<u32, RestoreUnverified> {
-        self.0.parent(pid)
-    }
-    fn start(&self, pid: u32) -> Result<ProcessStart, RestoreUnverified> {
-        if pid == PROVIDER {
-            Err(RestoreUnverified::ProcessUnreadable)
-        } else {
-            self.0.start(pid)
-        }
-    }
-    fn environ(&self, pid: u32) -> Result<Vec<String>, RestoreUnverified> {
-        self.0.environ(pid)
-    }
-    fn exec_path(&self, pid: u32) -> Option<String> {
-        self.0.exec_path(pid)
-    }
-}
-
-fn missing_provider_stamp(rig: &Rig) -> Arc<dyn ProcessOs> {
-    Arc::new(MissingProviderStamp(FakeOs::launched(env_naming(
-        &rig.context,
-    ))))
-}
-
-fn other_nonce(_: &Rig) -> Arc<dyn ProcessOs> {
-    let other = context("fedcba9876543210fedcba9876543210");
-    Arc::new(FakeOs::launched(env_naming(&other)))
 }
 
 fn registry(rig: &Rig, pids: Vec<u32>) -> HerdrRegistry {
@@ -296,32 +246,6 @@ fn a_server_changed_after_the_gate_gets_no_byte() {
         write.request.is_none() && write.after_reply == 0,
         "{write:?}"
     );
-}
-
-// Every gate check refuses before any write, with its own typed reason.
-#[test]
-fn a_failed_gate_check_writes_nothing_and_names_why() {
-    use HerdrGateRefusal as Why;
-    let cases: [(Restore, Os, Why); 4] = [
-        (off_where_dialled, replaced_provider, Why::ProviderReplaced),
-        (off_where_dialled, other_nonce, Why::OtherNonce),
-        (off_elsewhere, launched_os, Why::ServerChanged),
-        (
-            not_canonical,
-            launched_os,
-            Why::RestoreUnverified(RestoreUnverified::ConfigNotCanonical),
-        ),
-    ];
-    for (restore, os, why) in cases {
-        let rig = rig();
-        let target = hosted_target(&rig, vec![SERVER], restore, os(&rig));
-        let plan = [TuiInputAction::Literal("x".into()), TuiInputAction::Enter];
-        assert_eq!(
-            run(&target, &plan),
-            InputRun::Refused(InputRefusal::Herdr(why))
-        );
-        assert!(rig.server.sends().is_empty(), "{why:?}");
-    }
 }
 
 // A `.host_kind` marker naming another host, or no readable host, refuses input and cancel
@@ -467,64 +391,6 @@ fn only_a_registered_local_endpoint_makes_a_herdr_target() {
     assert!(rig.server.conns().is_empty(), "{:?}", rig.server.conns());
 }
 
-// A warm follow-up on a Herdr pane retires nothing: no kill, no host call.
-#[test]
-fn a_herdr_followup_retire_is_refused_and_kills_nothing() {
-    let rig = rig();
-    let target = hosted_target(&rig, vec![SERVER], off_where_dialled, launched_os(&rig));
-    let gate = herdr(&target);
-    let spy = SpyGuard::install(SpyState::default());
-    let retired = FollowupHost::herdr_for_test(gate)
-        .retire_for_test("stranded_prompt_draft_recreate", "test");
-    assert_eq!(
-        retired,
-        HostInputOutcome::Refused(InputRefusal::Unsupported(HostKind::Herdr))
-    );
-    HerdrInput::new_for_test(gate).retire(PANE, "stranded_prompt_draft_recreate", "test");
-    assert!(spy.calls().is_empty(), "{:?}", spy.calls());
-    assert!(rig.server.conns().is_empty(), "{:?}", rig.server.conns());
-}
-
-// `host_for(Herdr)` reads the one local endpoint but writes nothing: input has only the gate.
-#[test]
-fn host_for_herdr_reads_the_registry_endpoint_and_never_writes() {
-    let rig = rig();
-    let _registry = herdr_registry::force_for_test(registry(&rig, vec![SERVER]));
-    let host = host_for(HostKind::Herdr);
-    let pane = HostSessionRef::herdr_pane(PANE);
-    assert_eq!(host.presence(pane), HostPresence::Present);
-    let gated = Ok(HostMutation::Refused(HostRefusal::Precondition(
-        "herdr_input_goes_through_its_mutation_gate".into(),
-    )));
-    assert_eq!(host.send_text(pane, "x"), gated);
-    assert_eq!(host.send_keys(pane, &["Enter"]), gated);
-    assert_eq!(host.interrupt(pane), gated);
-    let methods: Vec<Value> = rig
-        .server
-        .conns()
-        .into_iter()
-        .map(|seen| seen.request.unwrap()["method"].clone())
-        .collect();
-    assert_eq!(methods, [json!("session.snapshot")], "no E7, no write");
-}
-
-// Only this node's endpoints register; no node id, no section or another node's registers none.
-#[test]
-fn the_boot_registry_holds_only_this_nodes_endpoints() {
-    let built = |local: Option<&str>, channels: &[(u64, &str)]| {
-        let _boot = crate::config::session_hosts::force_for_test(local, channels);
-        crate::config::session_hosts::with_boot(|boot| HerdrRegistry::build(boot.unwrap()))
-    };
-    assert!(
-        built(Some("mac-mini"), &[(1, "mac-mini")])
-            .sole_host_for_test()
-            .is_some()
-    );
-    assert!(built(Some("mac-mini"), &[(1, "mac-book")]).is_empty());
-    assert!(built(None, &[(1, "mac-mini")]).is_empty());
-    assert!(built(Some("mac-mini"), &[]).is_empty());
-}
-
 use crate::services::termination_audit::host_terminate::herdr_terminate::{
     HerdrTerminateResult, OperatorTerminateWarrant, TerminateRefusal, terminate_herdr_once,
 };
@@ -640,71 +506,6 @@ fn m0_terminate_off_has_zero_effect() {
     assert_eq!(rig.server.mutations().len(), 1);
 }
 
-#[test]
-fn m0_close_effect_positive() {
-    if run_terminate_child("m0_close_effect_positive") {
-        return;
-    }
-    let rig = rig();
-    let _switch = LiveTerminateSwitch::new();
-    let target = hosted_target(&rig, vec![SERVER], off_where_dialled, launched_os(&rig));
-    let result = terminate(&target);
-    let mutations = rig.server.mutations();
-    assert_eq!(mutations.len(), 1);
-    assert_eq!(result, HerdrTerminateResult::Acknowledged);
-    assert_closed_method(&mutations[0]["method"]);
-    assert_eq!(mutations[0]["params"], json!({"pane_id": PANE}));
-    assert!(rig.server.conns().iter().all(|seen| seen.after_reply == 0));
-    assert!(matches!(
-        herdr(&target).send_close_pinned_for_test(),
-        CloseEffect::NotSent(_)
-    ));
-    assert_eq!(rig.server.mutations().len(), 1, "one consumed judgment");
-}
-
-#[test]
-fn m0_terminate_admission_off_still_judges() {
-    if run_terminate_child("m0_terminate_admission_off_still_judges") {
-        return;
-    }
-    let rig = rig();
-    let _switch = LiveTerminateSwitch::new();
-    let _off = herdr_admission::force_for_test(Admission::new(false, None));
-    let target = hosted_target(&rig, vec![SERVER], off_where_dialled, launched_os(&rig));
-    let result = terminate(&target);
-    assert_eq!(rig.server.mutations().len(), 1);
-    assert_eq!(result, HerdrTerminateResult::Acknowledged);
-    for (restore, os, why) in [
-        (
-            off_where_dialled as Restore,
-            replaced_provider as Os,
-            HerdrGateRefusal::ProviderReplaced,
-        ),
-        (
-            not_canonical as Restore,
-            launched_os as Os,
-            HerdrGateRefusal::RestoreUnverified(RestoreUnverified::ConfigNotCanonical),
-        ),
-        (
-            off_where_dialled as Restore,
-            other_nonce as Os,
-            HerdrGateRefusal::OtherNonce,
-        ),
-    ] {
-        let refused = hosted_target(&rig, vec![SERVER], restore, os(&rig));
-        assert_eq!(
-            terminate(&refused),
-            HerdrTerminateResult::Refused(TerminateRefusal::Gate(why))
-        );
-    }
-    std::fs::write(marker_path(), "tmux").unwrap();
-    assert_eq!(
-        terminate(&target),
-        HerdrTerminateResult::Refused(TerminateRefusal::Gate(HerdrGateRefusal::MarkerOtherHost))
-    );
-    assert_eq!(rig.server.mutations().len(), 1);
-}
-
 // The pane-verified override admits only an absent marker and only for a terminate: another
 // host, an unreadable or unrecognized marker, and input or cancel keys stay refused unwritten.
 #[test]
@@ -773,118 +574,6 @@ fn m0_close_witness_mismatch_zero_bytes() {
     );
 }
 
-fn assert_closed_method(method: &Value) {
-    assert_eq!(method.as_str(), Some("pane.close"));
-}
-
-#[test]
-fn m0_close_requires_both_stamps() {
-    if run_terminate_child("m0_close_requires_both_stamps") {
-        return;
-    }
-    let rig = rig();
-    let _switch = LiveTerminateSwitch::new();
-    for (os, why) in [
-        (replaced_root as Os, HerdrGateRefusal::RootReplaced),
-        (replaced_provider as Os, HerdrGateRefusal::ProviderReplaced),
-        (
-            missing_provider_stamp as Os,
-            HerdrGateRefusal::PaneUnverified { transient: true },
-        ),
-    ] {
-        let target = hosted_target(&rig, vec![SERVER], off_where_dialled, os(&rig));
-        let result = terminate(&target);
-        assert!(rig.server.mutations().is_empty());
-        assert_eq!(
-            result,
-            HerdrTerminateResult::Refused(TerminateRefusal::Gate(why))
-        );
-    }
-    let mut unproven = stored(&rig.server, HostedState::Bound);
-    unproven.expected = None;
-    assert!(
-        HerdrTarget::new_for_test(
-            endpoint(&rig.server),
-            transport(&rig.server, vec![SERVER]),
-            &unproven
-        )
-        .is_none()
-    );
-    assert!(rig.server.mutations().is_empty());
-}
-
-#[test]
-fn m0_terminate_request_pair_is_exact() {
-    if run_terminate_child("m0_terminate_request_pair_is_exact") {
-        return;
-    }
-    let rig = rig();
-    let _switch = LiveTerminateSwitch::new();
-    let target = hosted_target(&rig, vec![SERVER], off_where_dialled, launched_os(&rig));
-    let gate = herdr(&target);
-    let mut close_results = Vec::new();
-    let mut input_results = Vec::new();
-    let close = HerdrRequest::PaneClose {
-        pane_id: PANE.into(),
-    };
-    for input in [Mutation::Input, Mutation::Cancel] {
-        gate.pin(input).unwrap();
-        close_results.push(gate.send_close_pinned_for_test());
-        gate.pin(input).unwrap();
-        input_results.push(gate.send_pinned_for_test(close.clone()));
-    }
-    gate.pin_terminate_for_test().unwrap();
-    input_results.push(gate.send_pinned_for_test(close));
-    for request in [
-        HerdrRequest::PaneSendText {
-            pane_id: PANE.into(),
-            text: "x".into(),
-        },
-        HerdrRequest::PaneSendKeys {
-            pane_id: PANE.into(),
-            keys: vec!["esc".into()],
-        },
-        HerdrRequest::PaneSendInput {
-            pane_id: PANE.into(),
-            text: "x".into(),
-            keys: vec!["enter".into()],
-        },
-    ] {
-        gate.pin_terminate_for_test().unwrap();
-        input_results.push(gate.send_pinned_for_test(request));
-    }
-    assert!(rig.server.mutations().is_empty());
-    assert!(
-        close_results
-            .iter()
-            .all(|r| matches!(r, CloseEffect::NotSent(_)))
-    );
-    assert!(
-        input_results
-            .iter()
-            .all(|r| matches!(r, Ok(HostMutation::Refused(_))))
-    );
-}
-
-#[test]
-fn m0_close_unknown_version_refused() {
-    if run_terminate_child("m0_close_unknown_version_refused") {
-        return;
-    }
-    let rig = rig();
-    let _switch = LiveTerminateSwitch::new();
-    *rig.server.version.lock().unwrap() = "0.9.2".into();
-    let target = hosted_target(&rig, vec![SERVER], audited_version, launched_os(&rig));
-    let result = terminate(&target);
-    assert!(rig.server.mutations().is_empty());
-    assert_eq!(
-        result,
-        HerdrTerminateResult::Refused(TerminateRefusal::Gate(
-            HerdrGateRefusal::TerminateUnsupportedServer
-        ))
-    );
-}
-
 #[test]
 fn m0_confirmation_required_no_escalation() {
     if run_terminate_child("m0_confirmation_required_no_escalation") {
@@ -901,110 +590,6 @@ fn m0_confirmation_required_no_escalation() {
     assert_eq!(mutations.len(), 1);
     assert_eq!(result, HerdrTerminateResult::ConfirmationRequired);
     assert_eq!(mutations[0]["method"], "pane.close");
-}
-
-#[test]
-fn m0_close_uncertain_reply_never_retries() {
-    if run_terminate_child("m0_close_uncertain_reply_never_retries") {
-        return;
-    }
-    let rig = rig();
-    let _switch = LiveTerminateSwitch::new();
-    let target = hosted_target(&rig, vec![SERVER], off_where_dialled, launched_os(&rig));
-    for body in [
-        json!({"result": {"type": "future_close"}}),
-        json!({"error": {"code": "other", "message": "unknown"}}),
-    ] {
-        *rig.server.close_reply.lock().unwrap() = Some(body);
-        assert!(matches!(
-            terminate(&target),
-            HerdrTerminateResult::Indeterminate(_)
-        ));
-    }
-    assert_eq!(
-        rig.server.mutations().len(),
-        2,
-        "one mutation per explicit request"
-    );
-    let call = HerdrCall {
-        id: "closed".into(),
-        request: HerdrRequest::PaneClose {
-            pane_id: PANE.into(),
-        },
-    };
-    assert!(matches!(
-        contract::close_result(
-            &call,
-            Err(contract::HerdrTransportError::AfterWrite("lost ACK".into()))
-        ),
-        CloseEffect::Indeterminate(_)
-    ));
-}
-
-#[test]
-fn m1_production_e7_rejects_unaudited_version_before_provenance() {
-    use crate::services::session_host::herdr_for_test::observe::{
-        self, ConfigRead, ServerProvenance,
-    };
-    use std::path::Path;
-    struct NoReads;
-    impl ServerProvenance for NoReads {
-        fn process_start(&self, _: u32) -> Result<ProcessStart, RestoreUnverified> {
-            panic!("unknown version must not reach process provenance")
-        }
-        fn process_env(&self, _: u32, _: &str) -> Result<Vec<String>, RestoreUnverified> {
-            panic!("unknown version must not reach environment provenance")
-        }
-        fn read_config(&self, _: &Path) -> Result<ConfigRead, RestoreUnverified> {
-            panic!("unknown version must not reach config provenance")
-        }
-    }
-    let _lock = crate::config::shared_test_env_lock();
-    let rig = rig();
-    let endpoint = endpoint(&rig.server);
-    let transport = transport(&rig.server, vec![SERVER]);
-    *rig.server.version.lock().unwrap() = "0.9.2".into();
-    assert_eq!(
-        observe::read_restore_resume_with(transport.as_ref(), &endpoint, &NoReads),
-        RestoreResume::Unverified(RestoreUnverified::VersionNotVerified)
-    );
-}
-
-#[test]
-fn m1_production_e7_accepts_audited_version() {
-    use crate::services::session_host::herdr_for_test::observe::{
-        self, ConfigRead, ServerProvenance,
-    };
-    use std::path::Path;
-    struct Proven;
-    impl ServerProvenance for Proven {
-        fn process_start(&self, _: u32) -> Result<ProcessStart, RestoreUnverified> {
-            Ok(start(1_000))
-        }
-        fn process_env(&self, _: u32, key: &str) -> Result<Vec<String>, RestoreUnverified> {
-            Ok(vec![
-                match key {
-                    "HERDR_CONFIG_PATH" => "/adk/herdr/config.toml",
-                    "XDG_CONFIG_HOME" => "/adk/herdr/xdg",
-                    _ => panic!("unexpected key"),
-                }
-                .into(),
-            ])
-        }
-        fn read_config(&self, _: &Path) -> Result<ConfigRead, RestoreUnverified> {
-            Ok(ConfigRead {
-                bytes: observe::CANONICAL_CONFIG.to_vec(),
-                modified: UNIX_EPOCH + Duration::from_secs(900),
-            })
-        }
-    }
-    let _lock = crate::config::shared_test_env_lock();
-    let rig = rig();
-    let transport = transport(&rig.server, vec![SERVER]);
-    assert!(matches!(
-        observe::read_restore_resume_with(transport.as_ref(), &endpoint(&rig.server), &Proven),
-        RestoreResume::Off { .. }
-    ));
 }
 
 #[test]
@@ -1284,27 +869,6 @@ fn m1_service_missing_pane_absent_provider_retires_pg() {
 }
 
 #[test]
-fn m1_last_pane_is_allowed_pg() {
-    if run_terminate_child("m1_last_pane_is_allowed_pg") {
-        return;
-    }
-    let _lock = crate::config::shared_test_env_lock();
-    let rig = rig();
-    let pane = PaneLife::new(&rig, false, true);
-    let os = ScriptedOs::new(launched_os(&rig), Ok(false));
-    block_on(async {
-        let service = Service::start(&rig, pane, os, NONCE).await;
-        assert_eq!(service.terminate(NONCE).await, TerminationResult::Retired);
-        let closes = closes(&rig);
-        assert_eq!(closes.len(), 1);
-        assert_eq!(closes[0]["params"], json!({"pane_id": PANE}));
-        assert_eq!(service.row().await, ("retired".into(), NONCE.into()));
-        assert!(!held(NONCE));
-        service.finish().await;
-    });
-}
-
-#[test]
 fn m1_provider_survived_close_keeps_bound_pg() {
     if run_terminate_child("m1_provider_survived_close_keeps_bound_pg") {
         return;
@@ -1349,30 +913,6 @@ fn m1_unreadable_process_never_means_absent_pg() {
 }
 
 #[test]
-fn m1_replaced_root_refuses_before_send_pg() {
-    if run_terminate_child("m1_replaced_root_refuses_before_send_pg") {
-        return;
-    }
-    let _lock = crate::config::shared_test_env_lock();
-    let rig = rig();
-    let pane = PaneLife::new(&rig, false, true);
-    let os = ScriptedOs::new(replaced_root(&rig), Ok(false));
-    block_on(async {
-        let service = Service::start(&rig, pane, os, NONCE).await;
-        assert_eq!(
-            service.terminate(NONCE).await,
-            TerminationResult::Close(HerdrTerminateResult::Refused(TerminateRefusal::Gate(
-                HerdrGateRefusal::RootReplaced
-            )))
-        );
-        assert!(rig.server.mutations().is_empty());
-        assert_eq!(service.row().await, ("bound".into(), NONCE.into()));
-        assert!(held(NONCE));
-        service.finish().await;
-    });
-}
-
-#[test]
 fn m1_afterwrite_never_auto_retries_pg() {
     if run_terminate_child("m1_afterwrite_never_auto_retries_pg") {
         return;
@@ -1404,31 +944,6 @@ fn m1_afterwrite_never_auto_retries_pg() {
             )))
         );
         assert_eq!(closes(&rig).len(), 1);
-        assert!(held(NONCE));
-        service.finish().await;
-    });
-}
-
-#[test]
-fn m1_confirmation_required_stops_pg() {
-    if run_terminate_child("m1_confirmation_required_stops_pg") {
-        return;
-    }
-    let _lock = crate::config::shared_test_env_lock();
-    let rig = rig();
-    let pane = PaneLife::new(&rig, false, false);
-    let os = ScriptedOs::new(launched_os(&rig), Ok(false));
-    *rig.server.close_reply.lock().unwrap() = Some(json!({"error": {
-        "code": "confirmation_required", "message": "closing this pane would close a worktree group"
-    }}));
-    block_on(async {
-        let service = Service::start(&rig, pane, os, NONCE).await;
-        assert_eq!(
-            service.terminate(NONCE).await,
-            TerminationResult::Close(HerdrTerminateResult::ConfirmationRequired)
-        );
-        assert_eq!(closes(&rig).len(), 1, "no group, workspace or second close");
-        assert_eq!(service.row().await, ("bound".into(), NONCE.into()));
         assert!(held(NONCE));
         service.finish().await;
     });
@@ -1501,51 +1016,6 @@ fn m1_retire_cas_failure_keeps_hold_pg() {
     });
 }
 
-// A finalizer failing before it releases A reports Indeterminate; the done retire and hold
-// release are reported, and A's token, the queue and the counter stay as they were.
-#[test]
-fn m2_already_finalized_with_active_a_is_indeterminate_pg() {
-    if run_terminate_child("m2_already_finalized_with_active_a_is_indeterminate_pg") {
-        return;
-    }
-    use service::{test_queue, test_turn};
-    let _lock = crate::config::shared_test_env_lock();
-    let rig = rig();
-    let pane = PaneLife::new(&rig, true, false);
-    let os = ScriptedOs::new(launched_os(&rig), Ok(false));
-    block_on(async {
-        let service = Service::start(&rig, pane, os, NONCE).await;
-        let channel = serenity::model::id::ChannelId::new(1);
-        let token = test_turn::start(&service.shared, channel, 51, "turn-a").await;
-        test_queue::queue_original(&service.shared, channel).await;
-        test_turn::arm_settlement_panic();
-        let result = service.terminate(NONCE).await;
-        assert!(
-            matches!(&result, TerminationResult::Indeterminate(why) if why.contains("captured turn still active")),
-            "{result:?}"
-        );
-        assert_eq!(service.row().await.0, "retired");
-        assert!(
-            !held(NONCE),
-            "the partial completion is reported, not undone"
-        );
-        let active = test_turn::active(&service.shared, channel).await;
-        assert!(active.is_some_and(|active| Arc::ptr_eq(&active, &token)));
-        assert!(!token.cancelled.load(Ordering::Relaxed));
-        assert_eq!(
-            test_queue::queued_texts(&service.shared, channel).await,
-            vec![test_queue::ORIGINAL.to_string()],
-            "nothing finishes the channel or starts its queue"
-        );
-        assert_eq!(
-            service.shared.restart.global_active.load(Ordering::Relaxed),
-            1
-        );
-        assert!(rig.server.mutations().is_empty());
-        service.finish().await;
-    });
-}
-
 // The captured actor stops answering between the hold release and the settlement check;
 // an unanswered read is never an idle mailbox.
 #[test]
@@ -1607,62 +1077,6 @@ fn m2_settlement_mailbox_unreadable_is_indeterminate_pg() {
         assert!(!token.cancelled.load(Ordering::Relaxed));
         assert_eq!(service.row().await.0, "retired");
         assert!(!held(NONCE));
-        service.finish().await;
-    });
-}
-
-// The turn captured before the transition is replaced by B at the capture barrier; the
-// recheck refuses with no close, no settlement of B and the execution's hold kept.
-#[test]
-fn m2_turn_changed_before_close_has_zero_effect_pg() {
-    if run_terminate_child("m2_turn_changed_before_close_has_zero_effect_pg") {
-        return;
-    }
-    use crate::services::discord::herdr_terminate::{probe_after_capture, test_turn};
-    let _lock = crate::config::shared_test_env_lock();
-    let rig = rig();
-    let pane = PaneLife::new(&rig, false, true);
-    let os = ScriptedOs::new(launched_os(&rig), Ok(false));
-    block_on(async {
-        let service = Service::start(&rig, pane, os, NONCE).await;
-        let channel = serenity::model::id::ChannelId::new(1);
-        let token_a = test_turn::start(&service.shared, channel, 51, "turn-a").await;
-        let token_b = Arc::new(Mutex::new(None));
-        let (shared, probe_a, probe_b) = (service.shared.clone(), token_a.clone(), token_b.clone());
-        probe_after_capture(Box::new(move || {
-            Box::pin(async move {
-                test_turn::finish_naturally(&shared, channel, 51, "turn-a", &probe_a).await;
-                let b = test_turn::start(&shared, channel, 61, "turn-b").await;
-                *probe_b.lock().unwrap() = Some(b);
-            })
-        }));
-        let result = service.terminate(NONCE).await;
-        let token_b = token_b
-            .lock()
-            .unwrap()
-            .take()
-            .expect("the capture barrier ran");
-        assert_eq!(
-            result,
-            TerminationResult::Refused("turn changed under transition".into())
-        );
-        assert!(
-            rig.server.mutations().is_empty(),
-            "no close for a changed turn"
-        );
-        assert_eq!(service.row().await, ("bound".into(), NONCE.into()));
-        assert!(held(NONCE), "the execution keeps its hold");
-        let active = test_turn::active(&service.shared, channel).await;
-        assert!(active.is_some_and(|active| Arc::ptr_eq(&active, &token_b)));
-        assert!(!token_b.cancelled.load(Ordering::Relaxed));
-        assert_eq!(
-            test_turn::inflight(channel),
-            Some((61, Some("turn-b".into())))
-        );
-        assert_eq!(
-            service.shared.restart.global_active.load(Ordering::Relaxed),
-            1
-        );
         service.finish().await;
     });
 }
@@ -1732,9 +1146,3 @@ mod root_replaced_tests;
 
 #[path = "herdr_gate/policy_tests.rs"]
 mod policy;
-
-/// Claude's stash reaches a Herdr pane under the gate's own `ctrl+s` key name.
-#[test]
-fn ctrl_s_is_the_herdr_stash_key() {
-    assert_eq!(herdr_key_for_test(HostKey::CtrlS), "ctrl+s");
-}

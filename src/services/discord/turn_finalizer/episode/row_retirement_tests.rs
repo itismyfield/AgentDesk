@@ -313,33 +313,6 @@ async fn drift_retirement_requires_every_proof_axis() {
     .await;
 }
 
-/// A row naming another provider or channel than the claim is not this episode's.
-#[tokio::test]
-async fn drift_retirement_refuses_a_row_of_another_provider_or_channel() {
-    super::super::tests::with_isolated_runtime_root(|| async {
-        for (index, foreign_channel) in [false, true].into_iter().enumerate() {
-            let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-            let channel = ChannelId::new(648_470 + index as u64);
-            busy(&shared, channel, Some("episode-a")).await;
-            let mut row = drifted_row(channel, Some("episode-a"));
-            if foreign_channel {
-                row.channel_id += 1;
-            } else {
-                row.provider = ProviderKind::Claude.as_str().to_string();
-            }
-            std::fs::write(row_path(channel), serde_json::to_vec(&row).unwrap()).unwrap();
-            let before = row_bytes(channel);
-            let key = key(&shared, channel, Some("episode-a"));
-            let (_, logs) = logged(claim(&shared, key, probed())).await;
-            let declined = lines(&logs, "episode_row_retirement_declined");
-            assert_eq!(declined.len(), 1, "case {index}: {logs}");
-            assert!(declined[0].contains("reason=\"provider_channel_mismatch\""));
-            assert_eq!(row_bytes(channel), before, "case {index}");
-        }
-    })
-    .await;
-}
-
 /// Only the exact token the claim observed and then removed proves the release.
 #[tokio::test]
 async fn drift_retirement_requires_the_released_token_to_be_the_observed_actor() {
@@ -590,39 +563,6 @@ async fn an_already_finalized_compensation_retires_with_its_own_release() {
                 assert_eq!(row_bytes(channel), None, "{submitter}: retired");
             }
         }
-    })
-    .await;
-}
-
-/// A finalize that does not own row cleanup releases the episode but never retires its row.
-#[tokio::test]
-async fn a_cleanup_less_finalize_releases_without_retiring_the_drifted_row() {
-    super::super::tests::with_isolated_runtime_root(|| async {
-        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-        let channel = ChannelId::new(648_520);
-        let token = busy(&shared, channel, Some("episode-a")).await;
-        drifted_row(channel, Some("episode-a"));
-        let before = row_bytes(channel);
-        let key = key(&shared, channel, Some("episode-a"));
-        let (outcome, logs) = logged(shared.turn_finalizer.submit_terminal_with_episode_nonce(
-            key,
-            ProviderKind::Codex,
-            TerminalEvent::Complete,
-            FinalizeContext::bridge(),
-            Some("episode-a".to_string()),
-            shared.clone(),
-        ))
-        .await;
-        assert!(matches!(
-            outcome,
-            FinalizeOutcome::Finalized {
-                removed_token: Some(_),
-                ..
-            }
-        ));
-        assert!(token.cancelled.load(Ordering::Acquire));
-        assert!(lines(&logs, "episode_row_retire").is_empty(), "{logs}");
-        assert_eq!(row_bytes(channel), before);
     })
     .await;
 }

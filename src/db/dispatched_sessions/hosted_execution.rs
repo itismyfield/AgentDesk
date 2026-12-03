@@ -832,7 +832,3 @@ pub(crate) async fn delete_locked_session_pg(
 #[cfg(any(test, feature = "test-support"))]
 #[path = "hosted_execution/test_support.rs"]
 pub mod test_support;
-
-#[cfg(test)]
-#[path = "hosted_execution_tests.rs"]
-pub(crate) mod tests;

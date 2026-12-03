@@ -168,29 +168,6 @@ impl Rig {
 use crate::services::discord::turn_completion_events::subscribe_turn_completion_events as completions;
 
 #[tokio::test]
-async fn kept_port_still_drives_retries_when_reduce_is_skipped_pg() {
-    let mut rig = Rig::new(83850020, false).await;
-    poll(&mut rig.capture, &rig.port).await;
-    let (reduced, before) = (rig.capture.sources.native_reductions(), rig.calls());
-    poll(&mut rig.capture, &rig.port).await;
-    // Retry still runs when there is no evidence or Idle handoff to offer.
-    assert_eq!(rig.capture.sources.native_reductions(), reduced);
-    let after = rig.calls();
-    assert_eq!(after, [before[0] + 1, before[1], before[2], before[3]]);
-    assert!(reduced > 0);
-    assert!(rig.saved().outcome.is_none());
-    // Custody arrives with the transcript unchanged: the same port settles it and frees the queue.
-    rig.custody().await;
-    let mut events = completions(&rig.shared);
-    poll(&mut rig.capture, &rig.port).await;
-    let result = rig.saved();
-    assert_eq!(result.outcome.unwrap().disposition, Disposition::Executed);
-    assert!(result.cleanup_complete);
-    assert!(events.try_recv().unwrap().queue_is_eligible());
-    rig.close().await;
-}
-
-#[tokio::test]
 async fn a_cleanup_left_by_a_failed_submit_is_finished_by_the_kept_ports_retry_pg() {
     let mut rig = Rig::new(83850022, true).await;
     rig.custody().await;

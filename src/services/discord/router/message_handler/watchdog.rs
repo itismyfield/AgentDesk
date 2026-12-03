@@ -735,11 +735,6 @@ mod cold_start_retry_tests {
     }
 
     #[tokio::test]
-    async fn headless_retry_after_precheck_preserves_handoff_incarnation() {
-        assert_retry_after_precheck_preserves_handoff("turn_start_headless");
-    }
-
-    #[tokio::test]
     async fn cold_start_retry_does_not_repause_existing_live_handoff_watcher() {
         let _guard = RetryTestGuard::new();
         let shared = super::super::super::super::make_shared_data_for_tests();

@@ -66,31 +66,6 @@ pub(in crate::services::discord) async fn prepare_busy_uploads(
     super::prepare_busy_inject_uploads(channel, uploads, pool).await
 }
 
-#[cfg(test)]
-pub(in crate::services::discord) fn fresh_source(
-    original: &crate::services::turn_orchestrator::PendingQueueItem,
-    context: &RetryPromptContext,
-) -> Result<crate::services::turn_orchestrator::PendingQueueItem, String> {
-    if original
-        .source_message_ids
-        .iter()
-        .any(|id| *id != original.message_id)
-    {
-        return Err("fresh source requires one explicit original".into());
-    }
-    let encoded = context.encode().ok_or("raw context serialization failed")?;
-    if original
-        .reply_context
-        .as_ref()
-        .is_some_and(|old| old != &encoded)
-    {
-        return Err("fresh source cannot replace existing reply context".into());
-    }
-    let mut original = original.clone();
-    original.reply_context = Some(encoded);
-    Ok(original)
-}
-
 pub(in crate::services::discord) fn owned_original(
     request: &crate::services::cluster::intake_turn::IntakeRequest,
     author_is_bot: bool,

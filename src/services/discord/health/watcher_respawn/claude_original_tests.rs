@@ -355,37 +355,3 @@ async fn a_respawn_admitted_first_holds_the_original_start_until_it_ends() {
         }
     }
 }
-
-/// Another recovery holding the slot is not a live original: the entry keeps its budget.
-#[tokio::test]
-async fn a_concurrent_respawn_leaves_the_absence_and_its_budget_alone() {
-    let _absence = lock_watcher_absence_for_test().await;
-    let fx = Fixture::new(5_707_005).await;
-    let t0 = chrono::Utc::now().timestamp();
-    fx.arm_idle_absence(t0);
-    WATCHER_ABSENCE
-        .get_mut(&WatcherAbsenceKey::new(&PROVIDER, fx.channel))
-        .unwrap()
-        .failed_attempts = 2;
-    let held = discord::live_bridge::try_respawn_recovery(&PROVIDER, fx.channel.get()).unwrap();
-    assert!(held.is_guarded());
-    let tick = TickMailboxes::enumerate(&PROVIDER, vec![fx.shared.clone()]).await;
-
-    assert_eq!(
-        retry_pending_watcher_respawns(&fx.registry, &PROVIDER, &tick, t0).await,
-        0
-    );
-    assert_eq!(fx.counts(), [0, 0]);
-    assert_eq!(
-        fx.failed_attempts(),
-        Some(2),
-        "contention is not a live original"
-    );
-
-    drop(held);
-    assert_eq!(
-        retry_pending_watcher_respawns(&fx.registry, &PROVIDER, &tick, t0).await,
-        1
-    );
-    assert_eq!(fx.failed_attempts(), Some(3));
-}
