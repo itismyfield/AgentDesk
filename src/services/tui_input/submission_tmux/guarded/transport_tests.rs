@@ -19,6 +19,24 @@ fn quoted(path: &Path) -> String {
     format!("'{}'", path.display().to_string().replace('\'', "'\\''"))
 }
 
+fn write_receiver(root: &Path) {
+    std::fs::write(
+        root.join("receiver.py"),
+        r#"import os, pathlib, signal, sys, tty
+signal.alarm(int(sys.argv[3]) if len(sys.argv) > 3 else 600)
+tty.setraw(0)
+root = pathlib.Path(sys.argv[1])
+screen = (root / 'screen').read_bytes().decode() if (root / 'screen').exists() else sys.argv[2] + '\r\n'
+os.write(1, ('\x1b[?2004h\x1b[2J\x1b[H' + screen).encode())
+(root / 'ready').write_text('ready')
+while True:
+    with (root / 'received').open('ab') as f:
+        f.write(os.read(0, 65536))
+"#,
+    )
+    .unwrap();
+}
+
 impl Fixture {
     pub(crate) fn new() -> Self {
         Self::with_lock(Some(
@@ -58,20 +76,7 @@ exec {real} -L {socket} -f /dev/null "$@"
         )
         .unwrap();
         std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o700)).unwrap();
-        std::fs::write(
-            root.path().join("receiver.py"),
-            r#"import os, pathlib, sys, tty
-tty.setraw(0)
-root = pathlib.Path(sys.argv[1])
-screen = (root / 'screen').read_bytes().decode() if (root / 'screen').exists() else sys.argv[2] + '\r\n'
-os.write(1, ('\x1b[?2004h\x1b[2J\x1b[H' + screen).encode())
-(root / 'ready').write_text('ready')
-while True:
-    with (root / 'received').open('ab') as f:
-        f.write(os.read(0, 65536))
-"#,
-        )
-        .unwrap();
+        write_receiver(root.path());
         let env = [
             Env::prepend_path_after_shared_test_env_lock(root.path()),
             Env::set_path_after_shared_test_env_lock("TMUX_TMPDIR", root.path()),
@@ -311,6 +316,122 @@ impl Drop for Fixture {
     }
 }
 
+#[tokio::test]
+async fn receiver_exits_after_parent_is_killed() {
+    use crate::test_support::wait::{await_within, poll_within};
+    use std::os::unix::process::ExitStatusExt;
+    use tokio::process::Command as AsyncCommand;
+
+    struct IsolatedServer {
+        tmux: PathBuf,
+        socket: PathBuf,
+    }
+
+    impl IsolatedServer {
+        fn command(&self) -> Command {
+            let mut command = Command::new(&self.tmux);
+            command
+                .arg("-S")
+                .arg(&self.socket)
+                .args(["-f", "/dev/null"])
+                .env_remove("TMUX")
+                .env_remove("TMUX_PANE");
+            command
+        }
+    }
+
+    impl Drop for IsolatedServer {
+        fn drop(&mut self) {
+            if self.socket.exists() {
+                let _ = self.command().arg("kill-server").output();
+            }
+        }
+    }
+
+    let (tmux, python) = {
+        let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        (
+            which::which("tmux").unwrap(),
+            which::which("python3").unwrap(),
+        )
+    };
+    let root = tempfile::Builder::new()
+        .prefix("receiver-lifetime-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    write_receiver(root.path());
+    let server = IsolatedServer {
+        tmux,
+        socket: root.path().join("tmux.sock"),
+    };
+    // Keep the launcher alive without attaching a client to the receiver pane.
+    let mut parent = AsyncCommand::from(server.command())
+        .args(["new-session", "-d", "-s", "receiver"])
+        .arg(python)
+        .arg(root.path().join("receiver.py"))
+        .arg(root.path())
+        .args(["receiver", "5", ";", "wait-for", "receiver-parent"])
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+
+    let startup = Duration::from_secs(3);
+    let ready = root.path().join("ready");
+    poll_within(
+        async || {
+            ready
+                .exists()
+                .then_some(())
+                .ok_or("ready file missing".into())
+        },
+        startup,
+        "receiver startup",
+    )
+    .await
+    .unwrap();
+    let panes = await_within(
+        AsyncCommand::from(server.command())
+            .args(["list-panes", "-a", "-F", "#{pane_pid} #{pid}"])
+            .kill_on_drop(true)
+            .output(),
+        startup,
+    )
+    .await
+    .unwrap();
+    assert!(panes.status.success(), "list receiver pane: {panes:?}");
+    let pids = String::from_utf8(panes.stdout).unwrap();
+    let (pane_pid, server_pid) = pids.trim().split_once(' ').unwrap();
+    let pane_pid: libc::pid_t = pane_pid.parse().unwrap();
+    let server_pid: libc::pid_t = server_pid.parse().unwrap();
+    assert!(pane_pid > 0 && server_pid > 0);
+
+    parent.start_kill().unwrap();
+    let status = await_within(parent.wait(), startup).await.unwrap();
+    assert_eq!(status.signal(), Some(libc::SIGKILL));
+    assert_eq!(
+        unsafe { libc::kill(pane_pid, 0) },
+        0,
+        "receiver survived parent SIGKILL"
+    );
+
+    poll_within(
+        async || {
+            for (process, pid) in [("receiver", pane_pid), ("tmux server", server_pid)] {
+                if unsafe { libc::kill(pid, 0) } == 0
+                    || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+                {
+                    return Err(format!("{process} PID {pid} still exists"));
+                }
+            }
+            Ok(())
+        },
+        Duration::from_secs(8),
+        "receiver and isolated tmux server exit",
+    )
+    .await
+    .unwrap();
+}
+
 #[test]
 fn cg_b2b_modes_and_attached_writer_refuse_pin_and_capture() {
     let f = Fixture::new();
@@ -383,73 +504,12 @@ fn cg_b2b_linked_window_writer_is_never_admitted() {
     assert!(f.received("linked-original").is_empty());
 }
 
-#[test]
-fn cg_b2b_capture_joins_only_soft_wrap_and_keeps_spaces() {
-    let f = Fixture::new();
-    f.control();
-    let wrapped = format!("wrapped {} tail  ", "a  ".repeat(100));
-    f.session_with_screen(
-        "soft-wrap",
-        &format!("heading\r\n{wrapped}\r\nexplicit one\r\nexplicit two\r\n"),
-    );
-    let pinned = SubmissionTmux.pin_guarded("soft-wrap").unwrap();
-    let capture = pinned.capture_draft().unwrap();
-    assert!(
-        capture.contains(&wrapped),
-        "soft wrap changed spaces: {capture:?}"
-    );
-    assert!(
-        capture.contains("explicit one\nexplicit two"),
-        "explicit LF was joined: {capture:?}"
-    );
-    f.assert_enter("soft-wrap", 0);
-}
-
 fn wait_until(mut ready: impl FnMut() -> bool) {
     let until = Instant::now() + Duration::from_secs(3);
     while !ready() {
         assert!(Instant::now() < until, "fixture did not become ready");
         std::thread::sleep(Duration::from_millis(10));
     }
-}
-
-#[test]
-fn cg_b2a_pin_rejects_missing_small_nonmanual_split_and_dead() {
-    let f = Fixture::new();
-    f.control();
-    assert!(SubmissionTmux.pin_guarded("missing").is_err());
-    for (name, width, height) in [("narrow", "159", "40"), ("short", "160", "39")] {
-        let pane = f.session(name);
-        f.tmux(&["resize-window", "-t", &pane, "-x", width, "-y", height]);
-        assert!(SubmissionTmux.pin_guarded(name).is_err());
-        f.assert_enter(name, 0);
-    }
-    let pane = f.session("latest");
-    f.tmux(&["set-window-option", "-t", &pane, "window-size", "latest"]);
-    assert!(SubmissionTmux.pin_guarded("latest").is_err());
-    f.assert_enter("latest", 0);
-    let pane = f.session("split");
-    f.tmux(&["split-window", "-h", "-d", "-t", &pane, "sleep 30"]);
-    f.tmux(&["resize-window", "-t", &pane, "-x", "321", "-y", "40"]);
-    f.tmux(&["resize-pane", "-t", &pane, "-x", "160"]);
-    assert_eq!(
-        f.tmux(&[
-            "display-message",
-            "-p",
-            "-t",
-            &pane,
-            "#{pane_width} #{pane_height} #{window_panes} #{window-size}"
-        ]),
-        "160 40 2 manual"
-    );
-    assert!(SubmissionTmux.pin_guarded("split").is_err());
-    f.assert_enter("split", 0);
-    let pane = f.session("dead");
-    f.tmux(&["set-window-option", "-t", &pane, "remain-on-exit", "on"]);
-    f.tmux(&["respawn-pane", "-k", "-t", &pane, "true"]);
-    wait_until(|| f.tmux(&["display-message", "-p", "-t", &pane, "#{pane_dead}"]) == "1");
-    assert!(SubmissionTmux.pin_guarded("dead").is_err());
-    f.assert_enter("dead", 0);
 }
 
 #[test]

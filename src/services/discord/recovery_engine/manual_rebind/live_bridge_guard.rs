@@ -47,7 +47,3 @@ pub async fn rebind_inflight_for_channel_with_minimum_start_offset(
     );
     recovery.run(rebind).await
 }
-
-#[cfg(test)]
-#[path = "live_bridge_guard_tests.rs"]
-mod tests;

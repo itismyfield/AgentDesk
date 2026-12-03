@@ -11,19 +11,21 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use self::input_notices::NoticeOrigin;
 use super::rotation::BoundaryEvidence;
 use super::{StoreError, damage};
 use crate::domain::file_sync::fsync_parent_dir;
 use crate::services::tui_o::shadow::{SourceId, UnitKey};
-use crate::services::tui_o::writer::input_notices::NoticeOrigin;
 
 pub mod input_notices;
+mod piece;
+pub use piece::PieceRecord;
 mod reply_to;
 // Test seams for the ledger notice tests mounted in the discord-layer test host.
 #[cfg(any(test, feature = "test-support"))]
 mod test_access;
 #[cfg(any(test, feature = "test-support"))]
-pub use test_access::{append_for_test, recover_for_test};
+pub use test_access::{append_for_test, prepared_payloads_for_test, recover_for_test};
 pub mod tool_images;
 #[cfg(test)]
 mod tool_images_tests;
@@ -132,7 +134,7 @@ pub enum LedgerEntry {
     },
 }
 
-/// The exact POST response, bound to the Prepared piece in the same durable Posted line.
+/// A matching POST response, bound to the Prepared piece in the same durable Posted line.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PostConfirmation {
     version: u8,
@@ -189,20 +191,6 @@ pub enum PieceOutcome {
     Unresolved(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PieceRecord {
-    pub unit_key: UnitKey,
-    pub piece_index: u32,
-    pub payload: String,
-    pub anchor_id: u64,
-    pub epoch: u64,
-    pub prepared_at: DateTime<Utc>,
-    pub outcome: Option<PieceOutcome>,
-    pub local_retry: Option<LocalRetryMark>,
-    pub notice_origin: Option<Box<NoticeOrigin>>,
-    pub outcome_at: Option<DateTime<Utc>>,
-}
-
 /// The UUID follows the approval across homes; `(channel, rejected_serial)` is local audit identity.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResumeApproval {
@@ -223,10 +211,10 @@ pub enum PieceDisposition {
     Settled,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     /// `piece` lookups on this thread, for the retry-selection cost test.
-    pub(crate) static PIECE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static PIECE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Replayed ledger. `anchor` moves only on Posted; the first invariant break pauses the channel.
@@ -302,7 +290,7 @@ impl LedgerState {
     }
 
     pub fn piece(&self, serial: u64) -> Option<&PieceRecord> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         PIECE_READS.with(|reads| reads.set(reads.get() + 1));
         self.pieces.get(&serial)
     }
@@ -605,6 +593,7 @@ impl LedgerState {
                     unit_key,
                     piece_index,
                     payload,
+                    posted_payload_nonblank: false,
                     anchor_id,
                     epoch,
                     prepared_at: at,
@@ -674,6 +663,9 @@ impl LedgerState {
         };
         if matches!(piece.outcome, Some(PieceOutcome::Posted(_))) {
             return self.violate(format!("serial {serial} has a result after Posted"));
+        }
+        if let PieceOutcome::Posted(_) = outcome {
+            piece.release_posted_payload();
         }
         piece.outcome = Some(outcome);
         piece.outcome_at = Some(at);

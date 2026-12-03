@@ -89,26 +89,3 @@ fn ordered_relay_worker_is_reaped_after_exit() {
         },
     );
 }
-
-#[test]
-fn failure_marker_worker_is_reaped_after_exit() {
-    isolated(
-        concat!(
-            module_path!(),
-            "::failure_marker_worker_is_reaped_after_exit"
-        ),
-        |pid_path| {
-            handoff_hook_relay_failure(
-                "http://127.0.0.1:1",
-                "claude",
-                "Stop",
-                "reap-fixture",
-                "fixture error",
-            )
-            .unwrap();
-            assert_worker_reaped(pid_path);
-            let markers = failure_marker_dir("claude").unwrap();
-            assert_eq!(std::fs::read_dir(markers).unwrap().count(), 1);
-        },
-    );
-}

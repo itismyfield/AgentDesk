@@ -63,8 +63,8 @@ ZERO_PINNED = {
 # follows it, which would report the first three of these as 0. Row 5 is the
 # opposite direction: tmux.rs's only `write_confirmed_delivery(` really is
 # inside `#[cfg(test)]`, so a classifier that stops excluding test regions
-# turns that 0 into a 1. Row 7 pins the widest prod/test gap in the tree
-# (3 of 12), and row 9 pins the file where one spelling covers two functions.
+# turns that 0 into a 1. Row 7 covers both production and test callers,
+# and row 9 pins the file where one spelling covers two functions.
 MANUAL_CLASSIFICATION = [
     ("src/services/discord/session_relay_sink.rs", "commit_ordered_jsonl_range", 1, 1),
     # 2026-09-03: the root's inline tests moved to session_relay_sink/tests.rs, so the cfg(test)-blind counts equal the production counts here; delivery_record.rs and tmux.rs rows keep the blind/production divergence this test exists for.
@@ -76,8 +76,8 @@ MANUAL_CLASSIFICATION = [
     # T6 unrecorded dead-code sweep slice 1: 3 -> 2 production / 12 -> 11 blind.
     # The unwired `shadow_mirror_same_channel_frontier_with_body` entry point
     # (zero production and zero test callers) was deleted with its funnel call.
-    # The nonce-provenance tests' `bridge_delivery` helper adds one: 11 -> 12 blind.
-    ("src/services/discord/outbound/delivery_record.rs", "shadow_mirror_delivered_frontier", 2, 12),
+    # The nonce-provenance helper added one test call before keep-outbound removed two.
+    ("src/services/discord/outbound/delivery_record.rs", "shadow_mirror_delivered_frontier", 2, 10),
     ("src/services/discord/outbound/delivery_record.rs", "append_completed_turn", 1, 1),
     ("src/services/discord/outbound/delivery_record.rs", "append_completed_episode", 2, 2),
     # #5071 T1 S7. Hand-verified: the recovery file's `#[cfg(test)] mod tests`

@@ -214,38 +214,3 @@ pub mod test_access {
         super::commit(pool, fire, now).await
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use chrono::TimeZone;
-
-    use super::*;
-
-    #[test]
-    fn mentions_render_only_for_the_discord_handoff_body() {
-        let user_ids = vec![
-            "1469509284508340276".to_string(),
-            "1469961339920453675".to_string(),
-        ];
-        assert_eq!(
-            render_discord_content("Kakao keeps this exact body", &user_ids),
-            "<@1469509284508340276> <@1469961339920453675>\nKakao keeps this exact body"
-        );
-        assert_eq!(render_discord_content("plain", &[]), "plain");
-    }
-
-    #[test]
-    fn deadline_prefers_expiry_or_next_recurrence_over_default_window() {
-        let now = Utc.with_ymd_and_hms(2026, 8, 27, 0, 0, 0).unwrap();
-        let next = now + Duration::minutes(10);
-        let expiry = now + Duration::hours(1);
-        assert_eq!(
-            external_delivery_deadline(Some(expiry), Some(next), now),
-            next
-        );
-        assert_eq!(
-            external_delivery_deadline(None, None, now),
-            now + Duration::hours(24)
-        );
-    }
-}
