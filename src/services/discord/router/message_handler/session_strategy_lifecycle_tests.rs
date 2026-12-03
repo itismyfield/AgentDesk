@@ -258,6 +258,54 @@ fn db_provider_session_restore_existing_cli_renders_session_panel_line() {
 }
 
 #[test]
+fn herdr_restart_classifies_reconnect_without_restore_banner() {
+    use crate::services::discord::placeholder_live_events::PlaceholderLiveEvents;
+    use crate::services::discord::router::turn_start::planned_session_strategy_event;
+
+    let selected = Some("provider-session-123");
+    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        for activity in ["idle", "busy"] {
+            let events = PlaceholderLiveEvents::default();
+            let channel = serenity::ChannelId::new(3_654);
+            let render = |event: Option<TurnEvent>| {
+                if let Some(event) = event {
+                    events.set_session_panel_lifecycle_event(
+                        channel,
+                        None,
+                        event.meta().kind,
+                        &event.details_json_for_test(),
+                    );
+                }
+                events.claim_session_banner_line(channel, &provider)
+            };
+            assert!(
+                render(planned_session_strategy_event(
+                    true,
+                    selected,
+                    "db_provider_session_restored",
+                    true,
+                    None
+                ))
+                .is_none(),
+                "{provider:?} {activity}: selector on the reconnected execution must not produce a banner"
+            );
+            let banner = render(Some(session_strategy_lifecycle_event(
+                selected,
+                "process_resumed",
+                None,
+            )))
+            .expect("confirmed successor resume produces the existing banner");
+            assert!(banner.contains("기존 세션 복원"));
+            assert!(
+                events
+                    .claim_session_banner_line(channel, &provider)
+                    .is_none()
+            );
+        }
+    }
+}
+
+#[test]
 fn cli_just_spawned_for_emit_handles_none_and_blank_session_names() {
     // Non-tmux mode (ProcessBackend / no managed session) always
     // re-spawns the CLI per turn, so the helper must report "just

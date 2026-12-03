@@ -399,19 +399,16 @@ pub(super) async fn emit_session_strategy_lifecycle(
     let provider_session_id = provider_session_id
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    if !should_emit_session_strategy_lifecycle(provider_session_id, reason, cli_was_just_spawned) {
-        return;
-    }
-    let resumed = provider_session_id.is_some();
-    let event = session_strategy_lifecycle_event(
+    let Some(event) = planned_session_strategy_event(
+        false,
         provider_session_id,
         reason,
-        if resumed {
-            None
-        } else {
-            recovery_message_count
-        },
-    );
+        cli_was_just_spawned,
+        recovery_message_count,
+    ) else {
+        return;
+    };
+    let resumed = provider_session_id.is_some();
     let summary = if resumed {
         format!("selected resumed provider session strategy: {reason}")
     } else {
@@ -435,6 +432,18 @@ pub(super) async fn emit_session_strategy_lifecycle(
             turn_id
         );
     }
+}
+
+pub(super) fn planned_session_strategy_event(
+    _herdr: bool,
+    provider_session_id: Option<&str>,
+    reason: &'static str,
+    cli_was_just_spawned: bool,
+    recovery_message_count: Option<usize>,
+) -> Option<TurnEvent> {
+    should_emit_session_strategy_lifecycle(provider_session_id, reason, cli_was_just_spawned).then(
+        || session_strategy_lifecycle_event(provider_session_id, reason, recovery_message_count),
+    )
 }
 
 pub(super) fn should_emit_session_strategy_lifecycle(
