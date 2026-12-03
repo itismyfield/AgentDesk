@@ -1,12 +1,9 @@
-pub(super) use super::fixture_test_support::flush_dlq_tasks;
 use super::fixture_test_support::{EvidenceFrame, plan};
 use super::*;
 use crate::services::discord::inflight::{
     InflightTurnIdentity, load_inflight_state, save_inflight_state,
 };
-use crate::services::discord::outbound::o_delivery_evidence::tests::{
-    Fixture, bounded, force_seam_stall,
-};
+use crate::services::discord::outbound::o_delivery_evidence::tests::Fixture;
 use std::sync::atomic::Ordering;
 
 #[tokio::test(flavor = "current_thread")]
@@ -434,4 +431,3 @@ async fn i7441r_unposted_large_frames_remain_recorded_pg() {
         residual_frame(false, false, large).await;
     }
 }
-

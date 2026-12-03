@@ -201,13 +201,6 @@ pub(in crate::services::discord::tmux) fn watcher_lifecycle_terminal_delivery_ob
     terminal_delivery_observed || bridge_delivered_turn
 }
 
-#[cfg(test)]
-pub(super) fn watcher_terminal_edit_consumes_placeholder(
-    outcome: &ReplaceLongMessageOutcome,
-) -> bool {
-    matches!(outcome, ReplaceLongMessageOutcome::EditedOriginal)
-}
-
 pub(super) fn watcher_should_delete_suppressed_placeholder(
     placeholder_from_restored_inflight: bool,
 ) -> bool {

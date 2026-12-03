@@ -1,37 +1,26 @@
 use super::{
     FreshIdleFinalizeDecision, RelaySlotGuard, RestoredWatcherTurn, SessionBoundRelayAckOutcome,
     WATCHER_RELAY_EMISSION_TIMEOUT, WatcherTerminalKind, WatcherTerminalRewindSeedInput,
-    build_watcher_streaming_edit_text, committed_anchor_cleanup_is_stale_for_newer_turn,
-    discard_restored_response_seed_before_no_inflight_terminal_relay,
-    legacy_wrapper_prompt_candidates_from_pane, local_cmd_no_output,
-    mark_watcher_terminal_delivery_committed, merge_persisted_rollover_frozen_msg_ids,
-    reacquire_watcher_inflight_for_active_stream, refresh_watcher_turn_identity,
-    should_probe_tmux_liveness, terminal_relay_decision, watcher_batch_contains_assistant_event,
-    watcher_batch_contains_relayable_response,
-    watcher_fallback_edit_failure_can_delete_original_placeholder,
-    watcher_fresh_idle_finalize_decision, watcher_fresh_idle_session_bound_retry_plan,
-    watcher_handle_no_dispatch_post_work_idle_body, watcher_inflight_absence_is_abandonment,
-    watcher_output_progressed_recently, watcher_relay_emission_timeout_failure_plan,
-    watcher_relay_emission_with_timeout, watcher_should_clear_stale_terminal_message_ids,
-    watcher_should_delete_suppressed_placeholder,
-    watcher_should_direct_send_after_session_bound_ack,
+    discard_restored_response_seed_before_no_inflight_terminal_relay, local_cmd_no_output,
+    mark_watcher_terminal_delivery_committed, reacquire_watcher_inflight_for_active_stream,
+    terminal_relay_decision, watcher_fresh_idle_finalize_decision,
+    watcher_fresh_idle_session_bound_retry_plan, watcher_handle_no_dispatch_post_work_idle_body,
+    watcher_inflight_absence_is_abandonment, watcher_relay_emission_timeout_failure_plan,
+    watcher_relay_emission_with_timeout, watcher_should_direct_send_after_session_bound_ack,
     watcher_should_reclaim_orphan_turn_placeholder,
-    watcher_stream_seed_after_restored_seed_discard, watcher_terminal_edit_consumes_placeholder,
-    watcher_terminal_response_for_direct_send, watcher_terminal_rewind_seed,
-    watcher_wait_inflight_retry_plan,
+    watcher_stream_seed_after_restored_seed_discard, watcher_terminal_response_for_direct_send,
+    watcher_terminal_rewind_seed,
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::InflightTurnState;
-use crate::services::discord::formatting::ReplaceLongMessageOutcome;
 use crate::services::discord::inflight::{InflightTurnIdentity, RelayOwnerKind, TurnSource};
 use crate::services::discord::replace_outcome_policy::{
-    WatcherRewindAttemptDisposition, WatcherSendFailureClass,
-    classify_watcher_send_failure_message, watcher_full_send_failure_retry_plan,
-    watcher_rewind_attempt_disposition, watcher_send_failure_retry_plan,
+    WatcherSendFailureClass, classify_watcher_send_failure_message,
+    watcher_full_send_failure_retry_plan, watcher_send_failure_retry_plan,
 };
 use crate::services::discord::{mailbox_snapshot, mailbox_try_start_turn};
 use crate::services::provider::{CancelToken, ProviderKind};
-use serenity::all::{ChannelId, Http, MessageId, UserId};
+use serenity::all::{ChannelId, MessageId, UserId};
 
 struct AgentdeskRootGuard(Option<std::ffi::OsString>);
 
@@ -1142,10 +1131,7 @@ fn compact_local_only_boundary_without_output_drops_restored_seed_4081() {
 /// assert reclaim behaviour with EXPLICIT `now_ms` arguments anchored to the
 /// observed `lease_now_ms()` baseline.
 mod delivery_lease_heartbeat {
-    use super::super::{
-        DeliveryLeaseHeartbeat, WATCHER_DELIVERY_LEASE_DEADLINE_MS,
-        WATCHER_DELIVERY_LEASE_HEARTBEAT_MS,
-    };
+    use super::super::{DeliveryLeaseHeartbeat, WATCHER_DELIVERY_LEASE_HEARTBEAT_MS};
     use crate::services::discord::turn_finalizer::TurnKey;
     use crate::services::discord::{
         DeliveryLeaseCell, DeliveryLeaseKey, LeaseHolder, LeaseOutcome, LeaseSnapshot, lease_now_ms,
@@ -1232,7 +1218,6 @@ mod delivery_lease_heartbeat {
             other => panic!("expected Committed, got {other:?}"),
         }
     }
-
 }
 
 // #3089 A4 — controller-path characterization for the watcher short-replace
@@ -1249,16 +1234,11 @@ mod watcher_short_replace_controller {
         deliver_long_chunks_via_controller, remember_ordered_long_chunks_footer_target,
     };
     use super::super::terminal_send::{
-        WatcherShortReplaceLocals, WatcherShortReplaceResult, apply_watcher_short_replace_result,
-        deliver_short_replace_via_controller, watcher_terminal_lease_range,
+        WatcherShortReplaceResult, deliver_short_replace_via_controller,
     };
     use crate::services::discord::formatting::ReplaceLongMessageOutcome;
     use crate::services::discord::gateway::{GatewayFuture, TurnGateway};
-    use crate::services::discord::inflight::RelayOwnerKind;
     use crate::services::discord::outbound::turn_output_controller as toc;
-    use crate::services::discord::placeholder_controller::{
-        PlaceholderController, PlaceholderKey, PlaceholderLifecycle,
-    };
     use crate::services::discord::replace_outcome_policy::{
         WatcherSendFailureClass, watcher_send_failure_classified_message,
     };
@@ -1806,7 +1786,6 @@ mod watcher_short_replace_controller {
         assert!(restored);
         assert_eq!(last_edit, "streamed");
     }
-
 }
 
 // #3089 A0 — characterization of the watcher terminal-fallback
@@ -1823,7 +1802,6 @@ mod watcher_short_replace_controller {
 // block of the FROZEN (#3016, baseline 8223) file => ZERO production LoC.
 mod a0_characterization_tests {
     use super::super::watcher_should_send_ordered_new_chunks_for_terminal_fallback as should_send;
-    use crate::domain::message_split::DISCORD_MSG_LIMIT;
 
     #[test]
     fn a0_watcher_fallback_predicate_boundary_is_strictly_greater_than_2000() {
@@ -1835,4 +1813,3 @@ mod a0_characterization_tests {
 #[cfg(unix)]
 #[path = "streaming_harness_tests.rs"]
 pub mod streaming_harness_tests;
-

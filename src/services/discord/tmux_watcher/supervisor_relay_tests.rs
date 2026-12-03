@@ -6,23 +6,15 @@
 
 use super::*;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::services::cluster::session_matcher::{MatchedChannel, expected_rollout_path_for};
 use crate::services::cluster::stream_relay::{
-    RelayDroppedFrame, RelaySink, RelaySinkError, RelaySinkOutcome, RelayTurnIdentity, StreamFrame,
-    spawn_stream_relay_with_buffer,
+    RelaySink, RelaySinkError, RelaySinkOutcome, StreamFrame,
 };
 use crate::services::discord::inflight::InflightTurnIdentity;
 use crate::services::provider::ProviderKind;
 use async_trait::async_trait;
-
-struct BlockingSink {
-    first_started: tokio::sync::Notify,
-    unblock: tokio::sync::Notify,
-    block_first: AtomicBool,
-}
 
 #[async_trait]
 impl RelaySink for BlockingSink {
@@ -32,31 +24,6 @@ impl RelaySink for BlockingSink {
             self.unblock.notified().await;
         }
         Ok(RelaySinkOutcome::FrameAccepted)
-    }
-}
-
-fn matched(channel: &str) -> MatchedChannel {
-    let session = ProviderKind::Claude.build_tmux_session_name(channel);
-    MatchedChannel {
-        channel_id: channel.to_string(),
-        agent_id: format!("agent-{channel}"),
-        provider: ProviderKind::Claude,
-        expected_session_name: session.clone(),
-        expected_rollout_path: expected_rollout_path_for(&session),
-    }
-}
-
-fn turn_identity(
-    session: &str,
-    user_msg_id: u64,
-    started_at: &str,
-    turn_start_offset: u64,
-) -> InflightTurnIdentity {
-    InflightTurnIdentity {
-        user_msg_id,
-        started_at: started_at.to_string(),
-        tmux_session_name: Some(session.to_string()),
-        turn_start_offset: Some(turn_start_offset),
     }
 }
 

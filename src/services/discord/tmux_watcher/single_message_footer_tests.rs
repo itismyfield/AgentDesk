@@ -3,9 +3,8 @@
 //! the `src/services/discord/tmux_watcher/**` namespace LoC cap.
 
 use super::completion_producer::complete_watcher_terminal_footer_or_status_panel_with_sniffer;
-use super::single_message_footer::complete_watcher_single_message_completion_footer;
 use crate::services::provider::ProviderKind;
-use serenity::all::{ChannelId, Http};
+use serenity::all::ChannelId;
 
 /// O owns the listed channel's TUI body message, so the footer completion writes nothing onto it.
 #[tokio::test(flavor = "current_thread")]

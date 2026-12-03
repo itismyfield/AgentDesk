@@ -131,11 +131,6 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-/// Makes `seam` never finish on this thread under `limit`, to drive the real timeout unwind.
-pub fn force_seam_stall(seam: &'static str, limit: std::time::Duration) {
-    FORCED_STALL.set(Some((seam, limit)));
-}
-
 pub async fn bounded<T>(seam: &str, future: impl std::future::Future<Output = T>) -> T {
     match FORCED_STALL.get() {
         Some((stalled, limit)) if stalled == seam => {

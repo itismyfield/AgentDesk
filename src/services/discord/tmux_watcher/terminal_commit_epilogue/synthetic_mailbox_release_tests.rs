@@ -2,7 +2,6 @@
 //! terminal relay ack is invisible to the pre-relay snapshot. The terminal commit
 //! that clears its row must release its exact mailbox episode in the same pass.
 use crate::services::discord::tmux::tmux_watcher::TuiCompletionGateOutcome;
-use crate::services::discord::tmux::tmux_watcher::commit_decisions::mark_watcher_terminal_delivery_committed;
 use crate::services::discord::tmux::tmux_watcher::terminal_commit_epilogue::*;
 use crate::services::discord::tmux::tmux_watcher::turn_identity::{
     committed_anchor_cleanup_is_stale_for_newer_turn, committed_completion_is_stale_for_newer_turn,
@@ -14,10 +13,7 @@ use crate::services::tui_prompt_dedupe::{
     ExternalInputRelayLease, ExternalInputRelayOwner, TuiRuntimeBinding,
 };
 use poise::serenity_prelude as serenity;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::{Arc, atomic::AtomicBool};
 
 const WATCHER_SESSION: &str = "synthetic-mailbox-release-5704";
 
@@ -299,4 +295,3 @@ fn refused_guarded_clear_releases_nothing() {
         "release is tied to this pass's own clear, never to a row it did not clear"
     );
 }
-

@@ -420,69 +420,11 @@ mod terminal_ack {
 }
 
 mod chunk_forward {
-    use crate::services::cluster::relay_producer_registry::RelayProducerRegistry;
     use crate::services::cluster::session_matcher::{MatchedChannel, expected_rollout_path_for};
     use crate::services::cluster::stream_relay::{SourceFileIdentity, StreamFrame};
-    use crate::services::discord::session_relay_sink::turn_parser::SessionRelayParser;
     use crate::services::discord::tmux::tmux_watcher::loop_poll_prologue::WatcherSourceAuthority;
     use crate::services::discord::tmux::tmux_watcher::turn_stream_collector::chunk_forward::*;
-    use crate::services::discord::tmux::tmux_watcher::utf8_chunk_decoder::Utf8ChunkDecoder;
-    use crate::services::observability::metrics;
     use crate::services::provider::ProviderKind;
-    use std::sync::Arc;
-
-    fn authority() -> WatcherSourceAuthority {
-        WatcherSourceAuthority {
-            source_file: SourceFileIdentity::Unavailable,
-            generation_mtime_ns: 0,
-            reset_incarnation: 0,
-            source_stamp: None,
-        }
-    }
-
-    fn binding(channel: &str) -> MatchedChannel {
-        let session = ProviderKind::Claude.build_tmux_session_name(channel);
-        MatchedChannel {
-            channel_id: channel.to_string(),
-            agent_id: format!("agent-{channel}"),
-            provider: ProviderKind::Claude,
-            expected_session_name: session.clone(),
-            expected_rollout_path: expected_rollout_path_for(&session),
-        }
-    }
-
-    /// The frame `supervisor_relay` mints from a forwarded chunk.
-    fn frame(binding: &MatchedChannel, chunk: &ForwardedChunk<'_>, sequence: u64) -> StreamFrame {
-        let (text, source_span, read_source) = chunk.forwarded_read_for_test();
-        StreamFrame {
-            session_name: binding.expected_session_name.clone(),
-            binding: binding.clone(),
-            payload: text.to_string(),
-            sequence,
-            terminal_consumed_end: None,
-            turn_user_msg_id: 0,
-            turn_started_at: String::new(),
-            turn_start_offset: None,
-            relay_range: None,
-            relay_generation_mtime_ns: None,
-            relay_source_stamp: None,
-            source_span,
-            read_source,
-        }
-    }
-
-    fn assistant(text: &str) -> String {
-        format!(
-            "{}\n",
-            serde_json::json!({
-                "type": "assistant",
-                "message": {"content": [{"type": "text", "text": text}]}
-            })
-        )
-    }
-
-    #[derive(Default)]
-    struct CapturingSink(std::sync::Mutex<Vec<StreamFrame>>);
 
     #[async_trait::async_trait]
     impl crate::services::cluster::stream_relay::RelaySink for CapturingSink {
@@ -497,5 +439,4 @@ mod chunk_forward {
             Ok(crate::services::cluster::stream_relay::RelaySinkOutcome::FrameAccepted)
         }
     }
-
 }

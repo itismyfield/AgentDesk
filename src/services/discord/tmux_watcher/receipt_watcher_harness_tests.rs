@@ -5,10 +5,10 @@ use crate::services::discord::InflightTurnState;
 use crate::services::discord::inflight::TurnSource;
 use crate::services::discord::make_shared_data_for_tests_with_storage as make;
 use crate::services::discord::tmux::tmux_watcher::fixture_test_support::streaming_harness_tests::{
-    CLAUDE, Harness, field, isolated_in_module, said, stop, user,
+    CLAUDE, Harness, isolated_in_module, said, stop, user,
 };
 use poise::serenity_prelude::{self as serenity, ChannelId};
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::Arc;
 
 const T0: &str = "I7340 T0 delivered before the watcher started";
 const BODY: &str = "I7340 answer the restored watcher relays";

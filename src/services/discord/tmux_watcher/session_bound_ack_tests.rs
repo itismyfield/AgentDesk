@@ -30,11 +30,7 @@ fn relay_slot_guard_releases_on_drop() {
 /// benign — yet both must fold to the SAME resend decision so delivery behavior
 /// is unchanged.
 mod not_attempted_sentinel {
-    use super::super::{
-        SessionBoundRelayAckOutcome, session_bound_ack_delivery_outcome,
-        wait_for_session_bound_relay_delivery_ack,
-    };
-    use crate::services::cluster::stream_relay::DeliveryOutcome;
+    use super::super::SessionBoundRelayAckOutcome;
 
     /// The watcher-owned non-attempt sentinel is a DISTINCT enum value from the
     /// real `MissingTarget` failure — they must never compare equal, or the
@@ -57,28 +53,6 @@ mod not_attempted_sentinel {
             "NotAttempted"
         );
     }
-
-}
-
-mod confirmed_fresh_delivery {
-    use super::super::{
-        SessionBoundRelayAckOutcome, SessionBoundRelayAckTarget,
-        session_bound_ack_confirms_transport, session_bound_ack_delivery_outcome,
-        session_bound_ack_outcome_after_resolve_time_mirror_check,
-        session_bound_relay_ack_snapshot_outcome,
-        watcher_should_direct_send_after_session_bound_ack,
-    };
-    use crate::services::cluster::stream_relay::{DeliveryOutcome, RelayMetrics};
-    use std::sync::Arc;
-
-    fn target(metrics: Arc<RelayMetrics>, sequence: u64) -> SessionBoundRelayAckTarget {
-        SessionBoundRelayAckTarget {
-            metrics,
-            sequence,
-            turn_start_offset: Some(100),
-        }
-    }
-
 }
 
 /// #3151: the deterministic decision seam for the in-flight sink-delivery
@@ -87,10 +61,7 @@ mod confirmed_fresh_delivery {
 /// The decision fn is PURE (no cell mutation) so the side effect is testable in
 /// isolation; the integration tests below exercise the actual `reclaim_if_expired`.
 mod inflight_sink_marker_gate {
-    use super::super::{
-        WatcherTerminalResendAction, watcher_terminal_resend_action,
-        watcher_terminal_resend_action_gated,
-    };
+    use super::super::{WatcherTerminalResendAction, watcher_terminal_resend_action_gated};
     use crate::services::discord::turn_finalizer::TurnKey;
     use crate::services::discord::{
         DeliveryLeaseCell, DeliveryLeaseKey, LeaseHolder, LeaseOutcome, LeaseSnapshot, lease_now_ms,

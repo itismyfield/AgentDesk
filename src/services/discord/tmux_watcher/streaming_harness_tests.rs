@@ -2,13 +2,11 @@
 //! appended transcript and a recording Discord, one child process per test.
 
 use super::super::fixture_test_support::streaming_harness_tests::{
-    CLAUDE, Harness, Observed, PostRetry, field, isolated_in_module, said, stop, user,
+    Harness, field, isolated_in_module, said, stop, user,
 };
 use super::super::*;
-use crate::services::discord::outbound::delivery_record as dr;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 #[path = "o_delegated_watcher_tests.rs"]
 mod o_delegated_watcher_tests;
@@ -19,12 +17,6 @@ mod post_stream_exit_host_tests;
 
 #[path = "o_tail_owned_close_tests.rs"]
 mod o_tail_owned_close_tests;
-
-/// True inside the isolated child. The parent re-runs `test` there with its own
-/// runtime root, fake `tmux` on `PATH` and a zero streaming interval, then checks it passed.
-pub fn isolated(test: &str) -> bool {
-    isolated_in("streaming_baseline_tests", test, &[])
-}
 
 /// `isolated` for a test in the sibling module `submodule`, with extra child env.
 pub fn isolated_in(submodule: &str, test: &str, envs: &[(&str, &str)]) -> bool {

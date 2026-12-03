@@ -7,10 +7,8 @@ use super::orphan_terminal_frame::{
     OrphanTerminalFrameFacts, TERMINAL_FRAME_OWNER_OR_RECORD_INVARIANT,
     observe_orphan_terminal_frame,
 };
-use super::rowless_delivery_authority::{lease_has_live_holder, ledger_owes_output};
 use super::*;
 use crate::services::discord::inflight::RelayOwnerKind;
-use crate::services::discord::{DeliveryLeaseKey, LeaseHolder, LeaseOutcome, LeaseSnapshot};
 
 const SESSION: &str = "AgentDesk-claude-adk-cc";
 pub(super) const FRAME_START: u64 = 1_534_426;
@@ -439,4 +437,3 @@ pub(super) async fn admitted_losses_under_root(
     );
     admitted_losses(channel_id) - before
 }
-

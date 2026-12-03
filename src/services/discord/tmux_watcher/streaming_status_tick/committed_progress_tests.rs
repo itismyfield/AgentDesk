@@ -7,7 +7,6 @@ use super::*;
 use crate::services::discord::inflight::{
     InflightTurnIdentity, WatcherProgressOutcome, load_inflight_state, save_inflight_state,
 };
-use std::sync::Mutex;
 use std::time::Duration;
 
 const CONTINUE: StreamingStatusTickOutcome = StreamingStatusTickOutcome::ContinueStreamingLoop;
@@ -15,22 +14,6 @@ const FALLTHROUGH: StreamingStatusTickOutcome = StreamingStatusTickOutcome::Fall
 
 #[rustfmt::skip]
 fn msg(id: u64) -> Option<serenity::MessageId> { Some(serenity::MessageId::new(id)) }
-
-#[rustfmt::skip]
-fn expect(fx: &Fixture, identity: Option<&InflightTurnIdentity>, want: WatcherProgressOutcome) {
-    assert_eq!(wrapper_patch(fx, identity, None, TRAILING_BODY), want);
-}
-
-/// The real `tmux.rs` wrapper with a post-send-shaped patch: anchor id, nonzero
-/// sent offset and frozen rollover ids.
-#[rustfmt::skip]
-fn wrapper_patch(fx: &Fixture, identity: Option<&InflightTurnIdentity>,
-    anchor: Option<serenity::MessageId>, body: &str) -> WatcherProgressOutcome {
-    persist_watcher_stream_progress(
-        &fx.provider, fx.channel, &fx.tmux, identity, anchor, body, body.len(),
-        None, None, None, false, false, &[serenity::MessageId::new(5_191_004)],
-    )
-}
 
 /// Local axum recorder: every Discord method/URI is captured, and no external
 /// network, tmux or database call happens.

@@ -2,7 +2,6 @@
 //! file's EOF (L4'), and reporting a cap that has stopped being enforced (L4).
 
 use super::*;
-use crate::services::discord::inflight::RelayOwnerKind;
 use std::sync::atomic::Ordering;
 
 const CAP: u64 = crate::services::tmux_common::JSONL_SIZE_CAP_BYTES;

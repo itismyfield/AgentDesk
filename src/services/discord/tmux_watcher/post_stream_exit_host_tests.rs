@@ -2,26 +2,15 @@
 //! is killed, and only a local tmux death ends a turn or clears its row.
 
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::services::discord::host_teardown_gate::test_support::{Stored, channel_key, seed};
-use crate::services::tmux_common::{session_dead_marker_path, session_temp_path};
+use crate::services::tmux_common::session_temp_path;
 
 const T0: &str = "ADK-P4B2 T0 delivered before the watcher attached";
 const STREAMING: &str = "ADK-P4B2 T1 streaming when the pane dies";
-const RESET: &str = "세션을 초기화했습니다";
 const LEGACY_BASE: u64 = 40;
-const O_BASE: u64 = 60;
-const PER_GROUP: u64 = 20;
 
 fn turn(prompt: &str, body: &str) -> String {
     format!("{}{}{}", user(prompt), said(body), stop())
-}
-
-fn o_channels() -> String {
-    let ids: Vec<String> = (O_BASE..O_BASE + PER_GROUP)
-        .map(|case| format!("[{},\"claude_tui\"]", 6_284_100 + case))
-        .collect();
-    format!("[{}]", ids.join(","))
 }
 
 /// The host evidence the `.host_kind` marker and the inflight row carry.
@@ -29,8 +18,6 @@ fn o_channels() -> String {
 enum Host {
     /// No marker and no row locator.
     Local,
-    /// A Herdr marker.
-    Marker,
     /// A row bound to a Herdr pane.
     Locator,
     /// A row locator this build cannot read.
@@ -65,7 +52,6 @@ async fn attached(
         crate::services::tui_o::cutover::test_override::bind_claude_tui_session(&h.tmux, &h.path)
     });
     let marker = match host {
-        Host::Marker => Some("herdr"),
         Host::Conflict => Some("tmux"),
         _ => None,
     };
@@ -83,7 +69,7 @@ async fn attached(
             row["host_locator"] =
                 serde_json::json!({"host_kind": "zellij", "host_session_id": "z1"})
         }
-        Host::Local | Host::Marker => {}
+        Host::Local => {}
     }
     if host == Host::Nameless {
         row["tmux_session_name"] = serde_json::Value::Null;
@@ -105,12 +91,6 @@ async fn attached(
 fn removals(h: &Harness) -> Vec<String> {
     let removed = h.events("inflight state row removal");
     removed.iter().filter_map(|l| field(l, "reason")).collect()
-}
-
-#[derive(Clone, Copy, Debug)]
-enum End {
-    Death,
-    Cancel,
 }
 
 // A streaming turn whose pane dies with no exit reason hands off and clears its row only when
@@ -157,9 +137,3 @@ async fn collector_death_keeps_a_turn_bound_to_another_host() {
         assert!(removals(&h).is_empty(), "{host:?}");
     }
 }
-
-fn set_mode(path: &str, mode: u32) {
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
-}
-
