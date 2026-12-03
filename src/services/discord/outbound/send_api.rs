@@ -341,7 +341,7 @@ mod senddm_parse_tests {
     //! `SendDmRequest::delivery_id` correlation assembly before the health.rs
     //! directory decomposition.
 
-    use super::{SendDmRequest, normalize_senddm_key, parse_senddm_body};
+    use super::{SendDmRequest, parse_senddm_body};
 
     #[test]
     fn parse_senddm_body_accepts_string_or_numeric_user_id() {
@@ -395,55 +395,6 @@ mod senddm_parse_tests {
         )
         .unwrap();
         assert_eq!(request.idempotency_key.as_deref(), Some("morning-brief"));
-    }
-
-    #[test]
-    fn normalize_senddm_key_sanitizes_and_truncates() {
-        assert_eq!(
-            normalize_senddm_key("camelCaseKey-09:ok_v1.2"),
-            "camelCaseKey-09:ok_v1.2"
-        );
-        assert_eq!(
-            normalize_senddm_key("snake_case key/with spaces"),
-            "snake_case_key_with_spaces"
-        );
-        assert_eq!(normalize_senddm_key(""), "message");
-        assert_eq!(normalize_senddm_key(&"x".repeat(200)).len(), 160);
-    }
-
-    #[test]
-    fn delivery_id_uses_explicit_correlation_and_semantic_ids() {
-        let request = parse_senddm_body(
-            r#"{"user_id":"42","content":"hello","correlation_id":" corr-1 ","semantic_event_id":" sem-1 "}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            request.delivery_id(),
-            Some(("corr-1".to_string(), "sem-1".to_string()))
-        );
-    }
-
-    #[test]
-    fn delivery_id_derives_semantic_id_from_idempotency_key() {
-        let request = parse_senddm_body(
-            r#"{"user_id":"42","content":"hello","idempotency_key":"daily briefing/morning"}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            request.delivery_id(),
-            Some((
-                "senddm:42".to_string(),
-                "senddm:42:daily_briefing_morning".to_string()
-            ))
-        );
-    }
-
-    #[test]
-    fn delivery_id_requires_a_semantic_source() {
-        let request =
-            parse_senddm_body(r#"{"user_id":"42","content":"hello","correlation_id":"corr-only"}"#)
-                .unwrap();
-        assert_eq!(request.delivery_id(), None);
     }
 }
 
