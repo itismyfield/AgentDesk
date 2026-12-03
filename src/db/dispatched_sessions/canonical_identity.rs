@@ -3,12 +3,13 @@ use sqlx::{PgPool, Postgres, Row, Transaction};
 #[path = "key_promotion.rs"]
 pub mod key_promotion;
 use key_promotion::RegistrationWitness;
+#[path = "hook_update.rs"]
+mod hook_update;
 #[cfg(all(test, unix))]
 #[path = "key_promotion_pg_tests.rs"]
 mod key_promotion_pg_tests;
 #[path = "retired_status_fence.rs"]
 pub(crate) mod retired_status_fence;
-use retired_status_fence::retired_revival_fence;
 
 use crate::db::dispatched_sessions::HookSessionUpsert;
 
@@ -111,6 +112,8 @@ pub struct HookSessionUpsertOutcome {
     pub session_key: String,
     /// False when an existing row's update was skipped by its `WHERE` fence (no row change).
     pub applied: bool,
+    /// True when an incoming dispatch failed the ordering check on the locked row.
+    pub stale_dispatch: bool,
 }
 
 /// Durable actor state observed before admitting a new mailbox actor.
@@ -299,29 +302,16 @@ async fn upsert_hook_session_pg(
                 expected_terminal_nonce,
             )
             .await?;
-            let applied = update_target(
+            hook_update::update_existing(
                 &mut tx,
-                target.id,
+                target,
                 &params,
                 identity,
                 expected_actor,
                 alias_nonce,
+                registration,
             )
-            .await?;
-            let session_key = if let Some(witness) = registration {
-                key_promotion::promote_primary(&mut tx, &target, witness).await?
-            } else {
-                preserve_alias(&mut tx, params.session_key, target.id).await?;
-                target.session_key
-            };
-            (
-                HookSessionUpsertOutcome {
-                    inserted: false,
-                    session_key,
-                    applied,
-                },
-                target.id,
-            )
+            .await?
         }
         None if expected_terminal_nonce.is_some() => {
             return Err(conflict(
@@ -881,102 +871,6 @@ async fn preserve_alias(
     Ok(())
 }
 
-async fn update_target(
-    tx: &mut Transaction<'_, Postgres>,
-    session_id: i64,
-    params: &HookSessionUpsert<'_>,
-    identity: Option<CanonicalSessionIdentity<'_>>,
-    expected_actor: Option<(Option<&str>, Option<&str>)>,
-    expected_terminal_nonce: Option<&str>,
-) -> Result<bool, HookSessionUpsertError> {
-    // Recheck background occupancy under the parent lock so a late terminal
-    // publication cannot restore awaiting_bg after the last child closed.
-    let terminal_actor_fenced = expected_terminal_nonce.is_some();
-    let updated = sqlx::query(concat!(
-        "UPDATE sessions SET
-            status = CASE
-              WHEN lower($2) = 'awaiting_bg'
-               AND COALESCE(active_children, 0) = 0
-               AND NOT EXISTS (
-                   SELECT 1 FROM sessions child
-                    WHERE child.parent_session_id = sessions.id
-                      AND child.closed_at IS NULL
-               )
-              THEN 'idle'
-              ELSE $2
-            END,
-            instance_id = COALESCE(NULLIF(BTRIM($3), ''), instance_id),
-            provider = $4,
-            session_info = COALESCE($5, session_info),
-            model = COALESCE($6, model),
-            tokens = CASE WHEN $7 IS NOT NULL THEN $7 ELSE tokens END,
-            tokens_updated_at = CASE WHEN $7 IS NOT NULL THEN NOW() ELSE tokens_updated_at END,
-            cwd = COALESCE($8, cwd),
-            active_dispatch_id = CASE
-              WHEN lower($2) IN ('disconnected', 'aborted') THEN NULL
-              WHEN $9 IS NOT NULL THEN $9
-              ELSE active_dispatch_id
-            END,
-            agent_id = COALESCE(NULLIF(BTRIM($10), ''), NULLIF(BTRIM(agent_id), '')),
-            thread_channel_id = COALESCE($11, thread_channel_id),
-            channel_id = COALESCE($12, channel_id),
-            identity_kind = COALESCE($13, identity_kind),
-            discord_token_hash = COALESCE($14, discord_token_hash),
-            claude_session_id = COALESCE($15, claude_session_id),
-            claude_session_id_recorded_at = CASE
-              WHEN $15 IS NULL THEN claude_session_id_recorded_at
-              WHEN claude_session_id IS DISTINCT FROM $15 THEN NOW()
-              ELSE COALESCE(claude_session_id_recorded_at, NOW())
-            END,
-            raw_provider_session_id = COALESCE($16, raw_provider_session_id),
-            active_turn_nonce = COALESCE($17, active_turn_nonce),
-            dispatched_origin_turn_nonce = CASE
-              WHEN $17 IS NULL THEN dispatched_origin_turn_nonce
-              WHEN $18 THEN $17
-              ELSE NULL
-            END,
-            last_heartbeat = NOW()
-         WHERE id = $1 AND (NOT $19 OR (
-             active_turn_nonce IS NOT DISTINCT FROM $20 AND status IS NOT DISTINCT FROM $21))
-           AND (NOT $22 OR active_turn_nonce IS NOT DISTINCT FROM $23)
-           AND ",
-        retired_revival_fence!()
-    ))
-    .bind(session_id)
-    .bind(params.status)
-    .bind(params.instance_id)
-    .bind(params.provider)
-    .bind(params.session_info)
-    .bind(params.model)
-    .bind(params.tokens)
-    .bind(params.cwd)
-    .bind(params.active_dispatch_id)
-    .bind(params.agent_id)
-    .bind(params.thread_channel_id)
-    .bind(params.channel_id)
-    .bind(identity.map(|value| value.kind.as_str()))
-    .bind(identity.map(|value| value.discord_token_hash))
-    .bind(params.claude_session_id)
-    .bind(params.raw_provider_session_id)
-    .bind(params.turn_start_nonce)
-    .bind(params.dispatched_origin)
-    .bind(expected_actor.is_some())
-    .bind(expected_actor.and_then(|(_, nonce)| nonce))
-    .bind(expected_actor.and_then(|(status, _)| status))
-    .bind(terminal_actor_fenced)
-    .bind(expected_terminal_nonce)
-    .execute(&mut **tx)
-    .await
-    .map_err(database_error)?;
-    if (expected_actor.is_some() || terminal_actor_fenced) && updated.rows_affected() != 1 {
-        return Err(conflict(
-            SessionIdentityConflictKind::OwnershipMismatch,
-            "hook session actor state changed after observation",
-        ));
-    }
-    Ok(updated.rows_affected() == 1)
-}
-
 async fn insert_target(
     tx: &mut Transaction<'_, Postgres>,
     params: &HookSessionUpsert<'_>,
@@ -1008,7 +902,11 @@ async fn insert_target(
     .bind(params.model)
     .bind(params.tokens)
     .bind(params.cwd)
-    .bind(params.active_dispatch_id)
+    .bind(
+        params
+            .active_dispatch_id
+            .filter(|_| super::session_status::is_live_status(params.status)),
+    )
     .bind(params.thread_channel_id)
     .bind(params.channel_id)
     .bind(identity.map(|value| value.kind.as_str()))
@@ -1027,6 +925,7 @@ async fn insert_target(
             inserted: true,
             session_key: params.session_key.to_string(),
             applied: true,
+            stale_dispatch: false,
         },
         inserted,
     ))

@@ -39,7 +39,11 @@ async fn hook_session_pg<R: ManagedResetPort>(
     // existing `sessions.tokens` (#2045 follow-up: `save_provider_session_id`
     // and similar callers used to zero this column on every metadata update).
     let tokens = body.tokens.map(|t| t as i64);
-    let active_dispatch_id = normalize_hook_active_dispatch_id(status, body.dispatch_id.as_deref());
+    let reported_dispatch_id = body
+        .dispatch_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
     let turn_start_nonce = body
         .turn_start_nonce
         .as_deref()
@@ -79,7 +83,7 @@ async fn hook_session_pg<R: ManagedResetPort>(
         model: body.model.as_deref(),
         tokens,
         cwd: body.cwd.as_deref(),
-        active_dispatch_id: active_dispatch_id.as_deref(),
+        active_dispatch_id: reported_dispatch_id,
         thread_channel_id: thread_channel_id.as_deref(),
         // #3207 (part 2) P0: persist the unique channel id so worktree reuse
         // can require an exact channel match. Prefer the explicit channel id
@@ -113,6 +117,7 @@ async fn hook_session_pg<R: ManagedResetPort>(
     };
 
     match result {
+        Ok(outcome) if outcome.stale_dispatch => Ok((StatusCode::OK, Json(json!({"ok": true})))),
         Ok(outcome) => {
             let is_new_session = outcome.inserted;
             let resolved_session_key = outcome.session_key;
