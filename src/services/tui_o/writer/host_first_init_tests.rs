@@ -196,6 +196,79 @@ async fn a_gate_closed_before_the_held_write_creates_nothing_until_owned_again()
     abort(tasks);
 }
 
+// A lease transition on a gate whose first activation waits on another channel's activation waits
+// too, and completes once that one lets the serial lock go and this one has written.
+#[tokio::test(start_paused = true)]
+async fn a_transition_waits_while_its_activation_waits_on_the_serial_lock() {
+    const FIRST: u64 = 61_807;
+    const NEXT: u64 = 61_808;
+    let (held_tx, held) = std::sync::mpsc::channel();
+    let (go_tx, go) = std::sync::mpsc::channel::<()>();
+    // FIRST activates on its own runtime and holds the serial lock until told to go.
+    let first = std::thread::spawn(move || {
+        let mut runtime = tokio::runtime::Builder::new_current_thread();
+        let runtime = runtime.enable_all().start_paused(true).build().unwrap();
+        runtime.block_on(async move {
+            let harness = fresh_on(FIRST);
+            harness.gate.acquired();
+            let _selected = test_override::force_candidates(&[(FIRST, CodexTui)]);
+            test_hook::set(FIRST, Step::BeforeWrite, move || {
+                held_tx.send(()).unwrap();
+                go.recv().unwrap();
+                Ok(())
+            });
+            let (io, ready) = (TestIo::over(&harness), Arc::new(Readiness::default()));
+            let _tasks = start_codex(&harness, &io, &ready);
+            polls(3).await;
+            harness.store.read_init(FIRST).unwrap().is_some()
+        })
+    });
+    held.recv_timeout(WATCHDOG)
+        .expect("FIRST holds the serial lock");
+    let harness = fresh_on(NEXT);
+    harness.gate.acquired();
+    let _selected = test_override::force_candidates(&[(NEXT, CodexTui)]);
+    let (observer, changing) = (Arc::clone(&harness.gate), Arc::clone(&harness.gate));
+    let (entered_tx, entered) = std::sync::mpsc::channel();
+    test_hook::set(NEXT, Step::BeforeLock, move || {
+        let locked = std::thread::spawn(move || observer.locked_for_test());
+        entered_tx.send(locked.join().unwrap()).unwrap();
+        Ok(())
+    });
+    // NEXT's activation blocks this runtime until FIRST lets go, so the transition runs off it.
+    let transition = std::thread::spawn(move || {
+        let locked = entered
+            .recv_timeout(WATCHDOG)
+            .expect("NEXT began its activation");
+        let (asked_tx, asked) = std::sync::mpsc::channel();
+        let lost = std::thread::spawn(move || {
+            let at = std::time::Instant::now();
+            asked_tx.send(()).unwrap();
+            changing.lost();
+            at.elapsed()
+        });
+        asked.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let waited = !lost.is_finished();
+        go_tx.send(()).unwrap();
+        (locked, waited, lost.join().unwrap())
+    });
+    let (io, ready) = (TestIo::over(&harness), Arc::new(Readiness::default()));
+    let _tasks = start_codex(&harness, &io, &ready);
+    polls(3).await;
+    let (locked, waited, took) = transition.join().unwrap();
+    assert!(locked, "NEXT activates under its gate's admission");
+    assert!(
+        waited,
+        "the transition waited while FIRST held the serial lock"
+    );
+    eprintln!("[first_init] the lease transition waited {took:?}");
+    assert!(first.join().unwrap(), "FIRST committed");
+    assert!(harness.store.read_init(NEXT).unwrap().is_some());
+    let lost = crate::services::tui_o::ownership::GatewayOwnership::Lost;
+    assert_eq!(harness.gate.current(), lost);
+}
+
 #[path = "host_codex_takeover_tests.rs"]
 mod codex_takeover;
 

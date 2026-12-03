@@ -29,6 +29,10 @@ fn command(id: &str, body: &str) -> Value {
     json!({"type":"attachment","uuid":id,"attachment":{"type":"queued_command","prompt":body,"commandMode":"prompt","origin":{"kind":"human"}}})
 }
 
+fn command(id: &str, body: &str) -> Value {
+    json!({"type":"attachment","uuid":id,"attachment":{"type":"queued_command","prompt":body,"commandMode":"prompt","origin":{"kind":"human"}}})
+}
+
 fn answer(id: &str) -> Value {
     json!({"type":"assistant","uuid":id,"apiBlockIndex":0,"message":{"id":id,"content":[{"type":"text","text":id}]}})
 }
@@ -109,6 +113,21 @@ fn piece(f: &Fixture, key: &str, range: std::ops::Range<u64>) -> Derived {
     })
 }
 
+/// The replies a binary without `Prepared.reply_to` rebuilds: from `ReplyTo` records only.
+fn older_replies(harness: &Harness) -> std::collections::BTreeMap<u64, u64> {
+    let path = harness.port.ledger.lock().unwrap().clone().unwrap();
+    let lines = std::fs::read_to_string(path).unwrap();
+    let entries = lines
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap()["entry"].take());
+    let reply =
+        |e: Value| (e["type"] == "reply_to").then(|| (e["serial"].as_u64(), e["anchor"].as_u64()));
+    entries
+        .filter_map(reply)
+        .map(|(s, a)| (s.unwrap(), a.unwrap()))
+        .collect()
+}
+
 /// The piece with its reply source replaced, as a retry or a notice carries it.
 fn fixed(item: Derived, reply: Option<ReplyRef>) -> Derived {
     let Derived::Piece(mut work) = item else {
@@ -125,6 +144,54 @@ fn tool(f: &Fixture, key: &str, range: std::ops::Range<u64>) -> Derived {
         work.unit_key.kind = crate::services::tui_o::shadow::UnitKind::Tool;
     }
     item
+}
+
+/// An input absorbed into a TUI-opened turn, in any absorption order: only its first answer replies
+/// to it, never earlier or blank text, a tool card or the tail line; one joined mark.
+#[tokio::test]
+async fn joined_input_gets_the_merged_answer_in_every_absorption_order() {
+    for order in 0..3 {
+        let f = Fixture::new();
+        f.register("b", "ours");
+        let early = append(&f, &[user("external", "direct TUI input"), answer("zero")]);
+        f.append(&[queue("enqueue", "ours")]);
+        match order {
+            0 => f.append(&[absorbed("ours"), command("command", "ours")]),
+            1 => f.append(&[command("command", "ours"), absorbed("ours")]),
+            _ => f.append(&[absorbed("ours")]),
+        }
+        let first = append(&f, &[answer("one")]);
+        let last = append(&f, &[answer("two"), close()]);
+        let harness = Harness::new();
+        harness.gate.acquired();
+        let (mut writer, anchors) = (harness.writer(), Anchors::default());
+        writer.attach_reply_anchors(anchors.clone());
+        settle(&f, &anchors, &registrations(&f, &[("b", B)]));
+        let Derived::Piece(mut blank) = piece(&f, "blank", first.clone()) else {
+            unreachable!("a piece")
+        };
+        blank.payload = " \n".into();
+        for item in [
+            piece(&f, "zero", early),
+            Derived::Piece(blank),
+            tool(&f, "card", first.clone()),
+            piece(&f, "first", first),
+            piece(&f, "last", last.clone()),
+            tool(&f, "tail", last),
+        ] {
+            assert_eq!(writer.deliver(&item).await, Step::Done, "order={order}");
+        }
+        assert_eq!(
+            *harness.port.reply_to.lock().unwrap(),
+            [None, None, None, Some(B), None, None],
+            "order={order}"
+        );
+        assert_eq!(*harness.port.joined.lock().unwrap(), [B], "order={order}");
+        let ledger = writer.store().ledger();
+        let replies = (0..ledger.next_serial()).filter_map(|s| Some((s, ledger.reply_to(s)?)));
+        let current: std::collections::BTreeMap<_, _> = replies.collect();
+        assert_eq!(older_replies(&harness), current, "order={order}");
+    }
 }
 
 /// A `ReplyTo` an older writer left before its `Prepared` belongs to no piece: whichever piece

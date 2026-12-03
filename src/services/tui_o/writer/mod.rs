@@ -38,6 +38,8 @@ mod tool_cards;
 pub(crate) mod tool_images;
 mod tool_results;
 pub(crate) mod turn_summary;
+#[cfg(test)]
+mod turn_summary_tests;
 
 #[cfg(test)]
 mod tool_card_tests;
