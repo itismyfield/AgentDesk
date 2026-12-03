@@ -51,6 +51,7 @@ fn record(native_key: &str, payload: &str, outcome: Option<PieceOutcome>) -> Pie
         unit_key: unit(native_key, UnitKind::Body),
         piece_index: 0,
         payload: payload.into(),
+        posted_payload_nonblank: false,
         anchor_id: 40,
         epoch: 1,
         prepared_at: Utc::now(),

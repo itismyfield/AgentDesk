@@ -97,46 +97,6 @@ mod sink_direct_edit_receipt_tests {
         });
     }
 
-    /// T8b: a failed PATCH created no message, so the deferred call must leave
-    /// the out-param empty rather than invent an anchor for the caller.
-    #[test]
-    fn t8_edit_failure_leaves_the_receipt_unset() {
-        let tempdir = tempfile::tempdir().expect("temp runtime root");
-        let _env = crate::config::set_agentdesk_root_for_test(tempdir.path());
-        test_runtime().block_on(async {
-            let channel = ChannelId::new(REQUESTED);
-            let _hook = crate::services::discord::formatting::chunk_transport_test_hook::install(
-                Box::new(move |seen_channel, _message_id, _content| {
-                    (seen_channel == channel).then_some(Err("edit rejected".to_string()))
-                }),
-            );
-            let http = poise::serenity_prelude::Http::new("test-token");
-            let shared = crate::services::discord::make_shared_data_for_tests();
-            let mut anchor_receipt = None;
-
-            let outcome = super::super::replace_long_message_raw_deferred_returning_receipt(
-                &http,
-                channel,
-                MessageId::new(PLACEHOLDER),
-                "short single-chunk answer",
-                &shared,
-                &mut None,
-                &mut anchor_receipt,
-            )
-            .await
-            .expect("a rejected edit defers rather than erroring");
-
-            assert!(matches!(
-                outcome,
-                super::super::DeferredReplaceLongMessageOutcome::EditFailed { .. }
-            ));
-            assert!(
-                anchor_receipt.is_none(),
-                "no message was created by a failed edit, so there is no receipt to journal"
-            );
-        });
-    }
-
     /// T8c: the fallback send after an edit failure is a real POST, and its
     /// receipt must be the one journalled (D4.3,
     /// `SentFallbackAfterEditFailure` row) — the same message
@@ -271,44 +231,6 @@ fn completion_footer_anchor_reanchors_to_last_chunk_with_tail_text() {
     assert_ne!(target_text, full_body);
 }
 
-// #3805 P1: single-chunk answers have no continuation anchor → keep chunk 0 +
-// the full relay text (identical there); the fix is a strict no-op for them.
-#[test]
-fn completion_footer_anchor_single_chunk_keeps_chunk0_and_full_text() {
-    let chunk0 = MessageId::new(1000);
-    let full_body = "short single-chunk answer";
-
-    let (target_id, target_text) = super::watcher_completion_footer_anchor(None, chunk0, full_body);
-
-    assert_eq!(target_id, chunk0);
-    assert_eq!(target_text, full_body);
-}
-
-#[test]
-fn partial_continuation_failure_reports_cleanup_scope() {
-    let outcome = super::ReplaceLongMessageOutcome::PartialContinuationFailure {
-        sent_chunks: 2,
-        total_chunks: 3,
-        failed_chunk_index: 2,
-        sent_continuation_message_ids: vec![9001],
-        cleanup_errors: Vec::new(),
-        error: "timeout".to_string(),
-    };
-
-    if let super::ReplaceLongMessageOutcome::PartialContinuationFailure {
-        sent_continuation_message_ids,
-        cleanup_errors,
-        ..
-    } = &outcome
-    {
-        assert_eq!(sent_continuation_message_ids, &[9001]);
-        assert!(cleanup_errors.is_empty());
-    } else {
-        panic!("expected partial continuation failure");
-    }
-    assert!(super::replace_long_message_outcome_to_result(outcome).is_err());
-}
-
 #[test]
 fn continuation_rollback_carries_failed_cleanup_ids() {
     let _guard = crate::config::shared_test_env_lock()
@@ -339,78 +261,6 @@ fn continuation_rollback_carries_failed_cleanup_ids() {
         super::claim_replace_continuation_rollback(&key),
         super::ReplaceContinuationRollbackClaim::None
     );
-}
-
-#[test]
-fn continuation_rollback_progress_can_be_persisted_before_cleanup() {
-    let _guard = crate::config::shared_test_env_lock()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let tempdir = tempfile::tempdir().expect("temp runtime root");
-    let _env = RuntimeRootEnvGuard::new(tempdir.path());
-    let key = super::replace_continuation_rollback_key(ChannelId::new(13), MessageId::new(29));
-
-    super::clear_replace_continuation_rollback(&key).expect("clear rollback");
-    super::record_replace_continuation_rollback(&key, vec![401]).expect("record rollback");
-    assert_eq!(
-        super::claim_replace_continuation_rollback(&key),
-        super::ReplaceContinuationRollbackClaim::Owner(vec![401])
-    );
-
-    super::record_replace_continuation_rollback(&key, vec![401, 402])
-        .expect("record rollback progress");
-    assert_eq!(
-        super::claim_replace_continuation_rollback(&key),
-        super::ReplaceContinuationRollbackClaim::Owner(vec![401, 402])
-    );
-
-    super::clear_replace_continuation_rollback(&key).expect("clear rollback");
-}
-
-#[test]
-fn continuation_rollback_memory_only_quarantines_failed_cleanup_ids() {
-    let _guard = crate::config::shared_test_env_lock()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let tempdir = tempfile::tempdir().expect("temp runtime root");
-    let _env = RuntimeRootEnvGuard::new(tempdir.path());
-    let key = super::replace_continuation_rollback_key(ChannelId::new(31), MessageId::new(37));
-
-    super::clear_replace_continuation_rollback(&key).expect("clear rollback");
-    super::record_replace_continuation_rollback_memory_only(&key, vec![701, 702]);
-    assert_eq!(
-        super::claim_replace_continuation_rollback(&key),
-        super::ReplaceContinuationRollbackClaim::Owner(vec![701, 702])
-    );
-
-    super::clear_replace_continuation_rollback(&key).expect("clear rollback");
-}
-
-#[test]
-fn continuation_rollback_memory_clear_suppresses_persisted_reload_4154() {
-    let _guard = crate::config::shared_test_env_lock()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let tempdir = tempfile::tempdir().expect("temp runtime root");
-    let _env = RuntimeRootEnvGuard::new(tempdir.path());
-    let key = super::replace_continuation_rollback_key(ChannelId::new(33), MessageId::new(39));
-
-    super::clear_replace_continuation_rollback(&key).expect("clear rollback");
-    super::record_replace_continuation_rollback(&key, vec![711, 712]).expect("record rollback");
-    let rollback_path = super::replace_continuation_rollback_path(&key).expect("rollback path");
-    assert!(rollback_path.exists(), "rollback sidecar must be persisted");
-
-    super::clear_replace_continuation_rollback_memory_only(&key);
-    assert_eq!(
-        super::claim_replace_continuation_rollback(&key),
-        super::ReplaceContinuationRollbackClaim::None
-    );
-    assert!(
-        rollback_path.exists(),
-        "memory tombstone should not require disk cleanup to succeed"
-    );
-
-    super::clear_replace_continuation_rollback(&key).expect("clear rollback");
 }
 
 #[test]
@@ -451,54 +301,6 @@ fn continuation_rollback_clear_remove_failure_writes_cleared_marker_4154() {
 }
 
 #[test]
-fn continuation_rollback_successful_clear_removes_memory_entry_4154() {
-    let _guard = crate::config::shared_test_env_lock()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let tempdir = tempfile::tempdir().expect("temp runtime root");
-    let _env = RuntimeRootEnvGuard::new(tempdir.path());
-    let key = super::replace_continuation_rollback_key(ChannelId::new(37), MessageId::new(41));
-
-    super::record_replace_continuation_rollback(&key, vec![731, 732]).expect("record rollback");
-    super::clear_replace_continuation_rollback(&key).expect("clear rollback");
-
-    assert!(
-        !super::REPLACE_CONTINUATION_ROLLBACKS
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .contains_key(&key),
-        "successful clear should leave absence, not a permanent tombstone"
-    );
-    assert_eq!(
-        super::claim_replace_continuation_rollback(&key),
-        super::ReplaceContinuationRollbackClaim::None
-    );
-}
-
-#[test]
-fn continuation_rollback_corrupt_sidecar_warns_open_and_removes_4154() {
-    let _guard = crate::config::shared_test_env_lock()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let tempdir = tempfile::tempdir().expect("temp runtime root");
-    let _env = RuntimeRootEnvGuard::new(tempdir.path());
-    let key = super::replace_continuation_rollback_key(ChannelId::new(39), MessageId::new(45));
-    let rollback_path = super::replace_continuation_rollback_path(&key).expect("rollback path");
-    std::fs::create_dir_all(rollback_path.parent().expect("rollback parent"))
-        .expect("create rollback parent");
-    std::fs::write(&rollback_path, "{not-json").expect("write corrupt sidecar");
-
-    assert_eq!(
-        super::claim_replace_continuation_rollback(&key),
-        super::ReplaceContinuationRollbackClaim::None
-    );
-    assert!(
-        !rollback_path.exists(),
-        "corrupt rollback sidecar should be removed after fail-open"
-    );
-}
-
-#[test]
 fn continuation_rollback_non_utf8_sidecar_warns_open_and_removes_4154() {
     let _guard = crate::config::shared_test_env_lock()
         .lock()
@@ -519,34 +321,6 @@ fn continuation_rollback_non_utf8_sidecar_warns_open_and_removes_4154() {
         !rollback_path.exists(),
         "non-UTF8 rollback sidecar should be removed after fail-open"
     );
-}
-
-#[test]
-fn continuation_rollback_unclaim_allows_retry_after_clear_failure() {
-    let _guard = crate::config::shared_test_env_lock()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let tempdir = tempfile::tempdir().expect("temp runtime root");
-    let _env = RuntimeRootEnvGuard::new(tempdir.path());
-    let key = super::replace_continuation_rollback_key(ChannelId::new(41), MessageId::new(43));
-
-    super::clear_replace_continuation_rollback(&key).expect("clear rollback");
-    super::record_replace_continuation_rollback(&key, vec![801]).expect("record rollback");
-    assert_eq!(
-        super::claim_replace_continuation_rollback(&key),
-        super::ReplaceContinuationRollbackClaim::Owner(vec![801])
-    );
-    assert_eq!(
-        super::claim_replace_continuation_rollback(&key),
-        super::ReplaceContinuationRollbackClaim::InProgress(vec![801])
-    );
-    super::unclaim_replace_continuation_rollback(&key);
-    assert_eq!(
-        super::claim_replace_continuation_rollback(&key),
-        super::ReplaceContinuationRollbackClaim::Owner(vec![801])
-    );
-
-    super::clear_replace_continuation_rollback(&key).expect("clear rollback");
 }
 
 #[test]

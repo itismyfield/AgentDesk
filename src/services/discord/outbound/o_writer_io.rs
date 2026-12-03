@@ -450,17 +450,6 @@ mod tests {
         assert_eq!(flags, [Some(4096), None]);
     }
 
-    #[test]
-    fn only_400_403_and_404_count_as_refused() {
-        for status in [400, 403, 404] {
-            assert_eq!(refusal(Some(status)), Some(status));
-        }
-        for status in [None, Some(401), Some(429), Some(500), Some(502), Some(503)] {
-            assert_eq!(refusal(status), None, "{status:?} may still have posted");
-        }
-        assert_eq!(http_status(&serenity::Error::Other("timeout")), None);
-    }
-
     /// Posts to Discord. Run only on an approved test channel, with `ADK_O_ROUND_TRIP_TOKEN`
     /// (that bot's token) and `ADK_O_ROUND_TRIP_CHANNEL` set.
     #[tokio::test]

@@ -95,6 +95,7 @@ where
     let mut restart_notices = writer::restart_notice::Delivery::default();
     let mut next = None;
     while !actor.writer.is_stopped() && !*stop.borrow() {
+        actor.writer.retry_cycle = None;
         let wake = match next.take() {
             Some(delay) => match tick
                 .wait(&mut actor, &owing.demand, &mut commands, &mut stop, delay)
@@ -114,6 +115,7 @@ where
         if matches!(wake, idle::Wake::Signal) {
             actor.writer.wake_repost();
         }
+        actor.writer.retry_cycle = Some(writer::local_retry::RetryCycle::default());
         match actor.rescope() {
             fresh_resume::Rescope::Changed => {
                 actor.writer.wake_repost();
@@ -124,6 +126,7 @@ where
             fresh_resume::Rescope::Busy => {
                 quiescent = false;
                 next = None;
+                actor.writer.retry_cycle = None;
                 // Later source reads can take the same lock, so defer the whole poll.
                 tokio::select! {
                     () = tokio::time::sleep(POLL_INTERVAL) => {},

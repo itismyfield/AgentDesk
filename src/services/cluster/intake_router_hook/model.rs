@@ -94,6 +94,7 @@ pub enum IntakeBlockedReason {
     NonPortableAttachmentRoutedTarget { target_instance_id: String },
     AttachmentUnavailable { detail: String },
     RoutingDependencyFailed { detail: String },
+    RemoteOWriter { owner_instance_id: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

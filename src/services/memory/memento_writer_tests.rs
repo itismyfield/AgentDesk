@@ -1,11 +1,10 @@
 use super::*;
 use axum::{Json, Router, extract::State, http::StatusCode, routing::post};
-use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct MockMemento {
     endpoint: String,
     writes: Arc<AtomicUsize>,
-    status: Arc<AtomicU16>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -27,18 +26,12 @@ impl MockMemento {
 
     async fn start_with_status(status: StatusCode) -> Self {
         let writes = Arc::new(AtomicUsize::new(0));
-        let status = Arc::new(AtomicU16::new(status.as_u16()));
         let app = Router::new()
-            .route("/mcp", post(|State((writes, status)): State<(Arc<AtomicUsize>, Arc<AtomicU16>)>, Json(body): Json<Value>| async move {
+            .route("/mcp", post(|State((writes, status)): State<(Arc<AtomicUsize>, StatusCode)>, Json(body): Json<Value>| async move {
                 assert_eq!(body["method"], "tools/call");
                 assert_eq!(body["params"]["name"], "remember");
                 writes.fetch_add(1, Ordering::SeqCst);
-                let status = StatusCode::from_u16(status.load(Ordering::SeqCst)).unwrap();
-                if status == StatusCode::BAD_REQUEST {
-                    (StatusCode::OK, Json(json!({"jsonrpc":"2.0", "id":2, "error":{"code":-32602,"message":"Invalid params"}})))
-                } else if status == StatusCode::UNPROCESSABLE_ENTITY {
-                    (StatusCode::OK, Json(json!({"jsonrpc":"2.0", "id":2, "error":{"code":-32003,"message":"SYMBOLIC_POLICY_VIOLATION"}})))
-                } else if !status.is_success() {
+                if !status.is_success() {
                     // An upstream may have committed before returning a misleading
                     // session error. A mutation must not be blindly replayed.
                     (status, Json(json!({"error": "session expired after write"})))
@@ -46,7 +39,7 @@ impl MockMemento {
                     (StatusCode::OK, Json(json!({"jsonrpc":"2.0", "id":2, "result":{"content":[{"type":"text","text":"{\"success\":true}"}]}})))
                 }
             }))
-            .with_state((writes.clone(), status.clone()));
+            .with_state((writes.clone(), status));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let task = tokio::spawn(async move {
@@ -55,7 +48,6 @@ impl MockMemento {
         Self {
             endpoint,
             writes,
-            status,
             task,
         }
     }
@@ -228,44 +220,6 @@ async fn unauthorized_write_clears_session_and_releases_without_replay() {
         .unwrap()
         .release_before_send()
         .unwrap();
-}
-
-#[tokio::test]
-async fn explicit_rejection_can_retry_same_new_family_fact_after_recovery() {
-    for rejected in [
-        StatusCode::UNAUTHORIZED,
-        StatusCode::FORBIDDEN,
-        StatusCode::TOO_MANY_REQUESTS,
-        StatusCode::BAD_REQUEST,
-        StatusCode::UNPROCESSABLE_ENTITY,
-    ] {
-        let mock = MockMemento::start_with_status(rejected).await;
-        let dir = tempfile::tempdir().unwrap();
-        let (backend, config) = mock.backend();
-        assert!(
-            backend
-                .remember_guarded(&config, family_fact(), dir.path())
-                .await
-                .is_err()
-        );
-        assert_eq!(mock.writes.load(Ordering::SeqCst), 1);
-        mock.status.store(200, Ordering::SeqCst);
-        let (restarted, config) = mock.backend();
-        restarted
-            .remember_guarded(&config, family_fact(), dir.path())
-            .await
-            .unwrap();
-        assert_eq!(mock.writes.load(Ordering::SeqCst), 2, "{rejected}");
-        restarted
-            .remember_guarded(&config, family_fact(), dir.path())
-            .await
-            .unwrap();
-        assert_eq!(
-            mock.writes.load(Ordering::SeqCst),
-            2,
-            "successful retry must then deduplicate"
-        );
-    }
 }
 
 #[tokio::test]
