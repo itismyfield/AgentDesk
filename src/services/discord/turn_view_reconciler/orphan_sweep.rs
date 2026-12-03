@@ -859,6 +859,99 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn intake_retention_unknown_channel_logs_once() {
+        use crate::services::discord::test_fixtures::{age_file, discord_http::MockDiscord};
+        use crate::test_support::wait::{WAIT_CAP, await_within};
+        use tracing::instrument::WithSubscriber;
+
+        let _root = scoped_runtime_root();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let gone_channel = 940_000_000_000_201;
+        let retry_channel = gone_channel + 1;
+        let gone_message = gone_channel + 10;
+        let discord = await_within(
+            MockDiscord::start_with(Arc::new(move |method, path| {
+                if method != axum::http::Method::DELETE {
+                    return None;
+                }
+                if path.contains(&format!("/channels/{gone_channel}/")) {
+                    Some((
+                        404,
+                        serde_json::json!({"code": 10003, "message": "Unknown Channel"}),
+                    ))
+                } else {
+                    Some((
+                        503,
+                        serde_json::json!({"code": 0, "message": "Service Unavailable"}),
+                    ))
+                }
+            })),
+            WAIT_CAP,
+        )
+        .await;
+        shared
+            .turn_view_reconciler
+            .use_test_reaction_http(discord.http.clone());
+        let aged_row = |channel, message| {
+            let target = TurnViewTarget::intake_user_message(
+                ChannelId::new(channel),
+                MessageId::new(message),
+            );
+            let path = write_pending_target(&shared, target);
+            age_file(&path, 8 * 24 * 60 * 60);
+            path
+        };
+        let gone_row = aged_row(gone_channel, gone_message);
+        let retry_row = aged_row(retry_channel, gone_message + 1);
+
+        let log = tempfile::NamedTempFile::new().unwrap();
+        crate::logging::test_capture::pin_callsite_interest();
+        let dispatch = tracing::Dispatch::new(
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .without_time()
+                .with_max_level(tracing::Level::DEBUG)
+                .with_writer(log.reopen().unwrap())
+                .finish(),
+        );
+        let sweep = || {
+            await_within(
+                sweep_orphan_tui_anchor_reactions(&shared, &shared.provider)
+                    .with_subscriber(dispatch.clone()),
+                WAIT_CAP,
+            )
+        };
+        assert_eq!(sweep().await, 1);
+        assert!(!gone_row.exists());
+        assert!(retry_row.exists());
+        let gone_requests = discord.calls_for(gone_channel);
+        assert_eq!(gone_requests.len(), 1);
+        assert!(gone_requests[0].starts_with("DELETE "));
+        assert_eq!(discord.calls_for(retry_channel).len(), 1);
+        let first_logs = fs::read_to_string(log.path()).unwrap();
+
+        assert_eq!(sweep().await, 0);
+        assert!(!gone_row.exists());
+        assert!(retry_row.exists());
+        assert_eq!(discord.calls_for(gone_channel), gone_requests);
+        assert_eq!(discord.calls_for(retry_channel).len(), 2);
+        let all_logs = fs::read_to_string(log.path()).unwrap();
+        let gone_message = gone_message.to_string();
+        assert!(!all_logs[first_logs.len()..].contains(&gone_message));
+        let gone_logs: Vec<_> = first_logs
+            .lines()
+            .filter(|line| line.contains(&gone_message))
+            .collect();
+        let count = |level: &str| {
+            gone_logs
+                .iter()
+                .filter(|line| line.trim_start().starts_with(level))
+                .count()
+        };
+        assert_eq!((count("INFO"), count("WARN")), (1, 0), "{gone_logs:?}");
+    }
+
+    #[tokio::test]
     async fn runtime_hygiene_owner_intake_keeps_uncertain_pending_and_abort_evidence() {
         let root = scoped_runtime_root();
         let shared = crate::services::discord::make_shared_data_for_tests();

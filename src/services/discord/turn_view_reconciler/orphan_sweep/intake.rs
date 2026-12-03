@@ -1,3 +1,4 @@
+use super::super::apply::INTAKE_VIEW_RETENTION_SOURCE as SOURCE;
 use super::*;
 use crate::services::discord::{mailbox_snapshot, reaction_lifecycle, recovery_known_ids};
 use crate::services::maintenance::runtime_retention;
@@ -9,7 +10,6 @@ use crate::services::turn_orchestrator::{
 };
 use std::path::{Path, PathBuf};
 
-const SOURCE: &str = "intake_view_retention";
 const NATIVE_RESIDUE: &str = "native_first_input_residue";
 
 struct Candidate {

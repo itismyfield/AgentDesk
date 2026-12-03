@@ -47,10 +47,7 @@ enum ReactionAction {
     Remove,
 }
 
-fn parent_retry_failure_status(
-    _initial_status: Option<u16>,
-    final_status: Option<u16>,
-) -> Option<u16> {
+fn parent_retry_failure_status<T>(_initial_status: T, final_status: T) -> T {
     final_status
 }
 
@@ -65,53 +62,41 @@ pub(in crate::services::discord) fn test_parent_retry_failure_status(
 #[derive(Clone, Debug)]
 pub(in crate::services::discord) struct ReactionLifecycleError {
     message: String,
-    status: Option<u16>,
+    response_codes: (Option<u16>, Option<isize>),
 }
 
 impl ReactionLifecycleError {
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(in crate::services::discord) fn status(&self) -> Option<u16> {
-        self.status
+    pub(in crate::services::discord) fn response_codes(&self) -> (Option<u16>, Option<isize>) {
+        self.response_codes
     }
 
-    fn new(message: impl Into<String>, status: Option<u16>) -> Self {
+    pub(in crate::services::discord) fn from_serenity(error: serenity::Error) -> Self {
+        let response_codes = match &error {
+            serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response)) => (
+                Some(response.status_code.as_u16()),
+                Some(response.error.code),
+            ),
+            serenity::Error::Http(http_error) => {
+                (http_error.status_code().map(|status| status.as_u16()), None)
+            }
+            _ => (None, None),
+        };
         Self {
-            message: message.into(),
-            status,
+            message: error.to_string(),
+            response_codes,
         }
     }
 
-    fn from_serenity(error: serenity::Error) -> Self {
-        let status = match &error {
-            serenity::Error::Http(http_error) => {
-                http_error.status_code().map(|status| status.as_u16())
-            }
-            _ => None,
-        };
-        Self::new(error.to_string(), status)
-    }
-
-    fn with_parent_retry_error(self, parent_channel_id: ChannelId, second: Self) -> Self {
-        let status = parent_retry_failure_status(self.status, second.status);
-        Self::new(
-            format!(
-                "{}; parent-channel retry in {} failed: {}",
-                self, parent_channel_id, second
-            ),
-            status,
-        )
-    }
-
-    #[cfg(not(any(test, feature = "test-support")))]
-    fn with_dispatch_parent_retry_error(self, target_channel_id: ChannelId, second: Self) -> Self {
-        let status = parent_retry_failure_status(self.status, second.status);
-        Self::new(
-            format!(
-                "{}; dispatch-parent retry in {} failed: {}",
-                self, target_channel_id, second
-            ),
-            status,
-        )
+    fn with_retry_error(
+        self,
+        channel_id: ChannelId,
+        second: Self,
+        retry_kind: &'static str,
+    ) -> Self {
+        Self {
+            message: format!("{self}; {retry_kind} retry in {channel_id} failed: {second}"),
+            response_codes: parent_retry_failure_status(self.response_codes, second.response_codes),
+        }
     }
 }
 
@@ -219,7 +204,7 @@ async fn try_reaction_raw_on_channel_detailed(
                 )
                 .await
                 .map_err(|second_error| {
-                    first_error.with_parent_retry_error(parent_channel_id, second_error)
+                    first_error.with_retry_error(parent_channel_id, second_error, "parent-channel")
                 })
             } else {
                 Err(first_error)
@@ -266,7 +251,7 @@ async fn try_reaction_raw_with_shared_detailed(
             )
             .await
             .map_err(|second_error| {
-                first_error.with_dispatch_parent_retry_error(target_channel_id, second_error)
+                first_error.with_retry_error(target_channel_id, second_error, "dispatch-parent")
             })
         }
     }
