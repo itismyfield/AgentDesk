@@ -141,10 +141,8 @@ async fn session_evidence_ambiguous_owner_and_sessions_fail_closed_pg() {
     db.drop().await;
 }
 
-// Category ① (#8519 RED→GREEN): a disconnected legacy key on the bound channel made every
-// GET 409, and once every row ended the newest legacy key resurfaced; ended rows are
-// never evidence (all ended → null identity), while two live rows still conflict.
-// A successful manual rebind restores evidence for the stopped session before its next turn.
+// Manual rebind restores evidence before the next turn. If every row has ended,
+// the response has no identity. Two live rows still return a conflict.
 #[tokio::test]
 async fn session_evidence_ended_legacy_key_is_not_ambiguous_pg() {
     use crate::services::discord::{

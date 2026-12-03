@@ -1578,10 +1578,8 @@ async fn late_claude_rotations_read_together_keep_the_middle_transcript_owed() {
     assert!(!f.harness.store.has_channel_dir(CH));
 }
 
-/// #8118 (①): a new Claude thread under a reserved parent had its pane registered only when a
-/// rehydrate pass found the transcript, so the launch's hooks were refused `RuntimeNotRestored`
-/// and the writer never got its verified source. The launch now registers the pane before its
-/// first input; a channel no writer reserves is left to that pass as before.
+/// A reserved Claude thread registers its pane before first input so hooks can run and the
+/// writer has a verified source. Unreserved threads wait for rehydration.
 #[cfg(unix)]
 #[test]
 fn a_reserved_thread_launch_registers_its_pane_before_the_first_input() {

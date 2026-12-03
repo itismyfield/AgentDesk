@@ -22,8 +22,8 @@ pub async fn load_session_evidence_pg(
             .as_ref()
             .and_then(|channel| bindings.provider_for_channel(|bound| bound == channel))
             .map(|provider| provider.as_str().to_string());
-        // #8519: an ended (`disconnected`/`aborted`) legacy key is history, not evidence;
-        // with no live row the agent falls back to the null identity below.
+        // Ended legacy keys provide no session evidence. With no live row, the agent
+        // falls back to a null identity.
         let matched = row.matches_session(&channel_id, &provider)? && !row.decode_is_terminal()?;
         let target = targets
             .entry(agent_id.clone())
