@@ -333,3 +333,29 @@ fn cleanup_reach_leaves_undecided_channels_unknown_and_released_ones_legacy() {
     let _transcript = crate::services::tui_o::turn_mode::TestConfirmation::new(8_480_021);
     both(8_480_021, O);
 }
+
+// A routine process result goes out through Legacy on a child whose store O is retiring, and the
+// retirement goes on as it was.
+#[tokio::test(flavor = "current_thread")]
+async fn a_routine_process_result_posts_on_a_retiring_child() {
+    use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+    let (parent, channel) = (8_372_631, 8_372_632);
+    let _boot = test_override::force_channels(&[(parent, ClaudeTui)]);
+    let thread = serde_json::from_value(serde_json::json!({
+        "id": channel.to_string(), "parent_id": parent.to_string(), "type": 11, "name": "fixture"
+    }))
+    .unwrap();
+    assert!(crate::services::tui_o::cutover::record_thread_child(
+        &thread, false
+    ));
+    let boot = crate::services::tui_o::cutover::boot_snapshot().unwrap();
+    let candidate = boot.child(channel).unwrap().unwrap().candidate;
+    assert!(candidate.confirm_store_for_test());
+    let ticket = boot.child_retirement_ticket(channel).unwrap();
+    assert!(boot.begin_child_retirement(&ticket));
+    let claim = BodyClaim::process_thread(channel, Ok((parent, ClaudeTui))).direct(false);
+    let sent = claim_then_send_at(BodySite::BridgeHeadless, Some(claim), || async {}).await;
+    assert_eq!(sent, Ok(BodySend::Sent(())));
+    assert_eq!(candidate.sends(), (1, 1));
+    assert!(boot.child_dormant(channel));
+}
