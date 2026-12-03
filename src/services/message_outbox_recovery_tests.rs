@@ -399,6 +399,26 @@ async fn incident_13651_13652_13653_fixtures_replay_at_most_once_pg() {
         )
         .await;
     }
+    for (id, channel, message) in [
+        (13651_i64, "100000000000000051", "100000000000000054"),
+        (13652, "100000000000000052", "100000000000000055"),
+        (13653, "100000000000000053", "100000000000000056"),
+    ] {
+        let (target, session_key): (String, String) =
+            sqlx::query_as("SELECT target, session_key FROM message_outbox WHERE id=$1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .expect("load stored catch-up fixture");
+        assert!(
+            target == format!("channel:{channel}"),
+            "catch-up fixture row {id} must store its synthetic target"
+        );
+        assert!(
+            session_key == format!("catch_up_too_old:{channel}:{message}"),
+            "catch-up fixture row {id} must store its synthetic session key"
+        );
+    }
     let ids = [13651, 13652, 13653];
     let first = redrive_failed_rows(
         &pool,
