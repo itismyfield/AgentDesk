@@ -133,7 +133,7 @@ Discord intake routing and operates independently of the session host.
 
 `foreign_o_input_deadline_warns_once_and_owner_recovers_once_pg` is category ①
 (regression) and ② (delivery invariant). It drives the real PG observation,
-live intake, deadline sweep, repeated owner catch-up, and completion callback.
+live intake, deadline sweep, repeated owner catch-up, and completion recording.
 
 ## Boot gate and SIGTERM (#8351 rounds 3-4)
 

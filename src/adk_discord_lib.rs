@@ -299,6 +299,7 @@ pub mod services {
         pub mod relay_coord;
         pub mod relay_health;
         pub mod relay_owner_observability;
+        pub mod remote_o_hold;
         pub mod replace_outcome_policy;
         pub mod routine_presentation;
         pub mod scheduled_turn;
