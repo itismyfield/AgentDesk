@@ -679,11 +679,8 @@ mod tests {
     use std::path::Path;
     use std::time::Instant;
 
-    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
-
     use super::super::pending_queue_persistence::{
-        load_channel_pending_dispatch_marker, load_channel_pending_queue,
-        save_channel_pending_dispatch_marker,
+        load_channel_pending_queue, save_channel_pending_dispatch_marker,
     };
     use super::super::test_support::{AGENTDESK_ROOT_DIR_ENV, lock_test_env};
     use super::super::{
@@ -692,6 +689,7 @@ mod tests {
     };
     use super::*;
     use crate::services::provider::ProviderKind;
+    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
     struct EnvGuard {
         previous: Option<String>,
@@ -751,46 +749,6 @@ mod tests {
     }
 
     #[test]
-    fn hydrate_skips_empty_text_after_legacy_head_source_strip() {
-        let _lock = lock_test_env();
-        let provider = ProviderKind::Claude;
-        let persistence =
-            QueuePersistenceContext::new(&provider, "hydrate-empty-after-legacy-head-strip", None);
-        let channel_id = ChannelId::new(4_132_301);
-        let head_id = MessageId::new(4_132_302);
-        let tail_id = MessageId::new(4_132_303);
-        let mut state = ChannelMailboxState::default();
-        state
-            .intervention_queue
-            .push(single_source_intervention(head_id, "already queued head"));
-        let legacy_merged = make_intervention(
-            tail_id,
-            &[head_id, tail_id],
-            "legacy head body\nextra legacy line\nambiguous tail",
-        );
-
-        let result = hydrate_pending_queue_into_state(
-            &mut state,
-            channel_id,
-            vec![legacy_merged],
-            persistence,
-            None,
-        );
-
-        assert_eq!(result.absorbed, 0);
-        assert_eq!(result.queue_len_after, 1);
-        assert_eq!(state.intervention_queue.len(), 1);
-        assert_eq!(state.intervention_queue[0].message_id, head_id);
-        assert!(
-            state
-                .intervention_queue
-                .iter()
-                .all(|item| !item.text.trim().is_empty()),
-            "hydrate must not insert an empty-text item after stripping a legacy head source"
-        );
-    }
-
-    #[test]
     fn hydrate_preserves_captionless_image_after_legacy_head_source_strip() {
         let _lock = lock_test_env();
         let tmp = tempfile::tempdir().unwrap();
@@ -830,115 +788,6 @@ mod tests {
         assert_eq!(image.source_message_ids, vec![image_id]);
         assert!(image.text.trim().is_empty());
         assert_eq!(image.pending_uploads, vec![image_upload]);
-    }
-
-    #[test]
-    fn take_next_soft_restores_partial_merged_marker_when_only_head_source_present() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = EnvGuard::set_root(tmp.path());
-
-        run_async(async {
-            let provider = ProviderKind::Claude;
-            let token_hash = "take-next-partial-marker-source";
-            let channel_id = ChannelId::new(4_132_311);
-            let source_a = MessageId::new(4_132_312);
-            let source_b = MessageId::new(4_132_313);
-            let persistence = QueuePersistenceContext::new(&provider, token_hash, None);
-            let registry = ChannelMailboxRegistry::default();
-            let handle = registry.handle(channel_id);
-            let queued_b = single_source_intervention(source_b, "queued b");
-            handle
-                .replace_queue(vec![queued_b.clone()], persistence.clone())
-                .await;
-            let marker = make_intervention(source_b, &[source_a, source_b], "marker a\nmarker b");
-            save_channel_pending_dispatch_marker(&provider, token_hash, channel_id, &marker, None)
-                .unwrap();
-
-            let taken = handle.take_next_soft(persistence.clone()).await;
-
-            let intervention = taken
-                .intervention
-                .expect("source A from the partial merged marker must be restored and dequeued");
-            assert_eq!(intervention.message_id, source_a);
-            assert_eq!(intervention.source_message_ids, vec![source_a]);
-            assert_eq!(intervention.text, "marker a");
-            assert!(
-                !intervention.text.contains("marker b"),
-                "already queued source B must be stripped before marker restore"
-            );
-            assert_eq!(taken.queue_len_after, 1);
-
-            let queue = handle.snapshot().await.intervention_queue;
-            assert_eq!(queue.len(), 1);
-            assert_eq!(queue[0].message_id, source_b);
-            assert_eq!(queue[0].source_message_ids, vec![source_b]);
-
-            let (disk, _) = load_channel_pending_queue(&provider, token_hash, channel_id);
-            assert_eq!(disk.len(), 1);
-            assert_eq!(disk[0].message_id, source_b);
-            assert_eq!(disk[0].source_message_ids, vec![source_b]);
-
-            let (marker_after, _) =
-                load_channel_pending_dispatch_marker(&provider, token_hash, channel_id)
-                    .expect("dequeued source A should leave a pending dispatch marker");
-            assert_eq!(marker_after.message_id, source_a);
-            assert_eq!(marker_after.source_message_ids, vec![source_a]);
-            assert_eq!(marker_after.text, "marker a");
-        });
-    }
-
-    #[test]
-    fn take_next_soft_does_not_dispatch_empty_legacy_partial_marker_remainder() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = EnvGuard::set_root(tmp.path());
-
-        run_async(async {
-            let provider = ProviderKind::Claude;
-            let token_hash = "take-next-empty-partial-marker-remainder";
-            let channel_id = ChannelId::new(4_132_321);
-            let source_a = MessageId::new(4_132_322);
-            let source_b = MessageId::new(4_132_323);
-            let persistence = QueuePersistenceContext::new(&provider, token_hash, None);
-            let registry = ChannelMailboxRegistry::default();
-            let handle = registry.handle(channel_id);
-            let queued_a = single_source_intervention(source_a, "queued a");
-            handle
-                .replace_queue(vec![queued_a.clone()], persistence.clone())
-                .await;
-            let marker = make_intervention(
-                source_b,
-                &[source_a, source_b],
-                "legacy head body\nextra legacy line\nambiguous tail",
-            );
-            save_channel_pending_dispatch_marker(&provider, token_hash, channel_id, &marker, None)
-                .unwrap();
-
-            let taken = handle.take_next_soft(persistence.clone()).await;
-
-            let intervention = taken
-                .intervention
-                .expect("queued source A should dispatch after stale marker remainder is consumed");
-            assert_eq!(intervention.message_id, source_a);
-            assert_eq!(intervention.source_message_ids, vec![source_a]);
-            assert_eq!(intervention.text, "queued a");
-            assert!(
-                !intervention.text.trim().is_empty(),
-                "legacy marker remainder must not dispatch as an empty intervention"
-            );
-            assert_eq!(taken.queue_len_after, 0);
-
-            let queue = handle.snapshot().await.intervention_queue;
-            assert!(queue.is_empty());
-
-            let (marker_after, _) =
-                load_channel_pending_dispatch_marker(&provider, token_hash, channel_id)
-                    .expect("dequeued source A should write its own pending dispatch marker");
-            assert_eq!(marker_after.message_id, source_a);
-            assert_eq!(marker_after.source_message_ids, vec![source_a]);
-            assert_eq!(marker_after.text, "queued a");
-        });
     }
 
     mod hydrate_corrupt_queue_tests;

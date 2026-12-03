@@ -3135,7 +3135,6 @@ src/
 │   │   │   │   ├── card_claim.rs
 │   │   │   │   ├── inline_claim.rs
 │   │   │   │   ├── memory_claim.rs
-│   │   │   │   ├── metadata_retirement_authority_tests.rs
 │   │   │   │   ├── missing_card_replacement.rs
 │   │   │   │   ├── monitor.rs
 │   │   │   │   ├── monitor_memory.rs
@@ -3148,10 +3147,8 @@ src/
 │   │   │   ├── background_child_completion.rs
 │   │   │   ├── card_post.rs
 │   │   │   ├── card_render.rs
-│   │   │   ├── card_render_tests.rs
 │   │   │   ├── claim_at_post_tests.rs
 │   │   │   ├── footer_only_marker.rs
-│   │   │   ├── footer_retirement_tests.rs
 │   │   │   ├── footer_surface_tests.rs
 │   │   │   ├── gateway.rs
 │   │   │   ├── inline_contract_tests.rs
@@ -5013,8 +5010,6 @@ src/
 │   │   │   │   ├── submit_floor.rs
 │   │   │   │   └── submit_floor_tests.rs
 │   │   │   ├── delivery_evidence/
-│   │   │   │   ├── tests/
-│   │   │   │   │   └── streaming_tests.rs
 │   │   │   │   ├── streaming.rs
 │   │   │   │   └── tests.rs
 │   │   │   ├── input_notice_floor/
@@ -5066,7 +5061,6 @@ src/
 │   │   │   ├── thread_children.rs
 │   │   │   ├── thread_children_tests.rs
 │   │   │   ├── tool_card_switch.rs
-│   │   │   ├── tool_card_switch_recovery_tests.rs
 │   │   │   ├── tool_card_switch_tests.rs
 │   │   │   └── wake.rs
 │   │   ├── writer/
@@ -5549,14 +5543,9 @@ src/
 │   │   │   │   ├── owner_tests/
 │   │   │   │   │   ├── fixtures/
 │   │   │   │   │   │   └── previous_v2_reader.rs
-│   │   │   │   │   ├── conservation_tests.rs
-│   │   │   │   │   ├── epoch_tests.rs
-│   │   │   │   │   └── pg_tests.rs
+│   │   │   │   │   └── conservation_tests.rs
 │   │   │   │   ├── source_admission/
-│   │   │   │   │   ├── tests/
-│   │   │   │   │   │   └── pg_tests.rs
 │   │   │   │   │   ├── context_tests.rs
-│   │   │   │   │   ├── front_tests.rs
 │   │   │   │   │   ├── restart_seed.rs
 │   │   │   │   │   ├── restart_seed_tests.rs
 │   │   │   │   │   └── tests.rs
@@ -5577,7 +5566,6 @@ src/
 │   │   │   │   ├── origin_tests.rs
 │   │   │   │   ├── owner_tests.rs
 │   │   │   │   ├── projection.rs
-│   │   │   │   ├── projection_tests.rs
 │   │   │   │   ├── readiness_hold.rs
 │   │   │   │   ├── readiness_hold_tests.rs
 │   │   │   │   ├── refused.rs
@@ -5654,7 +5642,6 @@ src/
 │   │   ├── remint_fence.rs
 │   │   ├── reply_results.rs
 │   │   ├── restart_operation.rs
-│   │   ├── restart_operation_tests.rs
 │   │   ├── retired_exclusion.rs
 │   │   ├── retry_prompt_codec.rs
 │   │   ├── source_generation.rs
