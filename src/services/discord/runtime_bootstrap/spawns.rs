@@ -134,9 +134,10 @@ fn log_reachability_recovery(
     channel: ChannelId,
     cancel: Option<&WatcherCancel>,
 ) {
-    if failures.remove(&channel).is_some_and(|(previous, _)| {
-        previous.as_ref().map(Arc::as_ptr) == cancel.map(Arc::as_ptr)
-    }) {
+    if failures
+        .remove(&channel)
+        .is_some_and(|(previous, _)| previous.as_ref().map(Arc::as_ptr) == cancel.map(Arc::as_ptr))
+    {
         tracing::info!(
             provider = provider.as_str(),
             channel_id = channel.get(),
