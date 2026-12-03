@@ -118,7 +118,7 @@ async fn preparation_restores_provider_session_and_memento_from_memory() {
     .await;
     server.join().unwrap();
     assert_eq!(session.as_deref(), Some("restored-sid"));
-    assert_eq!(reason, "db_provider_session_restored");
+    assert_eq!(reason, "selector_loaded");
     assert!(
         memento,
         "successful restore must copy the restored memento state"

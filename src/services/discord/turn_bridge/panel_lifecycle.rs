@@ -4,6 +4,34 @@
 
 use super::*;
 
+pub(super) async fn record_process_resume(
+    shared: &SharedData,
+    channel_id: ChannelId,
+    turn_id: &str,
+    inflight: &InflightTurnState,
+    session_id: &str,
+) -> bool {
+    use super::super::router::turn_start::{
+        emit_session_strategy_lifecycle, process_resumed_event,
+    };
+    tracing::info!(
+        channel_id = channel_id.get(),
+        turn_id,
+        reason = "process_resumed",
+        "provider confirmed session resume"
+    );
+    emit_session_strategy_lifecycle(
+        shared,
+        channel_id,
+        turn_id,
+        inflight.session_key.as_deref(),
+        inflight.dispatch_id.as_deref(),
+        process_resumed_event(session_id),
+    )
+    .await;
+    refresh_session_panel_line_from_lifecycle(shared, channel_id, turn_id, inflight).await
+}
+
 pub(in crate::services::discord) fn record_placeholder_live_event(
     shared: &SharedData,
     channel_id: ChannelId,

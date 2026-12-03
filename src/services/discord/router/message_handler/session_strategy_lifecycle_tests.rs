@@ -216,11 +216,14 @@ fn db_provider_session_restore_existing_cli_renders_session_panel_line() {
         "steady-state turn-to-turn continuation must stay suppressed"
     );
 
-    let event = session_strategy_lifecycle_event(
+    let event = super::super::turn_start::planned_session_strategy_event(
+        false,
         Some("provider-session-123"),
-        "db_provider_session_restored",
+        "selector_loaded",
+        false,
         None,
-    );
+    )
+    .expect("tmux selector load keeps the legacy lifecycle event");
     let kind = event.meta().kind;
     let details = event.details_json_for_test();
 
@@ -255,6 +258,48 @@ fn db_provider_session_restore_existing_cli_renders_session_panel_line() {
     assert!(banner.contains("기존 세션 복원"));
     assert!(banner.contains("provider session claude#provider…"));
     assert!(!banner.contains("📋 세션 복원"));
+}
+
+#[test]
+fn herdr_restart_classifies_reconnect_without_restore_banner() {
+    use crate::services::discord::placeholder_live_events::PlaceholderLiveEvents;
+    use crate::services::discord::router::turn_start::{
+        planned_session_strategy_event, process_resumed_event,
+    };
+
+    let selected = "provider-session-123";
+    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        for activity in ["idle", "busy"] {
+            let events = PlaceholderLiveEvents::default();
+            let channel = serenity::ChannelId::new(3_654);
+            let render = |event: Option<&TurnEvent>| {
+                if let Some(event) = event {
+                    events.set_session_panel_lifecycle_event(
+                        channel,
+                        None,
+                        event.meta().kind,
+                        &event.details_json_for_test(),
+                    );
+                }
+                events.claim_session_banner_line(channel, &provider)
+            };
+            let selected_event =
+                planned_session_strategy_event(true, Some(selected), "selector_loaded", true, None);
+            assert!(
+                render(selected_event.as_ref()).is_none(),
+                "{provider:?} {activity}: selector on the reconnected execution must not produce a banner"
+            );
+            assert!(selected_event.is_none());
+            let banner = render(Some(&process_resumed_event(selected)))
+                .expect("confirmed successor resume produces the existing banner");
+            assert!(banner.contains("기존 세션 복원"));
+            assert!(
+                events
+                    .claim_session_banner_line(channel, &provider)
+                    .is_none()
+            );
+        }
+    }
 }
 
 #[test]

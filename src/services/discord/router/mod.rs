@@ -13,7 +13,7 @@ pub(in crate::services::discord) use message_handler::input_payload;
 mod response_format;
 mod thread_binding;
 mod transition_wake;
-mod turn_start;
+pub(in crate::services::discord) mod turn_start;
 
 pub(crate) use crate::services::cluster::intake_turn::IntakeExecution;
 pub(crate) use crate::services::cluster::intake_turn::TurnKind;

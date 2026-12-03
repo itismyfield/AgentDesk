@@ -382,40 +382,57 @@ pub(super) fn put_back_voluntary_feedback_reminder(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn emit_session_strategy_lifecycle(
+pub(super) async fn emit_planned_session_strategy(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     turn_id: &str,
     session_key: Option<&str>,
     dispatch_id: Option<&str>,
-    provider_session_id: Option<&str>,
-    reason: &'static str,
-    cli_was_just_spawned: bool,
-    recovery_message_count: Option<usize>,
+    (selection, host, tmux): (
+        &(Option<String>, &'static str, Option<usize>),
+        &crate::services::turn_host::TurnHost,
+        Option<&str>,
+    ),
+) {
+    use crate::services::turn_host::TurnHost;
+    if shared.pg_pool.is_none() {
+        return;
+    }
+    let awaits_proof = matches!(host, TurnHost::Herdr(_) | TurnHost::Refused(_));
+    let Some(event) = planned_session_strategy_event(
+        awaits_proof,
+        selection.0.as_deref(),
+        selection.1,
+        !awaits_proof && cli_just_spawned_for_emit(tmux),
+        selection.2,
+    ) else {
+        return;
+    };
+    emit_session_strategy_lifecycle(shared, channel_id, turn_id, session_key, dispatch_id, event)
+        .await;
+}
+
+pub(in crate::services::discord) async fn emit_session_strategy_lifecycle(
+    shared: &SharedData,
+    channel_id: ChannelId,
+    turn_id: &str,
+    session_key: Option<&str>,
+    dispatch_id: Option<&str>,
+    event: TurnEvent,
 ) {
     let Some(pool) = shared.pg_pool.as_ref() else {
         return;
     };
-    let provider_session_id = provider_session_id
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    if !should_emit_session_strategy_lifecycle(provider_session_id, reason, cli_was_just_spawned) {
-        return;
-    }
-    let resumed = provider_session_id.is_some();
-    let event = session_strategy_lifecycle_event(
-        provider_session_id,
-        reason,
-        if resumed {
-            None
-        } else {
-            recovery_message_count
-        },
-    );
-    let summary = if resumed {
-        format!("selected resumed provider session strategy: {reason}")
-    } else {
-        format!("selected fresh provider session strategy: {reason}")
+    let summary = match &event {
+        TurnEvent::SessionResumed(details) => format!(
+            "selected resumed provider session strategy: {}",
+            details.reason
+        ),
+        TurnEvent::SessionFresh(details) => format!(
+            "selected fresh provider session strategy: {}",
+            details.reason
+        ),
+        _ => return,
     };
     let mut emit = TurnLifecycleEmit::new(
         turn_id.to_string(),
@@ -435,6 +452,32 @@ pub(super) async fn emit_session_strategy_lifecycle(
             turn_id
         );
     }
+}
+
+pub(super) fn planned_session_strategy_event(
+    awaits_proof: bool,
+    provider_session_id: Option<&str>,
+    reason: &'static str,
+    cli_was_just_spawned: bool,
+    recovery_message_count: Option<usize>,
+) -> Option<TurnEvent> {
+    if awaits_proof {
+        return None;
+    }
+    let provider_session_id = provider_session_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let reason = match reason {
+        "selector_loaded" => "db_provider_session_restored",
+        _ => reason,
+    };
+    should_emit_session_strategy_lifecycle(provider_session_id, reason, cli_was_just_spawned).then(
+        || session_strategy_lifecycle_event(provider_session_id, reason, recovery_message_count),
+    )
+}
+
+pub(in crate::services::discord) fn process_resumed_event(session_id: &str) -> TurnEvent {
+    session_strategy_lifecycle_event(Some(session_id), "process_resumed", None)
 }
 
 pub(super) fn should_emit_session_strategy_lifecycle(
