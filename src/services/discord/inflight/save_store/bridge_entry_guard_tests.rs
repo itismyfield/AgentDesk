@@ -9,7 +9,7 @@ fn bridge_entry_state(channel_id: u64, user_msg_id: u64) -> InflightTurnState {
         ProviderKind::Codex,
         channel_id,
         Some("adk-4259-r4".to_string()),
-        343_742_347_365_974_026,
+        42_501,
         user_msg_id,
         18,
         "user prompt".to_string(),
@@ -72,6 +72,10 @@ fn bridge_entry_patch_persists_owned_fields_and_preserves_same_owner_watcher_pro
     );
 
     let persisted = read_state(temp.path(), before.channel_id);
+    assert!(
+        persisted.request_owner_user_id == 42_501,
+        "bridge entry save must preserve the request owner"
+    );
     assert_eq!(persisted.user_msg_id, 77_010);
     assert_eq!(persisted.current_msg_id, 42);
     assert_eq!(persisted.current_msg_len, 17);
