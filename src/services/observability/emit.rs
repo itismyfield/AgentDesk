@@ -114,6 +114,30 @@ pub fn emit_guard_fired(
     );
 }
 
+/// Cluster liveness event (DB reachability, lease self-fence); `component` and `reason` join the payload.
+pub fn record_cluster_event(
+    event_type: &str,
+    component: &str,
+    reason: Option<&str>,
+    mut payload: Value,
+) {
+    if let Some(fields) = payload.as_object_mut() {
+        fields.insert("component".into(), json!(component));
+        fields.insert("reason".into(), json!(reason));
+    }
+    emit_event(
+        event_type,
+        None,
+        None,
+        None,
+        None,
+        None,
+        reason,
+        CounterDelta::default(),
+        payload,
+    );
+}
+
 pub fn emit_watcher_replaced(provider: &str, channel_id: u64, source: &str) {
     // #1070: atomic watcher-replacement counter for claim_or_replace stale cancel.
     metrics::record_watcher_replacement(channel_id, provider);

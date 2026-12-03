@@ -335,3 +335,75 @@ async fn card_controls_obey_only_the_owner_and_stop_only_a_running_delegation() 
     );
     assert_eq!(count(&control.stops), 1);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn card_controls_use_channel_binding_owner_before_global_owner() {
+    let config: Config = serde_yaml::from_str(
+        r#"
+server: {}
+discord: {owner_id: 7}
+agents:
+  - id: secretary
+    name: Secretary
+    channels:
+      claude: {id: "42", owner_id: " 8 "}
+      codex: {id: "43", owner_id: 9}
+      antigravity: {id: "44"}
+"#,
+    )
+    .unwrap();
+    let control = FakeControl {
+        state: Mutex::new(Some(
+            json!({"consumption": "consumed", "channel_id": "51", "terminal": null}),
+        )),
+        ..Default::default()
+    };
+    let press = |click, origin: &DelegationOrigin, user, channel| {
+        let actor = Actor::for_card_click(
+            Some(&config),
+            config.discord.owner_id,
+            user,
+            ChannelId::new(channel),
+        );
+        let (control, origin) = (&control, origin.clone());
+        async move { click_reply(control, click, &origin, &actor).await }
+    };
+    let calls = || {
+        (
+            control.reads.load(Ordering::SeqCst),
+            control.stops.load(Ordering::SeqCst),
+        )
+    };
+    let origin = DelegationOrigin::new(42, "worker-a").unwrap();
+    for click in [Click::Status, Click::Stop] {
+        for (user, channel) in [(7, 42), (8, 43), (9, 43)] {
+            assert!(
+                press(click, &origin, user, channel)
+                    .await
+                    .contains("소유자만")
+            );
+        }
+    }
+    assert_eq!(calls(), (0, 0));
+
+    assert!(
+        press(Click::Status, &origin, 8, 42)
+            .await
+            .contains("실행 중")
+    );
+    assert_eq!(calls(), (1, 0));
+    assert!(
+        press(Click::Stop, &origin, 8, 42)
+            .await
+            .contains("중단을 요청했습니다")
+    );
+    assert_eq!(calls(), (2, 1));
+
+    let fallback_origin = DelegationOrigin::new(44, "worker-a").unwrap();
+    assert!(
+        press(Click::Status, &fallback_origin, 7, 44)
+            .await
+            .contains("실행 중")
+    );
+    assert_eq!(calls(), (3, 1));
+}

@@ -284,6 +284,7 @@ pub fn local(
                             unit_key,
                             piece_index,
                             payload,
+                            posted_payload_nonblank: false,
                             anchor_id,
                             epoch,
                             prepared_at: parsed.at,
