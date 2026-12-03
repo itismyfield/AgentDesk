@@ -15,8 +15,6 @@ use super::gateway_lease_recovery::{TerminalProof, terminal_proof};
 use crate::logging::observation::Change;
 #[cfg(unix)]
 use health::reachability::observation::{self, ReachabilityObservationState};
-#[cfg(unix)]
-use health::reachability::verdict::ReachabilityUnknownReason;
 
 #[cfg(unix)]
 type WatcherCancel = Arc<std::sync::atomic::AtomicBool>;
@@ -62,11 +60,12 @@ fn capture_reachability_watcher_incarnation(
 }
 
 #[cfg(unix)]
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum ReachabilityObservationFailure {
     MissingTranscript,
     MissingLedgerPath,
-    Unknown(ReachabilityUnknownReason),
+    /// Debug-rendered reason; this wiring may not name the verdict module.
+    Unknown(String),
 }
 
 #[cfg(unix)]
@@ -90,7 +89,7 @@ fn warn_reachability_failure(
     } else {
         Change::Changed
     };
-    failures.insert(channel, (cancel, failure));
+    failures.insert(channel, (cancel, failure.clone()));
     let provider = provider.as_str();
     let channel_id = channel.get();
     match failure {
@@ -121,7 +120,7 @@ fn warn_reachability_failure(
                 target: module_path!(),
                 provider,
                 channel_id,
-                ?reason,
+                %reason,
                 "reachability observation unavailable; provider runtime continues"
             );
         }
@@ -161,7 +160,7 @@ fn observe_reachability_watcher(
         let snapshot = snapshot.ok_or(MissingTranscript)?;
         let ledger_path = health::reachability::ledger::ledger_path(provider, channel.get())
             .ok_or(MissingLedgerPath)?;
-        let snapshot = snapshot.map_err(Unknown)?;
+        let snapshot = snapshot.map_err(|reason| Unknown(format!("{reason:?}")))?;
         let observed_at_epoch_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
         Ok(observation::observe_channel_at(
             &ledger_path,
@@ -197,14 +196,13 @@ fn observe_reachability_watcher(
             );
         }
         Ok(ReachabilityObservationState::SkippedStaleIncarnation { .. }) => {}
-        Ok(ReachabilityObservationState::Unknown { reason })
-        | Err(ReachabilityObservationFailure::Unknown(reason)) => {
+        Ok(ReachabilityObservationState::Unknown { reason }) => {
             warn_reachability_failure(
                 failures,
                 provider,
                 channel,
                 cancel,
-                ReachabilityObservationFailure::Unknown(reason),
+                ReachabilityObservationFailure::Unknown(format!("{reason:?}")),
             );
         }
         Err(failure) => warn_reachability_failure(failures, provider, channel, cancel, failure),
