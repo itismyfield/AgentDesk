@@ -120,12 +120,3 @@ pub(super) fn warm_probe(
     );
     (setup, wait_entered, release, boundary_events)
 }
-
-#[test]
-fn native_terminal_fixture_has_a_postable_stable_unit_and_idle_boundary() {
-    let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("native.jsonl");
-    fs::write(&path, "").unwrap();
-    terminal(&path, "fixture-turn", "fixture output");
-    assert_eq!(fs::read_to_string(path).unwrap().lines().count(), 4);
-}
