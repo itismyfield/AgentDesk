@@ -25,7 +25,7 @@ mod missing_marker_tests;
 mod o_writer_host;
 mod orphan_recovery;
 mod owner_cleanup;
-mod owner_execution;
+pub(super) mod owner_execution;
 mod queued_placeholders;
 mod queued_recovery;
 

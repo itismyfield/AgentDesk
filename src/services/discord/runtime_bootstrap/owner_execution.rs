@@ -67,7 +67,10 @@ fn record_readmission(provider: &str, channel: u64) {
     }
 }
 
-pub(super) async fn prepare(provider: &ProviderKind, pool: Option<&sqlx::PgPool>) {
+pub(in crate::services::discord) async fn prepare(
+    provider: &ProviderKind,
+    pool: Option<&sqlx::PgPool>,
+) {
     let Some(snapshot) = cutover::boot_snapshot() else {
         return;
     };
