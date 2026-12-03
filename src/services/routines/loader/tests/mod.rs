@@ -1439,7 +1439,7 @@ fn family_profile_probe_agent_action_defers_daily_marker_until_delivery() {
             checkpoint,
             ..
         } => {
-            assert_eq!(dm_user_id.as_deref(), Some("343742347365974026"));
+            assert_eq!(dm_user_id.as_deref(), Some("000000000000847601"));
             let checkpoint = checkpoint.expect("agent checkpoint");
             assert!(
                 checkpoint.get("lastTriggeredDate").is_none(),
