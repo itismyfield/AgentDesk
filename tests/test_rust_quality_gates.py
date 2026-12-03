@@ -135,6 +135,7 @@ class QualityWiringTest(unittest.TestCase):
             tool.write_text(
                 '#!/bin/bash\n'
                 'if [[ "$1" == --version ]]; then echo "cargo-deny 0.22.2"; exit 0; fi\n'
+                'if [[ -n "${RUSTC_WRAPPER:-}" ]]; then echo "missing wrapper: $RUSTC_WRAPPER" >&2; exit 99; fi\n'
                 'printf "%s\\n" "$@" > deny-args\n'
                 'printf "%s\\n" "$PAYLOAD" >&2\n'
                 'exit "$RC"\n'
@@ -151,6 +152,8 @@ class QualityWiringTest(unittest.TestCase):
                 ("Cargo.lock", "error[vulnerability]", 1),
                 ("crates/member/Cargo.toml", "warning[unmaintained]", 0),
                 (".config/rust-advisories.toml", "error: advisory DB update failed", 17),
+                ("scripts/ci-script-checks.sh", "", 0),
+                (".github/workflows/ci-pr.yml", "", 0),
                 ("README.md", "", 0),
             )
             for path, diagnostic, status in cases:
@@ -168,6 +171,7 @@ class QualityWiringTest(unittest.TestCase):
                     result = subprocess.run(
                         ["bash", "-e", "-c", command], cwd=root, capture_output=True, text=True,
                         env=dict(env, GITHUB_EVENT_NAME="schedule" if path is None else "pull_request",
+                                 RUSTC_WRAPPER=pr["env"]["RUSTC_WRAPPER"] if path is not None else "",
                                  PAYLOAD=diagnostic or "unexpected scan", RC=str(status)),
                         timeout=30,
                     )

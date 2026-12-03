@@ -11,8 +11,7 @@ case "$*" in
     [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]] || exit 0
     if git diff --quiet HEAD^1 HEAD -- Cargo.lock ':(glob)**/Cargo.toml' \
         .cargo/config .cargo/config.toml rust-toolchain rust-toolchain.toml \
-        "$config" scripts/ci/check-rust-advisories.sh scripts/ci-script-checks.sh \
-        .github/workflows/ci-pr.yml .github/workflows/rust-advisories.yml; then
+        "$config" scripts/ci/check-rust-advisories.sh .github/workflows/rust-advisories.yml; then
       echo "Rust advisory inputs unchanged"
       exit 0
     fi
@@ -42,5 +41,5 @@ if [[ "$(cargo-deny --version 2>/dev/null)" != "cargo-deny $version" ]]; then
   tool="$tool_dir/${archive%.tar.gz}/cargo-deny"
 fi
 
-# Let cargo-deny fetch RustSec and propagate its exit status to the CI job.
-"$tool" --config "$config" --workspace --all-features --locked check --warn unmaintained advisories
+# The PR guards job inherits RUSTC_WRAPPER=sccache without installing sccache.
+RUSTC_WRAPPER="" "$tool" --config "$config" --workspace --all-features --locked check --warn unmaintained advisories
