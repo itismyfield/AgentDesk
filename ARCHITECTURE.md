@@ -2237,6 +2237,8 @@ src/
 │   │   │   └── krx_discord_root_unix_tests.rs
 │   │   ├── outbound/
 │   │   │   ├── completed_turn_ledger/
+│   │   │   │   ├── o_pending_tests/
+│   │   │   │   │   └── boundary_manifests.rs
 │   │   │   │   ├── o_pending.rs
 │   │   │   │   └── o_pending_tests.rs
 │   │   │   ├── confirmation/
@@ -4886,6 +4888,7 @@ src/
 │   │   │   │   │   ├── native_receipt.rs
 │   │   │   │   │   ├── native_support.rs
 │   │   │   │   │   ├── native_tests.rs
+│   │   │   │   │   ├── native_validation.rs
 │   │   │   │   │   ├── read_stamp.rs
 │   │   │   │   │   ├── read_stamp_tests.rs
 │   │   │   │   │   └── s4_tests.rs

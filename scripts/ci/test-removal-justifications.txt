@@ -804,6 +804,7 @@ adk-runtime services::tui_o::store::tool_card_switch::tests::actual_persisted_to
 adk-runtime services::tui_o::store::tool_card_switch::tests::global_gate_is_live_and_overrides_saved_on_without_rewriting_it | removed | keep-essential-tests-1202: 6범주 밖
 adk-runtime services::tui_o::store::tool_card_switch::tests::live_toggle_updates_all_readers_and_persists_for_restart | removed | keep-essential-tests-1202: 6범주 밖
 adk-runtime services::tui_o::store::tool_card_switch::tests::published_unsynced_updates_file_watch_status_and_restart_but_unpublished_does_not | removed | keep-essential-tests-1202: 6범주 밖
+adk-runtime services::tui_o::writer::tests::actor::recap::claude_thinking_omits_label_when_first_piece_has_no_room | removed | #8549 replaces the first-piece omission expectation with claude_thinking_keeps_label_at_fence_repair_boundary, which keeps the label within the size limit and verifies the legacy v9 payloads.
 agentdesk cli::dcserver::replay_recovery::tests::p5_singleton_requires_exclusive_ownership_across_processes | removed | relocated to services::dcserver_singleton::tests::p5_singleton_requires_exclusive_ownership_across_processes
 agentdesk cli::dcserver::tests::lock_pid_write_removes_stale_suffix | removed | relocated to services::dcserver_singleton::tests::lock_pid_write_removes_stale_suffix
 agentdesk cli::migrate::apply_config_tests::migrate_apply_keeps_disk_secrets_and_adds_the_imported_agent | removed | #8466 A removes the import command and its config write path.
