@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate merged documentation, preserving manual text and recording review evidence."""
+"""Regenerate merged outputs, preserving manual text and recording review evidence."""
 from __future__ import annotations
 
 import argparse
@@ -13,12 +13,17 @@ import sys
 
 from merge_autoresolve import generated_block
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
+from list_merge import LISTS, merge_text
+
 BLOCKS = {
     "ARCHITECTURE.md": ("SRC TREE", "TOP LEVEL MODULE MAP"),
     "docs/agent-maintenance/change-surfaces.md": ("GIANT PATHS",),
 }
 FEATURE_MAP = "docs/user-feature-map.md"
 FEATURE_MAP_COMMAND = ("scripts/generate_user_feature_map.py", "--write", "--base-ref", "HEAD")
+PROTECTED_HASHES = "scripts/ci/legacy_supervision_hashes.json"
+PROTECTED_HASH_COMMAND = ("scripts/ci/generate_legacy_supervision_hashes.py",)
 WHOLE_FILES = (
     "docs/generated/route-inventory.md", "docs/generated/worker-inventory.md",
     "docs/generated/env-reference.md", "docs/generated/cli-reference.md",
@@ -39,6 +44,22 @@ CONFLICT = re.compile(rb"^(?:<{7,}|={7,}|>{7,}|\|{7,})(?: |\r?$)", re.MULTILINE)
 def git(root: Path, *args: str) -> bytes:
     return subprocess.run(["git", "-C", str(root), *args], check=True,
                           capture_output=True).stdout
+
+
+def merged_lists(root: Path, parents: list[str]) -> dict[str, bytes]:
+    if len(parents) != 2:
+        return {}
+    bases = git(root, "merge-base", "--all", *parents).decode().splitlines()
+    changed = set()
+    for parent in parents:
+        changed.update(git(root, "diff", "--name-only", "-z", bases[0], parent, "--", *LISTS).decode().split("\0"))
+    if not changed.intersection(LISTS):
+        return {}
+    if len(bases) != 1:
+        raise ValueError("list regeneration requires a unique merge base")
+    return {path: merge_text(path, *(git(root, "show", f"{ref}:{path}").decode()
+                                     for ref in (*bases, *parents))).encode()
+            for path in LISTS if path in changed}
 
 
 def manual_bytes(data: bytes, names: tuple[str, ...]) -> bytes:
@@ -117,6 +138,9 @@ def regenerate(root: Path, artifact: Path, check: bool, check_merge: bool = Fals
     feature_map_command = (*FEATURE_MAP_COMMAND, "--markdown-output", str(feature_map_output))
     commands = tuple(feature_map_command if command == FEATURE_MAP_COMMAND else command
                      for command in COMMANDS if not pr_head or command != FEATURE_MAP_COMMAND)
+    if (root / PROTECTED_HASH_COMMAND[0]).is_file():
+        outputs += (PROTECTED_HASHES,)
+        commands += (PROTECTED_HASH_COMMAND,)
     artifact.mkdir(parents=True, exist_ok=True)
     if any(artifact.iterdir()):
         raise ValueError("artifact directory must be empty (one directory per attempt)")
@@ -130,6 +154,11 @@ def regenerate(root: Path, artifact: Path, check: bool, check_merge: bool = Fals
         report.update(head=git(root, "rev-parse", "HEAD").decode().strip(),
                       head_tree=git(root, "rev-parse", "HEAD^{tree}").decode().strip(),
                       parents=git(root, "show", "-s", "--format=%P", "HEAD").decode().split())
+        merge_head = root / git(root, "rev-parse", "--git-path", "MERGE_HEAD").decode().strip()
+        pending = merge_head.is_file()
+        parents = ["HEAD", *merge_head.read_text(encoding="ascii").split()] if pending else report["parents"]
+        lists = {} if check else merged_lists(root, parents)
+        outputs += tuple(lists)
         unresolved = git(root, "diff", "--name-only", "--diff-filter=U", "-z").decode().split("\0")
         unresolved = [path for path in unresolved if path]
         report["raw_conflicts"] = unresolved
@@ -141,7 +170,7 @@ def regenerate(root: Path, artifact: Path, check: bool, check_merge: bool = Fals
         before = snapshot(root, outputs)
         manual = {name: manual_bytes(before[name], names) for name, names in BLOCKS.items()}
         json_manual = {name: json_manual_bytes(before[name], keys) for name, keys in MIXED_JSON.items()}
-        resolved = {}
+        resolved = dict(lists)
         for name in BLOCKS:
             lines = generated_block(before[name].decode().splitlines(keepends=True),
                                     "<!-- BEGIN GENERATED", "<!-- END GENERATED", "GENERATED")
@@ -186,8 +215,9 @@ def regenerate(root: Path, artifact: Path, check: bool, check_merge: bool = Fals
             report["status"] = "DRIFT"
             result = 1
         else:
-            if unresolved and not check and not check_merge:
-                git(root, "add", "--", *unresolved)
+            stage = set(unresolved) | (lists.keys() if pending else set())
+            if stage and not check and not check_merge:
+                git(root, "add", "--", *sorted(stage))
             report["status"] = "REGEN_OK"
             result = 0
         report["manual_regions_preserved"] = True

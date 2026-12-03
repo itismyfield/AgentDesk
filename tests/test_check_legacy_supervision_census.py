@@ -347,10 +347,10 @@ class DormantCensusTests(unittest.TestCase):
 
     def protected_audit(self, path, edit=lambda code: code):
         code = edit(guard.classifier._production_text(Path(path)))
-        return guard.audit({path: code}, entries={}, protected={path: guard.PROTECTED[path]})
+        return guard.audit({path: code}, entries={}, protected={path: guard.load_protected(Path.cwd())[path]})
 
     def test_main_sources_match_every_pin(self):
-        for path in guard.PROTECTED:
+        for path in guard.PROTECTED_FUNCTIONS:
             with self.subTest(path=path):
                 self.assertEqual(self.protected_audit(path), [])
 

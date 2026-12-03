@@ -12,6 +12,8 @@ from unittest.mock import patch
 
 import yaml
 
+from scripts.ci.test_list_merge import FORMATS
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/landing/regen_after_merge.py"
 sys.path.insert(0, str(SCRIPT.parent))
@@ -154,6 +156,74 @@ p.write_text(json.dumps(data)+'\\n')
                          self.git("diff", "--name-only", "--diff-filter=U").stdout)
         self.run_regen()
         self.assertEqual(REGEN.snapshot(self.root), expected)
+
+    def test_keyed_list_merge_matches_unregistered_clone_after_regen(self) -> None:
+        for name in (".gitattributes", "scripts/setup-merge-drivers.sh", "scripts/git-merge-regen-inventory.sh"):
+            self.write(name, (ROOT / name).read_text())
+        for name in ("list_merge.py", "nextest_removal.py", "rust_test_sources.py",
+                     "source_guard_rows.py", "statecharts_tlc.py"):
+            path = f"scripts/ci/{name}"
+            self.write(path, (ROOT / path).read_text())
+
+        wanted = {}
+        base = None
+        for branch, keys in (("base", "bc"), ("ours", "cd"), ("theirs", "abc")):
+            if base is not None:
+                self.git("switch", "-c", branch, base)
+            for path, (header, pattern) in FORMATS.items():
+                self.write(path, header + "".join(pattern.format(key=key, value="base") for key in keys))
+                wanted[path] = (header + "".join(pattern.format(key=key, value="base") for key in "acd")).encode()
+            self.git("add", ".")
+            self.git("commit", "-m", branch)
+            if branch == "base":
+                base = self.git("rev-parse", "HEAD").stdout.strip()
+
+        source = self.root
+        for registered in (True, False):
+            with self.subTest(registered=registered):
+                clone = source / f"clone-{registered}"
+                self.git("clone", "-qb", "ours", str(source), str(clone))
+                self.root = clone
+                try:
+                    self.git("config", "user.name", "Landing fixture")
+                    self.git("config", "user.email", "landing@example.invalid")
+                    if registered:
+                        subprocess.run(["bash", "scripts/setup-merge-drivers.sh"], cwd=clone,
+                                       capture_output=True, check=True)
+                    self.git("config", "--local", "--get", "merge.agentdesk-list.driver",
+                             expected=0 if registered else 1)
+                    self.git("merge", "--no-commit", "origin/theirs", expected=0 if registered else 1)
+                    if not registered:
+                        self.run_regen()
+                    self.assertEqual(self.git("diff", "--name-only", "--diff-filter=U").stdout, "")
+                    self.assertEqual(REGEN.snapshot(clone, FORMATS), wanted)
+                    tree = self.git("write-tree").stdout.strip()
+                    guard = subprocess.run(
+                        [sys.executable, str(ROOT / "scripts/ci/list_merge_guard.py"),
+                         base, "HEAD", "origin/theirs", "--repo", str(clone), "--result", tree],
+                        capture_output=True, text=True,
+                    )
+                    self.assertEqual(guard.returncode, 0, guard.stdout + guard.stderr)
+                finally:
+                    self.root = source
+
+    def test_check_detects_protected_hash_drift(self) -> None:
+        from scripts import check_legacy_supervision_census as census
+
+        for path, names in census.PROTECTED_FUNCTIONS.items():
+            self.write(path, "".join(f"fn {name}() {{ original(); }}\n" for name in names))
+        self.write(REGEN.PROTECTED_HASH_COMMAND[0],
+                   f"import runpy\nrunpy.run_path({str(ROOT / REGEN.PROTECTED_HASH_COMMAND[0])!r}, run_name='__main__')\n")
+        self.run_regen()
+        self.git("add", ".")
+        self.git("commit", "-m", "generated baseline")
+        self.run_regen(check=True)
+        path = next(iter(census.PROTECTED_FUNCTIONS))
+        self.write(path, (self.root / path).read_text().replace("original();", "modified();", 1))
+        self.git("commit", "-am", "protected body changed")
+        report = self.run_regen(expected=1, check=True)
+        self.assertEqual(report["status"], "DRIFT")
+        self.assertIn(f"b/{REGEN.PROTECTED_HASHES}", (self.root / "artifacts/3/head.diff").read_text())
 
     def test_duplicate_markers_fail_before_generator(self) -> None:
         self.merge_fixture()
