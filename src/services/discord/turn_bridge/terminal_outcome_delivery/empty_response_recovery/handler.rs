@@ -572,7 +572,7 @@ mod body_mutation_tests {
             ProviderKind::Codex,
             5_938_013,
             None,
-            343_742_347_365_974_026,
+            100_000_000_000_000_022,
             77_011,
             18,
             String::new(),
@@ -592,6 +592,7 @@ mod body_mutation_tests {
     #[test]
     fn recovering_the_body_from_the_output_file_emits_a_body_mutation_record() {
         let row = recovery_row();
+        assert!(row.request_owner_user_id == 100_000_000_000_000_022);
         let mut body = String::from("COUNT-001\n");
         let logs = captured_logs(|| {
             assert!(adopt_recovered_output_file_body(
