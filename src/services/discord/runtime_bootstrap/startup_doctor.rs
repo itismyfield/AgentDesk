@@ -403,7 +403,6 @@ mod startup_doctor_rearm_tests {
     use super::health;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::time::Duration;
 
     /// Fake effects that park inside the skip write. `record_skip` announces that
     /// the empty-registry count has already been observed and then blocks until

@@ -186,7 +186,6 @@ enum Wake {
     InterruptedPresence,
     EarlySource,
     RuntimeSource,
-    AbsentRuntime,
     AbsentBoundRuntime,
     HeldNewSource,
     Stop,
@@ -294,7 +293,7 @@ async fn scenario(role: &str, wake: Wake) {
         runtime_root: root.path().display().to_string(),
     };
     let mut row = record(&owner, "orphan-execution", HostedState::Pending);
-    let absent = matches!(wake, Wake::AbsentRuntime | Wake::AbsentBoundRuntime);
+    let absent = matches!(wake, Wake::AbsentBoundRuntime);
     if absent {
         row.state = HostedState::Retired;
         let endpoint = crate::config::session_hosts::herdr_endpoint(channel).unwrap();
