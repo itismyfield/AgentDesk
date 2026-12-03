@@ -2,6 +2,7 @@ use super::*;
 use crate::services::tui_prompt_dedupe::binding_context::{
     CapturedContext, ObservedHookProcess, PreparedIncarnation,
 };
+use crate::test_support::wait::{WAIT_CAP, join_within, recv_within};
 use serde_json::json;
 use std::os::unix::fs::MetadataExt;
 
@@ -193,12 +194,12 @@ fn marker_io_guard_rejects_only_this_threads_binding_publication() {
             .unwrap_or_else(|p| p.into_inner());
         let _revisions = hold_revisions_for_tests();
         held_tx.send(()).unwrap();
-        let _ = release_rx.recv();
+        recv_within(&release_rx, WAIT_CAP);
     });
-    held_rx.recv().unwrap();
+    recv_within(&held_rx, WAIT_CAP);
     crate::services::tui_prompt_dedupe::assert_marker_publication_unlocked_for_tests();
     release_tx.send(()).unwrap();
-    holder.join().unwrap();
+    join_within(holder, WAIT_CAP);
 
     // Catching inside the publication keeps the unwind from poisoning STATE for other tests.
     let panic = super::super::with_runtime_binding_authority("marker-guard-same-thread", |_| {
