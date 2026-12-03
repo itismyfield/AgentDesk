@@ -47,8 +47,9 @@ pub(super) async fn consumes_before_intake(
     }
     super::super::intake_dispatch::writer_hold::finish_remote_live(
         &ctx.http,
+        &data.shared,
         &data.provider,
-        message.channel_id,
+        message,
     )
     .await
 }
