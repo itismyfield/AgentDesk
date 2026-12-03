@@ -72,8 +72,6 @@ pub(in crate::services::discord) async fn recover<F: FnOnce()>(
     // The proof comes first: a turn or row a live provider started is already visible below.
     let proof = retire::prove(row).await.map_err(classify)?;
     no_turn(provider, channel, mailbox).await?;
-    #[cfg(test)]
-    tests::before_cas(channel.get());
     let done = retire::on_reading(pool, row, record, &proof.reading, proof.ended)
         .await
         .map_err(classify)?;
@@ -176,5 +174,3 @@ fn classify(error: RetireRefusal) -> DeadBound {
 #[cfg(test)]
 #[path = "dead_bound_tests.rs"]
 mod tests;
-#[cfg(test)]
-pub(in crate::services::discord) use tests::install_before_cas;

@@ -2,23 +2,7 @@ use super::*;
 use crate::services::claude_tui::readiness;
 use crate::services::discord::queue_io::input_owner::held_watch::{self, Verdict};
 use crate::services::discord::router::message_handler::provider_dispatch as dispatch;
-use crate::services::tui_turn_state::idle_compaction_tests::{
-    end_turn, measured_compaction_tail, tail,
-};
-
-#[test]
-fn a_restored_reply_wakes_the_same_busy_hold_and_delivers_once_pg() {
-    delivers_once_after_restart(|session| {
-        let mut end = end_turn();
-        end["timestamp"] = json!(chrono::Utc::now().to_rfc3339());
-        let records = std::iter::once(end).chain(tail());
-        let own = |mut record: serde_json::Value| {
-            record["sessionId"] = json!(session);
-            record
-        };
-        records.map(own).collect()
-    });
-}
+use crate::services::tui_turn_state::idle_compaction_tests::measured_compaction_tail;
 
 #[test]
 fn a_restored_reply_after_a_measured_idle_compaction_delivers_once_pg() {

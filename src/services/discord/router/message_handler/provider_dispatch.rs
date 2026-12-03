@@ -1123,7 +1123,7 @@ pub(super) mod tests {
                     }
                     false => {
                         use crate::services::turn_host::refusal_before_turn as entry;
-                        entry(pool, provider, CHANNEL, key).await
+                        entry(pool, provider, CHANNEL, key, true).await
                     }
                 }
             }

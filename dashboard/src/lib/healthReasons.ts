@@ -1,5 +1,7 @@
 // Shared humanizer and aggregator for server `degraded_reasons` / `startup_degraded_reasons` across Home and Settings.
 
+import { formatDurationSeconds } from "./formatDuration";
+
 export interface AggregatedHealthReason {
   groupKey: string;
   label: string;
@@ -10,26 +12,6 @@ export interface AggregatedHealthReason {
 }
 
 const SNOWFLAKE_RE = /\b\d{15,22}\b/g;
-
-function formatDurationShort(seconds: number, isKo: boolean): string {
-  const safe = Math.max(0, Math.round(seconds));
-  if (safe >= 86_400) {
-    const days = Math.floor(safe / 86_400);
-    const hours = Math.floor((safe % 86_400) / 3_600);
-    return isKo ? `${days}일 ${hours}시간` : `${days}d ${hours}h`;
-  }
-  if (safe >= 3_600) {
-    const hours = Math.floor(safe / 3_600);
-    const minutes = Math.floor((safe % 3_600) / 60);
-    return isKo ? `${hours}시간 ${minutes}분` : `${hours}h ${minutes}m`;
-  }
-  if (safe >= 60) {
-    const minutes = Math.floor(safe / 60);
-    const rem = safe % 60;
-    return isKo ? `${minutes}분 ${rem}초` : `${minutes}m ${rem}s`;
-  }
-  return isKo ? `${safe}초` : `${safe}s`;
-}
 
 function isReadableChannelOrRole(value: string): boolean {
   const trimmed = value.trim();
@@ -88,7 +70,7 @@ export function describeDegradedReason(reason: string, isKo: boolean): string {
 
   const outbox = trimmed.match(/^dispatch_outbox_oldest_pending_age:(\d+)$/);
   if (outbox) {
-    const age = formatDurationShort(Number(outbox[1]), isKo);
+    const age = formatDurationSeconds(Number(outbox[1]), isKo);
     return tr(`전달 대기 ${age}째`, `Dispatch outbox waiting ${age}`);
   }
 

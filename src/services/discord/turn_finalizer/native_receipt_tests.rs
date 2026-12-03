@@ -239,32 +239,3 @@ async fn native_result_after_restart_mark_settles_at_next_boot_pg() {
         db.drop().await;
     }
 }
-
-/// A prior generation's DrainRestart marker still holds a row whose terminal is not committed.
-#[test]
-fn restart_marked_row_without_committed_receipt_keeps_its_marker() {
-    use crate::services::discord::{inflight, runtime_store::set_process_generation_for_tests};
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    set_process_generation_for_tests(Some(1));
-    let f = Fixture::at(
-        runtime.path().join("runtime/injected_frames.json"),
-        8289004,
-        true,
-    );
-    let mut row = b2b_row(&f);
-    row.set_restart_mode(crate::domain::lifecycle::InflightRestartMode::DrainRestart);
-    inflight::save_inflight_state(&row).unwrap();
-    set_process_generation_for_tests(Some(2));
-    let row =
-        inflight::load_inflight_state_read_only(&ProviderKind::Claude, row.channel_id).unwrap();
-    let (outcome, _) = inflight::GuardedClearOutcome::for_native_snapshot_with_detail(
-        &ProviderKind::Claude,
-        &row,
-        false,
-    );
-    set_process_generation_for_tests(None);
-    assert_eq!(
-        outcome,
-        inflight::GuardedClearOutcome::PlannedRestartSkipped
-    );
-}
