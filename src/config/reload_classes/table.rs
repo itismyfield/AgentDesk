@@ -41,6 +41,7 @@ pub const FIELDS: &[FieldReload] = &[
     row("agents.*.name", SeededAtBoot, "`src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.name)"),
     row("agents.*.name_ko", SeededAtBoot, "`src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.name_ko)"),
     row("agents.*.provider", SeededAtBoot, "`src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.provider)"),
+    row("agents.*.claude.code_mode", Live, "`src/services/claude/tui_session_launch.rs` launch_code_mode (validated snapshot per TUI launch)"),
     row("agents.*.channels.*.id", SeededAtBoot, "`src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (discord_channel_id/alt/cc/cdx)"),
     row("agents.*.channels.*.owner_id", Live, "`src/services/discord/delegation_card.rs` component"),
     row("agents.*.channels.*.name", SeededAtBoot, "`src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (target fallback when id absent)"),

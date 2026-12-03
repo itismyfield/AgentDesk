@@ -1,5 +1,6 @@
 //! Forward launch preparation preserves the existing source/account and resume checks.
 use super::*;
+use crate::services::tui_o::shadow::SourceId;
 
 /// Preserve the wrapper's scheduling-refusal prefix while adding stages to launch errors.
 fn launch_error(stage: &str, error: String) -> String {
@@ -16,7 +17,7 @@ fn resumed_session(
     turn: &HerdrTurn<'_>,
     overlay: &ProviderAuthOverlay,
     requested: Option<&str>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<SourceId>, String> {
     let Some(session) = requested.filter(|_| !turn.force_fresh) else {
         return Ok(None);
     };
@@ -41,7 +42,7 @@ fn resumed_session(
             source.path.display()
         ));
     }
-    Ok(Some(session.to_owned()))
+    Ok(Some(source))
 }
 
 /// The launch and attach of a turn's source, for tests outside this module.
@@ -118,7 +119,7 @@ pub(super) fn launched_source(
         .map_err(|e| launch_error("resume_source", e))?;
     let home = overlay.home.as_deref();
     let session_id = match &resumed {
-        Some(session) => session.clone(),
+        Some(source) => source.session_id.clone(),
         None => {
             super::super::fresh_claude_tui_session_resolution(working_dir, home)
                 .map_err(|e| launch_error("fresh_session", e))?
@@ -132,10 +133,11 @@ pub(super) fn launched_source(
             .map_err(|e| launch_error("prepare_command", e))?;
         let (system, model) = (turn.system_prompt, turn.model);
         let (session, hooks) = (session_id.as_str(), hook_endpoint.clone());
+        let transcript = resumed.as_ref().map(|source| source.path.as_path());
         let command = super::super::tui_session_launch::prepare_claude_herdr_launch(
             prepared,
             working_dir,
-            session,
+            (session, transcript),
             system,
             model,
             hooks,
