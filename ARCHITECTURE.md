@@ -4397,7 +4397,8 @@ src/
 │   │   └── document.rs
 │   ├── pipeline_routes/
 │   │   ├── stage_validation.rs
-│   │   └── stage_validation_tests.rs
+│   │   ├── stage_validation_tests.rs
+│   │   └── transcripts.rs
 │   ├── platform/
 │   │   ├── binary_resolver/
 │   │   │   ├── grok.rs
