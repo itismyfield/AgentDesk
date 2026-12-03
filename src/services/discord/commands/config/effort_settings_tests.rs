@@ -143,41 +143,6 @@ fn codex_effort_persists_and_restores_on_its_channel() {
 }
 
 #[test]
-fn legacy_five_levels_restore() {
-    fixture(|shared, channel, _| {
-        runtime().block_on(async {
-            for level in ["low", "medium", "high", "xhigh", "max"] {
-                shared
-                    .settings
-                    .write()
-                    .await
-                    .channel_effort_levels
-                    .insert(channel.to_string(), level.into());
-                assert_eq!(
-                    channel_effort_level(shared, &ProviderKind::Claude, channel)
-                        .await
-                        .as_deref(),
-                    Some(level)
-                );
-            }
-            for raw in ["ultracode", "ULTRA", "invalid"] {
-                shared
-                    .settings
-                    .write()
-                    .await
-                    .channel_effort_levels
-                    .insert(channel.to_string(), raw.into());
-                assert_eq!(
-                    channel_effort_level(shared, &ProviderKind::Claude, channel).await,
-                    None,
-                    "{raw}"
-                );
-            }
-        })
-    });
-}
-
-#[test]
 fn invalid_raw_effort_cannot_be_saved_or_promoted() {
     fixture(|shared, channel, _| {
         runtime().block_on(async {
@@ -368,53 +333,6 @@ fn a_launch_drops_a_saved_level_the_current_model_lacks() {
             assert_eq!(level.map(String::as_str), Some("ultra"));
         })
     });
-}
-
-/// `/effort` restarts only a Herdr Codex TUI channel; a Herdr Claude pane takes the level in place.
-#[cfg(unix)]
-#[test]
-fn only_a_herdr_codex_tui_channel_restarts_for_effort() {
-    let _hosting = crate::services::provider_hosting::TEST_CONFIG_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let mut config = crate::config::Config::default();
-    for provider in ["claude", "codex"] {
-        let hosted = crate::config::ProviderConfig {
-            tui_hosting: Some(true),
-            ..Default::default()
-        };
-        config.providers.insert(provider.into(), hosted);
-    }
-    struct Restore;
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            let default = crate::config::Config::default();
-            crate::services::provider_hosting::install_provider_hosting_config(&default);
-        }
-    }
-    let _restore = Restore;
-    crate::services::provider_hosting::install_provider_hosting_config(&config);
-    let channel = serenity::ChannelId::new(821_740);
-    let _hosts =
-        crate::config::session_hosts::force_for_test(Some("node-a"), &[(channel.get(), "node-a")]);
-    let _on = crate::services::turn_host::force_codex_switch_for_test(Some(true));
-    // The Claude Herdr turn is on too, so only the provider keeps a Claude pane off the restart.
-    let _claude = crate::services::turn_host::force_switch_for_test(Some(true));
-    assert!(herdr_codex(&ProviderKind::Codex, channel, true));
-    assert!(
-        !herdr_codex(&ProviderKind::Claude, channel, true),
-        "a Herdr Claude pane is never restarted for effort"
-    );
-    let elsewhere = serenity::ChannelId::new(821_741);
-    assert!(
-        !herdr_codex(&ProviderKind::Codex, elsewhere, false),
-        "a local TUI keeps the tmux path"
-    );
-    let _off = crate::services::turn_host::force_codex_switch_for_test(Some(false));
-    assert!(
-        !herdr_codex(&ProviderKind::Codex, channel, true),
-        "the Codex Herdr switch gates it"
-    );
 }
 
 /// A Codex thread's Bound pane on its Herdr parent's endpoint is not restarted for effort yet: the

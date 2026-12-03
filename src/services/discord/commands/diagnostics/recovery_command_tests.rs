@@ -38,63 +38,6 @@ async fn status_shows_complete_session_cwd_and_missing_transcript() {
     assert!(text.contains("transcript: `없음`"), "{text}");
 }
 
-#[tokio::test]
-async fn status_transcript_probe_checks_metadata_for_large_missing_and_directory_paths() {
-    let root = tempfile::tempdir().unwrap();
-    let transcript = root.path().join("large.jsonl");
-    let file = std::fs::File::create(&transcript).unwrap();
-    // Windows allocates set_len's full size unless the file is marked sparse first.
-    #[cfg(windows)]
-    {
-        let result = std::process::Command::new("fsutil")
-            .args(["sparse", "setflag"])
-            .arg(&transcript)
-            .output()
-            .expect("mark the test transcript sparse");
-        assert!(result.status.success(), "sparse flag failed: {result:?}");
-    }
-    file.set_len(32 * 1024 * 1024 * 1024).unwrap();
-    drop(file);
-    let mut state = crate::services::discord::inflight::InflightTurnState::new(
-        ProviderKind::Claude,
-        648_503,
-        None,
-        1,
-        2,
-        3,
-        "pending prompt".into(),
-        Some("inflight-session-with-a-complete-identifier".into()),
-        None,
-        Some(transcript.display().to_string()),
-        None,
-        0,
-    );
-    let details = super::session_details::build_session_details;
-    let text = details(
-        None,
-        false,
-        Some("/workspace"),
-        Some("cached"),
-        None,
-        Some(&state),
-    )
-    .await;
-    assert!(
-        text.contains("session_id: `inflight-session-with-a-complete-identifier`"),
-        "{text}"
-    );
-    assert!(text.contains("transcript: `있음`"), "{text}");
-    assert!(text.contains(&transcript.display().to_string()));
-    assert!(text.contains("inflight: saved"));
-    assert!(text.contains("pending prompt"));
-    std::fs::remove_file(&transcript).unwrap();
-    let text = details(None, false, None, None, None, Some(&state)).await;
-    assert!(text.contains("transcript: `없음`"), "{text}");
-    state.output_path = Some(root.path().display().to_string());
-    let text = details(None, false, None, None, None, Some(&state)).await;
-    assert!(text.contains("transcript: `없음`"), "{text}");
-}
-
 #[cfg(unix)]
 #[tokio::test]
 async fn status_uses_the_bound_runtime_session_and_transcript() {

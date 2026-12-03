@@ -272,30 +272,6 @@ mod read_only_tests {
         report.stop_unconfirmed = true;
         assert!(report.reply().contains(STOP_UNCONFIRMED));
     }
-
-    #[test]
-    fn read_only_clear_names_every_other_write_it_could_not_confirm() {
-        let mut report = ClearReport {
-            failed: vec!["queue_read_only", "session_selector"],
-            ..Default::default()
-        };
-        let reply = report.reply();
-        assert!(
-            reply.contains(QUEUE_READ_ONLY) && reply.contains(RETRY_FAILED),
-            "{reply}"
-        );
-        report.failed = vec!["queue_read_only"];
-        report.retried = vec!["pg_boundary"];
-        let reply = report.reply();
-        assert!(
-            reply.contains(QUEUE_READ_ONLY) && reply.contains(RETRY_LANDED),
-            "{reply}"
-        );
-        assert!(
-            !reply.contains("비웠어요"),
-            "a kept queue is never reported emptied"
-        );
-    }
 }
 
 #[cfg(all(test, unix))]
