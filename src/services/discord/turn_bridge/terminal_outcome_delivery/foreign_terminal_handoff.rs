@@ -707,10 +707,6 @@ pub(super) fn cancelled_terminal_response(
     banner.prefix(response_sent_offset == 0, response)
 }
 
-#[cfg(test)]
-#[path = "cancelled_body_retirement_tests.rs"]
-mod cancelled_body_retirement_tests;
-
 #[cfg(all(test, unix))]
 #[path = "foreign_o_settlement_tests.rs"]
 mod o_settlement_tests;

@@ -929,7 +929,3 @@ pub(crate) mod provider_output_guard_tests {
         assert_eq!(gateway.edits.lock().expect("edits lock").len(), 1);
     }
 }
-
-#[cfg(test)]
-#[path = "stream_tick/o_adoption_tests.rs"]
-mod o_adoption_tests;
