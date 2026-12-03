@@ -596,6 +596,7 @@ pub fn emit_bridge_latency_spans(
     channel_id: u64,
     turn_start_to_first_output_ms: Option<u64>,
     turn_start_to_first_relay_ms: Option<u64>,
+    turn_id: Option<&str>,
 ) {
     emit_event(
         "bridge_latency_spans",
@@ -603,7 +604,7 @@ pub fn emit_bridge_latency_spans(
         Some(channel_id),
         None,
         None,
-        None,
+        turn_id,
         None,
         CounterDelta::default(),
         json!({

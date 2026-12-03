@@ -9525,7 +9525,7 @@
   },
   {
     "category": "ops",
-    "description": "Bucketed p50/p95/max latency for turns or Discord relay (24h = 24 hourly buckets, 7d = 28 six-hour KST-aligned buckets); 60s cache + ETag",
+    "description": "Bucketed p50/p95/max latency over exactly [now - window, now] for turns (turns.duration_ms) or Discord bridge relays (turn_start_to_first_relay_ms; watcher-owned relays record no span). 24h = hourly buckets, 7d = six-hour KST-aligned buckets, edge buckets partial; 60s cache + ETag",
     "example": {
       "request": {
         "query": {
@@ -9546,8 +9546,11 @@
           }
         ],
         "scope": "turn",
+        "source": "turns.duration_ms",
         "target_ms": 60000,
-        "window": "24h"
+        "window": "24h",
+        "window_end": "2026-12-03T10:30:00Z",
+        "window_start": "2026-12-02T10:30:00Z"
       },
       "scenario": "happy",
       "status": 200
@@ -9555,7 +9558,7 @@
     "method": "GET",
     "params": {
       "agent_id": {
-        "description": "Optional agent filter (relay scope matches the agent's channels and the channels/threads its turns ran in)",
+        "description": "Optional agent filter (relay samples are attributed through the emitting turn's turn_id)",
         "location": "query",
         "required": false,
         "type": "string"
