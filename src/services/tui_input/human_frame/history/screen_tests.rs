@@ -60,7 +60,7 @@ fn confirmed_author_history_preserves_all_ten_idle_recovery_regressions() {
     let _runtime = crate::config::TestRuntimeRootGuard::new();
     let transcript = tempfile::NamedTempFile::new().unwrap();
     for (name, author) in [
-        ("0hbujang", "343742347365974026"),
+        ("0hbujang", "100000000000000072"),
         ("ann", "7"),
         ("명령봇", "1"),
     ] {
@@ -84,6 +84,22 @@ fn confirmed_author_history_preserves_all_ten_idle_recovery_regressions() {
             Some(true)
         );
     }
+    // Keep the receipt lookup independent of the registered fixtures.
+    let confirmed_author = "100000000000000072";
+    let confirmed_frame =
+        super::super::idle("0hbujang", confirmed_author, "confirmed in another session");
+    assert_eq!(
+        receipt(
+            confirmed_author,
+            transcript.path(),
+            0,
+            "enqueue",
+            Some(confirmed_author),
+            &confirmed_frame,
+        ),
+        Some(true)
+    );
+
     let ledger = path().unwrap();
     let before = std::fs::read(&ledger).unwrap();
     let names = [
