@@ -15,32 +15,6 @@ const TIMING: Timing = Timing {
     confirm_poll: Duration::from_millis(10),
 };
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Row {
-    /// Claude took the queued prompt into the running turn.
-    Attachment,
-    /// An idle Claude opened a turn with it while the receipt window was open.
-    UserInWindow,
-    /// A long turn ended after the window closed and the queued prompt opened the next turn.
-    UserAfterLongTurn,
-    EnqueueOnly,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Route {
-    /// The owner's running-pane entry, which declares no answerer.
-    Busy,
-    /// An entry whose caller declares the prompt pending and reads the turn itself.
-    Declared,
-}
-
-struct Cell {
-    published: usize,
-    observations: Vec<PromptObservation>,
-    keys: Vec<String>,
-    pending_left: bool,
-}
-
 const BUSY_TURN: &str = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"go\"}}\n\
     {\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"working\"}]}}\n";
 

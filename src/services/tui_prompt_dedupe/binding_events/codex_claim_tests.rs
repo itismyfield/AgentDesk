@@ -77,32 +77,6 @@ impl Fixture {
     fn bytes(&self) -> Vec<u8> {
         fs::read(self.path()).unwrap_or_default()
     }
-
-    fn generic(&self, source: &SourceId, nonce: &str, old: Option<SourceId>, cause: BindingCause) {
-        commit_with(584_503, |writer| {
-            Planned::Append(
-                BindingEvent {
-                    seq: writer.last_seq + 1,
-                    channel_id: 584_503,
-                    provider: "codex".into(),
-                    tmux_session: self.context.tmux_session.clone(),
-                    execution_nonce: Some(nonce.into()),
-                    old,
-                    new: BindingTarget::Source(source.clone()),
-                    cause,
-                    parent_hint: None,
-                    evidence: BindingEvidence {
-                        hook_event: None,
-                        received_at: Utc::now(),
-                    },
-                    committed_at: Utc::now(),
-                },
-                false,
-                None,
-            )
-        })
-        .unwrap();
-    }
 }
 
 impl Drop for Fixture {

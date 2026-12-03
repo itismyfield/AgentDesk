@@ -176,3 +176,43 @@ fn first_resumed_herdr_startup_hook_cannot_publish_the_resume_source() {
     assert_eq!(fixture.binding().last_offset, fixture.offset);
     assert_eq!(fixture.binding().relay_last_offset, Some(fixture.offset));
 }
+
+/// Another test thread holding STATE or REVISIONS is not marker IO under this thread's binding
+/// publication; marker IO inside this thread's publication is rejected.
+#[test]
+fn marker_io_guard_rejects_only_this_threads_binding_publication() {
+    use crate::services::cluster::stream_relay::source_read_proof::tests::hold_revisions_for_tests;
+    let _dedupe_lock = super::super::super::TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (held_tx, held_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        let _state = super::super::super::STATE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _revisions = hold_revisions_for_tests();
+        held_tx.send(()).unwrap();
+        let _ = release_rx.recv();
+    });
+    held_rx.recv().unwrap();
+    crate::services::tui_prompt_dedupe::assert_marker_publication_unlocked_for_tests();
+    release_tx.send(()).unwrap();
+    holder.join().unwrap();
+
+    // Catching inside the publication keeps the unwind from poisoning STATE for other tests.
+    let panic = super::super::with_runtime_binding_authority("marker-guard-same-thread", |_| {
+        std::panic::catch_unwind(
+            crate::services::tui_prompt_dedupe::assert_marker_publication_unlocked_for_tests,
+        )
+    })
+    .expect_err("marker IO inside this thread's binding publication must be rejected");
+    let message = panic
+        .downcast_ref::<&str>()
+        .map(|message| message.to_string())
+        .or_else(|| panic.downcast_ref::<String>().cloned());
+    assert_eq!(
+        message.as_deref(),
+        Some("binding cache mutex must not cover marker IO")
+    );
+}

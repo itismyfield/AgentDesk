@@ -643,6 +643,58 @@ fn watcher_snapshot_generation_clear_preserves_newer_same_key_lease() {
     );
 }
 
+/// The lease fence runs nothing for another channel's lease, keeps the lease when the
+/// operation fails and clears it only after the operation succeeds.
+#[test]
+fn external_lease_fence_preserves_failure_and_clears_success() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    reset_state();
+    let other = record_external_input_turn_lease(
+        "claude",
+        "fence-cas",
+        ExternalInputRelayLease::unassigned(Some(43)),
+    );
+    let rejected = || -> Result<(), ()> { panic!("mismatch must not run callback") };
+    for expected in [None, Some(&other)] {
+        let result = with_external_input_relay_lease_if_matches(
+            "claude",
+            "fence-cas",
+            42,
+            expected,
+            rejected,
+        );
+        assert_eq!(result, None);
+    }
+    assert_eq!(
+        external_input_relay_lease("claude", "fence-cas", 43),
+        Some(other)
+    );
+    let lease = record_external_input_turn_lease(
+        "codex",
+        "fence-result",
+        ExternalInputRelayLease::unassigned(None),
+    );
+    let run = |operation: fn() -> Result<u8, &'static str>| {
+        with_external_input_relay_lease_if_matches(
+            "codex",
+            "fence-result",
+            42,
+            Some(&lease),
+            operation,
+        )
+    };
+    assert_eq!(run(|| Err("unlink failed")), Some(Err("unlink failed")));
+    assert_eq!(
+        external_input_relay_lease("codex", "fence-result", 42),
+        Some(lease.clone())
+    );
+    assert_eq!(run(|| Ok(7)), Some(Ok(7)));
+    assert_eq!(
+        external_input_relay_lease("codex", "fence-result", 42),
+        None
+    );
+}
+
 #[test]
 fn merged_draft_does_not_suppress_pending_discord_prompt() {
     let _guard = TEST_LOCK

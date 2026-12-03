@@ -684,6 +684,24 @@ pub mod tests {
         assert!(!root.path().join("tmux.calls").exists());
     }
 
+    /// Tests that spawn by bare name never take the env lock, so the fake tmux must
+    /// shadow `tmux` without hiding the system tools they run while it is installed.
+    #[test]
+    fn binding_context_fake_tmux_keeps_system_tools_resolvable() {
+        let (root, _env) = fixture();
+        let _tmux = fake_tmux(root.path());
+        let found = std::process::Command::new("sh")
+            .args(["-c", "sleep 0 && command -v tmux"])
+            .output()
+            .expect("sh must resolve from PATH while the fake tmux is installed");
+        assert!(found.status.success(), "{found:?}");
+        let stub = root.path().join("tmux");
+        assert_eq!(
+            String::from_utf8_lossy(&found.stdout).trim(),
+            stub.to_str().unwrap()
+        );
+    }
+
     #[test]
     fn binding_context_t8_gc_requires_retirement_and_rotates() {
         let (_root, _env) = fixture();
