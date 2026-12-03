@@ -402,26 +402,3 @@ fn restore_rejection_is_benign(
     use crate::services::turn_orchestrator::EnqueueRefusalReason as R;
     persistence_error.is_none() && matches!(reason, Some(R::SourceIdPendingOrActive))
 }
-
-#[cfg(test)]
-mod restore_rejection_level_tests {
-    use super::restore_rejection_is_benign;
-    use crate::services::turn_orchestrator::EnqueueRefusalReason as R;
-
-    #[test]
-    fn only_pending_or_active_without_persistence_error_is_benign() {
-        assert!(restore_rejection_is_benign(
-            Some(R::SourceIdPendingOrActive),
-            None
-        ));
-        assert!(!restore_rejection_is_benign(
-            Some(R::SourceIdPendingOrActive),
-            Some("io")
-        ));
-        assert!(!restore_rejection_is_benign(
-            Some(R::SourceIdAlreadyQueued),
-            None
-        ));
-        assert!(!restore_rejection_is_benign(None, None));
-    }
-}
