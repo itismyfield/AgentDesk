@@ -61,7 +61,8 @@ fn observe_placement(
     judge: fn(&str, u64, RuntimeHandoffKind) -> IntakeRoute,
     classify: bool,
 ) -> Result<IntakeRoute, InputPlacementError> {
-    let route = super::placed_with(provider, channel, judge).map_err(InputPlacementError::Remote)?;
+    let route =
+        super::placed_with(provider, channel, judge).map_err(InputPlacementError::Remote)?;
     let Some(channel) = channel.filter(|_| classify) else {
         return Ok(route);
     };
@@ -74,9 +75,9 @@ fn observe_placement(
         IntakeRoute::Gateway
     });
     match (reason, &route) {
-        (Some(TransientIntake::GatewayLease), IntakeRoute::Gateway) => {
-            Err(InputPlacementError::Transient(TransientIntake::GatewayLease))
-        }
+        (Some(TransientIntake::GatewayLease), IntakeRoute::Gateway) => Err(
+            InputPlacementError::Transient(TransientIntake::GatewayLease),
+        ),
         (Some(reason), _) if route == super::writer_unready(channel) => {
             Err(InputPlacementError::Transient(reason))
         }
@@ -85,7 +86,9 @@ fn observe_placement(
                 .and_then(|s| s.execution(channel))
                 .is_some_and(|view| view.permit.as_ref().err() == Some(detail)) =>
         {
-            Err(InputPlacementError::Transient(TransientIntake::ExecutionRead))
+            Err(InputPlacementError::Transient(
+                TransientIntake::ExecutionRead,
+            ))
         }
         _ => Ok(route),
     }
