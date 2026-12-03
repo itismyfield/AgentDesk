@@ -51,7 +51,7 @@ pub struct Manifest {
     pub input: Option<String>,
 }
 
-pub(super) struct Query<'a> {
+pub(in crate::services::discord) struct Query<'a> {
     pub provider: &'a ProviderKind,
     pub channel: u64,
     pub path: &'a Path,
