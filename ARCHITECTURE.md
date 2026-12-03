@@ -885,6 +885,8 @@ src/
 │   │   ├── skills_manifest_audit.rs
 │   │   ├── skills_manifest_audit_tests.rs
 │   │   ├── stats.rs
+│   │   ├── telemetry_latency.rs
+│   │   ├── telemetry_latency_tests.rs
 │   │   ├── termination_events.rs
 │   │   ├── transcript_rotation.rs
 │   │   └── turn_lease.rs

@@ -75,6 +75,7 @@ pub mod skills_api;
 pub(crate) mod skills_manifest_audit;
 pub mod stats;
 pub mod termination_events;
+mod telemetry_latency;
 mod transcript_rotation;
 mod turn_lease;
 // Herdr hosting exists only on unix; elsewhere the route is absent.

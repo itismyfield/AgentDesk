@@ -1,0 +1,278 @@
+//! #8555 S1: `GET /api/telemetry/latency-range` — bucketed p50/p95/max latency
+//! for the `pro/latency-range` dashboard kit.
+//!
+//! Sources: `turn` reads `turns.duration_ms` by `finished_at` range
+//! (`idx_turns_finished_at`); `discord_relay` reads the
+//! `bridge_latency_spans` rows of `observability_events` by `created_at`
+//! range (`idx_observability_events_created_at`). Responses reuse the
+//! analytics 60s in-process cache and ETag revalidation.
+
+use std::collections::HashMap;
+
+use axum::{
+    extract::{Query, State},
+    http::{HeaderMap, StatusCode},
+    response::Response,
+};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use sqlx::{PgPool, Row};
+
+use super::{AppState, analytics};
+
+/// Same target the agent overview uses for its timeline duration chart.
+const TURN_TARGET_MS: i64 = 60_000;
+/// Half of the watcher first-relay timeout (`watcher_latency::ATTACH_TIMEOUT`).
+const DISCORD_RELAY_TARGET_MS: i64 = 30_000;
+/// 6h buckets start at 00/06/12/18 KST, matching the dashboard's KST labels.
+const KST_OFFSET_SECS: i64 = 9 * 3_600;
+
+#[derive(Debug, Default, Deserialize)]
+pub struct LatencyRangeQuery {
+    window: Option<String>,
+    agent_id: Option<String>,
+    scope: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LatencyWindow {
+    Day,
+    Week,
+}
+
+impl LatencyWindow {
+    fn parse(raw: Option<&str>) -> Option<Self> {
+        match raw.map(str::trim).unwrap_or("24h") {
+            "24h" => Some(Self::Day),
+            "7d" => Some(Self::Week),
+            _ => None,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Day => "24h",
+            Self::Week => "7d",
+        }
+    }
+
+    /// 24h → 24 hourly buckets; 7d → 28 six-hour buckets (daily would flatten
+    /// the intra-day shape, hourly would give the chart 168 points).
+    fn bucket_secs(self) -> i64 {
+        match self {
+            Self::Day => 3_600,
+            Self::Week => 6 * 3_600,
+        }
+    }
+
+    fn bucket_count(self) -> i64 {
+        match self {
+            Self::Day => 24,
+            Self::Week => 28,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LatencyScope {
+    Turn,
+    DiscordRelay,
+}
+
+impl LatencyScope {
+    fn parse(raw: Option<&str>) -> Option<Self> {
+        match raw.map(str::trim).unwrap_or("turn") {
+            "turn" => Some(Self::Turn),
+            "discord_relay" => Some(Self::DiscordRelay),
+            _ => None,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Turn => "turn",
+            Self::DiscordRelay => "discord_relay",
+        }
+    }
+
+    fn target_ms(self) -> i64 {
+        match self {
+            Self::Turn => TURN_TARGET_MS,
+            Self::DiscordRelay => DISCORD_RELAY_TARGET_MS,
+        }
+    }
+
+    /// `samples(at, ms)` CTE body. `$1` window start, `$2` optional agent id,
+    /// `$3` window end. The relay scope maps an agent to its configured
+    /// channels plus the channels/threads its turns ran in during the window.
+    fn samples_sql(self) -> &'static str {
+        match self {
+            Self::Turn => {
+                "SELECT finished_at AS at, duration_ms::double precision AS ms
+                 FROM turns
+                 WHERE finished_at >= $1 AND finished_at < $3
+                   AND duration_ms IS NOT NULL AND duration_ms >= 0
+                   AND ($2::text IS NULL OR agent_id = $2)"
+            }
+            Self::DiscordRelay => {
+                "SELECT e.created_at AS at,
+                        (e.payload_json->>'turn_start_to_first_relay_ms')::double precision AS ms
+                 FROM observability_events e
+                 WHERE e.created_at >= $1 AND e.created_at < $3
+                   AND e.event_type = 'bridge_latency_spans'
+                   AND jsonb_typeof(e.payload_json->'turn_start_to_first_relay_ms') = 'number'
+                   AND ($2::text IS NULL OR e.channel_id IN (
+                       SELECT c FROM agents a,
+                           unnest(ARRAY[a.discord_channel_id, a.discord_channel_alt,
+                                        a.discord_channel_cc, a.discord_channel_cdx]) AS c
+                       WHERE a.id = $2 AND c IS NOT NULL
+                       UNION
+                       SELECT t.channel_id FROM turns t
+                       WHERE t.agent_id = $2 AND t.finished_at >= $1
+                       UNION
+                       SELECT t.thread_id FROM turns t
+                       WHERE t.agent_id = $2 AND t.finished_at >= $1 AND t.thread_id IS NOT NULL
+                   ))"
+            }
+        }
+    }
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub(crate) struct LatencyBucket {
+    bucket_start: DateTime<Utc>,
+    count: i64,
+    p50_ms: Option<i64>,
+    p95_ms: Option<i64>,
+    max_ms: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct LatencyRangeResponse {
+    window: &'static str,
+    scope: &'static str,
+    agent_id: Option<String>,
+    bucket_ms: i64,
+    target_ms: i64,
+    buckets: Vec<LatencyBucket>,
+}
+
+fn bucket_floor(epoch_secs: i64, step: i64) -> i64 {
+    (epoch_secs + KST_OFFSET_SECS).div_euclid(step) * step - KST_OFFSET_SECS
+}
+
+pub(crate) async fn load_latency_range(
+    pool: &PgPool,
+    window: LatencyWindow,
+    scope: LatencyScope,
+    agent_id: Option<String>,
+    now: DateTime<Utc>,
+) -> Result<LatencyRangeResponse, sqlx::Error> {
+    let step = window.bucket_secs();
+    let count = window.bucket_count();
+    let first_bucket = bucket_floor(now.timestamp(), step) - (count - 1) * step;
+    let start = DateTime::from_timestamp(first_bucket, 0).unwrap_or(now);
+    let end = DateTime::from_timestamp(first_bucket + count * step, 0).unwrap_or(now);
+    let sql = format!(
+        "WITH samples AS ({samples})
+         SELECT (floor((extract(epoch FROM at) + $4) / $5) * $5 - $4)::bigint AS bucket_epoch,
+                COUNT(*)::bigint AS samples,
+                percentile_cont(0.5) WITHIN GROUP (ORDER BY ms) AS p50,
+                percentile_cont(0.95) WITHIN GROUP (ORDER BY ms) AS p95,
+                MAX(ms) AS max_ms
+         FROM samples
+         GROUP BY 1",
+        samples = scope.samples_sql()
+    );
+    let rows = sqlx::query(&sql)
+        .bind(start)
+        .bind(agent_id.as_deref())
+        .bind(end)
+        .bind(KST_OFFSET_SECS)
+        .bind(step)
+        .fetch_all(pool)
+        .await?;
+    let mut by_bucket = HashMap::with_capacity(rows.len());
+    for row in rows {
+        let bucket: i64 = row.try_get("bucket_epoch")?;
+        let ms = |column: &str| -> Result<Option<i64>, sqlx::Error> {
+            Ok(row
+                .try_get::<Option<f64>, _>(column)?
+                .map(|value| value.round() as i64))
+        };
+        let samples: i64 = row.try_get("samples")?;
+        by_bucket.insert(bucket, (samples, ms("p50")?, ms("p95")?, ms("max_ms")?));
+    }
+    let buckets = (0..count)
+        .map(|index| {
+            let epoch = first_bucket + index * step;
+            let (count, p50_ms, p95_ms, max_ms) =
+                by_bucket.remove(&epoch).unwrap_or((0, None, None, None));
+            LatencyBucket {
+                bucket_start: DateTime::from_timestamp(epoch, 0).unwrap_or(now),
+                count,
+                p50_ms,
+                p95_ms,
+                max_ms,
+            }
+        })
+        .collect();
+    Ok(LatencyRangeResponse {
+        window: window.label(),
+        scope: scope.label(),
+        agent_id,
+        bucket_ms: step * 1_000,
+        target_ms: scope.target_ms(),
+        buckets,
+    })
+}
+
+/// GET /api/telemetry/latency-range?window=24h|7d&agent_id=&scope=turn|discord_relay
+pub async fn latency_range(
+    State(state): State<AppState>,
+    Query(params): Query<LatencyRangeQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(window) = LatencyWindow::parse(params.window.as_deref()) else {
+        return analytics::analytics_error(
+            StatusCode::BAD_REQUEST,
+            "window must be 24h or 7d".to_string(),
+        );
+    };
+    let Some(scope) = LatencyScope::parse(params.scope.as_deref()) else {
+        return analytics::analytics_error(
+            StatusCode::BAD_REQUEST,
+            "scope must be turn or discord_relay".to_string(),
+        );
+    };
+    let agent_id = params
+        .agent_id
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let cache_key = format!(
+        "latency_range|{}|{}|{}",
+        window.label(),
+        scope.label(),
+        agent_id.as_deref().unwrap_or("*")
+    );
+    if let Some(entry) = analytics::read_analytics_cache(&cache_key) {
+        return analytics::build_analytics_response(&headers, &entry, "hit");
+    }
+    let Some(pool) = state.pg_pool_ref() else {
+        return analytics::analytics_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "postgres pool unavailable".to_string(),
+        );
+    };
+    match load_latency_range(pool, window, scope, agent_id, Utc::now()).await {
+        Ok(body) => analytics::cache_miss_response(&headers, cache_key, body),
+        Err(error) => analytics::analytics_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("latency query failed: {error}"),
+        ),
+    }
+}
+
+#[cfg(test)]
+#[path = "telemetry_latency_tests.rs"]
+mod tests;
