@@ -9503,8 +9503,11 @@
     "error_example": {
       "request": {
         "body": {
+          "data_model": {},
+          "messages": [],
           "period_end": "2026-12-02",
-          "period_start": "2026-12-03"
+          "period_start": "2026-12-03",
+          "title": "12월 3일 릴리스 노트"
         }
       },
       "response": {

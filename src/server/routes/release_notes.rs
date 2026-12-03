@@ -67,9 +67,10 @@ fn database(error: sqlx::Error) -> AppError {
 }
 
 fn parse_date(field: &str, value: &str) -> AppResult<NaiveDate> {
-    let parsed = (value.len() == 10)
-        .then(|| NaiveDate::parse_from_str(value, "%Y-%m-%d").ok())
-        .flatten();
+    // chrono accepts short and space-padded fields, so only a canonical round trip passes.
+    let parsed = NaiveDate::parse_from_str(value, "%Y-%m-%d")
+        .ok()
+        .filter(|date| date.format("%Y-%m-%d").to_string() == value);
     parsed.ok_or_else(|| AppError::bad_request(format!("{field} must be a YYYY-MM-DD date")))
 }
 
