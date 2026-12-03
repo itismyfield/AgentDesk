@@ -682,6 +682,7 @@ mod telemetry_latency_range {
         assert_eq!(day["target_ms"], 60_000);
         assert_eq!(day["bucket_ms"], 3_600_000);
         assert_eq!(day["source"], "turns.duration_ms");
+        assert!(day["unattributed_count"].is_null());
         assert_eq!(day["window_start"], "2026-12-02T10:30:00Z");
         assert_eq!(day["window_end"], "2026-12-03T10:30:00Z");
         let buckets = day["buckets"].as_array().unwrap();
@@ -835,6 +836,8 @@ mod telemetry_latency_range {
         assert_eq!(relay["scope"], "discord_relay");
         assert_eq!(relay["source"], "turn_bridge.turn_start_to_first_relay_ms");
         assert_eq!(relay["buckets"][24]["count"], 7);
+        // 111's legacy row has no candidate turn and 555's has two agents.
+        assert_eq!(relay["unattributed_count"], 2);
         assert_eq!(relay["buckets"][24]["max_ms"], 90_000);
         let relay_a1 = load(
             &pool,
@@ -845,6 +848,7 @@ mod telemetry_latency_range {
         )
         .await;
         assert_eq!(relay_a1["buckets"][24]["count"], 4);
+        assert_eq!(relay_a1["unattributed_count"], 2);
         assert_eq!(relay_a1["buckets"][24]["p50_ms"], 350);
         assert_eq!(relay_a1["buckets"][24]["max_ms"], 600);
         let relay_a2 = load(
