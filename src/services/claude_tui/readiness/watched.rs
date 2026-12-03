@@ -66,6 +66,17 @@ impl ConfirmedTurn {
             && Stamp::read(&self.source.path)
                 .is_some_and(|stamp| stamp.file == self.stamp.file && stamp.len >= self.stamp.len)
     }
+
+    #[cfg(unix)]
+    pub(super) fn idle_current(&self, proof: &super::Proof) -> bool {
+        proof.source == self.source
+            && proof.clear == self.clear
+            && Stamp::read(&self.source.path) == proof.stamp
+            && ledger()
+                .entries
+                .get(&self.source)
+                .is_some_and(|entry| entry.revision == proof.revision)
+    }
 }
 
 /// How a wait that no later look can clear ends its input.

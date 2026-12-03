@@ -844,7 +844,7 @@ fn watch(
                     })
                 && turn
                     .as_ref()
-                    .is_none_or(|turn| proof.current() && turn.current(&session, path))
+                    .is_none_or(|turn| turn.idle_current(&proof) && turn.current(&session, path))
             {
                 Screen::Ready
             } else {

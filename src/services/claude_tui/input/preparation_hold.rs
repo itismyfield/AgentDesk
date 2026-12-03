@@ -101,7 +101,7 @@ pub(super) fn warm_timeout(
 ) -> Result<(), String> {
     use super::super::readiness;
     const PANE_DIED: &str = "claude tui session died before prompt input was ready";
-    let hold = PreparationHold::evidence_pending(session, error, stop.unproven);
+    let hold = || PreparationHold::evidence_pending(session, error, stop.unproven);
     #[cfg(unix)]
     if let Some(turn) = stop.turn
         && super::super::owner_input::epoch().is_some_and(|epoch| turn.matches_epoch(&epoch))
@@ -115,7 +115,7 @@ pub(super) fn warm_timeout(
         readiness::watch_confirmed_turn(session, path, turn);
         return Err(SubmissionError::Held(PreparationHold {
             confirmed_turn: true,
-            ..hold
+            ..hold()
         })
         .into_legacy());
     }
@@ -123,7 +123,7 @@ pub(super) fn warm_timeout(
         return Err(PANE_DIED.into());
     }
     readiness::watch_current(session, path);
-    Err(SubmissionError::Held(hold).into_legacy())
+    Err(SubmissionError::Held(hold()).into_legacy())
 }
 
 pub(crate) fn readiness_failure(session: &str, error: String) -> SubmissionError {

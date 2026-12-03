@@ -76,9 +76,9 @@ stateDiagram-v2
 
 | 전이 | 코드 좌표 |
 | --- | --- |
-| `ConfirmExternalTurn` | `src/services/claude_tui/readiness/source.rs:39`의 현재 source, `src/services/claude_tui/readiness/watched.rs:131`의 시작 및 파일 검사와 상태 판정, `src/services/claude_tui/readiness/wait.rs:29`와 `src/services/claude_tui/input/preparation_hold.rs:96`의 전달 |
+| `ConfirmExternalTurn` | `src/services/claude_tui/readiness/source.rs:39`의 현재 source, `src/services/claude_tui/readiness/watched.rs:142`의 시작 및 파일 검사와 상태 판정, `src/services/claude_tui/readiness/wait.rs:29`와 `src/services/claude_tui/input/preparation_hold.rs:96`의 전달 |
 | `PreparationDue` | `src/services/discord/queue_io/input_owner/effect.rs:119`의 확인된 턴 분류 및 기한 우회, `src/services/turn_orchestrator/queued_head/v2/retained.rs:175`의 기한 제거와 원본 정산, `src/services/turn_orchestrator/queued_head/v2/readiness_hold.rs:237`의 기한 처리 |
-| `ObserveIdle` | `src/services/claude_tui/readiness/mod.rs:135`의 유휴 증거, `src/services/claude_tui/readiness/mod.rs:817`의 같은 실행 및 composer 관측 |
+| `ObserveIdle` | `src/services/claude_tui/readiness/mod.rs:135`의 유휴 증거, `src/services/claude_tui/readiness/mod.rs:817`의 같은 실행 및 composer 관측, `src/services/claude_tui/readiness/watched.rs:71`의 유휴 증거 재확인 |
 | `IdleWatchWake` | `src/services/discord/queue_io/input_owner/effect.rs:167`의 감시 등록, `src/services/discord/queue_io/input_owner/held_watch.rs:98`의 현재 감시 세대 및 선두 확인 |
 | `TerminalWake` | `src/services/discord/turn_completion_events.rs:111`의 종료 발행, `src/services/discord/queue_dispatch/kickoff.rs:116`의 재판정 경계 |
 | `GrantAfterIdle` | `src/services/discord/queue_io/input_owner/drive.rs:108`의 단일 실행과 `src/services/discord/queue_io/input_owner/drive.rs:232`의 grant, `src/services/discord/queue_io/input_owner/pump.rs:76`의 claim 예약 |
