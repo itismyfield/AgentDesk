@@ -605,7 +605,8 @@ mod catch_up_recovery_tests {
         collect_catch_up_retry_pending_channels, consume_catch_up_retry_state_for_scan,
         insert_configured_catch_up_candidate, is_restart_gap_notice, parse_catch_up_scan_pace,
         prune_stale_checkpoint_files, rearm_catch_up_retry_after_defer, recent_page_decision,
-        run_catch_up_sweep, take_catch_up_retry_checkpoint_after_queue_drain,
+        run_catch_up_sweep, should_pace_before_scan,
+        take_catch_up_retry_checkpoint_after_queue_drain,
     };
     use crate::services::turn_orchestrator::{
         Intervention, InterventionMode, MAX_INTERVENTIONS_PER_CHANNEL,
@@ -732,6 +733,17 @@ mod catch_up_recovery_tests {
             parse_catch_up_scan_pace(None).as_millis(),
             CATCH_UP_SCAN_PACE_DEFAULT_MS as u128,
             "missing env falls back to default"
+        );
+    }
+
+    #[test]
+    fn first_scan_runs_immediately_then_subsequent_scans_pace() {
+        // 7ebeb06100: an unpaced post-restart sweep exhausted the PG pool. The
+        // first eligible channel scans with no delay; every later one is paced.
+        assert!(!should_pace_before_scan(false), "first scan must not wait");
+        assert!(
+            should_pace_before_scan(true),
+            "subsequent scans must wait the pacing gap"
         );
     }
 
