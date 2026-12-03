@@ -90,9 +90,8 @@ async fn i8117_diagnostic_storage_failure_is_sticky_in_run_api_pg() {
     db.drop().await;
 }
 
-// #2827: a scheduled run of a migrated-launchd routine whose shell entrypoint is gone is
-// blocked after the claim — its tick never runs, only that routine is paused — while the
-// other due routine in the same tick still runs.
+// A migrated-launchd routine whose entrypoint is gone is blocked and paused after the claim;
+// the other due routine in the same tick still runs.
 #[tokio::test(flavor = "current_thread")]
 async fn i2827_due_tick_blocks_migrated_run_without_entrypoint_pg() {
     let db = TestPostgresDb::create().await;
