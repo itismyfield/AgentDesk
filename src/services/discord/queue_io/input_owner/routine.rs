@@ -100,7 +100,6 @@ async fn settle_delivery(
             (input.namespace.clone(), input.ticket.clone()),
             original,
             input.context.clone(),
-            input.admission_committed == Some(true),
         )
         .await
 }

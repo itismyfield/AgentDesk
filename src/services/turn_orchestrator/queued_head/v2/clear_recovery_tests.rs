@@ -1,5 +1,42 @@
 use super::*;
 
+#[test]
+fn routine_deadline_requires_the_local_admission_receipt() {
+    let _root = TestRuntimeRootGuard::new();
+    run(async {
+        let channel = ChannelId::new(7_272_780);
+        let (path, namespace) = actor::v2_queue(&ctx(), channel).unwrap();
+        let peer_path = path.with_file_name("7272780-peer.json");
+        let local = ChannelMailboxRegistry::default().handle(channel);
+        let peer = ChannelMailboxRegistry::default().handle(channel);
+        local.v2_adopt(path, namespace.clone()).await.unwrap();
+        peer.v2_adopt(peer_path.clone(), namespace.clone())
+            .await
+            .unwrap();
+        let mut original = item(200);
+        original.channel_id = Some(channel.get());
+        let context = json!({"origin":"routine","run_id":"run","turn_id":"turn"});
+        let address = (namespace, String::from("routine-ticket"));
+        local
+            .v2_admit_ticket_with_context(original.clone(), address.1.clone(), context.clone())
+            .await
+            .unwrap();
+        let before = std::fs::read(&peer_path).unwrap();
+
+        assert!(
+            peer.settle_routine_input(address.clone(), original.clone(), context.clone())
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read(peer_path).unwrap(), before);
+        assert_eq!(ids(&v2(&local).await), [200]);
+        assert_eq!(
+            local.settle_routine_input(address, original, context).await,
+            Ok(routine_settlement::Disposition::Withdrawn)
+        );
+    });
+}
+
 pub(super) fn durable_watch(path: &Path, fail: &[Step]) -> Watch {
     Watch::new(
         path,

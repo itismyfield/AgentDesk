@@ -64,7 +64,6 @@ impl Owner {
         (namespace, ticket): (&str, Ticket),
         original: &PendingQueueItem,
         context: &Value,
-        committed: bool,
         now: u64,
     ) -> Result<Disposition, String> {
         if self.pending.is_some() {
@@ -102,14 +101,14 @@ impl Owner {
             return Ok(disposition);
         }
         let turn = self.exact_turn(&ticket, original)?;
+        if matches!(turn, admission::TurnBind::Absent) {
+            return Err("routine admission receipt missing from local owner".into());
+        }
         if let Some(saved) = Self::context_in(&self.snapshot, &receipt) {
             if saved.execution.as_ref() != Some(context) {
                 return Err("owner execution context mismatch".into());
             }
-        } else if !matches!(
-            turn,
-            admission::TurnBind::Absent | admission::TurnBind::Unknown
-        ) {
+        } else if !matches!(turn, admission::TurnBind::Unknown) {
             return Err("owner execution context missing".into());
         }
         if matches!(turn, admission::TurnBind::Settled(_)) {
@@ -222,8 +221,7 @@ impl Owner {
         {
             return Err("routine original without exact admission bind".into());
         }
-        let unconfirmed =
-            queued.is_none() && (committed || !matches!(turn, admission::TurnBind::Absent));
+        let unconfirmed = queued.is_none();
         self.finish_routine_withdrawal(
             next,
             receipt,
@@ -274,18 +272,11 @@ impl ChannelMailboxHandle {
         (namespace, ticket): (String, String),
         original: PendingQueueItem,
         context: Value,
-        committed: bool,
     ) -> Result<Disposition, String> {
         let ticket = Ticket::new(&ticket)?;
         self.v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("owner not adopted")?;
-            owner.settle_routine(
-                (&namespace, ticket),
-                &original,
-                &context,
-                committed,
-                origin::now_ms(),
-            )
+            owner.settle_routine((&namespace, ticket), &original, &context, origin::now_ms())
         })
         .await
     }

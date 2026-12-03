@@ -28,14 +28,11 @@ pub(super) fn pin_delivery_deadline(
 async fn settle(
     executor: &RoutineAgentExecutor,
     (run_id, turn_id): (&str, &str),
-    (raw, owner_confirmed): (&Value, bool),
+    raw: &Value,
 ) -> Result<RoutineInputSettlement> {
-    let mut input = OwnerInput::restore(raw.clone())?;
+    let input = OwnerInput::restore(raw.clone())?;
     if input.context["run_id"] != run_id || input.context["turn_id"] != turn_id {
         return Err(anyhow!("routine owner run/turn mismatch"));
-    }
-    if owner_confirmed {
-        input.admission_committed = Some(true);
     }
     let handle = owner_input::custody::handle(executor, &input.provider, input.channel).await?;
     owner_input_actor()
@@ -73,10 +70,7 @@ pub(super) async fn delivery_deadline(
     if !due || !store.run_forbids_retry_after_start(&run.run_id).await? {
         return Ok(Deadline::Proceed);
     }
-    let owner_confirmed = result["status"] == "accepted" || result["status"] == "started";
-    let (status, error) = match settle(executor, (&run.run_id, turn_id), (raw, owner_confirmed))
-        .await
-    {
+    let (status, error) = match settle(executor, (&run.run_id, turn_id), raw).await {
         Ok(RoutineInputSettlement::Withdrawn) => (
             "channel_input_unavailable",
             "routine input delivery deadline expired before the first key",
@@ -128,13 +122,7 @@ impl RoutineAgentExecutor {
         };
         for run in pending {
             let run_id = run.identity().0.to_owned();
-            let (status, error) = match settle(
-                self,
-                run.identity(),
-                (run.owner_input(), run.owner_confirmed),
-            )
-            .await
-            {
+            let (status, error) = match settle(self, run.identity(), run.owner_input()).await {
                 Ok(RoutineInputSettlement::Withdrawn) => (
                     "interrupted",
                     "routine interrupted by expired lease before the first key",
