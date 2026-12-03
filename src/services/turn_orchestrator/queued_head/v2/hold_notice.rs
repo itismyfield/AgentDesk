@@ -5,6 +5,9 @@ use sha2::{Digest, Sha256};
 
 /// When each stage falls due after the episode's start.
 pub(crate) const HOLD_NOTICE_MS: [u64; 2] = [30_000, 120_000];
+/// A cold session's first input after a restart posts no notice before this: a launch that
+/// proves ready within it tells nothing (#8459).
+pub(crate) const COLD_GRACE_MS: u64 = 60_000;
 /// A claimed request's first retry: longer than the deduper's wait for a request in flight.
 const CLAIM_RETRY_MS: u64 = 15_000;
 const RETRY_STEP_MS: u64 = 5_000;
@@ -35,9 +38,17 @@ impl HoldNoticeRequest {
     }
 }
 
+/// When `stage` (0-based) falls due after the start; a cold session's first one waits the grace.
+fn stage_at(stage: usize, cold: bool) -> Option<u64> {
+    let at = *HOLD_NOTICE_MS.get(stage)?;
+    Some(if cold { at.max(COLD_GRACE_MS) } else { at })
+}
+
 /// The last stage whose time has come `elapsed` after the start.
-fn owed(elapsed: u64) -> u8 {
-    HOLD_NOTICE_MS.iter().filter(|ms| elapsed >= **ms).count() as u8
+fn owed(elapsed: u64, cold: bool) -> u8 {
+    (0..HOLD_NOTICE_MS.len())
+        .filter(|stage| stage_at(*stage, cold).is_some_and(|at| elapsed >= at))
+        .count() as u8
 }
 
 /// The retry after the `tries`-th repeat of a claimed request.
@@ -110,8 +121,8 @@ impl Owner {
             return notice.next_try_ms;
         }
         let stage = notice.map_or(0, |notice| notice.stage);
-        let at = HOLD_NOTICE_MS.get(usize::from(stage))?;
-        Some(target.started.saturating_add(*at))
+        let at = stage_at(usize::from(stage), !self.warm)?;
+        Some(target.started.saturating_add(at))
     }
 
     /// Claims the notice request due at `now`, in one commit: a due retry of the open request, or
@@ -138,7 +149,7 @@ impl Owner {
             }
             Some(_) => return Ok(None),
             None => {
-                let owed = owed(now - target.started);
+                let owed = owed(now - target.started, !self.warm);
                 if owed <= notice.stage {
                     return Ok(None);
                 }

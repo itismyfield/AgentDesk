@@ -133,6 +133,7 @@ impl Owner {
             return Err("stale exact attempt".into());
         }
         if delivered {
+            self.warm = true;
             super::source_admission::settle_binds(&mut next, key, now);
             let mut members = Vec::new();
             if active && let Some(input) = next.head_injection.take() {
