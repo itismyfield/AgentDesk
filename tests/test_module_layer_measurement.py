@@ -1,4 +1,5 @@
 """Conservative production coverage for ambiguous cfg ranges and missing module paths."""
+from collections import defaultdict
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
@@ -14,6 +15,19 @@ from ci.rust_test_sources import production_tokens, walk
 
 
 class ModuleLayerMeasurementTests(unittest.TestCase):
+    def test_doctor_api_exposure_does_not_depend_on_server(self):
+        from audit_maintainability.checks.module_layers import EXTERNAL_ROOTS, _crate
+
+        source = "src/cli/doctor/orchestrator/api_exposure.rs"
+        coverage = defaultdict(list, reached_files=set())
+        # The census records written boundary paths without resolving other modules.
+        _, _, census, *_ = _crate(ROOT / source, ROOT, coverage, EXTERNAL_ROOTS, {})
+        self.assertEqual(coverage["read_failures"], [])
+        self.assertEqual(
+            [ref for ref in census if ref["target"] == f"{source}::crate::server"],
+            [],
+        )
+
     def test_workspace_dependency_paths_reach_the_member_that_owns_the_source(self):
         from audit_maintainability.checks.module_layers import analyze
 
