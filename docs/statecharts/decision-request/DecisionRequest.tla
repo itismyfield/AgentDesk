@@ -58,6 +58,8 @@ Desired == CASE phase \in {"new", "posting"} -> "none"
              [] phase = "unknown_closed" -> "unknown"
              [] phase = "post_failed" -> "none"
              [] OTHER -> "processing"
+\* The request API calls new "pending". Forum resolution is modeled separately in DecisionForum.
+\* After it supplies the forum, the unique publication journal INSERT is the permission to POST.
 PostBegin == /\ alive /\ phase = "new"
     /\ phase' = ("posting")
     /\ UNCHANGED <<choice, first, accepted, payload, runnable, begun, claims, norms, session, resolved, busy, sent, writes, pending, writeTarget, dispatchSession, receipt, alive, crashes, sessionMoves, archived, locked, archiveMoves, view, closed, atClose, unauthorized, queueFault, preserved, journal, holds, tookLive, kept, noticed, otherKept, otherNoticed, posts, early, leaked, bootstrapped, tempHeld, listed, gone, bound>>
@@ -69,7 +71,8 @@ PostFinish == /\ alive /\ phase = "posting" /\ posts = 0 /\ Mode # "PostFailure"
         /\ phase' = (IF heard THEN "disabled" ELSE "posting")
         /\ view' = (IF heard THEN "not_yet" ELSE view)
     /\ UNCHANGED <<choice, first, accepted, payload, runnable, begun, claims, norms, session, resolved, busy, sent, writes, pending, writeTarget, dispatchSession, receipt, alive, crashes, sessionMoves, archived, locked, archiveMoves, closed, atClose, unauthorized, queueFault, preserved, journal, holds, tookLive, kept, noticed, otherKept, otherNoticed, early, leaked, bootstrapped, tempHeld, listed, gone, bound>>
-PostRejected == /\ Mode = "PostFailure" /\ alive /\ phase = "posting"
+PostRejected == /\ Mode \in {"PostFailure", "Publication"} /\ alive /\ phase = "posting"
+    /\ posts = 0
     /\ phase' = ("post_failed")
     /\ UNCHANGED <<choice, first, accepted, payload, runnable, begun, claims, norms, session, resolved, busy, sent, writes, pending, writeTarget, dispatchSession, receipt, alive, crashes, sessionMoves, archived, locked, archiveMoves, view, closed, atClose, unauthorized, queueFault, preserved, journal, holds, tookLive, kept, noticed, otherKept, otherNoticed, posts, early, leaked, bootstrapped, tempHeld, listed, gone, bound>>
 Reconcile == /\ alive /\ phase = "posting" /\ posts > 0
@@ -373,6 +376,12 @@ ClosedLeavesNothing == (phase \in {"failed", "unknown_closed"}) ~> (~kept \/ gon
 OthersTold == <>(otherNoticed \/ gone)
 AbandonedEnds == (gone /\ phase = "unknown") ~> (phase # "unknown")
 OnePost == posts <= 1
+\* A scoped check for the publication boundary; activating the buttons is a separate workflow.
+PublicationNext == PostBegin \/ PostFinish \/ PostRejected \/ Reconcile \/ Crash \/ Boot
+PublicationSpec == Init /\ [][PublicationNext]_vars
+PublicationReceipt == CASE phase \in {"new", "post_failed"} -> posts = 0
+                        [] phase = "disabled" -> posts = 1 /\ view = "not_yet"
+                        [] OTHER -> phase = "posting"
 NoEarlyChoice == ~early
 NoIntakeLeak == ~leaked
 StrictDisplayEquality == view = "none" \/ view = Desired

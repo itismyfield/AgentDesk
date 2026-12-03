@@ -1,6 +1,6 @@
 export const title = "선택 기록은 보존하고 주입은 한 작업으로 끝냄";
 export const state = (v) => ({
- new:"글 게시 전", posting:"글 게시 중", open:"선택 대기", selected:"선택 저장",
+ new:"게시 대기", posting:"게시 결과 확인 중", disabled:"게시됨·버튼 비활성", open:"선택 대기", selected:"선택 저장",
  claimed:"현재 세션 해석", normalizing:"한 번 정상화", queued:"정상 busy 입력 대기",
  prepared:"현재 세션에 쓰기 준비", sending:"한 번 주입", unknown:"결과 확인",
  closing:"실행권 종결", failed:"전달 실패·입력 폐기", unknown_closed:"결과 불명·재전송 금지",
@@ -25,6 +25,7 @@ export const step = (action) => ({
  OwnerPending:"owner 수용 응답 불명: 닫고 그 원본만 제거", PreserveApproved:"승인된 의견의 원문 보존 frame",
  PeerRecover:"다른 노드의 부팅 복구: holder 실행이 끝난 시도만 종결", Sweep:"종결된 event의 남은 원본을 requeue·안내 전에 제거",
  Notice:"종결된 Decision 원본의 재전송 안내 대조", OtherNotice:"같은 채널 다른 사용자 원본의 안내",
+ PostBegin:"포럼과 provider를 게시 journal에 기록", PostFinish:"provider가 비활성 버튼 글 게시",
  PostRejected:"게시 확정 거절", Reconcile:"응답 유실 뒤 같은 글 회수", Activate:"선택 처리 배선 뒤 버튼 활성",
  ThreadMessage:"decision 글의 메시지가 일반 intake로 새는 대조", MarkOffline:"죽은 노드를 offline으로 표시",
  OfflineSettle:"offline 전환 때 그 노드의 미종결 시도 정산", Bootstrap:"cluster 등록으로 노드 이름 확정",

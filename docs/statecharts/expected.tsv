@@ -213,6 +213,7 @@ decision-request/PostFailure.cfg	DecisionRequest	-	-
 decision-request/PreserveCheck.cfg	DecisionRequest	PreservedNeedsApproval	-
 decision-request/PreservedReach.cfg	DecisionRequest	NeverPreserved	-
 decision-request/Provenance.cfg	DecisionRequest	PreservedNeedsApproval	-
+decision-request/Publication.cfg	DecisionRequest	-	-
 decision-request/RePost.cfg	DecisionRequest	OnePost	-
 decision-request/RetryClosed.cfg	DecisionRequest	NoRearmAfterClose	-
 decision-request/TempHolderId.cfg	DecisionRequest	LiveHolderKeeps	-

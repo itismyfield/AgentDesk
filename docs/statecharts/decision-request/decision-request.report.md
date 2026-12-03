@@ -216,3 +216,18 @@ online이 아닐 때를 "죽음"으로 읽는다(leader의 heartbeat 정리가 o
 | ThreadMessage 대조(`NoIntakeGuard`·`GuardByThread`) | `src/services/discord/router/intake_gate.rs:235` → `src/services/discord/decisions/ingress.rs` `consumes`(:92) → `contains`(:46) → `load_forums`(:24) | 부모가 Decision 포럼(ready 행 + 설정 덮어쓰기)인 thread의 메시지는 dedup 전에 intake에서 빠진다. thread id를 보지 않으므로 게시 응답 유실 구간(`posting` ∧ `posts`=1)에도 성립한다 |
 
 모델과 코드가 다른 곳(3a): 차단은 포럼 집합을 30초마다 다시 읽는다(`ingress.rs` `REFRESH`:14). 방금 기록된 포럼은 다음 판독까지 최대 30초 동안 모른다. 모델의 `GuardByForum`은 포럼을 항상 아는 것으로 둔다. 3b가 게시 전에 그 포럼을 이 process의 집합에 넣어 이 창을 닫아야 한다. thread의 부모는 intake가 이미 읽은 값과 gateway cache에서만 얻는다. 둘 다 없으면(채널 조회 실패 + cache 없음) 판정하지 못하고 기존 intake로 간다.
+
+### 게시 원장과 요청 상태
+
+구현 기준은 `b2ff3623a9` 이후의 게시 원장 변경이다. [Publication.cfg](Publication.cfg)는 포럼 해석 뒤부터 비활성 starter 확인까지를 모델링하고 재시작을 포함한다. `OnePost`는 starter가 한 개 이하인지, `PublicationReceipt`는 확정 거절과 비활성 게시가 각각 그 결과와 일치하는지 확인한다. TLC 1.7.4에서 21개 생성, 15개 고유 상태로 두 규칙을 통과했다.
+
+| 모델 전이·상태 | 구현 대응 |
+|---|---|
+| Forum Lookup/Reserve/Reply | 기존 `decision_forums::resolve_or_create`가 포럼을 해석하고 생성한다. Decision ask에서 부르는 배선은 게시 조각에 들어간다. |
+| `new` | `requests::create_once`가 질문과 선택지를 저장한다. 원장 행이 없으면 API는 `pending`을 반환한다. |
+| PostBegin → `posting` | `requests::begin_publication`이 요청당 원장 한 행을 INSERT하고 포럼·provider 작성자를 고정한다. INSERT가 성공한 호출만 최초 POST 권한을 받는다. |
+| PostFinish / Reconcile → `disabled` | `requests::settle_publication`이 확인된 thread·starter ID를 함께 기록한다. provider POST와 포럼 조회는 게시 조각에서 연결한다. |
+| PostRejected → `post_failed` | `requests::settle_publication`이 확정 거절 사유를 보존한다. 응답 유실은 `posting`으로 남는다. |
+| Activate → `open` | 선택 처리 조각에서 같은 starter의 버튼을 활성화한다. |
+
+요청 상태는 같은 ref로 재호출한 ask와 소유자가 읽은 GET 모두에 노출된다. 게시 원장만 있는 이 시점에는 일반 ask가 `pending`을 반환한다.
