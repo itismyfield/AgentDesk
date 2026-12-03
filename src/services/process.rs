@@ -1,10 +1,12 @@
 pub mod reaping;
 pub mod stream_child;
 
-use std::process::{Command, Output};
+mod output;
+pub use output::{wait_with_bounded_output_timeout, wait_with_output_timeout};
+
+use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
 use std::time::Duration;
 
 use crate::services::provider::{CancelToken, cancel_requested};
@@ -93,37 +95,6 @@ pub fn configure_child_process_group(command: &mut Command) {
         use std::os::windows::process::CommandExt;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
         command.creation_flags(CREATE_NEW_PROCESS_GROUP);
-    }
-}
-
-/// Wait for process output and kill the child process group on timeout.
-pub fn wait_with_output_timeout(
-    child: std::process::Child,
-    timeout: Duration,
-    label: &str,
-) -> Result<Output, String> {
-    let pid = child.id();
-    let (tx, rx) = mpsc::channel();
-    let waiter = std::thread::spawn(move || {
-        let result = child.wait_with_output();
-        let _ = tx.send(result);
-    });
-
-    match rx.recv_timeout(timeout) {
-        Ok(result) => {
-            let _ = waiter.join();
-            result.map_err(|e| format!("Failed to read output: {}", e))
-        }
-        Err(mpsc::RecvTimeoutError::Timeout) => {
-            kill_pid_tree(pid);
-            if rx.recv_timeout(Duration::from_secs(2)).is_ok() {
-                let _ = waiter.join();
-            }
-            Err(format!("{} timed out after {}s", label, timeout.as_secs()))
-        }
-        Err(mpsc::RecvTimeoutError::Disconnected) => {
-            Err(format!("{} output waiter disconnected", label))
-        }
     }
 }
 

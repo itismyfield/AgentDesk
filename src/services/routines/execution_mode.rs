@@ -111,7 +111,7 @@ impl StoredExecutionDefinition {
     }
 }
 
-fn quickjs_runner(script_ref: &str) -> Value {
+pub(super) fn quickjs_runner(script_ref: &str) -> Value {
     json!({"kind": "quickjs", "script_ref": script_ref})
 }
 
@@ -266,7 +266,7 @@ impl ClaimDefinitionRow {
             "effective_execution_mode": projection.effective_execution_mode,
             "execution_compatibility": projection.execution_compatibility,
             "execution_strategy": self.definition.execution_strategy,
-            "runner": projection.runner,
+            "runner": super::trigger::without_engine_state(projection.runner),
             "agent_id": self.agent_id,
             "fallback_agent_id": self.fallback_agent_id,
             "max_retries": self.max_retries,

@@ -74,7 +74,8 @@ pub fn validate_routine_action(value: Value) -> Result<RoutineAction> {
             )?;
             Ok(RoutineAction::Complete {
                 result_json: optional_value(obj, "result"),
-                checkpoint: optional_value(obj, "checkpoint"),
+                checkpoint: optional_value(obj, "checkpoint")
+                    .map(super::trigger::without_engine_state),
                 last_result: optional_string_alias(obj, "lastResult", "last_result")?,
                 next_due_at: optional_datetime_alias(obj, "nextDueAt", "next_due_at")?,
             })
@@ -97,7 +98,8 @@ pub fn validate_routine_action(value: Value) -> Result<RoutineAction> {
             Ok(RoutineAction::Skip {
                 reason: optional_string(obj, "reason")?,
                 result_json: optional_value(obj, "result"),
-                checkpoint: optional_value(obj, "checkpoint"),
+                checkpoint: optional_value(obj, "checkpoint")
+                    .map(super::trigger::without_engine_state),
                 last_result: optional_string_alias(obj, "lastResult", "last_result")?,
                 next_due_at: optional_datetime_alias(obj, "nextDueAt", "next_due_at")?,
             })
@@ -118,7 +120,8 @@ pub fn validate_routine_action(value: Value) -> Result<RoutineAction> {
             Ok(RoutineAction::Pause {
                 reason: optional_string(obj, "reason")?,
                 result_json: optional_value(obj, "result"),
-                checkpoint: optional_value(obj, "checkpoint"),
+                checkpoint: optional_value(obj, "checkpoint")
+                    .map(super::trigger::without_engine_state),
                 last_result: optional_string_alias(obj, "lastResult", "last_result")?,
             })
         }
@@ -145,7 +148,8 @@ pub fn validate_routine_action(value: Value) -> Result<RoutineAction> {
             Ok(RoutineAction::Agent {
                 prompt,
                 dm_user_id: optional_discord_snowflake_alias(obj, "dmUserId", "dm_user_id")?,
-                checkpoint: optional_value(obj, "checkpoint"),
+                checkpoint: optional_value(obj, "checkpoint")
+                    .map(super::trigger::without_engine_state),
                 last_result: optional_string_alias(obj, "lastResult", "last_result")?,
                 next_due_at: optional_datetime_alias(obj, "nextDueAt", "next_due_at")?,
             })
