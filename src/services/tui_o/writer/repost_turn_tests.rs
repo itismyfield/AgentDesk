@@ -298,9 +298,10 @@ mod activation {
                 .with_writer(log.reopen().unwrap())
                 .finish(),
         );
+        // The cap times the dispatches, not the wait for the shared PostgreSQL test lock.
+        let db = TestPostgresDb::create().await;
         let keys = await_within(
-            async {
-                let db = TestPostgresDb::create().await;
+            async move {
                 let pool = db.connect_and_migrate().await;
                 let mut keys = Vec::new();
                 for (label, outcome) in [
