@@ -6,8 +6,9 @@ main, manual dispatches, and pull requests from branches in this repository.
 The workflow routes fork pull requests to `ubuntu-latest`. The test workers
 stay on GitHub-hosted runners and consume the nextest archive.
 
-Two WSL runners split the work: label `adk-wsl-rust` takes the test build and
-label `adk-wsl-lint` takes lint, so a lint run never queues the test build.
+The `adk-wsl-rust` runner label routes test builds and `adk-wsl-lint` routes lint.
+The GCP runners serve both labels by default. The matching WSL runner takes over
+when its GCP runner is unavailable.
 
 ## Fork workflow approval
 
@@ -43,10 +44,10 @@ Self-hosted jobs skip `taiki-e/install-action` when `scripts/ci/preinstalled-too
 finds the pinned version on the runner PATH. A missing tool or another version
 falls back to install-action, as on hosted runners.
 
-| Tool | Version | Host path | Installed by |
-| --- | --- | --- | --- |
-| cargo-nextest | 0.9.149 | `/home/adk-ci/.cargo/bin/cargo-nextest` | runner `install.sh prepare` (digest pinned) |
-| just | 1.51.0 | `/usr/local/bin/just` (root, 0755) | release tarball, checked against its `SHA256SUMS` |
+| Tool | Version | Runners | Host path | Installed by |
+| --- | --- | --- | --- | --- |
+| cargo-nextest | 0.9.149 | `adk-gcp-rust-build-01`, `adk-wsl-rust-build-01` | `/home/adk-ci/.cargo/bin/cargo-nextest` | runner `install.sh prepare` (digest pinned) |
+| just | 1.51.0 | `adk-gcp-lint-01`, `adk-wsl-lint-01` | `/usr/local/bin/just` (`root:root`, `0755`) | release tarball, checked against its `SHA256SUMS` |
 
 Check on the host: `sudo -u adk-ci /home/adk-ci/.cargo/bin/cargo-nextest nextest --version`
 and `/usr/local/bin/just --version`. To bump a version, change the install step
@@ -54,6 +55,8 @@ and its `Check preinstalled` step together (`scripts/ci/preinstalled_tools_wirin
 rejects a mismatch). Then install the new prebuilt binary on the host. Until the
 host has it, jobs download it through install-action.
 
-The host cargo shim keeps the last N machine slots for CI jobs when
-`/etc/adk/cargo_ci_reserve` holds N; the WSL host sets 1. CI cargo (runner
-environment with `ADK_CARGO_PRIORITY`) may take any slot, and lane builds use the rest.
+On WSL, `/etc/adk/cargo_slots` sets three machine slots and
+`/etc/adk/cargo_ci_reserve` reserves one for CI, leaving capacity for two
+concurrent lane builds. Cargo jobs with `GITHUB_ACTIONS=true` and
+`ADK_CARGO_PRIORITY` may take any slot. The shim currently routes builds in
+lane worktrees to GCP.
