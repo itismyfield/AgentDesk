@@ -4,11 +4,17 @@ use super::human_frame::{
 
 /// A v1 header as composer rows still show one.
 const V1_HEADER: &str =
-    "[User: ann (ID: 343742347365974026) · 📱 v1 mode=inject source=discord:7:9 · abcdef12]";
+    "[User: ann (ID: 100000000000000072) · 📱 v1 mode=inject source=discord:7:9 · abcdef12]";
 
 /// Wrapped composer rows still show an inject header; one shown after a person's keys does not.
 #[test]
 fn wrapped_composer_rows_still_show_an_inject_header() {
+    assert!(
+        V1_HEADER
+            .split_once(" (ID: ")
+            .is_some_and(|(_, rest)| rest.starts_with("100000000000000072)")),
+        "v1 header fixture must use the synthetic author ID"
+    );
     let (head, tail) = V1_HEADER.split_at(V1_HEADER.find("mode=").unwrap() + 3);
     assert!(shows_inject(&[head.to_string(), tail.to_string()]));
     assert!(shows_inject(&[V1_HEADER]));
