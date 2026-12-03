@@ -1725,7 +1725,6 @@ agentdesk server::routes::scheduled_messages::tests::discord_mentions_are_normal
 agentdesk server::routes::scheduled_messages::tests::target_channel_ids_are_normalized_and_invalid_values_rejected | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk server::routes::server_campaigns::decision_tests::public_approve_maps_every_flat_binding_field_to_the_domain_command | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk server::routes::server_campaigns::http_tests::invalid_definition_returns_400_and_durable_failure_receipt_pg | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
-agentdesk server::routes::server_campaigns::http_tests::pipeline_http_tests::pipeline_v2_rejects_unreachable_states | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk server::routes::session_evidence::tests::session_evidence_missing_raw_identity_is_null_pg | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk server::routes::skills_manifest_audit::tests::a_manifest_that_exists_but_cannot_be_read_still_reaches_its_skip | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk server::routes::skills_manifest_audit::tests::a_padded_wildcard_is_not_the_wildcard_the_distributor_reserves | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
