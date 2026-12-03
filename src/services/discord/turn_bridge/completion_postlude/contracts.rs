@@ -49,6 +49,7 @@ pub(in crate::services::discord::turn_bridge) struct CompletionPostludeState {
     pub(in crate::services::discord::turn_bridge) spin_idx: usize,
     pub(in crate::services::discord::turn_bridge) status_panel_generation: u64,
     pub(in crate::services::discord::turn_bridge) preserve_inflight_for_cleanup_retry: bool,
+    pub(in crate::services::discord::turn_bridge) body_held_for_child_writer: bool,
     pub(in crate::services::discord::turn_bridge) tmux_last_offset: Option<u64>,
     pub(in crate::services::discord::turn_bridge) watcher_owner_channel_id: ChannelId,
     pub(in crate::services::discord::turn_bridge) bridge_relay_delegated_to_watcher: bool,

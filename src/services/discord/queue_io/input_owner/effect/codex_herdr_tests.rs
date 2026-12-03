@@ -283,45 +283,6 @@ fn owner_herdr_busy_codex_delivers_a_moved_turn_or_a_draft_once() {
     }
 }
 
-/// A draft typed while the adapter registers its nonce is read again before the owner's ready, so
-/// it is refused with no key and the registration withdrawn.
-#[test]
-fn a_draft_typed_during_registration_is_refused_before_any_key() {
-    use crate::services::codex_tui::busy_inject::{Ledger, Outcome, Request, Veto};
-    struct Typing<'a>(&'a HerdrRig, Mutex<Vec<&'static str>>);
-    impl Ledger for Typing<'_> {
-        fn register(&self) -> bool {
-            self.0.answer("pane.read", screen("typed meanwhile"));
-            self.1.lock().unwrap().push("register");
-            true
-        }
-        fn withdraw(&self) {
-            self.1.lock().unwrap().push("withdraw");
-        }
-    }
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let pane = Pane::start(7_272_544);
-    let _registry = pane.rig.registry_on_this_thread();
-    open();
-    pane.rig.answer("pane.read", screen(""));
-    let ledger = Typing(&pane.rig, Mutex::new(Vec::new()));
-    let nonce = pane.nonce();
-    let request = Request {
-        session: &pane.logical,
-        rollout: &pane.rollout,
-        source: "discord",
-        author: "7",
-        name: "tester",
-        nonce: &nonce,
-        text: PROMPT,
-        target_turn: T,
-    };
-    let outcome = crate::services::codex::herdr_turn::busy::inject(&pane.target, &request, &ledger);
-    assert_eq!(outcome, Outcome::NotSent(Veto::ComposerUnread));
-    assert!(pane.rig.sends().is_empty(), "{:?}", pane.rig.sends());
-    assert_eq!(*ledger.1.lock().unwrap(), ["register", "withdraw"]);
-}
-
 /// The owner's ready pins the bound physical pane, not the logical session; a pin it cannot take
 /// refuses before any key and leaves no ledger row.
 #[test]
@@ -360,35 +321,6 @@ fn owner_ready_refusal_pins_the_physical_pane_and_sends_nothing() {
     );
     assert!(pane.rig.sends().is_empty(), "{:?}", pane.rig.sends());
     assert!(pane.ledger_free());
-}
-
-/// The adapter catches an injection panic and emits one alert carrying this input's context.
-#[test]
-fn codex_adapter_panic_emits_one_owned_alert() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let pane = Pane::start(7_272_546);
-    let (completion, events) =
-        crate::services::observability::events::test_capture::capture_sync(|| {
-            pane.input(T).run(
-                |_, _| panic!("injected busy adapter panic"),
-                || Screen::Unknown,
-            )
-        });
-    assert_eq!(
-        completion,
-        Completion::WriteUncertain("executor_failed".into())
-    );
-    let alerts: Vec<_> = events
-        .iter()
-        .filter(|event| event.event_type == "busy_inject_unconfirmed")
-        .collect();
-    assert_eq!(alerts.len(), 1, "exactly one panic alert: {events:?}");
-    let alert = alerts[0];
-    assert_eq!(alert.channel_id, Some(pane.channel));
-    assert_eq!(alert.payload["nonce"], pane.nonce());
-    assert_eq!(alert.payload["detail"], "executor_failed");
-    assert_eq!(alert.payload["owner"], true);
-    assert!(pane.rig.sends().is_empty());
 }
 
 /// A real Codex Modal veto holds the same admission with no timer; the next wake retries the

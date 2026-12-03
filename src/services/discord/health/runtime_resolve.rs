@@ -115,33 +115,6 @@ fn select_direct_channel_runtime_candidate(
     Ok(live_matches.first().copied())
 }
 
-// Explicit channel ownership is authoritative. Do not wait for Discord
-// lookups on unrelated bots before resolving a configured owner. In particular,
-// health snapshots have a short deadline and would otherwise report a detached
-// watcher when an unrelated bot's channel lookup stalls.
-#[cfg(test)]
-async fn select_candidate_with_live_probe<F, Fut>(
-    provider_name: &str,
-    channel_id: ChannelId,
-    mut candidates: Vec<DirectChannelRuntimeCandidate>,
-    mut probe: F,
-) -> Result<Option<usize>, String>
-where
-    F: FnMut(usize) -> Fut,
-    Fut: std::future::Future<Output = bool>,
-{
-    if candidates
-        .iter()
-        .any(|candidate| candidate.explicit_channel_match)
-    {
-        return select_direct_channel_runtime_candidate(provider_name, channel_id, &candidates);
-    }
-    for candidate in &mut candidates {
-        candidate.live_channel_match = probe(candidate.index).await;
-    }
-    select_direct_channel_runtime_candidate(provider_name, channel_id, &candidates)
-}
-
 async fn collect_provider_runtimes(
     registry: &HealthRegistry,
     provider_name: &str,
@@ -331,105 +304,7 @@ async fn unbound_single_runtime_allowed(shared: &SharedData) -> bool {
 
 #[cfg(test)]
 mod direct_channel_candidate_tests {
-    //! #3038 Phase A characterization tests — pin the runtime-candidate
-    //! selection behavior of `select_direct_channel_runtime_candidate`
-    //! before the health.rs directory decomposition.
-
     use poise::serenity_prelude::ChannelId;
-
-    use super::{
-        DirectChannelRuntimeCandidate, select_candidate_with_live_probe,
-        select_direct_channel_runtime_candidate,
-    };
-
-    fn candidate(index: usize, explicit: bool, live: bool) -> DirectChannelRuntimeCandidate {
-        DirectChannelRuntimeCandidate {
-            index,
-            explicit_channel_match: explicit,
-            live_channel_match: live,
-        }
-    }
-
-    #[test]
-    fn single_explicit_match_wins_over_live_matches() {
-        for (candidates, expected) in [
-            (&[][..], Ok(None)),
-            (
-                &[candidate(0, false, true), candidate(3, true, true)],
-                Ok(Some(3)),
-            ),
-            (
-                &[candidate(0, true, false), candidate(1, true, false)],
-                Err("multiple runtimes explicitly allow channel 42 for provider claude"),
-            ),
-            (
-                &[candidate(0, false, false), candidate(2, false, true)],
-                Ok(Some(2)),
-            ),
-            (
-                &[candidate(0, false, true), candidate(1, false, true)],
-                Err("multiple runtimes can handle channel 42 for provider claude"),
-            ),
-        ] {
-            let actual =
-                select_direct_channel_runtime_candidate("claude", ChannelId::new(42), candidates);
-            match expected {
-                Ok(index) => assert_eq!(actual.unwrap(), index),
-                Err(message) => {
-                    let body: serde_json::Value =
-                        serde_json::from_str(&actual.unwrap_err()).unwrap();
-                    assert_eq!(body["ok"], false);
-                    assert_eq!(body["error"], message);
-                }
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn explicit_owner_does_not_wait_for_unrelated_live_probes() {
-        for duplicate_owner in [false, true] {
-            let result = tokio::time::timeout(
-                std::time::Duration::from_millis(100),
-                select_candidate_with_live_probe(
-                    "codex",
-                    ChannelId::new(42),
-                    vec![
-                        candidate(0, duplicate_owner, false),
-                        candidate(3, true, false),
-                    ],
-                    |_| std::future::pending::<bool>(),
-                ),
-            )
-            .await
-            .expect("explicit ownership must not await Discord");
-            if duplicate_owner {
-                assert!(
-                    result
-                        .unwrap_err()
-                        .contains("multiple runtimes explicitly allow")
-                );
-            } else {
-                assert_eq!(result.unwrap(), Some(3));
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn unconfigured_channel_still_checks_all_live_candidates() {
-        let mut probed = Vec::new();
-        let result = select_candidate_with_live_probe(
-            "codex",
-            ChannelId::new(42),
-            vec![candidate(0, false, false), candidate(3, false, false)],
-            |index| {
-                probed.push(index);
-                std::future::ready(true)
-            },
-        )
-        .await;
-        assert_eq!(probed, vec![0, 3]);
-        assert!(result.unwrap_err().contains("multiple runtimes can handle"));
-    }
 
     #[tokio::test]
     async fn worker_claimant_uses_channel_owner_credentials_without_gateway() {

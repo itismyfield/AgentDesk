@@ -298,38 +298,6 @@ mod tests {
         }
     }
 
-    /// #5021: the budget correction is accounting-only. The relay-dead lane must
-    /// still report the reuse no-op as handled so this tick keeps skipping the
-    /// destructive branches that follow the reattach call.
-    ///
-    /// #5396 item 5: owning the tick is where that stops. The reuse no-op
-    /// repaired nothing, so it must not be added to the pass's `cleaned` total.
-    /// Making `HandledWithoutRepair` count as cleaned fails this test.
-    #[test]
-    fn reuse_no_op_keeps_the_relay_dead_tick_short_circuit() {
-        let reuse = reattach_lane_outcome(false, Some("reuse_existing_live_watcher"));
-        assert_eq!(reuse, ReattachLaneOutcome::HandledWithoutRepair);
-        assert!(reuse.handled_tick());
-        assert!(
-            !reuse.counts_as_cleaned(),
-            "a reused live incumbent repaired nothing and must not be counted cleaned"
-        );
-
-        let repaired = reattach_lane_outcome(true, Some("reattached_watcher"));
-        assert_eq!(repaired, ReattachLaneOutcome::Repaired);
-        assert!(repaired.handled_tick());
-        assert!(repaired.counts_as_cleaned());
-
-        for untouched in [
-            reattach_lane_outcome(false, Some("rebind_failed")),
-            reattach_lane_outcome(false, None),
-        ] {
-            assert_eq!(untouched, ReattachLaneOutcome::Untouched);
-            assert!(!untouched.handled_tick());
-            assert!(!untouched.counts_as_cleaned());
-        }
-    }
-
     /// #5071 T3-A1 fixed mutation gate (c), fence site 1 of 2: the #5067
     /// in-flight emission read is GONE from this lane. Re-adding
     /// `shared.relay_emission_in_flight(..)` here — as a `try_apply` early

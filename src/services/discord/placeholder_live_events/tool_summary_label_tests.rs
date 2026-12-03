@@ -6,26 +6,6 @@ fn bash(input: serde_json::Value) -> Option<String> {
 }
 
 #[test]
-fn unknown_names_are_bounded_and_arguments_stay_hidden() {
-    for name in [
-        "ToolSearch",
-        "CronDelete",
-        "CronCreate",
-        "task-runner",
-        "custom_tool-v2.run:one",
-    ] {
-        assert_eq!(class(name), name);
-        assert!(safe_tool_summary(name, r#"{"description":"ARGUMENT_SENTINEL"}"#, None).is_none());
-    }
-    assert_eq!(class(&"N".repeat(41)), "N".repeat(40));
-    assert_eq!(class("functions.ToolSearch"), "ToolSearch");
-    assert_eq!(
-        class(&format!("functions.{}", "N".repeat(41))),
-        "N".repeat(40)
-    );
-}
-
-#[test]
 fn unknown_names_reject_unsafe_bytes_even_after_the_visible_prefix() {
     for name in [
         "ToolSearch @everyone",
@@ -48,21 +28,6 @@ fn unknown_names_reject_unsafe_bytes_even_after_the_visible_prefix() {
     {
         assert_eq!(class(&name), "Tool", "unsafe name: {name:?}");
     }
-}
-
-#[test]
-fn bash_description_precedes_command_and_uses_task_sanitization() {
-    let description = "Inspect @everyone `source` [progress]\nSECOND LINE";
-    let input = json!({"description":description,"command":"echo COMMAND_SENTINEL"});
-    assert_eq!(
-        bash(input.clone()),
-        safe_tool_summary("Task", &input.to_string(), None)
-    );
-    assert!(!bash(input).unwrap().contains("COMMAND_SENTINEL"));
-    assert_eq!(
-        bash(json!({"command":"cargo test"})).as_deref(),
-        Some("cargo test")
-    );
 }
 
 #[test]

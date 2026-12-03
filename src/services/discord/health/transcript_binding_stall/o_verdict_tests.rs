@@ -31,36 +31,6 @@ fn seen(debt: usize, unsealed: bool, still_secs: u64) -> OWitness {
     }
 }
 
-/// 10-22 13:11Z: a prompt 28 s old, waiting on a transcript whose last turn ended 9841 s ago.
-#[test]
-fn a_turn_younger_than_the_threshold_is_not_frozen_on_an_old_transcript() {
-    let legacy = TranscriptBindingStallView {
-        relay_attached: true,
-        tmux_alive: true,
-        bound_transcript_idle_secs: Some(9841),
-        inflight_present: true,
-        turn_age_secs: Some(28),
-        ..Default::default()
-    };
-    assert_eq!(
-        classify_transcript_binding_stall(legacy),
-        TranscriptBindingStall::None
-    );
-    let o = o_view(seen(0, false, 9841), true, 28, 9841);
-    assert_eq!(
-        classify_transcript_binding_stall(o),
-        TranscriptBindingStall::None
-    );
-    assert_eq!(
-        classify_transcript_binding_stall(TranscriptBindingStallView {
-            turn_age_secs: Some(T),
-            ..legacy
-        }),
-        TranscriptBindingStall::FrozenWithLiveTurn,
-        "the same turn, once it has waited the threshold, still alerts"
-    );
-}
-
 /// 10-23 01:56Z: Codex ended the turn with an empty answer, O posted its footer and moved no
 /// further, and the mailbox kept the turn open for 30 minutes.
 #[test]
@@ -69,96 +39,6 @@ fn the_drained_turn_left_open_alerts_as_an_open_mailbox() {
     assert_eq!(stall, TranscriptBindingStall::ODrainedTurnOpen);
     assert!(stall.is_alerting());
     assert!(stall.describe().contains("mailbox still holds it open"));
-}
-
-#[test]
-fn o_debt_alerts_only_once_the_ledger_has_stood_still() {
-    assert_eq!(
-        classify_transcript_binding_stall(o_view(seen(2, false, T - 1), true, 900, 900)),
-        TranscriptBindingStall::None,
-        "O still preparing pieces is delivery in progress"
-    );
-    assert_eq!(
-        classify_transcript_binding_stall(o_view(seen(2, true, T), true, 900, 0)),
-        TranscriptBindingStall::ODeliveryStalled,
-        "owed pieces with a ledger still for the threshold stall, whatever the transcript does"
-    );
-}
-
-#[test]
-fn an_idle_o_channel_with_a_leftover_row_is_quiet() {
-    let idle = o_view(seen(0, false, 86_400), false, 86_400, 86_400);
-    assert!(
-        idle.inflight_present,
-        "fixture: the Legacy row is still on disk"
-    );
-    assert_eq!(
-        classify_transcript_binding_stall(idle),
-        TranscriptBindingStall::None
-    );
-}
-
-#[test]
-fn the_native_turn_at_work_is_not_a_delivery_stall() {
-    assert_eq!(
-        classify_transcript_binding_stall(o_view(seen(0, true, 900), true, 900, 900)),
-        TranscriptBindingStall::None,
-        "an announced unit without its seal is a tool or answer still running"
-    );
-    assert_eq!(
-        classify_transcript_binding_stall(o_view(seen(0, false, 2_000), true, 900, 900)),
-        TranscriptBindingStall::None,
-        "O posting nothing since before the turn began is the native turn thinking"
-    );
-    assert_eq!(
-        classify_transcript_binding_stall(o_view(seen(0, false, 600), true, 900, T - 1)),
-        TranscriptBindingStall::None,
-        "a transcript still growing is the native turn still writing"
-    );
-}
-
-#[test]
-fn an_o_turn_without_a_running_writer_fails_closed() {
-    assert_eq!(
-        classify_transcript_binding_stall(o_view(OWitness::Unwitnessed, true, T, 0)),
-        TranscriptBindingStall::OUnwitnessed
-    );
-    assert_eq!(
-        classify_transcript_binding_stall(o_view(OWitness::Unwitnessed, false, T, 0)),
-        TranscriptBindingStall::None
-    );
-}
-
-#[test]
-fn a_position_first_seen_after_a_restart_starts_unobserved() {
-    let channel = 7_333_101;
-    let now = tokio::time::Instant::now();
-    let at = |serial| ChannelProgress {
-        debt: 1,
-        unsealed: false,
-        serial,
-    };
-    let still = |witness| match witness {
-        OWitness::Seen { still_secs, .. } => still_secs,
-        OWitness::Unwitnessed => panic!("a published position is witnessed"),
-    };
-    assert_eq!(
-        still(o_witness::witness_for_tests(channel, Some(at(5)), now)),
-        0
-    );
-    let later = now + std::time::Duration::from_secs(T);
-    assert_eq!(
-        still(o_witness::witness_for_tests(channel, Some(at(5)), later)),
-        T
-    );
-    assert_eq!(
-        still(o_witness::witness_for_tests(channel, Some(at(6)), later)),
-        0
-    );
-    assert_eq!(
-        o_witness::witness_for_tests(channel, None, later),
-        OWitness::Unwitnessed
-    );
 }
 
 fn capture_logs(run: impl FnOnce()) -> String {

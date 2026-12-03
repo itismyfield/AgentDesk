@@ -40,4 +40,21 @@ describe("public-only health", () => {
     expect(publicOnlyHealthNote({ status: "healthy", publicOnly: "failed" }, tr)).toContain("요약만");
     expect(publicOnlyHealthNote({ status: "healthy" }, tr)).toBeNull();
   });
+
+  it("reports actual connected provider ratio instead of claiming disconnected providers are connected", () => {
+    const cards = buildSignalCards(
+      {
+        status: "degraded",
+        watcher_count: 2,
+        providers: [
+          { name: "claude", connected: false, active_turns: 0 },
+          { name: "codex", connected: false, active_turns: 0 },
+          { name: "gemini", connected: false, active_turns: 0 },
+        ],
+      },
+      true,
+    );
+    const watchers = cards.find((c) => c.key === "active_watchers");
+    expect(watchers?.note).toBe("프로바이더 0/3개 연결");
+  });
 });

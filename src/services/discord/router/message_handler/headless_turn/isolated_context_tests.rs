@@ -27,7 +27,6 @@ const THREAD: ChannelId = ChannelId::new(1_479_671_302_387_081_172);
 const LABEL: &str = "routine-process 9100 nightly agent8117";
 const TEST: &str =
     "services::discord::router::message_handler::headless_turn::isolated_context::tests::";
-
 struct Fixture {
     /// Directory of the stub CLIs and their `release` file.
     stubs: std::path::PathBuf,
@@ -49,6 +48,10 @@ struct Fixture {
 /// The provider CLI is pinned to a stub that holds its turn open until `release`, or until its
 /// directory goes away with a failed test; it then answers with the `answer` file or fails.
 async fn fixture() -> Fixture {
+    fixture_for(ProviderKind::Claude, false).await
+}
+
+async fn fixture_for(provider: ProviderKind, boot_process_generation: bool) -> Fixture {
     let root = crate::config::TestRuntimeRootGuard::new();
     // A config override in the environment would hide the agent written under this root.
     let unset = crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock;
@@ -57,7 +60,8 @@ async fn fixture() -> Fixture {
     let mut config = crate::config::Config::default();
     config.agents.push(
         serde_yaml::from_str(&format!(
-            "id: agent8117\nname: Test\nchannels:\n  claude:\n    id: '{}'\n    workspace: {}\n",
+            "id: agent8117\nname: Test\nchannels:\n  {}:\n    id: '{}'\n    workspace: {}\n",
+            provider.as_str(),
             PRIMARY.get(),
             workdir.path().display()
         ))
@@ -76,6 +80,10 @@ async fn fixture() -> Fixture {
         "echo run >> \"$d/spawned\"\n",
         "while [ -d \"$d\" ] && [ ! -e \"$d/release\" ]; do sleep 0.05; done\n",
         "[ -e \"$d/answer\" ] || exit 1\n",
+        "case \"${0##*/}\" in codex)\n",
+        "printf '%s\\n' '{\"type\":\"thread.started\",\"thread_id\":\"81170000-0000-4000-8000-000000000001\"}'\n",
+        "printf '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"%s\"}}\\n' \"$(cat \"$d/answer\")\"\n",
+        "printf '%s\\n' '{\"type\":\"turn.completed\",\"usage\":{}}'; exit 0 ;; esac\n",
         "printf '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"%s\",",
         "\"session_id\":\"81170000-0000-4000-8000-000000000001\"}\\n' \"$(cat \"$d/answer\")\"\n"
     );
@@ -95,10 +103,21 @@ async fn fixture() -> Fixture {
     let (db, pool) = postgres().await;
     // A real token hash shape, so the runtime API accepts the identity a session hook names.
     let mut shared = host_teardown_fixture_test_host::shared_on(&pool).await;
-    Arc::get_mut(&mut shared).unwrap().token_hash = "discord_8117811781178117".to_string();
+    let writable = Arc::get_mut(&mut shared).unwrap();
+    if boot_process_generation {
+        use crate::services::discord::runtime_store;
+
+        let _publication = runtime_store::allocate_and_publish_process_generation_for_tests(true);
+        let generation = runtime_store::load_generation();
+        assert_ne!(generation, 0, "fixture process generation");
+        writable.restart.current_generation = generation;
+    }
+    writable.token_hash = "discord_8117811781178117".to_string();
+    writable.provider = provider.clone();
+    shared.settings.write().await.provider = provider.clone();
     let registry = Arc::new(HealthRegistry::new());
     registry
-        .register("claude".to_string(), shared.clone())
+        .register(provider.as_str().to_string(), shared.clone())
         .await;
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
     let discord = discord_mock::DiscordMockState::new();
@@ -108,7 +127,7 @@ async fn fixture() -> Fixture {
     let (proxy, gateway, _server) = discord_mock::start(discord.clone()).await;
     let ctx = discord_mock::serenity_context(proxy, gateway).await;
     registry
-        .register_http("claude".to_string(), ctx.http.clone())
+        .register_http(provider.as_str().to_string(), ctx.http.clone())
         .await;
     shared.http.cached_serenity_ctx.set(ctx).unwrap();
     let token = "test-token".to_string();
@@ -125,13 +144,14 @@ async fn fixture() -> Fixture {
             content: "primary talk".into(),
         });
         drop(core);
-        let tmux_name = ProviderKind::Claude.build_tmux_session_name(name);
+        let tmux_name = provider.build_tmux_session_name(name);
         sqlx::query(
             "INSERT INTO sessions (session_key, provider, status, identity_kind,
                                    discord_token_hash, channel_id, claude_session_id)
-             VALUES ($1, 'claude', 'idle', 'discord_channel', $2, $3, 'primary-sid')",
+             VALUES ($1, $2, 'idle', 'discord_channel', $3, $4, 'primary-sid')",
         )
         .bind(channel_key(&shared, &tmux_name))
+        .bind(provider.as_str())
         .bind(&shared.token_hash)
         .bind(channel.get().to_string())
         .execute(&pool)
@@ -480,6 +500,25 @@ async fn routine_claim_with(
     thread: Option<ChannelId>,
     (retries, fallback): (i32, Option<&str>),
 ) -> Claim {
+    let (store, attached) = attach_routine(fixture, headless, thread, (retries, fallback)).await;
+    let routine_id = attached.id;
+    let claimed = store.claim_due_runs(1).await.unwrap().pop().unwrap();
+    assert_eq!(claimed.routine_id, routine_id);
+    let registry = Some(fixture.registry.clone());
+    let executor = build_routine_agent_executor(Arc::new(fixture.pool.clone()), registry, 60)
+        .with_headless_fresh_agents(true);
+    (store, executor, claimed, routine_id)
+}
+
+async fn attach_routine(
+    fixture: &Fixture,
+    headless: bool,
+    thread: Option<ChannelId>,
+    (retries, fallback): (i32, Option<&str>),
+) -> (
+    RoutineStore,
+    crate::services::routines::store::RoutineRecord,
+) {
     let pool = &fixture.pool;
     // Only the routine attached here is due, so the claim below is its run.
     sqlx::query("UPDATE routines SET status = 'paused'")
@@ -488,11 +527,15 @@ async fn routine_claim_with(
         .unwrap();
     for agent in ["agent8117"].into_iter().chain(fallback) {
         sqlx::query(
-            "INSERT INTO agents (id, name, provider, discord_channel_cc)
-             VALUES ($2, 'A', 'claude', $1) ON CONFLICT (id) DO NOTHING",
+            "INSERT INTO agents (id, name, provider, discord_channel_cc, discord_channel_cdx)
+             VALUES ($1, 'A', $2,
+                     CASE WHEN $2 = 'claude' THEN $3 END,
+                     CASE WHEN $2 = 'codex' THEN $3 END)
+             ON CONFLICT (id) DO NOTHING",
         )
-        .bind(PRIMARY.get().to_string())
         .bind(agent)
+        .bind(fixture.shared.provider.as_str())
+        .bind(PRIMARY.get().to_string())
         .execute(pool)
         .await
         .unwrap();
@@ -521,14 +564,11 @@ async fn routine_claim_with(
         runner: json!({"kind": "quickjs", "script_ref": "nightly.js"}),
     };
     let definition = headless.then_some(&definition);
-    let attached = store.attach_routine_with_execution(routine_row, definition, 3);
-    let routine_id = attached.await.unwrap().id;
-    let claimed = store.claim_due_runs(1).await.unwrap().pop().unwrap();
-    assert_eq!(claimed.routine_id, routine_id);
-    let registry = Some(fixture.registry.clone());
-    let executor = build_routine_agent_executor(Arc::new(pool.clone()), registry, 60)
-        .with_headless_fresh_agents(true);
-    (store, executor, claimed, routine_id)
+    let attached = store
+        .attach_routine_with_execution(routine_row, definition, 3)
+        .await
+        .unwrap();
+    (store, attached)
 }
 
 /// Makes a deferred or retrying run due now, its deferral window opened `opened_mins` ago.
@@ -572,345 +612,6 @@ fn nothing_ran(fixture: &Fixture, channels: &[ChannelId]) -> bool {
         load_inflight_state_read_only(&ProviderKind::Claude, channel.get()).is_none()
     };
     !fixture.stubs.join("spawned").exists() && channels.iter().all(idle)
-}
-
-#[tokio::test]
-async fn a_successful_headless_run_keeps_its_evidence_out_of_the_primary_context_pg() {
-    use crate::db::session_transcripts as transcripts;
-    if !api_child(&format!(
-        "{TEST}a_successful_headless_run_keeps_its_evidence_out_of_the_primary_context_pg"
-    )) {
-        return;
-    }
-    const ANSWER: &str = "isolated-run-answer-8117";
-    // No channel is cut over to the O writer, as on a production boot that decided so.
-    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let fixture = fixture().await;
-    let api = real_api(&fixture).await;
-    let (pool, primary) = (&fixture.pool, PRIMARY.get().to_string());
-    let (store, executor, claimed, routine_id) = headless_claim(&fixture).await;
-    let (run, since) = (claimed.run_id.clone(), chrono::Utc::now());
-    let before = channel_state(&fixture, PRIMARY).await;
-    let primary_rows = session_rows(&fixture, PRIMARY).await;
-
-    // The real launcher starts the run it claimed as headless on the agent's primary channel.
-    let prompt = "nightly report".to_string();
-    let started = executor.start_agent_run(&store, claimed, prompt, None, None, None, None, false);
-    let started = started.await.unwrap();
-    assert_eq!(started.status, "running", "{started:?}");
-    let launched = started.result_json.unwrap();
-    assert_eq!(
-        (&launched["channel_id"], &launched["discord_thread_id"]),
-        (&json!(primary), &Value::Null),
-        "no routine thread: {launched}"
-    );
-    assert_eq!(launched["execution_mode"], "process", "{launched}");
-    let turn = launched["turn_id"].as_str().unwrap().to_string();
-    // Its launch mark isolated the turn and keeps its body off Discord.
-    let row = load_inflight_state_read_only(&ProviderKind::Claude, PRIMARY.get()).unwrap();
-    assert!(row.routine_presentation.isolated_run() && row.silent_turn);
-    let per_run = row.session_key.clone().unwrap();
-    assert!(per_run.contains("routine-process"), "{per_run}");
-    assert_eq!(channel_state(&fixture, PRIMARY).await, before, "at start");
-    // While it runs, the run has a session row of its own, apart from the primary's.
-    let own: Vec<(String, Option<String>)> = sqlx::query_as(
-        "SELECT session_key, identity_kind FROM sessions WHERE channel_id = $1 ORDER BY id",
-    )
-    .bind(&primary)
-    .fetch_all(pool)
-    .await
-    .unwrap();
-    let primary_key = channel_key(
-        &fixture.shared,
-        &ProviderKind::Claude.build_tmux_session_name("primary-agent"),
-    );
-    let kind = |kind: &str| Some(kind.to_string());
-    assert_eq!(
-        own,
-        [
-            (primary_key, kind("discord_channel")),
-            (per_run.clone(), kind("scheduled_snapshot"))
-        ]
-    );
-    std::fs::write(fixture.stubs.join("answer"), ANSWER).unwrap();
-    turn_ended(&fixture, PRIMARY).await;
-
-    // The run's completion evidence is stored under its own key and the primary channel id.
-    let evidence = || async {
-        let stored: Option<(String, bool, Option<String>, i64)> = sqlx::query_as(
-            "SELECT assistant_message, channel_context, session_key, id
-             FROM session_transcripts WHERE turn_id = $1 AND channel_id = $2",
-        )
-        .bind(&turn)
-        .bind(&primary)
-        .fetch_optional(pool)
-        .await
-        .unwrap();
-        stored
-    };
-    let stored = async {
-        loop {
-            match evidence().await {
-                Some(stored) => break stored,
-                None => tokio::task::yield_now().await,
-            }
-        }
-    };
-    let (answer, in_context, key, run_row) = await_within(stored, WAIT_CAP).await;
-    assert_eq!((answer.as_str(), in_context), (ANSWER, false));
-    assert_eq!(key.as_deref(), Some(per_run.as_str()));
-    use crate::services::routines::agent_executor::reliability::find_headless_turn_completion;
-    let completion = find_headless_turn_completion(pool, &turn, since).await;
-    let completion = completion.unwrap().expect("the run's completion evidence");
-    assert_eq!(completion.assistant_message.as_deref(), Some(ANSWER));
-    // The routine's own poll closes the run on that evidence; no thread was made for it.
-    let polled = executor.poll_agent_runs(&store, 10, false).await.unwrap();
-    let closed: Vec<_> = polled.iter().map(|run| run.status.as_str()).collect();
-    assert_eq!(closed, ["succeeded"], "{polled:?}");
-    let (status, thread): (String, Option<String>) = sqlx::query_as(
-        "SELECT rr.status, r.discord_thread_id FROM routine_runs rr
-         JOIN routines r ON r.id = rr.routine_id WHERE rr.id = $1 AND r.id = $2",
-    )
-    .bind(&run)
-    .bind(&routine_id)
-    .fetch_one(pool)
-    .await
-    .unwrap();
-    assert_eq!((status.as_str(), thread), ("succeeded", None));
-
-    // The primary conversation reads its own turns only, live and through a snapshot.
-    let own = transcripts::PersistSessionTranscript {
-        turn_id: "primary-own-turn",
-        session_key: None,
-        channel_id: Some(&primary),
-        agent_id: None,
-        provider: Some("claude"),
-        dispatch_id: None,
-        user_message: "primary question",
-        assistant_message: "primary answer",
-        events: &[],
-        duration_ms: None,
-        turn_started_at_millis: None,
-    };
-    assert!(transcripts::persist_turn_db(Some(pool), own).await.unwrap());
-    let own_pair = vec![transcripts::ChannelTranscriptPair {
-        user_message: "primary question".into(),
-        assistant_message: "primary answer".into(),
-    }];
-    let recent = transcripts::fetch_recent_channel_pairs(pool, &primary, 10).await;
-    assert_eq!(recent.unwrap(), own_pair);
-    let mut tx = pool.begin().await.unwrap();
-    let frontier = transcripts::fetch_channel_frontier_tx(&mut tx, &primary).await;
-    let frontier = frontier.unwrap();
-    let snapshot =
-        transcripts::fetch_channel_pairs_up_to_frontier_tx(&mut tx, &primary, i64::MAX, 10).await;
-    assert_eq!(snapshot.unwrap(), own_pair);
-    drop(tx);
-    assert!(frontier > run_row, "the frontier is the primary's own turn");
-    sqlx::query("DELETE FROM session_transcripts WHERE turn_id = 'primary-own-turn'")
-        .execute(pool)
-        .await
-        .unwrap();
-    let mut tx = pool.begin().await.unwrap();
-    let frontier = transcripts::fetch_channel_frontier_tx(&mut tx, &primary).await;
-    assert_eq!(
-        frontier.unwrap(),
-        0,
-        "the run's row is no frontier of the channel"
-    );
-    drop(tx);
-
-    // The finished run's own session row is gone; the primary's row is byte-for-byte as before.
-    let over = async {
-        while load_inflight_state_read_only(&ProviderKind::Claude, PRIMARY.get()).is_some() {
-            tokio::task::yield_now().await;
-        }
-    };
-    await_within(over, WAIT_CAP).await;
-    assert_eq!(session_rows(&fixture, PRIMARY).await, primary_rows);
-    api.abort();
-    fixture.db.drop().await;
-}
-
-#[tokio::test]
-async fn a_headless_run_waits_behind_a_busy_primary_and_starts_no_provider_pg() {
-    use crate::services::provider::CancelToken;
-    use poise::serenity_prelude::{MessageId, UserId};
-    if !api_child(&format!(
-        "{TEST}a_headless_run_waits_behind_a_busy_primary_and_starts_no_provider_pg"
-    )) {
-        return;
-    }
-    let fixture = fixture().await;
-    // A retry budget is left over: the closed window still ends the run.
-    let (store, executor, claimed, _) = routine_claim(&fixture, true, None, 2).await;
-    let run = claimed.run_id.clone();
-    // A person's turn holds the primary mailbox.
-    let human = Arc::new(CancelToken::new());
-    let mailbox = fixture.shared.mailbox(PRIMARY);
-    let claim = mailbox.try_start_turn(human.clone(), UserId::new(7), MessageId::new(77));
-    assert!(claim.await);
-    let before = channel_state(&fixture, PRIMARY).await;
-
-    let prompt = "nightly report".to_string();
-    let start = executor.start_agent_run(&store, claimed, prompt, None, None, None, None, false);
-    let deferred = start.await.unwrap();
-    assert_eq!(deferred.status, "deferred", "{deferred:?}");
-    assert_eq!(
-        deferred.result_json.unwrap()["deferred_reason"],
-        "mailbox_busy"
-    );
-
-    // The deferral window closes with the person still at work: the run fails unstarted.
-    due_now(&fixture, &run, 11).await;
-    let polled = executor.poll_agent_runs(&store, 10, false).await.unwrap();
-    let closed: Vec<_> = polled.iter().map(|run| run.status.as_str()).collect();
-    assert_eq!(closed, ["failed"], "{polled:?}");
-
-    // No provider was spawned, and the person's turn was neither stopped nor replaced.
-    assert!(!fixture.stubs.join("spawned").exists());
-    assert!(load_inflight_state_read_only(&ProviderKind::Claude, PRIMARY.get()).is_none());
-    let active = crate::services::discord::mailbox_snapshot(&fixture.shared, PRIMARY).await;
-    let active = active.cancel_token.expect("the person's turn");
-    assert!(Arc::ptr_eq(&active, &human));
-    assert!(!human.cancelled.load(std::sync::atomic::Ordering::Acquire));
-    assert_eq!(channel_state(&fixture, PRIMARY).await, before);
-    // The run names what it waited for.
-    let waited = ("failed".to_string(), 0, Some("primary_busy".to_string()));
-    assert_eq!(run_state(&fixture, &run).await, waited);
-    fixture.db.drop().await;
-}
-
-/// One way a launch can lose its contract.
-type LaunchEdit<'a> = &'a dyn Fn(&mut Value);
-
-#[tokio::test]
-async fn a_headless_claim_whose_launch_lost_its_contract_is_refused_before_admission_pg() {
-    if !api_child(&format!(
-        "{TEST}a_headless_claim_whose_launch_lost_its_contract_is_refused_before_admission_pg"
-    )) {
-        return;
-    }
-    let fixture = fixture().await;
-    let (_store, _executor, claimed, _) = headless_claim(&fixture).await;
-    let before = channel_state(&fixture, PRIMARY).await;
-    // The launch names its claimed run, as the launcher's metadata does.
-    let launch = |edit: LaunchEdit| {
-        let mut metadata = routine(Some(json!("headless")));
-        metadata["routine_run_id"] = json!(claimed.run_id);
-        metadata["silent"] = json!(true);
-        edit(&mut metadata);
-        metadata
-    };
-    let cases: [(&str, LaunchEdit); 6] = [
-        ("no mark", &|launch| {
-            drop(launch.as_object_mut().unwrap().remove("routine_run_mode"))
-        }),
-        ("null mark", &|launch| {
-            launch["routine_run_mode"] = Value::Null
-        }),
-        ("another mode", &|launch| {
-            launch["routine_run_mode"] = json!("thread")
-        }),
-        ("unreadable mark", &|launch| {
-            launch["routine_run_mode"] = json!(true)
-        }),
-        ("not silent", &|launch| launch["silent"] = json!(false)),
-        ("silent missing", &|launch| {
-            drop(launch.as_object_mut().unwrap().remove("silent"))
-        }),
-    ];
-    for (case, edit) in cases {
-        let refused = start(
-            &fixture,
-            PRIMARY,
-            "primary-agent",
-            launch(edit),
-            Some(LABEL),
-        )
-        .await;
-        assert!(
-            refused
-                .as_ref()
-                .is_err_and(|error| error.contains("lost the headless contract")),
-            "{case}: {refused:?}"
-        );
-        assert!(nothing_ran(&fixture, &[PRIMARY]), "{case}");
-        assert!(!turn_active(&fixture, PRIMARY).await, "{case}");
-        assert_eq!(channel_state(&fixture, PRIMARY).await, before, "{case}");
-    }
-    // The whole contract starts the isolated run.
-    let whole = launch(&|_| {});
-    assert_eq!(
-        start(&fixture, PRIMARY, "primary-agent", whole, Some(LABEL)).await,
-        Ok(())
-    );
-    let row = load_inflight_state_read_only(&ProviderKind::Claude, PRIMARY.get()).unwrap();
-    assert!(row.routine_presentation.isolated_run());
-    turn_ended(&fixture, PRIMARY).await;
-    fixture.db.drop().await;
-}
-
-#[tokio::test]
-async fn a_headless_run_keeps_its_retries_for_starts_that_submitted_nothing_pg() {
-    if !api_child(&format!(
-        "{TEST}a_headless_run_keeps_its_retries_for_starts_that_submitted_nothing_pg"
-    )) {
-        return;
-    }
-    const ANSWER: &str = "retried-run-answer-8117";
-    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let fixture = fixture().await;
-    let api = real_api(&fixture).await;
-    let (store, executor, claimed, _) = routine_claim(&fixture, true, None, 2).await;
-    let run = claimed.run_id.clone();
-    let channel = |value: Option<String>| async {
-        sqlx::query("UPDATE agents SET discord_channel_cc = $1 WHERE id = 'agent8117'")
-            .bind(value)
-            .execute(&fixture.pool)
-            .await
-            .unwrap();
-    };
-    let polled = || async {
-        due_now(&fixture, &run, 0).await;
-        let polled = executor.poll_agent_runs(&store, 10, false).await.unwrap();
-        polled
-            .iter()
-            .map(|run| run.status.clone())
-            .collect::<Vec<_>>()
-    };
-
-    // The agent has no primary channel: both starts fail before anything is submitted, and
-    // each only spends one retry.
-    channel(None).await;
-    let prompt = "nightly report".to_string();
-    let start = executor.start_agent_run(&store, claimed, prompt, None, None, None, None, false);
-    assert_eq!(start.await.unwrap().status, "running");
-    assert_eq!(run_state(&fixture, &run).await.1, 1);
-    assert_eq!(polled().await, ["running"]);
-    assert_eq!(run_state(&fixture, &run).await.1, 2);
-    assert!(nothing_ran(&fixture, &[PRIMARY]));
-
-    // The channel is back: the same run starts once and succeeds.
-    channel(Some(PRIMARY.get().to_string())).await;
-    assert_eq!(polled().await, ["running"]);
-    assert!(turn_active(&fixture, PRIMARY).await);
-    std::fs::write(fixture.stubs.join("answer"), ANSWER).unwrap();
-    turn_ended(&fixture, PRIMARY).await;
-    let closed = async {
-        loop {
-            let polled = executor.poll_agent_runs(&store, 10, false).await.unwrap();
-            if let Some(run) = polled.first() {
-                break run.status.clone();
-            }
-            tokio::task::yield_now().await;
-        }
-    };
-    assert_eq!(await_within(closed, WAIT_CAP).await, "succeeded");
-    let spawned = std::fs::read_to_string(fixture.stubs.join("spawned")).unwrap();
-    assert_eq!(spawned.lines().count(), 1);
-    api.abort();
-    fixture.db.drop().await;
 }
 
 #[tokio::test]

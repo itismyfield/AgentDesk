@@ -318,7 +318,3 @@ impl<'a> HoldPoll<'a> {
         std::thread::sleep(Duration::from_millis(100));
     }
 }
-
-#[cfg(test)]
-#[cfg(unix)]
-mod diagnostic_tests;

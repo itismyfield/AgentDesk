@@ -1577,3 +1577,66 @@ async fn late_claude_rotations_read_together_keep_the_middle_transcript_owed() {
     );
     assert!(!f.harness.store.has_channel_dir(CH));
 }
+
+/// A reserved Claude thread registers its pane before first input so hooks can run and the
+/// writer has a verified source. Unreserved threads wait for rehydration.
+#[cfg(unix)]
+#[test]
+fn a_reserved_thread_launch_registers_its_pane_before_the_first_input() {
+    use crate::services::claude::tui_session_launch::{
+        install_claude_thread_writer_policy_for_test, register_reserved_thread_launch,
+    };
+    use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
+    use crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session;
+
+    const CH: u64 = 8_118_190;
+    const PARENT: u64 = 8_118_191;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let dir = tempfile::tempdir().unwrap();
+    p5::set_test_root(Some(dir.path()));
+    let _policy = reserve_for(CH, Some(PARENT));
+    // As the thread's writer host leaves it before its first source.
+    assert!(test_override::with_channels(|boot| {
+        let candidate = boot.unwrap().output_candidate_for_test(CH).unwrap();
+        candidate.defer_for_test(CH)
+    }));
+    install_claude_thread_writer_policy_for_test();
+    let transcript = dir.path().join(format!("{SESSION}.jsonl"));
+    std::fs::write(
+        &transcript,
+        record(serde_json::json!({"type": "mode", "sessionId": SESSION})),
+    )
+    .unwrap();
+    let mut seen = Vec::new();
+    for channel in [CH, CH + 2] {
+        let tmux = format!("claude-launch-fixture-{channel}");
+        let policy = cutover::claude_thread::launch_policy(channel);
+        let launch = PreparedIncarnation::prepare_pinned(
+            "claude",
+            &tmux,
+            Some(channel),
+            Some(SESSION),
+            false,
+            Some(dir.path().to_owned()),
+            (None, policy.clone()),
+        )
+        .unwrap();
+        let marker = crate::services::tmux_common::session_temp_path(&tmux, "spawn_nonce");
+        std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
+        std::fs::write(&marker, &launch.context.execution_nonce).unwrap();
+        let before = runtime_binding_for_tmux_session(&tmux).is_some();
+        let registered =
+            register_reserved_thread_launch(Some(channel), &tmux, &launch, (SESSION, &transcript));
+        let bound = runtime_binding_for_tmux_session(&tmux).and_then(|bound| bound.session_id);
+        seen.push((policy.is_some(), before, registered, bound));
+    }
+    p5::set_test_root(None);
+    assert_eq!(
+        seen,
+        [
+            (true, false, true, Some(SESSION.to_owned())),
+            (false, false, false, None),
+        ],
+        "only the reserved thread's pane is registered, and before any hook or rehydrate pass"
+    );
+}
