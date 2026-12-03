@@ -78,7 +78,7 @@ fn a_failed_fresh_turn_tears_down_only_under_its_clearance() {
     for (label, clearance, torn_down) in admitted.chain(refused) {
         std::fs::write(&owner, "owner").unwrap();
         let (tx, _rx) = std::sync::mpsc::channel();
-        let result = run_claude_tui_fresh_turn_and_finalize(
+        let result = fresh_lifecycle::run_claude_tui_fresh_turn_and_finalize(
             &transcript,
             &transcript.display().to_string(),
             tx,
@@ -88,7 +88,7 @@ fn a_failed_fresh_turn_tears_down_only_under_its_clearance() {
             "sid",
             None,
             "",
-            &owner.display().to_string(),
+            (&owner.display().to_string(), None),
         );
         assert_eq!(result, Err(expected.clone()), "{label}");
         let calls = tmux.take_calls();
@@ -158,7 +158,7 @@ fn a_fresh_refusal_or_uncertain_payload_keeps_its_session_and_owner_marker() {
         });
         let (tx, _rx) = std::sync::mpsc::channel();
         let result = submission_fence::with_scope(fence, || {
-            run_claude_tui_fresh_turn_and_finalize(
+            fresh_lifecycle::run_claude_tui_fresh_turn_and_finalize(
                 &transcript,
                 &transcript.display().to_string(),
                 tx,
@@ -168,7 +168,7 @@ fn a_fresh_refusal_or_uncertain_payload_keeps_its_session_and_owner_marker() {
                 "sid",
                 None,
                 "hello",
-                &owner.display().to_string(),
+                (&owner.display().to_string(), None),
             )
         });
         let error = result.expect_err(label);
