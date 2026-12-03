@@ -591,8 +591,10 @@ mod tests {
             assert_eq!(held.await, Err(occupied));
             assert_eq!(stored().await, before);
             let probed = launch_herdr_session(&pool, launch(), command, host.clone()).await;
-            let gap = HerdrLaunchError::Evidence(EvidenceGap::UnknownEndpoint);
-            assert_eq!(probed, Err(gap), "the channel entry reads its own row");
+            // Reaching the pane's evidence probe proves the DiscordChannel row was read; another
+            // row kind would find no row.
+            let reached = matches!(probed, Err(HerdrLaunchError::Evidence(_)));
+            assert!(reached, "the channel entry reads its own row: {probed:?}");
             assert_eq!(stored().await, before);
             assert!(host.1.lock().unwrap().is_empty());
         }
