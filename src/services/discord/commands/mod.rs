@@ -183,6 +183,5 @@ pub(in crate::services::discord) use restart::restart_channel_for_tests;
 pub(in crate::services::discord) use restart::{SayProbe, restart_channel_probed_for_tests};
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use restart::{
-    probe_restart_disconnect_for_tests, probe_restart_seed_admitted_for_tests,
-    probe_restart_seed_for_tests,
+    probe_restart_seed_admitted_for_tests, probe_restart_seed_for_tests,
 };

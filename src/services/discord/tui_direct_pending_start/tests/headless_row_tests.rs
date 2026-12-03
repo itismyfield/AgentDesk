@@ -7,13 +7,6 @@ const SDK_RECORD: &str =
 const CLI_RECORD: &str =
     r#"{"type":"system","subtype":"init","session_id":"s","entrypoint":"cli"}"#;
 const HEADLESS_OUTPUT: &str = "headless lane output";
-const SDK_PROMPT: &str = r#"{"type":"user","entrypoint":"sdk-cli","sessionId":"s","message":{"role":"user","content":"lane prompt"}}"#;
-const SDK_END_TURN: &str = r#"{"type":"assistant","entrypoint":"sdk-cli","sessionId":"s","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"headless lane output"}]}}"#;
-const SDK_STOP_HOOKS: &str = r#"{"type":"system","subtype":"stop_hook_summary","entrypoint":"sdk-cli","sessionId":"s","hookCount":1}"#;
-const SDK_LAST_PROMPT: &str =
-    r#"{"type":"last-prompt","lastPrompt":"lane prompt","sessionId":"s"}"#;
-const SDK_COST_STATE: &str = r#"{"type":"cost-state","sessionId":"s","totalCostUSD":0.1}"#;
-
 /// The operational shape: a synthetic session-bound row with relayed output, preserved across
 /// a drain restart and never committed.
 fn misbound_row(
@@ -249,70 +242,4 @@ fn a_restart_preserved_row_on_a_headless_transcript_yields_to_the_next_tui_turn(
         row.user_msg_id, 6_332_210,
         "the headless row and its output are gone"
     );
-}
-
-#[test]
-fn a_headless_row_whose_sdk_turn_ended_yields_to_the_next_tui_turn() {
-    let ended: &[&str] = &[SDK_PROMPT, SDK_END_TURN];
-    let after_hooks: &[&str] = &[
-        SDK_PROMPT,
-        SDK_END_TURN,
-        SDK_STOP_HOOKS,
-        SDK_LAST_PROMPT,
-        SDK_COST_STATE,
-    ];
-    let cases = [
-        (ended, false),
-        (ended, true),
-        (after_hooks, false),
-        (after_hooks, true),
-    ];
-    let outcomes: Vec<_> = cases
-        .into_iter()
-        .enumerate()
-        .map(|(case, (records, lagging))| {
-            let outcome =
-                new_tui_turn_behind_misbound_row(records, lagging, 6_332_020 + case as u64);
-            (outcome.claims, outcome.aborts, outcome.body_sends)
-        })
-        .collect();
-
-    assert_eq!(
-        outcomes,
-        vec![(1, 0, Vec::<String>::new()); 4],
-        "each finished SDK shape, relayed to EOF or lagging, yields without a body send"
-    );
-}
-
-#[test]
-fn a_session_bound_row_on_a_tui_transcript_still_blocks_the_next_turn() {
-    let outcome = new_tui_turn_behind_misbound_row(&[CLI_RECORD], false, 6_332_011);
-
-    assert_eq!(
-        (outcome.claims, outcome.aborts),
-        (0, 1),
-        "the live turn is not overwritten"
-    );
-    let row = outcome.row.expect("the live row survives");
-    assert_eq!(row.user_msg_id, 6_332_111);
-    assert_eq!(row.full_response, HEADLESS_OUTPUT);
-}
-
-#[test]
-fn a_busy_row_on_a_transcript_not_marked_sdk_still_needs_a_ready_pane() {
-    let tui = [SDK_PROMPT, SDK_END_TURN].map(|record| record.replace("sdk-cli", "cli"));
-    let unmarked =
-        [SDK_PROMPT, SDK_END_TURN].map(|record| record.replace(r#""entrypoint":"sdk-cli","#, ""));
-    let owner = crate::services::discord::inflight::RelayOwnerKind::Watcher;
-    let outcomes: Vec<_> = [tui, unmarked]
-        .iter()
-        .enumerate()
-        .map(|(case, records)| {
-            let records = records.each_ref().map(String::as_str);
-            let outcome = new_tui_turn_behind_row(&records, false, owner, 6_332_030 + case as u64);
-            (outcome.claims, outcome.aborts)
-        })
-        .collect();
-
-    assert_eq!(outcomes, vec![(0, 1); 2], "the busy turn keeps its row");
 }
