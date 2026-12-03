@@ -10432,14 +10432,15 @@
   },
   {
     "category": "ops",
-    "description": "List Claude accounts with 5h/7d usage from cswap --list --json (60s server cache). Reports installed=false with an install hint when cswap is absent.",
+    "description": "List Claude accounts with masked slot labels and usage from the 60s server cache. A failed refresh can return cached usage with status usage_data_stale. If cswap is absent, reports not_installed with an install hint.",
     "example": {
       "request": null,
       "response": {
         "accounts": [
           {
             "active": true,
-            "email": "user@example.com",
+            "label": "#2",
+            "number": 2,
             "usage": {
               "fiveHour": {
                 "pct": 12,
@@ -10449,12 +10450,20 @@
                 "pct": 40,
                 "resetsAt": "2026-01-04T00:00:00Z"
               }
-            }
+            },
+            "usageAgeSeconds": 0,
+            "usageFetchedAt": "2026-01-01T00:00:00Z",
+            "usageStatus": "ok"
           }
         ],
-        "fetched_at": "2026-01-01T00:00:00Z",
+        "activeAccountNumber": 2,
+        "cacheTtlSeconds": 60,
+        "fetchedAt": "2026-01-01T00:00:00Z",
         "hostname": "mac-mini",
-        "installed": true
+        "schemaVersion": 1,
+        "servedAt": "2026-01-01T00:00:00Z",
+        "status": "ok",
+        "usageDataStale": false
       },
       "scenario": "happy",
       "status": 200
@@ -10695,22 +10704,29 @@
   },
   {
     "category": "ops",
-    "description": "Switch the machine-global Claude auth via cswap --switch-to (single-flight, 20s timeout). Schedules a best-effort leader rate-limit refresh; the switch applies on the receiving node only.",
+    "description": "Switch the machine-global Claude auth by account slot via cswap --switch-to (single-flight, 20s timeout). Schedules a best-effort leader rate-limit refresh; the switch applies on the receiving node only.",
     "example": {
       "request": {
         "body": {
-          "account": "user@example.com"
+          "account": "2"
         }
       },
       "response": {
-        "from": "old@example.com",
+        "from": null,
         "hostname": "mac-mini",
-        "rate_limit_refresh": {
-          "scheduled": true
+        "instanceId": null,
+        "rateLimitRefresh": {
+          "dispatchGateRefreshed": false,
+          "error": null,
+          "reason": "refresh_scheduled",
+          "refreshedAt": null,
+          "triggered": true
         },
-        "reason": null,
+        "schemaVersion": 1,
+        "status": "ok",
         "switched": true,
-        "to": "user@example.com"
+        "switchedAt": "2026-01-01T00:00:00Z",
+        "to": null
       },
       "scenario": "happy",
       "status": 200
@@ -10718,7 +10734,7 @@
     "method": "POST",
     "params": {
       "account": {
-        "description": "Account number or email as shown by the list endpoint",
+        "description": "Account slot number from the list endpoint, encoded as a string",
         "location": "body",
         "required": true,
         "type": "string"

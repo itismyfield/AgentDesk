@@ -98,7 +98,7 @@ class QualityWiringTest(unittest.TestCase):
 
     def test_configured_denies_are_documented(self):
         import tomllib
-        lints = tomllib.loads((ROOT / "Cargo.toml").read_text())["lints"]["clippy"]
+        lints = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["lints"]["clippy"]
         doc = (ROOT / "docs/ci/rust-quality-gates.md").read_text()
         self.assertEqual(sum((v.get("level") if isinstance(v, dict) else v) == "deny"
                              for v in lints.values()), 11)
@@ -194,16 +194,27 @@ class QualityWiringTest(unittest.TestCase):
             "Effective denies for lib/bin under the staged command:")]
         self.assertEqual(len(paragraphs), 1)
         effective = set(re.findall(r"`([a-z_]+)`", paragraphs[0]))
-        lints = tomllib.loads((ROOT / "Cargo.toml").read_text())["lints"]["clippy"]
-        self.assertLessEqual(effective, {lint for lint, level in lints.items()
-                                         if (level.get("level") if isinstance(level, dict) else level) == "deny"})
-        group_members = effective - {"dbg_macro", "todo", "unimplemented"}
-        self.assertTrue(group_members, "document the effective group-member deny")
-        for filename in ("src/lib.rs", "src/main.rs"):
-            code, ambiguous = neutralize_source((ROOT / filename).read_text())
-            self.assertFalse(ambiguous, filename)
-            attributes = re.match(r"\s*(?:#!\[[^\[\]]*\]\s*)*", code).group()
-            for lint in sorted(group_members):
-                with self.subTest(crate=filename, lint=lint):
-                    self.assertRegex(attributes, r"#!\[\s*deny\s*\([^)]*\bclippy::"
-                                     + re.escape(lint) + r"\b[^)]*\)\s*\]")
+        group_members = {
+            "await_holding_lock", "correctness", "drop_non_drop", "mistyped_literal_suffixes",
+        }
+        self.assertEqual(effective, group_members | {"dbg_macro", "todo", "unimplemented"})
+        metadata = json.loads(subprocess.check_output(
+            ["cargo", "metadata", "--offline", "--no-deps", "--format-version", "1"], cwd=ROOT,
+        ))
+        lib_bin_kinds = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro", "bin"}
+        for package in metadata["packages"]:
+            manifest = Path(package["manifest_path"])
+            with self.subTest(package=package["name"], manifest=manifest.relative_to(ROOT)):
+                self.assertEqual(tomllib.loads(manifest.read_text()).get("lints"), {"workspace": True})
+
+            for target in package["targets"]:
+                if lib_bin_kinds.isdisjoint(target["kind"]):
+                    continue
+                source = Path(target["src_path"]).resolve()
+                with self.subTest(package=package["name"], crate=source.relative_to(ROOT)):
+                    code, ambiguous = neutralize_source(source.read_text())
+                    self.assertFalse(ambiguous, source)
+                    attributes = re.match(r"\s*(?:#!\[[^\[\]]*\]\s*)*", code).group()
+                    for lint in sorted(group_members):
+                        self.assertRegex(attributes, r"#!\[\s*deny\s*\([^)]*\bclippy::"
+                                         + re.escape(lint) + r"\b[^)]*\)\s*\]", lint)
