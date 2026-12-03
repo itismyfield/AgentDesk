@@ -15,6 +15,7 @@ use tokio::sync::Mutex;
 use crate::services::tui_o::repost::send::{
     AttemptGuard, BoundedTransport, CreatedMessage, RepostEnvelope, WireOutcome,
 };
+use crate::services::tui_o::writer::{PostOutcome, SeenMessage};
 use probe::ProbeRead;
 use probe::matcher::ObservedMessage;
 
@@ -40,14 +41,24 @@ pub struct RepostHttp {
 
 impl RepostHttp {
     /// Sends one multipart create-message request through the shared bucket, without retries.
-    pub(crate) async fn send_message(&self, channel: u64, multipart: Multipart) -> WireOutcome {
+    pub async fn send_message(&self, channel: u64, multipart: Multipart) -> PostOutcome {
         let route = Route::ChannelMessages {
             channel_id: ChannelId::new(channel),
         };
         let request = Request::new(route, LightMethod::Post);
-        match self.request_once(route, request, Some(multipart)).await {
-            Ok(response) => settle(response).await,
-            Err(error) => WireOutcome::Uncertain(error),
+        let response = match self.request_once(route, request, Some(multipart)).await {
+            Ok(response) => response,
+            Err(error) => return PostOutcome::Uncertain(error),
+        };
+        match settle(response).await {
+            WireOutcome::Created(message) => PostOutcome::Created(SeenMessage {
+                id: message.id,
+                author_id: message.author_id,
+                content: message.content,
+            }),
+            WireOutcome::Refused(status) => PostOutcome::Refused(status),
+            WireOutcome::Uncertain(reason) => PostOutcome::Uncertain(reason),
+            outcome => PostOutcome::Uncertain(format!("{outcome:?}")),
         }
     }
 
