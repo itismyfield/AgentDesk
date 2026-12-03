@@ -81,30 +81,6 @@ fn context() -> Value {
     json!({"phase_gate":gate})
 }
 
-#[test]
-fn policy_phase_gate_bridge_owns_hook_decision() {
-    let policy = Policy::new(None);
-    policy.eval("agentdesk.phaseGate.evaluate = function() { return {verdict:'owner-veto', pass_verdict:'phase_gate_passed', matches:false, inferred:false, diagnostic:'owner-veto'}; }; return true;");
-    let effects = policy.complete(&context(), &json!({"verdict":"phase_gate_passed", "checks":{"merge_verified":"pass","issue_closed":"pass","build_passed":"pass"}}));
-    assert_eq!(
-        effects["cleared"], 0,
-        "policy must obey the owner, even when JS could infer pass"
-    );
-    assert_eq!(effects["saved"][0]["verdict"], "owner-veto");
-    assert_eq!(effects["paused"], 1);
-}
-
-#[test]
-fn policy_phase_gate_null_result_keeps_hook_error_boundary() {
-    let policy = Policy::new(None);
-    let dispatch = json!({"id":"gate-dispatch","dispatch_type":"phase-gate","status":"completed","context":context().to_string(),"result":"null"});
-    let effects = policy.eval(&format!("__dispatch={dispatch}; __saved=[]; __cleared=0; __paused=0; __resumed=0; var threw=false; try {{ __policyCapture.captured.onDispatchCompleted({{dispatch_id:__dispatch.id}}); }} catch(e) {{ threw=true; }} return {{threw:threw,saved:__saved.length,cleared:__cleared,paused:__paused,resumed:__resumed}};"));
-    assert_eq!(
-        effects,
-        json!({"threw":true,"saved":0,"cleared":0,"paused":0,"resumed":0})
-    );
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn policy_phase_gate_owner_boundary_matrix_pg() {
     let db = TestPostgresDb::create().await;

@@ -406,6 +406,7 @@ src/
 │   ├── replay_disposition.rs
 │   ├── replay_disposition_tests.rs
 │   ├── scheduled_messages.rs
+│   ├── search.rs
 │   ├── session_agent_resolution.rs
 │   ├── session_evidence.rs
 │   ├── session_observability.rs
@@ -542,8 +543,7 @@ src/
 │   │   ├── exec_ops/
 │   │   │   ├── circuit_evidence_tests.rs
 │   │   │   ├── exec_allowlist_tests.rs
-│   │   │   ├── inflight_remove_tests.rs
-│   │   │   └── session_liveness_tests.rs
+│   │   │   └── inflight_remove_tests.rs
 │   │   ├── http_ops/
 │   │   │   └── loopback.rs
 │   │   ├── read_bridge/
@@ -554,8 +554,7 @@ src/
 │   │   │   ├── host_repair_tests.rs
 │   │   │   └── key_promotion_tests.rs
 │   │   ├── turn_ops/
-│   │   │   ├── handoff_port.rs
-│   │   │   └── test_support.rs
+│   │   │   └── handoff_port.rs
 │   │   ├── agent_ops.rs
 │   │   ├── auto_queue_ops.rs
 │   │   ├── cards_ops.rs
@@ -878,6 +877,7 @@ src/
 │   │   ├── routines.rs
 │   │   ├── runtime_profile_tests.rs
 │   │   ├── scheduled_messages.rs
+│   │   ├── search.rs
 │   │   ├── session_activity.rs
 │   │   ├── session_evidence.rs
 │   │   ├── session_evidence_tests.rs
@@ -3820,6 +3820,7 @@ src/
 │   │   │   │   │   ├── live_ownership.rs
 │   │   │   │   │   ├── live_publication.rs
 │   │   │   │   │   ├── live_review_tests.rs
+│   │   │   │   │   ├── live_scope.rs
 │   │   │   │   │   ├── live_snapshot_hook_test_support.rs
 │   │   │   │   │   ├── live_snapshot_tests.rs
 │   │   │   │   │   ├── live_tests.rs
@@ -4592,6 +4593,7 @@ src/
 │   │   ├── runtime.rs
 │   │   ├── runtime_config.rs
 │   │   ├── script_refs.rs
+│   │   ├── search.rs
 │   │   ├── session_control.rs
 │   │   └── store.rs
 │   ├── running_binary/
@@ -4628,15 +4630,11 @@ src/
 │   │   ├── herdr/
 │   │   │   ├── autostart/
 │   │   │   │   ├── candidate.rs
-│   │   │   │   ├── candidate_tests.rs
 │   │   │   │   ├── presence.rs
-│   │   │   │   ├── presence_tests.rs
 │   │   │   │   ├── record.rs
 │   │   │   │   ├── selector.rs
-│   │   │   │   ├── selector_tests.rs
 │   │   │   │   ├── spawn.rs
-│   │   │   │   ├── spawn_real_tests.rs
-│   │   │   │   └── spawn_tests.rs
+│   │   │   │   └── spawn_real_tests.rs
 │   │   │   ├── managed_config/
 │   │   │   │   ├── maintenance.rs
 │   │   │   │   ├── maintenance_tests.rs
@@ -4755,7 +4753,6 @@ src/
 │   │   ├── termination.rs
 │   │   ├── test_support.rs
 │   │   ├── thread_host.rs
-│   │   ├── thread_host_tests.rs
 │   │   ├── tmux_host.rs
 │   │   └── traits.rs
 │   ├── session_resume/
