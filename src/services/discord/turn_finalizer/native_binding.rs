@@ -6,8 +6,10 @@ use crate::services::claude_tui::source_verify::{
 };
 use crate::services::tui_input::human_frame::history::v2::Source;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
-use crate::services::tui_o::writer::binding::{BindingEvent, ChannelBindingLog};
-use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context};
+use crate::services::tui_o::writer::binding::BindingEvent;
+use crate::services::tui_prompt_dedupe::{
+    self as dedupe, binding_context, binding_events::current_claude_bound,
+};
 use crate::services::turn_orchestrator::{PreKeyPin, QueuePersistenceContext};
 use std::io::{Read, Seek, SeekFrom};
 
@@ -51,8 +53,7 @@ fn read_pre_key_pin(ticket: &Ticket, owner: &str) -> Result<PreKeyPin, String> {
         .as_str()
         .filter(|nonce| !nonce.is_empty())
         .ok_or("cold source nonce missing")?;
-    let (binding_seq, binding) = ChannelBindingLog::new(ticket.channel_id, ShadowProvider::Claude)
-        .current_bound(owner, nonce)?
+    let binding = current_claude_bound(ticket.channel_id, owner, nonce)?
         .ok_or("cold source binding not recorded")?;
     let context = binding_context::execution_context("claude", nonce)?;
     if target["host"] == "tmux"
@@ -62,7 +63,7 @@ fn read_pre_key_pin(ticket: &Ticket, owner: &str) -> Result<PreKeyPin, String> {
     {
         return Err("cold source execution changed".into());
     }
-    let (session, path) = binding.session_path();
+    let (session, path) = (binding.session.as_str(), binding.path.as_path());
     if context.tmux_session != owner
         || context.channel_id != Some(ticket.channel_id)
         || !context
@@ -84,9 +85,7 @@ fn read_pre_key_pin(ticket: &Ticket, owner: &str) -> Result<PreKeyPin, String> {
         return Err("cold source expectation changed".into());
     }
     let (offset, file) = boundary(path)?;
-    if let BindingTarget::Source(source) = &binding
-        && file != Some([source.dev, source.ino])
-    {
+    if binding.file.is_some_and(|identity| file != Some(identity)) {
         return Err("cold source file identity changed".into());
     }
     if let Some([dev, ino]) = file.filter(|_| offset != 0) {
@@ -98,7 +97,7 @@ fn read_pre_key_pin(ticket: &Ticket, owner: &str) -> Result<PreKeyPin, String> {
         })?;
     }
     Ok(PreKeyPin {
-        binding_seq,
+        binding_seq: binding.seq,
         session_id: session.into(),
         transcript: path.into(),
         offset,

@@ -1498,13 +1498,14 @@ fn take_owned(
         let owner = turn.tmux_session_name.map(str::to_owned);
         let seed = (front.as_ref()).filter(|_| registration.origin == InputOrigin::RestartSeed);
         let seed = seed.map(|claim| restart_seed::successor(&registration.mailbox, claim));
+        let require_source = registration.native.is_some();
         let hook = created(
             registration,
             turn.prompt.into(),
             (wanted, owner),
             (front, reply),
         );
-        let launch = scope::install_launch(hook);
+        let launch = scope::install_launch_with_source(hook, require_source);
         if let Some(record) = seed {
             scope::install_successor(record);
         }

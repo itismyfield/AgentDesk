@@ -419,6 +419,13 @@ impl From<String> for OwnedLaunch {
 }
 #[cfg(unix)]
 thread_local! { static LAUNCH: RefCell<Option<LaunchHook>> = const { RefCell::new(None) }; }
+#[cfg(unix)]
+thread_local! { static REQUIRE_CREATED_SOURCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+#[cfg(unix)]
+pub(crate) fn launch_requires_created_source() -> bool {
+    REQUIRE_CREATED_SOURCE.with(std::cell::Cell::get)
+}
 
 /// The owner waiting for the first prompt of the execution this thread's launch creates; `None`
 /// leaves the launch's own first prompt as it is.
@@ -456,6 +463,13 @@ pub fn created_tmux_target(provider: &str, session: &str) -> Result<serde_json::
 /// Hands this thread's next created first prompt to `hook` until the guard drops.
 #[cfg(unix)]
 pub fn install_launch(hook: LaunchHook) -> LaunchGuard {
+    install_launch_with_source(hook, false)
+}
+
+/// Installs the owner hook with its native source requirement.
+#[cfg(unix)]
+pub fn install_launch_with_source(hook: LaunchHook, require_source: bool) -> LaunchGuard {
+    REQUIRE_CREATED_SOURCE.with(|slot| slot.set(require_source));
     LAUNCH.with(|slot| *slot.borrow_mut() = Some(hook));
     LaunchGuard
 }
@@ -504,6 +518,7 @@ impl LaunchGuard {
 impl Drop for LaunchGuard {
     fn drop(&mut self) {
         LAUNCH.with(|slot| *slot.borrow_mut() = None);
+        REQUIRE_CREATED_SOURCE.with(|slot| slot.set(false));
         SUCCESSOR.with(|slot| *slot.borrow_mut() = None);
     }
 }

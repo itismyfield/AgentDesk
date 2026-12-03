@@ -9,10 +9,10 @@
 | 전이 | 코드 좌표와 조건 |
 |---|---|
 | `Init` | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:1477`의 Cold 경로가 기존 큐 원본을 새 실행의 첫 입력에 인계한다. 로그에는 이전 실행의 바인딩이 남아 있다. |
-| `RuntimeReady` | `src/services/claude.rs:1830`에서 spawn marker를 기록한다. `src/services/claude/first_input.rs:92`와 `src/services/tui_prompt_dedupe/runtime_binding/pane_registration.rs:222`에서 현재 launch를 확인해 등록하고, `src/services/session_host/created_input.rs:63`에서 다시 읽는다. Herdr는 `src/services/claude/herdr_turn/first_input.rs:138`에서 attach가 넘긴 nonce의 기존 바인딩을 요구한다. |
-| `Prepare` | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:1605`의 Created 콜백과 `src/services/discord/turn_finalizer/native_prepare.rs:156`의 native 티켓 등록이 큐 custody를 정한다. |
-| `PinRuntime` | `src/services/discord/turn_finalizer/native_binding.rs:48`과 `src/services/tui_o/writer/binding.rs:153`에서 현재 nonce의 최신 `Bound`와 이후 이벤트를 확인한다. `src/services/turn_orchestrator/queued_head/v2/cold_source.rs:15`가 파일 경계와 이벤트 seq를 저장한다. |
-| `ReplaceRuntime` | `src/services/discord/turn_finalizer/native_binding.rs:60`에서 교체된 tmux nonce를 보류한다. `src/services/tui_input/target_epoch.rs:19`와 `:51`가 잇따른 pane·실행 교체를 키 직전에 확인한다. 이후 바인딩의 교체와 Pending의 명시적 종료도 `current_bound`에서 보류한다. |
+| `RuntimeReady` | `src/services/claude.rs:1830`에서 spawn marker를 기록한다. `src/services/claude/first_input.rs:92`와 `src/services/tui_prompt_dedupe/runtime_binding/pane_registration.rs:222`에서 현재 launch를 확인해 등록하고, `src/services/session_host/created_input.rs:65`에서 다시 읽는다. Herdr는 `src/services/claude/herdr_turn/first_input.rs:138`에서 attach가 넘긴 nonce의 기존 바인딩을 요구한다. |
+| `Prepare` | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:1606`의 Created 콜백과 `src/services/discord/turn_finalizer/native_prepare.rs:156`의 native 티켓 등록이 큐 custody를 정한다. |
+| `PinRuntime` | `src/services/discord/turn_finalizer/native_binding.rs:48`과 `src/services/tui_prompt_dedupe/binding_events/current_binding.rs:13`에서 현재 nonce의 최신 `Bound`와 이후 이벤트를 확인한다. `src/services/turn_orchestrator/queued_head/v2/cold_source.rs:15`가 파일 경계와 이벤트 seq를 저장한다. |
+| `ReplaceRuntime` | `src/services/discord/turn_finalizer/native_binding.rs:60`에서 교체된 tmux nonce를 보류한다. `src/services/tui_input/target_epoch.rs:19`와 `:51`가 잇따른 pane·실행 교체를 키 직전에 확인한다. 이후 바인딩의 교체와 Pending의 명시적 종료도 `current_claude_bound`에서 보류한다. |
 | `AnyKey` | `src/services/discord/router/message_handler/provider_dispatch/owner_input/native_input.rs:102`의 pin 성공이 provider leaf를 연다. tmux는 `src/services/claude_tui/readiness/mod.rs:487`에서 전사와 readiness를 재확인하고, `src/services/claude_tui/busy_inject/stash.rs:57`에서 owner의 첫 키 승인을 확인한다. |
 | `NotSent` | `src/services/discord/router/message_handler/provider_dispatch/owner_input/native_input.rs:106`에서 pin 실패를 키 전 거부로 남긴다. 같은 파일의 `:111`에서 키 없는 시도를 정리한다. |
 | `Restart` | `src/services/discord/runtime_bootstrap/native_input.rs:23`과 `src/services/discord/turn_finalizer/native_restore.rs:423`에서 저장된 custody를 복원한다. |

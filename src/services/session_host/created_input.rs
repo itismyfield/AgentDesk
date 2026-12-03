@@ -1,9 +1,9 @@
 use std::path::Path;
 
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::tui_o::{shadow::ShadowProvider, writer::binding::ChannelBindingLog};
 use crate::services::tui_prompt_dedupe::{
-    TuiRuntimeBinding, binding_context::PreparedIncarnation, pane_registration,
+    TuiRuntimeBinding, binding_context::PreparedIncarnation, binding_events::current_claude_bound,
+    pane_registration,
 };
 
 /// The source named by this launch or by a verified attach.
@@ -18,9 +18,11 @@ pub struct CreatedInputSource<'a> {
 
 impl CreatedInputSource<'_> {
     fn has_bound(&self) -> Result<bool, String> {
-        let log = ChannelBindingLog::new(self.channel, ShadowProvider::Claude);
-        match log.current_bound(self.owner, self.nonce)? {
-            Some((_, target)) if target.session_path() == (self.session, self.transcript) => {
+        match current_claude_bound(self.channel, self.owner, self.nonce)? {
+            Some(target)
+                if (target.session.as_str(), target.path.as_path())
+                    == (self.session, self.transcript) =>
+            {
                 Ok(true)
             }
             Some(_) => Err("created input source changed".into()),

@@ -136,7 +136,7 @@ pub(super) fn submit_owned(
         .ok_or("herdr turn: the execution has no pane")?;
     let logical = turn.owner.logical_key.clone();
     if lineage != crate::services::claude_tui::owner_input::Lineage::Existing
-        && crate::services::tui_o::writer::host::channel_accepts(turn.channel_id)
+        && crate::services::claude_tui::owner_input::launch_requires_created_source()
     {
         use crate::services::session_host::{CreatedInputSource, HostKind, host_for};
         host_for(HostKind::Herdr)

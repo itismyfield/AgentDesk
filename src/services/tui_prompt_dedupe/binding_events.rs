@@ -13,6 +13,7 @@ use tokio::sync::watch;
 
 use super::TuiRuntimeBinding;
 use super::binding_context::{SpawnNonceMarker, launch_mode, observe_spawn_nonce_marker};
+mod current_binding;
 mod herdr_resume;
 use crate::domain::file_sync::fsync_parent_dir;
 use crate::services::agent_protocol::RuntimeHandoffKind;
@@ -21,7 +22,7 @@ use crate::services::claude_tui::source_verify::{
 };
 pub use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::shadow::capture::file_identity;
-use herdr_resume::starts_new_execution;
+pub use current_binding::current_claude_bound;
 pub(crate) use herdr_resume::{herdr_resume_launch, logged_by};
 pub const BINDING_EVENTS_DIR: &str = "binding_events";
 pub mod claude_fold;
@@ -917,7 +918,7 @@ impl Writer {
             .is_some_and(|current| same_source(current, session, p.path, file))
             && !unsettled
             && !reclaim
-            && !starts_new_execution(p, pane.nonce.as_deref())
+            && !herdr_resume::starts_new_execution(p, pane.nonce.as_deref())
         {
             return Planned::Keep(Committed::Unchanged);
         } else {
