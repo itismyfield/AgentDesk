@@ -46,5 +46,5 @@ impl OwnedGroup {
     }
 }
 
-#[cfg(all(unix, feature = "test-support"))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
 pub use unix::rescan_for_test;

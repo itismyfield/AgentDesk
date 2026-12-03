@@ -108,7 +108,7 @@ Rules:
 | `AgyAccept`, `AgyHold` | `src/services/stream_json_cli/child_ownership/unix.rs:196`, `src/services/stream_json_cli/child_ownership/unix.rs:375` |
 | `AgyRecord` | `src/services/stream_json_cli/child_ownership/unix.rs:292` |
 | `AgySpawn` | `src/services/stream_json_cli/child_ownership/unix.rs:384` |
-| `AgyCrash` | `src/services/discord/runtime_bootstrap/shutdown_sigterm_tests.rs:461` |
+| `AgyCrash` | `src/services/discord/inflight/restart_mark_tests.rs:278` |
 | `AgyRequest` | `src/services/stream_json_cli/child_ownership/unix.rs:145` (FIFO) and `src/services/stream_json_cli/child_ownership/unix.rs:27` (own-group signal) |
 | `AgyConfirm`, `AgyRemove` | `src/services/stream_json_cli/child_ownership/unix.rs:128`, `src/services/stream_json_cli/child_ownership/unix.rs:166` |
 

@@ -386,7 +386,7 @@ pub(super) fn launch(
     })())
 }
 
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 pub fn rescan_for_test() -> io::Result<bool> {
     let runtime = RUNTIME
         .get()
