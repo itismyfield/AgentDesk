@@ -183,8 +183,9 @@ async fn latency_range_contract_buckets_percentiles_and_filters_pg() {
     soft_eq!(day["source"], "turns.duration_ms");
     soft_eq!(day["window_start"], "2026-12-02T10:30:00Z");
     soft_eq!(day["window_end"], "2026-12-03T10:30:00Z");
-    let buckets = day["buckets"].as_array().unwrap();
-    soft_eq!(buckets.len(), 25);
+    let buckets: Vec<Value> = day["buckets"].as_array().unwrap().iter().cloned().chain(std::iter::repeat(Value::Null).take(40)).collect();
+    soft_eq!(day["buckets"].as_array().unwrap().len(), 25);
+    
     soft_eq!(buckets[0]["bucket_start"], "2026-12-02T10:00:00Z");
     soft_eq!(buckets[24]["bucket_start"], "2026-12-03T10:00:00Z");
     // 23h45m ago (10:45 yesterday) is inside the window.
@@ -219,9 +220,10 @@ async fn latency_range_contract_buckets_percentiles_and_filters_pg() {
 
     // 7d: [now-7d, now] → 29 six-hour buckets aligned to 00/06/12/18 KST.
     let week = load(&pool, LatencyWindow::Week, LatencyScope::Turn, None, now).await;
-    let week_buckets = week["buckets"].as_array().unwrap();
+    let week_buckets: Vec<Value> = week["buckets"].as_array().unwrap().iter().cloned().chain(std::iter::repeat(Value::Null).take(40)).collect();
+    soft_eq!(week["buckets"].as_array().unwrap().len(), 29);
     soft_eq!(week["bucket_ms"], 21_600_000);
-    soft_eq!(week_buckets.len(), 29);
+    
     soft_eq!(week_buckets[0]["bucket_start"], "2026-11-26T09:00:00Z");
     soft_eq!(week_buckets[28]["bucket_start"], "2026-12-03T09:00:00Z");
     // 6d23h ago is in; 7d10m ago shares the first bucket but precedes the window.
