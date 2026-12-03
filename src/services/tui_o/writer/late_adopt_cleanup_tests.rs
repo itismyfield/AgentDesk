@@ -72,16 +72,6 @@ impl Fixture {
         end
     }
 
-    async fn first_facts(&self) {
-        for _ in 0..32 {
-            tokio::task::yield_now().await;
-            if self.io.calls().contains(&("facts", CHANNEL)) {
-                return;
-            }
-        }
-        panic!("the actual host never polled activation facts");
-    }
-
     async fn adopted_and_posts_new_once(&self, end: u64) {
         for _ in 0..18 {
             tokio::time::sleep(Duration::from_secs(5)).await;
@@ -115,12 +105,6 @@ impl Fixture {
         );
         polls(3).await;
         assert_eq!(self.harness.port.posts(), ["cleanup unique new payload"]);
-    }
-
-    fn assert_no_publication(&self) {
-        assert_eq!(self.harness.store.read_init(CHANNEL).unwrap(), None);
-        assert!(self.harness.port.posts().is_empty());
-        assert!(!self.ready.accepts(CHANNEL));
     }
 }
 

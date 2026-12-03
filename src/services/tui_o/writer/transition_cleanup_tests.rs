@@ -263,17 +263,6 @@ mod operations_shape {
     //! The measured e2e channel: 59 unproven hops of one pane, all files at their end, no reader FD,
     //! a witness each, and the oldest an init source without a cursor file.
 
-    use sha2::{Digest, Sha256};
-
-    use super::*;
-    use crate::services::tui_o::shadow::binding_reader::source_id_for;
-    use crate::services::tui_o::shadow::capture::SourceCapture;
-    use crate::services::tui_o::shadow::{CaptureOutcome, CaptureSource};
-    use crate::services::tui_o::store::rotation::{Boundary, SourceLink};
-    use crate::services::tui_o::store::{
-        CURSOR_DIR, ChannelStore, InitSource, Initialized, OStore, STORE_DIR_NAME, StoreConfig,
-    };
-
     fn hop_seqs() -> Vec<u64> {
         let (unknown, resume) = ([2, 4], [20, 46]);
         let startup = (5..=18).chain(21..=45).chain(47..=62);

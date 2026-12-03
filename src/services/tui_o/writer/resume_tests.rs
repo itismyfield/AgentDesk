@@ -1,10 +1,7 @@
 //! A writer halted by a store write, driven through the real host: it waits, recovers its store as
 //! a restart would and starts again in process, unless the stop was permanent.
 
-use std::io::ErrorKind::{
-    self, Interrupted, InvalidData, NotFound, Other, PermissionDenied, QuotaExceeded, StorageFull,
-    WouldBlock,
-};
+use std::io::ErrorKind::{self, StorageFull};
 use std::time::Duration;
 
 use tokio::time::Instant;
@@ -12,8 +9,6 @@ use tokio::time::Instant;
 use super::*;
 use crate::services::tui_o::cutover::test_override::ChannelsGuard;
 use crate::services::tui_o::store::fault::{self, Keep, Step as At};
-use crate::services::tui_o::writer::deliver::StopCause;
-use crate::services::tui_o::writer::resume;
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -71,10 +66,6 @@ impl Scene {
         Self::dir_of(&self.harness).join("spool")
     }
 
-    fn ledger(&self) -> PathBuf {
-        Self::dir_of(&self.harness).join("ledger.jsonl")
-    }
-
     fn say(&self, id: &str, text: &str) {
         append(&self.path, &row(id, text));
     }
@@ -128,11 +119,6 @@ impl Scene {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("no halt after {before}: {:?}", self.posts());
-    }
-
-    fn ledger_has(&self, entry: &str) -> bool {
-        let text = std::fs::read_to_string(self.ledger()).unwrap();
-        text.contains(&format!("\"type\":\"{entry}\""))
     }
 
     /// Ends the host, waits until its last writer is gone, then checks a restart recovers the

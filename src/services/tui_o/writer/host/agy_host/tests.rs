@@ -1,6 +1,5 @@
 use super::*;
 use crate::services::tui_o::store::agy_spool::{AgyReservation, AgySpool, Failure};
-use std::io::Write;
 use uuid::Uuid;
 
 const TARGET: AgyTarget = AgyTarget {

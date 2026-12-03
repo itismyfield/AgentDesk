@@ -1,6 +1,5 @@
 use super::*;
 use crate::services::tui_o::shadow::UnitKind;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 #[test]
 fn hidden_summaries_group_by_label_and_status() {

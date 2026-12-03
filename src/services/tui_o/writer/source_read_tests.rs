@@ -3,25 +3,15 @@
 
 use super::{
     WriterConfig, actor,
-    binding::{self, BindingEvents},
+    binding::{self},
     owed::test_support::owed_writer,
-    source_read_support::{A, Fixture, PROMPT, append, polls, posted, response, unit},
+    source_read_support::{A, Fixture, append, polls, posted, unit},
 };
-use crate::config::TestEnvVarGuard;
 use crate::services::{
-    claude_tui::hook_server::observation_ingress::observe_binding_hook,
-    provider::CancelToken,
     tui_o::shadow::ShadowProvider,
-    tui_prompt_dedupe::{
-        self as dedupe,
-        binding_context::{
-            BINDING_HEADER, CapturedContext, HookBindingEnvelope, ObservedHookProcess,
-        },
-        binding_events,
-    },
+    tui_prompt_dedupe::{self as dedupe, binding_events},
 };
 use chrono::Duration;
-use serde_json::json;
 use std::{fs, sync::Arc};
 use tokio::sync::watch;
 

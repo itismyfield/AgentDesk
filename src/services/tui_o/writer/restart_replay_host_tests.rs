@@ -1,19 +1,12 @@
 use super::*;
 use crate::services::tui_o::shadow::CaptureBatch;
-use crate::services::tui_o::store::ledger::{LocalRetryMark, PieceDisposition};
-use crate::services::tui_o::writer::rotation::Owe;
-use crate::services::tui_o::writer::rotation::Sources;
-use crate::services::tui_o::writer::{boot, replay};
+use crate::services::tui_o::store::ledger::LocalRetryMark;
+use crate::services::tui_o::writer::boot;
 use std::io::BufWriter;
-use std::time::{Duration, Instant};
 
 const SETTLED: usize = 20_000;
 // Large startup fixtures share their I/O budget; the library still uses its default parallelism.
 static STARTUP_FIXTURE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-fn fixture(settled: usize) -> (Harness, SourceId, PieceWork) {
-    fixture_records(settled, None)
-}
 
 fn fixture_records(settled: usize, open: Option<bool>) -> (Harness, SourceId, PieceWork) {
     let (harness, path, source) = switched_over(b"");

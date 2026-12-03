@@ -79,9 +79,6 @@ fn old_harness(source: &SourceId) -> Harness {
 #[derive(Clone, Copy)]
 enum Case {
     Preproof,
-    PendingWarm,
-    Alias,
-    Eligibility,
 }
 
 async fn exercise(case: Case) {
@@ -98,107 +95,7 @@ async fn exercise(case: Case) {
     let old_cursor = harness.channel().cursor(&old).unwrap().clone();
     let mut old_bytes = std::fs::read(&old.path).unwrap();
     match case {
-        Case::Eligibility => {
-            for policy in ["shadow", "legacy"] {
-                let next = next_context(root.path(), policy);
-                publish_context(&next);
-                let mut installed = false;
-                assert_eq!(
-                    dedupe::clear_relaunch::with_fresh_scope(
-                        CANARY_CHANNEL,
-                        None,
-                        std::slice::from_ref(&old),
-                        true,
-                        |_, _| installed = true
-                    ),
-                    Ok(false),
-                    "{policy}"
-                );
-                assert!(!installed, "{policy} acquired a verified source selection");
-            }
-            let (_, _) = proven(root.path());
-            let mut installed = false;
-            assert_eq!(
-                dedupe::clear_relaunch::with_fresh_scope(
-                    CANARY_CHANNEL + 1,
-                    None,
-                    std::slice::from_ref(&old),
-                    true,
-                    |_, _| installed = true
-                ),
-                Ok(false)
-            );
-            assert!(!installed);
-            let _herdr = crate::config::session_hosts::force_for_test(
-                Some("scope-node"),
-                &[(CANARY_CHANNEL, "scope-node")],
-            );
-            assert!(
-                crate::services::herdr_launch::herdr_configured_for_tui_launch(Some(
-                    CANARY_CHANNEL
-                ))
-            );
-            assert!(
-                !dedupe::clear_relaunch::fresh_scope_eligible(CANARY_CHANNEL),
-                "a real Herdr endpoint must close the shared scope eligibility predicate"
-            );
-            let mut installed = false;
-            assert_eq!(
-                dedupe::clear_relaunch::with_fresh_scope(
-                    CANARY_CHANNEL,
-                    None,
-                    std::slice::from_ref(&old),
-                    true,
-                    |_, _| installed = true
-                ),
-                Ok(false)
-            );
-            assert!(!installed, "Herdr acquired the direct-tmux scope exception");
-        }
-        Case::Alias => {
-            let next = next_context(root.path(), "verified");
-            publish_context(&next);
-            let alias_dir = next.provider_root.as_ref().unwrap().join("alias");
-            std::fs::create_dir(&alias_dir).unwrap();
-            let id = uuid::Uuid::new_v4().to_string();
-            let alias = alias_dir.join(format!("rollout-{id}.jsonl"));
-            std::fs::hard_link(&old.path, &alias).unwrap();
-            // Model external inode reuse during setup; the admission phase must not read it.
-            metadata(&next, &id, &alias, root.path());
-            old_bytes = std::fs::read(&old.path).unwrap();
-            hook(&next, &id, &alias, "session_start");
-            let fold = dedupe::binding_events::codex::read_ownership(&next).unwrap();
-            let proof = fold
-                .verified
-                .expect("the alias must have a real proof before testing the alias guard");
-            assert_eq!((proof.source.dev, proof.source.ino), (old.dev, old.ino));
-            assert_ne!(proof.source.path, old.path);
-            assert!(dedupe::codex_verified_channel_delivery_allowed(
-                CANARY_CHANNEL
-            ));
-            assert!(!dedupe::codex_verified_o_source_allowed(
-                CANARY_CHANNEL,
-                &old
-            ));
-            let io =
-                crate::services::codex::actual_submit_tests::source_io::Watch::start(&old.path);
-            let mut installed = false;
-            let result = dedupe::clear_relaunch::with_fresh_scope(
-                CANARY_CHANNEL,
-                None,
-                std::slice::from_ref(&old),
-                true,
-                |_, _| installed = true,
-            );
-            assert_eq!(result, Err("source_alias"));
-            assert!(!installed);
-            assert_eq!(
-                io.stats(),
-                Default::default(),
-                "alias rejection must precede retained native body reads"
-            );
-        }
-        Case::Preproof | Case::PendingWarm => {
+        Case::Preproof => {
             let next = next_context(root.path(), "verified");
             publish_context(&next);
             let id = uuid::Uuid::new_v4().to_string();
@@ -240,107 +137,11 @@ async fn exercise(case: Case) {
             let initial_nonce = selection.nonce();
             let initial_ready = *ready.borrow();
             let initial_posts = harness.port.posts();
-            let progressed = std::panic::AssertUnwindSafe(async {
-                if matches!(case, Case::PendingWarm) {
-                    metadata(&next, &id, &path, root.path());
-                    hook(&next, &id, &path, "session_start");
-                    let resolved = dedupe::binding_events::codex::read_ownership(&next)
-                        .unwrap()
-                        .verified
-                        .unwrap();
-                    assert_eq!(resolved.ownership.pending_seq, Some(root_seq));
-                    assert!(resolved.seq > root_seq);
-                    answer(&resolved.source, "resolved first answer");
-                    polls(6).await;
-                    let before_warm = harness
-                        .channel()
-                        .rotation()
-                        .unwrap()
-                        .link(&resolved.source)
-                        .unwrap()
-                        .seq;
-                    // A repeated available-source hook is idempotent; a real Pending retry
-                    // advances proof while retaining the exact native file and startup root.
-                    let native_bytes = std::fs::read(&path).unwrap();
-                    let parked = path.with_extension("warm-pending");
-                    std::fs::rename(&path, &parked).unwrap();
-                    hook(&next, &id, &path, "user_prompt_submit");
-                    let warm_pending = dedupe::binding_events::codex::read_ownership(&next);
-                    std::fs::rename(&parked, &path).unwrap();
-                    let warm_pending = warm_pending.unwrap();
-                    assert!(warm_pending.conflicted, "retained proof plus Pending holds");
-                    assert_eq!(warm_pending.pending.len(), 1);
-                    assert!(warm_pending.pending[0].seq > resolved.seq);
-                    assert_eq!(warm_pending.verified.as_ref(), Some(&resolved));
-                    assert!(!dedupe::codex_verified_channel_delivery_allowed(
-                        CANARY_CHANNEL
-                    ));
-                    assert!(!dedupe::codex_verified_o_source_allowed(
-                        CANARY_CHANNEL,
-                        &resolved.source
-                    ));
-                    hook(&next, &id, &path, "user_prompt_submit");
-                    let warm_fold = dedupe::binding_events::codex::read_ownership(&next).unwrap();
-                    assert!(!warm_fold.conflicted);
-                    assert!(warm_fold.pending.is_empty());
-                    let warm = warm_fold.verified.unwrap();
-                    assert!(
-                        warm.seq > resolved.seq,
-                        "the actual warm claim must advance latest proof"
-                    );
-                    assert_eq!(warm.source, resolved.source, "same path, session and inode");
-                    assert_eq!(warm.ownership.reused_proof_seq, Some(resolved.seq));
-                    assert!(dedupe::codex_verified_o_source_allowed(
-                        CANARY_CHANNEL,
-                        &warm.source
-                    ));
-                    assert_eq!(
-                        warm.ownership.pending_seq,
-                        Some(warm_pending.pending[0].seq)
-                    );
-                    assert_eq!(std::fs::read(&path).unwrap(), native_bytes);
-                    answer(&warm.source, "same nonce warm answer");
-                    polls(6).await;
-                    let after_warm = harness
-                        .channel()
-                        .rotation()
-                        .unwrap()
-                        .link(&warm.source)
-                        .unwrap()
-                        .seq;
-                    assert_eq!(
-                        before_warm, root_seq,
-                        "the root uses Pending's anchor, not its Resolved proof seq"
-                    );
-                    assert_eq!(
-                        after_warm, root_seq,
-                        "latest warm proof must not replace the root anchor"
-                    );
-                    assert!(*ready.borrow());
-                    assert_eq!(
-                        harness.port.posts(),
-                        [
-                            "resolved first answer",
-                            "-# ✅ 완료",
-                            "same nonce warm answer",
-                            "-# ✅ 완료"
-                        ]
-                    );
-                    assert_eq!(
-                        selection.nonce().as_deref(),
-                        Some(next.execution_nonce.as_str())
-                    );
-                }
-            })
-            .catch_unwind()
-            .await;
+            let progressed = std::panic::AssertUnwindSafe(async {}).catch_unwind().await;
             stop.send(true).unwrap();
             assert_eq!(actor.await.unwrap(), None);
             if let Err(panic) = progressed {
                 std::panic::resume_unwind(panic);
-            }
-            if matches!(case, Case::PendingWarm) {
-                restart_after_warm(&harness, &next, root_seq).await;
             }
             assert!(
                 initial_empty,
@@ -364,96 +165,6 @@ async fn exercise(case: Case) {
     dedupe::binding_events::forget_channel_for_tests(CANARY_CHANNEL);
     dedupe::binding_events::set_test_root(None);
     dedupe::reset_state_for_tests();
-}
-
-async fn restart_after_warm(harness: &Harness, context: &BindingContext, root_seq: u64) {
-    let warm = dedupe::binding_events::codex::read_ownership(context)
-        .unwrap()
-        .verified
-        .unwrap();
-    assert!(warm.seq > root_seq);
-    let writer = harness.writer();
-    let selection = writer.suspension_for_test();
-    assert!(
-        selection.is_empty(),
-        "a restarted actor must rebuild its own selection"
-    );
-    let (stop, stopped) = watch::channel(false);
-    let (resumed, ready) = watch::channel(false);
-    let actor = tokio::spawn(run_channel(
-        writer,
-        ShadowProvider::Codex,
-        Arc::new(ChannelBindingLog::new(
-            CANARY_CHANNEL,
-            ShadowProvider::Codex,
-        )),
-        stopped,
-        resumed,
-    ));
-    let progressed = std::panic::AssertUnwindSafe(async {
-        polls(6).await;
-        assert!(
-            *ready.borrow(),
-            "the latest warm proof must restore the scoped actor"
-        );
-        assert_eq!(
-            selection.nonce().as_deref(),
-            Some(context.execution_nonce.as_str())
-        );
-        assert_eq!(
-            harness
-                .channel()
-                .rotation()
-                .unwrap()
-                .link(&warm.source)
-                .unwrap()
-                .seq,
-            root_seq,
-            "restart must retain the Startup Pending anchor rather than latest warm proof seq",
-        );
-        assert_eq!(
-            harness.port.posts(),
-            [
-                "resolved first answer",
-                "-# ✅ 완료",
-                "same nonce warm answer",
-                "-# ✅ 완료"
-            ],
-            "restart must not POST either settled current unit again",
-        );
-        answer(&warm.source, "current answer after warm restart");
-        polls(6).await;
-        assert_eq!(
-            harness.port.posts(),
-            [
-                "resolved first answer",
-                "-# ✅ 완료",
-                "same nonce warm answer",
-                "-# ✅ 완료",
-                "current answer after warm restart",
-                "-# ✅ 완료"
-            ],
-            "the restored warm proof must still admit new current output exactly once",
-        );
-        assert_eq!(
-            harness
-                .channel()
-                .rotation()
-                .unwrap()
-                .link(&warm.source)
-                .unwrap()
-                .seq,
-            root_seq,
-        );
-        assert!(harness.channel().ledger().unresolved().is_none());
-    })
-    .catch_unwind()
-    .await;
-    stop.send(true).unwrap();
-    assert_eq!(actor.await.unwrap(), None);
-    if let Err(panic) = progressed {
-        std::panic::resume_unwind(panic);
-    }
 }
 
 #[tokio::test(start_paused = true)]

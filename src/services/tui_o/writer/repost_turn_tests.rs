@@ -30,12 +30,12 @@ use crate::services::tui_o::repost::send::{
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_o::shadow::{UnitKey, UnitKind};
 use crate::services::tui_o::store::InitSource;
+use crate::services::tui_o::store::ledger::PieceOutcome;
 use crate::services::tui_o::store::ledger::PieceRecord;
-use crate::services::tui_o::store::ledger::{LedgerEntry, PieceOutcome};
 use crate::services::tui_o::writer::deliver::{ChannelWriter, Step};
 use crate::services::tui_o::writer::test_support::{
-    BOT, CHANNEL, FakePort, Harness, Reply, Writer, append, halt, ledger_path, outcome, piece, row,
-    spawn, switched_over, unit,
+    BOT, CHANNEL, FakePort, Harness, Reply, Writer, ledger_path, outcome, piece, spawn,
+    switched_over, unit,
 };
 use crate::services::tui_o::writer::{
     DiscordPort, PostOutcome, SeenMessage, WriterAlarm, deliver, pieces,
@@ -298,12 +298,6 @@ async fn is_receipt(pool: &PgPool, key: &PieceKey, id: u64) -> bool {
     let receipt = Receipt::for_test(key.clone(), id, BOT, None, ReceiptMethod::PostResponse);
     let outcome = record_receipt(pool, &receipt).await.unwrap();
     outcome == ReceiptOutcome::Known
-}
-
-async fn grant(runner: &mut Runner, writer: &mut Writer, pool: &PgPool, key: &PieceKey) -> bool {
-    let intent = evidence(pool, key).await;
-    let admitted = runner.try_next_dispatch(writer, intent);
-    matches!(admitted.await.unwrap(), Admission::Granted { .. })
 }
 
 /// After a restart an admitted piece never posts as a fresh original; an unreadable admission

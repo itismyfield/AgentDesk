@@ -1,14 +1,13 @@
 use crate::services::discord::krx_tui_o_test_host::admission::bind;
 use crate::services::tui_input::human_frame::history;
 use crate::services::tui_o::ownership::OwnershipGate;
-use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, UnitKey, UnitKind};
+use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
 use crate::services::tui_o::store::ledger::{
     LedgerEntry,
-    input_notices::{MigrationHistory, MigrationSnapshot, MigrationSource, NoticeEntry},
+    input_notices::{MigrationHistory, MigrationSnapshot, NoticeEntry},
 };
 use crate::services::tui_o::store::{InitSource, Initialized, OStore, StoreConfig};
 use crate::services::tui_o::writer::actor::*;
-use crate::services::tui_o::writer::binding::BindingEvents;
 use crate::services::tui_o::writer::deliver::ChannelWriter;
 use crate::services::tui_o::writer::pieces::{Derived, UnitDeriver};
 use crate::services::tui_o::writer::rotation::Sources;
@@ -21,8 +20,6 @@ use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use std::{future::Future, io::Write, sync::Mutex};
 use tokio::sync::watch;
-
-use owner::{abandon_rival, ambiguous_receipt, ambiguous_registration, ambiguous_withdraw};
 const CHANNEL: u64 = 7332099;
 type Holder = (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>);
 #[derive(Default)]

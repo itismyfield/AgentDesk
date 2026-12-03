@@ -14,7 +14,6 @@ use crate::services::tui_prompt_dedupe::{
     binding_context::{BindingContext, PreparedIncarnation},
 };
 use dedupe::codex_verified::VerifiedSourceSnapshot;
-use dedupe::codex_verified::provenance::decisions::PersistenceReason as P;
 use std::{path::Path, sync::MutexGuard};
 
 fn enabled(root: &Path) -> OStore {

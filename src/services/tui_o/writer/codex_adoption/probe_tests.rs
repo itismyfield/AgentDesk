@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::judge_tests::eligible;
-use super::probe::{Counts, probe};
+use super::probe::probe;
 
 fn snapshot(channels: Vec<serde_json::Value>) -> String {
     json!({"schema": 1, "sample_id": "s1", "boot_epoch": "b1", "channels": channels}).to_string()

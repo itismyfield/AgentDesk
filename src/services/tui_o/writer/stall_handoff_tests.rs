@@ -1,19 +1,8 @@
 use super::*;
 use crate::services::tui_o::channel_policy::Candidate;
-use crate::services::tui_o::cutover::claims_judged;
-use crate::services::tui_o::ownership::GatewayOwnership;
 use crate::services::tui_o::writer::activation::test_hook;
-use crate::services::tui_o::writer::host::{FencedFacts, HostParts};
 use tokio::time::Instant;
-use tracing_subscriber::layer::SubscriberExt;
-
-const SOFT: Duration = Duration::from_secs(40 * 60);
-const HARD: Duration = Duration::from_secs(80 * 60);
 const TICK: Duration = Duration::from_secs(5);
-
-fn candidate() -> Candidate {
-    test_override::with_channels(|boot| boot.unwrap().candidate(CHANNEL).unwrap().clone())
-}
 
 async fn drained(condition: impl Fn() -> bool) {
     for _ in 0..2000 {

@@ -1,7 +1,6 @@
 use super::*;
 use crate::services::tui_o::alarm::{AlarmHealth, AlarmRouter};
 use crate::services::tui_o::writer::{ReaderConfig, rotation::Sources};
-use std::time::SystemTime;
 
 fn archive(path: &Path) {
     let mut name = path.as_os_str().to_os_string();

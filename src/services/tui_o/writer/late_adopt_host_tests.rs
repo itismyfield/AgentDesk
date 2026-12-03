@@ -3,7 +3,6 @@
 use super::*;
 use crate::config::Config;
 use crate::services::tui_o::channel_policy;
-use crate::services::tui_o::cutover::{BodyClaim, BodySend, claim_then_send, intake_route};
 use crate::services::tui_o::writer::host::{ManagedWriterHandle, start_managed};
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
@@ -188,63 +187,4 @@ impl Late {
         polls(3).await;
         assert_eq!(self.harness.port.posts(), ["unique new payload"]);
     }
-}
-
-/// Startup binds of `sources` in order, each `old` naming the one before, as restarts log them.
-fn startup_binds(f: &Late, sources: &[SourceId]) {
-    let mut log = Vec::new();
-    for (index, source) in sources.iter().enumerate() {
-        let event = p5::BindingEvent {
-            seq: index as u64 + 1,
-            channel_id: CHANNEL,
-            provider: "claude".into(),
-            tmux_session: "tmux".into(),
-            execution_nonce: None,
-            old: index.checked_sub(1).map(|before| sources[before].clone()),
-            new: p5::BindingTarget::Source(source.clone()),
-            cause: p5::BindingCause::Startup,
-            parent_hint: None,
-            evidence: p5::BindingEvidence {
-                hook_event: Some("SessionStart".into()),
-                received_at: chrono::Utc::now(),
-            },
-            committed_at: chrono::Utc::now(),
-        };
-        log.extend(serde_json::to_vec(&event).unwrap());
-        log.push(b'\n');
-    }
-    p5_log(f.harness._runtime.path(), CHANNEL, &log);
-}
-
-/// A delivered transcript of its own, as one restart left it.
-fn delivered_elsewhere(f: &Late, name: &str, session: &str) -> SourceId {
-    let path = f.harness._runtime.path().join(format!("{name}.jsonl"));
-    std::fs::write(
-        &path,
-        [row(name, "delivered before a restart"), closed()].concat(),
-    )
-    .unwrap();
-    source_id_for(session, &path).unwrap()
-}
-
-/// A log of `rows` restarts logged before this process: one new transcript each, the second with
-/// an empty session id, the current one last with Legacy's frontier at its end.
-fn restarted(f: &Late, rows: usize) -> (Vec<SourceId>, u64) {
-    let mut sources: Vec<SourceId> = (1..rows)
-        .map(|index| {
-            let session = if index == 2 {
-                String::new()
-            } else {
-                format!("s{index}")
-            };
-            delivered_elsewhere(f, &format!("restart-{index}"), &session)
-        })
-        .collect();
-    append(&f.path, &row("late-old", "old delivered payload"));
-    append(&f.path, &closed());
-    let end = std::fs::metadata(&f.path).unwrap().len();
-    f.legacy.frontier.store(end, Ordering::SeqCst);
-    sources.push(source_id_for(&format!("s{rows}"), &f.path).unwrap());
-    startup_binds(f, &sources);
-    (sources, end)
 }

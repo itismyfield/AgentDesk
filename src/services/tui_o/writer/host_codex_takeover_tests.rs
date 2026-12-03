@@ -3,7 +3,6 @@
 
 use super::*;
 use crate::config::Config;
-use chrono::DateTime;
 use std::collections::BTreeMap;
 
 #[path = "host_codex_turn_mark_tests.rs"]
@@ -15,17 +14,6 @@ fn reserve(channel: u64) -> test_override::ChannelsGuard {
     let boot = booted(channel, pending);
     assert!(boot.candidate(channel).unwrap().late_adopt_origin());
     test_override::force_boot(boot)
-}
-
-/// The boot snapshot of `channel` seeded from the store under `root` as a process start reads it.
-fn rebooted(channel: u64, root: &std::path::Path) -> test_override::ChannelsGuard {
-    let stored = |channels: &_, _| {
-        Ok(crate::services::tui_o::channel_policy::stored(
-            Some(root),
-            channels,
-        ))
-    };
-    test_override::force_boot(booted(channel, stored))
 }
 
 fn booted(
@@ -58,14 +46,6 @@ fn opening() -> Vec<u8> {
             "content": [{"type": "input_text", "text": "hi"}]}})),
     ]
     .concat()
-}
-
-/// The prompt's own `user_message` mirror, which leaves the rollout before any output.
-fn mirror() -> Vec<u8> {
-    codex_line(
-        serde_json::json!({"type": "event_msg", "timestamp": Utc::now().to_rfc3339(),
-        "payload": {"type": "user_message", "message": "hi"}}),
-    )
 }
 
 /// A fresh rollout through its first prompt, before any output.

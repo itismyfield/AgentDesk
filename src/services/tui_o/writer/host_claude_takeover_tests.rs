@@ -10,10 +10,6 @@ use std::sync::atomic::AtomicU64;
 
 const SESSION: &str = "c1a0de00-0000-4000-8000-000000007618";
 
-fn reserve(channel: u64) -> test_override::ChannelsGuard {
-    reserve_for(channel, None)
-}
-
 fn reserve_for(channel: u64, parent: Option<u64>) -> test_override::ChannelsGuard {
     let boot = boot_for(parent.unwrap_or(channel));
     if let Some(parent) = parent {
@@ -200,14 +196,6 @@ impl Reserved {
         self.host = handles.pop();
     }
 
-    #[cfg(unix)]
-    async fn stop_host(&mut self) {
-        let host = self.host.take().unwrap();
-        host.keep_reservation();
-        let stopped = host.stop_and_join().await.unwrap();
-        assert_eq!(stopped.channel, self.harness.channel_id);
-    }
-
     fn root(&self) -> &Path {
         self.harness._runtime.path()
     }
@@ -216,29 +204,6 @@ impl Reserved {
         let path = self.root().join(name);
         std::fs::write(&path, bytes).unwrap();
         path
-    }
-
-    fn init(&self) -> Vec<(SourceId, u64)> {
-        let channel = self.harness.channel_id;
-        let init = self.harness.store.read_init(channel).unwrap().unwrap();
-        let origin = self.harness.store.read_init_origin(channel).unwrap();
-        assert_eq!(
-            origin,
-            crate::services::tui_o::store::InitOrigin::LateClaudeTakeover
-        );
-        (init.sources.into_iter())
-            .map(|source| (source.source_id, source.delivery_start))
-            .collect()
-    }
-
-    #[cfg(unix)]
-    fn body_posts(&self) -> Vec<String> {
-        self.harness
-            .port
-            .posts()
-            .into_iter()
-            .filter(|post| post != "-# ✅ 완료")
-            .collect()
     }
 }
 
@@ -303,11 +268,6 @@ async fn settle() {
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
         polls(3).await;
     }
-}
-
-fn legacy_sends(channel: u64) -> bool {
-    let claim = crate::services::tui_o::cutover::o_owns_tui_output_for_channel_reserving;
-    !claim(channel, Some(ClaudeTui)).unwrap().owned
 }
 
 /// The old transcript answered past Legacy's frontier, or delivered when `delivered` but with its

@@ -7,7 +7,6 @@ use crate::services::tui_o::writer::codex_snapshot::{
 };
 use crate::services::tui_o::writer::test_support::codex_ready::*;
 use crate::services::tui_o::writer::transition_cleanup::scope::codex::identity;
-use crate::services::tui_o::writer::transition_port::Idle;
 use crate::services::tui_prompt_dedupe::binding_context::BindingContext;
 use crate::services::tui_prompt_dedupe::binding_events as p5;
 

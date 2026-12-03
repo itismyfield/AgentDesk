@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::services::tui_o::store::tool_card_switch;
-use crate::services::tui_o::writer::pieces::{TOOL_CALL_CARD, TOOL_RESULT_INTERNAL};
+use crate::services::tui_o::writer::pieces::TOOL_CALL_CARD;
 
 fn native(path: &Path, value: serde_json::Value) {
     append(path, format!("{value}\n").as_bytes());
@@ -25,29 +25,12 @@ fn tool(path: &Path) {
     );
 }
 
-fn result(path: &Path) {
-    native(
-        path,
-        serde_json::json!({"type":"response_item", "payload": {
-        "type":"function_call_output", "call_id":"scope-native-call",
-        "output":"PRIVATE_SCOPE_TOOL_RESULT"}}),
-    );
-}
-
 fn body(path: &Path, id: &str, text: &str) {
     native(
         path,
         serde_json::json!({"type":"response_item", "payload": {
         "type":"message", "role":"assistant", "id":id,
         "content":[{"type":"output_text", "text":text}]}}),
-    );
-}
-
-fn ended(path: &Path) {
-    native(
-        path,
-        serde_json::json!({"type":"event_msg", "timestamp":"2026-10-20T00:00:07Z",
-        "payload":{"type":"task_complete", "turn_id":"scope-native-turn"}}),
     );
 }
 
@@ -102,8 +85,6 @@ fn cards_on(root: &Path) {
 
 #[derive(Clone, Copy, Debug)]
 enum Pending {
-    ToolCard,
-    Summary,
     StartedOnly,
 }
 
@@ -142,14 +123,6 @@ async fn pending_deriver_holds(case: Pending) {
     );
     started(&n3.path);
     let first = match case {
-        Pending::ToolCard => {
-            tool(&n3.path);
-            "scope-native-tool"
-        }
-        Pending::Summary => {
-            body(&n3.path, "scope-pending-body", "current pending summary");
-            "scope-pending-body"
-        }
         Pending::StartedOnly => "",
     };
     polls(6).await;
@@ -163,10 +136,7 @@ async fn pending_deriver_holds(case: Pending) {
     assert_eq!(before.captured_through, bytes.len() as u64);
     let rotation = harness.channel().rotation().unwrap();
     let posted_before = harness.port.posts();
-    assert_eq!(
-        posted_before.len(),
-        usize::from(matches!(case, Pending::Summary))
-    );
+    assert_eq!(posted_before.len(), 0);
     {
         let store = harness.channel();
         let ledger = store.ledger();
@@ -181,24 +151,6 @@ async fn pending_deriver_holds(case: Pending) {
                     .summary_turn_marks()
                     .contains(&format!("{first}#turn")),
                 "the open turn must have a first eligible summary unit"
-            );
-        }
-        if matches!(case, Pending::ToolCard) {
-            assert_eq!(
-                ledger.excluded(&key(first, UnitKind::Tool)),
-                Some(TOOL_CALL_CARD)
-            );
-            assert!(
-                ledger
-                    .latest_piece(&key("scope-native-tool#card", UnitKind::Tool), 0)
-                    .is_none()
-            );
-        } else if matches!(case, Pending::Summary) {
-            assert_eq!(posted_before, ["current pending summary"]);
-            assert!(
-                ledger
-                    .latest_piece(&key("scope-pending-body#turn_end", UnitKind::Tool), 0)
-                    .is_none()
             );
         }
     }

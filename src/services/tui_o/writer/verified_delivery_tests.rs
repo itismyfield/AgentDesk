@@ -9,13 +9,11 @@ mod turn_summaries;
 use super::super::test_support::{Gate, episode_span, len, turn};
 use super::*;
 use crate::services::provider::CancelToken;
-use crate::services::tui_o::store::ledger::{LedgerEntry, PieceOutcome};
-use crate::services::tui_o::writer::deliver::Step;
-use crate::services::tui_o::writer::owed::{PROBES, Reevaluation, deliver_owed};
+use crate::services::tui_o::store::ledger::LedgerEntry;
+use crate::services::tui_o::writer::owed::deliver_owed;
 use crate::services::tui_prompt_dedupe::codex_verified::provenance::admission::{
-    self, issue_for_tests, set_ready_for_tests,
+    self, issue_for_tests,
 };
-use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
 /// A switched-over Codex channel with an empty sidecar and its sources resumed.

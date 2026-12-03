@@ -174,28 +174,6 @@ impl Fixture {
             piece,
         }
     }
-
-    fn clear(&self) {
-        let origin = self.piece.notice_origin.as_ref().unwrap();
-        assert_eq!(
-            clear_end::append(
-                self.runtime.path(),
-                clear_end::ClearEnd {
-                    channel: CHANNEL,
-                    provider: "claude".into(),
-                    tmux_session: LOGICAL.into(),
-                    execution_nonce: NONCE.into(),
-                    source: origin.record.source.clone(),
-                    binding_seq: 1,
-                    host: None,
-                    ended_at: Utc::now(),
-                    basis: "confirmed_clear".into(),
-                }
-            )
-            .unwrap(),
-            clear_end::Appended::Durable
-        );
-    }
 }
 
 #[test]

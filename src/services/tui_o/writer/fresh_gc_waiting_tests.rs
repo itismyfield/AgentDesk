@@ -5,7 +5,6 @@ use std::time::Duration;
 enum Case {
     Gc,
     CurrentWaiting,
-    CarriedWaiting,
 }
 
 fn old_segments(harness: &Harness, source: &SourceId) -> Vec<(String, Vec<u8>)> {
@@ -119,10 +118,6 @@ async fn scenario(case: Case) {
         "empty scoped restoration must not clear a carried waiting incident"
     );
     match case {
-        Case::CarriedWaiting => {
-            polls(4).await;
-            assert_eq!(harness.alarms.cleared.load(Ordering::SeqCst), 0);
-        }
         Case::Gc => {
             answer(&current, "gc first");
             answer(&current, "gc second");

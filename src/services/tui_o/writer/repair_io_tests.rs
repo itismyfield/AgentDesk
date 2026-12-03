@@ -1,14 +1,10 @@
 //! Failed final boot writes keep readiness and stale-halt clearing behind durability.
 use super::*;
-use crate::services::discord::krx_tui_o_test_host::admission::bind as bind_notice;
-use crate::services::tui_o::alarm::{AlarmHealth, AlarmRouter};
 use crate::services::tui_o::store::cleanup_witness::CleanupWitness;
-use crate::services::tui_o::store::fault::{self, Keep, Step as FaultStep};
+use crate::services::tui_o::store::fault::{self, Step as FaultStep};
 use crate::services::tui_o::store::rotation::{Rotation, Successor};
 use crate::services::tui_o::store::spool::source_key;
 use crate::services::tui_o::writer::actor::{Owing, spawn_projecting};
-use crate::services::tui_o::writer::pieces::UnitDeriver;
-use crate::services::tui_o::writer::rotation::Sources;
 use std::collections::BTreeMap;
 use std::io::ErrorKind::StorageFull;
 use std::time::{Duration, SystemTime};
@@ -68,16 +64,6 @@ fn evidence(h: &Harness) -> BTreeMap<PathBuf, Vec<u8>> {
         walk(&channel_dir(h).join(dir), &mut found);
     }
     found
-}
-
-fn reports(io: &TestIo) -> Vec<&'static str> {
-    io.alarms
-        .1
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|(_, state)| *state)
-        .collect()
 }
 
 fn retained_pair() -> (Harness, SourceId, SourceId, Arc<FakeBindings>) {

@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::services::tui_o::store::restart_notice::{self, Intent};
-use crate::services::tui_o::writer::restart_notice::{Delivery, Notice, TEXT, unit_key};
+use crate::services::tui_o::writer::restart_notice::{Delivery, Notice, TEXT};
 
 fn intent() -> Intent {
     Intent::exact(CHANNEL, ShadowProvider::Claude, Some("cut-turn"), 4).unwrap()

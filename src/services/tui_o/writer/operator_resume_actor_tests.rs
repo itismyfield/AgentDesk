@@ -1,5 +1,4 @@
 use super::*;
-use crate::services::tui_o::store::ledger::PieceDisposition;
 
 fn seed_approval(harness: &Harness, provider: ShadowProvider) {
     let mut channel = harness.channel();

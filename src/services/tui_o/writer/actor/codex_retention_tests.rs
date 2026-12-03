@@ -1,6 +1,6 @@
 use super::*;
 use crate::services::tui_o::writer::codex_snapshot::{HostPath, Pane, PaneState, Target};
-use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, PreparedIncarnation};
+use crate::services::tui_prompt_dedupe::binding_context::BindingContext;
 use crate::services::tui_prompt_dedupe::binding_events::{BindingCause, BindingEvidence};
 use chrono::Utc;
 

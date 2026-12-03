@@ -12,14 +12,6 @@ fn piece(evidence: &NoticeEvidence) -> Derived {
     })
 }
 
-fn calls() -> (usize, usize) {
-    crate::services::tui_o::writer::input_notices::admission::NOTICE_CALLS.with(|c| c.get())
-}
-
-fn reset_calls() {
-    crate::services::tui_o::writer::input_notices::admission::NOTICE_CALLS.with(|c| c.set((0, 0)));
-}
-
 #[tokio::test(start_paused = true)]
 async fn missing_evidence_arrival_wakes_and_posts_exactly_once() {
     let runtime_guard = crate::config::TestRuntimeRootGuard::new();

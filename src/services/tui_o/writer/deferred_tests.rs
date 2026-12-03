@@ -35,17 +35,5 @@ async fn an_open_turn_defers_the_adoption_and_its_close_adopts_it_without_a_rest
     assert_eq!(open.facts(), 2);
 }
 
-/// A binding log that binds each of `sources` in turn, from seq 1.
-fn binds(sources: &[&SourceId]) -> Vec<u8> {
-    let event = |(at, source): (usize, &&SourceId)| {
-        let target = p5::BindingTarget::Source((*source).clone());
-        let mut event: serde_json::Value =
-            serde_json::from_slice(&p5_event(CHANNEL, "claude", target)).unwrap();
-        event["seq"] = (at as u64 + 1).into();
-        [serde_json::to_vec(&event).unwrap(), b"\n".to_vec()].concat()
-    };
-    sources.iter().enumerate().flat_map(event).collect()
-}
-
 #[path = "stall_tests.rs"]
 mod stall;

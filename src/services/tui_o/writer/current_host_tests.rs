@@ -50,89 +50,8 @@ impl View {
         ));
     }
 
-    fn attach(&self, index: usize, seq: Option<u64>) {
-        let mut store = self.h.channel();
-        store.attach_source(&self.ids[index]).unwrap();
-        if let Some(seq) = seq {
-            let mut rotation = store.rotation().unwrap();
-            rotation.links.insert(
-                source_key(&self.ids[index]),
-                SourceLink {
-                    source: self.ids[index].clone(),
-                    seq,
-                    parent: None,
-                    hot_candidate: None,
-                    committed_at: Utc::now(),
-                    boundary: Boundary::Owed { from: 0 },
-                },
-            );
-            store.write_rotation(&rotation).unwrap();
-        }
-    }
-
     fn checkpoint(&self, seq: u64) {
         self.h.channel().set_binding_checkpoint(seq).unwrap();
-    }
-
-    fn resume(&self, absent: bool) -> (Sources<FakeBindings>, Result<(), WriterAlarm>) {
-        let mut sources = Sources::new(CHANNEL, ShadowProvider::Claude, self.log.clone())
-            .with_producer_absent(absent);
-        let result = sources.resume(
-            &mut self.h.writer(),
-            &mut UnitDeriver::new(CHANNEL, ShadowProvider::Claude),
-            &mut VecDeque::new(),
-        );
-        (sources, result)
-    }
-
-    fn evidence(&self) -> BTreeMap<PathBuf, Vec<u8>> {
-        fn visit(path: &Path, files: &mut BTreeMap<PathBuf, Vec<u8>>) {
-            for entry in std::fs::read_dir(path).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    visit(&path, files);
-                } else {
-                    files.insert(path.clone(), std::fs::read(path).unwrap());
-                }
-            }
-        }
-        let base = self
-            .h
-            ._runtime
-            .path()
-            .join("o_store")
-            .join(CHANNEL.to_string());
-        let mut files = BTreeMap::new();
-        for directory in ["cursor", "spool"] {
-            visit(&base.join(directory), &mut files);
-        }
-        assert!(
-            files
-                .values()
-                .any(|bytes| bytes.windows(17).any(|part| part == b"retained-evidence"))
-        );
-        files
-    }
-
-    fn cycle(&self, checkpoint: u64) {
-        self.bind(1, None, 0);
-        self.bind(2, Some(0), 1);
-        self.bind(3, Some(1), 0);
-        self.attach(1, Some(2));
-        let mut store = self.h.channel();
-        let mut rotation = store.rotation().unwrap();
-        rotation.successors.insert(
-            source_key(&self.ids[1]),
-            Successor {
-                source: self.ids[0].clone(),
-                seq: Some(3),
-                tmux_session: Some("tmux".into()),
-                drain_to: Some(0),
-                proof: None,
-            },
-        );
-        store.write_rotation(&rotation).unwrap();
-        self.checkpoint(checkpoint);
     }
 }
 

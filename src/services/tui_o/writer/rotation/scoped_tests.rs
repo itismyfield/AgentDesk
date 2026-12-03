@@ -1,5 +1,4 @@
 use super::*;
-use std::io::Write;
 
 struct EmptyLog;
 
@@ -30,7 +29,7 @@ fn capture(path: &std::path::Path) -> (SourceId, SourceCapture) {
 mod contracts {
     use super::*;
     use crate::services::tui_o::ownership::OwnershipGate;
-    use crate::services::tui_o::store::rotation::{CHECKPOINT_FILE, HotCandidate};
+    use crate::services::tui_o::store::rotation::CHECKPOINT_FILE;
     use crate::services::tui_o::store::{Initialized, OStore, StoreConfig};
     use crate::services::tui_o::writer::{PostOutcome, SeenMessage};
 

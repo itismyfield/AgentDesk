@@ -1,5 +1,4 @@
 use super::*;
-use crate::services::tui_o::shadow::UnitKind;
 use crate::services::tui_o::writer::pieces::ToolCardInputs;
 
 fn cards_on(verified: &mut Verified) {

@@ -4,7 +4,7 @@ use std::sync::Mutex;
 
 use serde_json::{Value, json};
 
-use super::reactions::{InputReaction, ReactionPort, reconcile};
+use super::reactions::ReactionPort;
 use super::*;
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::shadow::capture::file_identity;

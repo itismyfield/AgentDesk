@@ -1,14 +1,8 @@
 //! What a Herdr-configured channel's actor publishes that it still owes, and the POSTs its writers
 //! count as running, both as a drain of the channel's home reads them.
 
-use std::time::Duration;
-
-use super::super::super::actor::{
-    Demand, Owing, Undelivered, spawn_projecting, undelivered_reads_for_test,
-};
-use super::super::super::deliver::{POST_TIMEOUT, posts_in_flight};
+use super::super::super::actor::{Demand, Owing, Undelivered, spawn_projecting};
 use super::*;
-use crate::services::tui_o::store::rotation::BOUNDARY_FILE;
 
 fn herdr_configured() -> crate::config::session_hosts::ForcedSessionHosts {
     crate::config::session_hosts::force_for_test(Some("mac-mini"), &[(CHANNEL, "mac-mini")])

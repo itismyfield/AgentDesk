@@ -1,11 +1,10 @@
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use super::pieces::{Derived, PieceWork, SummaryInputs, ToolCardInputs, UnitDeriver};
-use super::turn_summary::{TURN_SUMMARY_OPEN, unit_hash};
-use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, UnitKey, UnitKind};
+use super::pieces::{Derived, PieceWork, SummaryInputs, UnitDeriver};
+use super::turn_summary::TURN_SUMMARY_OPEN;
+use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, UnitKey};
 
 const START: &str = "2026-10-19T00:00:00.000Z";
 const END: &str = "2026-10-19T00:07:14.000Z";

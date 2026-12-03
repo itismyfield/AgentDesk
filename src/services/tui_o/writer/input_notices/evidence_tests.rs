@@ -1,7 +1,6 @@
 use super::*;
 use crate::services::tui_o::shadow::{SourceId, SourceRange};
 use crate::services::tui_o::writer::input_notices::{NoticeOrigin, Projection};
-use sha2::Digest;
 
 fn native(uuid: &str) -> (CapturedRecord, NoticeOrigin) {
     let line = serde_json::to_vec(&serde_json::json!({"type":"user","uuid":uuid,

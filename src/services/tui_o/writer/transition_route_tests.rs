@@ -1,27 +1,20 @@
 //! Requests sent to a real actor over a real store: admission, scope, writes and reply freshness.
 
-use std::collections::BTreeMap;
-
-use axum::Json;
-use axum::http::StatusCode;
-use serde_json::{Value, json};
-
-use crate::services::claude_tui::source_verify::Left;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::writer::actor::{force_execution_for_tests, transition_hooks as hooks};
 use crate::services::tui_o::writer::host::Readiness;
 use crate::services::tui_o::writer::test_support::transition::*;
-use crate::services::tui_o::writer::test_support::{CHANNEL, halt, polls, row};
-use crate::services::tui_o::writer::transition_cleanup::{Request, Termination};
-use crate::services::tui_o::writer::transition_port::{
-    Context, Operation, ScopeDigest, TransitionPort,
-};
+use crate::services::tui_o::writer::test_support::{CHANNEL, halt, polls};
+use crate::services::tui_o::writer::transition_cleanup::Request;
+use crate::services::tui_o::writer::transition_port::{Context, Operation, TransitionPort};
+use axum::Json;
+use axum::http::StatusCode;
 use chrono::Utc;
+use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::SystemTime;
 use tokio::sync::watch;
 
 /// The watches readiness reads, the caller's to move.

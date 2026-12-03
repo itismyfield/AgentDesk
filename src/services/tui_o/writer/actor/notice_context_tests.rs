@@ -3,18 +3,14 @@ use history::notice_owner::{Batch, Decision, context_observation_tests as io};
 
 struct Fixture {
     actor: Host,
-    resumed: PreparedIncarnation,
+    _resumed: PreparedIncarnation,
     paths: Vec<PathBuf>,
     frame: String,
     origin: Box<crate::services::tui_o::writer::input_notices::NoticeOrigin>,
-    case: Case,
+    _case: Case,
 }
 
 impl Fixture {
-    async fn new(rows: usize) -> Self {
-        Self::with_paths(rows, 1).await
-    }
-
     async fn with_paths(rows: usize, paths: usize) -> Self {
         let case = Case::new("context-observations");
         launch(&case, false, "native");
@@ -101,9 +97,9 @@ impl Fixture {
             .clone()
             .unwrap();
         Self {
-            case,
+            _case: case,
             actor,
-            resumed,
+            _resumed: resumed,
             paths,
             frame,
             origin,

@@ -6,8 +6,8 @@ use std::sync::{
 
 use serde_json::{Value, json};
 
-use super::pieces::{Derived, TOOL_CALL_CARD, TOOL_CALL_PANEL, ToolCardInputs, UnitDeriver};
-use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, UnitKind};
+use super::pieces::{Derived, ToolCardInputs, UnitDeriver};
+use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider};
 
 fn record(value: Value) -> CapturedRecord {
     CapturedRecord {

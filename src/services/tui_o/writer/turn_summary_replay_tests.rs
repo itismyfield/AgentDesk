@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::tui_o::store::fault::{self, Keep, Step as At};
+use crate::services::tui_o::store::fault::{self};
 
 const SUMMARY_MARK: &str = "turn_summary_open";
 

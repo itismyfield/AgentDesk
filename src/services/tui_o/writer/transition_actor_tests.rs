@@ -1,27 +1,17 @@
 //! An operator's transition cleanup sent to a running actor through its run's mailbox, over a
 //! real store, real readers and the actor's own loop.
 
-use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
-use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::{DateTime, TimeDelta, Utc};
 
 use super::*;
-use crate::services::tui_o::store::CURSOR_DIR;
-use crate::services::tui_o::store::fault::{self, Step};
-use crate::services::tui_o::store::spool::Cursor;
+use crate::services::tui_o::store::fault::{self};
 use crate::services::tui_o::writer::ReaderConfig;
-use crate::services::tui_o::writer::actor::{force_execution_for_tests, transition_hooks as hooks};
-use crate::services::tui_o::writer::rotation::RETIRED_WATCH;
-use crate::services::tui_o::writer::rotation::transition::Watch;
 use crate::services::tui_o::writer::test_support::transition::*;
-use crate::services::tui_o::writer::transition_cleanup::{
-    Owed, Refusal, Request, Termination, Unclear, Verdict,
-};
+use crate::services::tui_o::writer::transition_cleanup::{Request, Termination, Verdict};
 use crate::services::tui_o::writer::transition_port::{
-    Context, Hold, Kind, Operation, Outcome, Refused, Reply, ScopeDigest,
+    Context, Kind, Operation, Outcome, Reply, ScopeDigest,
 };
 
 fn grown(harness: &Harness) -> Vec<WriterAlarm> {

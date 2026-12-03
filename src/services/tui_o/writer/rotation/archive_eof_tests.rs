@@ -1,5 +1,4 @@
 use super::*;
-use std::io::Write;
 
 struct Fixture {
     dir: tempfile::TempDir,

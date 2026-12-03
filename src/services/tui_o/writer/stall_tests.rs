@@ -57,7 +57,7 @@ struct Stalled {
     io: Arc<TestIo>,
     legacy: Arc<Behind>,
     ready: Arc<Readiness>,
-    selected: Option<ChannelsGuard>,
+    _selected: Option<ChannelsGuard>,
 }
 
 impl Stalled {
@@ -84,7 +84,7 @@ impl Stalled {
             io,
             legacy,
             ready,
-            selected,
+            _selected: selected,
         }
     }
 

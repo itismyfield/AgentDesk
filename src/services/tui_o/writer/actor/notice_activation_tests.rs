@@ -1,11 +1,8 @@
 use super::*;
 use crate::services::tui_o::turn_mode::TestConfirmation;
-use crate::services::tui_prompt_dedupe::binding_events as p5;
 
 #[path = "notice_absorbed_tests.rs"]
 mod absorbed;
-
-type Run = tokio::task::JoinHandle<Option<crate::services::tui_o::writer::deliver::StopCause>>;
 
 /// Production derives notices only on a confirmed channel, and these tests share `CHANNEL`.
 static TURNS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -30,65 +27,8 @@ fn begin(runtime: &std::path::Path, path: &std::path::Path, logical: &str) -> (O
     (o, binding)
 }
 
-/// A notice the legacy hook posted for `prompt`.
-fn legacy(port: &Port, prompt: &str) -> u64 {
-    let mut messages = port.messages.lock().unwrap();
-    let id = 1000 + messages.len() as u64;
-    messages.push(SeenMessage {
-        id,
-        author_id: 42,
-        content: crate::services::discord::input_notice_content(prompt).unwrap(),
-    });
-    id
-}
-
 fn notice(prompt: &str) -> String {
     crate::services::discord::input_notice_content(prompt).unwrap()
-}
-
-/// Runs the production actor loop with the production deriver until `stop` is sent.
-fn spawn(o: &OStore, port: Arc<Port>) -> (watch::Sender<bool>, Run) {
-    let store = o
-        .open_channel(&o.read_era().unwrap().unwrap(), CHANNEL)
-        .unwrap()
-        .unwrap();
-    let gate = Arc::new(OwnershipGate::default());
-    gate.acquired();
-    let writer = ChannelWriter::new(store, gate, port, Lease, Alarms::default());
-    let bindings = Arc::new(ChannelBindingLog::new(CHANNEL, ShadowProvider::Claude));
-    let (stop, stopped) = watch::channel(false);
-    let run = tokio::spawn(crate::services::tui_o::writer::actor::run_channel_at(
-        writer,
-        ShadowProvider::Claude,
-        bindings,
-        stopped,
-        chrono::Utc::now(),
-    ));
-    (stop, run)
-}
-
-async fn settle(port: &Port, posts: usize) {
-    for _ in 0..3000 {
-        if port.posts.lock().unwrap().len() >= posts {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    // Further polls must not add anything once the expected POSTs landed.
-    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-}
-
-async fn finish((stop, run): (watch::Sender<bool>, Run)) {
-    stop.send_replace(true);
-    run.await.unwrap();
-}
-
-fn notices(o: &OStore) -> crate::services::tui_o::store::ledger::input_notices::NoticeState {
-    let store = o
-        .open_channel(&o.read_era().unwrap().unwrap(), CHANNEL)
-        .unwrap()
-        .unwrap();
-    store.ledger().input_notices().clone()
 }
 
 fn append_value(path: &std::path::Path, value: serde_json::Value) {
@@ -231,30 +171,4 @@ async fn queued_command_and_user_with_the_same_input_id_share_one_notice() {
     resume(&mut restarted);
     capture_and_deliver(&mut restarted).await;
     assert_eq!(port.posts.lock().unwrap().len(), 2);
-}
-
-/// A native input row written at `at`, as Claude stamps each transcript row.
-fn stamped(id: &str, prompt: &str, at: chrono::DateTime<chrono::Utc>) -> Vec<u8> {
-    let mut b = serde_json::to_vec(&serde_json::json!({
-        "type":"user","uuid":id,"timestamp":at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-        "message":{"role":"user","content":prompt}
-    }))
-    .unwrap();
-    b.push(b'\n');
-    b
-}
-
-fn past() -> chrono::DateTime<chrono::Utc> {
-    "2026-10-19T06:57:08.000Z".parse().unwrap()
-}
-
-/// After the deploy, past the instant the writer froze its cohort.
-fn later() -> chrono::DateTime<chrono::Utc> {
-    chrono::Utc::now() + chrono::TimeDelta::seconds(1)
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Return {
-    Regrow,
-    Resume,
 }

@@ -2,18 +2,9 @@
 //! to O: a later Pending, or a later prompt of the bound session, supersedes it and O passes it.
 
 use super::*;
-use crate::services::claude_tui::hook_server::adoption_retry::{
-    deferred_adoption_count, retry_deferred_claude_adoptions,
-};
-use crate::services::claude_tui::hook_server::observation_ingress::{
-    IngressOutcome, ProceedReason, observe_binding_hook, tests::backdate_fixture_pin,
-};
-use crate::services::claude_tui::hook_server::relay_receipts::RELAY_PUBLISHED_AT_HEADER;
+use crate::services::claude_tui::hook_server::adoption_retry::retry_deferred_claude_adoptions;
 use crate::services::tui_o::store::rotation::Boundary;
 use crate::services::tui_o::writer::binding::BindingLog;
-use crate::services::tui_prompt_dedupe::binding_context::{
-    BINDING_HEADER, BindingContext, CapturedContext, HookBindingEnvelope, PreparedIncarnation,
-};
 
 impl ProducerPane {
     fn history(&self) -> crate::services::claude_tui::source_verify::SourceHistory {

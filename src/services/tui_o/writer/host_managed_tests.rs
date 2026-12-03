@@ -2,7 +2,7 @@
 //! for the next writer.
 
 use super::*;
-use crate::services::tui_o::writer::host::{ManagedWriterHandle, WriterStopped, start_managed};
+use crate::services::tui_o::writer::host::{ManagedWriterHandle, start_managed};
 
 #[path = "restart_replay_host_tests.rs"]
 mod restart_replay;

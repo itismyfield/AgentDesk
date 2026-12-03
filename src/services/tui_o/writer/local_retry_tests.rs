@@ -1,12 +1,8 @@
+use crate::services::tui_o::store::ledger::LedgerEntry;
 use crate::services::tui_o::store::ledger::LocalRetryMark;
-use crate::services::tui_o::store::ledger::{LedgerEntry, PieceOutcome};
-use crate::services::tui_o::writer::deliver::Step;
 use crate::services::tui_o::writer::local_retry::{self, LOCAL_RETRY_DELAY};
-use crate::services::tui_o::writer::pieces::Derived;
 use crate::services::tui_o::writer::test_support::*;
 use chrono::Utc;
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 fn prepared(serial: u64, mark: Option<LocalRetryMark>) -> LedgerEntry {
     LedgerEntry::Prepared {
@@ -20,10 +16,6 @@ fn prepared(serial: u64, mark: Option<LocalRetryMark>) -> LedgerEntry {
         epoch: 1,
         local_retry: mark,
     }
-}
-
-fn due(writer: &mut Writer) -> chrono::DateTime<Utc> {
-    local_retry::pending(writer.store().ledger()).unwrap().due
 }
 
 fn old_not_found(harness: &Harness, mark: Option<LocalRetryMark>) {
