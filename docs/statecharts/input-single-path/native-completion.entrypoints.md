@@ -135,4 +135,5 @@ The existing orphan sweep lists prior-generation waiting views with a matching e
 | `InputReactionBootBefore` | `FixedBootEmptySessionMap` | Boot satisfies the same rule with an empty session map. |
 | `IntakeResidueBefore` | `FixedIntakeResidue` | The listed, settled first input eventually loses its waiting reactions. |
 | | `FixedHeldIntakeResidue`, `FixedUnreadableIntakeResidue` | Ownership or an unreadable V2 recheck preserves the waiting view. |
+| `NotSentCopyHoldsBefore` | `FixedNotSentCopyIntakeResidue` | A not-sent copy in the settled generation never acks cleanup, so it no longer holds the residue (#8487). |
 | | `FixedCancelled`, `FixedFollower`, `FixedClearBeforeRecord`, `FixedUnreadable`, `FixedForeignInputSource` | ✅ requires execution of the exact current first input. |
