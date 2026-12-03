@@ -105,6 +105,10 @@ struct Rig {
 impl Rig {
     /// A withdrawn input's notice needs the pool, so its one connection lets a test starve it.
     async fn new(channel: u64, withdraw: bool) -> Self {
+        Self::at_generation(channel, withdraw, 1).await
+    }
+    /// Its turn and custody stay in generation 1 whatever generation the process runs.
+    async fn at_generation(channel: u64, withdraw: bool, generation: u64) -> Self {
         let runtime = crate::config::TestRuntimeRootGuard::new();
         let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
         let pool = match withdraw {
@@ -113,7 +117,11 @@ impl Rig {
         };
         let f = Fixture::at(runtime.path().join("runtime/kept-port.json"), channel, true);
         supply_rows(&f, withdraw, true);
-        let shared = b2b_shared(Some(pool.clone()));
+        let mut shared = b2b_shared(Some(pool.clone()));
+        Arc::get_mut(&mut shared)
+            .unwrap()
+            .restart
+            .current_generation = generation;
         let turn = b2b_active(&f, &shared).await;
         b2b_row(&f);
         let capture = SupplyCapture::new(&f, &runtime.path().join("kept-port-store"), true);
@@ -299,12 +307,10 @@ async fn a_held_cleanup_is_resubmitted_only_after_what_it_read_changes_pg() {
 /// it is not offered, and one registry write offers it exactly once; it stays unsettled.
 #[tokio::test]
 async fn unsettled_evidence_is_offered_again_only_after_its_registry_changes_pg() {
-    let mut rig = Rig::new(83850025, false).await;
+    // Custody from an older generation: the offer refuses it before saving any result.
+    let mut rig = Rig::at_generation(83850025, false, 2).await;
     let channel = rig.f.ticket.channel_id;
-    // Custody from another generation: the offer refuses it before saving any result.
-    let (mut key, actor) = rig.turn.clone();
-    key.generation += 1;
-    supply_register(&rig.f, &rig.shared, key, Some(actor)).await;
+    rig.custody().await;
     poll(&mut rig.capture, &rig.port).await;
     let before = tries(channel);
     assert!(before > 0, "the evidence reached the offer");
