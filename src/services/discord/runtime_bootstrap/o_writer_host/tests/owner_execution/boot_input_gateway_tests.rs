@@ -148,20 +148,78 @@ async fn release_and_assert_one_effect(f: &Fixture) {
 
 #[tokio::test(flavor = "current_thread")]
 async fn writer_boot_native_gateway_redelivery_starts_one_original_after_ready_pg() {
-    scenario(
-        "boot_input_gateway_tests::writer_boot_native_gateway_redelivery_starts_one_original_after_ready_pg",
-        73_369_541, "mac-a", |f| Box::pin(async move {
-            prepare_gateway(f).await;
-            let event = gateway_message(f);
-            // Deliver exactly the same Discord Message twice through the universal gateway gate.
-            for _ in 0..2 {
-                deliver_gateway(f, &event).await;
+    const CASE: &str = "boot_input_gateway_tests::writer_boot_native_gateway_redelivery_starts_one_original_after_ready_pg";
+    if !cutover::test_override::isolated_binding_case(&format!(
+        "{}::{CASE}",
+        module_path!().rsplit_once("::").unwrap().0
+    )) {
+        return;
+    }
+    {
+        let channel = 73_369_541;
+        scenario(CASE, channel, "mac-a", |f| {
+            Box::pin(async move {
+                prepare_gateway(f).await;
+                f.live(ProviderKind::Codex).await.unwrap();
+                f.assert_refused();
+                assert!(f.disk().is_empty());
+                f.global.uncertain();
+                let event = gateway_message(f);
+                for _ in 0..2 {
+                    deliver_gateway(f, &event).await;
+                    let posts = f.gateway_posts.written_texts();
+                    assert_eq!(
+                        (
+                            posts.iter().any(|text| text.starts_with("⛔")),
+                            f.disk().len()
+                        ),
+                        (false, 1),
+                        "Unknown lease must retain exactly one original without a blocked notice"
+                    );
+                    assert_one_custody(f);
+                }
+                assert!(
+                    f.shared
+                        .dispatch
+                        .intake_dedup
+                        .contains_key(&format!("mid:{}", f.message))
+                );
+                f.release.add_permits(1);
+                crate::test_support::wait::poll_within(
+                    async || {
+                        host::channel_accepts(f.channel)
+                            .then_some(())
+                            .ok_or_else(|| "writer has not published readiness".into())
+                    },
+                    Duration::from_secs(5),
+                    "writer readiness while the gateway lease is unknown",
+                )
+                .await
+                .unwrap();
                 assert_one_custody(f);
-            }
-            assert!(f.shared.dispatch.intake_dedup.contains_key(&format!("mid:{}", f.message)));
-            release_and_assert_one_effect(f).await;
-        }),
-    ).await;
+                f.global.reacquired().unwrap();
+                release_and_assert_one_effect(f).await;
+                deliver_gateway(f, &event).await;
+                assert!(
+                    f.gateway_posts
+                        .written_texts()
+                        .iter()
+                        .all(|text| !text.starts_with("⛔"))
+                );
+                assert_eq!(f.effects.load(Ordering::SeqCst), 1);
+                assert!(f.disk().is_empty());
+            })
+        })
+        .await;
+    }
+    scenario(CASE, 73_369_543, "mac-b", |f| {
+        Box::pin(async move {
+            f.live(ProviderKind::Claude).await.unwrap();
+            f.assert_refused();
+            assert!(f.disk().is_empty());
+        })
+    })
+    .await;
 }
 
 #[derive(Clone)]

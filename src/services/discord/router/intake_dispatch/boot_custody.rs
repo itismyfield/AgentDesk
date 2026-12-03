@@ -6,6 +6,104 @@ use crate::services::provider::ProviderKind;
 use crate::services::tui_o::ownership::GatewayOwnership;
 use crate::services::tui_o::{cutover, ownership, writer::host};
 
+mod retry {
+    use std::sync::LazyLock;
+    use std::time::Duration;
+
+    use dashmap::DashSet;
+
+    use poise::serenity_prelude::{ChannelId, MessageId};
+
+    use super::{IntakeDeps, ProviderKind, intake_route, ownership, queue_io};
+    use crate::services::discord::{SharedData, mailbox_snapshot, task_supervisor};
+    use intake_route::TransientIntake;
+
+    type Source = (String, String, ChannelId, MessageId);
+    static WATCHING: LazyLock<DashSet<Source>> = LazyLock::new(DashSet::new);
+
+    struct Watch(Source);
+
+    impl Drop for Watch {
+        fn drop(&mut self) {
+            WATCHING.remove(&self.0);
+        }
+    }
+
+    pub(super) fn start(
+        deps: &IntakeDeps<'_>,
+        provider: ProviderKind,
+        (channel, input): (ChannelId, MessageId),
+        _reason: TransientIntake,
+    ) {
+        let shared = deps.shared.clone();
+        let key = (
+            shared.token_hash.clone(),
+            provider.as_str().to_owned(),
+            channel,
+            input,
+        );
+        if !WATCHING.insert(key.clone()) {
+            return;
+        }
+        let watch = Watch(key);
+        let mut lease = ownership::gate(provider.as_str()).subscribe();
+        task_supervisor::spawn_observed("transient_writer_retry", async move {
+            let _watch = watch;
+            while still_pending(&shared, channel, input).await {
+                if intake_route::classify_input_placement(provider.as_str(), channel.get())
+                    .await
+                    .is_ok()
+                {
+                    queue_io::schedule_writer_ready_queue_kick(shared, provider, channel);
+                    break;
+                }
+                tokio::select! {
+                    _ = lease.changed() => {},
+                    () = tokio::time::sleep(Duration::from_secs(2)) => {},
+                }
+            }
+        });
+    }
+
+    async fn still_pending(shared: &SharedData, channel: ChannelId, input: MessageId) -> bool {
+        let snapshot = mailbox_snapshot(shared, channel).await;
+        if snapshot.v2_queue.is_some() {
+            return shared
+                .mailbox(channel)
+                .v2_request(move |owner| {
+                    Ok(owner.as_ref().is_some_and(|owner| {
+                        owner.snapshot.items.iter().any(|item| {
+                            item.message_id == input.get()
+                                || item.source_message_ids.contains(&input.get())
+                        })
+                    }))
+                })
+                .await
+                .unwrap_or(false);
+        }
+        snapshot.pending_user_dispatch == Some(input)
+            || snapshot.pending_user_dispatch_source_ids.contains(&input)
+            || snapshot
+                .intervention_queue
+                .iter()
+                .any(|item| item.message_id == input || item.source_message_ids.contains(&input))
+    }
+}
+
+pub(super) fn watch_transient(
+    deps: &IntakeDeps<'_>,
+    submission: &IntakeSubmission,
+    reason: intake_route::TransientIntake,
+) {
+    let req = &submission.request;
+    retry::start(
+        deps,
+        submission.provider.clone(),
+        (req.channel_id, req.user_msg_id),
+        reason,
+    );
+}
+
 pub(in crate::services::discord) const WRITER_HELD: &str = "NotSent(\"writer_boot_held\")";
 
 /// Gateway custody and channel execution use independent gates on managed hosts.
@@ -37,15 +135,31 @@ pub(super) fn can_hold(provider: &str, channel: u64) -> bool {
 }
 
 pub(in crate::services::discord) async fn writer_boot_held(
+    shared: Option<&std::sync::Arc<crate::services::discord::SharedData>>,
     provider: &ProviderKind,
     channel: u64,
+    input: poise::serenity_prelude::MessageId,
 ) -> bool {
-    can_hold(provider.as_str(), channel)
-        && cutover::codex_turn_awaited(channel).is_none()
-        && matches!(
-            intake_route::for_input_placement(provider.as_str(), channel).await,
-            IntakeRoute::Hold(_)
-        )
+    if cutover::codex_turn_awaited(channel).is_some() {
+        return false;
+    }
+    match intake_route::classify_input_placement(provider.as_str(), channel).await {
+        Err(reason) => {
+            if let Some(shared) = shared
+                && let Some(transport) = queue_io::transport::QueueTransport::from_runtime(shared)
+            {
+                retry::start(
+                    &transport.intake_deps(shared),
+                    provider.clone(),
+                    (poise::serenity_prelude::ChannelId::new(channel), input),
+                    reason,
+                );
+            }
+            true
+        }
+        Ok(IntakeRoute::Hold(_)) => can_hold(provider.as_str(), channel),
+        _ => false,
+    }
 }
 
 pub(super) async fn retain(
@@ -96,6 +210,25 @@ pub(super) async fn retain(
     if host::channel_accepts(channel.get()) {
         queue_io::schedule_writer_ready_queue_kick(deps.shared.clone(), provider, channel);
     }
+    Ok(())
+}
+
+pub(super) async fn retain_transient(
+    deps: &IntakeDeps<'_>,
+    mut submission: IntakeSubmission,
+    reason: intake_route::TransientIntake,
+) -> Result<(), crate::services::discord::Error> {
+    let channel = submission.request.channel_id.to_string();
+    let uploads = super::turn_mode_uploads(deps, &submission, &channel).await?;
+    submission.preloaded_uploads.extend(uploads);
+    submission.attachments.clear();
+    let provider = submission.provider.clone();
+    let source = (
+        submission.request.channel_id,
+        submission.request.user_msg_id,
+    );
+    super::hold_in_custody(deps, submission, format!("{reason:?}")).await?;
+    retry::start(deps, provider, source, reason);
     Ok(())
 }
 
