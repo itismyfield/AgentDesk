@@ -172,8 +172,8 @@ pub(in crate::services::discord) fn request(
     provider: &ProviderKind,
     channel: ChannelId,
 ) {
-    #[cfg(test)]
-    if let Some(end) = BEFORE_CLAIM.take() {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(end) = test_support::BEFORE_CLAIM.take() {
         end();
     }
     let Some(claim) = Claim::take(channel.get()) else {
@@ -227,13 +227,6 @@ fn recovery_failed(shared: &SharedData, provider: &ProviderKind, channel: Channe
             "herdr_server_replaced_capped"
         );
     }
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Runs once where a request takes its claim, as a recovery ending there would.
-    static BEFORE_CLAIM: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
-        const { std::cell::RefCell::new(None) };
 }
 
 async fn recover(

@@ -4,7 +4,7 @@ use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use super::test_support::{CHANNEL, Fx, LOGICAL, NONCE};
+use super::test_support::{BEFORE_CLAIM, CHANNEL, Fx, LOGICAL, NONCE};
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::ProcessStamp;
 use crate::services::discord::make_shared_data_for_tests_with_storage;
@@ -121,7 +121,7 @@ async fn herdr_server_replacement_failure_is_warned_pg() {
     assert!(events[0].contains("provider=\"claude\""), "{events:?}");
 }
 
-/// #8516: five failed recoveries in a row warn once and stop the channel's requests until the
+/// Five failed recoveries in a row warn once and stop the channel's requests until the
 /// granted server is observed answering.
 #[tokio::test(flavor = "current_thread")]
 async fn herdr_server_replacement_stops_after_five_failures_until_a_success_pg() {
@@ -189,7 +189,7 @@ async fn herdr_server_replacement_stops_after_five_failures_until_a_success_pg()
     fx.close().await;
 }
 
-/// #8516 review: a fifth failure that ends between a request's cap check and its claim still
+/// A fifth failure that ends between a request's cap check and its claim still
 /// stops that request.
 #[tokio::test(flavor = "current_thread")]
 async fn a_fifth_failure_ending_before_the_claim_stops_the_request_pg() {
