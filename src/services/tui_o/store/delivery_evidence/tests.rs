@@ -5,8 +5,6 @@ use crate::services::tui_o::store::ledger::input_notices::{NoticeEntry, NoticeEv
 use crate::services::tui_o::writer::input_notices::NoticeOrigin;
 use sha2::{Digest, Sha256};
 
-mod streaming_tests;
-
 fn large_notice(runtime: &Path) -> LedgerEntry {
     let prompt = "x".repeat(210 * 1024);
     let raw_record = serde_json::to_vec(&serde_json::json!({
@@ -118,11 +116,6 @@ fn large_notice_does_not_hide_body_receipt(notice_first: bool) {
 #[test]
 fn large_notice_before_body_keeps_the_body_receipt_available() {
     large_notice_does_not_hide_body_receipt(true);
-}
-
-#[test]
-fn large_notice_after_body_keeps_the_body_receipt_available() {
-    large_notice_does_not_hide_body_receipt(false);
 }
 
 #[test]

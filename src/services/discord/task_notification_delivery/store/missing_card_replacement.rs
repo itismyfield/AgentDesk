@@ -9,15 +9,6 @@ pub(in crate::services::discord::task_notification_delivery) enum MissingCardRep
     Busy { bot_key: String },
 }
 
-#[cfg(test)]
-pub(in crate::services::discord::task_notification_delivery) async fn claim_missing_card_replacement(
-    pool: Option<&PgPool>,
-    scope: &TaskCardScope,
-    missing_message_id: u64,
-) -> Result<MissingCardReplacementClaim, String> {
-    claim(pool, scope, missing_message_id, None).await
-}
-
 pub(in crate::services::discord::task_notification_delivery) async fn claim_missing_card_replacement_without_metadata(
     pool: Option<&PgPool>,
     scope: &TaskCardScope,

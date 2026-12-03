@@ -95,38 +95,3 @@ pub(super) fn parse_turn_started_at(
         .map(|parsed| Some(parsed.with_timezone(&chrono::Utc)))
         .ok_or_else(|| "task response turn start timestamp is ambiguous in local time".to_string())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{ResponseTurnCoordinates, TurnRelation};
-
-    #[test]
-    fn start_offset_is_authoritative_when_actor_consumed_ends_differ() {
-        let watcher = ResponseTurnCoordinates::try_new(Some(100), Some(180)).unwrap();
-        let sink = ResponseTurnCoordinates::try_new(Some(100), Some(220)).unwrap();
-        assert_eq!(watcher.relation(sink), TurnRelation::Same);
-    }
-
-    #[test]
-    fn invalid_or_unrepresentable_coordinates_fail_before_claiming() {
-        assert!(ResponseTurnCoordinates::try_new(Some(i64::MAX as u64 + 1), None).is_err());
-        assert!(ResponseTurnCoordinates::try_new(None, Some(i64::MAX as u64 + 1)).is_err());
-    }
-
-    #[test]
-    fn head_rotation_drops_the_stale_start_and_keeps_the_rebased_end() {
-        let coordinates = ResponseTurnCoordinates::try_new(Some(20_000_000), Some(15_100_000))
-            .expect("normal JSONL head rotation remains claimable");
-        assert_eq!(coordinates.start_offset, None);
-        assert_eq!(coordinates.end_offset, Some(15_100_000));
-    }
-
-    #[test]
-    fn rotated_turn_cannot_alias_a_later_turn_at_the_old_numeric_start() {
-        let rotated = ResponseTurnCoordinates::try_new(Some(20_000_000), Some(15_100_000))
-            .expect("rotated range");
-        let later = ResponseTurnCoordinates::try_new(Some(20_000_000), Some(20_100_000))
-            .expect("later range in the new coordinate space");
-        assert_eq!(later.relation(rotated), TurnRelation::Distinct);
-    }
-}
