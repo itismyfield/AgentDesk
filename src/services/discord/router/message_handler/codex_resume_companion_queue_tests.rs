@@ -28,7 +28,7 @@ use crate::services::turn_orchestrator::{
 };
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 use serde_json::{Value, json};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 

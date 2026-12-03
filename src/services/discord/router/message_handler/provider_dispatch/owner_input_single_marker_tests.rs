@@ -1,14 +1,8 @@
 use super::*;
+use crate::services::discord::turn_view_reconciler as view;
 use crate::test_support::wait::{WAIT_CAP, await_within};
-use tokio::io::AsyncWriteExt;
-
-fn active_root() -> crate::config::TestRuntimeRootGuard {
-    let root = crate::config::TestRuntimeRootGuard::new();
-    let generation = discord::runtime_store::generation_path().unwrap();
-    fs::create_dir_all(generation.parent().unwrap()).unwrap();
-    fs::write(generation, "1").unwrap();
-    root
-}
+use poise::serenity_prelude::{self as serenity, MessageId, UserId};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 fn pause_next_load(rig: &IntakeRig) -> tokio::net::UnixListener {
     let socket = rig._tmux.root.path().join("input-barrier.sock");

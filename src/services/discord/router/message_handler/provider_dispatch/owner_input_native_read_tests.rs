@@ -5,8 +5,6 @@ use super::*;
 #[path = "owner_input_codex_native_tests.rs"]
 pub(super) mod codex;
 
-const PERMISSION_MODE: &str =
-    "{\"type\":\"permission-mode\",\"permissionMode\":\"bypassPermissions\"}\n";
 const START_WAITS: &str = "NotSent(\"synthetic_waits_idle\")";
 
 /// The shim counts native source and liveness reads separately; only a third source lookup fails.
@@ -50,15 +48,6 @@ impl Shim {
         Self { dir }
     }
 
-    /// The pane draws a running spinner, so its composer would not take a send.
-    fn composer_busy(&self) {
-        fs::write(self.dir.join("screen"), "✻ Thinking… (esc to interrupt)\n").unwrap();
-    }
-
-    fn composer_ready(&self) {
-        let _ = fs::remove_file(self.dir.join("screen"));
-    }
-
     async fn parked(&self) {
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
         while !self.dir.join("parked").exists() {
@@ -98,6 +87,7 @@ enum Read {
     CancelledBootFront,
 }
 
+use crate::services::session_host::herdr_socket_rig_tests as herdr;
 
 use crate::services::discord::{inflight, turn_finalizer::native_prepare};
 use crate::services::tui_input::human_frame::history::v2::native_support::Fixture as NativeFixture;
@@ -161,79 +151,5 @@ impl RecoveryHold {
         Self::Row
     }
 
-    async fn settle(self, rig: &IntakeRig) {
-        let id = rig.channel.get();
-        match self {
-            Self::Boot(input) => {
-                use crate::services::tui_input::human_frame::history::v2::native::Disposition;
-                use crate::services::tui_o::writer::{
-                    binding::BindingLog, input_facts::native::Evidence,
-                };
-                let ns = "native-fixture";
-                let mut outcome = NativeFixture::outcome(Disposition::Cancelled);
-                let evidence = Evidence::completed_for_test(
-                    ns.into(),
-                    input.ticket.clone(),
-                    1,
-                    (1, 2, 3),
-                    "earlier-member".into(),
-                    outcome.disposition.clone(),
-                );
-                outcome.range = Some([1, 3]);
-                outcome.extra.insert("native_proof".into(), json!(evidence));
-                input
-                    .history
-                    .record_native_outcome(ns, &input.ticket, &outcome)
-                    .unwrap();
-                let writer =
-                    native_prepare::supply_port(id, rig.shared.clone(), Arc::new(BindingLog));
-                writer.inner.retry().await;
-                assert!(
-                    input
-                        .history
-                        .native_settlement(ns, &input.ticket)
-                        .unwrap()
-                        .cleanup_complete
-                );
-                assert!(
-                    rig.shared
-                        .turn_finalizer
-                        .native_boot_ready(rig.channel)
-                        .await
-                );
-            }
-            Self::Row => {
-                // Another owner finishes the previously unmarked row after the first hold.
-                let provider = &rig.shared.provider;
-                let row = inflight::load_inflight_state_read_only(provider, id).unwrap();
-                let stamp = inflight::TerminalReceiptStamp {
-                    outcome: crate::db::turns::TerminalOutcome::Completed,
-                    confirmed_at: chrono::Utc::now(),
-                };
-                assert_eq!(
-                    inflight::stamp_terminal_receipt_if_matches_identity(
-                        provider,
-                        id,
-                        &inflight::InflightTurnIdentity::from_state(&row),
-                        row.turn_nonce.as_deref(),
-                        stamp
-                    ),
-                    inflight::GuardedSaveOutcome::Saved
-                );
-                assert!(
-                    discord::receipt_settle::settle_marked_row(
-                        &rig.shared,
-                        &ProviderKind::Claude,
-                        id
-                    )
-                    .await
-                );
-                assert!(!discord::recovery_engine::herdr_row_end::owner::holds_rest(
-                    &ProviderKind::Claude,
-                    id
-                ));
-            }
-        }
-    }
 }
 

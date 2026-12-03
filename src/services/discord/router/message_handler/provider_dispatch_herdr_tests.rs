@@ -32,6 +32,7 @@ use crate::services::session_host::{
     EvidenceGap, PaneProvider, PaneReading, RestoreResume, ServerWitness, herdr_endpoints,
 };
 use crate::services::tui_prompt_dedupe::binding_context::HookBindingEnvelope;
+use crate::services::turn_host::force_switch_for_test;
 
 const CHANNEL: u64 = 1_479_671_301_387_059_301;
 const TOKEN: &str = "discord_0123456789abcdef";
@@ -428,12 +429,6 @@ impl Fixture {
         overlay.as_ref().and_then(|overlay| overlay.home.clone())
     }
 
-    /// Cancels the turn now running.
-    fn cancel_now(&self) {
-        let cancel = self.cancel.lock().unwrap().clone();
-        cancel.cancelled.store(true, Ordering::SeqCst);
-    }
-
     /// The row as the turn host reads it.
     fn record(&self) -> HostedRecord {
         let raw: Option<Value> = self.rt.block_on(async {
@@ -789,32 +784,6 @@ fn pending_on(
     }
 }
 
-/// A first turn whose launch left its pane Pending without evidence and no start logged, as the
-/// operations case did; returns the execution's nonce.
-fn never_attached(fx: &Fixture, launcher: &Arc<Launcher>) -> String {
-    launcher.unconfirmed.store(true, Ordering::SeqCst);
-    let (first, _) = fx.turn(&HostedRecord::Legacy, &fx.ports(launcher), || {});
-    assert!(first.unwrap_err().contains("herdr launch did not complete"));
-    launcher.unconfirmed.store(false, Ordering::SeqCst);
-    let HostedRecord::Known(pending) = fx.record() else {
-        panic!("no stored execution");
-    };
-    assert_eq!(
-        (pending.state, pending.expected),
-        (HostedState::Pending, None)
-    );
-    assert!(pending.location.is_some());
-    pending.execution_nonce
-}
-
-/// The rig's process reads that reached its socket, by method.
-fn process_reads(fx: &Fixture) -> usize {
-    let requests = fx.rig.requests().into_iter();
-    requests
-        .filter(|request| request["method"] == "pane.process_info")
-        .count()
-}
-
 /// Where a launch writes execution `nonce`'s context.
 fn context_of(nonce: &str) -> PathBuf {
     let root = crate::config::runtime_root().unwrap();
@@ -871,6 +840,8 @@ mod reconnect;
 mod busy_entry_tests;
 #[path = "provider_dispatch_herdr_clear_fence_tests.rs"]
 mod clear_fence_tests;
+#[path = "provider_dispatch_herdr_tmux_launch_tests.rs"]
+mod tmux_launch_tests;
 
 impl Fixture {
     /// A tmux-era session of this channel, as a channel moving to Herdr has it: its transcript in
@@ -925,58 +896,6 @@ impl Fixture {
         }
         *self.session.lock().unwrap() = Some(session.clone());
         (session, path)
-    }
-
-    /// The binding records execution `nonce` logged for the pane.
-    fn logged_by(
-        &self,
-        nonce: &str,
-    ) -> Vec<crate::services::tui_prompt_dedupe::binding_events::BindingEvent> {
-        let events =
-            crate::services::tui_prompt_dedupe::binding_events::binding_events_since(CHANNEL, 0)
-                .unwrap();
-        let own = |event: &crate::services::tui_prompt_dedupe::binding_events::BindingEvent| {
-            event.execution_nonce.as_deref() == Some(nonce)
-        };
-        let logged: Vec<_> = events.into_iter().filter(own).collect();
-        let [launch, promotion] = logged.as_slice() else {
-            panic!("one resume and one verified promotion are required: {logged:#?}");
-        };
-        use crate::services::tui_prompt_dedupe::binding_events::{BindingCause, BindingTarget};
-        assert_eq!(launch.cause, BindingCause::Resume);
-        assert!(matches!(launch.new, BindingTarget::Source(_)));
-        assert_eq!(
-            promotion.new, launch.new,
-            "the same exact source is verified"
-        );
-        assert_eq!(launch.execution_nonce.as_deref(), Some(nonce));
-        assert_eq!(promotion.execution_nonce, launch.execution_nonce);
-        assert_eq!(launch.evidence.hook_event.as_deref(), Some("session_start"));
-        assert_eq!(
-            promotion.evidence.hook_event.as_deref(),
-            Some("user_prompt_submit")
-        );
-        assert_eq!(
-            serde_json::to_value(promotion.cause).unwrap(),
-            json!("same_session_verified")
-        );
-        let log_root = crate::services::tui_prompt_dedupe::binding_events::test_root().unwrap();
-        let path = log_root
-            .join(crate::services::tui_prompt_dedupe::binding_events::BINDING_EVENTS_DIR)
-            .join(format!("{CHANNEL}.log"));
-        let flags: Vec<_> = std::fs::read_to_string(path)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str::<Value>(line).unwrap())
-            .filter(|line| line["execution_nonce"] == json!(nonce))
-            .map(|line| {
-                line.get("verified")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false)
-            })
-            .collect();
-        assert_eq!(flags, [false, true], "only the promotion row is verified");
-        logged
     }
 
     fn launch_script(&self) -> String {

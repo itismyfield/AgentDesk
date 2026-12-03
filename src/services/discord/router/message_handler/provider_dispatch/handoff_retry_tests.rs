@@ -1,8 +1,18 @@
-use super::super::super::owner_input::herdr_tests::{HerdrOwner, live_source};
+use super::super::super::owner_input::herdr_tests::{
+    HerdrOwner, ObservedRegistration as Registration, live_source,
+};
 use super::*;
-use crate::db::dispatched_sessions::hosted_execution::{HostedObservation, HostedState};
+use crate::db::dispatched_sessions::hosted_execution::{
+    self as hosted, HostedObservation, HostedState,
+};
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::tui_prompt_dedupe::{TuiRuntimeBinding, register_tmux_runtime_binding};
+use crate::services::codex_tui::busy_inject::{TurnVerdict, read_turn};
+use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
+use crate::services::discord::queue_io::input_owner::{claude_handoff, notice, target};
+use crate::services::session_host::herdr_socket_rig_tests::NODE;
+use crate::services::tui_prompt_dedupe::{
+    TuiRuntimeBinding, clear_tmux_runtime_binding, register_tmux_runtime_binding,
+};
 use crate::services::turn_host::{HerdrTurnPlan, TurnHost};
 use serde_json::Value;
 
@@ -23,17 +33,6 @@ async fn state(mailbox: &ChannelMailboxHandle) -> Value {
         .await
         .unwrap()
 }
-async fn grant(mailbox: &ChannelMailboxHandle) -> Front {
-    mailbox
-        .v2_request(|slot| {
-            let owner = slot.as_mut().ok_or("owner")?;
-            let front = owner.front().ok_or("front")?;
-            owner.grant_front(&front)?;
-            Ok(front)
-        })
-        .await
-        .unwrap()
-}
 
 /// A rollout whose model turn `turn` still runs.
 fn rollout(dir: &std::path::Path, native: &str, turn: &str) -> std::path::PathBuf {
@@ -46,19 +45,6 @@ fn rollout(dir: &std::path::Path, native: &str, turn: &str) -> std::path::PathBu
         + &event(json!({"type":"item_completed","turn_id":turn,"item":{"type":"UserMessage"}}));
     std::fs::write(&path, body).unwrap();
     path
-}
-
-fn bind(logical: &str, kind: RuntimeHandoffKind, path: &std::path::Path, native: Option<&str>) {
-    let binding = TuiRuntimeBinding {
-        runtime_kind: kind,
-        output_path: path.display().to_string(),
-        relay_output_path: None,
-        input_fifo_path: None,
-        session_id: native.map(str::to_owned),
-        last_offset: 0,
-        relay_last_offset: None,
-    };
-    register_tmux_runtime_binding(logical, binding);
 }
 
 /// The row a turn on `logical` holds as intake seeded it; on Herdr it names no path.

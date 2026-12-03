@@ -33,35 +33,6 @@ fn row(id: u64) -> Intervention {
         pending_uploads: vec![],
     }
 }
-fn transcript(path: &std::path::Path, large: bool, closed: bool) {
-    let mut file = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
-    if large {
-        let row = format!(
-            "{}\n",
-            serde_json::json!({"type":"summary","summary":"x".repeat(8192)})
-        );
-        let mut len = 0;
-        while len <= 256 * 1024 * 1024 {
-            file.write_all(row.as_bytes()).unwrap();
-            len += row.len();
-        }
-    }
-    writeln!(
-        file,
-        "{}",
-        serde_json::json!({"type":"user","uuid":"A","message":{"content":"hello"}})
-    )
-    .unwrap();
-    if closed {
-        writeln!(
-            file,
-            "{}",
-            serde_json::json!({"type":"system","subtype":"turn_duration"})
-        )
-        .unwrap();
-    }
-    file.flush().unwrap();
-}
 async fn runtime(
     pool: sqlx::PgPool,
     api_port: u16,

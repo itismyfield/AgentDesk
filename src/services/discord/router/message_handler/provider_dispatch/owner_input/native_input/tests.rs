@@ -320,9 +320,10 @@ async fn no_key_round(
 /// A Herdr start whose producer unwound it before its first key, and the attempt's own row.
 mod pre_key_row {
     use super::*;
-    use crate::services::discord::inflight::{self, InflightTurnState};
-
-    const HELD: &str = "NotSent(\"held: PreparationHold { phase: BeforePayload }\")";
+    use crate::services::discord::inflight::{self, InflightTurnState, row_removed};
+    use crate::services::discord::queue_io::input_owner::drive::claim_turn;
+    use crate::services::discord::router::message_handler::foreign_row;
+    use crate::services::provider::cancel_token_claude_interrupt::HerdrSubmission;
 
     fn row(channel: ChannelId, id: u64, token: &CancelToken) -> InflightTurnState {
         let mut row = InflightTurnState::new(

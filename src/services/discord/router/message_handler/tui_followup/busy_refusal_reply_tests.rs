@@ -53,9 +53,11 @@ async fn a_refused_input_without_a_placeholder_learns_why_as_a_reply() {
 mod promote_dispatch_tests {
     use std::sync::Arc;
 
+    use crate::services::discord::gateway::{DiscordGateway, TurnGateway};
     use crate::services::provider::ProviderKind;
+    use crate::services::turn_orchestrator::Intervention;
     use poise::serenity_prelude as serenity;
-    use serenity::{ChannelId, MessageId};
+    use serenity::{ChannelId, MessageId, UserId};
 
     /// #4270 — env-lock + temp runtime root held in a struct so no MutexGuard
     /// binding lives across `.await` (keeps the `await_holding_lock` allow

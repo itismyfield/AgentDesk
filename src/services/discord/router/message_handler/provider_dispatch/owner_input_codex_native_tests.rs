@@ -77,54 +77,6 @@ fn abort(turn: Option<&str>) -> String {
     )
 }
 
-/// What the start's pane's rollout shows when the start meets it, and how it goes on.
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Rollout {
-    /// The last turn ended with its own complete: the start runs at once.
-    Ended,
-    /// A turn runs; another turn's complete and abort and an unnamed complete do not end it.
-    Foreign,
-    /// A turn runs; an unnamed abort does not end it, its own abort does.
-    Aborted,
-    /// No turn ever started: user and tool records and an end with no start prove no end.
-    NoStart,
-    /// After an ended turn a new start line is torn, then completed, then that turn ends.
-    Torn,
-    /// Ended at the early read; a turn opens before the late read of the claimed start.
-    Late,
-    /// The turn's own end, then an unnamed one, then another turn's: only its own end again ends it.
-    OwnUnnamed,
-    /// A turn runs in the bound rollout while a newer rollout of the same cwd shows an end.
-    BindingFirst,
-    /// The pane is bound to a rollout of another cwd until it is bound to its own.
-    CwdMismatch,
-    /// The pane's verified input is blocked until its execution context comes back.
-    Verified,
-}
-
-/// The start's caller: a `turn/start`, or the routine executor's persistent routine.
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum By {
-    Http,
-    Routine,
-}
-
-/// Binds Codex pane `name` to the rollout at `path`.
-fn bind(name: &str, path: &Path, sid: &str) {
-    crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
-        name,
-        crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-            runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::CodexTui,
-            output_path: path.display().to_string(),
-            relay_output_path: None,
-            input_fifo_path: None,
-            session_id: Some(sid.into()),
-            last_offset: 0,
-            relay_last_offset: None,
-        },
-    );
-}
-
 fn bridge_probe(rig: &IntakeRig) -> tokio::sync::oneshot::Receiver<()> {
     let (completed, bridge) = tokio::sync::oneshot::channel();
     *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE

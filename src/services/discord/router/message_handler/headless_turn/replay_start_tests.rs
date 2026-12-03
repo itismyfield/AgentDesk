@@ -2,10 +2,11 @@
 use super::*;
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::services::discord::admin_host_guard::tests::{api_child, intake_replay_rt};
+use crate::services::discord::replay_policy::activation::test_activation;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{health, mailbox_snapshot};
-use std::time::Duration;
 use std::os::unix::fs::PermissionsExt;
+use std::time::Duration;
 
 fn child(name: &str) -> bool {
     api_child(

@@ -31,11 +31,6 @@ fn user_intervention(id: u64, text: &str) -> Intervention {
     }
 }
 
-fn lost_notices(mock: &MockDiscord, channel: ChannelId) -> usize {
-    let lost = |request: &&String| request.contains("큐에 넣지 못해");
-    mock.requests_for(channel.get()).iter().filter(lost).count()
-}
-
 #[tokio::test]
 async fn owner_return_preserves_marker_rejects_wrong_lease_and_runs_once() {
     use crate::services::turn_orchestrator::{EnqueueRefusalReason, QueuePersistenceContext};

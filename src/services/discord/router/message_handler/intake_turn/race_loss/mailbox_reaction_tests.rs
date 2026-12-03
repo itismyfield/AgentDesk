@@ -29,30 +29,12 @@ fn scoped_runtime_root() -> ScopedRuntimeRoot {
     }
 }
 
-fn user_intervention(id: u64) -> Intervention {
-    Intervention {
-        author_id: UserId::new(id),
-        author_is_bot: false,
-        message_id: MessageId::new(id),
-        queued_generation: crate::services::discord::runtime_store::process_generation(),
-        source_message_ids: vec![MessageId::new(id)],
-        source_message_queued_generations: Vec::new(),
-        source_text_segments: Vec::new(),
-        text: "race loss mailbox repair".to_string(),
-        mode: InterventionMode::Soft,
-        created_at: Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
-    }
-}
-
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn busy_result_warns_without_claiming_queue_reaction() {
     use crate::services::discord::router::intake_gate::busy_inject::test_support::open_gate;
     use crate::test_support::wait::{WAIT_CAP, await_within};
+    use tracing::instrument::WithSubscriber;
 
     let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();

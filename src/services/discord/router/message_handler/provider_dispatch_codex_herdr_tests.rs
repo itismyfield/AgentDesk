@@ -26,13 +26,13 @@ use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE,
 use crate::services::session_host::{EvidenceGap, HerdrTarget, RestoreResume, ServerWitness};
 use crate::services::tui_o::writer::test_support::{O_CHANNEL, ODrive};
 use crate::services::tui_prompt_dedupe::binding_context::HookBindingEnvelope;
-use crate::services::tui_prompt_dedupe::binding_events::{SourceId, binding_events_since};
+use crate::services::tui_prompt_dedupe::binding_events::{
+    BindingTarget, SourceId, binding_events_since,
+};
 
 const CHANNEL: u64 = O_CHANNEL;
 const TOKEN: &str = "discord_0123456789abcdef";
 const LIMIT: Duration = Duration::from_secs(30);
-/// The status row Codex draws at the bottom of the screen.
-const STATUS: &str = "  gpt-5.5 xhigh · /fixture/workspace";
 /// An empty compact composer as Codex 0.160 draws it: a bare `›` with the status row below.
 const READY: &str = "earlier output\n\n›\n\n  gpt-5.5 xhigh · /fixture/workspace";
 /// The launch's Herdr side: E7 off, one created pane, its evidence; it reports each nonce.
@@ -243,10 +243,6 @@ impl Fixture {
         Self::new(tag, "--dangerously-bypass-hook-trust --no-daemon")
     }
 
-    fn logical(&self) -> &str {
-        &self.owner.logical_key
-    }
-
     fn ports<'a>(&'a self, launcher: &Arc<Launcher>) -> Ports<'a> {
         Ports {
             boot: BootPorts {
@@ -279,11 +275,6 @@ impl Fixture {
             HostedRecord::Known(record) => Some(record.state),
             _ => None,
         }
-    }
-
-    fn cancel_now(&self) {
-        let cancel = self.cancel.lock().unwrap().clone();
-        cancel.cancelled.store(true, Ordering::SeqCst);
     }
 
     /// The launched pane runs its provider and shows a ready composer; `None` once the turn ended.
@@ -516,16 +507,6 @@ fn reply(fx: &Fixture, path: &Path, sends: usize, turn: &str, text: &str) {
     }
 }
 
-fn texts(messages: &[StreamMessage]) -> Vec<&str> {
-    fn text(m: &StreamMessage) -> Option<&str> {
-        match m {
-            StreamMessage::Text { content } => Some(content.trim()),
-            _ => None,
-        }
-    }
-    messages.iter().filter_map(text).collect()
-}
-
 fn screen(text: &str) -> Value {
     json!({"type": "pane_read", "read": {
         "pane_id": PANE, "workspace_id": "w1", "tab_id": "w1:1", "source": "recent_unwrapped",
@@ -550,12 +531,6 @@ fn hold_of(nonce: &str) -> PathBuf {
     root.join("runtime/herdr_input_holds").join(nonce)
 }
 
-fn pane_events(fx: &Fixture) -> usize {
-    let events = binding_events_since(CHANNEL, 0).unwrap();
-    let logical = fx.logical();
-    events.iter().filter(|e| e.tmux_session == logical).count()
-}
-
 // N1: a first write that may have landed although its reply never came keeps the hold, though no
 // write was confirmed and no Enter tried; the next turn writes nothing.
 #[test]
@@ -577,57 +552,12 @@ fn an_unclear_first_write_keeps_the_hold_and_the_next_prompt_writes_nothing_pg()
     assert_eq!(fx.row(), Some(HostedState::Pending));
 }
 
-const CODEX_CHANNEL: u64 = 1_490_141_485_167_808_532;
-
 fn session_key(provider: &ProviderKind) -> String {
     format!(
         "{}/{TOKEN}/mac-mini:AgentDesk-{}-dash",
         provider.as_str(),
         provider.as_str()
     )
-}
-
-/// Codex at work, as a stop delivery reads its pane.
-const WORKING: &str = "• Working (1s • esc to interrupt)";
-
-/// A `/stop` through the production user-stop entry with the Escape switch on, as its Herdr reply.
-fn user_stop(fx: &Fixture, shared: &Arc<crate::services::discord::SharedData>) -> String {
-    use crate::services::discord::turn_bridge::{CommandStop, begin_user_stop};
-    use crate::services::provider::cancel_token_claude_interrupt::HERDR_CANCEL_OVERRIDE;
-    let channel = poise::serenity_prelude::ChannelId::new(CHANNEL);
-    HERDR_CANCEL_OVERRIDE.set(Some(true));
-    let stop = begin_user_stop(shared, &ProviderKind::Codex, channel, true, "/stop");
-    let stop = fx.rt.block_on(stop);
-    HERDR_CANCEL_OVERRIDE.set(None);
-    match stop {
-        CommandStop::Herdr(stop) => format!("{stop:?}"),
-        _ => "not a Herdr stop".into(),
-    }
-}
-
-fn escapes(fx: &Fixture) -> usize {
-    let escape = json!({"pane_id": PANE, "keys": ["esc"]});
-    fx.rig
-        .sends()
-        .iter()
-        .filter(|send| **send == escape)
-        .count()
-}
-
-#[derive(Debug, PartialEq)]
-struct LateStop {
-    /// The reply to the stop taken while the turn was submitted but not bound.
-    unbound: String,
-    /// Escapes then, and once the pane played `own_turn`.
-    escapes: (usize, usize),
-    intent_kept: bool,
-    result: Result<(), String>,
-}
-
-fn write_raw(path: &Path, bytes: &str) {
-    use std::io::Write;
-    let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
-    file.write_all(bytes.as_bytes()).unwrap();
 }
 
 #[path = "provider_dispatch_codex_herdr_retired_tests.rs"]

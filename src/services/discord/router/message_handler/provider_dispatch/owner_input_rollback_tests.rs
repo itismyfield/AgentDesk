@@ -81,15 +81,6 @@ impl IntakeRig {
         .await
     }
 
-    async fn with_storage(
-        id: u64,
-        busy: bool,
-        bot: ProviderKind,
-        pool: Option<sqlx::PgPool>,
-    ) -> Self {
-        Self::build(id, busy, bot, pool, None, None, None).await
-    }
-
     async fn build(
         id: u64,
         busy: bool,

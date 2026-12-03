@@ -513,33 +513,6 @@ async fn attach_routine(
     (store, attached)
 }
 
-/// Makes a deferred or retrying run due now, its deferral window opened `opened_mins` ago.
-async fn due_now(fixture: &Fixture, run: &str, opened_mins: i64) {
-    let opened = (chrono::Utc::now() - chrono::Duration::minutes(opened_mins)).to_rfc3339();
-    sqlx::query(
-        "UPDATE routine_runs
-         SET result_json = jsonb_set(result_json, '{deferred_since}', to_jsonb($2::text)),
-             next_retry_at = NOW() - INTERVAL '1 second'
-         WHERE id = $1",
-    )
-    .bind(run)
-    .bind(opened)
-    .execute(&fixture.pool)
-    .await
-    .unwrap();
-}
-
-/// `(status, retry_count, result status)` of a run.
-async fn run_state(fixture: &Fixture, run: &str) -> (String, i32, Option<String>) {
-    sqlx::query_as(
-        "SELECT status, retry_count, result_json ->> 'status' FROM routine_runs WHERE id = $1",
-    )
-    .bind(run)
-    .fetch_one(&fixture.pool)
-    .await
-    .unwrap()
-}
-
 /// The channel's session rows, whole.
 async fn session_rows(fixture: &Fixture, channel: ChannelId) -> Vec<String> {
     sqlx::query_scalar("SELECT to_jsonb(s)::text FROM sessions s WHERE channel_id = $1 ORDER BY id")

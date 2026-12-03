@@ -23,6 +23,7 @@ async fn interaction_http(
     axum::extract::State(state): axum::extract::State<InteractionHttp>,
     request: axum::http::Request<axum::body::Body>,
 ) -> axum::response::Response {
+    use axum::response::IntoResponse;
     let path = request.uri().path().to_owned();
     let method = request.method().clone();
     let bytes = axum::body::to_bytes(request.into_body(), 1024 * 1024)

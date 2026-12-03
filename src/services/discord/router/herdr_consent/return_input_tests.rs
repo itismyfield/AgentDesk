@@ -22,6 +22,7 @@ async fn http(
     axum::extract::State(Http(calls)): axum::extract::State<Http>,
     request: axum::http::Request<axum::body::Body>,
 ) -> axum::response::Response {
+    use axum::response::IntoResponse;
     let (path, method) = (request.uri().path().to_owned(), request.method().clone());
     let bytes = axum::body::to_bytes(request.into_body(), 1 << 20)
         .await
@@ -522,19 +523,6 @@ async fn returned_inputs_roll_back_twice_and_each_original_runs_once_in_fifo() {
     }
 }
 
-fn applied(held: &Consent) -> Consent {
-    let accepted = store()
-        .decide_for_test(held, held.owner, true, now())
-        .unwrap();
-    let receipt = consent::ApplyResult {
-        before: Some([1; 32]),
-        after: Some([4; 32]),
-        backup: None,
-        detail: None,
-    };
-    store().record_apply_for_test(&accepted, receipt).unwrap()
-}
-
 struct Broken;
 impl PeerSource for Broken {
     fn snapshot(
@@ -549,9 +537,6 @@ impl PeerSource for Broken {
 
 struct Peer(Option<Arc<dyn PeerSource>>);
 impl Peer {
-    fn set(source: Arc<dyn PeerSource>) -> Self {
-        Self(TEST_SOURCE.with(|current| current.replace(Some(source))))
-    }
 }
 impl Drop for Peer {
     fn drop(&mut self) {

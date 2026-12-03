@@ -2,6 +2,7 @@
 //! captured busy Codex screen under a traced tmux, the owner's actor, and the pane's own record.
 use super::tests::{AUTHOR, NAME, PROMPT, Rig, owned};
 use super::*;
+use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::services::claude_tui::input::submission::tests::wait;
 use crate::services::provider::ProviderKind;
 use crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixture;
@@ -99,35 +100,13 @@ while True:
     root
 }
 
-fn codex_rig(name: &str, channel: u64) -> Rig {
-    codex_rig_on(name, channel, false)
-}
-
-pub(super) fn codex_rig_on(name: &str, channel: u64, idle: bool) -> Rig {
-    let f = Fixture::after_shared_test_env_lock();
-    let renderer = codex_renderer(&f, name, idle);
-    owned(f, name, channel, renderer, "codex")
-}
-
 impl Rig {
     fn codex(&self) -> Result<(), String> {
         self.dispatch(ProviderKind::Codex, target::Phase::Busy, &self.transcript())
-    }
-
-    fn pasted(&self) -> String {
-        fs::read_to_string(self.renderer.join("body")).unwrap_or_default()
     }
 
     fn frame(&self) -> String {
         busy_inject::frame("discord", AUTHOR, NAME, &self.nonce, PROMPT)
     }
 }
-
-fn leases(rig: &Rig, pool: &sqlx::PgPool) -> i64 {
-    let count = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM node_execution_leases");
-    rig.runtime.block_on(count.fetch_one(pool)).unwrap()
-}
-
-type Capacity =
-    Result<Option<crate::services::cluster::execution_capacity::ExecutionGuard>, String>;
 

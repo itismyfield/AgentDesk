@@ -1,6 +1,6 @@
 //! Owner busy inputs reach stop through admission, intake, the pane's Enter and the text command.
 use super::*;
-use crate::services::discord::Data;
+use crate::services::discord::{Data, inflight};
 use poise::serenity_prelude::{Message, MessageId, UserId};
 use std::io::Write;
 use std::sync::atomic::Ordering;
@@ -215,19 +215,6 @@ async fn owner_busy_absorbed_without_a_token_stops_the_external_turn() {
     assert!(!rig.intake.mailbox.has_active_turn().await.unwrap());
 }
 
-async fn rejected(name: &str, id: u64, marker: &str) {
-    if !isolated(name) {
-        return;
-    }
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _mode = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let rig = StopRig::new(id, Some(marker)).await;
-    rig.paste().await;
-    rig.command().await;
-    assert_eq!(rig.escapes(), 0, "{marker} gives no Escape authority");
-    assert!(!rig.intake.mailbox.has_active_turn().await.unwrap());
-}
-
 async fn replay_stop(value: Value) {
     tracing_subscriber::fmt()
         .with_ansi(false)
@@ -347,7 +334,7 @@ fn logged_sources(
     session: &str,
 ) -> Vec<crate::services::tui_o::shadow::SourceId> {
     use crate::services::tui_o::shadow::ShadowProvider;
-    use crate::services::tui_o::writer::binding::ChannelBindingLog;
+    use crate::services::tui_o::writer::binding::{BindingEvents, ChannelBindingLog};
     let events = ChannelBindingLog::new(channel.get(), ShadowProvider::Claude)
         .binding_events_since(channel.get(), 0)
         .unwrap();

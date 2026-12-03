@@ -7,6 +7,7 @@ use std::io::Write;
 use std::sync::mpsc::{RecvTimeoutError, Sender};
 
 use crate::services::claude_tui::input::submission::tests::wait;
+use crate::services::discord::router::SessionTransitionCompletion;
 use crate::services::discord::router::message_handler::provider_dispatch::{
     CLAUDE_LEGACY_PROBE, ClaudeLegacyProbe,
 };
@@ -937,56 +938,6 @@ impl AttachedOwner {
         }
     }
 
-    fn attach(&self) -> bool {
-        let _entered = self.rig.runtime.enter();
-        let pass = crate::services::discord::tui_prompt_relay::rehydrate_owner_pane_for_tests(
-            &self.shared,
-            &self.rig.name,
-            self.rig.channel,
-            &self.home,
-        );
-        let spawned = pass.is_some();
-        if let Some(pass) = pass {
-            self.rig.runtime.block_on(pass).unwrap();
-        }
-        spawned
-    }
-
-    fn serve(&self) -> Result<(), String> {
-        self.serve_before(|| {})
-    }
-
-    fn serve_before(&self, before_refusal: impl FnOnce()) -> Result<(), String> {
-        let (front, settled) = self
-            .fronts
-            .recv_timeout(Duration::from_secs(10))
-            .expect("the owner's drive hands the front once");
-        let claim = self.rig.claim(&front).expect("the real front claim");
-        let provider = ProviderKind::Claude;
-        let mut owner = self.rig.registration(
-            &provider,
-            target::Phase::Idle,
-            &self.rig.transcript(),
-            Execution::LocalTui,
-        );
-        // The provider builds its real observer; only reading the ensuing AI turn is immediate.
-        let observed = {
-            let _entered = self.rig.runtime.enter();
-            crate::services::claude_tui::hosting::owner_observer(
-                (&self.rig.name, &front.1.text, self.rig.channel),
-                (None, self.rig.f.root.path()),
-                std::sync::mpsc::channel().0,
-                Arc::new(CancelToken::new()),
-            )
-        };
-        owner.until_done = observed.map(|_| Box::new(|| Ok(())) as super::super::UntilDone);
-        before_refusal();
-        self.rig
-            .with_turn(&provider, Some(&self.rig.name), |turn, sender| {
-                execute_front(turn, sender, claim, owner, settled)
-            })
-    }
-
     fn settled(&self) {
         self.finished_pass();
         assert!(self.fronts.try_recv().is_err(), "no additional handoff");
@@ -1042,59 +993,6 @@ impl Drop for AttachedOwner {
             .remove(&self.rig.name);
         crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&self.rig.name);
     }
-}
-
-/// Stands in for the live path's driver after it replaced the stale pane: the pane runs again under
-/// the channel's account, and the owner's hook writes the created execution's first prompt.
-fn relaunch(
-    rig: &Rig,
-    (session, dir): (&str, &Path),
-    sender: &Sender<StreamMessage>,
-    cancel: Arc<CancelToken>,
-) -> ClaudeLegacyProbe {
-    let (name, channel, transcript) = (rig.name.clone(), rig.channel, rig.transcript());
-    let (real, socket) = (rig.f.real.clone(), rig.f.socket.clone());
-    let (ready, events) = (rig.renderer.join("ready"), rig.renderer.join("events"));
-    let (sender, session, dir) = (sender.clone(), session.to_string(), dir.to_path_buf());
-    Box::new(move || {
-        if events.exists() {
-            return Err("a key reached the other account's pane".into());
-        }
-        let default = crate::services::provider_auth_profile::DEFAULT_PROFILE_ID;
-        crate::services::tmux_common::write_tmux_session_auth_profile(&name, default)?;
-        fs::remove_file(&ready).map_err(|e| e.to_string())?;
-        let pane = format!("={name}:");
-        let respawn = [
-            "-L",
-            &socket,
-            "-f",
-            "/dev/null",
-            "respawn-pane",
-            "-k",
-            "-t",
-            &pane,
-        ];
-        let status = std::process::Command::new(&real).args(respawn).status();
-        status
-            .map_err(|e| e.to_string())?
-            .success()
-            .then_some(())
-            .ok_or("respawn failed")?;
-        wait("relaunched", || ready.exists());
-        let hook = scope::launch_hook().ok_or("no owner hook")?;
-        let target = scope::created_tmux_target("claude", &name)?;
-        let source = json!({"kind":"pre_source","expected_session_id":null,
-            "expected_transcript":null,"binding_watermark":null});
-        let observe = crate::services::claude_tui::hosting::owner_observer;
-        let at = (name.as_str(), PROMPT, channel);
-        let until_done = observe(at, (Some(&session), &dir), sender, cancel).ok_or("unobserved")?;
-        let path = transcript.display().to_string();
-        let submit: scope::CreatedSubmit = Box::new(move |frame| {
-            crate::services::claude::first_input::submit_created(&path, 0, &name, &frame).map(drop)
-        });
-        hook(scope::Lineage::Created, target, source, None, submit)?;
-        until_done()
-    })
 }
 
 pub(crate) type RootRecoveryLaunch = Box<dyn FnOnce(OwnerTurn, &str) -> Result<(), String>>;

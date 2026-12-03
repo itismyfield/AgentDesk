@@ -17,16 +17,9 @@ use std::sync::Arc;
 
 #[path = "owner_input_herdr_busy_operation_tests.rs"]
 mod busy_operation;
-
 pub(in super::super) use busy_operation::{ObservedRegistration, live_source};
 
 const PROMPT: &str = "owner herdr first prompt";
-
-/// Codex's empty composer, as Herdr reads the pane.
-fn codex_ready() -> Value {
-    json!({"type":"pane_read","read":{"pane_id":PANE,"source":"recent_unwrapped",
-        "text":"\n› \ngpt-5.4 xhigh · /tmp","revision":1,"truncated":false}})
-}
 
 /// An owner over a real Herdr rig whose provider runs `execution` under the logical session
 /// `logical`, with one admitted original on `channel`.
@@ -140,12 +133,6 @@ impl HerdrOwner {
         }
     }
 
-    /// The dispatch owner waiting for a `wanted` hand-over, prepared before any launch on a
-    /// target that names no execution the driver will observe.
-    fn wait_for(&self, provider: &str, wanted: Lineage) -> scope::LaunchGuard {
-        scope::install_launch(self.hook(provider, "herdr", wanted))
-    }
-
     fn hook(&self, provider: &str, host: &str, wanted: Lineage) -> scope::LaunchHook {
         self.hook_with(provider, host, wanted, PROMPT)
     }
@@ -193,98 +180,6 @@ impl HerdrOwner {
             native_pin_submitted: None,
             observation: None,
             recovery: Default::default(),
-        }
-    }
-
-    fn snapshot(&self) -> Value {
-        self.runtime
-            .block_on(self.mailbox.v2_request(|s| s.as_ref().unwrap().json()))
-            .unwrap()
-    }
-
-    fn bind(&self) -> TurnBind {
-        self.runtime
-            .block_on(exact_turn(&self.mailbox, &self.ticket, &self.original))
-            .unwrap()
-    }
-
-    /// Delivered once: the write types exactly `typed`, outside any bracketed-paste wrapper, and
-    /// one Enter follows.
-    fn delivered_once(&self, typed: &str) {
-        let sends = self.rig.sends();
-        assert_eq!(sends.len(), 2, "{sends:?}");
-        let sent = sends[0]["text"].as_str().unwrap_or_default();
-        let unwrapped = sent
-            .strip_prefix("\u{1b}[200~")
-            .and_then(|s| s.strip_suffix("\u{1b}[201~"));
-        assert_eq!(unwrapped.unwrap_or(sent), typed, "{sends:?}");
-        assert_eq!(sends[1]["keys"], json!(["enter"]));
-        let snapshot = self.snapshot();
-        assert!(snapshot["head_injection"].is_null(), "{snapshot}");
-        assert_eq!(snapshot["retained_inputs"], json!([]), "{snapshot}");
-        assert!(matches!(self.bind(), TurnBind::Settled(_)));
-    }
-
-    /// Nothing reserved, nothing written: the original stays queued for its own driver.
-    fn untouched(&self) {
-        assert!(self.rig.sends().is_empty(), "{:?}", self.rig.sends());
-        let snapshot = self.snapshot();
-        assert!(snapshot["head_injection"].is_null(), "{snapshot}");
-        assert_eq!(snapshot["items"][0]["text"], PROMPT, "{snapshot}");
-        assert_eq!(snapshot["retained_inputs"], json!([]), "{snapshot}");
-        assert_eq!(self.bind(), TurnBind::NotArmed);
-    }
-
-    fn claude_turn<'a>(
-        &'a self,
-        pool: &'a sqlx::PgPool,
-    ) -> crate::services::claude::herdr_turn::HerdrTurn<'a> {
-        crate::services::claude::herdr_turn::HerdrTurn {
-            pool,
-            owner: self.record("claude", HostedState::Bound).owner,
-            channel_id: self.channel,
-            endpoint: self.endpoint(),
-            row: None,
-            prompt: PROMPT,
-            working_dir: "/tmp",
-            system_prompt: None,
-            model: None,
-            hook_endpoint: None,
-            cancel: None,
-            session_id: None,
-            force_fresh: false,
-        }
-    }
-
-    fn codex_turn<'a>(
-        &'a self,
-        pool: &'a sqlx::PgPool,
-    ) -> crate::services::codex::herdr_turn::CodexHerdrTurn<'a> {
-        self.codex_turn_with(pool, PROMPT)
-    }
-
-    fn codex_turn_with<'a>(
-        &'a self,
-        pool: &'a sqlx::PgPool,
-        prompt: &'a str,
-    ) -> crate::services::codex::herdr_turn::CodexHerdrTurn<'a> {
-        crate::services::codex::herdr_turn::CodexHerdrTurn {
-            pool,
-            owner: self.record("codex", HostedState::Pending).owner,
-            channel_id: self.channel,
-            endpoint: self.endpoint(),
-            row: None,
-            prompt,
-            working_dir: "/tmp",
-            system_prompt: None,
-            allowed_tools: &[],
-            model: None,
-            effort: None,
-            fast_mode: None,
-            goals: None,
-            compact_token_limit: None,
-            cancel: None,
-            bootstrap: false,
         }
     }
 

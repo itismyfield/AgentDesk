@@ -892,6 +892,10 @@ pub(crate) mod herdr_tests;
 #[path = "provider_dispatch_codex_herdr_tests.rs"]
 mod codex_herdr_tests;
 
+#[cfg(test)]
+#[path = "provider_dispatch_submission_tests.rs"]
+mod submission_tests;
+
 #[cfg(all(test, unix))]
 #[path = "provider_dispatch_idle_stash_tests.rs"]
 mod idle_stash_tests;

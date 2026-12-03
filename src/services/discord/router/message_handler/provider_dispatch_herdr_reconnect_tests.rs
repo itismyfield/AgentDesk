@@ -169,21 +169,3 @@ pub(super) fn clear_pending(fx: &Fixture, cleared: &str) -> std::path::PathBuf {
     path
 }
 
-/// Rewrites the pane's logged record `back` lines from the end, as a hand other than the writer.
-fn forge(back: usize, edit: impl Fn(&mut Value)) {
-    use crate::services::tui_prompt_dedupe::binding_events::{self, BINDING_EVENTS_DIR};
-    let log = (binding_events::test_root().unwrap())
-        .join(BINDING_EVENTS_DIR)
-        .join(format!("{CHANNEL}.log"));
-    let text = std::fs::read_to_string(&log).unwrap();
-    let mut lines: Vec<Value> = text
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
-    let at = lines.len() - 1 - back;
-    edit(&mut lines[at]);
-    let lines: Vec<String> = lines.iter().map(Value::to_string).collect();
-    std::fs::write(&log, lines.join("\n") + "\n").unwrap();
-    binding_events::forget_channel_for_tests(CHANNEL);
-}
-

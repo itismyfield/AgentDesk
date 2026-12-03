@@ -6,10 +6,11 @@ use std::sync::atomic::Ordering;
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
 use super::*;
-use crate::services::discord::admin_host_guard::tests::{ModeTmux, Tmux};
+use crate::services::discord::admin_host_guard::tests::{Host, ModeTmux, Tmux};
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::host_defer_gate::tests::{map_channel, postgres};
 use crate::services::discord::host_teardown_fixture_test_host::shared_on;
+use crate::services::discord::host_teardown_gate::test_support::channel_key;
 use crate::services::provider::CancelToken;
 use crate::services::provider::cancel_token_cleanup::authority::TmuxBinding;
 
@@ -63,28 +64,6 @@ fn inflight_path(provider: &ProviderKind, channel: ChannelId) -> std::path::Path
         .join(format!("{}.json", channel.get()))
 }
 
-/// The turn's inflight row as stored, byte for byte.
-fn inflight_bytes(channel: ChannelId) -> Vec<u8> {
-    std::fs::read(inflight_path(&ProviderKind::Claude, channel)).expect("inflight row")
-}
-
-/// Whether the turn still owns its mailbox, uncancelled, with its row and counter.
-async fn turn_kept(shared: &Arc<SharedData>, channel: ChannelId, token: &Arc<CancelToken>) -> bool {
-    let after = crate::services::discord::mailbox_snapshot(shared, channel).await;
-    let owned = after
-        .cancel_token
-        .as_ref()
-        .is_some_and(|t| Arc::ptr_eq(t, token));
-    let row = crate::services::discord::inflight::load_inflight_state_read_only(
-        &ProviderKind::Claude,
-        channel.get(),
-    );
-    owned
-        && !token.cancelled.load(Ordering::Relaxed)
-        && row.is_some()
-        && shared.restart.global_active.load(Ordering::Relaxed) == 1
-}
-
 /// A `provider` runtime on `pool` its own health registry snapshots.
 async fn registered_runtime(
     pool: &sqlx::PgPool,
@@ -129,10 +108,6 @@ async fn stale_thread(
     let parent = ChannelId::new(thread.get() + 10);
     shared.dispatch.thread_parents.insert(parent, thread);
     (shared, registry, token, parent)
-}
-
-fn legacy_row(channel: ChannelId) -> Option<Vec<u8>> {
-    std::fs::read(inflight_path(&ProviderKind::OpenCode, channel)).ok()
 }
 
 fn mapped(shared: &SharedData, parent: ChannelId) -> Option<ChannelId> {

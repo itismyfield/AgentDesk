@@ -35,16 +35,6 @@ fn claude_busy_followup_defers_to_queue_without_readiness_poll() {
 }
 
 #[cfg(unix)]
-fn pin_mtime(path: &std::path::Path, mtime: std::time::SystemTime) {
-    std::fs::File::options()
-        .write(true)
-        .open(path)
-        .expect("open transcript for mtime pin")
-        .set_modified(mtime)
-        .expect("set transcript mtime");
-}
-
-#[cfg(unix)]
 #[test]
 fn verified_codex_queued_followup_waits_before_dequeue_with_unknown_permission() {
     use crate::services::tui_prompt_dedupe::{

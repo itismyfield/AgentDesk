@@ -1,7 +1,7 @@
 use super::*;
 
 use std::sync::atomic::AtomicU64;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use poise::serenity_prelude::{MessageId, UserId};
 use serde_json::{Value, json};

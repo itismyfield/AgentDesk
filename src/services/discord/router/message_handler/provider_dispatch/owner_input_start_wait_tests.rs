@@ -14,12 +14,9 @@ use crate::services::session_host::test_support::InjectedPresenceGuard;
 use crate::services::session_host::{HerdrExecutionMatch as Read, HerdrMismatch, HerdrUnknown};
 use crate::services::tui_input::human_frame::history::v2::Registry;
 use crate::services::tui_input::human_frame::history::v2::native;
-use HostPresence::{Missing, Present};
+use HostPresence::{Missing, Present, ProbeFailed};
 use serde_json::json;
 
-// The boot gate over an earlier process's unproven record: only an ended execution lets a machine
-// start go, and the record stays as it was.
-const MATCH: Row = Row::Bound(Read::Match);
 const REPLACED: Row = Row::Bound(Read::Mismatch(HerdrMismatch::ProviderReplaced));
 const UNMARKED: Row = Row::Bound(Read::Unknown(HerdrUnknown::MarkerLost));
 
@@ -275,13 +272,6 @@ impl Orphan {
         };
         let done = rows::retire_pg(&self.pool, &found, &record.owner, &self.nonce).await;
         assert_eq!(done.unwrap(), rows::HostedCasOutcome::Written);
-    }
-
-    /// Runs the bulk cleanup of disconnected rows; how many it removed.
-    async fn clean(&self) -> u64 {
-        let judged = rows::load_disconnected_cleanup_rows_pg(&self.pool).await;
-        let cleaned = rows::delete_disconnected_sessions_pg(&self.pool, &judged.unwrap()).await;
-        cleaned.unwrap()
     }
 
     /// The next process boots on what these records left.

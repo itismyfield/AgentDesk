@@ -307,15 +307,6 @@ impl Host {
         )
     }
 
-    fn orphan_queued(&self, message: u64) -> bool {
-        status_panel_orphan_store::is_queued(
-            &self.shared.provider,
-            &self.shared.token_hash,
-            self.channel.get(),
-            message,
-        )
-    }
-
     /// Clears the blocker and runs the input to completion: only `anchor` spins meanwhile, then it
     /// holds the one answer (plus its footer) and a later kickoff starts nothing more.
     async fn admitted_start(&self, anchor: u64) {

@@ -1,5 +1,7 @@
 use super::*;
-use crate::services::discord::router::intake_dispatch::{self as intake, QueuedAdmissionDisposition};
+use crate::services::discord::router::intake_dispatch::{
+    self as intake, IntakeAdmission, QueuedAdmissionDisposition,
+};
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::turn_orchestrator::QueuePersistenceContext;
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
@@ -285,7 +287,7 @@ fn applied(consent: &Consent) -> Consent {
 // Only the final provider executor is fake: real receipt, sidecar, queue take, admission and finish run.
 #[tokio::test(flavor = "current_thread")]
 async fn actual_fifo_receipt_release_readmits_once_then_uses_one_start_and_followup_pg() {
-    use consent::settlement::SettlementKey;
+    use consent::settlement::{CustodySink, SettlementKey};
     let mut f = Fixture::new("disabled").await;
     let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;

@@ -2,8 +2,8 @@
 //! owner's actor, and what reached the pane read from the renderer's own record.
 use super::super::{StreamingTurn, execute};
 use super::*;
-use crate::services::claude_tui::busy_inject::Timing;
-use crate::services::claude_tui::input::submission::tests::{events, renderer_with, view};
+use crate::services::claude_tui::busy_inject::{StashChannelGuard, Timing};
+use crate::services::claude_tui::input::submission::tests::{events, renderer_with, view, wait};
 use crate::services::discord::queue_io::input_owner::admission::{
     AdmissionTicket, TurnBind, admit, exact_turn,
 };
