@@ -171,13 +171,6 @@ pub(in crate::services::discord) fn request(
     provider: &ProviderKind,
     channel: ChannelId,
 ) {
-    let key = (shared.token_hash.clone(), channel.get());
-    if failures()
-        .get(&key)
-        .is_some_and(|count| *count >= FAILURE_CAP)
-    {
-        return;
-    }
     #[cfg(test)]
     if let Some(end) = BEFORE_CLAIM.take() {
         end();
@@ -185,6 +178,14 @@ pub(in crate::services::discord) fn request(
     let Some(claim) = Claim::take(channel.get()) else {
         return;
     };
+    // Failures are counted under the claim, so read under it the cap no recovery can still reach.
+    let key = (shared.token_hash.clone(), channel.get());
+    if failures()
+        .get(&key)
+        .is_some_and(|count| *count >= FAILURE_CAP)
+    {
+        return;
+    }
     let (shared, provider) = (shared.clone(), provider.clone());
     super::task_supervisor::spawn_observed("herdr_server_replaced", async move {
         let _claim = claim;
