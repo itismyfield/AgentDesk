@@ -576,6 +576,7 @@ async fn run_bridge_postlude(driver: &TerminalDeliveryDriver, output: TerminalOu
         busy_requeue_outcome: output.busy_requeue_outcome, auto_retry: output.auto_retry,
         spin_idx: 0, status_panel_generation: 0,
         preserve_inflight_for_cleanup_retry: output.preserve_inflight_for_cleanup_retry,
+        body_held_for_child_writer: output.body_held_for_child_writer,
         tmux_last_offset: None, watcher_owner_channel_id: channel_id,
         bridge_relay_delegated_to_watcher: false, is_prompt_too_long: false,
         resume_failure_detected: output.resume_failure_detected, recovery_retry,

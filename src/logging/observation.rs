@@ -40,17 +40,41 @@ impl<K, T> Default for Observations<K, T> {
 
 impl<K: Clone + Eq + Hash, T: PartialEq> Observations<K, T> {
     pub fn record(&self, key: K, state: T) -> Change {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .record(key, state)
+    }
+
+    /// Drops stale keys and records the current observations under the same lock.
+    pub fn retain_and_record(
+        &self,
+        mut keep: impl FnMut(&K) -> bool,
+        current: impl IntoIterator<Item = (K, T)>,
+    ) -> Vec<Change> {
         let mut recent = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(previous) = recent.states.get_mut(&key) {
+        let Recent { states, order } = &mut *recent;
+        states.retain(|key, _| keep(key));
+        order.retain(|key| states.contains_key(key));
+        current
+            .into_iter()
+            .map(|(key, state)| recent.record(key, state))
+            .collect()
+    }
+}
+
+impl<K: Clone + Eq + Hash, T: PartialEq> Recent<K, T> {
+    fn record(&mut self, key: K, state: T) -> Change {
+        if let Some(previous) = self.states.get_mut(&key) {
             return record(previous, state);
         }
-        if recent.states.len() == CAPACITY
-            && let Some(oldest) = recent.order.pop_front()
+        if self.states.len() == CAPACITY
+            && let Some(oldest) = self.order.pop_front()
         {
-            recent.states.remove(&oldest);
+            self.states.remove(&oldest);
         }
-        recent.order.push_back(key.clone());
-        recent.states.insert(key, Some(state));
+        self.order.push_back(key.clone());
+        self.states.insert(key, Some(state));
         Change::First
     }
 }
