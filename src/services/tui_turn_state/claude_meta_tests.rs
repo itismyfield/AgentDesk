@@ -39,7 +39,8 @@ fn jsonl_tail_stops_at_snapshot_eof() {
 
     let mut file = tempfile::NamedTempFile::new().unwrap();
     writeln!(file, "{PROMPT}\n{END_TURN}").unwrap();
-    let window_bytes = format!("\n{END_TURN}\n{PERMISSION_MODE}\n").len() as u64;
+    // Start the refreshed window one byte inside the preceding record.
+    let window_bytes = format!("\n{END_TURN}\n{PERMISSION_MODE}\n").len() as u64 + 1;
     let reader = std::fs::File::open(file.path()).unwrap();
     let len = reader.metadata().unwrap().len();
     writeln!(file, "{PERMISSION_MODE}").unwrap();
