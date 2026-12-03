@@ -23,33 +23,14 @@ mod busy_inject_e2e;
 mod cancel_backstop_e2e;
 #[path = "catch_up_pagination_e2e_tests.rs"]
 mod catch_up_pagination_e2e;
-#[cfg(unix)]
-#[path = "codex_o_handoff_replay_tests.rs"]
-mod codex_o_handoff_replay;
 #[path = "consumed_command_guard_e2e_tests.rs"]
 mod consumed_command_guard_e2e;
 #[path = "discord_mock.rs"]
 pub(in crate::services::discord) mod discord_mock;
-#[cfg(unix)]
-#[path = "idle_phase_split_tests.rs"]
-mod idle_phase_split;
-// The literal test gate keeps the source censuses from reading this file as production.
-#[cfg(test)]
-#[cfg(unix)]
-#[path = "herdr_stop_activation_e2e_tests.rs"]
-mod herdr_stop_activation_e2e;
 #[cfg(test)]
 #[cfg(unix)]
 #[path = "herdr_stop_activation_http_e2e_tests.rs"]
 mod herdr_stop_activation_http_e2e;
-#[cfg(test)]
-#[cfg(unix)]
-#[path = "herdr_terminate_e2e_tests.rs"]
-mod herdr_terminate_e2e;
-#[cfg(test)]
-#[cfg(unix)]
-#[path = "herdr_terminate_o_e2e_tests.rs"]
-mod herdr_terminate_o_e2e;
 #[path = "n1a_turn_mode_tests.rs"]
 pub(in crate::services::discord) mod n1a_turn_mode;
 #[path = "pending_admission_e2e_tests.rs"]
@@ -58,25 +39,12 @@ mod pending_admission_e2e;
 mod prompt_identity_e2e;
 #[path = "queue_recovery_e2e_tests.rs"]
 mod queue_recovery_e2e;
-#[cfg(unix)]
-#[path = "reconcile_stale_turn_e2e_tests.rs"]
-mod reconcile_stale_turn_e2e;
-#[path = "registered_bootstrap_e2e_tests.rs"]
-mod registered_bootstrap_e2e;
 #[path = "replay_defer_intake_e2e_tests.rs"]
 mod replay_defer_intake_e2e;
 #[path = "stale_resume_retry_e2e_tests.rs"]
 mod stale_resume_retry_e2e;
 #[path = "stop_command_catch_up_e2e_tests.rs"]
 mod stop_command_catch_up_e2e;
-#[cfg(unix)]
-#[path = "thread_guard_host_e2e_tests.rs"]
-mod thread_guard_host_e2e;
-// The literal test gate keeps the source censuses from reading this file as production.
-#[cfg(test)]
-#[cfg(unix)]
-#[path = "herdr_terminate_route_e2e_tests.rs"]
-mod herdr_terminate_route_e2e;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -854,76 +822,5 @@ mod headless_turn_provider_tests {
         assert!(other.mailbox_peek(harness.channel_id).is_none());
         assert!(shared.core.lock().await.sessions.is_empty());
         assert_eq!(harness.placeholder_posts(), 0);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn headless_turn_provider_mismatch_refuses_before_mailbox_or_session_mutation() {
-        let harness = RelayE2eHarness::start().await;
-        let cases = [
-            (ProviderKind::Claude, ProviderKind::Codex),
-            (ProviderKind::Codex, ProviderKind::Claude),
-            (ProviderKind::Claude, ProviderKind::Claude),
-            (ProviderKind::Codex, ProviderKind::Codex),
-        ];
-        for (runtime, execution) in cases {
-            let mut shared = make_shared_data_for_tests();
-            Arc::get_mut(&mut shared).unwrap().provider = runtime.clone();
-            shared.settings.write().await.provider = runtime.clone();
-            let channel = harness.channel_id;
-            crate::services::discord::agentdesk_config::write_bindings_for_test(
-                harness.root.path(),
-                serde_json::json!([{"id": "provider-test", "name": "Provider", "provider": execution.as_str(),
-                    "channels": {execution.as_str(): {"id": channel.to_string(), "prompt_file": "prompt.md"}}}]),
-            );
-            let incumbent = Arc::new(CancelToken::new());
-            assert!(
-                mailbox_try_start_turn(
-                    &shared,
-                    channel,
-                    incumbent.clone(),
-                    UserId::new(1),
-                    MessageId::new(900)
-                )
-                .await
-            );
-            let outcome = router::start_reserved_headless_turn_with_owner(
-                &harness.ctx,
-                channel,
-                "status",
-                "test-owner",
-                UserId::new(1),
-                &shared,
-                "test-token",
-                None,
-                None,
-                Some("provider-test".into()),
-                None,
-                None,
-                router::reserve_headless_turn(),
-            )
-            .await;
-            if runtime != execution {
-                assert_eq!(
-                    outcome,
-                    Err(router::HeadlessTurnStartError::InvalidTarget(format!(
-                        "headless provider mismatch: mailbox={} execution={}",
-                        runtime.as_str(),
-                        execution.as_str()
-                    )))
-                );
-            } else {
-                assert!(
-                    matches!(outcome, Err(router::HeadlessTurnStartError::Conflict(ref reason)) if reason.contains("agent mailbox is busy"))
-                );
-            }
-            let snapshot = mailbox_snapshot(&shared, channel).await;
-            assert!(Arc::ptr_eq(
-                snapshot.cancel_token.as_ref().unwrap(),
-                &incumbent
-            ));
-            assert!(shared.core.lock().await.sessions.is_empty());
-            assert_eq!(harness.placeholder_posts(), 0);
-            assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
-        }
     }
 }

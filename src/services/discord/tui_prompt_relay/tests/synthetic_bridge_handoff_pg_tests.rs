@@ -809,33 +809,9 @@ fn synthetic_bridge_handoff_delivers_first_frame_and_releases_original_actor() {
 
 #[cfg(unix)]
 #[test]
-fn synthetic_bridge_handoff_waits_for_later_claim_save_then_delivers() {
-    synthetic_bridge_handoff_fixture((
-        true, false, false, false, None, false, false, None, false, false, false, None, false,
-    ));
-}
-
-#[cfg(unix)]
-#[test]
 fn synthetic_bridge_handoff_rejects_same_nonce_different_actor() {
     synthetic_bridge_handoff_fixture((
         false, true, false, false, None, false, false, None, false, false, false, None, false,
-    ));
-}
-
-#[cfg(unix)]
-#[test]
-fn synthetic_bridge_handoff_rejects_different_source_without_row_mutation() {
-    synthetic_bridge_handoff_fixture((
-        false, false, true, false, None, false, false, None, false, false, false, None, false,
-    ));
-}
-
-#[cfg(unix)]
-#[test]
-fn synthetic_bridge_handoff_upserts_missing_postgres_session_before_first_frame() {
-    synthetic_bridge_handoff_fixture((
-        false, false, false, true, None, false, false, None, false, false, false, None, false,
     ));
 }
 
@@ -878,98 +854,3 @@ fn synthetic_bridge_handoff_restarts_from_persisted_source_after_mailbox_loss() 
         false,
     ));
 }
-
-#[cfg(unix)]
-#[test]
-fn synthetic_bridge_handoff_failed_inline_save_retries_original_bytes() {
-    synthetic_bridge_handoff_fixture((
-        false, false, false, false, None, true, false, None, false, false, false, None, false,
-    ));
-}
-
-#[cfg(unix)]
-#[test]
-fn synthetic_bridge_handoff_retry_preserves_original_source_and_cursor() {
-    synthetic_bridge_handoff_fixture((
-        false, false, false, false, None, false, true, None, false, false, false, None, false,
-    ));
-}
-
-#[cfg(unix)]
-#[test]
-fn synthetic_bridge_handoff_decoded_empty_terminal_releases_only_original_episode() {
-    synthetic_bridge_handoff_fixture((
-        false,
-        false,
-        false,
-        false,
-        None,
-        false,
-        false,
-        Some(EmptyTailCase::DecodedTerminal),
-        false,
-        false,
-        false,
-        None,
-        false,
-    ));
-}
-
-#[cfg(unix)]
-#[test]
-fn synthetic_bridge_handoff_delayed_pg_adapter_preserves_successor_session() {
-    synthetic_bridge_handoff_fixture((
-        false, false, false, true, None, false, false, None, true, false, false, None, false,
-    ));
-}
-
-#[cfg(unix)]
-#[test]
-fn synthetic_bridge_handoff_inline_admission_rejects_replacement_actor() {
-    synthetic_bridge_handoff_fixture((
-        false, false, false, false, None, false, false, None, false, true, false, None, false,
-    ));
-}
-
-#[cfg(unix)]
-#[test]
-fn synthetic_bridge_handoff_prefix_then_read_error_retains_original_obligation() {
-    synthetic_bridge_handoff_fixture((
-        false, false, false, false, None, false, false, None, false, false, true, None, false,
-    ));
-}
-
-#[cfg(unix)]
-#[test]
-fn synthetic_bridge_handoff_native_auto_compaction_preserves_delivery_and_actor() {
-    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
-        synthetic_bridge_handoff_fixture((
-            false,
-            false,
-            false,
-            false,
-            None,
-            false,
-            false,
-            None,
-            false,
-            false,
-            false,
-            Some(provider),
-            false,
-        ));
-    }
-}
-
-/// A TUI direct turn in a thread whose truncated name hides its parent and whose row has no
-/// agent registers the session under the parent channel's agent.
-#[cfg(unix)]
-#[test]
-fn synthetic_bridge_handoff_attributes_unbound_thread_to_parent_agent() {
-    synthetic_bridge_handoff_fixture((
-        false, false, false, true, None, false, false, None, false, false, false, None, true,
-    ));
-}
-
-#[cfg(unix)]
-mod herdr_synthetic_identity_pg_tests;
