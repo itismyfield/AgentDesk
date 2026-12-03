@@ -138,9 +138,9 @@ pub async fn get_input_result(agent_id: &str, origin_id: &str) -> Result<Value, 
     request_query(Method::GET, &path, &[("origin_id", origin_id)]).await
 }
 
-/// `POST /api/agents/{id}/turn/stop`; the id is a checked delegation worker id.
-pub async fn stop_agent_turn(agent_id: &str) -> Result<Value, String> {
-    request_json(Method::POST, &format!("/api/agents/{agent_id}/turn/stop")).await
+/// `POST /api/turns/{channel}/cancel` without force; the id is a checked numeric channel id.
+pub async fn cancel_channel_turn(channel_id: &str) -> Result<Value, String> {
+    request_json(Method::POST, &format!("/api/turns/{channel_id}/cancel")).await
 }
 
 pub async fn lookup_dispatch_info(dispatch_id: &str) -> Result<Value, String> {
