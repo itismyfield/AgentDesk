@@ -19,7 +19,7 @@ use crate::error::{AppError, AppResult, ErrorCode};
 pub const BODY_LIMIT_BYTES: usize = 1024 * 1024;
 
 /// An issue untouched for longer than this is deleted on PUT and hidden from reads.
-const RETENTION: &str = "7 days";
+const RETENTION_DAYS: i32 = 7;
 
 #[derive(Deserialize)]
 pub struct PutReleaseNote {
@@ -116,9 +116,10 @@ pub async fn put(
 ) -> AppResult<Json<Value>> {
     let (body, start, end) = validate(body)?;
     let mut tx = pool(&state)?.begin().await.map_err(database)?;
-    let expired = sqlx::query(&format!(
-        "DELETE FROM release_notes WHERE updated_at < NOW() - INTERVAL '{RETENTION}'"
-    ))
+    let expired = sqlx::query(
+        "DELETE FROM release_notes WHERE updated_at < NOW() - make_interval(days => $1)",
+    )
+    .bind(RETENTION_DAYS)
     .execute(&mut *tx)
     .await
     .map_err(database)?
@@ -156,11 +157,12 @@ pub async fn put(
 
 /// `GET /api/release-notes` — summaries of the retained issues, newest period first.
 pub async fn list(State(state): State<AppState>) -> AppResult<Json<Value>> {
-    let rows: Vec<Summary> = sqlx::query_as(&format!(
+    let rows: Vec<Summary> = sqlx::query_as(
         "SELECT id, period_start, period_end, title, created_at, updated_at
-         FROM release_notes WHERE updated_at >= NOW() - INTERVAL '{RETENTION}'
-         ORDER BY period_end DESC, period_start DESC, id DESC"
-    ))
+         FROM release_notes WHERE updated_at >= NOW() - make_interval(days => $1)
+         ORDER BY period_end DESC, period_start DESC, id DESC",
+    )
+    .bind(RETENTION_DAYS)
     .fetch_all(pool(&state)?)
     .await
     .map_err(database)?;
@@ -181,12 +183,13 @@ pub async fn get(State(state): State<AppState>, Path(id): Path<String>) -> AppRe
         DateTime<Utc>,
         Value,
         Value,
-    )> = sqlx::query_as(&format!(
+    )> = sqlx::query_as(
         "SELECT id, period_start, period_end, title, created_at, updated_at, messages, data_model
              FROM release_notes
-             WHERE id = $1 AND updated_at >= NOW() - INTERVAL '{RETENTION}'"
-    ))
+             WHERE id = $1 AND updated_at >= NOW() - make_interval(days => $2)",
+    )
     .bind(id)
+    .bind(RETENTION_DAYS)
     .fetch_optional(pool(&state)?)
     .await
     .map_err(database)?;
