@@ -397,7 +397,6 @@ async fn write_prompt_at_path_if_changed(
 }
 
 // ── Handlers ─────────────────────────────────────────────────────
-
 pub(super) async fn list_agents(
     State(state): State<AppState>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
