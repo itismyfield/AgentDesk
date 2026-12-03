@@ -24,6 +24,8 @@ Patterns handled:
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
+from pathlib import Path
 
 
 class ParseError(ValueError):
@@ -323,3 +325,65 @@ def blank_segments(text: str, *kind_sets: frozenset[str] | set[str]) -> tuple[st
 
 # Every comment and literal opener contains one of these.
 _LEX_MARK = re.compile(r"[/\"']")
+
+# The older stripper keeps the b of byte chars and only recognizes single
+# character escapes. Other line separators can also affect the two views.
+_OTHER_LINE_BREAKS = r"[\v\f\x1c-\x1e\x85\u2028\u2029]"
+_LEGACY_DIFFERENCE = re.compile(r"b'|'\\[xu]|" + _OTHER_LINE_BREAKS)
+_NON_NEWLINE = re.compile(r"[^\n]")
+
+
+@dataclass(frozen=True)
+class RustSource:
+    """Shared lexical views for the dormant census and its module resolver."""
+
+    text: str
+    active_views: tuple[str, str]
+    code_lines: list[str]
+
+    @classmethod
+    def read(cls, path: Path) -> RustSource:
+        text = path.read_text(encoding="utf-8")
+        state = StripState()
+        legacy_state = state
+        structural_code = []
+        comments_blanked = []
+        code_lines = []
+        for raw, line in zip(text.splitlines(keepends=True), text.splitlines()):
+            # Keep a second state only while the older stripper can diverge.
+            if legacy_state is not state or _LEGACY_DIFFERENCE.search(raw):
+                if legacy_state is state:
+                    legacy_state = StripState()
+                    legacy_state.in_string = state.in_string
+                    legacy_state.raw_hashes = state.raw_hashes
+                    legacy_state.block_depth = state.block_depth
+                legacy_code = strip_line(line, legacy_state).ljust(len(line))
+            else:
+                legacy_code = None
+            if state.block_depth or state.in_string or state.raw_hashes is not None or _LEX_MARK.search(raw):
+                code_runs = []
+                comment_view_runs = []
+                for kind, run in lex_segments(raw, state):
+                    blank = _NON_NEWLINE.sub(" ", run) if kind in (COMMENT, LITERAL) else run
+                    code_runs.append(blank)
+                    comment_view_runs.append(blank if kind == COMMENT else run)
+                structural_code.append("".join(code_runs))
+                comments_blanked.append("".join(comment_view_runs))
+            else:
+                structural_code.append(raw)
+                comments_blanked.append(raw)
+            code_lines.append(structural_code[-1][:len(line)] if legacy_code is None else legacy_code)
+            if legacy_state is not state and (
+                legacy_state.in_string == state.in_string
+                and legacy_state.raw_hashes == state.raw_hashes
+                and legacy_state.block_depth == state.block_depth
+            ):
+                legacy_state = state
+        return cls(text, ("".join(structural_code), "".join(comments_blanked)), code_lines)
+
+    def cfg_code(self) -> str:
+        # Composition checks split only on LF, unlike production line extraction.
+        if re.search(_OTHER_LINE_BREAKS, self.text):
+            state = StripState()
+            return "\n".join(strip_line(line, state).ljust(len(line)) for line in self.text.split("\n"))
+        return "\n".join(self.code_lines) + ("\n" if self.text.endswith("\n") else "")

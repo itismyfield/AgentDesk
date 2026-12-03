@@ -188,7 +188,7 @@ mod tests {
             FinalizeTurnCancelRequest::from_lifecycle_result(
                 TurnCancelCorrelation {
                     provider: Some(ProviderKind::Codex),
-                    channel_id: Some(ChannelId::new(1479671301387059200)),
+                    channel_id: Some(ChannelId::new(1900000000000847601)),
                     dispatch_id: Some("dispatch-1633".to_string()),
                     session_key: Some("codex/session".to_string()),
                     turn_id: Some("turn-1633".to_string()),
@@ -212,7 +212,10 @@ mod tests {
         );
 
         let event = crate::services::observability::events::test_capture::one("turn_cancelled");
-        assert_eq!(event.channel_id, Some(1479671301387059200));
+        assert!(
+            event.channel_id == Some(1900000000000847601),
+            "turn_cancelled event must retain the request channel ID"
+        );
         assert_eq!(event.provider.as_deref(), Some("codex"));
         assert_eq!(event.payload["reason"], "operator stop");
         assert_eq!(event.payload["surface"], "text_stop");
@@ -347,7 +350,7 @@ mod tests {
             mailbox_foreground_free: Some(true),
             queue_dropped_message_ids: Vec::new(),
         };
-        let channel_id = ChannelId::new(1479671301387059200);
+        let channel_id = ChannelId::new(1900000000000847601);
         let cases = vec![
             (
                 "!stop",

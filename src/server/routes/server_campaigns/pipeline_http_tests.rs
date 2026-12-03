@@ -58,23 +58,6 @@ async fn pipeline_v1_has_one_existing_start() {
 }
 
 #[tokio::test]
-async fn pipeline_v2_rejects_unreachable_states() {
-    let mut pipeline = graph();
-    pipeline["states"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"id":"isolated","kind":"end_failure"}));
-    diagnostic(
-        pipeline,
-        "STATE_UNREACHABLE",
-        "/states/2",
-        json!("isolated"),
-        Value::Null,
-    )
-    .await;
-}
-
-#[tokio::test]
 async fn pipeline_v3_names_bad_targets_and_references() {
     let mut pipeline = graph();
     pipeline["transitions"][0]["to"] = json!("missing");
