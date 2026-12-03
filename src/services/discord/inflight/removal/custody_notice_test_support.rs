@@ -267,6 +267,7 @@ pub(super) fn age_tree(path: &Path, timestamp: i64) {
 #[test]
 fn custody_retention_boundary_and_symlinks_never_follow_external_paths() {
     use super::custody_notice::{notices, retention::remove_expired};
+    use crate::services::discord::inflight::stale_read_test_support::CLAUDE;
     use serde_json::json;
     use std::os::unix::fs::symlink;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
