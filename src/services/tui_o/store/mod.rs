@@ -470,6 +470,7 @@ impl OStore {
             dir,
             init,
             ledger,
+            ledger_revision: 0,
             sources,
             spool_generation: 0,
             segment_max,
@@ -484,6 +485,7 @@ pub struct ChannelStore {
     dir: PathBuf,
     init: Initialized,
     ledger: LedgerState,
+    ledger_revision: u64,
     sources: BTreeMap<String, spool::SourceSpool>,
     spool_generation: u64,
     segment_max: u64,
@@ -499,6 +501,11 @@ impl ChannelStore {
 
     pub fn ledger(&self) -> &LedgerState {
         &self.ledger
+    }
+
+    /// The in-memory ledger changes on append and source refresh.
+    pub(super) fn ledger_revision(&self) -> u64 {
+        self.ledger_revision
     }
 
     #[cfg(not(unix))]
@@ -546,6 +553,7 @@ impl ChannelStore {
         }
         ledger::append(&self.dir.join(LEDGER_FILE), at, &entry)?;
         self.ledger.apply(at, entry);
+        self.ledger_revision = self.ledger_revision.wrapping_add(1);
         Ok(())
     }
 

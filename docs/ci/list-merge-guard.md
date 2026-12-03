@@ -1,9 +1,20 @@
-# Union list merge guard API
+# Three-way list merge guard API
 
 The stable entry point is `scripts/ci/list_merge_guard.py`. It owns syntax,
-duplicate/scope, three-way and sorted-order checks for
-`docs/statecharts/expected.tsv` and `scripts/ci/test-removal-justifications.txt`.
-Callers supply immutable inputs after merging; they do not implement these rules.
+duplicate/scope, three-way and sorted-order checks for these files.
+
+| List | Row key and sort order |
+|---|---|
+| `docs/statecharts/expected.tsv` | TLC config path |
+| `scripts/ci/test-removal-justifications.txt` | Binary and test or module prefix, removal kind, then platform scope |
+| `scripts/ci/source_text_guard_allowlist.txt` | Crate and test ID |
+| `scripts/ci/rust_test_relocations.txt` | Source binary and test ID, with unique destination IDs per binary |
+| `scripts/ci/test_wait_allowlist.txt` | Repository-relative path |
+
+The driver combines additions, coalesces identical rows, and drops a base key
+if either side deletes it, including when the other side edits that row.
+Different edits to the same surviving key require manual resolution on the source
+branches.
 
 ```bash
 python3 "$merged/scripts/ci/list_merge_guard.py" --base "$merge_base" --ours "$ours" --theirs "$theirs" --merged "$merged" --repo "$merged"
@@ -20,8 +31,8 @@ python3 "$merged/scripts/ci/list_merge_guard.py" --base "$merge_base" --ours "$o
 
 | Exit | Meaning |
 |---|---|
-| 0 | Both lists pass parsing, duplicates/scopes, three-way content and sorted-order checks. |
-| 1 | List contract violation: malformed/empty list, duplicate/overlapping key, conflicting edits, resurrection, missing/extra/changed row, or unsorted result. |
+| 0 | All five lists pass parsing, duplicates/scopes, three-way content and sorted-order checks. |
+| 1 | List contract violation: malformed list, duplicate/overlapping key, conflicting edits, resurrection, missing/extra/changed row, or unsorted result. |
 | 2 | Input error: invalid arguments/refs, wrong or ambiguous merge-base, invalid PR candidate provenance, missing/unreadable list, decoding error or Git failure. |
 
 Default operation reads inputs without changing the worktree, index or refs.
@@ -31,9 +42,16 @@ remains available, with the same exit codes.
 
 An old branch may lack the entry point. Callers can check
 `[ -f "$merged/scripts/ci/list_merge_guard.py" ]` and skip only when it is absent.
-A present entry point that returns nonzero must never be skipped. Enabling union
-requires both the required CI caller and the local landing callers to be wired;
-their rollout evidence belongs in the landing PR.
+A present entry point that returns nonzero must never be skipped.
+Run `bash scripts/setup-merge-drivers.sh` once per clone to register the
+`agentdesk-list` Git driver. In an unregistered clone, landing regeneration
+can reconstruct the same lists from the merge inputs. The guard still rejects
+a result that resurrects a deleted row.
+
+Protected function hashes in `scripts/check_legacy_supervision_census.py`
+require a reviewed change to the pin. Git and landing regeneration leave
+conflicting edits to those pins for manual resolution.
+
 For a tree result, test the same fixed path with
 `git -C "$repo" cat-file -e "$tree:scripts/ci/list_merge_guard.py"` instead of a
 filesystem check.
@@ -48,7 +66,8 @@ checks use HEAD for all three refs to validate the current lists.
 The committed deletion/modification fixture is
 `tests/fixtures/list_merge/delete-modify/`. Its production-shell and local-API
 test creates real base/ours/theirs commits with union attributes and expects
-Git merge to succeed while both guard callers return 1:
+the legacy Git union merge to resurrect a deleted row. Both guard callers
+return 1 with `unexpected keys`:
 
 ```bash
 python3 -m unittest -v tests.test_list_merge_guard.CandidateProvenanceTest.test_delete_modify_fixture_is_rejected_by_production_shell

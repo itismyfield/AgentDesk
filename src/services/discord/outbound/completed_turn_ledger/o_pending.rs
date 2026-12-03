@@ -106,24 +106,39 @@ fn build(
     Some(plan)
 }
 
-/// A real Discord input whose native turn was not interrupted and whose answer O posts.
-fn o_answers_input(row: &InflightTurnState) -> bool {
+fn can_mark_input_done(row: &InflightTurnState) -> bool {
     row.user_msg_id != 0
         && !row.silent_turn
         && !crate::services::discord::is_synthetic_headless_message_id_raw(row.user_msg_id)
+}
+
+/// A real Discord input whose native turn was not interrupted and whose answer O posts.
+fn o_answers_input(row: &InflightTurnState) -> bool {
+    can_mark_input_done(row)
         && row.tui_terminal_kind
             != Some(crate::services::agent_protocol::NativeTerminalKind::Aborted)
         && cutover::peek_o_owns_tui_output_for_channel_quiet(row.channel_id, row.runtime_kind)
             == Ok(true)
 }
 
-/// No Legacy delivery marks an input whose answer O posts, so the turn's own end marks it done.
+/// The bridge marks the input here when it deferred the answer to O.
+pub(in crate::services::discord) async fn mark_o_done(
+    shared: &Arc<SharedData>,
+    row: &InflightTurnState,
+    message: serenity::MessageId,
+) {
+    if o_answers_input(row) {
+        mark_done(shared, row, message).await;
+    }
+}
+
+/// Mark the input of a proven turn. Native restore already holds durable execution evidence.
 pub(in crate::services::discord) async fn mark_done(
     shared: &Arc<SharedData>,
     row: &InflightTurnState,
     message: serenity::MessageId,
 ) {
-    if !o_answers_input(row) {
+    if !can_mark_input_done(row) {
         return;
     }
     let done =
