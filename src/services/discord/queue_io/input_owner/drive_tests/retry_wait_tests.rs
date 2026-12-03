@@ -5,6 +5,89 @@ use crate::services::discord::queue_io::input_owner::held_watch;
 use crate::services::turn_orchestrator::RetryWaitCause;
 use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
 
+#[tokio::test]
+async fn repeated_wakes_warn_only_when_front_or_hold_reason_changes() {
+    use crate::services::provider::ProviderKind;
+    use crate::services::turn_orchestrator::QueuePersistenceContext;
+    use poise::serenity_prelude::MessageId;
+    use tracing::{Event, Level, Subscriber, field};
+    use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+
+    struct Warns(Arc<AtomicUsize>);
+
+    impl field::Visit for Warns {
+        fn record_debug(&mut self, field: &field::Field, value: &dyn std::fmt::Debug) {
+            if field.name() == "message" && format!("{value:?}") == "owner front not delivered" {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    impl<S: Subscriber> Layer<S> for Warns {
+        fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+            let metadata = event.metadata();
+            if *metadata.level() == Level::WARN
+                && metadata.target().ends_with("::input_owner::drive")
+            {
+                event.record(&mut Self(self.0.clone()));
+            }
+        }
+    }
+
+    let _root = TestRuntimeRootGuard::with_isolated_config();
+    let registry = ChannelMailboxRegistry::default();
+    let channel = 7_272_796;
+    let mailbox = await_within(owner(&registry, channel, 2), WAIT_CAP).await;
+    let warns = Arc::new(AtomicUsize::new(0));
+    crate::logging::test_capture::pin_callsite_interest();
+    let subscriber = tracing_subscriber::registry().with(Warns(warns.clone()));
+    let _capture = tracing::subscriber::set_default(subscriber);
+
+    let holds = [
+        (0, MODAL),
+        (0, MODAL),
+        (0, "CopyMode"),
+        (0, MODAL),
+        (1, MODAL),
+    ];
+    let held_mailbox = mailbox.clone();
+    let attempt = AtomicUsize::new(0);
+    let handoff: Handoff = Arc::new(move |front| {
+        let (index, reason) = holds[attempt.fetch_add(1, Ordering::Relaxed)];
+        let mailbox = held_mailbox.clone();
+        Box::pin(async move {
+            assert_eq!(front.1.message_id, original(channel, index).message_id);
+            let held = mailbox.v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front));
+            await_within(held, WAIT_CAP).await.unwrap();
+            Err(format!("NotSent({reason:?})"))
+        })
+    });
+    let (pass, mut passes) = tokio::sync::mpsc::unbounded_channel();
+    let drive = Arc::new(Drive {
+        mailbox: mailbox.clone(),
+        channel,
+        handoff,
+        settled: Some(Arc::new(move || {
+            pass.send(()).unwrap();
+            Box::pin(async {})
+        })),
+        notice: None,
+    });
+    let mut after_each_wake = Vec::new();
+    for (index, _) in holds.iter().enumerate() {
+        if index == 4 {
+            let first = MessageId::new(original(channel, 0).message_id);
+            let ctx = QueuePersistenceContext::new(&ProviderKind::Claude, "drive", None);
+            let cancelled = mailbox.cancel_queued_primary_message(first, ctx);
+            assert!(await_within(cancelled, WAIT_CAP).await.removed.is_some());
+        }
+        wake(drive.clone());
+        await_within(passes.recv(), WAIT_CAP).await.unwrap();
+        after_each_wake.push(warns.load(Ordering::Relaxed));
+    }
+    assert_eq!(after_each_wake, [1, 1, 2, 3, 4]);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restored_retry_wait_grants_nothing_until_its_armed_due_wakes_the_drive() {
     let _root = crate::config::TestRuntimeRootGuard::new();
