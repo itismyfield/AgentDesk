@@ -393,7 +393,8 @@ HSteps == HAdmission \/ HObserve \/ HLiteral \/ HArmEnter \/ HEnter \/ HReplace
        \/ HDraftChanges \/ HBusyAppears \/ HMarkerChanges \/ HCancel \/ HHalt \/ HLegacyEnds
        \/ HBusyClears \/ HReadyAgain \/ HConfirmEnded \/ HCleanHint \/ HWake \/ HNotice \/ HDeliver
 HandoffNext == (HSteps /\ UNCHANGED sessionVars)
-       \/ HCreate \/ HCreated \/ HPlaced \/ HEvidenced \/ HBound \/ HCrash \/ HBoot
+       \/ /\ (HCreate \/ HCreated \/ HPlaced \/ HEvidenced \/ HBound \/ HCrash \/ HBoot)
+          /\ UNCHANGED rowEndRead
 Init == SessionInit /\ HInit
 Next == IF HandoffPolicy = "off" THEN SessionNext /\ UNCHANGED handoff ELSE HandoffNext
 Spec == Init /\ [][Next]_vars
