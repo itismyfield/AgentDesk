@@ -285,20 +285,6 @@ where
     }
 }
 
-/// Every SQL statement `future` runs, whichever census path it ran under.
-#[cfg(any(test, feature = "test-support"))]
-pub async fn count_all_statements<T>(future: impl std::future::Future<Output = T>) -> (T, u64) {
-    use tracing::instrument::WithSubscriber as _;
-    use tracing_subscriber::layer::SubscriberExt as _;
-    let census = Census::new(4_096);
-    crate::logging::test_capture::pin_callsite_interest();
-    let result = future
-        .with_subscriber(tracing_subscriber::registry().with(census.layer()))
-        .await;
-    let paths = census.snapshot().paths;
-    (result, paths.values().map(|row| row.statements).sum())
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

@@ -841,7 +841,6 @@ pub struct Stamp {
     pub snapshot: Option<Snapshot>,
     pub namespace: Option<Observation>,
     superseded: bool,
-    reused: bool,
     pub(in crate::services::discord) notice: super::super::notice_identity::NoticeObservation,
 }
 #[path = "canonical_target.rs"]
@@ -869,8 +868,6 @@ mod scope;
 #[path = "live_read.rs"]
 mod reading;
 pub use reading::read;
-#[cfg(any(test, feature = "test-support"))]
-pub use reading::reuse_for_tests;
 
 #[cfg(test)]
 #[path = "live_tests.rs"]
