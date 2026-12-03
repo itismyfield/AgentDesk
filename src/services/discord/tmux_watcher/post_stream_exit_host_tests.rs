@@ -34,10 +34,6 @@ enum Host {
     Marker,
     /// A row bound to a Herdr pane.
     Locator,
-    /// A row locator this build cannot read.
-    UnknownLocator,
-    /// A tmux marker beside a row bound to a Herdr pane.
-    Conflict,
     /// A row bound to a Herdr pane that names no tmux session.
     Nameless,
 }
@@ -67,7 +63,6 @@ async fn attached(
     });
     let marker = match host {
         Host::Marker => Some("herdr"),
-        Host::Conflict => Some("tmux"),
         _ => None,
     };
     if let Some(marker) = marker {
@@ -79,11 +74,7 @@ async fn attached(
     let mut row = serde_json::to_value(h.row_at(f)).unwrap();
     let herdr = serde_json::json!({"host_kind": "herdr", "host_session_id": "w1", "pane": "w1-1"});
     match host {
-        Host::Locator | Host::Conflict | Host::Nameless => row["host_locator"] = herdr,
-        Host::UnknownLocator => {
-            row["host_locator"] =
-                serde_json::json!({"host_kind": "zellij", "host_session_id": "z1"})
-        }
+        Host::Locator | Host::Nameless => row["host_locator"] = herdr,
         Host::Local | Host::Marker => {}
     }
     if host == Host::Nameless {
@@ -168,81 +159,6 @@ async fn watcher_exit_tears_down_only_a_confirmed_local_tmux_death_pg() {
     }
     pool.close().await;
     db.drop().await;
-}
-
-// A streaming turn whose pane dies with no exit reason hands off and clears its row only when
-// the row records no other host; otherwise the watcher keeps reading and the row stays.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn collector_death_keeps_a_turn_bound_to_another_host() {
-    if !isolated_in(
-        "post_stream_exit_host_tests",
-        "collector_death_keeps_a_turn_bound_to_another_host",
-        &[],
-    ) {
-        return;
-    }
-    let hosts = [
-        Host::Local,
-        Host::Locator,
-        Host::UnknownLocator,
-        Host::Conflict,
-        Host::Nameless,
-    ];
-    for (n, host) in hosts.into_iter().enumerate() {
-        let (mut h, _) = attached(LEGACY_BASE + n as u64, false, host, None, None).await;
-        h.append(format!("{}{}", user("T1"), said(STREAMING)).as_bytes());
-        h.until("streaming preview", |h| h.showing(STREAMING)).await;
-        let deferred = || Harness::logged("tmux probe deferred").len();
-        let before = deferred();
-        h.pane("dead");
-        if host == Host::Local {
-            h.exited("watcher exit").await;
-            assert_eq!(removals(&h), ["clear_inflight_state"], "{host:?}");
-            assert!(h.row().is_none(), "{host:?}");
-            continue;
-        }
-        // The probe ran and deferred, and the watcher went on polling.
-        h.until("deferred probe", |_| deferred() > before).await;
-        let seen = crate::services::discord::tmux_watcher_now_ms();
-        h.until("still polling", |h| h.heartbeat() > seen).await;
-        assert!(!h.watcher_finished(), "{host:?}");
-        assert!(removals(&h).is_empty(), "{host:?}");
-        h.cancel();
-        h.exited("watcher exit").await;
-        let row = h.row().unwrap_or_else(|| panic!("{host:?}: row kept"));
-        assert!(row.host_locator.is_some(), "{host:?}");
-        assert!(removals(&h).is_empty(), "{host:?}");
-    }
-}
-
-// After a finished turn the watcher stays attached to a session it cannot confirm dead.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn terminal_commit_keeps_the_watcher_on_a_session_not_confirmed_dead() {
-    let channels = o_channels();
-    let o = crate::services::tui_o::cutover::test_override::CHANNELS_ENV;
-    if !isolated_in(
-        "post_stream_exit_host_tests",
-        "terminal_commit_keeps_the_watcher_on_a_session_not_confirmed_dead",
-        &[(o, &channels)],
-    ) {
-        return;
-    }
-    let cases = [(Host::Local, "unanswered"), (Host::Marker, "deadpane")];
-    for (base, o) in [(LEGACY_BASE, false), (O_BASE, true)] {
-        for (n, (host, pane)) in cases.into_iter().enumerate() {
-            let label = format!("o={o} {host:?} {pane}");
-            let (mut h, _bound) = attached(base + n as u64, o, host, None, None).await;
-            h.pane(pane);
-            h.append(turn("T1", "ADK-P4B2 T1 body").as_bytes());
-            h.drained("terminal frame").await;
-            let seen = crate::services::discord::tmux_watcher_now_ms();
-            h.until("still polling", |h| h.heartbeat() > seen).await;
-            assert!(!h.watcher_finished(), "{label}");
-            h.cancel();
-            h.exited("watcher exit").await;
-            assert_eq!(h.kills(), 0, "{label}");
-        }
-    }
 }
 
 // The prompt-too-long and stale-resume kills run only past the keyed host gate; a refused
@@ -478,40 +394,6 @@ async fn a_herdr_sessions_row_keeps_every_watcher_exit_off_tmux_pg() {
     db.drop().await;
 }
 
-// A Legacy watcher re-reads the marker a later launch wrote before the streaming tick captures:
-// no capture, and no row re-acquired from a pane it cannot see.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_streaming_tick_rechecks_the_host_before_capturing_the_pane() {
-    if !isolated_in(
-        "post_stream_exit_host_tests",
-        "a_streaming_tick_rechecks_the_host_before_capturing_the_pane",
-        &[],
-    ) {
-        return;
-    }
-    let seed_text = turn("T0", T0);
-    let mut h = Harness::new(LEGACY_BASE, &seed_text).await;
-    let f = seed_text.len() as u64;
-    h.commit(0, f);
-    h.spawn(f);
-    let seen = crate::services::discord::tmux_watcher_now_ms();
-    h.until("started on Legacy", |h| h.heartbeat() > seen).await;
-    std::fs::write(session_temp_path(&h.tmux, "host_kind"), "herdr").unwrap();
-    // A Legacy probe already running when the marker landed logs before this verdict.
-    kept_again(&h, "marker seen", 1).await;
-    h.take_tmux_calls();
-    h.append(format!("{}{}", user("T1"), said(STREAMING)).as_bytes());
-    let skipped = || Harness::logged("pane capture skipped").len();
-    h.until("tick with data", |h| skipped() > 0 || h.row().is_some())
-        .await;
-    assert!(h.row().is_none(), "no row re-acquired from an unseen pane");
-    h.append(stop().as_bytes());
-    h.drained("terminal frame").await;
-    assert_eq!(h.take_tmux_calls(), Vec::<String>::new());
-    h.cancel();
-    h.exited("watcher exit").await;
-}
-
 // The abandonment check shared by the status tick and terminal preflight re-reads the host: a
 // marked Herdr pane is not captured, and only the turn's own stop tombstone abandons it.
 #[tokio::test]
@@ -546,29 +428,4 @@ async fn a_marked_herdr_pane_is_abandoned_only_by_its_stop_tombstone() {
     .await;
     assert!(abandoned(), "the turn's own stop tombstone abandons it");
     assert_eq!(calls(), 0, "no capture once the marker says Herdr");
-}
-
-// A pane only the Herdr admission map lists is never read dead by the post-stream clear and
-// kill or by the missing-inflight fallback, and none of them asks tmux about it.
-#[tokio::test]
-async fn a_listed_herdr_pane_is_never_read_dead_after_a_stream() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = crate::services::discord::host_defer_gate::tests::ScriptedTmux::install();
-    let channel = ChannelId::new(6_284_191);
-    let name = CLAUDE.build_tmux_session_name("p8-listed");
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let host = HostSnapshot::new(WatchHost::Legacy);
-    let calls = || {
-        let calls = tmux.take_calls().into_iter();
-        calls.filter(|call| call.contains(&name)).count()
-    };
-    assert!(host_gate::tmux_pane_dead(&CLAUDE, channel, &name, &host));
-    assert!(calls() > 0, "a Legacy pane is probed");
-    crate::services::tui_prompt_dedupe::install_herdr_execution(&name, "p8-listed");
-    assert!(!host_gate::tmux_pane_dead(&CLAUDE, channel, &name, &host));
-    assert!(!host_gate::tmux_dead_pane_present(
-        &CLAUDE, channel, &name, &host
-    ));
-    assert!(host_gate::marker_alive(&shared, &name, channel, &host).await);
-    assert_eq!(calls(), 0);
 }

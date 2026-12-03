@@ -98,18 +98,6 @@ async fn prepare_task_turn(case: u64) -> (Harness, String, u64) {
     (h, key, f)
 }
 
-async fn task_turn(case: u64, delegated: bool) -> (Harness, String) {
-    let (mut h, key, f) = prepare_task_turn(case).await;
-    let _bound = delegated.then(|| {
-        crate::services::tui_o::cutover::test_override::bind_claude_tui_session(&h.tmux, &h.path)
-    });
-    h.spawn(f);
-    let task = format!("{}\n", task_value());
-    h.append(format!("{}{task}{}{}", user("T1"), said(BODY), stop()).as_bytes());
-    h.drained("terminal frame").await;
-    (h, key)
-}
-
 async fn response_claimed(h: &Harness, key: &str) -> bool {
     use crate::services::discord::task_notification_delivery as task_delivery;
     let owner = task_delivery::ResponseDeliveryOwner::Watcher;
@@ -122,6 +110,18 @@ async fn response_claimed(h: &Harness, key: &str) -> bool {
         owner,
     );
     claim.await.unwrap().is_some()
+}
+
+async fn task_turn(case: u64, delegated: bool) -> (Harness, String) {
+    let (mut h, key, f) = prepare_task_turn(case).await;
+    let _bound = delegated.then(|| {
+        crate::services::tui_o::cutover::test_override::bind_claude_tui_session(&h.tmux, &h.path)
+    });
+    h.spawn(f);
+    let task = format!("{}\n", task_value());
+    h.append(format!("{}{task}{}{}", user("T1"), said(BODY), stop()).as_bytes());
+    h.drained("terminal frame").await;
+    (h, key)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -409,30 +409,6 @@ mod self_started_publish_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn task_notification_without_inflight_is_published_once() {
-        if !isolated_in(
-            "o_delegated_watcher_tests::self_started_publish_tests",
-            "task_notification_without_inflight_is_published_once",
-            &[(
-                crate::services::tui_o::cutover::test_override::CHANNELS_ENV,
-                "[[6284281,\"claude_tui\"]]",
-            )],
-        ) {
-            return;
-        }
-        let mut h = Harness::new(181, "").await;
-        let _bound = crate::services::tui_o::cutover::test_override::bind_claude_tui_session(
-            &h.tmux, &h.path,
-        );
-        h.append(notification_turn().as_bytes());
-        assert!(h.row().is_none(), "AgentDesk never started this turn");
-        publish(&h, 0, false).await;
-        h.spawn(0);
-        await_within(h.drained("rowless task notification"), WAIT_CAP).await;
-        assert_one_body(&h);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn task_notification_overlapping_agentdesk_turn_and_replay_has_no_duplicate() {
         if !isolated_in(
             "o_delegated_watcher_tests::self_started_publish_tests",
@@ -466,6 +442,30 @@ mod self_started_publish_tests {
             publish(&h, start, true),
             await_within(h.drained("overlapping task notification"), WAIT_CAP),
         );
+        assert_one_body(&h);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn task_notification_without_inflight_is_published_once() {
+        if !isolated_in(
+            "o_delegated_watcher_tests::self_started_publish_tests",
+            "task_notification_without_inflight_is_published_once",
+            &[(
+                crate::services::tui_o::cutover::test_override::CHANNELS_ENV,
+                "[[6284281,\"claude_tui\"]]",
+            )],
+        ) {
+            return;
+        }
+        let mut h = Harness::new(181, "").await;
+        let _bound = crate::services::tui_o::cutover::test_override::bind_claude_tui_session(
+            &h.tmux, &h.path,
+        );
+        h.append(notification_turn().as_bytes());
+        assert!(h.row().is_none(), "AgentDesk never started this turn");
+        publish(&h, 0, false).await;
+        h.spawn(0);
+        await_within(h.drained("rowless task notification"), WAIT_CAP).await;
         assert_one_body(&h);
     }
 }

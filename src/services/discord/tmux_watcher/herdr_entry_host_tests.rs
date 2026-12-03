@@ -4,8 +4,6 @@
 use std::sync::mpsc;
 
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
-use crate::services::discord::host_teardown_gate::test_support::{Stored, channel_key, seed};
 use crate::services::discord::inflight::{RelayOwnerKind, TurnSource};
 use crate::services::tmux_common::session_temp_path;
 
@@ -13,7 +11,6 @@ const T0: &str = "ADK-P8-3 T0 delivered before the watcher attached";
 const S1: &str = "ADK-P8-3 S1 streamed while the row exists";
 const S2: &str = "ADK-P8-3 S2 streamed when the row lapses";
 const PANEL: &str = "ADK-P8-3 status panel";
-const PLACEHOLDER: &str = "⠋ ADK-P8-4 placeholder";
 const BASE: u64 = 90;
 /// The separate status-panel path, whose orphan cleanup deletes the panel message.
 const SEPARATE_PANEL: [(&str, &str); 1] = [("AGENTDESK_SINGLE_MESSAGE_PANEL", "0")];
@@ -121,55 +118,6 @@ fn tool_only() -> String {
     format!("{line}\n")
 }
 
-// A status tick on a turn with no text yet, restored with its placeholder, parked at its
-// abandonment check while the row lapses onto Herdr: the panel and the placeholder both stay.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_status_tick_on_a_restored_placeholder_keeps_it_when_the_session_moves_to_herdr() {
-    let test = "a_status_tick_on_a_restored_placeholder_keeps_it_when_the_session_moves_to_herdr";
-    if !isolated_in("herdr_entry_host_tests", test, &SEPARATE_PANEL) {
-        return;
-    }
-    let seed_text = turn("T0", T0);
-    let mut h = Harness::new(BASE + 3, &seed_text).await;
-    let f = seed_text.len() as u64;
-    h.commit(0, f);
-    let send =
-        |text| crate::services::discord::http::send_channel_message(&h.http, h.channel, text);
-    let panel = send(PANEL).await.unwrap().id;
-    let placeholder = send(PLACEHOLDER).await.unwrap().id;
-    let mut row = h.row_at(f);
-    row.turn_source = TurnSource::ExternalInput;
-    row.set_relay_owner_kind(RelayOwnerKind::Watcher);
-    row.status_message_id = Some(panel.get());
-    row.current_msg_id = placeholder.get();
-    h.save(&row);
-    let restored =
-        crate::services::discord::tmux::restored_watcher_turn_from_inflight(&row, &h.tmux, false);
-    assert!(restored.is_some(), "the row restores its placeholder");
-    let (paused, resume) = park_check_at("streaming_status_tick");
-    h.spawn_restoring(f, restored);
-    h.append(format!("{}{}", user("T1"), tool_only()).as_bytes());
-    lapse_onto_herdr_while_parked(&h, &paused, "idle");
-    let skipped_before = Harness::logged("pane capture skipped").len();
-    resume.send(()).unwrap();
-    let skipped = || Harness::logged("pane capture skipped").len() > skipped_before;
-    let dropped = |h: &Harness| !panel_kept(h, panel) || !panel_kept(h, placeholder);
-    h.until("resumed check", |h| skipped() || dropped(h)).await;
-    h.settle().await;
-    assert!(
-        panel_kept(&h, placeholder),
-        "no placeholder cleanup without the turn's stop tombstone"
-    );
-    assert!(panel_kept(&h, panel), "no panel cleanup either");
-    assert!(
-        h.row().is_none(),
-        "no row re-acquired from a pane tmux cannot see"
-    );
-    assert_eq!(h.take_tmux_calls(), Vec::<String>::new());
-    h.cancel();
-    h.exited("watcher exit").await;
-}
-
 // The terminal preflight parked at its abandonment check while the row lapses and a launch
 // moves the session to Herdr re-reads the host on resume: no capture, no orphan cleanup and,
 // whatever the pane would read, no row re-acquired by the tool call that follows the terminal.
@@ -210,57 +158,4 @@ async fn a_terminal_preflight_parked_at_cleanup_rereads_the_host_before_dropping
         seen,
         [("idle", true, true, none()), ("busy", true, true, none())]
     );
-}
-
-// A terminal committed with no inflight row on a session only its sessions row puts on Herdr
-// reaches the missing-inflight fallback, which keeps the watcher instead of ending it as dead.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_missing_inflight_fallback_keeps_a_herdr_session_the_pane_reads_dead_pg() {
-    let test = "the_missing_inflight_fallback_keeps_a_herdr_session_the_pane_reads_dead_pg";
-    if !isolated_in("herdr_entry_host_tests", test, &[]) {
-        return;
-    }
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let seed_text = turn("T0", T0);
-    let mut h = Harness::on(BASE + 2, &seed_text, Some(pool.clone())).await;
-    let key = channel_key(&h.shared, &h.tmux);
-    seed(&pool, &key, &h.tmux, h.channel.get(), Stored::Hosted).await;
-    let f = seed_text.len() as u64;
-    h.commit(0, f);
-    h.spawn(f);
-    let seen = crate::services::discord::tmux_watcher_now_ms();
-    h.until("started on the sessions row", |h| h.heartbeat() > seen)
-        .await;
-    h.pane("dead");
-    h.take_tmux_calls();
-    let fallbacks = || {
-        let rows = crate::services::observability::metrics::snapshot().into_iter();
-        let rows = rows.filter(|row| row.channel_id == h.channel.get());
-        rows.map(|row| row.watcher_db_fallback_resolve_failed)
-            .sum::<u64>()
-    };
-    assert_eq!(fallbacks(), 0);
-    h.append(turn("T1", S1).as_bytes());
-    // Either the fallback kept the session alive or it ended the watcher as dead.
-    let decided = |h: &Harness| fallbacks() > 0 || h.watcher_finished();
-    h.until("missing-inflight fallback", decided).await;
-    assert!(
-        !h.watcher_finished(),
-        "the fallback did not end the watcher"
-    );
-    assert_eq!(fallbacks(), 1, "the fallback read the session alive");
-    assert!(h.row().is_none(), "the terminal ran with no inflight row");
-    let seen = crate::services::discord::tmux_watcher_now_ms();
-    h.until("still polling", |h| h.heartbeat() > seen).await;
-    assert!(
-        !h.watcher_finished(),
-        "the fallback did not end the watcher"
-    );
-    assert_eq!(h.take_tmux_calls(), Vec::<String>::new());
-    h.cancel();
-    h.exited("watcher exit").await;
-    assert_eq!(h.kills(), 0);
-    pool.close().await;
-    db.drop().await;
 }

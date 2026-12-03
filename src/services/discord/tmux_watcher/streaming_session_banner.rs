@@ -93,48 +93,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn watcher_rollover_advances_only_raw_response_bytes() {
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let channel_id = ChannelId::new(4153);
-        assert!(
-            shared
-                .ui
-                .placeholder_live_events
-                .set_session_panel_lifecycle_event(
-                    channel_id,
-                    Some("AgentDesk-codex#nonce-a"),
-                    "session_fresh",
-                    &json!({"provider_session_id": "session-a", "tmux_reused": false}),
-                )
-        );
-        let raw = "가나다 응답 본문 ".repeat(400);
-
-        let (plan, raw_split) = plan_watcher_streaming_rollover_with_session_banner(
-            &shared,
-            channel_id,
-            &ProviderKind::Codex,
-            1,
-            Some("2026-07-12T00:00:00Z"),
-            Some(0),
-            0,
-            &raw,
-            "⠸ 계속 처리 중",
-        )
-        .expect("prefixed production-sized body should roll over");
-
-        assert!(
-            raw_split < plan.split_at,
-            "wire prefix bytes must not advance the raw cursor"
-        );
-        let banner_prefix = plan
-            .frozen_chunk
-            .strip_suffix(&raw[..raw_split])
-            .expect("frozen first chunk ends with the consumed raw bytes");
-        assert!(banner_prefix.starts_with("🆕 새 세션 시작"));
-        assert!(raw_split > 0 && raw_split < raw.len());
-    }
-
-    #[test]
     fn terminal_uses_pinned_fallback_identity_after_inflight_cleanup() {
         let shared = crate::services::discord::make_shared_data_for_tests();
         let channel_id = ChannelId::new(4155);
@@ -181,5 +139,47 @@ mod tests {
 
         assert!(streaming.starts_with("🆕 새 세션 시작"));
         assert!(terminal.starts_with("🆕 새 세션 시작"));
+    }
+
+    #[test]
+    fn watcher_rollover_advances_only_raw_response_bytes() {
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let channel_id = ChannelId::new(4153);
+        assert!(
+            shared
+                .ui
+                .placeholder_live_events
+                .set_session_panel_lifecycle_event(
+                    channel_id,
+                    Some("AgentDesk-codex#nonce-a"),
+                    "session_fresh",
+                    &json!({"provider_session_id": "session-a", "tmux_reused": false}),
+                )
+        );
+        let raw = "가나다 응답 본문 ".repeat(400);
+
+        let (plan, raw_split) = plan_watcher_streaming_rollover_with_session_banner(
+            &shared,
+            channel_id,
+            &ProviderKind::Codex,
+            1,
+            Some("2026-07-12T00:00:00Z"),
+            Some(0),
+            0,
+            &raw,
+            "⠸ 계속 처리 중",
+        )
+        .expect("prefixed production-sized body should roll over");
+
+        assert!(
+            raw_split < plan.split_at,
+            "wire prefix bytes must not advance the raw cursor"
+        );
+        let banner_prefix = plan
+            .frozen_chunk
+            .strip_suffix(&raw[..raw_split])
+            .expect("frozen first chunk ends with the consumed raw bytes");
+        assert!(banner_prefix.starts_with("🆕 새 세션 시작"));
+        assert!(raw_split > 0 && raw_split < raw.len());
     }
 }

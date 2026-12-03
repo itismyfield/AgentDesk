@@ -99,16 +99,9 @@ pub struct SourceCertificate {
     end: u64,
     generation: i64,
     reset: u64,
-    #[cfg(all(any(test, feature = "test-support"), unix))]
-    seal: PrefixSeal,
 }
 
 impl SourceCertificate {
-    #[cfg(all(any(test, feature = "test-support"), unix))]
-    pub fn prefix_is_current(&self) -> bool {
-        self.seal.is_current()
-    }
-
     pub fn matches(&self, end: u64, generation: i64, reset: u64) -> bool {
         self.end == end
             && self.generation == generation
@@ -128,7 +121,6 @@ impl SourceCertificate {
             end,
             generation,
             reset,
-            seal: seal.clone(),
         })
     }
 }

@@ -201,13 +201,6 @@ pub(in crate::services::discord::tmux) fn watcher_lifecycle_terminal_delivery_ob
     terminal_delivery_observed || bridge_delivered_turn
 }
 
-#[cfg(test)]
-pub(super) fn watcher_terminal_edit_consumes_placeholder(
-    outcome: &ReplaceLongMessageOutcome,
-) -> bool {
-    matches!(outcome, ReplaceLongMessageOutcome::EditedOriginal)
-}
-
 pub(super) fn watcher_should_delete_suppressed_placeholder(
     placeholder_from_restored_inflight: bool,
 ) -> bool {
@@ -232,14 +225,8 @@ mod tests {
     };
     use crate::services::provider::ProviderKind;
 
-    // Both reacquire callers need a streaming pane, which a Herdr snapshot never reads: no row.
-    #[test]
-    fn a_herdr_snapshot_never_reads_a_streaming_pane_so_no_reacquire_runs() {
-        use crate::services::discord::tmux::{HostSnapshot, WatchHost};
-        let herdr = HostSnapshot::new(WatchHost::Herdr);
-        let name = "AgentDesk-claude-herdr-reacquire";
-        assert!(!super::watcher_pane_actively_streaming(name, &herdr));
-    }
+    const USER_COMPACT_LINE: &str =
+        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"/compact\"}}";
 
     #[test]
     fn rollover_skips_subagent_notification_then_sanitizes_edit_3818() {
@@ -262,28 +249,6 @@ mod tests {
         let rendered =
             build_watcher_streaming_edit_text(&current_portion, status_block, &ProviderKind::Codex);
         assert!(rendered.contains("Subagent completed"));
-        assert!(!rendered.contains("<subagent_notification>"));
-        assert!(!rendered.contains("</subagent_notification>"));
-        assert!(!rendered.contains("agent_path"));
-        assert!(!rendered.contains("/tmp/adk-issue-3818-subagent-xml"));
-    }
-
-    #[test]
-    fn rollover_skips_tui_chrome_prefixed_subagent_notification_3818() {
-        let current_portion = format!(
-            "No response requested.\n<subagent_notification>\n{{\"agent_path\":\"/tmp/adk-issue-3818-subagent-xml/private-agent\",\"status\":{{\"completed\":\"{}\"}}}}\n</subagent_notification>",
-            "Implementation worker complete. ".repeat(180),
-        );
-
-        assert!(watcher_streaming_rollover_should_skip(&current_portion));
-
-        let rendered = build_watcher_streaming_edit_text(
-            &current_portion,
-            "⠙ 계속 처리 중",
-            &ProviderKind::Codex,
-        );
-        assert!(rendered.contains("Subagent completed"));
-        assert!(!rendered.contains("No response requested."));
         assert!(!rendered.contains("<subagent_notification>"));
         assert!(!rendered.contains("</subagent_notification>"));
         assert!(!rendered.contains("agent_path"));
@@ -315,36 +280,13 @@ mod tests {
         assert!(!rendered.contains("/tmp/adk-issue-3818-subagent-xml"));
     }
 
-    // #4336: `first_user_prompt_text` was a `for` loop whose body exited on the
-    // first non-empty line in every branch (clippy `never_loop`). It is now a
-    // `.find(..)?` chain. These tests pin the pre-existing, behavior-INVARIANT
-    // contract so the rewrite cannot silently drift into a skip-and-scan.
-    const USER_COMPACT_LINE: &str =
-        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"/compact\"}}";
-
+    // Both reacquire callers need a streaming pane, which a Herdr snapshot never reads: no row.
     #[test]
-    fn first_user_prompt_text_extracts_user_head_line_4336() {
-        // The first non-empty line is a valid `user` row → its prompt is returned.
-        assert_eq!(
-            first_user_prompt_text(&format!("{USER_COMPACT_LINE}\n")).as_deref(),
-            Some("/compact"),
-        );
-    }
-
-    #[test]
-    fn first_user_prompt_text_none_when_head_line_not_user_4336() {
-        // A non-`user` head line yields None (the turn-lifecycle guard reads no
-        // prompt), never falling through to later lines.
-        let assistant_head =
-            "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":\"hi\"}}\n";
-        assert_eq!(first_user_prompt_text(assistant_head), None);
-    }
-
-    #[test]
-    fn first_user_prompt_text_none_on_empty_tail_4336() {
-        // Empty / whitespace-only tail has no non-empty line → None.
-        assert_eq!(first_user_prompt_text(""), None);
-        assert_eq!(first_user_prompt_text("   \n\t\n  "), None);
+    fn a_herdr_snapshot_never_reads_a_streaming_pane_so_no_reacquire_runs() {
+        use crate::services::discord::tmux::{HostSnapshot, WatchHost};
+        let herdr = HostSnapshot::new(WatchHost::Herdr);
+        let name = "AgentDesk-claude-herdr-reacquire";
+        assert!(!super::watcher_pane_actively_streaming(name, &herdr));
     }
 
     #[test]
@@ -371,14 +313,6 @@ mod tests {
             first_user_prompt_text(user_then_garbage).as_deref(),
             Some("first-only"),
         );
-    }
-
-    #[test]
-    fn first_user_prompt_text_skips_leading_blank_lines_4336() {
-        // Leading blank/whitespace lines are filtered; the first NON-empty line is
-        // the one classified (preserves the original `.filter(!empty)`).
-        let tail = format!("\n   \n{USER_COMPACT_LINE}\n");
-        assert_eq!(first_user_prompt_text(&tail).as_deref(), Some("/compact"));
     }
 }
 

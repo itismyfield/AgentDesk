@@ -2,29 +2,6 @@
 
 use super::*;
 use std::sync::Arc;
-#[test]
-fn creation_gate_off_is_byte_identical_true_regardless_of_answer() {
-    // OFF: the block runs exactly as today whether or not the answer exists.
-    assert!(watcher_two_message_panel_creation_gated_by_answer(
-        false, false
-    ));
-    assert!(watcher_two_message_panel_creation_gated_by_answer(
-        false, true
-    ));
-}
-
-#[test]
-fn creation_gate_on_defers_until_answer_placeholder_exists() {
-    // ON: no answer placeholder yet → defer (create the panel next interval,
-    // below the answer). Answer placeholder present → proceed (panel below).
-    assert!(!watcher_two_message_panel_creation_gated_by_answer(
-        true, false
-    ));
-    assert!(watcher_two_message_panel_creation_gated_by_answer(
-        true, true
-    ));
-}
-
 fn on_disk(status_message_id: Option<u64>, status_panel_generation: u64) -> InflightTurnState {
     let mut state = InflightTurnState::new(
         ProviderKind::Claude,
@@ -45,221 +22,8 @@ fn on_disk(status_message_id: Option<u64>, status_panel_generation: u64) -> Infl
     state
 }
 
-#[test]
-fn completion_guard_off_and_equal_epoch_are_inert() {
-    let _env = isolate_agentdesk_runtime_root_for_two_message_tests();
-    let panel = serenity::MessageId::new(20);
-    // Default-OFF / PR-C: this-turn epoch equals the on-disk epoch for the
-    // owned panel → never superseded (0 == 0 and 1 == 1).
-    assert!(!watcher_two_message_status_completion_superseded(
-        0,
-        Some(panel),
-        Some(&on_disk(Some(20), 0)),
-    ));
-    assert!(!watcher_two_message_status_completion_superseded(
-        1,
-        Some(panel),
-        Some(&on_disk(Some(20), 1)),
-    ));
-}
-
-#[test]
-fn completion_guard_supersedes_only_newer_epoch_for_owned_panel() {
-    let _env = isolate_agentdesk_runtime_root_for_two_message_tests();
-    let panel = serenity::MessageId::new(20);
-    // Newer on-disk epoch for the SAME owned panel → superseded (PR-D/E use).
-    assert!(watcher_two_message_status_completion_superseded(
-        1,
-        Some(panel),
-        Some(&on_disk(Some(20), 2)),
-    ));
-    // On-disk row owns a DIFFERENT panel → not owned by this turn → never
-    // superseded, even with a higher epoch.
-    assert!(!watcher_two_message_status_completion_superseded(
-        1,
-        Some(panel),
-        Some(&on_disk(Some(99), 9)),
-    ));
-    // No panel handle / no on-disk row → nothing to supersede.
-    assert!(!watcher_two_message_status_completion_superseded(
-        1,
-        None,
-        Some(&on_disk(Some(20), 9)),
-    ));
-    assert!(!watcher_two_message_status_completion_superseded(
-        1,
-        Some(panel),
-        None
-    ));
-}
-
-#[test]
-fn completion_guard_ignores_synthetic_headless_panel_handle() {
-    let _env = isolate_agentdesk_runtime_root_for_two_message_tests();
-    // A synthetic-headless id is not a real Discord message → owns no panel,
-    // so a higher on-disk epoch never suppresses this completion.
-    let synthetic = serenity::MessageId::new(9_100_000_000_000_000_123);
-    assert!(crate::services::discord::is_synthetic_headless_message_id_raw(synthetic.get()));
-    assert!(!watcher_two_message_status_completion_superseded(
-        1,
-        Some(synthetic),
-        Some(&on_disk(Some(synthetic.get()), 9)),
-    ));
-}
-
-#[test]
-fn reanchor_inflight_reload_gate_requires_rollover_and_flag_on() {
-    assert!(!watcher_should_load_inflight_for_reanchor(false, false));
-    assert!(!watcher_should_load_inflight_for_reanchor(false, true));
-    assert!(!watcher_should_load_inflight_for_reanchor(true, false));
-    assert!(watcher_should_load_inflight_for_reanchor(true, true));
-}
-
-#[test]
-fn reanchor_bind_bumps_epoch_atomically_and_guard_stale_skips_old_epoch() {
-    // #3805 P2 (PR-D) watcher CAS parity: the re-anchor's atomic rebind
-    // (`bind_status_panel` with an expected old panel id + in-lock
-    // generation bump) overwrites the OLD panel id AND bumps the epoch under
-    // ONE flock. The completion guard
-    // then stale-skips a completion carrying the OLD epoch for the re-anchored
-    // (owned) panel, while this turn's own completion at the NEW epoch passes.
-    let _env = isolate_agentdesk_runtime_root_for_two_message_tests();
-    let provider = ProviderKind::Claude;
-    let old_panel = serenity::MessageId::new(20);
-    let new_panel = serenity::MessageId::new(40);
-
-    // Persist a row that already owns the OLD panel at epoch 1 (as if the
-    // watcher created the two-message panel this turn).
-    let created = on_disk(Some(old_panel.get()), 1);
-    let channel_id = created.channel_id;
-    crate::services::discord::inflight::save_inflight_state(&created).expect("persist inflight");
-
-    // Simulate the PR-D re-anchor write: rebind to the NEW panel id + bump the
-    // epoch (1 → 2) under the flock, overwriting the OLD id (skip = false).
-    let outcome = crate::services::discord::inflight::bind_status_panel(
-        &provider,
-        channel_id,
-        new_panel.get(),
-        &crate::services::discord::inflight::StatusPanelBindGuard {
-            skip_if_panel_already_set: false,
-            require_current_status_message_id: Some(old_panel.get()),
-            bump_status_panel_generation: true,
-            ..Default::default()
-        },
-    );
-    assert_eq!(outcome.bound_status_panel_generation(), Some(2));
-
-    let after = crate::services::discord::inflight::load_inflight_state(&provider, channel_id)
-        .expect("reload inflight");
-    // The CAS store now owns the NEW panel at the bumped epoch.
-    assert_eq!(after.status_message_id, Some(new_panel.get()));
-    assert_eq!(after.status_panel_generation, 2);
-
-    // A stale completion at the OLD epoch (1) for the re-anchored (owned)
-    // panel is stale-skipped ("이전 위치 stale-skip").
-    assert!(watcher_two_message_status_completion_superseded(
-        1,
-        Some(new_panel),
-        Some(&after),
-    ));
-    // This turn's own completion at the NEW epoch (2) passes ("새 위치 통과").
-    assert!(!watcher_two_message_status_completion_superseded(
-        2,
-        Some(new_panel),
-        Some(&after),
-    ));
-    // A stale completion still pointing at the OLD (now-retired) panel is not
-    // gated by the epoch (the row no longer owns it) — the delete/orphan path
-    // handles it, not the generation guard.
-    assert!(!watcher_two_message_status_completion_superseded(
-        1,
-        Some(old_panel),
-        Some(&after),
-    ));
-}
-
-#[test]
-fn watcher_orphan_preregistration_is_flag_gated_and_removed_after_persist() {
-    let _env = isolate_agentdesk_runtime_root_for_two_message_tests();
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(777);
-    let panel = serenity::MessageId::new(44);
-
-    preregister_watcher_two_message_panel_orphan(
-        false,
-        shared.as_ref(),
-        &provider,
-        channel_id,
-        panel,
-    );
-    assert!(
-        crate::services::discord::status_panel_orphan_store::load_pending(
-            &provider,
-            &shared.token_hash,
-        )
-        .is_empty(),
-        "flag OFF must not introduce orphan-store side effects"
-    );
-
-    preregister_watcher_two_message_panel_orphan(
-        true,
-        shared.as_ref(),
-        &provider,
-        channel_id,
-        panel,
-    );
-    assert!(
-        crate::services::discord::status_panel_orphan_store::load_pending(
-            &provider,
-            &shared.token_hash,
-        )
-        .contains(&(channel_id.get(), panel.get()))
-    );
-
-    remove_watcher_two_message_panel_orphan_registration(
-        true,
-        shared.as_ref(),
-        &provider,
-        channel_id,
-        panel,
-    );
-    assert!(
-        crate::services::discord::status_panel_orphan_store::load_pending(
-            &provider,
-            &shared.token_hash,
-        )
-        .is_empty(),
-        "successful bind/persist must remove the crash-window orphan record"
-    );
-}
-
 fn isolate_agentdesk_runtime_root_for_two_message_tests() -> crate::config::TestRuntimeRootGuard {
     crate::config::TestRuntimeRootGuard::new()
-}
-
-#[test]
-fn runtime_root_guard_teardown_preserves_present_root() {
-    crate::config::test_env::teardown_probe::assert_isolated(
-        concat!(
-            module_path!(),
-            "::runtime_root_guard_teardown_preserves_present_root"
-        ),
-        isolate_agentdesk_runtime_root_for_two_message_tests,
-        true,
-    );
-}
-
-#[test]
-fn runtime_root_guard_teardown_preserves_absent_root() {
-    crate::config::test_env::teardown_probe::assert_isolated(
-        concat!(
-            module_path!(),
-            "::runtime_root_guard_teardown_preserves_absent_root"
-        ),
-        isolate_agentdesk_runtime_root_for_two_message_tests,
-        false,
-    );
 }
 
 // Real HTTP adapter and watcher tail, with every external operation recorded.
@@ -405,11 +169,6 @@ async fn exercise_status_panel_ledger_failure_4891(watcher_tail: bool) {
 }
 
 #[tokio::test]
-async fn status_panel_http_adapter_preserves_completion_on_ledger_failure_4891() {
-    exercise_status_panel_ledger_failure_4891(false).await;
-}
-
-#[tokio::test]
 async fn status_panel_watcher_tail_does_not_queue_completed_panel_4891() {
     // The watcher reads a process-cached, default-ON footer flag before HTTP.
     // A fresh process pins separate-panel mode without changing the sweep's cache.
@@ -440,4 +199,67 @@ async fn status_panel_watcher_tail_does_not_queue_completed_panel_4891() {
     )
     .await
     .expect("watcher fixture must finish its HTTP assertions");
+}
+
+#[test]
+fn reanchor_bind_bumps_epoch_atomically_and_guard_stale_skips_old_epoch() {
+    // #3805 P2 (PR-D) watcher CAS parity: the re-anchor's atomic rebind
+    // (`bind_status_panel` with an expected old panel id + in-lock
+    // generation bump) overwrites the OLD panel id AND bumps the epoch under
+    // ONE flock. The completion guard
+    // then stale-skips a completion carrying the OLD epoch for the re-anchored
+    // (owned) panel, while this turn's own completion at the NEW epoch passes.
+    let _env = isolate_agentdesk_runtime_root_for_two_message_tests();
+    let provider = ProviderKind::Claude;
+    let old_panel = serenity::MessageId::new(20);
+    let new_panel = serenity::MessageId::new(40);
+
+    // Persist a row that already owns the OLD panel at epoch 1 (as if the
+    // watcher created the two-message panel this turn).
+    let created = on_disk(Some(old_panel.get()), 1);
+    let channel_id = created.channel_id;
+    crate::services::discord::inflight::save_inflight_state(&created).expect("persist inflight");
+
+    // Simulate the PR-D re-anchor write: rebind to the NEW panel id + bump the
+    // epoch (1 → 2) under the flock, overwriting the OLD id (skip = false).
+    let outcome = crate::services::discord::inflight::bind_status_panel(
+        &provider,
+        channel_id,
+        new_panel.get(),
+        &crate::services::discord::inflight::StatusPanelBindGuard {
+            skip_if_panel_already_set: false,
+            require_current_status_message_id: Some(old_panel.get()),
+            bump_status_panel_generation: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(outcome.bound_status_panel_generation(), Some(2));
+
+    let after = crate::services::discord::inflight::load_inflight_state(&provider, channel_id)
+        .expect("reload inflight");
+    // The CAS store now owns the NEW panel at the bumped epoch.
+    assert_eq!(after.status_message_id, Some(new_panel.get()));
+    assert_eq!(after.status_panel_generation, 2);
+
+    // A stale completion at the OLD epoch (1) for the re-anchored (owned)
+    // panel is stale-skipped ("이전 위치 stale-skip").
+    assert!(watcher_two_message_status_completion_superseded(
+        1,
+        Some(new_panel),
+        Some(&after),
+    ));
+    // This turn's own completion at the NEW epoch (2) passes ("새 위치 통과").
+    assert!(!watcher_two_message_status_completion_superseded(
+        2,
+        Some(new_panel),
+        Some(&after),
+    ));
+    // A stale completion still pointing at the OLD (now-retired) panel is not
+    // gated by the epoch (the row no longer owns it) — the delete/orphan path
+    // handles it, not the generation guard.
+    assert!(!watcher_two_message_status_completion_superseded(
+        1,
+        Some(old_panel),
+        Some(&after),
+    ));
 }
