@@ -238,6 +238,7 @@ impl<T: HerdrTransport> InteractiveSessionHost for HerdrHost<T> {
     // Supported operations, not admission: no production path selects Herdr.
     fn capabilities(&self) -> HostCapabilities {
         HostCapabilities {
+            publish_planned_session_resume: false,
             idle_cleanup: false,
             send_text: true,
             send_keys: true,

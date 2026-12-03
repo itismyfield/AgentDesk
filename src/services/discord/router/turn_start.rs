@@ -393,16 +393,17 @@ pub(super) async fn emit_planned_session_strategy(
         Option<&str>,
     ),
 ) {
-    use crate::services::turn_host::TurnHost;
     if shared.pg_pool.is_none() {
         return;
     }
-    let awaits_proof = matches!(host, TurnHost::Herdr(_) | TurnHost::Refused(_));
+    let Some(publish_planned_resume) = host.can_publish_planned_session_resume() else {
+        return;
+    };
     let Some(event) = planned_session_strategy_event(
-        awaits_proof,
+        !publish_planned_resume,
         selection.0.as_deref(),
         selection.1,
-        !awaits_proof && cli_just_spawned_for_emit(tmux),
+        publish_planned_resume && cli_just_spawned_for_emit(tmux),
         selection.2,
     ) else {
         return;
@@ -425,12 +426,12 @@ pub(super) fn planned_session_strategy_event(
     cli_was_just_spawned: bool,
     recovery_message_count: Option<usize>,
 ) -> Option<TurnEvent> {
-    if awaits_proof {
-        return None;
-    }
     let provider_session_id = provider_session_id
         .map(str::trim)
         .filter(|value| !value.is_empty());
+    if awaits_proof && provider_session_id.is_some() {
+        return None;
+    }
     let reason = match reason {
         "selector_loaded" => "db_provider_session_restored",
         _ => reason,

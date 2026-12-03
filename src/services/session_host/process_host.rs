@@ -25,6 +25,7 @@ impl InteractiveSessionHost for ProcessHost {
 
     fn capabilities(&self) -> HostCapabilities {
         HostCapabilities {
+            publish_planned_session_resume: true,
             send_text: true,
             execution_pid: true,
             ..HostCapabilities::default()

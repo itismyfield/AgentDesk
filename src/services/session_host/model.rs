@@ -123,6 +123,8 @@ pub enum HostError {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct HostCapabilities {
+    /// The turn planner may publish a resume before the provider confirms it.
+    pub publish_planned_session_resume: bool,
     pub idle_cleanup: bool,
     pub send_text: bool,
     pub send_keys: bool,

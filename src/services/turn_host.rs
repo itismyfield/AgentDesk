@@ -14,6 +14,7 @@ use crate::services::herdr_admission::{self, StopCause};
 use crate::services::herdr_launch::{HerdrLaunchEndpoint, o_bootstrap_base, o_writer_ready};
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::thread_host::{self, PolicyHost};
+use crate::services::session_host::{HostKind, host_for};
 use crate::services::tui_prompt_dedupe::clear_relaunch::herdr_bootstrap;
 
 #[derive(Debug)]
@@ -25,6 +26,18 @@ pub enum TurnHost {
     /// finished moving back: that execution ends and its session returns to tmux first.
     Return(Box<ReturnPlan>),
     Refused(HerdrRefusal),
+}
+
+impl TurnHost {
+    /// `None` when the turn was refused before any strategy can be published.
+    pub fn can_publish_planned_session_resume(&self) -> Option<bool> {
+        let kind = match self {
+            Self::Tmux | Self::Return(_) => HostKind::Tmux,
+            Self::Herdr(_) => HostKind::Herdr,
+            Self::Refused(_) => return None,
+        };
+        Some(host_for(kind).capabilities().publish_planned_session_resume)
+    }
 }
 
 #[derive(Debug)]
