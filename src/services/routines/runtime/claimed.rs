@@ -1,13 +1,44 @@
-use super::super::{legacy_body_census, run_diagnostics};
 use super::*;
+use crate::services::routines::{run_diagnostics, trigger};
 
 pub async fn execute_claimed_script_run(
     store: &RoutineStore,
     loader: &RoutineScriptLoader,
+    routine_dirs: &[PathBuf],
     agent_executor: Option<&RoutineAgentExecutor>,
     claimed: ClaimedRoutineRun,
     pause_on_terminal_failure: bool,
 ) -> Result<Option<RoutineRunOutcome>> {
+    let script = loader.get_script(&claimed.script_ref).and_then(|script| {
+        script.ok_or_else(|| anyhow::anyhow!("routine script {} is not loaded", claimed.script_ref))
+    });
+    if let Err(message) = validate_claimed_migrated_launchd_run(&script, &claimed, routine_dirs) {
+        let result_json = Some(json!({
+            "error": message, "script_ref": claimed.script_ref,
+            "blocked_by": "migrated_launchd_validation",
+        }));
+        let closed = store
+            .fail_run_and_pause_as_migration_invalid(&claimed.run_id, &message, result_json.clone())
+            .await?;
+        return Ok(closed.then_some(RoutineRunOutcome {
+            run_id: claimed.run_id,
+            routine_id: claimed.routine_id,
+            script_ref: claimed.script_ref,
+            action: "error".into(),
+            status: "failed".into(),
+            result_json,
+            error: Some(message),
+            fresh_context_guaranteed: false,
+        }));
+    }
+    let trigger = if let Ok(script) = &script
+        && script.metadata.get("check").is_some()
+    {
+        let script = script.clone();
+        Some(tokio::task::spawn_blocking(move || trigger::run_check(&script)).await?)
+    } else {
+        None
+    };
     let fresh_context_guaranteed = pre_provider_fresh_context_guaranteed();
     let agent = load_tick_agent_context(store, claimed.agent_id.as_deref()).await?;
     let observations = match store
@@ -28,11 +59,12 @@ pub async fn execute_claimed_script_run(
             Vec::new()
         }
     };
-    let observations = if legacy_body_census::applies(&claimed.script_ref) {
-        vec![legacy_body_census::observation(store).await]
-    } else {
-        observations
-    };
+    let observations =
+        if crate::services::routines::legacy_body_census::applies(&claimed.script_ref) {
+            vec![crate::services::routines::legacy_body_census::observation(store).await]
+        } else {
+            observations
+        };
     let observation_count = observations.len();
     let observations = if observations.is_empty() {
         None
@@ -83,6 +115,7 @@ pub async fn execute_claimed_script_run(
         observation_count,
         automation_inventory_count,
         claimed.checkpoint.as_ref(),
+        trigger.as_ref(),
     )
     .await;
     let context = RoutineTickContext {
@@ -100,6 +133,7 @@ pub async fn execute_claimed_script_run(
         },
         agent,
         checkpoint: claimed.checkpoint.clone(),
+        trigger,
         now: chrono::Utc::now(),
         observations,
         automation_inventory,
@@ -107,7 +141,8 @@ pub async fn execute_claimed_script_run(
     };
 
     store.heartbeat_run(&claimed.run_id).await?;
-    let action = match loader.execute_tick(&claimed.script_ref, context) {
+    let action = script.and_then(|script| loader.execute_loaded_tick(&script, context));
+    let action = match action {
         Ok(action) => action,
         Err(error) => {
             let diagnostic = error.to_string();
@@ -165,4 +200,22 @@ pub async fn execute_claimed_script_run(
         pause_on_terminal_failure,
     )
     .await
+}
+
+pub(super) fn validate_claimed_migrated_launchd_run(
+    script: &Result<super::super::loader::LoadedRoutineScript>,
+    claimed: &ClaimedRoutineRun,
+    dirs: &[PathBuf],
+) -> Result<(), String> {
+    if !is_migrated_launchd_script_ref(&claimed.script_ref) {
+        return Ok(());
+    }
+    let script = script.as_ref().map_err(ToString::to_string)?;
+    validate_migrated_launchd_activation(
+        &claimed.script_ref,
+        claimed.checkpoint.as_ref(),
+        Some(&script.metadata),
+        dirs,
+    )
+    .map_err(|error| error.to_string())
 }
