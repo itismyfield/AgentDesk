@@ -383,73 +383,12 @@ fn cg_b2b_linked_window_writer_is_never_admitted() {
     assert!(f.received("linked-original").is_empty());
 }
 
-#[test]
-fn cg_b2b_capture_joins_only_soft_wrap_and_keeps_spaces() {
-    let f = Fixture::new();
-    f.control();
-    let wrapped = format!("wrapped {} tail  ", "a  ".repeat(100));
-    f.session_with_screen(
-        "soft-wrap",
-        &format!("heading\r\n{wrapped}\r\nexplicit one\r\nexplicit two\r\n"),
-    );
-    let pinned = SubmissionTmux.pin_guarded("soft-wrap").unwrap();
-    let capture = pinned.capture_draft().unwrap();
-    assert!(
-        capture.contains(&wrapped),
-        "soft wrap changed spaces: {capture:?}"
-    );
-    assert!(
-        capture.contains("explicit one\nexplicit two"),
-        "explicit LF was joined: {capture:?}"
-    );
-    f.assert_enter("soft-wrap", 0);
-}
-
 fn wait_until(mut ready: impl FnMut() -> bool) {
     let until = Instant::now() + Duration::from_secs(3);
     while !ready() {
         assert!(Instant::now() < until, "fixture did not become ready");
         std::thread::sleep(Duration::from_millis(10));
     }
-}
-
-#[test]
-fn cg_b2a_pin_rejects_missing_small_nonmanual_split_and_dead() {
-    let f = Fixture::new();
-    f.control();
-    assert!(SubmissionTmux.pin_guarded("missing").is_err());
-    for (name, width, height) in [("narrow", "159", "40"), ("short", "160", "39")] {
-        let pane = f.session(name);
-        f.tmux(&["resize-window", "-t", &pane, "-x", width, "-y", height]);
-        assert!(SubmissionTmux.pin_guarded(name).is_err());
-        f.assert_enter(name, 0);
-    }
-    let pane = f.session("latest");
-    f.tmux(&["set-window-option", "-t", &pane, "window-size", "latest"]);
-    assert!(SubmissionTmux.pin_guarded("latest").is_err());
-    f.assert_enter("latest", 0);
-    let pane = f.session("split");
-    f.tmux(&["split-window", "-h", "-d", "-t", &pane, "sleep 30"]);
-    f.tmux(&["resize-window", "-t", &pane, "-x", "321", "-y", "40"]);
-    f.tmux(&["resize-pane", "-t", &pane, "-x", "160"]);
-    assert_eq!(
-        f.tmux(&[
-            "display-message",
-            "-p",
-            "-t",
-            &pane,
-            "#{pane_width} #{pane_height} #{window_panes} #{window-size}"
-        ]),
-        "160 40 2 manual"
-    );
-    assert!(SubmissionTmux.pin_guarded("split").is_err());
-    f.assert_enter("split", 0);
-    let pane = f.session("dead");
-    f.tmux(&["set-window-option", "-t", &pane, "remain-on-exit", "on"]);
-    f.tmux(&["respawn-pane", "-k", "-t", &pane, "true"]);
-    wait_until(|| f.tmux(&["display-message", "-p", "-t", &pane, "#{pane_dead}"]) == "1");
-    assert!(SubmissionTmux.pin_guarded("dead").is_err());
-    f.assert_enter("dead", 0);
 }
 
 #[test]

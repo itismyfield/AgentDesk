@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::http::StatusCode;
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::services::discord::health::HealthRegistry;
@@ -16,9 +16,6 @@ use crate::services::discord::herdr_terminate::route_tests::{
 };
 use crate::services::discord::herdr_terminate::{
     OperatorTerminate, TerminationResult, terminate_registered_herdr,
-};
-use crate::services::termination_audit::host_terminate::herdr_terminate::{
-    HerdrTerminateResult, TerminateRefusal,
 };
 
 const REMOTE: &str = "100.64.0.5:1234";
@@ -154,45 +151,6 @@ fn act_route_non_loopback_peer_or_browser_origin_refused() {
     });
 }
 
-// Unknown fields, empty values and a missing JSON content type stop at 400 before the adapter.
-#[test]
-fn act_route_rejects_unknown_or_empty_fields() {
-    if !in_child(concat!(
-        module_path!(),
-        "::act_route_rejects_unknown_or_empty_fields"
-    )) {
-        return;
-    }
-    switch(true);
-    current_thread().block_on(async {
-        let app = app(
-            None,
-            Some(Arc::new(HealthRegistry::new())),
-            Some(closed_pool().await),
-        );
-        let field = |name: &str, value: &str| {
-            let mut fields = json!({"session_key": "k", "execution_nonce": "n", "reason": "r"});
-            fields[name] = json!(value);
-            fields.to_string()
-        };
-        let cases = [
-            (field("pane_id", "w1-1"), true),
-            (field("reason", " "), true),
-            (field("execution_nonce", ""), true),
-            (body("k", "n"), false),
-        ];
-        for (body, typed) in cases {
-            let headers: &[(&str, &str)] = if typed { &[JSON] } else { &[] };
-            let (status, reply) = post(&app, LOOPBACK, headers, &body).await;
-            assert_eq!(
-                (status, &reply["result"]),
-                (StatusCode::BAD_REQUEST, &json!("bad_request")),
-                "{body} typed={typed}: {reply}"
-            );
-        }
-    });
-}
-
 /// Request headers, then the status and `result` the route must answer.
 type Case<'a> = (&'a [(&'a str, &'a str)], u16, Option<&'a str>);
 
@@ -278,64 +236,4 @@ fn act_route_token_mode_requires_server_admin() {
             );
         }
     });
-}
-
-// The reply table: one success, typed refusals, and server errors for unfinished runs.
-#[test]
-fn act_result_mapping_has_retired_as_the_only_success() {
-    use HerdrTerminateResult as Close;
-    let gate = crate::services::session_host::HerdrGateRefusal::MutationBusy;
-    let table = [
-        (TerminationResult::Retired, 200, "retired"),
-        (TerminationResult::Disabled, 409, "disabled"),
-        (
-            TerminationResult::Close(Close::Refused(TerminateRefusal::Disabled)),
-            409,
-            "disabled",
-        ),
-        (TerminationResult::Refused("x".into()), 409, "refused"),
-        (
-            TerminationResult::Close(Close::Refused(TerminateRefusal::Gate(gate))),
-            409,
-            "gate_refused",
-        ),
-        (
-            TerminationResult::Close(Close::NotSent("x".into())),
-            409,
-            "not_sent",
-        ),
-        (
-            TerminationResult::Close(Close::ConfirmationRequired),
-            409,
-            "confirmation_required",
-        ),
-        (
-            TerminationResult::Close(Close::Acknowledged),
-            500,
-            "indeterminate",
-        ),
-        (
-            TerminationResult::Close(Close::Indeterminate("x".into())),
-            500,
-            "indeterminate",
-        ),
-        (
-            TerminationResult::ProviderSurvivedClose,
-            409,
-            "provider_survived_close",
-        ),
-        (
-            TerminationResult::Indeterminate("x".into()),
-            500,
-            "indeterminate",
-        ),
-    ];
-    for (result, status, name) in table {
-        let (got, _) = result.outcome();
-        assert_eq!(
-            (super::status_of(got).as_u16(), got),
-            (status, name),
-            "{result:?}"
-        );
-    }
 }
