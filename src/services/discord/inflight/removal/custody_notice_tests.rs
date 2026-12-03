@@ -6,7 +6,7 @@ use super::custody_notice::{enqueue_custody_notices, notices};
 #[cfg(unix)]
 use super::custody_notice_test_support::{NativeOutcome, native_attempt, seed_legacy_notice};
 use super::custody_notice_test_support::{
-    custody, episode_dirs, finish, harness, rows, snapshot, tui_direct,
+    age_tree, custody, episode_dirs, finish, harness, rows, snapshot, tui_direct,
 };
 use super::nondestructive_loader_tests::{CLAUDE, Env, G, row};
 use super::*;
@@ -354,6 +354,40 @@ async fn output_custody_respects_preservation_origin_and_delivery_pg() {
     }
     assert_eq!(notices.len(), 4);
     assert_eq!(snapshot(&other), before);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn boot_output_notice_waits_for_tui_o_replay_pg() {
+    use super::custody_notice_test_support::replay_pending;
+    use crate::services::tui_o::store::ledger::LedgerEntry;
+
+    let (env, db, pool) = harness("boot output replay").await.unwrap();
+    let (posted, missed) = (821, 831);
+    let mut delivered = replay_pending(&env, posted);
+    let mut rejected = replay_pending(&env, missed);
+
+    let while_pending = boot(&env, Some(&pool)).await;
+    delivered
+        .append_ledger(LedgerEntry::Posted {
+            serial: 1,
+            msg_id: 102,
+            confirmation: None,
+        })
+        .unwrap();
+    rejected
+        .append_ledger(LedgerEntry::Rejected {
+            serial: 1,
+            status: 403,
+        })
+        .unwrap();
+    enqueue_custody_notices(&custody(&env), &CLAUDE, Some(&pool)).await;
+    let notices = rows(&pool).await;
+    finish(db, pool).await;
+
+    assert_eq!(while_pending, 0, "replay can still settle both turns");
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].0, format!("channel:{missed}"));
 }
 
 #[cfg(unix)]
@@ -1074,89 +1108,6 @@ async fn runtime_hygiene_owner_custody_keeps_episode_during_pending_to_inflight_
             .is_some()
     );
     assert!(episode.join("episode.json").is_file());
-}
-
-fn age_tree(path: &Path, timestamp: i64) {
-    if path.is_dir() {
-        for entry in fs::read_dir(path).unwrap().flatten() {
-            age_tree(&entry.path(), timestamp);
-        }
-    }
-    filetime::set_file_mtime(path, filetime::FileTime::from_unix_time(timestamp, 0)).unwrap();
-}
-
-// Exact retention boundary and a fresh descendant both decide whether the directory is retired.
-#[cfg(unix)]
-#[test]
-fn custody_retention_boundary_and_symlinks_never_follow_external_paths() {
-    use super::custody_notice::retention::remove_expired;
-    use std::os::unix::fs::symlink;
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("custody");
-    let dir = root.join("episode");
-    let outside = temp.path().join("outside");
-    fs::create_dir_all(&dir).unwrap();
-    fs::create_dir_all(&outside).unwrap();
-    fs::write(dir.join("copy"), "held").unwrap();
-    fs::write(outside.join("sentinel"), "external bytes").unwrap();
-    fs::write(
-        outside.join("episode.json"),
-        json!({"episode": {"channel_id": 7_264_123, "anchorless": "external"}, "tui_direct": true})
-            .to_string(),
-    )
-    .unwrap();
-    let seconds = 1_700_000_000;
-    let cutoff = UNIX_EPOCH + Duration::from_secs(seconds);
-    let now: SystemTime = cutoff + Duration::from_secs(7 * 24 * 60 * 60);
-    age_tree(&dir, seconds as i64);
-    assert_eq!(
-        remove_expired(&dir, cutoff + Duration::from_nanos(1), now).unwrap(),
-        None,
-        "recent delivery must stay"
-    );
-    filetime::set_file_mtime(
-        dir.join("copy"),
-        filetime::FileTime::from_unix_time(seconds as i64, 1),
-    )
-    .unwrap();
-    assert_eq!(
-        remove_expired(&dir, cutoff, now).unwrap(),
-        None,
-        "recent custody copy must stay"
-    );
-    age_tree(&dir, seconds as i64);
-    symlink(&outside, dir.join("linked-revision")).unwrap();
-    filetime::set_symlink_file_times(
-        dir.join("linked-revision"),
-        filetime::FileTime::from_unix_time(seconds as i64, 0),
-        filetime::FileTime::from_unix_time(seconds as i64, 0),
-    )
-    .unwrap();
-    filetime::set_file_mtime(&dir, filetime::FileTime::from_unix_time(seconds as i64, 0)).unwrap();
-    let bytes = 4 + fs::symlink_metadata(dir.join("linked-revision"))
-        .unwrap()
-        .len();
-    assert_eq!(
-        remove_expired(&dir, cutoff, now).unwrap(),
-        Some(bytes),
-        "exactly seven days expires without traversing links"
-    );
-    assert!(!dir.exists(), "retirement removes the entire episode");
-    assert_eq!(
-        fs::read(outside.join("sentinel")).unwrap(),
-        b"external bytes"
-    );
-    symlink(&outside, &dir).unwrap();
-    assert!(
-        notices(&root, &CLAUDE).is_empty(),
-        "linked episode roots are never scanned"
-    );
-    assert!(
-        remove_expired(&dir, cutoff, now).is_err(),
-        "linked episode roots are never retired"
-    );
-    assert!(fs::symlink_metadata(&dir).unwrap().is_symlink());
 }
 
 // Both boot writers and retirement take the same stable provider sidecar lock.
