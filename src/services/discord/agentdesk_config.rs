@@ -826,13 +826,13 @@ agents:
     provider: claude
     channels:
       codex:
-        id: "1479671301387059200"
+        id: "3900000000000047600"
         name: "adk-cdx"
 "#,
             );
 
             let policy = resolve_worktree_isolation_policy(
-                ChannelId::new(1479671301387059200),
+                ChannelId::new(3900000000000047600),
                 Some("adk-cdx"),
             )
             .expect("policy");
@@ -858,20 +858,25 @@ agents:
     provider: claude
     channels:
       codex:
-        id: "1479671301387059200"
+        id: "3900000000000047600"
         name: "adk-cdx"
         isolate_override: false
 "#,
             );
 
             let policy = resolve_worktree_isolation_policy(
-                ChannelId::new(1479671301387059200),
+                ChannelId::new(3900000000000047600),
                 Some("adk-cdx"),
             )
             .expect("policy");
 
             assert!(policy.non_main_provider_channel);
             assert_eq!(policy.isolate_override, Some(false));
+            assert_eq!(
+                resolve_worktree_isolation_policy(ChannelId::new(3900000000000047600), None)
+                    .and_then(|policy| policy.isolate_override),
+                Some(false)
+            );
         });
     }
 }
