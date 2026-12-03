@@ -121,8 +121,8 @@ const accounts = {
   schemaVersion: 1, status: "ok", hostname: "node-a", fetchedAt: new Date().toISOString(),
   servedAt: new Date().toISOString(), cacheTtlSeconds: 30, usageDataStale: false,
   accounts: [
-    { number: 1, email: "active@example.com", active: true },
-    { number: 2, email: "spare@example.com", active: false },
+    { number: 1, label: "#1", active: true },
+    { number: 2, label: "#2", active: false },
   ],
 };
 
@@ -180,7 +180,7 @@ describe("dashboard widgets under token authentication", () => {
     serve({ "GET /api/claude-accounts": ok(accounts) });
     const view = await render(<StatsAccountLimits t={t} locale="en-US" />);
     expectBearer("GET /api/claude-accounts");
-    expect(view.textContent).toContain("spare@example.com");
+    expect(view.textContent).toContain("#2");
     expect(view.textContent).not.toContain("Switch");
     expect(callsTo("POST /api/claude-accounts/switch")).toHaveLength(0);
   });

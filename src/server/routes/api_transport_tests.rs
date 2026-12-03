@@ -75,6 +75,7 @@ fn request(method: &str, path: &str, peer: &str, body: &str) -> Request<Body> {
 
 #[test]
 fn claude_accounts_public_response_omits_raw_identity() {
+    use crate::server::ClaudeRateLimitRefreshOutcome;
     use crate::services::cswap::{ClaudeAccountsResponse, ClaudeAccountsStatus, CswapError};
     use claude_accounts_api::{list_response, switch_response};
 
@@ -131,7 +132,13 @@ fn claude_accounts_public_response_omits_raw_identity() {
         "fixture-node".into(),
         None,
         now,
-        json!({"triggered": true}),
+        Some(ClaudeRateLimitRefreshOutcome {
+            triggered: true,
+            dispatch_gate_refreshed: false,
+            refreshed_at: None,
+            reason: Some("refresh_scheduled"),
+            error: Some(identity.into()),
+        }),
     );
 
     for (description, body) in [
@@ -154,11 +161,13 @@ fn claude_accounts_public_response_omits_raw_identity() {
     assert_eq!(list["status"], "usage_data_stale");
     assert_eq!(list["usageDataStale"], true);
     assert_eq!(list["activeAccountNumber"], 2);
+    assert_eq!(list["staleReason"], "cswap usage refresh failed");
     let account = &list["accounts"][0];
     assert_eq!(account["number"], 2);
     assert_eq!(account["label"], "#2");
     assert_eq!(account["active"], true);
     assert_eq!(account["usageAgeSeconds"], 5.4);
+    assert!(account["usageFetchedAt"].is_null());
     assert_eq!(
         account["usage"]["fiveHour"],
         json!({"pct": 25.0, "resetsAt": reset})
@@ -177,6 +186,7 @@ fn claude_accounts_public_response_omits_raw_identity() {
     assert_eq!(missing["code"], "not_installed");
     assert_eq!(switch_status, StatusCode::OK);
     assert_eq!(switch["switched"], true);
+    assert!(switch["from"].is_null());
     assert_eq!(switch["to"], 2);
     assert_eq!(switch["rateLimitRefresh"]["triggered"], true);
 }
