@@ -220,6 +220,28 @@ async fn start_turn(
     .map_err(|error| format!("{error:?}"))
 }
 
+/// Serves the real runtime API on the fixture's database, so session hooks write real rows.
+async fn real_api(fixture: &Fixture) -> tokio::task::AbortHandle {
+    let config = crate::config::Config::default();
+    let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
+    let broadcast = crate::eventbus::new_broadcast();
+    let buffer = crate::eventbus::spawn_batch_flusher(broadcast.clone());
+    let app = crate::server::routes::api_router_with_pg(
+        engine,
+        config,
+        broadcast,
+        buffer,
+        Some(fixture.registry.clone()),
+        Some(fixture.pool.clone()),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    crate::services::discord::internal_api::init(port, Some(fixture.pool.clone()));
+    let serving = axum::Router::new().nest("/api", app);
+    let serving = serving.into_make_service_with_connect_info::<std::net::SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, serving).await.unwrap() }).abort_handle()
+}
+
 /// Everything of the channel a later turn of its own would read back.
 async fn channel_state(fixture: &Fixture, channel: ChannelId) -> String {
     let session = {
@@ -574,6 +596,15 @@ async fn run_state(fixture: &Fixture, run: &str) -> (String, i32, Option<String>
     .fetch_one(&fixture.pool)
     .await
     .unwrap()
+}
+
+/// The channel's session rows, whole.
+async fn session_rows(fixture: &Fixture, channel: ChannelId) -> Vec<String> {
+    sqlx::query_scalar("SELECT to_jsonb(s)::text FROM sessions s WHERE channel_id = $1 ORDER BY id")
+        .bind(channel.get().to_string())
+        .fetch_all(&fixture.pool)
+        .await
+        .unwrap()
 }
 
 fn nothing_ran(fixture: &Fixture, channels: &[ChannelId]) -> bool {
