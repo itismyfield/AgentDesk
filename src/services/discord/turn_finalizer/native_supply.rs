@@ -88,9 +88,9 @@ impl SourceFence {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    pub(crate) static BOOT_RECORDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static BOOT_RECORDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn input_id(namespace: &str, ticket: &Ticket) -> Result<String, String> {
@@ -369,7 +369,7 @@ impl Port {
                     proof
                         .fence
                         .commit(|| {
-                            #[cfg(test)]
+                            #[cfg(any(test, feature = "test-support"))]
                             BOOT_RECORDS.with(|n| n.set(n.get() + 1));
                             history
                                 .record_scoped_native_outcome_at_stamp(

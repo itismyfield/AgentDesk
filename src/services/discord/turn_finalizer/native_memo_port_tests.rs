@@ -256,7 +256,7 @@ async fn a_refused_boot_record_is_tried_once_until_its_input_changes_pg() {
         .unwrap();
     let source = f.ticket.source.as_ref().unwrap();
     let own = (
-        &source.transcript,
+        source.transcript.as_path(),
         0,
         "user",
         Some("own"),
