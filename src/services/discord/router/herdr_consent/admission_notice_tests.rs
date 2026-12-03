@@ -76,6 +76,9 @@ impl Fixture {
         .map(|item| item.message_id.get())
         .collect()
     }
+    fn notices(&self) -> usize {
+        self.state.local_note_posts.load(Ordering::SeqCst)
+    }
     async fn live_in(
         &self,
         channel: u64,
