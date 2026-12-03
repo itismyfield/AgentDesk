@@ -393,14 +393,15 @@ fn an_ended_sources_torn_tail_counts_only_when_it_parses_whole() {
 #[test]
 fn ended_claude_row_accepts_only_a_preboot_device_renumber() {
     use crate::services::tui_prompt_dedupe::binding_events::{
-        BindingCause, BindingEvent, BindingEvidence, log_path,
+        BindingCause, BindingEvent, BindingEvidence, log_path, set_test_root,
     };
     use chrono::{DateTime, Utc};
     use serde_json::json;
     use std::io::Write;
 
-    let root = root();
-    let path = root._dir.path().join("ended.jsonl");
+    let root = tempfile::tempdir().unwrap();
+    set_test_root(Some(root.path()));
+    let path = root.path().join("ended.jsonl");
     let logical = "row-end-renumber";
     let session = "ended-session";
     let now = Utc::now();
@@ -479,6 +480,7 @@ fn ended_claude_row_accepts_only_a_preboot_device_renumber() {
             (read, _) => panic!("{case}: unexpected outcome {read:?}"),
         }
     }
+    set_test_root(None);
 }
 
 /// A queued input's end request starts its local user_default server before the end reads the
