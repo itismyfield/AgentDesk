@@ -352,15 +352,3 @@ fn family_profile_probe_agent_action_defers_daily_marker_until_delivery() {
         other => panic!("unexpected action: {other:?}"),
     }
 }
-
-fn routine_observation(signature: &str, weight: u8, timestamp: &str) -> serde_json::Value {
-    serde_json::json!({
-        "timestamp": timestamp,
-        "source": "routine_result",
-        "category": "routine-candidate",
-        "signature": signature,
-        "summary": "routine completed with repeated evidence",
-        "weight": weight,
-        "evidence_ref": format!("routine_run:{signature}:{timestamp}"),
-    })
-}
