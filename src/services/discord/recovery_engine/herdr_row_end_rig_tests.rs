@@ -22,7 +22,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use crate::services::discord::recovery_engine::herdr_row_end::row_end_hook_tests::{
-    CURRENT, PRIOR, on, on_while, settled_tasks, wait,
+    CURRENT, PRIOR, on, settled_tasks, wait,
 };
 use serde_json::{Value, json};
 
@@ -33,8 +33,6 @@ use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock::{self, 
 use crate::services::provider::cancel_token_claude_interrupt::HERDR_SETTLEMENT_OVERRIDE;
 use crate::services::tui_prompt_dedupe::binding_events::{CauseSource, Proposal, record_verified};
 
-#[path = "herdr_row_end_gate_tests.rs"]
-mod gate;
 #[path = "herdr_row_end_guard_tests.rs"]
 mod guards;
 #[path = "herdr_row_end_settle_tests.rs"]

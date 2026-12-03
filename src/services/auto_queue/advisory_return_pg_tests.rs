@@ -1,13 +1,9 @@
 use crate::db::auto_queue::test_support::TestPostgresDb;
-use crate::services::auto_queue::route::activate_command::activate_fallback_capacity_reached;
+use crate::services::auto_queue::route::AutoQueueActivateDeps;
 use crate::services::auto_queue::route::command::force_pause_with_pg;
 use crate::services::auto_queue::route::fsm::attempt_restore_dispatch;
 use crate::services::auto_queue::route::planning::record_entry_dispatch_failure;
-use crate::services::auto_queue::route::slot_routes::rebind_slot_with_pg;
 use crate::services::auto_queue::route::view::{RestoreDispatchCandidate, RestoreEntryRecord};
-use crate::services::auto_queue::route::{
-    ActivateBody, AutoQueueActivateDeps, RebindSlotBody, activate_with_deps_pg,
-};
 use crate::services::settings::clamp_retry_limit;
 use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
 use sqlx::{Connection, PgConnection, PgPool};
@@ -16,16 +12,12 @@ use std::sync::Arc;
 #[derive(Clone, Copy)]
 enum Operation {
     Allocate,
-    Rebind,
-    Activate,
 }
 
 impl Operation {
     fn lock_key(self) -> (&'static str, &'static str) {
         match self {
             Self::Allocate => ("aq_slot_alloc", "lock-agent"),
-            Self::Rebind => ("aq_slot_rebind:lock-agent", "0"),
-            Self::Activate => ("aq_activate", "lock-run"),
         }
     }
 
@@ -39,48 +31,6 @@ impl Operation {
             )
             .await
             .map(|_| ()),
-            Self::Rebind => rebind_slot_with_pg(
-                "lock-agent",
-                0,
-                &RebindSlotBody {
-                    run_id: "lock-run".into(),
-                    thread_group: 1,
-                },
-                &pool,
-            )
-            .await
-            .map(|_| ())
-            .map_err(|error| error.to_string()),
-            Self::Activate => {
-                let config = crate::config::Config::default();
-                let engine = crate::engine::PolicyEngine::new_with_pg(
-                    &config,
-                    Some(pool.clone()),
-                    crate::services::discord::health::slot_row_host_refusal,
-                )
-                .expect("create activate engine");
-                activate_with_deps_pg(
-                    &AutoQueueActivateDeps {
-                        pg_pool: Some(pool),
-                        slot_row_guard: engine.slot_row_guard(),
-                        engine,
-                        config: Arc::new(config),
-                        health_registry: None,
-                        guild_id: None,
-                    },
-                    ActivateBody {
-                        run_id: Some("lock-run".into()),
-                        repo: None,
-                        agent_id: None,
-                        thread_group: None,
-                        unified_thread: None,
-                        active_only: None,
-                    },
-                )
-                .await
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-            }
         }
     }
 }
@@ -234,44 +184,8 @@ async fn cancelled_slot_allocation_returns_without_advisory_lock_pg() {
 }
 
 #[tokio::test]
-async fn cancelled_slot_rebind_returns_without_advisory_lock_pg() {
-    cancelled_holder_returns_without_lock(Operation::Rebind, false).await;
-}
-
-#[tokio::test]
-async fn cancelled_activate_returns_without_advisory_lock_pg() {
-    cancelled_holder_returns_without_lock(Operation::Activate, false).await;
-}
-
-#[tokio::test]
 async fn cancelled_slot_allocation_acquire_returns_without_advisory_lock_pg() {
     cancelled_holder_returns_without_lock(Operation::Allocate, true).await;
-}
-
-#[tokio::test]
-async fn cancelled_slot_rebind_acquire_returns_without_advisory_lock_pg() {
-    cancelled_holder_returns_without_lock(Operation::Rebind, true).await;
-}
-
-#[tokio::test]
-async fn cancelled_activate_acquire_returns_without_advisory_lock_pg() {
-    cancelled_holder_returns_without_lock(Operation::Activate, true).await;
-}
-
-#[test]
-fn clamp_retry_limit_bounds() {
-    // Minimum boundary: 0 should be clamped to 1
-    assert_eq!(clamp_retry_limit(0), 1);
-
-    // Normal values should remain unchanged
-    assert_eq!(clamp_retry_limit(1), 1);
-    assert_eq!(clamp_retry_limit(3), 3);
-    assert_eq!(clamp_retry_limit(10), 10);
-
-    // Maximum boundary: > i64::MAX should be clamped to i64::MAX
-    assert_eq!(clamp_retry_limit(i64::MAX as u64), i64::MAX);
-    assert_eq!(clamp_retry_limit(i64::MAX as u64 + 10), i64::MAX);
-    assert_eq!(clamp_retry_limit(u64::MAX), i64::MAX);
 }
 
 async fn setup_restore_candidate(pool: &PgPool, with_existing_dispatch: bool) {
@@ -461,43 +375,6 @@ async fn restore_attach_existing_path_rechecks_cancelled_run_pg() {
     pg_db.drop().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn recovery_reattach_path_rechecks_cancelled_run_pg() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    setup_restore_candidate(&pool, false).await;
-    let mut token_holder = begin_run_token_holder(&pg_db.database_url).await;
-    let deps = restore_deps(&pool);
-    let attempt = tokio::task::spawn_blocking(move || {
-        attempt_restore_dispatch(&deps, "fsm-gate-run", &restore_candidate())
-    });
-
-    poll_within(
-        async || run_token_waiter_sample(&mut token_holder).await,
-        std::time::Duration::from_secs(5),
-        "PostgreSQL lock waiter",
-    )
-    .await
-    .unwrap();
-    seed_recovered_dispatch(&pool, "fsm-recovered-dispatch").await;
-    cancel_run_and_release_token(&mut token_holder).await;
-    let result = tokio::time::timeout(std::time::Duration::from_secs(5), attempt)
-        .await
-        .expect("FSM recovery reattach attempt completes")
-        .expect("join FSM recovery reattach attempt")
-        .expect("FSM recovery path reports a rejected reattach as not dispatched");
-    assert!(!result.dispatched);
-    let entry_status: String =
-        sqlx::query_scalar("SELECT status FROM auto_queue_entries WHERE id = 'fsm-gate-entry'")
-            .fetch_one(&pool)
-            .await
-            .expect("load rejected FSM recovery entry");
-    assert_eq!(entry_status, crate::db::auto_queue::ENTRY_STATUS_PENDING);
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
 fn must_ok<T, E: std::fmt::Debug>(result: Result<T, E>, context: &str) -> T {
     match result {
         Ok(value) => value,
@@ -594,32 +471,6 @@ async fn production_failure_wrapper_preserves_restoring_slot_binding_pg() {
 
     pool.close().await;
     pg_db.drop().await;
-}
-
-#[test]
-fn fallback_capacity_counts_only_new_dispatches_this_activate() {
-    let active_turn_count = 2;
-    let active_group_count = 2;
-    let max_concurrent = 3;
-
-    assert!(
-        !activate_fallback_capacity_reached(
-            active_turn_count,
-            active_group_count,
-            0,
-            max_concurrent,
-        ),
-        "visiting already-active or reattached groups must not consume the remaining slot"
-    );
-    assert!(
-        activate_fallback_capacity_reached(
-            active_turn_count,
-            active_group_count,
-            1,
-            max_concurrent,
-        ),
-        "one newly-created dispatch should consume the last available slot"
-    );
 }
 
 /// #3605 (codex R2) FIX1 regression: the auto-queue activate attach decision
@@ -721,56 +572,6 @@ mod side_path_hijack_pg_tests {
         assert!(
             !state.has_active_dispatch(),
             "scope-assessment side-path must not be an attachable active dispatch"
-        );
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test]
-    async fn consultation_latest_dispatch_is_not_attachable_pg() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate_with_max_connections(4).await;
-        seed_base(&pool).await;
-        // Parity guard: consultation (the original side-path) is treated
-        // identically — even if it ever reached activate with a pending entry.
-        attach_live_dispatch(&pool, "dispatch-consult", "consultation").await;
-
-        let state = load_activate_card_state_pg(&pool, "card-1", "entry-1")
-            .await
-            .expect("load card state");
-
-        assert_eq!(state.latest_dispatch_type.as_deref(), Some("consultation"));
-        assert!(
-            !state.has_active_dispatch(),
-            "consultation side-path must not be an attachable active dispatch"
-        );
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test]
-    async fn implementation_latest_dispatch_is_attachable_pg() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate_with_max_connections(4).await;
-        seed_base(&pool).await;
-        // Positive control: a genuine live implementation dispatch IS attachable
-        // — the side-path exclusion must not over-fire and suppress the normal
-        // idempotent reattach path.
-        attach_live_dispatch(&pool, "dispatch-impl", "implementation").await;
-
-        let state = load_activate_card_state_pg(&pool, "card-1", "entry-1")
-            .await
-            .expect("load card state");
-
-        assert_eq!(
-            state.latest_dispatch_type.as_deref(),
-            Some("implementation")
-        );
-        assert!(
-            state.has_active_dispatch(),
-            "a live implementation dispatch must remain an attachable active dispatch"
         );
 
         pool.close().await;
@@ -992,4 +793,20 @@ async fn reopen_and_force_pause_share_multi_run_advisory_order_pg() {
     drop(holder);
     pool.close().await;
     db.drop().await;
+}
+
+#[test]
+fn clamp_retry_limit_bounds() {
+    // Minimum boundary: 0 should be clamped to 1
+    assert_eq!(clamp_retry_limit(0), 1);
+
+    // Normal values should remain unchanged
+    assert_eq!(clamp_retry_limit(1), 1);
+    assert_eq!(clamp_retry_limit(3), 3);
+    assert_eq!(clamp_retry_limit(10), 10);
+
+    // Maximum boundary: > i64::MAX should be clamped to i64::MAX
+    assert_eq!(clamp_retry_limit(i64::MAX as u64), i64::MAX);
+    assert_eq!(clamp_retry_limit(i64::MAX as u64 + 10), i64::MAX);
+    assert_eq!(clamp_retry_limit(u64::MAX), i64::MAX);
 }

@@ -847,6 +847,11 @@ fn watch(
                     .is_none_or(|turn| turn.idle_current(&proof) && turn.current(&session, path))
             {
                 Screen::Ready
+            } else if turn
+                .as_ref()
+                .is_some_and(|turn| turn.active_current(&session, path))
+            {
+                Screen::ActiveTurn
             } else {
                 Screen::Unknown
             }

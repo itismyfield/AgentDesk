@@ -60,11 +60,30 @@ impl ConfirmedTurn {
 
     #[cfg(unix)]
     pub(super) fn current(&self, session: &str, path: Option<&Path>) -> bool {
-        Source::current(session, path).as_ref() == Some(&self.source)
-            && clear::current(&self.source).as_ref() == Some(&self.clear)
-            && start(&self.source) == self.started
-            && Stamp::read(&self.source.path)
-                .is_some_and(|stamp| stamp.file == self.stamp.file && stamp.len >= self.stamp.len)
+        self.current_stamp(session, path).is_some()
+    }
+
+    #[cfg(unix)]
+    fn current_stamp(&self, session: &str, path: Option<&Path>) -> Option<Stamp> {
+        if Source::current(session, path).as_ref() != Some(&self.source)
+            || clear::current(&self.source).as_ref() != Some(&self.clear)
+            || start(&self.source) != self.started
+        {
+            return None;
+        }
+        Stamp::read(&self.source.path)
+            .filter(|stamp| stamp.file == self.stamp.file && stamp.len >= self.stamp.len)
+    }
+
+    #[cfg(unix)]
+    pub(super) fn active_current(&self, session: &str, path: Option<&Path>) -> bool {
+        let Some(tail) = evidence::read(&self.source.path) else {
+            return false;
+        };
+        tail.native.as_deref() == Some(self.source.native.as_str())
+            && super::super::transcript_tail::observe_transcript_turn_state(&self.source.path)
+                .is_busy()
+            && self.current_stamp(session, path).as_ref() == Some(&tail.stamp)
     }
 
     #[cfg(unix)]

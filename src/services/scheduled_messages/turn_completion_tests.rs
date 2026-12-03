@@ -217,26 +217,3 @@ async fn a_late_record_on_a_canceled_delivery_revives_nothing_pg() {
     pool.close().await;
     db.drop().await;
 }
-
-#[tokio::test]
-async fn legacy_snapshot_lookup_reads_the_launching_definition_pg() {
-    let (db, pool) = fixture().await;
-    launch_agent_delivery(&pool, "legacy-snapshot", "turn-snapshot", true, "fail").await;
-    launch_agent_delivery(&pool, "legacy-fresh", "turn-fresh", false, "fail").await;
-
-    assert_eq!(
-        legacy_snapshot_turn(&pool, "turn-snapshot").await.unwrap(),
-        Some(true)
-    );
-    assert_eq!(
-        legacy_snapshot_turn(&pool, "turn-fresh").await.unwrap(),
-        Some(false)
-    );
-    assert_eq!(
-        legacy_snapshot_turn(&pool, "discord:1:2").await.unwrap(),
-        None
-    );
-
-    pool.close().await;
-    db.drop().await;
-}

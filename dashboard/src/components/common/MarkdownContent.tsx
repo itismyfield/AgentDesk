@@ -4,6 +4,8 @@ import remarkGfm from "remark-gfm";
 interface Props {
   content: string;
   className?: string;
+  /** False drops images so stored text cannot make the browser fetch outside URLs. */
+  allowImages?: boolean;
 }
 
 function isExternalHref(href?: string) {
@@ -22,7 +24,7 @@ function isExternalHref(href?: string) {
   }
 }
 
-export default function MarkdownContent({ content, className }: Props) {
+export default function MarkdownContent({ content, className, allowImages = true }: Props) {
   if (!content.trim()) return null;
 
   const classes = ["pcd-markdown", className].filter(Boolean).join(" ");
@@ -31,6 +33,7 @@ export default function MarkdownContent({ content, className }: Props) {
     <div className={classes}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
+        disallowedElements={allowImages ? undefined : ["img"]}
         urlTransform={(url) => {
           const lowerUrl = url.trim().toLowerCase();
           if (lowerUrl.startsWith("discord:")) {

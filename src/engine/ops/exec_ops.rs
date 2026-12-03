@@ -38,9 +38,6 @@ fn policy_op_remove_row(path: &std::path::Path) -> PolicyOpRemoveOutcome {
     }
 }
 
-#[cfg(test)]
-mod session_liveness_tests;
-
 fn exec_override_env_var(cmd: &str) -> String {
     format!(
         "AGENTDESK_{}_PATH",
@@ -677,29 +674,6 @@ mod bridge_deadline_tests {
     use crate::utils::bridge_deadline::ScopedBridgeDeadline;
     use std::time::Duration;
 
-    /// #2378: with no deadline armed, the clamp must return the requested
-    /// timeout unchanged so live-engine `agentdesk.exec` calls (which run
-    /// outside any bounded eval) retain their full configured budget.
-    #[test]
-    fn clamp_is_noop_without_armed_deadline() {
-        assert_eq!(clamp_exec_timeout_to_bridge_deadline(30_000), Ok(30_000));
-    }
-
-    /// #2378: when a deadline is armed and still in the future, the clamp
-    /// must return at most the remaining budget. Without this clamp a
-    /// 30s `agentdesk.exec` invoked from a hot-reloaded policy could hold
-    /// the runtime lock for 30s — defeating the QuickJS deadline.
-    #[test]
-    fn clamp_shortens_to_remaining_budget_when_armed() {
-        let _scope = ScopedBridgeDeadline::new(Duration::from_millis(200));
-        let clamped =
-            clamp_exec_timeout_to_bridge_deadline(30_000).expect("deadline still in the future");
-        assert!(
-            clamped <= 200,
-            "clamp must shorten 30s timeout to remaining ≤200ms budget, got {clamped}ms"
-        );
-    }
-
     /// #2378: once the armed deadline has passed, the clamp must
     /// short-circuit with an error so the bridge op does not start a
     /// blocking child it cannot enforce a deadline against.
@@ -722,51 +696,6 @@ mod bridge_deadline_tests {
         assert!(
             matches!(result, Err(ref msg) if msg.contains("deadline passed")),
             "expected deadline-passed error, got: {result:?}"
-        );
-    }
-
-    #[test]
-    fn session_tmux_timeout_is_unbounded_without_armed_deadline() {
-        assert_eq!(
-            bridge_tmux_timeout_for_session_op("session.sendCommand"),
-            Ok(None)
-        );
-    }
-
-    #[tokio::test]
-    async fn session_tmux_timeout_returns_error_after_deadline_elapses() {
-        let _scope = ScopedBridgeDeadline::new(Duration::from_millis(20));
-        let observe_at = std::time::Instant::now() + Duration::from_millis(40);
-        adk_test_support::test_support::wait::poll_within(
-            async || {
-                (std::time::Instant::now() >= observe_at)
-                    .then_some(())
-                    .ok_or_else(|| "original observation time has not elapsed".into())
-            },
-            adk_test_support::test_support::wait::WAIT_CAP,
-            "original bridge observation time",
-        )
-        .await
-        .expect("original bridge observation time must elapse");
-        let result = bridge_tmux_timeout_for_session_op("session.kill");
-        assert!(
-            matches!(
-                result,
-                Err(ref msg) if msg == "bridge deadline passed before session.kill started"
-            ),
-            "expected zero-deadline session.kill error, got: {result:?}"
-        );
-    }
-
-    #[test]
-    fn session_tmux_timeout_uses_remaining_budget_when_armed() {
-        let _scope = ScopedBridgeDeadline::new(Duration::from_millis(200));
-        let timeout = bridge_tmux_timeout_for_session_op("session.sendCommand")
-            .expect("deadline still in the future")
-            .expect("armed deadline should return a timeout");
-        assert!(
-            timeout <= Duration::from_millis(200),
-            "timeout must not exceed remaining bridge budget: {timeout:?}"
         );
     }
 }

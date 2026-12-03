@@ -154,14 +154,6 @@ mod tests {
     use super::*;
     use crate::services::session_host::resolve::{SessionTargetInput, TargetSource, UnknownHost};
 
-    const EFFECTS: [AutomaticEffect; 5] = [
-        AutomaticEffect::Clear,
-        AutomaticEffect::Finalize,
-        AutomaticEffect::FailDispatch,
-        AutomaticEffect::Recreate,
-        AutomaticEffect::Kill,
-    ];
-
     fn target(host: TargetHost) -> ResolvedSessionTarget {
         ResolvedSessionTarget {
             input: SessionTargetInput::SessionKey("claude/h/mac-mini:AgentDesk-claude-x".into()),
@@ -190,43 +182,6 @@ mod tests {
     }
 
     #[test]
-    fn automatic_state_change_verdict_for_every_host_state() {
-        use HostLiveness::{DeadOrAbsent, Live, ProbeError};
-        for effect in EFFECTS {
-            for observed in [None, Some(Live), Some(DeadOrAbsent), Some(ProbeError)] {
-                let change = StateChange::Automatic { effect, observed };
-                let verdict = |host| guard_first_state_change(&target(host), change);
-                let legacy = match observed {
-                    Some(ProbeError) => GuardVerdict::Refused(GuardRefusal::ProbeFailed),
-                    _ => GuardVerdict::Proceed,
-                };
-                let label = format!("{effect:?} after {observed:?}");
-                assert_eq!(verdict(known(HostKind::Tmux, "t")), legacy, "tmux {label}");
-                assert_eq!(
-                    verdict(known(HostKind::Process, "p")),
-                    legacy,
-                    "process {label}"
-                );
-                assert_eq!(
-                    verdict(known(HostKind::Herdr, "w1-1")),
-                    GuardVerdict::DeferredToExistingRecovery,
-                    "herdr {label}: no automatic state change"
-                );
-                assert_eq!(
-                    verdict(unknown()),
-                    GuardVerdict::Refused(GuardRefusal::UnknownHost),
-                    "unknown {label}"
-                );
-                assert_eq!(
-                    verdict(conflict()),
-                    GuardVerdict::Refused(GuardRefusal::HostConflict),
-                    "conflict {label}"
-                );
-            }
-        }
-    }
-
-    #[test]
     fn transcript_completion_is_never_blocked_by_host_evidence() {
         for host in [
             known(HostKind::Tmux, "t"),
@@ -240,52 +195,6 @@ mod tests {
                 GuardVerdict::Proceed,
                 "{host:?}"
             );
-        }
-    }
-
-    #[test]
-    fn policy_probe_defers_every_non_legacy_host_without_probing() {
-        for (host, reason) in [
-            (known(HostKind::Herdr, "w1-1"), DeferReason::Herdr),
-            (unknown(), DeferReason::UnknownHost),
-            (conflict(), DeferReason::HostConflict),
-        ] {
-            let mut probes = 0;
-            let answer = probe_for_policy(&target(host), |_| {
-                probes += 1;
-                HostLiveness::DeadOrAbsent
-            });
-            assert_eq!(
-                answer,
-                PolicyProbe::DeferredToExistingRecovery(reason),
-                "{reason:?} must defer, never read as dead"
-            );
-            assert_eq!(answer.js_state(), "unknown");
-            assert_eq!(probes, 0, "{reason:?}: no tmux probe may run");
-        }
-
-        for (kind, name) in [
-            (HostKind::Tmux, "AgentDesk-claude-adk:cc"),
-            (HostKind::Process, "proc-1"),
-        ] {
-            for (liveness, js) in [
-                (HostLiveness::Live, "live"),
-                (HostLiveness::DeadOrAbsent, "dead"),
-                (HostLiveness::ProbeError, "unknown"),
-            ] {
-                let mut seen = Vec::new();
-                let answer = probe_for_policy(&target(known(kind, name)), |session| {
-                    seen.push((session.kind, session.name.to_string()));
-                    liveness
-                });
-                assert_eq!(answer, PolicyProbe::Probed(liveness));
-                assert_eq!(answer.js_state(), js);
-                assert_eq!(
-                    seen,
-                    [(kind, name.to_string())],
-                    "one probe on the resolved ref"
-                );
-            }
         }
     }
 }

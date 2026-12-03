@@ -140,8 +140,8 @@ pub async fn run(
             .v2_request(move |slot| {
                 let owner = slot.as_mut().ok_or("V2 not adopted")?;
                 let key = parse(identity)?;
-                // Past its original's readiness due the leaf's own proof ends the input for good;
-                // an uncapped hold has no such due, so its leaf's refusal only holds it again.
+                // A proven live turn ends the preparation wait. Under the staged policy, the
+                // owner's tick enforces the abnormal-wait cap. Other holds use the readiness due.
                 let ended = !turn_held && !pre_key_hold && owner.leaf_outlived_due(&key, &*at);
                 match (held && !ended, refused || ended) {
                     // A restart greeting a Herdr stop closed is cancelled, never held to run later.

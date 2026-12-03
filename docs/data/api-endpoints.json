@@ -5743,6 +5743,56 @@
   },
   {
     "category": "ops",
+    "curl_example": "curl -H 'Authorization: Bearer <dashboard-token>' 'http://localhost:8787/api/search?q=8377'",
+    "description": "Read-only search using dashboard authentication. Returns up to 30 results, with at most 10 per kind (agent, campaign, card, pr, routine). Campaigns share the limit and carry source legacy or server. Matching is case-insensitive and literal. Exact IDs and numbers rank ahead of prefixes and substrings. Search covers IDs, names or titles, repository names and issue or PR numbers where present. PRs use the linked card title and a repo#number ID. Only undeleted cards and PRs linked to visible cards are returned. PRs require a registered repository. Result strings are redacted for secrets and email addresses. Each result has kind, id and title, plus status, repo and number when available. A database failure returns HTTP 500.",
+    "error_example": {
+      "request": {
+        "query": {
+          "q": "8377"
+        }
+      },
+      "response": {
+        "code": "database",
+        "context": {},
+        "error": "search database unavailable"
+      },
+      "scenario": "error",
+      "status": 500
+    },
+    "example": {
+      "request": {
+        "query": {
+          "q": "8377"
+        }
+      },
+      "response": {
+        "results": [
+          {
+            "id": "owner/repo#8377",
+            "kind": "pr",
+            "number": 8377,
+            "repo": "owner/repo",
+            "status": "create-pr",
+            "title": "Dashboard search"
+          }
+        ]
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "params": {
+      "q": {
+        "description": "Search term. Missing, empty or whitespace-only terms return an empty results array.",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/search"
+  },
+  {
+    "category": "ops",
     "description": "Get hourly Memento logical call counts and dedup hit rates",
     "example": {
       "request": {
@@ -12602,6 +12652,32 @@
       }
     },
     "path": "/api/agents/{id}/anchors"
+  },
+  {
+    "category": "queue",
+    "description": "List human waits for all open server campaigns without query parameters or detail reads. Rows are ordered by campaign_id, then node_id. human_status is decision_required, awaiting_approval, awaiting_deploy or awaiting_start. wait_started_at is the RFC 3339 opening time of the current bound gate through the campaign snapshot's event sequence, or null when unavailable. A successful empty result is {waits:[]}. Requires dashboard authentication and uses Cache-Control: no-store. PostgreSQL unavailable is 503 and other read errors are 500.",
+    "example": {
+      "request": {},
+      "response": {
+        "waits": [
+          {
+            "campaign_id": "release",
+            "campaign_title": "Release",
+            "human_status": "awaiting_approval",
+            "issue_url": "https://github.com/itismyfield/AgentDesk/issues/7438",
+            "node_id": "a",
+            "source": "server",
+            "title": "Verify release",
+            "wait_started_at": "2026-11-19T00:00:00Z"
+          }
+        ]
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "path": "/api/human-waits",
+    "subcategory": "campaigns"
   },
   {
     "category": "queue",

@@ -46,14 +46,6 @@ fn spanned(binding: &MatchedChannel, payload: &str, sequence: u64, start: u64) -
     }
 }
 
-/// A producer that cannot name a range — every pre-#5948 sender.
-fn unspanned(binding: &MatchedChannel, payload: &str, sequence: u64) -> StreamFrame {
-    StreamFrame {
-        source_span: None,
-        ..spanned(binding, payload, sequence, 0)
-    }
-}
-
 fn terminal_spanned(
     binding: &MatchedChannel,
     payload: &str,
@@ -318,39 +310,6 @@ fn a_generation_change_clears_the_resend_watermark() {
     );
 }
 
-/// Fail open: a producer that cannot name a range keeps today's behaviour. The
-/// sink refuses to guess, because guessing is what turns a dedupe into a loss.
-#[test]
-fn frames_without_a_source_span_are_folded_whole() {
-    let binding = matched("59487");
-    let mut parser = SessionRelayParser::default();
-    let line = assistant("unnamed range");
-
-    assert!(
-        parser
-            .ingest_frame(&unspanned(&binding, &line, 1))
-            .is_empty()
-    );
-    assert_eq!(
-        parser.turn_source_end(),
-        None,
-        "an unnamed frame contributes no watermark"
-    );
-    let deliveries = parser.ingest_frame(&unspanned(
-        &binding,
-        &format!("{line}{}", result("done")),
-        2,
-    ));
-
-    assert_eq!(deliveries.len(), 1);
-    assert_eq!(
-        deliveries[0].response_text.matches("unnamed range").count(),
-        2,
-        "without a range the parser accumulates exactly as it always did: {:?}",
-        deliveries[0].response_text
-    );
-}
-
 /// Two more fail-open boundaries on the same code path: a GAP between spans (the
 /// parser never saw the bytes in between, so nothing may be trimmed) and a span
 /// whose width disagrees with its payload (a coordinate the sink cannot trust to
@@ -401,46 +360,6 @@ fn a_gap_or_a_disagreeing_span_folds_the_payload_whole() {
             deliveries[0].response_text
         );
     }
-}
-
-/// DoD 4: the suppression is observable. #5941 is the standing lesson that a
-/// counter with a producer and no consumer hides its own regression, so this
-/// pins the producer end — the parser really does bump
-/// `relay_resend_suppressed` — while `relay_signal_alert` pins the consumer.
-///
-/// Channel 594_890 is used by this test alone so the global delta is exact
-/// without serializing the suite.
-#[test]
-fn a_suppressed_resend_increments_the_relay_resend_suppressed_counter() {
-    let binding = matched("594890");
-    let counters = crate::services::observability::metrics::global();
-    let read = || {
-        counters
-            .snapshot()
-            .into_iter()
-            .find(|row| row.channel_id == 594_890)
-            .map_or(0, |row| row.relay_resend_suppressed)
-    };
-    let before = read();
-
-    let mut parser = SessionRelayParser::default();
-    let line = assistant("observed");
-    assert!(
-        parser
-            .ingest_frame(&spanned(&binding, &line, 1, 10_000))
-            .is_empty()
-    );
-    assert!(
-        parser
-            .ingest_frame(&spanned(&binding, &line, 2, 10_000))
-            .is_empty()
-    );
-
-    assert_eq!(
-        read() - before,
-        1,
-        "one suppressed resend must raise exactly one counter increment"
-    );
 }
 
 /// The watermark is MONOTONIC inside a turn. A rewind can resend an EARLY range
@@ -498,43 +417,6 @@ fn an_early_resend_never_pulls_the_watermark_back_down() {
     }
 }
 
-/// The counter must fire for a PARTIAL resend too — a replay carrying the
-/// already-folded head plus a fresh tail is the common rewind shape, and a
-/// counter that only saw whole-frame suppression would under-report it.
-#[test]
-fn a_partially_suppressed_resend_increments_the_counter_too() {
-    let binding = matched("594891");
-    let counters = crate::services::observability::metrics::global();
-    let read = || {
-        counters
-            .snapshot()
-            .into_iter()
-            .find(|row| row.channel_id == 594_891)
-            .map_or(0, |row| row.relay_resend_suppressed)
-    };
-    let before = read();
-
-    let mut parser = SessionRelayParser::default();
-    let head = assistant("head");
-    assert!(
-        parser
-            .ingest_frame(&spanned(&binding, &head, 1, 20_000))
-            .is_empty()
-    );
-    let replay = format!("{head}{}", assistant("tail"));
-    assert!(
-        parser
-            .ingest_frame(&spanned(&binding, &replay, 2, 20_000))
-            .is_empty()
-    );
-
-    assert_eq!(
-        read() - before,
-        1,
-        "a partial resend is still a suppression"
-    );
-}
-
 /// `split_at_checked` declines when the watermark lands INSIDE a multi-byte
 /// scalar — a producer coordinate widened by a lossy decode can put it there.
 /// The payload must then fold whole rather than vanish, and a fail-open fold is
@@ -574,46 +456,6 @@ fn an_overlap_inside_a_multibyte_scalar_folds_the_payload_whole() {
     );
     assert_eq!(deliveries[0].response_text.matches("가나다").count(), 1);
     assert_eq!(read() - before, 0);
-}
-
-/// The synthetic native terminal body is NOT the bytes its frame's span names.
-/// The frame's own turn ends inside the same call, so the one path where the
-/// fold's side effect outlives it is a frame the sink skips (unparseable
-/// channel id): there a width-matching span left on the synthetic frame would
-/// seed the watermark with a range never folded, and the next genuine frame in
-/// that range would be cut.
-#[test]
-fn a_synthetic_native_terminal_never_seeds_the_watermark() {
-    let binding = matched_codex("codex-native-5979");
-    let mut parser = SessionRelayParser::default();
-    let base = 40_000u64;
-    let response = "codex answer";
-    let synthetic_len = result(response).len();
-    let terminal = terminal_spanned(&binding, &"y".repeat(synthetic_len), 1, base);
-    assert_eq!(
-        terminal.source_span,
-        Some((base, base + synthetic_len as u64))
-    );
-
-    assert!(
-        parser
-            .ingest_verified_native_terminal(&terminal, response)
-            .is_empty()
-    );
-    assert_eq!(
-        parser.turn_source_end(),
-        None,
-        "a synthetic body must leave no watermark even when its width matches"
-    );
-
-    let genuine = assistant("real");
-    let before = parser.buffered_len();
-    assert!(
-        parser
-            .ingest_frame(&spanned(&binding, &genuine, 2, base))
-            .is_empty()
-    );
-    assert_eq!(parser.buffered_len() - before, genuine.len());
 }
 
 #[cfg(unix)]

@@ -16,6 +16,8 @@ struct RowWitness {
     channel_id: Option<String>,
     status: Option<String>,
     active_turn_nonce: Option<String>,
+    active_dispatch_id: Option<String>,
+    thread_channel_id: Option<String>,
     hosted_execution: Option<serde_json::Value>,
 }
 
@@ -25,6 +27,16 @@ pub(super) struct CanonicalTarget {
     canonical: (i64, String),
     exact: (i64, String),
     row: RowWitness,
+}
+
+impl CanonicalTarget {
+    pub(super) fn disconnected(&self, row_id: i64, name: &str) -> bool {
+        self.row.id == row_id
+            && self.name == name
+            && self.row.status.as_deref() == Some("disconnected")
+            && self.row.active_dispatch_id.is_none()
+            && self.row.thread_channel_id.is_none()
+    }
 }
 
 pub(super) async fn collect(
@@ -57,7 +69,7 @@ pub(super) async fn collect(
     }
     let row = sqlx::query(
         "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id,
-                status, active_turn_nonce, hosted_execution
+                status, active_turn_nonce, active_dispatch_id, thread_channel_id, hosted_execution
            FROM sessions WHERE id = $1",
     )
     .bind(canonical.0)
@@ -90,6 +102,12 @@ pub(super) async fn collect(
         active_turn_nonce: row
             .try_get("active_turn_nonce")
             .map_err(|_| "canonical row nonce unreadable")?,
+        active_dispatch_id: row
+            .try_get("active_dispatch_id")
+            .map_err(|_| "canonical row dispatch unreadable")?,
+        thread_channel_id: row
+            .try_get("thread_channel_id")
+            .map_err(|_| "canonical row thread unreadable")?,
         hosted_execution: row
             .try_get("hosted_execution")
             .map_err(|_| "canonical hosted execution unreadable")?,

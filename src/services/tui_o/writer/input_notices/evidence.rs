@@ -1,7 +1,7 @@
 //! Retain the native row before the spool can release it, including unresolved identity.
 
 use super::*;
-use crate::services::tui_o::shadow::SourceId;
+use crate::services::tui_o::shadow::{SourceId, SourceRange};
 use crate::services::tui_o::store::ledger::input_notices::NoticeEvidence;
 
 impl Projection {
