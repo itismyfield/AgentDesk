@@ -260,7 +260,7 @@
 | `GET` | `/api/rate-limits` | `analytics::rate_limits` | `src/server/routes/analytics.rs:384` | `src/server/routes/domains/analytics.rs:19` |
 | `GET` | `/api/receipt` | `receipt::get_receipt` | `src/server/routes/receipt.rs:486` | `src/server/routes/domains/analytics.rs:15` |
 | `GET` | `/api/release-notes` | `release_notes::list` | `src/server/routes/release_notes.rs:160` | `src/server/routes/domains/admin.rs:90` |
-| `PUT` | `/api/release-notes` | `release_notes::put` | `src/server/routes/release_notes.rs:114` | `src/server/routes/domains/admin.rs:90` |
+| `PUT` | `/api/release-notes` | `release_notes::put` | `src/server/routes/release_notes.rs:273` | `src/server/routes/domains/admin.rs:90` |
 | `GET` | `/api/release-notes/{id}` | `release_notes::get` | `src/server/routes/release_notes.rs:175` | `src/server/routes/domains/admin.rs:94` |
 | `POST` | `/api/reviews/decision` | `review_verdict::submit_review_decision` | `src/server/routes/review_verdict/decision_route.rs:45` | `src/server/routes/domains/reviews.rs:23` |
 | `POST` | `/api/reviews/recovery` | `reviews::recover_review_target` | `src/server/routes/reviews.rs:613` | `src/server/routes/domains/reviews.rs:21` |
