@@ -468,7 +468,7 @@ async fn s1_either_historical_or_canonical_live_candidate_holds_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn canonical_lookup_misses_allow_absence_and_visible_mismatches_hold_pg() {
+async fn s1_canonical_missing_namespace_or_tuple_mismatch_keeps_hold_pg() {
     let cases = [
         "missing",
         "legacy",

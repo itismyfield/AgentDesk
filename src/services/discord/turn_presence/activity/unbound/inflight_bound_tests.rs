@@ -738,7 +738,8 @@ async fn legacy_nameable_uses_projection_and_unnameable_keeps_strict_comparison_
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn actual_stream_progress_stays_busy_and_foreign_owner_holds_without_notice_pg() {
+async fn actual_stream_tick_and_heartbeat_stay_busy_through_notice_grace_but_foreign_owner_notices_pg()
+ {
     let id = 77_690_160;
     let fixture = i7769_owner_only_fixture(id).await;
     let provider = ProviderKind::Claude;

@@ -121,7 +121,7 @@ async fn unknown_for_a_minute_notices_once_per_cause_spell() {
 
 /// An unaffected Unknown appears in health and the first waiting input gets its own grace.
 #[tokio::test(start_paused = true)]
-async fn unknown_notice_grace_starts_when_the_first_input_waits() {
+async fn unknown_without_input_notices_only_when_a_waiting_head_is_affected() {
     let channel = 6_200_031;
     let _confirmed = TestConfirmation::new(channel);
     let fake = Fake::new(&[channel], UNKNOWN);

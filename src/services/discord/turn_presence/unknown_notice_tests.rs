@@ -154,7 +154,7 @@ async fn nonce_temporarily_unavailable_preserves_the_same_execution_receipt() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn changed_cause_rearms_after_grace_and_identity_hold_stays_in_health() {
+async fn actual_reason_or_hold_leaf_change_rearms_after_its_own_grace() {
     for (channel, previous, next, expected_posts) in [
         (
             7_180_104,
