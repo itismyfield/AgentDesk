@@ -1,7 +1,5 @@
-//! The owner-binding evidence a withdrawn vote needs. It is gathered only once every read of the
-//! health request has ended, so no read waits on it; a channel left without it keeps its vote.
-//! The channel is read again after it: an absence and an idle channel seen at different times
-//! never prove the two held together (#8478 review P1-1).
+//! Owner-binding evidence for a withdrawn vote, gathered after every health read ends; a channel
+//! without it keeps its vote, and the channel is re-read so absence and idleness hold together.
 
 use std::cell::RefCell;
 use std::future::Future;

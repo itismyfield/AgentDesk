@@ -1417,10 +1417,8 @@ mod tests {
         });
     }
 
-    /// One absent owner does not speak for the next, nor does a check the deadline cut; a vote that
-    /// is withdrawn takes the degradation only it caused. #8478 review P1-1: the absence and the
-    /// idle channel must hold together, so a turn or an owner arriving after the observation keeps
-    /// the vote the absent owners alone would withdraw.
+    /// One absent owner does not speak for the next, nor a deadline-cut check; a withdrawn vote
+    /// takes only its own degradation, and a turn or owner arriving after observation keeps it.
     #[cfg(unix)]
     #[test]
     fn every_owner_binding_must_be_witnessed_absent_before_the_deadline() {
