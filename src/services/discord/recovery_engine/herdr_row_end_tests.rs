@@ -389,6 +389,100 @@ fn an_ended_sources_torn_tail_counts_only_when_it_parses_whole() {
     );
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn ended_claude_row_accepts_only_a_preboot_device_renumber() {
+    use crate::services::tui_prompt_dedupe::binding_events::{
+        BindingCause, BindingEvent, BindingEvidence, log_path, set_test_root,
+    };
+    use chrono::{DateTime, Utc};
+    use serde_json::json;
+    use std::io::Write;
+
+    let root = tempfile::tempdir().unwrap();
+    set_test_root(Some(root.path()));
+    let path = root.path().join("ended.jsonl");
+    let logical = "row-end-renumber";
+    let session = "ended-session";
+    let now = Utc::now();
+    let prior = DateTime::<Utc>::UNIX_EPOCH;
+    let at = "2000-01-01T00:00:00Z";
+    let submitted = DateTime::parse_from_rfc3339(at).unwrap().to_utc();
+    let prompt =
+        json!({"type": "user", "timestamp": at, "message": {"role": "user", "content": "q"}});
+    let result =
+        json!({"type": "result", "timestamp": at, "subtype": "success", "result": "answer"});
+    let meta = std::fs::File::create(&path).unwrap().metadata().unwrap();
+    let (dev, ino) = (meta.dev(), meta.ino());
+    let unchanged = (dev, ino);
+    let renumbered = (dev ^ 1, ino);
+    let cases = [
+        ("unchanged file", unchanged, now, Some(session), true),
+        ("preboot renumber", renumbered, prior, Some(session), true),
+        ("current boot pin", renumbered, now, Some(session), false),
+        (
+            "different inode",
+            (dev ^ 1, ino ^ 1),
+            prior,
+            Some(session),
+            false,
+        ),
+        (
+            "different session",
+            renumbered,
+            prior,
+            Some("foreign"),
+            false,
+        ),
+        ("missing session evidence", renumbered, prior, None, false),
+    ];
+    for (index, (case, (dev, ino), committed_at, first_session, terminal_expected)) in
+        cases.into_iter().enumerate()
+    {
+        let first = json!({"type": "mode", "sessionId": first_session});
+        std::fs::write(&path, format!("{first}\n{prompt}\n{result}\n")).unwrap();
+        let channel_id = CHANNEL + index as u64;
+        let event = BindingEvent {
+            seq: 1,
+            channel_id,
+            provider: "claude".to_owned(),
+            tmux_session: logical.to_owned(),
+            execution_nonce: Some(NONCE.to_owned()),
+            old: None,
+            new: BindingTarget::Source(SourceId {
+                session_id: session.to_owned(),
+                path: path.clone(),
+                dev,
+                ino,
+            }),
+            cause: BindingCause::Startup,
+            parent_hint: None,
+            evidence: BindingEvidence {
+                hook_event: None,
+                received_at: committed_at,
+            },
+            committed_at,
+        };
+        let log = log_path(channel_id).unwrap().unwrap();
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        writeln!(std::fs::File::create(log).unwrap(), "{}", json!(event)).unwrap();
+        let pin = logged_source(channel_id, logical, NONCE).unwrap();
+        let read = ended_read(&ProviderKind::Claude, Some(&pin), Some(submitted));
+        match (read, terminal_expected) {
+            (Outcome::Terminal(terminal), true) => {
+                assert_eq!(
+                    turn_body(Some(terminal)).as_deref(),
+                    Some("answer"),
+                    "{case}"
+                );
+            }
+            (Outcome::Unknown, false) => {}
+            (read, _) => panic!("{case}: unexpected outcome {read:?}"),
+        }
+    }
+    set_test_root(None);
+}
+
 /// A queued input's end request starts its local user_default server before the end reads the
 /// row; a sweep's request for the same row starts nothing.
 #[tokio::test(flavor = "current_thread")]
