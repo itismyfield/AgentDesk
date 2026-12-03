@@ -63,7 +63,11 @@ fn first_thread_input_after_restart_uses_current_execution() {
             Some(old_nonce.as_str())
         );
 
-        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+        let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+        std::sync::Arc::get_mut(&mut shared)
+            .unwrap()
+            .restart
+            .current_generation = 1;
         let channel_id = ChannelId::new(channel);
         let mailbox = shared.mailbox(channel_id);
         let generation = shared.restart.current_generation;
@@ -81,10 +85,16 @@ fn first_thread_input_after_restart_uses_current_execution() {
             crate::services::turn_orchestrator::v2_queue(&persistence, channel_id).unwrap();
         runtime.block_on(async {
             mailbox.v2_adopt(queue, namespace).await.unwrap();
-            assert!(matches!(
-                admit(&mailbox, &item, AdmissionTicket::new()).await,
-                crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(_)
-            ));
+            let admission = admit(&mailbox, &item, AdmissionTicket::new()).await;
+            assert!(
+                matches!(
+                    admission,
+                    crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(
+                        _
+                    )
+                ),
+                "{admission:?}"
+            );
         });
         let mut registration = Registration::read_as(
             mailbox.clone(),
