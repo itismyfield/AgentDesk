@@ -121,7 +121,7 @@ async fn herdr_server_replacement_failure_is_warned_pg() {
     assert!(events[0].contains("provider=\"claude\""), "{events:?}");
 }
 
-/// #8516: five failed recoveries in a row warn once and stop the channel's requests until the
+/// Five failed recoveries in a row warn once and stop the channel's requests until the
 /// granted server is observed answering.
 #[tokio::test(flavor = "current_thread")]
 async fn herdr_server_replacement_stops_after_five_failures_until_a_success_pg() {
