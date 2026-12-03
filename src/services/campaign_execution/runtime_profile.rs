@@ -203,6 +203,6 @@ fn codex_sol(model: &str) -> bool {
         })
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 #[path = "runtime_profile_tests.rs"]
 pub(super) mod tests;

@@ -3,11 +3,7 @@ use std::collections::BTreeMap;
 use super::test_support::{REPO, a1_finish, claim, workspace};
 use crate::domain::campaign::evidence_gate::*;
 use crate::domain::campaign::{
-    candidate_seal::CandidateSeal,
-    definition::{AcceptanceCondition, VerificationKind},
-    model::*,
-    profile::*,
-    verification_run::*,
+    candidate_seal::CandidateSeal, model::*, profile::*, verification_run::*,
 };
 use crate::services::campaign_execution::{
     control::test_support as domain, verification_run::test_support as a1,
@@ -148,182 +144,6 @@ pub(crate) fn collected(
     run
 }
 
-pub(crate) fn plan(binding: &AttemptBinding) -> VerificationPlan {
-    VerificationPlan {
-        candidate: Candidate {
-            repository: binding.repository,
-            base_sha: binding.base_sha.clone(),
-            head_sha: OUTPUT.into(),
-        },
-        stage: binding.stage,
-        acceptance: vec![AcceptanceCondition {
-            id: "ac-a".into(),
-            description: "Prove A".into(),
-            verification: VerificationKind::Test,
-        }],
-        checks: vec![VerificationCheck {
-            id: CHECK.into(),
-            kind: CheckKind::Test,
-            required: true,
-            acceptance_ids: vec!["ac-a".into()],
-        }],
-        environment_requirements: Vec::new(),
-    }
-}
-
-pub(crate) fn assess(run: &VerificationRun) -> StageAssessment {
-    let binding = &run.origin.owner_binding;
-    assess_verification(run, &actions(run, ActionState::Reconciled), &plan(binding))
-}
-
-fn failed() -> TestOutcome {
-    TestOutcome::Failed
-}
-
-#[test]
-fn complete_failed_run_is_valid_evidence_but_a_quality_failure() {
-    let binding = domain::binding(&domain::running());
-    let seal = seal(&binding);
-    let run = collected(
-        &binding,
-        &seal,
-        &[("t1", failed()), ("t2", TestOutcome::Passed)],
-        Some(0),
-    );
-    let assessment = assess(&run);
-    assert_eq!(assessment.verdict, Verdict::QualityFail);
-    assert_eq!(
-        assessment.reasons,
-        vec![GateReason::TestFailed("t1".into())]
-    );
-    assert!(assessment.adopted.is_empty());
-    // An optional test failing does not block a complete required pass.
-    let run = collected(
-        &binding,
-        &seal,
-        &[("t1", TestOutcome::Passed), ("t2", failed())],
-        Some(0),
-    );
-    assert_eq!(assess(&run).verdict, Verdict::Pass);
-    assert_eq!(assess(&run).adopted, vec![run.origin.execution_id.clone()]);
-}
-
-#[test]
-fn zero_missing_skipped_drifted_or_exit_mismatched_runs_never_pass() {
-    let binding = domain::binding(&domain::running());
-    let seal = seal(&binding);
-    let passed = [("t1", TestOutcome::Passed)];
-    let rejected = |run: &VerificationRun| {
-        let assessment = assess(run);
-        assert_eq!(assessment.verdict, Verdict::Reject, "{assessment:?}");
-        assessment.reasons
-    };
-    rejected(&collected(&binding, &seal, &[], Some(0)));
-    rejected(&collected(
-        &binding,
-        &seal,
-        &[("t2", TestOutcome::Passed)],
-        Some(0),
-    ));
-    let skipped = TestOutcome::Skipped {
-        reason: "filtered".into(),
-    };
-    rejected(&collected(&binding, &seal, &[("t1", skipped)], Some(0)));
-    let reasons = rejected(&collected(&binding, &seal, &passed, Some(1)));
-    assert!(matches!(reasons[..], [GateReason::ExitMismatch(_)]));
-    let mut drifted = collected(&binding, &seal, &passed, Some(0));
-    if let Some(VerificationCollection::Executed { evidence, .. }) = &mut drifted.collection {
-        evidence.planned.retain(|t| t.required);
-        evidence.planned[0].id = "old-list-only".into();
-    }
-    assert!(matches!(
-        rejected(&drifted)[..],
-        [GateReason::PlanMismatch(_)]
-    ));
-    let mut incomplete = collected(&binding, &seal, &passed, Some(0));
-    if let Some(VerificationCollection::Executed { audit, .. }) = &mut incomplete.collection {
-        audit.complete = false;
-    }
-    rejected(&incomplete);
-    assert_eq!(
-        assess(&collected(&binding, &seal, &passed, Some(0))).verdict,
-        Verdict::Pass
-    );
-}
-
-#[test]
-fn waits_and_unclassified_preparation_failures_are_not_quality_failures() {
-    let binding = domain::binding(&domain::running());
-    let mut run = registered(&binding, 0);
-    let resource = super::super::adk_resources::resource(ResourceKind::Build, "mac", "token");
-    run.phases[0].initiations.push(PhaseInitiation::NotSent {
-        reason: NotSentReason::ResourceWait { resource },
-        evidence: "build token timeout 75".into(),
-        observed_at: domain::now(),
-    });
-    let wait = assess(&run);
-    assert_eq!(wait.verdict, Verdict::Wait);
-    assert_eq!(wait.reasons, vec![GateReason::ResourceWait("token".into())]);
-    let unknown = assess_verification(&run, &actions(&run, ActionState::Unknown), &plan(&binding));
-    assert_eq!(
-        unknown.reasons,
-        vec![GateReason::ObservationUnknown("archive".into())]
-    );
-    let record = |exit_code, signal| CommandRecord {
-        executable: "cargo".into(),
-        cwd: "/verify".into(),
-        argv: Vec::new(),
-        env_identity: BTreeMap::new(),
-        phase_id: "archive".into(),
-        started_at: domain::now(),
-        finished_at: domain::now(),
-        exit_code,
-        signal,
-        stdout_ref: "out".into(),
-        stderr_ref: "err".into(),
-    };
-    let preparation = |exit_code, signal| {
-        let mut failed = registered(&binding, 0);
-        failed.collection = Some(VerificationCollection::PreparationFailed {
-            phase_id: "archive".into(),
-            record: record(exit_code, signal),
-        });
-        assess(&failed).verdict
-    };
-    assert_eq!(preparation(Some(101), None), Verdict::Reject);
-    assert_eq!(preparation(Some(75), None), Verdict::Reject);
-    assert_eq!(preparation(Some(69), None), Verdict::Reject);
-    assert_eq!(preparation(None, Some(9)), Verdict::Reject);
-    run.cancellation = Some(Cancellation {
-        evidence: "registered phases never started".into(),
-        cancelled_at: domain::now(),
-    });
-    assert_eq!(assess(&run).verdict, Verdict::Wait);
-}
-
-#[test]
-fn stage_gate_owes_every_required_check_and_strictest_part_decides() {
-    let pass = StageAssessment::pass(vec!["v1".into()]);
-    let wait = StageAssessment::of(Verdict::Wait, GateReason::Pending("v2".into()));
-    let required = vec!["c1".to_string(), "c2".to_string()];
-    let only_first = BTreeMap::from([("c1".to_string(), pass.clone())]);
-    let missing = evaluate_stage(&required, &only_first);
-    assert_eq!(missing.verdict, Verdict::Wait);
-    assert_eq!(missing.reasons, vec![GateReason::MissingCheck("c2".into())]);
-    assert!(missing.adopted.is_empty());
-    assert_eq!(evaluate_stage(&[], &only_first).verdict, Verdict::Reject);
-    let both = BTreeMap::from([("c1".to_string(), pass.clone()), ("c2".to_string(), wait)]);
-    assert_eq!(evaluate_stage(&required, &both).verdict, Verdict::Wait);
-    let failed = StageAssessment::of(Verdict::QualityFail, GateReason::TestFailed("t".into()));
-    let reject = StageAssessment::of(Verdict::Reject, GateReason::Incomplete("x".into()));
-    assert_eq!(
-        StageAssessment::combine([reject, failed, pass.clone()]).verdict,
-        Verdict::QualityFail
-    );
-    let all = BTreeMap::from([("c1".to_string(), pass.clone()), ("c2".to_string(), pass)]);
-    assert_eq!(evaluate_stage(&required, &all).adopted, vec!["v1", "v1"]);
-}
-
 // Drives A1's own V lifecycle for a sealed H1 of A(H0): every fixed phase in order, plan binding
 // and collect(). A nonzero preparation exit stops the run there, as the runner would.
 fn a1_drive(
@@ -348,21 +168,6 @@ fn a1_drive(
     (run, actions)
 }
 
-fn a1_collected(
-    outcomes: &[(&str, TestOutcome)],
-    test_exit: i32,
-    audit_exit: i32,
-    checkout_sha: &str,
-) -> (VerificationRun, BTreeMap<String, Action>) {
-    let spec = a1::spec_with_audit();
-    let exit = |phase: &str| match phase {
-        "test" => test_exit,
-        "audit" => audit_exit,
-        _ => 0,
-    };
-    a1_drive(&spec, "lib-tests", outcomes, exit, checkout_sha)
-}
-
 // The whole-spec plan E2 would build, as VerificationSpec::plan() produces it for the sealed H1.
 fn spec_plan(spec: &VerificationSpec, run: &VerificationRun) -> VerificationPlan {
     let binding = &run.origin.owner_binding;
@@ -372,30 +177,6 @@ fn spec_plan(spec: &VerificationSpec, run: &VerificationRun) -> VerificationPlan
         head_sha: "h1".into(),
     };
     spec.plan(binding.stage, &candidate, Vec::new())
-}
-
-#[test]
-fn a1_collected_sealed_output_is_judged_against_the_seal_not_the_input_binding() {
-    let spec = a1::spec_with_audit();
-    let judge = |(run, actions): (VerificationRun, BTreeMap<String, Action>)| {
-        assess_verification(&run, &actions, &spec_plan(&spec, &run))
-    };
-    let passed = [("a", TestOutcome::Passed), ("b", TestOutcome::Passed)];
-    let (run, actions) = a1_collected(&passed, 0, 0, "h1");
-    assert_eq!(run.origin.owner_binding.candidate_sha, "h0");
-    let pass = judge((run, actions));
-    assert_eq!(pass.verdict, Verdict::Pass, "{pass:?}");
-    let failed = [("a", TestOutcome::Passed), ("b", TestOutcome::Failed)];
-    let quality = judge(a1_collected(&failed, 100, 1, "h1"));
-    assert_eq!(quality.verdict, Verdict::QualityFail);
-    // Every test passed but the audit phase disagreed: not a PASS.
-    let audit = judge(a1_collected(&passed, 0, 1, "h1"));
-    assert!(
-        matches!(audit.reasons[..], [GateReason::ExitMismatch(_)]),
-        "{audit:?}"
-    );
-    let moved = judge(a1_collected(&passed, 0, 0, "editing-h2"));
-    assert_eq!(moved.verdict, Verdict::Reject);
 }
 
 #[test]

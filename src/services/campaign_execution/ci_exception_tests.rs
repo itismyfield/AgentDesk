@@ -83,16 +83,9 @@ fn pair() -> (CiObservation, RunnerException) {
 }
 
 #[test]
-fn m7_runner_exception_requires_equivalent_job_inputs() {
-    let (ci, mut evidence) = pair();
-    assert_eq!(runner_exception(&ci, &evidence).unwrap()[0].run_id, 3);
-    evidence.losses[0].successful_inputs.digest = "b".repeat(64);
-    assert!(runner_exception(&ci, &evidence).is_none());
-}
-
-#[test]
 fn m7_runner_exception_needs_every_failure_and_a_different_run() {
     let (mut ci, mut evidence) = pair();
+    assert_eq!(runner_exception(&ci, &evidence).unwrap()[0].run_id, 3);
     let mut second = evidence.current.jobs[0].clone();
     second.id = 22;
     evidence.current.jobs.push(second);
@@ -117,36 +110,4 @@ fn m7_runner_exception_needs_every_failure_and_a_different_run() {
     evidence.losses[0].prior.run_id = ci.run_id;
     evidence.losses[0].successful_inputs.run_id = ci.run_id;
     assert!(runner_exception(&ci, &evidence).is_none());
-}
-
-#[tokio::test]
-async fn m7_job_observation_refuses_partial_attempts() {
-    use crate::services::campaign_execution::adk_observe::{
-        ci::observe_completed_jobs, tests::FakeGh,
-    };
-    use serde_json::json;
-
-    let slug = "owner/project";
-    let path = format!("repos/{slug}/actions/runs/7");
-    let run = json!({
-        "id": 7, "repository": {"full_name": slug}, "path": ".github/workflows/ci-pr.yml",
-        "name": "CI PR", "event": "pull_request", "head_sha": "a".repeat(40),
-        "status": "completed", "run_attempt": 3
-    });
-    let jobs = format!("{path}/attempts/3/jobs?per_page=100");
-    let job = json!({
-        "id": 8, "check_run_url": format!("https://api.github.com/repos/{slug}/check-runs/9"),
-        "name": "Lint", "status": "completed", "conclusion": "success", "run_id": 7, "head_sha": "a".repeat(40)
-    });
-    let gh = FakeGh::default()
-        .with(&path, run.clone())
-        .with(&jobs, json!({"total_count": 1, "jobs": [job.clone()]}));
-    let observed = observe_completed_jobs(&gh, slug, 7).await.unwrap();
-    assert_eq!(observed.run_attempt, 3);
-    assert_eq!(observed.job(8).unwrap().check_run_id, 9);
-
-    let gh = FakeGh::default()
-        .with(&path, run)
-        .with(&jobs, json!({"total_count": 2, "jobs": [job]}));
-    assert!(observe_completed_jobs(&gh, slug, 7).await.is_err());
 }

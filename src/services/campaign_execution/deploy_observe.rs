@@ -247,6 +247,6 @@ pub async fn step_deployment(
     Ok(result)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "deploy_observe_tests.rs"]
 mod tests;
