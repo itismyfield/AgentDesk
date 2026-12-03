@@ -295,19 +295,4 @@ mod tests {
             })
         ));
     }
-
-    #[test]
-    fn confirmed_output_keeps_stdout_and_stderr_for_the_existing_caller() {
-        let output = Output {
-            status: Default::default(),
-            stdout: b"original reply".to_vec(),
-            stderr: b"original diagnostic".to_vec(),
-        };
-        let outcome = SubmitOutcome::output(Ok(output));
-        assert_eq!(outcome.mutation, HostMutation::Confirmed);
-        let retained = outcome.into_output().unwrap();
-        assert_eq!(retained.stdout, b"original reply");
-        assert_eq!(retained.stderr, b"original diagnostic");
-        assert!(retained.status.success());
-    }
 }

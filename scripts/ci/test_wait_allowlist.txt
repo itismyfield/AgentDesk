@@ -10,7 +10,6 @@ src/db/auto_queue/test_support.rs
 src/db/postgres/pool_return_pg_tests.rs
 src/engine/loader.rs
 src/engine/ops/http_ops.rs
-src/engine/ops/read_bridge/contract_tests.rs
 src/github/warn_dedupe.rs
 src/logging.rs
 src/server/dashboard_provision.rs
@@ -44,9 +43,7 @@ src/services/claude.rs
 src/services/claude/herdr_turn/provider_terminal_tests.rs
 src/services/claude/herdr_turn/start_offset_tests.rs
 src/services/codex_tmux_wrapper/reconnect_tests.rs
-src/services/codex_tui/execution_end/attempt_tests.rs
 src/services/codex_tui/host_input.rs
-src/services/codex_tui/input.rs
 src/services/codex_tui/rollout_tail.rs
 src/services/codex_tui/rollout_tail/following_source_tests.rs
 src/services/codex_tui/rollout_tail/parser/herdr_terminal_tests.rs
@@ -181,10 +178,6 @@ src/services/session_host/herdr_gate_tests.rs
 src/services/session_host/herdr_host_tests.rs
 src/services/session_host/herdr_socket_rig_tests.rs
 src/services/session_host/herdr/launch_host_tests.rs
-src/services/session_host/herdr/managed_config_tests.rs
-src/services/session_host/herdr/policy/apply_tests.rs
-src/services/session_host/herdr/policy/consent_tests.rs
-src/services/session_host/herdr/policy/consent/settlement_tests.rs
 src/services/session_host/herdr/policy/consent/workflow_tests.rs
 src/services/session_host/herdr/transport_tests.rs
 src/services/session_host/herdr/unplaced_rig_tests.rs

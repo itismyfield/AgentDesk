@@ -997,6 +997,45 @@ async fn u_host_scope_matrix_pg() {
     ));
 }
 
+// A disconnected pre-hosting row on a Herdr channel is no execution; a live status or a host
+// marker keeps the same row held.
+#[tokio::test]
+async fn u_host_scope_herdr_legacy_disconnected_quiet_row_is_absent_pg() {
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (owner, herdr) = (test_owner(CHANNEL), HostKindMarker::Known(HostKind::Herdr));
+    let key =
+        adk_session::build_namespaced_session_key(TOKEN, &ProviderKind::Claude, &owner.logical_key);
+    inflight::seed_session_row_keyed(&pool, &key, CHANNEL, None).await;
+    let mut disconnected = None;
+    for (status, marker) in [
+        ("disconnected", HostKindMarker::Absent),
+        ("disconnected", herdr),
+        ("idle", HostKindMarker::Absent),
+    ] {
+        let set = sqlx::query("UPDATE sessions SET status = $1 WHERE session_key = $2");
+        set.bind(status).bind(&key).execute(&pool).await.unwrap();
+        let found = lookup(&pool, &key).await;
+        // A status flip between the two snapshot reads must break their equality (rv P1).
+        let first = disconnected.get_or_insert_with(|| found.clone());
+        assert_eq!(*first == found, status == "disconnected", "{status}");
+        let absent = status == "disconnected" && marker == HostKindMarker::Absent;
+        let mut e = evidence(&found, &key, &owner.logical_key);
+        e.host_marker = marker_witness(marker.clone());
+        let got = scope(
+            &config(CHANNEL, true),
+            &owner,
+            &key,
+            (&found, &found),
+            Ok(e),
+            marker,
+            &Ok(None),
+        );
+        assert_eq!(got == Scope::HerdrFirstCreate, absent, "{status} {got:?}");
+        assert!(absent || got == Scope::Hold("hosted_active_or_unknown"));
+    }
+}
+
 // A thread has no agent binding, so its scope ends before the boot entry read whatever its
 // parent's policy or its own judged execution is; the absence read stays the configured channel's.
 #[test]

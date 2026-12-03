@@ -283,19 +283,28 @@ async fn note_busy_result_routed(
                                 )
                             }))
                         })
-                        .await
-                        .unwrap_or(false);
-                    if queued {
-                        let owner = TurnViewOwner::for_message(channel, message, generation);
-                        view.note_queue_marker_added(
-                            shared,
-                            target,
-                            owner,
-                            identity,
-                            '📬',
-                            "busy_inject_handback",
-                        )
                         .await;
+                    match queued {
+                        Ok(true) => {
+                            let owner = TurnViewOwner::for_message(channel, message, generation);
+                            view.note_queue_marker_added(
+                                shared,
+                                target,
+                                owner,
+                                identity,
+                                '📬',
+                                "busy_inject_handback",
+                            )
+                            .await;
+                        }
+                        Ok(false) => {}
+                        Err(_) => tracing::warn!(
+                            reason = "busy_inject_queue_lookup_failed",
+                            channel_id = channel.get(),
+                            message_id = message.get(),
+                            queued_generation = generation,
+                            "could not verify queued source after an unsent busy retry"
+                        ),
                     }
                 } else {
                     view.note_untracked_reaction_added(
@@ -308,7 +317,13 @@ async fn note_busy_result_routed(
                     .await;
                 }
             }
-            Err(_) => {}
+            Err(_) => tracing::warn!(
+                reason = "busy_inject_result_not_routed",
+                channel_id = channel.get(),
+                message_id = message.get(),
+                queued_generation = generation,
+                "busy retry failed outside the queued-head gate"
+            ),
         }
     }
 }
