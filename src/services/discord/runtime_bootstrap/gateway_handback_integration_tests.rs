@@ -451,6 +451,8 @@ async fn backend_exit_removes_home_waiter_until_live_home_takes_handback_pg() {
         .unwrap()
         .unwrap();
     backup.ended().await;
+    let holder = backup.shared.restart.gateway_lease_diagnostics.projection();
+    assert_eq!(holder.holder, None, "a yielded lease is not shown as held");
     let outcome = try_acquire_observing_handback(
         &fixture.pool,
         TOKEN,
@@ -959,6 +961,15 @@ async fn configured_idle_expiry_reaches_the_lease_session_and_zero_disables_it_p
 #[tokio::test]
 async fn idle_expired_holder_loses_the_lease_to_a_peer_and_self_fences_pg() {
     let fixture = Fixture::new().await;
+    let _events = crate::services::observability::async_test_runtime_lock();
+    let fences = || {
+        crate::services::observability::events::recent(usize::MAX)
+            .into_iter()
+            .filter(|e| e.event_type == "self_fence" && e.payload["component"] == "gateway_lease")
+            .map(|e| e.payload)
+            .collect::<Vec<_>>()
+    };
+    let before = fences().len();
     fixture.save_config(|config| config.cluster.gateway_lease_idle_expiry_secs = 2);
     let mut running = fixture.backup().await;
     // The production keepalive ticks every 15s, so a 2s expiry ends the session between ticks.
@@ -975,7 +986,61 @@ async fn idle_expired_holder_loses_the_lease_to_a_peer_and_self_fences_pg() {
     .expect("the holder self-fences on its next keepalive tick");
     running.ended().await;
     assert!(!running.shared.bot_connected.load(Ordering::SeqCst));
+    let fences = fences();
+    assert_eq!(fences.len() - before, 1, "{fences:?}");
+    assert_eq!(fences[before]["reason"], "lease_held_by_peer");
     peer.unlock().await.unwrap();
+    drop(running);
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn gateway_holder_is_own_lease_session_pg() {
+    let fixture = Fixture::new().await;
+    let mut running = fixture.backup().await;
+    let shared = running.shared.clone();
+    let actual = || async {
+        sqlx::query_as::<_, (i32, Option<chrono::DateTime<chrono::Utc>>)>(
+            "SELECT l.pid, a.backend_start FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+              WHERE l.locktype='advisory' AND l.granted
+                AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database())",
+        )
+        .fetch_optional(&fixture.pool)
+        .await
+        .unwrap()
+    };
+    let shown = || {
+        let holder = shared.restart.gateway_lease_diagnostics.projection().holder;
+        holder.map(|holder| (holder.pid.unwrap_or_default(), holder.backend_start))
+    };
+    let first = actual().await.expect("backup holds the lease");
+    assert_eq!(
+        shown(),
+        Some(first),
+        "boot adoption shows the lease session"
+    );
+    sqlx::query("SELECT pg_terminate_backend($1)")
+        .bind(first.0)
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+    // The 15s keepalive notices the cut and re-acquires on a new session.
+    let second = tokio::time::timeout(Duration::from_secs(40), async {
+        loop {
+            if let Some(now) = actual().await.filter(|now| now.0 != first.0)
+                && shown() == Some(now)
+            {
+                break now;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("re-acquired lease session replaces the shown holder");
+    assert_ne!(second.0, first.0);
+    running.manager.shutdown_all().await;
+    running.ended().await;
+    assert_eq!(shown(), None, "a stopped backend drops the shown holder");
     drop(running);
     fixture.close().await;
 }

@@ -78,6 +78,7 @@ pub struct View {
     #[cfg(not(any(test, feature = "test-support")))]
     pub(crate) candidate: Candidate,
     pub(crate) retained: Option<Arc<OwnerPermit>>,
+    pub(crate) remote_owner: Option<String>,
 }
 
 impl View {
@@ -86,6 +87,7 @@ impl View {
             permit: Err(reason),
             candidate: Candidate::new(crate::services::tui_o::channel_policy::Adoption::Held),
             retained: None,
+            remote_owner: None,
         }
     }
     pub fn verified(&self) -> Option<Arc<OwnerPermit>> {
@@ -100,18 +102,21 @@ impl View {
 pub struct ReadError {
     pub reason: String,
     pub temporary: bool,
+    pub(crate) remote_owner: Option<String>,
 }
 impl ReadError {
     pub fn temporary(reason: impl ToString) -> Self {
         Self {
             reason: reason.to_string(),
             temporary: true,
+            remote_owner: None,
         }
     }
     fn identity(reason: impl ToString) -> Self {
         Self {
             reason: reason.to_string(),
             temporary: false,
+            remote_owner: None,
         }
     }
 }
@@ -156,9 +161,11 @@ pub async fn read_observation(
     let (executor, generation) = owner
         .ok_or_else(|| ReadError::identity("managed channel has no active execution owner"))?;
     if executor != local {
-        return Err(ReadError::identity(format!(
-            "channel execution owner is {executor}"
-        )));
+        return Err(ReadError {
+            reason: format!("channel execution owner is {executor}"),
+            temporary: false,
+            remote_owner: (!executor.trim().is_empty()).then_some(executor),
+        });
     }
     let binding: Option<Value> = sqlx::query_scalar("SELECT r.replay_preserved #> '{projection,binding}' FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id WHERE d.provider=$1 AND d.channel_id=$2 AND d.owner_instance_id=$3 AND d.owner_generation=$4 AND r.replay_preserved #> '{projection,binding}' IS NOT NULL ORDER BY d.id DESC LIMIT 1")
         .bind(identity.provider()).bind(identity.raw_channel_id()).bind(local).bind(generation).fetch_optional(&mut *tx).await.map_err(ReadError::temporary)?;
@@ -167,6 +174,7 @@ pub async fn read_observation(
             validate_local(provider, channel, local, &binding).map_err(|error| ReadError {
                 temporary: matches!(error, NativeRefFailure::Unavailable),
                 reason: format!("original native incarnation ref: {error:?}"),
+                remote_owner: None,
             })?;
             SessionRef::Bound(binding)
         }

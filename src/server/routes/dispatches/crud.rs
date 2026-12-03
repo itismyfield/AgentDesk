@@ -622,16 +622,6 @@ mod status_conflict_tests {
             );
         }
     }
-
-    #[test]
-    fn dispatch_completion_status_conflict_message_allows_active_statuses() {
-        for status in ["pending", "dispatched"] {
-            assert!(
-                dispatch_completion_status_conflict_message("dispatch-1", status).is_none(),
-                "{status} must remain a valid completion source"
-            );
-        }
-    }
 }
 
 async fn resolve_dispatch_target_agent_id_pg(

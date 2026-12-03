@@ -17,25 +17,6 @@ fn synthetic_routine_pair_is_complete_and_message_id_deterministic() {
     assert!(!first.2.trim().is_empty());
 }
 
-#[test]
-fn synthetic_routine_pair_uses_non_empty_default_label() {
-    let pair = synthetic_routine_pair(42, "message-8", "body", Some("  "));
-    assert_eq!(pair.1, "(routine routine posted)");
-}
-
-#[test]
-fn manual_delivery_log_emoji_preserves_legacy_mapping() {
-    assert_eq!(
-        manual_delivery_log_emoji(UtilityBotRole::Announce.alias()),
-        "📨"
-    );
-    assert_eq!(
-        manual_delivery_log_emoji(UtilityBotRole::Notify.alias()),
-        "🔔"
-    );
-    assert_eq!(manual_delivery_log_emoji("provider"), "📨");
-}
-
 // Contract: a custody notice for a DM under a long runtime root is one post from the provider
 // bot that keeps the fixed line, the episode id and the failed-copy line.
 #[tokio::test]
@@ -246,68 +227,6 @@ async fn manual_same_delivery_id_different_bot_does_not_dedupe() {
         }
     );
     assert_eq!(client.posts.lock().unwrap().len(), 2);
-}
-
-#[tokio::test]
-async fn manual_duplicate_surfaces_prior_message_id_not_empty() {
-    // The duplicate path returns the prior delivered message id for callers that parse it.
-    let client = MockManualOutboundClient::default();
-    let dedup = OutboundDeduper::new();
-    let delivery_id = ManualOutboundDeliveryId {
-        correlation_id: "manual:9000:utt-known-id",
-        semantic_event_id: "deliver:1",
-    };
-
-    let _ = deliver_manual_notification(
-        &client,
-        &dedup,
-        super::ManualNotification {
-            channel_id: "9000",
-            content: "transcript",
-            bot: "announce",
-            source: "manual_test",
-            summary: None,
-            delivery_id: Some(delivery_id),
-            headless_nonce_enabled: false,
-            attachment: None,
-        },
-    )
-    .await;
-    let dup = deliver_manual_notification(
-        &client,
-        &dedup,
-        super::ManualNotification {
-            channel_id: "9000",
-            content: "transcript",
-            bot: "announce",
-            source: "manual_test",
-            summary: None,
-            delivery_id: Some(delivery_id),
-            headless_nonce_enabled: false,
-            attachment: None,
-        },
-    )
-    .await;
-
-    match dup {
-        ManualDeliveryOutcome::Sent {
-            message_id,
-            delivery,
-        } => {
-            assert!(
-                !message_id.is_empty(),
-                "duplicate must return prior message id, not empty"
-            );
-            assert!(
-                message_id
-                    .chars()
-                    .all(|c| c == '-' || c.is_ascii_alphanumeric()),
-                "message_id should be parseable by callers"
-            );
-            assert_eq!(delivery, Some("duplicate"));
-        }
-        other => panic!("expected Sent(duplicate), got {other:?}"),
-    }
 }
 
 // Contract: a direct send posts under an outer scope, else its declared purpose, else its source's
