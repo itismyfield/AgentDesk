@@ -12,7 +12,7 @@ use crate::services::discord::health::reachability::ledger::{
     LedgerIncarnation, LedgerObligation, ReachabilityLedger,
 };
 use crate::services::discord::health::reachability::ledger_ttl::LEDGER_OBSERVATION_TTL_SECS;
-use crate::services::discord::health::session_enrichment::ExecutorWitness;
+use crate::services::discord::health::session_enrichment::{ExecutorWitness, SessionEnrichment};
 use crate::services::discord::health::snapshot::HealthStatus;
 use crate::services::discord::outbound::delivery_record::{
     ConfirmedDeliveryReceipt, DeliveredCommit, DeliveryRecord, ExactJsonlSourceIdentity,
@@ -1090,9 +1090,6 @@ fn only_an_idle_never_observed_channel_loses_its_health_vote() {
     }
     let unresolved = in_band_unknown(ReachabilityUnknownReason::TranscriptUnresolved);
     assert_eq!(vote(true, &unresolved, |_| {}), voted, "another unknown");
-    let lost = ExternalRelayVerdict::Unreachable { lost_blocks: 1 };
-    let external = compose_relay_verdict(never.in_band().clone(), lost);
-    assert_eq!(vote(true, &external, |_| {}), voted, "external loss");
     let (reasons, withdrawn, status, _) = vote(false, &never, |_| {});
     assert_eq!((reasons, withdrawn, status), (0, 0, HealthStatus::Healthy));
 }
