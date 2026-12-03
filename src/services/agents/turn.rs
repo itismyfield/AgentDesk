@@ -423,8 +423,11 @@ pub async fn list_agent_turn_history_pg_json(
                 st.assistant_message,
                 st.events_json::text AS events_json,
                 st.duration_ms::BIGINT AS duration_ms,
+                NULLIF(GREATEST(t.input_tokens, 0), 0) AS input_tokens,
+                NULLIF(GREATEST(t.output_tokens, 0), 0) AS output_tokens,
                 to_char(st.created_at, 'YYYY-MM-DD HH24:MI:SS') AS created_at
          FROM session_transcripts st
+         LEFT JOIN turns t ON t.turn_id = st.turn_id
          LEFT JOIN sessions s ON s.session_key = st.session_key
          LEFT JOIN task_dispatches td ON td.id = st.dispatch_id
          LEFT JOIN kanban_cards kc ON kc.id = td.kanban_card_id
@@ -481,6 +484,10 @@ pub async fn list_agent_turn_history_pg_json(
                     .unwrap_or_default(),
                 events,
                 row.try_get::<Option<i64>, _>("duration_ms").ok().flatten(),
+                row.try_get::<Option<i64>, _>("input_tokens").ok().flatten(),
+                row.try_get::<Option<i64>, _>("output_tokens")
+                    .ok()
+                    .flatten(),
                 row.try_get::<String, _>("created_at").unwrap_or_default(),
             )
         })
