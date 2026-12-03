@@ -68,9 +68,8 @@ fn run_from_args_serves_a_hook_relay_worker_handoff_before_parsing_arguments() {
     }
 }
 
-/// ② #8339 S1b: the pane command a recorded relay launch types starts the relay through this
-/// binary's own entry, the relay attaches only its own execution, and a dropped AgentDesk client
-/// leaves the relay and agy running. The child of this test is the pane's process.
+/// The relay pane command starts the relay through this binary's entry; a dropped client leaves
+/// the relay and agy running. This test's child process is the pane.
 #[cfg(unix)]
 #[test]
 fn a_relay_pane_command_starts_the_relay_through_run_from_args() {

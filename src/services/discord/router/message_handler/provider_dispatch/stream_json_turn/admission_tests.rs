@@ -200,8 +200,7 @@ fn disabled_acp_dispatch_keeps_legacy_contract_without_relay() {
         cancel: Some(cancel),
         auth_overlay: ProviderAuthOverlay::default_for(ProviderKind::Antigravity),
     };
-    // ① #8339 S1b: with the boot switch off the plan is `-p` with no recorded host, whatever the
-    // live config says, so the legacy contract below is the turn's only path.
+    // With the boot switch off the plan is `-p` with no relay, whatever the live config says.
     let planned = ExecutionPlan {
         driver: Driver::Print,
         recorded: None,

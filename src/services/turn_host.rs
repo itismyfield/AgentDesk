@@ -221,11 +221,6 @@ pub async fn for_planned_turn(
     let Some(recorded) = &plan.recorded else {
         return for_turn(pool, provider, channel_id, session_key).await;
     };
-    if session_hosts::herdr_endpoint(channel_id).is_none() {
-        let host = TurnHost::Refused(HerdrRefusal::RecordedPlanHeld { detail: "endpoint" });
-        thread_host::record_judged(channel_id, recorded_execution(&host, false));
-        return host;
-    }
     let execution = (true, Some(recorded));
     let (host, verified_bound) = resolve(pool, provider, channel_id, session_key, execution).await;
     thread_host::record_judged(channel_id, recorded_execution(&host, verified_bound));
@@ -263,6 +258,10 @@ async fn resolve(
             }
         };
         return (host, false);
+    }
+    if recorded.is_some() {
+        let held = HerdrRefusal::RecordedPlanHeld { detail: "endpoint" };
+        return (TurnHost::Refused(held), false);
     }
     let row = read_row(pool, session_key).await;
     let policy = crate::services::session_host::surface_policy::policy_channel(channel_id);

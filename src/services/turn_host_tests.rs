@@ -383,16 +383,19 @@ fn the_recorded_execution_is_the_verified_evidence_not_the_turns_permission() {
     }
 }
 
-// ① #8339 S1b. With the ACP switch off no plan carries a recorded relay, so every judgement is
-// `for_turn`'s, unchanged (Antigravity on a configured channel stays ProviderUnsupported). An on
-// plan is judged on its relay and never handed to tmux. RED: `for_planned_turn` and
-// `ExecutionPlan` did not exist, so a relay plan had no judgement of its own.
+// With the ACP switch off a plan carries no relay and is judged as `for_turn` judges it; a relay
+// plan is judged on its relay and is never handed to tmux.
 #[tokio::test]
 async fn an_off_plan_keeps_the_turn_host_judgement_and_a_relay_plan_is_never_tmux() {
     use crate::services::agy_acp::plan::{ExecutionPlan, RecordedStdio};
     let _hosts = force_hosts(Some("mac-mini"), &[(CHANNEL, "mac-mini")]);
     let _open = force_admission(Admission::new(true, None));
-    let endpoint = launch_endpoint(session_hosts::herdr_endpoint(CHANNEL).unwrap());
+    let endpoint = HerdrLaunchEndpoint {
+        execution_node: "mac-mini".into(),
+        config_key: "mac-mini-endpoint".into(),
+        socket_addr: "/adk/herdr/agentdesk.sock".into(),
+        herdr_session: "agentdesk".into(),
+    };
     let relay = |endpoint| RecordedStdio {
         endpoint,
         owner: owner(&CHANNEL.to_string()),

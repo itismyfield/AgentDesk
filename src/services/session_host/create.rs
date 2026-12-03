@@ -343,8 +343,8 @@ mod tests {
         }
         assert!(!create_in_effect());
     }
-    // ② #8339 S1b: a recorded relay's create reaches only the planned server for the planned
-    // owner; the relay it starts serves only its own execution and outlives AgentDesk's client.
+    // A relay create reaches only its planned server and owner; the relay serves only its own
+    // execution and outlives AgentDesk's client.
     #[cfg(unix)]
     mod recorded_relay {
         use std::path::Path;
@@ -530,9 +530,8 @@ mod tests {
             }
         }
 
-        // ② A relay plan never takes over another execution's pane awaiting evidence: the
-        // launch is held and that row stays as it was. ① The channel entry still reads the
-        // DiscordChannel row and probes that pane, as before the relay existed.
+        // A relay plan never takes over another execution's pane awaiting evidence, while the
+        // channel entry still reads its DiscordChannel row and probes that pane.
         #[tokio::test(flavor = "multi_thread")]
         async fn a_relay_plan_never_probes_another_executions_pending_pane_pg() {
             use crate::services::herdr_launch::{
