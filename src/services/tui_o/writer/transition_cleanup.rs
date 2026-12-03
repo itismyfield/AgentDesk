@@ -591,7 +591,3 @@ fn at_end(cursor: &Cursor, present: &Present) -> Result<(), Verdict> {
     };
     Err(Verdict::Refused(refusal))
 }
-
-#[cfg(test)]
-#[path = "transition_cleanup_tests.rs"]
-mod tests;

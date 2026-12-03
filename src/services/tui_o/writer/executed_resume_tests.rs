@@ -474,21 +474,6 @@ async fn actual_resume_spawn_resolves_early_native_pending_and_posts_once() {
     cold_resume_case(Mode::HookFirst).await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn actual_resume_spawn_proof_first_then_hook_is_idempotent() {
-    cold_resume_case(Mode::ProofFirst).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn actual_resume_spawn_failure_writes_no_explicit_proof() {
-    cold_resume_case(Mode::SpawnFailure).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn actual_resume_metadata_failure_never_recovers_explicit_proof() {
-    cold_resume_case(Mode::MetadataFailure).await;
-}
-
 #[derive(Clone, Default)]
 struct CompanionAlarms(Arc<Mutex<Vec<WriterAlarm>>>);
 

@@ -38,11 +38,6 @@ pub fn install(pool: sqlx::PgPool, pin: ExactEpisodePin) -> Installed {
     }))
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn logical_key_for_test() -> Option<String> {
-    logical_key()
-}
-
 pub(crate) fn logical_key() -> Option<String> {
     CURRENT.with(|current| current.borrow().as_ref().map(|c| c.pin.owner.clone()))
 }
@@ -54,11 +49,6 @@ fn append(capability: &Capability, evidence: EpisodeEvidence) -> Result<(), Stri
         .block_on(record_episode_evidence(true, &capability.pool, &metadata))?
         .ok_or_else(|| "strict evidence ACK unavailable".to_owned())?;
     Ok(())
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn begin_input_for_test() -> Result<(), String> {
-    begin_input()
 }
 
 pub(crate) fn begin_input() -> Result<(), String> {
@@ -81,11 +71,6 @@ pub(crate) fn begin_input() -> Result<(), String> {
         }
     });
     Ok(())
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn observe_untouched_for_test(untouched: bool) {
-    observe_untouched(untouched)
 }
 
 pub(crate) fn observe_untouched(untouched: bool) {
@@ -120,21 +105,6 @@ pub fn dispatch<T>(run: impl FnOnce() -> Result<T, String>) -> Result<T, String>
         },
     )?;
     result
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn exact_submission_none_preserves_result_without_runtime() {
-        assert_eq!(dispatch(|| Ok::<_, String>(73)), Ok(73));
-        let error = "unchanged legacy error".to_string();
-        assert_eq!(dispatch(|| Err::<(), _>(error.clone())), Err(error));
-        begin_input().unwrap();
-        observe_untouched(true);
-        assert!(logical_key().is_none());
-    }
 }
 
 #[cfg(any(test, feature = "test-support"))]

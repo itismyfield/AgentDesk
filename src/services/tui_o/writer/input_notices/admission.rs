@@ -45,16 +45,6 @@ fn withheld(reason: impl Into<String>) -> NoticeRefusal {
     NoticeRefusal::Withheld(reason.into())
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn admit_notice_for_test<R>(
-    piece: &PieceWork,
-    store: &mut ChannelStore,
-    owners: Option<&history::notice_owner::Batch>,
-    start: impl FnOnce(&mut ChannelStore) -> R,
-) -> Result<R, NoticeRefusal> {
-    admit_notice(piece, store, owners, start)
-}
-
 pub(crate) fn admit_notice<R>(
     piece: &PieceWork,
     store: &mut ChannelStore,
