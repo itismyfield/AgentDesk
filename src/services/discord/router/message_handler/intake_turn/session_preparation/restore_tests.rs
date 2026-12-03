@@ -3,6 +3,64 @@ use crate::services::discord::{DiscordSession, session_runtime::rebind_channel_s
 use crate::services::provider::ProviderKind;
 use poise::serenity_prelude::ChannelId;
 
+#[cfg(unix)]
+#[tokio::test]
+async fn herdr_publishes_fresh_session_with_recovery_pg() {
+    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::services::discord::router::turn_start::emit_planned_session_strategy;
+    use crate::services::observability::turn_lifecycle::load_latest_session_lifecycle_event;
+    use crate::services::turn_host::{TurnHost, for_observation};
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let channel = ChannelId::new(727_396);
+    let provider = ProviderKind::Claude;
+    let node = "test-node";
+    let _hosts = crate::config::session_hosts::force_for_test(Some(node), &[(channel.get(), node)]);
+    let key = "herdr-fresh-session";
+    let host = for_observation(Some(&pool), &provider, channel.get(), Some(key)).await;
+    assert!(matches!(host, TurnHost::Herdr(_)), "{host:?}");
+
+    let turn = "herdr-fresh-turn";
+    let selection = (None, "session_cleared_by_user", Some(3));
+    emit_planned_session_strategy(
+        &shared,
+        channel,
+        turn,
+        Some(key),
+        None,
+        (&selection, &host, None),
+    )
+    .await;
+    let event = load_latest_session_lifecycle_event(&pool, &channel.to_string(), turn)
+        .await
+        .unwrap()
+        .expect("a fresh Herdr turn must publish its session strategy");
+    assert_eq!(event.kind, "session_fresh");
+    assert_eq!(event.details_json["reason"], "session_cleared_by_user");
+    let events = &shared.ui.placeholder_live_events;
+    assert!(events.set_session_panel_lifecycle_event(
+        channel,
+        None,
+        &event.kind,
+        &event.details_json
+    ));
+    let banner = events
+        .claim_session_banner_line(channel, &provider)
+        .unwrap();
+    assert!(banner.starts_with("🆕 새 세션 시작"), "{banner}");
+    assert!(
+        banner.contains("(최근 대화 3개를 읽어들였습니다)"),
+        "{banner}"
+    );
+
+    pool.close().await;
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn preparation_keeps_existing_and_explicit_restore_veto_states() {
     let _root = crate::config::TestRuntimeRootGuard::new();
