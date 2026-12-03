@@ -261,6 +261,14 @@ impl OwnerInputs {
         matches!(self.nonces.get(name), Some(Ok(Some(bytes))) if bytes == nonce.as_bytes())
     }
 
+    pub(super) fn matches_historical_nonce(&self, name: &str, binding: Option<&str>) -> bool {
+        match self.nonces.get(name) {
+            Some(Ok(Some(disk))) => binding.is_none_or(|nonce| nonce.as_bytes() == disk),
+            Some(Ok(None)) => true,
+            _ => false,
+        }
+    }
+
     pub fn with_current<R>(&self, publish: impl FnOnce() -> R) -> Result<R, &'static str> {
         let shared = self.shared.upgrade().ok_or("membership")?;
         if !self.membership.current_registry(&shared) {
