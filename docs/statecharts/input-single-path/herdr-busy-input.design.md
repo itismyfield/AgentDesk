@@ -231,7 +231,7 @@ Herdr는 본문 paste+Enter를 이미 지원하며 owner용 busy leaf도 이미 
 
 - `src/services/claude/herdr_turn/composer.rs:50 observation`: capture 없음→Continue; Person/AgentDesk draft 또는 modal→Break(false) `:60-63`; otherwise `tmux_capture_indicates_claude_tui_ready_for_input`와 `owner==Empty`로 snapshot 작성 `:65-72`; `final_prompt_ready`가 true여야 send `:73`.
 - `composer.rs:125-130`: 10초 deadline(상수 `:13`), 200ms 판독; false 또는 timeout 모두 `InputRun::Refused(InputRefusal::Unknown)`로 합침.
-- `src/services/tmux_common.rs:347-348` 일반 ready marker는 active work 있으면 false. `claude_tui/input.rs:1248 final_prompt_ready`는 captured/live+marker+draft/busy/auth veto; `:1274-1279` live busy evidence가 최종 거부.
+- `src/services/tmux_common.rs:347-348` 일반 ready marker는 active work 있으면 false. `claude_tui/input.rs`의 `final_prompt_ready`는 captured/live+marker+draft/busy/auth veto; live busy evidence가 최종 거부.
 - 따라서 일하는 중에도 composer 자체의 empty/typed 판독은 가능하지만 **idle-ready 근거를 얻을 수 없다**. “Herdr라 화면을 못 읽는다”는 원인 단정은 틀리다. capture 오류·unrecognized layout·busy·draft·modal이 같은 Unknown으로 접힌다. 운영 원문은 이 중 어느 것인지 분리하지 못하나, 코드의 busy-only rejection은 확정이다.
 - `first_input.rs:117-135`가 그 결과를 `Claude composer held before first key: Refused(Unknown)`로 담고, watch도 같은 idle-only `composer::when_ready`를 재호출 `:122`하므로 busy가 계속되면 깨우지 않는다.
 

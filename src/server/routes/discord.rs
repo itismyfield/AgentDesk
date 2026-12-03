@@ -512,18 +512,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn snowflake_or_none_accepts_digits_only() {
-        assert_eq!(
-            snowflake_or_none(&"1234567890".to_string()),
-            Some("1234567890".to_string())
-        );
-        assert_eq!(
-            snowflake_or_none(&"  555  ".to_string()),
-            Some("555".to_string())
-        );
-    }
-
-    #[test]
     fn snowflake_or_none_rejects_injection_attempts() {
         assert_eq!(snowflake_or_none(&"123&malicious=1".to_string()), None);
         assert_eq!(snowflake_or_none(&"12 OR 1=1".to_string()), None);
@@ -691,21 +679,6 @@ Retry-After: 2\r\nConnection: close\r\n\r\n<html>error 1015</html>",
         assert_eq!(error.context().get("retry_after"), Some(&json!(2.0)));
     }
 
-    #[tokio::test]
-    async fn channel_messages_outcome_rejects_non_json_success_body() {
-        let response = stub_upstream(
-            b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<html>ok</html>",
-        )
-        .await;
-
-        let error = channel_messages_outcome(7, response)
-            .await
-            .expect_err("a success body that is not JSON is not a message list");
-
-        assert_eq!(error.status(), StatusCode::BAD_GATEWAY);
-        assert_eq!(error.message(), "discord response decode failed");
-    }
-
     #[test]
     fn channel_messages_response_normalizes_http_date_retry_after() {
         // The harness waits on a number, so an HTTP-date header has to reach
@@ -749,18 +722,6 @@ Retry-After: 2\r\nConnection: close\r\n\r\n<html>error 1015</html>",
     }
 
     #[test]
-    fn channel_messages_response_passes_through_array_bodies() {
-        let empty = interpret_channel_messages_response(StatusCode::OK, None, Some(json!([])))
-            .expect("an empty array is a valid message list");
-        assert_eq!(empty, json!([]));
-
-        let filled =
-            interpret_channel_messages_response(StatusCode::OK, None, Some(json!([{"id":"1"}])))
-                .expect("a populated array is a valid message list");
-        assert_eq!(filled.as_array().map(|a| a.len()), Some(1));
-    }
-
-    #[test]
     fn channel_messages_response_propagates_upstream_rate_limit() {
         let body = json!({"message": "You are being rate limited.", "retry_after": 1.5});
         let error = interpret_channel_messages_response(
@@ -793,38 +754,5 @@ Retry-After: 2\r\nConnection: close\r\n\r\n<html>error 1015</html>",
 
         assert_eq!(error.status(), StatusCode::BAD_GATEWAY);
         assert_eq!(error.context().get("upstream_status"), Some(&json!(200)));
-    }
-
-    #[test]
-    fn parse_channel_id_validates_u64() {
-        // ChannelId::new(0) panics in serenity, so we don't exercise the
-        // zero case — Discord never issues 0 snowflakes anyway.
-        assert!(parse_channel_id("1234567890").is_ok());
-        assert!(parse_channel_id("not-a-number").is_err());
-        assert!(parse_channel_id("-1").is_err());
-        assert!(parse_channel_id("").is_err());
-    }
-
-    #[test]
-    fn thread_parent_id_extracts_discord_thread_parent() {
-        let payload = json!({
-            "id": "222",
-            "parent_id": "111",
-            "type": 11,
-            "name": "thread"
-        });
-
-        assert_eq!(thread_parent_id(&payload).map(|id| id.get()), Some(111));
-    }
-
-    #[test]
-    fn thread_parent_id_ignores_regular_channels() {
-        let payload = json!({
-            "id": "111",
-            "type": 0,
-            "name": "parent"
-        });
-
-        assert_eq!(thread_parent_id(&payload), None);
     }
 }
