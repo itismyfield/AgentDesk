@@ -342,13 +342,41 @@ async fn tool_image_post_restart_never_reposts_an_attempted_or_committed_image()
 async fn tool_image_post_same_hash_is_sent_once_across_calls_and_restart() {
     let harness = Harness::new();
     harness.gate.acquired();
+    let provider = ShadowProvider::Codex;
     for id in ["one", "two"] {
         let mut writer = harness.writer();
-        let row = image_row(id, &[PNG]);
-        for item in image_work(&mut writer, &row) {
-            assert_eq!(writer.deliver(&item).await, Step::Done);
+        let mut deriver = super::super::actor::fresh_resume::configured_deriver(
+            writer.channel(),
+            provider,
+            writer.store().ledger(),
+        );
+        let data_url = format!("data:{};base64,{}", PNG.0, PNG.1);
+        let rows = [
+            record(
+                serde_json::json!({"type":"event_msg","payload":{"type":"task_started","turn_id":id}}),
+            ),
+            record(serde_json::json!({"type":"response_item","payload":{
+                "type":"function_call_output","call_id":id,
+                "output":[{"type":"input_image","image_url":data_url}]}})),
+            record(
+                serde_json::json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":id}}),
+            ),
+        ];
+        for row in &rows {
+            for item in deriver.derive(row) {
+                assert_eq!(writer.deliver(&item).await, Step::Done);
+            }
         }
-        assert!(writer.store().ledger().excluded(&key(id)).is_some());
+        assert!(
+            writer
+                .store()
+                .ledger()
+                .excluded(&UnitKey {
+                    provider,
+                    ..key(id)
+                })
+                .is_some()
+        );
         assert_eq!(harness.port.attachments.lock().unwrap().len(), 1, "{id}");
     }
     let mut restarted = harness.writer();
@@ -389,10 +417,18 @@ async fn tool_image_post_attachment_refusal_skips_only_that_attachment() {
         ledger.piece(1).unwrap().outcome,
         Some(PieceOutcome::Posted(_))
     ));
+    for serial in [0, 1] {
+        let image = ledger.piece(serial).unwrap();
+        assert_eq!(image.unit_key.kind, UnitKind::ToolImage);
+        assert_eq!(ledger.excluded(&image.unit_key), Some("image_attempted"));
+    }
     assert_eq!(ledger.blocked(), None);
     assert_eq!(ledger.violation(), None);
     assert_eq!(harness.alarms.taken(), []);
-    assert_eq!(harness.port.attachments.lock().unwrap().len(), 2);
+    let attachments = harness.port.attachments.lock().unwrap();
+    assert_eq!(attachments.len(), 2);
+    assert!(attachments[0].0.ends_with(".png"));
+    assert!(attachments[1].0.ends_with(".jpeg"));
     assert_eq!(harness.port.posts().last().unwrap(), "next body");
 }
 
@@ -411,11 +447,14 @@ async fn tool_image_post_gateway_refusal_leaves_the_image_eligible() {
 
 #[test]
 fn tool_image_post_open_image_closes_at_boot_without_lookup() {
+    use sha2::{Digest, Sha256};
+
     let harness = Harness::new();
     let mut store = harness.channel();
+    let sha256 = format!("{:x}", Sha256::digest(b"\x89PNG\r\n\x1a\n"));
     let unit_key = UnitKey {
         kind: UnitKind::ToolImage,
-        ..unit("image:open")
+        ..unit(&format!("img:older-turn:{sha256}"))
     };
     store
         .append_ledger(LedgerEntry::Prepared {

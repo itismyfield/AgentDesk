@@ -177,4 +177,5 @@ pub(in crate::services::tui_o::writer) fn configured_deriver(
         ))
         .with_tool_cards(inputs)
         .with_turn_summary(summary)
+        .with_tool_images(ledger.tool_result_keys())
 }
