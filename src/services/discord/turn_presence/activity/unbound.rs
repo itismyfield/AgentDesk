@@ -154,6 +154,7 @@ fn unbound_candidates(
 pub enum Scope {
     LocalInventory,
     LocalNameless,
+    HistoricalInventory,
     HerdrFirstCreate,
     HerdrRetired,
     Hold(&'static str),
@@ -316,6 +317,10 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
         }
         return match reads.exact {
             HostedLookup::Missing if clean => Scope::HerdrFirstCreate,
+            // A disconnected pre-hosting row never held an execution; the first turn installs one.
+            HostedLookup::Found(found) if clean && found.legacy_disconnected() => {
+                Scope::HerdrFirstCreate
+            }
             HostedLookup::Found(found)
                 if quiet
                     && retired_marker
@@ -425,13 +430,21 @@ pub fn decide_unbound(
             .current
             .as_ref()
             .is_some_and(|name| name != &scope.name)
+        || (matches!(scope.result, Scope::HistoricalInventory)
+            && !candidates
+                .names
+                .iter()
+                .any(|candidate| candidate.name == scope.name))
     {
         return Verdict::Hold("scope_mismatch");
     }
     if candidates.current.is_none()
         && !matches!(
             scope.result,
-            Scope::LocalInventory | Scope::LocalNameless | Scope::Hold(_)
+            Scope::LocalInventory
+                | Scope::LocalNameless
+                | Scope::HistoricalInventory
+                | Scope::Hold(_)
         )
     {
         return Verdict::Hold("hosted_candidate_unresolved");
@@ -443,7 +456,7 @@ pub fn decide_unbound(
         Scope::Hold(reason) => return Verdict::Hold(reason),
         Scope::HerdrFirstCreate => Some(Absence::HerdrFirstCreate),
         Scope::HerdrRetired => Some(Absence::HerdrRetired),
-        Scope::LocalInventory | Scope::LocalNameless => None,
+        Scope::LocalInventory | Scope::LocalNameless | Scope::HistoricalInventory => None,
     };
     let names = match inventory {
         Inventory::Sessions(names) => names.as_slice(),
@@ -481,6 +494,7 @@ pub fn decide_unbound(
         return Verdict::Absent(absence);
     }
     if candidates.current.is_none()
+        && !matches!(scope.result, Scope::HistoricalInventory)
         && !(matches!(scope.result, Scope::LocalNameless)
             && candidates.names.is_empty()
             && names.is_empty())
@@ -516,7 +530,7 @@ fn raw_evidence(
         ..SessionTargetEvidence::unread()
     }
 }
-fn local_registration(config: &Config, channel: u64, provider: &ProviderKind) -> bool {
+fn registered_tui(config: &Config, channel: u64, provider: &ProviderKind) -> bool {
     let bindings: Vec<_> = config
         .agents
         .iter()
@@ -532,6 +546,9 @@ fn local_registration(config: &Config, channel: u64, provider: &ProviderKind) ->
                 .to_ascii_lowercase();
             name == provider.as_str() && channel_effective_tui_request(config, binding, &name)
         })
+}
+fn local_registration(config: &Config, channel: u64, provider: &ProviderKind) -> bool {
+    registered_tui(config, channel, provider)
         && crate::config::session_hosts::herdr_endpoint(channel).is_none()
 }
 

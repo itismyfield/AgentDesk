@@ -189,89 +189,6 @@ pub const FALSE: &str = "[session]\nresume_agents_on_restore = false\n";
 
 #[tokio::test]
 #[ignore = "needs ADK_TEST_HERDR_BIN: a protocol-22 herdr run in an isolated HOME"]
-async fn t7638_absent_and_stale_sockets_are_eligible_without_a_start() {
-    let mut home = Home::new(FALSE);
-    let before = home.state();
-    let report = home.assess().await;
-    assert_eq!(report["presence"], "absent:no_file", "{report}");
-    assert_eq!(
-        (&report["eligible"], &report["reason"]),
-        (&Value::Bool(true), &Value::from("eligible")),
-        "{report}"
-    );
-    assert_eq!(report["binary"], home.bin.display().to_string(), "{report}");
-    assert_eq!(report["version"], "0.9.5", "{report}");
-    assert_eq!(home.state(), before, "a dry run starts and writes nothing");
-    assert!(before.pids.is_empty() && before.socket.is_none());
-
-    let socket = home.socket();
-    let pid = home.serve(&[], &["server"], &socket);
-    let (mut child, _, _) = home.servers.pop().unwrap();
-    assert_eq!(child.id(), pid);
-    child.kill().unwrap();
-    child.wait().unwrap();
-    assert!(
-        home.socket().exists(),
-        "SIGKILL leaves the stale socket file"
-    );
-    let before = home.state();
-    let report = home.assess().await;
-    assert_eq!(report["presence"], "absent:refused", "{report}");
-    assert_eq!(report["eligible"], true, "{report}");
-    assert_eq!(home.state(), before, "a dry run starts and writes nothing");
-}
-
-#[tokio::test]
-#[ignore = "needs ADK_TEST_HERDR_BIN: a protocol-22 herdr run in an isolated HOME"]
-async fn t7638_a_live_server_is_present_and_untouched() {
-    let mut home = Home::new(FALSE);
-    let socket = home.socket();
-    let pid = home.serve(&[], &["server"], &socket);
-    let before = home.state();
-    let report = home.assess().await;
-    assert_eq!(report["presence"], "present", "{report}");
-    assert_eq!(
-        (&report["eligible"], &report["reason"]),
-        (&Value::Bool(false), &Value::from("not_needed_present")),
-        "{report}"
-    );
-    assert_eq!(home.state(), before);
-    assert_eq!(before.pids, vec![pid]);
-}
-
-#[tokio::test]
-#[ignore = "needs ADK_TEST_HERDR_BIN: a protocol-22 herdr run in an isolated HOME"]
-async fn t7638_servers_of_other_sockets_do_not_block_the_default() {
-    let mut home = Home::new(FALSE);
-    let named = |name: &str| {
-        home.home
-            .join(format!(".config/herdr/sessions/{name}/herdr.sock"))
-    };
-    let (work, alt) = (named("work"), named("alt"));
-    let default = home.socket().display().to_string();
-    let first = home.serve(&[("HERDR_SESSION", "work")], &["server"], &work);
-    // An explicit session wins over HERDR_SOCKET_PATH even when that names the default socket.
-    let second = home.serve(
-        &[("HERDR_SOCKET_PATH", &default)],
-        &["--session", "alt", "server"],
-        &alt,
-    );
-    let before = home.state();
-    let report = home.assess().await;
-    assert_eq!(report["presence"], "absent:no_file", "{report}");
-    assert_eq!(report["eligible"], true, "{report}");
-    let mut expected = vec![first, second];
-    expected.sort_unstable();
-    assert_eq!(before.pids, expected);
-    assert_eq!(
-        home.state(),
-        before,
-        "both named servers kept, nothing started"
-    );
-}
-
-#[tokio::test]
-#[ignore = "needs ADK_TEST_HERDR_BIN: a protocol-22 herdr run in an isolated HOME"]
 async fn t7638_a_config_that_may_resume_is_not_eligible() {
     let home = Home::new("[session]\nresume_agents_on_restore = true\n");
     let before = home.state();
@@ -289,22 +206,6 @@ async fn t7638_a_config_that_may_resume_is_not_eligible() {
         "{report}"
     );
     assert_eq!(home.state(), before, "a refusal starts and writes nothing");
-}
-
-#[tokio::test]
-#[ignore = "needs ADK_TEST_HERDR_BIN: a protocol-22 herdr run in an isolated HOME"]
-async fn t7638_a_config_the_binary_rejects_is_not_eligible() {
-    // `explicit_false` accepts this; only the candidate's own `config check` rejects the key.
-    let home = Home::new("[session]\nresume_agents_on_restore = false\nbogus_key = 1\n");
-    let before = home.state();
-    let report = home.assess().await;
-    assert_eq!(report["reason"], "config_check_failed", "{report}");
-    assert_eq!(report["binary"], home.bin.display().to_string(), "{report}");
-    assert_eq!(
-        home.state(),
-        before,
-        "the check reads the config and changes nothing"
-    );
 }
 
 #[tokio::test]

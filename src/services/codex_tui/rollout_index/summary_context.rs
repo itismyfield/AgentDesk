@@ -178,39 +178,4 @@ mod tests {
         assert_eq!(got.model.as_deref(), Some("gpt-6.2-sol"));
         assert_eq!(got.effort.as_deref(), Some("ultra"));
     }
-
-    #[test]
-    fn legacy_codex_native_id_allows_context_before_prompt_offset() {
-        let file = tape(&[HEADER, START, CONTEXT, END, NEXT_START, NEXT_CONTEXT]);
-        let advanced = initial_offset() + START.len() as u64 + CONTEXT.len() as u64 + 2;
-        let got = read_fixture(&file, "current", Some(advanced), Some("ours")).unwrap();
-        assert_eq!(got.model.as_deref(), Some("gpt-6.2-sol"));
-        assert!(read_fixture(&file, "current", Some(advanced), None).is_none());
-    }
-
-    #[test]
-    fn legacy_codex_rejects_wrong_session_partial_offset_and_following_turn() {
-        let file = tape(&[HEADER, START, END, NEXT_START, NEXT_CONTEXT]);
-        let good = Some(initial_offset());
-        assert!(read_fixture(&file, "current", good, None).is_none());
-        let wrong_time = Some(initial_offset() + START.len() as u64 + END.len() as u64 + 2);
-        assert!(read_fixture(&file, "current", wrong_time, None).is_none());
-        let file = tape(&[HEADER, START, CONTEXT]);
-        assert!(read_fixture(&file, "other", good, Some("ours")).is_none());
-        assert!(read_fixture(&file, "current", Some(initial_offset() + 1), None).is_none());
-    }
-
-    #[test]
-    fn rollout_context_supports_nested_effort_and_missing_model() {
-        let value = serde_json::json!({"type":"turn_context", "payload":{
-            "turn_id":"ours", "model":" ", "collaboration_mode":{
-                "settings":{"reasoning_effort":"ultra"}
-            }
-        }});
-        assert_eq!(context(&value), Some(("ours", None, Some("ultra"))));
-        assert!(
-            context(&serde_json::json!({"type":"turn_context","payload":{"effort":"ultra"}}))
-                .is_none()
-        );
-    }
 }

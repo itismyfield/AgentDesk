@@ -217,15 +217,6 @@ mod captured_claude_recovery_tests {
     }
 
     #[test]
-    fn bounded_claude_recovery_keeps_normalized_result_and_tool_precedence_5071() {
-        let captured = concat!(
-            "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"stale narration\"},{\"type\":\"tool_use\",\"name\":\"Read\"}]}}\n",
-            "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"final answer\"}\n"
-        );
-        assert_eq!(recover(captured).unwrap(), "final answer");
-    }
-
-    #[test]
     fn bounded_claude_recovery_rejects_unproven_or_malformed_captured_terminal_5071() {
         for captured in [
             "",

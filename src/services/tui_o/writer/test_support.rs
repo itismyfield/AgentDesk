@@ -509,7 +509,7 @@ pub fn ledger_path(harness: &Harness) -> PathBuf {
         ._runtime
         .path()
         .join("o_store")
-        .join(CHANNEL.to_string());
+        .join(harness.channel_id.to_string());
     dir.join("ledger.jsonl")
 }
 

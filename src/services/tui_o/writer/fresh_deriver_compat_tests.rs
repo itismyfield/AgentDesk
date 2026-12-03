@@ -1,8 +1,10 @@
 //! Fresh source selection preserves the production deriver's cards and pending summaries.
 
 use super::*;
+use crate::services::tui_o::store::ledger::prepared_payloads_for_test;
 use crate::services::tui_o::store::tool_card_switch;
 use crate::services::tui_o::writer::pieces::{TOOL_CALL_CARD, TOOL_RESULT_INTERNAL};
+use crate::services::tui_o::writer::test_support::ledger_path;
 
 fn native(path: &Path, value: serde_json::Value) {
     append(path, format!("{value}\n").as_bytes());
@@ -187,17 +189,16 @@ async fn fresh_proof_preserves_tool_cards_and_turn_summary_after_deriver_reset()
             .summary_turn_marks()
             .contains("scope-native-tool#turn")
     );
-    let card = ledger
+    let payloads = prepared_payloads_for_test(&ledger_path(&harness));
+    let (serial, card) = ledger
         .latest_piece(&key("scope-native-tool#card", UnitKind::Tool), 0)
-        .unwrap()
-        .1;
-    assert_eq!(card.payload, posts[0]);
+        .unwrap();
+    assert_eq!(payloads[&serial], posts[0]);
     assert!(matches!(card.outcome, Some(PieceOutcome::Posted(_))));
-    let summary = ledger
+    let (serial, summary) = ledger
         .latest_piece(&key("scope-native-tool#turn_end", UnitKind::Tool), 0)
-        .unwrap()
-        .1;
-    assert_eq!(summary.payload, posts[2]);
+        .unwrap();
+    assert_eq!(payloads[&serial], posts[2]);
     assert!(matches!(summary.outcome, Some(PieceOutcome::Posted(_))));
     assert_eq!(store.cursor(&n2), Some(&before));
     assert_eq!(std::fs::read(&n2.path).unwrap(), bytes);
