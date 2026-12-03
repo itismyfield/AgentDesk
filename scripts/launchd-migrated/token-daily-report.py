@@ -122,19 +122,32 @@ def usd_equiv(inp, out, cc, cr) -> float:
 # --------------------------------------------------------------------------- #
 # account quota + codex rate limit
 # --------------------------------------------------------------------------- #
+def quota_countdown(resets_at: datetime, now: datetime) -> str:
+    hrs = (resets_at - now).total_seconds() / 3600
+    return f"{int(hrs // 24)}d {hrs % 24:.0f}h" if hrs > 24 else f"{hrs:.1f}h"
+
+
 def get_accounts() -> list[dict]:
     data = _get("/claude-accounts")
+    now = datetime.now(KST)
+
+    def countdown(window: dict) -> str | None:
+        try:
+            return quota_countdown(datetime.fromisoformat((window.get("resetsAt") or "").replace("Z", "+00:00")), now)
+        except (AttributeError, TypeError, ValueError):
+            return None
+
     out = []
     for a in data.get("accounts", []) or []:
         u = a.get("usage", {}) or {}
         fh, sd = u.get("fiveHour") or {}, u.get("sevenDay") or {}
         out.append({
-            "n": a.get("number"), "email": a.get("email"), "org": a.get("organizationName"),
+            "n": a.get("number"), "label": a.get("label") or f"#{a.get('number')}",
             "active": a.get("active"),
-            "h5": fh.get("pct"), "h5_countdown": fh.get("countdown"),
-            "d7": sd.get("pct"), "d7_countdown": sd.get("countdown"),
-            "scoped": [{"name": s.get("name"), "pct": s.get("pct"), "countdown": s.get("countdown")}
-                       for s in (u.get("scoped") or [])],
+            "h5": fh.get("pct"), "h5_countdown": countdown(fh),
+            "d7": sd.get("pct"), "d7_countdown": countdown(sd),
+            "scoped": [{"name": name, "pct": window.get("pct"), "countdown": countdown(window)}
+                       for name in ("Fable", "Opus", "Sonnet") if (window := u.get(f"7d {name}"))],
             "status": a.get("usageStatus"), "age_s": a.get("usageAgeSeconds"),
         })
     return out
@@ -150,8 +163,7 @@ def get_codex_rate() -> dict | None:
                 reset = b.get("reset")
                 cd = None
                 if reset:
-                    hrs = (datetime.fromtimestamp(reset, KST) - now).total_seconds() / 3600
-                    cd = f"{int(hrs // 24)}d {hrs % 24:.0f}h" if hrs > 24 else f"{hrs:.1f}h"
+                    cd = quota_countdown(datetime.fromtimestamp(reset, KST), now)
                 buckets[b.get("name")] = {"used": b.get("used"), "countdown": cd}
             return {"stale": p.get("stale"), "buckets": buckets}
     return None
@@ -180,10 +192,15 @@ def detect_resets_from_snapshots(snaps: list[dict]) -> list[dict]:
     for s in snaps:
         ep = s.get("epoch")
         for a in s.get("accounts") or []:
+            # Both snapshot formats record the slot. Unnumbered labels are shared.
+            slot = a.get("n")
+            if slot is None:
+                continue
+            who = f"#{slot}"
             for bname, field in (("5h", "h5"), ("7d", "d7")):
                 pct = a.get(field)
                 if pct is not None:
-                    series.setdefault((a.get("email"), bname), []).append((ep, pct))
+                    series.setdefault((who, bname), []).append((ep, pct))
         for bname, bd in ((s.get("codex") or {}).get("buckets") or {}).items():
             if bd.get("used") is not None:
                 series.setdefault(("codex", bname), []).append((ep, bd["used"]))
@@ -436,7 +453,7 @@ def account_pressure(accounts, codex):
         for bname, field, cdf in (("5h", "h5", "h5_countdown"), ("7d", "d7", "d7_countdown")):
             pct = a.get(field)
             if pct is not None and pct >= 80:
-                out.append({"who": a["email"], "bucket": bname, "pct": pct,
+                out.append({"who": a["label"], "bucket": bname, "pct": pct,
                             "countdown": a.get(cdf), "note": "활성" if a.get("active") else "비활성"})
     if codex:
         for bname, bd in (codex.get("buckets") or {}).items():
@@ -616,7 +633,7 @@ def render(data):
         if a.get("scoped"):
             sc = " / " + " ".join(f"{s['name']} {s['pct']:.0f}%" for s in a["scoped"] if s.get("pct") is not None)
         stat = f" ⚠️{a['status']}" if a.get("status") not in (None, "ok") else ""
-        L.append(f"- {star} #{a['n']} {a['email']}: 5h {_bucket_str(a['h5'], a['h5_countdown'])} · 7d {_bucket_str(a['d7'], a['d7_countdown'])}{sc}{stat}")
+        L.append(f"- {star} {a['label']}: 5h {_bucket_str(a['h5'], a['h5_countdown'])} · 7d {_bucket_str(a['d7'], a['d7_countdown'])}{sc}{stat}")
     cx = data.get("codex_rate")
     if cx:
         parts = [f"{bn} **{bd['used']:.0f}%**" + (f"({bd['countdown']})" if bd.get("countdown") else "")

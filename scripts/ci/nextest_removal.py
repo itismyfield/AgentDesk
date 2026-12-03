@@ -34,9 +34,13 @@ def _overlap(left, right):
 
 def load_justifications(path):
     """Reasons keyed by exact test or module prefix, kind and optional platform."""
+    return parse_justifications(Path(path).read_text(encoding="utf-8"), path)
+
+
+def parse_justifications(text, path):
     rows = {}
     prefixes = set()
-    for n, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), 1):
+    for n, line in enumerate(text.splitlines(), 1):
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         parts = [part.strip() for part in line.split("|")]

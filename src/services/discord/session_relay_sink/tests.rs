@@ -63,7 +63,7 @@ fn idle_jsonl_source_uses_codex_tui_runtime_output_path() {
         "{\"type\":\"session_meta\",\"payload\":{\"id\":\"s1\"}}\n",
     )
     .expect("write rollout");
-    let matched = matched_codex("100000000000000067");
+    let matched = matched_codex("100000000000000051");
     crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
         &matched.expected_session_name,
         crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
@@ -78,11 +78,8 @@ fn idle_jsonl_source_uses_codex_tui_runtime_output_path() {
     );
 
     let source = idle_jsonl_relay_source_for_matched(&matched);
-
-    assert_eq!(
-        (matched.channel_id.as_str(), source.path),
-        ("100000000000000067", rollout_path.display().to_string())
-    );
+    assert!(matched.channel_id == "100000000000000051");
+    assert_eq!(source.path, rollout_path.display().to_string());
     assert!(
         source.allow_continued_session_without_init,
         "known Codex TUI runtime bindings may relay continued assistant-only suffixes"
