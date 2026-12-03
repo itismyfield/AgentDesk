@@ -211,10 +211,10 @@ pub enum PieceDisposition {
     Settled,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     /// `piece` lookups on this thread, for the retry-selection cost test.
-    pub(crate) static PIECE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static PIECE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Replayed ledger. `anchor` moves only on Posted; the first invariant break pauses the channel.
@@ -290,7 +290,7 @@ impl LedgerState {
     }
 
     pub fn piece(&self, serial: u64) -> Option<&PieceRecord> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         PIECE_READS.with(|reads| reads.set(reads.get() + 1));
         self.pieces.get(&serial)
     }

@@ -854,7 +854,7 @@ fn drain_hook_relay_failure_markers_at(
             Ok(marker)
                 if marker.provider == expected_provider && marker.session_id == session_id =>
             {
-                failure_sweep::forget_logged(&path, Some(&marker), "session drain");
+                failure_sweep::remove_drained_marker(&path, &marker);
                 markers.push(marker);
             }
             Ok(_) => {}
