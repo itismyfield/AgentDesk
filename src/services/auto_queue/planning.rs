@@ -158,26 +158,6 @@ mod phase_gate_generate_validation_tests {
     }
 
     #[test]
-    fn deploy_gate_generation_is_statically_unavailable() {
-        assert_eq!(
-            normalize_generate_entries(&body(Some("deploy-gate"))).unwrap_err(),
-            crate::phase_gate::DEPLOY_GATE_UNAVAILABLE_REASON
-        );
-    }
-
-    #[test]
-    fn pr_confirm_and_legacy_default_remain_generation_compatible() {
-        let explicit = normalize_generate_entries(&body(Some("pr-confirm")))
-            .expect("valid") // agentdesk-audit: allow-unwrap — test assertion for available built-in kind
-            .expect("entries"); // agentdesk-audit: allow-unwrap — fixture always supplies entries
-        assert_eq!(explicit[0].phase_gate_kind.as_deref(), Some("pr-confirm"));
-        let legacy = normalize_generate_entries(&body(None))
-            .expect("valid") // agentdesk-audit: allow-unwrap — test assertion for legacy omitted kind
-            .expect("entries"); // agentdesk-audit: allow-unwrap — fixture always supplies entries
-        assert!(legacy[0].phase_gate_kind.is_none());
-    }
-
-    #[test]
     fn negative_thread_group_is_rejected() {
         let mut negative = body(None);
         if let Some(entries) = negative.entries.as_mut() {

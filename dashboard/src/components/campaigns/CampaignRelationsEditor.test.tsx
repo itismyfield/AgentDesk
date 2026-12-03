@@ -9,7 +9,7 @@ import CampaignRelationsEditor from "./CampaignRelationsEditor";
 import { campaignViewKey, editorViewScope } from "./campaignViewStorage";
 import { installMemoryStorage, makeCampaignNode as node } from "./campaignTestFixtures";
 import type { TieNodeData } from "./RelationsTaskNode";
-import { dropKeptDraft, keptDraft, type EditScope } from "./relationsEditorModel";
+import { relationsDrafts, type EditScope } from "./relationsEditorModel";
 
 vi.mock("../../api/campaigns", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/campaigns")>()), getCampaignDetail: vi.fn(), saveCampaignNodes: vi.fn(),
@@ -51,7 +51,7 @@ beforeEach(() => {
   container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
 });
 afterEach(async () => {
-  await act(async () => root.unmount()); container.remove(); dropKeptDraft(base.id); vi.clearAllMocks();
+  await act(async () => root.unmount()); container.remove(); relationsDrafts.drop(base.id); vi.clearAllMocks();
 });
 const render = (campaign = base, scope: EditScope = G) => act(async () => root.render(<CampaignRelationsEditor campaign={campaign} scope={scope} onScope={vi.fn()} onExit={onExit} onSaved={onSaved} leave={leave} tr={(_: string, en: string) => en} />));
 const text = () => document.body.textContent ?? "";
@@ -210,7 +210,8 @@ it("brings a cycle that only the merge makes onto the canvas, and saves once one
   expect(vi.mocked(saveCampaignNodes).mock.calls[0][1].filter((value) => "EF".includes(value.id)).map((value) => value.dependencies)).toEqual([[], ["E"]]);
 });
 
-it("asks before leaving with changes, warns on reload, and keeps an undecided draft for the next visit", async () => {
+it("restores dependency edits and ties in a fresh document after reload, until discarded", async () => {
+  sessionStorage.clear();
   await render();
   expect(leave.current).toBeNull();
   await act(async () => flow.props!.onConnect({ source: "A", target: "C", sourceHandle: null, targetHandle: null }));
@@ -218,6 +219,10 @@ it("asks before leaving with changes, warns on reload, and keeps an undecided dr
   const reload = new Event("beforeunload", { cancelable: true });
   window.dispatchEvent(reload);
   expect(reload.defaultPrevented).toBe(true);
+  const tab = Array.from({ length: sessionStorage.length }, (_, i) => {
+    const key = sessionStorage.key(i)!;
+    return [key, sessionStorage.getItem(key)!] as const;
+  });
   await click(named("Campaign"));
   expect(text()).toContain("2 unsaved changes");
   await click(named("Keep editing"));
@@ -227,16 +232,27 @@ it("asks before leaving with changes, warns on reload, and keeps an undecided dr
   expect(proceed).toHaveBeenCalled();
   expect(onExit).not.toHaveBeenCalled();
 
+  // A new document sees only the storage from beforeunload, with no old React cleanup or module cache.
   await act(async () => root.unmount());
-  expect([keptDraft(base.id)?.edits, Object.keys(keptDraft(base.id)!.ties)]).toEqual([{ C: { dependencies: ["B", "A"] } }, ["group:G"]]);
-  expect(asks()).toBe(true);
+  relationsDrafts.drop(base.id);
+  sessionStorage.clear();
+  for (const [key, value] of tab) sessionStorage.setItem(key, value);
+  vi.resetModules();
+  const { default: FreshEditor } = await import("./CampaignRelationsEditor");
   root = createRoot(container);
-  await render();
+  const open = () => act(async () => root.render(<FreshEditor campaign={base} scope={G} onScope={vi.fn()} onExit={onExit} onSaved={onSaved} leave={leave} tr={(_, en) => en} />));
+  await open();
   expect(text()).toContain("Your unsaved edits are back.");
   expect([unsaved(), ties().length]).toEqual(["1 dependencies · 1 cable ties", 1]);
+  expect(edge("A->C")).toBeTruthy();
   expect(asks()).toBe(true);
   await click(named("Discard"));
   expect(asks()).toBe(false);
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  await open();
+  expect([unsaved(), ties().length, edge("A->C")]).toEqual([null, 0, undefined]);
+  expect(saveCampaignNodes).not.toHaveBeenCalled();
 });
 
 it("keeps a kept draft's reload warning while another campaign's editor opens, saves and closes", async () => {

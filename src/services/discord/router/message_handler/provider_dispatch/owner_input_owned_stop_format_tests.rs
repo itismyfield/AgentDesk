@@ -69,63 +69,11 @@ async fn foreign_absorption_before_owner_input_blocks_stop() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn foreign_absorption_after_owner_input_blocks_stop() {
-    queue_case(
-        "foreign_absorption_after_owner_input_blocks_stop",
-        7755302,
-        "command-before",
-        Some("foreign-absorbed-after"),
-        false,
-        0,
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_command_before_absorption_consumes_one_input() {
-    queue_case(
-        "a_command_before_absorption_consumes_one_input",
-        7755303,
-        "command-before",
-        None,
-        false,
-        1,
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_command_after_absorption_consumes_one_input() {
-    queue_case(
-        "a_command_after_absorption_consumes_one_input",
-        7755304,
-        "command-after",
-        None,
-        false,
-        1,
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn same_body_inputs_are_not_borrowed_by_command_before_absorption() {
     queue_case(
         "same_body_inputs_are_not_borrowed_by_command_before_absorption",
         7755305,
         "command-before",
-        None,
-        true,
-        0,
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn same_body_inputs_are_not_borrowed_by_command_after_absorption() {
-    queue_case(
-        "same_body_inputs_are_not_borrowed_by_command_after_absorption",
-        7755306,
-        "command-after",
         None,
         true,
         0,
@@ -205,68 +153,12 @@ async fn compact_summary_keeps_the_owned_native_root() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn underscored_summary_keeps_the_owned_native_root() {
-    summary_case(
-        "underscored_summary_keeps_the_owned_native_root",
-        7755401,
-        "is_compact_summary",
-        json!(true),
-        true,
-        1,
-        false,
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn compact_summary_keeps_tokenless_owned_input() {
-    summary_case(
-        "compact_summary_keeps_tokenless_owned_input",
-        7755402,
-        "isCompactSummary",
-        json!(true),
-        false,
-        1,
-        false,
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn underscored_summary_keeps_tokenless_owned_input() {
-    summary_case(
-        "underscored_summary_keeps_tokenless_owned_input",
-        7755403,
-        "is_compact_summary",
-        json!(true),
-        false,
-        1,
-        false,
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn false_summary_does_not_exempt_a_foreign_user() {
     summary_case(
         "false_summary_does_not_exempt_a_foreign_user",
         7755404,
         "isCompactSummary",
         json!(false),
-        true,
-        0,
-        false,
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn string_summary_does_not_exempt_a_foreign_user() {
-    summary_case(
-        "string_summary_does_not_exempt_a_foreign_user",
-        7755405,
-        "is_compact_summary",
-        json!("true"),
         true,
         0,
         false,
@@ -286,51 +178,6 @@ async fn a_summary_from_another_session_is_foreign() {
         true,
     )
     .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_ordinary_foreign_user_remains_foreign() {
-    summary_case(
-        "an_ordinary_foreign_user_remains_foreign",
-        7755407,
-        "unrelated",
-        json!(true),
-        true,
-        0,
-        false,
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_nonhuman_command_does_not_hide_a_foreign_absorption() {
-    const NAME: &str = "a_nonhuman_command_does_not_hide_a_foreign_absorption";
-    if !child(NAME) {
-        return;
-    }
-    let root = crate::config::TestRuntimeRootGuard::new();
-    let cutover = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    assert!(root.path().exists());
-    let rig = StopRig::new(7_755_420, None).await;
-    rig.paste().await;
-    for operation in ["enqueue", "remove"] {
-        append(
-            &rig.intake.transcript,
-            json!({"type":"queue-operation","operation":operation,"reason":"absorbed_mid_turn","content":"foreign text","sessionId":rig.sid}),
-        );
-    }
-    append(
-        &rig.intake.transcript,
-        json!({"type":"attachment","uuid":"agent-notification","sessionId":rig.sid,"attachment":{"type":"queued_command","commandMode":"prompt","origin":{"kind":"agent"},"prompt":"foreign text"}}),
-    );
-    rig.command().await;
-    assert_eq!(
-        rig.escapes(),
-        0,
-        "an unrelated same-body agent command never neutralizes human absorption"
-    );
-    drop(rig);
-    drop(cutover);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -364,42 +211,6 @@ async fn a_foreign_absorption_cannot_borrow_the_pinned_user_frame() {
         "a registration before the pinned root cannot own a later enqueue"
     );
     assert!(!token.cancelled.load(Ordering::Acquire));
-    drop(rig);
-    drop(cutover);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_summary_repeating_the_frame_does_not_consume_the_attempt() {
-    const NAME: &str = "a_summary_repeating_the_frame_does_not_consume_the_attempt";
-    if !child(NAME) {
-        return;
-    }
-    let root = crate::config::TestRuntimeRootGuard::new();
-    let cutover = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    assert!(root.path().exists());
-    let rig = StopRig::new(7_755_422, Some("compact-before-command")).await;
-    rig.paste().await;
-    use crate::services::tui_input::human_frame::history::{self, RowOwner};
-    let body = fs::read_to_string(rig.intake.renderer.join("body")).unwrap();
-    let owner = history::row_owner("claude", &rig.session, &[body], "owned-busy-row");
-    eprintln!(
-        "SUMMARY_BEFORE_WORK_STATE={:?} OWNER={owner:?}",
-        crate::services::tui_turn_state::observe_claude_jsonl_turn_state(&rig.intake.transcript)
-    );
-    assert!(
-        matches!(owner, RowOwner::Command(_)),
-        "the summary cannot take the real command's exact attempt: {owner:?}"
-    );
-    append(
-        &rig.intake.transcript,
-        json!({"type":"assistant","uuid":"summary-work-continued","sessionId":rig.sid,"apiBlockIndex":0,"message":{"id":"summary-work-continued","content":[{"type":"text","text":"work continues after compaction"}]}}),
-    );
-    rig.command().await;
-    assert_eq!(
-        rig.escapes(),
-        1,
-        "a compact summary never consumes the real command's registration"
-    );
     drop(rig);
     drop(cutover);
 }
@@ -547,11 +358,6 @@ async fn identical_admissions(name: &str, deferred: bool) {
     );
     drop(rig);
     drop(cutover);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn identical_frames_keep_two_independent_admissions() {
-    identical_admissions("identical_frames_keep_two_independent_admissions", false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

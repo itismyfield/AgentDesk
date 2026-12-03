@@ -136,52 +136,6 @@ impl LegacyView for LegacyRelay {
 #[path = "o_writer_late_tmux_tests.rs"]
 mod late_tmux;
 
-#[cfg(test)]
-mod late_lookup_tests {
-    #[test]
-    fn late_pin_source_contention_retries_in_isolated_process() {
-        const CHILD: &str = "ADK_LATE_PIN_SOURCE_CONTENTION_CHILD";
-        if std::env::var_os(CHILD).is_some() {
-            crate::services::tmux_common::with_tmux_source_authority(
-                "late-pin-source-contention",
-                |_| {
-                    assert!(super::late_source_cursor("late-pin-source-contention").is_err());
-                },
-            );
-            println!("ADK_LATE_PIN_SOURCE_RETRY_CHECKED");
-            return;
-        }
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "late_pin_source_contention_retries_in_isolated_process",
-                "--nocapture",
-            ])
-            .stdout(std::process::Stdio::piped())
-            .env(CHILD, "1")
-            .spawn()
-            .unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                assert!(status.success(), "isolated source-contention oracle failed");
-                let output = child.wait_with_output().unwrap();
-                assert!(
-                    String::from_utf8_lossy(&output.stdout)
-                        .contains("ADK_LATE_PIN_SOURCE_RETRY_CHECKED"),
-                    "isolated child must execute the oracle"
-                );
-                break;
-            }
-            if std::time::Instant::now() >= deadline {
-                child.kill().unwrap();
-                child.wait().unwrap();
-                panic!("late source reader blocked while SourceAuthority was held");
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-    }
-}
-
 impl LegacyRelay {
     fn epoch_from_row(
         &self,

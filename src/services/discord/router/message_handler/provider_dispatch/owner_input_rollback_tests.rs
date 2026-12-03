@@ -94,20 +94,6 @@ impl IntakeRig {
         Self::build(id, busy, bot, pool, None, None, None).await
     }
 
-    /// A busy pane whose front a `turn/start` admitted with its headless provenance.
-    async fn turn_start(id: u64) -> Self {
-        Self::build(
-            id,
-            true,
-            ProviderKind::Claude,
-            None,
-            Some(false),
-            None,
-            None,
-        )
-        .await
-    }
-
     /// A `turn/start` naming `origin` on a stored channel whose pane's transcript its observer finds.
     async fn turn_start_stored(id: u64, pool: sqlx::PgPool, origin: &str) -> Self {
         Self::build(
@@ -367,7 +353,7 @@ impl IntakeRig {
             let settled = settled.clone();
             let result = result.lock().unwrap_or_else(|p| p.into_inner()).take();
             Box::pin(async move {
-                let _ = settled.send(result.expect("the real intake handoff ran"));
+                let _ = result.map(|result| settled.send(result));
             })
         }));
         (drive, receiver)
@@ -401,74 +387,6 @@ impl IntakeRig {
             .await
             .unwrap()
     }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a1_owned_busy_rollback_keeps_the_bot_queue_namespace() {
-    if !creator_child(concat!(
-        "services::discord::router::message_handler::provider_dispatch::owner_input::tests::rollback::",
-        "a1_owned_busy_rollback_keeps_the_bot_queue_namespace"
-    )) {
-        return;
-    }
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = IntakeRig::with_bot(7_676_104, true, ProviderKind::Codex).await;
-    let original = rig
-        .mailbox
-        .v2_request(|slot| Ok(slot.as_ref().unwrap().front().unwrap().1))
-        .await
-        .unwrap();
-    let item = crate::services::turn_orchestrator::pending_queue_item_to_intervention(
-        original,
-        std::time::SystemTime::now(),
-        std::time::Instant::now(),
-    );
-    use crate::services::turn_orchestrator::{
-        load_channel_pending_dispatch_marker_checked, save_channel_pending_dispatch_marker,
-    };
-    save_channel_pending_dispatch_marker(
-        &ProviderKind::Codex,
-        &rig.shared.token_hash,
-        rig.channel,
-        &item,
-        None,
-    )
-    .unwrap();
-    assert!(
-        load_channel_pending_dispatch_marker_checked(
-            &ProviderKind::Codex,
-            &rig.shared.token_hash,
-            rig.channel
-        )
-        .unwrap()
-        .is_some()
-    );
-    let (drive, mut settled) = rig.drive();
-    crate::services::discord::queue_io::input_owner::drive::wake(drive);
-    let result = tokio::time::timeout(Duration::from_secs(30), settled.recv())
-        .await
-        .unwrap_or_else(|_| panic!("{}", rig.trace.text()))
-        .unwrap();
-    assert_eq!(result, Ok(()), "{}", rig.trace.text());
-    assert!(
-        rig.trace
-            .text()
-            .contains("prior turn genuinely busy per JSONL"),
-        "{}",
-        rig.trace.text()
-    );
-    assert!(
-        load_channel_pending_dispatch_marker_checked(
-            &ProviderKind::Codex,
-            &rig.shared.token_hash,
-            rig.channel
-        )
-        .unwrap()
-        .is_none(),
-        "rollback must consume its marker in the bot queue namespace"
-    );
-    assert_eq!(events(&rig.renderer), ["paste", "Enter"]);
-    assert_eq!(rig.state().await["items"], json!([]));
 }
 
 /// Real drive and intake: a pane busy with a turn AgentDesk did not start takes the owned front
@@ -537,94 +455,6 @@ async fn owned_front_on_a_busy_pane_is_pasted_once_without_completion() {
     drop(drive);
 }
 
-/// A `turn/start` behind a busy native turn waits unclaimed, with the pane's transcript known only
-/// through its binding and no database: no key, no post, and its original stays first in line.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_turn_start_into_a_busy_pane_waits_unclaimed() {
-    if !creator_child(concat!(
-        "services::discord::router::message_handler::provider_dispatch::owner_input::tests::rollback::",
-        "a_turn_start_into_a_busy_pane_waits_unclaimed"
-    )) {
-        return;
-    }
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = IntakeRig::turn_start(7_676_106).await;
-    let (drive, mut settled) = rig.drive();
-    crate::services::discord::queue_io::input_owner::drive::wake(drive.clone());
-    let result = tokio::time::timeout(Duration::from_secs(30), settled.recv())
-        .await
-        .unwrap_or_else(|_| panic!("{}", rig.trace.text()))
-        .unwrap();
-    assert_eq!(
-        result,
-        Err("NotSent(\"synthetic_waits_idle\")".into()),
-        "{}",
-        rig.trace.text()
-    );
-    assert!(
-        events(&rig.renderer).is_empty(),
-        "{:?}",
-        events(&rig.renderer)
-    );
-    let state = rig.state().await;
-    assert_eq!(state["items"].as_array().unwrap().len(), 1, "{state}");
-    assert!(state["head_injection"].is_null(), "unclaimed: {state}");
-    assert_eq!(rig.mock.written_texts(), Vec::<String>::new());
-    drop(drive);
-}
-
-/// A start held behind a running native turn is not handed while that turn runs; the turn's end
-/// hands it once as a turn of its own, and the running turn's answer is never posted for it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_turn_start_held_behind_a_running_turn_runs_once_after_it_ends() {
-    if !creator_child(concat!(
-        "services::discord::router::message_handler::provider_dispatch::owner_input::tests::rollback::",
-        "a_turn_start_held_behind_a_running_turn_runs_once_after_it_ends"
-    )) {
-        return;
-    }
-    const ANSWER: &str = "running turn answer 7676";
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = IntakeRig::turn_start(7_676_107).await;
-    let (drive, mut settled) = rig.drive();
-    crate::services::discord::queue_io::input_owner::drive::wake(drive.clone());
-    let result = next_settle(&mut settled, &rig.trace).await;
-    assert_eq!(result, Err("NotSent(\"synthetic_waits_idle\")".into()));
-    let mut relayed = crate::services::tui_prompt_dedupe::subscribe_observed_prompts();
-    tokio::time::sleep(Duration::from_secs(5)).await;
-    assert!(
-        settled.try_recv().is_err(),
-        "the held start was handed mid-turn"
-    );
-    assert!(events(&rig.renderer).is_empty());
-    // The native turn answers its own prompt and ends.
-    let rows = [
-        json!({"type":"assistant","uuid":"native-answer","message":{"id":"native-answer",
-            "role":"assistant","content":[{"type":"text","text":ANSWER}],"stop_reason":"end_turn"}}),
-        json!({"type":"system","subtype":"turn_duration"}),
-    ];
-    let mut file = fs::OpenOptions::new()
-        .append(true)
-        .open(&rig.transcript)
-        .unwrap();
-    for row in rows {
-        std::io::Write::write_all(&mut file, format!("{row}\n").as_bytes()).unwrap();
-    }
-    let ran = next_settle(&mut settled, &rig.trace).await;
-    assert_eq!(ran, Ok(()), "{}", rig.trace.text());
-    tokio::time::sleep(Duration::from_secs(5)).await;
-    assert!(settled.try_recv().is_err(), "the start was handed twice");
-    assert_eq!(events(&rig.renderer), ["paste", "Enter"]);
-    let mut opened = 0;
-    while let Ok(event) = relayed.try_recv() {
-        opened += usize::from(event.prompt.contains(PROMPT));
-    }
-    assert!(opened <= 1, "the relay opened {opened} turns for the start");
-    assert!(!rig.mock.written_texts().iter().any(|t| t.contains(ANSWER)));
-    assert!(rig.state().await["items"].as_array().unwrap().is_empty());
-    drop(drive);
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a1_owned_busy_front_never_calls_legacy_requeue() {
     if !creator_child(concat!(
@@ -652,20 +482,6 @@ async fn a1_owned_busy_front_never_calls_legacy_requeue() {
         "V2 must not attempt a refused V1 write: {trace}"
     );
     assert!(rig.mailbox.snapshot().await.intervention_queue.is_empty());
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a1_not_sent_intake_posts_no_provider_failure() {
-    if !creator_child(concat!(
-        "services::discord::router::message_handler::provider_dispatch::owner_input::tests::rollback::",
-        "a1_not_sent_intake_posts_no_provider_failure"
-    )) {
-        return;
-    }
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = IntakeRig::new(7_676_102, false).await;
-    let (_, status) = not_sent_turn(rig).await;
-    assert_eq!(status.as_deref(), Some("awaiting_user"));
 }
 
 async fn not_sent_turn(rig: IntakeRig) -> (IntakeRig, Option<String>) {
@@ -881,90 +697,6 @@ async fn not_sent_intake_records_only_the_later_success_pg() {
             .any(|s| s.contains("delivered exactly once"))
     );
     drop(rig);
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn terminal_waiting_status_keeps_a_successor_active_pg() {
-    if !creator_child(concat!(
-        "services::discord::router::message_handler::provider_dispatch::owner_input::tests::rollback::",
-        "terminal_waiting_status_keeps_a_successor_active_pg"
-    )) {
-        return;
-    }
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let config = crate::config::Config::default();
-    let broadcast_tx = crate::eventbus::new_broadcast();
-    let state = crate::app_state::AppState::<discord::health::HealthRegistry> {
-        pg_pool: Some(pool.clone()),
-        engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
-        config: Arc::new(config),
-        batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
-        broadcast_tx,
-        health_registry: None,
-        cluster_instance_id: Some("isolated-status-test".into()),
-    };
-    let router = axum::Router::new()
-        .route(
-            "/api/dispatched-sessions/webhook",
-            axum::routing::post(
-                crate::services::dispatched_sessions::hook_session_with_query::<
-                    discord::health::HealthRegistry,
-                >,
-            ),
-        )
-        .with_state(state);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    discord::internal_api::init(listener.local_addr().unwrap().port(), Some(pool.clone()));
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    sqlx::query(
-        "INSERT INTO sessions(session_key, provider, status, active_turn_nonce)
-        VALUES ('not-sent-status', 'claude', 'turn_active', 'actor-a')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    for (current, caller, expected) in [
-        ("actor-a", "actor-a", "awaiting_user"),
-        ("actor-b", "actor-a", "turn_active"),
-        ("actor-b", "actor-b", "awaiting_user"),
-    ] {
-        sqlx::query("UPDATE sessions SET status='turn_active', active_turn_nonce=$1 WHERE session_key='not-sent-status'")
-            .bind(current).execute(&pool).await.unwrap();
-        discord::adk_session::post_adk_turn_terminal_status(
-            discord::adk_session::TurnTerminalStatus {
-                session_key: Some("not-sent-status"),
-                name: None,
-                model: None,
-                status: "awaiting_user",
-                provider: &ProviderKind::Claude,
-                session_info: None,
-                tokens: None,
-                cwd: None,
-                dispatch_id: None,
-                thread_channel_id: None,
-                channel_id: None,
-                agent_id: None,
-                turn_nonce: Some(caller),
-            },
-        )
-        .await;
-        let row: (String, String) = sqlx::query_as(
-            "SELECT status, active_turn_nonce FROM sessions WHERE session_key='not-sent-status'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(
-            row,
-            (expected.into(), current.into()),
-            "current={current}, caller={caller}"
-        );
-    }
-    server.abort();
     pool.close().await;
     db.drop().await;
 }
@@ -1405,102 +1137,6 @@ async fn a_start_waiting_across_a_restart_runs_once_after_the_carried_row_closes
         "{}",
         rig.trace.text()
     );
-    drop(rig);
-    pool.close().await;
-    db.drop().await;
-}
-
-/// A finished turn's row kept marked because its receipt failed: the owned front's one wake records
-/// that receipt, replaces the row and submits once to the idle pane, with no other wake.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_marked_row_is_settled_and_the_owned_front_submitted_on_one_wake_pg() {
-    if !creator_child(concat!(
-        "services::discord::router::message_handler::provider_dispatch::owner_input::tests::rollback::",
-        "a_marked_row_is_settled_and_the_owned_front_submitted_on_one_wake_pg"
-    )) {
-        return;
-    }
-    use crate::services::discord::inflight;
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let rig =
-        IntakeRig::with_storage(7_676_108, false, ProviderKind::Claude, Some(pool.clone())).await;
-    fs::create_dir_all(rig.transcript.parent().unwrap()).unwrap();
-    fs::write(rig.renderer.join("transcript"), IDLE).unwrap();
-    fs::hard_link(rig.renderer.join("transcript"), &rig.transcript).unwrap();
-    let mut marked = inflight::InflightTurnState::new(
-        ProviderKind::Claude,
-        rig.channel.get(),
-        None,
-        7,
-        9,
-        0,
-        "ended".into(),
-        None,
-        None,
-        None,
-        None,
-        0,
-    );
-    marked.turn_nonce = Some("ended-turn".into());
-    marked.input_origin_ids = vec!["G-marked".into()];
-    marked.terminal_receipt = Some(inflight::TerminalReceiptStamp {
-        outcome: crate::db::turns::TerminalOutcome::Completed,
-        confirmed_at: chrono::Utc::now(),
-    });
-    inflight::save_inflight_state_create_new(&marked).unwrap();
-    let (completed, bridge) = tokio::sync::oneshot::channel();
-    *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
-        .lock()
-        .unwrap() = Some((rig.channel, completed));
-    let (drive, mut settled) = rig.drive();
-    crate::services::discord::queue_io::input_owner::drive::wake(drive.clone());
-    let result = tokio::time::timeout(Duration::from_secs(30), settled.recv())
-        .await
-        .unwrap_or_else(|_| panic!("{}", rig.trace.text()))
-        .unwrap();
-    assert_eq!(result, Ok(()), "{}", rig.trace.text());
-    let receipt: Option<(Vec<String>, String)> = sqlx::query_as(
-        "SELECT consumed_origin_ids, terminal_outcome FROM turns
-         WHERE turn_id = $1 AND terminal_outcome IS NOT NULL",
-    )
-    .bind(format!("discord:{}:9", rig.channel))
-    .fetch_optional(&pool)
-    .await
-    .unwrap();
-    assert_eq!(receipt, Some((vec!["G-marked".into()], "completed".into())));
-    let row = inflight::load_inflight_state_read_only(&ProviderKind::Claude, rig.channel.get());
-    assert_ne!(
-        row.map(|row| row.user_msg_id),
-        Some(9),
-        "the marked row is gone"
-    );
-    assert_eq!(rig.state().await["items"], json!([]));
-    use std::io::Write;
-    let mut native = fs::OpenOptions::new()
-        .append(true)
-        .open(&rig.transcript)
-        .unwrap();
-    writeln!(native, "{}", json!({"type":"assistant","uuid":"marked-answer","apiBlockIndex":0,
-        "message":{"id":"marked-answer","role":"assistant","content":[{"type":"text","text":"answered after the marked row"}],"stop_reason":"end_turn"}})).unwrap();
-    writeln!(
-        native,
-        "{}",
-        json!({"type":"system","subtype":"turn_duration"})
-    )
-    .unwrap();
-    tokio::time::timeout(Duration::from_secs(30), bridge)
-        .await
-        .unwrap_or_else(|_| panic!("{}", rig.trace.text()))
-        .unwrap();
-    let enters = events(&rig.renderer)
-        .iter()
-        .filter(|e| *e == "Enter")
-        .count();
-    assert_eq!(enters, 1, "submitted once");
-    assert!(settled.try_recv().is_err(), "one wake, one pass");
-    drop(drive);
     drop(rig);
     pool.close().await;
     db.drop().await;

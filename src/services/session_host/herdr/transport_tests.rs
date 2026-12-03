@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixListener;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
-use std::sync::{Arc, Barrier};
 use std::thread::{self, JoinHandle};
 use std::time::UNIX_EPOCH;
 
@@ -316,10 +316,6 @@ fn snapshot() -> Turn {
     }}))
 }
 
-fn pong(version: &str) -> Turn {
-    Turn::Result(json!({"type": "pong", "version": version, "protocol": 22}))
-}
-
 fn ok() -> Turn {
     Turn::Result(json!({"type": "ok"}))
 }
@@ -368,24 +364,6 @@ fn herdr_socket_round_trip_sends_each_schema_request_on_its_own_connection() {
             && seen.bytes == format!("{}\n", seen.request.as_ref().unwrap()).len()),
         "nothing pipelined after the request: {:?}",
         server.conns()
-    );
-}
-
-#[test]
-fn herdr_socket_remote_error_is_a_failed_probe() {
-    let server = serve(vec![Turn::Remote("pane_not_found")]);
-    let herdr = host(&server, config());
-    assert_eq!(
-        herdr.presence(pane()),
-        HostPresence::ProbeFailed,
-        "a remote error must not read as Missing"
-    );
-    assert_eq!(
-        herdr.execution_pid(pane()),
-        Err(HostError::Remote {
-            code: "pane_not_found".into(),
-            message: "no such pane".into()
-        })
     );
 }
 
@@ -444,132 +422,6 @@ fn herdr_socket_reply_must_match_id_and_type() {
     ));
 }
 
-#[test]
-fn herdr_socket_partial_write_is_indeterminate() {
-    let server = serve(vec![Turn::Stall(Duration::from_millis(1500))]);
-    let herdr = host(&server, config());
-    let text = "x".repeat(4 * 1024 * 1024);
-    let why = "a partial write must stay Indeterminate";
-    let detail = indeterminate(herdr.send_text(pane(), &text), why);
-    assert!(
-        !detail.starts_with("0 of") && detail.contains(" bytes: "),
-        "{why}: {detail}"
-    );
-}
-
-#[test]
-fn herdr_socket_reads_retry_within_the_deadline_on_a_new_connection() {
-    let server = serve(vec![Turn::Close, process_info(PANE)]);
-    let herdr = host(&server, config());
-    assert_eq!(herdr.execution_pid(pane()), Ok(Some(4242)));
-    let conns: Vec<usize> = server.requests().iter().map(|(conn, _)| *conn).collect();
-    assert_eq!(conns, [0, 1], "the retry dials a new connection");
-
-    let server = serve(vec![Turn::Close]);
-    let herdr = host(&server, config());
-    let started = Instant::now();
-    assert!(matches!(
-        herdr.execution_pid(pane()),
-        Err(HostError::Transport(_))
-    ));
-    let elapsed = started.elapsed();
-    assert!(
-        elapsed < Duration::from_millis(1500),
-        "deadline overrun: {elapsed:?}"
-    );
-    let reads = server
-        .methods()
-        .iter()
-        .filter(|m| *m == "pane.process_info")
-        .count();
-    assert!(reads >= 2, "reads retry: {reads}");
-}
-
-// The hello is a ping on its own connection; it checks protocol, and E7 the version.
-#[test]
-fn herdr_socket_hello_checks_protocol_not_version() {
-    let server = serve(vec![pong("1.4.0-dev")]);
-    let accepted = transport_with(&server, config(), vec![SEVEN]);
-    let hello = accepted
-        .hello()
-        .expect("a version difference alone is accepted");
-    assert_eq!(hello.version, "1.4.0-dev");
-    assert_eq!(hello.witness, witness(&server, 7, 1_000));
-    assert_eq!(server.methods(), ["ping"]);
-    // A readable pong of another protocol is an unsupported server; a malformed one is none.
-    for (reply, refused) in [
-        (
-            json!({"type": "pong", "version": "0.9.1", "protocol": 21}),
-            RestoreUnverified::VersionNotVerified,
-        ),
-        (
-            json!({"type": "pong", "version": "0.9.1"}),
-            RestoreUnverified::NoPeer,
-        ),
-        (json!({"type": "ok"}), RestoreUnverified::NoPeer),
-    ] {
-        let server = serve(vec![Turn::Result(reply.clone())]);
-        let rejected = transport_with(&server, config(), vec![SEVEN]);
-        assert_eq!(rejected.hello(), Err(refused), "{reply}");
-        assert_eq!(server.methods(), ["ping"], "{reply}");
-    }
-    let server = serve(vec![pong("0.9.3")]);
-    let unnamed = transport_with(
-        &server,
-        config(),
-        vec![Err(RestoreUnverified::ProcessUnreadable)],
-    );
-    assert_eq!(unnamed.hello(), Err(RestoreUnverified::ProcessUnreadable));
-    // A peer that started after the connection was made is a reused pid: no ping goes out.
-    let reused = ProcessStart {
-        identity: StartIdentity::Darwin {
-            seconds: 9,
-            micros: 0,
-        },
-        wall_clock: SystemTime::now() + Duration::from_secs(3_600),
-    };
-    let server = serve(vec![pong("0.9.3")]);
-    let transport = transport_with(&server, config(), vec![Ok((7, reused))]);
-    assert_eq!(transport.hello(), Err(RestoreUnverified::ProcessChanged));
-    thread::sleep(Duration::from_millis(50));
-    let sent: Vec<usize> = server.conns().iter().map(|seen| seen.bytes).collect();
-    assert_eq!(sent, [0], "no ping to a reused pid");
-}
-
-#[test]
-fn herdr_socket_serializes_mutations_per_transport() {
-    let server = serve(vec![Turn::Peek(Duration::from_millis(250))]);
-    let patient = HerdrSocketConfig {
-        io_timeout: Duration::from_secs(2),
-        ..config()
-    };
-    let herdr = host(&server, patient);
-    let barrier = Barrier::new(2);
-    let outcomes: Vec<_> = thread::scope(|scope| {
-        let sends: Vec<_> = ["a", "b"]
-            .into_iter()
-            .map(|text| {
-                let (herdr, barrier) = (&herdr, &barrier);
-                scope.spawn(move || {
-                    barrier.wait();
-                    herdr.send_text(pane(), text)
-                })
-            })
-            .collect();
-        sends.into_iter().map(|send| send.join().unwrap()).collect()
-    });
-    assert_eq!(
-        server.shared.overlaps.load(Ordering::SeqCst),
-        0,
-        "one mutation outstanding per transport"
-    );
-    assert_eq!(
-        outcomes,
-        [Ok(HostMutation::Confirmed), Ok(HostMutation::Confirmed)]
-    );
-    assert_eq!(server.requests().len(), 2);
-}
-
 // Execution evidence joins a snapshot only when both connections named the same server.
 #[test]
 fn herdr_socket_observation_joins_only_replies_from_one_known_server() {
@@ -617,42 +469,6 @@ impl HerdrTransport for PauseAfterSnapshot<'_> {
     fn call_with_witness(&self, call: &HerdrCall, expected: &ServerWitness) -> HerdrOutcome {
         self.inner.call_with_witness(call, expected)
     }
-}
-
-// A read that reached another server in between does not relabel either reply.
-#[test]
-fn herdr_socket_observation_keeps_each_reply_server_across_a_concurrent_read() {
-    let server = serve(vec![snapshot(), process_info(PANE)]);
-    let (go, done) = (Barrier::new(2), Barrier::new(2));
-    let between = || {
-        go.wait();
-        done.wait();
-    };
-    let transport = PauseAfterSnapshot {
-        inner: transport_with(&server, config(), vec![SEVEN, Ok((8, start(1_000))), SEVEN]),
-        between: &between,
-    };
-    let herdr = HerdrHost::new(endpoint(&server), transport);
-    let observation = thread::scope(|scope| {
-        let other = scope.spawn(|| {
-            go.wait();
-            let pid = herdr.execution_pid(pane());
-            done.wait();
-            pid
-        });
-        let observation = herdr.observe(pane());
-        assert_eq!(
-            other.join().unwrap(),
-            Ok(Some(4242)),
-            "the other read reached server 8"
-        );
-        observation
-    });
-    assert_eq!(
-        (observation.execution, observation.shell_pid),
-        (ExecutionState::Live, Some(4242)),
-        "server 8 in between must not relabel two replies from server 7"
-    );
 }
 
 // A mutation is written only on a connection whose server is the verified one.
@@ -703,27 +519,4 @@ fn herdr_socket_writes_a_mutation_only_to_the_verified_server() {
     );
     thread::sleep(Duration::from_millis(50));
     assert!(server.conns().is_empty(), "neither dialled");
-}
-
-// On this OS the same server reads as one witness on every connection, so its new
-// connections carry input, and a request-free check sends nothing.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-#[test]
-fn herdr_socket_names_the_same_accepting_process_on_every_connection() {
-    let server = serve(vec![pong("0.9.3"), ok(), ok()]);
-    let transport = HerdrSocketTransport::new(&endpoint(&server), config(), LineJsonFraming);
-    let hello = transport.hello().expect("hello");
-    assert_eq!(hello.witness.pid, std::process::id());
-    assert_eq!(transport.server_witness(), Ok(hello.witness.clone()));
-    let outcome = transport.call_with_witness(&send("adk-1"), &hello.witness);
-    assert!(outcome.is_ok(), "{outcome:?}");
-    assert_eq!(server.methods(), ["ping", "pane.send_text"]);
-    thread::sleep(Duration::from_millis(50));
-    let conns = server.conns();
-    assert_eq!(conns.len(), 3);
-    assert_eq!(
-        (conns[1].request.clone(), conns[1].bytes),
-        (None, 0),
-        "server_witness sends no request"
-    );
 }

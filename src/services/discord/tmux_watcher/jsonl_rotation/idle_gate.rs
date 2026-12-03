@@ -91,7 +91,9 @@ pub(super) enum RotationBusyTerm {
     /// file to be a multiple of the cap, are out of its reach.
     FdRefusal,
     /// Refused before the gate: this jsonl is not AgentDesk's to rewrite (PR-A).
-    NotOwned,
+    /// `provider_owned` is the classifier's `Foreign` verdict; `Unknown` (no proof
+    /// of either owner) carries `false` and stays on the cap ladder.
+    NotOwned { provider_owned: bool },
 }
 
 impl RotationBusyTerm {
@@ -109,7 +111,7 @@ impl RotationBusyTerm {
             }
             Self::RelayOwner(RelayOwnerKind::Unknown) => "relay_owner:unknown",
             Self::FdRefusal => "fd_refusal",
-            Self::NotOwned => "not_owned",
+            Self::NotOwned { .. } => "not_owned",
         }
     }
 }

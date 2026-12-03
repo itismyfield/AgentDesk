@@ -12,7 +12,7 @@ fn retired_after_server_restart_first_ingress_submits_original_to_new_execution_
     assert_eq!(case.fx.row(), Some(HostedState::Retired));
     assert_eq!(case.cleanups(), 1);
     assert_eq!(case.fx.rig.sends().len(), 2);
-    let fixture = owner_input((intake, case), |fixture| &fixture.1, None, Input::Discord);
+    let fixture = owner_input((intake, case), |fixture| &fixture.1, None);
     let HostedRecord::Known(record) = fixture.1.fx.record() else {
         panic!("new Bound execution");
     };

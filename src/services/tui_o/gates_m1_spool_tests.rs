@@ -13,7 +13,9 @@ use crate::services::tui_o::shadow::{
     CaptureOutcome, CaptureSource, CapturedRecord, IDENTITY_VERSION, ShadowProvider, SourceId,
     UnitKey, UnitKind,
 };
-use crate::services::tui_o::store::ledger::{LedgerState, PieceOutcome};
+use crate::services::tui_o::store::ledger::{
+    LedgerState, PieceOutcome, prepared_payloads_for_test,
+};
 use crate::services::tui_o::store::spool::source_key;
 use crate::services::tui_o::store::{ChannelStore, HaltReason, OStore, StoreError, fault};
 use crate::services::tui_o::writer::ReplaySummary;
@@ -164,6 +166,10 @@ impl Fixture {
         paths
     }
 
+    fn prepared_payloads(&self) -> std::collections::BTreeMap<u64, String> {
+        prepared_payloads_for_test(&self.channel_dir().join("ledger.jsonl"))
+    }
+
     fn frontier(&self, store: &ChannelStore) {
         assert_eq!(store.init().build_digest, ORACLE);
         let cursor = store.cursor(&self.source).unwrap();
@@ -175,12 +181,13 @@ impl Fixture {
             "v2 delivered frontier must survive recovery"
         );
         assert_eq!(store.ledger().violation(), None);
+        let payloads = self.prepared_payloads();
         for piece in &self.expected.pieces {
             let actual = store.ledger().latest_piece(&piece.unit_key, piece.index);
             match piece.posted {
                 Some(id) => {
-                    let (_, actual) = actual.expect("v2 delivered piece survives recovery");
-                    assert_eq!(actual.payload, piece.payload);
+                    let (serial, actual) = actual.expect("v2 delivered piece survives recovery");
+                    assert_eq!(payloads[&serial], piece.payload);
                     assert_eq!(actual.outcome, Some(PieceOutcome::Posted(id)));
                 }
                 None => assert!(actual.is_none(), "oracle leaves this piece undelivered"),
@@ -250,6 +257,7 @@ impl Fixture {
     /// Suppression must be durable, while all v2 body payloads, indices and posted receipts survive.
     fn delivered(&self, store: &ChannelStore, posted_count: usize) {
         let ledger = store.ledger();
+        let payloads = self.prepared_payloads();
         assert_eq!(ledger.violation(), None);
         assert_eq!(ledger.anchor(), 10_000 + posted_count as u64);
         for key in self.tool_result_keys() {
@@ -264,8 +272,8 @@ impl Fixture {
                 );
                 continue;
             }
-            let (_, actual) = actual.expect("v2 body has a durable receipt after replay");
-            assert_eq!(actual.payload, piece.payload);
+            let (serial, actual) = actual.expect("v2 body has a durable receipt after replay");
+            assert_eq!(payloads[&serial], piece.payload);
             match piece.posted {
                 Some(id) => assert_eq!(actual.outcome, Some(PieceOutcome::Posted(id))),
                 None => assert!(matches!(actual.outcome, Some(PieceOutcome::Posted(_)))),
@@ -321,7 +329,7 @@ fn resume(fixture: &Fixture, writer: &mut TestWriter) -> Replay {
 
 fn sorted(mut work: Vec<Derived>) -> Vec<Derived> {
     work.sort_by_key(|item| match item {
-        Derived::Piece(piece) => (piece.unit_key.clone(), piece.index),
+        Derived::Piece(piece) | Derived::Image(piece, _) => (piece.unit_key.clone(), piece.index),
         Derived::Excluded { unit_key, .. } => (unit_key.clone(), u32::MAX),
         Derived::Blocked { reason } => panic!("unexpected blocked record: {reason}"),
     });

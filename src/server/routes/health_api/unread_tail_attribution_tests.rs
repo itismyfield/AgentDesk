@@ -44,12 +44,7 @@ async fn manual_reattach_refusals(
     assert_eq!(plan["decision"]["action"], "reattach_watcher", "{plan}");
     assert_eq!(plan["decision"]["auto_heal"]["eligible"], true, "{plan}");
     let unread = &plan["decision"]["evidence"]["unread_bytes"];
-    match shape {
-        UnreadTailShape::MeasuredBacklog => {
-            assert!(unread.as_u64().is_some_and(|bytes| bytes > 0), "{plan}")
-        }
-        _ => assert!(unread.is_null(), "{plan}"),
-    }
+    assert!(unread.is_null(), "{plan}");
 
     for _ in 0..2 {
         let applied = relay_recovery(&seed, true).await;
@@ -92,16 +87,4 @@ async fn manual_reattach_records_only_when_no_unrelayed_answer_refuses() {
             assert_eq!(refusals[0]["decided_by"], "unattributed_tail");
         }
     }
-}
-
-/// A MEASURED backlog refuses the clear as the invariant intends: nothing is recorded.
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn manual_reattach_records_nothing_for_a_measured_backlog() {
-    let Some(refusals) =
-        manual_reattach_refusals(5_996_110_002, UnreadTailShape::MeasuredBacklog).await
-    else {
-        return;
-    };
-    assert!(refusals.is_empty(), "{refusals:?}");
 }

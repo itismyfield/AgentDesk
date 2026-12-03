@@ -30,11 +30,50 @@ export const TRANSCRIPT_TONES: TranscriptTone[] = ["assistant", "thinking", "too
 export function toneLabel(tone: TranscriptTone, tr: TranscriptTranslator): string {
   switch (tone) {
     case "assistant": return tr("에이전트", "Agent");
-    case "thinking": return "Thinking";
+    case "thinking": return tr("생각", "Thinking");
     case "tool": return tr("도구", "Tool");
     case "result": return tr("결과", "Result");
     case "error": return tr("오류", "Error");
   }
+}
+
+const EVENT_STATUS_LABELS: Record<string, [string, string]> = {
+  ok: ["성공", "Success"],
+  success: ["성공", "Success"],
+  done: ["완료", "Completed"],
+  completed: ["완료", "Completed"],
+  complete: ["완료", "Completed"],
+  running: ["진행 중", "Running"],
+  in_progress: ["진행 중", "Running"],
+  working: ["진행 중", "Working"],
+  active: ["연결됨", "Active"],
+  connected: ["연결됨", "Connected"],
+  disconnected: ["연결 종료", "Disconnected"],
+  closed: ["연결 종료", "Closed"],
+  idle: ["유휴", "Idle"],
+  backlog: ["백로그", "Backlog"],
+  todo: ["대기", "Todo"],
+  ready: ["대기", "Ready"],
+  pending: ["대기 중", "Pending"],
+  waiting: ["대기 중", "Waiting"],
+  queued: ["대기 중", "Queued"],
+  requested: ["대기 중", "Requested"],
+  review: ["리뷰", "Review"],
+  blocked: ["막힘", "Blocked"],
+  error: ["실패", "Failed"],
+  failed: ["실패", "Failed"],
+  fail: ["실패", "Failed"],
+};
+
+/** Maps raw timeline/transcript status keys to localized display labels. */
+export function formatEventStatus(
+  status: string | null | undefined,
+  tr: TranscriptTranslator,
+): string | null {
+  const trimmed = status?.trim();
+  if (!trimmed) return null;
+  const entry = EVENT_STATUS_LABELS[trimmed.toLowerCase()];
+  return entry ? tr(entry[0], entry[1]) : trimmed;
 }
 
 export function eventTone(event: api.SessionTranscriptEvent): TranscriptTone {
@@ -60,7 +99,7 @@ export function eventTitle(
     case "assistant":
       return tr("에이전트", "Agent");
     case "thinking":
-      return tr("Thinking", "Thinking");
+      return tr("생각", "Thinking");
     case "tool_use":
       return event.tool_name || tr("도구", "Tool");
     case "tool_result":

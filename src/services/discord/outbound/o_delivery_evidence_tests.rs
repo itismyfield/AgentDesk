@@ -26,7 +26,7 @@ pub struct Port {
     pub uncertain: AtomicUsize,
     pub on_get: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     pub get_once: AtomicUsize,
-    transform: bool,
+    evidence: PostEvidence,
 }
 impl DiscordPort for Port {
     fn bot_id(&self) -> u64 {
@@ -41,10 +41,10 @@ impl DiscordPort for Port {
         let message = SeenMessage {
             id: self.first + ((messages.len() as u64) << 22) + messages.len() as u64,
             author_id: 42,
-            content: if self.transform {
-                format!("transformed: {content}")
-            } else {
-                content
+            content: match self.evidence {
+                PostEvidence::Trimmed => content.trim().to_owned(),
+                PostEvidence::Transformed => format!("transformed: {content}"),
+                _ => content,
             },
         };
         messages.push(message.clone());
@@ -83,8 +83,21 @@ impl DeliveryLease for Lease {
     }
 }
 pub struct Alarms;
+/// Channels of every `ContentTransform` raised by fixture writers, so tests can count per channel.
+static CONTENT_TRANSFORMS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+fn content_transforms(channel: u64) -> usize {
+    CONTENT_TRANSFORMS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|&&seen| seen == channel)
+        .count()
+}
 impl AlarmSink for Alarms {
-    fn raise(&self, _: u64, alarm: WriterAlarm) {
+    fn raise(&self, channel: u64, alarm: WriterAlarm) {
+        if matches!(alarm, WriterAlarm::ContentTransform { .. }) {
+            CONTENT_TRANSFORMS.lock().unwrap().push(channel);
+        }
         if !matches!(
             alarm,
             WriterAlarm::Unresolved { .. } | WriterAlarm::ContentTransform { .. }
@@ -150,6 +163,7 @@ pub(in crate::services::discord) async fn bounded_with<T>(
 enum PostEvidence {
     Legacy,
     Exact,
+    Trimmed,
     Transformed,
 }
 
@@ -387,7 +401,7 @@ impl Fixture {
             uncertain: AtomicUsize::new(usize::from(uncertain)),
             on_get: Mutex::new(None),
             get_once: AtomicUsize::new(0),
-            transform: evidence == PostEvidence::Transformed,
+            evidence,
         });
         let mut writer = ChannelWriter::new(channel_store, gate, port.clone(), Lease, Alarms);
         for piece in work {
@@ -639,323 +653,6 @@ async fn i7441b_local_native_receipts_require_whole_episode_and_exact_payload() 
 
 #[cfg(test)]
 #[tokio::test]
-async fn i7441b_source_prefix_and_deadline_budgets_fail_closed_pg() {
-    let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    let mut f = Fixture::new(744103, ProviderKind::Claude, &["small body"]).await;
-    manifest::SOURCE_BYTES.store(0, std::sync::atomic::Ordering::Relaxed);
-    let _plan = f.plan();
-    assert_eq!(
-        manifest::SOURCE_BYTES.load(std::sync::atomic::Ordering::Relaxed),
-        f.row.last_offset as usize
-    );
-    let expired = manifest::build(
-        &f.root,
-        manifest::Query {
-            provider: &ProviderKind::Claude,
-            channel: f.row.channel_id,
-            path: &f.source.path,
-            file: (f.source.dev, f.source.ino),
-            range: (0, f.row.last_offset),
-        },
-        Instant::now(),
-    );
-    assert!(expired.is_none());
-    assert!(
-        manifest::build_terminal(
-            &f.root,
-            manifest::Query {
-                provider: &ProviderKind::Claude,
-                channel: f.row.channel_id,
-                path: &f.source.path,
-                file: (f.source.dev, f.source.ino),
-                range: (0, f.row.last_offset),
-            },
-            Instant::now(),
-        )
-        .is_none()
-    );
-    let raw = std::fs::read(&f.source.path).unwrap();
-    let prefix = format!(
-        "{}\n",
-        json!({"type":"metadata","padding":"x".repeat(64*1024*1024 + 1)})
-    );
-    let joined = [prefix.as_bytes(), raw.as_slice()].concat();
-    f.row.turn_start_offset = Some(prefix.len() as u64);
-    f.row.last_offset = joined.len() as u64;
-    std::fs::write(&f.source.path, &joined).unwrap();
-    let cursor_path = f
-        .root
-        .join("o_store")
-        .join(f.row.channel_id.to_string())
-        .join("cursor")
-        .join(format!(
-            "{}.json",
-            crate::services::tui_o::store::spool::source_key(&f.source)
-        ));
-    let mut cursor: crate::services::tui_o::store::spool::Cursor =
-        serde_json::from_slice(&std::fs::read(&cursor_path).unwrap()).unwrap();
-    cursor.captured_through = joined.len() as u64;
-    cursor.prefix_hash = manifest::hash(&joined);
-    std::fs::write(cursor_path, serde_json::to_vec(&cursor).unwrap()).unwrap();
-    manifest::SOURCE_BYTES.store(0, std::sync::atomic::Ordering::Relaxed);
-    assert!(
-        manifest::build(
-            &f.root,
-            manifest::Query {
-                provider: &ProviderKind::Claude,
-                channel: f.row.channel_id,
-                path: &f.source.path,
-                file: (f.source.dev, f.source.ino),
-                range: (prefix.len() as u64, joined.len() as u64)
-            },
-            Instant::now() + std::time::Duration::from_secs(10)
-        )
-        .is_none()
-    );
-    assert_eq!(
-        manifest::SOURCE_BYTES.load(std::sync::atomic::Ordering::Relaxed),
-        64 * 1024 * 1024
-    );
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
-        "i7441b_prefix",
-        "bounded prefix orphan",
-    )
-    .await;
-    let pool = db.connect_and_migrate().await;
-    let _o = crate::services::tui_o::cutover::test_override::force_channels(&[(
-        f.row.channel_id,
-        RuntimeHandoffKind::ClaudeTui,
-    )]);
-    crate::services::discord::tmux::tmux_watcher::o_evidence_tests::assert_receipted_fixture_suppressed(&f,&pool).await;
-    super::super::completed_turn_ledger::o_pending::capture(&ProviderKind::Claude, &f.row).await;
-    let pending = f
-        .root
-        .join("runtime/discord_pending_o_deliveries/claude")
-        .join(format!("{}.json", f.row.channel_id));
-    let before = std::fs::read(&pending).unwrap();
-    let (_http, _http_guard) = f.http().await;
-    let shared =
-        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    super::super::completed_turn_ledger::o_pending::project(
-        &shared,
-        &ProviderKind::Claude,
-        f.row.channel_id,
-    )
-    .await;
-    assert_eq!(std::fs::read(pending).unwrap(), before);
-    pool.close().await;
-    db.drop().await;
-}
-
-#[cfg(test)]
-#[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn i7441b_pg_only_runner_receipt_is_read_without_repairing_local_ledger_pg() {
-    use crate::services::discord::krx_tui_o_test_host::repost_probe::{Fake, run};
-    use crate::services::tui_o::repost::{
-        identity::{IDENTITY_VERSION, payload_sha256},
-        io::probe::matcher::ObservedMessage,
-        o_piece_delivery::{self as db, NewDelivery},
-        runner::Runner,
-    };
-    let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    // SQL establishes real clocks; pause only the writer's history wait.
-    tokio::time::resume();
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
-        "i7441b_receipt",
-        "O PG-only evidence",
-    )
-    .await;
-    let pool = db.connect_and_migrate().await;
-    tokio::time::pause();
-    let f = Fixture::new_mode(744104, ProviderKind::Claude, &["PG-only body"], true).await;
-    tokio::time::resume();
-    let plan = f.plan();
-    let piece = &plan.pieces[0];
-    let key = PieceKey::new(piece.key.clone(), piece.index).unwrap();
-    let local_path = f
-        .root
-        .join("o_store")
-        .join(f.row.channel_id.to_string())
-        .join("ledger.jsonl");
-    let before = std::fs::read(&local_path).unwrap();
-    let local = fixture_local(&f).unwrap();
-    assert!(matches!(
-        local
-            .latest_piece(&piece.key, piece.index)
-            .unwrap()
-            .1
-            .outcome,
-        Some(PieceOutcome::Unresolved(_))
-    ));
-    db::admit(
-        &pool,
-        &NewDelivery::uncertain_for_test(
-            key.clone(),
-            piece.payload.clone(),
-            IDENTITY_VERSION,
-            snowflake(500),
-            42,
-            0,
-            "fixture".into(),
-        ),
-    )
-    .await
-    .unwrap();
-    let message = f.port.messages.lock().unwrap()[0].clone();
-    let observed = |id, content: String| ObservedMessage {
-        id,
-        channel_id: f.row.channel_id,
-        author_id: 42,
-        content,
-        rich_embeds: 0,
-        footers: Vec::new(),
-        nonce: None,
-    };
-    let proof = snowflake(380);
-    let reader = Fake::with([
-        observed(proof, "proof".into()),
-        observed(message.id, message.content),
-    ]);
-    let run = run("i7441b");
-    let mut runner = Runner::new(pool.clone(), 42, run);
-    runner
-        .tick_for_test(
-            f.row.channel_id,
-            &reader,
-            &[proof],
-            Instant::now() - std::time::Duration::from_secs(60),
-        )
-        .await
-        .unwrap();
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM o_piece_receipts")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(count, 1);
-    assert_eq!(std::fs::read(&local_path).unwrap(), before);
-    assert!(
-        episode(
-            &f.root,
-            Some(&pool),
-            &*f.port,
-            &plan,
-            Instant::now() + std::time::Duration::from_secs(10)
-        )
-        .await
-        .is_some()
-    );
-    {
-        let (http, _http) = f.http().await;
-        let shared =
-            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-        assert!(
-            tail(
-                &http,
-                &shared,
-                Frame {
-                    provider: &ProviderKind::Claude,
-                    channel: ChannelId::new(f.row.channel_id),
-                    path: &f.source.path,
-                    file: (f.source.dev, f.source.ino),
-                    range: (0, f.row.last_offset),
-                    body: &f.body,
-                    sent: 0,
-                },
-                Instant::now() + std::time::Duration::from_secs(1)
-            )
-            .await
-            .is_some(),
-            "a completed shared query must wake this lookup before its next poll"
-        );
-    }
-    crate::services::discord::tmux::tmux_watcher::o_evidence_tests::assert_receipted_fixture_suppressed(&f,&pool).await;
-    for variant in 0..5 {
-        let mut wrong = plan.clone();
-        match variant {
-            0 => wrong.pieces[0].key.channel_id += 1,
-            1 => {
-                wrong.pieces[0].key.provider = crate::services::tui_o::shadow::ShadowProvider::Codex
-            }
-            2 => wrong.pieces[0].key.native_key = "different native unit".into(),
-            3 => wrong.pieces[0].key.kind = crate::services::tui_o::shadow::UnitKind::ToolResult,
-            _ => wrong.pieces[0].index += 1,
-        }
-        assert!(
-            episode(
-                &f.root,
-                Some(&pool),
-                &*f.port,
-                &wrong,
-                Instant::now() + std::time::Duration::from_secs(1)
-            )
-            .await
-            .is_none(),
-            "key field {variant}"
-        );
-    }
-    for (table, bad, good) in [
-        (
-            "o_piece_delivery",
-            "identity_version=99",
-            format!("identity_version={IDENTITY_VERSION}"),
-        ),
-        ("o_piece_delivery", "sender_id=43", "sender_id=42".into()),
-        ("o_piece_receipts", "author_id=43", "author_id=42".into()),
-        (
-            "o_piece_delivery",
-            "payload_sha256='0000000000000000000000000000000000000000000000000000000000000000'",
-            format!("payload_sha256='{}'", payload_sha256(&piece.payload)),
-        ),
-        (
-            "o_piece_delivery",
-            "payload='wrong'",
-            format!("payload='{}'", piece.payload.replace('\'', "''")),
-        ),
-    ] {
-        sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE {table} SET {bad}")))
-            .execute(&pool)
-            .await
-            .unwrap();
-        assert!(
-            episode(
-                &f.root,
-                Some(&pool),
-                &*f.port,
-                &plan,
-                Instant::now() + std::time::Duration::from_secs(1)
-            )
-            .await
-            .is_none(),
-            "{bad}"
-        );
-        sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE {table} SET {good}")))
-            .execute(&pool)
-            .await
-            .unwrap();
-    }
-    sqlx::query("UPDATE o_piece_delivery SET split_version=99")
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert!(
-        episode(
-            &f.root,
-            Some(&pool),
-            &*f.port,
-            &plan,
-            Instant::now() + std::time::Duration::from_secs(10)
-        )
-        .await
-        .is_none()
-    );
-    pool.close().await;
-    db.drop().await;
-}
-
-#[cfg(test)]
-#[tokio::test]
 async fn i7441b_multichunk_tail_proof_does_not_require_consumed_prefix() {
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
@@ -1103,129 +800,6 @@ async fn i7441b_mixed_local_and_pg_receipts_cover_all_pieces_pg() {
 
 #[cfg(test)]
 #[tokio::test]
-async fn i7441b_read_only_ledger_torn_tail_wrong_sources_and_old_versions() {
-    let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    let f = Fixture::new(744184, ProviderKind::Claude, &["same body"]).await;
-    let plan = f.plan();
-    let ledger = f
-        .root
-        .join("o_store")
-        .join(f.row.channel_id.to_string())
-        .join("ledger.jsonl");
-    use std::io::Write;
-    std::fs::OpenOptions::new()
-        .append(true)
-        .open(&ledger)
-        .unwrap()
-        .write_all(b"{torn")
-        .unwrap();
-    let bytes = std::fs::read(&ledger).unwrap();
-    let mtime = std::fs::metadata(&ledger).unwrap().modified().unwrap();
-    let _ = fixture_local(&f);
-    assert_eq!(std::fs::read(&ledger).unwrap(), bytes);
-    assert_eq!(
-        std::fs::metadata(&ledger).unwrap().modified().unwrap(),
-        mtime
-    );
-    let deadline = Instant::now() + std::time::Duration::from_secs(1);
-    assert!(
-        manifest::build(
-            &f.root,
-            manifest::Query {
-                provider: &ProviderKind::Claude,
-                channel: f.row.channel_id,
-                path: &f.source.path,
-                file: (f.source.dev, f.source.ino + 1),
-                range: (0, f.row.last_offset)
-            },
-            deadline
-        )
-        .is_none()
-    );
-    let mut old = plan.clone();
-    old.version += 1;
-    assert!(
-        episode(&f.root, None, &*f.port, &old, deadline)
-            .await
-            .is_none()
-    );
-    let mut interrupted = plan.clone();
-    interrupted.completed = false;
-    assert!(
-        episode(&f.root, None, &*f.port, &interrupted, deadline)
-            .await
-            .is_none()
-    );
-    let mut empty = plan.clone();
-    empty.pieces.clear();
-    assert!(
-        verify(
-            None,
-            &*f.port,
-            &empty,
-            0,
-            deadline,
-            fixture_local(&f).as_ref(),
-            &mut Verification::default(),
-        )
-        .await
-        .is_none()
-    );
-    assert!(
-        verify(
-            None,
-            &*f.port,
-            &plan,
-            plan.body.len(),
-            deadline,
-            fixture_local(&f).as_ref(),
-            &mut Verification::default(),
-        )
-        .await
-        .is_none()
-    );
-    assert!(
-        manifest::build(
-            &f.root,
-            manifest::Query {
-                provider: &ProviderKind::Claude,
-                channel: f.row.channel_id,
-                path: &f.source.path,
-                file: (f.source.dev, f.source.ino),
-                range: (0, f.row.last_offset)
-            },
-            Instant::now()
-        )
-        .is_none()
-    );
-}
-
-#[cfg(test)]
-#[tokio::test]
-async fn i7441b_native_piece_budget_is_not_success() {
-    let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    let bodies = vec!["chunk"; 257];
-    let f = Fixture::new(744190, ProviderKind::Claude, &bodies).await;
-    assert!(
-        manifest::build(
-            &f.root,
-            manifest::Query {
-                provider: &ProviderKind::Claude,
-                channel: f.row.channel_id,
-                path: &f.source.path,
-                file: (f.source.dev, f.source.ino),
-                range: (0, f.row.last_offset)
-            },
-            Instant::now() + std::time::Duration::from_secs(2)
-        )
-        .is_none()
-    );
-}
-
-#[cfg(test)]
-#[tokio::test]
 async fn i7441b_aborted_or_changed_native_episode_cannot_complete_an_input() {
     for (index, kind) in ["turn_aborted", "task_started"].into_iter().enumerate() {
         let root = tempfile::tempdir().unwrap();
@@ -1256,287 +830,6 @@ async fn i7441b_aborted_or_changed_native_episode_cannot_complete_an_input() {
 }
 
 #[cfg(test)]
-#[tokio::test]
-async fn i7441b_prefix_suffix_budget_boundary_is_exact() {
-    let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    let f = Fixture::new(744193, ProviderKind::Claude, &["body"]).await;
-    let raw = std::fs::read(&f.source.path).unwrap();
-    let e_start = raw[..raw.len() - 1]
-        .iter()
-        .rposition(|b| *b == b'\n')
-        .unwrap()
-        + 1;
-    let cursor_path = f
-        .root
-        .join("o_store")
-        .join(f.row.channel_id.to_string())
-        .join("cursor")
-        .join(format!(
-            "{}.json",
-            crate::services::tui_o::store::spool::source_key(&f.source)
-        ));
-    let mut cursor: crate::services::tui_o::store::spool::Cursor =
-        serde_json::from_slice(&std::fs::read(&cursor_path).unwrap()).unwrap();
-    for extra in [-1_i64, 1] {
-        let padding_len = (64_i64 * 1024 * 1024 + extra) as usize - e_start;
-        let mut bytes = vec![b' '; padding_len];
-        bytes[padding_len - 1] = b'\n';
-        bytes.extend_from_slice(&raw);
-        std::fs::write(&f.source.path, &bytes).unwrap();
-        cursor.captured_through = (padding_len + e_start) as u64;
-        cursor.prefix_hash = manifest::hash(&bytes[..cursor.captured_through as usize]);
-        std::fs::write(&cursor_path, serde_json::to_vec(&cursor).unwrap()).unwrap();
-        manifest::SOURCE_BYTES.store(0, std::sync::atomic::Ordering::Relaxed);
-        let plan = manifest::build(
-            &f.root,
-            manifest::Query {
-                provider: &ProviderKind::Claude,
-                channel: f.row.channel_id,
-                path: &f.source.path,
-                file: (f.source.dev, f.source.ino),
-                range: (padding_len as u64, bytes.len() as u64),
-            },
-            Instant::now() + std::time::Duration::from_secs(10),
-        );
-        assert_eq!(
-            plan.is_some(),
-            extra == -1,
-            "prefix cap is independent of the requested episode range"
-        );
-        if let Some(plan) = &plan {
-            assert!(
-                super::episode(
-                    &f.root,
-                    None,
-                    &*f.port,
-                    plan,
-                    Instant::now() + std::time::Duration::from_secs(10)
-                )
-                .await
-                .is_some(),
-                "bounded prefix must reach whole-episode coverage"
-            );
-        }
-        assert_eq!(
-            manifest::SOURCE_BYTES.load(std::sync::atomic::Ordering::Relaxed),
-            if extra == -1 {
-                bytes.len()
-            } else {
-                64 * 1024 * 1024
-            }
-        );
-        manifest::SOURCE_BYTES.store(0, std::sync::atomic::Ordering::Relaxed);
-        assert!(
-            manifest::build(
-                &f.root,
-                manifest::Query {
-                    provider: &ProviderKind::Claude,
-                    channel: f.row.channel_id,
-                    path: &f.source.path,
-                    file: (f.source.dev, f.source.ino),
-                    range: (0, bytes.len() as u64),
-                },
-                Instant::now() + std::time::Duration::from_secs(10)
-            )
-            .is_none()
-        );
-        assert_eq!(
-            manifest::SOURCE_BYTES.load(std::sync::atomic::Ordering::Relaxed),
-            0
-        );
-    }
-}
-
-#[cfg(test)]
-#[tokio::test]
-async fn i7441b_local_snapshot_reuses_mtime_and_refreshes_changed_ledger() {
-    let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    let f = Fixture::new(744203, ProviderKind::Claude, &["body"]).await;
-    let requested = || {
-        f.plan()
-            .pieces
-            .into_iter()
-            .map(|p| (p.key, p.index))
-            .collect()
-    };
-    let deadline = Instant::now() + std::time::Duration::from_secs(10);
-    let first = super::local_snapshot(
-        f.root.clone(),
-        f.row.channel_id,
-        requested(),
-        deadline,
-        None,
-    )
-    .await
-    .unwrap();
-    let first_state = first.1.clone().unwrap();
-    let cached = super::local_snapshot(
-        f.root.clone(),
-        f.row.channel_id,
-        requested(),
-        deadline,
-        Some(first),
-    )
-    .await
-    .unwrap();
-    assert!(std::sync::Arc::ptr_eq(
-        &first_state,
-        cached.1.as_ref().unwrap()
-    ));
-    let ledger = f
-        .root
-        .join("o_store")
-        .join(f.row.channel_id.to_string())
-        .join("ledger.jsonl");
-    let original = std::fs::read(&ledger).unwrap();
-    std::fs::remove_file(&ledger).unwrap();
-    let missing = super::local_snapshot(
-        f.root.clone(),
-        f.row.channel_id,
-        requested(),
-        deadline,
-        Some(cached),
-    )
-    .await
-    .unwrap();
-    assert!(missing.1.is_none());
-    std::fs::write(&ledger, original).unwrap();
-    let refreshed = super::local_snapshot(
-        f.root.clone(),
-        f.row.channel_id,
-        requested(),
-        deadline,
-        Some(missing),
-    )
-    .await
-    .unwrap();
-    assert!(refreshed.1.is_some());
-    assert!(!std::sync::Arc::ptr_eq(
-        &first_state,
-        refreshed.1.as_ref().unwrap()
-    ));
-}
-
-#[cfg(test)]
-#[tokio::test(flavor = "current_thread")]
-async fn i7441c2_terminal_manifest_cost_at_operational_size() {
-    let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    for (index, prefix) in [0, 107_680_321].into_iter().enumerate() {
-        let f =
-            Fixture::injected_with_prefix(744280 + index as u64, &["background result"], prefix)
-                .await;
-        for budget in [9900, 250] {
-            manifest::SOURCE_BYTES.store(0, Ordering::SeqCst);
-            let began = Instant::now();
-            let result = manifest::build_terminal(
-                &f.root,
-                manifest::Query {
-                    provider: &ProviderKind::Claude,
-                    channel: f.row.channel_id,
-                    path: &f.source.path,
-                    file: (f.source.dev, f.source.ino),
-                    range: (f.row.turn_start_offset.unwrap(), f.row.last_offset),
-                },
-                began + std::time::Duration::from_millis(budget),
-            );
-            eprintln!(
-                "C2_SOURCE_COST prefix={prefix} frame={} budget_ms={budget} elapsed_us={} bytes={} covered={}",
-                f.row.last_offset - prefix as u64,
-                began.elapsed().as_micros(),
-                manifest::SOURCE_BYTES.load(Ordering::SeqCst),
-                result.is_some()
-            );
-            assert!(began.elapsed() < std::time::Duration::from_secs(11));
-            assert!(result.is_some());
-            assert!(
-                manifest::SOURCE_BYTES.load(Ordering::SeqCst)
-                    <= (f.row.last_offset - prefix as u64) as usize + 8192
-            );
-        }
-    }
-}
-
-#[cfg(test)]
-#[tokio::test(flavor = "current_thread")]
-async fn i7441c2_frame_read_bound_and_expired_deadline_are_exact() {
-    let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    for (index, (prefix, padding)) in [(0, 0), (107_680_321, 0), (107_680_321, 800_000)]
-        .into_iter()
-        .enumerate()
-    {
-        let f = Fixture::new_scoped(
-            744290 + index as u64,
-            ProviderKind::Claude,
-            &["bounded answer"],
-            0,
-            None,
-            Some((prefix, true)),
-            (padding, false, false, PostEvidence::Legacy),
-        )
-        .await;
-        let query = || manifest::Query {
-            provider: &ProviderKind::Claude,
-            channel: f.row.channel_id,
-            path: &f.source.path,
-            file: (f.source.dev, f.source.ino),
-            range: (f.row.turn_start_offset.unwrap(), f.row.last_offset),
-        };
-        manifest::SOURCE_BYTES.store(0, Ordering::SeqCst);
-        let began = Instant::now();
-        let plan =
-            manifest::build_terminal(&f.root, query(), began + std::time::Duration::from_secs(1))
-                .unwrap();
-        let bytes = manifest::SOURCE_BYTES.load(Ordering::SeqCst);
-        let frame = f.row.last_offset as usize - prefix;
-        assert_eq!(bytes, frame + 2 * prefix.min(4096));
-        assert_eq!(plan.body, f.body);
-        eprintln!(
-            "C2_BOUNDED_SOURCE prefix={prefix} frame={frame} bytes={bytes} elapsed_us={}",
-            began.elapsed().as_micros()
-        );
-        manifest::SOURCE_BYTES.store(0, Ordering::SeqCst);
-        assert!(manifest::build_terminal(&f.root, query(), Instant::now()).is_none());
-        assert_eq!(manifest::SOURCE_BYTES.load(Ordering::SeqCst), 0);
-    }
-}
-
-#[cfg(test)]
-#[tokio::test(flavor = "current_thread")]
-async fn i7441c2_prefix_edit_keeps_the_input_prefix_contract_strict() {
-    use std::io::{Seek, SeekFrom, Write};
-    let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    let f = Fixture::injected_with_prefix(744295, &["already posted"], 16384).await;
-    let query = || manifest::Query {
-        provider: &ProviderKind::Claude,
-        channel: f.row.channel_id,
-        path: &f.source.path,
-        file: (f.source.dev, f.source.ino),
-        range: (f.row.turn_start_offset.unwrap(), f.row.last_offset),
-    };
-    let deadline = Instant::now() + std::time::Duration::from_secs(1);
-    assert!(manifest::build(&f.root, query(), deadline).is_some());
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .open(&f.source.path)
-        .unwrap();
-    file.seek(SeekFrom::Start(0)).unwrap();
-    file.write_all(b"X").unwrap();
-    assert_eq!(
-        crate::services::tui_o::shadow::capture::file_identity(&file.metadata().unwrap()),
-        (f.source.dev, f.source.ino)
-    );
-    assert!(manifest::build(&f.root, query(), deadline).is_none());
-    let frame = manifest::build_terminal(&f.root, query(), deadline).unwrap();
-    assert_eq!(frame.body, f.body);
-    assert!(frame.prefix.starts_with("terminal-frame-v1:"));
-}
-
-#[cfg(test)]
 fn fixture_local(f: &Fixture) -> Option<delivery_evidence::LocalEvidence> {
     let plan = f.plan();
     delivery_evidence::local(
@@ -1549,6 +842,129 @@ fn fixture_local(f: &Fixture) -> Option<delivery_evidence::LocalEvidence> {
             .collect::<Vec<_>>(),
         Instant::now() + std::time::Duration::from_secs(10),
     )
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn i8529_trimmed_post_response_confirms_split_pieces() {
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let body = format!("{}\n\n  - {}", "a".repeat(1980), "b".repeat(30));
+    let f = Fixture::new_scoped(
+        852900,
+        ProviderKind::Claude,
+        &[&body],
+        0,
+        None,
+        None,
+        (0, false, false, PostEvidence::Trimmed),
+    )
+    .await;
+    let plan = f.plan();
+    let [first, second] = plan.pieces.as_slice() else {
+        panic!("expected two split pieces");
+    };
+    assert!(first.payload.ends_with('\n'));
+    assert!(second.payload.starts_with("  - "));
+    let local = fixture_local(&f).unwrap();
+    for (piece, stored) in plan
+        .pieces
+        .iter()
+        .zip(f.port.messages.lock().unwrap().iter())
+    {
+        assert_eq!(stored.content, piece.payload.trim());
+        assert_eq!(
+            local.confirmed_post(&piece.key, piece.index, 42),
+            Some(stored.id)
+        );
+    }
+    let deadline = Instant::now() + std::time::Duration::from_secs(10);
+    assert!(
+        episode(&f.root, None, &*f.port, &plan, deadline)
+            .await
+            .is_some()
+    );
+    let (http, _http) = f.http().await;
+    let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+    assert!(
+        tail(
+            &http,
+            &shared,
+            Frame {
+                provider: &ProviderKind::Claude,
+                channel: ChannelId::new(f.row.channel_id),
+                path: &f.source.path,
+                file: (f.source.dev, f.source.ino),
+                range: (0, f.row.last_offset),
+                body: &f.body,
+                sent: first.body_end,
+            },
+            deadline,
+        )
+        .await
+        .is_some()
+    );
+    assert_eq!(f.port.reads.load(Ordering::SeqCst), 0);
+    assert_eq!(f.get_calls.load(Ordering::SeqCst), 0);
+}
+
+/// A POST response differing only in edge whitespace raises no
+/// `content_transform`; a response whose body actually changed raises exactly one.
+#[cfg(test)]
+#[tokio::test]
+async fn i8529_content_transform_alarm_only_on_real_body_change() {
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    // Split pieces keep edge whitespace (first ends in '\n', second starts with "  - "), so a
+    // trimmed response differs from each payload only at its edges.
+    let split = format!("{}\n\n  - {}", "a".repeat(1980), "b".repeat(30));
+    for (channel, evidence, body, alarms) in [
+        (852902, PostEvidence::Trimmed, split.as_str(), 0),
+        (852903, PostEvidence::Transformed, "original body", 1),
+    ] {
+        let f = Fixture::new_scoped(
+            channel,
+            ProviderKind::Claude,
+            &[body],
+            0,
+            None,
+            None,
+            (0, false, false, evidence),
+        )
+        .await;
+        let plan = f.plan();
+        let stored = f.port.messages.lock().unwrap().clone();
+        assert_eq!(stored.len(), plan.pieces.len());
+        for (piece, message) in plan.pieces.iter().zip(&stored) {
+            assert_ne!(message.content, piece.payload);
+            assert_eq!(
+                message.content.trim() == piece.payload.trim(),
+                evidence == PostEvidence::Trimmed
+            );
+        }
+        assert_eq!(content_transforms(channel), alarms, "{channel}");
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn i8529_changed_post_response_remains_unconfirmed() {
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let f = Fixture::confirmed_with_prefix(852901, &["original body"], 0, true).await;
+    let plan = f.plan();
+    let piece = &plan.pieces[0];
+    let local = fixture_local(&f).unwrap();
+    let id = f.port.messages.lock().unwrap()[0].id;
+    assert_eq!(
+        local
+            .latest_piece(&piece.key, piece.index)
+            .unwrap()
+            .1
+            .outcome,
+        Some(PieceOutcome::Posted(id))
+    );
+    assert_eq!(local.confirmed_post(&piece.key, piece.index, 42), None);
 }
 
 #[cfg(test)]

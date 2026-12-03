@@ -8,7 +8,7 @@ use super::coordinate_replay::{
 use super::*;
 use crate::services::discord::inflight::episode_guard::lock_inflight_episode_in_root;
 use crate::services::discord::inflight::model::{
-    CoordinateInstallPhase, InstalledSourceWitness, RawTurnWitness,
+    COORDINATE_HOLD_PREFIX, CoordinateInstallPhase, InstalledSourceWitness, RawTurnWitness,
 };
 
 pub(super) const CHANNEL: u64 = 5_925_100;

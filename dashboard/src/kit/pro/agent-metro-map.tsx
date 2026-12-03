@@ -68,18 +68,29 @@ const styles = `
   position: absolute;
   display: flex;
   flex-direction: column;
+  gap: 3px;
   align-items: center;
   justify-content: center;
   min-width: 44px;
   min-height: 44px;
-  padding: 0;
+  padding: 2px 6px;
   border: 0;
   border-radius: 10px;
   background: transparent;
   color: inherit;
   font: 12px/16px var(--aui-font-sans, Inter, sans-serif);
-  transform: translate(-50%, -40%);
+  transform: translate(-50%, -32%);
   cursor: pointer;
+}
+.aui-agent-metro-map button[data-above] {
+  flex-direction: column-reverse;
+  transform: translate(-50%, -68%);
+}
+.aui-agent-metro-map button > span:first-of-type {
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--aui-metro-card) 88%, transparent);
+  white-space: nowrap;
 }
 .aui-agent-metro-map button:focus-visible { outline: 2px solid var(--aui-accent, #3b82f6); outline-offset: 2px; }
 .aui-agent-metro-map button b { flex: none; display: block; width: 10px; height: 10px; border: 3px solid currentColor; border-radius: 99px; background: var(--aui-metro-card); }
@@ -113,8 +124,8 @@ const styles = `
     position: relative;
     left: auto !important;
     top: auto !important;
-    transform: none;
-    flex-direction: row;
+    transform: none !important;
+    flex-direction: row !important;
     gap: 10px;
     justify-content: flex-start;
     width: 100%;
@@ -158,8 +169,22 @@ const spot: Record<string, { x: number; y: number }> = {
 export function AgentMetroMap({ title, lines, stations, className = '', style }: AgentMetroMapProps) {
   const [selected, setSelected] = useState<string | null>(null);
   const at = (id: string) => spot[id] ?? { x: 50, y: 50 };
+  const signatureCounts = new Map<string, number>();
+  const signatureSeen = new Map<string, number>();
+  for (const l of lines) {
+    const sig = l.stations.join('>');
+    signatureCounts.set(sig, (signatureCounts.get(sig) ?? 0) + 1);
+  }
   const curve = (line: MetroLine) => {
-    const points = line.stations.map(at);
+    const sig = line.stations.join('>');
+    const total = signatureCounts.get(sig) ?? 1;
+    const order = signatureSeen.get(sig) ?? 0;
+    signatureSeen.set(sig, order + 1);
+    const dy = total > 1 ? (order - (total - 1) / 2) * 1.6 : 0;
+    const points = line.stations.map((id) => {
+      const p = at(id);
+      return { x: p.x, y: Number((p.y + dy).toFixed(2)) };
+    });
     return points.map((point, index) => `${index ? 'L' : 'M'}${point.x},${point.y}`).join(' ');
   };
   const active = stations.find((station) => station.id === selected);
@@ -173,7 +198,7 @@ export function AgentMetroMap({ title, lines, stations, className = '', style }:
       {stations.length > 0 && (
         <div className="aui-agent-metro-map-canvas">
           <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-            {lines.map((line) => <path key={line.id} d={curve(line)} fill="none" stroke={line.color} strokeWidth="1.6" strokeLinecap="round" vectorEffect="non-scaling-stroke" />)}
+            {lines.map((line) => <path key={line.id} d={curve(line)} fill="none" stroke={line.color} strokeWidth="1.8" strokeDasharray={line.status === 'idle' ? '4 4' : undefined} strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />)}
           </svg>
           {stations.map((station) => {
             const hereLines = lines.filter((line) => line.here === station.id);
@@ -186,6 +211,7 @@ export function AgentMetroMap({ title, lines, stations, className = '', style }:
                 type="button"
                 data-here={here || undefined}
                 data-wait={station.waiting || undefined}
+                data-above={station.row === 0 || undefined}
                 aria-pressed={selected === station.id}
                 style={{ left: `${point.x}%`, top: `${point.y}%`, color: station.waiting ? undefined : color }}
                 onClick={() => setSelected(station.id)}
