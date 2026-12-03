@@ -305,7 +305,7 @@ export function SegmentedControl<T extends string = string>({
   const isTabs = kind === "tabs";
 
   return (
-    <div className="aui-segmented-control-clean-container">
+    <div className="aui-segmented-control-clean-container" data-full={fullWidth || undefined}>
       <div
         ref={root}
         className={["aui-segmented-control-clean", className].filter(Boolean).join(" ")}
@@ -379,7 +379,8 @@ export function SegmentedControl<T extends string = string>({
 
 
 const css = /* css */ `
-.aui-segmented-control-clean-container { container-type: inline-size; width: 100%; min-width: 0; }
+.aui-segmented-control-clean-container { display: inline-flex; max-width: 100%; min-width: 0; vertical-align: middle; }
+.aui-segmented-control-clean-container[data-full] { display: block; container-type: inline-size; width: 100%; }
 @container (max-width: 420px) {
   .aui-segmented-control-clean[data-size] { --aui-segmented-control-clean-px: 12px; --aui-segmented-control-clean-fs: 14px; --aui-segmented-control-clean-gap: 12px; }
 }
