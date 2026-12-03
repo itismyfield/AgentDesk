@@ -33,7 +33,7 @@ JOB_WORKER = re.compile(r"Rust tests \(worker (\d+)\)$")
 RUST_JOB = re.compile(
     r"^(?:Rust tests \(worker |Library tests? (?:sweep|\()|(?:Fast|Relay authority) targeted tests"
     r"|Fast check(?: \(ubuntu-latest\)| \+ non-PG tests)|Windows exact targets|PostgreSQL (?:15 owner proof|tests)"
-    r"|High-risk recovery|Relay authority targets|Main lint and non-lib tests"
+    r"|High-risk recovery|Relay authority targets|Main (?:lint and )?non-lib tests"
     r"|Main (?:full|non-PG|PostgreSQL|Rust) tests|Full tests|Test suite)", re.I,
 )
 BAD = {"failure", "timed_out", "cancelled", "startup_failure", "action_required"}
