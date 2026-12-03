@@ -142,18 +142,6 @@ pub fn has_watch(channel: u64) -> bool {
         .is_some_and(|watch| watch.armed.is_some() || watch.probe.is_some() || watch.running)
 }
 
-/// Whether a live watch already reads the hold of `message`; a stale or ended one does not.
-pub fn watching(channel: u64, message: u64) -> bool {
-    (watches().get(&channel)).is_some_and(|watch| watch.running && watch.message == message)
-}
-
-/// Drops the probe a repeated refusal left, so the watch that reads the same hold stays.
-pub fn disarm(channel: u64) {
-    if let Some(watch) = watches().get_mut(&channel) {
-        watch.armed = None;
-    }
-}
-
 /// Leaves the probe of the pane that just refused `channel`'s front, for the drive to watch.
 pub fn arm(channel: u64, probe: ScreenProbe) {
     watches().entry(channel).or_default().armed = Some(probe);
