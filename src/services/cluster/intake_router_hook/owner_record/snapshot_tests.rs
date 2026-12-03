@@ -1,4 +1,8 @@
 use super::*;
+#[cfg(test)]
+use crate::services::cluster::node_registry;
+#[cfg(test)]
+use fallback::Held;
 use crate::db::auto_queue::test_support::TestPostgresDb;
 #[cfg(test)]
 use crate::services::cluster::intake_router_hook::owner_record::{self, custody, output, plan};
@@ -116,9 +120,9 @@ async fn shared_snapshot_symmetric_pg_selection_ignores_capacity_and_gateway() {
                         .bind(home).bind(offline).execute(&f.pool).await.unwrap();
                     let observed = f.observe(&id, &context).await;
                     let expected = if offline {
-                        &context.pair[1 - h]
+                        ["mac-a", "mac-b"][1 - h]
                     } else {
-                        &context.pair[h]
+                        ["mac-a", "mac-b"][h]
                     };
                     assert_eq!(observed.target(), Target::Selected(expected));
                     checked += 1;
@@ -140,6 +144,148 @@ async fn shared_snapshot_symmetric_pg_selection_ignores_capacity_and_gateway() {
         (0, 0),
         "a snapshot must not admit or switch"
     );
+    f.finish().await;
+}
+
+
+// Feed the existing pilot snapshot the same healthy pair and gateway preference.
+#[cfg(test)]
+impl Context {
+    fn configured(policy_channel: &str, auth_profile: &str) -> Self {
+        Self {
+            policy_channel: policy_channel.into(),
+            pair: ["mac-a".into(), "mac-b".into()],
+            gateway: crate::config::snapshot()
+                .and_then(|config| config.cluster.gateway_preferred_instance_id.clone()),
+            auth_profile: auth_profile.into(),
+            lease_seconds: 15,
+        }
+    }
+}
+
+#[cfg(test)]
+fn configure_gateway(node: &str) -> crate::config_live_reload::TestLiveGuard {
+    let guard = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    let mut config = crate::config::Config::default();
+    config.cluster.enabled = true;
+    config.cluster.gateway_preferred_instance_id = Some(node.into());
+    crate::config_live_reload::install(config);
+    guard
+}
+
+#[tokio::test]
+async fn configured_placement_uses_raw_parent_agent_then_gateway_pg() {
+    let _config = configure_gateway("mac-b");
+    let f = Fixture::new("73369107").await;
+    let parent = OwnerIdentity::new("claude", &f.channel);
+    let id = OwnerIdentity::new("claude", "73369108");
+    let context = Context::configured(&f.channel, "default");
+    f.home(&parent, Some("mac-b")).await;
+    f.home(&id, Some("mac-a")).await;
+    assert_eq!(
+        f.observe(&id, &context).await.target(),
+        Target::Selected("mac-a")
+    );
+    f.home(&id, None).await;
+    assert_eq!(
+        f.observe(&id, &context).await.target(),
+        Target::Selected("mac-b")
+    );
+    f.home(&parent, None).await;
+    assert_eq!(
+        f.observe(&id, &context).await.target(),
+        Target::Selected("mac-a")
+    );
+    sqlx::query("UPDATE agents SET default_execution_node_id=NULL WHERE id='custody-agent'")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.observe(&id, &context).await.target(),
+        Target::Selected("mac-b")
+    );
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn configured_placement_rechecks_leader_and_eligibility_before_promotion_pg() {
+    use custody::SwitchReadiness::Wait;
+
+    let _config = configure_gateway("mac-a");
+    let f = Fixture::new("73369109").await;
+    let id = OwnerIdentity::new("claude", &f.channel);
+    let context = Context::configured(&f.channel, "default");
+    let pid = std::process::id() as i32;
+    let boot_ms = crate::services::process_boot::initialize().started_at_ms;
+    sqlx::query("UPDATE worker_nodes SET status='offline' WHERE instance_id='mac-a'")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE worker_nodes SET process_id=$1,started_at=to_timestamp($2::BIGINT/1000.0),effective_role='leader' WHERE instance_id='mac-b'")
+        .bind(pid).bind(boot_ms).execute(&f.pool).await.unwrap();
+    assert_eq!(
+        f.observe(&id, &context).await.target(),
+        Target::Held(Held::NeitherAvailable)
+    );
+
+    let take_lead = || async {
+        node_registry::try_acquire_cluster_leader(&f.pool, "mac-b", pid)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let lease = take_lead().await;
+    let observed = f.observe(&id, &context).await;
+    assert_eq!(observed.target(), Target::Selected("mac-b"));
+    let payload = output::tests::payload(&f.channel, "leader-fallback", "mac-b");
+    let delivery = custody::stage(
+        &f.pool,
+        custody::StageRequest {
+            payload: &payload,
+            home_revision: observed.raw_revision,
+            wait_generation: None,
+            grace_seconds: 0,
+        },
+    )
+    .await
+    .unwrap();
+    let mut tx = f.pool.begin().await.unwrap();
+    assert!(
+        plan::save_on_tx(&mut tx, &id, delivery, &observed)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    tx.commit().await.unwrap();
+    let promote = || custody::promote(&f.pool, delivery, "mac-b", None, Wait);
+
+    lease.unlock().await.unwrap();
+    assert!(
+        !promote().await.unwrap(),
+        "a former leader cannot receive the held input"
+    );
+
+    let lease = take_lead().await;
+    sqlx::query("UPDATE worker_nodes SET capabilities=jsonb_set(capabilities,'{routing_owner,rest}','[]') WHERE instance_id='mac-b'")
+        .execute(&f.pool).await.unwrap();
+    assert_eq!(
+        f.observe(&id, &context).await.target(),
+        Target::Held(Held::NeitherAvailable)
+    );
+    assert!(
+        !promote().await.unwrap(),
+        "a leader without the provider cannot receive the held input"
+    );
+
+    sqlx::query("UPDATE worker_nodes SET capabilities=jsonb_set(capabilities,'{routing_owner,rest}','[\"claude\"]') WHERE instance_id='mac-b'")
+        .execute(&f.pool).await.unwrap();
+    assert!(
+        promote().await.unwrap(),
+        "the eligible lock holder can receive the same held input"
+    );
+    lease.unlock().await.unwrap();
     f.finish().await;
 }
 

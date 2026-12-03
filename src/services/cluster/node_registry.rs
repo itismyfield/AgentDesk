@@ -4,7 +4,8 @@ use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
 use serde_json::Value;
-use sqlx::{PgPool, Row};
+use sha2::{Digest, Sha256};
+use sqlx::{PgPool, Postgres, Row, Transaction};
 
 use crate::config::{ClusterConfig, ClusterRole, Config};
 use crate::db::postgres::AdvisoryLockLease;
@@ -12,6 +13,53 @@ use crate::services::cluster::dispatch_hooks::DispatchQueueHooks;
 use crate::services::cluster::session_routing::worker_api_base_url_from_capabilities;
 
 pub const CLUSTER_LEADER_ADVISORY_LOCK_ID: i64 = 7_801_100;
+const LEADER_APPLICATION_PREFIX: &str = "agentdesk:leader:";
+
+pub(crate) async fn try_acquire_cluster_leader(
+    pool: &PgPool,
+    instance_id: &str,
+    process_id: i32,
+) -> Result<Option<AdvisoryLockLease>, String> {
+    // Keep the session name within PostgreSQL's 63-byte limit for every instance ID.
+    let digest = Sha256::digest(instance_id.as_bytes());
+    let tag = hex::encode(&digest[..10]);
+    let boot_ms = process_started_at().timestamp_millis();
+    AdvisoryLockLease::try_acquire_named_expiring_observed(
+        pool,
+        CLUSTER_LEADER_ADVISORY_LOCK_ID,
+        "cluster-leader",
+        format!("{LEADER_APPLICATION_PREFIX}{tag}:{process_id}:{boot_ms}"),
+        None,
+        |_| {},
+    )
+    .await
+}
+
+/// Observe the granted lease and match it to the registered process. Heartbeats can
+/// outlive a disconnected lease, and a previous boot can share the same instance ID.
+pub(crate) async fn observed_leader_on_tx(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query("SELECT pg_stat_clear_snapshot()")
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query_scalar(
+        "SELECT CASE WHEN count(*) = 1 THEN min(n.instance_id) END
+           FROM pg_locks l
+           JOIN pg_stat_activity a ON a.pid = l.pid AND a.datid = l.database
+           JOIN worker_nodes n ON a.application_name = $2 ||
+                left(encode(sha256(convert_to(n.instance_id, 'UTF8')), 'hex'), 20)
+                || ':' || n.process_id || ':' || (EXTRACT(EPOCH FROM n.started_at)*1000)::BIGINT
+          WHERE l.locktype = 'advisory' AND l.granted AND l.mode = 'ExclusiveLock'
+            AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+            AND l.classid = (($1::BIGINT >> 32) & 4294967295)::OID
+            AND l.objid = ($1::BIGINT & 4294967295)::OID AND l.objsubid = 1",
+    )
+    .bind(CLUSTER_LEADER_ADVISORY_LOCK_ID)
+    .bind(LEADER_APPLICATION_PREFIX)
+    .fetch_one(&mut **tx)
+    .await
+}
 
 pub use super::capability_routing::{
     CapabilityRouteCandidate, CapabilityRouteDecision, explain_capability_match,
@@ -144,6 +192,7 @@ pub async fn bootstrap(
     // the first wins.
     let _ = SELF_INSTANCE_ID.set(instance_id.clone());
     let hostname = crate::services::platform::hostname_short();
+    let pid = std::process::id() as i32;
     let configured_role = config.cluster.role;
     let auto_leader_eligible =
         configured_role != ClusterRole::Auto || auto_node_can_attempt_leadership(config);
@@ -157,13 +206,7 @@ pub async fn bootstrap(
             None
         }
         ClusterRole::Hub | ClusterRole::Auto => {
-            match AdvisoryLockLease::try_acquire(
-                &pool,
-                CLUSTER_LEADER_ADVISORY_LOCK_ID,
-                "cluster-leader",
-            )
-            .await
-            {
+            match try_acquire_cluster_leader(&pool, &instance_id, pid).await {
                 Ok(lease) => lease,
                 Err(error) => {
                     tracing::warn!("[cluster] leader lease acquisition failed: {error}");
@@ -199,7 +242,6 @@ pub async fn bootstrap(
     );
     super::attachment_transfer::temporary::spawn_cleanup();
     let capabilities = capabilities_with_runtime_state(&base_capabilities);
-    let pid = std::process::id() as i32;
 
     if let Err(error) = upsert_worker_node(
         &pool,
@@ -361,13 +403,7 @@ fn spawn_heartbeat_loop(
             // previous leader's session is gone (Postgres releases the lock on
             // session disconnect), without waiting for a dcserver restart.
             if leader_eligible && leader_lease.is_none() && !leader_active.load(Ordering::Acquire) {
-                match AdvisoryLockLease::try_acquire(
-                    &pool,
-                    CLUSTER_LEADER_ADVISORY_LOCK_ID,
-                    "cluster-leader",
-                )
-                .await
-                {
+                match try_acquire_cluster_leader(&pool, &instance_id, pid).await {
                     Ok(Some(new_lease)) => {
                         tracing::info!(
                             instance_id,
