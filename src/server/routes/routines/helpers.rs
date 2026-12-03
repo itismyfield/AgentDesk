@@ -48,11 +48,7 @@ pub(super) async fn load_run_now_scripts(dirs: &[PathBuf]) -> AppResult<RoutineS
         Ok::<_, anyhow::Error>(loader)
     })
     .await
-    .map_err(|error| {
-        AppError::internal(format!(
-            "routine script registry blocking task failed: {error}"
-        ))
-    })?
+    .map_err(|error| AppError::internal(format!("routine loader task failed: {error}")))?
     .map_err(|error| {
         AppError::internal(format!("routine script registry load failed: {error}"))
             .with_code(ErrorCode::Config)

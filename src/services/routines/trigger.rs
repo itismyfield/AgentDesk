@@ -61,10 +61,8 @@ fn check_output(script: &LoadedRoutineScript) -> Result<Output, &'static str> {
     {
         return Err("entrypoint_invalid");
     }
-    let root = &script.root;
-    let root = root.canonicalize().map_err(|_| "entrypoint_invalid")?;
-    let path = root.join(path);
-    let path = path.canonicalize().map_err(|_| "entrypoint_invalid")?;
+    let root = std::fs::canonicalize(&script.root).map_err(|_| "entrypoint_invalid")?;
+    let path = std::fs::canonicalize(root.join(path)).map_err(|_| "entrypoint_invalid")?;
     if !path.starts_with(&root) {
         return Err("entrypoint_outside_root");
     }

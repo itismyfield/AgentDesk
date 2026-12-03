@@ -687,9 +687,9 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        RoutineRunOutcome, action_detail, merge_loaded_script_automation_inventory,
-        pre_provider_fresh_context_guaranteed, public_tick_failure,
-        validate_claimed_migrated_launchd_run,
+        RoutineRunOutcome, action_detail, claimed::validate_claimed_migrated_launchd_run,
+        merge_loaded_script_automation_inventory, pre_provider_fresh_context_guaranteed,
+        public_tick_failure,
     };
     use crate::services::routines::{RoutineAction, RoutineScriptLoader, store::ClaimedRoutineRun};
 
@@ -842,7 +842,8 @@ mod tests {
             lease_expires_at: Utc::now(),
         };
 
-        let error = validate_claimed_migrated_launchd_run(&loader, &claimed, &[routines_dir])
+        let script = Ok(loader.get_script(&claimed.script_ref).unwrap().unwrap());
+        let error = validate_claimed_migrated_launchd_run(&script, &claimed, &[routines_dir])
             .expect_err("missing migrated entrypoint must block scheduled execution");
 
         assert!(error.to_string().contains("shell entrypoint not found"));
