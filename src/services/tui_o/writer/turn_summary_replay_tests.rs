@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::tui_o::store::fault::{self, Keep, Step as At};
+use crate::services::tui_o::store::ledger::prepared_payloads_for_test;
 
 fn deriver(writer: &mut Writer) -> UnitDeriver {
     let ledger = writer.store().ledger();
@@ -88,11 +89,14 @@ async fn prepared_old_footer_reconciles_using_its_saved_bytes_after_format_chang
         harness.port.posts(),
         ["answer old-footer", &prepared.payload]
     );
-    let (_, saved) = writer
+    let (serial, saved) = writer
         .store()
         .ledger()
         .latest_piece(&prepared.unit_key, 0)
         .unwrap();
-    assert_eq!(saved.payload, prepared.payload);
+    assert_eq!(
+        prepared_payloads_for_test(&ledger_path(&harness))[&serial],
+        prepared.payload
+    );
     assert!(matches!(saved.outcome, Some(PieceOutcome::Posted(_))));
 }

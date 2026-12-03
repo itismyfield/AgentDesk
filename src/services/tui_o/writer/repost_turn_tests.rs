@@ -368,3 +368,6 @@ mod activation {
         }
     }
 }
+
+#[path = "always_on_repost_tests.rs"]
+mod always_on;

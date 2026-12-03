@@ -512,6 +512,14 @@ fn a_hook_behind_an_unlogged_front_is_refused_until_its_own_source_is_logged() {
     assert!(b_seq < c_seq, "front record precedes R record");
 }
 
+#[cfg(test)]
+fn ingress_counters_for_tests() -> (u64, u64) {
+    (
+        UNMAPPED_COMMAND_SESSIONS.load(Ordering::Acquire),
+        LEGACY_NOT_DURABLE.load(Ordering::Acquire),
+    )
+}
+
 #[test]
 fn an_unmapped_hook_is_refused_until_the_first_discovery_pass_finishes() {
     let ingress = Ingress::new();
