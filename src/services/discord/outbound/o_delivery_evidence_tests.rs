@@ -26,7 +26,7 @@ pub struct Port {
     pub uncertain: AtomicUsize,
     pub on_get: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     pub get_once: AtomicUsize,
-    transform: bool,
+    evidence: PostEvidence,
 }
 impl DiscordPort for Port {
     fn bot_id(&self) -> u64 {
@@ -41,10 +41,10 @@ impl DiscordPort for Port {
         let message = SeenMessage {
             id: self.first + ((messages.len() as u64) << 22) + messages.len() as u64,
             author_id: 42,
-            content: if self.transform {
-                format!("transformed: {content}")
-            } else {
-                content
+            content: match self.evidence {
+                PostEvidence::Trimmed => content.trim().to_owned(),
+                PostEvidence::Transformed => format!("transformed: {content}"),
+                _ => content,
             },
         };
         messages.push(message.clone());
@@ -83,8 +83,21 @@ impl DeliveryLease for Lease {
     }
 }
 pub struct Alarms;
+/// Channels of every `ContentTransform` raised by fixture writers, so tests can count per channel.
+static CONTENT_TRANSFORMS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+fn content_transforms(channel: u64) -> usize {
+    CONTENT_TRANSFORMS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|&&seen| seen == channel)
+        .count()
+}
 impl AlarmSink for Alarms {
-    fn raise(&self, _: u64, alarm: WriterAlarm) {
+    fn raise(&self, channel: u64, alarm: WriterAlarm) {
+        if matches!(alarm, WriterAlarm::ContentTransform { .. }) {
+            CONTENT_TRANSFORMS.lock().unwrap().push(channel);
+        }
         if !matches!(
             alarm,
             WriterAlarm::Unresolved { .. } | WriterAlarm::ContentTransform { .. }
@@ -150,6 +163,7 @@ pub(in crate::services::discord) async fn bounded_with<T>(
 enum PostEvidence {
     Legacy,
     Exact,
+    Trimmed,
     Transformed,
 }
 
@@ -387,7 +401,7 @@ impl Fixture {
             uncertain: AtomicUsize::new(usize::from(uncertain)),
             on_get: Mutex::new(None),
             get_once: AtomicUsize::new(0),
-            transform: evidence == PostEvidence::Transformed,
+            evidence,
         });
         let mut writer = ChannelWriter::new(channel_store, gate, port.clone(), Lease, Alarms);
         for piece in work {
@@ -828,6 +842,129 @@ fn fixture_local(f: &Fixture) -> Option<delivery_evidence::LocalEvidence> {
             .collect::<Vec<_>>(),
         Instant::now() + std::time::Duration::from_secs(10),
     )
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn i8529_trimmed_post_response_confirms_split_pieces() {
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let body = format!("{}\n\n  - {}", "a".repeat(1980), "b".repeat(30));
+    let f = Fixture::new_scoped(
+        852900,
+        ProviderKind::Claude,
+        &[&body],
+        0,
+        None,
+        None,
+        (0, false, false, PostEvidence::Trimmed),
+    )
+    .await;
+    let plan = f.plan();
+    let [first, second] = plan.pieces.as_slice() else {
+        panic!("expected two split pieces");
+    };
+    assert!(first.payload.ends_with('\n'));
+    assert!(second.payload.starts_with("  - "));
+    let local = fixture_local(&f).unwrap();
+    for (piece, stored) in plan
+        .pieces
+        .iter()
+        .zip(f.port.messages.lock().unwrap().iter())
+    {
+        assert_eq!(stored.content, piece.payload.trim());
+        assert_eq!(
+            local.confirmed_post(&piece.key, piece.index, 42),
+            Some(stored.id)
+        );
+    }
+    let deadline = Instant::now() + std::time::Duration::from_secs(10);
+    assert!(
+        episode(&f.root, None, &*f.port, &plan, deadline)
+            .await
+            .is_some()
+    );
+    let (http, _http) = f.http().await;
+    let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+    assert!(
+        tail(
+            &http,
+            &shared,
+            Frame {
+                provider: &ProviderKind::Claude,
+                channel: ChannelId::new(f.row.channel_id),
+                path: &f.source.path,
+                file: (f.source.dev, f.source.ino),
+                range: (0, f.row.last_offset),
+                body: &f.body,
+                sent: first.body_end,
+            },
+            deadline,
+        )
+        .await
+        .is_some()
+    );
+    assert_eq!(f.port.reads.load(Ordering::SeqCst), 0);
+    assert_eq!(f.get_calls.load(Ordering::SeqCst), 0);
+}
+
+/// A POST response differing only in edge whitespace raises no
+/// `content_transform`; a response whose body actually changed raises exactly one.
+#[cfg(test)]
+#[tokio::test]
+async fn i8529_content_transform_alarm_only_on_real_body_change() {
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    // Split pieces keep edge whitespace (first ends in '\n', second starts with "  - "), so a
+    // trimmed response differs from each payload only at its edges.
+    let split = format!("{}\n\n  - {}", "a".repeat(1980), "b".repeat(30));
+    for (channel, evidence, body, alarms) in [
+        (852902, PostEvidence::Trimmed, split.as_str(), 0),
+        (852903, PostEvidence::Transformed, "original body", 1),
+    ] {
+        let f = Fixture::new_scoped(
+            channel,
+            ProviderKind::Claude,
+            &[body],
+            0,
+            None,
+            None,
+            (0, false, false, evidence),
+        )
+        .await;
+        let plan = f.plan();
+        let stored = f.port.messages.lock().unwrap().clone();
+        assert_eq!(stored.len(), plan.pieces.len());
+        for (piece, message) in plan.pieces.iter().zip(&stored) {
+            assert_ne!(message.content, piece.payload);
+            assert_eq!(
+                message.content.trim() == piece.payload.trim(),
+                evidence == PostEvidence::Trimmed
+            );
+        }
+        assert_eq!(content_transforms(channel), alarms, "{channel}");
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn i8529_changed_post_response_remains_unconfirmed() {
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let f = Fixture::confirmed_with_prefix(852901, &["original body"], 0, true).await;
+    let plan = f.plan();
+    let piece = &plan.pieces[0];
+    let local = fixture_local(&f).unwrap();
+    let id = f.port.messages.lock().unwrap()[0].id;
+    assert_eq!(
+        local
+            .latest_piece(&piece.key, piece.index)
+            .unwrap()
+            .1
+            .outcome,
+        Some(PieceOutcome::Posted(id))
+    );
+    assert_eq!(local.confirmed_post(&piece.key, piece.index, 42), None);
 }
 
 #[cfg(test)]

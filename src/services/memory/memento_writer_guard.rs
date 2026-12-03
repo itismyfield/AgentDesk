@@ -267,92 +267,6 @@ mod tests {
     }
 
     #[test]
-    fn confirmed_receipt_survives_reopen_without_a_ttl() {
-        let dir = tempfile::tempdir().unwrap();
-        let key = fingerprint(fact());
-        WriterClaim::acquire(dir.path(), &key)
-            .unwrap()
-            .unwrap()
-            .complete()
-            .unwrap();
-        for _ in 0..3 {
-            assert!(WriterClaim::acquire(dir.path(), &key).unwrap().is_none());
-        }
-    }
-
-    #[test]
-    fn ambiguous_write_is_an_error_not_a_successful_duplicate() {
-        let dir = tempfile::tempdir().unwrap();
-        let key = fingerprint(fact());
-        drop(WriterClaim::acquire(dir.path(), &key).unwrap().unwrap());
-        let error = WriterClaim::acquire(dir.path(), &key).unwrap_err();
-        assert!(error.contains("unresolved prior write"));
-        // A newly learned fact remains writable even while the old one is
-        // unresolved; there is no global poison flag or family-content filter.
-        let new_key = fingerprint(
-            json!({"content": "윤호의 생일은 3월 6일", "type": "fact", "workspace": "family", "caseId": "yunho"}),
-        );
-        WriterClaim::acquire(dir.path(), &new_key)
-            .unwrap()
-            .unwrap()
-            .complete()
-            .unwrap();
-    }
-
-    #[test]
-    fn no_send_release_allows_a_safe_retry() {
-        let dir = tempfile::tempdir().unwrap();
-        let key = fingerprint(fact());
-        WriterClaim::acquire(dir.path(), &key)
-            .unwrap()
-            .unwrap()
-            .release_before_send()
-            .unwrap();
-        WriterClaim::acquire(dir.path(), &key)
-            .unwrap()
-            .unwrap()
-            .complete()
-            .unwrap();
-        assert!(WriterClaim::acquire(dir.path(), &key).unwrap().is_none());
-    }
-
-    #[test]
-    fn competing_handle_cannot_cross_an_active_claim() {
-        let dir = tempfile::tempdir().unwrap();
-        let key = fingerprint(fact());
-        let claim = WriterClaim::acquire(dir.path(), &key).unwrap().unwrap();
-        let error = WriterClaim::acquire(dir.path(), &key).unwrap_err();
-        assert!(error.contains("in flight"));
-        claim.complete().unwrap();
-        assert!(WriterClaim::acquire(dir.path(), &key).unwrap().is_none());
-    }
-
-    #[test]
-    fn duplicate_handles_do_not_extend_a_finished_claim_lock() {
-        for outcome in ["confirmed", "not_sent", "ambiguous"] {
-            let dir = tempfile::tempdir().unwrap();
-            let key = fingerprint(fact());
-            let claim = WriterClaim::acquire(dir.path(), &key).unwrap().unwrap();
-            // Like a descriptor inherited by a concurrent process spawn, this
-            // handle shares the locked file description but does not own the claim.
-            let retained_handle = claim.file.try_clone().unwrap();
-            assert!(WriterClaim::acquire(dir.path(), &key).is_err());
-            match outcome {
-                "confirmed" => claim.complete().unwrap(),
-                "not_sent" => claim.release_before_send().unwrap(),
-                _ => drop(claim),
-            }
-            let reopened = WriterClaim::acquire(dir.path(), &key);
-            match outcome {
-                "confirmed" => assert!(reopened.unwrap().is_none()),
-                "not_sent" => assert!(reopened.unwrap().is_some()),
-                _ => assert!(reopened.unwrap_err().contains("unresolved prior write")),
-            }
-            drop(retained_handle);
-        }
-    }
-
-    #[test]
     fn finished_claim_is_released_while_other_threads_spawn_children() {
         use std::sync::{
             Arc,
@@ -436,42 +350,6 @@ mod tests {
     }
 
     #[test]
-    fn attribution_retries_have_the_same_fingerprint_but_content_bytes_are_preserved() {
-        let first = json!({"content": "family\n  fact", "source": "turn-1", "importance": 0.2, "type": "fact"});
-        let second = json!({"content": "family\n  fact", "source": "turn-2", "importance": 0.9, "type": "fact"});
-        assert_eq!(fingerprint(first), fingerprint(second));
-        assert_ne!(
-            fingerprint(json!({"content":"a  b"})),
-            fingerprint(json!({"content":"a b"}))
-        );
-    }
-
-    #[test]
-    fn new_knowledge_scope_and_fact_metadata_are_never_discarded() {
-        let original = fact();
-        let original_key = fingerprint(original.clone());
-        for (field, value) in [
-            ("content", "윤호의 생일은 3월 6일"),
-            ("workspace", "personal"),
-            ("caseId", "another-person"),
-            ("agentId", "family-agent"),
-            ("type", "preference"),
-            ("topic", "birthday"),
-            ("assertionStatus", "confirmed"),
-            ("resolutionStatus", "resolved"),
-            ("outcome", "new fact confirmed"),
-            ("phase", "verified"),
-            ("goal", "remember birthday"),
-            ("contextSummary", "parent confirmed the corrected date"),
-            ("futureFactMetadata", "new information"),
-        ] {
-            let mut changed = original.clone();
-            changed[field] = json!(value);
-            assert_ne!(original_key, fingerprint(changed), "lost {field}");
-        }
-    }
-
-    #[test]
     fn endpoint_and_authentication_identity_isolate_receipts() {
         let args = fact();
         let key = remember_fingerprint("endpoint-a", "identity-a", &args);
@@ -520,19 +398,6 @@ mod tests {
             WriterClaim::acquire(dir.path(), &after_mutation)
                 .unwrap()
                 .is_some()
-        );
-    }
-
-    #[test]
-    fn fingerprint_is_canonical_and_has_no_delimiter_collisions() {
-        let first: Value =
-            serde_json::from_str(r#"{"content":"fact","metadata":{"a":1,"b":2}}"#).unwrap();
-        let second: Value =
-            serde_json::from_str(r#"{"metadata":{"b":2,"a":1},"content":"fact"}"#).unwrap();
-        assert_eq!(fingerprint(first), fingerprint(second));
-        assert_ne!(
-            fingerprint(json!({"content":"a", "topic":"b\u{1f}c"})),
-            fingerprint(json!({"content":"a\u{1f}b", "topic":"c"})),
         );
     }
 

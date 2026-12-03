@@ -79,24 +79,6 @@ pub async fn with_memento_test_endpoint<T>(
         .await
 }
 
-#[cfg(any(test, feature = "test-support"))]
-impl MementoBackend {
-    /// Resolves the workspace under a fixture runtime config with no workspace override.
-    pub fn resolve_workspace_for_test(
-        &self,
-        role_id: &str,
-        channel_id: u64,
-        channel_name: Option<&str>,
-    ) -> String {
-        let config = MementoRuntimeConfig {
-            endpoint: "fixture".into(),
-            access_key: "fixture".into(),
-            workspace_override: None,
-        };
-        self.resolve_workspace(role_id, channel_id, channel_name, &config)
-    }
-}
-
 struct ToolCallResult {
     payload: Value,
     token_usage: TokenUsage,

@@ -353,8 +353,8 @@ S14d부터 DB 함수는 완료 직전 지점에서 멈추고(`PreparedCompletion
 |`src/server/outbox_worker/session_notice_pg_tests.rs:721`|dto.git-grep.txt|`explicit_autoqueue_notice_does_not_convert_arbitrary_system_content_pg`|src/server/outbox_worker/session_notice_pg_tests.rs:720|
 |`src/server/outbox_worker/session_notice_pg_tests.rs:729`|i7353-d1314-calls.txt|`explicit_autoqueue_notice_does_not_convert_arbitrary_system_content_pg`|src/server/outbox_worker/session_notice_pg_tests.rs:720|
 |`src/server/outbox_worker/session_notice_pg_tests.rs:732`|i7353-d1314-calls.txt|`explicit_autoqueue_notice_does_not_convert_arbitrary_system_content_pg`|src/server/outbox_worker/session_notice_pg_tests.rs:720|
-|`src/server/routes/imessage_input_notice_tests.rs:543`|i7353-d1314-calls.txt|`imessage_echo_enqueue_failure_preserves_result_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/server/routes/imessage_input_notice_tests.rs:545`|dto.git-grep.txt|`imessage_echo_enqueue_failure_preserves_result_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/server/routes/imessage_input_notice_tests.rs`|i7353-d1314-calls.txt|`imessage_echo_enqueue_failure_preserves_result_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/server/routes/imessage_input_notice_tests.rs`|dto.git-grep.txt|`imessage_echo_enqueue_failure_preserves_result_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/cluster/input_fallback/notice/pg_tests.rs:30`|i7353-d1314-calls.txt|`routing_notice_real_outbox_dedupe_reuses_event_and_separates_switches_pg`|src/services/cluster/input_fallback/notice/pg_tests.rs:29|
 |`src/services/cluster/input_fallback/notice/pg_tests.rs:32`|dto.git-grep.txt|`routing_notice_real_outbox_dedupe_reuses_event_and_separates_switches_pg`|src/services/cluster/input_fallback/notice/pg_tests.rs:29|
 |`src/services/cluster/intake_router_hook/owner_record/adoption_tests.rs:49`|i7353-d1314-calls.txt|`original_adoption_binding_history_and_legacy_artifacts_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|

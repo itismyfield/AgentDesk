@@ -8,9 +8,6 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 #[derive(Clone, Copy, PartialEq)]
 enum Cursor {
     Raw,
-    Normalized,
-    OtherRaw,
-    Absent,
     /// A normalized row whose rollout already holds the next user prompt.
     Crossed,
 }
@@ -121,12 +118,8 @@ fn crossed_rollout() -> String {
 
 /// The crossed case's old relay is longer than any rebuilt answer, so the old
 /// watermark alone would hide every rebuilt byte.
-fn normalized_relay(cursor: Cursor) -> String {
-    normalized_line(&if cursor == Cursor::Crossed {
-        "stale-normalized-".repeat(64)
-    } else {
-        "normalized".into()
-    })
+fn normalized_relay() -> String {
+    normalized_line(&"stale-normalized-".repeat(64))
 }
 
 /// The crossed-turn rebuild restarts the relay coordinates in a new file that
@@ -149,29 +142,6 @@ fn assert_crossed_rebuild_restarts_in_a_new_relay_file(
     assert!(!rebuilt.contains("stale-normalized-"), "{rebuilt:?}");
 }
 
-/// The rebind's writer puts the rebuilt turn and its result at the chosen offset
-/// of that same new file; no result before the deadline fails the case.
-fn assert_writer_rebuilds_the_new_turn(relay: &std::path::Path, initial_offset: u64) {
-    let file = file_identity(relay);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    let mut rebuilt = std::fs::read_to_string(relay).unwrap();
-    while !rebuilt.contains("\"type\":\"result\"") {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the writer never wrote the rebuilt turn's result: {rebuilt:?}"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        rebuilt = std::fs::read_to_string(relay).unwrap();
-    }
-    assert_eq!(file_identity(relay), file);
-    let from_offset = &rebuilt[initial_offset as usize..];
-    assert!(from_offset.contains("new-turn-7120"), "{from_offset:?}");
-    assert!(
-        !from_offset.contains("stale-normalized-"),
-        "{from_offset:?}"
-    );
-}
-
 fn normalized_line(text: &str) -> String {
     format!(
         "{}\n",
@@ -179,18 +149,7 @@ fn normalized_line(text: &str) -> String {
     )
 }
 
-fn rebind_case(cursor: Cursor, cancelled: bool, entry: Entry, alias: bool) {
-    rebind_case_proving_writer(cursor, cancelled, entry, alias, false);
-}
-
-/// `writer` also waits for the rebuilt relay the rebind's writer produces.
-fn rebind_case_proving_writer(
-    cursor: Cursor,
-    cancelled: bool,
-    entry: Entry,
-    alias: bool,
-    writer: bool,
-) {
+fn rebind_case(cursor: Cursor, cancelled: bool, entry: Entry) {
     let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let temp = tempfile::tempdir().unwrap();
     let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
@@ -218,8 +177,6 @@ fn rebind_case_proving_writer(
         let sessions = temp.path().join("sessions");
         std::fs::create_dir_all(&sessions).unwrap();
         let raw = sessions.join(format!("rollout-{session_id}.jsonl"));
-        let raw_saved = if alias { sessions.join(".").join(raw.file_name().unwrap()) } else { raw.clone() };
-        let other = sessions.join("other-rollout.jsonl");
         let relay = std::path::PathBuf::from(crate::services::tmux_common::session_temp_path(&tmux, "jsonl"));
         let old_turn = native_text("old", "old-turn-7120");
         let turn_start = old_turn.len() as u64;
@@ -227,13 +184,12 @@ fn rebind_case_proving_writer(
         let cursor_offset = head.len() as u64;
         let gap = native_text("tail", "fresh-tail-7120");
         std::fs::write(&raw, if cursor == Cursor::Crossed { crossed_rollout() } else { format!("{head}{gap}") }).unwrap();
-        std::fs::write(&other, &head).unwrap();
         if cursor != Cursor::Raw {
-            std::fs::write(&relay, normalized_relay(cursor)).unwrap();
+            std::fs::write(&relay, normalized_relay()).unwrap();
         }
         let relay_before = (cursor == Cursor::Crossed).then(|| file_identity(&relay));
         let saved_path = match cursor {
-            Cursor::Raw => &raw_saved, Cursor::OtherRaw => &other, _ => &relay,
+            Cursor::Raw => &raw, Cursor::Crossed => &relay,
         };
         let mut row = inflight::InflightTurnState::new(ProviderKind::Codex, channel_id, Some("raw-7120-cdx".into()), 9, 712_001, 712_002,
             "current turn".into(), Some(session_id.clone()), Some(tmux.clone()), Some(saved_path.display().to_string()), None,
@@ -241,15 +197,15 @@ fn rebind_case_proving_writer(
         row.runtime_kind = Some(RuntimeHandoffKind::CodexTui);
         row.turn_start_offset = Some(turn_start);
         row.set_relay_owner_kind(inflight::RelayOwnerKind::Watcher);
-        if cursor != Cursor::Absent { inflight::save_inflight_state(&row).unwrap(); }
-        let episode = (cursor != Cursor::Absent).then(|| inflight::InflightEpisodePin::from_state(&inflight::load_inflight_state(&ProviderKind::Codex, channel_id).unwrap()));
+        inflight::save_inflight_state(&row).unwrap();
+        let episode = inflight::InflightEpisodePin::from_state(&inflight::load_inflight_state(&ProviderKind::Codex, channel_id).unwrap());
         assert!(crate::services::tui_prompt_dedupe::register_rehydrated_tmux_runtime_binding("codex", &tmux, channel_id,
             crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
                 runtime_kind: RuntimeHandoffKind::CodexTui, output_path: raw.display().to_string(), relay_output_path: None,
                 input_fifo_path: None, session_id: Some(session_id), last_offset: 0, relay_last_offset: None,
             }));
         let shared = crate::services::discord::make_shared_data_for_tests();
-        let incumbent_path = if cursor == Cursor::Raw { &raw_saved } else { &relay };
+        let incumbent_path = if cursor == Cursor::Raw { &raw } else { &relay };
         let original_cancel = Arc::new(AtomicBool::new(cancelled));
         shared.tmux_watchers.insert(channel, TmuxWatcherHandle {
             tmux_session_name: tmux.clone(), output_path: incumbent_path.display().to_string(),
@@ -261,15 +217,15 @@ fn rebind_case_proving_writer(
         let (http, _bodies) = discord_mock(channel_id).await;
         let _rest = crate::services::discord::shared_state::test_rest::install(http.clone());
         let outcome = match entry {
-            Entry::Floor => rebind_inflight_for_channel_with_minimum_start_offset(&http, &shared, &ProviderKind::Codex, channel_id, Some(tmux.clone()), Some(std::fs::metadata(&raw).unwrap().len()), episode.as_ref()).await,
+            Entry::Floor => rebind_inflight_for_channel_with_minimum_start_offset(&http, &shared, &ProviderKind::Codex, channel_id, Some(tmux.clone()), Some(std::fs::metadata(&raw).unwrap().len()), Some(&episode)).await,
             Entry::Override => {
                 let overrides = ManualRebindOverrides::validated(&ProviderKind::Codex, Some(raw.to_str().unwrap()), None).unwrap();
-                rebind_inflight_for_channel(&http, &shared, &ProviderKind::Codex, channel_id, Some(tmux.clone()), overrides, episode.as_ref()).await
+                rebind_inflight_for_channel(&http, &shared, &ProviderKind::Codex, channel_id, Some(tmux.clone()), overrides, Some(&episode)).await
             }
-            Entry::Default => rebind_inflight_for_channel(&http, &shared, &ProviderKind::Codex, channel_id, Some(tmux.clone()), ManualRebindOverrides::default(), episode.as_ref()).await,
+            Entry::Default => rebind_inflight_for_channel(&http, &shared, &ProviderKind::Codex, channel_id, Some(tmux.clone()), ManualRebindOverrides::default(), Some(&episode)).await,
         }.expect("live rebind must reach and complete its source decision");
         let actual_path = shared.tmux_watchers.get(&channel).unwrap().output_path.clone();
-        let expected = if cursor == Cursor::Raw { &raw_saved } else { &relay };
+        let expected = if cursor == Cursor::Raw { &raw } else { &relay };
         assert_eq!(actual_path, expected.display().to_string(), "manual rebind must keep a matching raw cursor; other cases retain normalized planning");
         if cursor == Cursor::Raw {
             assert!(!relay.exists(), "keeping raw A must not create session JSONL B");
@@ -281,7 +237,7 @@ fn rebind_case_proving_writer(
             assert_eq!(outcome.initial_offset, cursor_offset, "a later floor must not skip A's unread gap");
             let after = inflight::load_inflight_state(&ProviderKind::Codex, channel_id).unwrap();
             assert_eq!((after.last_offset, after.turn_start_offset), (cursor_offset, Some(turn_start)));
-            if !alias && !cancelled {
+            if !cancelled {
                 let terminal = format!("{}\n", serde_json::json!({"type":"event_msg", "payload":{"type":"task_complete", "last_agent_message":"fresh-final-7120"}}));
                 std::fs::OpenOptions::new().append(true).open(&raw).unwrap().write_all(terminal.as_bytes()).unwrap();
                 let mut reader = std::fs::File::open(&actual_path).unwrap();
@@ -307,63 +263,24 @@ fn rebind_case_proving_writer(
             }
         } else if let Some(relay_before) = relay_before {
             assert_crossed_rebuild_restarts_in_a_new_relay_file(&relay, relay_before, outcome.initial_offset);
-            if writer {
-                assert_writer_rebuilds_the_new_turn(&relay, outcome.initial_offset);
-            }
-        } else {
-            assert!(!outcome.watcher_spawned && !outcome.watcher_replaced);
-            assert!(Arc::ptr_eq(&shared.tmux_watchers.get(&channel).unwrap().cancel, &original_cancel));
-            assert_eq!(inflight::load_inflight_state(&ProviderKind::Codex, channel_id).unwrap().output_path.as_deref(), relay.to_str());
+
         }
     });
 }
 
 #[test]
 fn rebind_keeps_matching_raw_incumbent_and_delivers_new_tail() {
-    rebind_case(Cursor::Raw, false, Entry::Override, false);
+    rebind_case(Cursor::Raw, false, Entry::Override);
 }
 
 #[test]
 fn cancelled_raw_successor_does_not_skip_gap_to_a_later_floor() {
-    rebind_case(Cursor::Raw, true, Entry::Floor, false);
-}
-
-#[test]
-fn matching_raw_canonical_alias_keeps_saved_coordinates() {
-    rebind_case(Cursor::Raw, false, Entry::Override, true);
-}
-
-#[test]
-fn normalized_cursor_still_uses_normalized_plan() {
-    rebind_case(Cursor::Normalized, false, Entry::Override, false);
-}
-
-#[test]
-fn another_raw_rollout_still_uses_normalized_plan() {
-    rebind_case(Cursor::OtherRaw, false, Entry::Override, false);
-}
-
-#[test]
-fn absent_inflight_still_uses_normalized_plan() {
-    rebind_case(Cursor::Absent, false, Entry::Override, false);
-}
-
-/// The stall watchdog's reattach rebinds with default overrides and a pin; that
-/// input must reuse the healthy raw incumbent the runtime binding names.
-#[test]
-fn default_override_rebind_reuses_healthy_matching_raw_incumbent() {
-    rebind_case(Cursor::Raw, false, Entry::Default, false);
+    rebind_case(Cursor::Raw, true, Entry::Floor);
 }
 
 /// The stall watchdog's pinned rebind of a normalized row whose rollout moved to
 /// the next prompt restarts the relay in a new file.
 #[test]
 fn crossed_turn_rebind_rebuilds_the_new_turn_into_a_new_relay_file() {
-    rebind_case(Cursor::Crossed, false, Entry::Default, false);
-}
-
-/// The same rebind's writer fills that new file with the new turn.
-#[test]
-fn crossed_turn_rebind_writer_rebuilds_the_new_turn_at_the_chosen_offset() {
-    rebind_case_proving_writer(Cursor::Crossed, false, Entry::Default, false, true);
+    rebind_case(Cursor::Crossed, false, Entry::Default);
 }

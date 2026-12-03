@@ -50,9 +50,7 @@ impl Owner {
 
     /// `settle_due` without the delay notices, for a drive that has no notice sender.
     pub fn deadline_due(&self) -> Option<u64> {
-        // An uncapped hold names no due: nothing leaves the front at it.
-        let front = self.front_hold().filter(|_| !self.snapshot.uncapped());
-        let front = front.map(|hold| hold.due_at_ms);
+        let front = self.front_due();
         let front = [front, self.retry_due()].into_iter().flatten().min();
         self.head_due().or(front)
     }
@@ -72,7 +70,17 @@ impl Owner {
     }
 
     pub fn tick(&mut self, now: u64) -> Result<(), String> {
-        self.refuse_expired_front(now)?;
+        self.tick_at(now, false)
+    }
+
+    /// The boot recovery's tick leaves uncapped holds for the drive's first pane read.
+    pub fn boot_tick(&mut self, now: u64) -> Result<(), String> {
+        self.remember_boot_holds(now);
+        self.tick_at(now, true)
+    }
+
+    fn tick_at(&mut self, now: u64, boot: bool) -> Result<(), String> {
+        self.refuse_expired_front(now, boot)?;
         let mut next = self.snapshot.clone();
         next.consume_retry_due(now);
         if self.head_due().is_some_and(|due| now >= due) {

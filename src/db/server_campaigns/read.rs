@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use super::*;
+use crate::db::search::{SearchRow, search_rows};
 #[cfg(any(test, feature = "test-support"))]
 use crate::domain::campaign::model::{Action, Attempt, AttemptBinding, ChangeReason};
 use crate::domain::campaign::{decision_item::ApprovalBinding, definition::ValidatedDefinition};
@@ -112,6 +113,21 @@ pub async fn get_for_worker(
         return Ok(None);
     }
     get_in(tx, id).await
+}
+
+pub async fn search_server_campaigns(
+    pool: &PgPool,
+    term: &str,
+) -> Result<Vec<SearchRow>, sqlx::Error> {
+    search_rows(
+        pool,
+        term,
+        "SELECT campaign_id AS id, COALESCE(definition #>> '{input,title}', campaign_id) AS title,
+                control #>> '{}' AS status, definition #>> '{input,repository}' AS repo,
+                NULL::text AS alternate_title, NULL::bigint AS number
+         FROM server_campaign_definitions",
+    )
+    .await
 }
 
 pub async fn list(pool: &PgPool, limit: i64, offset: i64) -> StoreResult<Vec<CampaignState>> {
