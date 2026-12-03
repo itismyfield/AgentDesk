@@ -206,6 +206,7 @@ async fn conditional_request(
     )
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn conditional_routine_check_drives_actions_with_bounded_output_and_time_pg() {
     use std::os::unix::fs::PermissionsExt;
@@ -257,7 +258,7 @@ async fn conditional_routine_check_drives_actions_with_bounded_output_and_time_p
             "POST",
             "/api/routines",
             "127.0.0.1:1",
-            &json!({"script_ref":format!("{mode}.js"), "next_due_at":"2000-01-01T00:00:00Z"})
+            &json!({"script_ref":format!("{mode}.js"), "schedule":"@every 3600s", "next_due_at":"2000-01-01T00:00:00Z"})
                 .to_string(),
         )
         .await;
@@ -289,14 +290,41 @@ async fn conditional_routine_check_drives_actions_with_bounded_output_and_time_p
 
 #[tokio::test]
 async fn conditional_routine_hook_replays_once_and_leaves_the_due_check_available_pg() {
-    let root = tempfile::tempdir().unwrap();
+    use crate::services::discord::{health, runtime_store};
+    use crate::services::routines::agent_executor::owner_hook_tests::{
+        OWNER, ReservedStart, STARTS,
+    };
+    use crate::services::routines::store::NextDueAtUpdate;
+    use crate::services::turn_orchestrator::ChannelMailboxRegistry;
+    use poise::serenity_prelude::ChannelId;
+    use std::cell::RefCell;
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let generation = runtime_store::generation_path().unwrap();
+    std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
+    std::fs::write(generation, "5").unwrap();
+    health::runtime_registry::install_owner_actor();
+    let channel = ChannelId::new(78595001);
+    let owner = ChannelMailboxRegistry::default().handle(channel);
+    owner
+        .v2_adopt(
+            runtime_store::discord_pending_queue_root()
+                .unwrap()
+                .join("conditional-owner.json"),
+            "conditional-hook".into(),
+        )
+        .await
+        .unwrap();
+    let turn = health::reserve_headless_agent_turn(channel)
+        .turn_id()
+        .to_string();
     std::fs::write(root.path().join("event.js"), r#"
         agentdesk.routines.register({
             name: "event", metadata: {hook: true, check: {entrypoint: "missing.sh"}},
             tick(ctx) {
                 if (ctx.trigger?.source === "hook" && ctx.trigger.deliveryId === "delivery-A"
                     && ctx.trigger.body.value === 42 && !ctx.checkpoint?.$adk)
-                    return {action:"skip", reason:"received", checkpoint:{$adk:"ignored", accepted:true},
+                    return {action:"agent", prompt:"received", checkpoint:{$adk:"ignored", accepted:true},
                             nextDueAt:"2100-01-01T00:00:00Z"};
                 if (ctx.trigger?.source === "check" && ctx.trigger.status === "error")
                     return {action:"complete", result:{checkRan:true}};
@@ -306,6 +334,8 @@ async fn conditional_routine_hook_replays_once_and_leaves_the_due_check_availabl
     "#).unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
+    sqlx::query("INSERT INTO agents(id, name, provider, discord_channel_cc) VALUES ('hook-agent', 'Hook', 'claude', '78595001')")
+        .execute(&pool).await.unwrap();
     let app = conditional_router(pool.clone(), root.path());
     let (status, headers, attached) = conditional_request(
         &app,
@@ -313,7 +343,7 @@ async fn conditional_routine_hook_replays_once_and_leaves_the_due_check_availabl
         "/api/routines",
         "127.0.0.1:1",
         &json!({"script_ref":"event.js", "hook":true, "schedule":"@every 3600s",
-                "next_due_at":"2000-01-01T00:00:00Z", "checkpoint":{"$adk":"ignored"}})
+                "agent_id":"hook-agent", "execution_strategy":"persistent", "next_due_at":"2000-01-01T00:00:00Z", "checkpoint":{"$adk":"ignored"}})
         .to_string(),
     )
     .await;
@@ -323,32 +353,62 @@ async fn conditional_routine_hook_replays_once_and_leaves_the_due_check_availabl
     let id = attached["routine"]["id"].as_str().unwrap();
     let due_at = &attached["routine"]["next_due_at"];
     let send = || conditional_request(&app, "POST", hook, "100.64.0.1:1", r#"{"value":42}"#);
-    let ((status_a, _, a), (status_b, _, b)) = tokio::join!(send(), send());
+    let starts = RefCell::new(
+        [Some(ReservedStart {
+            turn_id: turn.clone(),
+            channel: channel.get(),
+        })]
+        .into(),
+    );
+    let ((status_a, _, a), (status_b, _, b)) = OWNER
+        .scope(
+            owner,
+            STARTS.scope(starts, async { tokio::join!(send(), send()) }),
+        )
+        .await;
     assert_eq!((status_a, status_b), (StatusCode::OK, StatusCode::OK));
     let (first, duplicate) = if a["run_id"].is_null() {
         (b, a)
     } else {
         (a, b)
     };
-    assert_eq!(first["reason"], "received");
-    assert!(first["run_id"].is_string());
+    assert_eq!(first["action"], "agent");
+    let run_id = first["run_id"].as_str().unwrap();
     assert_eq!(
         duplicate,
         json!({"action":"skip", "reason":"duplicate_delivery", "run_id":null})
     );
 
     let routine_path = format!("/api/routines/{id}");
+    let store = super::helpers::routine_store(&pg_route_state(pool.clone(), None)).unwrap();
+    let running = store.list_running_agent_runs(10).await.unwrap();
+    assert_eq!(running.len(), 1);
+    assert_eq!(running[0].turn_id.as_deref(), Some(turn.as_str()));
+    let result = running[0].result_json.as_ref().unwrap();
+    let next = serde_json::from_value(result["next_due_at"].clone()).unwrap();
+    assert!(
+        store
+            .complete_agent_run(
+                run_id,
+                None,
+                Some(result["checkpoint"].clone()),
+                None,
+                NextDueAtUpdate::Set(next)
+            )
+            .await
+            .unwrap()
+    );
+
     let (_, _, routine) = conditional_request(&app, "GET", &routine_path, "127.0.0.1:1", "").await;
     assert_eq!(&routine["routine"]["next_due_at"], due_at);
     assert_eq!(routine["routine"]["checkpoint"], json!({"accepted":true}));
-
     let loader = RoutineScriptLoader::new().unwrap();
     loader.load_dir(root.path()).unwrap();
-    let store = super::helpers::routine_store(&pg_route_state(pool.clone(), None)).unwrap();
     let runs = run_due_tick(&store, &loader, &[root.path().into()], None, None, 1, false)
         .await
         .unwrap();
     assert_eq!(runs[0].result_json, Some(json!({"checkRan":true})));
+    assert_eq!(send().await.2, duplicate);
     let (_, _, history) = conditional_request(
         &app,
         "GET",
