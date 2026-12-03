@@ -317,6 +317,19 @@ pub(crate) mod tests {
         (result, statements)
     }
 
+    /// Pool acquires by census path, for futures run under the returned dispatch; the pool needs
+    /// `acquire_time_level(Debug)`.
+    pub(crate) fn acquire_census() -> (tracing::Dispatch, impl Fn(&str) -> u64) {
+        let census = Census::new(4_096);
+        test_capture::pin_callsite_interest();
+        let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(census.layer()));
+        let acquires = move |path: &str| {
+            let counts = census.snapshot();
+            counts.paths.get(path).map_or(0, |row| row.acquires)
+        };
+        (dispatch, acquires)
+    }
+
     #[derive(Clone, Default)]
     struct Lines(Arc<Mutex<Vec<u8>>>);
 

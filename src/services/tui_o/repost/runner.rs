@@ -338,6 +338,9 @@ pub trait RepostHook<W>: Send {
     fn original(&mut self, serial: u64, record: PieceRecord) -> Turned<'_, OriginalGate>;
     /// The channel's shared receipts, read once before its writer starts.
     fn receipts(&mut self) -> Turned<'_, ReceiptOverlay>;
+    /// An event outside the turn's own inputs (new output, clear, cancel, rescope): the next turn
+    /// reads PostgreSQL again even if it would otherwise stay quiet.
+    fn wake(&mut self) {}
 }
 
 /// Builds a channel's re-post transport on its first eligible turn.
