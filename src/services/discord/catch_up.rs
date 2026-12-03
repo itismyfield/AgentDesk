@@ -70,7 +70,7 @@ mod phase2;
 mod phase2_sweep;
 pub(in crate::services::discord) mod retry_state;
 mod scan_progress;
-use checkpoint_retention::prune_stale_checkpoint_files;
+pub(crate) use checkpoint_retention::prune_stale_checkpoint_files;
 mod settled_frontier;
 mod settled_ledger_consult;
 pub(in crate::services::discord) mod tenure_gate;
