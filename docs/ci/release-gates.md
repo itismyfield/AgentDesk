@@ -10,7 +10,7 @@
 
 | Gate | ci-main.yml job | ci-pr.yml job | ci-nightly.yml 대응 | 실행 조건 |
 | --- | --- | --- | --- | --- |
-| **Full tests** | `rust_build` → `rust_tests` 6 worker → `test_evidence` (+ `lint` fmt/clippy/policy/non-lib tests/doctests) | `rust_build` → `rust_tests` 6 worker → `test_evidence`, 이와 병렬로 `rust_build` → `base_compare`, 판정은 `required_contexts`(`CI required`) (+ `lint` compile/fmt/clippy/policy) | 같은 N + `full_macos` + `full_windows` | Main·nightly는 push·dispatch·schedule마다 PR과 같은 세 job으로 Linux의 모든 lib 시험을 nextest 한 번에 실행한다(N). hardening이 세 workflow의 세 job을 `needs`·`if`, PR의 base 비교 단계, main의 baseline 업로드만 빼고 같게 고정하고, nightly의 다른 job에서 직접 lib 시험을 돌리면 거절한다. PR은 `rust_tests`가 true일 때 N을 실행한다. 각 worker는 자기 PostgreSQL 서비스를 시작한다. Windows는 `scripts/ci/nextest-native.sh`의 worker 하나에서 `pg_test_classifier.py`가 고른 non-PG lib 시험을 계획·실행·감사한다. macOS와 Windows 모두 non-PG 비-lib 대상을 실행하며, macOS lib 시험은 호스팅 러너의 메모리 부족으로 잠정 중단했다(#6082). |
+| **Full tests** | `rust_build` → `rust_tests` 6 worker → `test_evidence` (+ 병렬 `lint` fmt/clippy/policy 및 `test_non_lib` non-lib tests/doctests) | `rust_build` → `rust_tests` 6 worker → `test_evidence`, 이와 병렬로 `rust_build` → `base_compare`, 판정은 `required_contexts`(`CI required`) (+ `lint` compile/fmt/clippy/policy) | 같은 N + `full_macos` + `full_windows` | Main·nightly는 push·dispatch·schedule마다 PR과 같은 세 job으로 Linux의 모든 lib 시험을 nextest 한 번에 실행한다(N). hardening이 세 workflow의 세 job을 `needs`·`if`, PR의 base 비교 단계, main의 baseline 업로드만 빼고 같게 고정하고, nightly의 다른 job에서 직접 lib 시험을 돌리면 거절한다. PR은 `rust_tests`가 true일 때 N을 실행한다. 각 worker는 자기 PostgreSQL 서비스를 시작한다. Windows는 `scripts/ci/nextest-native.sh`의 worker 하나에서 `pg_test_classifier.py`가 고른 non-PG lib 시험을 계획·실행·감사한다. macOS와 Windows 모두 non-PG 비-lib 대상을 실행하며, macOS lib 시험은 호스팅 러너의 메모리 부족으로 잠정 중단했다(#6082). |
 | **PostgreSQL tests** | 같은 N의 PG 시험 | 같은 N의 PG 시험 | 같은 N + `postgres_full`(e2e) | N에 PG 시험이 들어 있다. nightly `postgres_full`은 PostgreSQL이 필요한 e2e smoke만 경계 진단과 함께 돈다. PR은 이에 더해 `pg15_owner_proof`가 PostgreSQL 15를 따로 확인한다. |
 | **High-risk recovery** | 같은 N (조건 없음) | N (선택자는 `scripts/ci/targeted-test-selectors.txt`) | 같은 N | main/nightly는 무조건 실행 — #5232 R3 에서 `ci-main.yml`의 path filter를 제거했다. PR은 `rust_tests`와 `high_risk_recovery` 중 하나라도 켜지면 N을 요구한다. |
 
@@ -172,7 +172,8 @@ lib 시험 identity는 `rust_build`의 nextest list와 소스 인벤토리 대�
 | Gate | main 커맨드 | 재현 커맨드 (로컬) |
 | --- | --- | --- |
 | Full tests | `rust_tests` worker의 `cargo nextest run`(계획된 exact ID, worker당 PostgreSQL 서버 하나) → `test_evidence` 감사 | PostgreSQL 환경에서 `cargo nextest run --lib --profile ci` |
-| Lint (main) | `lint`의 `npm run test:policies`, `just fmt-check`, `just lint`, `Non-lib tests and doctests`(필터 없는 `cargo test --bins --test '*'` 한 번, `cargo test --doc ClaudeBinary`) | `just check` |
+| Lint (main) | `lint`의 `npm run test:policies`, `just fmt-check`, `just lint` | `just check` |
+| Non-lib tests and doctests (main) | `lint`와 병렬로 self-hosted `test_non_lib`에서 `cargo test --bins --test '*' -- --skip _pg --skip pg_ --skip postgres`, `cargo test --doc ClaudeBinary` | `just test-non-pg` |
 | PostgreSQL tests | 같은 `rust_tests` 실행 | PostgreSQL 환경에서 `cargo nextest run --lib --profile ci` |
 | High-risk recovery | 같은 `rust_tests` 실행 | `cargo nextest run --lib --profile ci high_risk_recovery::` |
 
