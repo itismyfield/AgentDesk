@@ -220,12 +220,12 @@ pub(super) async fn upsert_rebind_session_id_override(
     provider: &ProviderKind,
     tmux_session_name: &str,
     session_id: Option<&str>,
-) -> Result<(), RebindError> {
+) -> Result<Option<i64>, RebindError> {
     let Some(session_id) = session_id else {
-        return Ok(());
+        return Ok(None);
     };
     let Some(pool) = shared.pg_pool.as_ref() else {
-        return Ok(());
+        return Ok(None);
     };
     let candidates = super::super::session_locator::candidates(
         Some(pool),

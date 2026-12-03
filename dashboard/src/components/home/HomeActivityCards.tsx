@@ -623,6 +623,10 @@ export function HomeUsageCard({
     return tr(`${latestClock} 측정`, `measured ${latestClock}`);
   })();
   const rule = autoPauseRule(runtime.data);
+  const meters = [
+    { title: tr("공급자별 한도", "Limits by provider"), rows: rows.filter((row) => !row.displayOnly), rule, scale: pauseMeterScale(rule) },
+    { title: tr("표시 전용 한도", "Display-only limits"), rows: rows.filter((row) => row.displayOnly), rule: null, scale: {} },
+  ];
   const hasRows = Boolean(usage.data && rows.length > 0);
   const ruleText = rule
     ? rule.enabled && rule.pct !== null
@@ -665,14 +669,17 @@ export function HomeUsageCard({
         </>
       ) : (
         <InspSection className="gap-3 [&_.aui-usage-meter]:max-w-none!" style={USAGE_METER_STYLE}>
-          <UsageMeter
-            layout="limits"
-            title={tr("공급자별 한도", "Limits by provider")}
-            locale={isKo ? "ko-KR" : "en-US"}
-            limits={rows.map((row) => ({ group: row.group ?? undefined, label: row.label, used: row.pct, total: 100, unit: "%", detail: usageDetail(row, rule, tr) }))}
-            {...pauseMeterScale(rule)}
-            labels={usageLabels(tr, rule)}
-          />
+          {meters.filter((meter) => meter.rows.length > 0).map((meter) => (
+            <UsageMeter
+              key={meter.title}
+              layout="limits"
+              title={meter.title}
+              locale={isKo ? "ko-KR" : "en-US"}
+              limits={meter.rows.map((row) => ({ group: row.group ?? undefined, label: row.label, used: row.pct, total: 100, unit: "%", detail: usageDetail(row, meter.rule, tr) }))}
+              {...meter.scale}
+              labels={usageLabels(tr, meter.rule)}
+            />
+          ))}
           {pauseFooter}
         </InspSection>
       )}

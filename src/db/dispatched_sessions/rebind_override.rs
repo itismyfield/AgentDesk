@@ -4,12 +4,13 @@ use sqlx::PgPool;
 /// the rest of the live session row. The `recorded_at` CASE is intentionally
 /// identical to `upsert_hook_session_pg`: repeated observations of the same
 /// selector do not extend the missing-transcript grace window.
+/// Returns the ID of a disconnected row for the caller to restore after watcher admission.
 pub async fn upsert_rebind_session_override_pg(
     pool: &PgPool,
     session_key: &str,
     provider: &str,
     session_id: &str,
-) -> Result<(), String> {
+) -> Result<Option<i64>, String> {
     let claude_session_id = (provider == "claude").then_some(session_id);
     let mut tx = pool
         .begin()
@@ -43,15 +44,16 @@ pub async fn upsert_rebind_session_override_pg(
         return Err("rebind session override locator has divergent evidence".to_string());
     }
 
-    if let Some((resolved_session_key, owner_provider)) = targets.into_iter().next() {
-        if owner_provider
-            .as_deref()
-            .is_some_and(|owner| owner != provider)
-        {
-            return Err("rebind session override provider ownership mismatch".to_string());
-        }
-        sqlx::query(
-            "UPDATE sessions
+    let disconnected_row =
+        if let Some((resolved_session_key, owner_provider)) = targets.into_iter().next() {
+            if owner_provider
+                .as_deref()
+                .is_some_and(|owner| owner != provider)
+            {
+                return Err("rebind session override provider ownership mismatch".to_string());
+            }
+            sqlx::query_scalar::<_, Option<i64>>(
+                "UPDATE sessions
              SET claude_session_id = COALESCE($2, claude_session_id),
                  claude_session_id_recorded_at = CASE
                    WHEN $2 IS NULL THEN claude_session_id_recorded_at
@@ -60,36 +62,57 @@ pub async fn upsert_rebind_session_override_pg(
                  END,
                  raw_provider_session_id = COALESCE($3, raw_provider_session_id),
                  last_heartbeat = NOW()
-             WHERE session_key = $1",
-        )
-        .bind(resolved_session_key)
-        .bind(claude_session_id)
-        .bind(session_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| format!("update rebind session override: {error}"))?;
-    } else {
-        sqlx::query(
-            "INSERT INTO sessions (
+             WHERE session_key = $1
+             RETURNING CASE WHEN status = 'disconnected' THEN id END",
+            )
+            .bind(resolved_session_key)
+            .bind(claude_session_id)
+            .bind(session_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|error| format!("update rebind session override: {error}"))?
+            .flatten()
+        } else {
+            sqlx::query(
+                "INSERT INTO sessions (
                 session_key, provider, status, claude_session_id,
                 raw_provider_session_id, claude_session_id_recorded_at, last_heartbeat
              ) VALUES (
                 $1, $2, 'idle', $3, $4,
                 CASE WHEN $3 IS NOT NULL THEN NOW() ELSE NULL END, NOW()
              )",
-        )
-        .bind(session_key)
-        .bind(provider)
-        .bind(claude_session_id)
-        .bind(session_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| format!("insert rebind session override: {error}"))?;
-    }
+            )
+            .bind(session_key)
+            .bind(provider)
+            .bind(claude_session_id)
+            .bind(session_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| format!("insert rebind session override: {error}"))?;
+            None
+        };
 
     tx.commit()
         .await
-        .map_err(|error| format!("commit rebind session override: {error}"))
+        .map_err(|error| format!("commit rebind session override: {error}"))?;
+    Ok(disconnected_row)
+}
+
+/// Publish the recovered row after watcher admission, if the override still owns its selector.
+pub async fn restore_rebound_session_pg(
+    pool: &PgPool,
+    row_id: i64,
+    session_id: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE sessions SET status = 'idle'
+         WHERE id = $1 AND raw_provider_session_id = $2 AND status = 'disconnected'",
+    )
+    .bind(row_id)
+    .bind(session_id)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 #[cfg(test)]
