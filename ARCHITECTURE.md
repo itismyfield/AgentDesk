@@ -5701,7 +5701,6 @@ src/
 │   ├── session_selector_validity.rs
 │   ├── settings.rs
 │   ├── skills_manifest_audit.rs
-│   ├── skills_manifest_audit_tests.rs
 │   ├── stale_turn_reconciler.rs
 │   ├── task_completion_v1.rs
 │   ├── terminal_status_formatting.rs
