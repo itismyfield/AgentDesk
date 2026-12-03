@@ -8,6 +8,7 @@
 # Unscoped rows keep the existing whole-test rules; a loss with no matching reason fails.
 # Rows that match no loss or continuing platform exclusion warn on every platform.
 adk-discord services::discord::host_key_derivation::ke_tests::exec_ops_circuit_evidence::alpha_policy_receipt_and_busy_precede_handoff | removed | keep-essential-tests-1202: 6범주 밖
+adk-discord services::discord::inflight::save_store::identity_gate::stream_loop_patch::tests::response_offset::stream_save_logs_monotonic_warn_offset_inputs | removed | renamed to stream_save_logs_stale_offset_at_debug_without_warnings: a guarded stale offset now logs at debug without a relay warning (#8491)
 adk-discord services::discord::krx_session_host_test_host::herdr_gate::a_failed_gate_check_writes_nothing_and_names_why | removed | keep-essential-tests-1202: 6범주 밖
 adk-discord services::discord::krx_session_host_test_host::herdr_gate::a_herdr_followup_retire_is_refused_and_kills_nothing | removed | keep-essential-tests-1202: 6범주 밖
 adk-discord services::discord::krx_session_host_test_host::herdr_gate::ctrl_s_is_the_herdr_stash_key | removed | keep-essential-tests-1202: 6범주 밖
