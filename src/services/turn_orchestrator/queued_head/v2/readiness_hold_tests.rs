@@ -253,10 +253,8 @@ fn regrants_of_one_held_original_post_its_notice_once_and_edit_it() {
     regrant(&mut owner, 0);
     let mut requests = vec![];
     for now in (30_000..=300_000).step_by(10_000) {
-        // Once posted, each pass regrants before its claim; every claim regrants in flight.
-        if !requests.is_empty() {
-            regrant(&mut owner, now - 1_000);
-        }
+        // Each pass regrants before its claim, the first post included, and again in flight.
+        regrant(&mut owner, now - 1_000);
         let Some(request) = owner.claim_hold_notice(now).unwrap() else {
             continue;
         };
