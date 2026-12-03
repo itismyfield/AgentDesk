@@ -417,6 +417,47 @@ fn an_early_resend_never_pulls_the_watermark_back_down() {
     }
 }
 
+/// `split_at_checked` declines when the watermark lands INSIDE a multi-byte
+/// scalar — a producer coordinate widened by a lossy decode can put it there.
+/// The payload must then fold whole rather than vanish, and a fail-open fold is
+/// not a suppression.
+#[test]
+fn an_overlap_inside_a_multibyte_scalar_folds_the_payload_whole() {
+    let binding = matched("594892");
+    let counters = crate::services::observability::metrics::global();
+    let read = || {
+        counters
+            .snapshot()
+            .into_iter()
+            .find(|row| row.channel_id == 594_892)
+            .map_or(0, |row| row.relay_resend_suppressed)
+    };
+    let before = read();
+
+    let mut parser = SessionRelayParser::default();
+    let base = 30_000u64;
+    let line = format!("{}{}", assistant("가나다"), result("끝"));
+    let inside = line.find('가').expect("korean text") + 1;
+    assert!(!line.is_char_boundary(inside));
+    // A complete filler line whose range ends one byte into `가`, so the JSON
+    // that follows still parses on its own line.
+    let filler = format!("{}\n", "x".repeat(inside - 1));
+    assert!(
+        parser
+            .ingest_frame(&spanned(&binding, &filler, 1, base))
+            .is_empty()
+    );
+
+    let deliveries = parser.ingest_frame(&spanned(&binding, &line, 2, base));
+    assert_eq!(
+        deliveries.len(),
+        1,
+        "a fail-open fold must not lose the turn"
+    );
+    assert_eq!(deliveries[0].response_text.matches("가나다").count(), 1);
+    assert_eq!(read() - before, 0);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn monitor_auto_turn_stream_context_uses_provider_inline_once_pg() {

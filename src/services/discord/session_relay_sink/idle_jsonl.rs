@@ -449,6 +449,38 @@ fn read_jsonl_range_from_file(
     })
 }
 
+#[cfg(all(test, unix))]
+mod source_identity_tests {
+    use super::*;
+    use std::os::unix::fs::MetadataExt;
+
+    #[test]
+    fn suffix_reopens_replacement_path_and_returns_its_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.jsonl");
+        let replacement = dir.path().join("replacement.jsonl");
+        std::fs::write(&path, b"old-suffix").unwrap();
+        let opened = read_jsonl_range(path.to_str().unwrap(), 0, 10).unwrap();
+        std::fs::write(&replacement, b"new-tail__").unwrap();
+        let replacement_metadata = std::fs::metadata(&replacement).unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+
+        let suffix = opened.suffix(path.to_str().unwrap(), 4).unwrap();
+        assert_eq!(suffix.payload, b"tail__");
+        assert_eq!(
+            suffix.file_identity,
+            crate::services::cluster::stream_relay::SourceFileIdentity::Unix {
+                dev: replacement_metadata.dev(),
+                ino: replacement_metadata.ino(),
+            }
+        );
+        assert_eq!(
+            opened.suffix(path.to_str().unwrap(), 0).unwrap().payload,
+            b"old-suffix"
+        );
+    }
+}
+
 pub(super) fn idle_jsonl_payload_contains_user_event(payload: &[u8]) -> bool {
     for line in String::from_utf8_lossy(payload).lines() {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
