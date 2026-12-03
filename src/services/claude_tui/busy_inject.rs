@@ -426,6 +426,8 @@ pub enum Screen {
     Ready,
     /// The screen still refuses keys.
     Blocked,
+    /// The pane's active turn was verified and a start must wait for its end.
+    ActiveTurn,
     /// tmux reports the pane dead or its session missing.
     Gone,
     /// A read failed; it proves neither a submit nor the pane's end.

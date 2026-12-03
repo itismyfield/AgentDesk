@@ -259,7 +259,7 @@ export function buildHomeActiveWorkModel({
       transit = {
         title: def?.title ?? activeNode.id,
         from: {
-          code: activeNode.id.replace(/^i(\d+)$/, "#$1"),
+          code: campaignTaskNumber({ id: activeNode.id }) ?? activeNode.id,
           label: doc.definition.title,
         },
         to: {
@@ -341,7 +341,7 @@ function buildIssueStackLabels(tr: Tr): Partial<AgentIssueStackLabels> {
   };
 }
 
-function buildRunTransitLabels(tr: Tr): Partial<RunTransitLabels> {
+function buildRunTransitLabels(tr: Tr, isCampaign = false): Partial<RunTransitLabels> {
   return {
     title: tr("활성 디스패치 진행", "Active dispatch transit"),
     actionLabel: tr("열기", "Open"),
@@ -352,7 +352,7 @@ function buildRunTransitLabels(tr: Tr): Partial<RunTransitLabels> {
     failed: tr("실패", "Failed"),
     running: tr("이동 중", "In transit"),
     empty: tr("실행 중인 디스패치가 없어요.", "No active dispatch in transit."),
-    defaultAgent: tr("캠페인 작업", "Campaign task"),
+    defaultAgent: isCampaign ? tr("캠페인 작업", "Campaign task") : tr("에이전트", "Agent"),
     progressAria: (agent, from, to, pct, statusText) =>
       tr(
         `${agent}: ${from}에서 ${to}로 진행 ${pct}% (${statusText})`,
@@ -381,7 +381,8 @@ export function HomeActiveWorkCard({
     [agents, campaigns, cards, isKo, tr],
   );
   const issueLabels = useMemo(() => buildIssueStackLabels(tr), [tr]);
-  const transitLabels = useMemo(() => buildRunTransitLabels(tr), [tr]);
+  const isCampaignTransit = activeWork.transit?.href === "/campaigns";
+  const transitLabels = useMemo(() => buildRunTransitLabels(tr, isCampaignTransit), [isCampaignTransit, tr]);
 
   const hasIssues = activeWork.issues.length > 0;
   const hasTransit = activeWork.transit !== null;
