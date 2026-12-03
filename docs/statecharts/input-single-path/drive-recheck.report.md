@@ -112,6 +112,6 @@ stateDiagram-v2
 
 두 설정은 원본 한 개, 한 번의 실행 교체, 최대 두 번의 종료 힌트를 사용한다. 유휴 증거가 오거나 프로세스가 살아나는 시점은 가정하지 않는다. 호스트 자체의 재기동과 #8526의 대기 상한·안내 정산은 이 투영의 범위 밖이다.
 
-범주 ① `confirmed_external_claude_turn_keeps_the_front_until_one_submission`. GCP RED `2b5e8f6ce8`에서 준비 기한 뒤 `refused_fronts`에 `readiness_deadline: idle_evidence_pending`이 기록됐고 원본 티켓 유지 단언이 실패했다. 같은 시험은 유휴 기록 후 단일 제출과 빈 선두를 확인한다.
+범주 ① `confirmed_external_claude_turn_keeps_the_front_until_one_submission`. GCP RED `2b5e8f6ce8`에서 준비 기한 뒤 `refused_fronts`에 `readiness_deadline: idle_evidence_pending`이 기록됐고 원본 티켓 유지 단언이 실패했다. GCP GREEN `f55bd28bfe`에서 원본 티켓 유지, 유휴 기록 후 단일 제출, 빈 선두를 확인했다. 같은 HEAD의 워크스페이스 검사도 통과했다.
 
 범주 ⑥ 기존 E-68. 대상은 전용 tmux Claude 스레드다. 기준 빌드에서 `KNOWN_GAP #8323`은 MARK 응답 미도착을 뜻한다. 수정 빌드는 `UNEXPECTED_PASS`와 함께 동일 실행의 INPUT 전사 입력 1건 및 MARK Discord 답변 1건을 확인해야 한다. `scripts/e2e/tui_relay/source_compare.py --api-base "$E2E_BASE_URL" --channel-id "$E2E_THREAD_CHANNEL_ID" --after-id "$E2E_BEFORE_ID" --marker-regex "\\[E2E:E68:(${E2E_RUN_ID}:INPUT|MARK:${E2E_RUN_ID})\\]"` 결과의 INPUT `native_user_count`와 MARK `relay_body_count`를 각각 사용한다. 독립 마커의 통합 verdict는 이 검사의 판정에 쓰지 않는다. 레그에서는 기존 E-68 판정 계약의 테스트를 실행했다. 두 빌드를 대조할 격리 실기 대상의 실행 결과와 건수는 미측정이다.
