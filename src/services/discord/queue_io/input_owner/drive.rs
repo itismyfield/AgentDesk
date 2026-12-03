@@ -151,9 +151,12 @@ async fn run(lane: Arc<Lane>, drive: Arc<Drive>) {
             }
             // A front refused before any key for a reason a later look may clear waits for a real
             // wake (a turn boundary, new input, its pane's screen recovering) or its retry due.
-            // The same hold keeps the watch it has; its new probe is read once that watch ends.
+            // The same hold keeps the watch it has; only a gone watch takes the new probe.
             if is_held {
-                super::held_watch::rewatch(drive.clone(), message, repeated);
+                match repeated && super::held_watch::watching(drive.channel, message) {
+                    true => super::held_watch::disarm(drive.channel),
+                    false => super::held_watch::watch(drive.clone(), message),
+                }
                 break;
             }
             crate::logging::intake_timing::finish_message(message, &result);
