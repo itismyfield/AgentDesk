@@ -311,11 +311,23 @@ impl Started {
             let (wire, counted) = (report.wire, report.counted);
             if warn {
                 tracing::warn!(
-                    channel, ?key, slot, wire, counted, outcome, "[tui_o] re-post dispatch settled"
+                    channel,
+                    ?key,
+                    slot,
+                    wire,
+                    counted,
+                    outcome,
+                    "[tui_o] re-post dispatch settled"
                 );
             } else {
                 tracing::info!(
-                    channel, ?key, slot, wire, counted, outcome, message_id,
+                    channel,
+                    ?key,
+                    slot,
+                    wire,
+                    counted,
+                    outcome,
+                    message_id,
                     "[tui_o] re-post dispatch settled"
                 );
             }
@@ -327,7 +339,11 @@ impl Started {
                 _ => "prepare_failed",
             };
             tracing::warn!(
-                channel, ?key, slot, outcome = "withdrawn", reason,
+                channel,
+                ?key,
+                slot,
+                outcome = "withdrawn",
+                reason,
                 "[tui_o] re-post dispatch settled"
             );
         }
