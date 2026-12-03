@@ -408,9 +408,8 @@ pub(super) async fn list_agents(
             "postgres pool unavailable",
         )
     })?;
-    let agents = list_agents_pg(pool)
-        .await
-        .map_err(|error| AppError::internal(error).with_code(ErrorCode::Database))?;
+    let agents = list_agents_pg(pool).await;
+    let agents = agents.map_err(|e| AppError::internal(e).with_code(ErrorCode::Database))?;
     Ok((StatusCode::OK, Json(json!({ "agents": agents }))))
 }
 
