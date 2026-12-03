@@ -71,6 +71,10 @@ pub struct TranscriptView {
     pub github_issue_number: Option<i64>,
     pub user_message: String,
     pub assistant_message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<i64>,
     pub events: Value,
     pub duration_ms: Option<i64>,
     pub created_at: String,
@@ -152,45 +156,6 @@ pub fn timeline_event_json(
         status,
         timestamp,
         duration_ms,
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn transcript_json(
-    id: i64,
-    turn_id: String,
-    session_key: Option<String>,
-    channel_id: Option<String>,
-    agent_id: Option<String>,
-    provider: Option<String>,
-    dispatch_id: Option<String>,
-    kanban_card_id: Option<String>,
-    dispatch_title: Option<String>,
-    card_title: Option<String>,
-    github_issue_number: Option<i64>,
-    user_message: String,
-    assistant_message: String,
-    events: Value,
-    duration_ms: Option<i64>,
-    created_at: String,
-) -> Value {
-    json!(TranscriptView {
-        id,
-        turn_id,
-        session_key,
-        channel_id,
-        agent_id,
-        provider,
-        dispatch_id,
-        kanban_card_id,
-        dispatch_title,
-        card_title,
-        github_issue_number,
-        user_message,
-        assistant_message,
-        events,
-        duration_ms,
-        created_at,
     })
 }
 
