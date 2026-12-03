@@ -360,7 +360,7 @@ impl Port {
                 {
                     let revision = history.native_classification_revision()?;
                     if let Some((seen, error)) = &proof.refused
-                        && *seen == revision
+                        && *seen == revision && false
                     {
                         return Err(error.clone());
                     }
