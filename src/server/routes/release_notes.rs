@@ -271,7 +271,7 @@ mod tests {
         .to_string()
     }
 
-    async fn put(app: &Router, body: String) -> (StatusCode, Value) {
+    async fn put_note(app: &Router, body: String) -> (StatusCode, Value) {
         send(app, Method::PUT, "/release-notes", Some(body)).await
     }
 
@@ -292,21 +292,21 @@ mod tests {
         let app = app(Some(pool.clone()));
 
         // Upload, then the same period again: the second PUT replaces the first.
-        let (status, first) = put(&app, note("2026-12-01", "2026-12-02", "first")).await;
+        let (status, first) = put_note(&app, note("2026-12-01", "2026-12-02", "first")).await;
         assert_eq!(status, StatusCode::OK, "{first}");
         assert_eq!(first["replaced"], json!(false));
         let second = json!({"period_start": "2026-12-01", "period_end": "2026-12-02",
             "title": "second", "messages": [{"surfaceUpdate": {"surfaceId": "main"}}],
             "data_model": {"deploys": 5}});
-        let (status, replaced) = put(&app, second.to_string()).await;
+        let (status, replaced) = put_note(&app, second.to_string()).await;
         assert_eq!(status, StatusCode::OK, "{replaced}");
         assert_eq!(replaced["replaced"], json!(true));
         assert_eq!(replaced["id"], first["id"]);
         assert!(replaced.get("messages").is_none(), "PUT answers a summary");
 
         // The list is ordered by period_end, newest first.
-        put(&app, note("2026-12-02", "2026-12-03", "newest")).await;
-        put(&app, note("2026-11-29", "2026-11-30", "oldest")).await;
+        put_note(&app, note("2026-12-02", "2026-12-03", "newest")).await;
+        put_note(&app, note("2026-11-29", "2026-11-30", "oldest")).await;
         assert_eq!(listed_titles(&app).await, ["newest", "second", "oldest"]);
 
         // One issue in full; unknown ids are 404.
@@ -344,7 +344,7 @@ mod tests {
         );
 
         // ... and the next PUT deletes it.
-        let (status, body) = put(&app, note("2026-12-03", "2026-12-03", "today")).await;
+        let (status, body) = put_note(&app, note("2026-12-03", "2026-12-03", "today")).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["expired_deleted"], json!(1));
         let (left,): (i64,) =
@@ -362,7 +362,7 @@ mod tests {
         let app = app(None);
         let filler = "x".repeat(BODY_LIMIT_BYTES);
         let oversized = note("2026-12-01", "2026-12-02", &filler);
-        let (status, body) = put(&app, oversized).await;
+        let (status, body) = put_note(&app, oversized).await;
         assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
         assert_eq!(body["context"]["limit_bytes"], json!(BODY_LIMIT_BYTES));
 
@@ -375,13 +375,14 @@ mod tests {
         for bad in [
             note("2026-12-1", "2026-12-02", "t"),
             note("2026-1- 02", "2026-01-03", "t"),
+            note("+10000-01-02", "+10000-01-03", "t"),
             note("2026-01-02", "2026- 1-03", "t"),
             note("2026-12-03", "2026-12-02", "t"),
             body(json!({}), json!({})),
             body(json!([]), json!([])),
         ] {
             assert_eq!(
-                put(&app, bad.clone()).await.0,
+                put_note(&app, bad.clone()).await.0,
                 StatusCode::BAD_REQUEST,
                 "{bad}"
             );
