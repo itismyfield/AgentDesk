@@ -89,7 +89,10 @@ async fn release_notes_put_replace_list_get_and_retention_pg() {
     let (status, first) = put(&app, note("2026-12-01", "2026-12-02", "first")).await;
     assert_eq!(status, StatusCode::OK, "{first}");
     assert_eq!(first["replaced"], json!(false));
-    let (status, replaced) = put(&app, note("2026-12-01", "2026-12-02", "second")).await;
+    let second = json!({"period_start": "2026-12-01", "period_end": "2026-12-02",
+        "title": "second", "messages": [{"surfaceUpdate": {"surfaceId": "main"}}],
+        "data_model": {"deploys": 5}});
+    let (status, replaced) = put(&app, second.to_string()).await;
     assert_eq!(status, StatusCode::OK, "{replaced}");
     assert_eq!(replaced["replaced"], json!(true));
     assert_eq!(replaced["id"], first["id"]);
@@ -106,11 +109,8 @@ async fn release_notes_put_replace_list_get_and_retention_pg() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(full["title"], json!("second"));
     assert_eq!(full["period_start"], json!("2026-12-01"));
-    assert_eq!(
-        full["messages"][0]["beginRendering"]["surfaceId"],
-        json!("main")
-    );
-    assert_eq!(full["data_model"], json!({"deploys": 3}));
+    assert_eq!(full["messages"], second["messages"]);
+    assert_eq!(full["data_model"], json!({"deploys": 5}));
     for missing in ["/release-notes/999999", "/release-notes/not-a-number"] {
         assert_eq!(
             send(&app, Method::GET, missing, None).await.0,
@@ -160,13 +160,24 @@ async fn release_notes_put_rejects_bad_bodies_before_storage() {
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
     assert_eq!(body["context"]["limit_bytes"], json!(BODY_LIMIT_BYTES));
 
-    let not_array = json!({"period_start": "2026-12-01", "period_end": "2026-12-02",
-        "title": "t", "messages": {}, "data_model": {}});
+    let body = |messages: Value, data_model: Value| {
+        json!({"period_start": "2026-12-01", "period_end": "2026-12-02",
+            "title": "t", "messages": messages, "data_model": data_model})
+        .to_string()
+    };
+    // Ten bytes but not YYYY-MM-DD: chrono alone accepts a short field and a leading space.
     for bad in [
         note("2026-12-1", "2026-12-02", "t"),
+        note("2026-1- 02", "2026-01-03", "t"),
+        note("2026-01-02", "2026- 1-03", "t"),
         note("2026-12-03", "2026-12-02", "t"),
-        not_array.to_string(),
+        body(json!({}), json!({})),
+        body(json!([]), json!([])),
     ] {
-        assert_eq!(put(&app, bad).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            put(&app, bad.clone()).await.0,
+            StatusCode::BAD_REQUEST,
+            "{bad}"
+        );
     }
 }
