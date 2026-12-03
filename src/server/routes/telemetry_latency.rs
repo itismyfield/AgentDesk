@@ -76,7 +76,7 @@ impl LatencyWindow {
 /// Wraps a `samples(at, ms)` query in the bucket aggregation; `$4` is the
 /// KST offset and `$5` the bucket width in seconds.
 macro_rules! latency_bucket_sql {
-    ($samples:literal) => {
+    ($samples:expr) => {
         concat!(
             "WITH samples AS (",
             $samples,
@@ -90,6 +90,43 @@ macro_rules! latency_bucket_sql {
         )
     };
 }
+
+/// Numeric bridge relay spans in `[$1, $2]`. Aggregation is limited to the
+/// turn bridge: watcher-owned relays record no turn-start-relative span.
+macro_rules! bridge_relay_rows_sql {
+    () => {
+        "FROM observability_events e
+         WHERE e.created_at >= $1 AND e.created_at <= $2
+           AND e.event_type = 'bridge_latency_spans'
+           AND jsonb_typeof(e.payload_json->'turn_start_to_first_relay_ms') = 'number'"
+    };
+}
+
+/// Agent of a row recorded before turn ids were stamped, or NULL when no turn
+/// or turns of several agents could have emitted it (see `bucket_sql`).
+macro_rules! legacy_relay_agent_sql {
+    () => {
+        "(SELECT CASE
+              WHEN COUNT(*) = COUNT(t.agent_id) AND COUNT(DISTINCT t.agent_id) = 1
+              THEN MIN(t.agent_id)
+          END
+          FROM turns t
+          WHERE (t.channel_id = e.channel_id OR t.thread_id = e.channel_id)
+            AND t.started_at <= e.created_at
+            AND t.finished_at >= e.created_at - interval '60 seconds'
+            AND t.finished_at <= e.created_at + interval '10 minutes')"
+    };
+}
+
+/// Legacy (no `turn_id`) bridge relay rows in `[$1, $2]` that no agent owns;
+/// they appear only in unfiltered buckets.
+const UNATTRIBUTED_RELAY_SQL: &str = concat!(
+    "SELECT COUNT(*)::bigint AS unattributed ",
+    bridge_relay_rows_sql!(),
+    " AND e.turn_id IS NULL AND ",
+    legacy_relay_agent_sql!(),
+    " IS NULL"
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LatencyScope {
@@ -129,8 +166,8 @@ impl LatencyScope {
         }
     }
 
-    /// Bucket query over this scope's samples. `$1` window start, `$2` optional
-    /// agent id, `$3` window end (`now`). Relay samples are attributed to an
+    /// Bucket query over this scope's samples. `$1` window start, `$2` window
+    /// end (`now`), `$3` optional agent id. Relay samples are attributed to an
     /// agent through the turn that emitted them (`observability_events.turn_id`).
     /// Rows recorded before the turn id was stamped are attributed only when
     /// every turn that could have emitted them in that channel/thread belongs to
@@ -145,36 +182,24 @@ impl LatencyScope {
             Self::Turn => latency_bucket_sql!(
                 "SELECT finished_at AS at, duration_ms::double precision AS ms
                  FROM turns
-                 WHERE finished_at >= $1 AND finished_at <= $3
+                 WHERE finished_at >= $1 AND finished_at <= $2
                    AND duration_ms IS NOT NULL AND duration_ms >= 0
-                   AND ($2::text IS NULL OR agent_id = $2)"
+                   AND ($3::text IS NULL OR agent_id = $3)"
             ),
-            Self::DiscordRelay => latency_bucket_sql!(
+            Self::DiscordRelay => latency_bucket_sql!(concat!(
                 "SELECT e.created_at AS at,
-                        (e.payload_json->>'turn_start_to_first_relay_ms')::double precision AS ms
-                 FROM observability_events e
-                 WHERE e.created_at >= $1 AND e.created_at <= $3
-                   AND e.event_type = 'bridge_latency_spans'
-                   AND jsonb_typeof(e.payload_json->'turn_start_to_first_relay_ms') = 'number'
-                   AND ($2::text IS NULL OR CASE
-                       WHEN e.turn_id IS NOT NULL THEN EXISTS (
-                           SELECT 1 FROM turns t
-                           WHERE t.turn_id = e.turn_id AND t.agent_id = $2
-                       )
-                       ELSE (
-                           SELECT CASE
-                               WHEN COUNT(*) = COUNT(t.agent_id)
-                                AND COUNT(DISTINCT t.agent_id) = 1
-                               THEN MIN(t.agent_id)
-                           END
-                           FROM turns t
-                           WHERE (t.channel_id = e.channel_id OR t.thread_id = e.channel_id)
-                             AND t.started_at <= e.created_at
-                             AND t.finished_at >= e.created_at - interval '60 seconds'
-                             AND t.finished_at <= e.created_at + interval '10 minutes'
-                       ) = $2
-                   END)"
-            ),
+                        (e.payload_json->>'turn_start_to_first_relay_ms')::double precision AS ms ",
+                bridge_relay_rows_sql!(),
+                " AND ($3::text IS NULL OR CASE
+                     WHEN e.turn_id IS NOT NULL THEN EXISTS (
+                         SELECT 1 FROM turns t
+                         WHERE t.turn_id = e.turn_id AND t.agent_id = $3
+                     )
+                     ELSE ",
+                legacy_relay_agent_sql!(),
+                " = $3
+                 END)"
+            )),
         }
     }
 }
@@ -198,6 +223,9 @@ pub(crate) struct LatencyRangeResponse {
     agent_id: Option<String>,
     bucket_ms: i64,
     target_ms: i64,
+    /// `discord_relay` only: legacy rows in the window no agent could be
+    /// attributed; counted in unfiltered buckets, never in agent-filtered ones.
+    unattributed_count: Option<i64>,
     buckets: Vec<LatencyBucket>,
 }
 
@@ -218,8 +246,8 @@ pub(crate) async fn load_latency_range(
     let count = (bucket_floor(now.timestamp(), step) - first_bucket) / step + 1;
     let rows = sqlx::query(scope.bucket_sql())
         .bind(start)
-        .bind(agent_id.as_deref())
         .bind(now)
+        .bind(agent_id.as_deref())
         .bind(KST_OFFSET_SECS)
         .bind(step)
         .fetch_all(pool)
@@ -235,6 +263,16 @@ pub(crate) async fn load_latency_range(
         let samples: i64 = row.try_get("samples")?;
         by_bucket.insert(bucket, (samples, ms("p50")?, ms("p95")?, ms("max_ms")?));
     }
+    let unattributed_count = match scope {
+        LatencyScope::Turn => None,
+        LatencyScope::DiscordRelay => Some(
+            sqlx::query_scalar::<_, i64>(UNATTRIBUTED_RELAY_SQL)
+                .bind(start)
+                .bind(now)
+                .fetch_one(pool)
+                .await?,
+        ),
+    };
     let buckets = (0..count)
         .map(|index| {
             let epoch = first_bucket + index * step;
@@ -258,6 +296,7 @@ pub(crate) async fn load_latency_range(
         agent_id,
         bucket_ms: step * 1_000,
         target_ms: scope.target_ms(),
+        unattributed_count,
         buckets,
     })
 }
