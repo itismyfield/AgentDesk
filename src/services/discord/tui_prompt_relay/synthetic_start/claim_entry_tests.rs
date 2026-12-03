@@ -13,11 +13,12 @@ use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tui_prompt_dedupe::ExternalInputRelayLease;
 use crate::services::turn_orchestrator::ActiveTurnKind;
 
+use super::super::stale_reclaim;
 use super::super::tests::{
     old_owner_started_at, seed_rowless_synthetic_owner, seed_synthetic_mailbox_owner,
     synthetic_owner, synthetic_state, young_owner_started_at,
 };
-use super::{self as stale_reclaim, release_reclaimable_stale_synthetic_mailbox_owner_if_current};
+use super::release_reclaimable_stale_synthetic_mailbox_owner_if_current;
 
 const REAL_OWNER: u64 = 5_997_007;
 
