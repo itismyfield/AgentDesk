@@ -55,10 +55,14 @@ impl TickLogging {
 #[cfg(test)]
 mod tests {
     use crate::server::{
-        PolicyTickHookExecution, PolicyTickHookOutcome, record_tick_hook_execution_pg,
+        PolicyTickHookExecution, PolicyTickHookOutcome, fire_tick_hook_by_name_with_pg,
+        record_tick_hook_execution_pg,
     };
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
+    use tracing::field::{Field, Visit};
     use tracing::{Level, Subscriber, instrument::WithSubscriber};
     use tracing_subscriber::{Layer, layer::SubscriberExt};
 
@@ -75,6 +79,96 @@ mod tests {
                 self.0.lock().unwrap().push(*event.metadata().level());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn policy_tick_observes_outer_drain_start_and_finish() {
+        #[derive(Debug)]
+        struct DrainEvent {
+            name: &'static str,
+            level: Level,
+            labels: BTreeMap<&'static str, String>,
+            elapsed_ms: Option<u64>,
+        }
+
+        impl Visit for DrainEvent {
+            fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
+
+            fn record_str(&mut self, field: &Field, value: &str) {
+                self.labels.insert(field.name(), value.to_owned());
+            }
+
+            fn record_u64(&mut self, field: &Field, value: u64) {
+                if field.name() == "drain_elapsed_ms" {
+                    self.elapsed_ms = Some(value);
+                }
+            }
+        }
+
+        #[derive(Clone, Default)]
+        struct DrainEvents(Arc<Mutex<Vec<DrainEvent>>>);
+
+        impl<S: Subscriber> Layer<S> for DrainEvents {
+            fn on_event(
+                &self,
+                event: &tracing::Event<'_>,
+                _: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                let metadata = event.metadata();
+                let name = metadata.name();
+                if matches!(
+                    name,
+                    "policy_tick_drain_started" | "policy_tick_drain_finished"
+                ) {
+                    let mut drain = DrainEvent {
+                        name,
+                        level: *metadata.level(),
+                        labels: BTreeMap::new(),
+                        elapsed_ms: None,
+                    };
+                    event.record(&mut drain);
+                    self.0.lock().unwrap().push(drain);
+                }
+            }
+        }
+
+        let policy_dir = tempfile::tempdir().unwrap();
+        let mut config = crate::config::Config::default();
+        config.policies.dir = policy_dir.path().to_owned();
+        config.policies.hot_reload = false;
+        let engine = crate::engine::PolicyEngine::new_without_pg_for_tests(&config).unwrap();
+        let events = DrainEvents::default();
+        crate::logging::test_capture::pin_callsite_interest();
+        let mut tick_logging = super::TickLogging::default();
+        await_within(
+            fire_tick_hook_by_name_with_pg(&engine, None, &mut tick_logging, "OnTick30s", "30s")
+                .with_subscriber(tracing_subscriber::registry().with(events.clone())),
+            WAIT_CAP,
+        )
+        .await;
+
+        let events = events.0.lock().unwrap();
+        let [started, finished] = events.as_slice() else {
+            panic!("expected two drain events, observed {events:?}");
+        };
+        assert_eq!(started.name, "policy_tick_drain_started");
+        assert_eq!(finished.name, "policy_tick_drain_finished");
+        for event in [started, finished] {
+            assert_eq!(event.level, Level::DEBUG);
+            for (key, value) in [
+                ("engine_label", engine.actor_label()),
+                ("hook", "OnTick30s"),
+                ("tier", "30s"),
+                ("hook_wait_outcome", "ok"),
+            ] {
+                assert_eq!(
+                    event.labels.get(key).map(String::as_str),
+                    Some(value),
+                    "{key}"
+                );
+            }
+        }
+        assert!(finished.elapsed_ms.is_some());
     }
 
     #[tokio::test]
