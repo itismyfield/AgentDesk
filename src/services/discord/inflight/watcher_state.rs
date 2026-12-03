@@ -442,13 +442,14 @@ mod watcher_progress_outcome_tests {
     use crate::services::discord::inflight::InflightTurnState;
 
     const TMUX: &str = "AgentDesk-codex-5951-watcher";
+    const REQUESTER: u64 = 100_000_000_000_000_021;
 
     fn turn(channel_id: u64, user_msg_id: u64) -> InflightTurnState {
         let mut state = InflightTurnState::new(
             ProviderKind::Codex,
             channel_id,
             Some("adk-5951-s1".to_string()),
-            343_742_347_365_974_026,
+            REQUESTER,
             user_msg_id,
             18,
             "user prompt".to_string(),
@@ -494,6 +495,8 @@ mod watcher_progress_outcome_tests {
         .expect("seed durable row");
         let path = inflight_state_path(temp.path(), &ProviderKind::Codex, channel_id);
         let before = fs::read(&path).expect("durable row");
+        let seeded: InflightTurnState = serde_json::from_slice(&before).expect("parse durable row");
+        assert_eq!(seeded.request_owner_user_id, REQUESTER);
         let identity = InflightTurnIdentity::from_state(&turn(channel_id, 77_010));
         let outcome = persist_watcher_stream_progress_locked_in_root(
             temp.path(),
