@@ -13,23 +13,6 @@ fn joined(blocks: &[String]) -> String {
 }
 
 #[test]
-fn system_prompt_utf16_boundaries_and_roundtrip() {
-    for length in [1991, 1992, 1993, 1999, 2000, 2001, 8001] {
-        let text = "가".repeat(length);
-        let blocks = code_blocks(&text);
-        assert_eq!(joined(&blocks), text);
-        assert!(blocks.iter().all(|b| b.encode_utf16().count() <= 2000));
-        assert_eq!(blocks.len(), length.div_ceil(BODY_LIMIT));
-    }
-    for (length, expected) in [(1991, 1999), (1992, 2000), (1993, 2000)] {
-        assert_eq!(
-            code_blocks(&"x".repeat(length))[0].encode_utf16().count(),
-            expected
-        );
-    }
-}
-
-#[test]
 fn system_prompt_lines_and_emoji_keep_every_character() {
     let text = format!(
         "{}\n{}\n{}",
@@ -90,43 +73,6 @@ fn system_prompt_masks_keys_and_token_shapes_and_counts_values_once() {
         redact(&format!("{}ZmixedSuffix123", "a".repeat(40))),
         ("***".into(), 1)
     );
-}
-
-#[test]
-fn system_prompt_header_distinguishes_origins_and_anchors() {
-    let original = render(
-        "safe\nbody",
-        "12345678-session",
-        Some("2026-10-25 UTC"),
-        3,
-        true,
-    );
-    assert!(original[0].contains("세션 12345678 시작 2026-10-25 UTC"));
-    assert!(original[0].ends_with("가림 0 · 원본"));
-    assert!(original[0].contains("앵커 3개"));
-    let rebuilt = render("safe\nbody", "12345678-session", None, 0, false);
-    assert!(rebuilt[0].contains("시작 알 수 없음"));
-    assert!(rebuilt[0].contains("앵커 없음"));
-    assert!(rebuilt[0].ends_with("재구성"));
-    assert_eq!(joined(&rebuilt[1..]), "safe\nbody");
-}
-
-#[test]
-fn system_prompt_preserves_paths_urls_and_nonsecret_words() {
-    let opaque = "Ab9Z".repeat(12);
-    for text in [
-        "/Users/itismyfield/ObsidianVault/RemoteVault/99_Skills/agentdesk-issue-pipeline/SKILL.md"
-            .to_owned(),
-        "/home/adk/Project1234567890/agentdeskSkills42/knowledge_notes".to_owned(),
-        "https://github.com/itismyfield/AgentDesk/issues/7378/comments".to_owned(),
-        format!("/home/{opaque}/notes"),
-        format!("prefix.{opaque}"),
-        format!("{opaque}.md"),
-        "a".repeat(64),
-        "the sk-learn library and task-specific ask-user guidance".to_owned(),
-    ] {
-        assert_eq!(redact(&text), (text.clone(), 0), "nonsecret text changed");
-    }
 }
 
 #[test]

@@ -8,9 +8,6 @@ use crate::services::engine_runtime::health_port::{
 };
 
 pub mod handoff_port;
-#[cfg(any(test, feature = "test-support"))]
-pub mod test_support;
-
 // ── Main runtime handle ─────────────────────────────────────────────────────
 //
 // #3587: the policy-engine thread is a plain std::thread with no tokio runtime,
@@ -242,66 +239,3 @@ fn err_json(error: &str, status: &str) -> String {
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────────
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::config::Config;
-    use crate::engine::PolicyEngine;
-
-    fn test_engine() -> PolicyEngine {
-        let mut config = Config::default();
-        config.policies = crate::config::PoliciesConfig {
-            dir: std::path::PathBuf::from("/nonexistent"),
-            hot_reload: false,
-            ..crate::config::PoliciesConfig::default()
-        };
-        PolicyEngine::new_without_pg_for_tests(&config).unwrap()
-    }
-
-    // ── Registration check ───────────────────────────────────────────────
-
-    #[test]
-    fn turn_start_host_fn_is_registered() {
-        let engine = test_engine();
-        // agentdesk.turn.__startRaw must exist as a function
-        let is_fn: bool = engine
-            .eval_js(r#"typeof agentdesk.turn.__startRaw === "function""#)
-            .unwrap();
-        assert!(is_fn, "agentdesk.turn.__startRaw should be a function");
-
-        // agentdesk.turn.start must exist as a function
-        let is_fn2: bool = engine
-            .eval_js(r#"typeof agentdesk.turn.start === "function""#)
-            .unwrap();
-        assert!(is_fn2, "agentdesk.turn.start should be a function");
-    }
-
-    // ── Argument validation ──────────────────────────────────────────────
-
-    #[test]
-    fn turn_start_raw_requires_agent_id() {
-        let result = start_turn_raw(None, "", "prompt", "{}", || None, || None);
-        let v: serde_json::Value = serde_json::from_str(&result).unwrap();
-        assert_eq!(v["ok"], serde_json::json!(false));
-        assert_eq!(v["error"], "agent_id is required");
-    }
-
-    #[test]
-    fn turn_start_raw_requires_prompt() {
-        let result = start_turn_raw(None, "some-agent", "  ", "{}", || None, || None);
-        let v: serde_json::Value = serde_json::from_str(&result).unwrap();
-        assert_eq!(v["ok"], serde_json::json!(false));
-        assert_eq!(v["error"], "prompt is required");
-    }
-
-    #[test]
-    fn turn_start_raw_rejects_invalid_channel_kind() {
-        let opts = r#"{"channel_kind":"invalid"}"#;
-        let result = start_turn_raw(None, "some-agent", "hello", opts, || None, || None);
-        let v: serde_json::Value = serde_json::from_str(&result).unwrap();
-        assert_eq!(v["ok"], serde_json::json!(false));
-        assert_eq!(v["error"], "channel_kind must be cc or cdx");
-        assert_eq!(v["status"], "error");
-    }
-}

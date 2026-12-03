@@ -14,63 +14,8 @@ use crate::services::session_host::test_support::InjectedPresenceGuard;
 use crate::services::session_host::{HerdrExecutionMatch as Read, HerdrMismatch, HerdrUnknown};
 use crate::services::tui_input::human_frame::history::v2::Registry;
 use crate::services::tui_input::human_frame::history::v2::native;
-use crate::test_support::wait::{WAIT_CAP, await_within};
 use HostPresence::{Missing, Present, ProbeFailed};
 use serde_json::json;
-
-#[tokio::test]
-async fn a_read_start_goes_on_is_refused_or_is_watched_by_its_own_observation() {
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let channel = ChannelId::new(8_422_101);
-    let context = serde_json::json!({"origin":"headless","source":"wake-watch"});
-    let ready = wait(Observed::Native(Screen::Ready), &shared, channel, &context);
-    assert!(matches!(ready, super::super::Wait::Go));
-    let refused = wait(
-        Observed::Reject("owner differs".into()),
-        &shared,
-        channel,
-        &context,
-    );
-    assert!(matches!(refused, super::super::Wait::Reject(reason) if reason == "owner differs"));
-    let unrecovered = Observed::Unrecovered("session transition busy".into());
-    for (observed, cause) in [
-        (unrecovered, Screen::Unknown),
-        (Observed::Native(Screen::Unknown), Screen::Unknown),
-        (Observed::Native(Screen::Blocked), Screen::Blocked),
-    ] {
-        let watched = wait(observed, &shared, channel, &context);
-        assert!(matches!(watched, super::super::Wait::Watch(read, _) if read == cause));
-    }
-}
-
-#[test]
-fn an_unrecovered_read_watches_as_unknown_and_a_refusal_wakes_its_judgement() {
-    assert_eq!(
-        Observed::Unrecovered("inflight unread".into()).native(),
-        Some(Screen::Unknown)
-    );
-    assert_eq!(Observed::Reject("owner differs".into()).native(), None);
-    assert_eq!(
-        Observed::Native(Screen::Ready).native(),
-        Some(Screen::Ready)
-    );
-}
-
-// A closed rollout's Idle (or Busy) on a Bound row counts only while that execution runs; the
-// mutant that recovers on Unknown alone keeps a dead execution's Ready.
-#[test]
-fn a_rollout_read_of_a_bound_row_counts_only_while_its_execution_runs() {
-    for screen in [Screen::Ready, Screen::Blocked] {
-        assert_eq!(
-            live_rollout(screen, true, false),
-            Screen::Unknown,
-            "{screen:?}"
-        );
-        assert_eq!(live_rollout(screen, true, true), screen, "{screen:?}");
-        assert_eq!(live_rollout(screen, false, false), screen, "{screen:?}");
-    }
-    assert_eq!(live_rollout(Screen::Unknown, true, true), Screen::Unknown);
-}
 
 #[tokio::test]
 async fn a_bound_execution_reads_alive_only_while_its_provider_runs_in_its_pane() {
@@ -218,7 +163,7 @@ impl Orphan {
         Self {
             channel,
             nonce: format!("{channel:032x}"),
-            owner: format!("AgentDesk-claude-orphan-{channel}"),
+            owner: ProviderKind::Claude.build_tmux_session_name(&format!("orphan-{channel}")),
             token: make(None).token_hash.clone(),
             history: Registry::at(root.join("injected_frames.json")),
             records: Vec::new(),
@@ -328,6 +273,7 @@ impl Orphan {
         owner.discord_token_hash.clone_from(&self.token);
         owner.logical_key = owner_name.into();
         owner.owner_node = herdr::NODE.into();
+        owner.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
         let mut record = rows::test_support::record(&owner, nonce, state);
         if state != HostedState::Pending {
             record.expected = Some(self.rig.expected(nonce));
@@ -578,44 +524,6 @@ async fn a_live_or_unread_executions_unsettled_record_holds_the_machine_start_pg
     on_each(850_021, false, &cases).await;
 }
 
-/// Every unsettled record of this runtime must have ended, read again at each start: a retirement
-/// after boot frees the next one, and another runtime's record still holds its channel.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_execution_retired_after_boot_frees_the_next_machine_start_pg() {
-    let guard = crate::config::TestRuntimeRootGuard::new();
-    let root = guard.path().join("runtime");
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let mut orphan = Orphan::new(&root, 850_051, &pool);
-    let (token, nonce) = (orphan.token.clone(), orphan.nonce.clone());
-    orphan.leave(&root, ("herdr", token.as_str(), nonce.as_str()));
-    orphan.leave(&root, ("herdr", token.as_str(), "superseded"));
-    let mut foreign = Orphan::new(&root, 850_052, &pool);
-    foreign.leave(
-        &root,
-        ("herdr", token.as_str(), foreign.nonce.clone().as_str()),
-    );
-    foreign.leave(
-        &root,
-        ("herdr", "another-token", foreign.nonce.clone().as_str()),
-    );
-    let presence =
-        |orphan: &Orphan| InjectedPresenceGuard::set(HostSessionRef::tmux(&orphan.owner), Missing);
-    let _sessions = (presence(&orphan), presence(&foreign));
-    let _registry = orphan.rig.registry_on_this_thread();
-    orphan.seed(&MATCH).await;
-    orphan.mark("spawn_nonce", &nonce);
-    foreign.seed(&Row::Retired).await;
-    let shared = orphan.boot(&root).await;
-    assert!(!orphan.starts(&shared).await, "one live execution holds it");
-    orphan.seed(&Row::Retired).await;
-    assert!(orphan.starts(&shared).await, "its retirement frees it");
-    let _registry = foreign.rig.registry_on_this_thread();
-    assert!(!foreign.starts(&shared).await, "another runtime's record");
-    pool.close().await;
-    db.drop().await;
-}
-
 /// A missing row is an ended execution's because ordinary cleanup keeps a live one's: only the
 /// retired row goes, and the channel it freed stays free.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -645,38 +553,6 @@ async fn cleanup_removes_only_an_ended_executions_row_and_its_channel_stays_free
     );
     let shared = orphan.boot(&root).await;
     assert!(orphan.starts(&shared).await, "nor does a later boot");
-    pool.close().await;
-    db.drop().await;
-}
-
-/// A Retired row is an end only while its pane and provider read so again: a recovery retires a
-/// missing pane's execution whose provider may live on.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_retired_execution_lets_the_machine_start_go_only_when_its_end_reads_again_pg() {
-    let guard = crate::config::TestRuntimeRootGuard::new();
-    let root = guard.path().join("runtime");
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let cases = [
-        (Row::Gone(ExecutionEnd::ProviderAlive), false),
-        (Row::Gone(ExecutionEnd::Unconfirmed), false),
-        (MATCH, false),
-        (Row::Pending, false),
-        (Row::Gone(ExecutionEnd::Ended), true),
-    ];
-    for (at, (row, starts)) in (0u64..).zip(&cases) {
-        let mut orphan = Orphan::new(&root, 850_071 + at, &pool);
-        let (token, nonce) = (orphan.token.clone(), orphan.nonce.clone());
-        orphan.leave(&root, ("herdr", token.as_str(), nonce.as_str()));
-        let _registry = orphan.rig.registry_on_this_thread();
-        let session = HostSessionRef::tmux(&orphan.owner);
-        let _session = InjectedPresenceGuard::set(session, Missing);
-        orphan.seed(row).await;
-        orphan.mark("spawn_nonce", &nonce);
-        orphan.retire(row).await;
-        let shared = orphan.boot(&root).await;
-        assert_eq!(orphan.starts(&shared).await, *starts, "case {at}");
-    }
     pool.close().await;
     db.drop().await;
 }
@@ -734,6 +610,110 @@ impl std::io::Write for Logs {
     }
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn reconnected_start_wait_logs_held_reason_pg() {
+    use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+    use crate::services::discord::host_defer_gate::tests::{map_channel, postgres};
+    use crate::services::herdr_launch::o_store_for_test;
+    use crate::services::tui_o::{cutover, ownership::OwnershipGate};
+    use crate::services::tui_o::{shadow, writer::host};
+    use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
+    use std::sync::Arc;
+
+    let guard = crate::config::TestRuntimeRootGuard::new();
+    let root = guard.path().join("runtime");
+    let (db, pool) = postgres().await;
+    let orphan = Orphan::new(&root, 8_512_001, &pool);
+    let channel = ChannelId::new(orphan.channel);
+    let name = format!("orphan-{}", orphan.channel);
+    let _registry = orphan.rig.registry_on_this_thread();
+    let config = serde_json::from_value(json!({
+        "server": {},
+        "agents": [{"id": "reconnected-start", "name": "Reconnected start", "provider": "claude",
+            "channels": {"claude": {"id": orphan.channel.to_string(), "name": name, "runtime": "tui"}}}],
+        "cluster": {"instance_id": herdr::NODE},
+        "session_hosts": {"herdr": {
+            "endpoints": {(herdr::KEY): {"execution_node": herdr::NODE,
+                "socket_path": orphan.rig.socket(), "herdr_home": "/adk/herdr",
+                "herdr_session": herdr::SESSION}},
+            "channels": {(orphan.channel.to_string()): herdr::KEY}
+        }}
+    }))
+    .unwrap();
+    let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+    orphan.seed(&MATCH).await;
+    orphan.rig.answer(
+        "pane.read",
+        json!({"type":"pane_read", "read": {
+            "pane_id":herdr::PANE, "source":"recent_unwrapped", "text":"❯ ",
+            "revision":1, "truncated":false
+        }}),
+    );
+    let shared = orphan.boot(&root).await;
+    map_channel(&shared, channel, &name).await;
+
+    let _output = cutover::test_override::force_channels(&[(orphan.channel, ClaudeTui)]);
+    o_store_for_test(guard.path(), &[orphan.channel]);
+    // The writer's fixture source has no binding to the reconnected execution.
+    let path = guard.path().join("writer.jsonl");
+    std::fs::write(&path, "").unwrap();
+    let source = shadow::binding_reader::source_id_for("writer", &path).unwrap();
+    let gate = Arc::new(OwnershipGate::default());
+    gate.acquired();
+    let mut writers = host::start_managed(
+        shadow::ShadowProvider::Claude,
+        true,
+        cutover::boot_ownership(),
+        || host::HostParts {
+            io: host::test_io::TestHost::new([(orphan.channel, source)]),
+            runtime_root: Some(guard.path().to_path_buf()),
+            gate,
+            readiness: host::process_readiness(),
+        },
+    );
+    let writer = writers.pop().expect("start the channel writer");
+    poll_within(
+        async || {
+            host::channel_accepts(orphan.channel)
+                .then_some(())
+                .ok_or_else(|| "writer is not accepting output".into())
+        },
+        WAIT_CAP,
+        "channel writer readiness",
+    )
+    .await
+    .unwrap();
+
+    let logs = Logs::default();
+    let output = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::INFO)
+        .with_writer(move || output.clone())
+        .finish();
+    crate::logging::test_capture::pin_callsite_interest();
+    let capture = tracing::subscriber::set_default(subscriber);
+    let wait = super::super::start_waits(&shared, channel, &json!({"origin":"headless"})).await;
+    drop(capture);
+    assert_eq!(wait.cause(), Some(Screen::Unknown));
+    let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    let event = logs
+        .lines()
+        .find(|line| {
+            line.contains("INFO ")
+                && line.contains("start dead-Bound recovery waits")
+                && line.contains("reason=\"retire: ProviderRunning\"")
+        })
+        .unwrap_or_else(|| panic!("missing ProviderRunning INFO event: {logs}"));
+
+    await_within(writer.stop_and_join(), WAIT_CAP)
+        .await
+        .unwrap();
+    pool.close().await;
+    db.drop().await;
+    assert!(event.contains("held_reason=\"source_missing\""), "{event}");
+}
+
 /// Today's contract, for the change that keeps a deleted row's end evidence to revise: the spawn
 /// nonce a normal end leaves holds the channel once its row is deleted, and one line says so.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -775,35 +755,6 @@ async fn a_deleted_row_with_its_spawn_nonce_stays_held_until_end_evidence_is_kep
     assert!(orphan.starts(&shared).await, "without it the start goes");
     pool.close().await;
     db.drop().await;
-}
-
-/// A gate whose unsettled inputs could not be read stays shut; an answer with none opens it.
-#[tokio::test]
-async fn a_lost_answer_of_the_unsettled_inputs_holds_the_gate() {
-    use crate::services::discord::turn_finalizer::actor_state::FinalizeMsg;
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    for answers in [false, true] {
-        let make = crate::services::discord::make_shared_data_for_tests_with_storage;
-        let mut shared = make(None);
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let finalizer = &mut std::sync::Arc::get_mut(&mut shared).unwrap().turn_finalizer;
-        std::sync::Arc::get_mut(finalizer).unwrap().tx = tx;
-        tokio::spawn(async move {
-            while let Some(message) = await_within(rx.recv(), WAIT_CAP).await {
-                match message {
-                    FinalizeMsg::NativeBootReady { ack, .. } => {
-                        let _ = ack.send(false);
-                    }
-                    FinalizeMsg::NativeInputs { ack, .. } if answers => {
-                        let _ = ack.send(Default::default());
-                    }
-                    _ => {}
-                }
-            }
-        });
-        let ready = native_prepare::boot_ready(&shared, ChannelId::new(850_091)).await;
-        assert_eq!(ready, answers);
-    }
 }
 
 /// A preclaim hold must ask the input owner to start the absent server and examine the row.

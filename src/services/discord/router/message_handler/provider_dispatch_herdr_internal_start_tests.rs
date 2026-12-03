@@ -90,7 +90,7 @@ fn internal_herdr_channel_key_scheduled_start_waits_for_idle_and_runs_once_pg() 
         // The start read the Herdr execution, kept its original unclaimed and wrote nothing.
         let screen = OwnerTurn::start_wait_screen_for_test(&intake.shared, channel, &context).await;
         assert!(
-            matches!(screen, Some(Screen::Blocked | Screen::Unknown)),
+            matches!(screen, Some(Screen::ActiveTurn | Screen::Unknown)),
             "{screen:?}"
         );
         let (_, looked) =
@@ -266,7 +266,7 @@ fn e0_herdr_channel_key_routine_withdraws_while_waiting_for_idle_pg() {
         .await;
         assert!(matches!(
             OwnerTurn::start_wait_screen_for_test(&intake.shared, channel, &context).await,
-            Some(Screen::Blocked | Screen::Unknown)
+            Some(Screen::ActiveTurn | Screen::Unknown)
         ));
         let (_, looked) =
             held_watch::watch_observed(source_retry_drive(&intake), original.message_id);

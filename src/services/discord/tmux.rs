@@ -625,17 +625,6 @@ pub fn restored_watcher_should_yield(
     )
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub async fn monitor_start_for_test(
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-    cancel: &std::sync::atomic::AtomicBool,
-) -> bool {
-    let provider = ProviderKind::Claude;
-    let start = start_monitor_auto_turn_when_available(shared, &provider, channel_id, 128, cancel);
-    start.await.acquired
-}
-
 async fn start_monitor_auto_turn_when_available(
     // #3016 phase-5a: `&Arc<SharedData>` (not `&SharedData`) so `register_start`
     // can downgrade a `Weak` into the `Start` message and prime the finalizer's
@@ -1808,7 +1797,7 @@ mod watcher_stream_progress_tests {
         checkpoint(&[("AGENTDESK_ROOT_DIR", tmp.path().as_os_str())]);
 
         let provider = ProviderKind::Claude;
-        let channel_id = ChannelId::new(1509350490461180105);
+        let channel_id = ChannelId::new(9100000000000000122);
         let tmux_session_name = "AgentDesk-claude-adk-issue-2985-hold-witness";
         let mut state = InflightTurnState::new(
             provider.clone(),

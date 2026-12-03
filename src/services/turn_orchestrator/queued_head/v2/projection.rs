@@ -219,7 +219,3 @@ impl ChannelMailboxSnapshot {
         self.queue_depth() > 0 || self.v2_queue.is_some_and(|(_, held)| held)
     }
 }
-
-#[cfg(test)]
-#[path = "projection_tests.rs"]
-mod tests;

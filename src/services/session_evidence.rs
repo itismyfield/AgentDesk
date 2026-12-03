@@ -22,7 +22,9 @@ pub async fn load_session_evidence_pg(
             .as_ref()
             .and_then(|channel| bindings.provider_for_channel(|bound| bound == channel))
             .map(|provider| provider.as_str().to_string());
-        let matched = row.matches_session(&channel_id, &provider)?;
+        // Ended legacy keys provide no session evidence. With no live row, the agent
+        // falls back to a null identity.
+        let matched = row.matches_session(&channel_id, &provider)? && !row.decode_is_terminal()?;
         let target = targets
             .entry(agent_id.clone())
             .or_insert((channel_id, provider, false));

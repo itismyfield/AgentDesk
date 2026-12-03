@@ -89,3 +89,59 @@ async fn a_drain_held_on_a_busy_lease_for_300_s_is_a_delivery_stall() {
     assert_eq!(drained.posts, 0);
     assert_eq!(drained.verdict, "o_delivery_stalled");
 }
+
+#[tokio::test(start_paused = true)]
+async fn local_retry_publishing_checks_an_excluded_root_once_without_reposting() {
+    use crate::services::tui_o::store::ledger::{LedgerEntry, LocalRetryMark, PIECE_READS};
+    use crate::services::tui_o::writer::actor::run_channel;
+    use tokio::sync::watch;
+
+    let (harness, _, _) = switched_over_on(8_385_001, b"");
+    harness.gate.acquired();
+    let mut store = harness.channel();
+    let mut unit_key = unit("excluded-retry");
+    unit_key.channel_id = store.init().channel;
+    for entry in [
+        LedgerEntry::Prepared {
+            reply_to: None,
+            notice_origin: None,
+            serial: 0,
+            unit_key: unit_key.clone(),
+            piece_index: 0,
+            payload: "excluded".into(),
+            anchor_id: store.ledger().anchor(),
+            epoch: 1,
+            local_retry: Some(LocalRetryMark::Budget),
+        },
+        LedgerEntry::NotFound { serial: 0 },
+        LedgerEntry::Excluded {
+            unit_key,
+            reason: "excluded".into(),
+        },
+    ] {
+        store.append_ledger(entry).unwrap();
+    }
+    let mut writer = writer_over(&harness, store);
+    let channel = writer.channel();
+    let bindings = startup_log_on(channel, &mut writer);
+    let (_stop, stopped) = watch::channel(false);
+    let (resumed, resumed_rx) = watch::channel(false);
+    let mut actor = std::pin::pin!(run_channel(
+        writer,
+        ShadowProvider::Claude,
+        bindings,
+        stopped,
+        resumed
+    ));
+
+    // The only budget root is excluded, so its one piece lookup measures the pending scan.
+    PIECE_READS.with(|reads| reads.set(0));
+    assert!(futures::poll!(&mut actor).is_pending());
+    assert!(*resumed_rx.borrow());
+    assert_eq!(
+        progress::read(channel).map(|p| (p.debt, p.serial)),
+        Some((0, 1))
+    );
+    assert!(harness.port.posts().is_empty());
+    assert_eq!(PIECE_READS.with(std::cell::Cell::get), 1);
+}

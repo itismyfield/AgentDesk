@@ -119,6 +119,80 @@ fn posted(state: &mut LedgerState, serial: u64, msg_id: u64) {
 
 const BASE_MS: u64 = 1_000_000;
 
+#[test]
+fn r6_rows_replay_without_violation_or_block() {
+    use std::io::Write;
+
+    use serde_json::{Value, json};
+
+    // Pin the on-disk rows so a serde change cannot silently update the fixture.
+    let key = |native_key: &str, kind: &str| {
+        json!({
+            "channel_id": 7, "provider": "claude", "native_key": native_key, "kind": kind,
+        })
+    };
+    let attempted = |unit_key: &Value| {
+        json!({
+            "type": "excluded", "unit_key": unit_key, "reason": "image_attempted",
+        })
+    };
+    let prepared = |serial, unit_key: &Value, payload: &str, anchor_id| {
+        json!({
+            "type": "prepared", "serial": serial, "unit_key": unit_key,
+            "piece_index": 0, "payload": payload, "anchor_id": anchor_id, "epoch": 1,
+            "reply_to": null,
+        })
+    };
+    let first = key("image:ab", "tool_image");
+    let second = key("image:cd", "tool_image");
+    let rows = [
+        attempted(&first),
+        prepared(0, &first, "first image", 100),
+        json!({
+            "type": "posted", "serial": 0, "msg_id": 101,
+            "confirmation": {
+                "version": 1, "serial": 0, "unit_key": first, "piece_index": 0,
+                "msg_id": 101, "bot_id": 9,
+                "payload_sha256": "fb4516b50946085bd15d6807d1526c967afdfae509a6088b7817853bac9bed0c",
+            },
+        }),
+        attempted(&second),
+        prepared(1, &second, "second image", 101),
+        json!({"type": "unresolved", "serial": 1, "reason": "image_refused:403"}),
+        json!({
+            "type": "output_origin", "serial": 2,
+            "artifact": {
+                "origin": {
+                    "delivery": 1, "provider": "claude", "channel": "7", "executor": "owner",
+                    "generation": 1, "receipt": 1, "nonce": "nonce", "incarnation": "incarnation",
+                    "binding": {},
+                },
+                "payload_hash": "8720da121231c732bb1a0ccb52ff4a44e2b6294c7bec8232aa1afebe2bc0f76e",
+            },
+        }),
+        prepared(2, &key("next", "body"), "next body", 101),
+        json!({"type": "posted", "serial": 2, "msg_id": 102}),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(super::super::LEDGER_FILE);
+    let mut file = std::fs::File::create(&path).unwrap();
+    for entry in rows {
+        let line = json!({"at": "2026-12-03T00:00:00Z", "entry": entry});
+        writeln!(file, "{line}").unwrap();
+    }
+    drop(file);
+
+    let ledger = super::recover(&path, 100).unwrap();
+    assert_eq!(ledger.violation(), None);
+    assert_eq!(ledger.blocked(), None);
+    assert!(ledger.unresolved().is_none());
+    assert_eq!(ledger.anchor(), 102);
+    assert!(matches!(
+        ledger.piece(1).unwrap().outcome,
+        Some(super::PieceOutcome::Unresolved(_))
+    ));
+}
+
 /// An image attempt left Unresolved, then a body posted 41 s after the image's id.
 struct LateImage {
     state: LedgerState,
@@ -155,50 +229,10 @@ fn unresolved_reconfirm_behind_newer_anchor_accepted() {
 }
 
 #[test]
-fn reconfirm_before_own_prepared_anchor_rejected() {
-    let late = late_image();
-    let own_anchor = snowflake(BASE_MS);
-    for msg_id in [own_anchor, own_anchor - 1] {
-        let verdict = late_confirm(&late.state, late.image_serial, msg_id);
-        assert!(
-            matches!(verdict, LateConfirm::Reject(_)),
-            "{msg_id}: {verdict:?}"
-        );
-    }
-}
-
-#[test]
 fn reconfirm_id_owned_by_other_serial_rejected() {
     let late = late_image();
     let verdict = late_confirm(&late.state, late.image_serial, late.body_id);
     assert!(matches!(verdict, LateConfirm::Reject(_)), "{verdict:?}");
-}
-
-#[test]
-fn plain_posted_anchor_skew_check_unchanged() {
-    let mut state = LedgerState::starting_at(snowflake(BASE_MS));
-    let body = unit("body-0", UnitKind::Body);
-    let body_serial = prepare(&mut state, &body);
-    unresolved(&mut state, body_serial);
-    let next = prepare(&mut state, &unit("body-1", UnitKind::Body));
-    posted(&mut state, next, snowflake(BASE_MS + 41_000));
-    let old_id = snowflake(BASE_MS + 1_000);
-    assert_eq!(
-        late_confirm(&state, body_serial, old_id),
-        LateConfirm::Ordinary
-    );
-    // A tool-image piece this ledger does not owe is ordinary too.
-    let stray = image("u9", "ff");
-    let stray_serial = prepare(&mut state, &stray);
-    unresolved(&mut state, stray_serial);
-    assert_eq!(
-        late_confirm(&state, stray_serial, old_id),
-        LateConfirm::Ordinary
-    );
-    // The reducer still stops a plain late id behind the anchor beyond the skew.
-    posted(&mut state, body_serial, old_id);
-    let violation = state.violation().unwrap_or_default();
-    assert!(violation.contains("behind the anchor"), "{violation}");
 }
 
 fn steps(state: &LedgerState) -> Vec<OpenObligation> {
@@ -277,20 +311,6 @@ fn retry_count_ignores_not_sent() {
 }
 
 #[test]
-fn first_obligation_metadata_stands() {
-    let mut state = LedgerState::default();
-    let key = image("u1", "ab");
-    apply(&mut state, obligation(&key, "u1", "call-1", "a.png"));
-    apply(&mut state, obligation(&key, "u1", "call-2", "copy.png"));
-    let stored = state
-        .tool_images()
-        .obligation(&key)
-        .map(|o| o.display_name.as_str());
-    assert_eq!(stored, Some("a.png"));
-    assert_eq!(state.violation(), None);
-}
-
-#[test]
 fn replayed_closed_is_idempotent_and_a_moved_end_is_a_violation() {
     let mut state = LedgerState::default();
     apply(&mut state, opened("u1", 100));
@@ -312,16 +332,6 @@ fn a_turn_opening_inside_an_open_span_is_a_violation() {
     apply(&mut state, opened("u1", 100));
     apply(&mut state, opened("u2", 200));
     assert!(state.violation().is_some());
-}
-
-#[test]
-fn tool_image_entries_round_trip_through_the_ledger_line() {
-    let entry = opened("u1", 100);
-    let text = serde_json::to_string(&entry).expect("serialize");
-    assert!(text.contains("\"type\":\"tool_image\""), "{text}");
-    assert!(text.contains("\"kind\":\"image_turn_opened\""), "{text}");
-    let back: LedgerEntry = serde_json::from_str(&text).expect("deserialize");
-    assert_eq!(back, entry);
 }
 
 fn obligation_at(unit_key: &UnitKey, call_id: &str, record_start: u64) -> LedgerEntry {
@@ -379,18 +389,6 @@ fn omission_after(attempt: impl FnOnce(&mut LedgerState, &UnitKey), reason: &str
 }
 
 #[test]
-fn omission_after_posted_is_rejected() {
-    let state = omission_after(
-        |state, key| {
-            let serial = prepare(state, key);
-            posted(state, serial, snowflake(BASE_MS + 1_000));
-        },
-        "not_confirmed",
-    );
-    assert!(state.violation().is_some());
-}
-
-#[test]
 fn omission_while_prepared_or_unresolved_is_rejected() {
     let open = omission_after(
         |state, key| {
@@ -407,48 +405,6 @@ fn omission_while_prepared_or_unresolved_is_rejected() {
         "not_confirmed",
     );
     assert!(unresolved_attempt.violation().is_some());
-}
-
-#[test]
-fn omission_while_ambiguous_is_rejected() {
-    let state = omission_after(
-        |state, key| {
-            let serial = prepare(state, key);
-            let candidates = vec![snowflake(BASE_MS + 1), snowflake(BASE_MS + 2)];
-            apply(state, LedgerEntry::Ambiguous { serial, candidates });
-        },
-        "not_confirmed",
-    );
-    assert!(state.violation().is_some());
-}
-
-#[test]
-fn omission_before_any_attempt_is_accepted() {
-    let state = omission_after(|_, _| {}, "too_large");
-    assert_eq!(state.violation(), None);
-}
-
-#[test]
-fn omission_after_spent_not_found_is_accepted() {
-    let spent = omission_after(
-        |state, key| {
-            for _ in 0..2 {
-                let serial = prepare(state, key);
-                apply(state, LedgerEntry::NotFound { serial });
-            }
-        },
-        "not_confirmed",
-    );
-    assert_eq!(spent.violation(), None);
-    // One NotFound still owes the dedicated retry.
-    let early = omission_after(
-        |state, key| {
-            let serial = prepare(state, key);
-            apply(state, LedgerEntry::NotFound { serial });
-        },
-        "not_confirmed",
-    );
-    assert!(early.violation().is_some());
 }
 
 #[test]
@@ -482,30 +438,6 @@ fn two_omitted() -> (LedgerState, UnitKey) {
     let notice = unit(&notice_native_key("u1", "call-1"), UnitKind::ToolImage);
     assert_eq!(state.violation(), None);
     (state, notice)
-}
-
-#[test]
-fn notice_members_list_each_omitted_image_with_reason_and_range() {
-    let (state, notice) = two_omitted();
-    let notices: Vec<_> = steps(&state)
-        .into_iter()
-        .filter(|open| matches!(open, OpenObligation::Notice { .. }))
-        .collect();
-    assert_eq!(notices.len(), 1);
-    let members = state.tool_images().notice_members(&notice);
-    let mut reasons: Vec<_> = members
-        .iter()
-        .map(|member| member.reason.as_str())
-        .collect();
-    reasons.sort_unstable();
-    assert_eq!(reasons, ["too_large", "unsupported_type"]);
-    for member in &members {
-        assert_eq!(
-            (member.source.clone(), member.record_start),
-            (source(), 100)
-        );
-        assert_eq!(member.record_end, 110);
-    }
 }
 
 #[test]

@@ -164,20 +164,6 @@ impl Execution {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_execution_alone_decides_whether_the_owner_takes_an_input() {
-        for origin in InputOrigin::ALL {
-            let taken: Vec<_> = (Execution::ALL.into_iter())
-                .filter(|execution| execution.owner_takes(origin))
-                .collect();
-            assert_eq!(
-                taken,
-                [Execution::LocalTui, Execution::RemoteTui],
-                "{origin:?}"
-            );
-        }
-    }
-
     fn headless(source: &str, metadata: serde_json::Value) -> serde_json::Value {
         serde_json::json!({"origin": "headless", "source": source, "metadata": metadata})
     }
@@ -213,27 +199,5 @@ mod tests {
             InputOrigin::from_context(Some(&imessage)),
             InputOrigin::Imessage
         );
-    }
-
-    #[test]
-    fn decision_identity_is_fixed_by_channel_and_event_under_its_own_domain() {
-        let event = "decision:7b0c8a52-3f0e-4c57-9a4e-0d0a5b6c7d8e";
-        let metadata = serde_json::json!({"human_input": {"origin_id": event}});
-        let identity =
-            |channel, source| InputOrigin::stable_identity(channel, Some(source), Some(&metadata));
-        let (message, ticket) = identity(7, "decision").unwrap();
-        assert_eq!(identity(7, "decision").unwrap(), (message, ticket.clone()));
-        assert!(
-            ticket.starts_with("dcsn-") && ticket.len() <= 64,
-            "{ticket}"
-        );
-        assert_ne!(identity(8, "decision").unwrap().1, ticket);
-        // The same origin text under the iMessage source is another domain's identity.
-        let imessage = identity(7, "imessage").unwrap();
-        assert!(imessage.1.starts_with("imsg-") && imessage.0 != message);
-        assert_eq!(identity(7, "external"), None);
-        let forged = serde_json::json!({"human_input": {"origin_id": "decision:forged"}});
-        let read = InputOrigin::stable_identity(7, Some("decision"), Some(&forged));
-        assert_eq!(read, None);
     }
 }

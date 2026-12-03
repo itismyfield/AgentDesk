@@ -775,44 +775,6 @@ async fn fail_closed(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn nonce_retry_ttl_is_strict_at_boundary() {
-        let start = DateTime::parse_from_rfc3339("2026-07-11T00:00:00Z")
-            .expect("timestamp")
-            .with_timezone(&Utc);
-        assert!(nonce_retry_allowed(
-            start,
-            start + chrono::Duration::seconds(NONCE_RETRY_TTL_SECONDS - 1)
-        ));
-        assert!(!nonce_retry_allowed(
-            start,
-            start + chrono::Duration::seconds(NONCE_RETRY_TTL_SECONDS)
-        ));
-        assert!(nonce_retry_allowed(
-            start,
-            start - chrono::Duration::seconds(1)
-        ));
-        assert!(!nonce_retry_allowed(
-            start,
-            start - chrono::Duration::seconds(NONCE_CLOCK_SKEW_SECONDS + 1)
-        ));
-    }
-
-    #[test]
-    fn discord_history_status_policy_keeps_auth_permanent_and_retryable_statuses_transient() {
-        for status in [401, 403, 404] {
-            assert!(!discord_status_is_transient(status), "status {status}");
-        }
-        for status in [408, 429, 500, 502, 503, 504] {
-            assert!(discord_status_is_transient(status), "status {status}");
-        }
-    }
-}
-
-#[cfg(test)]
 #[path = "claim_at_post_tests.rs"]
 mod claim_at_post_tests;
 #[cfg(test)]

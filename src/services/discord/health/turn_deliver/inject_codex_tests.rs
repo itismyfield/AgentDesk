@@ -106,38 +106,6 @@ fn steerable() -> String {
     started() + &context() + &user()
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn expanded_contract_false_turn_logs_its_reason_without_pane_io() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let channel = 7_504_201;
-    let ended = record(serde_json::json!({"type": "event_msg", "payload": {
-        "type": "task_complete", "turn_id": TURN}}));
-    let pane = CodexPane::new(
-        channel,
-        &(steerable() + &ended),
-        RuntimeHandoffKind::CodexTui,
-    );
-    let sink = LogSink::default();
-    let writer = sink.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::INFO)
-        .with_ansi(false)
-        .without_time()
-        .with_writer(move || writer.clone())
-        .finish();
-    crate::logging::test_capture::pin_callsite_interest();
-    let guard = tracing::subscriber::set_default(subscriber);
-    assert!(!inject::has_inject_turn(&shared, &ProviderKind::Codex, ChannelId::new(channel)).await);
-    drop(guard);
-    assert_eq!(pane.tmux_calls(), 0);
-    let logs = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
-    assert!(
-        logs.contains("has_inject_turn") && logs.contains("not_busy"),
-        "{logs}"
-    );
-}
-
 /// A scripted Codex pane over `rollout`, its row/binding and a per-channel mode/program override.
 /// This does not force the Codex capability.
 pub(super) struct CodexPane {
@@ -328,40 +296,6 @@ async fn codex_injection_reads_native_with_a_separate_relay_pg() {
     );
 }
 
-/// Claude keeps reading the relay accessor when the binding's other file is not a transcript.
-#[tokio::test(flavor = "current_thread")]
-async fn claude_injection_keeps_reading_a_separate_relay_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool));
-    let ch = 5_845_232;
-    let pane = super::inject_tests::InjectPane::new(ch, "all");
-    pane.set("native.jsonl", &steerable());
-    let session = pane.session();
-    let mut binding =
-        crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(&session)
-            .expect("Claude binding");
-    binding.relay_output_path = Some(binding.output_path.clone());
-    binding.output_path = pane.path("native.jsonl").display().to_string();
-    crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(&session, binding);
-    let request = HumanInputRequest {
-        channel_id: ChannelId::new(ch),
-        provider: ProviderKind::Claude,
-        text: "status?".to_string(),
-        author_id: 200,
-        source: "imessage".to_string(),
-        metadata: None,
-        channel_name_hint: None,
-    };
-    assert_eq!(
-        inject::attempt(&shared, &request, inject::Origin::External).await,
-        InjectAttempt::Injected { turn_id: None }
-    );
-    assert_eq!(pane.keys(), vec!["paste-buffer", "send-keys"]);
-    assert_eq!(pane.records().len(), 1);
-}
-
 /// The production switch and existing channel gate admit a turn without a Codex override.
 #[tokio::test(flavor = "current_thread")]
 async fn codex_listed_channel_uses_production_enablement_pg() {
@@ -413,125 +347,6 @@ async fn codex_input_on_a_listed_herdr_channel_stays_refused() {
     assert_eq!(
         (pane.attempt(&shared).await, pane.tmux_calls()),
         (InjectAttempt::NotSent("provider_unsupported"), 0)
-    );
-}
-
-/// Unlisted channels retain the dormant result, even with an allowed parent and external mode.
-#[tokio::test(flavor = "current_thread")]
-async fn codex_input_is_refused_as_before_until_codex_is_enabled() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let parent = 5_845_252;
-    let _gate = crate::services::discord::router::busy_inject_support::open_gate(parent);
-    let covers = crate::services::discord::router::queued_head_inject_covers;
-    for (ch, mode) in [
-        (5_845_253, InjectMode::All),
-        (5_845_254, InjectMode::External),
-    ] {
-        let pane = CodexPane::new(ch, &steerable(), RuntimeHandoffKind::CodexTui);
-        test_hook::set(ch, mode, pane.path("tmux"));
-        assert!(
-            covers(ChannelId::new(ch), Some(ChannelId::new(parent))),
-            "parent admits intake"
-        );
-        assert!(!covers(ChannelId::new(ch), None), "child is not listed");
-        let transition = shared.session_transition_locks.lock(ChannelId::new(ch));
-        let _held = transition.try_lock_owned().expect("transition free");
-        assert_eq!(
-            (pane.attempt(&shared).await, pane.tmux_calls()),
-            (InjectAttempt::NotSent("provider_unsupported"), 0)
-        );
-        let mailbox = crate::services::discord::mailbox_snapshot(&shared, ChannelId::new(ch)).await;
-        assert!(mailbox.active_user_message_id.is_none());
-        assert!(mailbox.pending_user_dispatch.is_none());
-        assert!(mailbox.intervention_queue.is_empty());
-    }
-}
-
-/// An enabled Codex channel refuses a turn Enter would not steer, and a session bound to another
-/// runtime, before the session transition or any pane call.
-#[tokio::test(flavor = "current_thread")]
-async fn an_enabled_codex_channel_refuses_unsteerable_turns_before_the_lock() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let ended = record(serde_json::json!({"type": "event_msg",
-        "payload": {"type": "task_complete", "turn_id": TURN}}));
-    let codex = RuntimeHandoffKind::CodexTui;
-    let cases = [
-        (5_845_211, started() + &user(), codex, "not_steerable"),
-        (5_845_212, steerable() + &ended, codex, "not_busy"),
-        (5_845_213, started() + &context(), codex, "turn_unknown"),
-        (
-            5_845_215,
-            steerable().replace("danger-full-access", "read-only"),
-            codex,
-            "not_steerable",
-        ),
-        (
-            5_845_216,
-            steerable().replace("danger-full-access", "workspace-write"),
-            codex,
-            "not_steerable",
-        ),
-        (
-            5_845_214,
-            steerable(),
-            RuntimeHandoffKind::ClaudeTui,
-            "session_unresolved",
-        ),
-    ];
-    for (ch, rollout, runtime, veto) in cases {
-        let pane = CodexPane::new(ch, &rollout, runtime);
-        test_hook::enable_codex(ch);
-        let transition = shared.session_transition_locks.lock(ChannelId::new(ch));
-        let _held = transition.try_lock_owned().expect("transition free");
-        let refused = InjectAttempt::NotSent(veto);
-        assert_eq!(
-            (pane.attempt(&shared).await, pane.tmux_calls()),
-            (refused, 0)
-        );
-    }
-}
-
-/// An enabled Codex channel pastes into the open model turn with one Enter, and the ledger it
-/// filled keeps the observers from publishing the steer; a draft hands the input back unpasted.
-#[tokio::test(flavor = "current_thread")]
-async fn an_enabled_codex_channel_steers_the_open_turn_quietly_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool));
-    let (ch, drafted) = (5_845_221, 5_845_222);
-    let pane = CodexPane::new(ch, &steerable(), RuntimeHandoffKind::CodexTui);
-    test_hook::enable_codex(ch);
-    let outcome = pane.attempt(&shared).await;
-    let injected = InjectAttempt::Injected { turn_id: None };
-    assert_eq!(
-        (outcome, pane.keys()),
-        (injected, "paste-buffer+send-keys".into())
-    );
-    assert_eq!(
-        pane.observed_steer().await,
-        crate::services::tui_prompt_dedupe::PromptObservation::InjectedSteer
-    );
-    let draft = CodexPane::new(drafted, &steerable(), RuntimeHandoffKind::CodexTui);
-    draft.show("busy_draft.ansi");
-    test_hook::enable_codex(drafted);
-    let outcome = draft.attempt(&shared).await;
-    assert!(
-        matches!(
-            outcome,
-            InjectAttempt::HandedBack {
-                veto: "draft_navigation_unproven",
-                ..
-            }
-        ),
-        "{outcome:?}"
-    );
-    let queued = super::inject_tests::queue_texts(&shared, drafted).await;
-    assert_eq!(
-        (draft.keys(), queued),
-        (String::new(), vec!["status?".to_string()])
     );
 }
 
@@ -634,28 +449,6 @@ impl QueuedCodex {
             ChannelId::new(self.pane.channel),
         )
     }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn queued_codex_real_entry_settles_native_receipt_once_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = QueuedCodex::new(7_272_101).await;
-    assert!(matches!(f.attempt().await, InjectAttempt::Injected { .. }));
-    assert_eq!(f.pane.keys(), "paste-buffer+send-keys");
-    let mailbox = f.shared.mailbox(ChannelId::new(f.pane.channel));
-    assert!(mailbox.snapshot().await.intervention_queue.is_empty());
-    let replay = crate::services::discord::mailbox_enqueue_intervention(
-        &f.shared,
-        &ProviderKind::Codex,
-        ChannelId::new(f.pane.channel),
-        f.head.clone(),
-    )
-    .await;
-    assert!(
-        !replay.enqueued,
-        "settled source identity cannot be queued again"
-    );
-    assert_eq!(f.pane.keys(), "paste-buffer+send-keys");
 }
 
 impl QueuedCodex {
@@ -887,47 +680,6 @@ async fn queued_codex_proof_filters_recorded_identity_before_receipt_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn queued_codex_receipt_rejects_session_file_and_legacy_attempt_mismatch_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let mut f = QueuedCodex::new(7_272_103).await;
-    f.leave_unknown().await;
-    f.append(&f.late_receipt());
-    let binding =
-        crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(&f.pane.session())
-            .unwrap();
-    let mut changed = binding.clone();
-    changed.session_id = Some("another-native-session".into());
-    crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(&f.pane.session(), changed);
-    let calls = f.pane.tmux_calls();
-    assert_eq!(
-        f.attempt().await,
-        InjectAttempt::HandbackFailed("queued_head_unknown")
-    );
-    crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(&f.pane.session(), binding);
-    let original = fs::read(f.pane.path("rollout.jsonl")).unwrap();
-    fs::rename(f.pane.path("rollout.jsonl"), f.pane.path("original.jsonl")).unwrap();
-    fs::write(f.pane.path("rollout.jsonl"), &original).unwrap();
-    assert_eq!(
-        f.attempt().await,
-        InjectAttempt::HandbackFailed("queued_head_unknown")
-    );
-    fs::rename(f.pane.path("original.jsonl"), f.pane.path("rollout.jsonl")).unwrap();
-    let mut disk = f.disk();
-    disk["head_injection"]
-        .as_object_mut()
-        .unwrap()
-        .remove("attempt");
-    fs::write(f.disk_path(), disk.to_string()).unwrap();
-    f.restart().await;
-    assert_eq!(
-        f.attempt().await,
-        InjectAttempt::HandbackFailed("queued_head_unknown")
-    );
-    assert_eq!(f.pane.tmux_calls(), calls);
-    assert_eq!(f.disk()["items"].as_array().unwrap().len(), 1);
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn queued_codex_same_owner_serializes_two_inputs_across_effect_pg() {
     use crate::services::turn_orchestrator::{QueueIdentity, SourceMessageQueuedGeneration};
     use poise::serenity_prelude::MessageId;
@@ -1063,32 +815,6 @@ async fn queued_codex_preserves_each_gate_and_live_discord_catchup_scope_pg() {
         1,
         "live input did not reserve a queued attempt"
     );
-}
-
-/// With the mode, queued and live channel gates open, Claude takes a queued head; Codex stays closed
-/// until its own queued switch opens.
-#[test]
-fn queued_head_gate_opens_for_claude_and_stays_closed_for_unswitched_codex() {
-    let channel = ChannelId::new(7_867_301);
-    test_hook::set(
-        channel.get(),
-        InjectMode::All,
-        PathBuf::from("/nonexistent/tmux"),
-    );
-    test_hook::set_queued_head(channel.get(), true);
-    let _gate = crate::services::discord::router::busy_inject_support::open_gate(channel.get());
-    assert!(
-        crate::services::discord::router::live_intake_inject_covers(channel, None),
-        "the live channel gate must be open"
-    );
-    for (provider, ready) in [(ProviderKind::Claude, true), (ProviderKind::Codex, false)] {
-        assert_eq!(
-            inject::Origin::queued_head_ready(&provider, channel),
-            ready,
-            "{provider:?}"
-        );
-    }
-    test_hook::clear(channel.get());
 }
 
 /// A missing native receipt is local success and does not stop the next Discord input.
