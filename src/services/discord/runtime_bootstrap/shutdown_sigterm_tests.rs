@@ -225,8 +225,8 @@ async fn c2_sigterm_handler_dispatch_persists_and_consumes_shutdown_slot() {
 const SIGTERM_ISOLATION_CHILD_ENV: &str = "AGENTDESK_TEST_SIGTERM_ISOLATION_CHILD";
 const SIGTERM_ISOLATION_PROOF: &str = "c2b-sigterm-isolation.proof";
 
-/// An injected signal never installs the process-wide SIGTERM handler, and only a delivered one
-/// persists and takes its slot; runs in a child process because the disposition is global.
+/// An injected signal leaves the process-wide SIGTERM disposition and mark alone. Only a delivered
+/// signal persists state and takes its slot. A child process isolates the global state.
 #[cfg(unix)]
 #[test]
 fn c2b_injected_sigterm_never_installs_the_os_handler() {
@@ -240,7 +240,7 @@ fn c2b_injected_sigterm_never_installs_the_os_handler() {
         .env(SIGTERM_ISOLATION_CHILD_ENV, "1")
         .env("AGENTDESK_ROOT_DIR", temp.path())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::inherit())
         .status()
         .expect("spawn isolated sigterm child");
     assert!(status.success(), "isolated sigterm child failed");
@@ -303,6 +303,10 @@ fn c2b_sigterm_isolation_child() {
             }
             handler.await.expect("handler join");
         });
+        assert!(
+            !*super::super::boot_sigterm::watch().borrow(),
+            "delivered={delivered}: the process-wide SIGTERM mark was set"
+        );
         assert_eq!(
             disposition(),
             libc::SIG_DFL,
