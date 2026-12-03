@@ -1,7 +1,5 @@
-//! Release notes (#8602): the daily generator PUTs one issue (a period, a title and its A2UI
-//! messages and data model); the dashboard lists and reads them. Storage is the shared PG table
-//! `release_notes`, one row per period. An issue lives 7 days after its last write: PUT deletes
-//! the expired rows and every read hides them, so no background job is needed.
+//! Release notes: the generator PUTs one issue per period into PG `release_notes`; the dashboard
+//! lists and reads them. Rows expire 7 days after the last write (PUT purges, reads hide).
 
 use axum::{
     Json,
@@ -204,7 +202,7 @@ pub async fn get(State(state): State<AppState>, Path(id): Path<String>) -> AppRe
 
 #[cfg(test)]
 mod tests {
-    // HTTP contract of `/api/release-notes` (#8602) against a throwaway PG database.
+    // HTTP contract of `/api/release-notes` against a throwaway PG database.
 
     use super::*;
     use axum::{
