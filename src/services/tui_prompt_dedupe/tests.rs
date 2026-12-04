@@ -749,7 +749,7 @@ fn evict_dead_tmux_mirror_drops_runtime_and_channel_then_allows_reregister() {
         .unwrap_or_else(|poison| poison.into_inner());
     reset_state();
 
-    let tmux = "AgentDesk-claude-adk-cc-t1504468805772902471";
+    let tmux = "AgentDesk-claude-adk-cc-t4242";
     register_tmux_runtime_binding(
         tmux,
         TuiRuntimeBinding {
@@ -762,12 +762,9 @@ fn evict_dead_tmux_mirror_drops_runtime_and_channel_then_allows_reregister() {
             relay_last_offset: None,
         },
     );
-    register_tmux_channel(tmux, 1_504_468_805_772_902_471);
+    register_tmux_channel(tmux, 4242);
     assert!(runtime_binding_for_tmux_session(tmux).is_some());
-    assert_eq!(
-        owner_channel_for_tmux_session(tmux),
-        Some(1_504_468_805_772_902_471)
-    );
+    assert_eq!(owner_channel_for_tmux_session(tmux), Some(4242));
 
     // Eviction removes both mirror maps and reports the change once.
     assert!(evict_dead_tmux_mirror(tmux));
@@ -797,12 +794,9 @@ fn evict_dead_tmux_mirror_drops_runtime_and_channel_then_allows_reregister() {
             relay_last_offset: None,
         },
     );
-    register_tmux_channel(tmux, 1_504_468_805_772_902_471);
+    register_tmux_channel(tmux, 4242);
     assert!(runtime_binding_for_tmux_session(tmux).is_some());
-    assert_eq!(
-        owner_channel_for_tmux_session(tmux),
-        Some(1_504_468_805_772_902_471)
-    );
+    assert_eq!(owner_channel_for_tmux_session(tmux), Some(4242));
 }
 
 #[test]
