@@ -9,6 +9,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedState, load_hosted_execution_pg,
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::agy_acp::plan::RecordedStdio;
 use crate::services::codex_tui::canary::CANARY_TMUX;
 use crate::services::herdr_admission::{self, StopCause};
 use crate::services::herdr_launch::{HerdrLaunchEndpoint, o_bootstrap_base, o_writer_ready};
@@ -65,6 +66,10 @@ pub enum HerdrRefusal {
     },
     OWriterNotReady,
     ExecutorNotWired,
+    /// A recorded relay plan names another endpoint or owner than the channel and its row.
+    RecordedPlanHeld {
+        detail: &'static str,
+    },
 }
 
 impl std::fmt::Display for HerdrRefusal {
@@ -82,6 +87,7 @@ impl std::fmt::Display for HerdrRefusal {
             Self::AdmissionStopped { cause } => write!(f, "admission_stopped({})", cause.as_str()),
             Self::OWriterNotReady => f.write_str("o_writer_not_ready"),
             Self::ExecutorNotWired => f.write_str("executor_not_wired"),
+            Self::RecordedPlanHeld { detail } => write!(f, "recorded_plan_held({detail})"),
         }
     }
 }
@@ -171,7 +177,8 @@ pub async fn for_key(
     session_key: Option<&str>,
     channel_key: bool,
 ) -> TurnHost {
-    let (host, verified_bound) = resolve(pool, provider, channel_id, session_key, true).await;
+    let (host, verified_bound) =
+        resolve(pool, provider, channel_id, session_key, (true, None)).await;
     if channel_key {
         // Synchronous readers of a thread's current execution read this final judgement.
         thread_host::record_judged(channel_id, recorded_execution(&host, verified_bound));
@@ -194,10 +201,30 @@ fn recorded_execution(host: &TurnHost, verified_bound: bool) -> Option<bool> {
             | HerdrRefusal::ExecutorNotWired,
         ) => verified_bound.then_some(true),
         TurnHost::Refused(
-            HerdrRefusal::HostedHerdrUnconfigured { .. } | HerdrRefusal::HostedRowUnreadable { .. },
+            HerdrRefusal::HostedHerdrUnconfigured { .. }
+            | HerdrRefusal::HostedRowUnreadable { .. }
+            | HerdrRefusal::RecordedPlanHeld { .. },
         )
         | TurnHost::Return(_) => None,
     }
+}
+
+/// The turn host of `plan`'s turn. Without a recorded relay it is [`for_turn`]'s judgement; with
+/// one, a configured channel is judged on the relay's capability, never as tmux.
+pub async fn for_planned_turn(
+    pool: Option<&PgPool>,
+    plan: &crate::services::agy_acp::plan::ExecutionPlan,
+    provider: &ProviderKind,
+    channel_id: u64,
+    session_key: Option<&str>,
+) -> TurnHost {
+    let Some(recorded) = &plan.recorded else {
+        return for_turn(pool, provider, channel_id, session_key).await;
+    };
+    let execution = (true, Some(recorded));
+    let (host, verified_bound) = resolve(pool, provider, channel_id, session_key, execution).await;
+    thread_host::record_judged(channel_id, recorded_execution(&host, verified_bound));
+    host
 }
 
 /// Reads the selected host and its current row without admission or output-writer gates.
@@ -208,7 +235,7 @@ pub async fn for_observation(
     channel_id: u64,
     session_key: Option<&str>,
 ) -> TurnHost {
-    resolve(pool, provider, channel_id, session_key, false)
+    resolve(pool, provider, channel_id, session_key, (false, None))
         .await
         .0
 }
@@ -219,19 +246,22 @@ async fn resolve(
     provider: &ProviderKind,
     channel_id: u64,
     session_key: Option<&str>,
-    execution: bool,
+    (execution, recorded): (bool, Option<&RecordedStdio>),
 ) -> (TurnHost, bool) {
     let configured_endpoint = |channel_id| session_hosts::herdr_endpoint(channel_id);
     if let Some(endpoint) = configured_endpoint(channel_id) {
-        let host = configured_turn(
-            pool,
-            provider,
-            channel_id,
-            session_key,
-            (endpoint, execution),
-            None,
-        );
-        return (host.await, false);
+        let host = match recorded {
+            Some(plan) => recorded_turn(pool, plan, session_key, endpoint).await,
+            None => {
+                let execution = (endpoint, execution);
+                configured_turn(pool, provider, channel_id, session_key, execution, None).await
+            }
+        };
+        return (host, false);
+    }
+    if recorded.is_some() {
+        let held = HerdrRefusal::RecordedPlanHeld { detail: "endpoint" };
+        return (TurnHost::Refused(held), false);
     }
     let row = read_row(pool, session_key).await;
     let policy = crate::services::session_host::surface_policy::policy_channel(channel_id);
@@ -483,6 +513,48 @@ async fn configured_plan(
         row,
         bootstrap,
     })
+}
+
+/// For a configured relay turn, checks the endpoint, local node, row readability and ownership,
+/// and the admission switch. Output writer readiness is outside this check.
+async fn recorded_turn(
+    pool: Option<&PgPool>,
+    plan: &RecordedStdio,
+    session_key: Option<&str>,
+    endpoint: ChannelEndpoint,
+) -> TurnHost {
+    let held = |detail| Err(HerdrRefusal::RecordedPlanHeld { detail });
+    let judged = async {
+        if session_hosts::local_node().as_deref() != Some(endpoint.execution_node.as_str()) {
+            let node = endpoint.execution_node;
+            return Err(HerdrRefusal::EndpointNotLocal { node });
+        }
+        let endpoint = launch_endpoint(endpoint);
+        if endpoint != plan.endpoint {
+            return held("endpoint");
+        }
+        let read = read_row(pool, session_key).await;
+        if herdr_trace(&read) == Some(None) {
+            let detail = "hosted execution record is unreadable".into();
+            return Err(HerdrRefusal::HostedRowUnreadable { detail });
+        }
+        let row = read.map_err(|detail| HerdrRefusal::HostedRowUnreadable { detail })?;
+        if let Some(HostedRecord::Known(record)) = row.as_ref().map(|row| &row.record)
+            && record.owner != plan.owner
+        {
+            return held("owner");
+        }
+        herdr_admission::check().map_err(|cause| HerdrRefusal::AdmissionStopped { cause })?;
+        Ok(HerdrTurnPlan {
+            endpoint,
+            row,
+            bootstrap: false,
+        })
+    };
+    match judged.await {
+        Ok(plan) => TurnHost::Herdr(Box::new(plan)),
+        Err(refusal) => TurnHost::Refused(refusal),
+    }
 }
 
 /// Whether the pin-blocked canary writer's Herdr launch may start: a vacant old pane, a live owned

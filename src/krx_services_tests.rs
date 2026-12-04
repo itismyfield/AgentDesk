@@ -72,3 +72,80 @@ fn run_from_args_serves_a_hook_relay_worker_handoff_before_parsing_arguments() {
         );
     }
 }
+
+/// The relay pane command starts the relay through this binary's entry; a dropped client leaves
+/// the relay and agy running. This test's child process is the pane.
+#[cfg(unix)]
+#[test]
+fn a_relay_pane_command_starts_the_relay_through_run_from_args() {
+    use crate::services::agy_acp::lifecycle_tests::{alive, fake_launch, pid_file};
+    use crate::services::agy_acp::plan::RecordedStdio;
+    use crate::services::agy_acp::relay::Controller;
+    use crate::services::agy_acp::relay::launch::RelayLaunch;
+    use crate::test_support::wait::WAIT_CAP;
+    const TEST: &str =
+        "krx_services_tests::a_relay_pane_command_starts_the_relay_through_run_from_args";
+    const PANE: &str = "ADK_KRX_RELAY_PANE_PROBE";
+    if std::env::var_os(PANE).is_some() {
+        crate::run_from_args().expect("the relay serves until agy exits");
+        return;
+    }
+    let (tmp, root) = (
+        tempfile::tempdir_in("/tmp").unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let owner = crate::db::dispatched_sessions::hosted_execution::HostedOwner {
+        provider: "antigravity".into(),
+        discord_token_hash: "discord_0123456789abcdef".into(),
+        channel_id: "1479671301387059406".into(),
+        logical_key: "AgentDesk-antigravity-relay".into(),
+        owner_node: "test-node".into(),
+        runtime_root: root.path().display().to_string(),
+    };
+    let plan = RecordedStdio {
+        endpoint: crate::services::herdr_launch::HerdrLaunchEndpoint {
+            execution_node: "test-node".into(),
+            config_key: "herdr.default".into(),
+            socket_addr: "/adk/herdr.sock".into(),
+            herdr_session: "agentdesk".into(),
+        },
+        owner,
+        identity:
+            crate::db::dispatched_session_canonical_identity::SessionIdentityKind::DiscordChannel,
+        execution_nonce: uuid::Uuid::new_v4(),
+        witness: crate::services::session_host::ServerWitness::for_test(1),
+    };
+    let provider = fake_launch(tmp.path(), "pane");
+    let entry = std::env::current_exe().unwrap();
+    let relays = tmp.path().join("relays");
+    let relay = RelayLaunch::prepare(&relays, plan, &provider, "cfg".into(), &entry).unwrap();
+    // The pane types the command; libtest's own arguments follow so the child runs this test.
+    let pane = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(format!("{} --exact {TEST} --nocapture", relay.command()))
+        .env(PANE, "1")
+        .env("AGENTDESK_ROOT_DIR", root.path())
+        .env("AGENTDESK_CONFIG", root.path().join("agentdesk.yaml"))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let pid = runtime.block_on(async {
+        let first = relay.attach(WAIT_CAP).await.unwrap();
+        let pid = pid_file(tmp.path(), "pane.log.pid");
+        drop(first);
+        let again = relay.attach(WAIT_CAP).await.unwrap();
+        assert!(again.barrier().start > 0);
+        let mut foreign = relay.header().clone();
+        foreign.execution_nonce = uuid::Uuid::new_v4();
+        assert!(Controller::attach(relay.dir(), &foreign).await.is_err());
+        pid
+    });
+    assert!(alive(pid), "agy outlives the dropped clients");
+    assert_eq!(unsafe { libc::kill(-(pid as i32), libc::SIGKILL) }, 0);
+    let output = pane.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("1 passed; 0 failed"), "{output:?}");
+}
