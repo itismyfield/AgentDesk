@@ -177,7 +177,7 @@ mod tests {
             ProviderKind::Codex,
             channel_id,
             Some("adk-4259".to_string()),
-            343_742_347_365_974_026,
+            42_001,
             user_msg_id,
             18,
             "user prompt".to_string(),
