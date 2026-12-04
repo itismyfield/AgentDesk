@@ -1059,7 +1059,10 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(&path).expect("read final row"))
                 .expect("parse final row");
         assert_eq!(
-            (serde_json::to_value(&local).unwrap(), durable.request_owner_user_id),
+            (
+                serde_json::to_value(&local).unwrap(),
+                durable.request_owner_user_id
+            ),
             (serde_json::to_value(&durable).unwrap(), 42_593_010),
             "every successful write must return the exact persisted snapshot",
         );
