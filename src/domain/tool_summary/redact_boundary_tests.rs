@@ -38,4 +38,13 @@ fn known_token_prefixes_respect_word_boundary() {
             assert_eq!(masked, format!("{prefix}***{suffix}"), "must mask {input}");
         }
     }
+
+    for input in ["cache-AKIAIOSFODNN7EXAMPLE", "cache_ASIAIOSFODNN7EXAMPLE"] {
+        let (head, _) = input.split_at(6);
+        assert_eq!(
+            redact_token_prefixes(input),
+            format!("{head}***"),
+            "must mask {input}"
+        );
+    }
 }

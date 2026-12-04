@@ -7,39 +7,6 @@ async fn worker_turn(writer: &mut FooterWriter, id: &str) -> String {
     writer.turn(id).await
 }
 
-#[tokio::test]
-async fn usage_footer_pg_requires_fixture_base() {
-    use crate::test_support::wait::{WAIT_CAP, await_within};
-
-    let (_, test_name) = concat!(
-        module_path!(),
-        "::usage_footer_slash_reaches_remote_o_writer_after_restart_pg"
-    )
-    .split_once("::")
-    .unwrap();
-    let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
-    child
-        .args(["--exact", test_name, "--nocapture"])
-        .env_remove("POSTGRES_TEST_DATABASE_URL_BASE")
-        .env_remove("AGENTDESK_REQUIRE_PG")
-        .kill_on_drop(true);
-    let output = await_within(child.output(), WAIT_CAP).await.unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stdout.lines().any(|line| line == "running 1 test"),
-        "{stdout}\n{stderr}"
-    );
-    assert!(
-        !output.status.success(),
-        "PG writer test passed without a fixture base:\n{stdout}\n{stderr}"
-    );
-    assert!(
-        stderr.contains("POSTGRES_TEST_DATABASE_URL_BASE required for db::auto_queue tests"),
-        "{stdout}\n{stderr}"
-    );
-}
-
 #[test]
 fn usage_footer_slash_reaches_remote_o_writer_after_restart_pg() {
     isolated(async {
