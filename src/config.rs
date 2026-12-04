@@ -17,9 +17,9 @@ mod agent_memory;
 pub use agent_memory::{AgentDef, SharedKnowledgeInjection};
 mod agent_channels;
 pub use agent_channels::{AgentChannelConfig, AgentChannels};
-use agent_channels::{
-    default_true, deserialize_optional_u64, deserialize_optional_u64_vec, normalized_channel_value,
-};
+use agent_channels::{default_true, normalized_channel_value};
+mod discord;
+pub use discord::{BotConfig, DiscordBotAuthConfig, DiscordConfig};
 mod channel_alias;
 pub use channel_alias::resolve_channel_alias;
 pub mod runtime_profile;
@@ -210,36 +210,6 @@ pub struct ServerConfig {
     pub browser_guard: BrowserGuardMode,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
-pub struct DiscordConfig {
-    #[serde(default)]
-    pub bots: std::collections::HashMap<String, BotConfig>,
-    #[serde(default)]
-    pub guild_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dm_default_agent: Option<String>,
-    #[serde(
-        default,
-        deserialize_with = "deserialize_optional_u64",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub owner_id: Option<u64>,
-    #[serde(
-        default,
-        alias = "scheduledMessageRequiredMentionUserIds",
-        skip_serializing_if = "Vec::is_empty"
-    )]
-    pub scheduled_message_required_mention_user_ids: Vec<String>,
-    #[serde(
-        default,
-        skip_serializing_if = "decisions::DecisionsConfig::is_default"
-    )]
-    pub decisions: decisions::DecisionsConfig,
-    /// Secretary channel ids whose progress posts and quiet-hour notices skip the push.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub secretary_channels: Vec<String>,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ProviderConfig {
@@ -264,82 +234,6 @@ impl Config {
             .get(&key)
             .and_then(|config| config.tui_hosting)
             .unwrap_or_else(|| default_provider_tui_hosting(&key))
-    }
-}
-
-#[derive(Clone, Default, Deserialize, Serialize, PartialEq)]
-#[serde(default)]
-pub struct BotConfig {
-    // Issue #2047 Finding 6 — bot token must never leave the process via
-    // Serialize/Debug. Settings.runtime-config and any future debug log
-    // (`tracing::debug!("{:?}", state.config)`) would otherwise echo the raw
-    // Discord secret. `skip_serializing` drops the field from JSON output and
-    // the manual `Debug` impl below masks the value as `<redacted>`.
-    #[serde(default, skip_serializing)]
-    pub token: Option<String>,
-    #[serde(default)]
-    pub description: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent: Option<String>,
-    #[serde(default, skip_serializing_if = "DiscordBotAuthConfig::is_empty")]
-    pub auth: DiscordBotAuthConfig,
-}
-
-impl std::fmt::Debug for BotConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("BotConfig")
-            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
-            .field("description", &self.description)
-            .field("provider", &self.provider)
-            .field("agent", &self.agent)
-            .field("auth", &self.auth)
-            .finish()
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default)]
-pub struct DiscordBotAuthConfig {
-    #[serde(
-        default,
-        deserialize_with = "deserialize_optional_u64_vec",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub allowed_channel_ids: Option<Vec<u64>>,
-    #[serde(
-        default,
-        deserialize_with = "deserialize_optional_u64_vec",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub require_mention_channel_ids: Option<Vec<u64>>,
-    #[serde(
-        default,
-        deserialize_with = "deserialize_optional_u64_vec",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub allowed_user_ids: Option<Vec<u64>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub allowed_tools: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub allow_all_users: Option<bool>,
-    #[serde(
-        default,
-        deserialize_with = "deserialize_optional_u64_vec",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub allowed_bot_ids: Option<Vec<u64>>,
-}
-
-impl DiscordBotAuthConfig {
-    pub fn is_empty(&self) -> bool {
-        self.allowed_channel_ids.is_none()
-            && self.require_mention_channel_ids.is_none()
-            && self.allowed_user_ids.is_none()
-            && self.allowed_tools.is_none()
-            && self.allow_all_users.is_none()
-            && self.allowed_bot_ids.is_none()
     }
 }
 
