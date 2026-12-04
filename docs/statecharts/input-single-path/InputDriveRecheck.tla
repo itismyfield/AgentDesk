@@ -1,7 +1,7 @@
 -------------------------- MODULE InputDriveRecheck --------------------------
 EXTENDS Naturals, Sequences
 
-CONSTANTS Backoff, Blocker
+CONSTANTS Backoff, Blocker, Once
 VARIABLE drive
 
 schedule == <<1, 2, 5, 10>>
@@ -16,7 +16,8 @@ Init ==
              phase |-> IF External THEN "external-ready" ELSE "ready",
              step |-> 1, remaining |-> 0, hints |-> 2, sends |-> 0,
              busy |-> External, elapsed |-> FALSE, execution |-> 0,
-             watched |-> 2, granted |-> 2, sentOn |-> 2]
+             watched |-> 2, granted |-> 2, sentOn |-> 2,
+             reason |-> "A", gen |-> 0, edges |-> 0, noted |-> <<>>, effects |-> 0]
 
 HasInput == ~External /\ drive.original \in {"items", "head"}
 DeliveryAllowed == HasInput /\ drive.hostReady /\ ~drive.ownerGate
@@ -37,6 +38,16 @@ Wake ==
     /\ HasInput /\ drive.held /\ drive.hints > 0
     /\ drive' = [drive EXCEPT !.wake = TRUE, !.phase = "ready", !.remaining = 0,
                  !.step = 1, !.hints = @ - 1]
+
+\* A hold's typed reason or the original's generation changes while it stays held; A->B->A
+\* and a regenerated original are new holds.
+Rehold ==
+    /\ HasInput /\ drive.held /\ drive.edges < 2
+    /\ \/ drive' = [drive EXCEPT !.reason = IF @ = "A" THEN "B" ELSE "A", !.edges = @ + 1]
+       \/ drive' = [drive EXCEPT !.gen = 1 - @, !.edges = @ + 1]
+
+\* A held look owes the hold's log, notice candidate, marker and watch arm once per episode.
+HoldEffects == IF ~Once \/ drive.noted # <<drive.reason, drive.gen>> THEN 1 ELSE 0
 
 Arm ==
     /\ HasInput /\ drive.held /\ Blocker = "handoff" /\ ~drive.probe /\ ~drive.hostReady
@@ -60,8 +71,9 @@ Look ==
               ELSE IF DeliveryAllowed /\ ~drive.retryArmed
                  THEN [drive EXCEPT !.original = "delivered", !.sends = @ + 1,
                        !.wake = FALSE, !.held = FALSE, !.probe = FALSE,
-                       !.phase = "stopped", !.step = 1, !.remaining = 0]
+                       !.phase = "stopped", !.step = 1, !.remaining = 0, !.noted = <<>>]
                  ELSE [drive EXCEPT !.wake = FALSE, !.held = TRUE,
+                       !.effects = IF @ < 4 THEN @ + HoldEffects ELSE @, !.noted = <<drive.reason, drive.gen>>,
                        !.phase = IF Backoff THEN "waiting" ELSE "stopped",
                        !.remaining = IF Backoff THEN schedule[drive.step] ELSE 0]
 
@@ -78,7 +90,7 @@ Cancel ==
     /\ HasInput /\ ~DeliveryAllowed /\ drive.held
     /\ drive' = [drive EXCEPT !.original = "removed", !.wake = FALSE,
                  !.held = FALSE, !.probe = FALSE, !.retryArmed = FALSE, !.phase = "stopped",
-                 !.remaining = 0, !.step = 1]
+                 !.remaining = 0, !.step = 1, !.noted = <<>>]
 
 ConfirmExternalTurn ==
     /\ drive.phase = "external-ready" /\ drive.busy
@@ -120,7 +132,7 @@ SubmitExternalFront ==
     /\ drive' = [drive EXCEPT !.phase = "stopped", !.original = "delivered",
                  !.sends = @ + 1, !.sentOn = drive.granted, !.wake = FALSE]
 
-Next == HostReady \/ ReleaseOwnerGate \/ Wake \/ Arm \/ ProbeWake \/ ProofWake
+Next == HostReady \/ ReleaseOwnerGate \/ Wake \/ Rehold \/ Arm \/ ProbeWake \/ ProofWake
         \/ Look \/ Second \/ Due \/ Cancel
         \/ ConfirmExternalTurn \/ PreparationDue \/ ObserveIdle \/ IdleWatchWake
         \/ TerminalWake \/ GrantAfterIdle \/ MoveSource \/ SubmitExternalFront
@@ -135,6 +147,8 @@ EmptyHasNoWork == ~External /\ ~HasInput =>
 OneDelivery == drive.sends \in 0..1
 NoDeliveryBeforeClear == ~External /\ drive.sends > 0 =>
     drive.hostReady /\ ~drive.ownerGate /\ ~drive.retryArmed
+\* Plain re-looks of one hold repeat none of its effects; only a new reason or generation does.
+HoldSideEffectOnce == drive.effects <= drive.edges + 1
 TimerBound == drive.step \in 1..Len(schedule)
               /\ drive.remaining \in 0..schedule[drive.step]
 NoDisposalDuringTurn == External /\ drive.busy => drive.original \notin {"refused", "retained"}
