@@ -1,4 +1,4 @@
-//! A held native job is submitted again only once what it read has changed (#8385).
+//! A held native job is submitted again only once what it read has changed.
 use super::*;
 use crate::services::provider::{CancelToken, ProviderKind};
 use std::time::{Duration, Instant, SystemTime};

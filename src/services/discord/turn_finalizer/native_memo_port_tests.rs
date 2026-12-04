@@ -272,9 +272,8 @@ fn unrelated_write(rig: &Rig) {
     rig.f.history.prepare("unrelated", &other).unwrap();
 }
 
-/// #8385: every idle poll resubmitted the held cleanup. Unchanged within its first backoff it is
-/// not submitted. A registry write, then the outbox freeing, each submit it exactly once, and the
-/// second try finishes it.
+/// Idle polls leave unchanged cleanup held during the first backoff.
+/// A registry write and a freed outbox connection each trigger one retry. The second finishes it.
 #[tokio::test]
 async fn a_held_cleanup_is_resubmitted_only_after_what_it_read_changes_pg() {
     let mut rig = Rig::new(83850023, true).await;
@@ -307,9 +306,8 @@ async fn hold_turn(rig: &Rig, actor: Arc<CancelToken>) {
     mailbox.restore_active_turn(actor, owner, message).await;
 }
 
-/// #8385: evidence whose custody actor no longer holds the turn was offered again on every
-/// poll. Unchanged, past the old 15s floor too, it is not offered; the actor regaining the turn
-/// offers it exactly once, and that offer settles it.
+/// Unchanged evidence stays held after 16 seconds while the custody actor lacks the turn.
+/// When the custody actor regains the turn, one offer settles the evidence.
 #[tokio::test]
 async fn unsettled_evidence_is_offered_again_only_after_its_turn_owner_changes_pg() {
     let mut rig = Rig::new(83850025, false).await;
@@ -371,8 +369,7 @@ fn memo_poll(seen: &Seen, jobs: usize, stamp: &Stamp) -> usize {
     tried.len()
 }
 
-/// #8385 review: a memo cleared at 256 entries tried 257 unchanged held jobs on every poll.
-/// Each is tried once per state.
+/// Each of 257 held jobs is tried once per state across repeated polls.
 #[test]
 fn many_unchanged_held_jobs_are_tried_once_per_state() {
     let seen = Seen::default();
@@ -384,9 +381,8 @@ fn many_unchanged_held_jobs_are_tried_once_per_state() {
     assert_eq!(memo_poll(&seen, 257, &second), 0);
 }
 
-/// #8385 review: an outbox failing while the pool looked free was either never retried or
-/// retried on every poll. Over 5s of polls it is retried on its backoff (after 1s, then 3s), and
-/// once the outbox works a later retry finishes it.
+/// When the outbox fails with a free pool, retries back off (after 1s, then 3s).
+/// A later retry finishes cleanup once the outbox works again.
 #[tokio::test]
 async fn a_cleanup_whose_outbox_failed_while_the_pool_was_free_is_retried_pg() {
     let mut rig = Rig::new(83850027, true).await;
