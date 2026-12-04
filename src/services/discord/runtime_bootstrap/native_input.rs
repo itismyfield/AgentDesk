@@ -119,7 +119,7 @@ where
             }
             NativeBoot::Refused(error) => {
                 boot_hold::hold(provider.as_str(), "native_boot_refused", &error);
-                boot_sigterm::release_boot_slot(shared, *sigterm.borrow());
+                boot_sigterm::release_boot_slot(shared, || *sigterm.borrow());
                 return false;
             }
             NativeBoot::RestoreHeld(error) => error,
