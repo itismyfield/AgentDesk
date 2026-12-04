@@ -442,13 +442,13 @@ fn normalize_workspace_names(values: &[String]) -> Vec<String> {
 fn cleanup_retired_gemini_skills(root: &Path) -> Result<(), String> {
     let workspaces = root.join("workspaces");
     if fs::symlink_metadata(&workspaces).is_ok_and(|meta| meta.file_type().is_symlink()) {
-        tracing::warn!("Preserving Gemini skills under aliased workspaces root");
+        tracing::info!("Preserving Gemini skills under aliased workspaces root");
         return Ok(());
     }
     for workspace in discover_workspaces(root)? {
         let workspace = workspaces.join(workspace);
         if fs::symlink_metadata(&workspace).is_ok_and(|meta| meta.file_type().is_symlink()) {
-            tracing::warn!(path = %workspace.display(), "Preserving Gemini skills under aliased workspace");
+            tracing::info!(path = %workspace.display(), "Preserving Gemini skills under aliased workspace");
             continue;
         }
         let gemini = workspace.join(".gemini");

@@ -32,6 +32,8 @@ use super::*;
 
 mod intake;
 
+pub(super) const INTAKE_RETENTION_SOURCE: &str = "intake_view_retention";
+
 /// #4278: grace window before the orphan-`⏳` defense sweep may remove a
 /// persisted TUI-direct bot-anchor hourglass. A record younger than this is
 /// skipped so a legitimately slow-starting turn (whose inflight row has not
@@ -855,6 +857,92 @@ mod tests {
         for (message, path) in &views[1..] {
             assert!(!path.exists());
             assert!(hourglass_removed(reconciler, *message));
+        }
+    }
+
+    #[tokio::test]
+    async fn intake_retention_unknown_channel_logs_once() {
+        use crate::services::discord::test_fixtures::{age_file, discord_http::MockDiscord};
+        use crate::test_support::wait::{WAIT_CAP, await_within};
+
+        let _root = scoped_runtime_root();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let discord = await_within(
+            MockDiscord::start_with(Arc::new(|method, path| {
+                (method == axum::http::Method::DELETE).then(|| {
+                    if path.contains("/channels/51/") {
+                        (
+                            404,
+                            serde_json::json!({"code": 10003, "message": "Unknown Channel"}),
+                        )
+                    } else {
+                        (
+                            503,
+                            serde_json::json!({"code": 0, "message": "Service Unavailable"}),
+                        )
+                    }
+                })
+            })),
+            WAIT_CAP,
+        )
+        .await;
+        shared
+            .turn_view_reconciler
+            .use_test_reaction_http(discord.http.clone());
+
+        let cases = [
+            (52, &["WARN", "WARN"][..], true),
+            (51, &["INFO"][..], false),
+        ];
+        let paths = cases.map(|(channel, _, _)| {
+            let target = TurnViewTarget::intake_user_message(
+                ChannelId::new(channel),
+                MessageId::new(940_000_000_000_000 + channel),
+            );
+            let path = write_pending_target(&shared, target);
+            age_file(&path, 8 * 24 * 60 * 60);
+            path
+        });
+        let log = tempfile::NamedTempFile::new().unwrap();
+        crate::logging::test_capture::pin_callsite_interest();
+        let capture = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .without_time()
+                .with_ansi(false)
+                .with_writer(log.reopen().unwrap())
+                .finish(),
+        );
+        for expected_cleared in [1, 0] {
+            let cleared = await_within(
+                sweep_orphan_tui_anchor_reactions(&shared, &shared.provider),
+                WAIT_CAP,
+            )
+            .await;
+            assert_eq!(cleared, expected_cleared);
+        }
+        drop(capture);
+
+        let logs = fs::read_to_string(log.path()).unwrap();
+        for ((channel, levels, retained), path) in cases.into_iter().zip(paths) {
+            assert_eq!(path.exists(), retained);
+            let calls = discord.calls_for(channel);
+            assert_eq!(calls.len(), levels.len(), "{calls:?}");
+            assert!(
+                calls
+                    .iter()
+                    .all(|call| call.starts_with("DELETE ") && call.contains("/reactions/")),
+                "{calls:?}"
+            );
+            let channel_field = format!("channel_id={channel} ");
+            let observed: Vec<_> = logs
+                .lines()
+                .filter(|line| {
+                    line.contains("turn view reaction apply failed")
+                        && line.contains(&channel_field)
+                })
+                .filter_map(|line| line.split_whitespace().next())
+                .collect();
+            assert_eq!(observed, levels, "{logs}");
         }
     }
 

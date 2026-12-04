@@ -30,7 +30,14 @@ fn sweep_failure_markers(root: &Path, provider: &str, now: DateTime<Utc>) -> usi
         let Ok(bytes) = std::fs::read(&path) else {
             continue;
         };
+        // Unparseable markers cannot be drained. Expire them by file modification time.
         let Ok(marker) = serde_json::from_slice::<HookRelayFailureMarker>(&bytes) else {
+            let modified = entry.metadata().and_then(|meta| meta.modified());
+            if modified.is_ok_and(|at| {
+                now.signed_duration_since(DateTime::<Utc>::from(at)) > TimeDelta::minutes(10)
+            }) {
+                aged.push(path);
+            }
             continue;
         };
         if marker.provider == provider

@@ -33,7 +33,7 @@ JOB_WORKER = re.compile(r"Rust tests \(worker (\d+)\)$")
 RUST_JOB = re.compile(
     r"^(?:Rust tests \(worker |Library tests? (?:sweep|\()|(?:Fast|Relay authority) targeted tests"
     r"|Fast check(?: \(ubuntu-latest\)| \+ non-PG tests)|Windows exact targets|PostgreSQL (?:15 owner proof|tests)"
-    r"|High-risk recovery|Relay authority targets|Main lint and non-lib tests"
+    r"|High-risk recovery|Relay authority targets|Main (?:lint and )?non-lib tests"
     r"|Main (?:full|non-PG|PostgreSQL|Rust) tests|Full tests|Test suite)", re.I,
 )
 BAD = {"failure", "timed_out", "cancelled", "startup_failure", "action_required"}
@@ -341,9 +341,9 @@ def evidence(gh, data, timing_runs, parallel):
             selected[job["run_id"], job["attempt"]].add(job["name"])
     recent = timestamp(data["end"]) - dt.timedelta(days=7)
     timed = set()
-    for group in ("ci-main.yml", "landing", "pr"):
+    for group, worker_counts in {"ci-main.yml": (6,), "landing": (6, 12), "pr": (6, 12)}.items():
         candidates = [r for r in runs.values() if r["conclusion"] == "success" and timestamp(r["created_at"]) >= recent
-                      and len(selected[r["id"], r["attempt"]]) == 6
+                      and len(selected[r["id"], r["attempt"]]) in worker_counts
                       and (r["workflow"] if r["workflow"] == "ci-main.yml" else "landing" if r["landing"] else "pr") == group]
         timed.update(r["id"] for r in candidates[:timing_runs])
     rerun_ids = {j["run_id"] for j in bad_jobs if j["attempt"] < runs[j["run_id"]]["attempt"]}
@@ -470,7 +470,8 @@ def main(argv=None):
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--max-requests", type=int, default=4000, help="uncached gh API calls")
     parser.add_argument("--parallel", type=int, default=8)
-    parser.add_argument("--timing-runs", type=int, default=3, help="recent successful six-worker runs per cohort")
+    parser.add_argument("--timing-runs", type=int, default=3,
+                        help="recent successful runs per cohort (6 workers on CI Main, 6 or 12 on CI PR)")
     args = parser.parse_args(argv)
     if args.days < 1 or args.max_requests < 0 or not 1 <= args.parallel <= 12 or args.timing_runs < 0:
         parser.error("use positive days, zero or more requests and timing runs, and 1–12 concurrent calls")

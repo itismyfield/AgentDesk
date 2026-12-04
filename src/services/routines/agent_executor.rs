@@ -1873,7 +1873,7 @@ pub(crate) mod tests {
                     "pendingDelivery": {
                         "kind": "family-profile-probe",
                         "targetKey": "obujang",
-                        "target": "343742347365974026",
+                        "target": "000000000000847601",
                         "triggerDate": "2026-05-30",
                         "triggeredAt": "2026-05-30T12:00:00+09:00",
                         "plan": {"date": "2026-05-30", "hour": 12, "minute": 0}
@@ -1918,7 +1918,7 @@ pub(crate) mod tests {
                 "provider": "codex",
                 "channel_id": "500",
                 "parent_channel_id": "100",
-                "dm_user_id": "343742347365974026",
+                "dm_user_id": "000000000000847601",
                 "is_dm": true,
                 "routine_id": "routine-family-profile",
                 "run_id": "run-family-profile",
@@ -1931,7 +1931,7 @@ pub(crate) mod tests {
                     "pendingDelivery": {
                         "kind": "family-profile-probe",
                         "targetKey": "obujang",
-                        "target": "343742347365974026",
+                        "target": "000000000000847601",
                         "triggerDate": "2026-05-30",
                         "triggeredAt": "2026-05-30T12:00:00+09:00",
                         "plan": {"date": "2026-05-30", "hour": 12, "minute": 0}
