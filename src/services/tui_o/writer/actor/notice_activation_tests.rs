@@ -718,7 +718,7 @@ async fn retired_before_the_deploy(released: bool, back: Return) {
     let old = [
         stamped(
             "old",
-            "[User: ann (ID: 1479017284805722200)] old discord input",
+            "[User: ann (ID: 1499000000000000863)] old discord input",
             past(),
         ),
         body("old-body", "old answer"),
