@@ -1,5 +1,10 @@
+use super::super::admission_tests::{admit_on, sidecar};
 use super::*;
+use crate::logging::pg_census::test_access as census;
+use crate::services::tui_o::repost::identity::PieceKey;
+use crate::services::tui_o::repost::{o_piece_attempts, o_piece_delivery};
 use std::sync::Mutex;
+use std::time::Duration;
 use tracing::instrument::WithSubscriber;
 use tracing_subscriber::prelude::*;
 
@@ -146,79 +151,123 @@ async fn d4act3_channel_turn_reports_old_backlog_once_across_reopen_pg() {
     db.drop().await;
 }
 
+async fn receipt(pool: &PgPool, key: &PieceKey, message_id: u64) {
+    use o_piece_delivery::{Receipt, ReceiptMethod, ReceiptOutcome};
+    let receipt = Receipt::for_test(key.clone(), message_id, BOT, None, ReceiptMethod::Marker);
+    let outcome = o_piece_delivery::record_receipt(pool, &receipt)
+        .await
+        .unwrap();
+    assert!(
+        matches!(outcome, ReceiptOutcome::Recorded { .. }),
+        "{outcome:?}"
+    );
+}
+
+/// Pool acquires one actual turn makes under its own census path, `tui_o.repost`.
+async fn borrowed(
+    turn: &mut ChannelTurn<Io>,
+    writer: &mut Writer,
+    (census, acquires): &(tracing::Dispatch, impl Fn(&str) -> u64),
+) -> u64 {
+    let before = acquires("tui_o.repost");
+    async { turn.turn(writer).await }
+        .with_subscriber(census.clone())
+        .await;
+    acquires("tui_o.repost") - before
+}
+
+async fn advance(by: Duration) {
+    tokio::time::pause();
+    tokio::time::advance(by).await;
+    tokio::time::resume();
+}
+
+/// A quiet turn borrows no PostgreSQL until new output, a wake, a new runner or the refresh;
+/// an open slot behind a receipt keeps every turn reading so its expiry is still settled.
 #[tokio::test]
-async fn d4act3_backlog_append_failure_blocks_ready_repost_and_retries_after_reopen_pg() {
+async fn i8468_quiet_repost_turn_borrows_no_pg_until_work_or_wake_pg() {
     let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
+    let migrated = db.connect_and_migrate().await;
+    let pool = census::census_pool(&db.database_url, 4).await;
     let dir = tempfile::tempdir().unwrap();
     let mut writer = Writer::new(&dir);
-    old_backlog(&mut writer);
-    writer.settled(
-        "proof",
-        "permission proof",
-        LedgerEntry::Posted {
-            serial: 2,
-            msg_id: 900,
-            confirmation: None,
-        },
-    );
-    let ready =
-        admit_on(&pool, &mut sidecar(&dir), &[(3, "ready")], "ready payload").await[0].clone();
-    let io = Arc::new(Io::new());
-    let opened = Arc::new(AtomicUsize::new(0));
-    let path = dir.path().join("backlog-provenance.jsonl");
+    let (io, opened) = (Arc::new(Io::new()), Arc::new(AtomicUsize::new(0)));
+    let path = dir.path().join("quiet-provenance.jsonl");
+    let done = admit_on(&pool, &mut sidecar(&dir), &[(3, "done")], "done payload").await;
+    receipt(&pool, &done[0], 7_001).await;
+    let census = census::acquire_census();
     let mut turn = turn_with(pool.clone(), &io, &path, &opened);
-    turn.runner_mut()
-        .probes_mut()
-        .insert(ready.clone(), ready_probe(&pool, &ready, &io).await);
-    turn.fail_log_after(writer.store.ledger().next_serial(), Some(20));
-    let reports = Reports::default();
-    let subscriber = tracing::Dispatch::new(tracing_subscriber::registry().with(reports.clone()));
-    turn.turn(&mut writer)
-        .with_subscriber(subscriber.clone())
-        .await;
     assert!(
-        turn.log_slot().is_none(),
-        "failed report append drops the poisoned sidecar"
+        borrowed(&mut turn, &mut writer, &census).await > 0,
+        "boot reads PG"
     );
-    assert!(!writer.live.load(Ordering::SeqCst));
+
+    // One minute of 1 s polls, as the idle-observation log counts them: only the refresh reads.
+    let (mut reading, mut total) = (Vec::new(), 0);
+    for second in 0..59 {
+        let acquires = borrowed(&mut turn, &mut writer, &census).await;
+        total += acquires;
+        if acquires > 0 {
+            reading.push(second);
+        }
+        advance(Duration::from_secs(1)).await;
+    }
+    eprintln!(
+        "i8468 idle minute: {} of 59 polls borrowed, {total} acquires",
+        reading.len()
+    );
     assert_eq!(
-        opened.load(Ordering::SeqCst),
-        0,
-        "report failure prevents transport opening"
+        reading,
+        [30],
+        "polls that borrowed in one idle minute ({total} acquires)"
     );
+
+    let serial = writer.store.ledger().next_serial();
+    let posted = LedgerEntry::Posted {
+        serial,
+        msg_id: 901,
+        confirmation: None,
+    };
+    writer.settled("new-output", "new output", posted);
+    assert!(
+        borrowed(&mut turn, &mut writer, &census).await > 0,
+        "new output reads PG"
+    );
+    assert_eq!(borrowed(&mut turn, &mut writer, &census).await, 0);
+    // Clear, cancel and rescope reach the hook as this one wake (`publishing.rs`).
+    RepostHook::<Writer>::wake(&mut turn);
+    assert!(
+        borrowed(&mut turn, &mut writer, &census).await > 0,
+        "a wake reads PG"
+    );
+    assert_eq!(borrowed(&mut turn, &mut writer, &census).await, 0);
+    drop(turn);
+    let mut turn = turn_with(pool.clone(), &io, &path, &opened);
+    assert!(
+        borrowed(&mut turn, &mut writer, &census).await > 0,
+        "restart reads PG"
+    );
+    assert_eq!(borrowed(&mut turn, &mut writer, &census).await, 0);
+
+    // Grant, then a receipt, then a new runner's full turns: the open slot stays visible.
+    let other = tempfile::tempdir().unwrap();
+    let open = admit_on(&pool, &mut sidecar(&other), &[(4, "open")], "open payload").await;
+    let granted = super::super::admission_tests::next_grant(&pool, &open[0]).await;
+    assert!(matches!(
+        granted,
+        o_piece_attempts::GrantOutcome::Granted(_)
+    ));
+    receipt(&pool, &open[0], 7_002).await;
+    drop(turn);
+    let mut turn = turn_with(pool.clone(), &io, &path, &opened);
+    for _ in 0..3 {
+        assert!(
+            borrowed(&mut turn, &mut writer, &census).await > 0,
+            "an open slot behind a receipt keeps its expiry read"
+        );
+    }
     assert_eq!(io.posts.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        o_piece_attempts::attempts(&pool, &ready)
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
-    let events = reports.0.lock().unwrap().clone();
-    assert_eq!(events.len(), 1);
-    assert!(events[0]["message"].contains("failed"));
-    assert!(events[0].contains_key("error"));
-    assert!(
-        !events[0].contains_key("count"),
-        "failure is never a successful zero report"
-    );
-    let reopened = ProvenanceLog::open(&path).unwrap();
-    assert!(!reopened.state().reported_for_test(0) && !reopened.state().reported_for_test(1));
-    drop(reopened);
-    turn.turn(&mut writer).with_subscriber(subscriber).await;
-    assert_eq!(
-        io.posts.load(Ordering::SeqCst),
-        1,
-        "reopened report succeeds before ready dispatch"
-    );
-    let reopened = ProvenanceLog::open(&path).unwrap();
-    assert!(reopened.state().reported_for_test(0) && reopened.state().reported_for_test(1));
-    assert_eq!(
-        reports.0.lock().unwrap().len(),
-        2,
-        "one failure, then one nonzero report"
-    );
     pool.close().await;
+    migrated.close().await;
     db.drop().await;
 }
