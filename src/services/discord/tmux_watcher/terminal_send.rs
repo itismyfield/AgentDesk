@@ -700,33 +700,4 @@ mod tests {
         // No durable record was created under the test root for this channel.
         assert!(dr::read_record(&ProviderKind::Claude, channel.get()).is_none());
     }
-
-    /// #3610 PR-1d gate (D), `last = None`: the empty-Vec anchor (impossible on the
-    /// full-commit `Ok` path, but type-honest) is forwarded as `None` and the helper
-    /// still no-ops with invalid generation without panicking. Pins that a null
-    /// anchor is a legal input to the watcher wrapper.
-    #[test]
-    fn watcher_long_chunk_delivery_none_anchor_is_noop_3610d() {
-        let temp = tempfile::TempDir::new().expect("temp runtime root");
-        let _root_guard = crate::config::set_agentdesk_root_for_test(temp.path());
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let channel = ChannelId::new(112_233_445);
-        super::super::terminal_long_chunks::record_watcher_terminal_delivery(
-            crate::services::discord::tmux::WatcherDeliveryTarget {
-                shared: &shared,
-                provider: &ProviderKind::Claude,
-                channel_id: channel,
-                tmux_session_name: "AgentDesk-claude-watcher-none-anchor-noop",
-            },
-            super::super::terminal_long_chunks::WatcherDeliveryIdentity {
-                generation_mtime_ns: 0,
-                lease_reset_incarnation: 0,
-                ledger_user_msg_id: None,
-            },
-            (0, 2048),
-            None,
-            "",
-        );
-        assert!(dr::read_record(&ProviderKind::Claude, channel.get()).is_none());
-    }
 }

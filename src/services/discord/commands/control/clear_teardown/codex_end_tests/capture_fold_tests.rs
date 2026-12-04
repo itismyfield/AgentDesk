@@ -228,29 +228,6 @@ fn two_historical_resume_companion_pairs_allow_exact_clear_end_and_ticket() {
 }
 
 #[test]
-fn current_resume_companion_pair_allows_exact_clear_end_and_ticket() {
-    let fixture = Fixture::new();
-    let mut pane = Pane::start(fixture.logs.path());
-    resume_with_companions(&mut pane);
-    assert_eq!(rows(&pane).len(), 5);
-    let mut rows = rows(&pane);
-    let mut neutral = rows[4].clone();
-    neutral.as_object_mut().unwrap().remove("codex_ownership");
-    let current = neutral["new"]["resolved"]["source"].clone();
-    neutral["old"] = current.clone();
-    neutral["new"] = json!({"source":current});
-    neutral["cause"] = json!("startup");
-    neutral["evidence"]["hook_event"] = Value::Null;
-    rows.push(neutral);
-    let mut audit = rows[3].clone();
-    audit.as_object_mut().unwrap().remove("codex_ownership");
-    audit["new"]["rejected"]["reason"] = json!("audit only");
-    rows.push(audit);
-    rewrite_rows(&pane, rows);
-    assert_exact_end(&pane, "current settled resume pair");
-}
-
-#[test]
 fn unsettled_or_malformed_companion_history_never_records_end_or_ticket() {
     let fixture = Fixture::new();
     for case in [

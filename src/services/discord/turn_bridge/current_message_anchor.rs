@@ -431,7 +431,7 @@ mod tests {
                 provider.clone(),
                 channel_id,
                 Some("adk-anchor-r7".to_string()),
-                343_742_347_365_974_026,
+                42_001,
                 77_010 + index as u64,
                 18,
                 "anchor race".to_string(),
@@ -483,6 +483,10 @@ mod tests {
             let durable =
                 crate::services::discord::inflight::load_inflight_state(&provider, channel_id)
                     .expect("preserved marked row");
+            assert!(
+                durable.request_owner_user_id == 42_001,
+                "stored row must retain the synthetic request owner in case {index}"
+            );
             let expected_durable_message =
                 if matches!(marker, AuthorityMarker::CompetingBridgeAnchor) {
                     candidate.get() + 1_000

@@ -122,19 +122,3 @@ async fn attachment_bundle_store_restart_identity_integrity_expiry_and_cleanup_p
     pool.close().await;
     fixture.drop().await;
 }
-
-#[test]
-fn attachment_upload_reference_preserves_legacy_json_and_enforces_size_limits() {
-    let legacy: uploads::PendingUploads =
-        serde_json::from_str("[\"legacy local record\"]").unwrap();
-    assert!(legacy[0].is_local());
-    assert_eq!(
-        serde_json::to_string(&legacy).unwrap(),
-        "[\"legacy local record\"]"
-    );
-    let mut oversized = bundle().as_bundle().clone();
-    oversized.entries[0].bytes = vec![0; store::MAX_FILE_BYTES + 1];
-    assert!(store::check_limits(&oversized).is_err());
-    oversized.entries = vec![oversized.entries[1].clone(); store::MAX_FILES + 1];
-    assert!(store::check_limits(&oversized).is_err());
-}

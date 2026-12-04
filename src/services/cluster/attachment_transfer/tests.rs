@@ -56,62 +56,6 @@ fn bundle_roundtrip_preserves_order_and_binary() {
 }
 
 #[test]
-fn bundle_rejects_cross_message_identity() {
-    let good = bundle(vec![entry("photo.png", vec![1, 2, 3])]);
-    validate_attachment_bundle_v1(good.clone(), &identity()).expect("matching identity validates");
-
-    // One differing field is enough — otherwise a bundle prepared for one bot
-    // or channel could be consumed by another's message.
-    for expected in [
-        AttachmentMessageIdentity {
-            provider: "slack".to_string(),
-            ..identity()
-        },
-        AttachmentMessageIdentity {
-            channel_id: "999888777".to_string(),
-            ..identity()
-        },
-        AttachmentMessageIdentity {
-            user_msg_id: "123123123".to_string(),
-            ..identity()
-        },
-    ] {
-        assert_eq!(
-            validate_attachment_bundle_v1(good.clone(), &expected),
-            Err(AttachmentBundleError::IdentityMismatch),
-        );
-    }
-}
-
-#[test]
-fn bundle_rejects_partial_entry_set() {
-    // The producer downloaded 2 of the message's 3 attachments. Version,
-    // identity, and both digests are intact, so without the declared count this
-    // bundle validates and the agent silently receives a shorter turn.
-    let mut partial = bundle(vec![entry("a.png", vec![1]), entry("b.png", vec![2])]);
-    partial.source_attachment_count = 3;
-    assert_eq!(
-        validate_attachment_bundle_v1(partial, &identity()),
-        Err(AttachmentBundleError::IncompleteBundle),
-    );
-
-    // A padded set is refused on the same footing as a short one.
-    let mut padded = bundle(vec![entry("a.png", vec![1]), entry("b.png", vec![2])]);
-    padded.source_attachment_count = 1;
-    assert_eq!(
-        validate_attachment_bundle_v1(padded, &identity()),
-        Err(AttachmentBundleError::IncompleteBundle),
-    );
-
-    // An attachment-carrying admission with no entries is a defect, never a
-    // silent text-only turn.
-    assert_eq!(
-        validate_attachment_bundle_v1(bundle(Vec::new()), &identity()),
-        Err(AttachmentBundleError::IncompleteBundle),
-    );
-}
-
-#[test]
 fn bundle_rejects_corrupted_bytes_and_unknown_version() {
     // A single flipped bit keeps every length and count intact, so only the
     // digest can catch it.

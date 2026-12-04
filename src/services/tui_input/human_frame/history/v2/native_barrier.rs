@@ -16,8 +16,17 @@ pub struct Barrier {
 
 impl Barrier {
     pub(crate) fn validate(&self, namespace: &str, ticket: &Ticket) -> Result<(), String> {
+        self.validate_with_source(namespace, ticket, Source::validate)
+    }
+
+    fn validate_with_source(
+        &self,
+        namespace: &str,
+        ticket: &Ticket,
+        validate_source: fn(&Source, &Value) -> Result<(), String>,
+    ) -> Result<(), String> {
         let source = ticket.source.as_ref().ok_or("barrier source missing")?;
-        source.validate(&ticket.key)?;
+        validate_source(source, &ticket.key)?;
         if self.namespace != namespace
             || self.ticket != *ticket
             || self.membership_row.is_empty()
@@ -38,13 +47,33 @@ impl Barrier {
 }
 
 impl Settlement {
+    pub(in super::super) fn validate_for_other_channel(
+        &self,
+        registration: &Registration,
+    ) -> Result<(), String> {
+        if !self.cleanup_complete || self.outcome.is_none() {
+            return self.validate(registration);
+        }
+        self.validate_registration(registration)?;
+        self.barrier_with_source(&registration.namespace, Source::validate_stored_identity)?;
+        Ok(())
+    }
+
     pub fn barrier(&self, namespace: &str) -> Result<Option<Barrier>, String> {
+        self.barrier_with_source(namespace, Source::validate)
+    }
+
+    fn barrier_with_source(
+        &self,
+        namespace: &str,
+        validate_source: fn(&Source, &Value) -> Result<(), String>,
+    ) -> Result<Option<Barrier>, String> {
         self.extra
             .get("foreign_prompt_barrier")
             .map(|v| {
                 let proof: Barrier =
                     serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
-                proof.validate(namespace, &self.ticket)?;
+                proof.validate_with_source(namespace, &self.ticket, validate_source)?;
                 if self.extra.get("any_key") != Some(&Value::Bool(true)) {
                     return Err("barrier has no key receipt".into());
                 }
