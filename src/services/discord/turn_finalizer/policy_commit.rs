@@ -200,7 +200,7 @@ async fn run_tail(
         &event,
         ctx,
         shared,
-        "finalized",
+        "turn_finalizer_policy_cleanup",
         skip_reaction,
         relay_owner,
     );
