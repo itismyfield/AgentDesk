@@ -334,6 +334,10 @@ impl ReadinessHold {
 pub(crate) struct HoldNotice {
     pub(crate) identity: QueueIdentity,
     pub(crate) fingerprint: String,
+    /// The episode start its first claim timed; a later grant of the same original keeps it, so
+    /// every stage and retry stays one message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) started_at_ms: Option<u64>,
     pub(crate) stage: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pending: Option<u8>,
