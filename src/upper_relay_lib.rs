@@ -18,6 +18,7 @@ mod services {
 
         mod tui_prompt_relay {
             mod tests {
+                #[path = "scenario_census_e2e.rs"]
                 mod scenario_census_e2e;
             }
         }
