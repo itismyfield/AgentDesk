@@ -351,6 +351,8 @@ gateway-lease/GatewayTenureR3Handback.cfg	GatewayTenureQueue	NoHandledRequeue,No
 gateway-lease/GatewayTenureR3HandbackNoExec.cfg	GatewayTenureQueue	NoHandledRequeue,NoCatchUpResidue,NoUnsettledDrop,NoLeaselessRetryBlock	-
 gateway-lease/GatewayTenureSlice1Failover.cfg	GatewayTenureQueue	NoHandledRequeue,NoCatchUpResidue,NoDuplicateRun	-
 gateway-lease/GatewayTenureSlice1Handback.cfg	GatewayTenureQueue	-	-
+herdr-durable-lock/HerdrDurableLock.cfg	HerdrDurableLock	-	-
+herdr-durable-lock/HerdrDurableLockBefore.cfg	HerdrDurableLock	CurrentInodeAccess,ExclusiveUpdate	-
 host-migration/HostMigration.cfg	HostMigration	NoDeadlock,RecordMatchesProcesses	-
 host-migration/HostMigrationClean.cfg	HostMigration	-	-
 host-migration/HostMigrationIdOnly.cfg	HostMigration	NoDeadlock	-
@@ -1551,6 +1553,7 @@ outbox-transaction/OutboxTransactionPreSource.cfg	OutboxTransaction	SourceDecisi
 outbox-transaction/OutboxTransactionPreobserve.cfg	OutboxTransaction	ProviderObservationPointPreserved,InsertUsesObservedDesignation	-
 outbox-transaction/OutboxTransactionService.cfg	OutboxTransaction	-	-
 outbox-transaction/OutboxTransactionSplitInsert.cfg	OutboxTransaction	AtomicCompletion,CommittedNoticeExactlyOnce,RollbackHasNoNewNotice,SameTransaction	-
+record-lock/RecordLock.cfg	RecordLock	-	-
 replay-evidence/CurrentLive.cfg	ReplayEvidence	-	-
 replay-evidence/CurrentRecovery.cfg	ReplayEvidence	-	-
 replay-evidence/Forge.cfg	ReplayEvidence	PrivateIssueOnly,ClassificationNeedsEvidence	-
