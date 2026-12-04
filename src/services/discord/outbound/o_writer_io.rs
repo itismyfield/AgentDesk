@@ -215,12 +215,14 @@ impl DiscordPort for GatewayPort {
             crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
         >,
         kind: crate::services::tui_o::shadow::UnitKind,
+        thinking: bool,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
         use super::notification_policy as policy;
-        policy::scoped(
-            policy::unit_class(kind),
-            self.post_origin(channel, content, origin),
-        )
+        let class = match thinking {
+            true => policy::NoticeClass::Progress,
+            false => policy::unit_class(kind),
+        };
+        policy::scoped(class, self.post_origin(channel, content, origin))
     }
 
     fn post_unit_reply(
@@ -231,6 +233,7 @@ impl DiscordPort for GatewayPort {
             crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
         >,
         kind: crate::services::tui_o::shadow::UnitKind,
+        thinking: bool,
         reply_to: Option<u64>,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
         // A copy carries the reply, so `post` stays the sole request and Created response.
@@ -238,7 +241,10 @@ impl DiscordPort for GatewayPort {
             reply_to,
             ..self.clone()
         };
-        async move { port.post_unit(channel, content, origin, kind).await }
+        async move {
+            port.post_unit(channel, content, origin, kind, thinking)
+                .await
+        }
     }
 
     fn mark_joined(&self, channel: u64, message: u64) -> impl Future<Output = ()> + Send + 'static {
@@ -479,16 +485,17 @@ mod tests {
             "mention_roles": [], "attachments": [], "embeds": [], "pinned": false, "type": 0
         })
         .to_string();
-        let mock = Mock::start(vec![
-            reply("200 OK", &[], &created),
-            reply("200 OK", &[], &created),
-        ])
-        .await;
+        let mock = Mock::start((0..3).map(|_| reply("200 OK", &[], &created)).collect()).await;
         let http = serenity::HttpBuilder::new("fixture-token").proxy(mock.base.clone());
         let port = GatewayPort::new(Arc::new(http.ratelimiter_disabled(true).build()), 42);
-        for kind in [UnitKind::Tool, UnitKind::Body] {
+        // A thinking unit is a Body, yet every one of its pieces is progress.
+        for (kind, thinking) in [
+            (UnitKind::Tool, false),
+            (UnitKind::Body, true),
+            (UnitKind::Body, false),
+        ] {
             let outcome = port
-                .post_unit(72280900, format!("{kind:?}"), None, kind)
+                .post_unit(72280900, format!("{kind:?}"), None, kind, thinking)
                 .await;
             assert!(matches!(outcome, PostOutcome::Created(_)), "{kind:?}");
         }
@@ -499,7 +506,7 @@ mod tests {
                 serde_json::from_slice::<serde_json::Value>(body).unwrap()["flags"].as_u64()
             })
             .collect();
-        assert_eq!(flags, [Some(4096), None]);
+        assert_eq!(flags, [Some(4096), Some(4096), None]);
     }
 
     /// Posts to Discord. Run only on an approved test channel, with `ADK_O_ROUND_TRIP_TOKEN`

@@ -148,7 +148,6 @@ src/services/maintenance/jobs/target_sweep.rs
 src/services/memory/memento_writer_guard.rs
 src/services/observability/events/capture_stress_tests.rs
 src/services/onboarding/channel.rs
-src/services/opencode.rs
 src/services/platform/session_host_label/tests.rs
 src/services/platform/tmux/session_inventory/unit_tests.rs
 src/services/process/stream_child/stream_queue/tests.rs

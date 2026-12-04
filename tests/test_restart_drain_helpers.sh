@@ -231,10 +231,6 @@ assert_eq "503 shim exits 22 when called with -sf (catches regression)" "22" "$s
 assert_eq "503 shim exits 0 when called without -f" "0" "$shim_without_f_rc"
 
 echo "== Test 5b: marker consumption is diagnostic-only =="
-# Health-less deploy-release fixtures would sit in the #8339 agy recheck's
-# unknown-read wait (up to 60 min); 7e-7m cover that path with the real helper.
-_no_agy_recheck() { _recheck_agy_pipe_turns_before_restart() { :; }; }
-_no_agy_recheck
 # Delete the marker without publishing a request-specific terminal identity.
 # Disappearance is observable, but cannot acknowledge this request.
 mkdir -p "$TMP_FIXTURE_DIR/bin_fail"
@@ -309,7 +305,7 @@ out=$(PATH="$TMP_FIXTURE_DIR/bin_full:$PATH" health_turn_snapshot 8791 2>/dev/nu
 rc=$?
 set -e
 assert_eq "snapshot returns 0 with counters present + Origin sent" "0" "$rc"
-assert_eq "snapshot prints 'active finalizing queue_depth runtime_active agy_active'" "2 1 3 0 0" "$out"
+assert_eq "snapshot prints 'active finalizing queue_depth runtime_active'" "2 1 3 0" "$out"
 
 echo "== Test 5e: provider-active evidence blocks queued-only restart classification =="
 mkdir -p "$TMP_FIXTURE_DIR/bin_provider_active"
@@ -323,7 +319,7 @@ out=$(PATH="$TMP_FIXTURE_DIR/bin_provider_active:$PATH" health_turn_snapshot 0 2
 rc=$?
 set -e
 assert_eq "snapshot detects runtime active evidence even when global_active is zero" "0" "$rc"
-assert_eq "snapshot prints runtime_active=1 for provider/mailbox evidence" "0 0 1 1 0" "$out"
+assert_eq "snapshot prints runtime_active=1 for provider/mailbox evidence" "0 0 1 1" "$out"
 _launchd_job_state() { echo "running"; }
 set +e
 PATH="$TMP_FIXTURE_DIR/bin_provider_active:$PATH" \
@@ -448,32 +444,23 @@ else
 fi
 
 echo "== Test 7: #1686 — wait_for_live_turns_to_drain_or_fail self-hosted/skip semantics =="
-# 7a: skip=1 + live_turns>0 → returns 0 immediately (no max_wait stall).
-# Stub health_turn_snapshot to report a stable live count; if the helper
-# still entered the wait loop the test would take >max_wait seconds.
+# 7a: skip=1 returns immediately with an active antigravity turn.
 mkdir -p "$TMP_FIXTURE_DIR/bin_skip1"
 cat >"$TMP_FIXTURE_DIR/bin_skip1/curl" <<'EOF'
 #!/usr/bin/env bash
-printf '%s' '{"global_active":1,"global_finalizing":0,"queue_depth":0}'
+printf '%s' '{"global_active":1,"global_finalizing":0,"queue_depth":0,"mailboxes":[{"channel_id":555,"has_cancel_token":true,"provider":"antigravity"}]}'
 EOF
 chmod +x "$TMP_FIXTURE_DIR/bin_skip1/curl"
 _launchd_job_state() { echo "running"; }
-start_ts=$(date +%s)
-set +e
-PATH="$TMP_FIXTURE_DIR/bin_skip1:$PATH" \
-  AGENTDESK_SKIP_TURN_DRAIN=1 \
-  wait_for_live_turns_to_drain_or_fail "release" "test.label" 0 30 2 \
-  >/dev/null 2>&1
-rc=$?
-set -e
-elapsed=$(( $(date +%s) - start_ts ))
+rc=0
+(
+  sleep() { exit 99; }
+  PATH="$TMP_FIXTURE_DIR/bin_skip1:$PATH" \
+    AGENTDESK_SKIP_TURN_DRAIN=1 \
+    wait_for_live_turns_to_drain_or_fail "release" "test.label" 0 30 2
+) >/dev/null 2>&1 || rc=$?
 unset -f _launchd_job_state
-assert_eq "skip=1 returns 0 with live turn" "0" "$rc"
-if [ "$elapsed" -lt 5 ]; then
-  pass "skip=1 short-circuits without entering wait loop (elapsed=${elapsed}s < 5)"
-else
-  fail "skip=1 short-circuits without entering wait loop (elapsed=${elapsed}s)"
-fi
+assert_eq "skip=1 returns 0 without waiting for an active antigravity turn" "0" "$rc"
 
 # 7b: self-hosted detached child with exactly 1 live turn (the operator's
 # own deploy turn) → effective_live=0, returns 0 even under skip=0 strict.
@@ -535,220 +522,6 @@ set -e
 unset -f _launchd_job_state
 assert_eq "skip=1 + zero live turns returns 0" "0" "$rc"
 
-# 7e-7h: #8339 S0 — an in-flight antigravity (`agy -p`) turn is a dcserver
-# pipe child with no session to reattach, so a restart kills it. Regression for
-# the 12-02 23:55 deploy that cut a long -ag turn: skip=1 must still wait for
-# that turn (only), bounded, and stay unchanged when none is in flight.
-# Bodies use the production key order (serde_json::Value sorts keys, so
-# has_cancel_token precedes provider) — the jq-less fallback must not depend on it.
-AGY_BODY_ACTIVE='{"global_active":1,"global_finalizing":0,"mailboxes":[{"agent_turn_status":"active","channel_id":555,"frontier_provenance":{"provider":"x"},"has_cancel_token":true,"inflight_state_present":false,"provider":"antigravity","queue_depth":0,"relay_health":{"bridge_inflight_present":false,"mailbox_has_cancel_token":true},"relay_stall_state":"orphan_pending_token"}],"queue_depth":0}'
-AGY_BODY_IDLE='{"global_active":0,"global_finalizing":0,"mailboxes":[{"agent_turn_status":"idle","channel_id":555,"has_cancel_token":false,"inflight_state_present":false,"provider":"antigravity","queue_depth":0,"relay_health":{"bridge_inflight_present":false,"mailbox_has_cancel_token":false},"relay_stall_state":"idle"}],"queue_depth":0}'
-# A 2nd claude mailbox carrying antigravity-looking nested values must not count.
-AGY_BODY_UNOBSERVED='{"global_active":0,"global_finalizing":0,"mailbox_observation_failures":[{"channel_id":555,"observation_failure":"timeout","provider":"antigravity","read":"mailbox"}],"mailboxes":[{"channel_id":556,"has_cancel_token":false,"provider":"claude","relay_health":{"provider":"antigravity","has_cancel_token":true}}],"queue_depth":0}'
-mkdir -p "$TMP_FIXTURE_DIR/bin_agy_drains"
-printf '0' >"$TMP_FIXTURE_DIR/agy_calls"
-cat >"$TMP_FIXTURE_DIR/bin_agy_drains/curl" <<EOF
-#!/usr/bin/env bash
-n=\$(( \$(cat "$TMP_FIXTURE_DIR/agy_calls") + 1 ))
-printf '%s' "\$n" >"$TMP_FIXTURE_DIR/agy_calls"
-if [ "\$n" -le 2 ]; then printf '%s' '$AGY_BODY_ACTIVE'; else printf '%s' '$AGY_BODY_IDLE'; fi
-EOF
-chmod +x "$TMP_FIXTURE_DIR/bin_agy_drains/curl"
-_launchd_job_state() { echo "running"; }
-set +e
-out=$(PATH="$TMP_FIXTURE_DIR/bin_agy_drains:$PATH" \
-  AGENTDESK_SKIP_TURN_DRAIN=1 \
-  wait_for_live_turns_to_drain_or_fail "release" "test.label" 0 5 1 2>&1)
-rc=$?
-set -e
-assert_eq "7e skip=1 + in-flight agy turn returns 0 once it ends" "0" "$rc"
-assert_eq "7e skip=1 + in-flight agy turn polls until it ends" "3" "$(cat "$TMP_FIXTURE_DIR/agy_calls")"
-assert_eq "7e one DEPLOY_AGY_DRAIN_WAIT line" "1" "$(printf '%s\n' "$out" | grep -c '^DEPLOY_AGY_DRAIN_WAIT ')"
-assert_eq "7e no DEPLOY_AGY_DRAIN_TIMEOUT line" "0" "$(printf '%s\n' "$out" | grep -c 'DEPLOY_AGY_DRAIN_TIMEOUT')"
-
-# 7f: the agy turn never ends -> stop at the cap, report it, proceed.
-mkdir -p "$TMP_FIXTURE_DIR/bin_agy_stuck"
-cat >"$TMP_FIXTURE_DIR/bin_agy_stuck/curl" <<EOF
-#!/usr/bin/env bash
-printf '%s' '$AGY_BODY_ACTIVE'
-EOF
-chmod +x "$TMP_FIXTURE_DIR/bin_agy_stuck/curl"
-saved_agy_cap="${ADK_AGY_PIPE_DRAIN_MAX_WAIT_SECS:-}"
-ADK_AGY_PIPE_DRAIN_MAX_WAIT_SECS=2
-set +e
-out=$(PATH="$TMP_FIXTURE_DIR/bin_agy_stuck:$PATH" \
-  AGENTDESK_SKIP_TURN_DRAIN=1 \
-  wait_for_live_turns_to_drain_or_fail "release" "test.label" 0 5 1 2>&1)
-rc=$?
-set -e
-ADK_AGY_PIPE_DRAIN_MAX_WAIT_SECS="$saved_agy_cap"
-assert_eq "7f stuck agy turn proceeds after cap" "0" "$rc"
-assert_eq "7f one DEPLOY_AGY_DRAIN_TIMEOUT line" "1" "$(printf '%s\n' "$out" | grep -c '^DEPLOY_AGY_DRAIN_TIMEOUT ')"
-assert_eq "7f DEPLOY_AGY_DRAIN_WAIT printed once, not per poll" "1" "$(printf '%s\n' "$out" | grep -c '^DEPLOY_AGY_DRAIN_WAIT ')"
-
-# 7g: only a non-agy (reattachable) turn is in flight -> unchanged: one
-# snapshot, no agy wait line.
-mkdir -p "$TMP_FIXTURE_DIR/bin_claude_only"
-printf '0' >"$TMP_FIXTURE_DIR/claude_calls"
-cat >"$TMP_FIXTURE_DIR/bin_claude_only/curl" <<EOF
-#!/usr/bin/env bash
-n=\$(( \$(cat "$TMP_FIXTURE_DIR/claude_calls") + 1 ))
-printf '%s' "\$n" >"$TMP_FIXTURE_DIR/claude_calls"
-printf '%s' '{"global_active":1,"global_finalizing":0,"queue_depth":0,"mailboxes":[{"provider":"claude","channel_id":556,"has_cancel_token":true,"relay_health":{"provider":"claude","mailbox_has_cancel_token":true}}]}'
-EOF
-chmod +x "$TMP_FIXTURE_DIR/bin_claude_only/curl"
-set +e
-out=$(PATH="$TMP_FIXTURE_DIR/bin_claude_only:$PATH" \
-  AGENTDESK_SKIP_TURN_DRAIN=1 \
-  wait_for_live_turns_to_drain_or_fail "release" "test.label" 0 5 1 2>&1)
-rc=$?
-set -e
-assert_eq "7g skip=1 + non-agy turn only returns 0" "0" "$rc"
-assert_eq "7g skip=1 + non-agy turn only takes one snapshot" "1" "$(cat "$TMP_FIXTURE_DIR/claude_calls")"
-assert_eq "7g no agy drain line" "0" "$(printf '%s\n' "$out" | grep -c 'DEPLOY_AGY_DRAIN_')"
-
-# 7h: the agy turn is the operator's own deploy turn (self-hosted detached
-# child on that channel) -> it can never drain during this run; do not wait.
-printf '0' >"$TMP_FIXTURE_DIR/agy_calls"
-set +e
-out=$(PATH="$TMP_FIXTURE_DIR/bin_agy_drains:$PATH" \
-  AGENTDESK_SKIP_TURN_DRAIN=1 \
-  AGENTDESK_DEPLOY_DETACHED_CHILD=1 \
-  AGENTDESK_REPORT_CHANNEL_ID=555 \
-  wait_for_live_turns_to_drain_or_fail "release" "test.label" 0 5 1 2>&1)
-rc=$?
-set -e
-unset -f _launchd_job_state
-assert_eq "7h self agy turn returns 0" "0" "$rc"
-assert_eq "7h self agy turn is not waited on" "1" "$(cat "$TMP_FIXTURE_DIR/agy_calls")"
-
-# 7i: jq-less fallback reads the production key order, counts only top-level
-# mailbox fields, excludes the self channel, and reports an unobserved
-# antigravity mailbox as unknown (-1) rather than idle.
-mkdir -p "$TMP_FIXTURE_DIR/bin_body"
-cat >"$TMP_FIXTURE_DIR/bin_body/curl" <<EOF
-#!/usr/bin/env bash
-cat "$TMP_FIXTURE_DIR/body.json"
-EOF
-chmod +x "$TMP_FIXTURE_DIR/bin_body/curl"
-saved_has_jq=$(declare -f _health_json_has_jq)
-_health_json_has_jq() { return 1; }
-printf '%s' "$AGY_BODY_ACTIVE" >"$TMP_FIXTURE_DIR/body.json"
-out=$(PATH="$TMP_FIXTURE_DIR/bin_body:$PATH" health_turn_snapshot 0 2>/dev/null || true)
-assert_eq "7i jq-less agy evidence in production key order" "1" "${out##* }"
-out=$(PATH="$TMP_FIXTURE_DIR/bin_body:$PATH" AGENTDESK_DEPLOY_DETACHED_CHILD=1 \
-  AGENTDESK_REPORT_CHANNEL_ID=555 health_turn_snapshot 0 2>/dev/null || true)
-assert_eq "7i jq-less fallback excludes the self channel" "0" "${out##* }"
-printf '%s' "$AGY_BODY_UNOBSERVED" >"$TMP_FIXTURE_DIR/body.json"
-out=$(PATH="$TMP_FIXTURE_DIR/bin_body:$PATH" health_turn_snapshot 0 2>/dev/null || true)
-assert_eq "7i jq-less unobserved agy mailbox is unknown" "-1" "${out##* }"
-eval "$saved_has_jq"
-out=$(PATH="$TMP_FIXTURE_DIR/bin_body:$PATH" health_turn_snapshot 0 2>/dev/null || true)
-assert_eq "7i jq unobserved agy mailbox is unknown" "-1" "${out##* }"
-
-# 7j: during the agy wait, one failed health read and one read where the agy
-# mailbox went unobserved are "unknown", not "turn ended" — keep waiting.
-printf '0' >"$TMP_FIXTURE_DIR/agy_calls"
-mkdir -p "$TMP_FIXTURE_DIR/bin_agy_flaky"
-cat >"$TMP_FIXTURE_DIR/bin_agy_flaky/curl" <<EOF
-#!/usr/bin/env bash
-n=\$(( \$(cat "$TMP_FIXTURE_DIR/agy_calls") + 1 ))
-printf '%s' "\$n" >"$TMP_FIXTURE_DIR/agy_calls"
-case "\$n" in
-  1) printf '%s' '$AGY_BODY_ACTIVE' ;;
-  2) exit 28 ;;
-  3) printf '%s' '$AGY_BODY_UNOBSERVED' ;;
-  4) printf '%s' '$AGY_BODY_ACTIVE' ;;
-  *) printf '%s' '$AGY_BODY_IDLE' ;;
-esac
-EOF
-chmod +x "$TMP_FIXTURE_DIR/bin_agy_flaky/curl"
-_launchd_job_state() { echo "running"; }
-set +e
-out=$(PATH="$TMP_FIXTURE_DIR/bin_agy_flaky:$PATH" AGENTDESK_SKIP_TURN_DRAIN=1 \
-  wait_for_live_turns_to_drain_or_fail "release" "test.label" 0 5 1 2>&1)
-rc=$?
-set -e
-unset -f _launchd_job_state
-assert_eq "7j flaky health during agy wait returns 0" "0" "$rc"
-assert_eq "7j keeps waiting through unknown reads until the turn ends" "5" "$(cat "$TMP_FIXTURE_DIR/agy_calls")"
-assert_eq "7j still one DEPLOY_AGY_DRAIN_WAIT line" "1" "$(printf '%s\n' "$out" | grep -c '^DEPLOY_AGY_DRAIN_WAIT ')"
-
-# 7k: an agy turn started after the first gate (e.g. during migrations) gets the
-# same wait right before deploy-release requests restart_pending; the restart
-# skill path is unchanged. The foreign-turn guard is stubbed to stop there.
-saved_guard=$(declare -f guard_no_foreign_active_turns_or_warn)
-guard_no_foreign_active_turns_or_warn() { return 1; }
-for src in deploy-release agentdesk-restart; do
-  printf '0' >"$TMP_FIXTURE_DIR/agy_calls"
-  set +e
-  out=$(PATH="$TMP_FIXTURE_DIR/bin_agy_drains:$PATH" \
-    request_restart_drain_mode_or_fail release test.label 0 "$TMP_FIXTURE_DIR/rt" "$src" 2>&1)
-  set -e
-  if [ "$src" = "deploy-release" ]; then
-    assert_eq "7k deploy-release rechecks agy and waits before restart_pending" "1" "$(printf '%s\n' "$out" | grep -c '^DEPLOY_AGY_DRAIN_WAIT scope=release ')"
-    assert_eq "7k deploy-release polls until the late agy turn ends" "3" "$(cat "$TMP_FIXTURE_DIR/agy_calls")"
-  else
-    assert_eq "7k restart skill does not take the agy recheck" "0" "$(cat "$TMP_FIXTURE_DIR/agy_calls")"
-  fi
-done
-eval "$saved_guard"
-
-# 7l: an agy turn the last health read missed but /api/sessions sees is not
-# waved through by deploy's AGENTDESK_RESTART_ALLOW_FOREIGN_TURNS=1; it gets the
-# same agy wait. Stop right after the gate by failing the first marker step.
-mkdir -p "$TMP_FIXTURE_DIR/bin_agy_sessions"
-printf '0' >"$TMP_FIXTURE_DIR/agy_calls"
-cat >"$TMP_FIXTURE_DIR/bin_agy_sessions/curl" <<EOF
-#!/usr/bin/env bash
-case "\$*" in *"/api/sessions"*)
-  printf '%s' '{"sessions":[{"session_key":"host:agy-777","provider":"antigravity","status":"turn_active","channel_id":"777"}]}'; exit 0 ;;
-esac
-n=\$(( \$(cat "$TMP_FIXTURE_DIR/agy_calls") + 1 ))
-printf '%s' "\$n" >"$TMP_FIXTURE_DIR/agy_calls"
-case "\$n" in 2) printf '%s' '$AGY_BODY_ACTIVE' ;; *) printf '%s' '$AGY_BODY_IDLE' ;; esac
-EOF
-chmod +x "$TMP_FIXTURE_DIR/bin_agy_sessions/curl"
-saved_reclaim=$(declare -f _restart_reclaim_terminal_witnessed_marker)
-_restart_reclaim_terminal_witnessed_marker() { return 1; }
-set +e
-out=$(PATH="$TMP_FIXTURE_DIR/bin_agy_sessions:$PATH" AGENTDESK_RESTART_ALLOW_FOREIGN_TURNS=1 \
-  request_restart_drain_mode_or_fail release test.label 0 "$TMP_FIXTURE_DIR/rt" deploy-release 2>&1)
-set -e
-eval "$saved_reclaim"
-assert_eq "7l foreign override does not wave an agy session turn through" "0" "$(printf '%s\n' "$out" | grep -c 'proceeding anyway')"
-assert_eq "7l agy session turn gets the agy wait" "1" "$(printf '%s\n' "$out" | grep -c '^DEPLOY_AGY_DRAIN_WAIT scope=release agy_turns=1 ')"
-assert_eq "7l waits until health shows the agy turn ended" "3" "$(cat "$TMP_FIXTURE_DIR/agy_calls")"
-
-# 7m: the pre-restart recheck's FIRST read failing (timeout, or the agy mailbox
-# unobserved = -1) is unknown, not "no agy turn": re-read and wait.
-mkdir -p "$TMP_FIXTURE_DIR/bin_agy_first_fail"
-guard_no_foreign_active_turns_or_warn() { return 1; }
-_launchd_job_state() { echo "running"; }
-for first in fail unobserved; do
-  printf '0' >"$TMP_FIXTURE_DIR/agy_calls"
-  cat >"$TMP_FIXTURE_DIR/bin_agy_first_fail/curl" <<EOF
-#!/usr/bin/env bash
-n=\$(( \$(cat "$TMP_FIXTURE_DIR/agy_calls") + 1 ))
-printf '%s' "\$n" >"$TMP_FIXTURE_DIR/agy_calls"
-case "\$n:$first" in
-  1:fail) exit 28 ;;
-  1:unobserved) printf '%s' '$AGY_BODY_UNOBSERVED' ;;
-  2:*) printf '%s' '$AGY_BODY_ACTIVE' ;;
-  *) printf '%s' '$AGY_BODY_IDLE' ;;
-esac
-EOF
-  chmod +x "$TMP_FIXTURE_DIR/bin_agy_first_fail/curl"
-  set +e
-  out=$(PATH="$TMP_FIXTURE_DIR/bin_agy_first_fail:$PATH" \
-    request_restart_drain_mode_or_fail release test.label 0 "$TMP_FIXTURE_DIR/rt" deploy-release 2>&1)
-  set -e
-  assert_eq "7m first recheck read $first enters the agy wait" "1" "$(printf '%s\n' "$out" | grep -c '^DEPLOY_AGY_DRAIN_WAIT scope=release ')"
-  assert_eq "7m first recheck read $first re-reads until the turn ends" "3" "$(cat "$TMP_FIXTURE_DIR/agy_calls")"
-done
-unset -f _launchd_job_state
-eval "$saved_guard"
-_no_agy_recheck
 # 7n: release staging/packaging copies only _defaults.sh + queue-stability-batch.sh
 # (no scripts/lib/), so sourcing a lone _defaults.sh under set -e must succeed.
 REL_SHAPE=$(mktemp -d)
@@ -975,7 +748,7 @@ fi
 # A matching request-specific persisted identity is the only phase-1 success
 # authority in this S4 slice.
 # shellcheck source=/dev/null
-. "$DEFAULTS_SH"; _no_agy_recheck
+. "$DEFAULTS_SH"
 guard_no_foreign_active_turns_or_warn() { return 0; }
 mkdir -p "$S1_TMP/nonce-root"
 ( for _ in $(seq 1 50); do
@@ -1004,7 +777,7 @@ assert_eq "matching nonce artifact is named as acknowledged" \
 # timing-independent witness cannot pass merely because the next poll observes
 # a terminal file.
 # shellcheck source=/dev/null
-. "$DEFAULTS_SH"; _no_agy_recheck
+. "$DEFAULTS_SH"
 guard_no_foreign_active_turns_or_warn() { return 0; }
 _launchd_job_state() { echo "running"; }
 mkdir -p "$S1_TMP/consumed-root"
@@ -1040,7 +813,7 @@ fi
 # no running publisher can create request-specific phase-2 proof before bootout.
 # This is intentionally distinct from an ordinary timeout while launchd runs.
 # shellcheck source=/dev/null
-. "$DEFAULTS_SH"; _no_agy_recheck
+. "$DEFAULTS_SH"
 guard_no_foreign_active_turns_or_warn() { return 0; }
 _launchd_job_state() { echo "not running"; }
 mkdir -p "$S1_TMP/stopped-root"
@@ -1061,7 +834,7 @@ assert_eq "stopped runtime names the unevaluated reason" \
 unset -f _launchd_job_state
 
 # shellcheck source=/dev/null
-. "$DEFAULTS_SH"; _no_agy_recheck
+. "$DEFAULTS_SH"
 guard_no_foreign_active_turns_or_warn() { return 0; }
 _launchd_job_state() { echo "running"; }
 mkdir -p "$S1_TMP/timeout-root"
@@ -1119,7 +892,7 @@ run_actual_deploy_composition() {
   # Keep `out` lexical and assign it before either redirect so no stale/global
   # value can manufacture this witness.
   # shellcheck source=/dev/null
-  . "$DEFAULTS_SH"; _no_agy_recheck
+  . "$DEFAULTS_SH"
   guard_no_foreign_active_turns_or_warn() { return 0; }
   _launchd_job_state() { echo "running"; }
   set +e
@@ -1144,7 +917,7 @@ run_actual_deploy_composition() {
   set +e
   (
     # shellcheck source=/dev/null
-    . "$DEFAULTS_SH"; _no_agy_recheck
+    . "$DEFAULTS_SH"
       eval "$(<"$S1_TMP/durability-region.sh")"
   ) >"$out" 2>&1
   rc=$?
@@ -1174,7 +947,7 @@ compose_operator_gate() {
       export AGENTDESK_RESTART_PERSISTENCE_NOT_REQUIRED="$operator"
     fi
     # shellcheck source=/dev/null
-    . "$DEFAULTS_SH"; _no_agy_recheck
+    . "$DEFAULTS_SH"
     guard_no_foreign_active_turns_or_warn() { return 0; }
     _launchd_job_state() { echo "$compose_job_state"; }
     PATH="$TMP_FIXTURE_DIR/bin_fail:$PATH" AGENTDESK_RESTART_DRAIN_ACK_WAIT=1 \
@@ -1306,7 +1079,7 @@ while IFS="|" read -r row peer boot_after cap ack_wait fake_job_state want_rc wa
   set +e
   (
     # shellcheck source=/dev/null
-    . "$DEFAULTS_SH"; _no_agy_recheck
+    . "$DEFAULTS_SH"
     guard_no_foreign_active_turns_or_warn() { return 0; }
     _launchd_job_state() { echo "$fake_job_state"; }
     _capture_deploy_preexisting_reader_alarms() { :; }
@@ -1349,7 +1122,7 @@ ROWS
 
 # The restart skill has no phase 2; its timeout keeps the permissive verdict.
 # shellcheck source=/dev/null
-. "$DEFAULTS_SH"; _no_agy_recheck
+. "$DEFAULTS_SH"
 guard_no_foreign_active_turns_or_warn() { return 0; }
 _launchd_job_state() { echo "running"; }
 mkdir -p "$S1_TMP/skill-timeout-root"
@@ -1377,7 +1150,6 @@ run_detached_operator_gate() {
     echo 'set -uo pipefail'
     printf '. %q\n' "$DEFAULTS_SH"
     echo 'guard_no_foreign_active_turns_or_warn() { return 0; }'
-    echo '_recheck_agy_pipe_turns_before_restart() { :; }'
     echo '_launchd_job_state() { echo running; }'
     printf 'PATH=%q:$PATH AGENTDESK_RESTART_DRAIN_ACK_WAIT=1 request_restart_drain_mode_or_fail release running.label 0 %q deploy-release >/dev/null 2>&1 || exit 90\n' \
       "$TMP_FIXTURE_DIR/bin_fail" "$case_dir/release"

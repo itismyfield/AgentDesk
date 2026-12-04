@@ -870,6 +870,7 @@ src/
 │   │   ├── queue_api_forwarding_tests.rs
 │   │   ├── queued_inputs_api.rs
 │   │   ├── receipt.rs
+│   │   ├── release_notes.rs
 │   │   ├── resume.rs
 │   │   ├── reviews.rs
 │   │   ├── routines.rs
@@ -2511,6 +2512,7 @@ src/
 │   │   │   │   ├── replay_hold.rs
 │   │   │   │   ├── replay_hold_tests.rs
 │   │   │   │   ├── routine_presentation.rs
+│   │   │   │   ├── runtime_kind_skip.rs
 │   │   │   │   └── scheduled_body_restore_tests.rs
 │   │   │   ├── terminal_text_idempotency/
 │   │   │   │   └── anchor_identity.rs
@@ -4377,9 +4379,6 @@ src/
 │   │   ├── channel.rs
 │   │   ├── mod.rs
 │   │   └── provider.rs
-│   ├── opencode/
-│   │   ├── server_launch.rs
-│   │   └── streaming_entry.rs
 │   ├── org_catalog/
 │   │   ├── auth_projection.rs
 │   │   └── document.rs
@@ -5669,7 +5668,6 @@ src/
 │   ├── message_outbox_recovery_tests.rs
 │   ├── mod.rs
 │   ├── monitoring_store.rs
-│   ├── opencode.rs
 │   ├── operator_connectors.rs
 │   ├── org_catalog.rs
 │   ├── pane_readiness.rs
@@ -5812,7 +5810,8 @@ src/
 ├── receipt.rs
 ├── reconcile.rs
 ├── test_env_panic_probe.rs
-└── test_support.rs
+├── test_support.rs
+└── upper_relay_lib.rs
 ```
 <!-- END GENERATED: SRC TREE -->
 
@@ -5894,6 +5893,7 @@ This table is generated from the current `src/` root and fails CI when a new top
 | `src/reconcile.rs` | Boot-time reconciliation for persisted state and dispatch-runtime drift. |
 | `src/test_env_panic_probe.rs` | Isolated test-fixture panic and environment restoration probes. |
 | `src/test_support.rs` | Test-only Rust source lexer that strips comments and masks literals for `include_str!` guards. |
+| `src/upper_relay_lib.rs` | Library root of the `adk-upper-relay` workspace crate; builds the relay lib tests that left the root lib-test binary in place under their root module paths, so a moved test keeps its name and only its binary ID changes. |
 <!-- END GENERATED: TOP LEVEL MODULE MAP -->
 
 ### Discord Runtime
