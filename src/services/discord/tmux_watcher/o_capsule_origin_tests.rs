@@ -16,6 +16,45 @@ mod evidence_ack {
     use poise::serenity_prelude::ChannelId;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+    use tokio::sync::Notify;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    struct ReadbackObserved(Arc<Notify>);
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ReadbackObserved {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if event.metadata().target() == "test_o_terminal_readback" {
+                self.0.notify_one();
+            }
+        }
+    }
+
+    async fn with_ack_clock(plan: impl std::future::Future<Output = ()>) {
+        use crate::test_support::wait::await_within;
+        use tokio::time::{Instant, advance, pause, resume};
+
+        let readback = Arc::new(Notify::new());
+        let subscriber = tracing_subscriber::registry().with(ReadbackObserved(readback.clone()));
+        let _subscriber = tracing::subscriber::set_default(subscriber);
+        let began = Instant::now();
+        let wall = std::time::Instant::now();
+        tokio::join!(plan, async {
+            // Leave the clock running through the HTTP readback and the evidence decision.
+            await_within(readback.notified(), Duration::from_secs(5)).await;
+            pause();
+            advance(Duration::from_millis(9_901)).await;
+            resume();
+        });
+        assert!(
+            began.elapsed().saturating_sub(wall.elapsed()) >= Duration::from_millis(9_800),
+            "the ACK deadline must elapse on the test clock"
+        );
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn i7441b_claude_soft_frameaccepted_ack_and_o_lookup_share_deadline_pg() {
@@ -280,8 +319,8 @@ mod evidence_ack {
                 .tmux_relay_coord(channel)
                 .confirmed_end_offset
                 .load(Ordering::Acquire);
-            let began = tokio::time::Instant::now();
-            plan(
+            let began = std::time::Instant::now();
+            let decision = plan(
                 &f,
                 &shared,
                 &http,
@@ -290,8 +329,12 @@ mod evidence_ack {
                 &mut ack,
                 mirrored,
                 (start as u64, start as u64),
-            )
-            .await;
+            );
+            if injected {
+                decision.await;
+            } else {
+                with_ack_clock(Box::pin(decision)).await;
+            }
             assert!(
                 began.elapsed() < std::time::Duration::from_secs(10),
                 "the complete terminal decision stays within 10s"
