@@ -12,18 +12,29 @@ use crate::services::discord::outbound::send_gate::{
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-#[allow(clippy::too_many_arguments)]
+pub(crate) struct AgentAnnounceRequest<'a> {
+    pub(crate) from_agent_id: &'a str,
+    pub(crate) to_agent_id: &'a str,
+    pub(crate) message: &'a str,
+    pub(crate) channel_kind: AgentHandoffChannelKind,
+    pub(crate) prefix: bool,
+    pub(crate) expect_reply: Option<bool>,
+}
+
 pub(crate) async fn send_agent_handoff(
     registry: &HealthRegistry,
     pg_pool: &PgPool,
-    from_agent_id: &str,
-    to_agent_id: &str,
-    message: &str,
-    channel_kind: AgentHandoffChannelKind,
-    prefix: bool,
-    expect_reply: Option<bool>,
+    request: AgentAnnounceRequest<'_>,
     audit_actor: AnnounceActor,
 ) -> Result<AgentHandoffResponse, AgentHandoffError> {
+    let AgentAnnounceRequest {
+        from_agent_id,
+        to_agent_id,
+        message,
+        channel_kind,
+        prefix,
+        expect_reply,
+    } = request;
     let from_agent_id = from_agent_id.trim();
     if from_agent_id.is_empty() {
         return Err(AgentHandoffError::bad_request("from_agent_id is required"));

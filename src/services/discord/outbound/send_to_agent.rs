@@ -8,8 +8,7 @@
 //!
 //! Behavior is unchanged from the prior in-`health` implementation: this
 //! is a pure move/regroup. Delivery still flows through
-//! `outbound::send_gate::send_message_with_backends` (also re-exported as
-//! `health::send_message_with_backends` for compatibility).
+//! `outbound::send_gate::send_message_with_backends_and_delivery_options`.
 
 use sqlx::PgPool;
 

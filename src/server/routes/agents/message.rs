@@ -2,8 +2,9 @@ use axum::{Json, extract::State, http::StatusCode};
 use serde::Deserialize;
 use serde_json::json;
 
-use super::{AppState, pg_required_response};
+use super::pg_required_response;
 use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
+use crate::services::discord::agent_handoff::{AgentAnnounceRequest, send_agent_handoff};
 use crate::services::discord::announce_audit::AnnounceActor;
 use crate::utils::api::bad_request;
 
@@ -46,15 +47,17 @@ pub async fn agent_message(
         Err(error) => return bad_request(error),
     };
 
-    match crate::services::discord::agent_handoff::send_agent_handoff(
+    match send_agent_handoff(
         registry,
         pool,
-        &body.from_agent_id,
-        &to_agent_id,
-        &body.message,
-        channel_kind,
-        body.prefix.unwrap_or(true),
-        body.expect_reply,
+        AgentAnnounceRequest {
+            from_agent_id: &body.from_agent_id,
+            to_agent_id: &to_agent_id,
+            message: &body.message,
+            channel_kind,
+            prefix: body.prefix.unwrap_or(true),
+            expect_reply: body.expect_reply,
+        },
         AnnounceActor::from(principal.map_or(AuthStrength::None, |p| p.0.auth_strength)),
     )
     .await

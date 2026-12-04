@@ -10,7 +10,7 @@ use crate::domain::agent_handoff::AgentHandoffChannelKind;
 use crate::services::provider::ProviderKind;
 
 mod announce;
-pub(crate) use announce::send_agent_handoff;
+pub(crate) use announce::{AgentAnnounceRequest, send_agent_handoff};
 mod js_handoff;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

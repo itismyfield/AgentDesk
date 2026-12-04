@@ -1,5 +1,6 @@
+use super::super::send_gate::ManualOutboundOptions;
 use super::*;
-use crate::services::discord::announce_audit::{self, AnnounceActor};
+use crate::services::discord::announce_audit;
 
 #[derive(Clone, Copy)]
 pub(in crate::services::discord::outbound) struct ManualNotification<'a> {
@@ -30,16 +31,17 @@ pub(in crate::services::discord::outbound) async fn send_resolved_manual_message
     dedup: &OutboundDeduper,
     request: ResolvedManualMessage<'_>,
 ) -> (&'static str, String) {
-    send_resolved_with_origin(client, dedup, request, None, None).await
+    send_resolved_with_origin(client, dedup, request, None).await
 }
 
 async fn send_resolved_with_origin<C: ManualOutboundClient>(
     client: &C,
     dedup: &OutboundDeduper,
     request: ResolvedManualMessage<'_>,
-    origin: Option<&crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
-    announce_actor: Option<AnnounceActor>,
+    options: Option<&ManualOutboundOptions>,
 ) -> (&'static str, String) {
+    let origin = options.and_then(|options| options.output_origin.as_ref());
+    let announce_actor = options.and_then(|options| options.announce_audit_actor);
     let ResolvedManualMessage {
         channel_id_raw,
         target,
@@ -156,7 +158,7 @@ pub(in crate::services::discord::outbound) async fn send_authorized_manual_messa
     client: &C,
     dedup: &OutboundDeduper,
     mut request: ResolvedManualMessage<'a>,
-    options: &'a super::super::send_gate::ManualOutboundOptions,
+    options: &'a ManualOutboundOptions,
 ) -> (&'static str, String) {
     request.notification.attachment = options
         .image_attachment
@@ -169,13 +171,7 @@ pub(in crate::services::discord::outbound) async fn send_authorized_manual_messa
                 request.notification.source,
             ));
     let request_source = request.notification.source;
-    let send = send_resolved_with_origin(
-        client,
-        dedup,
-        request,
-        options.output_origin.as_ref(),
-        options.announce_audit_actor,
-    );
+    let send = send_resolved_with_origin(client, dedup, request, Some(options));
     let send = super::super::notification_policy::source_scoped(
         request_source,
         options.notice_class,
@@ -252,7 +248,7 @@ mod origin_tests {
         }
     }
     async fn send(client: &Client, pool: &PgPool) -> (&'static str, String) {
-        send_resolved_manual_message(
+        send_resolved_with_origin(
             client,
             &OutboundDeduper::new(),
             ResolvedManualMessage {
@@ -272,6 +268,7 @@ mod origin_tests {
                 record_transcript: false,
                 transcript_source_label: None,
             },
+            None,
         )
         .await
     }
