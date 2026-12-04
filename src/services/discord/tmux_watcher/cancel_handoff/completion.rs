@@ -136,7 +136,3 @@ pub async fn finish_after_receipt(
         )
         .await;
 }
-
-#[cfg(test)]
-#[path = "completion_actor_capture_tests.rs"]
-mod actor_capture_tests;
