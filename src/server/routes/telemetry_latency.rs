@@ -240,6 +240,23 @@ pub(crate) async fn load_latency_range(
     agent_id: Option<String>,
     now: DateTime<Utc>,
 ) -> Result<LatencyRangeResponse, sqlx::Error> {
+    load_latency_range_observed(pool, window, scope, agent_id, now, || async {}).await
+}
+
+/// `between_reads` runs after the bucket read and before the unattributed
+/// count, where a concurrent retention sweep may commit.
+pub(crate) async fn load_latency_range_observed<F, Fut>(
+    pool: &PgPool,
+    window: LatencyWindow,
+    scope: LatencyScope,
+    agent_id: Option<String>,
+    now: DateTime<Utc>,
+    between_reads: F,
+) -> Result<LatencyRangeResponse, sqlx::Error>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
     let step = window.bucket_secs();
     let start = now - chrono::Duration::seconds(window.span_secs());
     let first_bucket = bucket_floor(start.timestamp(), step);
@@ -263,6 +280,7 @@ pub(crate) async fn load_latency_range(
         let samples: i64 = row.try_get("samples")?;
         by_bucket.insert(bucket, (samples, ms("p50")?, ms("p95")?, ms("max_ms")?));
     }
+    between_reads().await;
     let unattributed_count = match scope {
         LatencyScope::Turn => None,
         LatencyScope::DiscordRelay => Some(

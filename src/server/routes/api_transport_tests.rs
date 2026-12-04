@@ -514,6 +514,7 @@ mod telemetry_latency_range {
     use crate::dispatch::test_support::DispatchPostgresTestDb;
     use crate::server::routes::telemetry_latency::{
         LatencyRangeResponse, LatencyScope, LatencyWindow, load_latency_range,
+        load_latency_range_observed,
     };
 
     /// Linear-interpolation percentile (PG `percentile_cont`) computed app-side.
@@ -682,7 +683,7 @@ mod telemetry_latency_range {
         assert_eq!(day["target_ms"], 60_000);
         assert_eq!(day["bucket_ms"], 3_600_000);
         assert_eq!(day["source"], "turns.duration_ms");
-        assert!(day["unattributed_count"].is_null());
+        assert_eq!(day.get("unattributed_count"), Some(&Value::Null));
         assert_eq!(day["window_start"], "2026-12-02T10:30:00Z");
         assert_eq!(day["window_end"], "2026-12-03T10:30:00Z");
         let buckets = day["buckets"].as_array().unwrap();
@@ -861,6 +862,63 @@ mod telemetry_latency_range {
         .await;
         assert_eq!(total_count(&relay_a2), 1);
         assert_eq!(relay_a2["buckets"][24]["p50_ms"], 90_000);
+
+        pool.close().await;
+        db.drop().await;
+    }
+
+    /// Retention may delete a legacy relay row between the bucket read and the
+    /// unattributed count; one response must still describe one snapshot.
+    #[tokio::test]
+    async fn latency_range_unattributed_count_matches_buckets_across_retention_pg() {
+        let Some(db) = DispatchPostgresTestDb::try_create(
+            "agentdesk_latency_range_snapshot",
+            "telemetry latency-range snapshot",
+        )
+        .await
+        else {
+            eprintln!("SOFT-SKIP: telemetry latency-range snapshot requires PostgreSQL");
+            return;
+        };
+        let pool = db.connect_and_migrate().await;
+        let now: DateTime<Utc> = "2026-12-03T10:30:00Z".parse().unwrap();
+        relay_event(&pool, "999", None, now - Duration::days(2), 400).await;
+
+        let sweeper = pool.clone();
+        let racing = load_latency_range_observed(
+            &pool,
+            LatencyWindow::Week,
+            LatencyScope::DiscordRelay,
+            None,
+            now,
+            move || async move {
+                sqlx::query("DELETE FROM observability_events WHERE created_at < $1")
+                    .bind(now - Duration::days(1))
+                    .execute(&sweeper)
+                    .await
+                    .unwrap();
+            },
+        )
+        .await
+        .unwrap();
+        let racing = serde_json::to_value(racing).unwrap();
+        assert_eq!(
+            (total_count(&racing), racing["unattributed_count"].clone()),
+            (1, Value::from(1))
+        );
+
+        let after = load(
+            &pool,
+            LatencyWindow::Week,
+            LatencyScope::DiscordRelay,
+            None,
+            now,
+        )
+        .await;
+        assert_eq!(
+            (total_count(&after), after["unattributed_count"].clone()),
+            (0, Value::from(0))
+        );
 
         pool.close().await;
         db.drop().await;
