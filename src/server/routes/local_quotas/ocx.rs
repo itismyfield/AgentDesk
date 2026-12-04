@@ -6,7 +6,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 
-use super::QuotaWindow;
+use super::{QuotaUnit, QuotaWindow};
 use crate::services::platform::binary_resolver::{
     async_resolve_binary_with_login_shell, merged_runtime_path,
 };
@@ -45,7 +45,7 @@ impl Account {
         DateTime::from_timestamp_millis(millis)
     }
 
-    pub(super) fn codex_windows(&self) -> BTreeMap<&'static str, QuotaWindow> {
+    pub(super) fn codex_windows(&self) -> BTreeMap<String, QuotaWindow> {
         let quota = &self.quota;
         let short = quota["shortWindowSeconds"].as_i64() == Some(18_000);
         let window = |percent: &str, reset_at: &str| {
@@ -63,12 +63,12 @@ impl Account {
             &quota["credits"]
         };
         BTreeMap::from([
-            ("5h", five_hour),
-            ("7d", window("weeklyPercent", "weeklyResetAt")),
+            ("5h".into(), five_hour),
+            ("7d".into(), window("weeklyPercent", "weeklyResetAt")),
             (
-                "credits",
+                "credits".into(),
                 QuotaWindow {
-                    unit: "credits",
+                    unit: QuotaUnit::Credits,
                     used: credit_amount(&credits["used"]),
                     balance: credit_amount(&credits["balance"]),
                     resets_at_kst: None,
