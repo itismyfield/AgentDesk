@@ -6017,11 +6017,11 @@
   },
   {
     "category": "dispatches",
-    "description": "List dispatched sessions with recovery identifiers for active dispatch, tmux session, thread channel, and linked auto-queue entry/run/slot when available.",
+    "description": "List dispatched sessions with owner routing and recovery identifiers. Set view=live to include active, waiting, and idle sessions even without a dispatch. This view excludes aborted and disconnected sessions and resolves activity using stored state and heartbeat. It takes precedence over includeMerged=1, which on its own includes terminal session history.",
     "example": {
       "request": {
         "query": {
-          "all": false
+          "view": "live"
         }
       },
       "response": {

@@ -1115,7 +1115,15 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         (204, &["column:message_outbox.custody_notice_validated"]),
         (205, &["table:release_notes"]),
         (207, &["index:idx_session_transcripts_dispatch_id"]),
-        (208, &["table:decision_publications"]),
+        (
+            208,
+            &[
+                "table:a2ui_unit_projection",
+                "table:discord_a2ui_cards",
+                "table:a2ui_fallback_parts",
+            ],
+        ),
+        (209, &["table:decision_publications"]),
     ];
     assert_eq!(
         expected
