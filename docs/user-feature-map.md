@@ -94,7 +94,6 @@ needs_live: `true`
 
 - 기존 시험 정의: `src/db/campaigns/tests.rs::postgres_live_status_reads_the_issue_card_without_touching_the_ledger_pg`
 - 기존 시험 정의: `src/server/routes/server_campaigns/http_tests.rs::public_execution_is_unavailable_without_legacy_queue_or_card_effects_pg`
-- 기존 시험 정의: `src/services/campaign_execution/view_tests.rs::planned_or_claimed_work_is_not_displayed_as_actual_execution`
 
 | 적용 조합·qualifier/source | 필수 단언 | live 명세 | 상태 |
 | --- | --- | --- | --- |

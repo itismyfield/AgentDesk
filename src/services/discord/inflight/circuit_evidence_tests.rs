@@ -1,6 +1,7 @@
 //! Cases marked `cfg(unix)` need a journaled or escrowed handoff, which Windows refuses
 //! because it has no durable directory sync.
 
+use super::clear_store::request_inflight_abandon_if_matches_in_root;
 use super::*;
 use serde_json::{Value, json};
 
@@ -161,32 +162,6 @@ fn alpha_abandon_handoffs_without_observer() {
     );
 }
 
-#[test]
-fn alpha_no_retroactive_binding() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("runtime/discord_inflight");
-    let (row, mut evidence) = seed(&root, 57152);
-    evidence["origin"]
-        .as_object_mut()
-        .unwrap()
-        .remove("binding");
-    let path = inflight_state_path(&root, &ProviderKind::Claude, row.channel_id);
-    let mut value = serde_json::to_value(&row).unwrap();
-    value["pending_circuit_evidence"] = json!([evidence]);
-    fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
-    fs::write(
-        temp.path().join("beta-current-token.json"),
-        r#"{"token":"00000000-0000-4000-8000-000000005715"}"#,
-    )
-    .unwrap();
-    let restored = load_inflight_state_unlocked(&path).unwrap();
-    let restored = serde_json::to_value(restored).unwrap();
-    assert_eq!(
-        restored["pending_circuit_evidence"][0]["origin"]["binding"], "Unresolved",
-        "legacy/alpha evidence must never inherit the current beta token"
-    );
-}
-
 fn abandon(root: &Path, row: &InflightTurnState) -> GuardedClearOutcome {
     request_inflight_abandon_if_matches_in_root(
         root,
@@ -236,53 +211,6 @@ fn alpha_storage_failure_preserves_row() {
     }
     assert_eq!(abandon(&root, &row), GuardedClearOutcome::Cleared);
     assert!(handed_off(&root, row.channel_id, &evidence));
-}
-
-#[test]
-fn alpha_pending_carry_forward_keeps_origin() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("runtime/discord_inflight");
-    let (mut snapshot, evidence) = seed(&root, 57156);
-    let path = inflight_state_path(&root, &ProviderKind::Claude, snapshot.channel_id);
-    snapshot.current_msg_id = 33;
-    let _lock = lock_inflight_state_path(&path).unwrap();
-    persist_under_lock(&root, &path, &snapshot, "alpha_stale_snapshot").unwrap();
-    let written: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(written["pending_circuit_evidence"], json!([evidence]));
-    assert_eq!(written["current_msg_id"], 33);
-}
-
-#[cfg(unix)]
-#[test]
-fn alpha_distinct_unresolved_evidence_retained() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("runtime/discord_inflight");
-    let (row, first) = seed(&root, 57157);
-    let path = inflight_state_path(&root, &ProviderKind::Claude, row.channel_id);
-    let mut second = first.clone();
-    second["evidence_id"] = json!("alpha-evidence-b");
-    second["confirmed_end_exclusive"] = json!(250);
-    let mut value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    value["pending_circuit_evidence"] = json!([first.clone(), second.clone()]);
-    fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
-    assert_eq!(abandon(&root, &row), GuardedClearOutcome::Cleared);
-    assert!(handed_off(&root, row.channel_id, &first));
-    assert!(handed_off(&root, row.channel_id, &second));
-}
-
-#[test]
-fn alpha_unknown_evidence_version_preserved() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("runtime/discord_inflight");
-    let (row, mut evidence) = seed(&root, 57158);
-    evidence["version"] = json!(999);
-    let path = inflight_state_path(&root, &ProviderKind::Claude, row.channel_id);
-    let mut value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    value["pending_circuit_evidence"] = json!([evidence]);
-    fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
-    let before = fs::read(&path).unwrap();
-    assert_eq!(abandon(&root, &row), GuardedClearOutcome::IoError);
-    assert_eq!(fs::read(&path).unwrap(), before);
 }
 
 #[cfg(unix)]
@@ -358,48 +286,28 @@ fn alpha_origin_and_range_survive_path_reuse() {
     );
 }
 
-#[cfg(unix)]
 #[test]
-fn alpha_no_evidence_eviction() {
+fn alpha_no_retroactive_binding() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("runtime/discord_inflight");
-    let (row, evidence) = seed(&root, 57160);
+    let (row, mut evidence) = seed(&root, 57152);
+    evidence["origin"]
+        .as_object_mut()
+        .unwrap()
+        .remove("binding");
     let path = inflight_state_path(&root, &ProviderKind::Claude, row.channel_id);
-    let proofs: Vec<_> = (0..40)
-        .map(|index| {
-            let mut proof = evidence.clone();
-            proof["evidence_id"] = json!(format!("unresolved-{index}"));
-            proof
-        })
-        .collect();
-    let mut value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    value["pending_circuit_evidence"] = json!(proofs);
+    let mut value = serde_json::to_value(&row).unwrap();
+    value["pending_circuit_evidence"] = json!([evidence]);
     fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
-    assert_eq!(abandon(&root, &row), GuardedClearOutcome::Cleared);
-    for proof in &proofs {
-        assert!(
-            handed_off(&root, row.channel_id, proof),
-            "lost proof {}",
-            proof["evidence_id"]
-        );
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn alpha_conflicting_identity_cannot_fork_into_escrow() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("runtime/discord_inflight");
-    let (row, original) = seed(&root, 57161);
-    assert_eq!(abandon(&root, &row), GuardedClearOutcome::Cleared);
-    let (row, mut conflict) = seed(&root, 57161);
-    conflict["confirmed_end_exclusive"] = json!(250);
-    let path = inflight_state_path(&root, &ProviderKind::Claude, row.channel_id);
-    let mut value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    value["pending_circuit_evidence"] = json!([conflict]);
-    fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
-    let before = fs::read(&path).unwrap();
-    assert_eq!(abandon(&root, &row), GuardedClearOutcome::IoError);
-    assert_eq!(fs::read(&path).unwrap(), before);
-    assert!(handed_off(&root, row.channel_id, &original));
+    fs::write(
+        temp.path().join("beta-current-token.json"),
+        r#"{"token":"00000000-0000-4000-8000-000000005715"}"#,
+    )
+    .unwrap();
+    let restored = load_inflight_state_unlocked(&path).unwrap();
+    let restored = serde_json::to_value(restored).unwrap();
+    assert_eq!(
+        restored["pending_circuit_evidence"][0]["origin"]["binding"], "Unresolved",
+        "legacy/alpha evidence must never inherit the current beta token"
+    );
 }

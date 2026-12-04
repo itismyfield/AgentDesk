@@ -150,22 +150,12 @@ impl CompletedPass {
         self.upper
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn started_at_for_test(&self) -> Instant {
-        self.started_at()
-    }
-
     pub(crate) fn started_at(&self) -> Instant {
         self.started_at
     }
 
     pub(crate) fn completed_at(&self) -> Instant {
         self.completed_at
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn proof_message_id_for_test(&self) -> u64 {
-        self.proof().message_id()
     }
 
     pub(crate) fn proof(&self) -> &PermissionProof {
@@ -206,23 +196,8 @@ impl NotFoundEvidence {
         &self.passes[0].scope
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn passes_for_test(&self) -> &[CompletedPass; 2] {
-        self.passes()
-    }
-
     pub(crate) fn passes(&self) -> &[CompletedPass; 2] {
         &self.passes
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn validate_current_for_test(
-        &self,
-        row: &DeliveryRow,
-        attempts: &[AttemptRow],
-        run: &RunScope,
-    ) -> bool {
-        self.validate_current(row, attempts, run)
     }
 
     /// Whether the evidence still describes the row, slots and reader as read now. Approval,

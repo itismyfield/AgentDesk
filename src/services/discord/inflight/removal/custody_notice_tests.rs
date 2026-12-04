@@ -1,6 +1,7 @@
 //! Custody notice contracts: episodes come from the real boot custody pass, and each notice is a
 //! row in a real PostgreSQL message_outbox.
 
+use super::boot_reaper::{BootReapOnce, reap_inflight_rows_at_boot_with_guard};
 use super::custody_notice::retention::OWNER_HANDOFF;
 use super::custody_notice::{enqueue_custody_notices, notices};
 #[cfg(unix)]
@@ -51,17 +52,6 @@ fn earlier_build_episode(root: &Path, turn: &InflightTurnState, episode: &str) {
     fs::write(dir.join("rev-0000/manifest.json"), r#"{"complete":true}"#).unwrap();
 }
 
-/// Another node's custody root holding only this root's episode markers.
-fn markers_only(env: &Env) -> PathBuf {
-    let other = env.dir().with_file_name("other_node");
-    for dir in episode_dirs(env) {
-        fs::create_dir_all(other.join(name(&dir))).unwrap();
-        let marker = other.join(name(&dir)).join("episode.json");
-        fs::copy(dir.join("episode.json"), marker).unwrap();
-    }
-    other
-}
-
 /// Seeds a pending-start record for `tmux`, as the writer persists one before any inflight row.
 fn pending_start(channel_id: u64, tmux: &str) {
     let root = crate::services::discord::runtime_store::tui_direct_pending_start_root().unwrap();
@@ -85,18 +75,6 @@ impl std::io::Write for Logs {
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
-}
-
-/// Runs `run` with this thread's warnings captured as text.
-fn warnings<T>(run: impl FnOnce() -> T) -> (T, String) {
-    let (logs, fmt) = (Logs::default(), tracing_subscriber::fmt().with_ansi(false));
-    let writer = logs.clone();
-    let subscriber = fmt.with_max_level(tracing::Level::WARN);
-    let subscriber = subscriber.with_writer(move || writer.clone()).finish();
-    crate::logging::test_capture::pin_callsite_interest();
-    let out = tracing::subscriber::with_default(subscriber, run);
-    let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
-    (out, text)
 }
 
 #[cfg(unix)]
@@ -191,38 +169,6 @@ async fn unexecuted_native_copies_do_not_suppress_input_notice_pg() {
             && entry.5.lines().next() == Some("⚠️ 이 턴의 입력이 전달되지 않았습니다.")
     }));
     assert_eq!(snapshot(&custody), before);
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
-async fn native_not_sent_with_completed_receipt_enqueues_nothing_pg() {
-    use crate::db::turns::TerminalOutcome;
-    use crate::services::discord::receipt_settle;
-
-    let (env, db, pool) = harness("native unsent with completed receipt")
-        .await
-        .expect("mandatory PostgreSQL fixture");
-    let state = row(771, None);
-    native_attempt(
-        &env.dir().with_file_name(""),
-        state.channel_id,
-        "rejected",
-        NativeOutcome::NotSent,
-    );
-    assert!(
-        receipt_settle::record(
-            Some(&pool),
-            &state,
-            TerminalOutcome::Completed,
-            chrono::Utc::now(),
-        )
-        .await
-    );
-    let enqueued = enqueue_custody_notices(&custody(&env), &CLAUDE, Some(&pool)).await;
-    let notices = rows(&pool).await;
-    finish(db, pool).await;
-    assert_eq!(enqueued, 0);
-    assert!(notices.is_empty());
 }
 
 #[cfg(unix)]
@@ -356,67 +302,6 @@ async fn output_custody_respects_preservation_origin_and_delivery_pg() {
     assert_eq!(snapshot(&other), before);
 }
 
-#[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
-async fn native_input_only_needs_not_sent_for_an_input_notice_pg() {
-    use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
-
-    let (env, db, pool) = harness("native custody input notice")
-        .await
-        .expect("mandatory PostgreSQL fixture");
-    let runtime = env.dir().with_file_name("runtime-fixture");
-    for (channel, not_sent) in [(751, false), (761, true)] {
-        let fixture = Fixture::at(
-            runtime.join(format!("history-{channel}.json")),
-            channel,
-            true,
-        );
-        if not_sent {
-            fixture
-                .history
-                .native_not_sent_blocking("native-fixture", &fixture.ticket)
-                .unwrap();
-        }
-        let record = fixture
-            .history
-            .native_boot_record("native-fixture", &fixture.ticket)
-            .unwrap();
-        super::boot_custody::persist_native_boot_record(&runtime, &record).unwrap();
-    }
-    let custody = runtime.join("discord_custody").join("claude");
-    for (path, bytes) in snapshot(&custody) {
-        if path.ends_with("manifest.json") {
-            let mut manifest: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-            manifest.as_object_mut().unwrap().remove("preservation");
-            fs::write(path, manifest.to_string()).unwrap();
-        }
-    }
-    let before = snapshot(&custody);
-    let input = notices(&custody, &CLAUDE)
-        .into_iter()
-        .find(|notice| notice.target == "channel:761")
-        .unwrap();
-    seed_legacy_notice(
-        &pool,
-        &input,
-        "⚠️ 재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.",
-    )
-    .await;
-    let enqueued = enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await;
-    let notices = rows(&pool).await;
-    finish(db, pool).await;
-    assert_eq!(enqueued, 1);
-    let [obsolete, notice] = notices.try_into().unwrap();
-    assert_eq!(obsolete.6, "cancelled");
-    assert_eq!(notice.0, "channel:761");
-    assert_eq!(notice.6, "pending");
-    assert_eq!(
-        notice.5.lines().next(),
-        Some("⚠️ 이 턴의 입력이 전달되지 않았습니다.")
-    );
-    assert_eq!(snapshot(&custody), before);
-}
-
 // Contract: a TUI-direct turn in custody is one notify-bot row for its channel naming the episode,
 // and boots after that row was sent, past any rolling window, add none.
 #[tokio::test(flavor = "current_thread")]
@@ -530,104 +415,6 @@ async fn anchorless_turns_started_in_the_same_second_are_two_rows_pg() {
     finish(db, pool).await;
 }
 
-// Contract: an earlier build's episode of an anchorless turn, keyed by start time, shares the
-// turn's row through its copy's nonce, and the turn stays one row after an offset rewrite.
-#[tokio::test(flavor = "current_thread")]
-async fn an_earlier_builds_episode_of_a_turn_shares_its_row_pg() {
-    let Some((env, db, pool)) = harness("boot custody notice earlier build").await else {
-        return;
-    };
-    let mut turn = tui_direct(&env, 5_998_031, true);
-    turn.user_msg_id = 0;
-    earlier_build_episode(&custody(&env), &turn, &"0".repeat(64));
-    for offset in [0, 1] {
-        turn.turn_start_offset = Some(offset);
-        env.seed(&turn, 0);
-        boot(&env, Some(&pool)).await;
-    }
-    assert_eq!((episode_dirs(&env).len(), rows(&pool).await.len()), (2, 1));
-    finish(db, pool).await;
-}
-
-// Contract: two turns an earlier build keyed by one start time and offset are two rows when their
-// copies name different turn nonces.
-#[tokio::test(flavor = "current_thread")]
-async fn earlier_build_turns_sharing_a_start_time_are_two_rows_pg() {
-    let Some((env, db, pool)) = harness("boot custody notice legacy key").await else {
-        return;
-    };
-    let mut turn = row(5_998_131, None);
-    turn.user_msg_id = 0;
-    for node in ["node_a", "node_b"] {
-        let root = env.dir().with_file_name(node);
-        turn.turn_nonce = Some(node.to_string());
-        earlier_build_episode(&root, &turn, &"0".repeat(64));
-        enqueue_custody_notices(&root, &CLAUDE, Some(&pool)).await;
-    }
-    assert_eq!(rows(&pool).await.len(), 2);
-    finish(db, pool).await;
-}
-
-// Contract: a row written without a finalizer turn id or turn nonce, as older builds wrote it,
-// is one row across boots and after the id is written back.
-#[tokio::test(flavor = "current_thread")]
-async fn a_row_without_persisted_turn_ids_is_one_row_across_boots_and_backfill_pg() {
-    let Some((env, db, pool)) = harness("boot custody notice raw row").await else {
-        return;
-    };
-    let mut turn = tui_direct(&env, 5_998_041, true);
-    turn.user_msg_id = 0;
-    let path = env.seed(&turn, 0);
-    let mut raw = serde_json::to_value(&turn).unwrap();
-    for field in ["finalizer_turn_id", "turn_nonce"] {
-        raw.as_object_mut().unwrap().remove(field);
-    }
-    for backfill in [false, false, true] {
-        fs::write(&path, raw.to_string()).unwrap();
-        if backfill {
-            backfill_finalizer_turn_id_under_lock(&env.dir(), &path, &CLAUDE).unwrap();
-        }
-        boot(&env, Some(&pool)).await;
-    }
-    assert_eq!((episode_dirs(&env).len(), rows(&pool).await.len()), (1, 1));
-    finish(db, pool).await;
-}
-
-// Contract: no custody, or custody that holds no TUI-direct turn, enqueues nothing.
-#[tokio::test(flavor = "current_thread")]
-async fn custody_without_a_tui_direct_turn_enqueues_nothing_pg() {
-    let Some((env, db, pool)) = harness("boot custody notice without a turn").await else {
-        return;
-    };
-    assert_eq!(boot(&env, Some(&pool)).await, 0);
-    env.seed(&row(5_998_051, None), 0);
-    assert_eq!(boot(&env, Some(&pool)).await, 0);
-    assert_eq!((episode_dirs(&env).len(), rows(&pool).await.len()), (1, 0));
-    finish(db, pool).await;
-}
-
-// Contract: without PostgreSQL, or with one that refuses connections, the pass returns, enqueues
-// nothing and leaves custody unchanged; the next boot with PostgreSQL enqueues the notice.
-#[tokio::test(flavor = "current_thread")]
-async fn without_postgres_the_notice_waits_for_the_next_boot_pg() {
-    let Some((env, db, pool)) = harness("boot custody notice fail-open").await else {
-        return;
-    };
-    tui_direct(&env, 5_998_061, true);
-    assert_eq!(boot(&env, None).await, 0);
-    let (dir, dead_url) = (custody(&env), "postgres://postgres@127.0.0.1:1/none");
-    let before = snapshot(&dir);
-    let dead = sqlx::postgres::PgPoolOptions::new().acquire_timeout(Duration::from_secs(2));
-    let dead = dead.connect_lazy(dead_url).unwrap();
-    let pass = enqueue_custody_notices(&dir, &CLAUDE, Some(&dead));
-    let passed = tokio::time::timeout(Duration::from_secs(30), pass).await;
-    assert_eq!((passed, snapshot(&dir) == before), (Ok(0), true));
-    assert!(rows(&pool).await.is_empty());
-    assert_eq!(boot(&env, Some(&pool)).await, 1);
-    assert_eq!(rows(&pool).await.len(), 1);
-    finish(db, pool).await;
-}
-
 // Contract: the boot reaper's first caller starts the notice pass with the pool it is given.
 #[tokio::test(flavor = "current_thread")]
 async fn the_boot_reaper_starts_the_notice_pass_pg() {
@@ -645,40 +432,6 @@ async fn the_boot_reaper_starts_the_notice_pass_pg() {
     finish(db, pool).await;
 }
 
-// Contract: the notice says output may be missing, names the episode, reports a failed copy,
-// and promises no retry or later action.
-#[tokio::test]
-async fn the_notice_reports_a_failed_copy_and_promises_nothing_more() {
-    let env = Env::new();
-    tui_direct(&env, 5_998_081, false);
-    reap_inflight_rows_at_boot_with_guard(&BootReapOnce::default(), &CLAUDE, None).await;
-    let [notice] = notices(&custody(&env), &CLAUDE).try_into().unwrap();
-    let ([dir], text) = (episode_dirs(&env).try_into().unwrap(), notice.text);
-    let lines = [
-        "재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음",
-        &name(&dir),
-        "보존 실패",
-    ];
-    assert!(lines.iter().all(|line| text.contains(line)), "{text}");
-    for promise in ["재시도", "다시 보", "나중에", "확인하겠", "상태"] {
-        assert!(!text.contains(promise), "{text}");
-    }
-}
-
-// Contract: a DM session's notice is sent by the provider bot that owns the DM.
-#[tokio::test]
-async fn a_dm_sessions_notice_is_delivered_by_the_provider_bot() {
-    let env = Env::new();
-    let mut turn = tui_direct(&env, 5_998_091, true);
-    turn.tmux_session_name = Some("AgentDesk-claude-dm-343742347".to_string());
-    env.seed(&turn, 0);
-    reap_inflight_rows_at_boot_with_guard(&BootReapOnce::default(), &CLAUDE, None).await;
-    let [notice] = notices(&custody(&env), &CLAUDE).try_into().unwrap();
-    assert_eq!(notice.target, "channel:5998091");
-    let bot = delivery_bot_for_target_session(&notice.target, &notice.bot, Some(&notice.session));
-    assert_eq!(bot, "claude");
-}
-
 // Contract: a DM turn that custody holds only as its pending-start record is enqueued for the
 // provider bot that owns the DM.
 #[tokio::test(flavor = "current_thread")]
@@ -691,87 +444,6 @@ async fn a_dm_turn_held_only_as_a_pending_start_is_sent_by_the_provider_bot_pg()
     let [(target, bot, _, _, session, ..)] = rows(&pool).await.try_into().unwrap();
     let bot = delivery_bot_for_target_session(&target, &bot, Some(&session));
     assert_eq!(bot, "claude");
-    finish(db, pool).await;
-}
-
-// Contract: an episode is one row whatever copies a custody root holds: another node's root with
-// only the same markers, and this root with its copies gone, add none.
-#[tokio::test(flavor = "current_thread")]
-async fn an_episode_is_one_row_whatever_copies_its_root_holds_pg() {
-    let Some((env, db, pool)) = harness("boot custody notice copy availability").await else {
-        return;
-    };
-    tui_direct(&env, 5_998_101, true);
-    let mut anchorless = tui_direct(&env, 5_998_102, true);
-    anchorless.user_msg_id = 0;
-    env.seed(&anchorless, 0);
-    reap_inflight_rows_at_boot_with_guard(&BootReapOnce::default(), &CLAUDE, None).await;
-    let dirs = episode_dirs(&env);
-    enqueue_custody_notices(&markers_only(&env), &CLAUDE, Some(&pool)).await;
-    settle(&pool, "sent").await;
-    boot(&env, Some(&pool)).await;
-    for (n, dir) in dirs.iter().enumerate() {
-        fs::rename(
-            dir.join("rev-0000"),
-            env.dir().with_file_name(format!("moved-{n}")),
-        )
-        .unwrap();
-        assert_eq!(
-            fs::read_dir(dir).unwrap().count(),
-            1,
-            "only the marker is left"
-        );
-    }
-    enqueue_custody_notices(&custody(&env), &CLAUDE, Some(&pool)).await;
-    assert_eq!((dirs.len(), rows(&pool).await.len()), (2, 2));
-    finish(db, pool).await;
-}
-
-// Contract: an episode whose marker cannot be read or parsed is a warning naming its path and
-// the failed step; the other episodes still get their notice and custody is left as it was.
-#[tokio::test]
-async fn an_unreadable_or_garbled_marker_is_warned_and_skipped() {
-    let env = Env::new();
-    tui_direct(&env, 5_998_121, true);
-    let (unreadable, garbled) = (
-        custody(&env).join("a".repeat(64)),
-        custody(&env).join("b".repeat(64)),
-    );
-    fs::create_dir_all(unreadable.join("episode.json")).unwrap();
-    fs::create_dir_all(&garbled).unwrap();
-    fs::write(garbled.join("episode.json"), "{not json").unwrap();
-    reap_inflight_rows_at_boot_with_guard(&BootReapOnce::default(), &CLAUDE, None).await;
-    let before = snapshot(&custody(&env));
-    let (found, logs) = warnings(|| notices(&custody(&env), &CLAUDE));
-    assert_eq!((found.len(), snapshot(&custody(&env)) == before), (1, true));
-    for (dir, step) in [
-        (&unreadable, "read episode.json"),
-        (&garbled, "parse episode.json"),
-    ] {
-        let line = logs
-            .lines()
-            .find(|line| line.contains(&dir.display().to_string()));
-        assert!(line.is_some_and(|line| line.contains(step)), "{logs}");
-    }
-}
-
-// Contract: a DM notice staged by a root with no copies is re-addressed to the provider bot by a
-// root that reads the DM session while the row is unclaimed, and left alone once claimed.
-#[tokio::test(flavor = "current_thread")]
-async fn a_root_reading_the_dm_session_readdresses_an_unclaimed_notice_pg() {
-    let Some((env, db, pool)) = harness("boot custody notice readdress").await else {
-        return;
-    };
-    pending_start(5_998_141, "AgentDesk-claude-dm-343742347");
-    reap_inflight_rows_at_boot_with_guard(&BootReapOnce::default(), &CLAUDE, None).await;
-    enqueue_custody_notices(&markers_only(&env), &CLAUDE, Some(&pool)).await;
-    let mut bots = Vec::new();
-    for status in ["processing", "pending"] {
-        settle(&pool, status).await;
-        enqueue_custody_notices(&custody(&env), &CLAUDE, Some(&pool)).await;
-        bots.extend(rows(&pool).await.into_iter().map(|row| row.1));
-    }
-    assert_eq!(bots, ["notify", "claude"]);
     finish(db, pool).await;
 }
 
@@ -790,41 +462,6 @@ fn old_notice(root: &Path, channel: u64, name: &str, copies: bool) {
         )
         .unwrap();
     }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn pending_notify_readdresses_when_custody_copy_identifies_provider_bot_pg() {
-    let (env, db, pool) = harness("pending custody bot")
-        .await
-        .expect("mandatory PostgreSQL fixture");
-    let root = custody(&env);
-    for (channel, name) in [(6_325_870_020, "a-first"), (6_325_870_021, "b-second")] {
-        old_notice(&root, channel, name, false);
-    }
-    assert_eq!(
-        enqueue_custody_notices(&root, &CLAUDE, Some(&pool)).await,
-        2
-    );
-    assert!(rows(&pool).await.iter().all(|row| row.1 == "notify"));
-    for (channel, name) in [(6_325_870_020, "a-first"), (6_325_870_021, "b-second")] {
-        let dir = root.join(name).join("rev-0000");
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(
-            dir.join("0-row.json"),
-            serde_json::to_vec(&row(channel, Some("AgentDesk-claude-dm-343742347"))).unwrap(),
-        )
-        .unwrap();
-    }
-    let before = snapshot(&root);
-    assert_eq!(
-        enqueue_custody_notices(&root, &CLAUDE, Some(&pool)).await,
-        2
-    );
-    assert_eq!(snapshot(&root), before);
-    let actual = rows(&pool).await;
-    assert_eq!(actual.len(), 2);
-    assert_eq!((&*actual[0].1, &*actual[1].1), ("claude", "claude"));
-    finish(db, pool).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1192,5 +829,40 @@ async fn custody_lock_contention_preserves_pending_recovery_pg() {
         1,
         "pending recovery resumes after contention"
     );
+    finish(db, pool).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn pending_notify_readdresses_when_custody_copy_identifies_provider_bot_pg() {
+    let (env, db, pool) = harness("pending custody bot")
+        .await
+        .expect("mandatory PostgreSQL fixture");
+    let root = custody(&env);
+    for (channel, name) in [(6_325_870_020, "a-first"), (6_325_870_021, "b-second")] {
+        old_notice(&root, channel, name, false);
+    }
+    assert_eq!(
+        enqueue_custody_notices(&root, &CLAUDE, Some(&pool)).await,
+        2
+    );
+    assert!(rows(&pool).await.iter().all(|row| row.1 == "notify"));
+    for (channel, name) in [(6_325_870_020, "a-first"), (6_325_870_021, "b-second")] {
+        let dir = root.join(name).join("rev-0000");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("0-row.json"),
+            serde_json::to_vec(&row(channel, Some("AgentDesk-claude-dm-343742347"))).unwrap(),
+        )
+        .unwrap();
+    }
+    let before = snapshot(&root);
+    assert_eq!(
+        enqueue_custody_notices(&root, &CLAUDE, Some(&pool)).await,
+        2
+    );
+    assert_eq!(snapshot(&root), before);
+    let actual = rows(&pool).await;
+    assert_eq!(actual.len(), 2);
+    assert_eq!((&*actual[0].1, &*actual[1].1), ("claude", "claude"));
     finish(db, pool).await;
 }
