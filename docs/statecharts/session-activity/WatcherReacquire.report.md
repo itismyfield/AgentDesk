@@ -37,3 +37,5 @@ Both TLC runs used [WatcherReacquire.cfg](WatcherReacquire.cfg) and the reposito
 Before the fix a busy pane could admit recovery without current active evidence. Conversely, a stable active turn with an unavailable pane could stay without a watcher row. Intake ownership held under both gates.
 
 The Rust regression is category ①. Its baseline at `041060636a861c04c570780428611944bfbb85c1` failed in `watcher_reacquires_claude_from_current_transcript_without_pane` with “current transcript progress must reacquire with no pane” (`i8081-watcher-structured-reacquire-red`, exit 101). The fixture repeats the same read after recovery and checks the row generation. It also checks a submitted prompt, a terminal, an active turn beyond the read, a replaced inode and an intake lease or row.
+
+The fixed regression passed at `57ecbe37652d1433c8c8c3ded1c77ef30dc1f883` (`i8081-watcher-structured-reacquire-t`, 1 passed, exit 0).

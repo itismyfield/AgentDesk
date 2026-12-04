@@ -169,20 +169,18 @@ fn native_collector_case(test_name: &str, mode: u8) {
         );
         let file = std::fs::File::open(&fx.output_path).unwrap();
         let source_file = SourceFileIdentity::from_open_file(&file);
-        let source_authority = WatcherSourceAuthority {
+        let source_authority = WatcherSourceAuthority::for_test(
             source_file,
-            generation_mtime_ns:
-                crate::services::discord::outbound::delivery_record::current_generation_mtime_ns(
-                    &fx.tmux,
-                ),
-            reset_incarnation: shared.relay_frontier_token(fx.channel).reset_incarnation,
-            claude_read: None,
-            source_stamp: observer::source_stamp(
+            crate::services::discord::outbound::delivery_record::current_generation_mtime_ns(
+                &fx.tmux,
+            ),
+            shared.relay_frontier_token(fx.channel).reset_incarnation,
+            observer::source_stamp(
                 &fx.tmux,
                 observer::read_source_epoch_witness(&fx.tmux),
                 source_file,
             ),
-        };
+        );
         let health = Arc::new(crate::services::discord::health::HealthRegistry::new());
         health.register("codex".into(), shared.clone()).await;
         let mut sink =
