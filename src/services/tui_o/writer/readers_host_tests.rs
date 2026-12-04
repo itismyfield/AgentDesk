@@ -40,6 +40,28 @@ fn child_case(name: &str) -> bool {
     false
 }
 
+fn install_boot(on: bool) {
+    let mut writer = serde_json::json!({"channels": [CHANNEL]});
+    if on {
+        writer["dormant_channels"] = serde_json::json!([CHANNEL]);
+    }
+    let config = serde_json::from_value(serde_json::json!({
+        "server": {}, "tui_o": {"writer": writer},
+        "agents": [{"id": "readers", "name": "Readers", "channels": {
+            "claude": {"id": CHANNEL.to_string(), "runtime": "tui"}
+        }}]
+    }))
+    .unwrap();
+    channel_policy::install(&config).unwrap();
+    crate::config_live_reload::install(config);
+    assert!(
+        channel_policy::boot()
+            .unwrap()
+            .selected_for_test()
+            .contains(&CHANNEL)
+    );
+}
+
 fn logged(seq: u64, old: Option<&SourceId>, new: &SourceId) -> Vec<u8> {
     logged_on(CHANNEL, seq, old, new)
 }
