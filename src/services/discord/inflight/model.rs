@@ -1104,7 +1104,7 @@ impl InflightTurnState {
     }
 
     /// #4400 (b): is this row the orphaned headless synthetic shape that the
-    /// #3107 watcher self-heal (`reacquire_from_claude_transcript`)
+    /// #3107 watcher self-heal (`reacquire_watcher_inflight_for_active_stream`)
     /// re-mints after a stall-watchdog force-clean deleted the real row?
     ///
     /// Zero ids (`user_msg_id == 0 && request_owner_user_id == 0`) exclude both

@@ -49,7 +49,7 @@ fn can_resume_existing_rebind_inflight(state: &inflight::InflightTurnState) -> b
 }
 
 /// #4400 (b): adopt the headless synthetic row that a dying watcher's #3107
-/// self-heal (`reacquire_from_claude_transcript`,
+/// self-heal (`reacquire_watcher_inflight_for_active_stream`,
 /// `tmux_watcher/liveness.rs`) re-mints AFTER the stall-watchdog force-clean
 /// deleted the real row. That row is zero-id (`user_msg_id == 0`,
 /// `request_owner_user_id == 0`), watcher-owned, and carries the restore

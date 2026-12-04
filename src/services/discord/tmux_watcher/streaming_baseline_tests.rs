@@ -68,13 +68,13 @@ async fn rowless_turn_with_a_mid_stream_resume_baseline() {
         frames: vec![
             frame(f, t1, NONCE_MISMATCH),
             frame(f, t1, DIRECT),
-            frame(t1, t2, NONCE_MISMATCH),
+            frame(t1, t2, DIRECT),
         ],
-        copies: vec![vec![1], vec![1], vec![]],
-        missing_bytes: NEXT.len(),
+        copies: vec![vec![1], vec![1], vec![3]],
+        missing_bytes: 0,
         overwritten: 0,
-        frontier: Some((f, t1)),
-        row: Some((t1, false)),
+        frontier: Some((t1, t2)),
+        row: None,
     };
     assert_eq!(h.observe(&[HEAD, TAIL, NEXT]), expected);
 }
