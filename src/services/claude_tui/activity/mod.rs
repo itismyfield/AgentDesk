@@ -179,7 +179,7 @@ impl Snapshot {
         self.try_current_with(|_| true)
     }
 
-    pub(crate) fn try_current_for_watcher(
+    pub fn try_current_for_watcher(
         &self,
         matches_read: impl FnOnce(&crate::services::tmux_common::TmuxSourceAuthority<'_>) -> bool,
     ) -> bool {
@@ -216,7 +216,7 @@ impl Snapshot {
         .unwrap_or(false)
     }
 
-    pub(crate) fn watcher_turn_floor(
+    pub fn watcher_turn_floor(
         &self,
         channel: u64,
         path: &std::path::Path,

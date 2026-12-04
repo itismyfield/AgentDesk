@@ -56,7 +56,6 @@ pub(super) async fn update_streaming_status_tick(
     let task_notification_kind = turn.task_notification_kind;
     let status_panel_started_at = turn.status_panel_started_at;
     let single_message_panel_footer_mode = turn.single_message_panel_footer_mode;
-    let restored_injected_prompt_message_id = turn.restored_injected_prompt_message_id;
 
     // Update Discord placeholder at configurable interval
     if render.last_status_update.elapsed() >= crate::services::discord::status_update_interval() {
