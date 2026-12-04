@@ -22,9 +22,9 @@
 //!    (someone asked for this turn to stop; we never release an uncancelled turn),
 //! 2. the persistent inflight-turn record for this provider/channel is absent
 //!    (no turn-bridge loop owns this turn), and
-//! 3. the provider tmux pane is structurally terminal — missing, or
-//!    `ReadyForInput` per the shared `tmux_turn_liveness` authority that the
-//!    stale-turn reconciler already trusts.
+//! 3. the host supplies terminal evidence. For legacy tmux this is a missing
+//!    pane or `ReadyForInput` from `tmux_turn_liveness`. Local Herdr `/stop`
+//!    requires the token's own provider terminal or its exact execution's exit.
 //!
 //! A live turn fails (2) — it has an inflight record — and typically fails (3)
 //! as well. Ambiguous or unprobeable panes resolve to `LiveOrAmbiguous`, which
@@ -37,6 +37,7 @@ use poise::serenity_prelude::ChannelId;
 
 use crate::services::provider::{CancelToken, ProviderKind};
 pub use crate::services::stale_turn_reconciler::{InflightEpisodeIdentity, InflightEpisodeLookup};
+use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
 
 pub(in crate::services::discord) use super::host_liveness::terminal_evidence_allows_mailbox_release;
 pub use super::host_liveness::tui_structurally_idle;
@@ -55,7 +56,7 @@ pub struct ZombieForegroundEvidence {
     pub active_turn_cancelled: bool,
     /// A persistent inflight-turn record exists for this provider/channel.
     pub inflight_state_present: bool,
-    /// Some(true) proves a terminal pane; None means no usable session was measured.
+    /// Some(true) proves terminal evidence; None means no usable evidence was measured.
     pub tui_structurally_idle: Option<bool>,
 }
 
@@ -243,14 +244,95 @@ pub(in crate::services::discord) async fn release_zombie_foreground_turn_guarded
     provider: &ProviderKind,
     channel_id: ChannelId,
     surface: &str,
-    before_finish: impl Fn(&crate::services::turn_orchestrator::ChannelMailboxSnapshot) -> bool + Send,
+    before_finish: impl Fn(&ChannelMailboxSnapshot) -> bool + Send,
+) -> ZombieForegroundReleaseOutcome {
+    release_with_evidence(
+        shared,
+        provider,
+        channel_id,
+        surface,
+        |snapshot| {
+            collect_zombie_foreground_evidence(provider, channel_id, snapshot.cancel_token.as_ref())
+        },
+        before_finish,
+    )
+    .await
+}
+
+/// An unreadable store or a row that exists but cannot be parsed both keep the lease.
+#[cfg(unix)]
+fn inflight_confirmed_absent(provider: &ProviderKind, channel: ChannelId) -> bool {
+    use std::io::ErrorKind;
+    let Some(root) = super::inflight::inflight_runtime_root() else {
+        return false;
+    };
+    let row = super::inflight::inflight_state_path(&root, provider, channel.get());
+    // Check the containing directories too: a broken link can otherwise look like a missing row.
+    root.parent()
+        .is_some_and(|runtime| std::fs::metadata(runtime).is_ok_and(|meta| meta.is_dir()))
+        && row
+            .ancestors()
+            .skip(1)
+            .take(2)
+            .all(|dir| match std::fs::symlink_metadata(dir) {
+                Ok(meta) => meta.is_dir(),
+                Err(error) => error.kind() == ErrorKind::NotFound,
+            })
+        && std::fs::symlink_metadata(row).is_err_and(|error| error.kind() == ErrorKind::NotFound)
+}
+
+#[cfg(unix)]
+pub async fn release_cancelled_herdr_turn(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    expected: &Arc<CancelToken>,
+) {
+    use std::sync::atomic::Ordering;
+    if !inflight_confirmed_absent(provider, channel)
+        || super::host_liveness::herdr_turn_end::confirmed(
+            shared,
+            provider,
+            channel.get(),
+            expected,
+        )
+        .await
+        .is_none()
+    {
+        return;
+    }
+    release_with_evidence(
+        shared,
+        provider,
+        channel,
+        "/stop",
+        |snapshot| ZombieForegroundEvidence {
+            mailbox_holds_active_turn: snapshot
+                .cancel_token
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, expected)),
+            active_turn_cancelled: expected.cancelled.load(Ordering::Acquire),
+            inflight_state_present: !inflight_confirmed_absent(provider, channel),
+            tui_structurally_idle: Some(true),
+        },
+        |_| inflight_confirmed_absent(provider, channel),
+    )
+    .await;
+}
+
+async fn release_with_evidence(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+    surface: &str,
+    collect: impl FnOnce(&ChannelMailboxSnapshot) -> ZombieForegroundEvidence + Send,
+    before_finish: impl Fn(&ChannelMailboxSnapshot) -> bool + Send,
 ) -> ZombieForegroundReleaseOutcome {
     let Some(handle) = shared.mailbox_peek(channel_id) else {
         return ZombieForegroundReleaseOutcome::default();
     };
     let snapshot = handle.snapshot().await;
-    let evidence =
-        collect_zombie_foreground_evidence(provider, channel_id, snapshot.cancel_token.as_ref());
+    let evidence = collect(&snapshot);
     let verdict = classify_zombie_foreground(evidence);
 
     if !verdict.is_release() {
