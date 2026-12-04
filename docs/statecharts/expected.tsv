@@ -2521,6 +2521,7 @@ tui-o-writer/WriterThreadRetireNoMark.cfg	WriterThreadRetire	RetiredNeedsMark	-
 tui-o-writer/WriterThreadRetireNoRehydrate.cfg	WriterThreadRetire	MarkHonored	-
 tui-o-writer/WriterThreadRetireNoStop.cfg	WriterThreadRetire	ExactlyOnce,NoStalePost	-
 tui-o-writer/WriterThreadRetireNoSupersede.cfg	WriterThreadRetire	-	InputAnswered
+tui-o-writer/WriterToolCardProjection.cfg	WriterToolCardProjection	-	-
 tui-o-writer/WriterWakeActiveLoss.cfg	WriterWake	-	-
 tui-o-writer/WriterWakeI8055Current.cfg	WriterWake	BootCheckpointOnlyAccepted,BootNoSilentLoss	-
 tui-o-writer/WriterWakeI8055Design.cfg	WriterWake	-	-
