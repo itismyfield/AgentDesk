@@ -46,7 +46,7 @@ Refs #8588 · 설계 3판(d-8588-3) 후속 · 기준 트리 `origin/main` = `224
 
 ### 2.1 상위 시험 크레이트 구조 제안 (신설)
 
-- **위치.** 기존 하위 크레이트와 같은 방식을 쓴다(`crates/adk-*/Cargo.toml`의 `[lib] path = "../../src/…_lib.rs"`). 영역마다 `crates/adk-upper-<영역>`을 만들고 lib 루트를 `src/upper_<영역>_lib.rs`에 둔다.
+- **위치.** 기존 하위 크레이트와 같은 방식을 쓴다(예: `crates/adk-discord/Cargo.toml`의 `[lib] path`가 `src/adk_discord_lib.rs`를 가리킨다). 영역마다 `crates/adk-upper-<영역>`을 만들고 lib 루트 파일은 기존 하위 크레이트처럼 `src/` 바로 아래에 영역 이름으로 새로 만든다.
   - `[dev-dependencies] agentdesk = { path = "../..", features = ["test-support"] }`로만 루트를 본다(설계 3판 부록 C).
   - 루트에는 `test-support` 기능이 이미 있다(`Cargo.toml:42`).
 - **장착 방식.** 시험 파일은 **제자리에 두고** 상위 lib의 host 모듈이 `#[path]`로 장착한다. 기존 DL host와 같은 방식이다(`src/services/discord/dl_turn_bridge_test_host.rs:3-9`).
@@ -75,7 +75,7 @@ Refs #8588 · 설계 3판(d-8588-3) 후속 · 기준 트리 `origin/main` = `224
 | # | 모듈 | `super::` | 루트 항목(가시성) | 제품 `cfg(test)` | 판정 | 근거 file:line |
 |--:|---|--:|---|--:|---|---|
 | 1 | router | 391 | 51 (pub(in discord) 19, pub(crate) 15, private 5, pub(super) 5, pub(in router) 3, pub 4) | 184 | 가시성 변경 필요 | `super`: `src/services/discord/router/herdr_consent/admission_tests.rs:1` · 시험 전용 재수출: `src/services/discord/router/mod.rs:20-21` · 교차 시험 모듈: `src/services/discord/tui_prompt_relay.rs:841`(relay_e2e) |
-| 2 | tui_prompt_relay | 487 | 23 (pub(in discord) 9, private 3, pub(super) 3, …) | 104 | 가시성 변경 필요. 단, `tests/scenario_census_e2e.rs`는 이동만 가능 | `super`: `src/services/discord/tui_prompt_relay/scheduled_prompt_tests.rs:4` · 제품 cfg(test): `src/services/discord/tui_prompt_relay/hook_observer.rs:1` · census는 `adk_runtime`·`adk_discord` 재수출만 사용: `tests/scenario_census_e2e.rs:15-23,51`(→ `src/services/mod.rs:9,104,130`, `src/services/discord/mod.rs:153`) |
+| 2 | tui_prompt_relay | 487 | 23 (pub(in discord) 9, private 3, pub(super) 3, …) | 104 | 가시성 변경 필요. 단, `src/services/discord/tui_prompt_relay/tests/scenario_census_e2e.rs`는 이동만 가능 | `super`: `src/services/discord/tui_prompt_relay/scheduled_prompt_tests.rs:4` · 제품 cfg(test): `src/services/discord/tui_prompt_relay/hook_observer.rs:1` · census는 `adk_runtime`·`adk_discord` 재수출만 사용: `src/services/discord/tui_prompt_relay/tests/scenario_census_e2e.rs:15-23,51`(→ `src/services/mod.rs:9,104,130`, `src/services/discord/mod.rs:153`) |
 | 3 | server/routes | 208 | 15 (pub(crate) 8, private 3, pub 3, pub(super) 1) | 47 | 가시성 변경 필요 | `super`: `src/server/routes/mod.rs:277` · 루트 항목: `src/server/routes/mod.rs:106`(`HealthRegistry`) · 제품 cfg(test): `src/server/routes/mod.rs:8-9`(`DELIVERY_PROBE_FOR_TEST`) |
 | 4 | health | 257 | 26 (pub(in discord) 9, pub(crate) 7, private 4, …) | 166 | 가시성 변경 필요 + 훅 동등성 점검 | `super`: `src/services/discord/health/headless_turn.rs:390` · 시험 전용 thread_local: `src/services/discord/health/boot_hold.rs:10-11` · 교차 시험 모듈: `src/services/discord/relay_recovery.rs:1037` |
 | 5 | commands | 174 | 21 (pub(in discord) 7, pub(super) 6, pub(crate) 5, …) | 45 | 가시성 변경 필요 | `super`: `src/services/discord/commands/mod.rs:109` · 시험 재수출: `src/services/discord/commands/mod.rs:22-23` · 교차 시험 모듈: `src/services/discord/commands/control.rs:212` |
