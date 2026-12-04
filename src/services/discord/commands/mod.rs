@@ -76,11 +76,12 @@ pub(in crate::services::discord) use config::{
     effective_model_snapshot, model_picker_pending_to_override, parse_model_picker_custom_id,
     resolve_model_for_turn, update_channel_model_override, would_channel_model_override_change,
 };
-pub(in crate::services::discord) use control::{
-    clear_channel_session_state, reset_channel_provider_state, reset_managed_process_session,
-    reset_provider_session_if_pending,
-};
+#[cfg(test)]
+pub(in crate::services::discord) use control::clear_channel_session_state;
 pub(super) use control::{cmd_cancel_queued, cmd_clear, cmd_stop};
+pub(in crate::services::discord) use control::{
+    reset_channel_provider_state, reset_managed_process_session, reset_provider_session_if_pending,
+};
 #[cfg(test)]
 pub(in crate::services::discord) use diagnostics::{build_health_report, build_status_report};
 pub(super) use diagnostics::{cmd_health, cmd_inflight, cmd_queue, cmd_status};

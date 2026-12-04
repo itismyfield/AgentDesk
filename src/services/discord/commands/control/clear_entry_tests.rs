@@ -226,8 +226,18 @@ impl Rig {
 
     /// Runs the clear through `entry` and returns every reply it posted.
     async fn clear(&self, entry: Entry, channel: ChannelId) -> Vec<String> {
+        self.clear_as(entry, channel, UserId::new(OWNER), "!clear")
+            .await
+    }
+
+    async fn clear_as(
+        &self,
+        entry: Entry,
+        channel: ChannelId,
+        author: UserId,
+        text: &str,
+    ) -> Vec<String> {
         self.api.take();
-        let author = UserId::new(OWNER);
         match entry {
             Entry::Slash => {
                 let run = super::super::cancel_backstop_tests::invoke_real_slash_action;
@@ -241,9 +251,9 @@ impl Rig {
                 message.channel_id = channel;
                 message.author.id = author;
                 message.author.name = "clear-entry".into();
-                message.content = "!clear".into();
+                message.content = text.into();
                 let handle = super::super::text_commands::handle_text_command;
-                let handled = handle(&self.ctx, &message, &self.data, channel, "!clear");
+                let handled = handle(&self.ctx, &message, &self.data, channel, text);
                 assert!(Box::pin(handled).await.expect("the text clear is handled"));
             }
         }
@@ -420,6 +430,67 @@ async fn slash_clear_commits_and_warns_once_whatever_fails_pg() {
     for entry in [Entry::Slash, Entry::Text] {
         run_matrix(entry).await;
     }
+}
+
+#[tokio::test]
+async fn discord_clear_audits_verified_actor_once_pg() {
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    await_within(
+        async {
+            let rig = Rig::start().await;
+            let text_author = UserId::new(42);
+            rig.shared()
+                .settings
+                .write()
+                .await
+                .allowed_user_ids
+                .push(text_author.get());
+
+            let (slash_channel, _) = rig.channel(40, Fault::Publish(1)).await;
+            let session_key = rig.key(slash_channel).await;
+            assert_eq!(rig.clear(Entry::Slash, slash_channel).await.len(), 1);
+
+            let text_channel = ChannelId::new(slash_channel.get() + 1_000);
+            let text = "!clear private-message-body";
+            let replies = rig
+                .clear_as(Entry::Text, text_channel, text_author, text)
+                .await;
+            assert_eq!(replies.len(), 1);
+
+            // A pre-migration table still yields its row count without a detail column.
+            let rows: Vec<(String, String, String, Option<Value>)> = sqlx::query_as(
+                "SELECT entity_type, entity_id, actor, to_jsonb(audit_logs)->'detail'
+                 FROM audit_logs WHERE action = 'reset' ORDER BY id",
+            )
+            .fetch_all(&rig.pool)
+            .await
+            .expect("read clear audit rows");
+            rig.finish().await;
+
+            assert_eq!(rows.len(), 2, "one reset row per Discord clear");
+            assert_eq!(
+                rows,
+                [
+                    (
+                        "session".into(),
+                        session_key,
+                        OWNER.to_string(),
+                        Some(serde_json::json!({"command": "/clear", "outcome": "cleared"})),
+                    ),
+                    (
+                        "channel".into(),
+                        text_channel.get().to_string(),
+                        text_author.get().to_string(),
+                        Some(serde_json::json!({"command": "!clear", "outcome": "partial"})),
+                    ),
+                ],
+                "verified actors and fixed detail without message bodies or tokens",
+            );
+        },
+        WAIT_CAP,
+    )
+    .await;
 }
 
 fn v2_snapshot(channel: ChannelId) -> Value {

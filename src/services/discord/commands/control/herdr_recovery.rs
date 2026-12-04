@@ -76,6 +76,7 @@ pub(super) async fn clear(
     let (original, excluded) = original_execution(shared, provider, channel).await;
     let reason = original.err();
     discard_waiting(shared, provider, channel, Some(&logical), &excluded, report).await;
+    report.session_key = Some(logical);
     let lease = guard
         .and_then(|guard| SessionTransitionLease::borrow(shared.as_ref(), channel, guard).ok());
     let result = if let Some(reason) = reason {

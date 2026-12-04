@@ -29,6 +29,7 @@ pub(super) enum ExecutionCleanup {
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(in crate::services::discord) struct ClearReport {
+    pub(super) session_key: Option<String>,
     pub(super) execution: Option<ExecutionCleanup>,
     /// The durable next-launch fence was stored, independently of the old process cleanup.
     pub(super) conversation_reset: bool,
