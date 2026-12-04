@@ -443,7 +443,11 @@ impl OperatorRelease {
                 MessageId::new(key.user_msg_id),
                 self.request.expected.turn_nonce.clone(),
                 self.observed_before,
-                crate::services::discord::queue_persistence_context(shared, provider, key.channel_id),
+                crate::services::discord::queue_persistence_context(
+                    shared,
+                    provider,
+                    key.channel_id,
+                ),
             )
             .await;
         result.removed_token.as_ref()?;
@@ -478,7 +482,6 @@ impl OperatorRelease {
         Some(result)
     }
 }
-
 
 #[cfg(any(test, feature = "test-support"))]
 pub type ClaimPause = Arc<(tokio::sync::Notify, tokio::sync::Notify)>;

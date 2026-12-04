@@ -225,7 +225,9 @@ fn settle_at_deadline(
             None
         };
         let hooks = HOLD_BOUND.get();
-        let bound = hooks.and_then(|hooks| (hooks.due)(&drive)).map(Deadline::HoldBound);
+        let bound = hooks
+            .and_then(|hooks| (hooks.due)(&drive))
+            .map(Deadline::HoldBound);
         let (now, wall) = (Instant::now(), wall_ms(drive.channel));
         let Some(deadline) = owner
             .into_iter()
@@ -248,15 +250,20 @@ fn settle_at_deadline(
         }
         let at = wall_ms(drive.channel);
         let ticked = match deadline {
-            Deadline::Owner(_) => Some(drive.mailbox.v2_request(move |slot| {
-                let owner = slot.as_mut().ok_or("V2 not adopted")?;
-                owner.tick(at)?;
-                if notices {
-                    owner.claim_hold_notice(at)
-                } else {
-                    Ok(None)
-                }
-            }).await),
+            Deadline::Owner(_) => Some(
+                drive
+                    .mailbox
+                    .v2_request(move |slot| {
+                        let owner = slot.as_mut().ok_or("V2 not adopted")?;
+                        owner.tick(at)?;
+                        if notices {
+                            owner.claim_hold_notice(at)
+                        } else {
+                            Ok(None)
+                        }
+                    })
+                    .await,
+            ),
             Deadline::HoldBound(_) => {
                 if let Some(hooks) = hooks {
                     (hooks.check)(drive.clone()).await;

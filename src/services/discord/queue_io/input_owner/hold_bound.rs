@@ -4,7 +4,10 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use super::queue_io::input_owner::{drive::{self, Drive, Front}, origin::InputOrigin};
+use super::queue_io::input_owner::{
+    drive::{self, Drive, Front},
+    origin::InputOrigin,
+};
 use crate::services::discord::{ChannelId, SharedData, session_transition::SessionTransitionLease};
 use crate::services::discord::{queue_io::retained_notice, turn_lease};
 use crate::services::provider::ProviderKind;
@@ -395,8 +398,11 @@ async fn gate(shared: &SharedData, channel: u64, hold: &Arc<Hold>) -> Result<Opt
         return Err(Reset("incarnation_replaced"));
     }
     // Echo custody joins the exclusions here when pending echoes gain their own deadline.
-    if super::queue_io::input_owner::restart_gate::inflight(hold.provider.as_str(), &shared.token_hash, channel)
-        || super::queue_io::input_owner::ingress::ingress_hold(shared, false).is_some()
+    if super::queue_io::input_owner::restart_gate::inflight(
+        hold.provider.as_str(),
+        &shared.token_hash,
+        channel,
+    ) || super::queue_io::input_owner::ingress::ingress_hold(shared, false).is_some()
         || crate::services::discord::router::writer_boot_held(&hold.provider, channel).await
     {
         return Err(Retry("gate", None));
