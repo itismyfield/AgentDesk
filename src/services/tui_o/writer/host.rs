@@ -141,6 +141,7 @@ pub struct Readiness {
     hosted: Mutex<BTreeMap<u64, u64>>,
     ready: Mutex<BTreeSet<u64>>,
     live: Mutex<BTreeMap<u64, Live>>,
+    startup_failures: Mutex<BTreeMap<u64, String>>,
     claims: AtomicU64,
 }
 
@@ -399,6 +400,10 @@ pub fn channel_accepts(channel: u64) -> bool {
     PROCESS.accepts(channel)
 }
 
+pub fn channel_startup_failure(channel: u64) -> Option<String> {
+    locked(&PROCESS.startup_failures).get(&channel).cloned()
+}
+
 pub(crate) fn channel_starting(channel: u64) -> bool {
     let starting = locked(&PROCESS.live).get(&channel).map(|live| {
         !*live.stopping.borrow() && live.resumed.has_changed().is_ok() && !*live.resumed.borrow()
@@ -594,6 +599,9 @@ async fn host_channel<I: HostIo>(
     let Some(recovered) = recovered else {
         return;
     };
+    if recovered.is_ok() {
+        locked(&claim.readiness.startup_failures).remove(&channel);
+    }
     let store = match recovered {
         Ok(Recovered::Store(_)) if !candidate.confirm_store() => {
             return hold(
@@ -621,7 +629,10 @@ async fn host_channel<I: HostIo>(
             bindings = Some(started.bindings);
             started.store
         }
-        Err(error) => return hold(&alarms, channel, &error.detail),
+        Err(error) => {
+            locked(&claim.readiness.startup_failures).insert(channel, error.detail.clone());
+            return hold(&alarms, channel, &error.detail);
+        }
     };
     // Seeded before the port wait, so a recovered panel tick already knows O's newest post.
     let phase = boot.phase("wait_metadata");

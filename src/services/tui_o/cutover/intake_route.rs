@@ -3,6 +3,7 @@
 //! and ends a pending adoption on it. Every other channel routes as before.
 
 use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::cluster::intake_router_hook::TransientIntake;
 
 mod input;
 pub use input::{
@@ -19,28 +20,6 @@ pub enum IntakeRoute {
     Gateway,
     /// An O channel this process must not run; held, never handed to Legacy.
     Hold(String),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TransientIntake {
-    GatewayLease,
-    ExecutionRead,
-    WriterStarting,
-    Postgres(&'static str),
-}
-
-impl TransientIntake {
-    pub fn postgres(stage: &'static str, error: &sqlx::Error) -> Option<Self> {
-        let transient = matches!(error, sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut)
-            || error
-                .as_database_error()
-                .and_then(|error| error.code())
-                .is_some_and(|code| {
-                    code.starts_with("08")
-                        || matches!(code.as_ref(), "55P03" | "57P01" | "57P02" | "57P03")
-                });
-        transient.then_some(Self::Postgres(stage))
-    }
 }
 
 /// The execution observation takes precedence over the configured O home.
@@ -239,6 +218,9 @@ fn writer_route(channel: u64) -> IntakeRoute {
 }
 
 fn writer_unready(channel: u64) -> IntakeRoute {
+    if let Some(detail) = crate::services::tui_o::writer::host::channel_startup_failure(channel) {
+        return IntakeRoute::Hold(format!("O channel {channel} writer store: {detail}"));
+    }
     IntakeRoute::Hold(format!(
         "O channel {channel} runs only on the gateway with its writer ready"
     ))
@@ -249,7 +231,7 @@ fn writer_wait(provider: &str, channel: u64) -> Option<TransientIntake> {
     use crate::services::tui_o::{ownership, writer::host};
     use ownership::GatewayOwnership::{Lost, Unknown};
     let gateway = ownership::gate(provider).current();
-    if gateway == Lost {
+    if gateway == Lost || host::channel_startup_failure(channel).is_some() {
         return None;
     }
     let snapshot = super::boot_snapshot()?;

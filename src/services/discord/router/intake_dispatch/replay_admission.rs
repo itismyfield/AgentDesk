@@ -340,10 +340,11 @@ pub(crate) async fn preflight_source(
     {
         Ok(receipts) => receipts,
         Err(error) => {
-            return ReplayPreflight::Defer(
-                super::TransientIntake::postgres("replay receipt lookup", &error)
-                    .map_or(ReplayDefer::LookupFailed, ReplayDefer::Transient),
-            );
+            return ReplayPreflight::Defer(if crate::db::retryable_pg_read(&error) {
+                ReplayDefer::Transient(super::TransientIntake::Postgres("replay receipt lookup"))
+            } else {
+                ReplayDefer::LookupFailed
+            });
         }
     };
     if receipts
