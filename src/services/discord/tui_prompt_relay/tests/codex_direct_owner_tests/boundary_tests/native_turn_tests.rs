@@ -36,6 +36,46 @@ fn codex_direct_answer_on_a_rollout_without_turn_ids_keeps_the_text_search() {
     });
 }
 
+pub(super) async fn switch_receipts(
+    fx: &mut Fixture,
+    parked: &crate::services::discord::outbound::delivery_record::ConfirmedDeliveryReceipt,
+    generation: i64,
+    deliver: impl AsyncFn(&mut Fixture, u32, bool),
+) {
+    use crate::services::discord::outbound::delivery_record as dr;
+
+    deliver(fx, 100, false).await;
+    let mut source = parked.source.clone();
+    source.generation_mtime_ns = generation;
+    // Keep the seeded receipts outside the offsets used by the real rollout.
+    for index in 0..30 {
+        let start = (1 << 40) + index;
+        source.range = (start, start + 1);
+        source.turn_nonce = format!("g2-fixture-{index}");
+        dr::record_historical_pinned_delivery(&source, start).unwrap();
+    }
+    assert!(dr::historical_pinned_delivery_exists(
+        &parked.source,
+        parked.message_id
+    ));
+
+    deliver(fx, 131, false).await;
+    let receipts = dr::read_record(&ProviderKind::Codex, source.offset_authority_channel_id)
+        .unwrap()
+        .confirmed_deliveries;
+    assert_eq!(receipts.len(), 32);
+    assert!(
+        !receipts
+            .iter()
+            .any(|receipt| receipt.source == parked.source),
+        "the next G2 delivery must evict the G1 receipt"
+    );
+
+    deliver(fx, 132, true).await;
+    fx.polls(3).await;
+    assert_eq!(fx.sent("DIRECT_6903_ANSWER_").len(), 3);
+}
+
 /// A claim made before its turn's records waits through a torn opening record, then answers
 /// from that turn's prompt.
 #[test]

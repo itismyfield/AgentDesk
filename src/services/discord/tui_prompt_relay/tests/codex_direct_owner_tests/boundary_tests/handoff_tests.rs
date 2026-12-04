@@ -2445,19 +2445,7 @@ async fn generation_switch_settles_parked(
     assert_eq!(fresh.output_path, next.display().to_string());
     assert_eq!(fresh.session_id.as_deref(), Some("g2-6903"));
     fx.codex.rollout = next;
-    for n in 100..132 {
-        deliver_direct_terminal(fx, n, false).await;
-    }
-    let receipts = native_receipts(channel);
-    assert_eq!(receipts.len(), 32);
-    assert!(
-        !receipts
-            .iter()
-            .any(|receipt| receipt.source == parked.source),
-        "the G1 receipt must actually be drained"
-    );
-    deliver_direct_terminal(fx, 132, true).await;
-    fx.polls(3).await;
+    super::native_turn_tests::switch_receipts(fx, &parked, g2, deliver_direct_terminal).await;
     assert!(
         native_receipts(channel)
             .iter()
