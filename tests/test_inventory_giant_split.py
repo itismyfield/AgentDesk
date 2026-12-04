@@ -139,6 +139,28 @@ class InventoryTrackingContractTest(unittest.TestCase):
             self.assertIn('println!("b")', (root / "src/beta.rs").read_text())
 
 
+class ScheduledClaimSplitTest(unittest.TestCase):
+    def test_claim_methods_are_included_in_the_routine_store_module(self) -> None:
+        from ci.rust_test_sources import walk
+
+        routines = REPO_ROOT / "src/services/routines"
+        store = routines / "store.rs"
+        scheduled_claim = routines / "store/scheduled_claim.rs"
+        inventory = walk(routines / "mod.rs", REPO_ROOT, production=True)
+        self.assertEqual(inventory.modules.get(scheduled_claim), {("store",)})
+
+        methods = {"claim_due_runs", "seed_scheduled_due_times"}
+        for path, expected in ((store, set()), (scheduled_claim, methods)):
+            with self.subTest(path=path.name):
+                tokens = inventory.source_tokens[path]
+                definitions = {
+                    name.value
+                    for keyword, name in zip(tokens, tokens[1:])
+                    if keyword.kind == "ident" and keyword.value == "fn"
+                }
+                self.assertEqual(definitions & methods, expected)
+
+
 class ProdTestSplitTest(unittest.TestCase):
     def test_cfg_test_mod_block_counts_as_test(self) -> None:
         text = _src(
