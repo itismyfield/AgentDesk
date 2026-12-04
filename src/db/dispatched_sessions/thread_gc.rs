@@ -142,8 +142,9 @@ pub async fn load_stale_fixed_working_sessions_pg(pool: &PgPool) -> Vec<StaleFix
 /// Recheck the stale row and fail its dispatch only after the session is disconnected.
 ///
 /// Call only after fixed-channel GC has confirmed local host ownership, caller
-/// occupancy clearance, and that the session is dead. Pass the session key and
-/// active dispatch ID from the candidate that was checked.
+/// occupancy clearance, and that the session is dead. If the key names a
+/// provider, it must match the row's provider. Pass the session key and active
+/// dispatch ID from the candidate that was checked.
 pub async fn disconnect_stale_fixed_working_session_pg(
     pool: &PgPool,
     key: &str,
