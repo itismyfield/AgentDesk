@@ -1097,7 +1097,7 @@ pub async fn agent_handoff(
     let HandoffOrigin {
         metadata,
         delegation,
-        route,
+        mut route,
     } = match handoff_origin(
         pool,
         &body.from_agent_id,
@@ -1127,6 +1127,7 @@ pub async fn agent_handoff(
         body.expect_reply,
         body.source,
         metadata,
+        route.as_deref_mut(),
     )
     .await;
     if let Some(route) = route {
