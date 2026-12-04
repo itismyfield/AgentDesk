@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { installStaleChunkReload } from "./staleChunkReload";
 
-function fakeWindow() {
-  const store = new Map<string, string>();
+// One page load of one build; documents in the same tab share sessionStorage.
+function loadPage(store: Map<string, string>, build: string) {
   const reload = vi.fn();
   const win = Object.assign(new EventTarget(), {
     location: { reload },
@@ -11,7 +11,7 @@ function fakeWindow() {
       setItem: (key: string, value: string) => void store.set(key, value),
     },
   });
-  installStaleChunkReload(win as unknown as Window);
+  installStaleChunkReload(win as unknown as Window, build);
   const failChunk = () => {
     const event = new Event("vite:preloadError", { cancelable: true });
     win.dispatchEvent(event);
@@ -26,26 +26,27 @@ afterEach(() => {
 
 describe("installStaleChunkReload", () => {
   it("reloads the tab when a lazy chunk fails to load", () => {
-    const { reload, failChunk } = fakeWindow();
-    expect(failChunk()).toBe(true);
-    expect(reload).toHaveBeenCalledTimes(1);
+    const page = loadPage(new Map(), "index-a.js");
+    expect(page.failChunk()).toBe(true);
+    expect(page.reload).toHaveBeenCalledTimes(1);
   });
 
-  it("lets the error reach the route boundary when the chunk is still missing right after a reload", () => {
+  it("does not reload the reloaded page of the same build again, even when its failure arrives late", () => {
     vi.useFakeTimers();
-    const { reload, failChunk } = fakeWindow();
-    failChunk();
-    vi.advanceTimersByTime(5_000);
-    expect(failChunk()).toBe(false);
-    expect(reload).toHaveBeenCalledTimes(1);
+    const tab = new Map<string, string>();
+    loadPage(tab, "index-a.js").failChunk();
+    const reloaded = loadPage(tab, "index-a.js");
+    vi.advanceTimersByTime(31_000);
+    expect(reloaded.failChunk()).toBe(false);
+    expect(reloaded.reload).not.toHaveBeenCalled();
   });
 
-  it("reloads again for a later deploy in the same tab", () => {
-    vi.useFakeTimers();
-    const { reload, failChunk } = fakeWindow();
-    failChunk();
-    vi.advanceTimersByTime(60 * 60_000);
-    expect(failChunk()).toBe(true);
-    expect(reload).toHaveBeenCalledTimes(2);
+  it("recovers again when the tab later meets another deploy, once per build", () => {
+    const tab = new Map<string, string>();
+    loadPage(tab, "index-a.js").failChunk();
+    const afterDeploy = loadPage(tab, "index-b.js");
+    expect(afterDeploy.failChunk()).toBe(true);
+    expect(afterDeploy.reload).toHaveBeenCalledTimes(1);
+    expect(loadPage(tab, "index-b.js").failChunk()).toBe(false);
   });
 });
