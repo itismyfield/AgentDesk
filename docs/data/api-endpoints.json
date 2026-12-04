@@ -9353,6 +9353,13 @@
   },
   {
     "category": "ops",
+    "description": "Quota observations for the serving node and registered peers. Requires an admin API runtime profile and uses the configured API authentication. Returns registry_status (ok or unavailable) and a nodes array. Each node has instance_id, hostname, lookup_status (reached, lookup_failed or unsupported), nullable lookup_error, and providers in the same format as /api/quotas/local. A timed-out peer has lookup_error timeout. A peer returning 404 is unsupported. Failed and unsupported nodes have providers: null. Reached nodes preserve provider status, measured zeroes, null measurements, and +09:00 reset times. The response is available when individual peers or the registry fail.",
+    "method": "GET",
+    "path": "/api/quotas/overview",
+    "subcategory": "analytics"
+  },
+  {
+    "category": "ops",
     "description": "Cached rate limits per provider and auth profile. Missing profile_id is read as default. Unmeasured Codex buckets return used and remaining as null after refresh. A missing Codex reset is null.",
     "example": {
       "request": {},
