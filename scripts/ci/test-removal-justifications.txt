@@ -7,6 +7,7 @@
 # Scoped rows cover only that platform; after landing they require its absence and coverage elsewhere.
 # Unscoped rows keep the existing whole-test rules; a loss with no matching reason fails.
 # Rows that match no loss or continuing platform exclusion warn on every platform.
+# Python WaitTimeoutClassification.test_e51_report_events_classify_as_queue_blocked_not_started (partial replays) | removed | keep-essential-tests-1202 (#8476): keep the complete incident replay and use the dedicated health-only and watcher-only tests for isolated evidence.
 # Shell test_deploy_rollback_health_4348 > single relay reason is deploy-ready | removed | keep-essential-tests-1202 (#8476): relay-only readiness already covers the allow rule across multiple reasons.
 # Shell test_deploy_rollback_health_4348 > #5736 predicate boundaries | removed | keep-essential-tests-1202 (#8476): readiness covers relay-only, mixed, and malformed relay reasons at the deploy boundary.
 # Vitest discord-routing > parses tmux-backed session keys into channel names | removed | keep-essential-tests-1202 (#8476): dispatch fallback covers session-key parsing at the dashboard boundary.
