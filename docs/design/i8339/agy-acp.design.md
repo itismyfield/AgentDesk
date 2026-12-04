@@ -45,7 +45,7 @@
 | 결정 단계(우선순위) | 좌표 | 내용 |
 |---|---|---|
 | 1. 에이전트 채널 바인딩 | `src/services/channel_roles/config_projection.rs:51-79`(`find_channel_binding`), `:81-91`(`binding_provider`), `src/services/channel_roles.rs:35` | `agents[].channels`의 provider 키 → 채널 provider → 에이전트 provider |
-| 2. 채널 이름 접미사 | `src/services/discord/settings/validation.rs:4-33`(`channel_supports_provider`), `src/config.rs:1783`(`provider_from_channel_suffix`), `src/domain/provider/catalog/rows.rs:161`(`-ag`) | 바인딩이 없을 때 쓴다. `-ag` → antigravity |
+| 2. 채널 이름 접미사 | `src/services/discord/settings/validation.rs:4-33`(`channel_supports_provider`), `src/config.rs:1783`(`provider_from_channel_suffix`), `src/domain/provider/catalog/rows.rs:132`(`-ag`) | 바인딩이 없을 때 쓴다. `-ag` → antigravity |
 | 3. 기본 provider | `src/services/provider/runtime.rs:88-110` | org schema가 없을 때만 쓴다 |
 | DM | `validation.rs:10-12` | antigravity 봇 DM이면 provider는 Antigravity다 |
 | 스레드 | `src/services/tui_o/cutover.rs:181,210` | 부모가 antigravity인 스레드는 자기 destination과 세션 키를 갖는다. ACP actor도 destination마다 따로 둔다 |
@@ -71,7 +71,7 @@
 
 | # | 좌표 | 역할 | ACP 영향 |
 |---:|---|---|---|
-| 1 | `src/domain/provider/catalog/rows.rs:157-167`, `src/domain/provider/execution.rs:83`, `src/domain/provider/value_methods.rs:106` | 별칭, StreamJsonCli(Agy) 어댑터 | 유지 |
+| 1 | `src/domain/provider/catalog/rows.rs:128-138`, `src/domain/provider/execution.rs:83`, `src/domain/provider/value_methods.rs:106` | 별칭, StreamJsonCli(Agy) 어댑터 | 유지 |
 | 2 | 2.1절 표의 결정 경로 | 채널 → provider | 유지(판정 입력) |
 | 3 | `src/services/discord/router/message_handler/intake_turn.rs:1971,2080,2122` | `AgyForeground` 생성, blocking 실행 | 유지. 사람 작성 플래그를 인자로 하나 넘긴다 |
 | 4 | `…/provider_dispatch/stream_json_turn.rs:51-122` | Discord·iMessage 원본 자격 | 보강(사람 작성 플래그) |
@@ -92,7 +92,7 @@
 | 19 | `src/services/discord/turn_bridge/stream_loop/content_arms.rs:339-357`, `…/turn_bridge/response_delivery.rs:116-127`, `src/services/discord/inflight/store.rs:497`, `…/turn_bridge/stream_tick/runtime.rs:222` | #8160 | 유지(9절) |
 | 20 | `src/db/turns.rs:246-285`(`consumed_origin_ids`) | 한 턴이 여러 원본을 소비한 영수증 | 유지. steering 입력의 원본을 여기 더한다 |
 | 21 | `src/services/routines/agent_executor/launch.rs:6-72`, `src/services/provider_exec.rs:102-121`, `src/config/test_instance/agy_cell.rs:42-124`, `scripts/e2e/agy_cell/E-65.yaml` | 루틴, 단순 실행, E2E 셀 | 유지(12절) |
-| 22 | `src/services/discord/turn_bridge/tmux_runtime/interrupt_policy.rs:62,132`, `src/services/provider/registry.rs:180`, `src/services/provider_auth_profile.rs:212,308` | 인터럽트 계획, 바이너리, 인증 overlay | 유지. ACP 자식도 같은 overlay를 쓴다 |
+| 22 | `src/services/discord/turn_bridge/tmux_runtime/interrupt_policy.rs:62,132`, `src/services/provider/registry.rs:155`, `src/services/provider_auth_profile.rs:212,308` | 인터럽트 계획, 바이너리, 인증 overlay | 유지. ACP 자식도 같은 overlay를 쓴다 |
 
 ## 4. 입구 변환 경계
 
