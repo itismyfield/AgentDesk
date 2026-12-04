@@ -3978,7 +3978,7 @@ mod claude_tui_session_resolution_tests {
 ⏺ previous response
 ✻ Brewed for 2s
 ─────────────────────────────────────────────────────────────────────────────
-❯ [User: 0hbujang (ID: 343742347365974026)] follow-up that just submitted
+❯ [User: 0hbujang (ID: 900000000004865321)] follow-up that just submitted
 ─────────────────────────────────────────────────────────────────────────────
   CLAUDE.md: 1, MCP: 2 │ Tools: 0 done
   ⏵⏵ bypass permissions on"
