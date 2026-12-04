@@ -66,6 +66,7 @@ use adk_discord::services::discord::placeholder_cleanup;
 use adk_discord::services::discord::placeholder_controller;
 use adk_discord::services::discord::placeholder_live_events;
 use adk_discord::services::discord::placeholder_sweeper;
+mod previous_provider_session;
 pub(crate) use adk_discord::services::discord::prompt_builder;
 use adk_discord::services::discord::queue_dispatch;
 pub(crate) use adk_discord::services::discord::queue_io;

@@ -300,8 +300,18 @@ impl P11TerminationRig {
         session_key: &str,
         state: HostedState,
     ) -> LiveSwitches {
+        self.bind_with_nonce(pool, (token_hash, session_key), state, NONCE).await
+    }
+
+    pub async fn bind_with_nonce(
+        &self,
+        pool: &sqlx::PgPool,
+        (token_hash, session_key): (&str, &str),
+        state: HostedState,
+        nonce: &str,
+    ) -> LiveSwitches {
         let held = state != HostedState::Retired;
-        self.insert(pool, (token_hash, session_key), state, held, true)
+        self.insert(pool, (token_hash, session_key, nonce), state, held, true)
             .await
     }
 
@@ -313,7 +323,7 @@ impl P11TerminationRig {
         session_key: &str,
     ) -> LiveSwitches {
         let pending = HostedState::Pending;
-        self.insert(pool, (token_hash, session_key), pending, false, true)
+        self.insert(pool, (token_hash, session_key, NONCE), pending, false, true)
             .await
     }
 
@@ -325,7 +335,7 @@ impl P11TerminationRig {
         session_key: &str,
     ) -> LiveSwitches {
         let pending = HostedState::Pending;
-        self.insert(pool, (token_hash, session_key), pending, false, false)
+        self.insert(pool, (token_hash, session_key, NONCE), pending, false, false)
             .await
     }
 
@@ -345,7 +355,7 @@ impl P11TerminationRig {
     async fn insert(
         &self,
         pool: &sqlx::PgPool,
-        (token_hash, session_key): (&str, &str),
+        (token_hash, session_key, nonce): (&str, &str, &str),
         state: HostedState,
         held: bool,
         evidence: bool,
@@ -354,9 +364,13 @@ impl P11TerminationRig {
         let marker = crate::services::tmux_common::session_temp_path(logical, "host_kind");
         std::fs::write(marker, "herdr").unwrap();
         self.os
-            .swap(Arc::new(FakeOs::launched(env_naming(&context(NONCE)))));
+            .swap(Arc::new(FakeOs::launched(env_naming(&context(nonce)))));
         let mut record = self.record_at_runtime_root(state);
-        if !evidence {
+        record.execution_nonce = nonce.into();
+        record.source_ref.execution_nonce = nonce.into();
+        if evidence {
+            record.expected.as_mut().unwrap().binding_nonce = nonce.into();
+        } else {
             record.expected = None;
         }
         record.owner.discord_token_hash = token_hash.into();
@@ -369,7 +383,7 @@ impl P11TerminationRig {
             .bind(serde_json::to_value(&record).unwrap())
             .execute(pool).await.unwrap();
         if held {
-            crate::services::claude::herdr_turn::hold(NONCE).unwrap();
+            crate::services::claude::herdr_turn::hold(nonce).unwrap();
         }
         let switches = LiveSwitches(LiveTerminateSwitch::new());
         switches.set_terminate(Some(true));

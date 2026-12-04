@@ -151,7 +151,7 @@ Legacy의 selector: 기존 tmux 연속성. 있으면 Tmux.
 Herdr Retired의 native ID: 기존 Herdr 실행 계열의 연속성. Herdr 후속 실행에 사용한다.
 FreshSubstitution: 이미 Tmux로 선택된 실행의 transcript가 없어 새 UUID를 쓰는 처리. 호스트를 다시 선택하지 않는다.
 
-현재 selector 삭제도 hosted_execution IS NULL인 행을 대상으로 하므로 두 출처를 구별할 근거가 있다(src/db/dispatched_sessions.rs:2093–2126). FreshSubstitution 자체는 claude/tui_session_launch/prepared.rs:119–151이다. 
+현재 selector 삭제도 hosted_execution IS NULL인 행을 대상으로 하므로 두 출처를 구별할 근거가 있다(src/db/dispatched_sessions.rs:1958–2018). FreshSubstitution 자체는 claude/tui_session_launch/prepared.rs:119–151이다.
 
 S3를 다시 여는 두 경로도 닫는다.
 

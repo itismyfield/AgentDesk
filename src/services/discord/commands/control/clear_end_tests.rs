@@ -159,6 +159,21 @@ async fn a_clear_ends_a_running_tmux_session_and_forgets_its_provider_session_pg
             "{provider:?}: no native source is available to record"
         );
 
+        let channel_key = channel.get().to_string();
+        for index in 0..4 {
+            sqlx::query(
+                "INSERT INTO session_transcripts
+                    (turn_id, channel_id, user_message, assistant_message, channel_context)
+                 VALUES ($1, $2, $3, 'synthetic answer', true)",
+            )
+            .bind(format!("clear-recent-{n}-{index}"))
+            .bind(&channel_key)
+            .bind(format!("synthetic question {index}"))
+            .execute(&pool)
+            .await
+            .expect("seed recent channel pairs");
+        }
+
         let reply = clear(&shared, &provider, channel).await;
 
         assert_eq!(reply, cleared(1), "{provider:?}");
@@ -186,6 +201,66 @@ async fn a_clear_ends_a_running_tmux_session_and_forgets_its_provider_session_pg
                 .unwrap()
                 .is_empty()
         );
+
+        use crate::services::discord::prompt_builder::DispatchProfile;
+        let load = |session, cleared, snapshot| {
+            crate::services::discord::load_channel_recent_context(
+                Some(&pool),
+                channel,
+                session,
+                false,
+                cleared,
+                snapshot,
+                DispatchProfile::Full,
+                None,
+                Option::<&()>::None,
+            )
+        };
+        sqlx::query(
+            "INSERT INTO session_transcripts
+                 (turn_id, channel_id, user_message, assistant_message, channel_context, created_at)
+             VALUES ($1, $2, 'late question', 'late answer', true, NOW() - INTERVAL '1 day')",
+        )
+        .bind(format!("clear-late-{n}"))
+        .bind(&channel_key)
+        .execute(&pool)
+        .await
+        .unwrap();
+        for cleared_in_memory in [true, false] {
+            let recent = load(None, cleared_in_memory, false)
+                .await
+                .expect("recent context after clear");
+            assert_eq!(recent.pair_count, 3, "{provider:?}");
+            assert_eq!(recent.audit_reason, "cleared;pairs=3;previous_session=true");
+            assert!(!recent.rendered_context.contains("synthetic question 0"));
+            assert!(recent.rendered_context.contains("synthetic question 3"));
+            assert!(!recent.rendered_context.contains("late question"));
+            assert!(
+                recent
+                    .rendered_context
+                    .contains(&format!("직전 세션 session_id={OLD_SESSION}"))
+            );
+            assert!(!recent.rendered_context.contains("grep"));
+        }
+        let boundary: serde_json::Value = sqlx::query_scalar(
+            "SELECT recent_context FROM channel_session_clear_boundaries WHERE channel_id = $1",
+        )
+        .bind(&channel_key)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(boundary["previous_session"]["session_id"], OLD_SESSION);
+        assert_eq!(boundary["previous_session"]["provider"], provider.as_str());
+        assert!(boundary["previous_session"]["path"].is_null());
+        for (session, snapshot, reason) in [
+            (Some("resumed"), false, "resumed_session"),
+            (None, true, "scheduled_snapshot_context"),
+        ] {
+            let recent = load(session, true, snapshot).await.unwrap();
+            assert_eq!(recent.pair_count, 0);
+            assert!(recent.rendered_context.is_empty());
+            assert!(recent.audit_reason.starts_with(reason));
+        }
     }
     pool.close().await;
     db.drop().await;
@@ -485,6 +560,129 @@ fn a_herdr_clear_ends_a_never_attached_pending_with_recorded_evidence_pg() {
         pool.close().await;
         db.drop().await;
     });
+}
+
+pub(super) async fn selector_fixture(
+    pool: &sqlx::PgPool,
+    key: &str,
+    root: &std::path::Path,
+    raw_is_authoritative: bool,
+) -> (String, String) {
+    let legacy = uuid::Uuid::new_v4().to_string();
+    let raw = uuid::Uuid::new_v4().to_string();
+    let cwd = tempfile::tempdir_in(root).unwrap();
+    for (id, age) in [(&legacy, 86_400), (&raw, 5)] {
+        let file = crate::services::claude_tui::transcript_tail::claude_transcript_path(
+            cwd.path(),
+            id,
+            Some(root),
+        )
+        .unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"synthetic transcript\n").unwrap();
+        filetime::set_file_mtime(
+            &file,
+            filetime::FileTime::from_system_time(
+                std::time::SystemTime::now() - std::time::Duration::from_secs(age),
+            ),
+        )
+        .unwrap();
+    }
+    sqlx::query(
+        "UPDATE sessions
+         SET claude_session_id = $2, raw_provider_session_id = $3, cwd = $4,
+             raw_provider_transcript_watermark_session_id = $3,
+             raw_provider_transcript_len_watermark = $5,
+             raw_provider_transcript_growth_proven = $6
+         WHERE session_key = $1",
+    )
+    .bind(key)
+    .bind(&legacy)
+    .bind(&raw)
+    .bind(cwd.path().to_str().unwrap())
+    .bind(if raw_is_authoritative { 1_i64 } else { 21_i64 })
+    .bind(raw_is_authoritative)
+    .execute(pool)
+    .await
+    .unwrap();
+    (legacy, raw)
+}
+
+#[tokio::test]
+async fn tmux_clear_uses_the_authoritative_selector_with_or_without_memory_pg() {
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let _claude = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "CLAUDE_CONFIG_DIR",
+        root.path(),
+    );
+    let (db, pool) = postgres().await;
+    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let provider = ProviderKind::Claude;
+    let mut observed = Vec::new();
+    let mut expected = Vec::new();
+    for (index, (cache, raw_wins)) in [(true, true), (false, true), (true, false), (false, false)]
+        .into_iter()
+        .enumerate()
+    {
+        let channel = ChannelId::new(1_479_671_305_341_100_070 + index as u64);
+        let name = format!("selector-authority-{}", uuid::Uuid::new_v4().simple());
+        let managed = Managed::start(&shared, &pool, &provider, (channel, &name)).await;
+        let (legacy, raw) = selector_fixture(&pool, &managed.key, root.path(), raw_wins).await;
+        let mut core = shared.core.lock().await;
+        let session = core.sessions.get_mut(&channel).unwrap();
+        session.session_id = cache.then(|| legacy.clone());
+        session.current_path = Some(root.path().display().to_string());
+        drop(core);
+        assert_eq!(clear(&shared, &provider, channel).await, cleared(0));
+        let (_, boundary) = crate::db::session_transcripts::fetch_recent_channel_prompt_context(
+            &pool,
+            &channel.get().to_string(),
+            2,
+        )
+        .await
+        .unwrap();
+        observed.push(boundary.unwrap().previous_session.unwrap().session_id);
+        expected.push(if raw_wins { raw } else { legacy });
+    }
+    pool.close().await;
+    db.drop().await;
+    assert_eq!(observed, expected);
+}
+
+#[tokio::test]
+async fn tmux_clear_reports_selector_read_failure_and_keeps_the_boundary_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let (db, pool) = postgres().await;
+    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let provider = ProviderKind::Claude;
+    let channel = ChannelId::new(1_479_671_305_341_100_079);
+    let name = format!("selector-read-failure-{}", uuid::Uuid::new_v4().simple());
+    let managed = Managed::start(&shared, &pool, &provider, (channel, &name)).await;
+    sqlx::query("ALTER TABLE sessions RENAME COLUMN cwd TO unreadable_cwd")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let http = Arc::new(serenity::Http::new(""));
+    let report = clear_channel_session_state(&http, &shared, &provider, channel, "/clear")
+        .await
+        .unwrap();
+
+    let (_, boundary) = crate::db::session_transcripts::fetch_recent_channel_prompt_context(
+        &pool,
+        &channel.get().to_string(),
+        2,
+    )
+    .await
+    .unwrap();
+    assert!(boundary.unwrap().previous_session.is_none());
+    assert!(managed.ended());
+    pool.close().await;
+    db.drop().await;
+    assert!(
+        report.failed.contains(&"previous_provider_session"),
+        "{report:?}"
+    );
 }
 
 // A held thread under a Herdr parent ends only its stored Herdr row (Pending to terminate; an

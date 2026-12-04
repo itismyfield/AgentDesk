@@ -73,9 +73,17 @@ pub(super) async fn clear(
     if let Some(candidate) = candidate.as_ref() {
         root_replaced::remember_candidate(candidate);
     }
+    let previous = previous_session(pool, &row, record, provider, channel).await;
     let (original, excluded) = original_execution(shared, provider, channel).await;
     let reason = original.err();
     discard_waiting(shared, provider, channel, Some(&logical), &excluded, report).await;
+    let mut previous = match previous {
+        Ok(previous) => previous,
+        Err(error) => {
+            report.note_previous_provider_session_error(&error);
+            None
+        }
+    };
     let lease = guard
         .and_then(|guard| SessionTransitionLease::borrow(shared.as_ref(), channel, guard).ok());
     let result = if let Some(reason) = reason {
@@ -122,7 +130,7 @@ pub(super) async fn clear(
             )
             .await;
             if super::clear_teardown::note_retired_selector(cleared, report) {
-                commit_conversation_reset(shared, channel, report).await;
+                commit_conversation_reset(shared, channel, previous.take(), report).await;
             }
         } else {
             report.execution = Some(ExecutionCleanup::Pending(
@@ -173,7 +181,7 @@ pub(super) async fn clear(
         match fenced {
             Ok(true) => {
                 report.conversation_reset = true;
-                commit_conversation_reset(shared, channel, report).await;
+                commit_conversation_reset(shared, channel, previous, report).await;
             }
             Ok(false) => report.fail("provider_resume_fence", "clear execution row moved on"),
             Err(error) => report.fail("provider_resume_fence", &error),
@@ -187,14 +195,33 @@ pub(super) async fn clear(
     true
 }
 
+async fn previous_session(
+    pool: &sqlx::PgPool,
+    row: &hosted_execution::HostedObservation,
+    record: &hosted_execution::HostedExecution,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> Result<Option<crate::db::session_transcripts::PreviousProviderSession>, String> {
+    use super::super::super::previous_provider_session::{Selection, load_capture};
+    let ids = row.provider_session_ids(pool).await?;
+    load_capture(ids, Selection::default())
+        .previous(
+            provider,
+            channel,
+            Some((&record.owner.logical_key, &record.execution_nonce)),
+        )
+        .await
+}
+
 async fn commit_conversation_reset(
     shared: &Arc<SharedData>,
     channel: ChannelId,
+    previous: Option<crate::db::session_transcripts::PreviousProviderSession>,
     report: &mut ClearReport,
 ) {
     native::clear_session_memory(shared, channel).await;
     native::clear_process_reset_pending(shared, channel).await;
-    super::clear_teardown::write_boundary(shared, channel, report).await;
+    super::clear_teardown::write_boundary(shared, channel, previous, report).await;
 }
 
 async fn original_execution(

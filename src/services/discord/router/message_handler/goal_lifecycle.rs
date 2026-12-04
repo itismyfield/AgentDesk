@@ -196,13 +196,59 @@ pub(super) async fn consume_codex_goal_lifecycle_command(
 
 pub(super) async fn record_fresh_session_context_boundary(
     shared: &Arc<SharedData>,
+    provider: &ProviderKind,
     channel_id: ChannelId,
-) -> anyhow::Result<()> {
-    crate::db::session_transcripts::record_channel_clear_boundary(
-        shared.pg_pool.as_ref(),
-        &channel_id.get().to_string(),
+    selected: crate::services::discord::previous_provider_session::Selection<'_>,
+) -> anyhow::Result<crate::db::session_transcripts::RecentContextBoundary> {
+    let previous = match crate::services::discord::previous_provider_session::for_channel(
+        shared, provider, channel_id, selected,
     )
     .await
+    {
+        Ok(previous) => previous,
+        Err(error) => {
+            tracing::warn!(
+                channel_id = channel_id.get(),
+                provider = provider.as_str(),
+                error = %error,
+                "previous provider session lookup failed while recording a context boundary"
+            );
+            None
+        }
+    };
+    let boundary = crate::db::session_transcripts::RecentContextBoundary {
+        kind: crate::db::session_transcripts::RecentContextBoundaryKind::ContextSevered,
+        previous_session: previous,
+    };
+    crate::db::session_transcripts::record_recent_context_boundary(
+        shared.pg_pool.as_ref(),
+        &channel_id.get().to_string(),
+        &boundary,
+    )
+    .await?;
+    Ok(boundary)
+}
+
+pub(super) async fn record_start_context_boundary(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    selected: crate::services::discord::previous_provider_session::Selection<'_>,
+    preceding: Option<crate::db::session_transcripts::RecentContextBoundary>,
+) -> anyhow::Result<()> {
+    match preceding {
+        Some(boundary) => {
+            crate::db::session_transcripts::record_recent_context_boundary(
+                shared.pg_pool.as_ref(),
+                &channel.get().to_string(),
+                &boundary,
+            )
+            .await
+        }
+        None => record_fresh_session_context_boundary(shared, provider, channel, selected)
+            .await
+            .map(drop),
+    }
 }
 
 pub(super) async fn clear_codex_goal_start_provider_session(
@@ -357,6 +403,77 @@ mod fresh_session_boundary_pg_tests {
         .unwrap()
     }
 
+    #[tokio::test]
+    async fn fresh_goal_after_clear_and_restart_keeps_the_unconsumed_session_pg() {
+        use crate::db::session_transcripts::{
+            PreviousProviderSession, RecentContextBoundary, RecentContextBoundaryKind,
+            record_recent_context_boundary,
+        };
+
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let channel = ChannelId::new(5_100_000_002);
+        let key = channel.get().to_string();
+        let prior = "synthetic-codex-session";
+        sqlx::query(
+            "INSERT INTO session_transcripts
+                 (turn_id, channel_id, user_message, assistant_message, channel_context)
+             VALUES ('before-clear', $1, 'synthetic question', 'synthetic answer', true)",
+        )
+        .bind(&key)
+        .execute(&pool)
+        .await
+        .unwrap();
+        record_recent_context_boundary(
+            Some(&pool),
+            &key,
+            &RecentContextBoundary {
+                kind: RecentContextBoundaryKind::Cleared,
+                previous_session: Some(PreviousProviderSession {
+                    provider: "codex".into(),
+                    session_id: prior.into(),
+                    path: None,
+                }),
+            },
+        )
+        .await
+        .unwrap();
+        pool.close().await;
+
+        let pool = db.connect_and_migrate().await;
+        let restarted =
+            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        record_fresh_session_context_boundary(
+            &restarted,
+            &ProviderKind::Codex,
+            channel,
+            Default::default(),
+        )
+        .await
+        .unwrap();
+        let recent = crate::services::discord::load_channel_recent_context(
+            Some(&pool),
+            channel,
+            None,
+            true,
+            false,
+            false,
+            crate::services::discord::prompt_builder::DispatchProfile::Full,
+            None,
+            Option::<&()>::None,
+        )
+        .await
+        .unwrap();
+        pool.close().await;
+        db.drop().await;
+        assert_eq!(recent.pair_count, 1);
+        assert_eq!(
+            recent.audit_reason,
+            "context_severed;pairs=1;previous_session=true"
+        );
+        assert!(recent.rendered_context.contains(prior));
+    }
+
     /// `/goal fresh` clears the provider session only after this boundary is durable, so a write
     /// that does not land must come back as an error the caller stops on.
     #[tokio::test]
@@ -364,9 +481,14 @@ mod fresh_session_boundary_pg_tests {
         let channel = ChannelId::new(5_100_000_001);
         let storeless = crate::services::discord::make_shared_data_for_tests();
         assert!(
-            record_fresh_session_context_boundary(&storeless, channel)
-                .await
-                .is_err(),
+            record_fresh_session_context_boundary(
+                &storeless,
+                &ProviderKind::Codex,
+                channel,
+                Default::default()
+            )
+            .await
+            .is_err(),
             "without PostgreSQL there is no durable boundary"
         );
 
@@ -383,9 +505,14 @@ mod fresh_session_boundary_pg_tests {
         ] {
             sqlx::query(statement).execute(&pool).await.unwrap();
         }
-        let error = record_fresh_session_context_boundary(&shared, channel)
-            .await
-            .expect_err("a rejected boundary write cannot report success");
+        let error = record_fresh_session_context_boundary(
+            &shared,
+            &ProviderKind::Codex,
+            channel,
+            Default::default(),
+        )
+        .await
+        .expect_err("a rejected boundary write cannot report success");
         assert!(
             format!("{error:#}").contains("injected fresh boundary failure"),
             "{error:#}"
@@ -396,10 +523,45 @@ mod fresh_session_boundary_pg_tests {
             .execute(&pool)
             .await
             .unwrap();
-        record_fresh_session_context_boundary(&shared, channel)
-            .await
-            .expect("the boundary lands once the store accepts it");
+        sqlx::query(
+            "INSERT INTO session_transcripts
+                 (turn_id, channel_id, user_message, assistant_message, channel_context)
+             SELECT 'fresh-' || idx, $1, 'question ' || idx, 'answer ' || idx, true
+               FROM generate_series(1, 4) AS idx",
+        )
+        .bind(channel.get().to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+        record_fresh_session_context_boundary(
+            &shared,
+            &ProviderKind::Codex,
+            channel,
+            Default::default(),
+        )
+        .await
+        .expect("the boundary lands once the store accepts it");
         assert_eq!(boundary_generation(&pool, channel).await, Some(1));
+        let recent = crate::services::discord::load_channel_recent_context(
+            Some(&pool),
+            channel,
+            None,
+            true,
+            false,
+            false,
+            crate::services::discord::prompt_builder::DispatchProfile::Full,
+            None,
+            Option::<&()>::None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(recent.pair_count, 3);
+        assert_eq!(
+            recent.audit_reason,
+            "context_severed;pairs=3;previous_session=false"
+        );
+        assert!(!recent.rendered_context.contains("question 1"));
+        assert!(recent.rendered_context.contains("question 4"));
         pool.close().await;
         db.drop().await;
     }

@@ -1,4 +1,4 @@
-mod discovery;
+pub mod discovery;
 mod handoff;
 mod options;
 #[cfg(test)]

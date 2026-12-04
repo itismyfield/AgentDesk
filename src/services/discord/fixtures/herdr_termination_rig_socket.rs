@@ -3,7 +3,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -28,6 +28,7 @@ pub(super) struct Seen {
 
 pub struct Server {
     pub(super) path: PathBuf,
+    _socket_dir: tempfile::TempDir,
     conns: Arc<Mutex<BTreeMap<usize, Seen>>>,
     stop: Arc<AtomicBool>,
     #[cfg(any(test, feature = "test-support"))]
@@ -42,19 +43,16 @@ pub struct Server {
     thread: Option<JoinHandle<()>>,
 }
 
-fn socket_path() -> PathBuf {
-    static SOCKETS: AtomicU64 = AtomicU64::new(0);
-    let n = SOCKETS.fetch_add(1, Ordering::SeqCst);
-    PathBuf::from("/tmp").join(format!("adk-hg-{}-{n}.sock", std::process::id()))
-}
-
 /// A whole reply that takes the default one's place for its request.
 type Scripted = Arc<Mutex<Option<Value>>>;
 
 /// Answers by method, one request per connection, like Herdr.
 pub(super) fn serve() -> Server {
-    let path = socket_path();
-    let _ = std::fs::remove_file(&path);
+    let socket_dir = tempfile::Builder::new()
+        .prefix("adk-hg-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let path = socket_dir.path().join("herdr.sock");
     let listener = UnixListener::bind(&path).unwrap();
     listener.set_nonblocking(true).unwrap();
     let conns = Arc::new(Mutex::new(BTreeMap::new()));
@@ -90,6 +88,7 @@ pub(super) fn serve() -> Server {
     });
     Server {
         path,
+        _socket_dir: socket_dir,
         conns,
         stop,
         #[cfg(any(test, feature = "test-support"))]
