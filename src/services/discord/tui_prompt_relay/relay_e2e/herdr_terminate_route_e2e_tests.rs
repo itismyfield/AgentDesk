@@ -240,7 +240,34 @@ async fn scenario(rig: herdr::P11TerminationRig) {
             harness.provider_starts()
         );
     }
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    let answered_queued = || {
+        harness
+            .messages()
+            .iter()
+            .any(|(reply_to, _)| *reply_to == Some(queued.get()))
+    };
+    let settled = wait_until(Duration::from_secs(15), || {
+        let answered = answered_queued();
+        let shared = shared.clone();
+        Box::pin(async move {
+            if !answered || test_turn::active(&shared, channel).await.is_some() {
+                return false;
+            }
+            let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel).await;
+            snapshot.pending_user_dispatch != Some(queued)
+                && !snapshot
+                    .intervention_queue
+                    .iter()
+                    .any(|item| item.message_id == queued)
+                && test_turn::inflight(channel).is_none()
+        })
+    })
+    .await;
+    assert!(
+        settled,
+        "the queued message's turn settled: {:?}",
+        harness.messages()
+    );
     let writes = rig.writes();
     let count = |wanted: &str| writes.iter().filter(|(method, _)| method == wanted).count();
     assert_eq!(count("workspace.create"), 1, "{writes:?}");
@@ -251,10 +278,7 @@ async fn scenario(rig: herdr::P11TerminationRig) {
         "close, launch and its command only: {writes:?}"
     );
     assert!(
-        harness
-            .messages()
-            .iter()
-            .any(|(reply_to, _)| *reply_to == Some(queued.get())),
+        answered_queued(),
         "the started turn answers the queued message: {:?}",
         harness.messages()
     );
