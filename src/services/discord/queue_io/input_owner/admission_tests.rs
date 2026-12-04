@@ -14,7 +14,6 @@ use crate::services::discord::turn_finalizer::{
 };
 use crate::services::discord::{SharedData, make_shared_data_for_tests_with_storage};
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::turn_orchestrator::ChannelMailboxRegistry;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 use serde_json::{Value, json};
 use serenity::model::id::{ChannelId, MessageId, UserId};
