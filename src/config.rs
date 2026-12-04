@@ -1854,7 +1854,7 @@ fn default_database_foreground_reserve() -> u32 {
 fn default_cluster_heartbeat_interval_secs() -> u64 {
     10
 }
-fn default_cluster_lease_ttl_secs() -> u64 {
+pub fn default_cluster_lease_ttl_secs() -> u64 {
     30
 }
 /// #4351. Covers `deploy-release.sh` restarting the local node then SSH-deploying

@@ -1,6 +1,6 @@
 //! Observe placement in the claim transaction. The existing runtime supplies the claimant.
 use super::*;
-use crate::services::cluster::node_registry::resolve_self_instance_id_without_config;
+use crate::services::platform::resolve_self_instance_id_without_config;
 
 #[derive(Clone)]
 pub(super) struct ClaimNode {
@@ -40,7 +40,7 @@ impl RoutineStore {
             Some(node) => (node.instance_id.clone(), node.lease_ttl_secs),
             None => (
                 resolve_self_instance_id_without_config(),
-                crate::config::ClusterConfig::default().lease_ttl_secs as i64,
+                crate::config::default_cluster_lease_ttl_secs() as i64,
             ),
         };
         let (requested_instance_id, requested_node_status) = match requested_node {
