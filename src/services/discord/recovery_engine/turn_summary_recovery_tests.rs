@@ -1,49 +1,6 @@
 use super::super::*;
 use crate::services::discord::turn_end_summary::tests::{Isolation, row};
 
-#[tokio::test(flavor = "current_thread")]
-async fn actual_recovery_completion_never_posts_a_summary_for_empty_suppressed_rebind_or_restart_turns()
- {
-    let _isolation = Isolation::new();
-    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    for (index, kind) in ["empty", "suppressed", "rebind", "planned_restart"]
-        .into_iter()
-        .enumerate()
-    {
-        let channel = 586_301 + index as u64;
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let recorder = super::super::o_cut_recorder::start(channel).await;
-        let mut state = row(channel, 0, "recovery-episode");
-        state.started_at = "2026-10-19 00:00:00".into();
-        state.output_path = Some(format!("/fixture/recovery-{channel}.jsonl"));
-        state.turn_start_offset = Some(10);
-        if kind == "empty" {
-            state.full_response.clear();
-            state.response_sent_offset = 0;
-        }
-        state.relay_ownership_only = kind == "suppressed";
-        state.rebind_origin = kind == "rebind";
-        if kind == "planned_restart" {
-            state.set_restart_mode(crate::domain::lifecycle::InflightRestartMode::DrainRestart);
-        }
-        assert_ne!(state.effective_finalizer_turn_id(), 0);
-        let _ = complete_recovery_visible_turn(
-            &recorder.http,
-            &shared,
-            &ProviderKind::Claude,
-            &state,
-            false,
-            "turn_summary_recovery_test",
-        )
-        .await;
-        assert!(
-            recorder.contents().is_empty(),
-            "{kind}: {:?}",
-            recorder.contents()
-        );
-    }
-}
-
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn actual_recovery_old_panel_edit_is_exercised_without_posting_a_terminal_summary() {

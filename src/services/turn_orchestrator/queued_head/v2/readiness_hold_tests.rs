@@ -21,6 +21,28 @@ fn queue_dir() -> tempfile::TempDir {
     tempfile::tempdir_in(root).unwrap()
 }
 
+fn claim(owner: &mut Owner) -> (Front, u64) {
+    let front = owner.front().unwrap();
+    owner.grant_front(&front).unwrap();
+    owner.claim_turn(front.1.message_id, &front).unwrap();
+    (front, owner.claim_number())
+}
+/// Reserves a claimed front before its first key.
+fn reserve(owner: &mut Owner, (front, number): &(Front, u64)) -> Result<AttemptRef, String> {
+    let attempt = serde_json::from_value(json!({"nonce":"n","provider":"claude",
+        "target":{"host":"herdr","owner":"o","root":"/r","execution_nonce":"e"},
+        "source":{"kind":"pre_source","expected_session_id":null,"expected_transcript":null,"binding_watermark":null}}))
+    .unwrap();
+    let followers = owner.followers();
+    let payload = PreparedPayload {
+        frame: "f".into(),
+        digest: "d".into(),
+        attribution: json!({}),
+        followers,
+    };
+    owner.reserve_claimed((front, *number), attempt, payload)
+}
+
 #[test]
 fn an_identity_hold_no_ready_read_ends_is_refused_unsent_at_its_due() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -63,4 +85,335 @@ fn a_legacy_readiness_hold_without_members_can_only_refuse_its_front() {
     recovered.tick(11_000).unwrap();
     assert_eq!(recovered.front().unwrap().1.message_id, 9);
     assert_eq!(recovered.snapshot.refused_fronts[0].members.len(), 1);
+}
+
+#[test]
+fn a_staged_hold_retains_its_front_at_the_ten_minute_cap() {
+    use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let left = |o: &Owner| {
+        let s = &o.snapshot;
+        (
+            s.items.len(),
+            s.refused_fronts.len(),
+            s.retained_inputs.len(),
+        )
+    };
+    for (channel, on) in [(8_459_241_u64, true), (8_459_242, false)] {
+        let _switch = on.then(|| force_pre_key_hold_for_test(channel));
+        let dir = queue_dir();
+        let mut owner = owner(&dir, &[]);
+        let mut original = item(41, 7);
+        original.channel_id = Some(channel);
+        owner.enqueue_fixture(&original).unwrap();
+        let front = owner.front().unwrap();
+        let hold = owner.hold_readiness(&front, "missing_launch", 1_000);
+        assert_eq!(hold.unwrap().due_at_ms, if on { 601_000 } else { 11_000 });
+        if on {
+            let identity = owner.hold_identity(&front, "identity", 5_000).unwrap();
+            let clock = (identity.started_at_ms, identity.identity_held_at_ms);
+            assert_eq!(clock, (1_000, Some(5_000)), "one clock for the original");
+            owner.finish_identity_hold(&front).unwrap();
+        }
+        for now in [11_000, 32_000, 121_000] {
+            owner.tick(now).unwrap();
+        }
+        if !on {
+            assert_eq!(left(&owner), (0, 1, 0));
+            continue;
+        }
+        drop(owner);
+        let mut owner = Owner::adopt(dir.path().join("q.json"), "readiness".into()).unwrap();
+        let claimed = claim(&mut owner);
+        owner.open_episode(&claimed.0, 300_000);
+        owner.keep_episode(&claimed.0, 300_000).unwrap();
+        owner.tick(600_999).unwrap();
+        assert_eq!(
+            (left(&owner), owner.deadline_due()),
+            ((1, 0, 0), Some(601_000))
+        );
+        owner.tick(601_000).unwrap();
+        assert_eq!(left(&owner), (0, 0, 1));
+        assert!(
+            reserve(&mut owner, &claimed).is_err(),
+            "no key after the cap"
+        );
+        let kept = owner.snapshot.retained_inputs[0].clone();
+        assert!(
+            matches!(&kept.reason, RetainedReason::Rejected { reason, .. }
+            if reason == "readiness_cap: identity")
+        );
+        assert!(kept.input.attempt.is_none() && !kept.notice.enqueued);
+        owner
+            .attemptless_notice_enqueued(kept.input.identity)
+            .unwrap();
+        assert!(
+            owner.snapshot.retained_inputs[0].notice.enqueued,
+            "told once"
+        );
+    }
+}
+
+#[test]
+fn enabling_the_policy_uses_the_cap_from_the_existing_hold_start() {
+    use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channel = 8_459_256;
+    let dir = queue_dir();
+    let mut owner = owner(&dir, &[]);
+    let mut original = item(58, 7);
+    original.channel_id = Some(channel);
+    owner.enqueue_fixture(&original).unwrap();
+    let front = owner.front().unwrap();
+    owner
+        .hold_readiness(&front, "idle_evidence_pending", 1_000)
+        .unwrap();
+    assert_eq!(owner.deadline_due(), Some(11_000));
+
+    let _switch = force_pre_key_hold_for_test(channel);
+    owner.tick(11_000).unwrap();
+    assert!(owner.front().is_some_and(|now| is_front(&now, &front)));
+    assert_eq!(owner.deadline_due(), Some(601_000));
+    owner.tick(600_999).unwrap();
+    assert!(owner.snapshot.retained_inputs.is_empty());
+    owner.tick(601_000).unwrap();
+    owner.tick(601_001).unwrap();
+    assert!(owner.front().is_none());
+    assert!(owner.snapshot.refused_fronts.is_empty());
+    assert_eq!(owner.snapshot.retained_inputs.len(), 1);
+}
+
+#[test]
+fn a_front_behind_a_long_turn_is_delivered_untold_and_unretained() {
+    use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
+    use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channel = 8_459_255;
+    let _switch = force_pre_key_hold_for_test(channel);
+    let routine = json!({"origin":"headless","source":"routine","metadata":{"routine_id":"r"}});
+    for (id, execution) in [(57, None), (SYNTHETIC_KEY_BASE + 57, Some(routine))] {
+        let dir = queue_dir();
+        let mut owner = owner(&dir, &[]);
+        let mut original = item(id, 7);
+        original.channel_id = Some(channel);
+        match execution {
+            Some(execution) => {
+                let ticket = Ticket::new("routine-57").unwrap();
+                assert!(
+                    owner
+                        .admit_with_context(&original, ticket, execution)
+                        .is_ok()
+                );
+            }
+            None => drop(owner.enqueue_fixture(&original).unwrap()),
+        }
+        let front = owner.front().unwrap();
+        owner
+            .hold_readiness(&front, "idle_evidence_pending", 1_000)
+            .unwrap();
+        owner.end_episode_for_turn(&front).unwrap();
+        for now in [31_000, 601_000, 1_201_000] {
+            owner.tick(now).unwrap();
+            assert_eq!(owner.claim_hold_notice(now).unwrap(), None, "{id} {now}");
+        }
+        assert_eq!(owner.snapshot.items.len(), 1, "{id}");
+        let claimed = claim(&mut owner);
+        owner.open_episode(&claimed.0, 1_201_000);
+        owner.keep_episode(&claimed.0, 1_201_000).unwrap();
+        assert_eq!(owner.deadline_due(), Some(1_801_000), "{id}: a fresh cap");
+        let key = reserve(&mut owner, &claimed).unwrap();
+        drop(owner.arm_bootstrap(&key, 1_201_000).unwrap());
+        owner.payload_started(&key, 1_201_000).unwrap();
+        owner.approve_first_key(&key, &|| 1_201_000).unwrap();
+        owner.settle(&key, true, 1_201_001).unwrap();
+        let s = &owner.snapshot;
+        let left = (s.items.len(), s.retained_inputs.len(), s.hold_notices.len());
+        assert_eq!(left, (0, 0, 0), "{id}");
+    }
+}
+
+/// Every grant of a held front with no stored hold restarted the episode clock, so the
+/// in-flight 30 s post's answer was refused and each retry posted a new message.
+#[test]
+fn regrants_of_one_held_original_post_its_notice_once_and_edit_it() {
+    use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channel = 8_459_301;
+    let _switch = force_pre_key_hold_for_test(channel);
+    let dir = queue_dir();
+    let mut owner = owner(&dir, &[]);
+    let mut original = item(61, 7);
+    original.channel_id = Some(channel);
+    owner.enqueue_fixture(&original).unwrap();
+    let front = owner.front().unwrap();
+    let regrant = |owner: &mut Owner, now: u64| {
+        owner.grant_front(&front).unwrap();
+        owner.open_episode(&front, now);
+    };
+    regrant(&mut owner, 0);
+    let mut requests = vec![];
+    for now in (30_000..=300_000).step_by(10_000) {
+        // Each pass regrants before its claim, the first post included, and again in flight.
+        regrant(&mut owner, now - 1_000);
+        let Some(request) = owner.claim_hold_notice(now).unwrap() else {
+            continue;
+        };
+        regrant(&mut owner, now + 1);
+        let posted = request.edit.is_none().then_some(9_001);
+        assert!(owner.finish_hold_notice(&request, posted).unwrap(), "{now}");
+        requests.push((now, request.stage, request.edit, request.semantic_id()));
+    }
+    let expected = vec![
+        (30_000, 1, None, "0:1".to_string()),
+        (120_000, 2, Some(9_001), "0:2".to_string()),
+    ];
+    assert_eq!(requests, expected, "one post, then edits of it");
+}
+
+/// Delivers the owner's front unit at `now` through its exact attempt.
+fn deliver(owner: &mut Owner, now: u64) {
+    deliver_through(owner, now, Fault::None);
+}
+
+/// Delivers as `deliver`; under `fault` the settle's commit stays unconfirmed until a recovery.
+fn deliver_through(owner: &mut Owner, now: u64, fault: Fault) {
+    let claimed = claim(owner);
+    owner.open_episode(&claimed.0, now);
+    let key = reserve(owner, &claimed).unwrap();
+    drop(owner.arm_bootstrap(&key, now).unwrap());
+    owner.payload_started(&key, now).unwrap();
+    owner.approve_first_key(&key, &|| now).unwrap();
+    owner.fault = fault;
+    let settled = owner.settle(&key, true, now);
+    owner.fault = Fault::None;
+    if fault == Fault::None {
+        settled.unwrap();
+    } else {
+        assert!(settled.is_err(), "unconfirmed settle");
+        owner.recover().unwrap();
+    }
+}
+
+/// A held original's 30 s post, answered before its episode ended (40 s) or after (32 s), keeps
+/// one message: the wait that starts again edits it at 2 min of its own start, never re-posts.
+#[test]
+fn a_later_episode_times_its_notice_from_its_own_start() {
+    use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channel = 8_459_303;
+    let _switch = force_pre_key_hold_for_test(channel);
+    // (answered before the end, ended at, restarted at, the claims after the restart)
+    let rows: [(bool, u64, u64, &[(u64, u8, Option<u64>)]); 2] = [
+        (true, 40_000, 150_000, &[(270_000, 2, Some(9_003))]),
+        (false, 32_000, 36_000, &[(156_000, 2, Some(9_003))]),
+    ];
+    for (row, (answered, ended, restarted, expected)) in rows.into_iter().enumerate() {
+        let dir = queue_dir();
+        let mut owner = owner(&dir, &[]);
+        let mut original = item(81, 7);
+        original.channel_id = Some(channel);
+        owner.enqueue_fixture(&original).unwrap();
+        let front = owner.front().unwrap();
+        owner
+            .hold_readiness(&front, "idle_evidence_pending", 0)
+            .unwrap();
+        let posted = owner.claim_hold_notice(30_000).unwrap().expect("30 s post");
+        if answered {
+            assert!(owner.finish_hold_notice(&posted, Some(9_003)).unwrap());
+        }
+        owner.end_episode_for_turn(&front).unwrap();
+        assert!(ended < restarted);
+        owner.grant_front(&front).unwrap();
+        owner.open_episode(&front, restarted);
+        owner.keep_episode(&front, restarted).unwrap();
+        if !answered {
+            let late = owner.finish_hold_notice(&posted, Some(9_003)).unwrap();
+            assert!(late, "row {row}: the late answer keeps its message");
+        }
+        let mut claimed = vec![];
+        for now in (restarted..=restarted + 130_000).step_by(1_000) {
+            if let Some(request) = owner.claim_hold_notice(now).unwrap() {
+                claimed.push((now, request.stage, request.edit));
+            }
+        }
+        assert_eq!(claimed, expected, "row {row}");
+    }
+}
+
+/// A restart's first delivery whose settle only a later recovery confirmed still warms the
+/// session: the next input is told at 30 s.
+#[test]
+fn a_recovered_first_delivery_warms_the_session() {
+    use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channel = 8_459_304;
+    let _switch = force_pre_key_hold_for_test(channel);
+    let dir = queue_dir();
+    drop(owner(&dir, &[]));
+    let mut owner = Owner::adopt(dir.path().join("q.json"), "readiness".into()).unwrap();
+    let input = |id| PendingQueueItem {
+        channel_id: Some(channel),
+        ..item(id, 7)
+    };
+    owner.enqueue_fixture(&input(90)).unwrap();
+    deliver_through(&mut owner, 0, Fault::Sync);
+    owner.enqueue_fixture(&input(91)).unwrap();
+    let front = owner.front().unwrap();
+    owner.grant_front(&front).unwrap();
+    owner.open_episode(&front, 0);
+    let told = owner.claim_hold_notice(30_000).unwrap().map(|r| r.stage);
+    assert_eq!(told, Some(1));
+}
+
+/// A restart's cold first input posts no readiness notice for 60 s (ready within it tells nothing);
+/// a session that delivered here, or a first-time adoption, keeps 30 s.
+#[test]
+fn a_cold_first_input_waits_the_grace_before_its_hold_notice() {
+    use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channel = 8_459_302;
+    let _switch = force_pre_key_hold_for_test(channel);
+    // (restarted, warm, ready at, claim times, the (time, stage) of each notice claimed)
+    let rows: [(bool, bool, Option<u64>, &[u64], &[(u64, u8)]); 4] = [
+        (
+            true,
+            false,
+            Some(59_000),
+            &[30_000, 59_999, 60_000, 130_000],
+            &[],
+        ),
+        (true, false, None, &[30_000, 59_999, 60_000], &[(60_000, 1)]),
+        (true, true, None, &[30_000], &[(30_000, 1)]),
+        (false, false, None, &[30_000], &[(30_000, 1)]),
+    ];
+    for (row, (restarted, warm, ready, claims, stages)) in rows.into_iter().enumerate() {
+        let dir = queue_dir();
+        let mut owner = owner(&dir, &[]);
+        if restarted {
+            drop(owner);
+            owner = Owner::adopt(dir.path().join("q.json"), "readiness".into()).unwrap();
+        }
+        let mut original = item(71, 7);
+        original.channel_id = Some(channel);
+        if warm {
+            let mut earlier = item(70, 7);
+            earlier.channel_id = Some(channel);
+            owner.enqueue_fixture(&earlier).unwrap();
+            deliver(&mut owner, 0);
+        }
+        owner.enqueue_fixture(&original).unwrap();
+        let front = owner.front().unwrap();
+        owner.grant_front(&front).unwrap();
+        owner.open_episode(&front, 0);
+        let mut claimed = vec![];
+        for now in claims {
+            if ready.is_some_and(|at| at <= *now) && owner.front().is_some() {
+                deliver(&mut owner, ready.unwrap());
+            }
+            if let Some(request) = owner.claim_hold_notice(*now).unwrap() {
+                claimed.push((*now, request.stage));
+            }
+        }
+        assert_eq!(claimed, stages, "row {row}");
+    }
 }

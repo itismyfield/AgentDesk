@@ -10,6 +10,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$REPO_ROOT/scripts/_deploy_policy_generation.sh"
 # shellcheck source=/dev/null
 . "$REPO_ROOT/scripts/lib/deploy_preexisting_degraded.sh"
+# shellcheck source=/dev/null
+. "$REPO_ROOT/scripts/lib/deploy_peer_verdict.sh"
 
 TMP_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/agentdesk-preexisting-readers-gate.XXXXXX")
 cleanup() {
@@ -44,8 +46,7 @@ extract_function() {
         printing && /^}$/ { exit }
     ' "$REPO_ROOT/scripts/deploy-release.sh"
 }
-for function_name in _capture_deploy_preexisting_reader_alarms \
-    _rollback_release_binary _wait_for_peer_deploy_verdict; do
+for function_name in _capture_deploy_preexisting_reader_alarms _rollback_release_binary; do
     definition=$(extract_function "$function_name")
     [ -n "$definition" ] || { echo "missing function: $function_name" >&2; exit 1; }
     eval "$definition"
@@ -81,7 +82,7 @@ expect_blocked() {
     if gate_ready "$2"; then fail "$1 — the gate let it through"; else pass "$1"; fi
 }
 
-DEPLOY_E2E_SMOKE_CHANNEL_IDS=""
+export DEPLOY_E2E_SMOKE_CHANNEL_IDS=""
 SNAPSHOT_BODY="$(body '["tui_o:too_many_readers:111"]')"
 NEW_BODY="$(body '["tui_o:too_many_readers:333"]')"
 capture_preexisting "$SNAPSHOT_BODY"
@@ -255,9 +256,11 @@ echo "§6 a transported peer body cannot inherit the local snapshot"
 export DEPLOY_PEER_VERDICT_TIMEOUT_SECS=0
 export DEPLOY_PEER_VERDICT_POLL_INTERVAL_SECS=1
 PEER_HEALTH_BODY="$SNAPSHOT_BODY"
+PEER_READERS="" PEER_SMOKE=""
 _probe_peer_deploy_state() {
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-        success fixture-marker target-head fixture-repo false fixture-health "$PEER_HEALTH_BODY"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        success fixture-marker target-head fixture-repo false fixture-health "$PEER_HEALTH_BODY" \
+        none "readers:$PEER_READERS" "smoke:$PEER_SMOKE"
 }
 _report_peer_verdict_failure() { printf '%s\n' "$@"; }
 if _wait_for_peer_deploy_verdict fixture-peer fixture-log fixture-manifest 1 target-head \
@@ -269,7 +272,7 @@ else
     fail "peer refusal did not name its blocking reader alarm: $(cat "$TMP_ROOT/peer.log")"
 fi
 expect_equal "the peer verdict preserves the local snapshot afterward" "$DEPLOY_PREEXISTING_READER_CHANNEL_IDS" 111
-export DEPLOY_E2E_SMOKE_CHANNEL_IDS=222
+PEER_SMOKE=222
 PEER_HEALTH_BODY="$(body '["tui_o:too_many_readers:222"]')"
 if _wait_for_peer_deploy_verdict fixture-peer fixture-log fixture-manifest 1 target-head \
     > "$TMP_ROOT/peer.log" 2>&1; then
@@ -278,13 +281,24 @@ else
     fail "the peer lost its smoke exemption: $(cat "$TMP_ROOT/peer.log")"
 fi
 
+PEER_READERS=444
+PEER_HEALTH_BODY="$(body '["tui_o:boundary_pending:222","tui_o:too_many_readers:444","tui_o:halted:444"]')"
+if _wait_for_peer_deploy_verdict fixture-peer fixture-log fixture-manifest 1 target-head \
+    > "$TMP_ROOT/peer.log" 2>&1; then
+    fail "the peer exempted a halted alarm"
+elif grep -Fq '(deploy-blocking: tui_o:halted:444)' "$TMP_ROOT/peer.log"; then
+    pass "the timeout explains only the reason outside the peer's exemptions"
+else
+    fail "the timeout disagreed with the peer exemptions: $(cat "$TMP_ROOT/peer.log")"
+fi
+PEER_READERS=""
+
 echo "§7 a peer keeps the Herdr worker channel claude-tui moved off exempt"
 # 444 is the Herdr worker channel, 111 claude-tui's tmux channel, 222 Codex; exemptions come from the real resolver.
 printf 'agents:\n  - {id: adk-claude-tui-e2e, channels: {claude: {id: "444"}}}\n  - {id: adk-claude-tui-2-e2e, channels: {claude: {id: "111"}}}\n  - {id: adk-codex-tui-e2e, channels: {codex: {id: "222"}}}\n' > "$TMP_ROOT/both.yaml"
 printf 'agents:\n  - {id: adk-claude-tui-e2e, channels: {claude: {id: "444"}}}\n  - {id: adk-codex-tui-e2e, channels: {codex: {id: "222"}}}\n' > "$TMP_ROOT/old-only.yaml"
 peer_verdict() {
-    export DEPLOY_E2E_SMOKE_CHANNEL_IDS
-    DEPLOY_E2E_SMOKE_CHANNEL_IDS=$(_deploy_e2e_smoke_channel_ids "$REPO_ROOT" "$TMP_ROOT/$1" "$2" codex-tui)
+    PEER_SMOKE=$(_deploy_e2e_smoke_channel_ids "$REPO_ROOT" "$TMP_ROOT/$1" "$2" codex-tui)
     PEER_HEALTH_BODY="$(body "[\"$3\"]")"
     _wait_for_peer_deploy_verdict fixture-peer fixture-log fixture-manifest 1 target-head > "$TMP_ROOT/peer.log" 2>&1
 }

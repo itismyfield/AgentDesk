@@ -1,16 +1,47 @@
 use super::*;
 use crate::services::tui_o::writer::test_support::FooterWriter;
+use crate::test_support::wait::{WAIT_CAP, await_within};
 
 async fn worker_turn(writer: &mut FooterWriter, id: &str) -> String {
     let _root = fixture_runtime_root(writer.root());
     writer.turn(id).await
 }
 
+#[tokio::test]
+async fn usage_footer_pg_requires_fixture_base() {
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    let (_, test_name) = concat!(
+        module_path!(),
+        "::usage_footer_slash_reaches_remote_o_writer_after_restart_pg"
+    )
+    .split_once("::")
+    .unwrap();
+    let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
+    child
+        .args(["--exact", test_name, "--nocapture"])
+        .env_remove("POSTGRES_TEST_DATABASE_URL_BASE")
+        .env_remove("AGENTDESK_REQUIRE_PG")
+        .kill_on_drop(true);
+    let output = await_within(child.output(), WAIT_CAP).await.unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stdout.lines().any(|line| line == "running 1 test"),
+        "{stdout}\n{stderr}"
+    );
+    assert!(
+        !output.status.success(),
+        "PG writer test passed without a fixture base:\n{stdout}\n{stderr}"
+    );
+    assert!(
+        stderr.contains("POSTGRES_TEST_DATABASE_URL_BASE required for db::auto_queue tests"),
+        "{stdout}\n{stderr}"
+    );
+}
+
 #[test]
 fn usage_footer_slash_reaches_remote_o_writer_after_restart_pg() {
-    if crate::db::postgres::postgres_test_database_url_base().is_none() {
-        return;
-    }
     isolated(async {
         use crate::db::auto_queue::test_support::TestPostgresDb;
 
@@ -71,6 +102,35 @@ fn usage_footer_slash_reaches_remote_o_writer_after_restart_pg() {
                 .contains("\n-# 5h 24% (")
         );
     });
+}
+
+#[tokio::test]
+async fn usage_footer_requires_postgres_fixture() {
+    let pg_test = concat!(
+        module_path!(),
+        "::usage_footer_slash_reaches_remote_o_writer_after_restart_pg"
+    )
+    .strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
+    .unwrap();
+    let output = await_within(
+        tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", pg_test, "--nocapture"])
+            .env_remove("POSTGRES_TEST_DATABASE_URL_BASE")
+            .env_remove("AGENTDESK_REQUIRE_PG")
+            .kill_on_drop(true)
+            .output(),
+        WAIT_CAP,
+    )
+    .await
+    .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success()
+            && stderr.contains("POSTGRES_TEST_DATABASE_URL_BASE required for db::auto_queue tests"),
+        "expected a missing PostgreSQL fixture failure, got {}\n{}\n{stderr}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout)
+    );
 }
 
 #[test]

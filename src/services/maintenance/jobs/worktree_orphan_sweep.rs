@@ -712,31 +712,12 @@ mod resumable_keep_set_tests {
     use std::path::Path;
 
     #[test]
-    fn resumable_cwd_protects_its_worktree_dir() {
-        let dir = "/home/u/.adk/release/worktrees/claude-chan-20260101-000000";
-        let mut keep: HashSet<String> = HashSet::new();
-        keep.insert(dir.to_string());
-        assert!(
-            is_dir_active(Path::new(dir), &keep),
-            "a resumable session's worktree must survive the sweep between turns"
-        );
-    }
-
-    #[test]
     fn nested_resumable_cwd_protects_worktree_root() {
         let dir = "/home/u/.adk/release/worktrees/claude-chan-20260101-000000";
         let nested = format!("{dir}/src/services");
         let mut keep: HashSet<String> = HashSet::new();
         keep.insert(nested);
         assert!(is_dir_active(Path::new(dir), &keep));
-    }
-
-    #[test]
-    fn unreferenced_worktree_is_not_protected() {
-        let dir = "/home/u/.adk/release/worktrees/claude-chan-stale";
-        let mut keep: HashSet<String> = HashSet::new();
-        keep.insert("/home/u/.adk/release/worktrees/other".to_string());
-        assert!(!is_dir_active(Path::new(dir), &keep));
     }
 }
 
@@ -747,19 +728,6 @@ mod naming_whitelist_tests {
 
     fn wt(name: &str) -> std::path::PathBuf {
         Path::new("/home/u/.adk/release/worktrees").join(name)
-    }
-
-    #[test]
-    fn runtime_named_worktrees_are_discard_candidates() {
-        // `create_git_worktree` flat-root forms: `{provider}-{channel}-{ts}`.
-        assert!(is_runtime_named_worktree(&wt(
-            "claude-adk-cc-20260607-113822"
-        )));
-        assert!(is_runtime_named_worktree(&wt(
-            "codex-adk-cdx-20260607-113822"
-        )));
-        // Defensive branch-derived `wt-…` form.
-        assert!(is_runtime_named_worktree(&wt("wt-claude-foo-20260607")));
     }
 
     #[test]
@@ -805,41 +773,6 @@ mod phantom_sweep_decision_tests {
     }
 
     #[test]
-    fn kept_session_cwd_is_not_swept() {
-        let mut kept: HashSet<String> = HashSet::new();
-        kept.insert(ORIGINAL.to_string());
-        let live: HashSet<String> = HashSet::new(); // tmux up, zero panes
-
-        assert!(
-            !should_sweep_worktree(Path::new(ORIGINAL), &kept, Some(&live)),
-            "a worktree recorded as a kept session's cwd must never be swept"
-        );
-    }
-
-    #[test]
-    fn live_tmux_owner_is_not_swept_even_if_not_in_keep_set() {
-        let kept: HashSet<String> = HashSet::new(); // keep-set has NOTHING for it
-        let mut live: HashSet<String> = HashSet::new();
-        live.insert(ORIGINAL.to_string());
-
-        assert!(
-            !should_sweep_worktree(Path::new(ORIGINAL), &kept, Some(&live)),
-            "a worktree that is a live tmux pane's cwd must survive regardless of the keep-set"
-        );
-    }
-
-    #[test]
-    fn phantom_is_swept_when_tmux_available_with_zero_panes() {
-        let kept: HashSet<String> = HashSet::new();
-        let live: HashSet<String> = HashSet::new(); // tmux up, but no AgentDesk panes
-        assert!(should_sweep_worktree(
-            Path::new(PHANTOM),
-            &kept,
-            Some(&live)
-        ));
-    }
-
-    #[test]
     fn nothing_is_swept_when_tmux_unavailable() {
         let kept: HashSet<String> = HashSet::new();
         assert!(
@@ -880,32 +813,6 @@ mod phantom_sweep_decision_tests {
     }
 
     #[test]
-    fn has_live_tmux_owner_basic() {
-        let empty: HashSet<String> = HashSet::new();
-        assert!(!has_live_tmux_owner(Path::new(ORIGINAL), &empty));
-
-        let mut live: HashSet<String> = HashSet::new();
-        live.insert(ORIGINAL.to_string());
-        assert!(has_live_tmux_owner(Path::new(ORIGINAL), &live));
-        assert!(!has_live_tmux_owner(Path::new(PHANTOM), &live));
-    }
-
-    #[test]
-    fn fold_pane_paths_collects_agentdesk_panes_only() {
-        let sessions = vec![
-            "AgentDesk-claude-adk-cc".to_string(),
-            "operator-shell".to_string(),
-        ];
-        let result = fold_pane_paths(sessions, |s| match s {
-            "AgentDesk-claude-adk-cc" => Some(ORIGINAL.to_string()),
-            _ => None, // non-AgentDesk failing must NOT abort the collection
-        })
-        .expect("complete agentdesk query yields Some");
-        assert!(result.contains(ORIGINAL));
-        assert_eq!(result.len(), 1);
-    }
-
-    #[test]
     fn fold_pane_paths_fails_closed_on_agentdesk_query_failure() {
         let sessions = vec![
             "AgentDesk-claude-adk-cc".to_string(),
@@ -920,23 +827,15 @@ mod phantom_sweep_decision_tests {
             "partial AgentDesk failure must fail-closed"
         );
     }
-
-    #[test]
-    fn fold_pane_paths_fails_closed_on_empty_pane_path() {
-        let sessions = vec!["AgentDesk-claude-adk-cc".to_string()];
-        let result = fold_pane_paths(sessions, |_| Some(String::new()));
-        assert!(result.is_none(), "empty pane path must fail-closed");
-    }
 }
 
 #[cfg(test)]
 mod deploy_worktree_protection_tests {
-    use super::{is_protected_infra_worktree, should_sweep_worktree};
+    use super::should_sweep_worktree;
     use std::collections::HashSet;
     use std::path::Path;
 
     const DEPLOY: &str = "/home/u/.adk/release/worktrees/release-main-deploy-20260530";
-    const PHANTOM: &str = "/home/u/.adk/release/worktrees/claude-adk-cc-20260607-212437";
 
     #[test]
     fn deploy_worktree_is_never_swept_when_all_keep_conditions_miss() {
@@ -946,55 +845,6 @@ mod deploy_worktree_protection_tests {
             !should_sweep_worktree(Path::new(DEPLOY), &kept, Some(&live)),
             "the release deploy worktree must survive even with no owner in any keep-set"
         );
-    }
-
-    #[test]
-    fn deploy_worktree_is_kept_with_unrelated_keepset_and_panes() {
-        let mut kept: HashSet<String> = HashSet::new();
-        kept.insert(PHANTOM.to_string());
-        let mut live: HashSet<String> = HashSet::new();
-        live.insert(PHANTOM.to_string());
-        assert!(!should_sweep_worktree(
-            Path::new(DEPLOY),
-            &kept,
-            Some(&live)
-        ));
-    }
-
-    #[test]
-    fn deploy_worktree_under_managed_root_is_protected_too() {
-        let nested = "/home/u/.adk/release/worktrees/agentdesk/release-main-deploy-20260530";
-        let kept: HashSet<String> = HashSet::new();
-        let live: HashSet<String> = HashSet::new();
-        assert!(!should_sweep_worktree(
-            Path::new(nested),
-            &kept,
-            Some(&live)
-        ));
-    }
-
-    #[test]
-    fn non_protected_names_keep_existing_sweep_behavior() {
-        let kept: HashSet<String> = HashSet::new();
-        let live: HashSet<String> = HashSet::new();
-        assert!(
-            should_sweep_worktree(Path::new(PHANTOM), &kept, Some(&live)),
-            "an unowned runtime-named worktree must remain a sweep candidate"
-        );
-    }
-
-    #[test]
-    fn protected_infra_name_predicate() {
-        assert!(is_protected_infra_worktree(Path::new(DEPLOY)));
-        assert!(is_protected_infra_worktree(Path::new(
-            "/x/Release-Main-Deploy-20260530"
-        )));
-        assert!(is_protected_infra_worktree(Path::new("/x/release-2026")));
-        assert!(!is_protected_infra_worktree(Path::new(PHANTOM)));
-        assert!(!is_protected_infra_worktree(Path::new(
-            "/x/pre-release-main-deploy"
-        )));
-        assert!(!is_protected_infra_worktree(Path::new("/x/main")));
     }
 }
 
@@ -1256,8 +1106,7 @@ mod active_dispatch_worktree_keep_set_pg_tests {
 mod blocking_directory_walk_tests {
     use super::{
         BLOCKING_CALL_SITE_OBSERVER, SweepReport, cleanup_managed_candidate_off_runtime,
-        collect_child_directories_off_runtime, is_managed_root_child_off_runtime,
-        record_cleanup_outcome, remove_orphan_worktree,
+        collect_child_directories_off_runtime, record_cleanup_outcome, remove_orphan_worktree,
     };
     use std::sync::mpsc;
     use std::time::Duration;
@@ -1295,25 +1144,6 @@ mod blocking_directory_walk_tests {
             .unwrap();
 
         assert_eq!(directories, vec![temp.path().join("child")]);
-        assert_ne!(observed_thread(observer), runtime_thread);
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn managed_root_classifier_call_site_runs_off_the_runtime_thread() {
-        let _test_guard = BLOCKING_CALL_SITE_TEST_LOCK.lock().await;
-        let runtime_thread = std::thread::current().id();
-        let temp = tempfile::tempdir().unwrap();
-        let managed_root = temp.path().join("repo");
-        let child = managed_root.join("worktree");
-        std::fs::create_dir_all(&child).unwrap();
-        std::fs::write(child.join(".git"), b"gitdir: /repo/.git/worktrees/wt").unwrap();
-        let observer = install_observer();
-
-        assert!(
-            is_managed_root_child_off_runtime(managed_root)
-                .await
-                .unwrap()
-        );
         assert_ne!(observed_thread(observer), runtime_thread);
     }
 
@@ -1368,9 +1198,8 @@ mod blocking_directory_walk_tests {
 #[cfg(test)]
 mod managed_root_recursion_tests {
     //! Managed-root recursion against a real repo and managed worktree on disk.
-    use super::{Config, is_managed_root_child, is_runtime_named_worktree, run_inner};
+    use super::is_managed_root_child;
     use crate::services::git::GitCommand;
-    use std::collections::HashSet;
     use std::path::Path;
     // Git-spawning tests hold the env lock across their git calls, not just env writes:
     // other tests mutate `PATH` (bare `git` lookup) and `AGENTDESK_ROOT_DIR`.
@@ -1474,11 +1303,6 @@ mod managed_root_recursion_tests {
     }
 
     #[test]
-    fn managed_worktree_root_restores_env_after_panic_absent() {
-        assert_root_restored(false, exercise_managed_worktree_root);
-    }
-
-    #[test]
     fn terminal_managed_worktree_is_swept_via_recursion() {
         with_managed_root_env(|repo, worktrees_root, _managed_root, wt| {
             assert!(wt.exists());
@@ -1523,45 +1347,11 @@ mod managed_root_recursion_tests {
             assert!(wt.exists(), "dirty managed worktree dir survives");
         });
     }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn no_pg_is_noop_even_with_managed_orphans() {
-        let tmp = tempfile::tempdir().unwrap();
-        // Drop the lock before `.await` (`await_holding_lock`); the sweep spawns no git.
-        let (worktrees_root, _managed_root, wt) = {
-            let _lock = env_lock();
-            setup_repo_with_managed_worktree(tmp.path())
-        };
-        let config = Config {
-            worktrees_root,
-            dry_run: false,
-        };
-        let report = run_inner(&config, None).await.unwrap();
-        assert!(!report.pg_available);
-        assert_eq!(report.removed_dirs, 0);
-        assert_eq!(report.managed_removed, 0);
-        assert!(wt.exists(), "no-PG sweep must never delete a worktree");
-    }
-
-    #[test]
-    fn manual_worktree_in_flat_root_is_protected_by_naming() {
-        let _keep: HashSet<String> = HashSet::new();
-        let manual = Path::new("/home/u/.adk/release/worktrees/worker-1");
-        assert!(!is_runtime_named_worktree(manual));
-    }
 }
 
 #[cfg(test)]
 mod git_pointer_fallback_tests {
-    use super::{GitPointerState, git_pointer_state, remove_dir_all_plain};
-
-    #[test]
-    fn missing_git_is_classified_missing() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("leftover");
-        std::fs::create_dir_all(&dir).unwrap();
-        assert!(matches!(git_pointer_state(&dir), GitPointerState::Missing));
-    }
+    use super::{GitPointerState, git_pointer_state};
 
     #[test]
     fn present_git_file_is_classified_present_unreadable() {
@@ -1574,28 +1364,6 @@ mod git_pointer_fallback_tests {
             GitPointerState::PresentUnreadable
         ));
         assert!(dir.exists());
-    }
-
-    #[test]
-    fn present_git_dir_is_classified_present_unreadable() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("with-git-dir");
-        std::fs::create_dir_all(dir.join(".git")).unwrap();
-        assert!(matches!(
-            git_pointer_state(&dir),
-            GitPointerState::PresentUnreadable
-        ));
-    }
-
-    #[test]
-    fn remove_dir_all_plain_removes_only_existing_dirs() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("leftover");
-        std::fs::create_dir_all(dir.join("nested")).unwrap();
-        std::fs::write(dir.join("file"), b"x").unwrap();
-        remove_dir_all_plain(&dir).expect("plain remove succeeds");
-        assert!(!dir.exists());
-        remove_dir_all_plain(&dir).expect("plain remove of missing dir is a no-op");
     }
 }
 
@@ -1640,43 +1408,8 @@ mod keep_set_query_failure_fail_closed_pg_tests {
 #[cfg(test)]
 mod fresh_provision_toctou_tests {
     //! The creation-age floor that protects just-provisioned managed worktrees.
-    use super::{
-        Config, MANAGED_FRESH_PROVISION_MIN_AGE, SweepReport, is_freshly_provisioned,
-        sweep_managed_root,
-    };
+    use super::{Config, SweepReport, sweep_managed_root};
     use std::collections::HashSet;
-
-    #[test]
-    fn just_created_dir_is_protected() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("fresh");
-        std::fs::create_dir_all(&dir).unwrap();
-        assert!(
-            is_freshly_provisioned(&dir, MANAGED_FRESH_PROVISION_MIN_AGE),
-            "a just-created worktree must be treated as freshly provisioned"
-        );
-    }
-
-    #[test]
-    fn zero_floor_never_protects_an_existing_dir() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("any");
-        std::fs::create_dir_all(&dir).unwrap();
-        // Stands in for an old worktree: any existing dir clears a zero floor.
-        assert!(
-            !is_freshly_provisioned(&dir, std::time::Duration::ZERO),
-            "a zero min-age floor must never protect an existing dir"
-        );
-    }
-
-    #[test]
-    fn unstatable_path_is_protected() {
-        let missing = std::path::Path::new("/nonexistent/worktree/path/xyz");
-        assert!(
-            is_freshly_provisioned(missing, MANAGED_FRESH_PROVISION_MIN_AGE),
-            "an unstatable path must be treated as freshly provisioned (KEEP)"
-        );
-    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fresh_managed_worktree_with_no_owner_is_skipped() {

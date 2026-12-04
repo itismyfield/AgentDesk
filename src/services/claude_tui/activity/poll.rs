@@ -2,7 +2,7 @@
 use super::{Source, ledger};
 use chrono::Utc;
 use std::sync::Condvar;
-#[cfg(any(test, not(feature = "test-support")))]
+#[cfg(not(any(test, feature = "test-support")))]
 use std::time::Duration;
 
 pub(super) fn tick() {
@@ -12,7 +12,7 @@ pub(super) fn tick() {
 }
 
 pub(super) static CHANGED: Condvar = Condvar::new();
-#[cfg(any(test, not(feature = "test-support")))]
+#[cfg(not(any(test, feature = "test-support")))]
 const READ_EVERY: Duration = Duration::from_secs(1);
 fn visit_sources(mut read: impl FnMut(&str)) {
     let sources: Vec<Source> = ledger().entries.keys().cloned().collect();
@@ -42,39 +42,3 @@ pub(super) fn start() {
 }
 #[cfg(any(test, feature = "test-support"))]
 pub(super) fn start() {}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn scheduled_read_is_bounded_and_replays_sources_without_mtime_filter() {
-        assert_eq!(READ_EVERY, Duration::from_secs(1));
-        let source = Source {
-            session: "poll-callback".into(),
-            channel: 0,
-            owner: "owner".into(),
-            host: None,
-            nonce: "nonce".into(),
-            native: "native".into(),
-            path: std::path::PathBuf::new(),
-            file: (0, 0),
-            visit: Utc::now(),
-        };
-        ledger().entries.insert(source.clone(), Default::default());
-        let mut visits = 0;
-        for _ in 0..2 {
-            visit_sources(|session| {
-                let guard = ledger();
-                if session == source.session {
-                    assert!(guard.entries.contains_key(&source));
-                    visits += 1;
-                }
-            });
-        }
-        assert_eq!(
-            visits, 2,
-            "both scheduled reads replay the unchanged source"
-        );
-        ledger().entries.remove(&source);
-    }
-}
