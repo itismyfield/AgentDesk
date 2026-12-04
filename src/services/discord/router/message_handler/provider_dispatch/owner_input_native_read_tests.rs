@@ -1,6 +1,9 @@
 //! A start whose pane's native Claude turn runs or cannot be read waits unclaimed, or unsent once
 //! claimed, with a watch of that pane; when the pane reads idle it runs once as its own turn.
 use super::*;
+use crate::test_support::wait::{WAIT_CAP, await_within};
+use discord::queue_io::input_owner::drive::Drive;
+use tokio::sync::oneshot;
 
 #[path = "owner_input_codex_native_tests.rs"]
 pub(super) mod codex;
@@ -199,7 +202,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
     ));
     let name = ProviderKind::Claude.build_tmux_session_name(&format!("a1-rollback-{id}"));
     let headless = format!("[session-strategy] channel={id}");
-    let (drive, mut settled) = rig.drive();
+    let (mut drive, mut settled) = rig.drive();
     if matches!(case, Read::UnsettledBootInput | Read::RestartedRow) {
         let blocker = RecoveryHold::install(&rig, case).await;
         let (completed, bridge) = tokio::sync::oneshot::channel();
@@ -372,12 +375,23 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         if case == Read::MarkedRow {
             RecoveryHold::install(&rig, case).await;
         }
+        let final_pass =
+            (case == Read::CachedSource).then(|| DrivePass::observe(&mut drive).next_completion());
         let (completed, bridge) = tokio::sync::oneshot::channel();
         *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
             .lock()
             .unwrap() = Some((rig.channel, completed));
         crate::services::discord::queue_io::input_owner::drive::wake(drive.clone());
-        runs_once(&rig, &pool, ORIGIN, &mut settled, bridge, append).await;
+        runs_once_with_pass(
+            &rig,
+            &pool,
+            ORIGIN,
+            &mut settled,
+            bridge,
+            append,
+            final_pass,
+        )
+        .await;
         if case == Read::MarkedRow {
             assert_eq!(origin_receipts(&pool, MARKED_ORIGIN).await, ["completed"]);
         }
@@ -503,6 +517,37 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
     db.drop().await;
 }
 
+#[derive(Clone, Default)]
+struct DrivePass(Arc<std::sync::Mutex<Option<oneshot::Sender<()>>>>);
+
+impl DrivePass {
+    fn observe(drive: &mut Arc<Drive>) -> Self {
+        let pass = Self::default();
+        let observed = pass.clone();
+        let drive = Arc::get_mut(drive).unwrap();
+        let previous = drive.settled.take();
+        drive.settled = Some(Arc::new(move || {
+            let completed = observed.0.lock().unwrap().take();
+            let previous = previous.clone();
+            Box::pin(async move {
+                if let Some(previous) = previous {
+                    previous().await;
+                }
+                if let Some(completed) = completed {
+                    let _ = completed.send(());
+                }
+            })
+        }));
+        pass
+    }
+
+    fn next_completion(&self) -> oneshot::Receiver<()> {
+        let (completed, completion) = oneshot::channel();
+        *self.0.lock().unwrap() = Some(completed);
+        completion
+    }
+}
+
 /// The start, now on an idle pane, runs once as its own turn with no other wake: one Enter, one
 /// completed receipt, and an empty queue.
 async fn runs_once(
@@ -512,6 +557,18 @@ async fn runs_once(
     settled: &mut tokio::sync::mpsc::UnboundedReceiver<Result<(), String>>,
     bridge: tokio::sync::oneshot::Receiver<()>,
     append: impl Fn(&str),
+) {
+    runs_once_with_pass(rig, pool, origin, settled, bridge, append, None).await;
+}
+
+async fn runs_once_with_pass(
+    rig: &IntakeRig,
+    pool: &sqlx::PgPool,
+    origin: &str,
+    settled: &mut tokio::sync::mpsc::UnboundedReceiver<Result<(), String>>,
+    bridge: oneshot::Receiver<()>,
+    append: impl Fn(&str),
+    final_pass: Option<oneshot::Receiver<()>>,
 ) {
     let outbox = pool.clone();
     let worker = tokio::spawn(async move {
@@ -544,7 +601,17 @@ async fn runs_once(
         .await
         .unwrap_or_else(|_| panic!("{}", rig.trace.text()))
         .unwrap();
-    let again = tokio::time::timeout(Duration::from_secs(6), settled.recv()).await;
+    let again = if let Some(pass) = final_pass {
+        await_within(pass, WAIT_CAP)
+            .await
+            .expect("the observed drive finished its pass");
+        settled.try_recv().ok()
+    } else {
+        tokio::time::timeout(Duration::from_secs(6), settled.recv())
+            .await
+            .ok()
+            .flatten()
+    };
     worker.abort();
     let enters = events(&rig.renderer)
         .iter()
@@ -557,7 +624,7 @@ async fn runs_once(
         "{}",
         rig.trace.text()
     );
-    assert!(!matches!(again, Ok(Some(_))), "a second handoff: {again:?}");
+    assert!(again.is_none(), "a second handoff: {again:?}");
     assert!(rig.state().await["items"].as_array().unwrap().is_empty());
 }
 
