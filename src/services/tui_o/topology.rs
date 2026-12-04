@@ -22,21 +22,30 @@ pub fn gateway_only_channels(
     role: HostRole,
     boot: Option<&BootChannels>,
 ) -> Option<usize> {
+    gateway_only_channel_ids(provider, role, boot).map(|channels| channels.len())
+}
+
+/// The writer channels this role leaves to the gateway, with the same unknown-list semantics.
+pub fn gateway_only_channel_ids(
+    provider: &str,
+    role: HostRole,
+    boot: Option<&BootChannels>,
+) -> Option<Vec<u64>> {
     let kind = match provider.trim().to_ascii_lowercase().as_str() {
         "claude" => RuntimeHandoffKind::ClaudeTui,
         "codex" => RuntimeHandoffKind::CodexTui,
-        _ => return Some(0),
+        _ => return Some(Vec::new()),
     };
     if role == HostRole::Gateway {
-        return Some(0);
+        return Some(Vec::new());
     }
     let boot = boot?;
     let channels = boot.output_channels();
     let owned = channels
-        .iter()
-        .filter(|id| boot.kind(**id) == Some(kind))
+        .into_iter()
+        .filter(|id| boot.kind(*id) == Some(kind))
         .filter(|id| {
-            !boot.execution(**id).is_some_and(|view| {
+            !boot.execution(*id).is_some_and(|view| {
                 view.permit.is_ok_and(|permit| {
                     matches!(
                         permit.gate().current(),
@@ -45,7 +54,7 @@ pub fn gateway_only_channels(
                 })
             })
         });
-    Some(owned.count())
+    Some(owned.collect())
 }
 
 #[cfg(test)]

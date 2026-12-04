@@ -298,6 +298,149 @@ async fn health_handler_acquire_budget_public_and_detail_body() {
     db.finish().await;
 }
 
+#[tokio::test]
+async fn health_e2e_cell_alarms_stay_out_of_operational_ok() {
+    use serde_json::json;
+
+    use crate::services::agent_protocol::RuntimeHandoffKind;
+    use crate::services::discord::session_runtime::remember_thread_parent_for_tests;
+    use crate::services::tui_o::alarm::AlarmRouter;
+    use crate::services::tui_o::cutover::test_override;
+    use crate::services::tui_o::writer::{AlarmSink, WriterAlarm};
+
+    if !test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::health_e2e_cell_alarms_stay_out_of_operational_ok"
+    )) {
+        return;
+    }
+    const CELL: u64 = 6_872_500_001;
+    const CELL_THREAD: u64 = 6_872_500_002;
+    const OPERATIONAL: u64 = 6_872_500_003;
+    const NAME_ONLY: u64 = 6_872_500_004;
+    const UNKNOWN_THREAD: u64 = 6_872_500_005;
+
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let db = Db::start(Duration::ZERO, 8).await;
+    db.warm(4).await;
+    let mut config = crate::config::Config::default();
+    config.agents = serde_json::from_value(json!([
+        {"id": "cell", "name": "Cell", "channels": {
+            "claude": {"id": CELL.to_string(), "e2e_cell": true}
+        }},
+        {"id": "operational", "name": "Operational", "channels": {
+            "claude": {"id": OPERATIONAL.to_string(), "e2e_cell": false}
+        }},
+        {"id": "adk-unmarked-e2e", "name": "Unmarked", "channels": {
+            "claude": {"id": NAME_ONLY.to_string(), "name": "adk-unmarked-e2e"}
+        }}
+    ]))
+    .unwrap();
+    crate::config_live_reload::install(config.clone());
+    remember_thread_parent_for_tests(ChannelId::new(CELL_THREAD), ChannelId::new(CELL));
+    let _channels = test_override::force_channels(&[]);
+    let registry = Arc::new(HealthRegistry::new());
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    shared
+        .restart
+        .reconcile_done
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    registry.register_worker("claude".to_owned(), shared).await;
+    let api = axum::Router::new().nest("/api", app(&db.pool, Some(registry), config));
+    let addr = serve(api).await;
+    let alarms = AlarmRouter::for_process(None, None);
+    let cases = [
+        ("marked cell channel", CELL, true),
+        ("thread of marked cell", CELL_THREAD, true),
+        ("operational channel", OPERATIONAL, false),
+        ("unmarked -e2e channel", NAME_ONLY, false),
+        ("thread without known parent", UNKNOWN_THREAD, false),
+    ];
+
+    let events = [
+        WriterAlarm::Halted {
+            detail: "fixture".into(),
+        },
+        WriterAlarm::WaitingTooLong {
+            incident: "fixture".into(),
+            ready: 1,
+            prepared: None,
+        },
+    ];
+    for (label, channel, ok) in cases {
+        for event in &events {
+            alarms.raise_at_for_test(channel, event, Instant::now());
+        }
+        let (status, public, _) = http_get(addr, "/api/health").await;
+        let (detail_status, detail, _) = http_get(addr, "/api/health/detail").await;
+        alarms.halt_cleared(channel);
+        alarms.waiting_cleared(channel);
+
+        assert_eq!(
+            (status, detail_status),
+            (200, 200),
+            "{label}: {public} {detail}"
+        );
+        assert_eq!(public["ok"], ok, "{label}: {public}");
+        assert_eq!(
+            detail["status"],
+            if ok { "healthy" } else { "degraded" },
+            "{label}: {detail}"
+        );
+        if ok {
+            assert!(reasons(&public).is_empty(), "{label}: {public}");
+            assert!(reasons(&detail).is_empty(), "{label}: {detail}");
+            assert_eq!(
+                public["e2e_cells"],
+                json!({
+                    "alarm_count": 2,
+                    "alarm_kinds": {"halted": 1, "waiting_too_long": 1},
+                    "gateway_only_channel_count": 0,
+                }),
+                "{label}: {public}"
+            );
+            assert_eq!(
+                detail["e2e_cells"]["alarms"],
+                json!([
+                    {"kind": "halted", "channel_id": channel},
+                    {"kind": "waiting_too_long", "channel_id": channel}
+                ]),
+                "{label}: {detail}"
+            );
+        } else {
+            let degraded = [
+                format!("tui_o:halted:{channel}"),
+                format!("tui_o:waiting_too_long:{channel}"),
+            ];
+            assert_eq!(reasons(&public), degraded, "{label}: {public}");
+            assert_eq!(reasons(&detail), degraded, "{label}: {detail}");
+            assert!(public.get("e2e_cells").is_none(), "{label}: {public}");
+        }
+    }
+
+    let writers = [
+        (CELL, RuntimeHandoffKind::ClaudeTui),
+        (OPERATIONAL, RuntimeHandoffKind::ClaudeTui),
+    ];
+    for (count, expected) in [(1, Value::Null), (2, json!(["claude:worker:complete:1"]))] {
+        let _writers = test_override::force_channels(&writers[..count]);
+        let (_, public, _) = http_get(addr, "/api/health").await;
+        assert_eq!(public["ok"], count == 1, "{public}");
+        assert_eq!(public["tui_output_gateway_channels"], expected, "{public}");
+        assert_eq!(
+            public["e2e_cells"]["gateway_only_channel_count"], 1,
+            "{public}"
+        );
+        let (_, detail, _) = http_get(addr, "/api/health/detail").await;
+        assert_eq!(
+            detail["e2e_cells"]["gateway_only_channels"],
+            json!([CELL]),
+            "{detail}"
+        );
+    }
+    db.finish().await;
+}
+
 fn state(
     pool: &sqlx::PgPool,
     registry: Option<Arc<HealthRegistry>>,
