@@ -91,6 +91,21 @@ class PortableDocsExamplesTests(unittest.TestCase):
             "The handoff observation must identify the channel by name",
         )
 
+    def test_relay_continuity_waiver_uses_approved_channel_variable(self):
+        text = self.read("docs/runbooks/post-deploy-relay-continuity-smoke.md")
+        line = next(
+            (line for line in text.splitlines() if "For a coordinator-approved degraded cause" in line),
+            "",
+        )
+        self.assertTrue(
+            NUMERIC_DISCORD_ID.search(line) is None,
+            "The example must omit numeric Discord IDs",
+        )
+        self.assertTrue(
+            'AGENTDESK_DEPLOY_ALLOW_DEGRADED="tui_o:schema_blocked:${APPROVED_CHANNEL_ID}"' in line,
+            "The waiver example must expand the approved channel variable in double quotes",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
