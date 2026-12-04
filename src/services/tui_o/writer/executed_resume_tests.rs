@@ -11,7 +11,7 @@ use crate::services::tmux_common as tc;
 use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::store::{InitSource, Initialized, OStore, StoreConfig};
 use crate::services::tui_o::writer::actor;
-use crate::services::tui_o::writer::binding::ChannelBindingLog;
+use crate::services::tui_o::writer::binding::{BindingEvents, ChannelBindingLog};
 use crate::services::tui_o::writer::owed::test_support::owed_writer;
 use crate::services::tui_o::writer::source_read_support::*;
 use crate::services::tui_o::writer::*;
@@ -474,6 +474,7 @@ async fn actual_resume_spawn_resolves_early_native_pending_and_posts_once() {
     cold_resume_case(Mode::HookFirst).await;
 }
 
+#[derive(Clone, Default)]
 struct CompanionAlarms(Arc<Mutex<Vec<WriterAlarm>>>);
 
 impl AlarmSink for CompanionAlarms {
