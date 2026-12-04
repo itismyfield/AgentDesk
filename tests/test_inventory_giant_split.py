@@ -139,6 +139,35 @@ class InventoryTrackingContractTest(unittest.TestCase):
             self.assertIn('println!("b")', (root / "src/beta.rs").read_text())
 
 
+class GiantFileDecompositionTest(unittest.TestCase):
+    def test_routine_terminal_outcomes_live_in_the_mounted_child(self) -> None:
+        parent = REPO_ROOT / "src/services/routines/store.rs"
+        children = parent.with_suffix("")
+        child = children / "terminal_outcomes.rs"
+        _, definitions = GEN.build_function_index([parent, *children.rglob("*.rs")])
+
+        for method in (
+            "finish_run",
+            "skip_run",
+            "pause_after_run",
+            "fail_run",
+            "fail_run_and_pause_routine",
+            "fail_run_and_pause_as_migration_invalid",
+            "complete_agent_run",
+            "fail_agent_run",
+        ):
+            with self.subTest(method=method):
+                self.assertEqual([path for path, _ in definitions.get(method, [])], [child])
+
+        declarations = GEN._module_file_declarations(parent, GEN.read_text(parent))
+        self.assertTrue(any(
+            declaration.name == "terminal_outcomes"
+            and child in declaration.child_paths
+            and not declaration.conditions
+            for declaration in declarations
+        ))
+
+
 class ProdTestSplitTest(unittest.TestCase):
     def test_cfg_test_mod_block_counts_as_test(self) -> None:
         text = _src(
