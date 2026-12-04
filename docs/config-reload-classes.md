@@ -56,7 +56,6 @@ seconds with content comparison, independently of native filesystem notification
 | `agents.*.name` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.name) |
 | `agents.*.name_ko` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.name_ko) |
 | `agents.*.provider` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.provider) |
-| `agents.*.claude.code_mode` | live | `src/services/claude/tui_session_launch.rs` launch_code_mode (validated snapshot per TUI launch) |
 | `agents.*.channels.*.id` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (discord_channel_id/alt/cc/cdx) |
 | `agents.*.channels.*.owner_id` | live | `src/services/discord/delegation_card.rs` component |
 | `agents.*.channels.*.name` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (target fallback when id absent) |

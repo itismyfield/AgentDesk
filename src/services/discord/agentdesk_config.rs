@@ -87,7 +87,6 @@ pub fn ensure_agent_setup_config(
         avatar_emoji: None,
         preferred_intake_node_labels: None,
         memory_group: None,
-        claude: Default::default(),
     });
 
     config.agents = next_agents;

@@ -139,9 +139,6 @@ agents:
     name: "TD"
     name_ko: "테크니컬 디렉터"
     provider: claude
-    # Optional. Defaults to false for new Claude TUI sessions.
-    # claude:
-    #   code_mode: true
     channels:
       claude:
         id: "123456789012345678"

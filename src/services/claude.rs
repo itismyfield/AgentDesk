@@ -679,7 +679,6 @@ IMPORTANT: Format your responses using Markdown for better readability:
                         model: model_override,
                         fast_mode: fast_mode_enabled,
                         effort,
-                        ..Default::default()
                     };
                     return execute_streaming_local_tui_tmux(
                         prompt,

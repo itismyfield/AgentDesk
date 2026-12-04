@@ -18,8 +18,6 @@ pub struct AgentDef {
     pub name_ko: Option<String>,
     #[serde(default = "default_provider")]
     pub provider: String,
-    #[serde(default, skip_serializing_if = "AgentClaudeConfig::is_default")]
-    pub claude: AgentClaudeConfig,
     #[serde(default, skip_serializing_if = "AgentChannels::is_empty")]
     pub channels: AgentChannels,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -41,18 +39,6 @@ pub struct AgentDef {
     /// `agents.preferred_intake_node_labels` JSONB column.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preferred_intake_node_labels: Option<Vec<String>>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
-pub struct AgentClaudeConfig {
-    #[serde(default)]
-    pub code_mode: bool,
-}
-
-impl AgentClaudeConfig {
-    fn is_default(&self) -> bool {
-        !self.code_mode
-    }
 }
 
 /// `memory.shared_knowledge_injection`: whether the SAK file goes into agent prompts.
