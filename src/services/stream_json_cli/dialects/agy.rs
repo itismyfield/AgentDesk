@@ -19,7 +19,8 @@ pub fn execute(request: ProviderTurnRequest, sender: Sender<StreamMessage>) -> R
     execute_print(request, sender, AgyCodec::new())
 }
 
-pub(crate) fn execute_routine(
+/// Run a scheduled print turn with the body delivered only on successful completion.
+pub fn execute_routine(
     request: ProviderTurnRequest,
     sender: Sender<StreamMessage>,
 ) -> Result<(), String> {
