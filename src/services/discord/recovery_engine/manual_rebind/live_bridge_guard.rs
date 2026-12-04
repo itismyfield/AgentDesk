@@ -23,7 +23,7 @@ pub async fn rebind_inflight_for_channel(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(in crate::services::discord) async fn rebind_inflight_for_channel_with_liveness(
+pub async fn rebind_inflight_for_channel_with_liveness(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,

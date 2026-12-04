@@ -164,8 +164,8 @@ impl PendingRebindInflightRollback {
 /// claim policy (an existing live owner is reused, `watcher_spawned=false`,
 /// and still picks up the new inflight — not an error).
 mod live_bridge_guard;
-#[cfg(test)]
-pub(in crate::services::discord) use live_bridge_guard::rebind_inflight_for_channel_with_liveness;
+#[cfg(any(test, feature = "test-support"))]
+pub use live_bridge_guard::rebind_inflight_for_channel_with_liveness;
 pub use live_bridge_guard::{
     rebind_inflight_for_channel, rebind_inflight_for_channel_with_minimum_start_offset,
 };

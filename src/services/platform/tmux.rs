@@ -1020,7 +1020,7 @@ pub fn pane_liveness(session_name: &str) -> PaneLiveness {
     pane_liveness_with_command(session_name, || tmux_command().ok())
 }
 
-pub(crate) fn pane_liveness_with_command(
+fn pane_liveness_with_command(
     session_name: &str,
     prepare: impl FnMut() -> Option<Command>,
 ) -> PaneLiveness {
@@ -1028,6 +1028,18 @@ pub(crate) fn pane_liveness_with_command(
         return PaneLiveness::DeadOrAbsent;
     }
     liveness::pane_liveness_using(session_name, prepare, wait_for_tmux_output)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn pane_liveness_with_program_for_tests(
+    session_name: &str,
+    program: &std::path::Path,
+) -> PaneLiveness {
+    pane_liveness_with_command(session_name, || {
+        let mut command = Command::new(program);
+        command.arg("-u");
+        Some(command)
+    })
 }
 
 /// Observe pane liveness within one shared budget, using only a ready PATH.
