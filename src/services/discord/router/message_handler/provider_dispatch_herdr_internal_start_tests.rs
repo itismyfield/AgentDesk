@@ -286,7 +286,7 @@ fn herdr_routine_own_key_refusal_is_visible_in_run_history_pg() {
 }
 
 #[test]
-fn herdr_routine_channel_key_withdraws_while_waiting_for_idle_pg() {
+fn e0_herdr_channel_key_routine_withdraws_while_waiting_for_idle_pg() {
     use crate::services::claude_tui::busy_inject::Screen;
     use crate::services::discord::health::routine_ports::build_routine_agent_executor;
     use crate::services::discord::queue_io::input_owner::held_watch;
