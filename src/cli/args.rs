@@ -436,6 +436,14 @@ pub(crate) enum DiscordAction {
         #[arg(long, default_value_t = 1440)]
         auto_archive_minutes: u16,
     },
+    /// Archive a thread after verifying its parent channel.
+    ThreadArchive {
+        /// Thread channel id
+        thread: String,
+        /// Expected parent channel id
+        #[arg(long)]
+        expect_parent: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1323,6 +1331,18 @@ mod tests {
                 "not-a-snowflake",
             ])
             .is_err()
+        );
+    }
+
+    #[test]
+    fn discord_thread_archive_requires_expected_parent() {
+        let args = ["agentdesk", "discord", "thread-archive", "300"];
+        Cli::try_parse_from(args.into_iter().chain(["--expect-parent", "100"]))
+            .expect("thread-archive parses with an expected parent");
+        let error = Cli::try_parse_from(args).err().expect("missing parent");
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
         );
     }
 }
