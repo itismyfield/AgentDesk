@@ -89,5 +89,9 @@ mod tests {
         assert!(!rendered.contains("secret-token-value"), "{rendered}");
         assert!(rendered.contains("<redacted>"), "{rendered}");
         assert!(rendered.contains("browser_guard: Enforce"), "{rendered}");
+
+        let yaml = serde_yaml::to_string(&config.server).unwrap();
+        assert!(!yaml.contains("auth_token"), "{yaml}");
+        assert!(!yaml.contains("secret-token-value"), "{yaml}");
     }
 }
