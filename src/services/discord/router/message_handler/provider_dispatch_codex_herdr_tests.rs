@@ -31,6 +31,8 @@ use crate::services::tui_prompt_dedupe::binding_events::SourceId;
 const CHANNEL: u64 = O_CHANNEL;
 const TOKEN: &str = "discord_0123456789abcdef";
 const LIMIT: Duration = Duration::from_secs(30);
+/// The status row Codex draws at the bottom of the screen.
+const STATUS: &str = "  gpt-5.5 xhigh · /fixture/workspace";
 /// An empty compact composer as Codex 0.160 draws it: a bare `›` with the status row below.
 const READY: &str = "earlier output\n\n›\n\n  gpt-5.5 xhigh · /fixture/workspace";
 /// The launch's Herdr side: E7 off, one created pane, its evidence; it reports each nonce.
@@ -155,6 +157,10 @@ struct Fixture {
 }
 
 impl Fixture {
+    fn logical(&self) -> &str {
+        &self.owner.logical_key
+    }
+
     fn new(tag: &str, help: &str) -> Self {
         let root = TestRuntimeRootGuard::new();
         let endpoint_lock = crate::services::claude_tui::hook_server::ENDPOINT_TEST_LOCK
@@ -543,3 +549,6 @@ fn an_unclear_first_write_keeps_the_hold_and_the_next_prompt_writes_nothing_pg()
 
 #[path = "provider_dispatch_codex_herdr_retired_tests.rs"]
 mod retired_start;
+
+#[path = "provider_dispatch_codex_herdr_followup_tests.rs"]
+mod followup;
