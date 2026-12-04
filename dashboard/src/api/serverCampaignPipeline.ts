@@ -8,7 +8,7 @@ export type PipelineComparison = z.infer<typeof comparisonSchema>;
 type Condition = PipelineComparison | { all: Condition[] };
 const conditionSchema: z.ZodType<Condition> = z.lazy(() => z.union([comparisonSchema, z.looseObject({ all: z.array(conditionSchema) })]));
 
-const pipelineSchema = z.looseObject({
+export const pipelineSchema = z.looseObject({
   start: z.string(),
   states: z.array(z.looseObject({
     id: z.string(), kind: z.string(), title: z.string().nullish(), owner: z.string().nullish(), instructions: z.string().nullish(),
@@ -78,10 +78,13 @@ export function validateServerCampaignPipeline(id: string, pipeline: PipelineDef
   return request(`${pipelineUrl(id)}/validate`, { method: "POST", body: JSON.stringify({ pipeline }), signal, suppressErrorToast: true }, diagnosticsSchema);
 }
 
+export const pipelineSaveBody = (expectedRevision: number, pipeline: PipelineDefinition, idempotencyKey: string) =>
+  JSON.stringify({ idempotency_key: idempotencyKey, expected_definition_revision: expectedRevision, pipeline });
+
 /** Replaces the pipeline when the definition is still at `expectedRevision`; the same key may be resent safely. */
 export async function saveServerCampaignPipeline(id: string, expectedRevision: number, pipeline: PipelineDefinition, idempotencyKey: string) {
-  const body = { idempotency_key: idempotencyKey, expected_definition_revision: expectedRevision, pipeline };
-  return (await request(pipelineUrl(id), { method: "PUT", body: JSON.stringify(body), suppressErrorToast: true }, savedSchema)).result;
+  const body = pipelineSaveBody(expectedRevision, pipeline, idempotencyKey);
+  return (await request(pipelineUrl(id), { method: "PUT", body, suppressErrorToast: true }, savedSchema)).result;
 }
 
 /** A refused save: its status, rejection and the graph diagnostics a 422 or an occupied state carries; null when no answer arrived. */

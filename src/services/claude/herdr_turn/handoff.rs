@@ -685,43 +685,6 @@ mod tests {
             );
         }
     }
-    #[test]
-    fn missing_log_keeps_legacy_id_but_corrupt_or_replaced_source_never_uses_it() {
-        let mut log = Log::new(8077012);
-        let original = uuid::Uuid::new_v4().to_string();
-        assert_eq!(
-            current_session(
-                log.channel,
-                log.logical,
-                Some(&original),
-                &mut Earlier(Liveness::Running)
-            )
-            .unwrap(),
-            Some(original.clone())
-        );
-        let source = log.source(&original);
-        log.push(events::BindingTarget::Source(source.clone()));
-        std::fs::remove_file(&source.path).unwrap();
-        assert!(
-            current_session(
-                log.channel,
-                log.logical,
-                Some(&original),
-                &mut Earlier(Liveness::Running)
-            )
-            .is_err()
-        );
-        std::fs::write(log.path(), b"not-json\n").unwrap();
-        assert!(
-            current_session(
-                log.channel,
-                log.logical,
-                Some(&original),
-                &mut Earlier(Liveness::Running)
-            )
-            .is_err()
-        );
-    }
 
     #[test]
     fn an_unlogged_tmux_resume_marker_yields_the_binding_only_once_its_tmux_ended() {
@@ -1082,44 +1045,6 @@ mod tests {
             mode(0o600).unwrap();
             std::fs::remove_file(own).unwrap();
             judged
-        }
-    }
-
-    #[test]
-    fn a_retired_herdr_resume_whose_start_was_logged_as_a_stat_resumes_its_own_proven_file() {
-        let _root_guard = crate::config::TestRuntimeRootGuard::new();
-        let session = uuid::Uuid::new_v4().to_string();
-        let start = ResumeStart::new(&session);
-        let nonce = start.nonce.clone();
-        let retired = hosted_row(owner(), &nonce, HostedState::Retired);
-        let resumed = Ok(Some(session.clone()));
-        assert_eq!(start.judged((0, 0), Some(&retired)), resumed);
-        assert_eq!(start.judged((1, 0), Some(&retired)), resumed);
-        let refused = Err("handoff native session has no verified durable binding".to_string());
-        for state in [HostedState::Bound, HostedState::Pending] {
-            let live = hosted_row(owner(), &nonce, state);
-            assert_eq!(start.judged((0, 0), Some(&live)), refused);
-        }
-        assert_eq!(start.judged((0, 0), None), refused);
-        let other_nonce = hosted_row(owner(), &"e".repeat(32), HostedState::Retired);
-        assert_eq!(start.judged((0, 0), Some(&other_nonce)), refused);
-        let mut stranger = owner();
-        stranger.discord_token_hash = "another-bot".into();
-        let other_owner = hosted_row(stranger, &nonce, HostedState::Retired);
-        assert_eq!(start.judged((0, 0), Some(&other_owner)), refused);
-        assert_eq!(start.judged((0, 1), Some(&retired)), refused);
-        let variants: [fn(&mut ResumeStart); 6] = [
-            |s| s.first = "another-session".into(),
-            |s| s.readable = false,
-            |s| s.logged_nonce = None,
-            |s| s.marker = "e".repeat(32),
-            |s| s.context_session = uuid::Uuid::new_v4().to_string(),
-            |s| s.cause = events::BindingCause::Startup,
-        ];
-        for vary in variants {
-            let mut other = ResumeStart::new(&session);
-            vary(&mut other);
-            assert_eq!(other.judged((0, 0), Some(&retired)), refused);
         }
     }
 

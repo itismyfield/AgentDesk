@@ -2099,15 +2099,14 @@ mod tests {
     /// settled-evidence source — so catch-up re-collected already-answered messages
     /// and re-submitted their prompts verbatim.
     ///
-    /// The `range`/`user_msg_id`/`channel_id` values below are the ones observed in
-    /// the reported incident (issue #5154 WARN line at 20:53:32.847Z, channel
-    /// 1479671298497183835, `range=(0, 42675) generation_mtime_ns=0`).
+    /// Reproduces `range=(0, 42675) generation_mtime_ns=0` on a synthetic channel
+    /// shared by the owner and delivery.
     #[test]
     fn unknown_generation_confirmed_delivery_settles_ledger_without_frontier_5154() {
         let _root = IsolatedRoot::new();
         let provider = ProviderKind::Claude;
-        let owner = ChannelId::new(1_479_671_298_497_183_835);
-        let delivery = ChannelId::new(1_479_671_298_497_183_835);
+        let owner = ChannelId::new(100_000_000_000_000_053);
+        let delivery = ChannelId::new(100_000_000_000_000_053);
         let tmux = "AgentDesk-claude-5154-unknown-incarnation";
         let pinned_user_msg_id = 1_534_665_637_186_765_043_u64;
 
@@ -2164,7 +2163,7 @@ mod tests {
         // JSONL incarnation. Collapsing the settlement append back into the frontier
         // guard's early return fails HERE, on this assertion.
         assert!(
-            completed_turn_ledger::settled_user_msg_ids(&provider, delivery.get())
+            completed_turn_ledger::settled_user_msg_ids(&provider, 100_000_000_000_000_053)
                 .contains(&pinned_user_msg_id),
             "#5154 MUTATION: the answered user message must remain settled evidence \
              even when the JSONL incarnation is unknown — otherwise catch-up \

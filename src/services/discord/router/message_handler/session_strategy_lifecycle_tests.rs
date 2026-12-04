@@ -198,6 +198,8 @@ async fn herdr_turn_start_keeps_fresh_lifecycle_and_defers_selector_resume_pg() 
 #[cfg(unix)]
 #[test]
 fn claude_tui_structured_busy_followup_blocks_before_prompt_submit() {
+    const WATCHER_OWNER_CHANNEL_ID: u64 = 42;
+
     let snapshot = HostedTuiPromptReadinessSnapshot {
         prompt_marker_detected: false,
         prompt_draft_detected: false,
@@ -209,7 +211,7 @@ fn claude_tui_structured_busy_followup_blocks_before_prompt_submit() {
     let diagnostic = classify_claude_tui_followup_submission(
         &snapshot,
         "attached",
-        Some(1479671301387059200),
+        Some(WATCHER_OWNER_CHANNEL_ID),
         "missing",
         crate::services::tui_turn_state::TuiTurnState::Streaming,
         "AgentDesk-claude-adk-cdx-direct",
@@ -220,9 +222,9 @@ fn claude_tui_structured_busy_followup_blocks_before_prompt_submit() {
     assert!(!diagnostic.prompt_marker_detected);
     assert_eq!(diagnostic.watcher_state, "attached");
     assert_eq!(diagnostic.inflight_state, "missing");
-    assert_eq!(
-        diagnostic.watcher_owner_channel_id,
-        Some(1479671301387059200)
+    assert!(
+        diagnostic.watcher_owner_channel_id == Some(WATCHER_OWNER_CHANNEL_ID),
+        "busy follow-up diagnostic should report the fixture watcher channel"
     );
 }
 
@@ -253,7 +255,7 @@ fn claude_tui_unknown_transcript_with_prompt_draft_reaches_provider_recovery() {
         classify_claude_tui_followup_submission(
             &snapshot,
             "cancelled",
-            Some(1479671298497183835),
+            Some(43),
             "missing",
             crate::services::tui_turn_state::TuiTurnState::Unknown,
             "AgentDesk-claude-ready",
