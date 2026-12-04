@@ -1,9 +1,7 @@
 //! Thread-local test witness for inflight invariant emissions.
 //!
-//! This deliberately observes the typed severity selected by the inflight
-//! save path rather than using formatted tracing as a correctness witness.
-//! Parallel subscriber/callsite state made that witness flaky in #4422's macOS
-//! CI runs. Only test and `test-support` builds compile this module.
+//! Records the severity and message the inflight save path selected, avoiding flaky tracing capture.
+//! Only test and `test-support` builds compile this module.
 
 use std::cell::RefCell;
 
@@ -13,6 +11,7 @@ use super::ObsSeverity;
 pub struct CapturedInvariant {
     pub(super) invariant: &'static str,
     pub(super) severity: ObsSeverity,
+    pub(super) message: &'static str,
 }
 
 thread_local! {
@@ -48,12 +47,13 @@ impl Drop for CaptureGuard {
     }
 }
 
-pub(super) fn record(invariant: &'static str, severity: ObsSeverity) {
+pub(super) fn record(invariant: &'static str, severity: ObsSeverity, message: &'static str) {
     CAPTURE.with(|slot| {
         if let Some(events) = slot.borrow_mut().as_mut() {
             events.push(CapturedInvariant {
                 invariant,
                 severity,
+                message,
             });
         }
     });
