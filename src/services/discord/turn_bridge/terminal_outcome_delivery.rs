@@ -13,7 +13,7 @@ use super::stream_tick::{
 use super::streaming_edit_text::bridge_claude_tui_followup_busy_readiness_timeout;
 use super::{streaming_edit_text::TuiErrorClassification, *};
 use crate::services::discord::outbound::body_census::{BodyOffer, BodySource};
-use crate::services::tui_o::cutover::BodySite;
+use crate::services::tui_o::cutover::{self, BodySite};
 use busy_followup_retry::{apply_busy_requeue_if_pending, handle_empty_response_and_busy_requeue};
 use cancel_prompt_replace::{
     CancelPromptReplaceContext, CancelPromptReplaceMessage, CancelPromptReplaceOutcome,
@@ -110,6 +110,7 @@ pub async fn run_terminal_outcome_delivery(
             state.inflight_state.runtime_kind,
             ctx.tui_error_classification,
         ) || completion_proof::waiting(&state.inflight_state).is_some();
+    let mut body_held_for_child_writer = false;
     let (receipt_disposition, mut preserve_inflight_for_cleanup_retry, mut terminal_outcome) =
         foreign_terminal_handoff::prepare_receipt_disposition(
             &ctx,
@@ -474,7 +475,12 @@ pub async fn run_terminal_outcome_delivery(
         if preparation_wait {
             // The non-turn outbox owns the waiting notice; it commits no answer or footer.
         } else if o_body_cut.is_err() || silent_turn_handled {
-            preserve_inflight_for_cleanup_retry |= o_body_cut.is_err();
+            // The reserved thread writer posts the held body. Keeping an inflight row
+            // would block its next input, and the bridge records no delivery here.
+            body_held_for_child_writer =
+                o_body_cut == Err(cutover::IdentityError::ChildDeliveryHeld);
+            preserve_inflight_for_cleanup_retry |=
+                o_body_cut.is_err() && !body_held_for_child_writer;
         } else if delivery_response.trim().is_empty() {
             if empty_sink_commits_fully_consumed_response(&full_response, response_sent_offset) {
                 if o_body_cut == Ok(true)
@@ -1024,7 +1030,7 @@ pub async fn run_terminal_outcome_delivery(
                 || claude_tui_busy_requeue_pending,
         )
     {
-        let done = super::super::outbound::completed_turn_ledger::o_pending::mark_done;
+        let done = super::super::outbound::completed_turn_ledger::o_pending::mark_o_done;
         done(&shared_owned, &inflight_state, user_msg_id).await;
     }
     // A terminal answer without a busy requeue unties the card so no later turn edits it; any
@@ -1058,6 +1064,7 @@ pub async fn run_terminal_outcome_delivery(
         completion_footer_terminal_text,
         busy_requeue_outcome,
         preserve_inflight_for_cleanup_retry,
+        body_held_for_child_writer,
         bridge_skip_holder_owns_inflight,
         terminal_delivery_committed,
         resume_failure_detected,

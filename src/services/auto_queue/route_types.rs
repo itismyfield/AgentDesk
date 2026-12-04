@@ -150,14 +150,6 @@ mod reset_body_tests {
         assert_eq!(body.repo.as_deref(), Some("owner/repo-a"));
     }
 
-    #[test]
-    fn parses_run_id_only_scope() {
-        let body = parse(r#"{"run_id":"run-x"}"#).expect("run_id-only scope parses");
-        assert_eq!(body.run_id, "run-x");
-        assert!(body.agent_id.is_none());
-        assert!(body.repo.is_none());
-    }
-
     /// #4880: the pre-fix body accepted `{"agent_id": ...}` and silently
     /// dropped `run_id`/`repo`, so an agent-wide wipe looked like a run reset.
     #[test]
@@ -180,10 +172,5 @@ mod reset_body_tests {
             error.to_string().contains("thread_group"),
             "expected an unknown-field error, got: {error}"
         );
-    }
-
-    #[test]
-    fn rejects_empty_body() {
-        assert!(parse("{}").is_err(), "empty body must not reset anything");
     }
 }

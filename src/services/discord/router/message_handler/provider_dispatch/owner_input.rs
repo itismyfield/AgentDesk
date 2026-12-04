@@ -250,7 +250,7 @@ pub(in crate::services::discord) fn owner_drive(
                         .await
                 }
                 Ok(_) => {
-                    let mut cause = Screen::Blocked;
+                    let mut cause = Screen::ActiveTurn;
                     let active = match mailbox.has_active_turn().await {
                         // A person's start also waits behind a durable external holder.
                         Ok(false) if !synthetic => {
@@ -591,12 +591,6 @@ impl OwnerTurn {
         self.claim.front()
     }
 
-    /// Whether this turn starts the greeting an authorized restart queued.
-    #[cfg(test)]
-    pub(in crate::services::discord) fn restart_seed(&self) -> bool {
-        self.origin == InputOrigin::RestartSeed
-    }
-
     /// No effect began: leave the original at the owner's front until another real wake.
     pub(in crate::services::discord) fn defer_before_submit(self, reason: &str) {
         let _ = self.settled.send(Err(effect::unsent(reason.into())));
@@ -752,7 +746,7 @@ mod preclaim_wait;
 mod start_wait;
 
 /// Why a start waits unclaimed: a later event wakes it, or a read of its pane's native turn does.
-/// Either carries the read that holds it: only a live turn's (`Blocked`) stops its delay clock.
+/// Either carries the read that holds it: only a verified active turn stops its delay clock.
 enum Wait {
     Go,
     Event(Screen),
@@ -807,7 +801,7 @@ async fn start_waits(shared: &Shared, channel: ChannelId, context: &Value) -> Wa
     }
     if crate::services::tui_o::turn_mode::transcript_turns(id) {
         match activity_now(shared, provider, channel).await.activity {
-            Activity::Busy => return Wait::Event(Screen::Blocked),
+            Activity::Busy => return Wait::Event(Screen::ActiveTurn),
             Activity::Unknown => return Wait::Event(Screen::Unknown),
             Activity::Idle => {}
         }
@@ -873,8 +867,8 @@ fn native_wait(provider: &ProviderKind, target: NativeTarget) -> Wait {
     let provider = provider.clone();
     let read = move || native_read(&provider, &target);
     match read() {
-        cause @ (Screen::Blocked | Screen::Unknown) => Wait::Watch(cause, Box::new(read)),
         Screen::Ready | Screen::Gone => Wait::Go,
+        cause => Wait::Watch(cause, Box::new(read)),
     }
 }
 
@@ -909,7 +903,7 @@ fn native_read(provider: &ProviderKind, target: &NativeTarget) -> Screen {
     };
     match observe_claude_jsonl_turn_state(&path) {
         TuiTurnState::Idle => Screen::Ready,
-        TuiTurnState::Streaming | TuiTurnState::UserSubmitted => Screen::Blocked,
+        TuiTurnState::Streaming | TuiTurnState::UserSubmitted => Screen::ActiveTurn,
         // Session markers with no tool waiting read idle once the composer would take a send.
         TuiTurnState::Unknown => {
             use crate::services::claude_tui::input::{
@@ -931,7 +925,7 @@ fn codex_read(target: &NativeTarget) -> Screen {
     let cwd = crate::services::tmux_diagnostics::tmux_session_pane_cwd(&target.tmux);
     match super::super::tui_followup::codex_verdict(&target.tmux, cwd.as_deref()) {
         Some(Verdict::Idle(_)) => return Screen::Ready,
-        Some(Verdict::Busy(_)) => return Screen::Blocked,
+        Some(Verdict::Busy(_)) => return Screen::ActiveTurn,
         Some(Verdict::Gone) => return Screen::Gone,
         Some(Verdict::Unknown(_)) => return Screen::Unknown,
         None => {}
@@ -939,7 +933,7 @@ fn codex_read(target: &NativeTarget) -> Screen {
     let end = super::super::tui_followup::codex_native_end;
     match end(&target.tmux, target.session_id.as_deref()) {
         NativeEnd::Ended => Screen::Ready,
-        NativeEnd::Open => Screen::Blocked,
+        NativeEnd::Open => Screen::ActiveTurn,
         NativeEnd::NoStart | NativeEnd::Unknown => Screen::Unknown,
     }
 }
@@ -1243,7 +1237,7 @@ pub(super) fn execute_owned(
         };
         let screen = native_read(turn.provider, &target);
         read = Some(screen == Screen::Ready);
-        if let Screen::Blocked | Screen::Unknown = screen {
+        if let Screen::ActiveTurn | Screen::Unknown = screen {
             let nonce = turn.cancel.turn_nonce().map(str::to_string);
             let at = (turn.channel_id, nonce);
             let probe = late_probe(turn.provider.clone(), target, mailbox.clone(), at);

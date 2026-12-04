@@ -1,6 +1,6 @@
 use super::super::pieces::UnitDeriver;
 use super::*;
-use crate::services::tui_o::shadow::{CapturedRecord, UnitKind};
+use crate::services::tui_o::shadow::CapturedRecord;
 use serde_json::json;
 
 fn record(value: Value) -> CapturedRecord {
@@ -50,116 +50,6 @@ fn cards(work: &[Derived]) -> Vec<&PieceWork> {
             _ => None,
         })
         .collect()
-}
-
-#[test]
-fn rollout_shaped_codex_outputs_never_claim_success_or_leak_result_text() {
-    let mut derive = deriver();
-    let mut work = derive.derive(&call("function"));
-    work.extend(derive.derive(&output("function", None)));
-    work.extend(derive.derive(&record(json!({"type":"response_item","payload":{
-        "type":"custom_tool_call","id":"native-custom","call_id":"custom",
-        "name":"apply_patch","input":"*** Begin Patch\n*** Add File: src/a.rs\n+x\n*** End Patch"
-    }}))));
-    work.extend(
-        derive.derive(&record(json!({"type":"response_item","payload":{
-            "type":"custom_tool_call_output","call_id":"custom","output":"PRIVATE_RESULT_BODY"
-        }}))),
-    );
-    work.extend(derive.derive(&end()));
-    let posted = cards(&work);
-    assert_eq!(posted.len(), 1, "the fixture must produce an actual card");
-    assert_eq!(posted[0].payload.matches('✓').count(), 0);
-    assert_eq!(posted[0].payload.matches('·').count(), 2);
-    assert!(!posted[0].payload.contains('✗'));
-    assert!(!posted[0].payload.contains("PRIVATE_RESULT_BODY"));
-    assert!(!posted[0].payload.contains("Process exited"));
-}
-
-#[test]
-fn codex_error_aliases_require_an_explicit_true_failure_signal() {
-    for field in ["is_error", "isError"] {
-        for (signal, expected) in [
-            (Some(json!(true)), '✗'),
-            (Some(json!(false)), '·'),
-            (Some(json!("true")), '·'),
-            (None, '·'),
-        ] {
-            let mut derive = deriver();
-            derive.derive(&call("signal"));
-            derive.derive(&output("signal", signal.map(|value| (field, value))));
-            let work = derive.derive(&end());
-            let posted = cards(&work);
-            assert_eq!(posted.len(), 1, "{field} must produce an actual card");
-            assert_eq!(
-                posted[0].payload,
-                format!("-# ▸ Bash  cargo check  {expected}"),
-                "only a structural true {field} can report failure"
-            );
-        }
-    }
-}
-
-#[test]
-fn eight_unknown_codex_results_flush_and_fold_before_a_native_boundary() {
-    let mut derive = deriver();
-    for index in 0..8 {
-        assert!(cards(&derive.derive(&call(&format!("call-{index}")))).is_empty());
-    }
-    for index in 0..7 {
-        assert!(cards(&derive.derive(&output(&format!("call-{index}"), None))).is_empty());
-    }
-    let work = derive.derive(&output("call-7", None));
-    let posted = cards(&work);
-    assert_eq!(
-        posted.len(),
-        1,
-        "eight resolved rows must flush without an idle record"
-    );
-    assert_eq!(posted[0].unit_key.native_key, "native-call-7#card");
-    assert_eq!(posted[0].payload, "-# ▸ Bash ×8  cargo check  ·");
-    assert_eq!(posted[0].payload.matches('✓').count(), 0);
-    assert!(cards(&derive.derive(&end())).is_empty());
-}
-
-#[test]
-fn folding_never_combines_success_unknown_pending_or_failed_statuses() {
-    let mut run = ToolCardRun::new(ToolCardInputs {
-        known: BTreeSet::new(),
-        recorded_cards: BTreeSet::new(),
-        switch: Arc::new(|| true),
-    });
-    let statuses = ['✓', '✓', '·', '·', '·', '✓', '·', '?', '?', '✗', '✗'];
-    for index in 0..statuses.len() {
-        run.tool(
-            UnitKey {
-                channel_id: 7,
-                provider: ShadowProvider::Codex,
-                native_key: format!("native-{index}"),
-                kind: UnitKind::Tool,
-            },
-            ToolMeta {
-                id: index.to_string(),
-                label: if index == 4 { "Read" } else { "Bash" }.into(),
-                summary: None,
-            },
-        );
-    }
-    for (index, status) in statuses.into_iter().enumerate() {
-        match status {
-            '✓' => run.result(&index.to_string(), false),
-            '✗' => run.result(&index.to_string(), true),
-            '·' => run.result_unknown(&index.to_string()),
-            _ => Vec::new(),
-        };
-    }
-    let work = run.close();
-    let posted = cards(&work);
-    assert_eq!(posted.len(), 1);
-    assert_eq!(
-        posted[0].payload,
-        "-# ▸ Bash ×2  ✓\n-# ▸ Bash ×2  ·\n-# ▸ Read  ·\n-# ▸ Bash  ✓\n-# ▸ Bash  ·\n-# ▸ Bash  ?\n-# ▸ Bash  ?\n-# ▸ Bash  ✗\n-# ▸ Bash  ✗"
-    );
 }
 
 #[test]

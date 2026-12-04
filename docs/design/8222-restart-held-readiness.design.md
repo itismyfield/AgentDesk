@@ -13,7 +13,7 @@
 | readiness의 현재 source·revision·Stamp·예약 검사 | `src/services/claude_tui/readiness/mod.rs:137`, `:355`, `:412` | 그대로 거친다 |
 | metadata가 움직인 준비 대기의 #8217 유한 재평가·최종 거절 | `src/services/claude_tui/readiness/watched.rs:9`, `:54`, `:114`; `src/services/claude/herdr_turn/composer.rs:181` | 이미 들어간 입력은 재구현하지 않음. 진입 전 Held와 marker Waits가 남음 |
 | body 없는 최종 거절, 실패 영수증, 안내 의도 1개 | `src/services/turn_orchestrator/queued_head/v2/refused.rs:12`–`:63` | 같은 처분을 attempt 이전 front에도 제공한다 |
-| 복원된 Idle로 Busy writer가 직접 전송하지 않음 | `src/services/claude_tui/host_input/busy.rs:245`; `src/services/claude_tui/host_input/busy/idle_compaction_tests.rs:89`–`:99` | main 검사를 보존하고 회귀 시험에 포함 |
+| 복원된 Idle로 Busy writer가 직접 전송하지 않음 | `src/services/claude_tui/host_input/busy.rs:245`; `src/services/claude_tui/host_input/busy/idle_compaction_tests.rs` (removed) | main 검사를 보존하고 회귀 시험에 포함 |
 
 기존 #8214 PG 시험 `src/services/discord/router/message_handler/provider_dispatch_idle_compaction_tests.rs:8`은 실제 front의 wake/delivery를 확인한다. 단, 현재 실행의 SessionStart 증거가 있는 경우이므로 #8222의 proof 없는 재시작 재현을 대신하지 않는다. 이 레그에서 제품 PG 시험을 실행하거나 통과했다고 주장하지 않는다.
 

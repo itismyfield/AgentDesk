@@ -2,6 +2,7 @@ use serde_json::json;
 use sqlx::{PgPool, QueryBuilder, Row as SqlxRow};
 
 use super::{CARD_SELECT_SQL_PG, KanbanCardRecord, ListCardsFilter, kanban_card_row_to_record_pg};
+use crate::db::search::{SearchRow, search_rows};
 use crate::utils::github_links::{
     normalize_optional_github_issue_url, normalize_optional_github_repo_id,
 };
@@ -11,6 +12,39 @@ pub async fn list_registered_repo_ids_pg(pool: &PgPool) -> Result<Vec<String>, S
         .fetch_all(pool)
         .await
         .map_err(|error| format!("list registered repos from postgres: {error}"))
+}
+
+pub async fn search_cards(pool: &PgPool, term: &str) -> Result<Vec<SearchRow>, sqlx::Error> {
+    // The unfiltered board includes all undeleted cards until a repo is registered.
+    search_rows(
+        pool,
+        term,
+        "SELECT kc.id, kc.title, kc.status, kc.repo_id AS repo, kc.github_issue_number AS number,
+                NULL::text AS alternate_title
+         FROM kanban_cards kc
+         WHERE kc.deleted_at IS NULL
+           AND (kc.repo_id IN (SELECT id FROM github_repos)
+                OR NOT EXISTS (SELECT 1 FROM github_repos))",
+    )
+    .await
+}
+
+pub async fn search_pull_requests(
+    pool: &PgPool,
+    term: &str,
+) -> Result<Vec<SearchRow>, sqlx::Error> {
+    search_rows(
+        pool,
+        term,
+        "SELECT pr.repo_id || '#' || pr.pr_number AS id, kc.title, pr.state AS status,
+                pr.repo_id AS repo, pr.pr_number AS number, NULL::text AS alternate_title
+         FROM pr_tracking pr
+         JOIN github_repos repo ON repo.id = pr.repo_id
+         JOIN kanban_cards kc ON kc.id = pr.card_id
+         WHERE pr.pr_number IS NOT NULL AND kc.deleted_at IS NULL
+           AND kc.repo_id IN (SELECT id FROM github_repos)",
+    )
+    .await
 }
 
 pub async fn list_cards_pg(

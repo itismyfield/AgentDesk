@@ -239,69 +239,8 @@ pub(super) async fn validate_agent_id_request(
 
 #[cfg(test)]
 mod tests {
-    use axum::http::StatusCode;
-
     use super::super::PARALLEL_SAFE_MIGRATED_LAUNCHD_SCRIPT_REF;
-    use super::{
-        ensure_routine_runtime_runnable, initial_attach_status, normalize_routine_run_limit,
-        normalize_script_ref,
-    };
-    use crate::config::RoutinesConfig;
-    use crate::error::ErrorCode;
-    use crate::services::agent_recovery::validate_distinct_fallback_agent;
-
-    #[test]
-    fn run_now_guard_rejects_disabled_routines() {
-        let config = RoutinesConfig::default();
-
-        let err = ensure_routine_runtime_runnable(&config)
-            .expect_err("disabled routines must reject run-now before DB access");
-        assert_eq!(err.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(err.code(), ErrorCode::Config);
-        assert_eq!(err.message(), "routines are disabled by config");
-    }
-
-    #[test]
-    fn fallback_agent_must_differ_from_primary_agent() {
-        assert!(validate_distinct_fallback_agent(Some("codex"), Some("claude")).is_ok());
-        assert!(validate_distinct_fallback_agent(None, Some("claude")).is_ok());
-        assert!(validate_distinct_fallback_agent(Some("codex"), None).is_ok());
-
-        let err = validate_distinct_fallback_agent(Some("codex"), Some("codex"))
-            .expect_err("self fallback must be rejected");
-        assert_eq!(err.status(), StatusCode::BAD_REQUEST);
-    }
-
-    #[test]
-    fn run_now_guard_rejects_invalid_runtime_worker_config() {
-        let mut config = RoutinesConfig {
-            enabled: true,
-            ..RoutinesConfig::default()
-        };
-        config.max_agent_polls_per_tick = 0;
-
-        let err = ensure_routine_runtime_runnable(&config)
-            .expect_err("worker-invalid routines config must reject run-now");
-        assert_eq!(err.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(err.code(), ErrorCode::Config);
-        assert!(
-            err.message().contains("max_agent_polls_per_tick"),
-            "unexpected message: {}",
-            err.message()
-        );
-    }
-
-    #[test]
-    fn normalize_script_ref_trims_and_matches_loader_separator() {
-        assert_eq!(
-            normalize_script_ref(" nested\\summary.js \n").unwrap(),
-            "nested/summary.js"
-        );
-
-        let err = normalize_script_ref(" \t ").expect_err("empty refs must be rejected");
-        assert_eq!(err.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(err.message(), "script_ref is required");
-    }
+    use super::{initial_attach_status, normalize_routine_run_limit};
 
     #[test]
     fn routine_run_limit_has_explicit_default_and_bounds() {

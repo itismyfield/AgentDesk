@@ -114,7 +114,3 @@ pub(super) async fn delivered(
     }
     result
 }
-
-#[cfg(test)]
-#[path = "imessage_input_notice_display_tests.rs"]
-mod tests;

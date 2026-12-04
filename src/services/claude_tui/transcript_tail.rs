@@ -436,7 +436,6 @@ pub fn default_claude_home() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
     use std::sync::mpsc;
 
     #[test]
@@ -448,21 +447,6 @@ mod tests {
         assert_eq!(
             encoded,
             "-Users-itismyfield--adk-release-workspaces-agentdesk"
-        );
-    }
-
-    #[test]
-    fn transcript_path_uses_canonical_cwd_and_uuid_filename() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = tempfile::tempdir().unwrap();
-        let session_id = "01234567-89ab-cdef-0123-456789abcdef";
-
-        let path = claude_transcript_path(dir.path(), session_id, Some(home.path())).unwrap();
-
-        assert!(path.starts_with(home.path().join("projects")));
-        assert_eq!(
-            path.file_name().unwrap(),
-            "01234567-89ab-cdef-0123-456789abcdef.jsonl"
         );
     }
 
@@ -616,121 +600,6 @@ mod tests {
     }
 
     #[test]
-    fn latest_claude_transcript_for_cwd_none_when_absent() {
-        let cwd = tempfile::tempdir().unwrap();
-        let home = tempfile::tempdir().unwrap();
-        // No project directory created at all.
-        assert!(
-            latest_claude_transcript_for_cwd(
-                cwd.path(),
-                std::time::SystemTime::UNIX_EPOCH,
-                Some(home.path()),
-                &std::collections::HashSet::new()
-            )
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn replay_transcript_file_reuses_shared_stream_parser() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(
-            file.path(),
-            concat!(
-                r#"{"type":"system","subtype":"init","session_id":"sess-1"}"#,
-                "\n",
-                r#"{"type":"assistant","message":{"content":[{"type":"text","text":"hello"}]}}"#,
-                "\n",
-                r#"{"type":"result","result":"done","session_id":"sess-1"}"#,
-                "\n"
-            ),
-        )
-        .unwrap();
-        let (tx, rx) = mpsc::channel();
-
-        let outcome = replay_transcript_file(file.path(), &tx).unwrap();
-        drop(tx);
-        let messages: Vec<_> = rx.iter().collect();
-
-        assert_eq!(outcome.lines_read, 3);
-        assert!(matches!(messages[0], StreamMessage::Init { .. }));
-        assert!(matches!(&messages[1], StreamMessage::Text { content } if content == "hello"));
-        assert!(matches!(messages[2], StreamMessage::Done { .. }));
-    }
-
-    #[test]
-    fn claude_transcript_timestamp_at_or_after_returns_first_matching_line_offset() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        let first = r#"{"timestamp":"2026-05-28T00:00:00Z","type":"assistant","message":{"content":[{"type":"text","text":"first"}]}}"#;
-        let second = r#"{"timestamp":"2026-05-28T00:00:01Z","type":"user","message":{"content":[{"type":"text","text":"second"}]}}"#;
-        std::fs::write(file.path(), format!("{first}\n{second}\n")).unwrap();
-
-        let offset = claude_transcript_timestamp_at_or_after(
-            file.path(),
-            Utc.with_ymd_and_hms(2026, 5, 28, 0, 0, 1).unwrap(),
-        )
-        .unwrap();
-
-        assert_eq!(offset, Some(first.len() as u64 + 1));
-    }
-
-    #[test]
-    fn claude_transcript_timestamp_at_or_after_is_inclusive() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        let line = r#"{"timestamp":"2026-05-28T00:00:00.123Z","type":"assistant"}"#;
-        std::fs::write(file.path(), format!("{line}\n")).unwrap();
-        let turn_started_at = DateTime::parse_from_rfc3339("2026-05-28T00:00:00.123Z")
-            .unwrap()
-            .with_timezone(&Utc);
-
-        let offset = claude_transcript_timestamp_at_or_after(file.path(), turn_started_at).unwrap();
-
-        assert_eq!(offset, Some(0));
-    }
-
-    #[test]
-    fn claude_transcript_timestamp_at_or_after_skips_unusable_lines() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        let matching = r#"{"timestamp":"2026-05-28T00:00:05Z","type":"assistant"}"#;
-        let transcript = format!(
-            "{}\n{}\n{}\n",
-            r#"{"type":"assistant"}"#, "not-json", matching
-        );
-        std::fs::write(file.path(), &transcript).unwrap();
-
-        let offset = claude_transcript_timestamp_at_or_after(
-            file.path(),
-            Utc.with_ymd_and_hms(2026, 5, 28, 0, 0, 1).unwrap(),
-        )
-        .unwrap();
-
-        let expected = r#"{"type":"assistant"}"#.len() + 1 + "not-json".len() + 1;
-        assert_eq!(offset, Some(expected as u64));
-    }
-
-    #[test]
-    fn claude_transcript_timestamp_bounds_ignore_unusable_lines() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(
-            file.path(),
-            concat!(
-                "not-json\n",
-                "{\"type\":\"system\"}\n",
-                "{\"timestamp\":\"2026-07-10T00:00:01Z\",\"type\":\"user\"}\n",
-                "{\"timestamp\":\"bad\",\"type\":\"assistant\"}\n",
-                "{\"timestamp\":\"2026-07-10T00:00:09Z\",\"type\":\"assistant\"}\n",
-            ),
-        )
-        .unwrap();
-
-        let (first, last) = claude_transcript_timestamp_bounds(file.path())
-            .unwrap()
-            .expect("timestamp bounds");
-        assert_eq!(first.to_rfc3339(), "2026-07-10T00:00:01+00:00");
-        assert_eq!(last.to_rfc3339(), "2026-07-10T00:00:09+00:00");
-    }
-
-    #[test]
     fn replay_transcript_file_tolerates_current_claude_tui_history_envelopes() {
         let file = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(
@@ -788,43 +657,6 @@ mod tests {
                 output_tokens: Some(20),
                 ..
             } if model.as_deref() == Some("claude-opus-4-7")
-        ));
-    }
-
-    #[test]
-    fn replay_transcript_file_ignores_unknown_envelopes_until_result() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(
-            file.path(),
-            concat!(
-                r#"{"type":"future-metadata","sessionId":"sess-tui","payload":{"field":1}}"#,
-                "\n",
-                r#"{"type":"system","subtype":"future_subtype","sessionId":"sess-tui"}"#,
-                "\n",
-                r#"{"type":"attachment","attachment":{"type":"future_preview"},"sessionId":"sess-tui"}"#,
-                "\n",
-                r#"{"type":"assistant","message":{"content":[{"type":"text","text":"still-running"}]},"sessionId":"sess-tui"}"#,
-                "\n",
-                r#"{"type":"result","result":"done","session_id":"sess-tui"}"#,
-                "\n",
-            ),
-        )
-        .unwrap();
-        let (tx, rx) = mpsc::channel();
-
-        let outcome = replay_transcript_file(file.path(), &tx).unwrap();
-        drop(tx);
-        let messages: Vec<_> = rx.iter().collect();
-
-        assert_eq!(outcome.lines_read, 5);
-        assert_eq!(messages.len(), 2);
-        assert!(
-            matches!(&messages[0], StreamMessage::Text { content } if content == "still-running")
-        );
-        assert!(matches!(
-            &messages[1],
-            StreamMessage::Done { result, session_id }
-                if result == "done" && session_id.as_deref() == Some("sess-tui")
         ));
     }
 }

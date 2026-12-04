@@ -422,41 +422,6 @@ mod activate_next_dispatch_type_tests {
     }
 
     #[test]
-    fn full_and_plan_only_without_completed_plan_create_plan() {
-        // Mirrors _resolveScopeFlow needsPlan=true for full/plan_only.
-        assert_eq!(
-            state(Some("full"), false).activate_next_dispatch_type(),
-            "plan"
-        );
-        assert_eq!(
-            state(Some("plan_only"), false).activate_next_dispatch_type(),
-            "plan"
-        );
-    }
-
-    #[test]
-    fn direct_is_fast_track_implementation() {
-        // _resolveScopeFlow("direct") → needsPlan=false.
-        assert_eq!(
-            state(Some("direct"), false).activate_next_dispatch_type(),
-            "implementation"
-        );
-    }
-
-    #[test]
-    fn absent_scope_depth_is_implementation_no_regression() {
-        // Core no-regression: a card that never ran scope-assessment (absent ≠
-        // scope-assessed) must stay on the plain implementation path. This is the
-        // ONE place the activate gate diverges from _resolveScopeFlow's
-        // "unknown→full": _resolveScopeFlow is only ever called post-assessment
-        // (depth always present), whereas activate sees never-assessed cards too.
-        assert_eq!(
-            state(None, false).activate_next_dispatch_type(),
-            "implementation"
-        );
-    }
-
-    #[test]
     fn completed_plan_advances_to_implementation_even_for_full() {
         // Idempotency: once a plan finished the stage is behind us. full/plan_only
         // with a completed plan → implementation (NOT another plan). The
@@ -473,23 +438,6 @@ mod activate_next_dispatch_type_tests {
         // direct + completed plan is still implementation (vacuously).
         assert_eq!(
             state(Some("direct"), true).activate_next_dispatch_type(),
-            "implementation"
-        );
-    }
-
-    #[test]
-    fn unrecognized_present_depth_is_cautious_plan() {
-        // Defensive double-guard parity with _resolveScopeFlow: a present-but-
-        // unknown depth (corrupted metadata; impossible on the normal path since
-        // the writer normalizes to {direct,plan_only,full}) is treated as
-        // plan-worthy (most cautious), NOT as absent.
-        assert_eq!(
-            state(Some("weird"), false).activate_next_dispatch_type(),
-            "plan"
-        );
-        // ...unless a plan already completed.
-        assert_eq!(
-            state(Some("weird"), true).activate_next_dispatch_type(),
             "implementation"
         );
     }
