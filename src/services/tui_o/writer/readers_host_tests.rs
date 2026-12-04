@@ -9,19 +9,24 @@ use crate::services::tui_o::channel_policy;
 use crate::services::tui_o::store::rotation::{Boundary, SourceLink};
 use crate::services::tui_o::store::spool::source_key;
 
+const CHILD: &str = "ADK_TEST_READERS_HOST_BOOT_CHILD";
+
+fn child_command(name: &str, root: &Path) -> std::process::Command {
+    let qualified = name.split_once("::").unwrap().1;
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", qualified, "--nocapture"])
+        .env(CHILD, name)
+        .env("AGENTDESK_ROOT_DIR", root);
+    command
+}
+
 fn child_case(name: &str) -> bool {
-    const CHILD: &str = "ADK_TEST_READERS_HOST_BOOT_CHILD";
     if std::env::var(CHILD).as_deref() == Ok(name) {
         return true;
     }
     let root = tempfile::tempdir().unwrap();
-    let qualified = name.split_once("::").unwrap().1;
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", qualified, "--nocapture"])
-        .env(CHILD, name)
-        .env("AGENTDESK_ROOT_DIR", root.path())
-        .output()
-        .unwrap();
+    let output = child_command(name, root.path()).output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success(),

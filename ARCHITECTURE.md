@@ -501,7 +501,8 @@ src/
 │   │   ├── managed.rs
 │   │   └── naming.rs
 │   ├── tool_summary/
-│   │   └── code_mode.rs
+│   │   ├── code_mode.rs
+│   │   └── redact_boundary_tests.rs
 │   ├── agent_handoff.rs
 │   ├── atomic_write.rs
 │   ├── auto_queue_log.rs
@@ -4531,6 +4532,8 @@ src/
 │   │   │   └── run_diagnostics_tests.rs
 │   │   ├── run_diagnostics/
 │   │   │   └── formatting.rs
+│   │   ├── runtime/
+│   │   │   └── claimed.rs
 │   │   ├── session_control/
 │   │   │   ├── persistent_target.rs
 │   │   │   ├── provider_choice_tests.rs
@@ -5099,6 +5102,7 @@ src/
 │   │   │   │   ├── codex_fresh.rs
 │   │   │   │   ├── current.rs
 │   │   │   │   ├── idle_reader.rs
+│   │   │   │   ├── missing_park.rs
 │   │   │   │   ├── owe.rs
 │   │   │   │   ├── provenance.rs
 │   │   │   │   ├── reader_count.rs
