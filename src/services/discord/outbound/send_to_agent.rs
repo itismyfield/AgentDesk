@@ -72,7 +72,7 @@ pub(crate) fn parse_send_to_agent_body(
     })
 }
 
-pub(crate) async fn handle_send_to_agent(
+pub async fn handle_send_to_agent(
     registry: &(impl RuntimeHealth + ChannelRuntimeHttp),
     pg_pool: Option<&PgPool>,
     body: &str,

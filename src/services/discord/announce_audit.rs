@@ -1,10 +1,9 @@
+use adk_engine::api_caller_observability::AuthStrength;
 use serde_json::json;
 use sqlx::PgPool;
 
-use crate::api_caller_observability::AuthStrength;
-
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum AnnounceActor {
+pub enum AnnounceActor {
     ServerAdmin,
     Loopback,
     Unauthenticated,
@@ -25,7 +24,7 @@ impl From<AuthStrength> for AnnounceActor {
 }
 
 impl AnnounceActor {
-    pub(crate) fn direct_cli() -> Self {
+    pub fn direct_cli() -> Self {
         #[cfg(unix)]
         {
             // SAFETY: geteuid takes no arguments and returns this process's effective UID.

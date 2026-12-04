@@ -252,7 +252,7 @@ mod origin_tests {
         }
     }
     async fn send(client: &Client, pool: &PgPool) -> (&'static str, String) {
-        send_resolved_with_origin(
+        send_resolved_manual_message(
             client,
             &OutboundDeduper::new(),
             ResolvedManualMessage {
@@ -272,7 +272,6 @@ mod origin_tests {
                 record_transcript: false,
                 transcript_source_label: None,
             },
-            None,
         )
         .await
     }
