@@ -206,6 +206,93 @@ async fn a_restored_retry_wait_grants_nothing_until_its_armed_due_wakes_the_driv
     assert_eq!(handed.load(Ordering::SeqCst), 1, "the armed due woke it");
 }
 
+#[tokio::test(start_paused = true)]
+async fn held_front_rechecks_without_wake_or_arm() {
+    let _root = TestRuntimeRootGuard::with_isolated_config();
+    let registry = ChannelMailboxRegistry::default();
+    let channel = 7_272_794;
+    let mailbox = await_within(owner(&registry, channel, 1), WAIT_CAP).await;
+    test_clock::pin(channel, NOTICE_START);
+
+    let ready = Arc::new(AtomicBool::new(false));
+    let (sent, mut sends) = tokio::sync::mpsc::unbounded_channel();
+    let observed = ready.clone();
+    let send = handoff(
+        mailbox.clone(),
+        channel,
+        |_| Box::pin(async {}),
+        move |frame| {
+            if observed.load(Ordering::SeqCst) {
+                sent.send(frame.to_owned()).unwrap();
+                Completion::Submitted
+            } else {
+                Completion::Held(MODAL.into())
+            }
+        },
+    );
+    let first = AtomicBool::new(true);
+    let owner = mailbox.clone();
+    let send: Handoff = Arc::new(move |front| {
+        if !first.swap(false, Ordering::SeqCst) {
+            return send(front);
+        }
+        let owner = owner.clone();
+        Box::pin(async move {
+            owner
+                .v2_request(move |slot| {
+                    let owner = slot.as_mut().unwrap();
+                    let grant = owner.grant_number_of(&front).unwrap();
+                    let cause = RetryWaitCause::PendingUnstarted { nonce: "n".into() };
+                    owner.enter_retry_wait_granted((&front, grant), cause, NOTICE_START - 25_000)
+                })
+                .await?
+                .expect("first handoff entered retry wait");
+            Err("NotSent(\"retry_wait\")".into())
+        })
+    });
+    let (pass, mut passes) = tokio::sync::mpsc::unbounded_channel();
+    let drive = Arc::new(Drive {
+        notice: None,
+        mailbox: mailbox.clone(),
+        channel,
+        handoff: send,
+        settled: Some(Arc::new(move || {
+            pass.send(()).unwrap();
+            Box::pin(async {})
+        })),
+    });
+    let idle = Arc::downgrade(&drive);
+    wake(drive);
+    await_within(passes.recv(), WAIT_CAP).await.unwrap();
+    loop {
+        await_within(passes.recv(), WAIT_CAP).await.unwrap();
+        if test_clock::now(channel).unwrap() >= NOTICE_START + 5_000 {
+            break;
+        }
+    }
+    let held = await_within(snapshot(&mailbox), WAIT_CAP).await;
+    assert_eq!(held["items"].as_array().unwrap().len(), 1, "{held}");
+    assert!(!held_watch::armed(channel));
+
+    ready.store(true, Ordering::SeqCst);
+    assert_eq!(
+        await_within(sends.recv(), Duration::from_secs(10))
+            .await
+            .as_deref(),
+        Some("input 0")
+    );
+    assert_eq!(await_within(passes.recv(), WAIT_CAP).await, Some(()));
+    assert_eq!(await_within(passes.recv(), WAIT_CAP).await, None);
+    let after = await_within(snapshot(&mailbox), WAIT_CAP).await;
+    assert_eq!(after["items"], json!([]), "{after}");
+    assert!(after["head_injection"].is_null(), "{after}");
+    assert!(
+        idle.upgrade().is_none(),
+        "the empty queue released its drive"
+    );
+    assert!(sends.try_recv().is_err(), "the original was submitted once");
+}
+
 /// Sleeps until `ms` after `start` on the channel's pinned owner clock.
 async fn at(channel: u64, start: u64, ms: u64) {
     let now = test_clock::now(channel).unwrap();
