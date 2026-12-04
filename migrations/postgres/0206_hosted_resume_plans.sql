@@ -1,8 +1,8 @@
 CREATE TABLE hosted_resume_targets (
     session_id BIGINT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-    binding_version BIGINT NOT NULL,
+    target_version BIGINT GENERATED ALWAYS AS IDENTITY,
     evidence JSONB NOT NULL,
-    PRIMARY KEY (session_id, binding_version)
+    PRIMARY KEY (session_id, target_version)
 );
 
 CREATE TABLE hosted_resume_plans (
@@ -17,7 +17,7 @@ CREATE TABLE hosted_resume_plans (
     create_recovery_remaining SMALLINT NOT NULL DEFAULT 1,
     deadline TIMESTAMPTZ NOT NULL,
     PRIMARY KEY (session_id, original_ticket, original_generation),
-    FOREIGN KEY (session_id, target_version) REFERENCES hosted_resume_targets(session_id, binding_version)
+    FOREIGN KEY (session_id, target_version) REFERENCES hosted_resume_targets(session_id, target_version)
 );
 
 CREATE TABLE hosted_resume_attempt_auth (

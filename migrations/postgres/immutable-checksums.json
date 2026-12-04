@@ -993,7 +993,7 @@
     },
     {
       "path": "migrations/postgres/0206_hosted_resume_plans.sql",
-      "sha256": "4c9e865110e34443200a1952edf43a95c29676182db786f6a09af771fb9b7bdc",
+      "sha256": "09d05f867e150a38b4db2a1563478e822e0875f1051c4d0314dc1ed29f7b3178",
       "version": 206
     }
   ],

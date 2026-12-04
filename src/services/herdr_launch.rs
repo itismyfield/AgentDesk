@@ -476,12 +476,10 @@ pub(crate) async fn launch_with_preparation(
     )
     .await
     .map_err(HerdrLaunchError::Prepare)?;
-    let observed = load_row(pool, &owner).await?;
-    if let Some(prep) = &preparation
-        && prep.observed != observed
-    {
-        return Err(HerdrLaunchError::Pending("resume selection changed".into()));
-    }
+    let observed = match &preparation {
+        Some(prep) => prep.observed.clone(),
+        None => load_row(pool, &owner).await?,
+    };
     if let HostedRecord::Known(record) = &observed.record
         && let Some(location) = awaiting_evidence(record, &endpoint)
     {
@@ -571,6 +569,7 @@ pub(crate) async fn launch_with_preparation(
     let in_flight = unplaced::LaunchInFlight::begin(&nonce);
     let pending =
         HostedExecution::pending(owner.clone(), nonce.clone(), source_ref(&owner, &nonce));
+    let root = incarnation.context.provider_root.as_deref();
     let installed = match &preparation {
         Some(prep) if !(prep.recheck)(None) => Ok(HostedCasOutcome::Stale),
         Some(prep) => resume_plan::install_pg(
@@ -579,11 +578,7 @@ pub(crate) async fn launch_with_preparation(
             pending,
             &prep.plan,
             expected_native.ok_or_else(|| HerdrLaunchError::Prepare("no launch session".into()))?,
-            incarnation
-                .context
-                .provider_root
-                .as_ref()
-                .and_then(|root| root.to_str()),
+            root.and_then(Path::to_str),
             launch.resume,
         )
         .await

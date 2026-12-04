@@ -32,7 +32,8 @@ use crate::db::dispatched_session_canonical_identity::{
 };
 use crate::db::dispatched_sessions::hosted_execution::{
     ExpectedExecution, HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey,
-    HostedOwner, HostedRecord, HostedState, bind_pg, load_hosted_execution_pg,
+    HostedOwner, HostedRecord, HostedState, HostedTransitionError, bind_pg,
+    load_hosted_execution_pg,
 };
 use crate::domain::provider_auth_profile::ProviderAuthOverlay;
 use crate::services::agent_protocol::{
@@ -332,6 +333,9 @@ pub fn execute(
             }
             _ => (launched_source(&turn, &runtime, ports)?, Lineage::Created),
         };
+        if attached.bound {
+            runtime.block_on(bind_once_logged(&turn, &attached.nonce));
+        }
         let notice = ports.hold_notice();
         prompt_and_read(&turn, &runtime, attached, (lineage, notice), sender)
     })
@@ -713,9 +717,9 @@ fn attach(
     nonce: &str,
     session_id: &str,
 ) -> Result<Attached, String> {
-    let (id, record) = match runtime.block_on(load(turn.pool, &turn.owner)) {
-        HostedLookup::Found(found) => match (found.session_id(), found.record) {
-            (id, HostedRecord::Known(record)) if record.execution_nonce == nonce => (id, record),
+    let record = match runtime.block_on(load(turn.pool, &turn.owner)) {
+        HostedLookup::Found(found) => match found.record {
+            HostedRecord::Known(record) if record.execution_nonce == nonce => record,
             other => return Err(format!("herdr turn: row moved on: {other:?}")),
         },
         other => return Err(format!("herdr turn: row unreadable: {other:?}")),
@@ -732,9 +736,6 @@ fn attach(
         target: &target,
     };
     let bound = ports.attach(&request)?;
-    if bound {
-        runtime.block_on(handoff::promote_auth(turn, id, nonce))?;
-    }
     Ok(Attached {
         nonce: nonce.to_owned(),
         session_id: session_id.to_owned(),
@@ -932,12 +933,17 @@ async fn bind_once_logged(turn: &HerdrTurn<'_>, nonce: &str) -> bool {
         return false;
     };
     let bound = bind_pg(turn.pool, &observed, &turn.owner, nonce).await;
-    if bound != Ok(HostedCasOutcome::Written) {
+    let own_bound = matches!(
+        bound,
+        Ok(HostedCasOutcome::Written)
+            | Err(HostedTransitionError::NotAllowed(Some(HostedState::Bound)))
+    );
+    if !own_bound {
         tracing::warn!(logical, ?bound, "herdr turn: row not bound");
     } else if let Err(error) = handoff::promote_auth(turn, observed.session_id(), nonce).await {
         tracing::warn!(logical, %error, "herdr turn: approved auth not published");
     }
-    bound == Ok(HostedCasOutcome::Written)
+    own_bound
 }
 
 mod live_reader;

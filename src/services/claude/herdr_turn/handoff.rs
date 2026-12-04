@@ -137,19 +137,19 @@ pub(super) fn launched_source(
     let resumed = resumed_session(turn, &overlay, selected.session.as_deref())
         .map_err(|e| launch_error("resume_source", e))?;
     let home = overlay.home.as_deref();
-    let session_id = match &resumed {
-        Some(source) => source.session_id.clone(),
-        None => {
-            super::super::fresh_claude_tui_session_resolution(working_dir, home)
-                .map_err(|e| launch_error("fresh_session", e))?
-                .session_id
-        }
+    let session_id = if let Some(source) = &resumed {
+        source.session_id.clone()
+    } else {
+        super::super::fresh_claude_tui_session_resolution(working_dir, home)
+            .map_err(|e| launch_error("fresh_session", e))?
+            .session_id
     };
     let prepare = |prepared: &PreparedIncarnation| {
         // A greeting's own execution is known before its Pending row or pane can exist.
-        let nonce = &prepared.context.execution_nonce;
-        crate::services::claude_tui::owner_input::record_successor(nonce)
-            .map_err(|e| launch_error("prepare_command", e))?;
+        crate::services::claude_tui::owner_input::record_successor(
+            &prepared.context.execution_nonce,
+        )
+        .map_err(|e| launch_error("prepare_command", e))?;
         super::super::tui_session_launch::prepare_claude_herdr_launch(
             prepared,
             working_dir,
@@ -176,30 +176,26 @@ pub(super) fn launched_source(
             let binding = approval.pin;
             if actual.path != pin.path
                 || actual.ino != pin.ino
-                || actual.session_id != pin.session_id
                 || (actual.dev != pin.dev) != approval.reboot_handoff
             {
                 return Err(
                     "herdr launch: resume transcript differs from the approved target".into(),
                 );
             }
-            Some((
-                i64::try_from(binding.seq).map_err(|e| e.to_string())?,
-                serde_json::json!({
+            Some(serde_json::json!({
                     "source": pin, "pinned_at": binding.committed_at, "binding_nonce": binding.execution_nonce, "binding_version": binding.seq,
                     "prior_end": approval.prior_end, "reboot_handoff": approval.reboot_handoff, "owner": turn.owner,
                     "profile": overlay.profile_id, "provider_root": launch.provider_root,
-                }),
-            ))
+            }))
         }
         None => None,
     };
     let marker = context::observe_spawn_nonce_marker(logical);
     let log = events::log_path(turn.channel_id).map_err(|e| e.to_string())?;
-    let binding_version = selected
-        .binding
-        .as_ref()
-        .and_then(|event| i64::try_from(event.seq).ok());
+    let binding = selected.binding;
+    let pin = binding.as_ref().map(|event| serde_json::json!({
+        "binding_version": event.seq, "pinned_at": event.committed_at, "binding_nonce": event.execution_nonce,
+    }));
     let owner = logical.clone();
     let source = resumed.clone();
     let approved = target.is_some();
@@ -209,19 +205,28 @@ pub(super) fn launched_source(
             let current = context::observe_spawn_nonce_marker(&owner);
             let owns_marker = nonce.map_or(current == marker, |nonce| matches!(current, context::SpawnNonceMarker::Known(current) if current == nonce));
             owns_marker
-                && source.as_ref().is_none_or(|file| {
-                    events::codex::source_file_matches(file)
-                        && (!approved || verified_file(file, None))
-                        && crate::services::tmux_common::claude_session_auth_matches(
-                            &owner,
-                            &file.session_id,
-                            &profile,
-                        ) == Ok(true)
-                        && log.as_ref().map_or(selected.binding.is_none(), |path| {
-                            matches!(events::records_strict_at(path), Ok(Ok(records))
-                        if bound_event(&records, &owner) == selected.binding.as_ref())
-                        })
-                })
+                && match &source {
+                    None => {
+                        nonce.is_none()
+                            || crate::services::tmux_common::write_claude_session_auth(
+                                &owner, "", "",
+                            )
+                            .is_ok()
+                    }
+                    Some(file) => {
+                        events::codex::source_file_matches(file)
+                            && (!approved || verified_file(file, None))
+                            && crate::services::tmux_common::claude_session_auth_matches(
+                                &owner,
+                                &file.session_id,
+                                &profile,
+                            ) == Ok(true)
+                            && log.as_ref().map_or(binding.is_none(), |path| {
+                                matches!(events::records_strict_at(path), Ok(Ok(records))
+                        if bound_event(&records, &owner) == binding.as_ref())
+                            })
+                    }
+                }
         })
     };
     let preparation = ResumePreparation {
@@ -232,21 +237,16 @@ pub(super) fn launched_source(
             clear_token: fence.as_ref().map(|fence| fence.token),
             deadline,
             target,
-            binding_version,
+            pin,
             original: crate::services::claude_tui::owner_input::original_identity(),
             profile: overlay.profile_id.clone(),
         },
     };
     // Subscribe before the create so SessionStart cannot pass unseen.
     let mut hooks = ports.hook_events();
-    let outcome = runtime.block_on(launch_with_preparation(
-        turn.pool,
-        launch,
-        prepare,
-        host,
-        Some(preparation),
-    ));
-    let nonce = launched(outcome).map_err(|e| launch_error("admit_create_evidence", e))?;
+    let launch = launch_with_preparation(turn.pool, launch, prepare, host, Some(preparation));
+    let nonce =
+        launched(runtime.block_on(launch)).map_err(|e| launch_error("admit_create_evidence", e))?;
     let cancel = turn.cancel.as_deref();
     session_started(
         runtime,
@@ -382,17 +382,6 @@ fn select_session(
         binding: bound_event(&records, logical).cloned(),
         target,
     })
-}
-
-#[cfg(test)]
-fn current_session(
-    channel: u64,
-    logical: &str,
-    original: Option<&str>,
-    prior: &mut PriorExecution<'_>,
-) -> Result<(Option<String>, bool), String> {
-    select_session(channel, logical, original, prior)
-        .map(|selected| (selected.session, selected.retired))
 }
 
 /// Whether the marker names a tmux execution whose session is proven gone. Herdr writes its own
@@ -542,6 +531,16 @@ pub(super) async fn promote_auth(turn: &HerdrTurn<'_>, id: i64, nonce: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn selected_session(
+        channel: u64,
+        logical: &str,
+        original: Option<&str>,
+        prior: &mut PriorExecution<'_>,
+    ) -> Result<(Option<String>, bool), String> {
+        select_session(channel, logical, original, prior)
+            .map(|selected| (selected.session, selected.retired))
+    }
     #[test]
     fn launch_stage_preserves_scheduling_refusals() {
         let held = "NotSent(\"writer_held\")".to_string();
@@ -655,15 +654,13 @@ mod tests {
             owner: &owner,
             row: None,
         };
-        super::current_session(channel, logical, original, &mut prior).map(
-            |(session, retired_native)| {
-                assert!(
-                    !retired_native,
-                    "a channel without a hosted row cannot skip legacy close"
-                );
-                session
-            },
-        )
+        selected_session(channel, logical, original, &mut prior).map(|(session, retired_native)| {
+            assert!(
+                !retired_native,
+                "a channel without a hosted row cannot skip legacy close"
+            );
+            session
+        })
     }
     impl Drop for Log {
         fn drop(&mut self) {
@@ -945,7 +942,7 @@ mod tests {
                 row,
             };
             assert_eq!(
-                super::current_session(log.channel, log.logical, Some(&session), &mut prior),
+                selected_session(log.channel, log.logical, Some(&session), &mut prior),
                 Ok((Some(session.clone()), expected)),
                 "{label}: the verified native source is otherwise unchanged"
             );
@@ -963,7 +960,7 @@ mod tests {
             row: Some(&retired),
         };
         assert_eq!(
-            super::current_session(log.channel, log.logical, Some(&session), &mut prior),
+            selected_session(log.channel, log.logical, Some(&session), &mut prior),
             Ok((Some(session), false)),
             "Legacy never bypasses its close policy"
         );
@@ -1074,7 +1071,7 @@ mod tests {
                 owner: &owner,
                 row,
             };
-            super::current_session(log.channel, log.logical, Some(&session), &mut prior).map(
+            selected_session(log.channel, log.logical, Some(&session), &mut prior).map(
                 |(session, retired_native)| {
                     assert!(
                         !retired_native,
@@ -1210,7 +1207,7 @@ mod tests {
                 owner: &owner,
                 row,
             };
-            let judged = super::current_session(log.channel, log.logical, None, &mut prior).map(
+            let judged = selected_session(log.channel, log.logical, None, &mut prior).map(
                 |(session, retired_native)| {
                     assert!(
                         retired_native,

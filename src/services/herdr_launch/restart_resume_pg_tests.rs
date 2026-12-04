@@ -229,6 +229,8 @@ enum ResumeDrift {
     Profile,
     Root,
     Retry,
+    ResetJournal,
+    FreshRetry,
     LegacyStatus,
     AfterPendingTarget,
     AfterPendingOwner,
@@ -272,7 +274,8 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
     };
     let mut pinned = source.clone();
     let legacy = matches!(drift, ResumeDrift::LegacyStatus);
-    if !legacy {
+    let force_fresh = matches!(drift, ResumeDrift::FreshRetry);
+    if !legacy && !force_fresh {
         pinned.dev ^= 1;
     }
     let cursor_dir = root.join("o_store").join(CHANNEL).join("cursor");
@@ -354,6 +357,8 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
             ResumeDrift::None
             | ResumeDrift::Root
             | ResumeDrift::Retry
+            | ResumeDrift::ResetJournal
+            | ResumeDrift::FreshRetry
             | ResumeDrift::AfterPendingTarget
             | ResumeDrift::AfterPendingOwner => (),
             ResumeDrift::Owner => {
@@ -396,17 +401,17 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
         prompt: "original",
         working_dir: cwd.to_str().unwrap(),
         session_id: Some(&session_id),
-        force_fresh: false,
+        force_fresh,
         system_prompt: None,
         model: None,
         hook_endpoint: Some("http://127.0.0.1:9".into()),
         cancel: None,
     };
-    let launch = |turn: &HerdrTurn<'_>| {
+    let launch = |turn: &HerdrTurn<'_>, ticket: u64| {
         tokio::task::block_in_place(|| {
             owner_input::with_scope(
                 "claude".into(),
-                serde_json::json!({"_attempt": {"identity": {"primary": 71, "queued_generation": 8}}}),
+                serde_json::json!({"_attempt": {"identity": {"primary": ticket, "queued_generation": 8}}}),
                 channel,
                 Arc::new(|_| Ok(())),
                 Arc::new(|_, _| Ok(())),
@@ -415,16 +420,21 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
             )
         })
     };
-    let result = launch(&turn);
-    let raw = stored(pool).await.unwrap();
+    let result = launch(&turn, 71);
+    let raw = stored(pool).await;
     let error = result.err().expect("no launch was attached");
     let marker_nonce = std::fs::read_to_string(&marker).unwrap();
     if matches!(
         drift,
-        ResumeDrift::None | ResumeDrift::Retry | ResumeDrift::LegacyStatus
+        ResumeDrift::None
+            | ResumeDrift::Retry
+            | ResumeDrift::ResetJournal
+            | ResumeDrift::FreshRetry
+            | ResumeDrift::LegacyStatus
     ) {
+        assert_eq!(host.creates.load(Ordering::SeqCst), 1, "{drift:?}: {error}");
         assert!(error.contains("hook events closed"), "{error}");
-        assert_eq!(host.creates.load(Ordering::SeqCst), 1);
+        let raw = raw.unwrap();
         assert_eq!(raw["state"], "pending");
         assert_eq!(raw["execution_nonce"], marker_nonce.trim());
         assert_ne!(marker_nonce.trim(), N0);
@@ -432,6 +442,7 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
         drift,
         ResumeDrift::AfterPendingOwner | ResumeDrift::AfterPendingTarget
     ) {
+        let raw = raw.unwrap();
         assert_ne!(marker_nonce.trim(), N0, "Pending and marker were installed");
         assert_eq!(host.creates.load(Ordering::SeqCst), 0, "{drift:?}: {error}");
         if matches!(drift, ResumeDrift::AfterPendingOwner) {
@@ -443,11 +454,15 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
             assert_eq!(raw["state"], "retired");
         }
     } else {
+        let raw = raw.unwrap();
         assert_eq!(host.creates.load(Ordering::SeqCst), 0, "{drift:?}: {error}");
         assert_eq!(raw["state"], "retired", "{drift:?}: {error}");
         assert_eq!(marker_nonce.trim(), N0);
     }
-    if matches!(drift, ResumeDrift::Retry) {
+    if matches!(
+        drift,
+        ResumeDrift::Retry | ResumeDrift::ResetJournal | ResumeDrift::FreshRetry
+    ) {
         use crate::db::dispatched_sessions::hosted_execution::resume_plan::load_plan_pg;
         let lookup = || load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(SESSION_KEY));
         let HostedLookup::Found(pending) = lookup().await else {
@@ -455,12 +470,31 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
         };
         let id = pending.session_id();
         let first = load_plan_pg(pool, id, (71, 8)).await.unwrap().unwrap();
-        let mut started = binding.clone();
-        started["seq"] = 2.into();
-        started["execution_nonce"] = marker_nonce.trim().into();
-        started["new"]["source"] = serde_json::to_value(source).unwrap();
-        started["committed_at"] = chrono::Utc::now().to_rfc3339().into();
-        std::fs::write(&log, format!("{binding}\n{started}\n")).unwrap();
+        if force_fresh {
+            use crate::services::tmux_common::claude_session_auth;
+            let candidate = execution_context("claude", marker_nonce.trim())
+                .unwrap()
+                .expected_native_session_id
+                .unwrap();
+            assert_ne!(candidate, session_id);
+            assert_eq!(
+                claude_session_auth(&turn.owner.logical_key, &candidate).unwrap(),
+                None
+            );
+        } else {
+            let mut started = binding.clone();
+            let reset = matches!(drift, ResumeDrift::ResetJournal);
+            started["seq"] = serde_json::json!(if reset { 1 } else { 2 });
+            started["execution_nonce"] = marker_nonce.trim().into();
+            started["new"]["source"] = serde_json::to_value(source).unwrap();
+            started["committed_at"] = chrono::Utc::now().to_rfc3339().into();
+            let journal = if reset {
+                format!("{started}\n")
+            } else {
+                format!("{binding}\n{started}\n")
+            };
+            std::fs::write(&log, journal).unwrap();
+        }
         assert_eq!(
             crate::db::dispatched_sessions::hosted_execution::retire_pg(
                 pool,
@@ -477,21 +511,34 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
         };
         let turn = HerdrTurn {
             row: Some(&retired.record),
+            force_fresh: false,
             ..turn
         };
-        let error = launch(&turn).err().expect("no N2 start was sent");
+        let error = launch(&turn, if force_fresh { 72 } else { 71 })
+            .err()
+            .expect("no N2 start was sent");
         assert_eq!(
             host.creates.load(Ordering::SeqCst),
             2,
             "the same original must resume after an owned late start: {error}"
         );
-        let retry = load_plan_pg(pool, id, (71, 8)).await.unwrap().unwrap();
-        assert_eq!(retry["deadline"], first["deadline"]);
-        assert_eq!(retry["resume_remaining"], first["resume_remaining"]);
-        assert_ne!(retry["target_version"], first["target_version"]);
         let pending = stored(pool).await.unwrap();
         assert_eq!(pending["state"], "pending");
         assert_ne!(pending["execution_nonce"], marker_nonce.trim());
+        if force_fresh {
+            let ctx =
+                execution_context("claude", pending["execution_nonce"].as_str().unwrap()).unwrap();
+            assert_eq!(ctx.launch_mode, "fresh");
+            assert_ne!(
+                ctx.expected_native_session_id.as_deref(),
+                Some(session_id.as_str())
+            );
+        } else {
+            let retry = load_plan_pg(pool, id, (71, 8)).await.unwrap().unwrap();
+            assert_eq!(retry["deadline"], first["deadline"]);
+            assert_eq!(retry["resume_remaining"], first["resume_remaining"]);
+            assert_ne!(retry["target_version"], first["target_version"]);
+        }
     }
     events::forget_channel_for_tests(channel);
     events::set_test_root(old_log_root.as_deref());
@@ -543,7 +590,7 @@ async fn claude_resume_plan_preserves_reboot_evidence_after_pending_and_marker_p
         .await
         .unwrap()
         .expect("original plan missing");
-    assert_eq!(plan["target_version"], evidence["binding_version"]);
+    assert_eq!(plan["target_version"], evidence["target_version"]);
     assert_eq!(plan["clear_generation"], 0);
     assert_eq!(plan["next_mode"], "resume");
     assert_eq!(plan["resume_remaining"], 2);
@@ -590,7 +637,14 @@ async fn claude_resume_plan_rejects_stale_owner_target_and_clear_before_effect_p
 async fn claude_resume_plan_retries_the_same_original_after_a_late_own_start_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-    resume_plan_handoff(&db.connect_and_migrate().await, ResumeDrift::Retry).await;
+    let pool = db.connect_and_migrate().await;
+    for drift in [ResumeDrift::Retry, ResumeDrift::ResetJournal] {
+        sqlx::query("DELETE FROM sessions")
+            .execute(&pool)
+            .await
+            .unwrap();
+        resume_plan_handoff(&pool, drift).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -598,4 +652,11 @@ async fn claude_resume_plan_ignores_legacy_status_drift_during_handoff_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
     resume_plan_handoff(&db.connect_and_migrate().await, ResumeDrift::LegacyStatus).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_resume_plan_keeps_force_fresh_fence_after_an_unbound_exit_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    resume_plan_handoff(&db.connect_and_migrate().await, ResumeDrift::FreshRetry).await;
 }
