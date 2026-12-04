@@ -135,7 +135,10 @@ impl Owner {
     pub fn open_episode(&mut self, front: &Front, now: u64) {
         let member = refused::refused_member(&front.1);
         let held = self.snapshot.hold_for_member(&member);
-        let started = held.map_or(now, |hold| hold.started_at_ms);
+        let started = held.map_or_else(
+            || self.granted_start(&front.1).unwrap_or(now),
+            |hold| hold.started_at_ms,
+        );
         self.granted = Some((member, started));
     }
 

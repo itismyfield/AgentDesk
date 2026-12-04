@@ -164,4 +164,3 @@ ExternalIdleEventuallySubmitted ==
     (External /\ drive.original = "items" /\ ~drive.busy /\ drive.execution = 0)
       ~> (drive.original = "delivered" \/ drive.execution # 0)
 =============================================================================
-================================================================

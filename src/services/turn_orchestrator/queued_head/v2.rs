@@ -625,7 +625,7 @@ impl Owner {
         if !self.front().is_some_and(|now| is_front(&now, front)) {
             return Err("not the owner's unattempted front".into());
         }
-        self.front_grant = None;
+        self.revoke_front();
         self.held = Some(front.1.message_id);
         Ok(())
     }

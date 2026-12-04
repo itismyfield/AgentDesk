@@ -280,13 +280,21 @@ async fn run_actor(lane: &Lane, drive: &Arc<Drive>) {
             let keep = source.filter(|_| !same_message).map(|(message, _)| message);
             super::held_watch::discard_except(drive, keep);
         }
+        let mut warn = None;
         if let Some(state) = &state {
-            let reason: &dyn std::fmt::Debug = match (&state.blocked, &held) {
-                (Some(reason), _) => reason,
-                (_, Some((source, reason))) if *source == state.source => reason,
-                _ => &"awaiting_recheck",
+            let reason: Option<&dyn std::fmt::Debug> = match (&state.blocked, &held) {
+                (Some("head_injection" | "outstanding_claim"), _) => None,
+                (_, Some((source, reason))) if *source == state.source => Some(reason),
+                (Some(_), _) => Some(&state.blocked),
+                _ => None,
             };
-            recheck.observe(drive, state.source, reason);
+            if let Some(reason) = reason {
+                recheck.observe(drive, state.source, reason);
+                warn = recheck
+                    .held
+                    .filter(|(_, warned)| !warned)
+                    .map(|(start, _)| start + WARN_AFTER);
+            }
             if pass.is_none() {
                 watch_due = state.due.is_some();
                 recheck.at.get_or_insert_with(|| {
@@ -308,10 +316,6 @@ async fn run_actor(lane: &Lane, drive: &Arc<Drive>) {
                 .map_or(at, |(_, retry)| at.max(retry))
         });
         // The idle recheck and the owner's wall-clock due share one monotonic sleep.
-        let warn = recheck
-            .held
-            .filter(|(_, warned)| !warned)
-            .map(|(start, _)| start + WARN_AFTER);
         let at = [due, recheck.at, warn].into_iter().flatten().min();
         tokio::select! {
             biased;
@@ -356,7 +360,7 @@ async fn run_actor(lane: &Lane, drive: &Arc<Drive>) {
 
 async fn run_pass(drive: &Arc<Drive>, pass: Pass) -> Option<Held> {
     let mut held_front = None;
-    let mut stalled = pass != Pass::Wake;
+    let mut stalled = pass == Pass::Recheck;
     let mut settle = pass != Pass::Recheck;
     while let Some((front, timed)) = grant(drive, stalled).await {
         let message = front.1.message_id;

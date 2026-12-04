@@ -169,10 +169,12 @@ async fn a_new_hold_outlives_the_watch_of_the_front_it_replaced() {
     let ((entered, on_entered), (release, on_release)) = (mpsc::channel(), mpsc::channel::<()>());
     // Only the first front's probe stops in its first read until this test releases it.
     let gate = Arc::new(Mutex::new(Some((entered, on_release))));
-    let (r, h) = (ready.clone(), handed.clone());
+    let submitted = Arc::new(Mutex::new(Vec::new()));
+    let (r, h, sent) = (ready.clone(), handed.clone(), submitted.clone());
     let answer = move |frame: &str| {
         h.lock().unwrap().push(frame.to_string());
         if r.load(Ordering::SeqCst) {
+            sent.lock().unwrap().push(frame.to_string());
             return Completion::Submitted;
         }
         let (r, mut gate) = (r.clone(), gate.lock().unwrap().take());
@@ -247,6 +249,7 @@ async fn a_new_hold_outlives_the_watch_of_the_front_it_replaced() {
     }
     let after = snapshot(&mailbox).await;
     assert_eq!(after["items"], json!([]), "the new hold was woken: {after}");
+    assert_eq!(*submitted.lock().unwrap(), ["input 1"]);
     assert!(
         handed
             .lock()
