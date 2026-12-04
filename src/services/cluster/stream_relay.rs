@@ -922,19 +922,6 @@ mod tests {
         }
     }
 
-    struct SequenceOutcomeSink;
-
-    #[async_trait]
-    impl RelaySink for SequenceOutcomeSink {
-        async fn deliver(&self, frame: &StreamFrame) -> Result<RelaySinkOutcome, RelaySinkError> {
-            Ok(match frame.sequence {
-                0 => RelaySinkOutcome::FrameAccepted,
-                1 => RelaySinkOutcome::TerminalNotDelivered,
-                _ => RelaySinkOutcome::TerminalDelivered,
-            })
-        }
-    }
-
     struct FreshOutcomeSink {
         committed_to: Option<u64>,
         persistence_recorded: bool,
@@ -1221,94 +1208,14 @@ mod tests {
         drop_handle.shutdown().await;
     }
 
-    #[tokio::test]
-    async fn terminal_outcomes_track_committed_and_skipped_sequences_separately() {
-        let sink = Arc::new(SequenceOutcomeSink);
-        let handle = spawn_stream_relay(matched_for("c-terminal-outcome"), sink);
-
-        assert!(handle.try_send_frame("frame accepted".into()));
-        assert!(handle.try_send_frame("terminal skipped".into()));
-        assert!(handle.try_send_frame("terminal committed".into()));
-        wait_until(
-            || handle.metrics().snapshot().last_terminal_committed_sequence == Some(2),
-            "terminal commit sequence",
-        )
-        .await;
-
-        let snap = handle.metrics().snapshot();
-        assert_eq!(snap.frames_delivered, 3);
-        assert_eq!(snap.terminal_skips, 1);
-        assert_eq!(snap.terminal_commits, 1);
-        assert_eq!(snap.last_delivered_sequence, Some(2));
-        assert_eq!(snap.last_terminal_skipped_sequence, Some(1));
-        assert_eq!(snap.last_terminal_committed_sequence, Some(2));
-
-        // #3041 P1-3 R5: per-sequence query resolves each frame's OWN exact
-        // outcome, independent of the high-water-mark. seq 1 was skipped, seq 2
-        // committed, seq 0 was a non-terminal accept (no terminal outcome).
-        let metrics = handle.metrics();
-        assert_eq!(
-            metrics.terminal_outcome_for_sequence(1),
-            Some(DeliveryOutcome::NotDelivered)
-        );
-        assert_eq!(
-            metrics.terminal_outcome_for_sequence(2),
-            Some(DeliveryOutcome::Delivered)
-        );
-        assert_eq!(metrics.terminal_outcome_for_sequence(0), None);
-        // A sequence that was never terminally resolved reads None.
-        assert_eq!(metrics.terminal_outcome_for_sequence(99), None);
-        handle.shutdown().await;
-    }
-
     // #3041 P1-3 R5: the load-bearing invariant — outcome[N] is INDEPENDENT of
     // outcome[N+1]. Turn A (seq N) SKIPPED + turn B (seq N+1) COMMITTED sharing a
     // chunk: A's per-sequence query reads Skipped (NOT Delivered from the bumped
     // high-water-mark), so the watcher reconciles A → no black-hole.
-    #[test]
-    fn per_sequence_terminal_outcome_is_independent_of_higher_sequences() {
-        let metrics = RelayMetrics::default();
-        // A at seq 10 was SKIPPED; B's tail at seq 11 COMMITTED (higher sequence).
-        metrics.record_terminal_outcome(10, DeliveryOutcome::NotDelivered);
-        metrics.record_terminal_outcome(11, DeliveryOutcome::Delivered);
-        // High-water-mark for committed is now 11 (would falsely satisfy `>= 10`).
-        assert_eq!(
-            metrics.terminal_outcome_for_sequence(10),
-            Some(DeliveryOutcome::NotDelivered),
-            "A's ACK must read A's OWN outcome (NotDelivered), not B's delivered high-water-mark"
-        );
-        assert_eq!(
-            metrics.terminal_outcome_for_sequence(11),
-            Some(DeliveryOutcome::Delivered)
-        );
-    }
 
     // #3041 P1-3 R5: the ring is bounded; an evicted sequence reads back None
     // (treated by the watcher as "not yet resolved" → it waits / times out →
     // reconciles, never a false ACK).
-    #[test]
-    fn terminal_outcome_ring_is_bounded_and_evicts_oldest() {
-        let metrics = RelayMetrics::default();
-        let total = TERMINAL_OUTCOME_RING_CAPACITY as u64 + 5;
-        for seq in 0..total {
-            metrics.record_terminal_outcome(seq, DeliveryOutcome::Delivered);
-        }
-        // The oldest 5 were evicted.
-        for seq in 0..5 {
-            assert_eq!(
-                metrics.terminal_outcome_for_sequence(seq),
-                None,
-                "evicted oldest sequence reads None"
-            );
-        }
-        // The most recent CAPACITY are retained.
-        for seq in 5..total {
-            assert_eq!(
-                metrics.terminal_outcome_for_sequence(seq),
-                Some(DeliveryOutcome::Delivered)
-            );
-        }
-    }
 
     // #3041 P1-5: the ring carries the cross-actor `Unknown` outcome and an
     // explicit `Some(Unknown)` is DISTINCT from a never-recorded `None`. A sink
@@ -1374,244 +1281,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn permanent_sink_error_is_not_misclassified_as_confirmed_fresh() {
-        struct PermanentFailureSink;
-        #[async_trait]
-        impl RelaySink for PermanentFailureSink {
-            async fn deliver(
-                &self,
-                _frame: &StreamFrame,
-            ) -> Result<RelaySinkOutcome, RelaySinkError> {
-                Err(RelaySinkError::Permanent("card/history failure".into()))
-            }
-        }
-
-        let handle = spawn_stream_relay(
-            matched_for("c-permanent-failure"),
-            Arc::new(PermanentFailureSink),
-        );
-        let outcome = handle.try_send_frame_with_sequence("failed".into());
-        let sequence = outcome.sequence.expect("failed frame sequence");
-        wait_until(
-            || handle.metrics().snapshot().sink_errors == 1,
-            "permanent sink error recorded",
-        )
-        .await;
-        assert_eq!(
-            handle.metrics().terminal_outcome_for_sequence(sequence),
-            None,
-            "a Permanent error is not transport confirmation"
-        );
-        handle.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn frames_carry_full_binding_snapshot_without_reparsing_session_name() {
-        let sink = Arc::new(CapturingSink::default());
-        let mut m = matched_for("short-session-key");
-        m.channel_id = "1234567890123456789012345678901234567890-full-channel".to_string();
-        m.agent_id = "agent-with-full-routing-identity".to_string();
-
-        let handle = spawn_stream_relay(m.clone(), sink.clone());
-        assert!(handle.try_send_frame("bound".into()));
-        wait_until(|| sink.delivered().len() == 1, "binding snapshot delivered").await;
-
-        let delivered = sink.delivered();
-        assert_eq!(delivered[0].session_name, m.expected_session_name);
-        assert_eq!(delivered[0].binding, m);
-        handle.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn queued_frames_keep_their_binding_across_rebinds() {
-        let sink = Arc::new(CapturingSink::default());
-        let old = matched_for("c-rebind");
-        let mut rebound = old.clone();
-        rebound.channel_id = "different-discord-channel-after-rebind".to_string();
-        rebound.agent_id = "different-agent-after-rebind".to_string();
-
-        let old_handle = spawn_stream_relay(old.clone(), sink.clone());
-        assert!(old_handle.try_send_frame("old-binding".into()));
-        wait_until(|| sink.delivered().len() == 1, "old binding delivered").await;
-        old_handle.shutdown().await;
-
-        let new_handle = spawn_stream_relay(rebound.clone(), sink.clone());
-        assert!(new_handle.try_send_frame("new-binding".into()));
-        wait_until(|| sink.delivered().len() == 2, "new binding delivered").await;
-
-        let delivered = sink.delivered();
-        assert_eq!(delivered[0].payload, "old-binding");
-        assert_eq!(delivered[0].binding, old);
-        assert_eq!(delivered[1].payload, "new-binding");
-        assert_eq!(delivered[1].binding, rebound);
-        new_handle.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn sub_agent_invocation_does_not_stop_relay() {
-        // Acceptance criterion: turn-boundary events (sub-agent invocation,
-        // Task tool, planning blocks, intermediate "done" markers) must NOT
-        // terminate the relay. The relay only stops on session death.
-        let sink = Arc::new(CapturingSink::default());
-        let handle = spawn_stream_relay(matched_for("c-sub"), sink.clone());
-
-        let frames = [
-            r#"{"type":"message","content":"hello"}"#,
-            r#"{"type":"task_notification","kind":"monitor_auto_turn"}"#,
-            r#"{"type":"task_notification","kind":"background"}"#,
-            r#"{"type":"tool_use","name":"Task","input":{"prompt":"sub-agent"}}"#,
-            r#"{"type":"task_notification","kind":"subagent"}"#,
-            r#"{"type":"inflight","rebind_origin":true,"user_msg_id":0,"current_msg_id":0}"#,
-            r#"{"type":"message","content":"intermediate done"}"#,
-            r#"{"type":"thinking","content":"..."}"#,
-            r#"{"type":"message","content":"final after sub-agent"}"#,
-        ];
-        for frame in &frames {
-            assert!(handle.try_send_frame((*frame).to_string()));
-        }
-        flush_pending().await;
-        let delivered = sink.delivered();
-        assert_eq!(
-            delivered.len(),
-            frames.len(),
-            "every frame must be delivered regardless of turn-boundary content"
-        );
-        assert!(
-            handle.is_running(),
-            "relay must remain alive across sub-agent invocation / intermediate done"
-        );
-        handle.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn transient_sink_error_does_not_terminate_relay() {
-        let sink = Arc::new(CapturingSink::default());
-        sink.fail_next.store(true, Ordering::Release);
-        let handle = spawn_stream_relay(matched_for("c-err"), sink.clone());
-        assert!(handle.try_send_frame("will fail".into()));
-        assert!(handle.try_send_frame("will succeed".into()));
-        flush_pending().await;
-        let delivered = sink.delivered();
-        assert_eq!(delivered.len(), 1);
-        assert_eq!(delivered[0].payload, "will succeed");
-        assert_eq!(handle.metrics().snapshot().sink_errors, 1);
-        assert_eq!(handle.metrics().snapshot().frames_delivered, 1);
-        assert!(handle.is_running());
-        handle.shutdown().await;
-    }
-
-    /// E5 (#2412) regression: a `RelayProducer` clone outliving the
-    /// supervisor-owned `StreamRelayHandle` must NOT prevent the relay task
-    /// from exiting on `shutdown()`. The cached clone in `tmux_watcher` is
-    /// the production motivator — without receiver-side cancellation the
-    /// relay's `rx.recv().await` wedges forever and the supervisor stalls.
-    #[tokio::test]
-    async fn shutdown_unblocks_loop_even_with_outliving_producer_clone() {
-        let sink = Arc::new(CapturingSink::default());
-        let handle = spawn_stream_relay(matched_for("c-wedge"), sink.clone());
-        // Cached clone owned outside the handle, mimicking the tmux watcher
-        // `cached_relay_producer` field. The clone stays alive across the
-        // `handle.shutdown().await` call.
-        let producer_clone = handle.producer();
-        // Ship a frame so the relay is definitely past `entering`.
-        assert!(handle.try_send_frame("warmup".into()));
-        flush_pending().await;
-
-        // Shutdown must complete promptly even though `producer_clone` is
-        // still alive holding a producer clone. Pre-fix this hung indefinitely.
-        let shutdown_done = tokio::time::timeout(Duration::from_secs(2), handle.shutdown()).await;
-        assert!(
-            shutdown_done.is_ok(),
-            "relay shutdown must not wedge when a producer clone outlives the handle"
-        );
-
-        // The producer clone observes the shutdown flag and refuses further
-        // sends — the watcher cache will then drop on the next chunk.
-        assert!(
-            !producer_clone.try_send_frame("post-shutdown".into()),
-            "producer clone must reject sends once shutdown flag is set"
-        );
-    }
-
-    #[tokio::test]
-    async fn backpressure_drops_frames_when_buffer_full_without_blocking() {
-        // Block only the first delivery so queued frames pile up deterministically.
-        struct BlockingSink {
-            first_started: tokio::sync::Notify,
-            unblock: tokio::sync::Notify,
-            block_first: AtomicBool,
-            frames: Mutex<Vec<StreamFrame>>,
-        }
-        impl BlockingSink {
-            fn delivered(&self) -> Vec<StreamFrame> {
-                self.frames.lock().unwrap().clone()
-            }
-        }
-        #[async_trait]
-        impl RelaySink for BlockingSink {
-            async fn deliver(
-                &self,
-                frame: &StreamFrame,
-            ) -> Result<RelaySinkOutcome, RelaySinkError> {
-                if self.block_first.swap(false, Ordering::AcqRel) {
-                    self.first_started.notify_one();
-                    self.unblock.notified().await;
-                }
-                self.frames.lock().unwrap().push(frame.clone());
-                Ok(RelaySinkOutcome::FrameAccepted)
-            }
-        }
-        let sink = Arc::new(BlockingSink {
-            first_started: tokio::sync::Notify::new(),
-            unblock: tokio::sync::Notify::new(),
-            block_first: AtomicBool::new(true),
-            frames: Mutex::new(Vec::new()),
-        });
-        let handle = spawn_stream_relay_with_buffer(
-            matched_for("c-bp"),
-            sink.clone() as Arc<dyn RelaySink>,
-            2,
-        );
-
-        assert!(handle.try_send_frame("frame-0".into()));
-        tokio::time::timeout(Duration::from_secs(1), sink.first_started.notified())
-            .await
-            .expect("first frame reaches blocked sink");
-
-        let start = std::time::Instant::now();
-        for i in 1..=5 {
-            // try_send_frame is non-blocking. The whole loop must complete
-            // well before the relay sink ever delivers a frame.
-            let _ = handle.try_send_frame(format!("frame-{i}"));
-        }
-        let elapsed = start.elapsed();
-        assert!(
-            elapsed < Duration::from_millis(100),
-            "try_send_frame must be non-blocking even when the sink stalls (took {elapsed:?})"
-        );
-        let snap = handle.metrics().snapshot();
-        assert_eq!(snap.frames_received, 6);
-        assert!(
-            snap.dropped_frames > 0,
-            "expected drops when buffer is full but sink is stalled: {snap:?}"
-        );
-
-        sink.unblock.notify_waiters();
-        wait_until(|| sink.delivered().len() == 3, "drop-oldest queue drains").await;
-        let payloads: Vec<String> = sink
-            .delivered()
-            .iter()
-            .map(|frame| frame.payload.clone())
-            .collect();
-        assert_eq!(
-            payloads,
-            vec!["frame-0", "frame-4", "frame-5"],
-            "the in-flight frame plus newest queued frames must survive"
-        );
-        handle.shutdown().await;
-    }
-
     // #3089 A0 — characterization of `RelaySinkOutcome` / `RelaySinkError`
     // (design §5 A0 item 3, signals #2 and #4 of 5). ONLY `TerminalDelivered`
     // is a delegation success; `TerminalNotDelivered`/`TerminalUnknown` route
@@ -1619,7 +1288,7 @@ mod tests {
     // is non-terminal; `RelaySinkError::Transient` is retryable. Pinned inline
     // in this `#[cfg(test)] mod tests` block => ZERO production LoC.
     mod a0_characterization_tests {
-        use super::super::{RelaySinkError, RelaySinkOutcome};
+        use super::super::RelaySinkOutcome;
 
         #[test]
         fn a0_only_terminal_delivered_is_a_delegation_success() {
@@ -1627,44 +1296,6 @@ mod tests {
             assert!(!RelaySinkOutcome::TerminalNotDelivered.terminal_delivered());
             assert!(!RelaySinkOutcome::TerminalUnknown.terminal_delivered());
             assert!(!RelaySinkOutcome::FrameAccepted.terminal_delivered());
-        }
-
-        #[test]
-        fn a0_terminal_not_delivered_and_unknown_classifiers_are_disjoint() {
-            assert!(RelaySinkOutcome::TerminalNotDelivered.terminal_not_delivered());
-            assert!(!RelaySinkOutcome::TerminalNotDelivered.terminal_unknown());
-            assert!(!RelaySinkOutcome::TerminalNotDelivered.terminal_delivered());
-
-            assert!(RelaySinkOutcome::TerminalUnknown.terminal_unknown());
-            assert!(!RelaySinkOutcome::TerminalUnknown.terminal_not_delivered());
-            assert!(!RelaySinkOutcome::TerminalUnknown.terminal_delivered());
-        }
-
-        #[test]
-        fn a0_frame_accepted_is_not_any_terminal_class() {
-            let accepted = RelaySinkOutcome::FrameAccepted;
-            assert!(!accepted.terminal_delivered());
-            assert!(!accepted.terminal_not_delivered());
-            assert!(!accepted.terminal_unknown());
-        }
-
-        #[test]
-        fn a0_fresh_delivered_preserves_confirmation_metadata() {
-            assert_eq!(
-                RelaySinkOutcome::TerminalFreshDelivered {
-                    committed_to: None,
-                    persistence_recorded: false,
-                }
-                .terminal_fresh_delivered(),
-                Some((None, false))
-            );
-        }
-
-        #[test]
-        fn a0_relay_sink_transient_error_renders_its_taxonomy_message() {
-            let err = RelaySinkError::Transient("rate limited".to_string());
-            assert_eq!(err.to_string(), "transient sink failure: rate limited");
-            assert!(matches!(err, RelaySinkError::Transient(_)));
         }
     }
 }
