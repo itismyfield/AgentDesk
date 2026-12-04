@@ -572,21 +572,36 @@ mod tests {
     #[test]
     fn match_session_thread_suffix_uses_parent_binding_and_thread_channel() {
         let parent = "adk-cc";
+        let parent_id = "100000000000000053";
         let thread_id = "1504455726595051591";
         let session =
             ProviderKind::Claude.build_tmux_session_name(&format!("{parent}-t{thread_id}"));
         let directory = dir_with(vec![ChannelBinding {
-            channel_id: "1479671298497183835".to_string(),
+            channel_id: parent_id.to_string(),
             agent_id: "project-agentdesk".to_string(),
             provider: ProviderKind::Claude,
             tmux_segment: Some(parent.to_string()),
         }]);
 
+        let parent_session = ProviderKind::Claude.build_tmux_session_name(parent);
+        let parent_match =
+            match_session(&parent_session, "claude", &directory).expect("parent match");
+        assert!(
+            parent_match.channel_id == parent_id,
+            "parent session returned the wrong channel"
+        );
+
         let matched = match_session(&session, "claude", &directory).expect("thread match");
 
-        assert_eq!(matched.channel_id, thread_id);
+        assert!(
+            matched.channel_id == thread_id,
+            "thread session returned the wrong channel"
+        );
         assert_eq!(matched.agent_id, "project-agentdesk");
         assert_eq!(matched.provider, ProviderKind::Claude);
-        assert_eq!(matched.expected_session_name, session);
+        assert!(
+            matched.expected_session_name == session,
+            "thread match returned the wrong session name"
+        );
     }
 }

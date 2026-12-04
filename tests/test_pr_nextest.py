@@ -29,10 +29,10 @@ class PrNextestTest(Fixture):
         self.selector = self.enterContext(mock.patch(
             "nextest_scope.select_scope", return_value=ScopeSelection("scope", "fixture", frozenset(SCOPE))))
 
-    def pr_plan(self):
+    def pr_plan(self, names=NAMES, workers=2):
         rc, err = self.run_cli(
-            "plan", "--universe", self.write("list.json", nextest_list(NAMES)), "--archive", self.archive,
-            "--workers", 2, "--sha", SHA, "--scope", "linux-lib", "--base-config", self.dir / "base.toml",
+            "plan", "--universe", self.write("list.json", nextest_list(names)), "--archive", self.archive,
+            "--workers", workers, "--sha", SHA, "--scope", "linux-lib", "--base-config", self.dir / "base.toml",
             "--retry-policy", self.dir / "empty.toml", "--output", self.dir / "plan",
             "--pr-scope", self.dir / "matrix", *[value for pair in BUILD.items() for value in pair],
         )
@@ -72,14 +72,28 @@ class PrNextestTest(Fixture):
         self.assertIn("does not match the full plan", err)
 
     def test_landing_batch_bypasses_git_and_selector_and_gets_full_sweep(self):
+        names = [f"m::t{i}" for i in range(24)]
         with mock.patch.dict(os.environ, {"GITHUB_HEAD_REF": "land/batch-example"}):
-            plan = self.pr_plan()
+            plan = self.pr_plan(names, workers=12)
         self.assertEqual(plan["pr_scope"], {"mode": "full", "reason": "landing-batch", "scope_workers": 0})
+        matrix = dict(line.split("=", 1) for line in (self.dir / "matrix").read_text().splitlines())
+        self.assertEqual(json.loads(matrix["scope_workers"]), [])
+        self.assertEqual(json.loads(matrix["full_workers"]), list(range(12)))
         for ignored in (self.base, self.core, self.selector):
             ignored.assert_not_called()
-        self.worker_artifacts(plan)
+        artifacts = self.dir / "artifacts"
+        self.worker_artifacts(plan, results=artifacts.name)
+        for i in range(12):
+            (artifacts / f"worker-{i}").rename(artifacts / f"nextest-worker-{i}-attempt-1")
+        rc, err = self.run_cli("collect-results", "--plan", self.dir / "plan/plan.json",
+                               "--artifacts", artifacts, "--output", self.dir / "results")
+        self.assertEqual(rc, 0, err)
         rc, record = self.observe("skipped", "success")
         self.assertEqual((rc, record["scope_state"], record["full_state"]), (0, "not_run", "complete"))
+        self.assertEqual(json.loads((self.dir / "verdict.json").read_text())["totals"]["executed"], len(names))
+        (self.dir / "results/worker-11").rename(self.dir / "missing-worker-11")
+        rc, record = self.observe("skipped", "success")
+        self.assertEqual((rc, record["full_state"]), (1, "incomplete"))
 
     def test_missing_scope_results_fail_the_scope_worker(self):
         plan = self.pr_plan()

@@ -61,78 +61,122 @@ async fn postgres() -> (
 }
 
 #[test]
-fn reaper_list_reports_wait_timeout_and_late_completion() {
+fn reaper_list_and_kill_reap_timed_out_tmux_clients() {
     use std::cell::Cell;
-    use std::io::{Read, Seek};
-    use std::time::Duration;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
 
-    use crate::test_support::wait::{WAIT_CAP, await_within, recv_within};
+    use super::host_guard::kill_reaper_tmux;
+    use crate::config::TestEnvVarGuard;
+    use crate::services::platform::tmux::list_session_names_with_timeout;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
 
-    tokio::runtime::Builder::new_current_thread()
+    const NAME: &str = "AgentDesk-reaper-deadline-fixture";
+    let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("tmux");
+    std::fs::write(
+        &program,
+        r#"#!/bin/sh
+[ "$1" = "-u" ] && shift
+root="${0%/*}"
+case "$1" in
+    list-sessions|kill-session)
+        if [ -f "$root/complete" ]; then
+            [ "$1" != "list-sessions" ] || printf 'AgentDesk-reaper-deadline-fixture\n'
+            exit 0
+        fi
+        printf '%s\n' "$$" > "$root/$1.pid"
+        exec /bin/sleep 8
+        ;;
+    *) exit 64 ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let _path = TestEnvVarGuard::prepend_path_after_shared_test_env_lock(dir.path());
+    let _root =
+        TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_ROOT_DIR", dir.path());
+    let assert_reaped = |command: &str| {
+        let pid: libc::pid_t = std::fs::read_to_string(dir.path().join(format!("{command}.pid")))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // Signal 0 confirms the client is gone, including its wait status.
+        assert_eq!(
+            unsafe { libc::kill(pid, 0) },
+            -1,
+            "{command} pid {pid} still present"
+        );
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ESRCH)
+        );
+    };
+
+    let timeout = Duration::from_secs(2);
+    let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
-        .start_paused(true)
-        .max_blocking_threads(1)
         .build()
-        .unwrap()
-        .block_on(async {
-            let mut logs = tempfile::tempfile().unwrap();
-            crate::logging::test_capture::pin_callsite_interest();
-            let subscriber = tracing_subscriber::fmt()
-                .without_time()
-                .with_ansi(false)
-                .with_writer(logs.try_clone().unwrap())
-                .finish();
-            let _subscriber = tracing::subscriber::set_default(subscriber);
+        .unwrap();
+    let cleaned = Cell::new(false);
+    let clean = |_| async { cleaned.set(true) };
+    let list = super::host_guard::with_reaper_list_using(
+        "boot",
+        timeout,
+        list_session_names_with_timeout,
+        clean,
+    );
+    let logs = crate::logging::tests::capture_logs_with_default_filter(|| {
+        let started = Instant::now();
+        assert!(!runtime.block_on(async { await_within(list, WAIT_CAP).await }));
+        assert!(started.elapsed() < timeout + Duration::from_secs(3));
+    });
+    let start = logs
+        .lines()
+        .find(|line| line.contains("phase=\"started\""))
+        .unwrap();
+    let timed_out = logs
+        .lines()
+        .find(|line| line.contains("phase=\"wait_timeout\""))
+        .unwrap();
+    let lookup_id = start
+        .split_whitespace()
+        .find(|field| field.starts_with("lookup_id="))
+        .unwrap();
+    assert!(timed_out.split_whitespace().any(|field| field == lookup_id));
+    assert!(timed_out.contains("caller=\"boot\""));
+    assert!(timed_out.contains("instance_id="));
+    assert!(timed_out.contains("elapsed_ms="));
+    assert!(!cleaned.get());
+    assert_reaped("list-sessions");
 
-            let (started, running) = tokio::sync::oneshot::channel();
-            let (release, blocked) = std::sync::mpsc::channel();
-            let cleanup_started = Cell::new(false);
-            let list = move || {
-                started.send(()).unwrap();
-                recv_within(&blocked, WAIT_CAP);
-                Ok(vec!["late-session".to_owned()])
-            };
-            let clean = |_| async { cleanup_started.set(true) };
-            let reaper = super::host_guard::with_reaper_list_using("boot", list, clean);
-            tokio::pin!(reaper);
-            assert!(futures::poll!(&mut reaper).is_pending());
-            await_within(running, WAIT_CAP).await.unwrap();
-            tokio::time::advance(Duration::from_secs(11)).await;
-            assert!(!await_within(reaper, WAIT_CAP).await);
+    let error = kill_reaper_tmux(NAME, "reaper test", timeout).unwrap_err();
+    assert!(error.contains("timed out"), "{error}");
+    assert_reaped("kill-session");
 
-            release.send(()).unwrap();
-            // The only blocking thread finishes logging before taking the next job.
-            await_within(tokio::task::spawn_blocking(|| {}), WAIT_CAP)
-                .await
-                .unwrap();
-            assert!(!cleanup_started.get());
-
-            logs.rewind().unwrap();
-            let mut output = String::new();
-            logs.read_to_string(&mut output).unwrap();
-            let events: Vec<_> = output
-                .lines()
-                .filter(|line| line.contains("tmux reaper list"))
-                .collect();
-            let [start, timeout, completion] = events.as_slice() else {
-                panic!("expected a start, timeout and completion, got {output:?}");
-            };
-            assert!(start.contains("phase=\"started\""), "{output}");
-            assert!(timeout.contains("phase=\"wait_timeout\""), "{output}");
-            assert!(completion.contains("phase=\"completed\""), "{output}");
-            assert!(completion.contains("result=\"ok\""), "{output}");
-            let lookup_id = start
-                .split_whitespace()
-                .find(|field| field.starts_with("lookup_id="))
-                .expect("start must have a lookup ID");
-            for event in [start, timeout, completion] {
-                assert!(event.split_whitespace().any(|field| field == lookup_id));
-                assert!(event.contains("caller=\"boot\""), "{event}");
-                assert!(event.contains("instance_id="), "{event}");
-            }
-            assert!(completion.contains("elapsed_ms="), "{completion}");
-            assert!(!output.contains("late-session"), "{output}");
-        });
+    std::fs::write(dir.path().join("complete"), []).unwrap();
+    let cleaned_ref = &cleaned;
+    let clean = |names: Vec<String>| async move {
+        assert_eq!(names, [NAME]);
+        cleaned_ref.set(true);
+    };
+    let list = super::host_guard::with_reaper_list_using(
+        "periodic",
+        timeout,
+        list_session_names_with_timeout,
+        clean,
+    );
+    assert!(runtime.block_on(async { await_within(list, WAIT_CAP).await }));
+    assert!(cleaned.get());
+    assert!(
+        kill_reaper_tmux(NAME, "reaper test", timeout)
+            .unwrap()
+            .status
+            .success()
+    );
 }
 
 // The stale-busy heal asks the host guard before its first probe, so a refused turn is

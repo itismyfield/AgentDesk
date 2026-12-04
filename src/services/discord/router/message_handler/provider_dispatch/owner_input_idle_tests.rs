@@ -1213,12 +1213,12 @@ fn an_idle_pane_takes_each_queued_front_once_through_its_own_observer() {
     let session = uuid::Uuid::new_v4().to_string();
     let elsewhere = tempfile::tempdir().unwrap();
     let (idle, inbox) = handoff_inbox();
-    let drive = owner_drive(
+    let (drive, passes) = metadata_hold::observe_pass(owner_drive(
         (rig.mailbox.clone(), None),
         (ProviderKind::Claude, rig.channel),
         idle,
         None,
-    );
+    ));
     // The person's turn ends; the supervisor's boundary wake is the one event.
     let mut file = fs::OpenOptions::new()
         .append(true)
@@ -1259,10 +1259,7 @@ fn an_idle_pane_takes_each_queued_front_once_through_its_own_observer() {
         (1, 1),
         "{said:?}"
     );
-    assert!(
-        inbox.recv_timeout(Duration::from_secs(3)).is_err(),
-        "nothing more is handed on"
-    );
+    metadata_hold::assert_finished_pass(&passes, &inbox);
     let snapshot = rig.snapshot();
     assert!(
         snapshot["items"].as_array().unwrap().is_empty(),
