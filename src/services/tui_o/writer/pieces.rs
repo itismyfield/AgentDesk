@@ -17,12 +17,9 @@ use crate::services::tui_o::shadow::{
     CapturedRecord, ShadowProvider, THINKING_LABEL_VERSION, UnitKey, UnitKind,
 };
 
-/// Ledger reason for a tool call left to Legacy's live panel.
-pub const TOOL_CALL_PANEL: &str = "tool_call_panel";
-pub const TOOL_CALL_CARD: &str = "tool_call_card";
-
-/// Raw tool output is internal, including a command's nonfatal failure.
-pub const TOOL_RESULT_INTERNAL: &str = "tool_result_internal";
+pub use crate::services::tui_o::store::ledger::exclusion_reason::{
+    TOOL_CALL_CARD, TOOL_CALL_PANEL, TOOL_RESULT_INTERNAL,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PieceWork {

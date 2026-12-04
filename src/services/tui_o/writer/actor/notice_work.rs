@@ -5,6 +5,7 @@ use super::super::pieces::PieceWork;
 use super::super::reply_anchor::ReplyRef;
 use super::*;
 use crate::services::tui_o::shadow::{CapturedRecord, SourceId, UnitKind};
+use crate::services::tui_o::store::ledger::exclusion_reason::INPUT_NOTICE_MIGRATION_FLOOR;
 use crate::services::tui_o::store::ledger::input_notices::{
     MigrationHistory, MigrationSnapshot, MigrationSource, NoticeEntry, NoticeEvidence,
 };
@@ -205,7 +206,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         {
             self.writer.record(LedgerEntry::Excluded {
                 unit_key,
-                reason: "input_notice_migration_floor".into(),
+                reason: INPUT_NOTICE_MIGRATION_FLOOR.into(),
             })?;
         }
         Ok(())
