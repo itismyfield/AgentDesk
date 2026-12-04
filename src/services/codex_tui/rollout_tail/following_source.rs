@@ -160,6 +160,7 @@ fn tail_source<L: Into<PaneLiveness>>(
 pub(super) fn tail_with_clock<L: Into<PaneLiveness>>(
     location: (&Path, u64, Option<String>),
     sender: &Sender<StreamMessage>,
+    cancel_token: Option<Arc<CancelToken>>,
     is_alive: impl FnMut() -> L,
     options: RolloutTailOptions,
     clock: &impl TailClock,
@@ -168,7 +169,7 @@ pub(super) fn tail_with_clock<L: Into<PaneLiveness>>(
         RolloutSource::Follow,
         location,
         sender,
-        None,
+        cancel_token,
         is_alive,
         options,
         clock,
