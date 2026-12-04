@@ -388,9 +388,21 @@ type Watched = (
 // Every live entry this process judges goes through this readiness, so the turn host's writer
 // judgement is installed before any entry exists.
 static PROCESS: LazyLock<Arc<Readiness>> = LazyLock::new(|| {
-    crate::services::turn_host::install_writer_refusal(initial_fresh_refusal);
+    install_fresh_start_checks();
     Arc::default()
 });
+
+pub(in crate::services::tui_o) fn install_fresh_start_checks() {
+    crate::services::codex::fresh_start::install(initial_fresh_refusal, |channel| {
+        if cutover::intake_route::selected_codex_input("codex", channel)
+            && !channel_accepts(channel)
+        {
+            initial_fresh_refusal(channel)
+        } else {
+            None
+        }
+    });
+}
 
 pub fn process_readiness() -> Arc<Readiness> {
     Arc::clone(&PROCESS)

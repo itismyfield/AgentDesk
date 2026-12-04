@@ -371,9 +371,7 @@ pub(super) fn execute_observed(
     )
     .map_err(|error| error.to_string())?;
     if let Some(channel) = report_channel_id
-        && crate::services::tui_o::cutover::intake_route::selected_codex_input("codex", channel)
-        && !crate::services::tui_o::writer::host::channel_accepts(channel)
-        && let Some(refusal) = crate::services::turn_host::writer_refusal(channel)
+        && let Some(refusal) = super::fresh_start::tmux_writer_refusal(channel)
     {
         return Err(format!("O fresh launch: {refusal}"));
     }

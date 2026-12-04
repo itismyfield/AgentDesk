@@ -9,6 +9,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedState, load_hosted_execution_pg,
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::codex::fresh_start::writer_refusal;
 use crate::services::codex_tui::canary::CANARY_TMUX;
 use crate::services::herdr_admission::{self, StopCause};
 use crate::services::herdr_launch::{HerdrLaunchEndpoint, o_bootstrap_base, o_writer_ready};
@@ -521,22 +522,6 @@ fn bootstrap_eligible(
         return Err("o_not_seeded");
     }
     writer_refusal(channel).map_or(Ok(()), Err)
-}
-
-/// The O writer's refusal of a fresh placement, installed with the process's writer readiness.
-static WRITER_REFUSAL: std::sync::OnceLock<fn(u64) -> Option<&'static str>> =
-    std::sync::OnceLock::new();
-
-/// Installs the writer's own judgement; the first install wins.
-pub(crate) fn install_writer_refusal(judge: fn(u64) -> Option<&'static str>) {
-    let _ = WRITER_REFUSAL.set(judge);
-}
-
-/// Before the writer readiness exists no channel has a live writer, as `host_missing` says.
-pub(crate) fn writer_refusal(channel: u64) -> Option<&'static str> {
-    WRITER_REFUSAL
-        .get()
-        .map_or(Some("host_missing"), |judge| judge(channel))
 }
 
 /// The owner a turn under `session_key` would write, as the Codex Herdr turn builds it.

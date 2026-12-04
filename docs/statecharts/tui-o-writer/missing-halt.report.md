@@ -45,17 +45,17 @@ A claim stays reserved while the host checks the joined actor's ledger, waits fo
 
 | Transition | Code coordinates and operation |
 |---|---|
-| `CycleInit` | `src/services/tui_o/writer/host/managed_start.rs:5`, `src/services/tui_o/writer/host.rs:224` and `:674` acquire the claim and start its first actor. |
-| `CycleHalt` | `src/services/tui_o/writer/deliver.rs:415`, `src/services/tui_o/writer/host.rs:769` and `src/services/tui_o/writer/host/restart.rs:25` latch the stop and join before the host continues. `src/services/tui_o/alarm.rs:68` and `:273` deduplicate the operator notification. |
+| `CycleInit` | `src/services/tui_o/writer/host/managed_start.rs:5`, `src/services/tui_o/writer/host.rs:224` and `:686` acquire the claim and start its first actor. |
+| `CycleHalt` | `src/services/tui_o/writer/deliver.rs:415`, `src/services/tui_o/writer/host.rs:781` and `src/services/tui_o/writer/host/restart.rs:25` latch the stop and join before the host continues. `src/services/tui_o/alarm.rs:68` and `:273` deduplicate the operator notification. |
 | `CheckLedger` | `src/services/tui_o/writer/host/restart.rs:45`, `:110`, `:118` and `:132` replay the ledger, withhold an unknown POST, or keep the claim with no actor after the retry. `src/services/tui_o/writer/rotation/readers.rs:145` and `:282` retain source validation. |
 | `FreshStart` | `src/services/tui_o/writer/host/fresh_input.rs:7` checks live ownership and the halted host's fresh permission. `src/services/tui_o/cutover/intake_route/input.rs:104` checks provider, turn policy and fresh evidence. The tmux and Herdr effect boundaries are listed below. |
 | `ConfirmEvidence` | `src/services/tui_o/writer/host/missing.rs:31` and `:74` check fresh producer and durable binding observations or the returned source. `src/services/tui_o/writer/host/restart.rs:146` waits for transient I/O recovery. |
 | `ReplayLedger` | `src/services/tui_o/writer/host/restart.rs:65`, `:118` and `:156` reopen the journal through `src/services/tui_o/writer/host/recover.rs:47`. |
-| `RestartClaimed` | `src/services/tui_o/writer/host/restart.rs:85` waits for ownership and consumes the retry. `src/services/tui_o/writer/host.rs:674` starts the new actor under the same claim. |
-| `RestoreReady` | `src/services/tui_o/writer/actor/publishing.rs:181` restores sources, and `:218` clears the halt. `src/services/tui_o/writer/host.rs:784` publishes owned readiness. |
+| `RestartClaimed` | `src/services/tui_o/writer/host/restart.rs:85` waits for ownership and consumes the retry. `src/services/tui_o/writer/host.rs:686` starts the new actor under the same claim. |
+| `RestoreReady` | `src/services/tui_o/writer/actor/publishing.rs:181` restores sources, and `:218` clears the halt. `src/services/tui_o/writer/host.rs:796` publishes owned readiness. |
 | `PublishOnce` | `src/services/tui_o/writer/deliver.rs:546` admits the HTTP effect under the ownership gate. `:703` reconciles an open result from history and keeps it out of automatic resend. |
 | `LoseOwnership` | `src/services/tui_o/channel_policy.rs:563` closes the obsolete execution gate. `src/services/tui_o/ownership.rs:129` and `:165` implement the loss and effect checks. |
-| `StopHost` | `src/services/tui_o/writer/host.rs:518` and `:800` signal stop and join. `src/services/tui_o/writer/host/managed_start.rs:85` and `:92` stop on retirement and release a settled claim. |
+| `StopHost` | `src/services/tui_o/writer/host.rs:530` and `:815` signal stop and join. `src/services/tui_o/writer/host/managed_start.rs:85` and `:92` stop on retirement and release a settled claim. |
 | Stuttering | `src/services/tui_o/writer/host/missing.rs:125` polls without new evidence. `src/services/tui_o/writer/host/restart.rs:115` sleeps until explicit stop while quarantined. |
 
 | Historical transition | Current code coordinate or historical abstraction |
@@ -66,7 +66,7 @@ A claim stays reserved while the host checks the joined actor's ledger, waits fo
 | `Retire` | `src/services/tui_o/writer/host/managed_start.rs:85` retires the execution claim. |
 | `ReadFailure`, `ReadRecovery` | `src/services/tui_o/writer/host/missing.rs:31` waits for a current readable producer and binding before starting. |
 | `RetireOrphan`, `PresenceRecovery` | `src/services/discord/herdr_terminate/root_replaced.rs:353` recovers retired execution. `src/services/discord/turn_presence/activity/unbound/live.rs:968` maps exact absence to its published observation. |
-| `NormalInput`, `AttachNewSource` | `src/services/turn_host.rs:490` checks the retired execution's launch and `src/services/tui_o/writer/host/missing.rs:96` observes its durable binding. |
+| `NormalInput`, `AttachNewSource` | `src/services/turn_host.rs:491` checks the retired execution's launch and `src/services/tui_o/writer/host/missing.rs:96` observes its durable binding. |
 | `Rest` | `src/services/tui_o/writer/host/missing.rs:125` leaves claim and evidence unchanged while waiting. |
 
 ### Entry points
@@ -79,5 +79,16 @@ A claim stays reserved while the host checks the joined actor's ledger, waits fo
 | Intake worker claim | `src/services/cluster/intake_worker.rs:305` filters discovery. `:352` and `:422` call `src/services/cluster/intake_worker/o_input.rs:6` at preaccept and final acceptance. The route rechecks SQL claim identity, child policy and fresh admission. |
 | Writer claim | `src/services/discord/runtime_bootstrap/o_writer_host.rs:543`, `:861` and `:884` cover gateway boot, execution-owner boot, and refresh. They reach `src/services/tui_o/writer/host/managed_start.rs:5` and `src/services/tui_o/writer/host.rs:224`. |
 | tmux fresh start | `src/services/tui_prompt_dedupe/runtime_binding/codex_policy/fresh_admission.rs:63` observes exact absence or clear. `src/services/codex/absence_launch.rs:359` and `:373` recheck absence and writer ownership at the existing create boundary. |
-| Herdr fresh start | `src/services/turn_host.rs:303`, `:434`, `:490` and `:589` cover preflight, plan, bootstrap eligibility, and the held-front watch. `src/services/codex/herdr_turn.rs:253` rechecks vacancy and writer ownership at the existing launch fence. |
-| Actor exit | `src/services/tui_o/writer/host.rs:769` joins normal exit, closed readiness, ownership-watch closure, and explicit stop. Abnormal join preserves the claim there. `src/services/tui_o/writer/host/restart.rs:25` consumes the joined stop cause. |
+| Herdr fresh start | `src/services/turn_host.rs:304`, `:435`, `:491` and `:574` cover preflight, plan, bootstrap eligibility, and the held-front watch. `src/services/codex/herdr_turn.rs:253` rechecks vacancy and writer ownership at the existing launch fence. |
+| Actor exit | `src/services/tui_o/writer/host.rs:781` joins normal exit, closed readiness, ownership-watch closure, and explicit stop. Abnormal join preserves the claim there. `src/services/tui_o/writer/host/restart.rs:25` consumes the joined stop cause. |
+
+### Launch admission dependency direction
+
+The module-layer audit against `4ce8652b89` identified these four paths. The provider adapter now calls the launch admission contract in `src/services/codex/fresh_start.rs:1`. The O policy installs the checks in `src/services/tui_o/writer/host.rs:395` before publishing boot policy or process readiness.
+
+| Audit ID prefix | Former dependency | Location after the change |
+|---|---|---|
+| `5fdb65a108f2` | `codex::absence_launch` → `tui_o::cutover::intake_route::input` | The tmux check observes Codex channel selection in `tui_o::writer::host::install_fresh_start_checks`. |
+| `ab8c9008d193` | `codex::absence_launch` → `tui_o::writer::host` | The same tmux check reads current writer readiness in the host. |
+| `ebbc2c398fc6` | `codex::absence_launch` → `turn_host` | The tmux create boundary calls `codex::fresh_start::tmux_writer_refusal`. |
+| `b82c5ecb6643` | `codex::herdr_turn` → `turn_host` | The Herdr launch fence and turn planner share `codex::fresh_start::writer_refusal`. |

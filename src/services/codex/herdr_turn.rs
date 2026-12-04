@@ -255,7 +255,7 @@ fn fresh_launch(
                 logical,
             )?;
             let channel = crate::services::codex_tui::canary::CANARY_CHANNEL;
-            if let Some(refusal) = crate::services::turn_host::writer_refusal(channel) {
+            if let Some(refusal) = super::fresh_start::writer_refusal(channel) {
                 return Err(format!("herdr bootstrap: {refusal}"));
             }
         }
