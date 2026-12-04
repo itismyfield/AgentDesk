@@ -482,7 +482,7 @@ mod tests {
             provider.clone(),
             44_008,
             Some("adk-test".to_string()),
-            343_742_347_365_974_026,
+            73_041,
             0,
             77_002,
             "recover this".to_string(),
@@ -492,7 +492,7 @@ mod tests {
             None,
             256,
         );
-        assert_eq!(state.user_msg_id, 0);
+        assert!(state.user_msg_id == 0 && state.request_owner_user_id == 73_041);
         assert_eq!(state.turn_start_offset, Some(256));
         save_inflight_state_in_root(temp.path(), &state).expect("seed matching id-0 row");
         let persisted_path = inflight_state_path(temp.path(), &provider, state.channel_id);
