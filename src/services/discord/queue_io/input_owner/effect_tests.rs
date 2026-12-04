@@ -13,21 +13,7 @@ fn cold_claude_first_prompt_is_one_owner_attempt() {
     let f = Fixture::after_shared_test_env_lock();
     let (name, channel) = ("owner-cold-claude", 7_272_521u64);
     let frame = "first + attachments\nsecond source";
-    frame_renderer(&f, name, frame, &screen(""), &screen(frame), &screen(""));
-    let nonce = "00112233445566778899aabbccdd7521";
-    let root = crate::services::tmux_common::current_tmux_owner_marker();
-    let context = json!({"schema":1,"provider":"claude","created_at":chrono::Utc::now(),
-        "execution_nonce":nonce,"tmux_session":name,"channel_id":channel,
-        "owner_runtime_root":root,"host":"owner-cold-test","expected_native_session_id":null,
-        "launch_mode":"fresh","provider_root":null});
-    let _prepared =
-        crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation::create(
-            serde_json::from_value(context).unwrap(),
-        )
-        .unwrap();
-    let marker = crate::services::tmux_common::session_temp_path(name, "spawn_nonce");
-    std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
-    std::fs::write(marker, nonce).unwrap();
+    let (target, transcript) = cold_claude_fixture(&f, name, channel, frame);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -41,8 +27,6 @@ fn cold_claude_first_prompt_is_one_owner_attempt() {
         serde_json::from_value(json!({"author_id":7,"message_id":id,"channel_id":channel,
             "source_message_ids":[id],"queued_generation":1,"text":frame}))
         .unwrap();
-    let transcript = f.root.path().join("not-created.jsonl");
-    crate::services::claude_tui::readiness::test_support::pre_source(name, &transcript);
     let ticket = Arc::new(std::sync::Mutex::new(None));
     let completion = runtime.block_on(async {
         let dir = crate::services::discord::runtime_store::discord_pending_queue_root()
@@ -65,8 +49,8 @@ fn cold_claude_first_prompt_is_one_owner_attempt() {
         let prepared = PreparedPayload {
             frame: frame.into(),
             sources: vec!["s1".into(), "s2".into()],
-            attempt: json!({"nonce":nonce,"provider":"claude",
-                "target":{"host":"tmux","owner":name,"root":root,"execution_nonce":nonce},
+            attempt: json!({"nonce":target["execution_nonce"],"provider":"claude",
+                "target":target,
                 "source":{"kind":"pre_source","expected_session_id":null,
                     "expected_transcript":null,"binding_watermark":null}}),
         };
@@ -99,6 +83,189 @@ fn cold_claude_first_prompt_is_one_owner_attempt() {
         snapshot["items"].as_array().unwrap().is_empty(),
         "{snapshot}"
     );
+}
+
+fn cold_claude_fixture(
+    fixture: &Fixture,
+    name: &str,
+    channel: u64,
+    frame: &str,
+) -> (serde_json::Value, std::path::PathBuf) {
+    frame_renderer(
+        fixture,
+        name,
+        frame,
+        &screen(""),
+        &screen(frame),
+        &screen(""),
+    );
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let root = crate::services::tmux_common::current_tmux_owner_marker();
+    let context = json!({"schema":1,"provider":"claude","created_at":chrono::Utc::now(),
+        "execution_nonce":nonce,"tmux_session":name,"channel_id":channel,
+        "owner_runtime_root":root,"host":"owner-cold-test","expected_native_session_id":null,
+        "launch_mode":"fresh","provider_root":null});
+    crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation::create(
+        serde_json::from_value(context).unwrap(),
+    )
+    .unwrap();
+    let marker = crate::services::tmux_common::session_temp_path(name, "spawn_nonce");
+    std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
+    std::fs::write(marker, &nonce).unwrap();
+    let transcript = fixture.root.path().join(format!("{name}.jsonl"));
+    crate::services::claude_tui::readiness::test_support::pre_source(name, &transcript);
+    (
+        json!({"host":"tmux","owner":name,"root":root,"execution_nonce":nonce}),
+        transcript,
+    )
+}
+
+#[test]
+fn cold_claude_identity_hold() {
+    use super::super::{drive, held_watch};
+    use adk_test_support::test_support::wait::await_within;
+    use std::{fs, time::Duration};
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let fixture = Fixture::after_shared_test_env_lock();
+    let root = fixture.root.path();
+    // Keep all real tmux operations except reads of physical identity and the lost Enter reply.
+    let shim = root.join("tmux");
+    fs::copy(&shim, root.join("fixture-tmux")).unwrap();
+    fs::write(
+        &shim,
+        r#"#!/bin/sh
+d=${0%/*}
+case "$*" in
+  *'#{pid} #{session_id} #{window_id} #{pane_id} #{pane_pid}')
+    test -f "$d/identity" || exit 1 ;;
+  *if-shell*' Enter ; display-message -p PINNED_KEY_APPLIED'*)
+    if test -f "$d/lost-enter"; then
+      "$d/fixture-tmux" "$@" >/dev/null
+      exit 1
+    fi ;;
+esac
+exec "$d/fixture-tmux" "$@"
+"#,
+    )
+    .unwrap();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let registry = ChannelMailboxRegistry::default();
+    let cap = Duration::from_secs(8);
+    let frame = "first + attachments\nsecond source";
+    for (name, channel, wait, expire, uncertain, payloads, notices) in [
+        ("cold-recovered", 8_652_001, true, false, false, 1, 0),
+        ("cold-expired", 8_652_002, true, true, false, 0, 1),
+        ("cold-uncertain", 8_652_003, false, false, true, 1, 0),
+    ] {
+        let (target, transcript) = cold_claude_fixture(&fixture, name, channel, frame);
+        if uncertain {
+            fs::write(root.join("lost-enter"), "").unwrap();
+        }
+        let identity = root.join("identity");
+        if !wait {
+            fs::write(&identity, "").unwrap();
+        }
+        let pane = root.join(name);
+        let keys = |file| fs::read(pane.join(file)).unwrap_or_default().len();
+        let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
+        let message = 8_000_000_000_000_000_000u64 + channel;
+        let (settled, mut passes) = tokio::sync::mpsc::unbounded_channel();
+        let count_notices = |snapshot: &serde_json::Value| {
+            ["retained_inputs", "refused_inputs", "refused_fronts"]
+                .into_iter()
+                .flat_map(|key| snapshot[key].as_array().into_iter().flatten())
+                .filter(|entry| entry["notice"]["enqueued"] == false)
+                .count()
+        };
+        runtime.block_on(async {
+            mailbox.v2_adopt(root.join(format!("{name}.json")), name.into()).await.unwrap();
+            let original = serde_json::from_value(json!({
+                "author_id":7, "channel_id":channel, "message_id":message,
+                "source_message_ids":[message], "queued_generation":1, "text":frame,
+            })).unwrap();
+            mailbox.v2_admit_ticket(original, name.into()).await.unwrap();
+            drive::test_clock::pin(channel, 10_000);
+            let drive = Arc::new(drive::Drive {
+                mailbox: mailbox.clone(),
+                channel,
+                notice: None,
+                settled: Some(Arc::new(move || {
+                    let _ = settled.send(());
+                    Box::pin(async {})
+                })),
+                handoff: {
+                    let mailbox = mailbox.clone();
+                    Arc::new(move |front| {
+                        let mailbox = mailbox.clone();
+                        let prepared = PreparedPayload {
+                            frame: front.1.text.clone(),
+                            sources: vec![],
+                            attempt: json!({
+                                "nonce":uuid::Uuid::new_v4().simple().to_string(), "provider":"claude",
+                                "target":target, "source":{"kind":"pre_source","expected_session_id":null,
+                                "expected_transcript":null,"binding_watermark":null}
+                            }),
+                        };
+                        let leaf = cold_claude(name.into(), transcript.display().to_string(), 0, Arc::default());
+                        Box::pin(async move {
+                            let claim = drive::claim_turn(&mailbox, message, &front).await?
+                                .ok_or("cold front not granted")?;
+                            match pump::submit_front(&mailbox, Some(claim), prepared, Arc::new(move || drive::wall_ms(channel)), leaf).await? {
+                                Completion::Submitted => Ok(()),
+                                other => Err(format!("{other:?}")),
+                            }
+                        })
+                    })
+                },
+            });
+            let snapshot = || mailbox.v2_request(|slot| slot.as_ref().unwrap().json());
+            drive::wake(drive.clone());
+            await_within(passes.recv(), cap).await.unwrap();
+            if wait {
+                let held = snapshot().await.unwrap();
+                let due = held["readiness_holds"][0]["due_at_ms"].as_u64()
+                    .unwrap_or_else(|| panic!("{name} original missing readiness due: {held}"));
+                assert_eq!(keys("received"), 0, "{name}");
+                assert_eq!(count_notices(&held), 0, "{name}");
+                for _ in 0..2 {
+                    let (_, read) = held_watch::watch_observed(drive.clone(), message);
+                    assert_eq!(await_within(read, cap).await.unwrap().verdict, held_watch::Verdict::Keep);
+                }
+                assert_eq!(keys("received"), 0, "{name}");
+                assert_eq!(snapshot().await.unwrap()["readiness_holds"][0]["due_at_ms"], due);
+                if expire {
+                    mailbox.v2_request(move |slot| {
+                        let owner = slot.as_mut().unwrap();
+                        owner.tick(due)?;
+                        owner.tick(due + 1)
+                    }).await.unwrap();
+                }
+                let (_, read) = held_watch::watch_observed(drive.clone(), message);
+                fs::write(&identity, "").unwrap();
+                assert_eq!(await_within(read, cap).await.unwrap().verdict, held_watch::Verdict::Wake);
+                await_within(passes.recv(), cap).await.unwrap();
+            } else {
+                assert_eq!(snapshot().await.unwrap()["head_injection"]["phase"], "unknown");
+                drive::wake(drive);
+                await_within(passes.recv(), cap).await.unwrap();
+            }
+            assert_eq!(count_notices(&snapshot().await.unwrap()), notices, "{name}");
+        });
+        if payloads > 0 {
+            crate::services::claude_tui::input::submission::tests::wait("first Enter", || {
+                keys("enters") > 0
+            });
+            assert_eq!(fs::read_to_string(pane.join("frame")).unwrap(), frame);
+        }
+        assert_eq!(keys("payloads"), payloads, "{name}");
+        assert_eq!(keys("enters"), payloads, "{name}");
+        fs::remove_file(identity).unwrap();
+    }
 }
 
 /// A scripted busy Claude pane with `composer` typed in it and `chip` shown in its box instead.
