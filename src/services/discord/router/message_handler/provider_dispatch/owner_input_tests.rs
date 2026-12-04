@@ -743,10 +743,9 @@ fn owned_failure_after_a_key_keeps_the_created_session() {
         Enter to confirm · Esc to cancel\n";
     let rig = rig("oc-keyed", 7_272_518, "startup", dialog.into(), IDLE);
     let _driver = rig.trace_driver();
-    start_failure::fail_prompt_load_after_startup(&rig);
     let owner = rig.f.root.path().join("oc-keyed-marker");
     fs::write(&owner, "owner").unwrap();
-    let result = rig.fresh_owned(&owner, None);
+    let result = start_failure::run_keyed_load_refusal(&rig, &owner);
     assert!(result.is_err(), "{result:?}");
     assert_eq!(rig.events(), ["Enter"]);
     rig.uncertain();

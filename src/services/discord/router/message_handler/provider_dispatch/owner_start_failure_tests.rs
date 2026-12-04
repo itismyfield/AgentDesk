@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::sync::mpsc;
 
 /// Repaint the composer after the startup key, then refuse the prompt's buffer load.
-pub(super) fn fail_prompt_load_after_startup(rig: &Rig) {
+fn fail_prompt_load_after_startup(rig: &Rig) {
     fs::write(rig.renderer.join("body"), "").unwrap();
     // A menu confirmation is not a native user turn; keep its renderer record off the transcript.
     fs::write(
@@ -40,6 +40,38 @@ pub(super) fn fail_prompt_load_after_startup(rig: &Rig) {
     );
     rig.mark("after-Enter", &repaint);
     rig.mark("fail-load", "");
+}
+
+pub(super) fn run_keyed_load_refusal(rig: &Rig, owner: &Path) -> Result<(), String> {
+    use crate::services::claude_tui::{input::FRESH_TIMEOUT_FOR_TESTS, readiness::test_support};
+
+    struct RestoreTimeout(Option<Duration>);
+    impl Drop for RestoreTimeout {
+        fn drop(&mut self) {
+            FRESH_TIMEOUT_FOR_TESTS.with(|timeout| timeout.set(self.0));
+        }
+    }
+
+    fail_prompt_load_after_startup(rig);
+    test_support::pre_source(&rig.name, &rig.transcript());
+    let _timeout = RestoreTimeout(
+        FRESH_TIMEOUT_FOR_TESTS.with(|timeout| timeout.replace(Some(Duration::from_secs(5)))),
+    );
+    let result = rig.fresh_owned(owner, None);
+
+    let trace =
+        fs::read_to_string(rig.f.root.path().join(format!("{}-owner/trace", rig.name))).unwrap();
+    let mut calls = trace.lines();
+    assert!(
+        calls.any(|call| call.contains("send-keys") && call.ends_with(" Enter"))
+            && calls.any(|call| call.split_whitespace().any(|arg| arg == "load-buffer")),
+        "the startup Enter must precede the refused buffer load: {trace}"
+    );
+    assert!(
+        !trace.split_whitespace().any(|arg| arg == "paste-buffer"),
+        "a refused buffer load must never paste: {trace}"
+    );
+    result
 }
 
 const BUDGET: Duration = Duration::from_secs(30);
