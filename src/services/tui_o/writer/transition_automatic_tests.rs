@@ -184,12 +184,15 @@ async fn automatic_retention_eventually_retires_old_sources_past_unknown_budget(
 
 #[tokio::test(start_paused = true)]
 async fn automatic_retention_retires_every_source_from_two_historical_panes() {
-    let chain = chain_named(257, true, |n| (format!("h{n}"), aged_row(n, 8, true)));
+    // Each historical pane exceeds the 64-candidate probe budget by one.
+    const SOURCES_PER_PANE: usize = 65;
+    const HOPS: usize = 2 * SOURCES_PER_PANE + 1;
+    let chain = chain_named(HOPS, true, |n| (format!("h{n}"), aged_row(n, 8, true)));
     let panes = [format!("{}-a", chain.pane), format!("{}-b", chain.pane)];
     for event in chain.bindings.events.lock().unwrap().iter_mut() {
         if event.seq >= 2 {
             let old = event.seq - 2;
-            event.tmux_session = panes[usize::from(old > 128)].clone();
+            event.tmux_session = panes[usize::from(old > SOURCES_PER_PANE as u64)].clone();
         }
     }
     let _current = chain.current();
@@ -208,15 +211,16 @@ async fn automatic_retention_retires_every_source_from_two_historical_panes() {
         end.pane = pane.clone();
         automatic_request(&chain, &actor, request, idle(true)).await;
     }
-    let retired = (1..257)
+    let retired = (1..HOPS)
         .filter(|source| chain.cursor(*source).retired)
         .count();
     assert_eq!(
-        retired, 256,
-        "[auto:panes_all] each historical pane's single automatic job must retire all 128 sources"
+        retired,
+        2 * SOURCES_PER_PANE,
+        "[auto:panes_all] each historical pane's single automatic job must retire all {SOURCES_PER_PANE} sources"
     );
     assert!(
-        !chain.cursor(257).retired,
+        !chain.cursor(HOPS).retired,
         "[auto:panes_all] current source must remain readable"
     );
     halt(actor.stop, actor.task).await;
