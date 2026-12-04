@@ -263,7 +263,7 @@ async fn herdr_codex_clear_drains_and_retires_only_its_old_cursor() {
         )
         .unwrap();
         let hook = HookSignal {
-            event: "SessionStart".into(),
+            event: "session_start".into(),
             source: Some("startup".into()),
             transcript_path: Some(source.path.display().to_string()),
             received_at: Utc::now(),
