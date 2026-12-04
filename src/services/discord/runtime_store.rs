@@ -1291,6 +1291,12 @@ mod generation_allocation_tests {
         assert_eq!(state.generation(load), 19);
         expect(state.allocate(allocate), 8, ADVANCED);
 
+        let published = ProcessGenerationAllocation {
+            generation: 42,
+            route: GenerationAllocationRoute::ParentSyncFailed,
+        };
+        assert_eq!(state.binding(Some(published), load), published);
+
         state.set_pin(Some(73));
         expect(
             state.allocate(allocate),
@@ -1298,7 +1304,7 @@ mod generation_allocation_tests {
             GenerationAllocationRoute::Unwitnessed,
         );
         expect(
-            state.binding(None, load),
+            state.binding(Some(published), load),
             73,
             GenerationAllocationRoute::Unwitnessed,
         );

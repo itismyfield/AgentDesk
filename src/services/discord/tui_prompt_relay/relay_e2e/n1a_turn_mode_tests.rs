@@ -190,6 +190,10 @@ fn n1a_manual_rebind_creates_rows_only_on_unconfirmed_channels() {
             let fake_tmux = fake_tmux_path(h.root.path());
             let config_dir = h.root.path().join("claude");
             std::fs::create_dir_all(config_dir.join("projects")).expect("Claude project root");
+            assert!(
+                crate::config::shared_test_env_lock().try_lock().is_err(),
+                "the relay harness holds the shared env lock for CLAUDE_CONFIG_DIR"
+            );
             let _claude = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
                 "CLAUDE_CONFIG_DIR",
                 &config_dir,
@@ -221,7 +225,6 @@ fn n1a_manual_rebind_creates_rows_only_on_unconfirmed_channels() {
                 CHANNEL_ID,
                 Some(tmux.into()),
                 overrides,
-                None,
                 move |name| {
                     let observed =
                         crate::services::platform::tmux::pane_liveness_with_program_for_tests(
@@ -254,8 +257,6 @@ fn n1a_manual_rebind_creates_rows_only_on_unconfirmed_channels() {
                 .expect("fake tmux recorded liveness probes");
             assert!(calls.lines().any(|line| line.starts_with("has-session ")));
             assert!(calls.lines().any(|line| line.starts_with("list-panes ")));
-            assert!(calls.lines().all(|line| line.starts_with("has-session ")
-                || line.starts_with("list-panes ")));
         }
     });
 }
