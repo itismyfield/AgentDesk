@@ -62,7 +62,7 @@ applied=
 if [ -f "$d/pinned" ] && [ "$2" = if-shell ]; then
   case "$7" in
     paste-buffer\ *) set -- "$1" paste-buffer ;;
-    send-keys\ *) set -- "$1" send-keys Enter ;;
+    send-keys\ *) key=${7%% ;*}; set -- "$1" send-keys "${key##* }" ;;
     *) exit 1 ;;
   esac
   applied=PINNED_KEY_APPLIED

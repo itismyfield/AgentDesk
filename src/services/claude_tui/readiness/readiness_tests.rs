@@ -642,3 +642,92 @@ fn late_startup_picker_enters_once_before_start_and_then_submits_one_original() 
     assert!(handled);
     assert_eq!(tmux.sends(), ["Enter", "load", "paste", "Enter"]);
 }
+
+#[cfg(unix)]
+#[test]
+fn workspace_trust_picker_selects_yes_before_enter() {
+    use super::super::input::{
+        self, PromptReadinessKind,
+        submission::tests::{ScriptedTmux, view},
+    };
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let home = dirs::home_dir().unwrap();
+    let menu = format!(
+        "\
+────────────────────────────────────────────────────────────────────────────────
+ Accessing workspace:
+
+ {}/i8653-fixture
+
+ Quick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source
+ project, or work from your team). If not, take a moment to review what's in this folder first.
+
+ Claude Code'll be able to read, edit, and execute files here.
+
+ Security guide
+
+ {{rows}}
+
+ Enter to confirm · Esc to cancel
+",
+        home.display()
+    );
+    for (sample, rows, keys) in [
+        (
+            "2.1.336",
+            "❯ No, exit\n   Yes, I trust this folder",
+            &["Down", "Enter", "load", "paste", "Enter"][..],
+        ),
+        (
+            "numbered",
+            "❯ 1. Yes, I trust this folder\n   2. No, exit",
+            &["Enter", "load", "paste", "Enter"][..],
+        ),
+        (
+            "selection missing",
+            "  No, exit\n   Yes, I trust this folder",
+            &[][..],
+        ),
+    ] {
+        let r = Rig::new();
+        let tmux = ScriptedTmux::new(&menu.replace("{rows}", rows));
+        tmux.set_dead(false);
+        tmux.enable_pinned_input();
+        let dir = tmux.directory();
+        fs::write(
+            dir.join("selected_yes"),
+            menu.replace("{rows}", "  No, exit\n ❯ Yes, I trust this folder"),
+        )
+        .unwrap();
+        fs::write(dir.join("composer"), view("", false)).unwrap();
+        fs::write(
+            dir.join("on_key"),
+            format!(
+                r#"cd {dir} || exit 1
+case "$1" in
+  Down) cp selected_yes screen ;;
+  Enter)
+    if grep -Eq '❯ ([0-9]+\. )?Yes, I trust this folder$' screen; then
+      cp composer screen
+    elif grep -q 'Quick safety check' screen; then
+      touch dead
+    fi ;;
+esac
+"#,
+                dir = shell_quote(dir)
+            ),
+        )
+        .unwrap();
+        input::FRESH_TIMEOUT_FOR_TESTS.with(|budget| budget.set(Some(Duration::from_secs(2))));
+        let result = input::send_prompt_with_readiness(
+            &r.session,
+            "one original",
+            PromptReadinessKind::FreshTurn,
+            None,
+        );
+        input::FRESH_TIMEOUT_FOR_TESTS.with(|budget| budget.set(None));
+        assert_eq!(tmux.sends(), keys, "{sample}: {result:?}");
+        assert_eq!(result.is_ok(), !keys.is_empty(), "{sample}: {result:?}");
+    }
+}
