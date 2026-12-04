@@ -42,6 +42,11 @@ impl ProviderFixture {
             "gemini" => r#"{"type":"result","status":"success","result":"done"}"#,
             _ => r#"{"type":"result","subtype":"success","result":"done"}"#,
         };
+        let heartbeat = if provider == "antigravity" {
+            r#"{"event":"heartbeat"}"#
+        } else {
+            "{}"
+        };
         let source = dir.path().join("provider.src");
         std::fs::write(&source, format!(r#"#!/usr/bin/env python3
 import json, os, pathlib, subprocess, sys, time
@@ -53,11 +58,11 @@ root = pathlib.Path(sys.argv[1])
 (root / "ready").touch()
 end = time.monotonic() + 8
 while time.monotonic() < end:
-    if sys.argv[2].endswith("continuous"): print('{{"event":"heartbeat"}}', flush=True)
+    if sys.argv[2].endswith("continuous"): print(sys.argv[3], flush=True)
     time.sleep(.005)
 (root / "fd-closed").touch()
 '''
-child = subprocess.Popen([sys.executable, '-c', code, str(root), mode], start_new_session=mode.startswith('escaped'), stdout=subprocess.DEVNULL if mode == 'delayed_normal' else None, stderr=subprocess.DEVNULL if mode == 'delayed_normal' else None)
+child = subprocess.Popen([sys.executable, '-c', code, str(root), mode, {heartbeat:?}], start_new_session=mode.startswith('escaped'), stdout=subprocess.DEVNULL if mode == 'delayed_normal' else None, stderr=subprocess.DEVNULL if mode == 'delayed_normal' else None)
 (root / 'identity').write_text(json.dumps([os.getpid(), os.getpgrp(), child.pid, os.getpgid(child.pid)]))
 owner_deadline = time.monotonic() + 5
 while not (root / 'ready').exists() or not (root / 'owner-ack').exists():

@@ -130,6 +130,7 @@ fn launch_artifact_provider_hint_from_path(path: &Path) -> Option<String> {
     let stem = path.file_stem()?.to_str()?;
     ["codex", "claude"]
         .into_iter()
+        .chain(crate::domain::provider::retired_provider_ids().iter().copied())
         .find(|provider| stem.starts_with(&format!("{provider}-")))
         .map(str::to_string)
 }
