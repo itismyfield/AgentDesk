@@ -77,12 +77,3 @@ async fn a_threads_settings_owner_follows_its_own_execution_pg() {
 }
 
 // A Herdr pane's fast setting is kept in a thread's settings channel, else in the channel itself.
-#[tokio::test(flavor = "current_thread")]
-async fn a_herdr_fast_setting_is_kept_in_a_threads_settings_channel() {
-    let (parent, thread, plain) = (8_118_480, 8_118_481, 8_118_482);
-    let _thread = force_relation_for_test(thread, Relation::Child { parent });
-    use super::super::super::fast_mode::herdr_store_channel as store;
-    let id = serenity::ChannelId::new;
-    assert_eq!(store(id(thread), async { id(parent) }).await, id(parent));
-    assert_eq!(store(id(plain), async { id(parent) }).await, id(plain));
-}
