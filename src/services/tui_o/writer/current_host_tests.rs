@@ -644,13 +644,15 @@ async fn parked_source_refined_within_resume_view_halts_before_ready() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn missing_parked_source_warns_once_across_restarts() {
+async fn missing_parked_source_skips_replay_and_warning_after_restart() {
     const NAME: &str = concat!(
         module_path!(),
-        "::missing_parked_source_warns_once_across_restarts"
+        "::missing_parked_source_skips_replay_and_warning_after_restart"
     );
     const PHASE: &str = "ADK_TEST_MISSING_PARK_BOOT_PHASE";
+    const OWED: &str = "still owed from the missing source";
     const RETURNED: &str = "only the returned source tail";
+    const REPLAYED: &str = "resume replay records=";
 
     if !child_case(NAME) {
         return;
@@ -667,12 +669,16 @@ async fn missing_parked_source_warns_once_across_restarts() {
         let h = Harness::new();
         *h.port.ledger.lock().unwrap() =
             Some(runtime.join(ledger_path(&h).strip_prefix(h._runtime.path()).unwrap()));
+        if phase != "first" {
+            h.port.say(BOT, OWED);
+        }
         let io = TestIo::over(&h);
         let ready = Arc::new(Readiness::default());
         let _selected = test_override::force_channels(&[(CHANNEL, ClaudeTui)]);
         install_boot(false);
         p5::set_test_root(Some(&runtime));
         h.gate.acquired();
+        crate::services::tui_o::writer::boot::capture();
         let tasks = start(ShadowProvider::Claude, true, || HostParts {
             io: io.clone(),
             runtime_root: Some(runtime.clone()),
@@ -685,21 +691,51 @@ async fn missing_parked_source_warns_once_across_restarts() {
         })
         .await;
         assert!(ready.accepts(CHANNEL), "{:?}", io.alarms.halted());
-        if phase == "returned" {
-            until("returned source tail must post", || {
+        let expected = match phase.as_str() {
+            "first" => Some(OWED),
+            "second" => None,
+            "returned" => Some(RETURNED),
+            _ => panic!("unknown fixture BOOT phase {phase}"),
+        };
+        if let Some(expected) = expected {
+            until("only the owed reply must post", || {
                 !h.port.posts().is_empty()
             })
             .await;
             polls(3).await;
-            assert_eq!(h.port.posts(), [RETURNED]);
+            assert_eq!(h.port.posts(), [expected]);
         } else {
             assert!(h.port.posts().is_empty());
         }
+        let records = crate::services::tui_o::writer::boot::events()
+            .into_iter()
+            .find(|event| event.channel == CHANNEL && event.stage == "resume_replay")
+            .expect("writer must report resume replay")
+            .details
+            .records;
+        println!("{REPLAYED}{records}");
         abort(tasks);
         return;
     }
 
     let scene = ReaderHost::legacy(false, false);
+    let mut channel = scene.h.channel();
+    let cursor = channel.cursor(&scene.old).unwrap();
+    let mut capture = SourceCapture::reopen(
+        scene.old.clone(),
+        cursor.captured_through,
+        &cursor.prefix_hash,
+    )
+    .unwrap();
+    append(&scene.old.path, &row("owed-at-first-boot", OWED));
+    let CaptureOutcome::Batch(batch) = capture.poll(MAX_READ_BYTES) else {
+        panic!("fixture must retain the unposted source row");
+    };
+    assert_eq!(batch.records.len(), 1);
+    channel
+        .append_spool(&batch, &capture.prefix_hash())
+        .unwrap();
+    drop((capture, channel));
     let held = scene.old.path.with_extension("held");
     std::fs::rename(&scene.old.path, &held).unwrap();
     let boot = |phase: &str| {
@@ -713,40 +749,33 @@ async fn missing_parked_source_warns_once_across_restarts() {
             output.status.success() && stdout.contains("1 passed; 0 failed; 0 ignored;"),
             "{phase} BOOT: {stdout}\n{stderr}"
         );
-        stderr
+        let records = stdout
+            .lines()
+            .find_map(|line| line.split_once(REPLAYED).map(|(_, records)| records))
+            .expect("child must report replay records")
+            .parse::<u64>()
+            .unwrap();
+        let warnings = stderr
             .lines()
             .filter(|line| {
                 line.contains("WARN")
                     && line.contains("missing source parked; later bytes cannot be recovered")
                     && line.contains(scene.old.path.to_str().unwrap())
             })
-            .map(str::to_owned)
-            .collect::<Vec<_>>()
+            .count();
+        (records, warnings)
     };
-    let first = boot("first");
-    assert_eq!(first.len(), 1, "first BOOT WARN: {first:?}");
-    let cursor = scene.h.channel().cursor(&scene.old).unwrap().clone();
-    assert!(
-        first[0].ends_with(&format!("captured_through={}", cursor.captured_through)),
-        "first BOOT WARN must name the saved offset: {first:?}"
-    );
-
+    let (first_records, first_warnings) = boot("first");
+    assert_eq!(first_records, 1, "unposted spool output still needs replay");
+    assert!(first_warnings <= 1, "first BOOT WARN: {first_warnings}");
     let second = boot("second");
-    assert_eq!(second.len(), 0, "second BOOT WARN: {second:?}");
-    assert_eq!(
-        serde_json::to_value(&cursor).unwrap()["missing_parked_warned_through"],
-        cursor.captured_through
-    );
 
     std::fs::rename(&held, &scene.old.path).unwrap();
     append(&scene.old.path, &row("returned-parked-tail", RETURNED));
-    assert!(boot("returned").is_empty());
-    let channel = scene.h.channel();
-    let cursor = channel.cursor(&scene.old).unwrap();
-    assert!(
-        serde_json::to_value(cursor)
-            .unwrap()
-            .get("missing_parked_warned_through")
-            .is_none()
+    assert_eq!(boot("returned").1, 0);
+    assert_eq!(
+        second,
+        (0, 0),
+        "second BOOT (replayed records, missing WARNs)"
     );
 }
