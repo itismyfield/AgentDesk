@@ -7,6 +7,9 @@ ROOT = Path(__file__).resolve().parents[1]
 SPECIFIC_USER_HOME = re.compile(
     r"/Users/(?!REPLACE_ME\b|user\b|me\b|example\b)[A-Za-z0-9._-]+"
 )
+NUMERIC_DISCORD_ID = re.compile(
+    r"(?<![0-9])[0-9]{17,20}(?![0-9])|(?<![0-9_])[0-9](?:_?[0-9]){16,19}(?![0-9_])"
+)
 
 
 class PortableDocsExamplesTests(unittest.TestCase):
@@ -47,6 +50,18 @@ class PortableDocsExamplesTests(unittest.TestCase):
             with self.subTest(path=relative_path):
                 text = self.read(relative_path)
                 self.assertIsNone(SPECIFIC_USER_HOME.search(text))
+
+    def test_codex_herdr_bootstrap_report_names_canary_without_numeric_id(self):
+        text = self.read("docs/statecharts/session-lifecycle/codex-herdr-bootstrap.report.md")
+        line = next((line for line in text.splitlines() if "The Codex canary channel" in line), "")
+        self.assertTrue(
+            NUMERIC_DISCORD_ID.search(line) is None,
+            "The example must omit numeric Discord IDs",
+        )
+        self.assertTrue(
+            "`codex_tui::canary::CANARY_CHANNEL`" in line,
+            "The canary report must reference the channel constant",
+        )
 
 
 if __name__ == "__main__":
