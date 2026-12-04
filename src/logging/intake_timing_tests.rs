@@ -109,7 +109,7 @@ fn one_line_per_message_follows_the_trace_across_tasks_and_threads() {
     }
     let ms = |name: &str| field(line, &format!("{name}_ms")).parse::<u64>().unwrap();
     assert!(
-        ms("front") <= ms("applied"),
+        ms("front") <= ms("claim"),
         "the first grant's front stage: {line}"
     );
     assert_eq!(field(line, "db_ops"), "2", "{line}");
