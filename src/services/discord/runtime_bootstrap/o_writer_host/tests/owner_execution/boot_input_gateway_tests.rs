@@ -259,6 +259,98 @@ async fn writer_boot_native_gateway_redelivery_starts_one_original_after_ready_p
     .await;
 }
 
+async fn assert_startup_custody(f: &mut Fixture, timed_out: bool) {
+    f.release.add_permits(1);
+    for handle in f.handles.drain(..) {
+        crate::test_support::wait::await_within(handle.stop_and_join(), Duration::from_secs(5))
+            .await
+            .unwrap();
+    }
+    assert!(!host::process_readiness().is_hosted(f.channel));
+    let snapshot = cutover::boot_snapshot().unwrap();
+    snapshot.install_execution(f.channel, None);
+    let boot = snapshot.adopted(crate::services::tui_o::channel_policy::Adoption::Committed);
+    let _boot = cutover::test_override::force_boot(boot);
+    let snapshot = cutover::boot_snapshot().unwrap();
+    if timed_out {
+        snapshot.install_execution_observation(
+            f.channel,
+            Err(execution::ReadError::temporary(
+                "execution owner PG read timed out",
+            )),
+        );
+    }
+    prepare_gateway(f).await;
+    let event = gateway_message(f);
+    deliver_gateway(f, &event).await;
+    let blocked = f
+        .gateway_posts
+        .written_texts()
+        .iter()
+        .any(|text| text.starts_with("⛔"));
+    assert_eq!(
+        (blocked, f.disk().len()),
+        (false, 1),
+        "startup input must reach custody without a blocked notice"
+    );
+    assert_one_custody(f);
+
+    let observed = execution::read_observation(
+        f.shared.pg_pool.as_ref().unwrap(),
+        "claude",
+        f.channel,
+        "mac-a",
+        || Ok(false),
+    )
+    .await;
+    assert!(matches!(observed, Ok(Some(_))));
+    snapshot.install_execution_observation(f.channel, observed);
+    let parts = parts_with_rest(
+        &f.shared,
+        &ProviderKind::Claude,
+        None,
+        Some(f.discord.http.clone()),
+    );
+    f.handles = host::start_managed(
+        ShadowProvider::Claude,
+        true,
+        cutover::boot_ownership(),
+        || parts,
+    );
+    assert_eq!(f.handles.len(), 1);
+    release_and_assert_one_effect(f).await;
+    deliver_gateway(f, &event).await;
+    assert_eq!(f.effects.load(Ordering::SeqCst), 1);
+    assert!(
+        f.gateway_posts
+            .written_texts()
+            .iter()
+            .all(|text| !text.starts_with("⛔"))
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn writer_boot_startup_custody_before_writer_registration_pg() {
+    scenario(
+        "boot_input_gateway_tests::writer_boot_startup_custody_before_writer_registration_pg",
+        73_369_544,
+        "mac-a",
+        |f| Box::pin(assert_startup_custody(f, false)),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn writer_boot_startup_custody_after_owner_read_timeout_pg() {
+    scenario(
+        "boot_input_gateway_tests::writer_boot_startup_custody_after_owner_read_timeout_pg",
+        73_369_545,
+        "mac-a",
+        |f| Box::pin(assert_startup_custody(f, true)),
+    )
+    .await;
+}
+
 #[derive(Clone)]
 struct HistoryState {
     channel: u64,

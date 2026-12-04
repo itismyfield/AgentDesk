@@ -484,11 +484,13 @@ RestartPreparedEventuallyPosted == restart.prepared ~> restart.acked
 \* and a deadline that can interleave with both dependencies opening.
 TransientInit ==
     /\ BaseInit /\ BootDormant /\ RouteDormant /\ RestartDormant
-    /\ transient = [stage |-> "unseen", lease |-> FALSE, writer |-> FALSE,
-        stored |-> FALSE, checkpoint |-> FALSE, wake |-> FALSE,
-        expired |-> FALSE, repeated |-> FALSE, executions |-> 0, notices |-> 0]
+    /\ \E origin \in {"lease", "writerStartup", "executionRead"} :
+        transient = [stage |-> "unseen", origin |-> origin,
+            lease |-> origin # "lease", pg |-> origin # "executionRead", writer |-> FALSE,
+            stored |-> FALSE, checkpoint |-> FALSE, wake |-> FALSE,
+            expired |-> FALSE, repeated |-> FALSE, executions |-> 0, notices |-> 0]
 
-TransientReady == transient.lease /\ transient.writer
+TransientReady == transient.lease /\ transient.pg /\ transient.writer
 
 TransientInput ==
     /\ transient.stage = "unseen"
@@ -502,11 +504,15 @@ TransientCheckpoint ==
 TransientLease ==
     /\ transient.stage # "unseen" /\ ~transient.lease
     /\ transient' = [transient EXCEPT !.lease = TRUE,
-         !.wake = @ \/ (transient.writer /\ transient.stored)]
+         !.wake = @ \/ (transient.pg /\ transient.writer /\ transient.stored)]
 TransientWriter ==
     /\ transient.stage # "unseen" /\ ~transient.writer
     /\ transient' = [transient EXCEPT !.writer = TRUE,
-         !.wake = @ \/ (transient.lease /\ transient.stored)]
+         !.wake = @ \/ (transient.lease /\ transient.pg /\ transient.stored)]
+TransientExecutionRead ==
+    /\ transient.stage # "unseen" /\ ~transient.pg
+    /\ transient' = [transient EXCEPT !.pg = TRUE,
+         !.wake = @ \/ (transient.lease /\ transient.writer /\ transient.stored)]
 TransientLevel ==
     /\ transient.stage = "held" /\ transient.stored /\ TransientReady /\ ~transient.wake
     /\ transient' = [transient EXCEPT !.wake = TRUE]
@@ -525,7 +531,7 @@ TransientClaim ==
     /\ transient' = [transient EXCEPT !.executions = @ + 1, !.stage = "executed", !.wake = FALSE]
 TransientNext ==
     /\ TransientInput \/ TransientStored \/ TransientCheckpoint \/ TransientLease
-         \/ TransientWriter \/ TransientLevel \/ TransientRedelivery \/ TransientDeadline
+         \/ TransientWriter \/ TransientExecutionRead \/ TransientLevel \/ TransientRedelivery \/ TransientDeadline
          \/ TransientNotice \/ TransientClaim
     /\ UNCHANGED <<vars, bootVars, routeVars, restart>>
 TransientSpec ==

@@ -511,7 +511,7 @@ impl BootChannels {
         channel: u64,
         permit: Option<Result<Arc<super::ownership::execution::OwnerPermit>, String>>,
     ) {
-        self.install_execution_view(channel, permit, None);
+        self.install_execution_view(channel, permit, false, None);
     }
 
     pub fn install_execution_observation(
@@ -524,9 +524,12 @@ impl BootChannels {
     ) {
         match result {
             Ok(permit) => self.install_execution(channel, permit.map(Ok)),
-            Err(error) => {
-                self.install_execution_view(channel, Some(Err(error.reason)), error.remote_owner)
-            }
+            Err(error) => self.install_execution_view(
+                channel,
+                Some(Err(error.reason)),
+                error.temporary,
+                error.remote_owner,
+            ),
         }
     }
 
@@ -534,6 +537,7 @@ impl BootChannels {
         &self,
         channel: u64,
         permit: Option<Result<Arc<super::ownership::execution::OwnerPermit>, String>>,
+        temporary: bool,
         remote_owner: Option<String>,
     ) {
         use super::ownership::execution::View;
@@ -565,6 +569,7 @@ impl BootChannels {
                         permit: Ok(bound),
                         candidate: old.candidate.clone(),
                         retained: None,
+                        temporary: false,
                         remote_owner: None,
                     },
                 );
@@ -584,6 +589,7 @@ impl BootChannels {
                 return;
             }
             Some(Err(reason)) => View {
+                temporary,
                 remote_owner,
                 ..View::held(reason)
             },
@@ -602,6 +608,7 @@ impl BootChannels {
                     permit: Ok(permit),
                     candidate,
                     retained: None,
+                    temporary: false,
                     remote_owner: None,
                 }
             }
@@ -657,6 +664,7 @@ impl BootChannels {
                     permit: Err(reason),
                     candidate,
                     retained: prior.filter(|_| temporary),
+                    temporary,
                     remote_owner,
                 },
             );
@@ -708,6 +716,7 @@ impl BootChannels {
                     permit: Ok(restored),
                     candidate: old.candidate,
                     retained: None,
+                    temporary: false,
                     remote_owner: None,
                 },
             );

@@ -2,7 +2,7 @@
 
 Refs #8620. Baseline `59a4a5d6576a8517e72f0fbd1bd96a1a42d719f2`.
 
-[WriterWakeTransient.cfg](WriterWakeTransient.cfg) reached 154 distinct states at depth 10. TLC passed the safety and liveness checks with both orders of lease and writer recovery. The deadline can win before recovery, or recovery can suppress the notice. The model has one Discord source, one outage and a successful Discord notice receipt. The queue and Discord nonce are the implementation's custody and notice identities.
+[WriterWakeTransient.cfg](WriterWakeTransient.cfg) covers startup before writer registration and an execution-owner PG timeout before any verified permit. TLC passed the safety and liveness checks over 406 distinct states with both orders of lease and writer recovery. The deadline can win before recovery, or recovery can suppress the notice. The model has one Discord source, one outage and a successful Discord notice receipt. The queue and Discord nonce are the implementation's custody and notice identities.
 
 ```mermaid
 stateDiagram-v2
@@ -19,6 +19,7 @@ stateDiagram-v2
 | `TransientStored` | `src/services/discord/router/intake_dispatch/boot_custody.rs:303` and `src/services/discord/router/intake_dispatch.rs:489` |
 | `TransientCheckpoint` | `src/services/discord/router/intake_dispatch.rs:300` |
 | `TransientLease` | `src/services/discord/runtime_bootstrap/gateway_lease.rs:888` and `src/services/discord/router/intake_dispatch/boot_custody.rs:53` |
+| `TransientExecutionRead` | `src/services/discord/runtime_bootstrap/owner_execution.rs:96`, `src/services/tui_o/channel_policy.rs:517` and `src/services/tui_o/cutover/intake_route/input.rs:51` |
 | `TransientWriter` | `src/services/discord/runtime_bootstrap/o_writer_host.rs:422` |
 | `TransientLevel` | `src/services/discord/router/intake_dispatch/boot_custody.rs:102`, `:131` |
 | `TransientRedelivery` | `src/services/discord/router/intake_gate.rs:261` and `src/services/discord/queue_io/input_owner/ingress.rs:463` |
@@ -28,7 +29,7 @@ stateDiagram-v2
 | Intake observation | Transient evidence | Custody and retry |
 | --- | --- | --- |
 | Routed-source and replay preflight, `src/services/discord/router/intake_dispatch/admission.rs:116` | Typed SQLx connection, pool acquire timeout or PostgreSQL shutdown error | Live V1/V2 enqueue. A V1 drain restores the claimed head and a V2 drain retains the admission ticket. |
-| O writer readiness, `src/services/discord/router/intake_dispatch/admission.rs:170` | Gateway lease `Unknown` on a local writer, suspended verified execution permit, or writer startup | Same queue custody, then re-read readiness. Lease and writer wakeups use the existing queue claims. |
+| O writer readiness, `src/services/discord/router/intake_dispatch/admission.rs:170` | Gateway lease `Unknown`, temporary execution-owner reads including initial PG timeout, or a selected local O writer before registration or readiness | Same queue custody, then re-read readiness. Lease and writer wakeups use the existing queue claims. |
 | Cluster placement recheck, `src/services/cluster/intake_router_hook/o_input.rs:14` | Same O readiness evidence at the second observation, or a typed connection failure in fallback or execution-policy reads | The routing outcome carries the reason into the same queue custody. The next drain reruns placement. |
 
 ## Deployment observation
