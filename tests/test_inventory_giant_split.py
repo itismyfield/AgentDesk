@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import re
 import subprocess
 import sys
 import textwrap
@@ -47,6 +48,27 @@ class InventoryTrackingContractTest(unittest.TestCase):
         "docs/generated/module-inventory.md",
         "docs/generated/giant-file-registry.md",
     )
+
+    def test_routine_run_discord_log_methods_live_in_store_submodule(self) -> None:
+        store = REPO_ROOT / "src/services/routines/store.rs"
+        methods = {
+            "record_discord_log_result",
+            "get_run_discord_log_failure",
+            "record_run_discord_log_section",
+            "record_run_discord_message_id",
+        }
+        functions = re.compile(r"\bfn\s+(\w+)")
+        parent_code, _ = GEN._active_views(store.read_text(encoding="utf-8"))
+        self.assertEqual(methods & set(functions.findall(parent_code)), set())
+        self.assertEqual(len(re.findall(r"\bmod\s+run_discord_log\s*;", parent_code)), 1)
+
+        child = store.with_suffix("") / "run_discord_log.rs"
+        child_code, _ = GEN._active_views(child.read_text(encoding="utf-8"))
+        child_methods = set()
+        for impl in re.finditer(r"\bimpl\s+RoutineStore\s*\{", child_code):
+            body, _ = GEN.scan_balanced(child_code, impl.end() - 1, "{", "}")
+            child_methods.update(functions.findall(body))
+        self.assertEqual(methods - child_methods, set())
 
     @staticmethod
     def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
