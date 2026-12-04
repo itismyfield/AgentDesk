@@ -4,7 +4,7 @@ use super::*;
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::tui_prompt_dedupe::{TuiRuntimeBinding, register_tmux_runtime_binding};
 use std::io::Write;
-use std::sync::mpsc::{RecvTimeoutError, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 
 use crate::services::claude_tui::input::submission::tests::wait;
 use crate::services::discord::router::SessionTransitionCompletion;
@@ -2201,7 +2201,7 @@ pub(crate) enum RootRecoveryDriveEvent {
 }
 
 static ROOT_RECOVERY_DRIVE_PROBES: std::sync::LazyLock<
-    Mutex<std::collections::HashMap<ChannelId, Sender<RootRecoveryDriveEvent>>>,
+    Mutex<std::collections::HashMap<ChannelId, (Sender<RootRecoveryDriveEvent>, bool)>>,
 > = std::sync::LazyLock::new(Default::default);
 
 pub(crate) struct RootRecoveryDriveProbe {
@@ -2231,10 +2231,8 @@ impl Drop for RootRecoveryDriveProbe {
 
 pub(crate) fn install_root_recovery_drive_probe(
     channel: ChannelId,
-) -> (
-    RootRecoveryDriveProbe,
-    std::sync::mpsc::Receiver<RootRecoveryDriveEvent>,
-) {
+    intercept_launch: bool,
+) -> (RootRecoveryDriveProbe, Receiver<RootRecoveryDriveEvent>) {
     let (sender, receiver) = std::sync::mpsc::channel();
     let (settled, _) = std::sync::mpsc::channel();
     let created = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -2256,7 +2254,7 @@ pub(crate) fn install_root_recovery_drive_probe(
         ROOT_RECOVERY_DRIVE_PROBES
             .lock()
             .unwrap()
-            .insert(channel, sender)
+            .insert(channel, (sender, intercept_launch))
             .is_none()
     );
     (RootRecoveryDriveProbe { channel, created }, receiver)
@@ -2267,7 +2265,7 @@ pub(crate) fn observe_root_recovery_handoff(
     message: u64,
     result: &Result<(), String>,
 ) {
-    if let Some(sender) = ROOT_RECOVERY_DRIVE_PROBES
+    if let Some((sender, _)) = ROOT_RECOVERY_DRIVE_PROBES
         .lock()
         .unwrap()
         .get(&ChannelId::new(channel))
@@ -2308,7 +2306,7 @@ pub(crate) fn root_recovery_launch(
         .lock()
         .unwrap()
         .get(&channel)
-        .cloned();
+        .and_then(|(sender, intercept_launch)| intercept_launch.then(|| sender.clone()));
     if let Some(probe) = probe {
         let (reply, result) = std::sync::mpsc::sync_channel(1);
         if probe
