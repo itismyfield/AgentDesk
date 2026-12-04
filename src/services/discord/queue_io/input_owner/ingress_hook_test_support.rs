@@ -25,7 +25,9 @@ tokio::task_local! {
 
 /// Holds a test at `seam` until it releases the task.
 #[cfg(unix)]
-pub(super) async fn pause_at(seam: &'static tokio::task::LocalKey<std::cell::RefCell<Option<Pause>>>) {
+pub(super) async fn pause_at(
+    seam: &'static tokio::task::LocalKey<std::cell::RefCell<Option<Pause>>>,
+) {
     if let Ok(Some((entered, release))) = seam.try_with(|pause| pause.borrow_mut().take()) {
         let _ = entered.send(());
         let _ = release.await;

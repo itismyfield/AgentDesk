@@ -989,11 +989,13 @@ mod busy_race_tests;
 mod early_hourglass {
     //! An idle owner's acceptance ⏳ lands before the wake, stays for a start, else 📬 or cleared.
 
-    use crate::services::cluster::intake_turn::{IntakeRequest, TurnKind};
-    use crate::services::discord::queue_io::input_owner::drive::{Front, Handoff};
-    use crate::services::discord::queue_io::input_owner::ingress::{self, AFTER_EARLY_NOTE, BEFORE_EARLY_NOTE, BEFORE_RESUME, Intake, Pause};
     use crate::config::TestRuntimeRootGuard;
+    use crate::services::cluster::intake_turn::{IntakeRequest, TurnKind};
     use crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
+    use crate::services::discord::queue_io::input_owner::drive::{Front, Handoff};
+    use crate::services::discord::queue_io::input_owner::ingress::{
+        self, AFTER_EARLY_NOTE, BEFORE_EARLY_NOTE, BEFORE_RESUME, Intake, Pause,
+    };
     use crate::services::discord::turn_view_reconciler::{TurnViewReconciler, TurnViewTarget};
     use crate::services::discord::{SharedData, make_shared_data_for_tests};
     use crate::services::provider::ProviderKind;
@@ -1001,8 +1003,8 @@ mod early_hourglass {
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use poise::serenity_prelude::{ChannelId, MessageId, UserId};
     use std::cell::RefCell;
-    use std::sync::{Arc, Mutex};
     use std::sync::atomic::Ordering;
+    use std::sync::{Arc, Mutex};
     use tokio::sync::oneshot;
 
     /// A booted process has a settled queue generation; a fresh test root has none.
@@ -1234,7 +1236,14 @@ mod early_hourglass {
             (request(838_121, 100_000_000_838_121, "please look"), 1),
             (background, 0),
             (request(838_123, 100_000_000_838_123, "DISPATCH: card 7"), 0),
-            (request(838_124, crate::services::discord::INTERNAL_MESSAGE_ID_START + 1, "please look"), 0),
+            (
+                request(
+                    838_124,
+                    crate::services::discord::INTERNAL_MESSAGE_ID_START + 1,
+                    "please look",
+                ),
+                0,
+            ),
         ];
         for (request, expected) in cases {
             let (channel, message) = (request.channel_id.get(), request.user_msg_id.get());

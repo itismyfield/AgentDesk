@@ -201,8 +201,12 @@ mod idle_head {
     async fn adopted(registry: &ChannelMailboxRegistry, channel: u64) -> ChannelMailboxHandle {
         let channel = ChannelId::new(channel);
         let path =
-            crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path(&ProviderKind::Claude, "idle-head", channel)
-                .unwrap();
+            crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path(
+                &ProviderKind::Claude,
+                "idle-head",
+                channel,
+            )
+            .unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let handle = registry.handle(channel);
         handle.v2_adopt(path, "idle-head".into()).await.unwrap();

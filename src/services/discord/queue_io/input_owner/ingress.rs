@@ -14,12 +14,12 @@ tokio::task_local! { static EXISTING_RETRY: bool; static NOTICE_CLAIMED: bool; }
 #[cfg(any(test, feature = "test-support"))]
 #[path = "ingress_hook_test_support.rs"]
 mod ingress_hook_tests;
+#[cfg(all(unix, any(test, feature = "test-support")))]
+use ingress_hook_tests::pause_at;
 #[cfg(any(test, feature = "test-support"))]
 pub use ingress_hook_tests::{ADOPTS, BEFORE_INGRESS_HOLD, BEFORE_RESUME};
 #[cfg(all(unix, any(test, feature = "test-support")))]
 pub use ingress_hook_tests::{AFTER_EARLY_NOTE, BEFORE_EARLY_NOTE, Pause};
-#[cfg(all(unix, any(test, feature = "test-support")))]
-use ingress_hook_tests::pause_at;
 
 /// Whether a local TUI channel's seams adopt its queue: always in production.
 fn adopts() -> bool {

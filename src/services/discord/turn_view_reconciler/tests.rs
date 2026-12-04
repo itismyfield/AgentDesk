@@ -2700,7 +2700,8 @@ mod accept_pending_cases {
     }
 
     fn persisted_accept(target: TurnViewTarget) -> Option<u64> {
-        let text = std::fs::read_to_string(persisted_path(target)).expect("persisted turn view state");
+        let text =
+            std::fs::read_to_string(persisted_path(target)).expect("persisted turn view state");
         let record: PersistedTargetState =
             serde_json::from_str(&text).expect("parse persisted turn view state");
         record.accept_attempt_id

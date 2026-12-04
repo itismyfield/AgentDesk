@@ -186,12 +186,9 @@ impl TurnViewReconciler {
 
     /// The persisted (applied, early attempt) of `target`, for tests outside this module.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn persisted_for_test(
-        target: TurnViewTarget,
-    ) -> Option<(String, Option<u64>)> {
+    pub fn persisted_for_test(target: TurnViewTarget) -> Option<(String, Option<u64>)> {
         let text = fs::read_to_string(Self::persisted_target_path(target)?).ok()?;
         let record = serde_json::from_str::<PersistedTargetState>(&text).ok()?;
         Some((record.applied, record.accept_attempt_id))
     }
-
 }
