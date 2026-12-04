@@ -3,6 +3,50 @@ use axum::extract::ws::{Message, WebSocketUpgrade};
 use axum::response::IntoResponse;
 use axum::{Json, Router, routing::get};
 
+pub(super) async fn keepalive_ticks(fixture: &Fixture, count: usize) {
+    struct ResumeClock;
+    impl Drop for ResumeClock {
+        fn drop(&mut self) {
+            tokio::time::resume();
+        }
+    }
+
+    let pid = fixture.holder().await.unwrap();
+    let observe = async || -> Option<String> {
+        sqlx::query_scalar(
+            "SELECT query_start::text FROM pg_stat_activity \
+             WHERE pid=$1 AND query='SELECT 1' AND state='idle'",
+        )
+        .bind(pid)
+        .fetch_optional(&fixture.pool)
+        .await
+        .unwrap()
+    };
+    let mut previous = observe().await;
+    for _ in 0..count {
+        // READY follows the start of the lease task. Jump one production period,
+        // then use real time while PostgreSQL completes the keepalive query.
+        {
+            tokio::time::pause();
+            let _resume = ResumeClock;
+            tokio::time::advance(Duration::from_secs(15)).await;
+        }
+        previous = await_within(
+            async {
+                loop {
+                    let stamp = observe().await;
+                    if stamp.is_some() && stamp != previous {
+                        break stamp;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            },
+            Duration::from_secs(10),
+        )
+        .await;
+    }
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Events {
     pub(super) ready: Arc<AtomicUsize>,
