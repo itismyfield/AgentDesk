@@ -505,7 +505,7 @@ async fn api_gzip_sse_and_conditional_response_matrix_pg() {
     fixture.drop().await;
 }
 
-/// #8555 S1: `GET /api/telemetry/latency-range` aggregation contract.
+/// `GET /api/telemetry/latency-range` aggregation contract.
 mod telemetry_latency_range {
     use chrono::{DateTime, Duration, Utc};
     use serde_json::Value;
@@ -612,10 +612,8 @@ mod telemetry_latency_range {
             .sum()
     }
 
-    /// #8555 S1 review (rv-i8555-s1-7c1206a): the window is exactly
-    /// `[now - window, now]` (no truncation to the first full bucket, no future
-    /// rows), and relay samples belong to the agent whose turn emitted them even
-    /// when another agent later reuses the same channel.
+    /// Covers `[now - window, now]`, including the partial first bucket and excluding future rows.
+    /// Relay samples stay with the emitting turn's agent when another agent reuses the channel.
     #[tokio::test]
     async fn latency_range_contract_buckets_percentiles_and_filters_pg() {
         let Some(db) = DispatchPostgresTestDb::try_create(
@@ -756,6 +754,7 @@ mod telemetry_latency_range {
         relay_event(&pool, "111", Some("r-a2"), relay_at, 90_000).await;
         // Legacy rows (pre turn_id stamping) attribute through the turn whose run
         // covers them in that channel: 444 was a2's hours earlier, a1's now.
+
         // In 555, a1 finished just before the row was flushed and a2 started
         // right after: both could have emitted it, so it stays unattributed.
         let ms = Duration::milliseconds;
