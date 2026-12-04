@@ -31,6 +31,10 @@ use crate::services::tui_o::store::ledger::{LedgerState, PieceOutcome, PieceReco
 /// How long a granted slot stays open before another holder may settle it as abandoned.
 pub(crate) const GRANT_TTL: Duration = Duration::from_secs(180);
 
+/// How long a turn that found nothing to do keeps later turns off PostgreSQL. Only another
+/// writer's admission can change the channel's rows behind this turn's own inputs.
+pub(crate) const QUIET_REFRESH: Duration = Duration::from_secs(30);
+
 /// The O side's proof that an approval is current: the key's latest disposition is this
 /// rejection's Authorized, the id matches and is unconsumed, and key and payload are the same.
 pub trait ApprovalCheck {
@@ -88,6 +92,15 @@ pub struct TickReport {
     pub(crate) recorded: Vec<(u64, ReceiptOutcome)>,
     /// Pieces left as they were, with why.
     pub(crate) waiting: Vec<(PieceKey, String)>,
+    /// Receipts were read and no slot is open, a receipted key's included: no expiry to settle.
+    pub(crate) settled: bool,
+}
+
+impl TickReport {
+    /// Nothing ready, waiting or recorded, and nothing a later tick would settle.
+    fn idle(&self) -> bool {
+        self.settled && self.ready.is_empty() && self.waiting.is_empty() && self.recorded.is_empty()
+    }
 }
 
 #[derive(Debug)]
@@ -176,6 +189,9 @@ impl Runner {
             }
         }
         let receipts = self.receipts(channel, &keys).await;
+        // Every row's slots, receipted keys' too: an open one still has an expiry to settle.
+        let mut slots = rows.iter().flat_map(|(_, attempts)| attempts);
+        report.settled = receipts.is_some() && slots.all(|attempt| attempt.result.is_some());
         let resolved = |key: &PieceKey| {
             receipts
                 .as_ref()
@@ -338,6 +354,31 @@ pub trait RepostHook<W>: Send {
     fn original(&mut self, serial: u64, record: PieceRecord) -> Turned<'_, OriginalGate>;
     /// The channel's shared receipts, read once before its writer starts.
     fn receipts(&mut self) -> Turned<'_, ReceiptOverlay>;
+    /// An event outside the turn's own inputs (new output, clear, cancel, rescope): the next turn
+    /// reads PostgreSQL again even if it would otherwise stay quiet.
+    fn wake(&mut self) {}
+}
+
+/// What this turn's own inputs were: the ledger frontier, its uncertain latest serials, the
+/// sidecar activation, and whether admission had PostgreSQL work.
+#[derive(PartialEq)]
+struct Inputs {
+    frontier: u64,
+    latest: Vec<u64>,
+    generation: Option<u64>,
+    admitted: bool,
+}
+
+/// A full tick that found nothing to do, kept while the next turns see the same inputs.
+struct QuietMark {
+    inputs: Inputs,
+    at: Instant,
+}
+
+impl QuietMark {
+    fn holds(&self, inputs: &Inputs) -> bool {
+        !inputs.admitted && self.inputs == *inputs && self.at.elapsed() < QUIET_REFRESH
+    }
 }
 
 /// Builds a channel's re-post transport on its first eligible turn.
@@ -354,6 +395,8 @@ pub struct ChannelTurn<T> {
     log: Option<ProvenanceLog>,
     /// Whether this runner recorded its activation in the open sidecar.
     activated: bool,
+    /// Set by an idle tick; a new runner starts without one, so its first turn reads PostgreSQL.
+    quiet: Option<QuietMark>,
 }
 
 impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
@@ -366,6 +409,7 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
             sidecar,
             log: None,
             activated: false,
+            quiet: None,
         }
     }
 
@@ -373,6 +417,7 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
     /// open cuts any torn tail before another entry lands.
     fn log(&mut self, frontier: u64) -> Option<&mut ProvenanceLog> {
         if self.log.is_none() {
+            self.quiet = None;
             if let Some(dir) = self.sidecar.parent() {
                 std::fs::create_dir_all(dir).ok()?;
             }
@@ -391,10 +436,19 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
 
     async fn run<W: TurnWriter>(&mut self, writer: &mut W) {
         writer.set_live(true);
-        if writer.guard().is_err() || !self.admit(writer).await {
+        let inputs = match writer.guard() {
+            Ok(()) => self.admit(writer).await,
+            Err(_) => None,
+        };
+        let Some(inputs) = inputs else {
             writer.set_live(false);
             return;
+        };
+        // Same inputs as an idle tick: nothing to read, settle or send until they change.
+        if self.quiet.as_ref().is_some_and(|mark| mark.holds(&inputs)) {
+            return;
         }
+        self.quiet = None;
         if self.io.is_none() {
             self.io = (self.open)();
         }
@@ -408,6 +462,10 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
         let Ok(Tick::Ran(report)) = ticked.await else {
             return;
         };
+        if report.idle() {
+            let at = Instant::now();
+            self.quiet = Some(QuietMark { inputs, at });
+        }
         for evidence in report.ready {
             // An excluded unit is never sent again, by the writer or by a re-post.
             if writer
@@ -438,8 +496,8 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
     }
 
     /// Finishes admissions a crash or an outage left pending, then admits each piece whose latest
-    /// attempt is an uncertain original with a durable intent.
-    async fn admit<W: TurnWriter>(&mut self, writer: &mut W) -> bool {
+    /// attempt is an uncertain original with a durable intent. `None` when any step failed.
+    async fn admit<W: TurnWriter>(&mut self, writer: &mut W) -> Option<Inputs> {
         let ledger = writer.ledger();
         let frontier = ledger.next_serial();
         let latest: BTreeMap<u64, PieceRecord> = (0..frontier)
@@ -456,12 +514,9 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
             })
             .map(|(serial, piece)| (serial, piece.clone()))
             .collect();
-        if self.log(frontier).is_none() {
-            return false;
-        }
-        let Some(log) = self.log.as_mut() else {
-            return false;
-        };
+        self.log(frontier)?;
+        let log = self.log.as_mut()?;
+        let generation = log.state().activation().map(|at| at.generation);
         let admitter = self.runner.admitter();
         let backlog = match super::admission::report_backlog(
             log,
@@ -471,7 +526,7 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
             Err(error) => {
                 tracing::warn!(channel = self.channel, %error, "[tui_o] re-post backlog report failed");
                 self.log = None;
-                return false;
+                return None;
             }
         };
         if !backlog.is_empty() {
@@ -494,23 +549,30 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
             if torn {
                 self.log = None;
             }
-            return false;
+            return None;
         }
+        let mut admitted = !resumed.is_empty();
         for (serial, record) in &latest {
             let Candidate::Eligible(original) = classify(*serial, record, log.state()) else {
                 continue;
             };
             let adopted = admitter.adopt_uncertain(log, &original).await;
+            admitted = true;
             torn |= sidecar(&adopted);
             // PostgreSQL left it pending; the next turn resumes it.
             if !accepted(&adopted) {
                 if torn {
                     self.log = None;
                 }
-                return false;
+                return None;
             }
         }
-        true
+        Some(Inputs {
+            frontier,
+            latest: latest.into_keys().collect(),
+            generation,
+            admitted,
+        })
     }
 
     async fn receipt_overlay(&mut self) -> ReceiptOverlay {
@@ -546,6 +608,7 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
             self.log = None;
             return OriginalGate::Unknown;
         }
+        self.quiet = None;
         OriginalGate::SendPgManaged
     }
 }
@@ -581,6 +644,10 @@ where
 
     fn receipts(&mut self) -> Turned<'_, ReceiptOverlay> {
         Box::pin(self.receipt_overlay())
+    }
+
+    fn wake(&mut self) {
+        self.quiet = None;
     }
 }
 

@@ -538,8 +538,6 @@ pub(crate) enum ConfigAction {
 pub(crate) enum ReportProvider {
     Claude,
     Codex,
-    #[value(name = "opencode", alias = "open-code")]
-    OpenCode,
     Qwen,
 }
 
@@ -1022,22 +1020,19 @@ mod tests {
             Some(Commands::EmitLaunchdPlist(_))
         ));
 
-        let provider_alias = Cli::try_parse_from([
-            "agentdesk",
-            "restart-dcserver",
-            "--report-channel-id",
-            "42",
-            "--report-provider",
-            "open-code",
-        ])
-        .expect("open-code provider alias should parse");
-        assert!(matches!(
-            provider_alias.command,
-            Some(Commands::RestartDcserver(RestartDcserverArgs {
-                report_provider: Some(ReportProvider::OpenCode),
-                ..
-            }))
-        ));
+        for retired in ["opencode", "open-code"] {
+            assert!(
+                Cli::try_parse_from([
+                    "agentdesk",
+                    "restart-dcserver",
+                    "--report-channel-id",
+                    "42",
+                    "--report-provider",
+                    retired,
+                ])
+                .is_err()
+            );
+        }
     }
 
     #[test]

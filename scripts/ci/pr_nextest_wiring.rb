@@ -7,8 +7,8 @@ module PrNextestWiring
   SWEEP_GATE = "${{ #{TEST_READY} && (needs.rust_scope.result == 'success' || (needs.rust_scope.result == 'skipped' && needs.rust_build.outputs.scope_workers == '[]')) }}"
   EVIDENCE_GATE = "${{ !github.event.pull_request.draft && !cancelled() }}"
   MAIN_JOB_SHA = {
-    "rust_build" => "c01152a824550c7742535e4bddcb2484ecc23588262ee5d0d4e6b82fd58854ff",
-    "rust_tests" => "dd4ddd1b124bfc72c0eeb9fe6738682ec413b4de3dee08a9973f123866fd18a0",
+    "rust_build" => "00618bdb269a84bc68254302f97a36c5daaad6ce37f451c6e83a64211b3fa499",
+    "rust_tests" => "8025830bb721235ab4738ba15d85de348abf234f7f3a473167d86d38065b77ea",
     "test_evidence" => "76e76c159c32a8899fa5b7b11b1396fc609cbfd232a3400e669990f3633660ba",
   }.freeze
 
@@ -22,7 +22,7 @@ module PrNextestWiring
       "rust_build" => {
         "label" => "nextest build and plan job", "name" => "Rust tests build and plan",
         "needs" => "changes", "if" => BUILD_GATE, "runs_on" => runner,
-        "job_timeout_minutes" => 100, "job_sha256" => "ba5e649f2a68374fdd6e9fbd795216afaeefa06156d1318460266e34a074bc07",
+        "job_timeout_minutes" => 100, "job_sha256" => "45a95cfc5181558d7aa3d4f94da4271794b872fa7fd326bd106467c43aac2628",
         "cargo_steps" => {
           "Disable remote compiler cache" => {
             "commands" => [%q{printf 'RUSTC_WRAPPER=\nSCCACHE_GHA_ENABLED=\nADK_CARGO_PRIORITY=1\n' >> "$GITHUB_ENV"}], "timeout_minutes" => nil,
@@ -36,15 +36,15 @@ module PrNextestWiring
           "Archive, list, compare and plan" => {
             "commands" => [
               "set -euo pipefail", 'NEXTEST_DIR="$RUNNER_TEMP/nextest"', 'mkdir -p "$NEXTEST_DIR" "$RUNNER_TEMP/nextest-census"',
-              'cargo nextest archive --lib --workspace --archive-file "$NEXTEST_DIR/lib-tests.tar.zst"',
-              %q{${{ runner.environment == 'self-hosted' && 'ADK_CARGO_SLOT_HELD=1 ' || '' }}cargo nextest list --archive-file "$NEXTEST_DIR/lib-tests.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" \\},
-              '--extract-to "$RUNNER_TEMP/nextest-census" --ignore-default-filter --message-format json > "$NEXTEST_DIR/universe.json"',
+              'python3 scripts/ci/nextest_ci.py archive --output "$NEXTEST_DIR" --workspace-remap "$GITHUB_WORKSPACE" \\',
+              '--extract-to "$RUNNER_TEMP/nextest-census" --memory-phase "Archive, list, compare and plan"',
+              'mapfile -t archives < "$NEXTEST_DIR/archive-args"',
               'python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"',
               'python3 scripts/ci/rust_test_sources.py compare --platform linux --list "$NEXTEST_DIR/universe.json" \\',
               '--json-out "$NEXTEST_DIR/compare.json"',
               'mapfile -t timings < <(bash scripts/ci/nextest-timings.sh "$RUNNER_TEMP/nextest-timings" 6)',
               'python3 scripts/ci/nextest_ci.py plan --universe "$NEXTEST_DIR/universe.json" \\',
-              '--archive "$NEXTEST_DIR/lib-tests.tar.zst" --workers 6 --sha "$GITHUB_SHA" --scope linux-lib \\',
+              '"${archives[@]}" --workers 12 --sha "$GITHUB_SHA" --scope linux-lib \\',
               %q{--rust-version 1.94.1 --nextest-version "$(${{ runner.environment == 'self-hosted' && 'ADK_CARGO_SLOT_HELD=1 ' || '' }}cargo nextest --version | awk 'NR==1 {print $2}')" \\},
               "--target x86_64-unknown-linux-gnu --build-option CARGO_PROFILE_DEV_DEBUG=0 \\",
               '--build-option CARGO_PROFILE_TEST_DEBUG=0 --retry-mode all-once --pr-scope "$GITHUB_OUTPUT" --output "$NEXTEST_DIR/plan" "${timings[@]}"',

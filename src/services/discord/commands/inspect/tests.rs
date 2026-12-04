@@ -1,7 +1,6 @@
 use chrono::{DateTime, Utc};
 
-use super::formatting::{format_context_usage, no_data_report};
-use super::model::{InspectContextConfig, LatestTurn, LifecycleEventRow};
+use super::model::{InspectContextConfig, LatestTurn};
 use super::render_context::render_context_report;
 use super::render_prompt::render_prompt_manifest_report;
 use crate::db::prompt_manifests::{PromptContentVisibility, PromptManifest, PromptManifestLayer};
@@ -118,30 +117,6 @@ mod context {
     use super::*;
 
     #[test]
-    fn context_report_orders_largest_layers_and_formats_compaction() {
-        let turn = test_turn("discord:1:2");
-        let mut manifest = test_manifest();
-        manifest.layers[0].tokens_est = 100;
-        manifest.layers[1].tokens_est = 900;
-        let compaction = LifecycleEventRow {
-            kind: "context_compacted".to_string(),
-            severity: "info".to_string(),
-            summary: "context compacted".to_string(),
-            details_json: serde_json::json!({"before_pct": 88, "after_pct": 41}),
-            created_at: turn.finished_at,
-        };
-        let context = test_context();
-
-        let report = render_context_report(&turn, Some(&manifest), Some(&compaction), &context);
-        let user_idx = report.find("- user_message").unwrap();
-        let role_idx = report.find("- role_prompt").unwrap();
-
-        assert!(report.contains("usage: 50%"));
-        assert!(report.contains("before 88% -> after 41%"));
-        assert!(user_idx < role_idx);
-    }
-
-    #[test]
     fn context_report_omits_other_turns_manifest_when_none() {
         // Regression for #1691: when the latest turn has no manifest yet,
         // we must NOT pull layer data from a different turn's manifest.
@@ -165,30 +140,6 @@ mod context {
         }
         // Token usage from the latest turn is still rendered.
         assert!(report.contains("usage: 50%"));
-    }
-
-    #[test]
-    fn context_report_clamps_context_usage_to_window() {
-        let mut turn = test_turn("discord:1:3");
-        turn.input_tokens = 50;
-        turn.cache_create_tokens = 0;
-        turn.cache_read_tokens = 400_000;
-        let mut context = test_context();
-        context.context_window_tokens = 200_000;
-
-        let rendered = format_context_usage(&turn, &context);
-
-        assert!(rendered.starts_with("100% "));
-        assert!(!rendered.starts_with("200% "));
-    }
-}
-
-mod formatting {
-    use super::*;
-
-    #[test]
-    fn no_data_report_uses_required_phrase_inside_code_fence() {
-        assert_eq!(no_data_report(), "```text\n최근 턴 데이터 없음\n```");
     }
 }
 

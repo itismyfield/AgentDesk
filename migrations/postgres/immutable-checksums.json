@@ -992,9 +992,19 @@
       "version": 204
     },
     {
-      "path": "migrations/postgres/0205_channel_clear_recent_context.sql",
-      "sha256": "4af76469276b9b9913cf082bf0c9f64ceb6195fe1213331f19a35bd58bc36de9",
+      "path": "migrations/postgres/0205_release_notes.sql",
+      "sha256": "2c43efe63d5298e0a5d1a2cb258c326ee4b1b965e68965830c2dd799fe6fe4cd",
       "version": 205
+    },
+    {
+      "path": "migrations/postgres/0207_session_transcripts_dispatch_index.sql",
+      "sha256": "880c5e5753fdd9c3ae7470ee4380f023ed678bfcca1bd4580d9f480219b1b77e",
+      "version": 207
+    },
+    {
+      "path": "migrations/postgres/0208_channel_clear_recent_context.sql",
+      "sha256": "4af76469276b9b9913cf082bf0c9f64ceb6195fe1213331f19a35bd58bc36de9",
+      "version": 208
     }
   ],
   "version": 1
