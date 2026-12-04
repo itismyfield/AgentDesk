@@ -54,6 +54,9 @@ mod tests {
         }
         assert!(serde_yaml::from_str::<PlaceholderConfig>("tool_activity_display: raw\n").is_err());
         let name = std::any::type_name::<PlaceholderConfig>();
-        assert!(name.ends_with("::config::tool_activity_display::PlaceholderConfig"), "{name}");
+        assert!(
+            name.ends_with("::config::tool_activity_display::PlaceholderConfig"),
+            "{name}"
+        );
     }
 }
