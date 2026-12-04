@@ -1632,7 +1632,6 @@ src/
 │   │   │   │   └── scanner_progress_tests.rs
 │   │   │   ├── absorbed_active_tests.rs
 │   │   │   ├── api.rs
-│   │   │   ├── checkpoint_retention.rs
 │   │   │   ├── claim_cas_tests.rs
 │   │   │   ├── classification.rs
 │   │   │   ├── classification_order_tests.rs
@@ -3345,54 +3344,34 @@ src/
 │   │   │   └── watcher_cancel.rs
 │   │   ├── tui_prompt_relay/
 │   │   │   ├── rehydration/
-│   │   │   │   ├── child_binding_tests.rs
 │   │   │   │   ├── codex_marker.rs
-│   │   │   │   ├── discovery_pass_tests.rs
 │   │   │   │   └── idempotency_tests.rs
 │   │   │   ├── relay_e2e/
-│   │   │   │   ├── cancel_backstop_e2e_tests/
-│   │   │   │   │   └── autoheal_tests.rs
-│   │   │   │   ├── herdr_terminate_o_e2e_tests/
-│   │   │   │   │   ├── late_clear_tests.rs
-│   │   │   │   │   └── record_boundary_tests.rs
-│   │   │   │   ├── prompt_identity_e2e_tests/
-│   │   │   │   │   ├── herdr_direct_actual_client_tests.rs
-│   │   │   │   │   └── herdr_direct_roundtrip_tests.rs
 │   │   │   │   ├── agent_text_command_e2e_tests.rs
 │   │   │   │   ├── busy_inject_e2e_tests.rs
-│   │   │   │   ├── busy_inject_thread_e2e_tests.rs
 │   │   │   │   ├── busy_inject_turn_mode_e2e_tests.rs
 │   │   │   │   ├── cancel_backstop_e2e_tests.rs
 │   │   │   │   ├── catch_up_pagination_e2e_tests.rs
 │   │   │   │   ├── claude_idle_o_host_fixture_tests.rs
 │   │   │   │   ├── claude_idle_o_late_hook_tests.rs
 │   │   │   │   ├── claude_idle_o_transition_tests.rs
-│   │   │   │   ├── codex_o_handoff_replay_tests.rs
 │   │   │   │   ├── cold_start_incident_e2e_tests.rs
 │   │   │   │   ├── consumed_command_guard_e2e_tests.rs
 │   │   │   │   ├── discord_mock.rs
 │   │   │   │   ├── duplicate_intake_e2e_tests.rs
-│   │   │   │   ├── herdr_stop_activation_e2e_tests.rs
 │   │   │   │   ├── herdr_stop_activation_http_e2e_tests.rs
 │   │   │   │   ├── herdr_terminate_e2e_tests.rs
-│   │   │   │   ├── herdr_terminate_o_activation_tests.rs
 │   │   │   │   ├── herdr_terminate_o_e2e_tests.rs
-│   │   │   │   ├── herdr_terminate_o_output_tests.rs
 │   │   │   │   ├── herdr_terminate_o_real_tests.rs
-│   │   │   │   ├── herdr_terminate_route_e2e_tests.rs
-│   │   │   │   ├── idle_inject_echo_e2e_tests.rs
-│   │   │   │   ├── idle_phase_split_tests.rs
 │   │   │   │   ├── n1a_turn_mode_tests.rs
 │   │   │   │   ├── pending_admission_e2e_tests.rs
 │   │   │   │   ├── prompt_identity_e2e_tests.rs
 │   │   │   │   ├── queue_recovery_e2e_tests.rs
-│   │   │   │   ├── reconcile_stale_turn_e2e_tests.rs
 │   │   │   │   ├── registered_bootstrap_e2e_tests.rs
 │   │   │   │   ├── relay_e2e_tests.rs
 │   │   │   │   ├── replay_defer_intake_e2e_tests.rs
 │   │   │   │   ├── stale_resume_retry_e2e_tests.rs
-│   │   │   │   ├── stop_command_catch_up_e2e_tests.rs
-│   │   │   │   └── thread_guard_host_e2e_tests.rs
+│   │   │   │   └── stop_command_catch_up_e2e_tests.rs
 │   │   │   ├── relay_ownership/
 │   │   │   │   └── hosted_source_tests.rs
 │   │   │   ├── session_rotation_settle/
@@ -3414,25 +3393,12 @@ src/
 │   │   │   │   ├── codex_direct_owner_tests/
 │   │   │   │   │   ├── boundary_tests/
 │   │   │   │   │   │   ├── completion_wait_tests.rs
-│   │   │   │   │   │   ├── handoff_tests.rs
-│   │   │   │   │   │   ├── loss_tests.rs
-│   │   │   │   │   │   └── native_turn_tests.rs
-│   │   │   │   │   ├── boundary_tests.rs
-│   │   │   │   │   └── runtime_switch_tests.rs
-│   │   │   │   ├── synthetic_bridge_handoff_pg_tests/
-│   │   │   │   │   ├── herdr_synthetic_identity_pg_tests/
-│   │   │   │   │   │   ├── final_recheck_tests.rs
-│   │   │   │   │   │   └── hosted_classification_tests.rs
-│   │   │   │   │   └── herdr_synthetic_identity_pg_tests.rs
-│   │   │   │   ├── absent_tmux_host_tests.rs
-│   │   │   │   ├── background_child_close_pg_tests.rs
+│   │   │   │   │   │   └── loss_tests.rs
+│   │   │   │   │   └── boundary_tests.rs
 │   │   │   │   ├── codex_direct_owner_tests.rs
-│   │   │   │   ├── compact_summary_tests.rs
 │   │   │   │   ├── fenced_admission_tests.rs
 │   │   │   │   ├── herdr_synthetic_claim_window_tests.rs
-│   │   │   │   ├── herdr_synthetic_transition_tests.rs
 │   │   │   │   ├── native_pin_retry_tests.rs
-│   │   │   │   ├── o_tool_first_panel_tests.rs
 │   │   │   │   ├── pending_start_worker_claim_tests.rs
 │   │   │   │   ├── retired_pending_start_claim_tests.rs
 │   │   │   │   ├── scenario_census_e2e.rs
@@ -3450,7 +3416,6 @@ src/
 │   │   │   ├── codex_idle_rollout.rs
 │   │   │   ├── headless.rs
 │   │   │   ├── headless_tests.rs
-│   │   │   ├── herdr_cold_first_turn_tests.rs
 │   │   │   ├── herdr_source.rs
 │   │   │   ├── herdr_source_tests.rs
 │   │   │   ├── hook_observer.rs
@@ -4312,6 +4277,7 @@ src/
 │   │   │   ├── target_sweep.rs
 │   │   │   ├── tmp_pipeline_sweep.rs
 │   │   │   └── worktree_orphan_sweep.rs
+│   │   ├── checkpoint_retention.rs
 │   │   ├── mod.rs
 │   │   └── runtime_retention.rs
 │   ├── manual_steer/
