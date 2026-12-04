@@ -48,6 +48,21 @@ class PortableDocsExamplesTests(unittest.TestCase):
                 text = self.read(relative_path)
                 self.assertIsNone(SPECIFIC_USER_HOME.search(text))
 
+    def test_health_port_checklist_uses_synthetic_channel(self):
+        text = self.read("docs/health-port-unification-checklist.md")
+        verification = [
+            line for line in text.splitlines() if line.startswith("- `/api/discord/send` on ")
+        ]
+        self.assertEqual(len(verification), 1)
+        self.assertTrue(
+            re.search(r"(?<![0-9])[0-9]{17,20}(?![0-9])", verification[0]) is None,
+            "the verification example contains a numeric Discord channel ID",
+        )
+        self.assertTrue(
+            "(channel:example-channel)" in verification[0],
+            "the verification example must use the synthetic channel marker",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
