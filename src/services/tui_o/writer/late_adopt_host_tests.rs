@@ -88,6 +88,137 @@ struct Late {
 }
 
 #[tokio::test(start_paused = true)]
+async fn late_claude_first_output_after_failed_first_session() {
+    if !test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::late_claude_first_output_after_failed_first_session"
+    )) {
+        return;
+    }
+    use crate::services::tui_o::store::{Initialized, clear_end};
+    use crate::services::tui_prompt_dedupe::binding_context::stable_host_identity;
+
+    for (before_start, initialized, outstanding) in [
+        (true, false, false),
+        (false, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
+        let f = Late::new();
+        let runtime = f.harness._runtime.path();
+        let old = source_id_for("s1", &f.path).unwrap();
+        let successor = runtime.join("successor.jsonl");
+        std::fs::write(&successor, b"{\"type\":\"mode\",\"sessionId\":\"s2\"}\n").unwrap();
+        let new = source_id_for("s2", &successor).unwrap();
+        if outstanding {
+            let mut pending: serde_json::Value =
+                serde_json::from_slice(&row("old-body", "undelivered predecessor body")).unwrap();
+            pending["sessionId"] = serde_json::json!("s1");
+            append(&f.path, format!("{pending}\n").as_bytes());
+        }
+        let event = |seq, nonce: &str, prior, source| p5::BindingEvent {
+            seq,
+            channel_id: CHANNEL,
+            provider: "claude".into(),
+            tmux_session: "tmux".into(),
+            execution_nonce: Some(nonce.into()),
+            old: prior,
+            new: p5::BindingTarget::Source(source),
+            cause: p5::BindingCause::Startup,
+            parent_hint: None,
+            evidence: p5::BindingEvidence {
+                hook_event: Some("SessionStart".into()),
+                received_at: Utc::now(),
+            },
+            committed_at: Utc::now(),
+        };
+        let first = event(1, "failed", None, old.clone());
+        let write_log = |events: &[&p5::BindingEvent]| {
+            let bytes = events
+                .iter()
+                .map(|event| serde_json::to_string(event).unwrap() + "\n")
+                .collect::<String>();
+            p5_log(runtime, CHANNEL, bytes.as_bytes());
+        };
+        write_log(&[&first]);
+        let publish_successor = || {
+            let ended = clear_end::ClearEnd {
+                channel: CHANNEL,
+                provider: "claude".into(),
+                tmux_session: "tmux".into(),
+                execution_nonce: "failed".into(),
+                source: old.clone(),
+                binding_seq: first.seq,
+                host: stable_host_identity(),
+                ended_at: Utc::now(),
+                basis: if before_start {
+                    "confirmed_clear"
+                } else {
+                    clear_end::LAUNCH_ABSENCE
+                }
+                .into(),
+            };
+            if before_start {
+                clear_end::append(runtime, ended).unwrap();
+            } else {
+                clear_end::append_launch_absence(runtime, ended).unwrap();
+            }
+            let second = event(2, "successor", Some(old.clone()), new.clone());
+            write_log(&[&first, &second]);
+        };
+        if before_start {
+            publish_successor();
+        }
+        let handle = f.start();
+        if !before_start {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert_eq!(adoption(CHANNEL), Adoption::Deferred);
+            assert!(!f.harness.store.has_channel_dir(CHANNEL));
+            if initialized {
+                f.harness
+                    .store
+                    .begin_fixture_era(&[CHANNEL], Utc::now(), |channel| {
+                        Ok(Initialized {
+                            policy_parent: None,
+                            channel,
+                            sources: Vec::new(),
+                            initial_anchor: 100,
+                            build_digest: "existing".into(),
+                            at: Utc::now(),
+                        })
+                    })
+                    .unwrap();
+            }
+            publish_successor();
+        }
+        if initialized || outstanding {
+            let init = f.harness.store.read_init(CHANNEL).unwrap();
+            tokio::time::sleep(Duration::from_secs(15)).await;
+            assert_eq!(adoption(CHANNEL), Adoption::Deferred);
+            assert_eq!(f.harness.store.read_init(CHANNEL).unwrap(), init);
+            assert!(f.harness.port.posts().is_empty());
+        } else {
+            f.adopted().await;
+            let init = f.harness.store.read_init(CHANNEL).unwrap().unwrap();
+            assert_eq!(
+                f.harness.store.read_init_origin(CHANNEL).unwrap(),
+                crate::services::tui_o::store::InitOrigin::LateClaudeTakeover
+            );
+            let [source] = init.sources.as_slice() else {
+                panic!("first adoption must read only the successor: {init:?}");
+            };
+            assert_eq!(source.source_id, new);
+            assert_eq!(source.delivery_start, 0);
+            assert!(f.harness.port.posts().is_empty());
+            append(&successor, &row("successor", "successor's first body"));
+            polls(4).await;
+            assert_eq!(f.harness.port.posts(), ["successor's first body"]);
+        }
+        handle.stop_and_join().await.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn late_adopt_preflight_does_not_act_on_facts_from_a_lost_generation() {
     if !test_override::isolated_binding_case(concat!(
         module_path!(),

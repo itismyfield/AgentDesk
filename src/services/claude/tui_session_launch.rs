@@ -1,7 +1,11 @@
 //! Tui session launch.
 
 #[cfg(unix)]
+mod first_writer_end;
+#[cfg(unix)]
 pub(super) mod prepared;
+#[cfg(unix)]
+pub(super) use first_writer_end::presence;
 
 use super::*;
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
