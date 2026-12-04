@@ -89,18 +89,59 @@ async fn thinking_posts(text: &str) -> (Vec<String>, Vec<String>) {
 
 #[tokio::test]
 async fn claude_thinking_split_keeps_body_pieces_and_fence_repairs() {
-    let body = format!(
+    let fenced = format!(
         "```text\r\n{}\n\n{}\r\n```\n",
         "a".repeat(1950),
         "💭".repeat(1300)
     );
-    let (previous, mut posts) = thinking_posts(&body).await;
-    assert!(previous.len() > 1);
-    assert!(previous[0].ends_with("\n```"));
-    assert!(previous[1].starts_with("```text\n"));
-    assert!(posts.iter().all(|post| post.encode_utf16().count() <= 2000));
-    posts[0] = posts[0].strip_prefix("-# 💭 생각\n").unwrap().to_owned();
-    assert_eq!(posts, previous);
+    for body in ["short\r\n\r\nthought".into(), "a".repeat(4100), fenced] {
+        let (previous, mut posts) = thinking_posts(&body).await;
+        if body.starts_with("```") {
+            assert!(previous[0].ends_with("\n```"));
+            assert!(previous[1].starts_with("```text\n"));
+        }
+        assert!(posts.iter().all(|post| post.encode_utf16().count() <= 2000));
+        posts[0] = posts[0].strip_prefix("-# 💭 생각\n").unwrap().to_owned();
+        assert_eq!(posts, previous);
+    }
+}
+
+#[tokio::test]
+async fn claude_thinking_repairs_only_the_overflowing_label_boundary() {
+    let label = "-# 💭 생각\n";
+    let long_fence = format!(
+        "```{}{}{}\nend\n```",
+        "a".repeat(1987),
+        "b".repeat(1483),
+        "c".repeat(1483)
+    );
+    for (body, labelled_v8_units, v8_pieces) in [
+        (format!("```{}\nbbbbbbbb\n```", "a".repeat(1984)), 2000, 2),
+        (format!("```{}\nbbbbbbbb\n```", "a".repeat(1985)), 2001, 2),
+        (long_fence, 2003, 4),
+    ] {
+        let (previous, mut posts) = thinking_posts(&body).await;
+        assert_eq!(previous.len(), v8_pieces);
+        assert_eq!(
+            previous[0].encode_utf16().count() + label.encode_utf16().count(),
+            labelled_v8_units
+        );
+        assert_eq!(posts[0].encode_utf16().count(), 2000);
+        assert!(
+            posts[1..]
+                .iter()
+                .all(|post| { !post.starts_with(label) && post.encode_utf16().count() <= 2000 })
+        );
+        posts[0] = posts[0].strip_prefix(label).unwrap().to_owned();
+        match labelled_v8_units {
+            2000 => assert_eq!(posts, previous),
+            2001 => {
+                assert_eq!(posts.len(), 2);
+                assert!(posts[1].ends_with("a\nbbbbbbbb\n```"));
+            }
+            _ => assert!(posts.ends_with(&previous[2..])),
+        }
+    }
 }
 
 #[tokio::test]
