@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use poise::serenity_prelude as serenity;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
 
 use crate::services::tui_o::repost::io::RepostHttp;
 
@@ -47,6 +48,10 @@ pub struct Mock {
 
 impl Mock {
     pub async fn start(replies: Vec<Reply>) -> Self {
+        Self::start_with_stall_notice(replies, None).await
+    }
+
+    pub async fn start_with_stall_notice(replies: Vec<Reply>, stalled: Option<Arc<Notify>>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let seen: Seen = Arc::default();
@@ -75,6 +80,9 @@ impl Mock {
                     }
                     Reply::Drop => drop(socket),
                     Reply::Stall => {
+                        if let Some(stalled) = &stalled {
+                            stalled.notify_one();
+                        }
                         tokio::spawn(async move {
                             std::future::pending::<()>().await;
                             drop(socket);
