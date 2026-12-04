@@ -351,7 +351,7 @@ async fn owner_cleanup_reader_config_parks_missing_source_without_cleanup_eviden
 async fn fresh_input_after_halt() {
     use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
     use crate::services::codex::CodexSourceMode;
-    use crate::services::codex_tui::canary::{CANARY_CHANNEL, CANARY_TMUX};
+    use crate::services::codex_tui::canary::CANARY_CHANNEL;
     use crate::services::discord::commands::control::codex_clear_relaunch_tests::{
         CanaryFixture, NEW_NATIVE_ID, absent_launch_tests::auxiliary_tests as launch,
     };
@@ -627,8 +627,8 @@ async fn fresh_input_after_halt() {
             await_within(async {
                 loop {
                     let count: i64 = sqlx::query_scalar(
-                        "SELECT count(*) FROM message_outbox WHERE source = $1 AND target = $2 AND content LIKE '[tui_o] halted on channel %'"
-                    ).bind(crate::services::tui_o::alarm::ALARM_SOURCE).bind(&target).fetch_one(pool)
+                        "SELECT count(*) FROM message_outbox WHERE source = 'tui_o_alarm' AND target = $1 AND content LIKE '[tui_o] halted on channel %'"
+                    ).bind(&target).fetch_one(pool)
                         .await.unwrap();
                     if count > 0 {
                         assert_eq!(count, 1, "one operator notice through the failed retry");

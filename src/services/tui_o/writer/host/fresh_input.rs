@@ -1,6 +1,7 @@
 //! Fresh placement may precede source restoration while this host owns the channel.
 
 use super::*;
+use crate::services::tui_o::writer::resume;
 use std::time::Duration;
 
 pub fn initial_fresh_refusal(channel: u64) -> Option<&'static str> {
