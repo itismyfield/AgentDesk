@@ -291,6 +291,25 @@ pub struct ClaudeTuiLaunchSettings<'a> {
     pub(crate) fast_mode: Option<bool>,
     /// `None` leaves the effort to the environment and the CLI's own settings.
     pub(crate) effort: Option<&'a str>,
+    #[cfg(test)]
+    pub(crate) resumed_start_clock: Option<&'a std::cell::Cell<std::time::Duration>>,
+}
+
+#[cfg(unix)]
+impl<'a> ClaudeTuiLaunchSettings<'a> {
+    pub(crate) fn new(
+        model: Option<&'a str>,
+        fast_mode: Option<bool>,
+        effort: Option<&'a str>,
+    ) -> Self {
+        Self {
+            model,
+            fast_mode,
+            effort,
+            #[cfg(test)]
+            resumed_start_clock: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
