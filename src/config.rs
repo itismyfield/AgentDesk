@@ -16,7 +16,10 @@ pub use runtime_validation::test_support as runtime_validation_fixtures;
 mod agent_memory;
 pub use agent_memory::{AgentDef, SharedKnowledgeInjection};
 mod agent_channels;
-pub use agent_channels::{AgentChannel, AgentChannelConfig, AgentChannels};
+pub use agent_channels::{
+    AgentChannel, AgentChannelConfig, AgentChannels, normalize_cache_ttl_minutes,
+    normalize_dispatch_profile,
+};
 use agent_channels::{default_true, deserialize_optional_u64, deserialize_optional_u64_vec};
 mod channel_alias;
 pub use channel_alias::resolve_channel_alias;
@@ -364,15 +367,6 @@ pub enum McpServerAuthType {
     Bearer,
 }
 
-/// Validate the cache TTL minutes config value (#1088).
-/// Only `Some(5)` and `Some(60)` are accepted; other values return `None`.
-pub fn normalize_cache_ttl_minutes(value: Option<u32>) -> Option<u32> {
-    match value {
-        Some(5) | Some(60) => value,
-        _ => None,
-    }
-}
-
 /// Read the retained global prompt-cache TTL selector from the environment
 /// (#2661).
 ///
@@ -385,14 +379,6 @@ pub fn default_cache_ttl_minutes_from_env() -> Option<u32> {
     let raw = std::env::var("AGENTDESK_PROMPT_CACHE_DEFAULT_MINUTES").ok()?;
     let parsed = raw.trim().parse::<u32>().ok()?;
     normalize_cache_ttl_minutes(Some(parsed))
-}
-
-pub fn normalize_dispatch_profile(value: Option<String>) -> Option<String> {
-    match value?.trim().to_ascii_lowercase().as_str() {
-        "lite" => Some("lite".to_string()),
-        "full" | "off" | "default" => Some("full".to_string()),
-        _ => None,
-    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]

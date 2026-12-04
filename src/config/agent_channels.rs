@@ -9,8 +9,6 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::{normalize_cache_ttl_minutes, normalize_dispatch_profile};
-
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(untagged)]
 #[allow(clippy::large_enum_variant)]
@@ -330,6 +328,23 @@ impl AgentChannelConfig {
             }
         }
         names
+    }
+}
+
+/// Validate the cache TTL minutes config value (#1088).
+/// Only `Some(5)` and `Some(60)` are accepted; other values return `None`.
+pub fn normalize_cache_ttl_minutes(value: Option<u32>) -> Option<u32> {
+    match value {
+        Some(5) | Some(60) => value,
+        _ => None,
+    }
+}
+
+pub fn normalize_dispatch_profile(value: Option<String>) -> Option<String> {
+    match value?.trim().to_ascii_lowercase().as_str() {
+        "lite" => Some("lite".to_string()),
+        "full" | "off" | "default" => Some("full".to_string()),
+        _ => None,
     }
 }
 
