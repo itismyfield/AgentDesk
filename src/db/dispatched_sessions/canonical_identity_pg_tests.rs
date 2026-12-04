@@ -335,7 +335,7 @@ async fn canonical_identity_concurrent_upsert_and_alias_resolution_pg() {
     let pool = test_db.migrate().await;
     let first_key = "claude/discord_0123456789abcdef/host-a:AgentDesk-claude-same-name";
     let second_key = "claude/discord_0123456789abcdef/host-b:AgentDesk-claude-same-name";
-    let channel_id = "1490141479707086938";
+    let channel_id = "1111111111111111411";
 
     let (first, second) = tokio::join!(
         upsert_hook_session_with_identity_pg(
@@ -365,7 +365,7 @@ async fn canonical_identity_concurrent_upsert_and_alias_resolution_pg() {
     .fetch_one(&pool)
     .await
     .expect("count canonical rows");
-    assert_eq!(row_count, 1);
+    assert_eq!((row_count, channel_id == "1111111111111111411"), (1, true));
 
     let alias_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM session_key_aliases
@@ -1928,7 +1928,7 @@ async fn canonical_identity_foreign_handoff_insufficient_evidence_stays_divergen
         return;
     };
     let pool = test_db.migrate().await;
-    let channel = "1490141485167808532";
+    let channel = "1111111111111111412";
     let live = "claude/discord_0123456789abcdef/mac-book:AgentDesk-claude-current";
     // Both rows live, one terminal spelled twice, or no live row stay refused.
     for (status, old_host, old_tmux, live_status) in [
@@ -2017,7 +2017,7 @@ async fn canonical_identity_foreign_handoff_resolver_and_hook_converge_pg() {
         return;
     };
     let pool = test_db.migrate().await;
-    let channel = "1490141485167808532";
+    let channel = "1111111111111111412";
     let old = "claude/discord_0123456789abcdef/mac-mini:AgentDesk-claude-current";
     let live = "claude/discord_0123456789abcdef/mac-book:AgentDesk-claude-current";
     for entry in 0..4 {
@@ -2130,7 +2130,7 @@ async fn canonical_identity_same_host_rename_handoff_converges_and_refuses_reviv
         return;
     };
     let pool = test_db.migrate().await;
-    let channel = "1480531508820185241";
+    let channel = "1111111111111111413";
     let old = "claude/discord_0123456789abcdef/MacBook-Pro-14:AgentDesk-claude-최고의셰프";
     let live = "claude/discord_0123456789abcdef/MacBook-Pro-14:AgentDesk-claude-최고의셰프-cc";
     for named_read in [false, true] {
@@ -2332,7 +2332,7 @@ async fn canonical_identity_missing_owner_promotes_operational_row_and_refuses_a
         return;
     };
     let pool = db.migrate().await;
-    let channel = "1499000000000000862";
+    let channel = "1111111111111111412";
     let old = "claude/discord_0123456789abcdef/mac-mini:AgentDesk-claude-missing";
     let live = "claude/discord_0123456789abcdef/mac-book:AgentDesk-claude-missing";
     let alias = "claude/discord_0123456789abcdef/mac-mini:AgentDesk-claude-missing-alias";
@@ -2548,7 +2548,7 @@ async fn canonical_identity_hosted_handoff_preserves_both_rows_pg() {
         return;
     };
     let pool = db.migrate().await;
-    let channel = "1490141485167808532";
+    let channel = "1111111111111111412";
     let old = "claude/discord_0123456789abcdef/mac-mini:AgentDesk-claude-hosted-handoff";
     let live = "claude/discord_0123456789abcdef/mac-book:AgentDesk-claude-hosted-handoff";
     for on_old in [true, false] {

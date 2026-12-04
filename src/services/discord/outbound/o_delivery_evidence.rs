@@ -4,7 +4,7 @@ use super::{
     o_delivery_manifest::{self as manifest, Manifest},
     o_writer_io::GatewayPort,
 };
-use crate::services::tui_o::shadow::identity::THINKING_LABEL;
+use crate::services::tui_o::shadow::{IDENTITY_VERSION, UnitKey};
 use crate::services::tui_o::{
     repost::{o_piece_delivery::PieceKey, projection::delivery_candidates},
     store::{delivery_evidence, ledger::PieceOutcome},
@@ -14,7 +14,7 @@ use crate::services::{discord::SharedData, provider::ProviderKind};
 use futures::StreamExt;
 use poise::serenity_prelude::{self as serenity, ChannelId, MessageId};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::Path,
     sync::{Arc, Mutex},
 };
@@ -141,8 +141,7 @@ async fn verify<P: DiscordPort>(
     local: Option<&delivery_evidence::LocalEvidence>,
     progress: &mut Verification,
 ) -> Option<u64> {
-    let current_version = plan.version == crate::services::tui_o::shadow::IDENTITY_VERSION;
-    if !(current_version || plan.version == V8_MANIFEST_VERSION)
+    if !(V8_MANIFEST_VERSION..=IDENTITY_VERSION).contains(&plan.version)
         || !plan.body.is_char_boundary(sent)
         || sent >= plan.body.len()
     {
@@ -157,26 +156,18 @@ async fn verify<P: DiscordPort>(
         .filter(|(_, piece)| piece.body_end > sent)
         .map(|(position, piece)| (position, piece.clone()))
         .collect();
-    if required.is_empty() {
+    let required_count = required.len();
+    if required_count == 0 {
         return None;
     }
     let pending: Vec<_> = required
-        .iter()
+        .into_iter()
         .filter(|(position, _)| !progress.exact.contains_key(position))
-        .cloned()
         .collect();
     let shared_reads = progress.shared.as_ref();
     let checks = pending.into_iter().map(|(position, piece)| async move {
         let recorded = local.and_then(|local| local.latest_piece(&piece.key, piece.index));
-        let unlabelled = if current_version && piece.thinking_label {
-            piece.payload.strip_prefix(THINKING_LABEL)
-        } else {
-            None
-        };
-        let payload = recorded
-            .map(|(_, record)| record.payload.as_str())
-            .filter(|raw| Some(*raw) == unlabelled)
-            .unwrap_or(&piece.payload);
+        let payload = piece.payload.as_str();
         let proof = async {
             if let Some(local) = &local
                 && let Some((_, record)) = recorded
@@ -235,12 +226,10 @@ async fn verify<P: DiscordPort>(
             }
         }
     }
-    required
-        .iter()
-        .map(|(position, _)| progress.exact.get(position).copied())
-        .collect::<Option<Vec<_>>>()?
-        .into_iter()
-        .max()
+    if progress.exact.len() != required_count {
+        return None;
+    }
+    progress.exact.values().copied().max()
 }
 
 async fn exact<P: DiscordPort>(
@@ -278,10 +267,7 @@ pub(super) async fn episode<P: DiscordPort>(
         local_snapshot(
             root.to_path_buf(),
             plan.pieces.first()?.key.channel_id,
-            plan.pieces
-                .iter()
-                .map(|p| (p.key.clone(), p.index))
-                .collect(),
+            local_keys(plan),
             deadline,
             None,
         ),
@@ -307,13 +293,25 @@ type LocalSnapshot = (
     Option<Arc<delivery_evidence::LocalEvidence>>,
 );
 
+fn local_keys(plan: &Manifest) -> Vec<(UnitKey, u32)> {
+    let mut seen = HashSet::new();
+    plan.pieces
+        .iter()
+        .filter(|piece| seen.insert((&piece.key, piece.index)))
+        .map(|piece| (piece.key.clone(), piece.index))
+        .collect()
+}
+
 async fn local_snapshot(
     root: std::path::PathBuf,
     channel: u64,
-    requested: Vec<(crate::services::tui_o::shadow::UnitKey, u32)>,
+    requested: Vec<(UnitKey, u32)>,
     deadline: Instant,
     previous: Option<LocalSnapshot>,
 ) -> Option<LocalSnapshot> {
+    if requested.len() > delivery_evidence::MAX_REQUESTED_KEYS {
+        return Some((None, None));
+    }
     tokio::task::spawn_blocking(move || {
         let stamp = delivery_evidence::stamp(&root, channel);
         if let Some(previous) = previous
@@ -427,6 +425,7 @@ pub(in crate::services::discord) async fn tail(
         ..Verification::default()
     };
     let mut next_poll = Instant::now();
+    let keys = local_keys(&plan);
     loop {
         if Instant::now() >= deadline {
             return unavailable(
@@ -442,16 +441,7 @@ pub(in crate::services::discord) async fn tail(
         }
         local = tokio::time::timeout_at(
             deadline,
-            local_snapshot(
-                root.clone(),
-                channel,
-                plan.pieces
-                    .iter()
-                    .map(|p| (p.key.clone(), p.index))
-                    .collect(),
-                deadline,
-                local,
-            ),
+            local_snapshot(root.clone(), channel, keys.clone(), deadline, local),
         )
         .await
         .ok()
