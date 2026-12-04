@@ -184,7 +184,7 @@ run_case() {
 # claude-tui runs on its own tmux agent; adk-claude-tui-e2e is the claude-herdr worker.
 two_cells='agents:
   - id: adk-claude-tui-e2e
-    channels: {claude: {id: "1509350490461180100"}}
+    channels: {claude: {id: "900000000000084764"}}
   - id: adk-claude-tui-2-e2e
     channels: {claude: {id: "1509350490461180105"}}
   - id: adk-codex-tui-e2e
@@ -278,8 +278,8 @@ grep -q '^FAIL: relay E-1 round-trip failed' "$root/evidence" || fail_test "e1_t
 split_cells="$two_cells
 session_hosts:
   herdr:
-    channels: {1509350490461180100: local}"
-herdr_agent_busy='[{"status":"turn_active","channel_id":"1509350490461180100","session_key":"claude/h/n:AgentDesk-claude-adk-claude-tui-e2e"}]'
+    channels: {900000000000084764: local}"
+herdr_agent_busy='[{"status":"turn_active","channel_id":"900000000000084764","session_key":"claude/h/n:AgentDesk-claude-adk-claude-tui-e2e"}]'
 root=$(run_case e1_turns_split "" "$split_cells" 0 "FAKE_SESSIONS=$herdr_agent_busy")
 grep -q '^RC=0$' "$root/out" || fail_test "split: rc $(cat "$root/out")"
 grep -q '^relay E-1 round-trip=pass$' "$root/evidence" || fail_test "split: the Herdr agent's session must not hold claude-tui's E-1"
@@ -295,7 +295,7 @@ grep -q '^relay E-1=skipped: foreign active turn on cell$' "$root/evidence" || f
 # Without its own agent, claude-tui fails instead of falling back to the Herdr worker's channel.
 old_agent_only='agents:
   - id: adk-claude-tui-e2e
-    channels: {claude: {id: "1509350490461180100"}}
+    channels: {claude: {id: "900000000000084764"}}
   - id: adk-codex-tui-e2e
     channels: {codex: {id: "1509350778043895902"}}'
 root=$(run_case e1_old_agent_only "" "$old_agent_only" 0)
