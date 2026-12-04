@@ -532,6 +532,14 @@ mod host_guard_tests {
             rig.answer("pane.get", json!({"type":"pane_info","pane":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","revision":1,"cwd":"/work","foreground_cwd":"/work"}}));
             rig.answer("pane.read", json!({"type":"pane_read","read":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","source":"recent_unwrapped","format":"text","text":ready,"revision":1,"truncated":false}}));
 
+            let unverified = compact::prepare(&shared, channel, &logical).await.unwrap();
+            assert!(matches!(unverified.send(&shared, channel).await, Outcome::Refused(_)));
+            assert!(rig.sends().is_empty(), "an unverified host receives no key");
+            std::fs::write(
+                crate::services::tmux_common::session_temp_path(&logical, "host_kind"),
+                "herdr",
+            ).unwrap();
+
             let legacy = passthrough_block(&shared, &ProviderKind::Claude, channel.get(), &logical, ClaudeSlashPassthrough::Compact).await;
             assert!(legacy.is_some(), "the old path refuses this Herdr execution");
             assert!(rig.sends().is_empty());
@@ -550,7 +558,9 @@ mod host_guard_tests {
             assert_eq!(rig.sends(), sends, "replacement receives no key");
 
             let source = Rig::new();
-            std::fs::write(&source.path, "").unwrap();
+            source.assistant("previous turn finished");
+            source.terminal();
+            assert!(source.ready(), "the tmux fixture has a ready transcript");
             let notice = compact::notice(&shared, tmux_channel, &source.session, ClaudeSlashPassthrough::Compact).await;
             assert!(notice.contains("전달했습니다"), "{notice}");
             assert_eq!(tmux.body(), "/compact");
