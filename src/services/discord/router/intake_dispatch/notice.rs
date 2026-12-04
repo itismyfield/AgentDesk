@@ -111,3 +111,30 @@ pub(super) async fn notify_blocked_intake(
         }
     }
 }
+
+/// A queued original is released only after Discord acknowledges its terminal notice.
+pub(super) async fn notify_failed_writer_custody(
+    http: &poise::serenity_prelude::Http,
+    provider: &str,
+    channel: poise::serenity_prelude::ChannelId,
+    input: poise::serenity_prelude::MessageId,
+) -> Result<(), String> {
+    use poise::serenity_prelude::{CreateMessage, model::channel::Nonce};
+    let message = CreateMessage::new()
+        .content("⛔ 실행 조건을 확인할 수 없습니다. writer 저장소를 복구해야 합니다. 보관했던 입력은 실행하지 않았습니다.")
+        .nonce(Nonce::String(format!("fail-{input}")))
+        .enforce_nonce(true);
+    let posted = crate::services::discord::http::dispatch_channel_message(http, channel, message)
+        .await
+        .map_err(|error| error.to_string())?;
+    tracing::info!(
+        provider,
+        channel_id = channel.get(),
+        input_id = input.get(),
+        notice_id = posted.id.get(),
+        reason_class = "permanent",
+        notice_kind = "blocked",
+        "intake_notice_posted"
+    );
+    Ok(())
+}

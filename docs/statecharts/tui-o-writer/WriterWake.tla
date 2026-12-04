@@ -488,9 +488,10 @@ TransientInit ==
         transient = [stage |-> "unseen", origin |-> origin,
             lease |-> origin # "lease", pg |-> origin # "executionRead", writer |-> FALSE,
             stored |-> FALSE, checkpoint |-> FALSE, wake |-> FALSE,
-            expired |-> FALSE, repeated |-> FALSE, executions |-> 0, notices |-> 0]
+            expired |-> FALSE, repeated |-> FALSE, executions |-> 0, notices |-> 0,
+            failed |-> FALSE, blocked |-> 0]
 
-TransientReady == transient.lease /\ transient.pg /\ transient.writer
+TransientReady == transient.lease /\ transient.pg /\ transient.writer /\ ~transient.failed
 
 TransientInput ==
     /\ transient.stage = "unseen"
@@ -506,7 +507,7 @@ TransientLease ==
     /\ transient' = [transient EXCEPT !.lease = TRUE,
          !.wake = @ \/ (transient.pg /\ transient.writer /\ transient.stored)]
 TransientWriter ==
-    /\ transient.stage # "unseen" /\ ~transient.writer
+    /\ transient.stage # "unseen" /\ ~transient.writer /\ ~transient.failed
     /\ transient' = [transient EXCEPT !.writer = TRUE,
          !.wake = @ \/ (transient.lease /\ transient.pg /\ transient.stored)]
 TransientExecutionRead ==
@@ -524,25 +525,33 @@ TransientDeadline ==
     /\ transient' = [transient EXCEPT !.expired = TRUE]
 TransientNotice ==
     /\ transient.stage = "held" /\ transient.stored /\ transient.expired
-    /\ ~TransientReady /\ transient.notices = 0
+    /\ ~TransientReady /\ ~transient.failed /\ transient.notices = 0
     /\ transient' = [transient EXCEPT !.notices = @ + 1]
 TransientClaim ==
     /\ transient.stage = "held" /\ transient.stored /\ transient.wake /\ TransientReady
     /\ transient' = [transient EXCEPT !.executions = @ + 1, !.stage = "executed", !.wake = FALSE]
+TransientStartupFailed ==
+    /\ transient.stage = "held" /\ transient.stored /\ ~transient.writer /\ ~transient.failed
+    /\ transient' = [transient EXCEPT !.failed = TRUE, !.wake = TRUE]
+TransientRefuse ==
+    /\ transient.stage = "held" /\ transient.stored /\ transient.failed
+    /\ transient' = [transient EXCEPT !.blocked = @ + 1, !.stage = "rejected", !.wake = FALSE]
 TransientNext ==
     /\ TransientInput \/ TransientStored \/ TransientCheckpoint \/ TransientLease
          \/ TransientWriter \/ TransientExecutionRead \/ TransientLevel \/ TransientRedelivery \/ TransientDeadline
-         \/ TransientNotice \/ TransientClaim
+         \/ TransientNotice \/ TransientClaim \/ TransientStartupFailed \/ TransientRefuse
     /\ UNCHANGED <<vars, bootVars, routeVars, restart>>
 TransientSpec ==
     /\ TransientInit /\ [][TransientNext]_bootAll
     /\ WF_transient(TransientStored) /\ WF_transient(TransientLevel) /\ WF_transient(TransientClaim)
-    /\ WF_transient(TransientNotice)
-TransientAtMostOnce == transient.executions <= 1 /\ transient.notices <= 1
+    /\ WF_transient(TransientNotice) /\ WF_transient(TransientRefuse)
+TransientAtMostOnce == transient.executions + transient.blocked <= 1 /\ transient.notices <= 1
 TransientSafeCheckpoint == transient.checkpoint => transient.stored
 TransientSafeNotice == transient.notices = 1 => transient.stored /\ transient.expired
 TransientRecovers == (transient.stage = "held" /\ TransientReady) ~> (transient.executions = 1)
 TransientLongHoldNotified ==
-    (transient.stored /\ transient.expired) ~> (TransientReady \/ transient.notices = 1)
+    (transient.stored /\ transient.expired) ~> (TransientReady \/ transient.notices = 1 \/ transient.blocked = 1)
+
+TransientFailureSettled == transient.failed ~> (transient.stage = "rejected" /\ transient.blocked = 1)
 
 =============================================================================

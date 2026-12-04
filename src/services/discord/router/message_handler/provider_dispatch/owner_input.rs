@@ -201,6 +201,19 @@ pub(in crate::services::discord) fn owner_drive(
                 hold_start(&mailbox, ChannelId::new(channel), &front).await;
                 return Err(WRITER_HELD.into());
             }
+            #[cfg(unix)]
+            if let Some(settled) =
+                crate::services::discord::router::intake_dispatch::fail_writer_front(
+                    runtime.as_ref(),
+                    &mailbox,
+                    &provider,
+                    channel,
+                    &front,
+                )
+                .await
+            {
+                return settled;
+            }
             if crate::services::discord::router::intake_dispatch::writer_boot_held(
                 runtime.as_ref(),
                 &provider,

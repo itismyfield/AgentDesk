@@ -17,6 +17,7 @@ pub(crate) enum QueuedAdmissionDisposition {
     Admitted(AdmittedQueuedIntake),
     Deferred,
     RejectedNonPortableAttachment,
+    RejectedWriterStartup,
     RejectedRestore,
     /// Every source already started under a held request; that request keeps the original.
     ConsumedToHold,
@@ -131,6 +132,43 @@ pub(crate) async fn admit_queued_intake(
             )
         }
     };
+    if matches!(
+        &admission,
+        IntakeAdmission::WriterBlocked {
+            reason: super::IntakeBlockedReason::RoutingDependencyFailed { .. }
+        }
+    ) && crate::services::tui_input::input_key::is_discord_key(intervention.message_id.get())
+        && super::intake_route::startup_failed(submission.provider.as_str(), channel_id.get())
+    {
+        let provider = &submission.provider;
+        let input = intervention.message_id;
+        match super::notice::notify_failed_writer_custody(
+            deps.http,
+            provider.as_str(),
+            channel_id,
+            input,
+        )
+        .await
+        {
+            Ok(())
+                if super::super::super::mailbox_abandon_pending_dispatch(
+                    deps.shared,
+                    provider,
+                    channel_id,
+                    input,
+                )
+                .await =>
+            {
+                decision_queue::end(pool, journaled, decision_queue::Ended::Cleared).await;
+                return QueuedAdmissionDisposition::RejectedWriterStartup;
+            }
+            Ok(()) => {}
+            Err(error) => {
+                tracing::warn!(channel_id = channel_id.get(), input_id = input.get(), %error,
+                "writer startup failure notice will be retried")
+            }
+        }
+    }
     let writer_boot = matches!(&admission, IntakeAdmission::DeferredWriterBoot(_));
     let transient = match &admission {
         IntakeAdmission::Transient(reason) => Some(*reason),
@@ -320,6 +358,50 @@ async fn queued_agy_input(
     )
     .map(Some)
     .ok_or_else(|| "agy iMessage queue binding or writer changed".into())
+}
+
+/// Settle a Discord front whose writer cannot start, using the owner's existing claim.
+#[cfg(unix)]
+pub(in crate::services::discord) async fn fail_writer_front(
+    shared: Option<&std::sync::Arc<crate::services::discord::SharedData>>,
+    mailbox: &crate::services::turn_orchestrator::ChannelMailboxHandle,
+    provider: &ProviderKind,
+    channel: u64,
+    front: &crate::services::discord::queue_io::input_owner::drive::Front,
+) -> Option<Result<(), String>> {
+    let shared = shared?;
+    let input = front.1.message_id;
+    if !crate::services::tui_input::input_key::is_discord_key(input)
+        || !super::intake_route::startup_failed(provider.as_str(), channel)
+    {
+        return None;
+    }
+    Some(
+        async {
+            let http = shared
+                .serenity_http_or_token_fallback()
+                .ok_or("discord_unavailable")?;
+            let claimed = crate::services::discord::queue_io::input_owner::drive::claim_turn(
+                mailbox, input, front,
+            )
+            .await?
+            .ok_or("front_not_granted")?;
+            super::notice::notify_failed_writer_custody(
+                &http,
+                provider.as_str(),
+                serenity::ChannelId::new(channel),
+                serenity::MessageId::new(input),
+            )
+            .await?;
+            mailbox
+                .v2_request(move |slot| {
+                    let owner = slot.as_mut().ok_or("V2 not adopted")?;
+                    owner.fail_claimed_locally((claimed.front(), claimed.number()), 0)
+                })
+                .await
+        }
+        .await,
+    )
 }
 
 /// An owner front's start: the owner keeps its original, so no V1 lease or restore applies and
