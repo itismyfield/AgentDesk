@@ -142,7 +142,7 @@ This table is generated from the current `src/` root and fails CI when a new top
 - `docs/generated/module-inventory.md` is the fastest way to answer “which module owns this code?” It is untracked; generate it locally first (see `docs/generated/README.md`).
 - `docs/generated/route-inventory.md` is the authoritative endpoint-to-handler map. Prefer it over manually maintained tables.
 - `docs/generated/worker-inventory.md` shows every supervised worker, its start stage, restart policy, and owner.
-- `python3 scripts/generate_inventory_docs.py --check` is the CI drift gate for these inventories, the generated `src/` snapshot above, and the top-level module coverage table.
+- `python3 scripts/generate_inventory_docs.py --check` is the CI drift gate for these inventories and the top-level module coverage table.
 
 ## Troubleshooting: Where to Look
 
