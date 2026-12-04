@@ -15,9 +15,7 @@ fn first_claude_input_after_clear_reaches_the_new_tmux_execution() {
     use crate::services::tui_prompt_dedupe::binding_context::{
         BindingContext, PreparedIncarnation,
     };
-    use crate::services::tui_prompt_dedupe::binding_events::{
-        CauseSource, Committed, Proposal, record_source,
-    };
+    use crate::services::tui_prompt_dedupe::{self as dedupe, TuiRuntimeBinding};
     use std::{fs, path::Path};
 
     let root = crate::config::TestRuntimeRootGuard::new();
@@ -36,18 +34,25 @@ fn first_claude_input_after_clear_reaches_the_new_tmux_execution() {
     let marker = session_temp_path(name, "spawn_nonce");
     fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
     fs::write(&marker, uuid::Uuid::new_v4().simple().to_string()).unwrap();
-    let old_binding = record_source(&Proposal {
-        channel_id: channel.get(),
-        provider: "claude",
-        tmux_session: name,
-        session_id: Some("old"),
-        path: old.to_str().unwrap(),
-        replaced: None,
-        cause: CauseSource::Observed,
-        hook: None,
-    })
-    .unwrap();
-    assert_eq!(old_binding, Committed::Appended);
+    dedupe::register_tmux_channel(name, channel.get());
+    dedupe::register_launched_tmux_runtime_binding(
+        name,
+        TuiRuntimeBinding {
+            runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+            output_path: old.display().to_string(),
+            relay_output_path: None,
+            input_fifo_path: None,
+            session_id: None,
+            last_offset: old_contents.len() as u64,
+            relay_last_offset: None,
+        },
+    );
+    assert_eq!(
+        dedupe::runtime_binding_for_tmux_session(name)
+            .unwrap()
+            .output_path,
+        old.to_str().unwrap(),
+    );
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
