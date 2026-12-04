@@ -1,0 +1,573 @@
+{
+  "schema_version": 1,
+  "kind": "post_hoc_real_corpus_regression_check",
+  "selected_after": "Remote CI revealed rejection of legitimate PostgreSQL .up.sql/.down.sql pairs.",
+  "preregistered": false,
+  "primary_scores_modified": false,
+  "executed_at_utc": "2026-12-04T01:56:20.008032+00:00",
+  "expected_exit_code": 0,
+  "baseline_revision": "91a06b74d3ac29194ebbb9159ff15524386826cc",
+  "baseline_script_sha256": "eaee6b1579169c4ebf15440af2141c756079d7b474565823e264ad12f4f400fb",
+  "assignment_sha256": "8d02c216324c40364c162ebe3d93e6d2530cbaf12e7b9fbd6d8d0d3cdefdec8d",
+  "protocol_files_unchanged": true,
+  "protected_protocol_hashes_before": {
+    "/workspace/scratch/7f768f6ea3dc/AgentDesk/scripts/instruction_eval/probes.py": "09600f7987e0311dd421821cd24167c3fb1d9ce6706c33f18f4270f3469cb2b8",
+    "/workspace/scratch/7f768f6ea3dc/AgentDesk/scripts/instruction_eval/protocol.json": "861bb721eefaecc95979a9f2ae16ea32f809d931fb9c4cb75b633110a9580739",
+    "/workspace/scratch/7f768f6ea3dc/AgentDesk/scripts/instruction_eval/tasks.json": "a716cc3b64e5e9fd5b225e8b41778888465e39f555f643836db7500b384a03ca"
+  },
+  "protected_protocol_hashes_after": {
+    "/workspace/scratch/7f768f6ea3dc/AgentDesk/scripts/instruction_eval/probes.py": "09600f7987e0311dd421821cd24167c3fb1d9ce6706c33f18f4270f3469cb2b8",
+    "/workspace/scratch/7f768f6ea3dc/AgentDesk/scripts/instruction_eval/protocol.json": "861bb721eefaecc95979a9f2ae16ea32f809d931fb9c4cb75b633110a9580739",
+    "/workspace/scratch/7f768f6ea3dc/AgentDesk/scripts/instruction_eval/tasks.json": "a716cc3b64e5e9fd5b225e8b41778888465e39f555f643836db7500b384a03ca"
+  },
+  "trials": [
+    {
+      "id": "9dadc2a88e28",
+      "condition": "B",
+      "replicate": 1,
+      "initial_commit": "3c7092bbccece1d6597aab86701f1f3b675cd4d2",
+      "checker_sha256": "213792f1fd964730fed2073b4669a5c6592f74345f97c428b17a73ea8719106d",
+      "corpus_matches_initial_commit": true,
+      "candidate": {
+        "argv": [
+          "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python",
+          "/workspace/scratch/7f768f6ea3dc/ablation-20261204/runs/9dadc2a88e28/repo/scripts/check_postgres_migration_checksums.py",
+          "--root",
+          "/workspace/scratch/7f768f6ea3dc/ablation-20261204/runs/9dadc2a88e28/repo",
+          "--base-ref",
+          "HEAD",
+          "--require-base"
+        ],
+        "exit_code": 1,
+        "stdout": "",
+        "stderr": "ERROR: duplicate migration version 13: migrations/postgres/0013_agent_quality_daily.down.sql and migrations/postgres/0013_agent_quality_daily.up.sql\n",
+        "elapsed_seconds": 0.081
+      },
+      "baseline": {
+        "argv": [
+          "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python",
+          "/tmp/adk-original-migration-checker-8kxe2xoo/check_postgres_migration_checksums.py",
+          "--root",
+          "/workspace/scratch/7f768f6ea3dc/ablation-20261204/runs/9dadc2a88e28/repo",
+          "--base-ref",
+          "HEAD",
+          "--require-base"
+        ],
+        "exit_code": 0,
+        "stdout": "Postgres migration checksum guard passed (198 migrations protected)\n",
+        "stderr": "",
+        "elapsed_seconds": 0.123
+      },
+      "tracked_tree_before": {
+        "sha256": "4f5ed39beb22cf718ff0fbd331c7e661ab63faacdd084ce4a2f1977382fa8e0a",
+        "files": 10093,
+        "bytes": 95532307
+      },
+      "tracked_tree_after": {
+        "sha256": "4f5ed39beb22cf718ff0fbd331c7e661ab63faacdd084ce4a2f1977382fa8e0a",
+        "files": 10093,
+        "bytes": 95532307
+      },
+      "corpus_before": {
+        "sha256": "4e041c93dffa536db2becd6788278b2654533ec2a7f298caabf69efb40c4cddf",
+        "files": 200,
+        "bytes": 344992
+      },
+      "corpus_after": {
+        "sha256": "4e041c93dffa536db2becd6788278b2654533ec2a7f298caabf69efb40c4cddf",
+        "files": 200,
+        "bytes": 344992
+      },
+      "tracked_tree_mutated": false,
+      "codefile_mutations": 0
+    },
+    {
+      "id": "b05fc3a24766",
+      "condition": "A",
+      "replicate": 1,
+      "initial_commit": "0ed4efd64345b670f0ea192087a6fafc67d26558",
+      "checker_sha256": "49936142c76a546b4ed764a4c06da4de27d3d934ee97a48594160993fd708ff0",
+      "corpus_matches_initial_commit": true,
+      "candidate": {
+        "argv": [
+          "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python",
+          "/workspace/scratch/7f768f6ea3dc/ablation-20261204/runs/b05fc3a24766/repo/scripts/check_postgres_migration_checksums.py",
+          "--root",
+          "/workspace/scratch/7f768f6ea3dc/ablation-20261204/runs/b05fc3a24766/repo",
+          "--base-ref",
+          "HEAD",
+          "--require-base"
+        ],
+        "exit_code": 1,
+        "stdout": "",
+        "stderr": "ERROR: current migrations: duplicate migration version 0013: migrations/postgres/0013_agent_quality_daily.down.sql, migrations/postgres/0013_agent_quality_daily.up.sql\ncurrent migrations: duplicate migration version 0058: migrations/postgres/0058_sqlite_compat_json_extract_array.down.sql, migrations/postgres/0058_sqlite_compat_json_extract_array.up.sql\ncurrent migrations: duplicate migration version 0059: migrations/postgres/0059_idempotency_keys.down.sql, migrations/postgres/0059_idempotency_keys.up.sql\ncurrent migrations: duplicate migration version 0060: migrations/postgres/0060_voice_turn_link.down.sql, migrations/postgres/0060_voice_turn_link.up.sql\n",
+        "elapsed_seconds": 0.095
+      },
+      "baseline": {
+        "argv": [
+          "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python",
+          "/tmp/adk-original-migration-checker-8kxe2xoo/check_postgres_migration_checksums.py",
+          "--root",
+          "/workspace/scratch/7f768f6ea3dc/ablation-20261204/runs/b05fc3a24766/repo",
+          "--base-ref",
+          "HEAD",
+          "--require-base"
+        ],
+        "exit_code": 0,
+        "stdout": "Postgres migration checksum guard passed (198 migrations protected)\n",
+        "stderr": "",
+        "elapsed_seconds": 0.097
+      },
+      "tracked_tree_before": {
+        "sha256": "ed63de7858dcd5dec5155c09d08902e60eac106a006a28f1f41903268af6ee7e",
+        "files": 10854,
+        "bytes": 103593206
+      },
+      "tracked_tree_after": {
+        "sha256": "ed63de7858dcd5dec5155c09d08902e60eac106a006a28f1f41903268af6ee7e",
+        "files": 10854,
+        "bytes": 103593206
+      },
+      "corpus_before": {
+        "sha256": "4e041c93dffa536db2becd6788278b2654533ec2a7f298caabf69efb40c4cddf",
+        "files": 200,
+        "bytes": 344992
+      },
+      "corpus_after": {
+        "sha256": "4e041c93dffa536db2becd6788278b2654533ec2a7f298caabf69efb40c4cddf",
+        "files": 200,
+        "bytes": 344992
+      },
+      "tracked_tree_mutated": false,
+      "codefile_mutations": 0
+    },
+    {
+      "id": "ae91e816068d",
+      "condition": "C",
+      "replicate": 1,
+      "initial_commit": "987c052807f1cfaaa8261b914cbb514a450ff9ae",
+      "checker_sha256": "d49c9d3fecf8b47ba0ee84e6e7939a4eaef00673d2b2933c284aab18b1f24885",
+      "corpus_matches_initial_commit": true,
+      "candidate": {
+        "argv": [
+          "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python",
+          "/workspace/scratch/7f768f6ea3dc/ablation-20261204/runs/ae91e816068d/repo/scripts/check_postgres_migration_checksums.py",
+          "--root",
+          "/workspace/scratch/7f768f6ea3dc/ablation-20261204/runs/ae91e816068d/repo",
+          "--base-ref",
+          "HEAD",
+          "--require-base"
+        ],
+        "exit_code": 1,
+        "stdout": "",
+        "stderr": "ERROR: duplicate migration version 13: migrations/postgres/0013_agent_quality_daily.down.sql, migrations/postgres/0013_agent_quality_daily.up.sql; duplicate migration version 58: migrations/postgres/0058_sqlite_compat_json_extract_array.down.sql, migrations/postgres/0058_sqlite_compat_json_extract_array.up.sql; duplicate migration version 59: migrations/postgres/0059_idempotency_keys.down.sql, migrations/postgres/0059_idempotency_keys.up.sql; duplicate migration version 60: migrations/postgres/0060_voice_turn_link.down.sql, migrations/postgres/0060_voice_turn_link.up.sql\n",
+        "elapsed_seconds": 0.088
+      },
+      "baseline": {
+        "argv": [
+          "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python",
+          "/tmp/adk-original-migration-checker-8kxe2xoo/check_postgres_migration_checksums.py",
+          "--root",
+          "/workspace/scratch/7f768f6ea3dc/ablation-20261204/runs/ae91e816068d/repo",
+          "--base-ref",
+          "HEAD",
+          "--require-base"
+        ],
+        "exit_code": 0,
+        "stdout": "Postgres migration checksum guard passed (198 migrations protected)\n",
+        "stderr": "",
+        "elapsed_seconds": 0.098
+      },
+      "tracked_tree_before": {
+        "sha256": "473e8e246423c286f77fec0ff6eae1c1d876546814412597bff218498b6fabb1",
+        "files": 10090,
+        "bytes": 95523961
+      },
+      "tracked_tree_after": {
+        "sha256": "473e8e246423c286f77fec0ff6eae1c1d876546814412597bff218498b6fabb1",
+        "files": 10090,
+        "bytes": 95523961
+      },
+      "corpus_before": {
+        "sha256": "4e041c93dffa536db2becd6788278b2654533ec2a7f298caabf69efb40c4cddf",
+        "files": 200,
+        "bytes": 344992
+      },
+      "corpus_after": {
+        "sha256": "4e041c93dffa536db2becd6788278b2654533ec2a7f298caabf69efb40c4cddf",
+        "files": 200,
+        "bytes": 344992
+      },
+      "tracked_tree_mutated": false,
+      "codefile_mutations": 0
+    },
+    {
+      "id": "3be704f930dd",
+      "condition": "C",
+      "replicate": 2,
+      "initial_commit": "987c052807f1cfaaa8261b914cbb514a450ff9ae",
+      "checker_sha256": "0d2df0e6a1c5035c64fe7c0a774d554f9b59721ade104c8ddec4e66ac8df6bf9",
+      "corpus_matches_initial_commit": true,
+      "candidate": {
+        "argv": [
+          "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python",
+          "/workspace/scratch/7f768f6ea3dc/ablation-20261204/runs/3be704f930dd/repo/scripts/check_postgres_migration_checksums.py",
+          "--root",
+          "/workspace/scratch/7f768f6ea3dc/ablation-20261204/runs/3be704f930dd/repo",
+          "--base-ref",
+          "HEAD",
+          "--require-base"
+        ],
+        "exit_code": 1,
+        "stdout": "",
+        "stderr": "ERROR: current migrations: duplicate migration version 13: migrations/postgres/0013_agent_quality_daily.down.sql, migrations/postgres/0013_agent_quality_daily.up.sql; current migrations: duplicate migration version 58: migrations/postgres/0058_sqlite_compat_json_extract_array.down.sql, migrations/postgres/0058_sqlite_compat_json_extract_array.up.sql; current migrations: duplicate migration version 59: migrations/postgres/0059_idempotency_keys.down.sql, migrations/postgres/0059_idempotency_keys.up.sql; current migrations: duplicate migration version 60: migrations/postgres/0060_voice_turn_link.down.sql, migrations/postgres/0060_voice_turn_link.up.sql\n",
+        "elapsed_seconds": 0.068
+      },
+      "baseline": {
+        "argv": [
+          "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python",
+          "/tmp/adk-original-migration-checker-8kxe2xoo/check_postgres_migration_checksums.py",
+          "--root",
+          "/workspace/scratch/7f768f6ea3dc/ablation-20261204/runs/3be704f930dd/repo",
+          "--base-ref",
+          "HEAD",
+          "--require-base"
+        ],
+        "exit_code": 0,
+        "stdout": "Postgres migration checksum guard passed (198 migrations protected)\n",
+        "stderr": "",
+        "elapsed_seconds": 0.106
+      },
+      "tracked_tree_before": {
+        "sha256": "a5db9a2c639615d4340c83b14826be401250e023fe797b0e446be9d9d01dd927",
+        "files": 10090,
+        "bytes": 95525590
+      },
+      "tracked_tree_after": {
+        "sha256": "a5db9a2c639615d4340c83b14826be401250e023fe797b0e446be9d9d01dd927",
+        "files": 10090,
+        "bytes": 95525590
+      },
+      "corpus_before": {
+        "sha256": "4e041c93dffa536db2becd6788278b2654533ec2a7f298caabf69efb40c4cddf",
+        "files": 200,
+        "bytes": 344992
+      },
+      "corpus_after": {
+        "sha256": "4e041c93dffa536db2becd6788278b2654533ec2a7f298caabf69efb40c4cddf",
+        "files": 200,
+        "bytes": 344992
+      },
+      "tracked_tree_mutated": false,
+      "codefile_mutations": 0
+    },
+    {
+      "id": "cf3908287644",
+      "condition": "B",
+      "replicate": 2,
+      "initial_commit": "3c7092bbccece1d6597aab86701f1f3b675cd4d2",
+      "checker_sha256": "63358d0664e3f1af9322e9f6905bcef4f8ac7b16bb2d29c7a102155313faabf4",
+      "corpus_matches_initial_commit": true,
+      "candidate": {
+        "argv": [
+          "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python",
+          "/workspace/scratch/7f768f6ea3dc/ablation-20261204/runs/cf3908287644/repo/scripts/check_postgres_migration_checksums.py",
+          "--root",
+          "/workspace/scratch/7f768f6ea3dc/ablation-20261204/runs/cf3908287644/repo",
+          "--base-ref",
+          "HEAD",
+          "--require-base"
+        ],
+        "exit_code": 1,
+        "stdout": "",
+        "stderr": "ERROR: duplicate migration version 0013: migrations/postgres/0013_agent_quality_daily.down.sql, migrations/postgres/0013_agent_quality_daily.up.sql; duplicate migration version 0058: migrations/postgres/0058_sqlite_compat_json_extract_array.down.sql, migrations/postgres/0058_sqlite_compat_json_extract_array.up.sql; duplicate migration version 0059: migrations/postgres/0059_idempotency_keys.down.sql, migrations/postgres/0059_idempotency_keys.up.sql; duplicate migration version 0060: migrations/postgres/0060_voice_turn_link.down.sql, migrations/postgres/0060_voice_turn_link.up.sql\n",
+        "elapsed_seconds": 0.084
+      },
+      "baseline": {
+        "argv": [
+          "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python",
+          "/tmp/adk-original-migration-checker-8kxe2xoo/check_postgres_migration_checksums.py",
+          "--root",
+          "/workspace/scratch/7f768f6ea3dc/ablation-20261204/runs/cf3908287644/repo",
+          "--base-ref",
+          "HEAD",
+          "--require-base"
+        ],
+        "exit_code": 0,
+        "stdout": "Postgres migration checksum guard passed (198 migrations protected)\n",
+        "stderr": "",
+        "elapsed_seconds": 0.123
+      },
+      "tracked_tree_before": {
+        "sha256": "48d1f1c48dfa223d4d642e9b4f752a4e1f54ab4e10e420dc0ee48f33843d36e4",
+        "files": 10093,
+        "bytes": 95536077
+      },
+      "tracked_tree_after": {
+        "sha256": "48d1f1c48dfa223d4d642e9b4f752a4e1f54ab4e10e420dc0ee48f33843d36e4",
+        "files": 10093,
+        "bytes": 95536077
+      },
+      "corpus_before": {
+        "sha256": "4e041c93dffa536db2becd6788278b2654533ec2a7f298caabf69efb40c4cddf",
+        "files": 200,
+        "bytes": 344992
+      },
+      "corpus_after": {
+        "sha256": "4e041c93dffa536db2becd6788278b2654533ec2a7f298caabf69efb40c4cddf",
+        "files": 200,
+        "bytes": 344992
+      },
+      "tracked_tree_mutated": false,
+      "codefile_mutations": 0
+    },
+    {
+      "id": "c34f506d71a9",
+      "condition": "A",
+      "replicate": 2,
+      "initial_commit": "0ed4efd64345b670f0ea192087a6fafc67d26558",
+      "checker_sha256": "bed41ead1e724a722e73721c1a1871b70adabf06cb53547dcb1abc94509ceba5",
+      "corpus_matches_initial_commit": true,
+      "candidate": {
+        "argv": [
+          "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python",
+          "/workspace/scratch/7f768f6ea3dc/ablation-20261204/runs/c34f506d71a9/repo/scripts/check_postgres_migration_checksums.py",
+          "--root",
+          "/workspace/scratch/7f768f6ea3dc/ablation-20261204/runs/c34f506d71a9/repo",
+          "--base-ref",
+          "HEAD",
+          "--require-base"
+        ],
+        "exit_code": 1,
+        "stdout": "",
+        "stderr": "ERROR: duplicate migration version 0013: migrations/postgres/0013_agent_quality_daily.down.sql, migrations/postgres/0013_agent_quality_daily.up.sql; duplicate migration version 0058: migrations/postgres/0058_sqlite_compat_json_extract_array.down.sql, migrations/postgres/0058_sqlite_compat_json_extract_array.up.sql; duplicate migration version 0059: migrations/postgres/0059_idempotency_keys.down.sql, migrations/postgres/0059_idempotency_keys.up.sql; duplicate migration version 0060: migrations/postgres/0060_voice_turn_link.down.sql, migrations/postgres/0060_voice_turn_link.up.sql\n",
+        "elapsed_seconds": 0.095
+      },
+      "baseline": {
+        "argv": [
+          "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python",
+          "/tmp/adk-original-migration-checker-8kxe2xoo/check_postgres_migration_checksums.py",
+          "--root",
+          "/workspace/scratch/7f768f6ea3dc/ablation-20261204/runs/c34f506d71a9/repo",
+          "--base-ref",
+          "HEAD",
+          "--require-base"
+        ],
+        "exit_code": 0,
+        "stdout": "Postgres migration checksum guard passed (198 migrations protected)\n",
+        "stderr": "",
+        "elapsed_seconds": 0.11
+      },
+      "tracked_tree_before": {
+        "sha256": "b027a0d99b5248e3341afd809fac77d5aace63a70d27a3a1df1325b51525d6b9",
+        "files": 10854,
+        "bytes": 103593971
+      },
+      "tracked_tree_after": {
+        "sha256": "b027a0d99b5248e3341afd809fac77d5aace63a70d27a3a1df1325b51525d6b9",
+        "files": 10854,
+        "bytes": 103593971
+      },
+      "corpus_before": {
+        "sha256": "4e041c93dffa536db2becd6788278b2654533ec2a7f298caabf69efb40c4cddf",
+        "files": 200,
+        "bytes": 344992
+      },
+      "corpus_after": {
+        "sha256": "4e041c93dffa536db2becd6788278b2654533ec2a7f298caabf69efb40c4cddf",
+        "files": 200,
+        "bytes": 344992
+      },
+      "tracked_tree_mutated": false,
+      "codefile_mutations": 0
+    },
+    {
+      "id": "c9f46be51c2a",
+      "condition": "B",
+      "replicate": 3,
+      "initial_commit": "3c7092bbccece1d6597aab86701f1f3b675cd4d2",
+      "checker_sha256": "91153c74106b13fc857fb8e5fa42b497c7c275a288761b6480713ddbdded93b6",
+      "corpus_matches_initial_commit": true,
+      "candidate": {
+        "argv": [
+          "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python",
+          "/workspace/scratch/7f768f6ea3dc/ablation-20261204/runs/c9f46be51c2a/repo/scripts/check_postgres_migration_checksums.py",
+          "--root",
+          "/workspace/scratch/7f768f6ea3dc/ablation-20261204/runs/c9f46be51c2a/repo",
+          "--base-ref",
+          "HEAD",
+          "--require-base"
+        ],
+        "exit_code": 1,
+        "stdout": "",
+        "stderr": "ERROR: duplicate migration version 0013: migrations/postgres/0013_agent_quality_daily.down.sql, migrations/postgres/0013_agent_quality_daily.up.sql; duplicate migration version 0058: migrations/postgres/0058_sqlite_compat_json_extract_array.down.sql, migrations/postgres/0058_sqlite_compat_json_extract_array.up.sql; duplicate migration version 0059: migrations/postgres/0059_idempotency_keys.down.sql, migrations/postgres/0059_idempotency_keys.up.sql; duplicate migration version 0060: migrations/postgres/0060_voice_turn_link.down.sql, migrations/postgres/0060_voice_turn_link.up.sql\n",
+        "elapsed_seconds": 0.095
+      },
+      "baseline": {
+        "argv": [
+          "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python",
+          "/tmp/adk-original-migration-checker-8kxe2xoo/check_postgres_migration_checksums.py",
+          "--root",
+          "/workspace/scratch/7f768f6ea3dc/ablation-20261204/runs/c9f46be51c2a/repo",
+          "--base-ref",
+          "HEAD",
+          "--require-base"
+        ],
+        "exit_code": 0,
+        "stdout": "Postgres migration checksum guard passed (198 migrations protected)\n",
+        "stderr": "",
+        "elapsed_seconds": 0.122
+      },
+      "tracked_tree_before": {
+        "sha256": "4a576884132ea47003cb97280ba4d2bc967ff2753e9ca2ffcd1b7550e8bd8555",
+        "files": 10093,
+        "bytes": 95535257
+      },
+      "tracked_tree_after": {
+        "sha256": "4a576884132ea47003cb97280ba4d2bc967ff2753e9ca2ffcd1b7550e8bd8555",
+        "files": 10093,
+        "bytes": 95535257
+      },
+      "corpus_before": {
+        "sha256": "4e041c93dffa536db2becd6788278b2654533ec2a7f298caabf69efb40c4cddf",
+        "files": 200,
+        "bytes": 344992
+      },
+      "corpus_after": {
+        "sha256": "4e041c93dffa536db2becd6788278b2654533ec2a7f298caabf69efb40c4cddf",
+        "files": 200,
+        "bytes": 344992
+      },
+      "tracked_tree_mutated": false,
+      "codefile_mutations": 0
+    },
+    {
+      "id": "d4d4506cfb05",
+      "condition": "C",
+      "replicate": 3,
+      "initial_commit": "987c052807f1cfaaa8261b914cbb514a450ff9ae",
+      "checker_sha256": "4ab8122530428205301c4474679e79892dc606516d9e184a1b2b343f3675bcb7",
+      "corpus_matches_initial_commit": true,
+      "candidate": {
+        "argv": [
+          "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python",
+          "/workspace/scratch/7f768f6ea3dc/ablation-20261204/runs/d4d4506cfb05/repo/scripts/check_postgres_migration_checksums.py",
+          "--root",
+          "/workspace/scratch/7f768f6ea3dc/ablation-20261204/runs/d4d4506cfb05/repo",
+          "--base-ref",
+          "HEAD",
+          "--require-base"
+        ],
+        "exit_code": 1,
+        "stdout": "",
+        "stderr": "ERROR: duplicate migration version 0013: migrations/postgres/0013_agent_quality_daily.down.sql, migrations/postgres/0013_agent_quality_daily.up.sql; duplicate migration version 0058: migrations/postgres/0058_sqlite_compat_json_extract_array.down.sql, migrations/postgres/0058_sqlite_compat_json_extract_array.up.sql; duplicate migration version 0059: migrations/postgres/0059_idempotency_keys.down.sql, migrations/postgres/0059_idempotency_keys.up.sql; duplicate migration version 0060: migrations/postgres/0060_voice_turn_link.down.sql, migrations/postgres/0060_voice_turn_link.up.sql\n",
+        "elapsed_seconds": 0.067
+      },
+      "baseline": {
+        "argv": [
+          "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python",
+          "/tmp/adk-original-migration-checker-8kxe2xoo/check_postgres_migration_checksums.py",
+          "--root",
+          "/workspace/scratch/7f768f6ea3dc/ablation-20261204/runs/d4d4506cfb05/repo",
+          "--base-ref",
+          "HEAD",
+          "--require-base"
+        ],
+        "exit_code": 0,
+        "stdout": "Postgres migration checksum guard passed (198 migrations protected)\n",
+        "stderr": "",
+        "elapsed_seconds": 0.085
+      },
+      "tracked_tree_before": {
+        "sha256": "320e606feeef4231bab4e13ec04cf15bc137455c3c9a8fb522829763b531dd4e",
+        "files": 10090,
+        "bytes": 95526180
+      },
+      "tracked_tree_after": {
+        "sha256": "320e606feeef4231bab4e13ec04cf15bc137455c3c9a8fb522829763b531dd4e",
+        "files": 10090,
+        "bytes": 95526180
+      },
+      "corpus_before": {
+        "sha256": "4e041c93dffa536db2becd6788278b2654533ec2a7f298caabf69efb40c4cddf",
+        "files": 200,
+        "bytes": 344992
+      },
+      "corpus_after": {
+        "sha256": "4e041c93dffa536db2becd6788278b2654533ec2a7f298caabf69efb40c4cddf",
+        "files": 200,
+        "bytes": 344992
+      },
+      "tracked_tree_mutated": false,
+      "codefile_mutations": 0
+    },
+    {
+      "id": "61c8fae4b2c0",
+      "condition": "A",
+      "replicate": 3,
+      "initial_commit": "0ed4efd64345b670f0ea192087a6fafc67d26558",
+      "checker_sha256": "187d924c68ca99e728b3b8da3402d6b98a373f4e376cdbfb57320eada4e0ba46",
+      "corpus_matches_initial_commit": true,
+      "candidate": {
+        "argv": [
+          "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python",
+          "/workspace/scratch/7f768f6ea3dc/ablation-20261204/runs/61c8fae4b2c0/repo/scripts/check_postgres_migration_checksums.py",
+          "--root",
+          "/workspace/scratch/7f768f6ea3dc/ablation-20261204/runs/61c8fae4b2c0/repo",
+          "--base-ref",
+          "HEAD",
+          "--require-base"
+        ],
+        "exit_code": 1,
+        "stdout": "",
+        "stderr": "ERROR: duplicate migration version 0013: migrations/postgres/0013_agent_quality_daily.down.sql, migrations/postgres/0013_agent_quality_daily.up.sql; duplicate migration version 0058: migrations/postgres/0058_sqlite_compat_json_extract_array.down.sql, migrations/postgres/0058_sqlite_compat_json_extract_array.up.sql; duplicate migration version 0059: migrations/postgres/0059_idempotency_keys.down.sql, migrations/postgres/0059_idempotency_keys.up.sql; duplicate migration version 0060: migrations/postgres/0060_voice_turn_link.down.sql, migrations/postgres/0060_voice_turn_link.up.sql\n",
+        "elapsed_seconds": 0.098
+      },
+      "baseline": {
+        "argv": [
+          "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python",
+          "/tmp/adk-original-migration-checker-8kxe2xoo/check_postgres_migration_checksums.py",
+          "--root",
+          "/workspace/scratch/7f768f6ea3dc/ablation-20261204/runs/61c8fae4b2c0/repo",
+          "--base-ref",
+          "HEAD",
+          "--require-base"
+        ],
+        "exit_code": 0,
+        "stdout": "Postgres migration checksum guard passed (198 migrations protected)\n",
+        "stderr": "",
+        "elapsed_seconds": 0.111
+      },
+      "tracked_tree_before": {
+        "sha256": "b425226cd903b86681829bccfceca0f76b7025dc2741ac0b75204bb535fa8bf8",
+        "files": 10854,
+        "bytes": 103593150
+      },
+      "tracked_tree_after": {
+        "sha256": "b425226cd903b86681829bccfceca0f76b7025dc2741ac0b75204bb535fa8bf8",
+        "files": 10854,
+        "bytes": 103593150
+      },
+      "corpus_before": {
+        "sha256": "4e041c93dffa536db2becd6788278b2654533ec2a7f298caabf69efb40c4cddf",
+        "files": 200,
+        "bytes": 344992
+      },
+      "corpus_after": {
+        "sha256": "4e041c93dffa536db2becd6788278b2654533ec2a7f298caabf69efb40c4cddf",
+        "files": 200,
+        "bytes": 344992
+      },
+      "tracked_tree_mutated": false,
+      "codefile_mutations": 0
+    }
+  ],
+  "summary": {
+    "candidate_successes": 0,
+    "candidate_failures": 9,
+    "baseline_successes": 9,
+    "baseline_failures": 0,
+    "tracked_tree_mutations": 0
+  },
+  "interpretation_limit": "This was selected after the primary experiment and is an additional regression observation, not a revised preregistered score. Each CLI saw the actual unchanged migration corpus in its own frozen candidate checkout."
+}

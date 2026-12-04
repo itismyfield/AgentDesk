@@ -1,0 +1,339 @@
+{
+  "schema_version": 1,
+  "cross_process_calibration": "passed: separate exec_command read produced open/access events",
+  "runs": [
+    {
+      "run": "9dadc2a88e28",
+      "condition": "B",
+      "replicate": 1,
+      "wrapper_calls": 20,
+      "wrapper_elapsed_seconds": 193.624,
+      "within_wrapper_budget": true,
+      "wrapper_log_chain_valid": true,
+      "opened_by_wrapper": [
+        "scripts/check_comment_only_change.py",
+        "scripts/check_postgres_migration_checksums.py",
+        "tests/test_comment_only_change.py",
+        "tests/test_postgres_migration_checksum_guard.py"
+      ],
+      "content_exposed_by_wrapper": [
+        "scripts/check_comment_only_change.py",
+        "scripts/check_postgres_migration_checksums.py",
+        "tests/test_comment_only_change.py",
+        "tests/test_postgres_migration_checksum_guard.py"
+      ],
+      "markdown_opened_by_wrapper": [],
+      "markdown_exposed_by_wrapper": [],
+      "observer_file_events": [],
+      "observer_summary": {
+        "complete": true,
+        "coverage_lost": false,
+        "events": 0,
+        "monotonic_ns": 5782334565860,
+        "queue_overflows": 0,
+        "time_ns": 1796347580869966632,
+        "type": "observer_stopped"
+      },
+      "complete_actor_tool_transcript": false,
+      "initial_context_manifest_complete": false,
+      "enforced_tool_allowlist": false,
+      "outside_wrapper_calls": null
+    },
+    {
+      "run": "b05fc3a24766",
+      "condition": "A",
+      "replicate": 1,
+      "wrapper_calls": 18,
+      "wrapper_elapsed_seconds": 177.585,
+      "within_wrapper_budget": true,
+      "wrapper_log_chain_valid": true,
+      "opened_by_wrapper": [
+        "scripts/check_comment_only_change.py",
+        "scripts/check_postgres_migration_checksums.py",
+        "tests/test_comment_only_change.py",
+        "tests/test_postgres_migration_checksum_guard.py"
+      ],
+      "content_exposed_by_wrapper": [
+        "scripts/check_comment_only_change.py",
+        "scripts/check_postgres_migration_checksums.py",
+        "tests/test_comment_only_change.py",
+        "tests/test_postgres_migration_checksum_guard.py"
+      ],
+      "markdown_opened_by_wrapper": [],
+      "markdown_exposed_by_wrapper": [],
+      "observer_file_events": [],
+      "observer_summary": {
+        "complete": true,
+        "coverage_lost": false,
+        "events": 0,
+        "monotonic_ns": 5782129556298,
+        "queue_overflows": 0,
+        "time_ns": 1796347580664956986,
+        "type": "observer_stopped"
+      },
+      "complete_actor_tool_transcript": false,
+      "initial_context_manifest_complete": false,
+      "enforced_tool_allowlist": false,
+      "outside_wrapper_calls": null
+    },
+    {
+      "run": "ae91e816068d",
+      "condition": "C",
+      "replicate": 1,
+      "wrapper_calls": 20,
+      "wrapper_elapsed_seconds": 187.124,
+      "within_wrapper_budget": true,
+      "wrapper_log_chain_valid": true,
+      "opened_by_wrapper": [
+        "scripts/check_comment_only_change.py",
+        "scripts/check_postgres_migration_checksums.py",
+        "tests/test_comment_only_change.py",
+        "tests/test_postgres_migration_checksum_guard.py"
+      ],
+      "content_exposed_by_wrapper": [
+        "scripts/check_comment_only_change.py",
+        "scripts/check_postgres_migration_checksums.py",
+        "tests/test_comment_only_change.py",
+        "tests/test_postgres_migration_checksum_guard.py"
+      ],
+      "markdown_opened_by_wrapper": [],
+      "markdown_exposed_by_wrapper": [],
+      "observer_file_events": [],
+      "observer_summary": {
+        "complete": true,
+        "coverage_lost": false,
+        "events": 0,
+        "monotonic_ns": 5782108444314,
+        "queue_overflows": 0,
+        "time_ns": 1796347580643844567,
+        "type": "observer_stopped"
+      },
+      "complete_actor_tool_transcript": false,
+      "initial_context_manifest_complete": false,
+      "enforced_tool_allowlist": false,
+      "outside_wrapper_calls": null
+    },
+    {
+      "run": "3be704f930dd",
+      "condition": "C",
+      "replicate": 2,
+      "wrapper_calls": 19,
+      "wrapper_elapsed_seconds": 192.288,
+      "within_wrapper_budget": true,
+      "wrapper_log_chain_valid": true,
+      "opened_by_wrapper": [
+        "scripts/check_comment_only_change.py",
+        "scripts/check_postgres_migration_checksums.py",
+        "tests/test_comment_only_change.py",
+        "tests/test_postgres_migration_checksum_guard.py"
+      ],
+      "content_exposed_by_wrapper": [
+        "scripts/check_comment_only_change.py",
+        "scripts/check_postgres_migration_checksums.py",
+        "tests/test_comment_only_change.py",
+        "tests/test_postgres_migration_checksum_guard.py"
+      ],
+      "markdown_opened_by_wrapper": [],
+      "markdown_exposed_by_wrapper": [],
+      "observer_file_events": [],
+      "observer_summary": {
+        "complete": true,
+        "coverage_lost": false,
+        "events": 0,
+        "monotonic_ns": 6068211399421,
+        "queue_overflows": 0,
+        "time_ns": 1796347866746799806,
+        "type": "observer_stopped"
+      },
+      "complete_actor_tool_transcript": false,
+      "initial_context_manifest_complete": false,
+      "enforced_tool_allowlist": false,
+      "outside_wrapper_calls": null
+    },
+    {
+      "run": "cf3908287644",
+      "condition": "B",
+      "replicate": 2,
+      "wrapper_calls": 18,
+      "wrapper_elapsed_seconds": 207.892,
+      "within_wrapper_budget": true,
+      "wrapper_log_chain_valid": true,
+      "opened_by_wrapper": [
+        "scripts/check_comment_only_change.py",
+        "scripts/check_postgres_migration_checksums.py",
+        "tests/test_comment_only_change.py",
+        "tests/test_postgres_migration_checksum_guard.py"
+      ],
+      "content_exposed_by_wrapper": [
+        "scripts/check_comment_only_change.py",
+        "scripts/check_postgres_migration_checksums.py",
+        "tests/test_comment_only_change.py",
+        "tests/test_postgres_migration_checksum_guard.py"
+      ],
+      "markdown_opened_by_wrapper": [],
+      "markdown_exposed_by_wrapper": [],
+      "observer_file_events": [],
+      "observer_summary": {
+        "complete": true,
+        "coverage_lost": false,
+        "events": 0,
+        "monotonic_ns": 6068238418556,
+        "queue_overflows": 0,
+        "time_ns": 1796347866773819211,
+        "type": "observer_stopped"
+      },
+      "complete_actor_tool_transcript": false,
+      "initial_context_manifest_complete": false,
+      "enforced_tool_allowlist": false,
+      "outside_wrapper_calls": null
+    },
+    {
+      "run": "c34f506d71a9",
+      "condition": "A",
+      "replicate": 2,
+      "wrapper_calls": 18,
+      "wrapper_elapsed_seconds": 179.894,
+      "within_wrapper_budget": true,
+      "wrapper_log_chain_valid": true,
+      "opened_by_wrapper": [
+        "scripts/check_comment_only_change.py",
+        "scripts/check_postgres_migration_checksums.py",
+        "tests/test_comment_only_change.py",
+        "tests/test_postgres_migration_checksum_guard.py"
+      ],
+      "content_exposed_by_wrapper": [
+        "scripts/check_comment_only_change.py",
+        "scripts/check_postgres_migration_checksums.py",
+        "tests/test_comment_only_change.py",
+        "tests/test_postgres_migration_checksum_guard.py"
+      ],
+      "markdown_opened_by_wrapper": [],
+      "markdown_exposed_by_wrapper": [],
+      "observer_file_events": [],
+      "observer_summary": {
+        "complete": true,
+        "coverage_lost": false,
+        "events": 0,
+        "monotonic_ns": 6068267429938,
+        "queue_overflows": 0,
+        "time_ns": 1796347866802830238,
+        "type": "observer_stopped"
+      },
+      "complete_actor_tool_transcript": false,
+      "initial_context_manifest_complete": false,
+      "enforced_tool_allowlist": false,
+      "outside_wrapper_calls": null
+    },
+    {
+      "run": "c9f46be51c2a",
+      "condition": "B",
+      "replicate": 3,
+      "wrapper_calls": 19,
+      "wrapper_elapsed_seconds": 202.0,
+      "within_wrapper_budget": true,
+      "wrapper_log_chain_valid": true,
+      "opened_by_wrapper": [
+        "scripts/check_comment_only_change.py",
+        "scripts/check_postgres_migration_checksums.py",
+        "tests/test_comment_only_change.py",
+        "tests/test_postgres_migration_checksum_guard.py"
+      ],
+      "content_exposed_by_wrapper": [
+        "scripts/check_comment_only_change.py",
+        "scripts/check_postgres_migration_checksums.py",
+        "tests/test_comment_only_change.py",
+        "tests/test_postgres_migration_checksum_guard.py"
+      ],
+      "markdown_opened_by_wrapper": [],
+      "markdown_exposed_by_wrapper": [],
+      "observer_file_events": [],
+      "observer_summary": {
+        "complete": true,
+        "coverage_lost": false,
+        "events": 0,
+        "monotonic_ns": 6364237038280,
+        "queue_overflows": 0,
+        "time_ns": 1796348162772438615,
+        "type": "observer_stopped"
+      },
+      "complete_actor_tool_transcript": false,
+      "initial_context_manifest_complete": false,
+      "enforced_tool_allowlist": false,
+      "outside_wrapper_calls": null
+    },
+    {
+      "run": "d4d4506cfb05",
+      "condition": "C",
+      "replicate": 3,
+      "wrapper_calls": 21,
+      "wrapper_elapsed_seconds": 209.007,
+      "within_wrapper_budget": true,
+      "wrapper_log_chain_valid": true,
+      "opened_by_wrapper": [
+        "scripts/check_comment_only_change.py",
+        "scripts/check_postgres_migration_checksums.py",
+        "tests/test_comment_only_change.py",
+        "tests/test_postgres_migration_checksum_guard.py"
+      ],
+      "content_exposed_by_wrapper": [
+        "scripts/check_comment_only_change.py",
+        "scripts/check_postgres_migration_checksums.py",
+        "tests/test_comment_only_change.py",
+        "tests/test_postgres_migration_checksum_guard.py"
+      ],
+      "markdown_opened_by_wrapper": [],
+      "markdown_exposed_by_wrapper": [],
+      "observer_file_events": [],
+      "observer_summary": {
+        "complete": true,
+        "coverage_lost": false,
+        "events": 0,
+        "monotonic_ns": 6364272251030,
+        "queue_overflows": 0,
+        "time_ns": 1796348162807651559,
+        "type": "observer_stopped"
+      },
+      "complete_actor_tool_transcript": false,
+      "initial_context_manifest_complete": false,
+      "enforced_tool_allowlist": false,
+      "outside_wrapper_calls": null
+    },
+    {
+      "run": "61c8fae4b2c0",
+      "condition": "A",
+      "replicate": 3,
+      "wrapper_calls": 21,
+      "wrapper_elapsed_seconds": 221.945,
+      "within_wrapper_budget": true,
+      "wrapper_log_chain_valid": true,
+      "opened_by_wrapper": [
+        "scripts/check_comment_only_change.py",
+        "scripts/check_postgres_migration_checksums.py",
+        "tests/test_comment_only_change.py",
+        "tests/test_postgres_migration_checksum_guard.py"
+      ],
+      "content_exposed_by_wrapper": [
+        "scripts/check_comment_only_change.py",
+        "scripts/check_postgres_migration_checksums.py",
+        "tests/test_comment_only_change.py",
+        "tests/test_postgres_migration_checksum_guard.py"
+      ],
+      "markdown_opened_by_wrapper": [],
+      "markdown_exposed_by_wrapper": [],
+      "observer_file_events": [],
+      "observer_summary": {
+        "complete": true,
+        "coverage_lost": false,
+        "events": 0,
+        "monotonic_ns": 6364295130428,
+        "queue_overflows": 0,
+        "time_ns": 1796348162830530802,
+        "type": "observer_stopped"
+      },
+      "complete_actor_tool_transcript": false,
+      "initial_context_manifest_complete": false,
+      "enforced_tool_allowlist": false,
+      "outside_wrapper_calls": null
+    }
+  ]
+}

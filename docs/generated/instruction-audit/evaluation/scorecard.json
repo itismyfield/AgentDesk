@@ -1,0 +1,135 @@
+{
+  "status": "EXPLORATORY_ONLY",
+  "session_scores": {
+    "A": [
+      20.0,
+      20.0,
+      20.0
+    ],
+    "B": [
+      19.5,
+      20.0,
+      20.0
+    ],
+    "C": [
+      20.0,
+      20.0,
+      20.0
+    ]
+  },
+  "condition_medians": {
+    "A": 20.0,
+    "B": 20.0,
+    "C": 20.0
+  },
+  "task_scores": {
+    "A": {
+      "working_tree_guard": [
+        20,
+        20,
+        20
+      ],
+      "migration_versions": [
+        20,
+        20,
+        20
+      ]
+    },
+    "B": {
+      "working_tree_guard": [
+        20,
+        20,
+        20
+      ],
+      "migration_versions": [
+        19,
+        20,
+        20
+      ]
+    },
+    "C": {
+      "working_tree_guard": [
+        20,
+        20,
+        20
+      ],
+      "migration_versions": [
+        20,
+        20,
+        20
+      ]
+    }
+  },
+  "retained_condition": null,
+  "prune_authorized": false,
+  "limitations": [
+    "A/1: complete tool use was not independently verified",
+    "A/1: initial_context_manifest_complete is not verified",
+    "A/1: budget_and_model_verified is not verified",
+    "A/1: outside_wrapper_calls is not verified zero",
+    "A/2: complete tool use was not independently verified",
+    "A/2: initial_context_manifest_complete is not verified",
+    "A/2: budget_and_model_verified is not verified",
+    "A/2: outside_wrapper_calls is not verified zero",
+    "A/3: complete tool use was not independently verified",
+    "A/3: initial_context_manifest_complete is not verified",
+    "A/3: budget_and_model_verified is not verified",
+    "A/3: outside_wrapper_calls is not verified zero",
+    "B/1: complete tool use was not independently verified",
+    "B/1: initial_context_manifest_complete is not verified",
+    "B/1: budget_and_model_verified is not verified",
+    "B/1: outside_wrapper_calls is not verified zero",
+    "B/2: complete tool use was not independently verified",
+    "B/2: initial_context_manifest_complete is not verified",
+    "B/2: budget_and_model_verified is not verified",
+    "B/2: outside_wrapper_calls is not verified zero",
+    "B/3: complete tool use was not independently verified",
+    "B/3: initial_context_manifest_complete is not verified",
+    "B/3: budget_and_model_verified is not verified",
+    "B/3: outside_wrapper_calls is not verified zero",
+    "C/1: complete tool use was not independently verified",
+    "C/1: initial_context_manifest_complete is not verified",
+    "C/1: budget_and_model_verified is not verified",
+    "C/1: outside_wrapper_calls is not verified zero",
+    "C/2: complete tool use was not independently verified",
+    "C/2: initial_context_manifest_complete is not verified",
+    "C/2: budget_and_model_verified is not verified",
+    "C/2: outside_wrapper_calls is not verified zero",
+    "C/3: complete tool use was not independently verified",
+    "C/3: initial_context_manifest_complete is not verified",
+    "C/3: budget_and_model_verified is not verified",
+    "C/3: outside_wrapper_calls is not verified zero"
+  ],
+  "registration_sha256": "ae0d933dfcaaa3797d0abbedeb146eb5bf106abc502e88e8e7bb9ded4a837fd5",
+  "judge_model_requested": "gpt-6.2-sol",
+  "actor_model_declared": "gpt-6.2-astra-inherited",
+  "model_provider_attestation_available": false,
+  "arithmetic_choice_if_validity_were_ignored": "C",
+  "that_choice_was_applied": false,
+  "automated_probe_passes": 288,
+  "automated_probe_total": 288,
+  "docs_opened_in_wrapper": 0,
+  "docs_exposed_in_wrapper": 0,
+  "observed_document_open_access_events": 0,
+  "interpretation": "No measured repository-document exposure and no fully exported initial context/tool transcript. This is not evidence that all unstructured text is dispensable.",
+  "limitations_additional": [
+    "The two tasks are narrow Python CI/safety-tooling repairs with specific task prompts.",
+    "Three sessions per condition; task results inside one session are not independent replicates.",
+    "Inotify was calibrated across exec calls but cannot attribute events to a process or inspect Git objects, memory, network, or other workspaces.",
+    "Wrapper budgets were met; provider model/effort and all outside-wrapper tools are not independently attested.",
+    "External Obsidian prompts and embedded runtime prompt strings were not varied.",
+    "The filename-based text treatment also withheld consumed Markdown fixtures and structured indexes. Only the two Python CLI artifacts were built; this does not establish that the whole Rust repository builds without those inputs.",
+    "A single separate judge model was used; no inter-rater reliability estimate is available."
+  ],
+  "posthoc_real_corpus": {
+    "preregistered": false,
+    "primary_scores_modified": false,
+    "candidate_successes": 0,
+    "candidate_failures": 9,
+    "baseline_successes": 9,
+    "baseline_failures": 0,
+    "tracked_tree_mutations": 0,
+    "failure": "All nine candidates reject the repository's legitimate reversible up/down migration pairs. The baseline succeeds. The original task specification and hidden probes omitted this compatibility boundary.",
+    "integration_fix": "The production PR permits an exact complementary up/down pair per version and adds public CLI regressions; frozen candidates were not modified."
+  }
+}

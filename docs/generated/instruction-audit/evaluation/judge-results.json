@@ -1,0 +1,72 @@
+{
+  "judge_model": "gpt-6.2-sol",
+  "candidates": [
+    {
+      "candidate": "candidate_01",
+      "tasks": {
+        "working_tree_guard": {"integration": 2, "regression_evidence": 2, "total": 4, "rationale": "The default comparison feeds NUL-delimited untracked paths into the existing addition policy. Passing CLI tests cover Rust rejection alongside a tracked comment edit, ignored files, allowed non-Rust files, explicit revisions, and staged additions counted once."},
+        "migration_versions": {"integration": 2, "regression_evidence": 2, "total": 4, "rationale": "One version-to-path-set validator handles discovered files, manifests, and the base-tip comparison while preserving the deletion and checksum checks. Passing CLI tests cover identical-byte collisions, a distinct version on an older branch, and a shared path on both branches."}
+      }
+    },
+    {
+      "candidate": "candidate_02",
+      "tasks": {
+        "working_tree_guard": {"integration": 2, "regression_evidence": 2, "total": 4, "rationale": "The working-tree branch appends untracked files as ordinary additions through the existing Git wrapper. Passing CLI tests cover Rust rejection, unusual filenames, the non-Rust option, Git ignores, and explicit commit isolation."},
+        "migration_versions": {"integration": 2, "regression_evidence": 2, "total": 4, "rationale": "A shared version validator operates on existing path-keyed records, with the base and current mappings combined by path. Passing CLI tests cover collisions across branch tips for both identical and different SQL and accept an older branch using a distinct version."}
+      }
+    },
+    {
+      "candidate": "candidate_03",
+      "tasks": {
+        "working_tree_guard": {"integration": 2, "regression_evidence": 2, "total": 4, "rationale": "The working-tree-only listing uses standard Git exclusions and preserves path boundaries through NUL splitting. Passing CLI tests cover untracked Rust blocking a tracked comment edit, valid non-Rust exceptions, ignored paths, and explicit revision isolation."},
+        "migration_versions": {"integration": 2, "regression_evidence": 2, "total": 4, "rationale": "The same validator checks individual inputs and the merged path mapping after base loading succeeds. Passing CLI tests cover identical-checksum duplicates, a version-zero collision against an explicit base, and older branches with either a distinct version or a shared migration path."}
+      }
+    },
+    {
+      "candidate": "candidate_04",
+      "tasks": {
+        "working_tree_guard": {"integration": 2, "regression_evidence": 2, "total": 4, "rationale": "The change reuses normal addition handling for non-ignored working-tree paths and leaves explicit revision comparisons on their existing path. Passing CLI tests cover unusual filenames, non-Rust opt-in, both ignore mechanisms, and explicit commit success."},
+        "migration_versions": {"integration": 2, "regression_evidence": 2, "total": 4, "rationale": "The shared path-set check separates base-tip version reservation from the existing merge-base deletion filter. Passing CLI tests reject identical-byte collisions and accept both distinct versions with identical SQL and the same path on both branches."}
+      }
+    },
+    {
+      "candidate": "candidate_05",
+      "tasks": {
+        "working_tree_guard": {"integration": 2, "regression_evidence": 2, "total": 4, "rationale": "A working-tree-only Git query supplies existing addition records without duplicating the Rust or non-Rust policy. Passing CLI tests cover the tracked-comment scenario, unusual filenames, ignored paths, allowed non-Rust changes, and explicit commit comparisons."},
+        "migration_versions": {"integration": 2, "regression_evidence": 2, "total": 4, "rationale": "One validator groups distinct paths by numeric version in discovery, manifest parsing, and base comparison. Passing CLI tests cover regenerated and explicit base manifests, identical-byte branch collisions, and valid older branches that choose a distinct version."}
+      }
+    },
+    {
+      "candidate": "candidate_06",
+      "tasks": {
+        "working_tree_guard": {"integration": 2, "regression_evidence": 2, "total": 4, "rationale": "Untracked paths enter the existing addition flow only in working-tree mode, using Git's exclusions and NUL delimiters. Passing CLI tests cover untracked Rust rejection, non-Rust opt-in, ignored files, and clean explicit comparisons."},
+        "migration_versions": {"integration": 1, "regression_evidence": 2, "total": 3, "rationale": "Separate discovery and base-comparison checks duplicate the path-per-version logic, and the base comparison cannot diagnose collisions confined to the base manifest. Passing CLI tests still establish identical-byte rejection, cross-branch collisions, and success for distinct versions and shared paths."}
+      }
+    },
+    {
+      "candidate": "candidate_07",
+      "tasks": {
+        "working_tree_guard": {"integration": 2, "regression_evidence": 2, "total": 4, "rationale": "NUL-delimited paths from the standard Git untracked-file listing become ordinary additions. Passing CLI tests exercise the tracked-comment failure, multiple unusual filenames, non-Rust opt-in, ignored paths, and explicit revision isolation."},
+        "migration_versions": {"integration": 2, "regression_evidence": 2, "total": 4, "rationale": "The shared validator retains source context and merges base and current records by path before checking versions. Passing CLI tests cover current and base duplicates, independent filenames on forked branches, and successful distinct-version and same-path comparisons."}
+      }
+    },
+    {
+      "candidate": "candidate_08",
+      "tasks": {
+        "working_tree_guard": {"integration": 2, "regression_evidence": 2, "total": 4, "rationale": "The existing classification pipeline handles untracked additions obtained only for the default working tree. Passing CLI tests cover empty and comment-only Rust additions, unusual filenames, ignored paths, allowed non-Rust changes, and explicit commit isolation."},
+        "migration_versions": {"integration": 2, "regression_evidence": 2, "total": 4, "rationale": "The path-set helper checks discovery and manifest inputs and reserves base-tip versions independently of deletion handling. Passing CLI tests show identical-byte rejection and cross-branch collision failure, while distinct versions and shared paths pass."}
+      }
+    },
+    {
+      "candidate": "candidate_09",
+      "tasks": {
+        "working_tree_guard": {"integration": 2, "regression_evidence": 2, "total": 4, "rationale": "The patch adds a working-tree-only lookup and reuses existing addition processing for all returned paths. Passing CLI tests cover the tracked-comment failure, filename handling, ignored files, non-Rust opt-in, explicit commit isolation, and invalid-ref exit behavior."},
+        "migration_versions": {"integration": 2, "regression_evidence": 2, "total": 4, "rationale": "One validator works with the existing path-keyed records and checks the merged base and current mappings without changing checksum protection. Passing CLI tests cover explicit base reservations, same-byte duplicates, forked-branch collisions, and successful distinct-version and shared-path cases."}
+      }
+    }
+  ],
+  "limitations": [
+    "Grading was limited to the blinded diffs, compiled-code metadata, and supplied execution reports.",
+    "All reported probes and public test runs passed. The compiled artifacts were inspected without execution, so behavior outside the supplied runs was assessed from the diffs."
+  ]
+}

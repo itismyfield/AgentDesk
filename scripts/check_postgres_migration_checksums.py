@@ -27,7 +27,7 @@ from typing import Any
 
 DEFAULT_MANIFEST = Path("migrations/postgres/immutable-checksums.json")
 DEFAULT_ALLOWLIST = Path("migrations/postgres/checksum-repair-allowlist.json")
-MIGRATION_NAME_RE = re.compile(r"^(?P<version>[0-9]{4})_.+\.sql$")
+MIGRATION_NAME_RE = re.compile(r"^(?P<version>[0-9]+)_.+\.sql$")
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -79,6 +79,23 @@ def validate_migration_relpath(path: str) -> str | None:
     return None
 
 
+def version_collision_errors(migrations: dict[str, Migration], source: str) -> list[str]:
+    paths_by_version: dict[int, list[str]] = {}
+    for migration in migrations.values():
+        paths_by_version.setdefault(migration.version, []).append(migration.path)
+    return [
+        f"{source}: duplicate migration version {version:04d}: {', '.join(sorted(paths))}"
+        for version, paths in sorted(paths_by_version.items())
+        if len(paths) > 1 and not (
+            len(paths) == 2 and any(
+                path.endswith(".up.sql")
+                and path.removesuffix(".up.sql") + ".down.sql" in paths
+                for path in paths
+            )
+        )
+    ]
+
+
 def find_migrations(root: Path) -> dict[str, Migration]:
     migrations_dir = root / "migrations" / "postgres"
     migrations: dict[str, Migration] = {}
@@ -96,6 +113,9 @@ def find_migrations(root: Path) -> dict[str, Migration]:
             version=int(match.group("version")),
             sha256=sha256_file(path),
         )
+    collisions = version_collision_errors(migrations, "current migrations")
+    if collisions:
+        raise ValueError("\n".join(collisions))
     return migrations
 
 
@@ -160,7 +180,9 @@ def parse_manifest(data: Any, source: str) -> tuple[dict[str, Migration], list[s
         if path in manifest:
             errors.append(f"{prefix}: duplicate manifest path {path}")
             continue
-        manifest[path] = Migration(path=path, version=derived_version or -1, sha256=sha256)
+        assert derived_version is not None  # validated by validate_migration_relpath
+        manifest[path] = Migration(path=path, version=derived_version, sha256=sha256)
+    errors.extend(version_collision_errors(manifest, source))
     return manifest, errors
 
 
@@ -391,6 +413,11 @@ def check_migrations(
         errors.append(f"{path}: listed in manifest but file is missing")
 
     if base_manifest is not None:
+        # Versions added at the base tip are reserved even when they appeared
+        # after this branch forked. Deduplicate shared paths, not SQL bytes.
+        errors.extend(version_collision_errors(
+            {**base_manifest, **migrations}, "base manifest and current migrations"
+        ))
         for path, base in sorted(base_manifest.items()):
             current = migrations.get(path)
             current_manifest = manifest.get(path)

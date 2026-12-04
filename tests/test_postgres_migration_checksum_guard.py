@@ -67,6 +67,135 @@ class PostgresMigrationChecksumGuardTest(unittest.TestCase):
             text=True,
         )
 
+    def test_duplicate_current_versions_fail_regardless_of_sql_contents(self):
+        duplicate = self.migrations_dir / "0001_alternative_schema.sql"
+        original_payload = json.loads(self.manifest.read_text(encoding="utf-8"))
+        for contents in (self.original, self.changed):
+            with self.subTest(contents=contents):
+                duplicate.write_bytes(contents)
+                payload = {
+                    **original_payload,
+                    "protected_migrations": [
+                        *original_payload["protected_migrations"],
+                        {
+                            "path": duplicate.relative_to(self.root).as_posix(),
+                            "version": 1,
+                            "sha256": sha256(contents),
+                        },
+                    ],
+                }
+                self.manifest.write_text(json.dumps(payload), encoding="utf-8")
+
+                result = self.run_guard()
+
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("duplicate migration version 0001", result.stderr)
+                self.assertIn("0001_initial_schema.sql", result.stderr)
+                self.assertIn("0001_alternative_schema.sql", result.stderr)
+                self.assertNotIn("guard passed", result.stdout)
+
+    def test_reversible_pair_is_one_version_but_other_path_combinations_collide(self):
+        original_payload = json.loads(self.manifest.read_text(encoding="utf-8"))
+        cases = (
+            (("0002_feature.up.sql", "0002_feature.down.sql"), 0),
+            (("0002_feature.up.sql",), 0),
+            (("0002_feature.down.sql",), 0),
+            (("0002_feature.up.sql", "0002_other.down.sql"), 1),
+            (("0002_feature.up.sql", "0002_other.up.sql"), 1),
+            (("0002_feature.down.sql", "0002_other.down.sql"), 1),
+            (("0002_feature.sql", "0002_feature.down.sql"), 1),
+            (("0002_feature.sql", "0002_feature.up.sql", "0002_feature.down.sql"), 1),
+            (("0002_feature.up.sql", "0002_Feature.down.sql"), 1),
+        )
+        for names, expected in cases:
+            with self.subTest(names=names):
+                for path in self.migrations_dir.glob("0002_*.sql"):
+                    path.unlink()
+                entries = list(original_payload["protected_migrations"])
+                for index, name in enumerate(names):
+                    path = self.migrations_dir / name
+                    contents = f"SELECT {index};\n".encode()
+                    path.write_bytes(contents)
+                    entries.append({"path": path.relative_to(self.root).as_posix(),
+                                    "version": 2, "sha256": sha256(contents)})
+                self.manifest.write_text(json.dumps({**original_payload, "protected_migrations": entries}))
+                base_manifest = self.root / "base.json"
+                base_manifest.write_bytes(self.manifest.read_bytes())
+                for args in ((), ("--print-manifest",), ("--base-manifest", str(base_manifest))):
+                    result = self.run_guard(*args)
+                    self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                    if expected:
+                        self.assertIn("duplicate migration version 0002", result.stderr)
+
+    def test_reversible_pair_keeps_both_direction_checksums_immutable(self):
+        original_payload = json.loads(self.manifest.read_text(encoding="utf-8"))
+        paths = [self.migrations_dir / f"0002_feature.{direction}.sql" for direction in ("up", "down")]
+        entries = list(original_payload["protected_migrations"])
+        for index, path in enumerate(paths):
+            contents = f"SELECT {index};\n".encode()
+            path.write_bytes(contents)
+            entries.append({"path": path.relative_to(self.root).as_posix(),
+                            "version": 2, "sha256": sha256(contents)})
+        self.manifest.write_text(json.dumps({**original_payload, "protected_migrations": entries}))
+        for path in paths:
+            with self.subTest(path=path.name):
+                original = path.read_bytes()
+                path.write_bytes(b"SELECT 99;\n")
+                result = self.run_guard()
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("checksum drift without repair allowlist", result.stderr)
+                self.assertIn(path.name, result.stderr)
+                path.write_bytes(original)
+
+    def test_numeric_versions_do_not_depend_on_four_digit_padding(self):
+        original_payload = json.loads(self.manifest.read_text(encoding="utf-8"))
+        for name, version, expected in (("1_other.sql", 1, 1),
+                                        ("00001_other.sql", 1, 1),
+                                        ("10000_future.sql", 10000, 0)):
+            with self.subTest(name=name):
+                path = self.migrations_dir / name
+                path.write_bytes(self.original)
+                entries = [*original_payload["protected_migrations"],
+                           {"path": path.relative_to(self.root).as_posix(),
+                            "version": version, "sha256": sha256(self.original)}]
+                self.manifest.write_text(json.dumps({**original_payload, "protected_migrations": entries}))
+                result = self.run_guard()
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                if expected:
+                    self.assertIn("duplicate migration version 0001", result.stderr)
+                else:
+                    self.manifest.write_text(json.dumps(original_payload))
+                    missing = self.run_guard()
+                    self.assertEqual(missing.returncode, 1, missing.stdout + missing.stderr)
+                    self.assertIn("missing from immutable checksum manifest", missing.stderr)
+                path.unlink()
+
+    def test_print_manifest_rejects_duplicate_versions(self):
+        (self.migrations_dir / "0001_alternative_schema.sql").write_bytes(self.original)
+
+        result = self.run_guard("--print-manifest")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("duplicate migration version 0001", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_base_manifest_rejects_duplicate_versions(self):
+        base_manifest = self.root / "base-immutable-checksums.json"
+        payload = json.loads(self.manifest.read_text(encoding="utf-8"))
+        payload["protected_migrations"].append({
+            "path": "migrations/postgres/0001_alternative_schema.sql",
+            "version": 1,
+            "sha256": sha256(self.original),
+        })
+        base_manifest.write_text(json.dumps(payload), encoding="utf-8")
+
+        result = self.run_guard("--base-manifest", str(base_manifest))
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("duplicate migration version 0001", result.stderr)
+        self.assertIn("0001_initial_schema.sql", result.stderr)
+        self.assertIn("0001_alternative_schema.sql", result.stderr)
+
     def test_fails_when_protected_migration_checksum_drifts_without_allowlist(self):
         self.migration.write_bytes(self.changed)
 
@@ -219,6 +348,76 @@ class PostgresMigrationChecksumGuardGitTest(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("1 migrations protected", result.stdout)
+
+    def test_old_pr_adding_unused_version_passes_after_main_advances(self):
+        self.advance_main()
+        (self.migrations_dir / "0003_add_example_label.sql").write_bytes(
+            b"ALTER TABLE example ADD COLUMN label TEXT;\n"
+        )
+        self.write_manifest()
+        self.commit("PR adds a version not used by main")
+
+        result = self.run_guard(require_base=True)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("2 migrations protected", result.stdout)
+
+    def test_new_version_on_both_branches_with_different_filenames_fails(self):
+        self.advance_main()
+        branch_migration = self.migrations_dir / "0002_add_example_label.sql"
+        for contents in (
+            b"ALTER TABLE example ADD COLUMN name TEXT;\n",
+            b"ALTER TABLE example ADD COLUMN label TEXT;\n",
+        ):
+            with self.subTest(contents=contents):
+                branch_migration.write_bytes(contents)
+                self.write_manifest()
+                self.commit("PR independently uses main's new version under another filename")
+
+                result = self.run_guard(require_base=True)
+
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("duplicate migration version 0002", result.stderr)
+                self.assertIn("0002_add_example_name.sql", result.stderr)
+                self.assertIn("0002_add_example_label.sql", result.stderr)
+                self.assertNotIn("protected migration from base manifest was deleted", result.stderr)
+                self.assertNotIn("guard passed", result.stdout)
+
+    def test_identical_new_migration_path_on_both_branches_passes(self):
+        self.advance_main()
+        (self.migrations_dir / "0002_add_example_name.sql").write_bytes(
+            b"ALTER TABLE example ADD COLUMN name TEXT;\n"
+        )
+        self.write_manifest()
+        self.commit("PR independently adds the identical migration")
+
+        result = self.run_guard(require_base=True)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("2 migrations protected", result.stdout)
+
+    def test_reversible_base_tip_reserves_one_logical_version_after_branch_fork(self):
+        self.git("switch", "main")
+        for direction, contents in (("up", b"SELECT 1;\n"), ("down", b"SELECT 2;\n")):
+            (self.migrations_dir / f"0002_feature.{direction}.sql").write_bytes(contents)
+        self.write_manifest()
+        self.commit("Main adds a reversible migration after the branch fork")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("switch", "feature")
+        unchanged = self.run_guard(require_base=True)
+        self.assertEqual(unchanged.returncode, 0, unchanged.stderr)
+        for stem, expected in (("0003_other", 0), ("0002_feature", 0), ("0002_other", 1)):
+            with self.subTest(stem=stem):
+                for path in self.migrations_dir.glob("000[23]_*.sql"):
+                    path.unlink()
+                for direction, contents in (("up", b"SELECT 1;\n"), ("down", b"SELECT 2;\n")):
+                    (self.migrations_dir / f"{stem}.{direction}.sql").write_bytes(contents)
+                self.write_manifest()
+                self.commit("Branch adds a reversible migration")
+                result = self.run_guard(require_base=True)
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                if expected:
+                    self.assertIn("duplicate migration version 0002", result.stderr)
 
     def test_pr_deleting_existing_migration_and_manifest_entry_fails(self):
         self.advance_main()

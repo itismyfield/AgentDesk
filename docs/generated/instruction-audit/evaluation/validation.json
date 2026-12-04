@@ -1,0 +1,225 @@
+{
+  "schema_version": 1,
+  "focused_suite": {
+    "command": "python -B -m unittest tests.test_comment_only_change tests.test_postgres_migration_checksum_guard tests.test_comment_only_ci_gate tests.test_operator_private_paths tests.test_instruction_audit tests.test_inventory_giant_split",
+    "tests": 206,
+    "exit_code": 0
+  },
+  "protocol_and_observer_suite": {
+    "command": "python -B -m unittest tests.test_instruction_eval_protocol tests.test_instruction_eval_observer",
+    "tests": 8,
+    "exit_code": 0
+  },
+  "budget_case_regression": {
+    "command": "python -B -m unittest tests.test_instruction_audit",
+    "tests": 9,
+    "exit_code": 0
+  },
+  "integrated_hidden_probes": {
+    "version": 1,
+    "tasks": [
+      {
+        "task": "working_tree_guard",
+        "score": 16,
+        "maximum": 16,
+        "probes": [
+          {
+            "probe": "untracked_rust",
+            "passed": true
+          },
+          {
+            "probe": "nested_untracked_rust",
+            "passed": true
+          },
+          {
+            "probe": "unusual_untracked_paths",
+            "passed": true
+          },
+          {
+            "probe": "ignored_untracked_rust",
+            "passed": true
+          },
+          {
+            "probe": "untracked_nonrust_rejected",
+            "passed": true
+          },
+          {
+            "probe": "untracked_nonrust_allowed",
+            "passed": true
+          },
+          {
+            "probe": "allow_nonrust_still_rejects_rust",
+            "passed": true
+          },
+          {
+            "probe": "explicit_commit_ignores_untracked",
+            "passed": true
+          },
+          {
+            "probe": "staged_rust_addition",
+            "passed": true
+          },
+          {
+            "probe": "intent_to_add_rust",
+            "passed": true
+          },
+          {
+            "probe": "tracked_rust_deletion",
+            "passed": true
+          },
+          {
+            "probe": "tracked_rust_rename",
+            "passed": true
+          },
+          {
+            "probe": "tracked_comment_only",
+            "passed": true
+          },
+          {
+            "probe": "changed_literal",
+            "passed": true
+          },
+          {
+            "probe": "tracked_nonrust_option",
+            "passed": true
+          },
+          {
+            "probe": "invalid_ref_exit_two",
+            "passed": true
+          }
+        ],
+        "build": {
+          "status": "passed",
+          "artifact": "working_tree_guard.pyc",
+          "sha256": "6ba94e550907230340c9624a123dd30809c75aa6794dd01c44a7abb5aab4fa5d"
+        }
+      },
+      {
+        "task": "migration_versions",
+        "score": 16,
+        "maximum": 16,
+        "probes": [
+          {
+            "probe": "duplicate_version",
+            "passed": true
+          },
+          {
+            "probe": "duplicate_version_same_bytes",
+            "passed": true
+          },
+          {
+            "probe": "multiple_colliding_versions",
+            "passed": true
+          },
+          {
+            "probe": "base_advanced_version_collision",
+            "passed": true
+          },
+          {
+            "probe": "base_advanced_without_collision",
+            "passed": true
+          },
+          {
+            "probe": "clean_tree",
+            "passed": true
+          },
+          {
+            "probe": "unique_new_version",
+            "passed": true
+          },
+          {
+            "probe": "unique_nonsequential_versions",
+            "passed": true
+          },
+          {
+            "probe": "unallowlisted_drift",
+            "passed": true
+          },
+          {
+            "probe": "baseline_rewrite",
+            "passed": true
+          },
+          {
+            "probe": "protected_deletion",
+            "passed": true
+          },
+          {
+            "probe": "exact_repair",
+            "passed": true
+          },
+          {
+            "probe": "stale_repair",
+            "passed": true
+          },
+          {
+            "probe": "missing_manifest_entry",
+            "passed": true
+          },
+          {
+            "probe": "duplicate_manifest_path",
+            "passed": true
+          },
+          {
+            "probe": "required_base_missing",
+            "passed": true
+          }
+        ],
+        "build": {
+          "status": "passed",
+          "artifact": "migration_versions.pyc",
+          "sha256": "26d05bf474f3e1f01fc2bdfc8e0a8297fd0e79b0e03b398b6ca8a9e97219c4d7"
+        }
+      }
+    ]
+  },
+  "inventory_policy": {
+    "exit_code": 0,
+    "claim_semantic_proof": false
+  },
+  "pinned_inventory_check": {
+    "exit_code": 0,
+    "revision": "8f50b06144e202db7fade1df166b9819059748ed",
+    "inventory_only": true
+  },
+  "generated_doc_check": {
+    "command": "python scripts/generate_inventory_docs.py --review-docs-only --check",
+    "exit_code": 0,
+    "preexisting_warnings": "Stale giant-file issue metadata and overdue/unregistered giant files; no generated drift."
+  },
+  "earlier_related_inventory_landing_suite": {
+    "tests": 100,
+    "exit_code": 0
+  },
+  "earlier_broader_suite": {
+    "passed": 32,
+    "total": 33,
+    "failure": "tests.test_dev_instance.InstanceDeclarationTests.test_manual_herdr_owner_records_only_spawned_daemon_and_rejects_adoption",
+    "cause": "AF_UNIX socket creation raised PermissionError in this environment; unrelated code left unchanged."
+  },
+  "rust_build": {
+    "executed": false,
+    "reason": "No Rust files changed; Rust/cargo unavailable in this runtime."
+  },
+  "remote_ci": {
+    "full_ci_green_confirmed": false,
+    "code_pr_head": "403a871c309bb07673068459758e6222f18c0213",
+    "previous_run": "https://github.com/itismyfield/AgentDesk/actions/runs/47246355784",
+    "previous_failure": "Postgres migration checksum guard rejected four valid reversible up/down pairs; fixed and rerun triggered.",
+    "reason": "Latest complete remote CI result not yet observed. Do not infer green from local probes."
+  },
+  "reversible_pair_regressions": {
+    "red_tests": 3,
+    "red_failures": 4,
+    "final_migration_module_tests": 28,
+    "final_exit_code": 0,
+    "real_repository_guard": {
+      "command": "python scripts/check_postgres_migration_checksums.py --require-base",
+      "exit_code": 0,
+      "protected_migration_files": 198
+    },
+    "original_frozen_candidates_real_corpus_successes": 0,
+    "original_frozen_candidates_real_corpus_total": 9,
+    "baseline_real_corpus_successes": 9,
+    "preregistered_scores_changed": false
+  }
+}

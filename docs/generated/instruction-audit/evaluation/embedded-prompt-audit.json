@@ -1,0 +1,2906 @@
+{
+  "schema_version": 1,
+  "provenance": {
+    "repository": "itismyfield/AgentDesk",
+    "repository_path": "/workspace/scratch/7f768f6ea3dc/AgentDesk",
+    "immutable_base_commit": "8f50b06144e202db7fade1df166b9819059748ed",
+    "observed_worktree_head": "6ea23abd7166374c3786269f405eb9fdd64ad72d",
+    "read_only_repository_audit": true,
+    "artifact_location": "/workspace/scratch/7f768f6ea3dc/embedded-prompt-audit.json"
+  },
+  "coverage": {
+    "exhaustive": false,
+    "purpose": "Supplement format-based instruction inventory with verified embedded prompt sites and runtime loaders.",
+    "primary_inventory_relationship": "These .rs instruction strings were outside the 766-file/8,072,737-byte explicit-document baseline; no totals are silently merged.",
+    "method": "Bounded static source tracing from Discord prompt_builder, selected provider launch adapters, recovery paths, feedback reminders, and explicit lexical candidate scan.",
+    "lexical_scan": {
+      "scope": "immutable base src/**/*.rs excluding /tests/, *tests.rs, and test_* basenames; co-located #[cfg(test)] blocks may remain",
+      "regex": "system_prompt|developer_instructions|prompt_prefix|guidance\\(|format_.*prompt|You are|You must|You MUST|Do NOT",
+      "candidate_files": 97,
+      "reviewed_file_status_means": "Only listed spans and direct consumers were reviewed, not every statement in the file."
+    },
+    "not_audited": [
+      "All embedded strings across every language/source file",
+      "Every lexical candidate listed below",
+      "External role/shared prompts, runtime review tuning content, Memento memory payloads",
+      "External Obsidian SKILL.md bodies and global/home agent instructions",
+      "Whether any listed string was present in ablation actor context",
+      "Per-instruction behavioral ablation and retention decisions"
+    ]
+  },
+  "measurement_rules": {
+    "line_spans": "1-based inclusive line spans from immutable Git blob; SHA-256 covers exact source bytes including existing line endings.",
+    "source_span_bytes": "Rust source bytes, which include source syntax/escapes/interpolation; not rendered prompt bytes or tokens.",
+    "file_bytes": "Whole source file bytes, repeated for each site to support standalone rows; do not sum repeated rows.",
+    "consumer_verification": "Static code references inspected, not runtime instrumentation or proof the branch fired.",
+    "category_candidates": "Not certified delete decisions. Mixed sites retain multiple candidates and need finer claim review.",
+    "body_duplication": "Full source text is not copied; immutable paths, line spans and hashes identify it."
+  },
+  "summary": {
+    "embedded_instruction_sites": 39,
+    "distinct_embedded_instruction_files": 10,
+    "unique_selected_instruction_source_span_bytes": 18776,
+    "external_model_input_loaders": 4,
+    "non_instruction_or_ui_exclusions": 3,
+    "lexical_candidate_files": 97,
+    "lexical_candidate_files_without_selected_site_review": 86,
+    "semantic_complete_files": 0,
+    "runtime_exposure_observed": false,
+    "retention_evaluated": false
+  },
+  "consumer_chains": {
+    "discord_prompt_builder": {
+      "assembly_path": "src/services/discord/prompt_builder/mod.rs",
+      "foreground_and_headless_consumers": [
+        {
+          "path": "src/services/discord/router/message_handler/intake_turn.rs",
+          "line_start": 1386,
+          "line_end": 1420,
+          "source_span_bytes": 1655,
+          "source_span_sha256": "2cb4df6d0f99924d2fd93d3c69ef6c35189a9b5b7acd00e171ccdd130a7e8fb1",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "foreground intake builds and extracts system_prompt"
+        },
+        {
+          "path": "src/services/discord/router/message_handler/headless_turn.rs",
+          "line_start": 811,
+          "line_end": 831,
+          "source_span_bytes": 611,
+          "source_span_sha256": "c5f78646b1f72d69fd3bf83ffdc1133e01585f3e3daed24f51630a9e4eecca57",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "headless intake builds system_prompt"
+        }
+      ],
+      "selected_provider_sinks": [
+        {
+          "path": "src/services/claude.rs",
+          "line_start": 688,
+          "line_end": 695,
+          "source_span_bytes": 288,
+          "source_span_sha256": "8c832cbc1b0008a03ad59737530c9e266373aa975fa7526fa8c179a39b320018",
+          "symbol": "execute_command_streaming",
+          "relationship": "selected system_prompt becomes --append-system-prompt argument"
+        },
+        {
+          "path": "src/services/codex/command_streaming.rs",
+          "line_start": 70,
+          "line_end": 71,
+          "source_span_bytes": 165,
+          "source_span_sha256": "868a9bacf019bc5b0d145fba666b095cb3eb92013d16c8df51141cc45919d9a0",
+          "symbol": "execute_command_streaming",
+          "relationship": "system_prompt flows into developer instructions composition"
+        },
+        {
+          "path": "src/services/codex/herdr_turn.rs",
+          "line_start": 192,
+          "line_end": 200,
+          "source_span_bytes": 541,
+          "source_span_sha256": "04eec96ee34c89ee5db2d8ec5f35d7bb79c175f4462d063d10e7c90c0a3ca144",
+          "symbol": "launch_options",
+          "relationship": "composed instructions set CodexLaunchOptions.developer_instructions"
+        }
+      ],
+      "limitation": "Assembly and sink edges verified statically; no end-to-end runtime execution in this supplemental audit."
+    }
+  },
+  "sites": [
+    {
+      "id": "discord-file-delivery",
+      "path": "src/services/discord/prompt_builder/mod.rs",
+      "file_bytes": 30244,
+      "file_sha256": "4da18d3ea3501eeab83163ce06bae943a9e8ee474d4cc2a6f48b7d8149a8314c",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/discord/prompt_builder/mod.rs",
+        "line_start": 245,
+        "line_end": 249,
+        "source_span_bytes": 398,
+        "source_span_sha256": "d5da6f4e84061d2df2172b9df76583104c335cf1925bd062537ac0ec3f16a9e4",
+        "symbol": "build_system_prompt_with_manifest"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Artifact delivery command and prohibition on telling users to use /down.",
+      "classification": {
+        "candidates": [
+          "mechanically_enforceable"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 240,
+          "line_end": 269,
+          "source_span_bytes": 2356,
+          "source_span_sha256": "585acaa813b784db06e78429d9297e43b4c3e3b49096b813c2ca3368c93453b1",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "format! initializes system_prompt_owned"
+        }
+      ],
+      "consumer_chain": "discord_prompt_builder"
+    },
+    {
+      "id": "discord-result-reporting",
+      "path": "src/services/discord/prompt_builder/mod.rs",
+      "file_bytes": 30244,
+      "file_sha256": "4da18d3ea3501eeab83163ce06bae943a9e8ee474d4cc2a6f48b7d8149a8314c",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/discord/prompt_builder/mod.rs",
+        "line_start": 250,
+        "line_end": 251,
+        "source_span_bytes": 188,
+        "source_span_sha256": "b8f3f76b76c47477c993d5dd766fdd61a292a5acb6bfb51bf1f84c130f9803c1",
+        "symbol": "build_system_prompt_with_manifest"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Specific path references and required results in response because tool output is not visible.",
+      "classification": {
+        "candidates": [
+          "judgment",
+          "mechanically_enforceable"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 240,
+          "line_end": 269,
+          "source_span_bytes": 2356,
+          "source_span_sha256": "585acaa813b784db06e78429d9297e43b4c3e3b49096b813c2ca3368c93453b1",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "format! initializes system_prompt_owned"
+        }
+      ],
+      "consumer_chain": "discord_prompt_builder"
+    },
+    {
+      "id": "discord-formatting",
+      "path": "src/services/discord/prompt_builder/mod.rs",
+      "file_bytes": 30244,
+      "file_sha256": "4da18d3ea3501eeab83163ce06bae943a9e8ee474d4cc2a6f48b7d8149a8314c",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/discord/prompt_builder/mod.rs",
+        "line_start": 252,
+        "line_end": 255,
+        "source_span_bytes": 312,
+        "source_span_sha256": "589617b136560feddbc33a71567dd6c7abcbc5341d64694d093ea5995276983a",
+        "symbol": "build_system_prompt_with_manifest"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Mobile-readable response formatting.",
+      "classification": {
+        "candidates": [
+          "judgment",
+          "mechanically_enforceable"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 240,
+          "line_end": 269,
+          "source_span_bytes": 2356,
+          "source_span_sha256": "585acaa813b784db06e78429d9297e43b4c3e3b49096b813c2ca3368c93453b1",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "format! initializes system_prompt_owned"
+        }
+      ],
+      "consumer_chain": "discord_prompt_builder"
+    },
+    {
+      "id": "discord-interaction-tools",
+      "path": "src/services/discord/prompt_builder/mod.rs",
+      "file_bytes": 30244,
+      "file_sha256": "4da18d3ea3501eeab83163ce06bae943a9e8ee474d4cc2a6f48b7d8149a8314c",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/discord/prompt_builder/mod.rs",
+        "line_start": 256,
+        "line_end": 258,
+        "source_span_bytes": 317,
+        "source_span_sha256": "73d1a1e71c924059afece20a441be5771e44c5364a516b6f25bf2f53cf416f6c",
+        "symbol": "build_system_prompt_with_manifest"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Do not invoke unsupported interactive planning/question tools; ask in plain text.",
+      "classification": {
+        "candidates": [
+          "mechanically_enforceable"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 240,
+          "line_end": 269,
+          "source_span_bytes": 2356,
+          "source_span_sha256": "585acaa813b784db06e78429d9297e43b4c3e3b49096b813c2ca3368c93453b1",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "format! initializes system_prompt_owned"
+        }
+      ],
+      "consumer_chain": "discord_prompt_builder"
+    },
+    {
+      "id": "discord-input-context",
+      "path": "src/services/discord/prompt_builder/mod.rs",
+      "file_bytes": 30244,
+      "file_sha256": "4da18d3ea3501eeab83163ce06bae943a9e8ee474d4cc2a6f48b7d8149a8314c",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/discord/prompt_builder/mod.rs",
+        "line_start": 259,
+        "line_end": 263,
+        "source_span_bytes": 694,
+        "source_span_sha256": "0541db5738b989f0196d7eeca3a38cb0d2321583fdc112fe5622e9a9a17d5ffb",
+        "symbol": "build_system_prompt_with_manifest"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Interpret author prefixes, midturn tags, and reply-context delimiters.",
+      "classification": {
+        "candidates": [
+          "code_restatement",
+          "judgment"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 240,
+          "line_end": 269,
+          "source_span_bytes": 2356,
+          "source_span_sha256": "585acaa813b784db06e78429d9297e43b4c3e3b49096b813c2ca3368c93453b1",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "format! initializes system_prompt_owned"
+        }
+      ],
+      "consumer_chain": "discord_prompt_builder"
+    },
+    {
+      "id": "review-decision-lite",
+      "path": "src/services/discord/prompt_builder/mod.rs",
+      "file_bytes": 30244,
+      "file_sha256": "4da18d3ea3501eeab83163ce06bae943a9e8ee474d4cc2a6f48b7d8149a8314c",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/discord/prompt_builder/mod.rs",
+        "line_start": 325,
+        "line_end": 329,
+        "source_span_bytes": 459,
+        "source_span_sha256": "0a1823a4319fd57a31ff02db4eafe21fb50f5fd19ea6125ae68e83ce2d7e8648",
+        "symbol": "build_system_prompt_with_manifest"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Review-decision labels, endpoint and Korean communication.",
+      "classification": {
+        "candidates": [
+          "mechanically_enforceable",
+          "judgment"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 323,
+          "line_end": 343,
+          "source_span_bytes": 1292,
+          "source_span_sha256": "75cbe80d0a026dfaa8ad3ab636462942bcebb951b16b61c354c22659b1d5e4f7",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "ReviewLite selects and appends review_rules"
+        }
+      ],
+      "consumer_chain": "discord_prompt_builder"
+    },
+    {
+      "id": "review-lite",
+      "path": "src/services/discord/prompt_builder/mod.rs",
+      "file_bytes": 30244,
+      "file_sha256": "4da18d3ea3501eeab83163ce06bae943a9e8ee474d4cc2a6f48b7d8149a8314c",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/discord/prompt_builder/mod.rs",
+        "line_start": 331,
+        "line_end": 334,
+        "source_span_bytes": 250,
+        "source_span_sha256": "ec13e8f958d8872ce27970ee674af93970869b12ffb4e99b3f5ab03a19d76f62",
+        "symbol": "build_system_prompt_with_manifest"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Korean review communication and verdict/completion workflow.",
+      "classification": {
+        "candidates": [
+          "mechanically_enforceable",
+          "judgment"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 323,
+          "line_end": 343,
+          "source_span_bytes": 1292,
+          "source_span_sha256": "75cbe80d0a026dfaa8ad3ab636462942bcebb951b16b61c354c22659b1d5e4f7",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "ReviewLite selects and appends review_rules"
+        }
+      ],
+      "consumer_chain": "discord_prompt_builder"
+    },
+    {
+      "id": "channel-lite",
+      "path": "src/services/discord/prompt_builder/mod.rs",
+      "file_bytes": 30244,
+      "file_sha256": "4da18d3ea3501eeab83163ce06bae943a9e8ee474d4cc2a6f48b7d8149a8314c",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/discord/prompt_builder/mod.rs",
+        "line_start": 365,
+        "line_end": 368,
+        "source_span_bytes": 352,
+        "source_span_sha256": "801694178a2dc6de0ca9bb498ae382312b29ae5530625d721333b3e8154f53ae",
+        "symbol": "build_system_prompt_with_manifest"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Conciseness, narrow exploration, and ask before large/long work.",
+      "classification": {
+        "candidates": [
+          "judgment"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 364,
+          "line_end": 376,
+          "source_span_bytes": 767,
+          "source_span_sha256": "c4f60b3e9359e0fd2673b656c24c8a65ef6127ac98ed7c5b59549146f73ae952",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "Lite selects and appends lite_rules"
+        }
+      ],
+      "consumer_chain": "discord_prompt_builder"
+    },
+    {
+      "id": "channel-role-binding",
+      "path": "src/services/discord/prompt_builder/mod.rs",
+      "file_bytes": 30244,
+      "file_sha256": "4da18d3ea3501eeab83163ce06bae943a9e8ee474d4cc2a6f48b7d8149a8314c",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/discord/prompt_builder/mod.rs",
+        "line_start": 434,
+        "line_end": 438,
+        "source_span_bytes": 528,
+        "source_span_sha256": "e13638108f410ca787a5b42d39f9f9e7a1613e987aee4de0ee56f476252332e9",
+        "symbol": "build_system_prompt_with_manifest"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Follow configured channel role and scope.",
+      "classification": {
+        "candidates": [
+          "judgment"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 428,
+          "line_end": 448,
+          "source_span_bytes": 1398,
+          "source_span_sha256": "4b6cd74a9f40fe64b8a6c8eb92090017eaa83623ceea0ebfbf3ca71a8c0db8c7",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "role binding contract and role_prompt appended together"
+        }
+      ],
+      "consumer_chain": "discord_prompt_builder"
+    },
+    {
+      "id": "longterm-memory-reading",
+      "path": "src/services/discord/prompt_builder/mod.rs",
+      "file_bytes": 30244,
+      "file_sha256": "4da18d3ea3501eeab83163ce06bae943a9e8ee474d4cc2a6f48b7d8149a8314c",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/discord/prompt_builder/mod.rs",
+        "line_start": 500,
+        "line_end": 501,
+        "source_span_bytes": 177,
+        "source_span_sha256": "dada897ba68350f27cc25bdd188d73ae4fbb9ac4458df4ef46c3d9cea55506d8",
+        "symbol": "build_system_prompt_with_manifest"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Read available longterm memory files on demand.",
+      "classification": {
+        "candidates": [
+          "judgment"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 496,
+          "line_end": 518,
+          "source_span_bytes": 1169,
+          "source_span_sha256": "568cdc90d176971bbdc0c69dcf3467c7b8ba11593f0e2533dc2c536e4c60cf31",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "Full profile appends contract plus catalog"
+        }
+      ],
+      "consumer_chain": "discord_prompt_builder"
+    },
+    {
+      "id": "queued-turn",
+      "path": "src/services/discord/prompt_builder/mod.rs",
+      "file_bytes": 30244,
+      "file_sha256": "4da18d3ea3501eeab83163ce06bae943a9e8ee474d4cc2a6f48b7d8149a8314c",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/discord/prompt_builder/mod.rs",
+        "line_start": 586,
+        "line_end": 590,
+        "source_span_bytes": 474,
+        "source_span_sha256": "5f191a7158c92f8e6d4e1c7bed562182d20637999676b40bad0c829d0d3bbfbd",
+        "symbol": "build_system_prompt_with_manifest"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Treat latest queued message as actionable; exact literal response when requested.",
+      "classification": {
+        "candidates": [
+          "mechanically_enforceable",
+          "judgment"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 585,
+          "line_end": 598,
+          "source_span_bytes": 827,
+          "source_span_sha256": "e85f803b3fd71c97729c5a68e10fcb43a979703f5793b7fc4ebbf05d2481fb40",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "queued_turn selects and appends rules"
+        }
+      ],
+      "consumer_chain": "discord_prompt_builder"
+    },
+    {
+      "id": "context-compression",
+      "path": "src/services/discord/prompt_builder/layer_rendering.rs",
+      "file_bytes": 4940,
+      "file_sha256": "993712ef864bf08ea9f4f3030f0cf1271e6922a94a9316acc30def90e6d7a209",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/discord/prompt_builder/layer_rendering.rs",
+        "line_start": 14,
+        "line_end": 18,
+        "source_span_bytes": 486,
+        "source_span_sha256": "df93e0481ae47e1f806b2e5ef80d57b7a2b9d4cd4881ed69a7a78c77f857f6e4",
+        "symbol": "context_compression_guidance"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Summary schema/order and preserve unresolved state while compressing stale logs.",
+      "classification": {
+        "candidates": [
+          "mechanically_enforceable",
+          "judgment"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 305,
+          "line_end": 315,
+          "source_span_bytes": 484,
+          "source_span_sha256": "d8ae1c3ef533c916580166ac85861242e6bd89ad7a54cf7f32303ce8045bf58d",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "Full profile appends context_compression_guidance"
+        }
+      ],
+      "consumer_chain": "discord_prompt_builder",
+      "limitations": [
+        "Two interpolated static constants at layer_rendering.rs:7-10 are additional source strings; span bytes do not represent final rendered prompt bytes."
+      ]
+    },
+    {
+      "id": "tool-output-efficiency",
+      "path": "src/services/discord/prompt_builder/layer_rendering.rs",
+      "file_bytes": 4940,
+      "file_sha256": "993712ef864bf08ea9f4f3030f0cf1271e6922a94a9316acc30def90e6d7a209",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/discord/prompt_builder/layer_rendering.rs",
+        "line_start": 23,
+        "line_end": 27,
+        "source_span_bytes": 358,
+        "source_span_sha256": "7299df24b16f8c2e2ca13164a9314cf4f3f147f6a8fa5cdc4c8f085d1051c4d9",
+        "symbol": "tool_output_efficiency_guidance"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Limit tool output at source, narrow searches and retain task-relevant output.",
+      "classification": {
+        "candidates": [
+          "mechanically_enforceable",
+          "judgment"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 294,
+          "line_end": 302,
+          "source_span_bytes": 401,
+          "source_span_sha256": "56bd862ce2807764b74f6a4dc783408364147df25a6416c225e7cabc2bc50704",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "unconditional tool output guidance append"
+        }
+      ],
+      "consumer_chain": "discord_prompt_builder"
+    },
+    {
+      "id": "api-friction",
+      "path": "src/services/discord/prompt_builder/layer_rendering.rs",
+      "file_bytes": 4940,
+      "file_sha256": "993712ef864bf08ea9f4f3030f0cf1271e6922a94a9316acc30def90e6d7a209",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/discord/prompt_builder/layer_rendering.rs",
+        "line_start": 32,
+        "line_end": 33,
+        "source_span_bytes": 363,
+        "source_span_sha256": "4017ea123f7b76c2e54345a8ddec608edb906c76882045cd9ad4e1df6aacd235",
+        "symbol": "api_friction_guidance"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Consult API docs first, avoid direct database fallback, emit structured friction record.",
+      "classification": {
+        "candidates": [
+          "mechanically_enforceable",
+          "judgment"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 575,
+          "line_end": 582,
+          "source_span_bytes": 414,
+          "source_span_sha256": "f7ae694fc87369ac2d22738647db9da09874b847f66969004345c75cd2e47a7a",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "Full-only helper output appended"
+        }
+      ],
+      "consumer_chain": "discord_prompt_builder"
+    },
+    {
+      "id": "shared-rules-index",
+      "path": "src/services/discord/prompt_builder/layer_rendering.rs",
+      "file_bytes": 4940,
+      "file_sha256": "993712ef864bf08ea9f4f3030f0cf1271e6922a94a9316acc30def90e6d7a209",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/discord/prompt_builder/layer_rendering.rs",
+        "line_start": 70,
+        "line_end": 80,
+        "source_span_bytes": 647,
+        "source_span_sha256": "5f0b867c7e757e8d9a56383ad399efb754e981a61af2a5e5eda599b22ef3f02c",
+        "symbol": "shared_agent_rules_lookup_with"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Scoped verified work and on-demand canonical policy lookup.",
+      "classification": {
+        "candidates": [
+          "judgment",
+          "mechanically_enforceable"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 400,
+          "line_end": 417,
+          "source_span_bytes": 1015,
+          "source_span_sha256": "e6493ef4e09eb54a34d31be12de0ec4f7356b2a1c9a9ee7c75d708d42f4e9c78",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "fallback path appends shared_agent_rules_lookup"
+        }
+      ],
+      "consumer_chain": "discord_prompt_builder",
+      "limitations": [
+        "The external shared policy body is not in the repository inventory and was not read."
+      ]
+    },
+    {
+      "id": "memory-fallback-hold",
+      "path": "src/services/discord/prompt_builder/memory_guidance.rs",
+      "file_bytes": 10395,
+      "file_sha256": "631b7364874d2e26d1d80e3ac966bbbefba535b740da77f7a68a56e67441d944",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/discord/prompt_builder/memory_guidance.rs",
+        "line_start": 64,
+        "line_end": 68,
+        "source_span_bytes": 447,
+        "source_span_sha256": "1ca7c50827b15aec6ea14d8208a123065b0c17c2a28e40eeaea91e56fc87bac0",
+        "symbol": "proactive_memory_guidance_with"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "When configured Memento degrades to File, use recall and hold permanent writes until recovery.",
+      "classification": {
+        "candidates": [
+          "mechanically_enforceable"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 557,
+          "line_end": 572,
+          "source_span_bytes": 573,
+          "source_span_sha256": "ba127a39ce172109e3883dca6b2d1e1bceeb66edec4b9a8dd4c6021c83dde230",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "appends proactive_memory_guidance output"
+        }
+      ],
+      "consumer_chain": "discord_prompt_builder",
+      "limitations": [
+        "Emitting this string is tested; the public remember route falls back to local writes after Memento error, so the no-write behavior is not enforced there."
+      ]
+    },
+    {
+      "id": "memory-deferred-tool",
+      "path": "src/services/discord/prompt_builder/memory_guidance.rs",
+      "file_bytes": 10395,
+      "file_sha256": "631b7364874d2e26d1d80e3ac966bbbefba535b740da77f7a68a56e67441d944",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/discord/prompt_builder/memory_guidance.rs",
+        "line_start": 81,
+        "line_end": 82,
+        "source_span_bytes": 178,
+        "source_span_sha256": "af56c0bbc367934176b02e999530e3d8c8aea6d526dd66270b1b7366da02498d",
+        "symbol": "proactive_memory_guidance_with"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Claude-only deferred ToolSearch loading of tool_feedback.",
+      "classification": {
+        "candidates": [
+          "mechanically_enforceable"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 557,
+          "line_end": 572,
+          "source_span_bytes": 573,
+          "source_span_sha256": "ba127a39ce172109e3883dca6b2d1e1bceeb66edec4b9a8dd4c6021c83dde230",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "appends proactive_memory_guidance output"
+        }
+      ],
+      "consumer_chain": "discord_prompt_builder"
+    },
+    {
+      "id": "memory-scope-hints",
+      "path": "src/services/discord/prompt_builder/memory_guidance.rs",
+      "file_bytes": 10395,
+      "file_sha256": "631b7364874d2e26d1d80e3ac966bbbefba535b740da77f7a68a56e67441d944",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/discord/prompt_builder/memory_guidance.rs",
+        "line_start": 101,
+        "line_end": 109,
+        "source_span_bytes": 645,
+        "source_span_sha256": "e67946382cbec182a2e3cd92e2a5729a9429080a08cfb3330ce1ef11cda754e3",
+        "symbol": "proactive_memory_guidance_with"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Project/private/shared/global MCP scope hints from current workspace and role.",
+      "classification": {
+        "candidates": [
+          "mechanically_enforceable",
+          "code_restatement"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 557,
+          "line_end": 572,
+          "source_span_bytes": 573,
+          "source_span_sha256": "ba127a39ce172109e3883dca6b2d1e1bceeb66edec4b9a8dd4c6021c83dde230",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "appends proactive_memory_guidance output"
+        }
+      ],
+      "consumer_chain": "discord_prompt_builder",
+      "limitations": [
+        "These hints configure text; explicit workspace and role IDs are not universally normalized by every writer path."
+      ]
+    },
+    {
+      "id": "memory-scope-policy",
+      "path": "src/services/discord/prompt_builder/memory_guidance.rs",
+      "file_bytes": 10395,
+      "file_sha256": "631b7364874d2e26d1d80e3ac966bbbefba535b740da77f7a68a56e67441d944",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/discord/prompt_builder/memory_guidance.rs",
+        "line_start": 118,
+        "line_end": 120,
+        "source_span_bytes": 362,
+        "source_span_sha256": "3e28d52ec7d87fdfe3166a17362a22606be69d820b8a35b4b10451c5ae387a23",
+        "symbol": "proactive_memory_guidance_with"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Consult memory-scope policy before broad changes and use lowercase AgentDesk workspace.",
+      "classification": {
+        "candidates": [
+          "mechanically_enforceable",
+          "judgment"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 557,
+          "line_end": 572,
+          "source_span_bytes": 573,
+          "source_span_sha256": "ba127a39ce172109e3883dca6b2d1e1bceeb66edec4b9a8dd4c6021c83dde230",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "appends proactive_memory_guidance output"
+        }
+      ],
+      "consumer_chain": "discord_prompt_builder"
+    },
+    {
+      "id": "memory-feedback",
+      "path": "src/services/discord/prompt_builder/memory_guidance.rs",
+      "file_bytes": 10395,
+      "file_sha256": "631b7364874d2e26d1d80e3ac966bbbefba535b740da77f7a68a56e67441d944",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/discord/prompt_builder/memory_guidance.rs",
+        "line_start": 129,
+        "line_end": 130,
+        "source_span_bytes": 388,
+        "source_span_sha256": "d3e3f99abf08ab39eb3e3aef4d9617cd6860f4f0cf7d81ba3a915face2a45609",
+        "symbol": "proactive_memory_guidance_with"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Require same-turn feedback for recall/context, including relevant/sufficient and recommended search event identifier.",
+      "classification": {
+        "candidates": [
+          "mechanically_enforceable"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 557,
+          "line_end": 572,
+          "source_span_bytes": 573,
+          "source_span_sha256": "ba127a39ce172109e3883dca6b2d1e1bceeb66edec4b9a8dd4c6021c83dde230",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "appends proactive_memory_guidance output"
+        }
+      ],
+      "consumer_chain": "discord_prompt_builder",
+      "limitations": [
+        "Transcript analysis and next-turn reminders exist; they do not compel a same-turn feedback invocation or verify subjective ratings."
+      ]
+    },
+    {
+      "id": "memory-write-selection",
+      "path": "src/services/discord/prompt_builder/memory_guidance.rs",
+      "file_bytes": 10395,
+      "file_sha256": "631b7364874d2e26d1d80e3ac966bbbefba535b740da77f7a68a56e67441d944",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/discord/prompt_builder/memory_guidance.rs",
+        "line_start": 136,
+        "line_end": 140,
+        "source_span_bytes": 491,
+        "source_span_sha256": "91473714272ffc218844ef653edcd8a6d2a82c9c96023b5ec1b115ec4eb9f13e",
+        "symbol": "proactive_memory_guidance_with"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Only confirmed unstored knowledge; amend corrections; no canonical policy copies; file backend has narrower allowed categories.",
+      "classification": {
+        "candidates": [
+          "judgment",
+          "mechanically_enforceable"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 557,
+          "line_end": 572,
+          "source_span_bytes": 573,
+          "source_span_sha256": "ba127a39ce172109e3883dca6b2d1e1bceeb66edec4b9a8dd4c6021c83dde230",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "appends proactive_memory_guidance output"
+        }
+      ],
+      "consumer_chain": "discord_prompt_builder",
+      "limitations": [
+        "Durable writer receipts deduplicate normalized payloads in AgentDesk-mediated writes, not semantic novelty, truth, suitability, or model-selected MCP calls."
+      ]
+    },
+    {
+      "id": "memory-lookup-trigger",
+      "path": "src/services/discord/prompt_builder/memory_guidance.rs",
+      "file_bytes": 10395,
+      "file_sha256": "631b7364874d2e26d1d80e3ac966bbbefba535b740da77f7a68a56e67441d944",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/discord/prompt_builder/memory_guidance.rs",
+        "line_start": 143,
+        "line_end": 144,
+        "source_span_bytes": 199,
+        "source_span_sha256": "dfb3e4d2f49d5624f7c2886e939a1f52a3a4cd5e93a0ebb47b2322962bcdc3e2",
+        "symbol": "proactive_memory_guidance_with"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Use backend-specific read and write tools for explicit memory needs.",
+      "classification": {
+        "candidates": [
+          "judgment",
+          "mechanically_enforceable"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 557,
+          "line_end": 572,
+          "source_span_bytes": 573,
+          "source_span_sha256": "ba127a39ce172109e3883dca6b2d1e1bceeb66edec4b9a8dd4c6021c83dde230",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "appends proactive_memory_guidance output"
+        }
+      ],
+      "consumer_chain": "discord_prompt_builder"
+    },
+    {
+      "id": "dispatch-common",
+      "path": "src/services/discord/prompt_builder/dispatch_contract.rs",
+      "file_bytes": 25054,
+      "file_sha256": "c0f5b22167d94786d47388910a32e7463578a013658d3ee33c82517013749614",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/discord/prompt_builder/dispatch_contract.rs",
+        "line_start": 4,
+        "line_end": 7,
+        "source_span_bytes": 496,
+        "source_span_sha256": "9a5e6583d53a4139d5502d12a84c7ba9de2a3963be7d17b27931059abb5ba8aa",
+        "symbol": "DISPATCH_CONTRACT_COMMON"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Noop only for no tracked changes/no implementation; execute relevant checks and report results.",
+      "classification": {
+        "candidates": [
+          "mechanically_enforceable",
+          "judgment"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/dispatch_contract.rs",
+          "line_start": 561,
+          "line_end": 563,
+          "source_span_bytes": 141,
+          "source_span_sha256": "5119c6d94404878f96d7b6f96195ce8e745ac92f0c58a115170f426eb88bb377",
+          "symbol": "render_current_task_section",
+          "relationship": "appends render_dispatch_contract result"
+        },
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 601,
+          "line_end": 618,
+          "source_span_bytes": 855,
+          "source_span_sha256": "ad1ef30faa86bad8d3006a2623116a92ea7ae5846a8eeb2ed4676a2b5b63cf86",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "appends rendered current task section"
+        }
+      ],
+      "consumer_chain": "discord_prompt_builder"
+    },
+    {
+      "id": "dispatch-pr-workflow",
+      "path": "src/services/discord/prompt_builder/dispatch_contract.rs",
+      "file_bytes": 25054,
+      "file_sha256": "c0f5b22167d94786d47388910a32e7463578a013658d3ee33c82517013749614",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/discord/prompt_builder/dispatch_contract.rs",
+        "line_start": 8,
+        "line_end": 12,
+        "source_span_bytes": 540,
+        "source_span_sha256": "d7e6fecce3e25b2c57caed30cc6738b05ee167193d4a40ccc380466dc7c2b640",
+        "symbol": "PR_MERGE_COMPLETION_CONTRACT"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Own branch, PR creation/review request and CI babysitting completion contract.",
+      "classification": {
+        "candidates": [
+          "mechanically_enforceable"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/dispatch_contract.rs",
+          "line_start": 561,
+          "line_end": 563,
+          "source_span_bytes": 141,
+          "source_span_sha256": "5119c6d94404878f96d7b6f96195ce8e745ac92f0c58a115170f426eb88bb377",
+          "symbol": "render_current_task_section",
+          "relationship": "appends render_dispatch_contract result"
+        },
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 601,
+          "line_end": 618,
+          "source_span_bytes": 855,
+          "source_span_sha256": "ad1ef30faa86bad8d3006a2623116a92ea7ae5846a8eeb2ed4676a2b5b63cf86",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "appends rendered current task section"
+        }
+      ],
+      "consumer_chain": "discord_prompt_builder"
+    },
+    {
+      "id": "dispatch-completed-commit",
+      "path": "src/services/discord/prompt_builder/dispatch_contract.rs",
+      "file_bytes": 25054,
+      "file_sha256": "c0f5b22167d94786d47388910a32e7463578a013658d3ee33c82517013749614",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/discord/prompt_builder/dispatch_contract.rs",
+        "line_start": 350,
+        "line_end": 351,
+        "source_span_bytes": 298,
+        "source_span_sha256": "6f182b07bc9587942001e662e28f2171cbad73cf38c489b81f74fdb8f80e9467",
+        "symbol": "render_dispatch_contract"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Implementation completion payload must include final HEAD.",
+      "classification": {
+        "candidates": [
+          "mechanically_enforceable"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/dispatch_contract.rs",
+          "line_start": 561,
+          "line_end": 563,
+          "source_span_bytes": 141,
+          "source_span_sha256": "5119c6d94404878f96d7b6f96195ce8e745ac92f0c58a115170f426eb88bb377",
+          "symbol": "render_current_task_section",
+          "relationship": "appends render_dispatch_contract result"
+        },
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 601,
+          "line_end": 618,
+          "source_span_bytes": 855,
+          "source_span_sha256": "ad1ef30faa86bad8d3006a2623116a92ea7ae5846a8eeb2ed4676a2b5b63cf86",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "appends rendered current task section"
+        }
+      ],
+      "consumer_chain": "discord_prompt_builder"
+    },
+    {
+      "id": "dispatch-review",
+      "path": "src/services/discord/prompt_builder/dispatch_contract.rs",
+      "file_bytes": 25054,
+      "file_sha256": "c0f5b22167d94786d47388910a32e7463578a013658d3ee33c82517013749614",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/discord/prompt_builder/dispatch_contract.rs",
+        "line_start": 364,
+        "line_end": 368,
+        "source_span_bytes": 430,
+        "source_span_sha256": "2d883dd577de3350d0d7df188da7057fd90c029976f73858fb1ec453be558ab3",
+        "symbol": "render_dispatch_contract"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Verdict enum, issue comment, review endpoint and adverse-verdict fields.",
+      "classification": {
+        "candidates": [
+          "mechanically_enforceable"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/dispatch_contract.rs",
+          "line_start": 561,
+          "line_end": 563,
+          "source_span_bytes": 141,
+          "source_span_sha256": "5119c6d94404878f96d7b6f96195ce8e745ac92f0c58a115170f426eb88bb377",
+          "symbol": "render_current_task_section",
+          "relationship": "appends render_dispatch_contract result"
+        },
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 601,
+          "line_end": 618,
+          "source_span_bytes": 855,
+          "source_span_sha256": "ad1ef30faa86bad8d3006a2623116a92ea7ae5846a8eeb2ed4676a2b5b63cf86",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "appends rendered current task section"
+        }
+      ],
+      "consumer_chain": "discord_prompt_builder"
+    },
+    {
+      "id": "dispatch-review-decision",
+      "path": "src/services/discord/prompt_builder/dispatch_contract.rs",
+      "file_bytes": 25054,
+      "file_sha256": "c0f5b22167d94786d47388910a32e7463578a013658d3ee33c82517013749614",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/discord/prompt_builder/dispatch_contract.rs",
+        "line_start": 378,
+        "line_end": 382,
+        "source_span_bytes": 544,
+        "source_span_sha256": "18b854e7ac1d32b9fddb8597c525e73fd6e8ac2c8784b3911e49808b08161877",
+        "symbol": "render_dispatch_contract"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Decision enum and out-of-scope signal.",
+      "classification": {
+        "candidates": [
+          "mechanically_enforceable",
+          "judgment"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/dispatch_contract.rs",
+          "line_start": 561,
+          "line_end": 563,
+          "source_span_bytes": 141,
+          "source_span_sha256": "5119c6d94404878f96d7b6f96195ce8e745ac92f0c58a115170f426eb88bb377",
+          "symbol": "render_current_task_section",
+          "relationship": "appends render_dispatch_contract result"
+        },
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 601,
+          "line_end": 618,
+          "source_span_bytes": 855,
+          "source_span_sha256": "ad1ef30faa86bad8d3006a2623116a92ea7ae5846a8eeb2ed4676a2b5b63cf86",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "appends rendered current task section"
+        }
+      ],
+      "consumer_chain": "discord_prompt_builder"
+    },
+    {
+      "id": "dispatch-phase-gate",
+      "path": "src/services/discord/prompt_builder/dispatch_contract.rs",
+      "file_bytes": 25054,
+      "file_sha256": "c0f5b22167d94786d47388910a32e7463578a013658d3ee33c82517013749614",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/discord/prompt_builder/dispatch_contract.rs",
+        "line_start": 412,
+        "line_end": 417,
+        "source_span_bytes": 452,
+        "source_span_sha256": "1aa8119a848a50a07de682933733b02ed08ef652c1ebe9cfccdb96f5f274c089",
+        "symbol": "render_dispatch_contract"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Phase-gate completion fields and correct endpoint.",
+      "classification": {
+        "candidates": [
+          "mechanically_enforceable"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/dispatch_contract.rs",
+          "line_start": 561,
+          "line_end": 563,
+          "source_span_bytes": 141,
+          "source_span_sha256": "5119c6d94404878f96d7b6f96195ce8e745ac92f0c58a115170f426eb88bb377",
+          "symbol": "render_current_task_section",
+          "relationship": "appends render_dispatch_contract result"
+        },
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 601,
+          "line_end": 618,
+          "source_span_bytes": 855,
+          "source_span_sha256": "ad1ef30faa86bad8d3006a2623116a92ea7ae5846a8eeb2ed4676a2b5b63cf86",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "appends rendered current task section"
+        }
+      ],
+      "consumer_chain": "discord_prompt_builder"
+    },
+    {
+      "id": "dispatch-scope-assessment",
+      "path": "src/services/discord/prompt_builder/dispatch_contract.rs",
+      "file_bytes": 25054,
+      "file_sha256": "c0f5b22167d94786d47388910a32e7463578a013658d3ee33c82517013749614",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/discord/prompt_builder/dispatch_contract.rs",
+        "line_start": 428,
+        "line_end": 438,
+        "source_span_bytes": 1140,
+        "source_span_sha256": "64ba006edccace598fa700dc404a00b03a164cd7c859162136c14d4ec7153ea8",
+        "symbol": "render_dispatch_contract"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Scale judgment, scope enum/reason/risk and no implementation during assessment.",
+      "classification": {
+        "candidates": [
+          "mechanically_enforceable",
+          "judgment"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/dispatch_contract.rs",
+          "line_start": 561,
+          "line_end": 563,
+          "source_span_bytes": 141,
+          "source_span_sha256": "5119c6d94404878f96d7b6f96195ce8e745ac92f0c58a115170f426eb88bb377",
+          "symbol": "render_current_task_section",
+          "relationship": "appends render_dispatch_contract result"
+        },
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 601,
+          "line_end": 618,
+          "source_span_bytes": 855,
+          "source_span_sha256": "ad1ef30faa86bad8d3006a2623116a92ea7ae5846a8eeb2ed4676a2b5b63cf86",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "appends rendered current task section"
+        }
+      ],
+      "consumer_chain": "discord_prompt_builder"
+    },
+    {
+      "id": "dispatch-plan",
+      "path": "src/services/discord/prompt_builder/dispatch_contract.rs",
+      "file_bytes": 25054,
+      "file_sha256": "c0f5b22167d94786d47388910a32e7463578a013658d3ee33c82517013749614",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/discord/prompt_builder/dispatch_contract.rs",
+        "line_start": 449,
+        "line_end": 455,
+        "source_span_bytes": 718,
+        "source_span_sha256": "70f06988ce9186445a3905069390f08983a0e0bb4360305dbaf239c41ecc397e",
+        "symbol": "render_dispatch_contract"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Plan-only work and required plan completion payload.",
+      "classification": {
+        "candidates": [
+          "mechanically_enforceable",
+          "judgment"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/dispatch_contract.rs",
+          "line_start": 561,
+          "line_end": 563,
+          "source_span_bytes": 141,
+          "source_span_sha256": "5119c6d94404878f96d7b6f96195ce8e745ac92f0c58a115170f426eb88bb377",
+          "symbol": "render_current_task_section",
+          "relationship": "appends render_dispatch_contract result"
+        },
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 601,
+          "line_end": 618,
+          "source_span_bytes": 855,
+          "source_span_sha256": "ad1ef30faa86bad8d3006a2623116a92ea7ae5846a8eeb2ed4676a2b5b63cf86",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "appends rendered current task section"
+        }
+      ],
+      "consumer_chain": "discord_prompt_builder"
+    },
+    {
+      "id": "dispatch-plan-review",
+      "path": "src/services/discord/prompt_builder/dispatch_contract.rs",
+      "file_bytes": 25054,
+      "file_sha256": "c0f5b22167d94786d47388910a32e7463578a013658d3ee33c82517013749614",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/discord/prompt_builder/dispatch_contract.rs",
+        "line_start": 466,
+        "line_end": 473,
+        "source_span_bytes": 891,
+        "source_span_sha256": "7c1bf5b5183aca1fc87cf2844bf3d1affb09a726239a79f8aaf60440dab0f1a6",
+        "symbol": "render_dispatch_contract"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Plan review verdict and required rework notes.",
+      "classification": {
+        "candidates": [
+          "mechanically_enforceable",
+          "judgment"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/dispatch_contract.rs",
+          "line_start": 561,
+          "line_end": 563,
+          "source_span_bytes": 141,
+          "source_span_sha256": "5119c6d94404878f96d7b6f96195ce8e745ac92f0c58a115170f426eb88bb377",
+          "symbol": "render_current_task_section",
+          "relationship": "appends render_dispatch_contract result"
+        },
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 601,
+          "line_end": 618,
+          "source_span_bytes": 855,
+          "source_span_sha256": "ad1ef30faa86bad8d3006a2623116a92ea7ae5846a8eeb2ed4676a2b5b63cf86",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "appends rendered current task section"
+        }
+      ],
+      "consumer_chain": "discord_prompt_builder"
+    },
+    {
+      "id": "dispatch-generic-completion",
+      "path": "src/services/discord/prompt_builder/dispatch_contract.rs",
+      "file_bytes": 25054,
+      "file_sha256": "c0f5b22167d94786d47388910a32e7463578a013658d3ee33c82517013749614",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/discord/prompt_builder/dispatch_contract.rs",
+        "line_start": 479,
+        "line_end": 482,
+        "source_span_bytes": 317,
+        "source_span_sha256": "3b53f1b8230aa90090e7c95e8c6467c038422ea6bbe1b83f06c335be714dff90",
+        "symbol": "render_dispatch_contract"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Generic non-review completion endpoint and example payload.",
+      "classification": {
+        "candidates": [
+          "mechanically_enforceable"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/dispatch_contract.rs",
+          "line_start": 561,
+          "line_end": 563,
+          "source_span_bytes": 141,
+          "source_span_sha256": "5119c6d94404878f96d7b6f96195ce8e745ac92f0c58a115170f426eb88bb377",
+          "symbol": "render_current_task_section",
+          "relationship": "appends render_dispatch_contract result"
+        },
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 601,
+          "line_end": 618,
+          "source_span_bytes": 855,
+          "source_span_sha256": "ad1ef30faa86bad8d3006a2623116a92ea7ae5846a8eeb2ed4676a2b5b63cf86",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "appends rendered current task section"
+        }
+      ],
+      "consumer_chain": "discord_prompt_builder"
+    },
+    {
+      "id": "dispatch-unknown-completion",
+      "path": "src/services/discord/prompt_builder/dispatch_contract.rs",
+      "file_bytes": 25054,
+      "file_sha256": "c0f5b22167d94786d47388910a32e7463578a013658d3ee33c82517013749614",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/discord/prompt_builder/dispatch_contract.rs",
+        "line_start": 489,
+        "line_end": 499,
+        "source_span_bytes": 817,
+        "source_span_sha256": "141df882059dcc3fcf945f33598f3cb8452dd265c6f33ff85559ceb2f9818082",
+        "symbol": "render_dispatch_contract"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Fallback completion path selection.",
+      "classification": {
+        "candidates": [
+          "mechanically_enforceable"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/dispatch_contract.rs",
+          "line_start": 561,
+          "line_end": 563,
+          "source_span_bytes": 141,
+          "source_span_sha256": "5119c6d94404878f96d7b6f96195ce8e745ac92f0c58a115170f426eb88bb377",
+          "symbol": "render_current_task_section",
+          "relationship": "appends render_dispatch_contract result"
+        },
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 601,
+          "line_end": 618,
+          "source_span_bytes": 855,
+          "source_span_sha256": "ad1ef30faa86bad8d3006a2623116a92ea7ae5846a8eeb2ed4676a2b5b63cf86",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "appends rendered current task section"
+        }
+      ],
+      "consumer_chain": "discord_prompt_builder"
+    },
+    {
+      "id": "peer-agent-handoff",
+      "path": "src/services/discord/settings/content.rs",
+      "file_bytes": 24200,
+      "file_sha256": "f050646c4152803c506e11df62517581cf262d5f6ee6b400890e7938bd0d55cc",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/discord/settings/content.rs",
+        "line_start": 614,
+        "line_end": 621,
+        "source_span_bytes": 815,
+        "source_span_sha256": "7ba7463910de0e09c02fc4703452a32d654a56a2aaaba91f8a07f8a4012e77c5",
+        "symbol": "render_peer_agent_guidance_with_cache"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Select specialist peers and ask approval before sending context via CLI.",
+      "classification": {
+        "candidates": [
+          "mechanically_enforceable",
+          "judgment"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 522,
+          "line_end": 535,
+          "source_span_bytes": 750,
+          "source_span_sha256": "474d89925114fd26274ff24ebeab96d4fbb23466c880697993841d79ced903be",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "Full+peer_agents_enabled appends rendered peer guidance"
+        }
+      ],
+      "consumer_chain": null,
+      "limitations": [
+        "Actual peer directory values are configured externally and not measured here."
+      ]
+    },
+    {
+      "id": "recovery-fallback",
+      "path": "src/services/agent_recovery/handoff.rs",
+      "file_bytes": 2907,
+      "file_sha256": "6e39f0e6b2658b794107e73ab39a020d33654ac2cc57dc48a5fb3ba19dd589d9",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/agent_recovery/handoff.rs",
+        "line_start": 71,
+        "line_end": 73,
+        "source_span_bytes": 142,
+        "source_span_sha256": "a2f079597c831ceb894f6527ce02150a051e6b1d117285edebf258a691170e22",
+        "symbol": "format_fallback_prompt"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Continue checkpoint Next on original channel without mailbox handoff.",
+      "classification": {
+        "candidates": [
+          "judgment",
+          "mechanically_enforceable"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/agent_recovery/mod.rs",
+          "line_start": 211,
+          "line_end": 220,
+          "source_span_bytes": 433,
+          "source_span_sha256": "c4241bcdf5e17a4651b82ab0d210b389effacf7d048e323210764196f0cc5d52",
+          "symbol": "fallback_prompt_prefix",
+          "relationship": "formats active fallback prompt"
+        },
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 270,
+          "line_end": 274,
+          "source_span_bytes": 220,
+          "source_span_sha256": "2d735b631ba71676979914ed7f13ce1875bbe58e58caf5f621194dab532430c3",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "appends fallback prompt prefix"
+        }
+      ],
+      "consumer_chain": null
+    },
+    {
+      "id": "recovery-restore",
+      "path": "src/services/agent_recovery/restore.rs",
+      "file_bytes": 3571,
+      "file_sha256": "78ab6ffcf86e2304397cf50bf7b8e03868b1cfa82f83c2b76a17ce10052ec9ac",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/agent_recovery/restore.rs",
+        "line_start": 68,
+        "line_end": 75,
+        "source_span_bytes": 347,
+        "source_span_sha256": "ecfb7d15c2d62333525422ac29e588474b8d5bac680b9e6e60767ec55d95a94c",
+        "symbol": "format_restore_packet"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Resume restored checkpoint without repeating completed files.",
+      "classification": {
+        "candidates": [
+          "judgment"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/agent_recovery/restore.rs",
+          "line_start": 105,
+          "line_end": 118,
+          "source_span_bytes": 556,
+          "source_span_sha256": "cc001de22ed29ccfd6c89b80caf9c9f40bb0420b03ae04f85120aa7475c36f07",
+          "symbol": "build_restore_plan",
+          "relationship": "packet is formatted for restore plan"
+        },
+        {
+          "path": "src/services/agent_recovery/mod.rs",
+          "line_start": 413,
+          "line_end": 413,
+          "source_span_bytes": 91,
+          "source_span_sha256": "5d1de99d418e1755b2d1cb1999695eae15c443919c41e5e4a876ab42f6e4e065",
+          "relationship": "builds restore plan"
+        },
+        {
+          "path": "src/services/agent_recovery/mod.rs",
+          "line_start": 440,
+          "line_end": 441,
+          "source_span_bytes": 95,
+          "source_span_sha256": "cc2301a0a43b89dc9ff23c95a900e9eec97497e338f8b174d1ca7f6d6ad79870",
+          "relationship": "stores packet in pending_restore"
+        },
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 276,
+          "line_end": 282,
+          "source_span_bytes": 340,
+          "source_span_sha256": "273be65296111bf4aaa770908b6903a34fdc8bdfe89cdee88fd4c45af6e7ac7a",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "takes or peeks pending restore packet and appends"
+        }
+      ],
+      "consumer_chain": null
+    },
+    {
+      "id": "claude-terminal-default",
+      "path": "src/services/claude.rs",
+      "file_bytes": 163050,
+      "file_sha256": "74b0276606a101608c8ebc5dd5d76de9c03cb4f78e4370b0df8b89ffaad769ac",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/claude.rs",
+        "line_start": 639,
+        "line_end": 665,
+        "source_span_bytes": 1584,
+        "source_span_sha256": "c31f04d1ca4d3a6758838808f70a29361a723ea58aa69b1b89142cbec8ec798f",
+        "symbol": "execute_command_streaming"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Default terminal file-manager role, security bans, noninteractive commands and output formatting.",
+      "classification": {
+        "candidates": [
+          "mechanically_enforceable",
+          "judgment"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/claude.rs",
+          "line_start": 688,
+          "line_end": 695,
+          "source_span_bytes": 288,
+          "source_span_sha256": "8c832cbc1b0008a03ad59737530c9e266373aa975fa7526fa8c179a39b320018",
+          "symbol": "execute_command_streaming",
+          "relationship": "selected when system_prompt is None and passed as --append-system-prompt"
+        }
+      ],
+      "consumer_chain": null,
+      "limitations": [
+        "Conditional default, not automatically present alongside Discord prompt; existing tool availability/permissions cannot be inferred from these prose bans."
+      ]
+    },
+    {
+      "id": "codex-authority-suffix",
+      "path": "src/services/codex.rs",
+      "file_bytes": 114790,
+      "file_sha256": "0094061de770c15c97f97617772783aead18dcbb53678e45075accbcdce77795",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/codex.rs",
+        "line_start": 1143,
+        "line_end": 1145,
+        "source_span_bytes": 231,
+        "source_span_sha256": "44a300d2f8ab5b9a0f7877364cce2fec1403a0a1184caa23aea8d70bb04a6808",
+        "symbol": "compose_codex_developer_instructions"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Follow assembled turn instructions over generic persona.",
+      "classification": {
+        "candidates": [
+          "judgment"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/codex/command_streaming.rs",
+          "line_start": 70,
+          "line_end": 71,
+          "source_span_bytes": 165,
+          "source_span_sha256": "868a9bacf019bc5b0d145fba666b095cb3eb92013d16c8df51141cc45919d9a0",
+          "symbol": "execute_command_streaming",
+          "relationship": "calls composer"
+        },
+        {
+          "path": "src/services/codex/herdr_turn.rs",
+          "line_start": 192,
+          "line_end": 196,
+          "source_span_bytes": 304,
+          "source_span_sha256": "2b423983df61fc013ddf152ef173ad4530a675d60510e058a1370aca1f4cb92a",
+          "symbol": "launch_options",
+          "relationship": "sets composed developer instructions"
+        }
+      ],
+      "consumer_chain": null
+    },
+    {
+      "id": "memory-feedback-reminder",
+      "path": "src/services/discord/turn_bridge/recall_feedback.rs",
+      "file_bytes": 15852,
+      "file_sha256": "4f96cecac189172eb34f20d3baed5bc525e68b6e2a507cabc75c9c83f52589a6",
+      "worktree_matches_base": true,
+      "source": {
+        "path": "src/services/discord/turn_bridge/recall_feedback.rs",
+        "line_start": 44,
+        "line_end": 47,
+        "source_span_bytes": 301,
+        "source_span_sha256": "1f0c9eb5afe3b470ee4a34bf14129d3e56a74b2e66061c677468d90b1ae7751e",
+        "symbol": "build_voluntary_feedback_reminder"
+      },
+      "surface": "embedded_model_instruction",
+      "model_facing": true,
+      "exposure_status": "statically_verified_consumer; not_observed_in_ablation_trials",
+      "summary": "Ask model to evaluate pending recall feedback identifiers.",
+      "classification": {
+        "candidates": [
+          "mechanically_enforceable"
+        ],
+        "status": "reviewed_site_and_consumer; semantic_categories_are_candidates",
+        "all_claims_individually_classified": false,
+        "retention_evaluated": false
+      },
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/turn_bridge/completion_postlude.rs",
+          "line_start": 423,
+          "line_end": 442,
+          "source_span_bytes": 1132,
+          "source_span_sha256": "86bb594bcd8ffec5b166c494bd19aeb200251c81ffa9b3c9c4416f7e5a57e47f",
+          "symbol": "completion_postlude",
+          "relationship": "analyzes and stores reminder for next turn"
+        },
+        {
+          "path": "src/services/discord/router/turn_start.rs",
+          "line_start": 279,
+          "line_end": 287,
+          "source_span_bytes": 400,
+          "source_span_sha256": "2380c588bf56b9322976ff42d62a808058eed670fe944c525f252a2ea8ba8f2d",
+          "symbol": "take_and_merge_feedback_reminder",
+          "relationship": "wraps pending reminder for next-turn prompt"
+        }
+      ],
+      "consumer_chain": null
+    }
+  ],
+  "external_model_input_loaders": [
+    {
+      "id": "configured-role-prompt",
+      "path": "src/services/discord/settings/content.rs",
+      "file_bytes": 24200,
+      "file_sha256": "f050646c4152803c506e11df62517581cf262d5f6ee6b400890e7938bd0d55cc",
+      "source": {
+        "path": "src/services/discord/settings/content.rs",
+        "line_start": 26,
+        "line_end": 52,
+        "source_span_bytes": 884,
+        "source_span_sha256": "a6ad5fb4cf8395c6c1342af6a256bb9fc7c0af3d4af357e105cf0f4c21bd9449",
+        "symbol": "load_role_prompt"
+      },
+      "model_facing": true,
+      "surface": "external_model_input_loader",
+      "external_source": "RoleBinding.prompt_file (external runtime config)",
+      "external_body_audited": false,
+      "body_bytes": null,
+      "classification_status": "loader_verified; body_unavailable_in_repository",
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 422,
+          "line_end": 442,
+          "source_span_bytes": 1237,
+          "source_span_sha256": "70e8d6a56e5a6ddf867a22bb263c19a2e5d64ce4bc29593878ba2a5412cd6c0f",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "loads and appends role_prompt"
+        }
+      ]
+    },
+    {
+      "id": "configured-shared-prompt",
+      "path": "src/services/discord/settings/content.rs",
+      "file_bytes": 24200,
+      "file_sha256": "f050646c4152803c506e11df62517581cf262d5f6ee6b400890e7938bd0d55cc",
+      "source": {
+        "path": "src/services/discord/settings/content.rs",
+        "line_start": 200,
+        "line_end": 230,
+        "source_span_bytes": 1110,
+        "source_span_sha256": "98ced26e13510091c0c9027324cc758fb040fdc2099f7ae42267b73e47ff350f",
+        "symbol": "load_shared_prompt_for_profile"
+      },
+      "model_facing": true,
+      "surface": "external_model_input_loader",
+      "external_source": "agentdesk_config/org_schema configured shared prompt path; profile filtered, maximum 12000 characters",
+      "external_body_audited": false,
+      "body_bytes": null,
+      "classification_status": "loader_verified; body_unavailable_in_repository",
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 380,
+          "line_end": 397,
+          "source_span_bytes": 1068,
+          "source_span_sha256": "93bd0d137dd7a6861a37b06306aa3183c9cbe8462147f346fd9af4e947054667",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "loads and appends shared policy"
+        }
+      ]
+    },
+    {
+      "id": "review-tuning",
+      "path": "src/services/discord/settings/content.rs",
+      "file_bytes": 24200,
+      "file_sha256": "f050646c4152803c506e11df62517581cf262d5f6ee6b400890e7938bd0d55cc",
+      "source": {
+        "path": "src/services/discord/settings/content.rs",
+        "line_start": 494,
+        "line_end": 507,
+        "source_span_bytes": 471,
+        "source_span_sha256": "3428cb221eb536f62198982109fddf5a0cdb12cd73d1e30d281326f3c96c7d18",
+        "symbol": "load_review_tuning_guidance"
+      },
+      "model_facing": true,
+      "surface": "external_model_input_loader",
+      "external_source": "runtime_root/runtime/review-tuning-guidance.txt; maximum 2000 characters",
+      "external_body_audited": false,
+      "body_bytes": null,
+      "classification_status": "loader_verified; body_unavailable_in_repository",
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/mod.rs",
+          "line_start": 349,
+          "line_end": 360,
+          "source_span_bytes": 696,
+          "source_span_sha256": "c4b4f395707ea84704e422b26a31e79597ca1422efa8afe62fac6bc532b61f54",
+          "symbol": "build_system_prompt_with_manifest",
+          "relationship": "review non-decision branch appends guidance"
+        }
+      ]
+    },
+    {
+      "id": "session-memory-anchors",
+      "path": "src/services/discord/prompt_builder/session_anchors.rs",
+      "file_bytes": 12390,
+      "file_sha256": "e42a03ecbb88d8ad7942c7441506fea84f664b7834411cb3ee7b7c035dce79ac",
+      "source": {
+        "path": "src/services/discord/prompt_builder/session_anchors.rs",
+        "line_start": 32,
+        "line_end": 44,
+        "source_span_bytes": 712,
+        "source_span_sha256": "19828813e72af1e13b6116805d4bf860a6e43b90f596e9360e1a2d47224c083f",
+        "symbol": "with_session_anchors"
+      },
+      "model_facing": true,
+      "surface": "external_model_input_loader",
+      "external_source": "Memento session anchor snapshot; dynamic external memory",
+      "external_body_audited": false,
+      "body_bytes": null,
+      "classification_status": "loader_verified; body_unavailable_in_repository",
+      "verified_consumers": [
+        {
+          "path": "src/services/discord/prompt_builder/session_anchors.rs",
+          "line_start": 61,
+          "line_end": 70,
+          "source_span_bytes": 435,
+          "source_span_sha256": "5322ff0dc4631401182978346f3d74c149cd0fa5ea24b6df4b795cfbac8d0998",
+          "symbol": "append_anchor_layer",
+          "relationship": "appends anchors into system_prompt"
+        },
+        {
+          "path": "src/services/discord/router/message_handler/intake_turn.rs",
+          "line_start": 1407,
+          "line_end": 1420,
+          "source_span_bytes": 810,
+          "source_span_sha256": "212a7e78359e9112886500749020571da124f32a05df5b4d94c820b7f558959d",
+          "symbol": "intake_turn",
+          "relationship": "attaches anchors before extracting system_prompt"
+        }
+      ]
+    }
+  ],
+  "excluded_or_context_only_sites": [
+    {
+      "path": "src/services/discord/prompt_builder/layer_rendering.rs",
+      "source": {
+        "path": "src/services/discord/prompt_builder/layer_rendering.rs",
+        "line_start": 89,
+        "line_end": 103,
+        "source_span_bytes": 574,
+        "source_span_sha256": "8ab5879b8ee91031aa2a3f8e30994a2e56696602219dc70e420f524ea5f4cfb3",
+        "symbol": "render_channel_participants"
+      },
+      "model_facing": true,
+      "surface": "model_context_data",
+      "reason": "Participant labels are dynamic context data, not instruction claims.",
+      "verified_consumer": {
+        "path": "src/services/discord/prompt_builder/mod.rs",
+        "line_start": 264,
+        "line_end": 268,
+        "source_span_bytes": 184,
+        "source_span_sha256": "777d2879ec11709908961aa0ace9944017afa8a65d3fe1683c6612f30fa52d98",
+        "symbol": "build_system_prompt_with_manifest",
+        "relationship": "interpolates participants"
+      },
+      "file_bytes": 4940,
+      "file_sha256": "993712ef864bf08ea9f4f3030f0cf1271e6922a94a9316acc30def90e6d7a209"
+    },
+    {
+      "path": "src/services/discord/turn_bridge/terminal_outcome_delivery/empty_response_recovery/guidance.rs",
+      "source": {
+        "path": "src/services/discord/turn_bridge/terminal_outcome_delivery/empty_response_recovery/guidance.rs",
+        "line_start": 1,
+        "line_end": 9,
+        "source_span_bytes": 754,
+        "source_span_sha256": "531f687c169b5157ae8e06dde02bf9ea23779ed08df12426a9d3ebe6c2e9d75b",
+        "symbol": "empty_response_guidance"
+      },
+      "model_facing": false,
+      "surface": "ordinary_ui_text",
+      "reason": "Returns Korean terminal response notice for user after empty provider output; guidance name does not make it a model prompt.",
+      "verified_consumer": {
+        "path": "src/services/discord/turn_bridge/terminal_outcome_delivery/empty_response_recovery/handler.rs",
+        "line_start": 390,
+        "line_end": 403,
+        "source_span_bytes": 828,
+        "source_span_sha256": "08705ae4c29cf898ebec2a47c6e8d0ed7e6fc9a677f7146f30870c621738083b",
+        "relationship": "assigns terminal_empty_response_notice"
+      },
+      "file_bytes": 1693,
+      "file_sha256": "7ccebdc428b633673491d3e58c386f705fff1cd798dd9c30e653a92c44752080"
+    },
+    {
+      "path": "src/services/provider/session_prompt.rs",
+      "source": {
+        "path": "src/services/provider/session_prompt.rs",
+        "line_start": 95,
+        "line_end": 108,
+        "source_span_bytes": 426,
+        "source_span_sha256": "1066a594b12ca363b95d11a2120273ea95468457e77323328efa6dbb04f88514",
+        "symbol": "claude_args/codex_options"
+      },
+      "model_facing": false,
+      "surface": "prompt_capture_control_code",
+      "reason": "Reads already assembled CLI prompt arguments for recording; these functions introduce no instruction text.",
+      "file_bytes": 4830,
+      "file_sha256": "00a156ad4ade182a9929162f777403ec6b9114830b27dd4697ad485413a315c2"
+    }
+  ],
+  "memory_guidance_enforcement_review": [
+    {
+      "rule": "Full-only prompt injection, available MCP gate, and fallback selection",
+      "sites": [
+        "memory-fallback-hold",
+        "memory-lookup-trigger"
+      ],
+      "status": "emission_condition_enforced",
+      "evidence": [
+        {
+          "path": "src/services/discord/prompt_builder/memory_guidance.rs",
+          "line_start": 52,
+          "line_end": 79,
+          "source_span_bytes": 1378,
+          "source_span_sha256": "acdb6b211696a57b6ff2284420bf517a20460344f34a91db4b2b96aeadcdd532",
+          "symbol": "proactive_memory_guidance_with"
+        },
+        {
+          "path": "src/services/discord/prompt_builder/memory_guidance.rs",
+          "line_start": 160,
+          "line_end": 188,
+          "source_span_bytes": 1375,
+          "source_span_sha256": "458b57f9e23c9081e96f572df394ec97320b2125a7e4b81e0c8b98bc37e8b953",
+          "symbol": "memento_fallback_yields_hold_permanent_writes_guidance"
+        }
+      ],
+      "enforces": "Whether and which text is emitted.",
+      "does_not_enforce": "The agent following emitted instructions. Tests were read; Rust tests were not run in this supplemental audit."
+    },
+    {
+      "rule": "Remember scope is explicit, global conflicts rejected, channel ID nonzero",
+      "sites": [
+        "memory-scope-hints",
+        "memory-scope-policy"
+      ],
+      "status": "partially_enforced_in_agentdesk_writer",
+      "evidence": [
+        {
+          "path": "src/server/routes/memory_api.rs",
+          "line_start": 179,
+          "line_end": 202,
+          "source_span_bytes": 942,
+          "source_span_sha256": "17e8e841b768b6fec0e28e55a533eea5206c50bb65cbc5c7c7f46053d7b3dfa3",
+          "symbol": "validate_memento_remember_scope"
+        },
+        {
+          "path": "src/services/memory/memento.rs",
+          "line_start": 341,
+          "line_end": 365,
+          "source_span_bytes": 879,
+          "source_span_sha256": "63bfb5a4e3d5629abe48a03564f694f7fd2b533d4cfcbe02c330eafd3bd78a25",
+          "symbol": "MementoBackend::remember"
+        },
+        {
+          "path": "src/services/memory/memento_scope.rs",
+          "line_start": 80,
+          "line_end": 101,
+          "source_span_bytes": 858,
+          "source_span_sha256": "5d8e722eaffaa2ed93806c2d091835bf239e52bfc864339b6aba1a57e4f403d6",
+          "symbol": "resolve_remember_agent_id/resolve_memento_agent_id"
+        }
+      ],
+      "enforces": "AgentDesk HTTP/backend request rejects conflicting global+workspace, zero channel and missing scope; default agentId is resolved for memory groups.",
+      "does_not_enforce": "Arbitrary direct MCP calls selected by model; universal lowercase explicit workspace/agentId; correctness of selected sharing scope."
+    },
+    {
+      "rule": "Lowercase workspace and never use AgentDesk as workspace or agentId",
+      "sites": [
+        "memory-scope-policy"
+      ],
+      "status": "partial_construction_only",
+      "evidence": [
+        {
+          "path": "src/services/memory/memento_scope.rs",
+          "line_start": 17,
+          "line_end": 21,
+          "source_span_bytes": 167,
+          "source_span_sha256": "2ce830d546fe7e24ba8350f9ea5f170fea3f1fdfbc422be8566f66d33150961b",
+          "symbol": "resolve_memento_workspace_for_channel"
+        },
+        {
+          "path": "src/services/memory/memento_scope.rs",
+          "line_start": 96,
+          "line_end": 123,
+          "source_span_bytes": 858,
+          "source_span_sha256": "c8a4259c68c786b094b42d2e327f8d6c6eb04d0cd3e87888e340c0022a59e56f",
+          "symbol": "resolve_memento_agent_id/sanitize_memento_workspace_segment"
+        },
+        {
+          "path": "src/services/memory/memento.rs",
+          "line_start": 366,
+          "line_end": 383,
+          "source_span_bytes": 727,
+          "source_span_sha256": "8d298b6868dcfd002431bc3b00c3d0bef84fdbb768ca6d41a677e76030a2f610",
+          "symbol": "MementoBackend::remember"
+        }
+      ],
+      "enforces": "Sanitizer lowercases derived workspace segments.",
+      "does_not_enforce": "Explicit workspace override is returned unchanged; agentId returns trimmed role ID unchanged; explicit supplied workspace wins. Therefore lowercase prose is not a universal validator."
+    },
+    {
+      "rule": "Only previously unstored knowledge",
+      "sites": [
+        "memory-write-selection"
+      ],
+      "status": "exact_payload_deduplication_only",
+      "evidence": [
+        {
+          "path": "src/services/memory/memento_transport.rs",
+          "line_start": 18,
+          "line_end": 30,
+          "source_span_bytes": 518,
+          "source_span_sha256": "4cd6582e9e081f330a45418b2b3c26336ff0f2dda5577d2adc9e850e78a30b06",
+          "symbol": "MementoBackend::call_tool"
+        },
+        {
+          "path": "src/services/memory/memento_transport.rs",
+          "line_start": 37,
+          "line_end": 75,
+          "source_span_bytes": 1415,
+          "source_span_sha256": "2d769ba340e0d7e2dc0d6d912d452018dd704d0900f1f83e8589be9f75feaec2",
+          "symbol": "remember_guarded"
+        },
+        {
+          "path": "src/services/memory/memento_writer_guard.rs",
+          "line_start": 35,
+          "line_end": 86,
+          "source_span_bytes": 2201,
+          "source_span_sha256": "4db127beb7fa568b493614db69cc4498f3081245a9167cf51ce4296db5d17e3d",
+          "symbol": "WriterClaim::acquire"
+        },
+        {
+          "path": "src/services/memory/memento_writer_guard.rs",
+          "line_start": 133,
+          "line_end": 150,
+          "source_span_bytes": 953,
+          "source_span_sha256": "5d24afd89a6ca7fa5ab10076f3531e7b8577bd5c12a0901eb2dd9b39dab3f3aa",
+          "symbol": "remember_fingerprint"
+        }
+      ],
+      "enforces": "AgentDesk-mediated remember claims use locked durable receipt; confirmed equivalent normalized payload is skipped and unresolved retry rejected. Fingerprint preserves semantic/scope fields but excludes source and importance.",
+      "does_not_enforce": "Semantic novelty, confirmed truth, amendment choice, copied canonical policy, or direct external MCP calls bypassing this backend."
+    },
+    {
+      "rule": "Use amend for correction, store only confirmed facts, do not copy canonical config/policy",
+      "sites": [
+        "memory-write-selection"
+      ],
+      "status": "model_behavior_advice_not_equivalent_to_writer_guard",
+      "evidence": [
+        {
+          "path": "src/services/discord/prompt_builder/memory_guidance.rs",
+          "line_start": 136,
+          "line_end": 140,
+          "source_span_bytes": 491,
+          "source_span_sha256": "91473714272ffc218844ef653edcd8a6d2a82c9c96023b5ec1b115ec4eb9f13e",
+          "symbol": "proactive_memory_guidance_with"
+        },
+        {
+          "path": "src/services/memory/memento.rs",
+          "line_start": 306,
+          "line_end": 340,
+          "source_span_bytes": 1205,
+          "source_span_sha256": "f25fedacc8f9ae5ec8c5c58876be58a47610f5ddbfe1c1ea6bdac43f87afe52b",
+          "symbol": "MementoBackend::remember"
+        }
+      ],
+      "enforces": "Backend requires nonempty content/topic/type and normalizes whitespace.",
+      "does_not_enforce": "No examined backend path validates these semantic eligibility conditions. Absence is scoped to reviewed writer path, not a whole-repository proof."
+    },
+    {
+      "rule": "Same-turn tool_feedback after recall/context",
+      "sites": [
+        "memory-feedback",
+        "memory-feedback-reminder"
+      ],
+      "status": "observed_and_reminded_not_blocked",
+      "evidence": [
+        {
+          "path": "src/services/discord/turn_bridge/recall_feedback.rs",
+          "line_start": 20,
+          "line_end": 47,
+          "source_span_bytes": 1005,
+          "source_span_sha256": "4fd631b3726dda398319ec2716c2cb904a473a4927b6b7049037bd47a44236b6",
+          "symbol": "needs_voluntary_feedback_reminder/build_voluntary_feedback_reminder"
+        },
+        {
+          "path": "src/services/discord/turn_bridge/completion_postlude.rs",
+          "line_start": 408,
+          "line_end": 442,
+          "source_span_bytes": 1623,
+          "source_span_sha256": "b8f17f1ed2105aaccb8a3b99da87d32a692cc0af6b7639c2074aacd77b7b2cd8",
+          "symbol": "completion_postlude"
+        },
+        {
+          "path": "src/services/discord/router/turn_start.rs",
+          "line_start": 279,
+          "line_end": 287,
+          "source_span_bytes": 400,
+          "source_span_sha256": "2380c588bf56b9322976ff42d62a808058eed670fe944c525f252a2ea8ba8f2d",
+          "symbol": "take_and_merge_feedback_reminder"
+        }
+      ],
+      "enforces": "Transcript analyzer computes pending feedback and a next-turn reminder can be stashed and injected.",
+      "does_not_enforce": "No compulsory feedback call or same-turn completion block in the examined path; truth of relevant/sufficient ratings remains judgment. The reminder is a further prompt, not executable replacement of the obligation."
+    },
+    {
+      "rule": "HOLD permanent writes while Memento degraded",
+      "sites": [
+        "memory-fallback-hold"
+      ],
+      "status": "not_enforced_by_public_remember_route",
+      "evidence": [
+        {
+          "path": "src/services/discord/prompt_builder/memory_guidance.rs",
+          "line_start": 62,
+          "line_end": 68,
+          "source_span_bytes": 563,
+          "source_span_sha256": "bc8f494bb42f8b453511e2be5974d15469d79044b3362c0820589075e2281886",
+          "symbol": "proactive_memory_guidance_with"
+        },
+        {
+          "path": "src/server/routes/memory_api.rs",
+          "line_start": 137,
+          "line_end": 167,
+          "source_span_bytes": 1231,
+          "source_span_sha256": "b3c206adc12166d2f969f1e84d3dc06deb20cb1f8225f2c471f548b9034d92c4",
+          "symbol": "memory_remember"
+        }
+      ],
+      "enforces": "Prompt branch emits HOLD guidance when File+memento_fallback.",
+      "does_not_enforce": "HTTP remember on Memento error logs fallback and invokes local_remember_pg. This is a concrete mismatch; removing text on assumption of equivalent code would be unsound."
+    },
+    {
+      "rule": "Read policy before broad cleanup, choose explicit memory lookup, select scope appropriately",
+      "sites": [
+        "memory-scope-policy",
+        "memory-lookup-trigger"
+      ],
+      "status": "model_behavior_advice",
+      "evidence": [
+        {
+          "path": "src/services/discord/prompt_builder/memory_guidance.rs",
+          "line_start": 114,
+          "line_end": 120,
+          "source_span_bytes": 532,
+          "source_span_sha256": "6550662c3aab790a58daf32358ab085708dc6fa73ac0a0cceb3638c19a795a2a",
+          "symbol": "proactive_memory_guidance_with"
+        },
+        {
+          "path": "src/services/discord/prompt_builder/memory_guidance.rs",
+          "line_start": 143,
+          "line_end": 144,
+          "source_span_bytes": 199,
+          "source_span_sha256": "dfb3e4d2f49d5624f7c2886e939a1f52a3a4cd5e93a0ebb47b2322962bcdc3e2",
+          "symbol": "proactive_memory_guidance_with"
+        }
+      ],
+      "enforces": "Repo path presence gates whether policy link is printed.",
+      "does_not_enforce": "Reading, semantic understanding, appropriateness of lookup/scope, or cleanup authorization."
+    }
+  ],
+  "lexical_candidate_file_inventory": [
+    {
+      "path": "src/cli/args/command_args.rs",
+      "file_bytes": 15091,
+      "file_sha256": "6991b6e1903ea4a080fe5985798595e438315a3000a7b0d3c31a12c894270b7a",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/cli/doctor/orchestrator.rs",
+      "file_bytes": 129712,
+      "file_sha256": "de36b798f77aee5af6eb3a27f08d32b99ffbc625f63e4d2874a5ce671d1c0833",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/cli/run.rs",
+      "file_bytes": 32820,
+      "file_sha256": "cbf51f3d54d195a00f7fbfaaa0d126488bd9febe61d1b7a7378f3e8e54e2c86c",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/db/postgres/agent_sync.rs",
+      "file_bytes": 13326,
+      "file_sha256": "d2687256a67aaed0cd8d6eee357bae0b564d8e295467a71ac21061d35c2a3423",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/db/provider_session_prompts.rs",
+      "file_bytes": 3186,
+      "file_sha256": "f612ab23a737d0e93bcb1e5d3fe5c9f07954590345a91b62fa22bff9712cc8bf",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/dispatch/dispatch_context.rs",
+      "file_bytes": 160282,
+      "file_sha256": "00689f43d684ac1d96cc5e8f154b52d6eec642fa12a6eafb4bc4fd83f1b7f690",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/domain/provider/catalog.rs",
+      "file_bytes": 3027,
+      "file_sha256": "a35000061bb59c41ecb07a342810ef8309510b7193699a3b8ff25c4944607747",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/domain/provider/catalog/rows.rs",
+      "file_bytes": 7156,
+      "file_sha256": "ab9b272190e7f60acdeb3ac035b759dc28433b95666f830a26d9f7eaf3e2732e",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/domain/provider/public_catalog.rs",
+      "file_bytes": 1903,
+      "file_sha256": "bc1eb86304efeaa315f47517771981ab5c5bf1d10b610873701c5b4936be9f44",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/engine/ops/agent_ops.rs",
+      "file_bytes": 10444,
+      "file_sha256": "40ba4a8ff28388e9d79755d5c67151078160bee40f42c9ac15e0ba5397f70939",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/server/routes/agents_crud.rs",
+      "file_bytes": 54725,
+      "file_sha256": "bcc0224f1cdb4315a00c428a972ba1823c580e1b282f0af378474b5cd248bf2f",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/server/routes/discord.rs",
+      "file_bytes": 28064,
+      "file_sha256": "bb35dddfa746633420117ef1633beac02121bbf3f9931b1d097322e5641df70a",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/server/routes/docs/guides.rs",
+      "file_bytes": 18793,
+      "file_sha256": "0f705390e637704b4dbd42ba0a26d7779946f6580867771d50edb46bb5512f53",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/server/routes/kanban.rs",
+      "file_bytes": 91243,
+      "file_sha256": "27d348473fe3f54e70fc36c9dbaa6d80514f1e61df13f9facc11d99c19d844e0",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/server/routes/prompt_audit/anchors.rs",
+      "file_bytes": 6234,
+      "file_sha256": "5570e7fafc383145c79fcd25816401b028e602452795d12f1f0ed05af6c72b5a",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/server/routes/prompt_audit/projection.rs",
+      "file_bytes": 6920,
+      "file_sha256": "75de640920b3402b7e7b3d809af3d1cb35b7d158dc7c0387774775c87aac3438",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/agent_recovery/durable.rs",
+      "file_bytes": 16346,
+      "file_sha256": "3462f7f65beaf23fe50551399e35c98c8352376adf86c40c04575866ff2c31e8",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/agent_recovery/handoff.rs",
+      "file_bytes": 2907,
+      "file_sha256": "6e39f0e6b2658b794107e73ab39a020d33654ac2cc57dc48a5fb3ba19dd589d9",
+      "review_status": "selected_sites_reviewed"
+    },
+    {
+      "path": "src/services/agent_recovery/mod.rs",
+      "file_bytes": 18360,
+      "file_sha256": "664f42dc52b39b4aadb8a52a0a59abc6b935f80797b2620dabc4641e71c7839a",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/agent_recovery/restore.rs",
+      "file_bytes": 3571,
+      "file_sha256": "78ab6ffcf86e2304397cf50bf7b8e03868b1cfa82f83c2b76a17ce10052ec9ac",
+      "review_status": "selected_sites_reviewed"
+    },
+    {
+      "path": "src/services/agy_acp/actor.rs",
+      "file_bytes": 15528,
+      "file_sha256": "c406810c8b7b479b6dc93fcfb58d64b9e3d0036e83baeeddab08efcecf0f02cc",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/agy_acp/mod.rs",
+      "file_bytes": 5393,
+      "file_sha256": "0f823682371539dfde52ebd7a9d55c523a4542dadccba822c99e3ded2e1ae0a1",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/agy_acp/wire.rs",
+      "file_bytes": 6235,
+      "file_sha256": "140a90559b9597ae58b23c9aaebc5129989cb35ab1d665a168d5719276618de6",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/auto_queue/route_generate.rs",
+      "file_bytes": 43074,
+      "file_sha256": "8465518417f0e9e55b7dc8e716f0d956ce0f05fbb452bbde40e6b571a4952a12",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/claude.rs",
+      "file_bytes": 163050,
+      "file_sha256": "74b0276606a101608c8ebc5dd5d76de9c03cb4f78e4370b0df8b89ffaad769ac",
+      "review_status": "selected_sites_reviewed"
+    },
+    {
+      "path": "src/services/claude/herdr_turn.rs",
+      "file_bytes": 38133,
+      "file_sha256": "12cedebb488ad8b9b1241d419147ccb8129ae872911f5e55f5fe8ac928ed5adf",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/claude/herdr_turn/first_input.rs",
+      "file_bytes": 32944,
+      "file_sha256": "f3b64355d899686d13b4d47d363898a016ac1514047a1edb2d0717ef7bc8f719",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/claude/herdr_turn/handoff.rs",
+      "file_bytes": 46830,
+      "file_sha256": "8e7cda2492000edd2df0566fcfefd4b67227d1ea1e7b73b9664465d463d89a92",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/claude/tui_session_launch.rs",
+      "file_bytes": 29152,
+      "file_sha256": "de3faaa386d0b0bbb5dd6b7e296c2bf0eee362a3b8d4aabb64fd4133d3ea8c48",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/claude/tui_session_launch/prepared.rs",
+      "file_bytes": 7431,
+      "file_sha256": "c6ee675583f13dd526b7b2709d0d8c00a5693e3a75950a1111ed0e185a599677",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/claude_tui/session.rs",
+      "file_bytes": 31325,
+      "file_sha256": "9fd3283008e75c0a609e304d9a105f07cf39ff6a12658c608e76d2611c5e3854",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/codex.rs",
+      "file_bytes": 114790,
+      "file_sha256": "0094061de770c15c97f97617772783aead18dcbb53678e45075accbcdce77795",
+      "review_status": "selected_sites_reviewed"
+    },
+    {
+      "path": "src/services/codex/absence_launch.rs",
+      "file_bytes": 15203,
+      "file_sha256": "f47b93b706abb468022b845b3bf4b24d40dfa0b7e523b1da63058ae2c1c4d8c1",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/codex/command_streaming.rs",
+      "file_bytes": 7962,
+      "file_sha256": "15e04243522b087b64f5322be100264c77113310a1b514afd18fc64bbcd3f288",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/codex/herdr_turn.rs",
+      "file_bytes": 40465,
+      "file_sha256": "2a1d6fb36c78fec1e2bc5cbdffdbbd0df978b87841653c083b5c9e9c3d0a9d7d",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/codex/process_session_launch.rs",
+      "file_bytes": 6271,
+      "file_sha256": "badcebfb9c0f53de9851a77e0db7eee0cf99515c32f8469f68bd543741f06c32",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/codex_tmux_wrapper.rs",
+      "file_bytes": 82121,
+      "file_sha256": "4173f9213a8d9827c2af3bed51c449509937871c83c8e1fff5ea40b053699aa1",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/codex_tui/warm_followup.rs",
+      "file_bytes": 41528,
+      "file_sha256": "d633bd01fd46d7c9c54bdc42d31efa1525b1deec15960e645c97911f9615def1",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/commands/inspect/formatting.rs",
+      "file_bytes": 7746,
+      "file_sha256": "62453477588b7740ad727e2edc4bfaf7e1064010db5089547d388588909bff68",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/commands/inspect/render_last.rs",
+      "file_bytes": 1884,
+      "file_sha256": "296fc9e14996795a8d02af0c469a5445fb52775ebefe54e1fde6d252165d0be5",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/commands/inspect/render_prompt.rs",
+      "file_bytes": 5615,
+      "file_sha256": "a8ea69fd051d7288c0c75ad30d494af27d62ef2c97cf2ae09e3ff45fda831f01",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/commands/mod.rs",
+      "file_bytes": 7034,
+      "file_sha256": "5bcb7408c0d288c811a4e9a191ccd02fad75a914677251274642802e52963b04",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/commands/skill.rs",
+      "file_bytes": 11218,
+      "file_sha256": "96ce123e02d5e682724fad6b0758c90e9d2e5328d40620b202fb091960b603ac",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/commands/system_prompt.rs",
+      "file_bytes": 4720,
+      "file_sha256": "311993db2230f6f9897eb5d652c48ca272bd46bd928b11fda2ec196f268b6f60",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/commands/system_prompt/reconstruct.rs",
+      "file_bytes": 3140,
+      "file_sha256": "1b47c088c925db4c2e08d6b2f961c357f3a2b67fbe344477302fa261543e8e35",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/mailbox_ops.rs",
+      "file_bytes": 19261,
+      "file_sha256": "7f0ff173bda4557853abfc5d018fdac90cd85a3ff8922c2bb75613e02fc48c65",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/mod.rs",
+      "file_bytes": 23964,
+      "file_sha256": "2b8953943d77968ecb480ef48b5b99678205e77a5362026d6f3212dda8b16d4b",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/outbound/turn_output_controller.rs",
+      "file_bytes": 126720,
+      "file_sha256": "661c88e1e37a3b1c2507eb75b7e0d47c94c37bf72326c1acb02cb4ce3e1bbc27",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/placeholder_controller.rs",
+      "file_bytes": 48750,
+      "file_sha256": "a8aa47da4697406091be583f1375f610a3003f076929fe084443f5c0343aabd5",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/prompt_builder/layer_rendering.rs",
+      "file_bytes": 4940,
+      "file_sha256": "993712ef864bf08ea9f4f3030f0cf1271e6922a94a9316acc30def90e6d7a209",
+      "review_status": "selected_sites_reviewed"
+    },
+    {
+      "path": "src/services/discord/prompt_builder/memory_guidance.rs",
+      "file_bytes": 10395,
+      "file_sha256": "631b7364874d2e26d1d80e3ac966bbbefba535b740da77f7a68a56e67441d944",
+      "review_status": "selected_sites_reviewed"
+    },
+    {
+      "path": "src/services/discord/prompt_builder/mod.rs",
+      "file_bytes": 30244,
+      "file_sha256": "4da18d3ea3501eeab83163ce06bae943a9e8ee474d4cc2a6f48b7d8149a8314c",
+      "review_status": "selected_sites_reviewed"
+    },
+    {
+      "path": "src/services/discord/prompt_builder/session_anchors.rs",
+      "file_bytes": 12390,
+      "file_sha256": "e42a03ecbb88d8ad7942c7441506fea84f664b7834411cb3ee7b7c035dce79ac",
+      "review_status": "selected_sites_reviewed"
+    },
+    {
+      "path": "src/services/discord/replace_outcome_policy.rs",
+      "file_bytes": 27402,
+      "file_sha256": "ea23a92c42ca9833907cf1edef1ac5d90f1ca96a9c0b306bb374692a96a3a1b7",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/response_sanitizer.rs",
+      "file_bytes": 10562,
+      "file_sha256": "81cebb51393d6f308534ca4c15cb06f5cf8a405d735cfced673e9f4fb97d3c9a",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/router/message_handler/headless_turn.rs",
+      "file_bytes": 52729,
+      "file_sha256": "3c74f99218c3b8915855fadd5234fd89365e370a0d70bbc9f71f5a239b315e4a",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/router/message_handler/intake_turn.rs",
+      "file_bytes": 104893,
+      "file_sha256": "db1f88cc8013b5acc27de25f25d72999dddc9326584bd1c6c30c849a34cde75c",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/router/message_handler/provider_dispatch.rs",
+      "file_bytes": 44067,
+      "file_sha256": "e7ebfdbd4a382941589c7ad56ea777dc61792502d85aa35d01af2ebc508146ea",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/router/message_handler/provider_dispatch/owner_input/busy_turn.rs",
+      "file_bytes": 1057,
+      "file_sha256": "66baea1c4e9e6b04dd5097c3b81d2fe0e6ad9aedaaaf1fbd8be485ab551330b9",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs",
+      "file_bytes": 9127,
+      "file_sha256": "8bab9b2ccef3c8d0507ed3c5f2639fd97abbd7d95ff0a16e8470a5c3d297144e",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/router/message_handler/provider_isolation.rs",
+      "file_bytes": 42229,
+      "file_sha256": "c82880d7eb73b80105e9f94780c5a025c4d66bc54f3aec09269378cac7ec7d62",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/router/response_format.rs",
+      "file_bytes": 13285,
+      "file_sha256": "f826a8df8df3a84bf7e223ed8349b780825096cfcb7ac177b452ac5e652afa40",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/runtime_bootstrap/framework_setup.rs",
+      "file_bytes": 11582,
+      "file_sha256": "cf657ef69a1adfc5d7e8e74f51361c839aa42df670aae87c3f2c09c023ebfa14",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/runtime_bootstrap/gateway_runtime/command_guard.rs",
+      "file_bytes": 8857,
+      "file_sha256": "bf8bfe7635cd5ccd1f55b21533be4dfb99646f4aef49d504180b97befa644a1f",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/session_notice/injected_prompt_policy.rs",
+      "file_bytes": 26758,
+      "file_sha256": "b38a9e4da3d7e393361cd116f36c7fd8cbe47f4a3ffdab4080a918fbb445e048",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/session_notice/input_notice.rs",
+      "file_bytes": 1323,
+      "file_sha256": "636516ac17709716de8d6dca55ad6a6b145a6a460fb998444a39496fabd853b8",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/settings/content.rs",
+      "file_bytes": 24200,
+      "file_sha256": "f050646c4152803c506e11df62517581cf262d5f6ee6b400890e7938bd0d55cc",
+      "review_status": "selected_sites_reviewed"
+    },
+    {
+      "path": "src/services/discord/subagent_notification_card.rs",
+      "file_bytes": 15998,
+      "file_sha256": "d884831b0e480c158e1034995f52326a2469b485e8b434795fb04f20c25262ea",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/tmux_watcher.rs",
+      "file_bytes": 124003,
+      "file_sha256": "5220e529a48fd5320f007db0644a1a7c754a1746690e624f6c6f110d231f34c8",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/tmux_watcher/session_bound_ack.rs",
+      "file_bytes": 18302,
+      "file_sha256": "6d8a718e34e3c322c68da3b04a14f3523397bc5622e28930a31323e748630b4c",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/tui_prompt_relay.rs",
+      "file_bytes": 38187,
+      "file_sha256": "e38c467b2076f91c5839ffcec18eb5f960acf1c49168c25986ad01a36c71346a",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/tui_prompt_relay/scheduled_prompt.rs",
+      "file_bytes": 7012,
+      "file_sha256": "ac0cd2e18ee7e94d3b27a3b3cac42005a84b0ff0b60be04b48e0c6ba78cf8bc5",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/tui_prompt_relay/synthetic_start_wiring.rs",
+      "file_bytes": 27728,
+      "file_sha256": "8e0aa39ce166aac69815d764e4f1bde3bddb576a665f7411b4cecd5d12080bd0",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/turn_bridge/early_tui_completion.rs",
+      "file_bytes": 2877,
+      "file_sha256": "74edfbaf443bb1a3bf55d11cba5f5bab0366b15b2951bda0e506da83cab935c9",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/turn_bridge/post_loop_finalize.rs",
+      "file_bytes": 33933,
+      "file_sha256": "e90e777b1ac6fb1f215ed74611ea53d40f1cf8c51c531ebf9e69b187abd8a442",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/turn_bridge/response_delivery.rs",
+      "file_bytes": 9871,
+      "file_sha256": "54893a7c7fc76d33d55ea2e1081a5a449d7d1183ce4463a09f210beb4ff69a1a",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/turn_bridge/runtime_handoff_loop.rs",
+      "file_bytes": 49705,
+      "file_sha256": "6df0e503aa63dbcb6957a4b9ce2c42c0b7b35d4efb4805de59f3df11b4a2a94f",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/turn_bridge/stream_loop/content_arms/provider_error_presentation.rs",
+      "file_bytes": 3891,
+      "file_sha256": "760dbdf889b2b022c39d77ff62cce1d0a67d97859da30432011c044dd7caf822",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/turn_bridge/terminal_outcome_delivery/empty_response_recovery/guidance.rs",
+      "file_bytes": 1693,
+      "file_sha256": "7ccebdc428b633673491d3e58c386f705fff1cd798dd9c30e653a92c44752080",
+      "review_status": "selected_sites_reviewed"
+    },
+    {
+      "path": "src/services/discord/turn_bridge/terminal_outcome_delivery/empty_response_recovery/handler.rs",
+      "file_bytes": 33081,
+      "file_sha256": "e4589138ae7f59e8727111cf10c347073a93f5c44bf38dcd3856cc6658b1ac59",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/turn_bridge/terminal_outcome_delivery/foreign_terminal_handoff.rs",
+      "file_bytes": 29077,
+      "file_sha256": "f4aa72f3304a6590bb821983786576f280e3ed7c3e6b539ced7a9fb0d27b51f9",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/turn_bridge/terminal_outcome_delivery/prompt_too_long_guidance.rs",
+      "file_bytes": 10751,
+      "file_sha256": "578e878c6e0fd9e572b98ebd0cd0aa8a6ef4ac0d69b0146f11f65759586bd987",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/discord/watchers/lifecycle/restore.rs",
+      "file_bytes": 42294,
+      "file_sha256": "79f9378ea2bd0462c07f2ffdfaace889f093119e85831cb85e15e19da8b6652d",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/git/commit_resolver.rs",
+      "file_bytes": 17797,
+      "file_sha256": "01a7b514f7b379e67c4c87083c6717c2eecb7c635349a1f063a05d89fc0411b4",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/memory/memento_anchor.rs",
+      "file_bytes": 27764,
+      "file_sha256": "1208b7e11f1152f9ee0f731c85475be19448dd2df4995f5fea714c753ac040c4",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/onboarding/mod.rs",
+      "file_bytes": 100480,
+      "file_sha256": "684a85118de294d7c88ad9e2a2ef946a839c5b20f27ee6b4ad3d7c6cbd81ca08",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/opencode.rs",
+      "file_bytes": 116953,
+      "file_sha256": "60656706e6d756b2df7bdf9bb1f527cc28e79fbb0792178fabf5d3cc1c9eeabb",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/opencode/streaming_entry.rs",
+      "file_bytes": 942,
+      "file_sha256": "8323f966cc163efb25af70d99facc02920448e90435d6c27f596ab92f5e08eb7",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/provider.rs",
+      "file_bytes": 50328,
+      "file_sha256": "9b3e0459f7c1de27e9eb69293ba0e77b2d0ed8718927ba0faec1082acc0ada72",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/provider/registry.rs",
+      "file_bytes": 7556,
+      "file_sha256": "b6c845b9cb3439fe82054fa52a1a8266988dbb86454e989e37719bace2ba5f32",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/provider/session_prompt.rs",
+      "file_bytes": 4830,
+      "file_sha256": "00a156ad4ade182a9929162f777403ec6b9114830b27dd4697ad485413a315c2",
+      "review_status": "selected_sites_reviewed"
+    },
+    {
+      "path": "src/services/provider_exec.rs",
+      "file_bytes": 6261,
+      "file_sha256": "a1ecf00922c2a2f9ed5541d61edac1dd74bf893a695373ba32128db31ff7ec7a",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/qwen.rs",
+      "file_bytes": 55028,
+      "file_sha256": "ab45cc8402fa0bceec1b900db91f43bb251965f62e553c31a68b8bdf07e919a6",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/stream_json_cli/dialects/agy.rs",
+      "file_bytes": 10763,
+      "file_sha256": "8d3947c2c98384b140c8b102b7b116832b441bb2319df514c55e90be8182265a",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/stream_json_cli/dialects/grok.rs",
+      "file_bytes": 10842,
+      "file_sha256": "a85c3683730f5cbba3b815e39d0a15a92cea3914529b22b04bc6ad7e05f8b6d9",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/stream_json_cli/request.rs",
+      "file_bytes": 2143,
+      "file_sha256": "4849a93cad8659ee5525ce62e84fc6db43a5b1feeda4e9a3ad8329c770890279",
+      "review_status": "lexical_candidate_unreviewed"
+    },
+    {
+      "path": "src/services/tui_prompt_dedupe/runtime_binding.rs",
+      "file_bytes": 41860,
+      "file_sha256": "758467c5fb1683dcb63e04a3c11360e6327bde6881000d6defaeb0df4c4ed5dc",
+      "review_status": "lexical_candidate_unreviewed"
+    }
+  ],
+  "external_skill_ownership": {
+    "repo_skill_prose_count": 0,
+    "repo_skill_manifest": "skills/manifest.json",
+    "repo_skill_manifest_skills_map_empty": true,
+    "repo_script": "skills/agentdesk-restart/scripts/restart_agentdesk.sh",
+    "documented_external_skill_owner": "~/ObsidianVault/RemoteVault/99_Skills/<skill>/SKILL.md",
+    "body_audited": false,
+    "evidence": [
+      {
+        "path": "docs/source-of-truth.md",
+        "line_start": 50,
+        "line_end": 51,
+        "source_span_bytes": 3415,
+        "source_span_sha256": "792d1eed5d6c77100ad6891de2f55bd12fb63ba3d21c9cb8c46d69676d2c5b54"
+      },
+      {
+        "path": "src/runtime_layout/skill_sync.rs",
+        "line_start": 201,
+        "line_end": 205,
+        "source_span_bytes": 264,
+        "source_span_sha256": "85bcd5f6bde79bde5df8d095a8e07cec42572e9beeb2d4a8da56a2eabff8e80e",
+        "relationship": "empty repo manifest links no skills"
+      }
+    ]
+  },
+  "report_caveats": [
+    "Moving prose into a Rust string is not executable enforcement. This report finds existing embedded prose; it does not migrate it.",
+    "Prompt emission tests establish text presence/branch selection, not compliance by model.",
+    "A doc-only ablation with unchanged embedded prompts tests extra-document availability on top of this shared prompt layer; it cannot establish minimal production prompt sufficiency.",
+    "Memento fallback HOLD, same-turn feedback, semantic knowledge novelty, and universal lowercase scope are not all enforced by the existing counterparts.",
+    "These observations do not authorize changes to external skills or operator configuration; their owners and contents are outside this Git snapshot."
+  ]
+}

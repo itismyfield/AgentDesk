@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "overall_request_complete": false,
+  "file_inventory_complete_within_declared_scope": true,
+  "all_agent_facing_text_in_repository_complete": false,
+  "claim_semantic_classification_complete": false,
+  "classification_labels_are_unreviewed_candidates": true,
+  "primary_files": 766,
+  "primary_bytes": 8072737,
+  "markdown_files": 764,
+  "tracked_root_instructions": 0,
+  "tracked_cursor_rules": 0,
+  "tracked_skill_prose_files": 0,
+  "external_prompts": "Operator instructions/skills referenced in Obsidian are not tracked in this repository. No external store was audited or modified.",
+  "embedded_prompt_audit": "Supplemental known-source inventory only, not exhaustive. Embedded runtime prompt strings were held fixed in every condition.",
+  "reviewed_generated_claims": 1,
+  "edited_fragment_review_records": 5,
+  "parent_claims_fully_classified": false,
+  "changes": [
+    {
+      "path": "ARCHITECTURE.md",
+      "before_bytes": 288655,
+      "after_bytes": 20970,
+      "removed_bytes": 267685
+    },
+    {
+      "path": "docs/architecture.md",
+      "before_bytes": 27066,
+      "after_bytes": 0,
+      "removed_bytes": 27066
+    },
+    {
+      "path": "docs/agent-maintenance/test-policy.md",
+      "before_bytes": 4550,
+      "after_bytes": 4041,
+      "removed_bytes": 509
+    },
+    {
+      "path": "docs/agent-maintenance/index.md",
+      "before_bytes": 11768,
+      "after_bytes": 10715,
+      "removed_bytes": 1053
+    },
+    {
+      "path": "docs/source-of-truth.md",
+      "before_bytes": 42470,
+      "after_bytes": 42172,
+      "removed_bytes": 298
+    }
+  ],
+  "prose_bytes_removed": 296611,
+  "remaining_markdown_bytes": 7771028,
+  "remaining_primary_bytes": 7776126,
+  "retention_result": "No remaining instruction or skill has earned retention by a valid confirmatory ablation in this run. They were not deleted because the pre-registered validity gate failed.",
+  "next_completion_requirements": [
+    "Review and verify all remaining semantic claims, including embedded prompt text; source-path references alone are not behavioral evidence.",
+    "Execute the frozen design in a runtime with complete initial model context and independently captured full tool transcript or an enforced tool allowlist.",
+    "Ensure actual instruction exposure differs across conditions before claiming a context-window effect; then apply the frozen prune rule.",
+    "Hold executable Markdown inputs constant and correct the migration task/probes to preserve legitimate reversible pairs in the next preregistered confirmatory experiment."
+  ]
+}
