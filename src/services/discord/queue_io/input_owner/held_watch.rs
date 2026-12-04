@@ -148,6 +148,13 @@ pub(super) fn discard_except(drive: &Drive, message: Option<u64>) {
     }) && let Some(mut watch) = all.remove(&drive.channel)
     {
         watch.finish_stats(drive.channel, "front_left");
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(completion) = watch.completion.take() {
+            let _ = completion.send(Observation {
+                generation: watch.generation,
+                verdict: Verdict::End,
+            });
+        }
         if let Some(task) = watch.task.take() {
             task.abort();
         }
