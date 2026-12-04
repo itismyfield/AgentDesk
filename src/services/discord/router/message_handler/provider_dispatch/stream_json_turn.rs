@@ -241,7 +241,6 @@ pub(super) fn request(turn: &StreamingTurn<'_>) -> Result<ProviderTurnRequest, S
         turn.system_prompt.map(str::to_string),
         ConfiguredToolPolicy::from_legacy_allowed_tools(turn.allowed_tools),
         turn.model.map(str::to_string),
-        None,
         turn.working_dir.into(),
         turn.session_id,
         turn.force_fresh,

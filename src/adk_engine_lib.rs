@@ -193,8 +193,6 @@ pub mod services {
     pub mod provider_exec;
     pub mod provider_runtime;
     pub mod queue;
-    pub mod qwen;
-    pub mod qwen_tmux_wrapper;
     // Root restart-report tests read its invocation counter.
     #[cfg(any(test, feature = "test-support"))]
     pub mod recovery_defer;

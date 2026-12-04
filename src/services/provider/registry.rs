@@ -64,24 +64,6 @@ const CLAUDE_AUTH_CHECK: &[&str] = &["claude", "auth", "status"];
 const CODEX_AUTH_PATHS: &[&str] = &["~/.codex/auth.json"];
 const CODEX_AUTH_ENV: &[&str] = &["OPENAI_API_KEY"];
 const CODEX_AUTH_CHECK: &[&str] = &["codex", "auth", "status"];
-// qwen-code resolves credentials from OAuth (oauth_creds.json), the
-// settings.json `env`/`modelProviders` blocks, and .env files
-// (~/.qwen/.env plus project-relative fallbacks).
-const QWEN_AUTH_PATHS: &[&str] = &[
-    "~/.qwen/oauth_creds.json",
-    "~/.qwen/settings.json",
-    "~/.qwen/.env",
-    "./.qwen/.env",
-    "./.env",
-];
-const QWEN_AUTH_ENV: &[&str] = &[
-    "DASHSCOPE_API_KEY",
-    "QWEN_API_KEY",
-    "OPENAI_API_KEY",
-    "BAILIAN_CODING_PLAN_API_KEY",
-];
-const GROK_AUTH_PATHS: &[&str] = &["~/.grok/auth.json"];
-const GROK_AUTH_ENV: &[&str] = &["XAI_API_KEY"];
 
 const PROVIDER_REGISTRY: &[ProviderRegistryEntry] = &[
     ProviderRegistryEntry::from_descriptor(
@@ -102,22 +84,6 @@ const PROVIDER_REGISTRY: &[ProviderRegistryEntry] = &[
     ),
     ProviderRegistryEntry::from_descriptor(
         provider_catalog()[2],
-        ProviderAuthSpec {
-            credential_paths: QWEN_AUTH_PATHS,
-            env_keys: QWEN_AUTH_ENV,
-            auth_check_argv: None,
-        },
-    ),
-    ProviderRegistryEntry::from_descriptor(
-        provider_catalog()[3],
-        ProviderAuthSpec {
-            credential_paths: GROK_AUTH_PATHS,
-            env_keys: GROK_AUTH_ENV,
-            auth_check_argv: None,
-        },
-    ),
-    ProviderRegistryEntry::from_descriptor(
-        provider_catalog()[4],
         ProviderAuthSpec {
             credential_paths: &[],
             env_keys: &[],
@@ -148,10 +114,6 @@ pub(super) fn resolve_kind_runtime_path(kind: &ProviderKind) -> Option<String> {
             crate::services::platform::resolve_provider_binary("claude").resolved_path
         }
         ProviderKind::Codex => crate::services::codex::resolve_codex_path(),
-        ProviderKind::Qwen => {
-            crate::services::platform::resolve_provider_binary("qwen").resolved_path
-        }
-        ProviderKind::Grok => crate::services::stream_json_cli::dialects::grok::resolve_grok_path(),
         ProviderKind::Antigravity => {
             crate::services::stream_json_cli::dialects::agy::resolve_agy_path()
         }
@@ -168,8 +130,6 @@ impl ProviderRegistryEntry {
         Some(match self.id {
             "claude" => ProviderKind::Claude,
             "codex" => ProviderKind::Codex,
-            "qwen" => ProviderKind::Qwen,
-            "grok" => ProviderKind::Grok,
             "antigravity" => ProviderKind::Antigravity,
             _ => return None,
         })

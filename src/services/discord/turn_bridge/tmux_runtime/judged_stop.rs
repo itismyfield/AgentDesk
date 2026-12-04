@@ -99,11 +99,7 @@ impl ChannelStop {
         stop.tombstone_name = watcher
             .map(|binding| binding.tmux_session_name)
             .or_else(|| {
-                let providers = [
-                    ProviderKind::Claude,
-                    ProviderKind::Codex,
-                    ProviderKind::Qwen,
-                ];
+                let providers = [ProviderKind::Claude, ProviderKind::Codex];
                 providers
                     .iter()
                     .find_map(|p| inflight_name(p, channel).ok().flatten())

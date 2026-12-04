@@ -467,7 +467,6 @@ fn account_payload(
 /// because its provider has no supported usage endpoint.
 fn unsupported_usage(provider: &ProviderKind) -> Option<Value> {
     let reason = match provider {
-        ProviderKind::Qwen => "No Qwen rate-limit telemetry source is implemented yet.",
         _ => return None,
     };
     Some(json!({
@@ -609,23 +608,6 @@ mod tests {
         let encoded = account.to_string();
         assert!(!encoded.contains("token"));
         assert!(!encoded.contains("sk-"));
-    }
-
-    #[test]
-    fn unsupported_provider_account_is_not_reported_as_empty_usage() {
-        let account = account_payload(
-            "qwen-alt",
-            "~/.adk/profiles/qwen/qwen-alt",
-            &ProviderKind::Qwen,
-            &[],
-            &HashMap::new(),
-        );
-        assert_eq!(account["usage"]["unsupported"], true);
-        assert!(
-            account["usage"]["reason"]
-                .as_str()
-                .is_some_and(|reason| reason.contains("Qwen"))
-        );
     }
 
     #[test]

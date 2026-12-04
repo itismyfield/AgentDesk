@@ -246,21 +246,43 @@ adk-discord services::discord::prompt_builder::system_prompt_audit::tests::syste
 adk-engine services::dispatches::outbox_queue::pressure::tests::pressure_warning_contains_exact_snapshot_used_by_gate | removed | keep-essential-tests-1202: 6범주 밖
 adk-engine services::dispatches::outbox_queue::pressure::tests::pressure_window_reports_skips_and_drain_attempts_between_warnings | removed | keep-essential-tests-1202: 6범주 밖
 adk-engine services::dispatches::outbox_queue::pressure::tests::pressure_window_uses_null_until_first_completed_drain | removed | keep-essential-tests-1202: 6범주 밖
+adk-engine services::provider_error_transcript::tests::qwen_terminal_error_requires_latest_complete_wrapper_envelope | removed | #8466 C: the Qwen or Grok execution, auth, or configuration path was removed
+adk-engine services::qwen::* | removed | #8466 C removes the Qwen CLI execution and session lifecycle
+adk-engine services::qwen_tmux_wrapper::* | removed | #8466 C removes the Qwen managed wrapper
+adk-runtime db::agents::tests::resolved_primary_provider_does_not_treat_claude_fallback_as_qwen | removed | #8466 C: the Qwen or Grok execution, auth, or configuration path was removed
+adk-runtime db::agents::tests::resolved_primary_provider_preserves_qwen_primary_binding | removed | #8466 C: the Qwen or Grok execution, auth, or configuration path was removed
 adk-runtime runtime_layout::skill_sync::provider_sync_tests::retired_gemini_cleans_only_skill_symlinks_even_without_managed_skills | removed | #8466 C: workspace Gemini CLI skill link cleanup was removed
 adk-runtime runtime_layout::skill_sync::provider_sync_tests::retired_gemini_preserves_dangling_links_mixed_with_user_entries | removed | #8466 C: workspace Gemini CLI skill link cleanup was removed
 adk-runtime runtime_layout::skill_sync::provider_sync_tests::retired_gemini_preserves_links_with_non_not_found_metadata_errors | removed | #8466 C: workspace Gemini CLI skill link cleanup was removed
 adk-runtime runtime_layout::skill_sync::provider_sync_tests::retired_gemini_preserves_mixed_files_unknown_links_and_directory_aliases | removed | #8466 C: workspace Gemini CLI skill link cleanup was removed
 adk-runtime runtime_layout::skill_sync::provider_sync_tests::retired_gemini_removes_dangling_links_alone_or_with_skill_links | removed | #8466 C: workspace Gemini CLI skill link cleanup was removed
 adk-runtime runtime_layout::skill_sync::provider_sync_tests::retired_gemini_removes_deleted_directory_symlinks_windows | removed | #8466 C: workspace Gemini CLI skill link cleanup was removed
+adk-runtime services::agent_recovery::tests::opencode_restore_is_always_fresh_packet | removed | #8466 C: the retired OpenCode runtime cannot restore
 adk-runtime services::mcp_config::atomic_write_tests::opencode_publication_failures_keep_config_state_and_observations | removed | renamed to qwen_publication_failures_keep_config_state_and_observations: the same atomic publication contract now runs through the Qwen MCP sync after the OpenCode sync was deleted (#8466 C)
+adk-runtime services::mcp_config::atomic_write_tests::qwen_publication_failures_keep_config_state_and_observations | removed | #8466 C: the Qwen or Grok execution, auth, or configuration path was removed
 adk-runtime services::mcp_config::retirement_tests::retired_gemini_never_creates_settings_or_sync_state | removed | #8466 C: Gemini CLI MCP retirement cleanup was removed
 adk-runtime services::mcp_config::retirement_tests::retired_gemini_removes_only_recorded_servers_and_keeps_antigravity_bytes | removed | #8466 C: Gemini CLI MCP retirement cleanup was removed and Antigravity MCP sync retains its own tests
 adk-runtime services::opencode::* | removed | opencode provider retired (#8466 C): services/opencode (HTTP serve adapter, warm-server pool, SSE reader) was deleted with the provider; old values read as Unsupported
+adk-runtime services::provider::session_probe::tests::qwen_common_probe_keeps_the_legacy_tmux_alias_only | removed | #8466 C: the Qwen or Grok execution, auth, or configuration path was removed
+adk-runtime services::provider_auth::tests::env_file_contains_key_requires_non_empty_supported_key | removed | #8466 C: the Qwen or Grok execution, auth, or configuration path was removed
 adk-runtime services::provider_auth::tests::opencode_auth_store_requires_non_empty_object | removed | opencode provider retired (#8466 C): the OpenCode credential file reader was deleted
 adk-runtime services::provider_auth::tests::opencode_config_api_key_source_accepts_literal_and_resolved_env_template | removed | opencode provider retired (#8466 C): the OpenCode credential file reader was deleted
+adk-runtime services::provider_auth::tests::parse_env_assignment_key_rejects_comments_empty_values_and_bad_names | removed | #8466 C: the Qwen or Grok execution, auth, or configuration path was removed
+adk-runtime services::provider_auth::tests::qwen_settings_credential_source_reads_env_block_and_model_providers | removed | #8466 C: the Qwen or Grok execution, auth, or configuration path was removed
 adk-runtime services::provider_auth_profile::tests::opencode_empty_home_creates_xdg_children_only | removed | opencode provider retired (#8466 C): the OpenCode XDG profile home layout was deleted
+adk-runtime services::session_backend::terminal_usage::tests::extract_turn_analytics_adopts_qwen_terminal_usage | removed | #8466 C: the Qwen wrapper is gone; shared nested terminal usage remains covered at the watcher boundary
+adk-runtime services::stream_json_cli::codec::tests::grok_messages_codec_emits_init_and_done | removed | #8466 C: the Qwen or Grok execution, auth, or configuration path was removed
+adk-runtime services::stream_json_cli::codec::tests::grok_messages_codec_preserves_terminal_error | removed | #8466 C: the Qwen or Grok execution, auth, or configuration path was removed
+adk-runtime services::stream_json_cli::codec::tests::grok_messages_codec_rejects_clean_eof_after_init | removed | #8466 C: the Qwen or Grok execution, auth, or configuration path was removed
+adk-runtime services::stream_json_cli::dialects::grok::* | removed | #8466 C removes the Grok CLI argument and tool policy adapter
 adk-runtime services::tui_o::writer::tests::actor::recap::claude_thinking_omits_label_when_first_piece_has_no_room | removed | #8549: renamed to claude_thinking_keeps_label_at_fence_repair_boundary; the thinking label now stays at the fence repair boundary, so the old omission expectation is inverted.
+adk-runtime services::tui_prompt_dedupe::tests::codex_and_qwen_keep_claude_interrupt_text_as_user_prompt | removed | #8466 C: the Codex assertion continues under codex_keeps_claude_interrupt_text_as_user_prompt
+adk-runtime services::tui_prompt_dedupe::tests::extracts_qwen_jsonl_user_message_text | removed | #8466 C: the Qwen or Grok execution, auth, or configuration path was removed
+adk-runtime services::tui_prompt_dedupe::tests::ignores_qwen_tool_result_user_messages | removed | #8466 C: the Qwen or Grok execution, auth, or configuration path was removed
 agentdesk cli::doctor::health::health_classification_tests::opencode_warm_server_reason_codes_classify_without_serve_overlap | removed | opencode provider retired (#8466 C): the warm-server degraded reason codes it classified are no longer emitted
+agentdesk server::routes::health_api::tests::public_health_json_omits_opencode_warm_server_array | removed | #8466 C: the retired OpenCode producer can no longer emit the warm server projection
+agentdesk server::routes::provider_auth_profiles::tests::unsupported_provider_account_is_not_reported_as_empty_usage | removed | #8466 C: the only account exercised was Qwen, which is no longer offered
+agentdesk services::discord::agent_handoff::tests::handoff_turn_target_reaches_grok_mailbox | removed | #8466 C: primary-channel mailbox coverage continues with Antigravity
 agentdesk services::discord::agent_handoff::tests::handoff_turn_target_reaches_opencode_mailbox | removed | renamed to handoff_turn_target_reaches_grok_mailbox: the primary-channel mailbox contract now uses grok because opencode was retired (#8466 C)
 agentdesk services::discord::queue_io::input_owner::admission::tests::a_settled_turn_keeps_its_bind_for_the_terminal_window | removed | [platform=windows] Windows has no directory fsync and the queued V2 owner refuses a commit it cannot flush; Unix coverage retained (#7338).
 agentdesk services::discord::queue_io::input_owner::admission::tests::a_ticket_never_names_a_second_original | removed | [platform=windows] Windows has no directory fsync and the queued V2 owner refuses a commit it cannot flush; Unix coverage retained (#7338).

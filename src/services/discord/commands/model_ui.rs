@@ -2,7 +2,7 @@ use poise::serenity_prelude as serenity;
 
 use crate::services::discord::model_catalog::{
     DEFAULT_PICKER_VALUE, ModelCatalogEntry, SOURCE_PROVIDER_DEFAULT, is_default_picker_value,
-    is_valid_discord_select_option_value, resolved_default_model, resolved_models,
+    is_valid_discord_select_option_value, known_models,
 };
 use crate::services::provider::ProviderKind;
 
@@ -14,8 +14,6 @@ pub(super) fn provider_card_color(provider: &ProviderKind) -> u32 {
     match provider {
         ProviderKind::Claude => 0xD97706,
         ProviderKind::Codex => 0x10B981,
-        ProviderKind::Qwen => 0x0EA5A4,
-        ProviderKind::Grok => 0x111827,
         ProviderKind::Antigravity => 0x7C3AED,
         ProviderKind::Unsupported(_) => 0x5865F2,
     }
@@ -44,15 +42,11 @@ fn effective_model_display(
     provider: &ProviderKind,
     effective_model: &str,
     effective_source: &str,
-    working_dir: Option<&str>,
+    _working_dir: Option<&str>,
 ) -> String {
     if effective_source == SOURCE_PROVIDER_DEFAULT
         && effective_model.eq_ignore_ascii_case("default")
     {
-        if let Some(resolved_default) = resolved_default_model(provider, working_dir) {
-            return display_model_value(&resolved_default);
-        }
-
         if let Some(runtime_model) = provider.default_model_behavior().runtime_model {
             return display_model_value(runtime_model);
         }
@@ -129,28 +123,20 @@ fn default_picker_option_description(
     provider: &ProviderKind,
     default_model: &str,
     default_source: &str,
-    working_dir: Option<&str>,
+    _working_dir: Option<&str>,
 ) -> String {
     match default_source {
-        SOURCE_PROVIDER_DEFAULT => {
-            if let Some(resolved_default) = resolved_default_model(provider, working_dir) {
-                return format!(
-                    "오버라이드 해제 -> {} (Qwen settings default)",
-                    display_model_value(&resolved_default)
-                );
-            }
-            match provider.default_model_behavior().runtime_model {
-                Some(model) => format!(
-                    "오버라이드 해제 -> {} ({})",
-                    display_model_value(model),
-                    provider.default_model_behavior().source_label
-                ),
-                None => format!(
-                    "오버라이드 해제 -> {}",
-                    provider.default_model_behavior().source_label
-                ),
-            }
-        }
+        SOURCE_PROVIDER_DEFAULT => match provider.default_model_behavior().runtime_model {
+            Some(model) => format!(
+                "오버라이드 해제 -> {} ({})",
+                display_model_value(model),
+                provider.default_model_behavior().source_label
+            ),
+            None => format!(
+                "오버라이드 해제 -> {}",
+                provider.default_model_behavior().source_label
+            ),
+        },
         other => format!("오버라이드 해제 -> {} ({})", default_model, other),
     }
 }
@@ -229,7 +215,7 @@ pub(super) fn build_model_picker_option_specs(
         Some(_) => override_model.filter(|value| is_valid_discord_select_option_value(value)),
         None => override_model.filter(|value| is_valid_discord_select_option_value(value)),
     };
-    let resolved_models = resolved_models(provider, working_dir);
+    let resolved_models = known_models(provider);
     let mut options = Vec::with_capacity(resolved_models.len());
     options.extend(
         capped_model_picker_explicit_entries(&resolved_models, selected_explicit_model)
@@ -360,7 +346,7 @@ mod tests {
             (invalid.as_str(), false),
         ] {
             let options = build_model_picker_option_specs(
-                &ProviderKind::Grok,
+                &ProviderKind::Antigravity,
                 None,
                 Some(selected),
                 "default",

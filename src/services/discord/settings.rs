@@ -67,19 +67,6 @@ fn json_u64(value: &serde_json::Value) -> Option<u64> {
         .or_else(|| value.as_str().and_then(|raw| raw.parse::<u64>().ok()))
 }
 
-fn default_allowed_tools_for_provider(provider: &ProviderKind) -> Vec<String> {
-    // Qwen validates `allowed_tools` against its own QWEN_SUPPORTED_ALLOWED_TOOLS list at
-    // session start and errors on unknown entries. The shared DEFAULT_ALLOWED_TOOLS now
-    // includes Claude-only tools (Monitor, BashOutput, KillBash, SlashCommand) that Qwen
-    // does not recognize, so a Qwen bot with an omitted `allowed_tools` field would fail
-    // to launch. Hand Qwen its own supported list instead.
-    let source: &[&str] = match provider {
-        ProviderKind::Qwen => crate::services::qwen::QWEN_SUPPORTED_ALLOWED_TOOLS,
-        _ => DEFAULT_ALLOWED_TOOLS,
-    };
-    source.iter().map(|tool| (*tool).to_string()).collect()
-}
-
 fn find_bot_settings_entry<'a>(
     obj: &'a serde_json::Map<String, serde_json::Value>,
     token: &str,

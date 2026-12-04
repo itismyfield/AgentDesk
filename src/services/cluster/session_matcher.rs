@@ -839,7 +839,7 @@ mod tests {
         for (provider, channel) in [
             (ProviderKind::Claude, "agent-cc"),
             (ProviderKind::Codex, "dev-cdx"),
-            (ProviderKind::Qwen, "sandbox-qw"),
+            (ProviderKind::Antigravity, "sandbox-ag"),
         ] {
             let session = expected_session_name_for(None, &provider, channel);
             let (parsed_provider, parsed_channel) =
@@ -882,10 +882,6 @@ mod tests {
         assert_eq!(
             detect_provider_from_pane_command("codex"),
             Some(ProviderKind::Codex)
-        );
-        assert_eq!(
-            detect_provider_from_pane_command("qwen"),
-            Some(ProviderKind::Qwen)
         );
     }
 

@@ -14,7 +14,6 @@ use crate::services::discord::runtime_store::atomic_write;
 use crate::services::provider::ProviderKind;
 
 const CODEX_SYNC_STATE_FILE: &str = "codex-mcp-sync-state.json";
-const QWEN_SYNC_STATE_FILE: &str = "qwen-mcp-sync-state.json";
 const MEMENTO_SERVER_NAME: &str = "memento";
 const REVIEW_MCP_ALLOWLIST_ENV: &str = "AGENTDESK_REVIEW_MCP_ALLOWLIST";
 const DEFAULT_REVIEW_MCP_ALLOWLIST: &[&str] = &[
@@ -49,12 +48,6 @@ struct CodexMcpSyncState {
     managed_servers: Vec<String>,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct QwenMcpSyncState {
-    #[serde(default)]
-    managed_servers: Vec<String>,
-}
-
 pub fn provider_has_memento_mcp(provider: &ProviderKind) -> bool {
     provider_has_mcp_server(provider, MEMENTO_SERVER_NAME)
 }
@@ -72,9 +65,6 @@ pub(crate) fn provider_has_mcp_server(provider: &ProviderKind, server_name: &str
         }
         ProviderKind::Codex => {
             runtime_config_contains_server(normalized) || codex_config_contains_server(normalized)
-        }
-        ProviderKind::Qwen => {
-            runtime_config_contains_server(normalized) || qwen_config_contains_server(normalized)
         }
         ProviderKind::Antigravity => current_home_dir().is_some_and(|home| {
             json_mcp_config_contains_server(
@@ -153,44 +143,6 @@ pub fn sync_codex_mcp_servers(config: &Config) -> Result<(), String> {
     };
     let serialized = serde_json::to_string_pretty(&next_state)
         .map_err(|error| format!("Failed to serialize Codex MCP sync state: {error}"))?;
-    atomic_write(&sync_state_path, &serialized)?;
-    Ok(())
-}
-
-pub fn sync_qwen_mcp_servers(config: &Config) -> Result<(), String> {
-    let runtime_root = crate::config::runtime_root()
-        .ok_or_else(|| "AGENTDESK_ROOT_DIR is unavailable".to_string())?;
-    let sync_state_path =
-        crate::runtime_layout::config_dir(&runtime_root).join(QWEN_SYNC_STATE_FILE);
-    let desired = resolved_mcp_servers(config, None);
-    let previous = load_qwen_sync_state_from_path(&sync_state_path);
-    let desired_names = desired.keys().cloned().collect::<BTreeSet<_>>();
-    let previous_names = previous
-        .managed_servers
-        .into_iter()
-        .collect::<BTreeSet<_>>();
-
-    if desired_names.is_empty() && previous_names.is_empty() {
-        return Ok(());
-    }
-
-    let Some(config_path) = qwen_config_path() else {
-        return Err("Qwen config path unavailable".to_string());
-    };
-    sync_json_mcp_servers(
-        &config_path,
-        &desired,
-        &desired_names,
-        &previous_names,
-        qwen_mcp_entry,
-        "Qwen",
-    )?;
-
-    let next_state = QwenMcpSyncState {
-        managed_servers: desired_names.into_iter().collect(),
-    };
-    let serialized = serde_json::to_string_pretty(&next_state)
-        .map_err(|error| format!("Failed to serialize Qwen MCP sync state: {error}"))?;
     atomic_write(&sync_state_path, &serialized)?;
     Ok(())
 }
@@ -523,13 +475,6 @@ fn load_codex_sync_state_from_path(path: &Path) -> CodexMcpSyncState {
         .unwrap_or_default()
 }
 
-fn load_qwen_sync_state_from_path(path: &Path) -> QwenMcpSyncState {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<QwenMcpSyncState>(&raw).ok())
-        .unwrap_or_default()
-}
-
 fn claude_user_mcp_config_path(home: &Path) -> PathBuf {
     let legacy = home.join(".claude/.mcp.json");
     if legacy.exists() {
@@ -567,108 +512,6 @@ fn codex_config_contains_server(server_name: &str) -> bool {
         .any(|candidate| candidate == server_name)
 }
 
-fn qwen_config_path() -> Option<PathBuf> {
-    std::env::var_os("QWEN_HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(current_home_dir)
-        .map(|home| home.join(".qwen").join("settings.json"))
-}
-
-fn load_json_object_config_value(path: &Path, label: &str) -> Result<Value, String> {
-    match std::fs::read_to_string(path) {
-        Ok(raw) if raw.trim().is_empty() => Ok(Value::Object(Map::new())),
-        Ok(raw) => serde_json::from_str::<Value>(&raw)
-            .map_err(|error| format!("Failed to parse {label} config {}: {error}", path.display())),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Value::Object(Map::new())),
-        Err(error) => Err(format!(
-            "Failed to read {label} config {}: {error}",
-            path.display()
-        )),
-    }
-}
-
-fn sync_json_mcp_servers(
-    config_path: &Path,
-    desired: &BTreeMap<String, ResolvedMcpServer>,
-    desired_names: &BTreeSet<String>,
-    previous_names: &BTreeSet<String>,
-    entry_fn: fn(&ResolvedMcpServer) -> Value,
-    label: &str,
-) -> Result<(), String> {
-    let mut root = load_json_object_config_value(config_path, label)?;
-    let root_object = root.as_object_mut().ok_or_else(|| {
-        format!(
-            "{label} config must be a JSON object: {}",
-            config_path.display()
-        )
-    })?;
-
-    let mcp_value = root_object
-        .entry("mcpServers".to_string())
-        .or_insert_with(|| Value::Object(Map::new()));
-    let mcp_servers = mcp_value
-        .as_object_mut()
-        .ok_or_else(|| format!("{label} config field `mcpServers` must be a JSON object"))?;
-
-    for removed in previous_names.difference(desired_names) {
-        mcp_servers.remove(removed);
-    }
-
-    for server in desired.values() {
-        mcp_servers.insert(server.name.clone(), entry_fn(server));
-    }
-
-    let serialized = serde_json::to_string_pretty(&root)
-        .map_err(|error| format!("Failed to serialize {label} config: {error}"))?;
-    if let Some(parent) = config_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| {
-            format!(
-                "Failed to create {label} config directory {}: {error}",
-                parent.display()
-            )
-        })?;
-    }
-    atomic_write(config_path, &serialized)?;
-    Ok(())
-}
-
-fn qwen_mcp_entry(server: &ResolvedMcpServer) -> Value {
-    let mut entry = Map::new();
-    entry.insert("httpUrl".to_string(), Value::String(server.url.clone()));
-    entry.insert("trust".to_string(), Value::Bool(true));
-    if let Some(headers) = bearer_headers(server, "${", "}") {
-        entry.insert("headers".to_string(), Value::Object(headers));
-    }
-    Value::Object(entry)
-}
-
-fn bearer_headers(
-    server: &ResolvedMcpServer,
-    env_var_prefix: &str,
-    env_var_suffix: &str,
-) -> Option<Map<String, Value>> {
-    let token_env_var = server
-        .bearer_token_env_var
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())?;
-    let mut headers = Map::new();
-    headers.insert(
-        "Authorization".to_string(),
-        Value::String(format!(
-            "Bearer {env_var_prefix}{token_env_var}{env_var_suffix}"
-        )),
-    );
-    Some(headers)
-}
-
-fn qwen_config_contains_server(server_name: &str) -> bool {
-    let Some(path) = qwen_config_path() else {
-        return false;
-    };
-    json_mcp_config_contains_server(&path, server_name)
-}
 
 fn json_mcp_config_contains_server(path: &Path, server_name: &str) -> bool {
     let Ok(raw) = std::fs::read_to_string(path) else {
@@ -735,10 +578,6 @@ fn run_codex_command_vec(codex_bin: &str, args: &[String]) -> Result<(), String>
 #[cfg(test)]
 #[path = "mcp_config_snapshot_tests.rs"]
 mod snapshot_tests;
-
-#[cfg(test)]
-#[path = "mcp_config_atomic_write_tests.rs"]
-mod atomic_write_tests;
 
 #[cfg(test)]
 #[path = "mcp_config_retirement_tests.rs"]

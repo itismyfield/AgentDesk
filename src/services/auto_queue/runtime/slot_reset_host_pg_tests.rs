@@ -614,8 +614,8 @@ pub(crate) mod host {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let (shared, registry) = host_teardown_fixture_test_host::runtime(&pool).await;
-        let qwen = host_teardown_fixture_test_host::shared_on(&pool).await;
-        registry.register("qwen".to_string(), qwen.clone()).await;
+        let codex = host_teardown_fixture_test_host::shared_on(&pool).await;
+        registry.register("codex".to_string(), codex.clone()).await;
         let conditions = [Tmux::LiveServer, Tmux::MissingBinary, Tmux::NoServerSocket];
         for (round, condition) in conditions.into_iter().enumerate() {
             let tmux = TmuxEnv::install(condition);
@@ -630,22 +630,22 @@ pub(crate) mod host {
                 std::fs::remove_file(inflight_needing_backfill(channel(thread))).unwrap();
             };
 
-            // E: a Qwen turn running the session its legacy row names; an INT reaches its pane.
-            let e_name = format!("AgentDesk-qwen-p4r2t-{round}-1");
-            let e_key = format!("qwen/test-token-hash/test-host:{e_name}");
+            // E: a Codex turn running the session its legacy row names; Escape reaches its pane.
+            let e_name = format!("AgentDesk-codex-p4r2t-{round}-1");
+            let e_key = format!("codex/test-token-hash/test-host:{e_name}");
             seed(&pool, &e_key, &e_name, te, Stored::Legacy).await;
             let sql = "UPDATE sessions SET thread_channel_id = $2, status = 'awaiting_user',
-                       provider = 'qwen', claude_session_id = 'e-sid' WHERE session_key = $1";
+                       provider = 'codex', claude_session_id = 'e-sid' WHERE session_key = $1";
             exec(&pool, sql, &[Some(&e_key), Some(&te.to_string())]).await;
-            let e_token = busy_turn(&qwen, channel(te), &e_name).await;
+            let e_token = busy_turn(&codex, channel(te), &e_name).await;
             drop_inflight(te);
             let flags = tempfile::TempDir::new().unwrap();
             let flag = flags.path().join("interrupted");
-            let trap = format!(
-                "trap 'echo INT >> {}' INT; while :; do sleep 0.1; done",
+            let watch_escape = format!(
+                "stty -icanon -echo; dd bs=1 count=1 2>/dev/null | od -An -tu1 > {}; sleep 600",
                 flag.display()
             );
-            tmux.start_with(&e_name, &trap);
+            tmux.start_with(&e_name, &watch_escape);
 
             // F: the legacy row and channel name F judges, but its turn runs a Herdr session.
             thread_row(
@@ -693,14 +693,14 @@ pub(crate) mod host {
             let sql = "SELECT status || '/' || COALESCE(claude_session_id, '-')
                        FROM sessions WHERE session_key = $1";
             assert_eq!(rows(&pool, sql, &e_key).await, ["idle/-"], "{ctx}");
-            assert!(!mailbox_turn_active(&qwen, channel(te)).await, "{ctx}");
+            assert!(!mailbox_turn_active(&codex, channel(te)).await, "{ctx}");
             let cancelled = |token: &crate::services::provider::CancelToken| {
                 token.cancelled.load(std::sync::atomic::Ordering::SeqCst)
             };
             assert!(cancelled(&e_token), "{ctx}: E's approved turn is stopped");
             let interrupted = std::fs::read_to_string(&flag).unwrap_or_default();
             assert!(
-                !tmux.live || interrupted.contains("INT"),
+                !tmux.live || interrupted.trim() == "27",
                 "{ctx}: E's pane receives the stop's interrupt"
             );
             assert_eq!(thread_rows(&pool, tf).await, f_rows, "{ctx}");

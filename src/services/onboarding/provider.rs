@@ -22,16 +22,15 @@ pub struct CheckProviderBody {
 }
 
 /// POST /api/onboarding/check-provider
-/// Checks if a CLI provider (claude/codex/qwen) is installed and authenticated.
+/// Checks if a CLI provider (claude/codex) is installed and authenticated.
 pub async fn check_provider(body: CheckProviderBody) -> (StatusCode, Json<serde_json::Value>) {
     let cmd = match body.provider.as_str() {
         "claude" => "claude",
         "codex" => "codex",
-        "qwen" => "qwen",
         _ => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(json!({"error": "provider must be 'claude', 'codex', or 'qwen'"})),
+                Json(json!({"error": "provider must be 'claude' or 'codex'"})),
             );
         }
     };
@@ -78,10 +77,8 @@ pub async fn check_provider(body: CheckProviderBody) -> (StatusCode, Json<serde_
         .map(|home| {
             let config_dir = if cmd == "claude" {
                 home.join(".claude")
-            } else if cmd == "codex" {
-                home.join(".codex")
             } else {
-                home.join(".qwen")
+                home.join(".codex")
             };
             config_dir.is_dir()
         })

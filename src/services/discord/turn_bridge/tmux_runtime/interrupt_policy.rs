@@ -57,8 +57,7 @@ pub(super) fn provider_turn_interrupt_plan(
         // the SIGINT fallback" (direct PID signal) instead.
         ProviderKind::Claude => Some(ProviderTurnInterruptPlan { keys: &[] }),
         ProviderKind::Codex => Some(ProviderTurnInterruptPlan { keys: &["Escape"] }),
-        ProviderKind::Qwen => Some(ProviderTurnInterruptPlan { keys: &["C-c"] }),
-        ProviderKind::Grok | ProviderKind::Antigravity | ProviderKind::Unsupported(_) => None,
+        ProviderKind::Antigravity | ProviderKind::Unsupported(_) => None,
     }
 }
 
@@ -124,8 +123,8 @@ pub(super) fn fallback_sigint_pid_for_provider(
         // process, so the SIGINT fallback is what actually stops them. Unlike
         // Claude they get no confirmation re-probe, so never gate on
         // `ready_for_input` — always deliver when the PID is known (#1260).
-        ProviderKind::Codex | ProviderKind::Qwen => provider_pid,
-        ProviderKind::Grok | ProviderKind::Antigravity | ProviderKind::Unsupported(_) => None,
+        ProviderKind::Codex => provider_pid,
+        ProviderKind::Antigravity | ProviderKind::Unsupported(_) => None,
     }
 }
 
@@ -187,12 +186,6 @@ mod sigint_target_missing_tests {
         // Codex/Qwen have a send-keys path, so a missing PID isn't SIGINT-only.
         assert!(!interrupt_sigint_target_missing(
             &ProviderKind::Codex,
-            false,
-            false,
-            None
-        ));
-        assert!(!interrupt_sigint_target_missing(
-            &ProviderKind::Qwen,
             false,
             false,
             None
@@ -274,7 +267,7 @@ mod claude_teardown_sigint_tests {
     #[test]
     fn non_claude_providers_are_unaffected() {
         // codex/qwen have a real send-keys interrupt; suppression never applies.
-        for provider in [ProviderKind::Codex, ProviderKind::Qwen] {
+        for provider in [ProviderKind::Codex] {
             assert!(
                 !claude_teardown_sigint_suppressed(
                     &provider,

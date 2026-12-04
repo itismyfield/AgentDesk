@@ -157,7 +157,6 @@ mod tests {
             system_prompt: Some("sys".into()),
             tool_policy: ConfiguredToolPolicy::for_new_stream_json_provider(),
             model: None,
-            reasoning_effort: None,
             working_directory: PathBuf::from("/tmp"),
             session: None,
             timeout: Duration::from_secs(120),

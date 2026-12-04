@@ -269,12 +269,12 @@ mod tests {
         );
         assert!(
             AgentExecutionMode::Process
-                .ensure_provider(&ProviderKind::Qwen)
+                .ensure_provider(&ProviderKind::Antigravity)
                 .is_err()
         );
         assert!(
             AgentExecutionMode::Tmux
-                .ensure_provider(&ProviderKind::Qwen)
+                .ensure_provider(&ProviderKind::Antigravity)
                 .is_ok()
         );
     }

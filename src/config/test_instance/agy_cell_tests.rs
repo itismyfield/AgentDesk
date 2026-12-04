@@ -31,7 +31,6 @@ fn spawn_agy() -> Result<(), String> {
         system_prompt: None,
         tool_policy: crate::services::stream_json_cli::policy::ConfiguredToolPolicy::for_new_stream_json_provider(),
         model: None,
-        reasoning_effort: None,
         working_directory: current()?.unwrap().root.join("tmp"),
         session: None,
         timeout: std::time::Duration::from_secs(10),

@@ -95,8 +95,6 @@ pub(crate) enum Commands {
     TmuxWrapper(TmuxWrapperArgs),
     /// Codex session wrapper (tmux FIFO on Unix, process pipe on all platforms)
     CodexTmuxWrapper(CodexTmuxWrapperArgs),
-    /// Qwen session wrapper (tmux FIFO on Unix, process pipe on all platforms)
-    QwenTmuxWrapper(QwenTmuxWrapperArgs),
     /// Relay Claude Code hook stdin JSON to the AgentDesk TUI hook receiver
     ClaudeHookRelay(ClaudeHookRelayArgs),
     /// Relay Codex hook stdin JSON to the AgentDesk TUI hook receiver
@@ -538,7 +536,6 @@ pub(crate) enum ConfigAction {
 pub(crate) enum ReportProvider {
     Claude,
     Codex,
-    Qwen,
 }
 
 #[derive(Clone, Default, ValueEnum)]
@@ -682,7 +679,6 @@ mod tests {
         for (wrapper, provider_args) in [
             ("tmux-wrapper", vec!["--", "claude"]),
             ("codex-tmux-wrapper", vec!["--codex-bin", "codex"]),
-            ("qwen-tmux-wrapper", vec!["--qwen-bin", "qwen"]),
         ] {
             let mut args = vec![
                 "agentdesk",
@@ -738,7 +734,6 @@ mod tests {
             "cherry-merge",
             "tmux-wrapper",
             "codex-tmux-wrapper",
-            "qwen-tmux-wrapper",
             "claude-hook-relay",
             "codex-hook-relay",
             "reset-tmux",
@@ -1020,7 +1015,7 @@ mod tests {
             Some(Commands::EmitLaunchdPlist(_))
         ));
 
-        for retired in ["opencode", "open-code"] {
+        for retired in ["opencode", "open-code", "qwen", "grok"] {
             assert!(
                 Cli::try_parse_from([
                     "agentdesk",

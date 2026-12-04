@@ -57,11 +57,6 @@ pub fn model_short(model: Option<&str>, provider: &ProviderKind) -> String {
     {
         return family.to_string();
     }
-    if matches!(provider, ProviderKind::Grok) {
-        if let Some(version) = base.strip_prefix("grok-").filter(|value| !value.is_empty()) {
-            return version.to_string();
-        }
-    }
     truncate_chars(base, MODEL_SHORT_MAX)
 }
 
@@ -129,22 +124,6 @@ mod tests {
         );
         assert_eq!(spark.model_short, "luna");
         assert_eq!(identity_label(&spark), "spark · codex luna · luna");
-
-        let claude = identity("claude", ProviderKind::Grok, Some("grok-4.6"), None);
-        assert_eq!(claude.model_short, "4.6");
-        assert_eq!(identity_label(&claude), "claude · grok 4.6 · default");
-
-        let qwen = identity(
-            "qwen",
-            ProviderKind::Qwen,
-            Some("nvidia/nemotron-3-ultra-550b-a55b"),
-            Some("qwen-b"),
-        );
-        assert_eq!(qwen.model_short, "nemotron-3-ultra-550b-a55b");
-        assert_eq!(
-            identity_label(&qwen),
-            "qwen · qwen nemotron-3-ultra-550b-a55b · qwen-b"
-        );
 
         let gemini = identity("gemini", ProviderKind::Antigravity, None, None);
         assert_eq!(gemini.model_short, "default-model");

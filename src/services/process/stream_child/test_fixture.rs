@@ -28,10 +28,14 @@ impl ProviderFixture {
         let cli = dir.path().join("provider");
         let progress = match provider {
             "codex" => r#"{"type":"thread.started","thread_id":"fixture"}"#,
+            "antigravity" => {
+                r#"{"event":"init","conversation_id":"01234567-89ab-cdef-0123-456789abcdef"}"#
+            }
             "gemini" => r#"{"type":"message","role":"assistant","content":"working"}"#,
             _ => r#"{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}"#,
         };
         let terminal = match provider {
+            "antigravity" => r#"{"event":"result","status":"SUCCESS","response":"done"}"#,
             "codex" => {
                 "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"done\"}}\n{\"type\":\"turn.completed\"}"
             }
@@ -49,7 +53,7 @@ root = pathlib.Path(sys.argv[1])
 (root / "ready").touch()
 end = time.monotonic() + 8
 while time.monotonic() < end:
-    if sys.argv[2].endswith("continuous"): print('{{}}', flush=True)
+    if sys.argv[2].endswith("continuous"): print('{{"event":"heartbeat"}}', flush=True)
     time.sleep(.005)
 (root / "fd-closed").touch()
 '''

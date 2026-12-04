@@ -44,7 +44,7 @@ fn a_stop_on_another_host_reaches_no_tmux_signal_or_kill() {
     let providers = [
         ProviderKind::Claude,
         ProviderKind::Codex,
-        ProviderKind::Qwen,
+        ProviderKind::Codex,
     ];
     with_executor_dispatch_seam(|| {
         run(async {
@@ -522,12 +522,12 @@ fn a_herdr_claude_stop_writes_nothing_unless_every_fence_passes() {
     });
 }
 
-// Codex and Qwen on Herdr are refused before any I/O: no host, E7 or tmux call.
+// Codex and Codex on Herdr are refused before any I/O: no host, E7 or tmux call.
 #[test]
 fn a_herdr_stop_for_another_provider_is_refused_before_any_io() {
     let fx = Fixture::new();
     run(async {
-        for provider in [ProviderKind::Codex, ProviderKind::Qwen] {
+        for provider in [ProviderKind::Codex] {
             let session = format!("AgentDesk-{}-p6ao-herdr", provider.as_str());
             let token = bound_token(&provider, &session);
             let host = FakeHerdr::new(Ok(HostMutation::Confirmed));

@@ -30,7 +30,7 @@ use crate::services::provider_cli::ProviderExecutionContext;
 use crate::services::stream_json_cli::{
     ConfiguredToolPolicy, ProviderTurnRequest, execute_streaming,
 };
-use crate::services::{claude, codex, qwen};
+use crate::services::{claude, codex};
 
 pub async fn execute_simple_with_timeout(
     provider: ProviderKind,
@@ -93,9 +93,6 @@ fn execute_simple_blocking_inner(
         ProviderExecutionAdapter::Codex => {
             codex::execute_command_simple_cancellable(&prompt, cancel_token)
         }
-        ProviderExecutionAdapter::Qwen => {
-            qwen::execute_command_simple_cancellable(&prompt, cancel_token.as_deref())
-        }
         ProviderExecutionAdapter::StreamJsonCli(dialect) => {
             let (sender, receiver) = std::sync::mpsc::channel::<StreamMessage>();
             let request = ProviderTurnRequest {
@@ -104,7 +101,6 @@ fn execute_simple_blocking_inner(
                 system_prompt: None,
                 tool_policy: ConfiguredToolPolicy::for_new_stream_json_provider(),
                 model: None,
-                reasoning_effort: None,
                 working_directory: std::env::current_dir().unwrap_or_else(|_| ".".into()),
                 session: None,
                 timeout: Duration::from_secs(300),

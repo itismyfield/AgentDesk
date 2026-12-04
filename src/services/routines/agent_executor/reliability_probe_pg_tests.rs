@@ -42,35 +42,17 @@ async fn fresh_probe_failure_stands_only_for_a_found_legacy_row_pg() {
     use crate::services::discord::host_key_derivation::test_support::seed_row;
     use crate::services::platform::tmux::PaneLiveness;
     use crate::services::tmux_diagnostics::PaneLivenessOverrideGuard;
-    use std::os::unix::fs::PermissionsExt;
-
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let fake = tempfile::tempdir().unwrap();
-    let tmux = fake.path().join("tmux");
-    let pane = "[sending...]\n[API Error: 410 status code (no body)]\n\n▶ Ready for input (type message + Enter)";
-    let body = format!("#!/bin/sh\n[ \"$2\" = capture-pane ] || exit 1\nprintf '%s\\n' '{pane}'\n");
-    std::fs::write(&tmux, body).unwrap();
-    std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let mut paths = vec![fake.path().to_path_buf()];
-    paths.extend(std::env::split_paths(
-        &std::env::var_os("PATH").unwrap_or_default(),
-    ));
-    let path = std::env::join_paths(paths).unwrap();
-    let _path = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "PATH",
-        std::path::Path::new(&path),
-    );
 
     let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let registry = Arc::new(HealthRegistry::new());
-    for provider in ["claude", "qwen"] {
-        let mut shared = crate::services::discord::make_shared_data_for_tests();
-        Arc::get_mut(&mut shared)
-            .unwrap()
-            .set_token_hash_for_test(TOKEN);
-        registry.register(provider.to_string(), shared).await;
-    }
+    let mut shared = crate::services::discord::make_shared_data_for_tests();
+    Arc::get_mut(&mut shared)
+        .unwrap()
+        .set_token_hash_for_test(TOKEN);
+    registry.register("claude".to_string(), shared).await;
+
     let channel = |n: u64| 1_479_671_301_387_061_000 + n;
     let seed = |provider: &'static str, hash: &'static str, key: String, n: u64, raw| {
         let pool = pool.clone();
@@ -124,7 +106,6 @@ async fn fresh_probe_failure_stands_only_for_a_found_legacy_row_pg() {
     );
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(marker, "herdr").unwrap();
-    seed("qwen", TOKEN, current("qwen", TOKEN, "w2b qwen"), 6, None).await;
 
     let executor = |registry: Option<Arc<HealthRegistry>>| {
         build_routine_agent_executor(Arc::new(pool.clone()), registry, 60)
@@ -190,22 +171,6 @@ async fn fresh_probe_failure_stands_only_for_a_found_legacy_row_pg() {
             "w2b legacy",
             text(1),
             PaneLiveness::ProbeError,
-            false,
-        ),
-        (
-            "Qwen API error, legacy row",
-            "qwen",
-            "w2b qwen",
-            text(6),
-            PaneLiveness::Live,
-            true,
-        ),
-        (
-            "Qwen API error, no row",
-            "qwen",
-            "w2b qwen absent",
-            text(8),
-            PaneLiveness::Live,
             false,
         ),
     ];

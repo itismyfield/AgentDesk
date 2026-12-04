@@ -147,39 +147,6 @@ mod tests {
         );
     }
 
-    /// #3344 round 2 — analytics-path other-provider regression (Finding 2 /
-    /// Test 4): a terminal-usage provider WITHOUT the codex top-level marker
-    /// (Qwen's tmux wrapper) keeps flowing through the analytics re-parse
-    /// unchanged. The provenance gate does not fire; the magnitude backstop
-    /// passes for sane per-call values, so the per-call occupancy is recovered.
-    #[test]
-    fn extract_turn_analytics_adopts_qwen_terminal_usage() {
-        let dir = tempfile::tempdir().unwrap();
-        let output_path = dir.path().join("qwen-wrapper.jsonl");
-        std::fs::write(
-            &output_path,
-            concat!(
-                "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"sess-qwen\"}\n",
-                "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"qwen reply\"}]}}\n",
-                "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"qwen reply\",\"session_id\":\"sess-qwen\",\"duration_ms\":7,\"usage\":{\"input_tokens\":1200,\"cache_read_input_tokens\":300,\"cache_creation_input_tokens\":80,\"output_tokens\":256}}\n",
-            ),
-        )
-        .unwrap();
-
-        let (session_id, usage) = extract_turn_analytics_from_output_range(
-            output_path.to_string_lossy().as_ref(),
-            0,
-            None,
-        );
-
-        assert_eq!(session_id.as_deref(), Some("sess-qwen"));
-        let usage = usage.expect("qwen terminal usage must be recoverable");
-        assert_eq!(usage.input_tokens, 1200);
-        assert_eq!(usage.cache_read_tokens, 300);
-        assert_eq!(usage.cache_create_tokens, 80);
-        assert_eq!(usage.output_tokens, 256);
-    }
-
     /// #3344 round 2 — analytics-path backstop: a non-codex provider whose
     /// nested occupancy clears the 2M ceiling is rejected by the magnitude
     /// backstop even with no codex marker, so impossible-magnitude garbage from

@@ -353,7 +353,6 @@ async fn stream_json_long_done_keeps_frozen_parts_only_when_it_starts_with_them(
             |b| b.replacen("\n05 ", "\n    05 ", 1),
             true,
         ),
-        (ProviderKind::Grok, |_| "SHORT".into(), false),
     ];
     for (provider, done, replay) in cases {
         with_isolated_runtime_root(|| long_done_after_frozen_parts(provider, done, replay)).await;

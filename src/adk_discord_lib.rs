@@ -114,7 +114,6 @@ pub mod services {
     pub(crate) use adk_engine::services::maintenance;
     pub(crate) use adk_engine::services::message_outbox_circuit_authority;
     pub(crate) use adk_engine::services::queue;
-    pub(crate) use adk_engine::services::qwen;
     pub(crate) use adk_engine::services::review_decision;
     pub(crate) use adk_engine::services::scheduled_messages;
     #[cfg(any(test, feature = "test-support"))]

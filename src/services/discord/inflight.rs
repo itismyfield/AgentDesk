@@ -3862,20 +3862,20 @@ mod stall_recovery_tests {
     #[test]
     fn clear_inflight_state_if_matches_preserves_rebind_origin() {
         let temp = TempDir::new().unwrap();
-        let mut state = build_inflight_for_guard_tests(ProviderKind::Qwen, 901, 444);
+        let mut state = build_inflight_for_guard_tests(ProviderKind::Codex, 901, 444);
         state.rebind_origin = true;
         let user_msg_id = state.user_msg_id;
         save_inflight_state_in_root(temp.path(), &state).unwrap();
 
         let outcome = clear_inflight_state_if_matches_in_root(
             temp.path(),
-            &ProviderKind::Qwen,
+            &ProviderKind::Codex,
             901,
             user_msg_id,
         );
         assert_eq!(outcome, GuardedClearOutcome::RebindOriginSkipped);
         assert_eq!(
-            load_inflight_states_from_root(temp.path(), &ProviderKind::Qwen).len(),
+            load_inflight_states_from_root(temp.path(), &ProviderKind::Codex).len(),
             1
         );
     }
@@ -3886,14 +3886,14 @@ mod stall_recovery_tests {
     #[test]
     fn clear_inflight_state_if_matches_refuses_zero_guard() {
         let temp = TempDir::new().unwrap();
-        let state = build_inflight_for_guard_tests(ProviderKind::Qwen, 8, 12_345);
+        let state = build_inflight_for_guard_tests(ProviderKind::Codex, 8, 12_345);
         save_inflight_state_in_root(temp.path(), &state).unwrap();
 
         let outcome =
-            clear_inflight_state_if_matches_in_root(temp.path(), &ProviderKind::Qwen, 8, 0);
+            clear_inflight_state_if_matches_in_root(temp.path(), &ProviderKind::Codex, 8, 0);
         assert_eq!(outcome, GuardedClearOutcome::UserMsgMismatch);
         assert_eq!(
-            load_inflight_states_from_root(temp.path(), &ProviderKind::Qwen).len(),
+            load_inflight_states_from_root(temp.path(), &ProviderKind::Codex).len(),
             1
         );
     }

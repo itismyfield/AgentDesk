@@ -947,7 +947,7 @@ fn force_o_and_legacy_output_continuity_pg() {
     });
 }
 
-// Cancels the force branch does not take (Qwen, another channel's execution named by its thread,
+// Cancels the force branch does not take (Antigravity, another channel's execution named by its thread,
 // no channel identity, not forced) answer as with the switch off and close nothing.
 #[test]
 fn force_non_target_equivalence_pg() {
@@ -977,9 +977,9 @@ fn force_non_target_equivalence_pg() {
         node._switches.set_terminate(Some(true));
         node.finish().await;
 
-        // A Qwen execution.
+        // A Antigravity execution.
         let node = Node::bind(&rig, herdr::HostedState::Bound, Some(DISPATCH)).await;
-        node.sql("UPDATE sessions SET provider = 'qwen', hosted_execution = jsonb_set(jsonb_set(jsonb_set(hosted_execution, '{owner,provider}', '\"qwen\"'), '{source_ref,provider}', '\"qwen\"'), '{expected,binding_provider}', '\"qwen\"') WHERE session_key = $1 AND $2::TEXT IS NULL", None).await;
+        node.sql("UPDATE sessions SET provider = 'antigravity', hosted_execution = jsonb_set(jsonb_set(jsonb_set(hosted_execution, '{owner,provider}', '\"antigravity\"'), '{source_ref,provider}', '\"antigravity\"'), '{expected,binding_provider}', '\"antigravity\"') WHERE session_key = $1 AND $2::TEXT IS NULL", None).await;
         compare(&node, CHANNEL).await;
         node.finish().await;
 

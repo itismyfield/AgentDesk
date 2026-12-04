@@ -531,7 +531,7 @@ fn e08_force_kill_duplicate_abort_restart_pg() {
     });
 }
 
-// Force-kills the Herdr arm does not take (switch off, Qwen, another thread, an unowned or unread
+// Force-kills the Herdr arm does not take (switch off, Antigravity, another thread, an unowned or unread
 // record, the direct CLI) answer as with the switch off, byte for byte, and close nothing.
 #[test]
 fn e08_force_kill_non_target_equivalence_pg() {
@@ -564,9 +564,9 @@ fn e08_force_kill_non_target_equivalence_pg() {
         assert_eq!(node.killed(&rig).await, untouched);
         node._switches.set_terminate(Some(true));
 
-        // A Qwen execution.
+        // A Antigravity execution.
         let node = Node::again_e08(node, &rig).await;
-        node.sql("UPDATE sessions SET provider = 'qwen', hosted_execution = jsonb_set(jsonb_set(jsonb_set(hosted_execution, '{owner,provider}', '\"qwen\"'), '{source_ref,provider}', '\"qwen\"'), '{expected,binding_provider}', '\"qwen\"') WHERE session_key = $1 AND $2::TEXT IS NULL", None).await;
+        node.sql("UPDATE sessions SET provider = 'antigravity', hosted_execution = jsonb_set(jsonb_set(jsonb_set(hosted_execution, '{owner,provider}', '\"antigravity\"'), '{source_ref,provider}', '\"antigravity\"'), '{expected,binding_provider}', '\"antigravity\"') WHERE session_key = $1 AND $2::TEXT IS NULL", None).await;
         compare(&node).await;
 
         // The session's thread is another channel than the execution's.

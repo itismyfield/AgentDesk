@@ -6,8 +6,8 @@ use super::args::{
     CodexHookRelayArgs, CodexTmuxWrapperArgs, Commands, ConfigAction, DcserverArgs, DiagArgs,
     DiscordSenddmArgs, DiscordSendfileArgs, DiscordSendmessageArgs, DispatchAction, DocsArgs,
     DoctorArgs, DoctorProfileArg, ForceKillArgs, GithubSyncArgs, IntakeOutboxAction, IsmcptoolArgs,
-    MonitoringAction, PhaseAction, PhaseArgs, QueryAction, QueryArgs, QwenTmuxWrapperArgs,
-    ReportProvider, RestartDcserverArgs, ResumeArgs, ReviewDecisionArgs, ReviewRecoverTargetArgs,
+    MonitoringAction, PhaseAction, PhaseArgs, QueryAction, QueryArgs, ReportProvider,
+    RestartDcserverArgs, ResumeArgs, ReviewDecisionArgs, ReviewRecoverTargetArgs,
     ReviewVerdictArgs, SendArgs, SendToAgentArgs, ShowAction, TerminationsArgs, TmuxWrapperArgs,
 };
 use crate::domain::agent_handoff::AgentHandoffChannelKind;
@@ -120,9 +120,7 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::Herdr(..)
         | Commands::Show { .. } => false,
 
-        Commands::TmuxWrapper(_) | Commands::CodexTmuxWrapper(_) | Commands::QwenTmuxWrapper(_) => {
-            false
-        }
+        Commands::TmuxWrapper(_) | Commands::CodexTmuxWrapper(_) => false,
     }
 }
 
@@ -477,37 +475,6 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             );
             Ok(())
         }
-        Commands::QwenTmuxWrapper(QwenTmuxWrapperArgs {
-            output_file,
-            input_fifo,
-            prompt_file,
-            qwen_bin,
-            qwen_model,
-            qwen_core_tools,
-            resume_session_id,
-            fresh_session,
-            cwd,
-            input_mode,
-        }) => {
-            let mode = match input_mode {
-                super::args::InputModeArg::Pipe => crate::services::tmux_wrapper::InputMode::Pipe,
-                #[cfg(unix)]
-                super::args::InputModeArg::Fifo => crate::services::tmux_wrapper::InputMode::Fifo,
-            };
-            crate::services::qwen_tmux_wrapper::run(
-                &output_file,
-                &input_fifo,
-                &prompt_file,
-                &cwd,
-                &qwen_bin,
-                qwen_model.as_deref(),
-                &qwen_core_tools,
-                resume_session_id.as_deref(),
-                fresh_session,
-                mode,
-            );
-            Ok(())
-        }
         Commands::ClaudeHookRelay(ClaudeHookRelayArgs {
             endpoint,
             provider,
@@ -801,7 +768,6 @@ fn build_restart_report_context(
             let provider = match provider_arg {
                 ReportProvider::Claude => ProviderKind::Claude,
                 ReportProvider::Codex => ProviderKind::Codex,
-                ReportProvider::Qwen => ProviderKind::Qwen,
             };
             Ok(Some(RestartReportContext {
                 provider,

@@ -289,7 +289,7 @@ pub(crate) async fn send_agent_handoff(
 
     // Honor an explicit cc/cdx binding when present, but fall back to the
     // agent's primary channel so single-provider mailboxes that are not a
-    // cc/cdx slot (opencode/gemini/qwen — e.g. monitoring) and cross-provider
+    // cc/cdx slot (e.g. Antigravity) and cross-provider
     // sends (claude↔codex) remain reachable instead of erroring "channel_kind
     // unset". The receiving channel's intake resolves the agent's real provider.
     let Some(channel_id) =
@@ -423,7 +423,7 @@ fn resolve_agent_handoff_turn_target(
     }
 
     // Prefer the explicit cc/cdx mailbox; otherwise fall back to the agent's
-    // primary channel and its real provider so opencode/gemini/qwen mailboxes
+    // primary channel and its real provider so Antigravity mailboxes
     // (and cross-provider sends) dispatch the turn on the correct CLI rather
     // than rejecting with "channel_kind unset".
     let (channel_id, provider) = match channel_for_kind(bindings, channel_kind) {
@@ -933,17 +933,17 @@ mod tests {
     }
 
     #[test]
-    fn handoff_turn_target_reaches_grok_mailbox() {
-        // grok/qwen agents expose neither cc nor cdx; their mailbox
+    fn handoff_turn_target_reaches_antigravity_mailbox() {
+        // Antigravity agents expose neither cc nor cdx; their mailbox
         // is discord_channel_id. Any requested kind must resolve there with the
-        // agent's real provider so monitoring (grok) stays reachable.
-        let grok = AgentChannelBindings {
-            provider: Some("grok".to_string()),
+        // agent's real provider so monitoring (antigravity) stays reachable.
+        let antigravity = AgentChannelBindings {
+            provider: Some("antigravity".to_string()),
             discord_channel_id: Some("1495040912361914398".to_string()),
             ..AgentChannelBindings::default()
         };
         let target = resolve_agent_handoff_turn_target(
-            &grok,
+            &antigravity,
             "from",
             "monitoring",
             "prompt",
@@ -952,9 +952,9 @@ mod tests {
             None,
             ReplyRoute::Mailbox,
         )
-        .expect("grok mailbox resolves via primary channel");
+        .expect("antigravity mailbox resolves via primary channel");
         assert_eq!(target.channel_id, "1495040912361914398");
-        assert_eq!(target.provider, ProviderKind::Grok);
+        assert_eq!(target.provider, ProviderKind::Antigravity);
     }
 
     #[test]

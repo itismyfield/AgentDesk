@@ -652,33 +652,6 @@ fn public_health_json_preserves_standby_and_stalled_reconcile_reasons() {
     assert!(!public.to_string().contains("prod-mini-01"));
 }
 
-#[test]
-fn public_health_json_omits_opencode_warm_server_array() {
-    let public = public_health_json(json!({
-        "status": "healthy",
-        "version": "0.1.2",
-        "db": true,
-        "dashboard": true,
-        "opencode": {
-            "warm_server_count": 2,
-            "warm_server_active_sessions": 3,
-            "warm_server_suspicious_count": 1,
-            "warm_servers": [
-                {"pid": 12345, "port": 54321, "key_hash": "abcdef0123456789",
-                 "startup_output_tail": "secret leak", "base_url": "http://127.0.0.1:54321"}
-            ]
-        }
-    }));
-
-    assert!(public.get("opencode").is_none());
-    let text = public.to_string();
-    assert!(!text.contains("12345"));
-    assert!(!text.contains("54321"));
-    assert!(!text.contains("startup_output_tail"));
-    assert!(!text.contains("base_url"));
-    assert!(!text.contains("abcdef0123456789"));
-}
-
 /// Pins the `public_health_json` hop, which snapshot-level tests cannot see; the
 /// reasons are the exact shape the relay polarity pass emits.
 #[test]

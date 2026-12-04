@@ -1,13 +1,7 @@
 use super::dto::RateLimitsResponse;
+use crate::domain::provider::retired_provider_id;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
-use std::collections::HashSet;
-
-const UNSUPPORTED_RATE_LIMIT_PROVIDERS: &[(&str, &str)] = &[(
-    "qwen",
-    "No Qwen rate-limit telemetry source is implemented yet.",
-)];
-const UNSUPPORTED_RATE_LIMIT_USAGE_LOOKBACK_SECONDS: i64 = 30 * 24 * 60 * 60;
 
 pub async fn rate_limits_pg(pool: &PgPool, now: i64) -> RateLimitsResponse {
     RateLimitsResponse {
@@ -29,16 +23,15 @@ pub async fn build_rate_limit_provider_payloads_pg(pool: &PgPool, now: i64) -> V
     .await
     {
         Ok(rows) => rows,
-        Err(_) => return build_unsupported_rate_limit_entries_pg(pool, now).await,
+        Err(_) => return Vec::new(),
     };
 
-    let mut seen = HashSet::new();
     let mut providers = Vec::new();
 
     for row in rows {
         let provider = match row.try_get::<String, _>("provider") {
-            Ok(provider) => provider,
-            Err(_) => continue,
+            Ok(provider) if retired_provider_id(&provider).is_none() => provider,
+            _ => continue,
         };
         let data = match row.try_get::<String, _>("data") {
             Ok(data) => data,
@@ -69,7 +62,6 @@ pub async fn build_rate_limit_provider_payloads_pg(pool: &PgPool, now: i64) -> V
             .and_then(|value| value.as_str())
             .map(str::to_string);
         let stale = (now - fetched_at) > stale_sec;
-        seen.insert(provider.to_lowercase());
         providers.push(json!({
             "provider": provider,
             "profile_id": profile_id,
@@ -81,62 +73,8 @@ pub async fn build_rate_limit_provider_payloads_pg(pool: &PgPool, now: i64) -> V
         }));
     }
 
-    for (provider, reason) in UNSUPPORTED_RATE_LIMIT_PROVIDERS {
-        if seen.contains(*provider) {
-            continue;
-        }
-        if !provider_has_recent_session_usage_pg(pool, provider, now).await {
-            continue;
-        }
-        providers.push(unsupported_provider_entry(provider, reason, now));
-    }
-
     sort_provider_payloads(&mut providers);
     providers
-}
-
-async fn provider_has_recent_session_usage_pg(pool: &PgPool, provider: &str, now: i64) -> bool {
-    let threshold = now.saturating_sub(UNSUPPORTED_RATE_LIMIT_USAGE_LOOKBACK_SECONDS);
-    sqlx::query(
-        "SELECT 1
-         FROM sessions
-         WHERE lower(provider) = lower($1)
-           AND COALESCE(
-                 EXTRACT(EPOCH FROM last_heartbeat)::BIGINT,
-                 EXTRACT(EPOCH FROM created_at)::BIGINT,
-                 0
-               ) >= $2
-         LIMIT 1",
-    )
-    .bind(provider)
-    .bind(threshold)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
-    .is_some()
-}
-
-async fn build_unsupported_rate_limit_entries_pg(pool: &PgPool, now: i64) -> Vec<Value> {
-    let mut providers = Vec::new();
-    for (provider, reason) in UNSUPPORTED_RATE_LIMIT_PROVIDERS {
-        if provider_has_recent_session_usage_pg(pool, provider, now).await {
-            providers.push(unsupported_provider_entry(provider, reason, now));
-        }
-    }
-    providers
-}
-
-fn unsupported_provider_entry(provider: &str, reason: &str, now: i64) -> Value {
-    json!({
-        "provider": provider,
-        "profile_id": "default",
-        "buckets": [],
-        "fetched_at": now,
-        "stale": false,
-        "unsupported": true,
-        "reason": reason,
-    })
 }
 
 pub(crate) fn normalize_profile_id(value: Option<&str>) -> String {
@@ -176,9 +114,6 @@ fn provider_sort_key(provider: &str) -> u8 {
     match provider.to_lowercase().as_str() {
         "claude" => 0,
         "codex" => 1,
-        "gemini" => 2,
-        "opencode" => 3,
-        "qwen" => 4,
         _ => 9,
     }
 }
@@ -190,12 +125,9 @@ mod tests {
     #[test]
     fn sort_provider_payloads_uses_stable_dashboard_order() {
         let mut providers = vec![
-            json!({"provider": "qwen"}),
             json!({"provider": "other"}),
             json!({"provider": "codex"}),
             json!({"provider": "claude"}),
-            json!({"provider": "gemini"}),
-            json!({"provider": "opencode"}),
         ];
 
         sort_provider_payloads(&mut providers);
@@ -204,10 +136,7 @@ mod tests {
             .iter()
             .map(|entry| entry["provider"].as_str().unwrap())
             .collect::<Vec<_>>();
-        assert_eq!(
-            order,
-            vec!["claude", "codex", "gemini", "opencode", "qwen", "other"]
-        );
+        assert_eq!(order, vec!["claude", "codex", "other"]);
     }
 
     #[test]
