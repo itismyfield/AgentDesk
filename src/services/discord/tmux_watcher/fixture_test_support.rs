@@ -5,6 +5,35 @@ use crate::services::discord::inflight::{load_inflight_state, save_inflight_stat
 use crate::services::discord::outbound::o_delivery_evidence::tests::{Fixture, bounded};
 use std::sync::atomic::Ordering;
 
+#[cfg(test)]
+pub(super) async fn with_residual_frame_pool(run: impl AsyncFnOnce(&sqlx::PgPool)) {
+    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        "i7441r_large_frame",
+        "long terminal evidence frame",
+    )
+    .await;
+    let pool = db.connect_and_migrate().await;
+    eprintln!("RESIDUAL_DB initialized {}", db.database_name());
+    run(&pool).await;
+    pool.close().await;
+    db.drop().await;
+}
+
+#[cfg(test)]
+pub(super) async fn run_duration_residual_frames() {
+    with_residual_frame_pool(async |pool| {
+        for large in [false, true] {
+            for replayed in [false, true] {
+                super::o_evidence_tests::residual_frame_with_duration(
+                    pool, replayed, false, large, true,
+                )
+                .await;
+            }
+        }
+    })
+    .await;
+}
+
 pub async fn flush_dlq_tasks() {
     let tasks = DLQ_TASKS.with(|tasks| std::mem::take(&mut *tasks.borrow_mut()));
     for task in tasks {
