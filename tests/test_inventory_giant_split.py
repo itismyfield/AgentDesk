@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import re
 import subprocess
 import sys
 import textwrap
@@ -82,6 +83,17 @@ class InventoryTrackingContractTest(unittest.TestCase):
                 0,
                 f"{snapshot} must remain ignored after de-commit",
             )
+
+    def test_stale_run_recovery_is_defined_in_store_child(self) -> None:
+        store = REPO_ROOT / "src/services/routines/store.rs"
+        parent = store.read_text(encoding="utf-8")
+        definition = r"\bfn\s+recover_stale_running_runs\s*\("
+        self.assertEqual(len(re.findall(definition, parent)), 0, "definition remains in store.rs")
+        self.assertIn("mod stale_run_recovery;", parent.splitlines())
+
+        child = store.with_suffix("") / "stale_run_recovery.rs"
+        self.assertTrue(child.is_file(), f"missing recovery module {child.name}")
+        self.assertEqual(len(re.findall(definition, child.read_text(encoding="utf-8"))), 1)
 
     def test_independent_module_branches_rebase_without_snapshot_conflict(self) -> None:
         """Exercise the #4724 failure mode with two real branches and a rebase.
