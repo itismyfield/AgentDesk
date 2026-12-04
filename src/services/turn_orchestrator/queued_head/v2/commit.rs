@@ -1,6 +1,8 @@
 use super::*;
 use crate::services::discord::runtime_store;
 
+const ADMISSION_RECEIPT_CAP: usize = 256;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
     None,
@@ -25,6 +27,7 @@ impl Owner {
         if self.pending.is_some() {
             return Err("commit unknown: recovery required".into());
         }
+        next.cap_admission_receipts();
         let candidate = serde_json::to_string_pretty(&next).map_err(|e| e.to_string())?;
         let actual = read(&self.path)?;
         if self.last_success_sequence == 0 {
@@ -159,6 +162,14 @@ impl Owner {
         } else {
             record!(tracing::Level::INFO);
         }
+    }
+}
+
+impl SnapshotV2 {
+    fn cap_admission_receipts(&mut self) {
+        let receipts = &mut self.admission_receipts;
+        let overflow = receipts.len().saturating_sub(ADMISSION_RECEIPT_CAP);
+        drop(receipts.drain(..overflow));
     }
 }
 
