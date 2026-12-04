@@ -90,6 +90,186 @@ impl Drop for LiveSupervisor {
     }
 }
 
+#[cfg(all(test, unix))]
+pub(crate) mod recovery {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::thread::ThreadId;
+    use tokio::sync::{Notify, oneshot};
+    use tokio::task::JoinHandle;
+
+    use super::{Arc, Duration, Instant, LiveSupervisor, Mutex};
+
+    pub(crate) struct RecoveryDriver {
+        task: Option<JoinHandle<()>>,
+        pub(crate) ticks: Arc<AtomicUsize>,
+        pub(crate) wakes: Arc<Mutex<Vec<Instant>>>,
+        changed: Arc<Notify>,
+        pub(crate) last_woken_head: Arc<Mutex<Option<u64>>>,
+    }
+
+    impl RecoveryDriver {
+        pub(crate) fn start(supervisor: Arc<LiveSupervisor>, periodic_only: bool) -> Self {
+            // The first recovery tick has already completed with the same Idle generation.
+            let mut driver = Self {
+                task: None,
+                ticks: Arc::new(AtomicUsize::new(1)),
+                wakes: Arc::default(),
+                changed: Arc::default(),
+                last_woken_head: Arc::default(),
+            };
+            if !periodic_only {
+                driver.spawn_ticks(supervisor, None);
+            }
+            driver
+        }
+
+        pub(crate) async fn advance_periodic(
+            &mut self,
+            supervisor: &Arc<LiveSupervisor>,
+            entered: &mut oneshot::Receiver<ThreadId>,
+        ) {
+            if self.task.is_some() {
+                return;
+            }
+            use crate::test_support::wait::{WAIT_CAP, await_within};
+
+            let first = supervisor.last_kick_at().unwrap();
+            let due = first + LiveSupervisor::SUPERVISOR_WAKE_EVERY;
+            let before = due - Duration::from_nanos(1);
+            await_within(supervisor.tick_at(before), WAIT_CAP).await;
+            trace_supervisor_tick(supervisor, self.next_tick(), first);
+            assert_eq!(
+                supervisor.last_kick_at(),
+                Some(first),
+                "woke before the deadline"
+            );
+            assert!(
+                matches!(entered.try_recv(), Err(oneshot::error::TryRecvError::Empty)),
+                "FIFO B must not enter before the periodic wake is due"
+            );
+
+            let wall_anchor = Instant::now();
+            await_within(supervisor.tick_at(due), WAIT_CAP).await;
+            trace_supervisor_tick(supervisor, self.next_tick(), first);
+            assert_eq!(
+                supervisor.last_kick_at(),
+                Some(due),
+                "missed the periodic wake deadline"
+            );
+            *self.last_woken_head.lock().unwrap() = supervisor.woken_head();
+            // Measure admissions against wall time while the supervisor keeps its advanced clock.
+            self.wakes.lock().unwrap().push(wall_anchor);
+            self.spawn_ticks(supervisor.clone(), Some((first, due, wall_anchor)));
+        }
+
+        fn next_tick(&self) -> usize {
+            self.ticks.fetch_add(1, Ordering::SeqCst) + 1
+        }
+
+        fn spawn_ticks(
+            &mut self,
+            supervisor: Arc<LiveSupervisor>,
+            clock: Option<(Instant, Instant, Instant)>,
+        ) {
+            let ticks = self.ticks.clone();
+            let wakes = self.wakes.clone();
+            let changed = self.changed.clone();
+            let woken = self.last_woken_head.clone();
+            let mut previous = supervisor.last_kick_at().unwrap();
+            let first = clock.map_or(previous, |(first, _, _)| first);
+            self.task = Some(tokio::spawn(async move {
+                let period = LiveSupervisor::SUPERVISOR_TICK;
+                let mut interval = tokio::time::interval_at(Instant::now() + period, period);
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    interval.tick().await;
+                    let tick = ticks.fetch_add(1, Ordering::SeqCst) + 1;
+                    if let Some((_, due, wall_anchor)) = clock {
+                        supervisor.tick_at(due + wall_anchor.elapsed()).await;
+                    } else {
+                        supervisor.tick().await;
+                    }
+                    if let Some(at) = supervisor.last_kick_at().filter(|at| *at != previous) {
+                        previous = at;
+                        *woken.lock().unwrap() = supervisor.woken_head();
+                        wakes.lock().unwrap().push(if clock.is_some() {
+                            Instant::now()
+                        } else {
+                            at
+                        });
+                        changed.notify_waiters();
+                    }
+                    trace_supervisor_tick(&supervisor, tick, first);
+                }
+            }));
+        }
+
+        pub(crate) fn wakes_after(&self, anchor: Instant) -> usize {
+            self.wakes
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|wake| **wake >= anchor)
+                .count()
+        }
+
+        pub(crate) async fn boundary_after(&self, anchor: Instant, limit: usize) {
+            loop {
+                let changed = self.changed.notified();
+                tokio::pin!(changed);
+                changed.as_mut().enable();
+                if self.wakes_after(anchor) > limit {
+                    return;
+                }
+                changed.await;
+            }
+        }
+
+        pub(crate) async fn stop(mut self) -> usize {
+            let task = self.task.take().unwrap();
+            task.abort();
+            if let Err(error) = task.await {
+                assert!(
+                    error.is_cancelled(),
+                    "live supervisor driver failed: {error}"
+                );
+            }
+            self.ticks.load(Ordering::SeqCst)
+        }
+    }
+
+    impl Drop for RecoveryDriver {
+        fn drop(&mut self) {
+            if let Some(task) = self.task.take() {
+                task.abort();
+            }
+        }
+    }
+
+    pub(crate) fn trace_supervisor_tick(
+        supervisor: &LiveSupervisor,
+        recovery_tick: usize,
+        first_wake: Instant,
+    ) {
+        let state = supervisor.state();
+        let safe = serde_json::json!({
+            "activity": state["activity"],
+            "reason": state["reason"],
+            "generation": state["generation"],
+            "kickoffs_total": state["kickoffs_total"],
+            "queue_held": state["queue_held"]["reason"],
+        });
+        let last_kick_after_a_ms = supervisor
+            .last_kick_at()
+            .unwrap()
+            .duration_since(first_wake)
+            .as_millis();
+        eprintln!(
+            "A2_SUPERVISOR_TICK recovery_tick={recovery_tick} last_kick_after_a_ms={last_kick_after_a_ms} state={safe}"
+        );
+    }
+}
+
 /// Scripted reads and recorded sends, timed from the test's start on tokio's paused clock.
 type Reader = Arc<dyn Fn(u64) -> Reading + Send + Sync>;
 

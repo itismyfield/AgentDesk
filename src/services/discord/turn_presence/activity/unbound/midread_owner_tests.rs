@@ -1,7 +1,10 @@
 //! Actual foreign-watcher release during a kick's Activity read, followed by live supervisor drain.
 use super::*;
 use crate::services::discord::commands::control::codex_clear_relaunch_tests::settled_owner_observation;
-use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
+use crate::services::discord::turn_presence::supervisor::tests::{
+    LiveSupervisor,
+    recovery::{RecoveryDriver, trace_supervisor_tick},
+};
 
 // The third actual wake closes admission; the absolute bound also covers a claimed dispatch stall.
 const RECOVERY_WAKE_LIMIT: usize = 2;
@@ -180,29 +183,6 @@ impl Drop for FailureLogs {
             }
         }
     }
-}
-
-fn trace_supervisor_tick(
-    supervisor: &LiveSupervisor,
-    recovery_tick: usize,
-    first_wake: tokio::time::Instant,
-) {
-    let state = supervisor.state();
-    let safe = serde_json::json!({
-        "activity": state["activity"],
-        "reason": state["reason"],
-        "generation": state["generation"],
-        "kickoffs_total": state["kickoffs_total"],
-        "queue_held": state["queue_held"]["reason"],
-    });
-    let last_kick_after_a_ms = supervisor
-        .last_kick_at()
-        .unwrap()
-        .duration_since(first_wake)
-        .as_millis();
-    eprintln!(
-        "A2_SUPERVISOR_TICK recovery_tick={recovery_tick} last_kick_after_a_ms={last_kick_after_a_ms} state={safe}"
-    );
 }
 
 fn recovery_kick_observed(logs: &LogSink, channel: ChannelId) -> bool {
@@ -468,96 +448,6 @@ impl Drop for PeriodicCompletionFence {
     }
 }
 
-struct RecoveryDriver {
-    task: Option<tokio::task::JoinHandle<()>>,
-    ticks: Arc<AtomicUsize>,
-    wakes: Arc<std::sync::Mutex<Vec<tokio::time::Instant>>>,
-    changed: Arc<tokio::sync::Notify>,
-    last_woken_head: Arc<std::sync::Mutex<Option<u64>>>,
-}
-
-impl RecoveryDriver {
-    fn start(supervisor: Arc<LiveSupervisor>) -> Self {
-        // The first recovery tick has already completed with the same Idle generation.
-        let ticks = Arc::new(AtomicUsize::new(1));
-        let counted = ticks.clone();
-        let first_wake = supervisor.last_kick_at().unwrap();
-        let wakes = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let observed = wakes.clone();
-        let changed = Arc::new(tokio::sync::Notify::new());
-        let published = changed.clone();
-        let last_woken_head = Arc::new(std::sync::Mutex::new(None));
-        let woken = last_woken_head.clone();
-        let task = tokio::spawn(async move {
-            let mut previous = first_wake;
-            let period = LiveSupervisor::SUPERVISOR_TICK;
-            let mut interval =
-                tokio::time::interval_at(tokio::time::Instant::now() + period, period);
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            loop {
-                interval.tick().await;
-                let tick = counted.fetch_add(1, Ordering::SeqCst) + 1;
-                supervisor.tick().await;
-                if let Some(at) = supervisor.last_kick_at().filter(|at| *at != previous) {
-                    previous = at;
-                    *woken.lock().unwrap() = supervisor.woken_head();
-                    observed.lock().unwrap().push(at);
-                    published.notify_waiters();
-                }
-                trace_supervisor_tick(&supervisor, tick, first_wake);
-            }
-        });
-        Self {
-            task: Some(task),
-            ticks,
-            wakes,
-            changed,
-            last_woken_head,
-        }
-    }
-
-    fn wakes_after(&self, anchor: tokio::time::Instant) -> usize {
-        self.wakes
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|wake| **wake >= anchor)
-            .count()
-    }
-
-    async fn boundary_after(&self, anchor: tokio::time::Instant) {
-        loop {
-            let changed = self.changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            if self.wakes_after(anchor) > RECOVERY_WAKE_LIMIT {
-                return;
-            }
-            changed.await;
-        }
-    }
-
-    async fn stop(mut self) -> usize {
-        let task = self.task.take().unwrap();
-        task.abort();
-        if let Err(error) = task.await {
-            assert!(
-                error.is_cancelled(),
-                "live supervisor driver failed: {error}"
-            );
-        }
-        self.ticks.load(Ordering::SeqCst)
-    }
-}
-
-impl Drop for RecoveryDriver {
-    fn drop(&mut self) {
-        if let Some(task) = self.task.take() {
-            task.abort();
-        }
-    }
-}
-
 #[derive(Default)]
 struct DispatchTimes {
     dequeue_wake: Option<tokio::time::Instant>,
@@ -639,7 +529,7 @@ async fn wait_recovery_entry(
     let deadline = anchor + RECOVERY_SAFETY_LIMIT;
     let result = tokio::select! {
         biased;
-        _ = driver.boundary_after(anchor) => Err("third_actual_wake"),
+        _ = driver.boundary_after(anchor, RECOVERY_WAKE_LIMIT) => Err("third_actual_wake"),
         entry = &mut second.entered => match entry {
             Ok(thread) => Ok(thread),
             Err(_) => Err("provider_probe_closed"),
@@ -727,7 +617,7 @@ async fn supervisor_drains_pair(
     assert_eq!(state["kickoffs_total"], 1);
     let first_wake = supervisor.last_kick_at().unwrap();
     trace_supervisor_tick(supervisor, 1, first_wake);
-    let driver = RecoveryDriver::start(supervisor.clone());
+    let mut driver = RecoveryDriver::start(supervisor.clone(), periodic_only);
     let mut ledger = vec![first.wait(fixture, a).await];
     assert!(
         recovery_kick_observed(logs, fixture.rig.channel),
@@ -790,6 +680,7 @@ async fn supervisor_drains_pair(
     .await;
     let a_cleared = tokio::time::Instant::now();
     let ticks_at_cleanup = driver.ticks.load(Ordering::SeqCst);
+    Box::pin(driver.advance_periodic(supervisor, &mut second.entered)).await;
     ledger.push(
         wait_recovery_entry(
             &mut second,
