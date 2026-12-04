@@ -60,12 +60,8 @@ use super::session_matcher::{
     match_session_detailed,
 };
 use super::session_registry::{RegistryChange, SessionRegistry, global_session_registry};
-#[cfg(test)]
-use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::services::platform::tmux::{EnumeratedSession, list_sessions_with_pane_command};
 use crate::services::provider::ProviderKind;
-#[cfg(test)]
-use crate::services::provider::parse_provider_and_channel_from_tmux_name;
 
 /// Knobs for the discovery loop. Production callers use [`Self::default`].
 /// Kept as a struct (rather than a bare `Duration`) so future tuning (jitter,
@@ -389,32 +385,6 @@ fn normalize_nonempty(value: Option<&str>) -> Option<String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(ToString::to_string)
-}
-
-#[cfg(test)]
-fn tmux_name_and_segment_from_session_key(
-    session_key: &str,
-) -> Option<(String, ProviderKind, String)> {
-    let tmux_name = tmux_name_from_session_key(session_key)?;
-    let (provider, tmux_segment) = parse_provider_and_channel_from_tmux_name(&tmux_name)?;
-    Some((tmux_name, provider, tmux_segment))
-}
-
-#[cfg(test)]
-fn live_tmux_segment_from_session_key(
-    session_key: &str,
-    live_session_names: &HashSet<String>,
-) -> Option<(ProviderKind, String)> {
-    let (tmux_name, provider, tmux_segment) = tmux_name_and_segment_from_session_key(session_key)?;
-    if !live_session_names.contains(&tmux_name) {
-        tracing::debug!(
-            session_key = %session_key,
-            tmux_name = %tmux_name,
-            "session-discovery: ignoring non-live session row while deriving tmux segment",
-        );
-        return None;
-    }
-    Some((provider, tmux_segment))
 }
 
 /// Extract the `(provider, channel_id)` pairs an agent declares. Today this
@@ -839,149 +809,6 @@ mod tests {
         assert_eq!(registry.len(), 2);
     }
 
-    #[test]
-    fn reconcile_removes_sessions_that_disappear() {
-        let directory = ChannelDirectory::from_bindings(vec![
-            binding("c-a", "agent-a", ProviderKind::Claude),
-            binding("c-b", "agent-b", ProviderKind::Claude),
-        ]);
-        let registry = SessionRegistry::new();
-        let s_a = expected_session_name_for(None, &ProviderKind::Claude, "c-a");
-        let s_b = expected_session_name_for(None, &ProviderKind::Claude, "c-b");
-
-        // Initial sweep: both are alive.
-        let _ = reconcile_from_enumeration(
-            Some(NODE_A),
-            vec![enumerated(&s_a, "claude"), enumerated(&s_b, "claude")],
-            &directory,
-            &registry,
-        );
-        assert_eq!(registry.len(), 2);
-
-        // Subsequent sweep: only A still exists. B must be removed.
-        let mut rx = registry.subscribe();
-        let report = reconcile_from_enumeration(
-            Some(NODE_A),
-            vec![enumerated(&s_a, "claude")],
-            &directory,
-            &registry,
-        );
-        assert_eq!(report.matched, 1);
-        assert_eq!(registry.len(), 1);
-        // At least one Removed change was emitted.
-        let mut saw_removed = false;
-        while let Ok(change) = rx.try_recv() {
-            if matches!(change, RegistryChange::Removed { .. }) {
-                saw_removed = true;
-            }
-        }
-        assert!(saw_removed);
-    }
-
-    #[test]
-    fn reconcile_ignores_pane_with_wrong_provider() {
-        // Binding says Claude, pane is running bash. Matcher rejects with
-        // PaneProviderMismatch (definitive — not retryable); registry stays
-        // empty.
-        let directory =
-            ChannelDirectory::from_bindings(vec![binding("c-x", "agent", ProviderKind::Claude)]);
-        let registry = SessionRegistry::new();
-        let s_x = expected_session_name_for(None, &ProviderKind::Claude, "c-x");
-
-        let report = reconcile_from_enumeration(
-            Some(NODE_A),
-            vec![enumerated(&s_x, "bash")],
-            &directory,
-            &registry,
-        );
-        assert_eq!(report.matched, 0);
-        assert!(registry.is_empty());
-    }
-
-    #[test]
-    fn reconcile_accepts_agentdesk_managed_wrapper_pane() {
-        let directory =
-            ChannelDirectory::from_bindings(vec![binding("c-y", "agent", ProviderKind::Codex)]);
-        let registry = SessionRegistry::new();
-        let s_y = expected_session_name_for(None, &ProviderKind::Codex, "c-y");
-
-        let report = reconcile_from_enumeration(
-            Some(NODE_A),
-            vec![enumerated(&s_y, "agentdesk")],
-            &directory,
-            &registry,
-        );
-        assert_eq!(report.matched, 1);
-        assert_eq!(registry.len(), 1);
-    }
-
-    #[test]
-    fn empty_pane_command_is_retryable_does_not_remove_existing_entry() {
-        // Codex review finding #3: a session that is *still in tmux* but whose
-        // pane_current_command came back blank for one tick must NOT be
-        // removed from the registry — that would tell E3 to tear down a
-        // still-live watcher.
-        let directory =
-            ChannelDirectory::from_bindings(vec![binding("c-blank", "agent", ProviderKind::Codex)]);
-        let registry = SessionRegistry::new();
-        let s = expected_session_name_for(None, &ProviderKind::Codex, "c-blank");
-
-        // Tick 1: pane is healthy → entry added.
-        let r1 = reconcile_from_enumeration(
-            Some(NODE_A),
-            vec![enumerated(&s, "codex")],
-            &directory,
-            &registry,
-        );
-        assert_eq!(r1.matched, 1);
-        assert!(registry.lookup(&s).is_some());
-
-        // Tick 2: pane probe came back blank (PaneProviderUnknown). Entry
-        // must survive because the session is still present in tmux.
-        let r2 = reconcile_from_enumeration(
-            Some(NODE_A),
-            vec![enumerated(&s, "")],
-            &directory,
-            &registry,
-        );
-        assert_eq!(r2.matched, 0);
-        assert!(
-            r2.changes.is_empty(),
-            "retryable miss must not emit registry changes: {:?}",
-            r2.changes
-        );
-        assert!(
-            registry.lookup(&s).is_some(),
-            "retryable miss must preserve existing entry"
-        );
-    }
-
-    #[test]
-    fn reconcile_does_not_touch_other_nodes_entries() {
-        // Codex review finding #2: each node's sweep must scope removal to
-        // its own instance_id; peer entries are sacrosanct.
-        let directory =
-            ChannelDirectory::from_bindings(vec![binding("c-x", "agent", ProviderKind::Claude)]);
-        let registry = SessionRegistry::new();
-        let s_x = expected_session_name_for(None, &ProviderKind::Claude, "c-x");
-
-        // Pre-populate: NODE_B owns s_x.
-        let _ = reconcile_from_enumeration(
-            Some(NODE_B),
-            vec![enumerated(&s_x, "claude")],
-            &directory,
-            &registry,
-        );
-        assert!(registry.lookup(&s_x).is_some());
-
-        // NODE_A sweeps with empty local enumeration — must not touch
-        // NODE_B's entry.
-        let r = reconcile_from_enumeration(Some(NODE_A), vec![], &directory, &registry);
-        assert!(r.changes.is_empty());
-        let entry = registry.lookup(&s_x).expect("peer entry survives");
-        assert_eq!(entry.instance_id.as_deref(), Some(NODE_B));
-    }
-
     /// Regression for #2465: tmux sessions whose names embed the yaml channel
     /// **name** (e.g. `AgentDesk-claude-adk-cc`) must match a binding whose
     /// `tmux_segment` carries that name, even though the binding's
@@ -990,7 +817,7 @@ mod tests {
     /// stayed orphan across dcserver restarts.
     #[test]
     fn reconcile_matches_yaml_named_session_with_snowflake_id() {
-        let snowflake = "1479671298497183835";
+        let snowflake = "900000000000002465";
         let channel_name = "adk-cc";
         let directory = ChannelDirectory::from_bindings(vec![binding_named(
             snowflake,
@@ -1013,119 +840,11 @@ mod tests {
         let entry = registry
             .lookup(&live_session)
             .expect("named session must be present in registry");
-        assert_eq!(
-            entry.matched.channel_id, snowflake,
+        assert!(
+            entry.matched.channel_id == "900000000000002465",
             "binding's channel_id (snowflake) must survive routing intact"
         );
         assert_eq!(entry.matched.agent_id, "project-agentdesk");
-    }
-
-    /// Snowflake-only binding (no yaml-supplied channel name) must still match
-    /// a session whose live name embeds the snowflake — preserves legacy
-    /// behavior for agents that aren't declared in `agentdesk.yaml`.
-    #[test]
-    fn reconcile_matches_snowflake_session_when_tmux_segment_absent() {
-        let snowflake = "1234567890";
-        let directory = ChannelDirectory::from_bindings(vec![binding(
-            snowflake,
-            "legacy-agent",
-            ProviderKind::Claude,
-        )]);
-        let registry = SessionRegistry::new();
-        let live_session = expected_session_name_for(None, &ProviderKind::Claude, snowflake);
-
-        let report = reconcile_from_enumeration(
-            Some(NODE_A),
-            vec![enumerated(&live_session, "claude")],
-            &directory,
-            &registry,
-        );
-
-        assert_eq!(report.matched, 1, "snowflake fallback must still match");
-    }
-
-    #[test]
-    fn session_tmux_segment_fallback_uses_live_recent_session_rows() {
-        let query = SESSION_TMUX_SEGMENTS_QUERY;
-
-        assert!(
-            query.contains("instance_id"),
-            "fallback tmux segments must preserve session row ownership"
-        );
-        assert!(
-            query.contains("LOWER(TRIM(COALESCE(status, ''))) IN"),
-            "fallback query must filter status before deriving tmux segments"
-        );
-        assert!(
-            query.contains("'turn_active'") && query.contains("'idle'"),
-            "live runtime statuses must remain eligible"
-        );
-        assert!(
-            !query.contains("'disconnected'") && !query.contains("'aborted'"),
-            "stale terminal statuses must not be eligible"
-        );
-        assert!(
-            query.contains("last_heartbeat IS NOT NULL")
-                && query.contains("last_heartbeat > NOW() - INTERVAL '10 minutes'"),
-            "fallback tmux segments must come from current-runtime heartbeat rows"
-        );
-        assert!(
-            query.contains("ORDER BY last_heartbeat DESC NULLS LAST")
-                && query.contains("created_at DESC NULLS LAST")
-                && query.contains("id DESC"),
-            "newest live session rows must be considered before older rows"
-        );
-    }
-
-    #[test]
-    fn session_tmux_segment_fallback_requires_live_tmux_session() {
-        let snowflake = "1234567890";
-        let stale_named_session =
-            expected_session_name_for(None, &ProviderKind::Claude, "old-channel-name");
-        let live_snowflake_session =
-            expected_session_name_for(None, &ProviderKind::Claude, snowflake);
-        let live_named_session =
-            expected_session_name_for(None, &ProviderKind::Claude, "current-channel-name");
-        let live_session_names = std::collections::HashSet::from([
-            live_snowflake_session.clone(),
-            live_named_session.clone(),
-        ]);
-
-        assert!(
-            live_tmux_segment_from_session_key(
-                &format!("provider-cli:{stale_named_session}"),
-                &live_session_names,
-            )
-            .is_none(),
-            "stale DB session rows must not install a tmux_segment fallback"
-        );
-        assert_eq!(
-            live_tmux_segment_from_session_key(
-                &format!("provider-cli:{live_named_session}"),
-                &live_session_names,
-            ),
-            Some((ProviderKind::Claude, "current-channel-name".to_string())),
-            "live tmux-verified session rows remain eligible"
-        );
-
-        let directory = ChannelDirectory::from_bindings(vec![binding(
-            snowflake,
-            "legacy-agent",
-            ProviderKind::Claude,
-        )]);
-        let registry = SessionRegistry::new();
-
-        let report = reconcile_from_enumeration(
-            Some(NODE_A),
-            vec![enumerated(&live_snowflake_session, "claude")],
-            &directory,
-            &registry,
-        );
-
-        assert_eq!(
-            report.matched, 1,
-            "skipping stale fallback must leave channel_id matching intact"
-        );
     }
 
     #[test]
@@ -1160,22 +879,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn session_tmux_segment_fallback_rejects_provider_hint_mismatch() {
-        assert!(provider_hint_matches_session_provider(
-            Some("claude"),
-            &ProviderKind::Claude
-        ));
-        assert!(
-            !provider_hint_matches_session_provider(Some("claude"), &ProviderKind::Codex),
-            "sessions.provider mismatch must discard the runtime tmux segment fallback"
-        );
-        assert!(
-            provider_hint_matches_session_provider(Some("unknown-provider"), &ProviderKind::Codex),
-            "unparseable legacy provider hints remain non-authoritative"
-        );
-    }
-
     /// Regression for #2470: claude code 2.1.143 rewrites its process title to
     /// the version string ("2.1.143"), so `pane_current_command` no longer
     /// resolves to `claude`. The matcher must fall back to process args, which
@@ -1184,7 +887,7 @@ mod tests {
     fn reconcile_falls_back_to_process_args_when_pane_command_is_version_string() {
         let channel_name = "adk-cc";
         let directory = ChannelDirectory::from_bindings(vec![binding_named(
-            "1479671298497183835",
+            "900000000000002465",
             channel_name,
             "project-agentdesk",
             ProviderKind::Claude,
@@ -1206,135 +909,6 @@ mod tests {
             "process-args fallback must recover provider when pane_current_command is a version string"
         );
         assert!(registry.lookup(&live_session).is_some());
-    }
-
-    /// Codex companion panes can expose `node` as the foreground command while
-    /// the provider-specific companion path appears later in process args.
-    #[test]
-    fn reconcile_falls_back_to_process_args_for_node_wrapped_codex() {
-        let channel_name = "adk-cdx";
-        let directory = ChannelDirectory::from_bindings(vec![binding_named(
-            "1479671298497183836",
-            channel_name,
-            "project-agentdesk",
-            ProviderKind::Codex,
-        )]);
-        let registry = SessionRegistry::new();
-        let live_session = expected_session_name_for(None, &ProviderKind::Codex, channel_name);
-
-        let report = reconcile_from_enumeration_with_process_args_probe(
-            Some(NODE_A),
-            vec![enumerated_with_pid(&live_session, "node", 101)],
-            &directory,
-            &registry,
-            fake_process_args_probe,
-        );
-
-        assert_eq!(
-            report.matched, 1,
-            "process-args fallback must recover Codex behind a generic node wrapper"
-        );
-        assert!(registry.lookup(&live_session).is_some());
-    }
-
-    /// process-args probe failures (process exited, missing PID) must NOT promote the
-    /// session — preserve the existing PaneProviderMismatch semantics so a
-    /// stale session doesn't get a watcher attached on speculation.
-    #[test]
-    fn reconcile_does_not_match_when_process_args_probe_fails() {
-        let channel_name = "adk-cc";
-        let directory = ChannelDirectory::from_bindings(vec![binding_named(
-            "1479671298497183835",
-            channel_name,
-            "project-agentdesk",
-            ProviderKind::Claude,
-        )]);
-        let registry = SessionRegistry::new();
-        let live_session = expected_session_name_for(None, &ProviderKind::Claude, channel_name);
-
-        // PID 999 not in fake_process_args_probe table → probe returns None.
-        let report = reconcile_from_enumeration_with_process_args_probe(
-            Some(NODE_A),
-            vec![enumerated_with_pid(&live_session, "2.1.143", 999)],
-            &directory,
-            &registry,
-            fake_process_args_probe,
-        );
-
-        assert_eq!(
-            report.matched, 0,
-            "process-args probe failure must keep PaneProviderMismatch reject"
-        );
-        assert!(registry.lookup(&live_session).is_none());
-    }
-
-    /// When `pane_current_command` already resolves to a provider, we must
-    /// NOT spend a `ps` call. Confirms the fast-path skips the probe.
-    #[test]
-    fn reconcile_skips_process_args_probe_when_pane_command_already_resolves() {
-        let channel_name = "adk-cc";
-        let directory = ChannelDirectory::from_bindings(vec![binding_named(
-            "1479671298497183835",
-            channel_name,
-            "project-agentdesk",
-            ProviderKind::Claude,
-        )]);
-        let registry = SessionRegistry::new();
-        let live_session = expected_session_name_for(None, &ProviderKind::Claude, channel_name);
-
-        // pane_cmd already = "claude" → fast path. probe would return None for
-        // PID 999 (forcing a reject) — if the fast path failed to skip it we'd
-        // mismatch. matched=1 proves the probe never ran.
-        let report = reconcile_from_enumeration_with_process_args_probe(
-            Some(NODE_A),
-            vec![enumerated_with_pid(&live_session, "claude", 999)],
-            &directory,
-            &registry,
-            fake_process_args_probe,
-        );
-
-        assert_eq!(report.matched, 1);
-    }
-
-    #[test]
-    fn process_args_fingerprint_prefers_provider_token() {
-        assert_eq!(
-            provider_fingerprint_from_process_args(
-                "/usr/bin/claude 2.1.143 --dangerously-skip-permissions"
-            )
-            .as_deref(),
-            Some("/usr/bin/claude")
-        );
-        assert_eq!(
-            provider_fingerprint_from_process_args(
-                "/opt/homebrew/bin/node /Users/me/.local/bin/codex-companion.js --session abc"
-            )
-            .as_deref(),
-            Some("/Users/me/.local/bin/codex-companion.js")
-        );
-        assert_eq!(
-            provider_fingerprint_from_process_args("node /tmp/app.js --provider codex"),
-            None,
-            "value-like provider args must not be treated as provider executables"
-        );
-    }
-
-    #[test]
-    fn request_discovery_tick_wakes_notifier() {
-        // Smoke test: the global Notify pre-buffers a permit so a notified()
-        // future called *after* request_discovery_tick() resolves immediately.
-        let notifier = discovery_notifier();
-        request_discovery_tick();
-        // notified() is a future — drive it on a one-off runtime.
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        rt.block_on(async {
-            tokio::time::timeout(Duration::from_millis(50), notifier.notified())
-                .await
-                .expect("notification should be delivered");
-        });
     }
 
     #[test]

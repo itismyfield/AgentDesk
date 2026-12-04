@@ -27,7 +27,7 @@ pub fn metadata_receipt_origins(metadata: Option<&Value>) -> impl Iterator<Item 
             .get(REFERENCE_FIELD)?
             .as_str()
             .filter(|reference| is_receipt_reference(reference))
-            .map(str::to_string)
+            .map(String::from)
     });
     origin.into_iter().chain(reference)
 }

@@ -426,6 +426,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
             # The workers start at the plan upload; waiting for the base comparison again is red.
             ("rust_scope", "    needs: [changes, rust_build]\n", "    needs: [changes, rust_build, base_compare]\n", "exact needs"),
             ("rust_build", "--retry-mode all-once", "--retry-mode policy", "exact cargo/test command list"),
+            ("rust_build", "--workers 12", "--workers 6", "exact cargo/test command list"),
             # Without CI Main's JUnit times the plan silently splits by test count again.
             ("rust_build", ' "${timings[@]}"\n', "\n", "exact cargo/test command list"),
             ("rust_build", '          mapfile -t timings < <(bash scripts/ci/nextest-timings.sh "$RUNNER_TEMP/nextest-timings" 6)\n', "", "exact cargo/test command list"),
@@ -440,7 +441,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(reason, result.stderr)
         worker = (REPO_ROOT / PR_NEXTEST_WORKER).read_text(encoding="utf-8")
-        changed_worker = worker.replace(" --profile ci --no-tests fail", " --profile ci", 1)
+        changed_worker = worker.replace(" || code=$?", " || true", 1)
         self.assertNotEqual(worker, changed_worker)
         result = self.run_hardening_fixture(workflow, extra_files={PR_NEXTEST_WORKER: changed_worker})
         self.assertNotEqual(result.returncode, 0)
@@ -2244,7 +2245,7 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
             (root / "scripts/ci").mkdir()
             for helper in ("nextest_required.py", "cargo_test_filters.py", "generated_artifact_steps.rb",
                            "main_script_check_shards.rb", Path(PR_NEXTEST_WIRING).name, Path(PR_NEXTEST_WORKER).name,
-                           "preinstalled_tools_wiring.rb"):
+                           "preinstalled_tools_wiring.rb", "nextest_archives.py"):
                 (root / "scripts/ci" / helper).write_bytes((REPO_ROOT / "scripts/ci" / helper).read_bytes())
             # Workflow fixtures isolate wiring; the real checker has its own declaration tests.
             if nested_checker is not None:

@@ -44,22 +44,40 @@ async fn end_turn(pool: &PgPool, turn_id: &str, origins: &[&str], outcome: Termi
 #[tokio::test(flavor = "current_thread")]
 async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg() {
     use super::super::input_result::{InputResult, lookup, metadata_receipt_origins};
+    use crate::db::agents::insert_agent_channels_for_tests as seed_agent;
 
     let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let origin = |worker| DelegationOrigin::new(7_000_001, worker).unwrap().id();
-    let (done, stopped, failed) = (origin("worker-a"), origin("worker-a"), origin("worker-b"));
-    sqlx::query(
-        "INSERT INTO agents (id, name, provider, discord_channel_id)
-         VALUES ('requester', 'requester', 'antigravity', '7000001')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+    seed_agent(&pool, "requester", Some("7000001"), Some("7000002")).await;
+    seed_agent(&pool, "worker-a", Some("7340901"), None).await;
+    seed_agent(&pool, "worker-b", Some("7340902"), None).await;
+    // A delegation as the handoff makes it: minted, then its start channel recorded.
+    let origin = |worker, channel| {
+        let pool = &pool;
+        async move {
+            let minted = admit_origin(pool, "requester", worker, true, None, None);
+            let (metadata, delegation) = minted.await.unwrap();
+            record_target(pool, metadata.as_ref(), channel, None)
+                .await
+                .unwrap();
+            delegation.unwrap().origin.id()
+        }
+    };
+    let done = origin("worker-a", 7_340_901).await;
+    let stopped = origin("worker-a", 7_340_901).await;
+    let failed = origin("worker-b", 7_340_902).await;
     let caller_id = "G-imessage".to_string();
-    let (metadata, _) = admit_origin(&pool, "requester", "worker-a", true, Some(&caller_id), None)
+    let HandoffOrigin {
+        metadata,
+        mut route,
+        ..
+    } = handoff_origin(&pool, "requester", "worker-a", true, Some(&caller_id), None)
         .await
         .unwrap();
+    record_target(&pool, metadata.as_ref(), 7_340_901, route.as_mut())
+        .await
+        .unwrap();
+    route.unwrap().commit().await.unwrap();
     let caller_origins = metadata_receipt_origins(metadata.as_ref()).collect::<Vec<_>>();
     let events = json!([{"kind": "result", "status": "success", "content": "Final: 42"}]);
     sqlx::query(
@@ -91,6 +109,12 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         TerminalOutcome::Failed,
     )
     .await;
+    // A receipt that names no agent, as a Discord one, reports from its recorded start channel.
+    sqlx::query("UPDATE turns SET agent_id = NULL, channel_id = '7340902' WHERE turn_id = $1")
+        .bind("discord:7340901:3")
+        .execute(&pool)
+        .await
+        .unwrap();
     end_turn(
         &pool,
         "discord:7340901:4",
@@ -98,7 +122,7 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         TerminalOutcome::Completed,
     )
     .await;
-    let old = origin("worker-a");
+    let old = origin("worker-a", 7_340_901).await;
     end_turn(
         &pool,
         "discord:7340901:5",
@@ -112,17 +136,65 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         .await
         .unwrap();
 
-    let caller_turn = "discord:7340901:7";
+    // Runs 7, 9, 11, and 12 contradict the records. Run 10 is origin 7's own run, and 8 was
+    // accepted before starts were recorded but runs after newer ones recorded theirs.
+    let not_its_worker = origin("worker-b", 7_340_902).await;
+    let stray = origin("worker-b", 7_340_902).await;
+    let queued_before = DelegationOrigin::new(7_000_001, "worker-a").unwrap().id();
+    let unrecorded = DelegationOrigin::new(7_000_001, "worker-a").unwrap().id();
     let origins = caller_origins
         .iter()
         .map(String::as_str)
         .collect::<Vec<_>>();
+    let ends = [
+        ("7", &[not_its_worker.as_str()][..], "worker-a", "7340901"),
+        ("8", &[queued_before.as_str()][..], "", "7340901"),
+        ("9", &[stray.as_str()][..], "", "7349999"),
+        ("10", &[not_its_worker.as_str()][..], "worker-b", "7340902"),
+        ("11", &[unrecorded.as_str()][..], "worker-b", "7340902"),
+        ("12", origins.as_slice(), "", "7349999"),
+    ];
+    for (turn, ended, agent, channel) in ends {
+        let turn_id = format!("discord:7340901:{turn}");
+        end_turn(&pool, &turn_id, ended, TerminalOutcome::Completed).await;
+        sqlx::query(
+            "UPDATE turns SET agent_id = NULLIF($2, ''), channel_id = $3 WHERE turn_id = $1",
+        )
+        .bind(&turn_id)
+        .bind(agent)
+        .bind(channel)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let caller_turn = "discord:7340901:13";
     end_turn(&pool, caller_turn, &origins, TerminalOutcome::Completed).await;
     let result = lookup(&pool, "worker-a", &caller_id, &[]).await.unwrap();
     assert!(
         matches!(result, Some(InputResult::Terminal(receipt)) if receipt.turn_id == caller_turn)
     );
-    assert_eq!(publish_result_cards(&pool).await.unwrap(), 4);
+    let withheld = || async {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT entity_id FROM audit_logs WHERE entity_type = 'delegation_result' ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        rows
+    };
+
+    // Agent settings changing after the handoff move none of its results.
+    for moved in [
+        "UPDATE agents SET provider = 'codex' WHERE id = 'requester'",
+        "UPDATE agents SET discord_channel_cc = '7349998' WHERE id = 'worker-b'",
+        "UPDATE agents SET discord_channel_cc = '7349997' WHERE id = 'worker-a'",
+    ] {
+        sqlx::query(moved).execute(&pool).await.unwrap();
+    }
+
+    assert_eq!(publish_result_cards(&pool).await.unwrap(), 6);
+    let refused = [not_its_worker.clone(), stray, unrecorded, caller_id.clone()];
+    assert_eq!(withheld().await, refused);
     let cards = || async {
         let rows: Vec<(String, String, String)> = sqlx::query_as(
             "SELECT target, bot, content FROM message_outbox
@@ -134,7 +206,7 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         rows
     };
     let staged = cards().await;
-    assert_eq!(staged.len(), 4, "{staged:?}");
+    assert_eq!(staged.len(), 6, "{staged:?}");
     for (target, bot, _) in &staged {
         assert_eq!(
             (target.as_str(), bot.as_str()),
@@ -144,7 +216,9 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
     let expect = [
         ("✅ 완료", "Final: 42", &done),
         ("⏹ 중단됨", "<#7340901>", &stopped),
-        ("❌ 실패", "<#7340901>", &failed),
+        ("❌ 실패", "<#7340902>", &failed),
+        ("✅ 완료", "<#7340901>", &queued_before),
+        ("✅ 완료", "<#7340902>", &not_its_worker),
         ("✅ 완료", "<#7340901>", &caller_id),
     ];
     for ((_, _, content), (outcome, body, origin)) in staged.iter().zip(expect) {
@@ -175,6 +249,7 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         .unwrap();
     assert_eq!(publish_result_cards(&pool).await.unwrap(), 0);
     assert_eq!(cards().await, staged);
+    assert_eq!(withheld().await, refused);
 
     pool.close().await;
     db.drop().await;

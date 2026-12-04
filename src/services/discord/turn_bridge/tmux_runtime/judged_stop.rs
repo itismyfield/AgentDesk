@@ -341,6 +341,23 @@ pub async fn begin_user_stop(
     begin_stop(shared, provider, channel, bind_unbound, Some(reason)).await
 }
 
+/// Keeps the already-cancelled Herdr token judged by this local slash request until its postlude.
+pub async fn begin_slash_stop(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> (CommandStop, Option<Arc<CancelToken>>) {
+    let judgement = ChannelStop::judge(shared, provider, channel, None, false).await;
+    #[cfg(unix)]
+    let cancelled_herdr = herdr_turn(&judgement)
+        .filter(|token| token.cancelled.load(std::sync::atomic::Ordering::Acquire))
+        .cloned();
+    #[cfg(not(unix))]
+    let cancelled_herdr = None;
+    let stop = begin_judged_stop(shared, provider, channel, Some("/stop"), judgement).await;
+    (stop, cancelled_herdr)
+}
+
 impl ChannelStop {
     /// Matches the row's turn nonce before handing the captured token to the actor's CAS.
     #[cfg(unix)]
@@ -410,6 +427,16 @@ async fn begin_stop(
     reason: Option<&str>,
 ) -> CommandStop {
     let judgement = ChannelStop::judge(shared, provider, channel, None, bind_unbound).await;
+    begin_judged_stop(shared, provider, channel, reason, judgement).await
+}
+
+async fn begin_judged_stop(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    reason: Option<&str>,
+    judgement: ChannelJudgement,
+) -> CommandStop {
     #[cfg(unix)]
     if let Some(reason) = reason
         && let Some(token) = herdr_turn(&judgement)

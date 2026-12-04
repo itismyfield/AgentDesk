@@ -66,7 +66,7 @@ pub(super) async fn component(
     );
     let reply = match origin.resolve(data.shared.pg_pool.as_ref()).await {
         Ok(origin) => click_reply(&Loopback, click, &origin, &actor).await,
-        Err(error) => format!("위임 카드를 읽지 못했습니다: {error}"),
+        Err(error) => ["위임 카드를 읽지 못했습니다: ", &error].concat(),
     };
     component
         .edit_response(ctx, serenity::EditInteractionResponse::new().content(reply))

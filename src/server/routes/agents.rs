@@ -1094,10 +1094,12 @@ pub async fn agent_handoff(
     };
 
     use crate::services::agents::delegation::{HandoffOrigin, handoff_origin};
+    let delegation_error =
+        |status, error: &str| (status, Json(json!({"ok": false, "error": error})));
     let HandoffOrigin {
         metadata,
         delegation,
-        route,
+        mut route,
     } = match handoff_origin(
         pool,
         &body.from_agent_id,
@@ -1112,7 +1114,7 @@ pub async fn agent_handoff(
         Err((status, error)) => {
             super::imessage_input_notice::not_echoed(notice.as_deref(), 0, "handoff", error);
             let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
-            return (status, Json(json!({"ok": false, "error": error})));
+            return delegation_error(status, error);
         }
     };
 
@@ -1127,6 +1129,7 @@ pub async fn agent_handoff(
         body.expect_reply,
         body.source,
         metadata,
+        route.as_mut(),
     )
     .await;
     if let Some(route) = route {
@@ -1135,16 +1138,10 @@ pub async fn agent_handoff(
             .as_ref()
             .err()
             .is_none_or(|error| error.status() == StatusCode::SERVICE_UNAVAILABLE);
-        let settled = if keep_route {
-            route.commit().await
-        } else {
-            route.rollback().await
-        };
-        if let Err(error) = settled {
-            tracing::error!(%error, "delegation route settlement failed");
-            return (
+        if settle_delegation_route(route, keep_route).await.is_err() {
+            return delegation_error(
                 StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"ok": false, "error": "delegation_route_unavailable"})),
+                "delegation_route_unavailable",
             );
         }
     }
@@ -1179,6 +1176,19 @@ pub async fn agent_handoff(
             (error.status(), Json(error.body()))
         }
     }
+}
+
+#[tracing::instrument(skip_all, level = "debug", err(Debug))]
+async fn settle_delegation_route(
+    route: sqlx::Transaction<'_, sqlx::Postgres>,
+    keep: bool,
+) -> Result<(), anyhow::Error> {
+    let result = if keep {
+        route.commit().await
+    } else {
+        route.rollback().await
+    };
+    result.map_err(|error| anyhow::Error::new(error).context("delegation route settlement failed"))
 }
 
 #[cfg(all(test, unix))]
