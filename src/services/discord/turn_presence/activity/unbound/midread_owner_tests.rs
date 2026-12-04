@@ -2,6 +2,7 @@
 use super::*;
 use crate::services::discord::commands::control::codex_clear_relaunch_tests::settled_owner_observation;
 use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
+use crate::test_support::wait::await_within;
 
 // The third actual wake closes admission; the absolute bound also covers a claimed dispatch stall.
 const RECOVERY_WAKE_LIMIT: usize = 2;
@@ -297,11 +298,12 @@ struct DrainCase {
     began: tokio::time::Instant,
     label: &'static str,
     periodic_only: bool,
+    advance_recovery_tick: bool,
 }
 
 struct WakeObservations {
     completion_release: tokio::sync::watch::Sender<bool>,
-    completion_blocked: Arc<AtomicUsize>,
+    completion_blocked: tokio::sync::watch::Receiver<usize>,
     requests: Arc<std::sync::Mutex<Vec<&'static str>>>,
     _hook: crate::services::discord::queue_io::IdleQueueKickHookResetForTests,
 }
@@ -309,10 +311,9 @@ struct WakeObservations {
 impl WakeObservations {
     fn install(channel: ChannelId, periodic_only: bool) -> Self {
         let (completion_release, _) = tokio::sync::watch::channel(!periodic_only);
-        let completion_blocked = Arc::new(AtomicUsize::new(0));
+        let (blocked, completion_blocked) = tokio::sync::watch::channel(0);
         let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
         let release = completion_release.clone();
-        let blocked = completion_blocked.clone();
         let observed = requests.clone();
         let hook = crate::services::discord::queue_io::set_idle_queue_kick_hook_for_tests(
             Arc::new(move |_, _, candidate, reason| {
@@ -327,7 +328,7 @@ impl WakeObservations {
                     if periodic_only && reason == "turn_completion_event" {
                         let mut released = release.subscribe();
                         if !*released.borrow_and_update() {
-                            blocked.fetch_add(1, Ordering::SeqCst);
+                            blocked.send_modify(|count| *count += 1);
                         }
                         loop {
                             let open = *released.borrow_and_update();
@@ -354,7 +355,7 @@ impl WakeObservations {
     }
 
     fn completion_blocked(&self) -> usize {
-        self.completion_blocked.load(Ordering::SeqCst)
+        *self.completion_blocked.borrow()
     }
 
     fn release(&self) {
@@ -474,6 +475,7 @@ struct RecoveryDriver {
     wakes: Arc<std::sync::Mutex<Vec<tokio::time::Instant>>>,
     changed: Arc<tokio::sync::Notify>,
     last_woken_head: Arc<std::sync::Mutex<Option<u64>>>,
+    advance_to_due: Arc<AtomicBool>,
 }
 
 impl RecoveryDriver {
@@ -488,8 +490,11 @@ impl RecoveryDriver {
         let published = changed.clone();
         let last_woken_head = Arc::new(std::sync::Mutex::new(None));
         let woken = last_woken_head.clone();
+        let advance_to_due = Arc::new(AtomicBool::new(false));
+        let advance = advance_to_due.clone();
         let task = tokio::spawn(async move {
             let mut previous = first_wake;
+            let mut clock_offset = Duration::ZERO;
             let period = LiveSupervisor::SUPERVISOR_TICK;
             let mut interval =
                 tokio::time::interval_at(tokio::time::Instant::now() + period, period);
@@ -497,11 +502,17 @@ impl RecoveryDriver {
             loop {
                 interval.tick().await;
                 let tick = counted.fetch_add(1, Ordering::SeqCst) + 1;
-                supervisor.tick().await;
+                let started = tokio::time::Instant::now();
+                if advance.swap(false, Ordering::SeqCst) {
+                    let due = previous + LiveSupervisor::SUPERVISOR_WAKE_EVERY;
+                    clock_offset = due.saturating_duration_since(started);
+                }
+                supervisor.tick_at(started + clock_offset).await;
                 if let Some(at) = supervisor.last_kick_at().filter(|at| *at != previous) {
                     previous = at;
                     *woken.lock().unwrap() = supervisor.woken_head();
-                    observed.lock().unwrap().push(at);
+                    // Measure the actual dispatch and cleanup bounds on the runtime clock.
+                    observed.lock().unwrap().push(started);
                     published.notify_waiters();
                 }
                 trace_supervisor_tick(&supervisor, tick, first_wake);
@@ -513,6 +524,7 @@ impl RecoveryDriver {
             wakes,
             changed,
             last_woken_head,
+            advance_to_due,
         }
     }
 
@@ -710,6 +722,7 @@ async fn supervisor_drains_pair(
         began,
         label,
         periodic_only,
+        advance_recovery_tick,
     } = case;
     let _failure_logs = FailureLogs(logs.clone());
     // Capture A before its spawn; the existing transition fence suppresses direct finalizer dequeue.
@@ -754,7 +767,7 @@ async fn supervisor_drains_pair(
     if let Some(fence) = completion_fence.as_mut() {
         fence.hold(fixture).await;
     }
-    let producers = WakeObservations::install(fixture.rig.channel, periodic_only);
+    let mut producers = WakeObservations::install(fixture.rig.channel, periodic_only);
     let mut second = ProviderTurn::arm(fixture.rig.channel.get());
     let timing = RecoveryTiming::watch(fixture, &driver, b);
     tokio::task::yield_now().await;
@@ -790,6 +803,18 @@ async fn supervisor_drains_pair(
     .await;
     let a_cleared = tokio::time::Instant::now();
     let ticks_at_cleanup = driver.ticks.load(Ordering::SeqCst);
+    if advance_recovery_tick {
+        if periodic_only {
+            await_within(
+                producers.completion_blocked.wait_for(|count| *count > 0),
+                DRAIN_LIMIT,
+            )
+            .expect("completion kick must reach the periodic fixture barrier");
+        }
+        // Make the next supervisor sample due after A settles. Keep the actual PG,
+        // process and dispatch deadlines on the runtime clock.
+        driver.advance_to_due.store(true, Ordering::SeqCst);
+    }
     ledger.push(
         wait_recovery_entry(
             &mut second,
@@ -1049,6 +1074,7 @@ async fn a2_actual_foreign_watcher_release_mid_kick_read_is_superseded_then_supe
             began,
             label: "midread_foreign_release",
             periodic_only: false,
+            advance_recovery_tick: false,
         },
     )
     .await;
@@ -1197,6 +1223,7 @@ async fn no_core_stale_canonical_phase(periodic_only: bool) {
             began: tokio::time::Instant::now(),
             label: "s1_no_core_stale_canonical",
             periodic_only,
+            advance_recovery_tick: true,
         },
     )
     .await;
