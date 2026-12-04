@@ -513,9 +513,8 @@ fn other_execution(rig: &Rig) -> (String, PathBuf) {
     (nonce, PreparedIncarnation::create(context).unwrap().path)
 }
 
-/// A create whose reply was lost never got its launch token, so its shell under the
-/// channel's label names no launch: the Pending retires at once and the shell is left to the idle
-/// close, while a fresh launch carries its own token.
+/// A lost create reply leaves a tokenless shell under the channel label for idle close.
+/// The Pending retires immediately, and a fresh launch gets its own token.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lost_create_reply_leaves_a_tokenless_shell_and_the_pending_retires_pg() {
     let rig = Rig::new().await;
