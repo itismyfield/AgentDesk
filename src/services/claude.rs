@@ -3941,7 +3941,7 @@ mod claude_tui_session_resolution_tests {
 ⏺ acknowledged, nothing to run
 ✻ Brewed for 1s
 ─────────────────────────────────────────────────────────────────────────────
-❯ [User: 0hbujang (ID: 343742347365974026)] follow-up whose Enter was dropped
+❯ [User: 0hbujang (ID: 900000000004865321)] follow-up whose Enter was dropped
 ─────────────────────────────────────────────────────────────────────────────
   CLAUDE.md: 1, MCP: 2 │ Tools: 0 done
   ⏵⏵ bypass permissions on"
