@@ -1551,6 +1551,7 @@ outbox-transaction/OutboxTransactionPreSource.cfg	OutboxTransaction	SourceDecisi
 outbox-transaction/OutboxTransactionPreobserve.cfg	OutboxTransaction	ProviderObservationPointPreserved,InsertUsesObservedDesignation	-
 outbox-transaction/OutboxTransactionService.cfg	OutboxTransaction	-	-
 outbox-transaction/OutboxTransactionSplitInsert.cfg	OutboxTransaction	AtomicCompletion,CommittedNoticeExactlyOnce,RollbackHasNoNewNotice,SameTransaction	-
+record-lock/RecordLock.cfg	RecordLock	-	-
 replay-evidence/CurrentLive.cfg	ReplayEvidence	-	-
 replay-evidence/CurrentRecovery.cfg	ReplayEvidence	-	-
 replay-evidence/Forge.cfg	ReplayEvidence	PrivateIssueOnly,ClassificationNeedsEvidence	-
