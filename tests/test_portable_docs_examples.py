@@ -30,6 +30,16 @@ class PortableDocsExamplesTests(unittest.TestCase):
         self.assertEqual(text.count("shared_prompt:"), 1)
         self.assertNotIn("/IDENTITY.md", text)
 
+    def test_session_naming_probe_uses_synthetic_discord_id(self):
+        text = self.read("docs/session-naming.design.md")
+        appendix = re.search(r"(?ms)^# 부록 D\..*?\n(.*?)^# 부록 E\.", text)
+        self.assertIsNotNone(appendix)
+        discord_ids = set(re.findall(r"(?<![0-9])[0-9]{19}(?![0-9])", appendix.group(1)))
+        self.assertTrue(
+            discord_ids == {"1234567890123456789"},
+            "appendix D must use one synthetic Discord ID",
+        )
+
     def test_readme_cluster_snippet_uses_starter_node_names(self):
         text = self.read("README.md")
 
