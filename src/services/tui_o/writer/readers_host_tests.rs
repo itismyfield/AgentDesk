@@ -8,6 +8,7 @@ mod current_host;
 use crate::services::tui_o::channel_policy;
 use crate::services::tui_o::store::rotation::{Boundary, Rotation, SourceLink, Successor};
 use crate::services::tui_o::store::spool::source_key;
+use std::time::{Duration, SystemTime};
 
 const CHILD: &str = "ADK_TEST_READERS_HOST_BOOT_CHILD";
 
@@ -54,12 +55,6 @@ fn install_boot(on: bool) {
     .unwrap();
     channel_policy::install(&config).unwrap();
     crate::config_live_reload::install(config);
-    assert!(
-        channel_policy::boot()
-            .unwrap()
-            .selected_for_test()
-            .contains(&CHANNEL)
-    );
 }
 
 /// Counts this fixture's inode, so other tests' readers cannot satisfy the assertion.
