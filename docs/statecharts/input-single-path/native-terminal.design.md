@@ -16,7 +16,7 @@ A/B 모두 새 launch·입력 재전송·kill/삭제 권한을 주지 않는다.
 ## 확인한 결함
 
 1. `src/services/tui_o/writer/input_facts/native.rs:462`는 strict interrupt user row도 Prompt로 만든다. `src/services/tui_o/writer/input_facts/native/projection/fold.rs:123`의 foreign Prompt 검사가 `:187`의 aborted Closed보다 앞서 barrier를 저장한다. 직전 PG 실패는 own membership 640..1001, interrupt 1001..1207이며 source Some/AnyKey true다. `src/services/tui_o/shadow/identity.rs:71`은 이미 strict terminator를 우선한다.
-2. raw EOF fixture는 `src/services/discord/router/message_handler/provider_dispatch_herdr_http_start_tests.rs`의 (시험 정리로 삭제된) 시험에서 strict turn_duration JSON을 newline 없이 쓴다. 일반 capture `src/services/tui_o/shadow/capture.rs:384,403`과 native prefix decoder `src/services/tui_o/writer/input_facts/native.rs:506`은 그 tail을 완전한 row로 내보내지 않는다. 결과 생성자 `src/services/discord/turn_finalizer/native_supply.rs:689`는 close.end≤observed.through를 요구하므로 raw tail을 별도 증거 없이 완료시킬 수 없다.
+2. raw EOF fixture는 `src/services/discord/router/message_handler/provider_dispatch_herdr_http_start_tests.rs`에서 strict turn_duration JSON을 newline 없이 쓴다. 일반 capture `src/services/tui_o/shadow/capture.rs:384,403`과 native prefix decoder `src/services/tui_o/writer/input_facts/native.rs:506`은 그 tail을 완전한 row로 내보내지 않는다. 결과 생성자 `src/services/discord/turn_finalizer/native_supply.rs:689`는 close.end≤observed.through를 요구하므로 raw tail을 별도 증거 없이 완료시킬 수 없다.
 
 읽기 전용 main 기준 `ffa099d4f4a6a68c26171fb464f7b5edffca2e5f`: complete-line guard는 `shadow/capture.rs:331,350`, strict terminator 우선은 `shadow/identity.rs:71`에 있다. 둘 다 재구현·완화하지 않는다. 앞선 HTTP 비교(#8148 0/5, #8212/main 5/5)와 B 후 3/5는 이전 보고서의 코드별 실행 증거다. 이번 레그에는 재실행하지 않는다.
 

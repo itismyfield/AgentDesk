@@ -31,4 +31,4 @@ main 병합 확인(`git merge d40c06eb47`: Already up to date) 뒤 기존 D3 11c
 
 ## 구현 시험 인계
 
-기존 `provider_dispatch_live_end_tests.rs` (removed)은 O 비활성/일반 DiscordGateway(None) 조합이다. 이 존재만으로 G external+O 조합을 PASS로 세지 않는다. 실제 HTTP 외부 own-turn의 execution-gone 시험은 notice 거절 시 custody, notice Delivered 뒤 row/token0·reader wake·next input1을 확인한다. 자기 terminal이 E 뒤 flush되거나 마지막 newline 없이 남으면 별도 실패 안내 없이 reader admission·O 본문1·cleanup1이어야 한다. successor/unread 보존과 terminal 발견 시 양보 제거 mutant도 포함한다.
+기존 `provider_dispatch_live_end_tests.rs` (삭제됨)은 O 비활성/일반 DiscordGateway(None) 조합이다. 이 존재만으로 G external+O 조합을 PASS로 세지 않는다. 실제 HTTP 외부 own-turn의 execution-gone 시험은 notice 거절 시 custody, notice Delivered 뒤 row/token0·reader wake·next input1을 확인한다. 자기 terminal이 E 뒤 flush되거나 마지막 newline 없이 남으면 별도 실패 안내 없이 reader admission·O 본문1·cleanup1이어야 한다. successor/unread 보존과 terminal 발견 시 양보 제거 mutant도 포함한다.

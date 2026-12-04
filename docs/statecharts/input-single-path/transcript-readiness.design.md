@@ -104,7 +104,7 @@ R=준비 증거, D=draft/사용자 입력 focus veto, W=관측/wake, K=first-key
 | provider_dispatch/owner_input.rs:193, :211, :232, :309 | active person은 hand_busy 주입, synthetic은 기존 큐 대기 | **불변(busy 주입 유지)**. #8077 forward preflight 순서 및 busy/idle 소유권 분기를 바꾸지 않음 |
 | discord/router/message_handler/intake_turn.rs:1558 → :1763 into_busy_pane | native Running이면 readiness wait를 건너뛰고 busy queue | **불변(busy 주입 유지)**. 새 Idle R wait나 hold_front를 이 분기 앞에 넣지 않음 |
 | provider_dispatch/owner_input.rs:1065 → :1076 Registration::observed → input_owner/effect.rs:212 | native Running 발견 뒤 Busy leaf → busy_inject::inject_owned | **불변(busy 주입 유지)**. stash.rs:62/:97/:103의 gate/paste/Enter, existing receipt/observer 불변 |
-| `provider_dispatch/owner_input_busy_gate_tests.rs` (removed) | Running 입력의 native root와 paste,Enter를 기대 | 기존 기대 유지. 이 설계에서 제품 시험을 실행했다고 주장하지 않음 |
+| `provider_dispatch/owner_input_busy_gate_tests.rs` (삭제됨) | Running 입력의 native root와 paste,Enter를 기대 | 기존 기대 유지. 이 설계에서 제품 시험을 실행했다고 주장하지 않음 |
 | tui_input/actor/gate.rs:31, :38, :61, :74; actor/pane.rs:216 | generic gate도 marker/busy/MCP | Claude **Idle prompt branch만** R proof; Busy context/명시 UI control/Codex 분기는 기존 동작 |
 | tui_input/submission.rs:59, :77, :80 | capture+submission_admits가 독립 ready 권한 | Idle caller의 proof 없는 PASS만 제거. SubmitContext::Busy/Busy leaf는 R 요구 없이 기존 판정·키열 유지 |
 | input.rs:352, :372, :382, :410, :452 | busy compact literal/Enter 및 화면 확인 | pending compact를 terminal 이후 Idle에만 한 번. D 유지 |
