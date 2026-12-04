@@ -326,7 +326,8 @@ def policy_errors(policy: dict, base: Snapshot, current: Snapshot) -> list[str]:
         if not isinstance(maximum, int) or isinstance(maximum, bool) or maximum < 0:
             errors.append("budget max_bytes must be a nonnegative integer")
             continue
-        amount = lambda view: sum(len(b.data) for b in view.blobs if any(fnmatchcase(b.path, p) for p in patterns))
+        amount = lambda view: sum(len(b.data) for b in view.blobs
+                                  if any(fnmatchcase(b.path.casefold(), p.casefold()) for p in patterns))
         original, actual = amount(base), amount(current)
         limit = min(maximum, original)
         if actual > limit:

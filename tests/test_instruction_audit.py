@@ -123,6 +123,10 @@ class ReviewedPolicyTests(unittest.TestCase):
         policy = self.policy(budgets=[{"name": "docs", "paths": ["*.md"], "max_bytes": 99999}])
         self.assertIn("non-growth limit 6", audit.policy_errors(policy, base, larger)[0])
         self.assertEqual(audit.policy_errors(policy, base, base), [])
+        for path in ("docs/a.MD", "DOCS/A.md", "docs/a.md"):
+            with self.subTest(path=path):
+                renamed = view(audit.Blob(path, b"larger text\n"))
+                self.assertIn("non-growth limit 6", audit.policy_errors(policy, base, renamed)[0])
 
     def test_removed_executable_or_consumed_input_requires_existing_reviewed_replacement(self):
         for path in ("skills/run.sh", "docs/statecharts/x/Model.tla", "docs/discord-slash-autocomplete.md"):
