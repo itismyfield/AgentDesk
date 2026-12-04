@@ -195,7 +195,7 @@ async fn a_watcherless_herdr_pane_follows_on_its_own_bot_runtime_pg() {
     let f = Fixture::new(false).await;
     f.set(Some(OLD), false, Some(OLD)).await;
     f.host_on_herdr(&f.key, &f.shared.token_hash).await;
-    let (first, _registry, first_key) = f.second_bot(Some(OLD)).await;
+    let (first, registry, first_key) = f.second_bot(Some(OLD)).await;
     f.host_on_herdr(&first_key, &first.token_hash).await;
     dedupe::admit_herdr_execution(&f.tmux, "nonce-8261");
     f.rotate();
@@ -204,6 +204,9 @@ async fn a_watcherless_herdr_pane_follows_on_its_own_bot_runtime_pg() {
     assert_eq!(f.stored().await, (new.clone(), new));
     assert_eq!(f.turn_start_session().await, Some(Some(NEW.to_string())));
     assert_eq!(f.row(&first_key).await.as_deref(), Some(OLD));
+    drop(first);
+    drop(registry);
+    f.close().await;
 }
 
 // A watcher owner the idle bot's rehydrate restored for a channel another bot owns moves that
@@ -294,7 +297,7 @@ fn a_queued_herdr_adoption_whose_selector_followed_lets_the_next_hook_adopt_pg()
 struct Fixture {
     _root: crate::config::TestRuntimeRootGuard,
     _db: crate::db::auto_queue::test_support::TestPostgresDb,
-    _api: tokio::task::AbortHandle,
+    _api: tokio::task::JoinHandle<()>,
     _dir: tempfile::TempDir,
     pool: sqlx::PgPool,
     shared: Arc<SharedData>,
@@ -369,6 +372,29 @@ impl Fixture {
             frozen,
             rotated,
         }
+    }
+
+    async fn close(self) {
+        use crate::test_support::wait::{WAIT_CAP, await_within};
+
+        let Self {
+            _db: db,
+            _api: api,
+            pool,
+            shared,
+            ..
+        } = self;
+        drop(shared);
+        api.abort();
+        let stopped = await_within(api, WAIT_CAP)
+            .await
+            .expect_err("the selector HTTP server must run until shutdown");
+        assert!(stopped.is_cancelled(), "selector HTTP server: {stopped}");
+        crate::db::postgres::close_test_pool(pool.clone(), "rotation selector")
+            .await
+            .expect("close the selector pool before dropping its database");
+        assert!(pool.is_closed());
+        db.drop().await;
     }
 
     /// The channel's cache and clear mark, and the stored selector.
@@ -534,7 +560,7 @@ impl Fixture {
 }
 
 /// Serves the real runtime API on `pool`, so the selector hook writes and reads real rows.
-async fn serve_api(pool: &sqlx::PgPool) -> tokio::task::AbortHandle {
+async fn serve_api(pool: &sqlx::PgPool) -> tokio::task::JoinHandle<()> {
     let config = crate::config::Config::default();
     let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
     let broadcast = crate::eventbus::new_broadcast();
@@ -553,5 +579,5 @@ async fn serve_api(pool: &sqlx::PgPool) -> tokio::task::AbortHandle {
     crate::services::discord::internal_api::init(port, Some(pool.clone()));
     let serving = axum::Router::new().nest("/api", app);
     let serving = serving.into_make_service_with_connect_info::<std::net::SocketAddr>();
-    tokio::spawn(async move { axum::serve(listener, serving).await.unwrap() }).abort_handle()
+    tokio::spawn(async move { axum::serve(listener, serving).await.unwrap() })
 }
