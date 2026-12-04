@@ -16,7 +16,7 @@ use crate::services::tmux_common as tc;
 
 const WAIT: Duration = Duration::from_millis(if cfg!(test) { 250 } else { 45_000 });
 
-type Target = (HerdrTarget, String, String);
+type Target = (HerdrTarget, String, String, String);
 
 async fn target(shared: &SharedData, channel: ChannelId) -> Result<Target, String> {
     shared
@@ -78,7 +78,7 @@ async fn target(shared: &SharedData, channel: ChannelId) -> Result<Target, Strin
     let pane = herdr_endpoints()
         .target(record)
         .ok_or("pane endpoint 미확인")?;
-    Ok((pane, logical, native))
+    Ok((pane, logical, native, record.execution_nonce.clone()))
 }
 
 fn wait<T>(mut observe: impl FnMut() -> Result<T, String>) -> Result<T, String> {
@@ -105,7 +105,7 @@ fn screen(pane: &HerdrTarget) -> Result<String, String> {
 fn ready_pane(pane: &HerdrTarget) -> Result<(), String> {
     ready(&screen(pane)?)
         .then_some(())
-        .ok_or("pane ready 대기 시간 초과".into())
+        .ok_or("pane 준비를 확인하지 못했습니다. 진행 중인 턴이 끝난 뒤 다시 바꿔 주세요.".into())
 }
 
 fn ready(capture: &str) -> bool {
@@ -186,7 +186,7 @@ fn record(session: &str, after: f64) -> Result<Value, &'static str> {
 async fn with_ready_pane<T: Send + 'static>(
     shared: &Arc<SharedData>,
     (token, channel): (&str, ChannelId),
-    apply: impl FnOnce(&HerdrTarget, &str, f64) -> Result<T, String> + Send + 'static,
+    apply: impl FnOnce(&Target, f64) -> Result<T, String> + Send + 'static,
     save: impl FnOnce(&T, &mut crate::services::discord::DiscordBotSettings),
 ) -> Result<T, String> {
     let after = SystemTime::now()
@@ -200,21 +200,21 @@ async fn with_ready_pane<T: Send + 'static>(
         let shared = reader;
         let handle = tokio::runtime::Handle::current();
         let original = handle.block_on(target(&shared, channel))?;
-        let (pane, logical, native) = original.clone();
-        wait(|| ready_pane(&pane))?;
-        composer_lock::with_composer_mutation_lock(&logical, || {
+        let (pane, logical, _, _) = &original;
+        wait(|| ready_pane(pane))?;
+        composer_lock::with_composer_mutation_lock(logical, || {
             if handle.block_on(target(&shared, channel))? != original {
                 return Err("pane 소유 실행 변경".into());
             }
-            let capture = screen(&pane)?;
-            if composer_lock::composer_admission(&logical, || Some(capture.clone()))
+            let capture = screen(pane)?;
+            if composer_lock::composer_admission(logical, || Some(capture.clone()))
                 != composer_lock::ComposerAdmission::Any
                 || !ready(&capture)
                 || !tc::tmux_capture_indicates_claude_tui_exact_empty_composer(&capture)
             {
                 return Err("초안 보호: draft 또는 준비 상태가 바뀌었습니다".into());
             }
-            let result = apply(&pane, &native, after)?;
+            let result = apply(&original, after)?;
             if handle.block_on(target(&shared, channel))? != original {
                 return Err("적용 미확인: pane 소유 실행 변경".into());
             }
@@ -223,15 +223,20 @@ async fn with_ready_pane<T: Send + 'static>(
     })
     .await
     .map_err(|e| e.to_string())??;
-    // No relaunch is queued: the live pane already runs this value.
     let mut settings = shared.settings.write().await;
     let mut candidate = settings.clone();
     save(&applied, &mut candidate);
     candidate
         .try_save_bot_settings(token)
-        .map_err(|e| format!("pane에는 적용했지만 채널 설정 저장 실패: {e}"))?;
+        .map_err(|e| format!("채널 설정 저장 실패: {e}"))?;
     *settings = candidate;
     Ok(applied)
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) enum EffortApply {
+    Live,
+    NextLaunch,
 }
 
 pub(super) async fn effort(
@@ -239,13 +244,21 @@ pub(super) async fn effort(
     token: &str,
     channel: ChannelId,
     level: &'static str,
-) -> Result<(), String> {
+) -> Result<EffortApply, String> {
     // The overlay lists these left to right.
     let steps = ["low", "medium", "high", "xhigh", "max"]
         .into_iter()
         .position(|listed| listed == level)
         .ok_or("Herdr effort 선택창에 없는 값입니다")?;
-    let apply = move |pane: &HerdrTarget, native: &str, after| {
+    let apply = move |(pane, logical, native, nonce): &Target, after| {
+        #[cfg(unix)]
+        if crate::services::claude::tui_session_launch::herdr_launched_with_ultracode(
+            logical, nonce,
+        ) {
+            return Ok(EffortApply::NextLaunch);
+        }
+        #[cfg(not(unix))]
+        let _ = (logical, nonce);
         use input::TuiInputAction::{Enter, Left, Literal, Right};
         let send =
             |plan: &[input::TuiInputAction]| host_input::run_herdr(pane, plan, None).into_legacy();
@@ -272,13 +285,13 @@ pub(super) async fn effort(
             })
             .map_err(|reason| format!("적용 미확인: {reason}"))
         };
-        choose().map_err(|reason| {
+        choose().map(|()| EffortApply::Live).map_err(|reason| {
             let open = tc::tmux_capture_indicates_claude_tui_selector_open;
             close_after(pane, reason, open, "effort 선택창")
         })
     };
     let key = channel.get().to_string();
-    with_ready_pane(shared, (token, channel), apply, |(), settings| {
+    with_ready_pane(shared, (token, channel), apply, |_, settings| {
         settings
             .channel_effort_levels
             .insert(key, level.to_string());
@@ -306,7 +319,7 @@ pub(in crate::services::discord::commands) async fn fast(
     {
         return Err("Herdr /fast는 live Claude TUI pane에서만 지원합니다.".into());
     }
-    let apply = move |pane: &HerdrTarget, native: &str, after| {
+    let apply = move |(pane, _, native, _): &Target, after| {
         let read = |after| {
             record(native, after).map_err(str::to_string)?["fast_mode"]
                 .as_bool()

@@ -20,6 +20,7 @@ use crate::services::claude_tui::{
 };
 use crate::services::discord::host_defer_gate::tests::map_channel;
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
+use crate::services::tmux_common as tc;
 use crate::test_support::wait::{WAIT_CAP, await_within, join_within, recv_within};
 
 const CHANNEL: u64 = 7_940_001;
@@ -318,6 +319,23 @@ fn herdr_effort_applies_and_reports_only_fresh_matching_level_pg() {
         assert!(
             !without_receipt.contains("적용했습니다"),
             "ACK is not application: {without_receipt}"
+        );
+
+        // The saved level can already differ from the running pane's launch-only ultra.
+        let logical = &fx.bound.owner.logical_key;
+        let script = tc::session_temp_path(logical, tc::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT);
+        let marker = crate::services::claude::tui_session_launch::herdr_ultracode_marker(
+            &fx.bound.execution_nonce,
+        );
+        std::fs::write(script, format!("#!/bin/bash\n{marker}\n")).unwrap();
+        rig.answer("pane.read", screen(READY));
+        let sends_before = rig.sends().len();
+        let notice = fx.command().await;
+        assert!(notice.contains("다음 Claude TUI 기동"), "{notice}");
+        assert_eq!(rig.sends().len(), sends_before);
+        assert_eq!(
+            fx.shared.settings.read().await.channel_effort_levels[&CHANNEL.to_string()],
+            "high"
         );
         fx.finish().await;
     });

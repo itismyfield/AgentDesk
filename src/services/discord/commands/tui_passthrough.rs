@@ -114,9 +114,10 @@ pub(super) async fn effort_save_notice(
     }
     if herdr {
         return match herdr_settings::effort(shared, token, channel_id, level).await {
-            // Claude Code keeps `max` for the running session only, unlike the other levels.
-            Ok(()) if level == "max" => "effort를 `max`로 적용했습니다. max는 이 Claude 세션에만 유지되어 pane을 새로 띄우면 Claude 기본값으로 돌아갑니다.".into(),
-            Ok(()) => format!("effort를 `{level}`로 적용했습니다."),
+            Ok(herdr_settings::EffortApply::NextLaunch) => format!(
+                "effort를 `{level}`로 저장했습니다. 다음 Claude TUI 기동 때 ultra가 해제되고 적용됩니다."
+            ),
+            Ok(herdr_settings::EffortApply::Live) => format!("effort를 `{level}`로 적용했습니다."),
             Err(error) => format!("effort 적용 미확인: {error}"),
         };
     }

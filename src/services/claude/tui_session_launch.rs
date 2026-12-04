@@ -364,7 +364,15 @@ pub(crate) fn prepare_claude_herdr_launch(
         .map_err(|error| format!("read Claude TUI launch script: {error}"))
         .and_then(|script| unset_herdr_env_before_exec(&script))
         .and_then(|script| {
-            let exports = format!("#!/bin/bash\n{}{auth_env_lines}", prepared.env_lines());
+            let ultra = if effort == Some("ultra") {
+                format!("{}\n", herdr_ultracode_marker(&context.execution_nonce))
+            } else {
+                String::new()
+            };
+            let exports = format!(
+                "#!/bin/bash\n{ultra}{}{auth_env_lines}",
+                prepared.env_lines()
+            );
             std::fs::write(path, script.replacen("#!/bin/bash\n", &exports, 1))
                 .map_err(|error| format!("update Claude TUI launch script: {error}"))
         });
@@ -376,6 +384,20 @@ pub(crate) fn prepare_claude_herdr_launch(
         cwd: working_dir_path.to_path_buf(),
         command: format!("bash {}", shell_escape(&path.display().to_string())),
     })
+}
+
+#[cfg(unix)]
+pub fn herdr_ultracode_marker(nonce: &str) -> String {
+    format!("# agentdesk-ultracode {nonce}")
+}
+
+#[cfg(unix)]
+pub fn herdr_launched_with_ultracode(logical: &str, nonce: &str) -> bool {
+    use crate::services::tmux_common::{CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT, session_temp_path};
+    let script = session_temp_path(logical, CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT);
+    let marker = herdr_ultracode_marker(nonce);
+    std::fs::read_to_string(script)
+        .is_ok_and(|script| script.lines().nth(1) == Some(marker.as_str()))
 }
 
 #[cfg(all(test, unix))]
@@ -725,6 +747,10 @@ mod herdr_env_tests {
         let launch_settings: serde_json::Value =
             serde_json::from_slice(&std::fs::read(settings).unwrap()).unwrap();
         assert_eq!(launch_settings["ultracode"], true);
+        assert!(super::herdr_launched_with_ultracode(
+            &prepared.context.tmux_session,
+            &prepared.context.execution_nonce,
+        ));
         assert!(
             args.windows(2).any(|pair| pair == ["--session-id", id]),
             "{args:?}"

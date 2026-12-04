@@ -4,7 +4,7 @@
 
 | 사용자 기능 | tmux 현재 동작 | Herdr 현재 동작 | 같음·다름 | 담당 |
 |---|---|---|---|---|
-| !clear·/clear 후 이전 세션 종료와 새 대화 | 종료 권한이 확인되면 기록 수집 결과와 무관하게 종료한다. 종료를 확인한 뒤 증거가 있을 때 Claude ClearEnd나 Codex End를 남긴다. | 정확한 nonce 종료와 selector 초기화는 있다. 같은 실행의 종료 기록을 수집하는 두 함수는 Herdr를 건너뛴다. | 다름 | #8128 E0 격리 시험과 E 공통 연결. 기존 exact clear는 #8118, #8208과 공유 |
+| !clear·/clear 후 이전 세션 종료와 새 대화 | 종료를 확인한 뒤 증거가 있을 때 Claude ClearEnd나 Codex End를 남긴다. | exact Codex clear 뒤 End를 남긴다. 다음 적격 fresh binding이 승계 증거를 남기면 옛 커서만 끝까지 읽고 퇴역한다. | Codex 커서 정리 동등 · Claude ClearEnd 차이 사용자 승인 | #8128 E, 12-04 사용자 결정 |
 | 호스트 서버 재시작 뒤 예전 세션 공간 정리 | tmux 서버가 죽으면 이전 서버에 속한 세션이 함께 사라진다. | 자동 에이전트 재개가 꺼진 서버는 예전 공간을 셸로 복원할 수 있다. 기존 재조정은 행·소스·입력 보류를 정리한다. | 다름 | #8128 W1·W2. 사용자는 조건을 증명한 빈 창의 자동 닫기를 승인했다. 서버 능력 확인이 선행한다. |
 
 ## 행 2 — 진입점과 인접 경로
@@ -15,7 +15,7 @@ git grep으로 clear_channel_session_state, capture_for, commit_confirmed, termi
 |---|---|---|
 | 채널·스레드의 text/slash clear | src/services/discord/commands/text_commands.rs:98-110, src/services/discord/commands/control.rs:834-857, slash 등록 src/services/discord/runtime_bootstrap/framework_setup.rs:199-206 → control.rs:526-564 공통 clear와 clear epoch | control.rs:582-620 재조정 특례 또는 큐·PG 경계·메모리·stop, :622-665 selector·종료. 실행 child와 provider별 canonical owner를 유지한다. |
 | tmux clear 종료 기록 | src/services/discord/commands/control/clear_teardown.rs:89-122에서 종료 전 capture, 확인 후 commit. Claude는 clear_teardown/clear_end_record.rs:36-59,73-99,133-191의 pane·nonce·source·binding seq·PID/PGID 검사. Codex는 clear_teardown/codex_end_record.rs:8-35 → src/services/codex_tui/execution_end/capture.rs:88, confirm.rs:43-131 | src/services/tui_o/store/clear_end.rs:26-39,78-124, store/codex_end.rs:96-113,283-304 → Claude 출력 전환 writer/rotation/clear_end.rs:24-109,125-164, 입력 알림 writer/input_notices/admission.rs:243, Codex 출력 전환 writer/rotation/codex_end.rs:22-75,136-210. Codex tmux 후속 실행의 ticket은 execution_end/confirm.rs:62-80, 별도 tmux retirement는 clear_teardown.rs:89-103,114-118,123-140. |
-| Herdr clear 종료 | src/services/discord/commands/control/clear_teardown.rs:73-77에서 겹친 startup을 기다린 뒤 exact 종료로 들어가 tmux 기록 경로를 돌아간다. :148-191 Known/Pending/Retired/Legacy/Missing/Unknown/Conflict 분기와 :195-221 exact nonce 요청 및 selector postlude | src/services/discord/herdr_terminate.rs:411-430,447-623의 transition, row/dispatch, fence 및 종료 증거 순서. :187-204 close 응답과 독립적으로 pane/old provider 종료를 확인하고 :225-230,598-624 Retired CAS·턴 settlement. turn_orchestrator/retired_exclusion.rs:17-28,79-93에서 callback까지 exact 실행·배제 유지. |
+| Herdr clear 종료 | `clear_teardown.rs`의 exact 종료 `after_retire` → `src/services/codex_tui/execution_end/herdr.rs`의 End와 ticket | 종료가 확인된 실행의 settled source만 사용한다. 같은 Retired 행에 연달아 clear를 해도 기존 ticket을 유지한다. 새 End는 `o_codex_herdr_ends`에 기록하고 tmux End의 기존 V1 파일은 롤백 후에도 읽고 쓸 수 있다. |
 | clear와 호스트 재시작 경합 | control.rs:582-594 → src/services/discord/commands/control/herdr_recovery.rs:21-87에서 RootReplaced/Retired를 먼저 처리 | herdr_recovery.rs:88-123은 같은 row/nonce selector를 처리한다. 기존 종료 복구를 유지한다. 프로세스가 종료 확인과 기록 사이에 중단되면 해당 기록의 유실을 허용한다. |
 | 이전 native source | src/db/dispatched_sessions/hosted_execution.rs:33-101 owner/location/launch evidence/source ref. src/services/tui_prompt_dedupe/hosted_source.rs:72-109,204-275의 exact native source와 strict binding log. src/services/discord/tui_prompt_relay/herdr_source.rs:152-249,310-368 launch/reconnect attach | capture는 정산이 끝난 동일 nonce의 기존 binding 증거를 사용한다. control.rs:605-614에서 호출하는 clear_teardown/resume_fence.rs:23-25는 Claude 전용이다. |
 | Codex clear 이후 첫 시도와 seal | tmux src/services/codex/command_streaming.rs:50-67에서 분기 전 시도를 시작한다. src/services/codex_tui/execution_end/attempt.rs:168-195,409-439에서 해당 시도가 기존 ticket을 가져가고 epoch를 고정한다. 같은 영역 producer.rs:35-55,64-119가 적격 fresh만 후보화한다. | Herdr의 실제 host dispatch는 src/services/discord/router/message_handler/provider_dispatch.rs:567-578,610-645, Codex 분기와 준비는 src/services/codex/herdr_turn.rs:139-183,235-259이다. replay start가 기존 driver 호출까지 도달한 범위에서 같은 actual host·owner를 확정한다. executor switch·capacity·launch·resume 판정보다 먼저 시도를 묶고 실제 첫 bind에서는 그 시도 ID로만 seal한다. |
@@ -29,6 +29,12 @@ git grep으로 clear_channel_session_state, capture_for, commit_confirmed, termi
 2. 명시 clear와 기존 routing owner 종료가 공유하는 연결점은 exact 종료 확인 뒤의 `after_retire` postlude다. 이미 핀한 old nonce와 `RetiredExclusion.execution()`을 대조해 해당 실행의 Claude ClearEnd/Codex End를 기존 저장소에 멱등 기록한다. 저장 실패 또는 기록 불명은 advisory 경고다. 종료·selector·archive·queue wake의 기존 결과와 독립적이다. 종료 확인이 있을 때만 기록을 쓴다. 선행 저널과 부팅 drain은 설계에서 덜어냈다. tmux와 같은 best-effort 계약을 지키고 기록 복구를 위한 별도 상태와 I/O를 줄이기 위해서다. close 이후 append 전 프로세스 중단에는 기록이 빠질 수 있다. 과거 Retired 행을 발견한 시각에는 새 종료 기록을 귀속할 근거가 없다.
 3. Codex는 durable End를 기록했을 때만 기존 launch-attempt 규칙으로 일회성 자격을 붙인다. 범위는 실제 Herdr endpoint·canonical owner·channel과 clear 시점의 generation이다. 기존 attempt 수명과 claim 규칙을 재사용한다. 최초 exact dispatch가 자격을 회수하고 거절·resume·중첩·전환이면 소진한다. 취소·실패로 binding이 없거나 새 clear/시도가 선점한 경우에도 이후 시도의 seal은 0건이다. 최초 시도가 실제 fresh로 진행하고 동일 attempt의 새 nonce와 native source 첫 binding이 확인된 경우에만 seal 한 건을 쓴다. 아직 binding이 없는 Pending의 후속 dispatch는 별개 시도다.
 4. Claude와 Codex O 소비자는 actual host, old nonce, successor nonce의 역할을 구분한다. 기존 논리 이름 필드 `tmux_session`과 물리 pane 주소는 구분한다. V1 tmux 판독과 기존 tmux attempt/marker 검사를 보존하고, Herdr 증거를 해석할 수 있는 reader를 먼저 배치한다. configured endpoint 선별 결함 후보(`clear_teardown.rs:73,91-93,123-127`)는 #7583/#8122 공통 판정 및 #8118 실행 child 귀속에 둔다.
+
+### 배포 후 Codex 관측
+
+배포 검증 시 격리된 Herdr Codex 시험 채널에서 답변을 시작한 뒤 `!clear`를 보내고, 새 메시지 없이 한 번 더 `!clear`를 보낸다. 두 응답에서 종료·기록 수집 경고가 없고 서버 로그에 해당 clear의 `codex_retirement_capture` 실패가 없는지 확인한다.
+
+다음 메시지가 새 native 세션에서 응답하면 서버 로그에서 해당 채널의 `[tui_o] hop proved by a sealed Codex end`를 찾는다. 상태 파일을 읽어 이전 커서가 조용해진 뒤 `retired=true`, 새 커서는 `retired=false`인지 확인한다. 이어 `/effort max`를 골라 방금 만든 세션이 재개되고 이전 커서가 여러 개 있다는 거절이 없는지 확인한다.
 
 ## 행 3 — 진입점과 인접 경로
 
