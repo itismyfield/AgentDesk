@@ -316,6 +316,8 @@ fn class(path: &str) -> ReloadClass {
 fn audited_fields_have_their_traced_class() {
     use ReloadClass::{Live, Restart, SeededAtBoot};
     for (path, expected) in [
+        // Health reads the cell marker from the current validated config on each snapshot.
+        ("agents.*.channels.*.e2e_cell", Live),
         // `cluster` is no longer restart as a whole.
         ("cluster.intake_routing.capacity_aware", Live),
         ("cluster.intake_routing.owner_authority_channel_ids", Live),

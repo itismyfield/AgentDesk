@@ -757,6 +757,15 @@ Substitute the cell's worker agent id (`adk-<cell>-e2e`, except
 `claude-tui`, which uses `adk-claude-tui-2-e2e`). The
 orchestrator entry follows the same shape with id `adk-e2e-orchestrator`.
 
+## Health check after restart
+
+During the first E2E run after a restart, record the Discord thread IDs created
+by that run. While the run is active, check `/api/health` on the restarted node
+and count `tui_o:<kind>:<thread_id>` entries in `degraded_reasons` for those
+IDs. Expect zero. If any match, record the thread ID, reason, and time, and
+check whether Discord intake or recovery has confirmed the thread's parent
+since the restart. An unknown parent keeps the alarm in operational health.
+
 ## Skill
 
 Use the `agentdesk-relay-e2e` skill for E2E debugging requests. It documents

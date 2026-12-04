@@ -167,7 +167,7 @@ agents:
   # the `ADK E2E` Discord category. Channel IDs below are placeholders —
   # `scripts/setup-multi-provider-e2e.sh` provisions the real category +
   # channels through the announce bot and emits the ids to paste in.
-  # e2e_cell keeps the channel's TUI output alarms out of operational health.
+  # e2e_cell separates TUI output alarms from operational health once a real channel ID is set.
   # The orchestrator drives fan-out by `send-to-agent` to each worker.
   - id: adk-claude-pipe-e2e
     peer_directory: false
