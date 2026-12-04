@@ -87,7 +87,7 @@ fn is_provider_error_presentation(lower: &str) -> bool {
                     .any(|line| is_explicit_provider_error_line(line.trim()))))
 }
 
-/// OpenCode may surface the provider failure directly as an `Error: ...`
+/// A CLI may surface a provider failure directly as an `Error: ...`
 /// transcript. Require a known transport/provider marker so a legitimate
 /// report beginning with `Error:` remains deliverable.
 fn is_explicit_provider_error_line(lower: &str) -> bool {

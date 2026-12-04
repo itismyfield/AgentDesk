@@ -2566,7 +2566,7 @@ fn execute_streaming_local_tmux(
     } else if startup_plan == LocalTmuxStartupPlan::RecreateStaleSession
         && should_preserve_live_reused_provider_session(resume_session_id, has_live_pane)
     {
-        // Parity with the Codex (codex.rs) and Qwen (qwen.rs) guards: refuse to
+        // Parity with the Codex guard: refuse to
         // kill a still-live pane that was deliberately selected for provider-
         // session reuse just because its wrapper I/O files are momentarily
         // missing (e.g. a dcserver restart lost /tmp, or runtime files were GC'd).
@@ -2961,7 +2961,7 @@ mod local_tmux_lifecycle_tests {
 
     #[test]
     fn live_reused_provider_session_is_preserved_when_wrapper_io_is_missing() {
-        // Parity with codex.rs / qwen.rs: a live pane selected for reuse (valid,
+        // Parity with codex.rs: a live pane selected for reuse (valid,
         // non-empty resume id) must be preserved even though the classifier
         // labels it RecreateStaleSession because its wrapper I/O files are gone.
         assert!(should_preserve_live_reused_provider_session(

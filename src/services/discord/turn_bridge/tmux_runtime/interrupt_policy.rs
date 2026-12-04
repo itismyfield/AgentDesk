@@ -119,9 +119,9 @@ pub(super) fn fallback_sigint_pid_for_provider(
                 provider_pid
             }
         }
-        // Codex/Qwen's send-keys reaches the wrapper PTY, not the child
+        // Codex's send-keys reaches the wrapper PTY, not the child
         // process, so the SIGINT fallback is what actually stops them. Unlike
-        // Claude they get no confirmation re-probe, so never gate on
+        // Claude it gets no confirmation re-probe, so never gate on
         // `ready_for_input` — always deliver when the PID is known (#1260).
         ProviderKind::Codex => provider_pid,
         ProviderKind::Antigravity | ProviderKind::Unsupported(_) => None,
@@ -146,7 +146,7 @@ pub(in crate::services::discord) const ANONYMOUS_TURN_BRIDGE_TEARDOWN_REASON: &s
 /// Suppressed only on that anonymous path; the live turn is left for the
 /// watcher's deadline-armed reconciler. A genuine hang is caught separately by
 /// the stall-watchdog, so this does not strand stuck turns. User-explicit
-/// stops keep their SIGINT, and codex/qwen (real send-keys interrupt) are
+/// stops keep their SIGINT, and Codex (real send-keys interrupt) is
 /// unaffected.
 pub(super) fn claude_teardown_sigint_suppressed(provider: &ProviderKind, reason: &str) -> bool {
     matches!(provider, ProviderKind::Claude) && reason == ANONYMOUS_TURN_BRIDGE_TEARDOWN_REASON
@@ -183,7 +183,7 @@ mod sigint_target_missing_tests {
 
     #[test]
     fn wrapped_providers_are_not_sigint_only() {
-        // Codex/Qwen have a send-keys path, so a missing PID isn't SIGINT-only.
+        // Codex has a send-keys path, so a missing PID isn't SIGINT-only.
         assert!(!interrupt_sigint_target_missing(
             &ProviderKind::Codex,
             false,
@@ -266,7 +266,7 @@ mod claude_teardown_sigint_tests {
 
     #[test]
     fn non_claude_providers_are_unaffected() {
-        // codex/qwen have a real send-keys interrupt; suppression never applies.
+        // Codex has a real send-keys interrupt; suppression never applies.
         for provider in [ProviderKind::Codex] {
             assert!(
                 !claude_teardown_sigint_suppressed(

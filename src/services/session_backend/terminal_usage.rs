@@ -21,7 +21,7 @@ const MAX_PLAUSIBLE_PER_CALL_CONTEXT_TOKENS: u64 = 2_000_000;
 /// (`process_stream_line`) so both consumers stay in sync.
 ///
 /// Provenance gate (primary): the codex legacy wrapper's `emit_success_result`
-/// ALWAYS stamps top-level `input_tokens`/`output_tokens` (Qwen emits a nested
+/// ALWAYS stamps top-level `input_tokens`/`output_tokens` (other wrappers can emit a nested
 /// `usage` only), so that marker identifies codex-legacy, whose terminal
 /// accounting is session-cumulative. Its nested `usage` is NEVER adopted — even
 /// small/early values — because honest-unknown CTW beats a sometimes-right

@@ -155,8 +155,7 @@ pub(super) async fn handle_no_result_exits(
             // condition (`delegated_finalize_owed && empty`): `owed` was ~always
             // true for a delegated `Unknown` turn at this arm, so the old gate was
             // effectively "empty → defer". Re-keying on emptiness alone reproduces
-            // it without the flag. Rationale: non-JSONL runtimes (Gemini / OpenCode
-            // / Qwen / LegacyTmuxWrapper) have NO structured PausedLive signal — a
+            // it without the flag. Rationale: non-JSONL runtimes have no structured PausedLive signal — a
             // turn awaiting a selector / permission / interactive prompt can look
             // idle (ready_for_input sustained over the timeout) with EMPTY output.
             // Finalizing it here would kill the turn mid-work; instead we defer and
