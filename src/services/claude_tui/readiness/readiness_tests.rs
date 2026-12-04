@@ -705,7 +705,13 @@ fn workspace_trust_picker_selects_yes_before_enter() {
         ),
     ] {
         let r = Rig::new();
-        let tmux = ScriptedTmux::new(&menu.replace("{rows}", rows));
+        let screen = menu.replace("{rows}", rows);
+        let screen = if sample == "2.1.336" {
+            screen + &"\n".repeat(23)
+        } else {
+            screen
+        };
+        let tmux = ScriptedTmux::new(&screen);
         tmux.set_dead(false);
         tmux.enable_pinned_input();
         let dir = tmux.directory();

@@ -1,7 +1,8 @@
 //! Existing startup actions stay separate from transcript readiness evidence.
 use super::super::input::{self, PromptReadinessKind};
 use super::super::startup_dialog::{
-    StartupDialogPlan, TrustMenu, detect_claude_startup_dialog, plan_startup_dialog_response,
+    ClaudeStartupDialog, StartupDialogPlan, TrustMenu, detect_claude_startup_dialog,
+    plan_startup_dialog_response,
 };
 use crate::services::provider::CancelToken;
 use crate::services::tui_input::submission_tmux::guarded::PaneIdentity;
@@ -37,14 +38,30 @@ impl DialogWait {
             return Ok(true);
         }
         let observed_pane = PaneIdentity::observe(session);
-        let snapshot = input::prompt_readiness_snapshot(session);
+        let (capture, alive) = super::super::host_input::observe_legacy(session, -80);
+        let snapshot = input::prompt_readiness_snapshot_from_capture(capture.as_deref(), alive);
         if let Some((pin, _)) = &self.trust
             && (observed_pane.as_ref() != Some(pin)
                 || PaneIdentity::observe(session).as_ref() != Some(pin))
         {
             return Err("Claude workspace trust pane changed".into());
         }
-        let Some(dialog) = detect_claude_startup_dialog(&snapshot.pane_tail) else {
+        let legacy_dialog = detect_claude_startup_dialog(&snapshot.pane_tail);
+        // A tall pane may fill the log tail with empty rows beneath the trust menu.
+        let trust_tail = input::prompt_readiness_snapshot_from_capture(
+            capture.as_deref().map(str::trim_end),
+            alive,
+        )
+        .pane_tail;
+        let dialog = match legacy_dialog {
+            Some(
+                ClaudeStartupDialog::ResumeFromSummary | ClaudeStartupDialog::RateLimitFallback,
+            ) => legacy_dialog,
+            _ => detect_claude_startup_dialog(&trust_tail)
+                .filter(|dialog| matches!(dialog, ClaudeStartupDialog::WorkspaceTrust { .. }))
+                .or(legacy_dialog),
+        };
+        let Some(dialog) = dialog else {
             return Ok(self.trust.is_some()
                 && (!snapshot.capture_available
                     || self.trust.as_ref().is_some_and(|(_, confirmed)| !confirmed)));
@@ -61,7 +78,7 @@ impl DialogWait {
                 let (pin, confirmed) = self.trust.as_mut().expect("trust pane pinned");
                 if !*confirmed && self.attempts < MAX_DISMISSALS {
                     self.attempts += 1;
-                    if let Some(menu) = TrustMenu::read(&snapshot.pane_tail) {
+                    if let Some(menu) = TrustMenu::read(&trust_tail) {
                         *confirmed = input::confirm_workspace_trust(
                             session,
                             self.readiness,
