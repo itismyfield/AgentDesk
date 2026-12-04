@@ -5,6 +5,24 @@ use crate::db::auto_queue::test_support::TestPostgresDb;
 async fn registered_receipt_raw_proof_keeps_exact_keys_empty_queries_and_invalid_rows_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
+    let has_owned_session_index: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1
+             FROM pg_index AS i
+             JOIN pg_class AS c ON c.oid = i.indexrelid
+             JOIN pg_am AS am ON am.oid = c.relam
+             JOIN pg_attribute AS a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
+             WHERE i.indrelid = 'routine_runs'::regclass AND a.attname = 'owned_tmux_session'
+               AND am.amname = 'btree' AND i.indisvalid AND i.indpred IS NULL
+         )",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        has_owned_session_index,
+        "routine_runs needs a valid B-tree index with owned_tmux_session as its first key"
+    );
     sqlx::query("INSERT INTO routines (id, script_ref, name) VALUES ('r', 'r.js', 'r')")
         .execute(&pool)
         .await
