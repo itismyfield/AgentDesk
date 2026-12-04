@@ -91,7 +91,7 @@ fn private(meta: &fs::Metadata, mode: u32) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn open_private(path: &Path) -> io::Result<File> {
+fn open_private(path: &Path) -> io::Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)

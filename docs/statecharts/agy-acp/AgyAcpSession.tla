@@ -37,8 +37,6 @@ CONSTANTS Lifetime,    \* "resident" | "per_turn"
           PathPick     \* "boot": the switch is read at boot | "turn": at every input | "off"
 
 Inputs == 1..2
-Planned == 1
-Foreign == 2
 NoGen == 0
 None == 0
 
@@ -79,16 +77,13 @@ VARIABLES running,     \* AgentDesk process is up
           pathAcp,     \* the path fixed at this boot is ACP
           reloadLeft,  \* budget for one config reload that turns the switch off
           switched,    \* an input went to `agy --print` while the ACP child was up
-          relay,       \* "none" | "launched" | "attached" | "held": the recorded relay pane
-          relayExec,   \* execution the relay endpoint serves: 0 none, Planned, or Foreign
           crashLeft, dieLeft, stopLeft, clearLeft, refuseLeft, steerFailLeft, forceLeft
 
 vars == <<running, proc, attached, stored, nextGen, clearedGen, loading, st, sentCount, turnOf,
           open, done, outcome, posts, refusedIn, cancelReq, cancelSent, zombie, wrongDone,
           badSend, served, steerFailed, noticed, orphan, clearedSent, settlerView, receiptHas,
           merged, forceReq, forceAsked, intentDue, recorded, curExit, oldExits, crashLeft, dieLeft, stopLeft, clearLeft,
-          refuseLeft, steerFailLeft, forceLeft, cfgOn, pathAcp, reloadLeft, switched, relay,
-          relayExec>>
+          refuseLeft, steerFailLeft, forceLeft, cfgOn, pathAcp, reloadLeft, switched>>
 
 Queued == {i \in Inputs : st[i] = "queued"}
 Min(S) == CHOOSE x \in S : \A y \in S : x <= y
@@ -104,8 +99,7 @@ sessionVars == <<attached, stored, nextGen, clearedGen, loading>>
 budgetVars == <<crashLeft, dieLeft, stopLeft, clearLeft, refuseLeft, steerFailLeft, forceLeft>>
 receiptVars == <<settlerView, receiptHas, merged>>
 childVars == <<forceReq, forceAsked, intentDue, recorded, curExit, oldExits>>
-relayVars == <<relay, relayExec>>
-pathVars == <<cfgOn, pathAcp, reloadLeft, switched, relayVars>>
+pathVars == <<cfgOn, pathAcp, reloadLeft, switched>>
 extraVars == <<steerFailed, noticed, orphan, clearedSent, receiptVars, childVars, pathVars>>
 \* The path a queued input takes: fixed at boot, or (mutant) the live switch at every input.
 UsesAcp == IF PathPick = "turn" THEN cfgOn ELSE pathAcp
@@ -128,7 +122,6 @@ Init ==
     /\ forceReq = FALSE /\ forceAsked = FALSE /\ intentDue = FALSE /\ recorded = FALSE /\ curExit = FALSE /\ oldExits = 0 /\ forceLeft = 1
     /\ cfgOn = TRUE /\ pathAcp = TRUE /\ switched = FALSE
     /\ reloadLeft = IF PathPick = "off" THEN 0 ELSE 1
-    /\ relay = "none" /\ relayExec = 0
 
 \* A person posts in Discord (or an authenticated iMessage arrives); the mailbox keeps it.
 Arrive(i) ==
@@ -456,8 +449,7 @@ Boot ==
     /\ pathAcp' = cfgOn
     /\ UNCHANGED <<proc, sessionVars, sentCount, open, posts, refusedIn, cancelReq, cancelSent,
                    zombie, wrongDone, badSend, served, budgetVars, steerFailed, noticed, orphan,
-                   clearedSent, receiptHas, merged, childVars, cfgOn, reloadLeft, switched,
-                   relayVars>>
+                   clearedSent, receiptHas, merged, childVars, cfgOn, reloadLeft, switched>>
 
 \* src/config_live_reload.rs:146 reload_from_path: a reload turns the switch off. It replaces the
 \* live snapshot only; agy_acp is a restart field, so the path fixed at boot stays.
@@ -466,7 +458,7 @@ Reload ==
     /\ UNCHANGED <<running, proc, sessionVars, st, sentCount, turnOf, open, done, outcome, posts,
                    refusedIn, cancelReq, cancelSent, zombie, wrongDone, badSend, served,
                    budgetVars, steerFailed, noticed, orphan, clearedSent, receiptVars, childVars,
-                   pathAcp, switched, relayVars>>
+                   pathAcp, switched>>
 
 \* stream_json_turn.rs execute_request `-p` branch: an input not on the ACP path runs as its own
 \* `agy --print` turn. With the ACP child still up, the channel would run on two paths.
@@ -481,39 +473,7 @@ PrintTurn ==
     /\ switched' = (switched \/ proc = "up")
     /\ UNCHANGED <<running, proc, sessionVars, sentCount, open, posts, refusedIn, cancelReq,
                    cancelSent, zombie, wrongDone, badSend, served, budgetVars, steerFailed, noticed,
-                   orphan, clearedSent, receiptHas, merged, childVars, cfgOn, pathAcp, reloadLeft,
-                   relayVars>>
-
-\* Recorded relay launch (#8339 S1b). src/services/herdr_launch.rs launch_herdr_session_as and
-\* src/services/session_host/create.rs admit_recorded: Herdr creates the planned execution's
-\* relay pane only on the planned server for the planned owner; any other create is refused
-\* before the host and leaves nothing, as is a plan whose nonce is not the Pending's. The endpoint the client then finds may serve another
-\* execution (Foreign). The relay, not AgentDesk, owns agy's pipes and lifetime, so Crash and
-\* Boot leave it; they only drop AgentDesk's connection.
-RelayLaunch ==
-    /\ running /\ UsesAcp /\ relay = "none"
-    /\ relay' = "launched" /\ relayExec' \in {Planned, Foreign}
-    /\ UNCHANGED <<running, proc, sessionVars, st, sentCount, turnOf, open, done, outcome, posts,
-                   refusedIn, cancelReq, cancelSent, zombie, wrongDone, badSend, served,
-                   budgetVars, steerFailed, noticed, orphan, clearedSent, receiptVars, childVars,
-                   cfgOn, pathAcp, reloadLeft, switched>>
-
-\* src/services/agy_acp/relay/launch.rs RelayLaunch::attach: the client attaches with the same
-\* execution's header. This is not ACP readiness: no session is attached by it.
-RelayHeaderAttached ==
-    /\ running /\ relay = "launched" /\ relayExec = Planned /\ relay' = "attached"
-    /\ UNCHANGED <<running, proc, sessionVars, st, sentCount, turnOf, open, done, outcome, posts,
-                   refusedIn, cancelReq, cancelSent, zombie, wrongDone, badSend, served,
-                   budgetVars, steerFailed, noticed, orphan, clearedSent, receiptVars, childVars,
-                   cfgOn, pathAcp, reloadLeft, switched, relayExec>>
-
-\* src/services/agy_acp/relay/mod.rs State::attach: a header of another execution is held.
-RelayHeld ==
-    /\ running /\ relay = "launched" /\ relayExec = Foreign /\ relay' = "held"
-    /\ UNCHANGED <<running, proc, sessionVars, st, sentCount, turnOf, open, done, outcome, posts,
-                   refusedIn, cancelReq, cancelSent, zombie, wrongDone, badSend, served,
-                   budgetVars, steerFailed, noticed, orphan, clearedSent, receiptVars, childVars,
-                   cfgOn, pathAcp, reloadLeft, switched, relayExec>>
+                   orphan, clearedSent, receiptHas, merged, childVars, cfgOn, pathAcp, reloadLeft>>
 
 AllSettled == \A i \in Inputs : st[i] = "done"
 Rest == AllSettled /\ UNCHANGED vars
@@ -524,7 +484,7 @@ Next ==
     \/ SendPrompt \/ AgyResponds \/ SteerErrored \/ AgyDies \/ WatchdogKill \/ ZombieResponse
     \/ UserStop \/ SendCancel \/ Clear \/ CloseAfterTurn \/ Crash \/ SweepOrphan \/ Boot \/ Rest
     \/ ForceStop \/ ForceIntent \/ SendTerminate \/ \E latest \in BOOLEAN : ExitReported(latest)
-    \/ Reload \/ PrintTurn \/ RelayLaunch \/ RelayHeaderAttached \/ RelayHeld
+    \/ Reload \/ PrintTurn
 
 \* agy itself is not assumed to answer (no fairness on AgyResponds or SteerErrored): only
 \* AgentDesk's own steps, the watchdog included, are fair.
@@ -557,8 +517,6 @@ NoReviveAfterClear == \A i \in Inputs : clearedSent[i] => st[i] # "queued"
 NoMissingOrigin == \A i \in Inputs : posts[i] >= 1 => receiptHas[i]
 \* A running child, or one a restart left running, always has its own record for the sweep.
 ChildRecorded == (proc = "up" \/ orphan) => recorded
-\* A relay endpoint is attached only by its own execution's header.
-RelayAttachesOwnExecution == relay = "attached" => relayExec = Planned
 \* Reachability witnesses (expected to break when checked alone): a steered input answered by
 \* its turn, a failed steer covered by its turn's post, a steer that fails after /clear, and a
 \* cancelled receipt that needed the durable merge.

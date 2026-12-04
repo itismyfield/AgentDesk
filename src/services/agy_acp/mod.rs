@@ -3,7 +3,6 @@
 
 mod actor;
 mod child;
-pub mod plan;
 #[cfg(unix)]
 pub mod relay;
 mod rpc;
@@ -124,8 +123,7 @@ fn state_dir(destination: u64) -> Option<PathBuf> {
     crate::config::runtime_root().map(|root| root.join("agy_acp").join(destination.to_string()))
 }
 
-/// The destination's provider launch; a recorded relay starts `agy acp` with this same value.
-pub fn installed(request: &ProviderTurnRequest, destination: u64) -> Result<Launch, String> {
+fn installed(request: &ProviderTurnRequest, destination: u64) -> Result<Launch, String> {
     if !matches!(
         request.tool_policy.effective_for_stream_json(),
         ToolPolicy::ProviderDefault
