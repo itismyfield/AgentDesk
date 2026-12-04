@@ -1,4 +1,24 @@
 use super::*;
+use crate::services::provider::{CancelToken, cancel_requested};
+use std::sync::{Arc, atomic::Ordering, mpsc};
+use std::time::Duration;
+
+pub(super) fn with_selector_deadline<T>(select: impl FnOnce(Arc<CancelToken>) -> T) -> T {
+    let cancel = Arc::new(CancelToken::new());
+    let result = std::thread::scope(|scope| {
+        let (_completion, finished) = mpsc::channel::<()>();
+        let deadline_token = &cancel;
+        scope.spawn(move || {
+            if finished.recv_timeout(Duration::from_secs(2)) == Err(mpsc::RecvTimeoutError::Timeout)
+            {
+                deadline_token.cancelled.store(true, Ordering::Release);
+            }
+        });
+        select(cancel.clone())
+    });
+    assert!(!cancel_requested(Some(&cancel)), "selection hit its deadline");
+    result
+}
 
 #[test]
 fn canary_hold_diagnostic_preserves_expired_state_when_launch_context_is_unavailable() {
