@@ -2007,10 +2007,8 @@ mod tests {
 
     #[test]
     fn ledger_append_keys_by_delivery_channel_not_watcher_owner_4564() {
-        // #4564 channel-split regression: a reused-watcher bridge delivers Y's answered
-        // turn on X's tmux session, so the funnel gets `channel = X` though the turn
-        // belongs to Y. X keeps an UNANSWERED row (B); the ledger MUST key by Y and
-        // record A — never false-Settle B (#4600-class silent loss on restart).
+        // A reused-watcher bridge delivers Y's turn on X's session; the ledger must key by Y
+        // and record A, never false-Settle X's unanswered B.
         let _root = IsolatedRoot::new();
         let shared = crate::services::discord::make_shared_data_for_tests();
         let provider = ProviderKind::Codex;
