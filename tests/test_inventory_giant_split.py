@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import re
 import subprocess
 import sys
 import textwrap
@@ -274,6 +275,28 @@ class ProdTestSplitTest(unittest.TestCase):
         prod, test = GEN.split_prod_test_lines(text)
         self.assertLess(prod, GEN.GIANT_FILE_THRESHOLD)
         self.assertGreaterEqual(test, 1)
+
+    def test_doctor_runtime_check_definitions_stay_in_runtime_checks(self) -> None:
+        doctor = REPO_ROOT / "src" / "cli" / "doctor"
+        runtime_checks = Path("orchestrator/runtime_checks.rs")
+        sources = {
+            path.relative_to(doctor): path.read_text(encoding="utf-8")
+            for path in doctor.rglob("*.rs")
+        }
+        for name in (
+            "check_runtime_path",
+            "check_runtime_root",
+            "check_server_running",
+            "check_degraded_reasons",
+        ):
+            with self.subTest(name=name):
+                definition = re.compile(
+                    rf"^(?:pub(?:\([^)]*\))? +)?fn +{name} *\(", re.MULTILINE
+                )
+                locations = [
+                    path for path, source in sources.items() for _ in definition.finditer(source)
+                ]
+                self.assertEqual(locations, [runtime_checks])
 
 
 class CharLiteralLengthTest(unittest.TestCase):
