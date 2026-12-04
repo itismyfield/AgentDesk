@@ -31,3 +31,5 @@ Refs #8656
 `completed_idle_row_releases_front_after_terminal_delivery_pg` · 범주 ① 실제 사고 회귀. 기존 fixture의 임시 PG와 실제 큐 owner drive를 사용한다. 시작 경계에서는 시험용 provider 효과를 사용한다. 기준판 `37c3acc69c45a003fd450e18bad656f1508b3a0f`는 큐 시작 단언까지 같은 시험을 포함한다. 수정판은 후속 행 설치 뒤 같은 프레임을 두 번 처리해 전송·최종화 경로로 진입하지 않는지도 확인한다.
 
 운영 DoD 증거는 배포 시각부터 24시간을 대상으로 별도 기록한다. 채널별 `inflight leak suspected … completed-stale` 이후 같은 채널의 `QUEUE_STUCK` 건수와 관측 구간을 남긴다. 목표는 0건이다.
+
+GCP 검증 결과는 기준판 `i8656-red`의 60초 큐 시작 단언 FAIL, 수정판 `i8656-t`의 1건 PASS·0건 무시, `i8656-c`의 workspace lib·tests 검사 성공이다. 기준판의 O 응답 fixture 작업도 30초 제한에 도달했으며, 큐 시작 단언은 60초까지 계속 실행된 뒤 실패했다.
