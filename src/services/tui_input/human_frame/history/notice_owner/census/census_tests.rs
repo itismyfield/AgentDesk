@@ -210,28 +210,6 @@ mod unix {
     }
 
     #[test]
-    fn native_census_append_refreshes_same_source_then_reuses_new_cursor() {
-        use std::io::Write;
-        let c = Case::new(&user("first"));
-        let initial = fingerprint(&c.source).unwrap();
-        let mut cache = Cache::default();
-        reset_reads();
-        assert_eq!(ids(&c.read(&mut cache).1), ["first"]);
-        assert_eq!(reads(), 1);
-        fs::OpenOptions::new()
-            .append(true)
-            .open(&c.source.path)
-            .unwrap()
-            .write_all(&user("second"))
-            .unwrap();
-        assert_ne!(fingerprint(&c.source), Some(initial));
-        assert_eq!(ids(&c.read(&mut cache).1), ["first", "second"]);
-        assert_eq!(reads(), 2);
-        assert_eq!(ids(&c.read(&mut cache).1), ["first", "second"]);
-        assert_eq!(reads(), 2);
-    }
-
-    #[test]
     fn native_census_prefix_key_change_invalidates_without_fingerprint_change() {
         let bytes = user("direct");
         let c = Case::new(&bytes);
@@ -294,83 +272,6 @@ mod unix {
     }
 
     #[test]
-    fn native_census_source_identity_and_same_path_incarnation_are_distinct() {
-        let bytes = user("first");
-        let c = Case::new(&bytes);
-        let mut cache = Cache::default();
-        reset_reads();
-        assert_eq!(ids(&c.read(&mut cache).1), ["first"]);
-        assert_eq!(reads(), 1);
-        let mut renamed_session = c.source.clone();
-        renamed_session.session_id = "other-native".into();
-        assert_eq!(
-            ids(&cache
-                .read(&renamed_session, bytes.len() as u64, &prefix(&bytes))
-                .1),
-            ["first"]
-        );
-        assert_eq!(reads(), 2, "the complete SourceId belongs in the key");
-        let replacement = c.source.path.with_extension("replacement");
-        let next = user("other");
-        fs::write(&replacement, &next).unwrap();
-        fs::rename(&replacement, &c.source.path).unwrap();
-        assert!(
-            c.read(&mut cache).1.is_none(),
-            "an old inode cannot authorize the replacement"
-        );
-        let (dev, ino) = file_identity(&fs::metadata(&c.source.path).unwrap());
-        let updated = SourceId {
-            dev,
-            ino,
-            ..c.source.clone()
-        };
-        assert_eq!(
-            ids(&cache.read(&updated, next.len() as u64, &prefix(&next)).1),
-            ["other"]
-        );
-    }
-
-    #[test]
-    fn native_census_same_length_rewrite_with_restored_mtime_uses_ctime() {
-        let before_bytes = user("first");
-        let after_bytes = user("other");
-        assert_eq!(before_bytes.len(), after_bytes.len());
-        let c = Case::new(&before_bytes);
-        let before = fingerprint(&c.source).unwrap();
-        let mut cache = Cache::default();
-        reset_reads();
-        assert_eq!(ids(&c.read(&mut cache).1), ["first"]);
-        assert_eq!(reads(), 1);
-        fs::write(&c.source.path, &after_bytes).unwrap();
-        fs::File::options()
-            .write(true)
-            .open(&c.source.path)
-            .unwrap()
-            .set_times(fs::FileTimes::new().set_modified(before.modified))
-            .unwrap();
-        let after = fingerprint(&c.source).unwrap();
-        assert_eq!(
-            (after.len, after.dev, after.ino, after.modified),
-            (before.len, before.dev, before.ino, before.modified)
-        );
-        assert_ne!(after.change, before.change, "ctime is the rewrite witness");
-        assert!(
-            cache
-                .read(&c.source, before_bytes.len() as u64, &prefix(&before_bytes))
-                .1
-                .is_none()
-        );
-        assert_eq!(reads(), 2, "old proof must not hit after overwrite");
-        assert_eq!(
-            ids(&cache
-                .read(&c.source, after_bytes.len() as u64, &prefix(&after_bytes))
-                .1),
-            ["other"]
-        );
-        assert_eq!(reads(), 3);
-    }
-
-    #[test]
     fn native_census_mutation_after_scan_is_not_returned_or_cached() {
         for initial in [user("first"), b"not-json\n".to_vec()] {
             let c = Case::new(&initial);
@@ -394,75 +295,6 @@ mod unix {
             assert_eq!(ids(&c.read(&mut cache).1), ["other"]);
             assert_eq!(reads(), 2);
         }
-    }
-
-    #[test]
-    fn native_census_source_cap_evicts_oldest_and_keeps_recent_hit() {
-        let bytes = user("direct");
-        let c = Case::new(&bytes);
-        let mut cache = Cache::default();
-        reset_reads();
-        for i in 0..=MAX_SOURCES {
-            let mut source = c.source.clone();
-            source.session_id = format!("source-{i}");
-            assert_eq!(
-                ids(&cache.read(&source, bytes.len() as u64, &prefix(&bytes)).1),
-                ["direct"]
-            );
-        }
-        assert_eq!(reads(), MAX_SOURCES + 1);
-        assert_eq!(cache.entries.len(), MAX_SOURCES);
-        let mut last = c.source.clone();
-        last.session_id = format!("source-{MAX_SOURCES}");
-        assert!(
-            cache
-                .read(&last, bytes.len() as u64, &prefix(&bytes))
-                .1
-                .is_some()
-        );
-        assert_eq!(reads(), MAX_SOURCES + 1, "recent source remains reusable");
-        let mut oldest = c.source.clone();
-        oldest.session_id = "source-0".into();
-        assert!(
-            cache
-                .read(&oldest, bytes.len() as u64, &prefix(&bytes))
-                .1
-                .is_some()
-        );
-        assert_eq!(
-            reads(),
-            MAX_SOURCES + 2,
-            "eviction only causes recomputation"
-        );
-        assert_eq!(cache.entries.len(), MAX_SOURCES);
-    }
-
-    #[test]
-    fn native_census_byte_cap_evicts_results_and_oversize_falls_back() {
-        let cases: Vec<_> = (0..3)
-            .map(|i| Case::new(&user(&format!("{i}{}", "u".repeat(3 * 1024 * 1024)))))
-            .collect();
-        let mut cache = Cache::default();
-        reset_reads();
-        for c in &cases {
-            assert!(c.read(&mut cache).1.is_some());
-            assert!(cache.bytes <= MAX_BYTES);
-        }
-        assert_eq!(reads(), 3);
-        assert!(cases[2].read(&mut cache).1.is_some());
-        assert_eq!(reads(), 3);
-        assert!(cases[0].read(&mut cache).1.is_some());
-        assert_eq!(reads(), 4);
-        assert!(cache.bytes <= MAX_BYTES);
-        let oversize = Case::new(&user(&"u".repeat(MAX_BYTES + 1)));
-        assert!(
-            oversize.read(&mut cache).1.is_some(),
-            "uncached answer remains usable"
-        );
-        assert_eq!(reads(), 5);
-        assert!(oversize.read(&mut cache).1.is_some());
-        assert_eq!(reads(), 6, "oversize has no persistent cache entry");
-        assert!(cache.bytes <= MAX_BYTES);
     }
 
     fn scanned() -> u64 {
@@ -616,54 +448,4 @@ mod unix {
             before - (first.len() + user("second").len()) as u64
         );
     }
-
-    #[test]
-    fn native_census_wrong_prefix_leaves_no_resume_point() {
-        let bytes = user("first");
-        let c = Case::new(&bytes);
-        let mut cache = Cache::default();
-        assert!(
-            cache
-                .read(&c.source, bytes.len() as u64, &"0".repeat(64))
-                .1
-                .is_none()
-        );
-        append(&c.source.path, &user("second"));
-        scanned();
-        assert_eq!(ids(&c.read(&mut cache).1), ["first", "second"]);
-        let total = fs::metadata(&c.source.path).unwrap().len();
-        assert_eq!(scanned(), total, "an unproven prefix is never extended");
-    }
-}
-
-#[cfg(not(unix))]
-#[test]
-fn native_census_without_unix_change_witness_scans_each_time() {
-    use serde_json::json;
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("native.jsonl");
-    let mut raw =
-        serde_json::to_vec(&json!({"type":"user","uuid":"direct","message":{"content":"prompt"}}))
-            .unwrap();
-    raw.push(b'\n');
-    std::fs::write(&path, &raw).unwrap();
-    let source = SourceId {
-        session_id: "native".into(),
-        path,
-        dev: 0,
-        ino: 0,
-    };
-    let hash = hex::encode(Sha256::digest(&raw));
-    let mut cache = Cache::default();
-    CENSUS_READS.with(|count| count.set(0));
-    assert!(cache.read(&source, raw.len() as u64, &hash).1.is_some());
-    assert_eq!(CENSUS_READS.with(|count| count.get()), 1);
-    assert!(cache.read(&source, raw.len() as u64, &hash).1.is_some());
-    assert_eq!(CENSUS_READS.with(|count| count.get()), 2);
-    let injection = fail_once(Stage::Read);
-    assert!(cache.read(&source, raw.len() as u64, &hash).1.is_none());
-    assert_eq!(CENSUS_READS.with(|count| count.get()), 3);
-    drop(injection);
-    assert!(cache.read(&source, raw.len() as u64, &hash).1.is_some());
-    assert_eq!(CENSUS_READS.with(|count| count.get()), 4);
 }

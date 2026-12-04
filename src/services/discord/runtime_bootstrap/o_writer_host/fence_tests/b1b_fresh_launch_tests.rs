@@ -12,6 +12,7 @@ use crate::services::discord::router::message_handler::{IntakeDeps, IntakeReques
 use crate::services::discord::router::{IntakeOrigin, IntakeSubmission, admit_text_intake};
 use crate::services::tui_o::cutover::{self, test_override};
 use crate::services::tui_o::shadow::{CaptureOutcome, CaptureSource, capture::SourceCapture};
+use crate::services::tui_o::store::ledger::prepared_payloads_for_test;
 use crate::services::tui_o::store::rotation::{Boundary, SourceLink};
 use crate::services::tui_o::store::spool::source_key;
 use crate::services::tui_o::store::{InitSource, Initialized, OStore, StoreConfig};
@@ -619,6 +620,14 @@ async fn scenario(retained: bool, before: BeforeInput) {
             4
         }
     );
+    let payloads = prepared_payloads_for_test(
+        &fixture
+            .root
+            .path()
+            .join("o_store")
+            .join(CANARY_CHANNEL.to_string())
+            .join("ledger.jsonl"),
+    );
     for (serial, reply) in [
         (0, FIRST_REPLY),
         (1, "-# ✅ 완료"),
@@ -626,7 +635,7 @@ async fn scenario(retained: bool, before: BeforeInput) {
         (3, "-# ✅ 완료"),
     ] {
         let piece = recovered.ledger().piece(serial).unwrap();
-        assert!(piece.payload.contains(reply));
+        assert!(payloads[&serial].contains(reply));
         assert!(matches!(
             piece.outcome,
             Some(crate::services::tui_o::store::ledger::PieceOutcome::Posted(

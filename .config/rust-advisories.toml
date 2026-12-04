@@ -1,0 +1,5 @@
+[advisories]
+db-urls = ["https://github.com/RustSec/advisory-db"]
+# Include transitive dependencies such as unsafe-libyaml. The shared runner
+# downgrades unmaintained findings to warnings.
+unmaintained = "all"

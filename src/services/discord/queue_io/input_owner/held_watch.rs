@@ -108,7 +108,7 @@ pub fn watch_observed(
         let mut all = watches();
         let watch = all.entry(drive.channel).or_default();
         watch.completion = Some(sender);
-        watch.generation + 1
+        watch.generation + u64::from(!watch.running || watch.armed.is_some())
     };
     watch(drive, message);
     (generation, receiver)

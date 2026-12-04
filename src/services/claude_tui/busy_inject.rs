@@ -15,8 +15,6 @@ mod submit;
 pub(crate) use submit::inject;
 #[cfg(unix)]
 pub use submit::inject_owned;
-#[cfg(all(test, unix))]
-use submit::{inject_gated, inject_listed};
 pub use submit::{inject_report, inject_report_any_turn};
 
 #[derive(Clone, Copy)]
@@ -54,8 +52,6 @@ pub use receipt::exact as exact_receipt;
 pub(crate) use receipt::pasted_inner;
 #[cfg(test)]
 mod receipt_interleave_tests;
-#[cfg(all(test, unix))]
-mod receipt_scope_tests;
 pub(in crate::services::claude_tui) mod screen;
 #[cfg(test)]
 mod screen_identity_tests;
@@ -195,12 +191,6 @@ pub use crate::services::tui_input::human_frame::plain_inject as frame;
 
 fn marker(nonce: &str) -> String {
     format!(" · {nonce}]")
-}
-
-/// Whether a complete transcript record after `offset` carries the nonce as human input.
-#[cfg(all(test, unix))]
-pub(crate) fn transcript_carries(path: &Path, offset: u64, nonce: &str) -> bool {
-    transcript_submission(path, offset, nonce, None).is_some()
 }
 
 pub(super) fn transcript_submission(

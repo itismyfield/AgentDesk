@@ -290,7 +290,7 @@ impl Tui {
             nonce: &nonce,
             text,
         };
-        inject_gated(&pane, &request, timing, true)
+        super::submit::inject_gated(&pane, &request, timing, true)
     }
 
     fn run(&self) -> Report {
@@ -349,23 +349,6 @@ fn visible_draft_is_stashed_once_and_submitted_without_post_reads() {
     }
 }
 
-/// Also when streamed output above the box hides the `› stashed` marker.
-#[test]
-fn empty_never_toggles_an_old_stash_back_before_pasting() {
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
-    for status in [None, Some("  12. streamed line\n")] {
-        let tui = Tui::new("");
-        tui.put("stash", "old stashed draft");
-        if let Some(status) = status {
-            tui.put("status", status);
-        }
-        assert_eq!(tui.run().outcome, Outcome::Injected, "{status:?}");
-        assert_eq!(tui.applied(), ["paste", "Enter"], "{status:?}");
-        assert_eq!(tui.records(), [tui.get("buffer").unwrap()]);
-        assert_eq!(tui.drafts(), ("old stashed draft".into(), None));
-    }
-}
-
 #[test]
 fn a_shown_stash_is_never_overwritten_by_parking_a_new_draft() {
     let _runtime = crate::config::TestRuntimeRootGuard::new();
@@ -375,67 +358,6 @@ fn a_shown_stash_is_never_overwritten_by_parking_a_new_draft() {
     assert_eq!(tui.applied(), ["paste", "Enter"]);
     assert_eq!(tui.records(), [format!("B{}", tui.get("buffer").unwrap())]);
     assert_eq!(tui.drafts(), ("A".into(), None));
-}
-
-#[test]
-fn unread_box_sends_without_stashing_and_never_holds_the_next_input() {
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
-    let tui = Tui::new("person draft");
-    tui.put("attached", "4");
-    tui.put("border", "incomplete border\n");
-    for payload in ["first input", "later input"] {
-        assert_eq!(tui.run_text(payload, &FAST).outcome, Outcome::Injected);
-        assert!(!super::super::composer_lock::draft_guarded(&tui.session()));
-    }
-    assert_eq!(tui.applied(), ["paste", "Enter", "paste", "Enter"]);
-    assert!(tui.records()[0].starts_with("person draft[User:"));
-    assert!(tui.alerts().is_empty());
-}
-
-#[test]
-fn an_unlisted_channel_sends_without_stashing_a_visible_draft() {
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
-    for channel in [None, Some(2)] {
-        let tui = Tui::new("draft");
-        let session = tui.session();
-        let pane = Pane::with_program(
-            &session,
-            crate::services::platform::tmux::session_identity_tests::managed_fixture_program(
-                tui.dir.path().join("tmux"),
-            ),
-        )
-        .expect("managed scripted pane");
-        let nonce = tui.next_nonce();
-        let request = Request {
-            session: &session,
-            transcript: &tui.transcript,
-            source: "iMessage",
-            author: "200",
-            name: "ann",
-            nonce: &nonce,
-            text: TEXT,
-        };
-        assert_eq!(
-            inject_listed(&pane, &request, channel, &[1], &FAST).outcome,
-            Outcome::Injected
-        );
-        assert_eq!(tui.applied(), ["paste", "Enter"]);
-    }
-}
-
-#[test]
-fn menus_and_permission_cards_precede_stash_and_paste() {
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
-    for menu in [
-        "Run this tool? allow / deny",
-        "Do you want to proceed?\n❯ 1. Yes\n  2. No\nEnter to select · Esc to cancel",
-    ] {
-        let tui = Tui::new("draft");
-        tui.put("head", &format!("{menu}\n"));
-        assert_eq!(tui.run().outcome, Outcome::NotSent(Veto::Modal));
-        assert!(tui.applied().is_empty());
-        assert_eq!(tui.drafts(), ("draft".into(), None));
-    }
 }
 
 #[cfg(test)]

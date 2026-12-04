@@ -151,20 +151,27 @@ pub(in crate::services::discord) fn request(
     let (shared, provider) = (shared.clone(), provider.clone());
     super::task_supervisor::spawn_observed("herdr_server_replaced", async move {
         let _claim = claim;
-        let outcome = recover(&shared, &provider, channel).await;
-        tracing::info!(
-            provider = provider.as_str(),
-            channel_id = channel.get(),
-            ?outcome,
-            "herdr_server_replaced"
-        );
-        if outcome.is_ok() {
-            super::schedule_deferred_idle_queue_kickoff_immediate(
-                shared.clone(),
-                provider.clone(),
-                channel,
-                "herdr_server_replaced",
-            );
+        match recover(&shared, &provider, channel).await {
+            outcome @ Ok(()) => {
+                tracing::info!(
+                    provider = provider.as_str(),
+                    channel_id = channel.get(),
+                    ?outcome,
+                    "herdr_server_replaced"
+                );
+                super::schedule_deferred_idle_queue_kickoff_immediate(
+                    shared.clone(),
+                    provider.clone(),
+                    channel,
+                    "herdr_server_replaced",
+                );
+            }
+            Err(error) => tracing::warn!(
+                provider = provider.as_str(),
+                channel_id = channel.get(),
+                %error,
+                "herdr_server_replaced"
+            ),
         }
     });
 }

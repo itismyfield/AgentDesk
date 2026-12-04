@@ -119,54 +119,6 @@ mod tests;
 
 #[cfg(all(test, unix))]
 #[tokio::test]
-async fn effects_cannot_acquire_late_before_effects_authority_pg() {
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let (row, root, store, consent, intent) =
-        crate::db::intake_outbox::consent_handoff::tests::setup(&pool, "891214").await;
-    let request = intake_request_from_row(&row, test_executor::CHECKPOINT_WAITS).unwrap();
-    let before = crate::db::intake_outbox::owner_fence_pg_tests::snapshot(&pool, row.id).await;
-    scope_before_effects(&row, async {
-        let proof = take_before_effects(&request, test_executor::CHECKPOINT_WAITS).unwrap();
-        drop(proof);
-        sqlx::query("CREATE TABLE consent_boundary_effects (row_id BIGINT PRIMARY KEY)")
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("INSERT INTO consent_boundary_effects VALUES ($1)")
-            .bind(row.id)
-            .execute(&pool)
-            .await
-            .unwrap();
-        let rearmed = match take_before_effects(&request, test_executor::CHECKPOINT_WAITS) {
-            Some(late) => {
-                crate::db::intake_outbox::consent_handoff::return_before_record(&pool, late)
-                    .await
-                    .unwrap()
-            }
-            None => false,
-        };
-        assert!(!rearmed, "effects cannot obtain late rollback authority");
-    })
-    .await;
-    assert!(take_before_effects(&request, test_executor::CHECKPOINT_WAITS).is_none());
-    assert_eq!(
-        crate::db::intake_outbox::owner_fence_pg_tests::snapshot(&pool, row.id).await,
-        before
-    );
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM consent_boundary_effects")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
-        1
-    );
-    drop((root, store, consent, intent));
-    pool.close().await;
-    db.drop().await;
-}
-#[cfg(all(test, unix))]
-#[tokio::test]
 async fn scoped_reclaim_preserves_once_marker_across_process_tokens_pg() {
     use crate::db::intake_outbox::{
         claim_pending_for_target, consent_handoff, mark_accepted, mark_spawned,

@@ -60,6 +60,81 @@ async fn postgres() -> (
     (db, pool)
 }
 
+#[test]
+fn reaper_list_reports_wait_timeout_and_late_completion() {
+    use std::cell::Cell;
+    use std::io::{Read, Seek};
+    use std::time::Duration;
+
+    use crate::test_support::wait::{WAIT_CAP, await_within, recv_within};
+
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let mut logs = tempfile::tempfile().unwrap();
+            crate::logging::test_capture::pin_callsite_interest();
+            let subscriber = tracing_subscriber::fmt()
+                .without_time()
+                .with_ansi(false)
+                .with_writer(logs.try_clone().unwrap())
+                .finish();
+            let _subscriber = tracing::subscriber::set_default(subscriber);
+
+            let (started, running) = tokio::sync::oneshot::channel();
+            let (release, blocked) = std::sync::mpsc::channel();
+            let cleanup_started = Cell::new(false);
+            let list = move || {
+                started.send(()).unwrap();
+                recv_within(&blocked, WAIT_CAP);
+                Ok(vec!["late-session".to_owned()])
+            };
+            let clean = |_| async { cleanup_started.set(true) };
+            let reaper = super::host_guard::with_reaper_list_using("boot", list, clean);
+            tokio::pin!(reaper);
+            assert!(futures::poll!(&mut reaper).is_pending());
+            await_within(running, WAIT_CAP).await.unwrap();
+            tokio::time::advance(Duration::from_secs(11)).await;
+            assert!(!await_within(reaper, WAIT_CAP).await);
+
+            release.send(()).unwrap();
+            // The only blocking thread finishes logging before taking the next job.
+            await_within(tokio::task::spawn_blocking(|| {}), WAIT_CAP)
+                .await
+                .unwrap();
+            assert!(!cleanup_started.get());
+
+            logs.rewind().unwrap();
+            let mut output = String::new();
+            logs.read_to_string(&mut output).unwrap();
+            let events: Vec<_> = output
+                .lines()
+                .filter(|line| line.contains("tmux reaper list"))
+                .collect();
+            let [start, timeout, completion] = events.as_slice() else {
+                panic!("expected a start, timeout and completion, got {output:?}");
+            };
+            assert!(start.contains("phase=\"started\""), "{output}");
+            assert!(timeout.contains("phase=\"wait_timeout\""), "{output}");
+            assert!(completion.contains("phase=\"completed\""), "{output}");
+            assert!(completion.contains("result=\"ok\""), "{output}");
+            let lookup_id = start
+                .split_whitespace()
+                .find(|field| field.starts_with("lookup_id="))
+                .expect("start must have a lookup ID");
+            for event in [start, timeout, completion] {
+                assert!(event.split_whitespace().any(|field| field == lookup_id));
+                assert!(event.contains("caller=\"boot\""), "{event}");
+                assert!(event.contains("instance_id="), "{event}");
+            }
+            assert!(completion.contains("elapsed_ms="), "{completion}");
+            assert!(!output.contains("late-session"), "{output}");
+        });
+}
+
 // The stale-busy heal asks the host guard before its first probe, so a refused turn is
 // neither probed nor finalized; a routine turn's missing row heals as in main.
 #[tokio::test]
