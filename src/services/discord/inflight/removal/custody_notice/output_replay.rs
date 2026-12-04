@@ -1,0 +1,155 @@
+//! Read the TUI O delivery ledger for the transcript slice custody retained at boot.
+
+use super::{Notice, ProviderKind, Value};
+use std::path::PathBuf;
+use std::time::Duration;
+
+pub(super) const RECHECK: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Debug)]
+pub(super) struct Slice {
+    provider: ProviderKind,
+    channel: u64,
+    path: PathBuf,
+    file: (u64, u64),
+    range: (u64, u64),
+}
+
+impl Slice {
+    pub(super) fn from_entry(
+        entry: &Value,
+        episode: &Value,
+        provider: &ProviderKind,
+    ) -> Option<Self> {
+        // The manifest records the source coordinates even when the custody copy exceeds its
+        // budget. Replay checks the live source against the writer's captured prefix.
+        if entry["source_changed"] == true {
+            return None;
+        }
+        let start = entry["offset"].as_u64()?;
+        let end = entry["to"].as_u64()?;
+        let path = PathBuf::from(entry["source"].as_str()?);
+        (path.is_absolute() && entry["start"].as_u64()? <= start && start < end).then_some(Self {
+            provider: provider.clone(),
+            channel: episode["channel_id"].as_u64()?,
+            path,
+            file: (entry["dev"].as_u64()?, entry["ino"].as_u64()?),
+            range: (start, end),
+        })
+    }
+
+    pub(super) fn matches_row(&self, row: &Value) -> bool {
+        row["output_path"]
+            .as_str()
+            .is_some_and(|path| self.path == std::path::Path::new(path))
+            && row["turn_start_offset"].as_u64().unwrap_or(0) == self.range.0
+    }
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) enum Verdict {
+    Pending,
+    Posted,
+    Unsettled,
+}
+
+pub(super) async fn observe(notice: &Notice) -> Verdict {
+    #[cfg(unix)]
+    if let Some(slice) = &notice.replay
+        && let Some(root) = notice.dir.ancestors().nth(3)
+    {
+        use crate::services::tui_o::writer::{host, progress};
+        let readiness = host::process_readiness();
+        let position = progress::read(slice.channel);
+        let starting = match position {
+            Some(position) => position.debt != 0 || position.unsealed,
+            // Before tracking and after an actor abort can both leave a claim without a
+            // publication. Give that state only the existing startup window.
+            None => readiness.undelivered(slice.channel).map_or_else(
+                || recently_preserved(notice),
+                |view| view.published.has_changed().is_ok(),
+            ),
+        };
+        let (root, slice) = (root.to_path_buf(), slice.clone());
+        return tokio::task::spawn_blocking(move || read(&root, &slice, starting))
+            .await
+            .unwrap_or(Verdict::Unsettled);
+    }
+    let _ = notice;
+    Verdict::Unsettled
+}
+
+#[cfg(unix)]
+fn recently_preserved(notice: &Notice) -> bool {
+    // The custody pass starts before writer startup. An unclaimed source gets the startup
+    // window, while a running writer's debt controls the wait after that.
+    const STARTUP_WINDOW: Duration = Duration::from_secs(60);
+    std::fs::metadata(&notice.dir)
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|modified| modified.elapsed().is_ok_and(|age| age < STARTUP_WINDOW))
+}
+
+#[cfg(unix)]
+fn read(root: &std::path::Path, slice: &Slice, replaying: bool) -> Verdict {
+    use crate::services::discord::outbound::o_delivery_manifest::{self, Query};
+    use crate::services::tui_o::store::{delivery_evidence, ledger::PieceOutcome};
+    use tokio::time::Instant;
+
+    let (channel, path, file, range) =
+        (slice.channel, slice.path.as_path(), slice.file, slice.range);
+    let Some(cursor) = delivery_evidence::source(root, channel, path, file) else {
+        return Verdict::Unsettled;
+    };
+    let pending = if replaying && !cursor.retired {
+        Verdict::Pending
+    } else {
+        Verdict::Unsettled
+    };
+    let deadline = Instant::now() + Duration::from_millis(500);
+    let query = Query {
+        provider: &slice.provider,
+        channel,
+        path,
+        file,
+        range,
+    };
+    let Some(plan) = o_delivery_manifest::build_replay(root, query, deadline) else {
+        return pending;
+    };
+    let requested: Vec<_> = plan
+        .pieces
+        .iter()
+        .map(|p| (p.key.clone(), p.index))
+        .collect();
+    let Some(ledger) = delivery_evidence::local(root, channel, &requested, deadline) else {
+        return pending;
+    };
+
+    let mut remaining = false;
+    for piece in &plan.pieces {
+        match ledger
+            .latest_piece(&piece.key, piece.index)
+            .map(|(_, record)| record)
+        {
+            Some(record)
+                if matches!(record.outcome, Some(PieceOutcome::Posted(id)) if id != 0)
+                    && (record.payload == piece.payload
+                        || (piece.thinking_label
+                            && piece.payload.strip_prefix(
+                                crate::services::tui_o::shadow::identity::THINKING_LABEL,
+                            ) == Some(record.payload.as_str()))) => {}
+            Some(record)
+                if matches!(record.outcome, Some(PieceOutcome::Rejected(_)))
+                    && record.local_retry.is_none() =>
+            {
+                return Verdict::Unsettled;
+            }
+            _ => remaining = true,
+        }
+    }
+    if !remaining && cursor.captured_through >= plan.range.1 {
+        Verdict::Posted
+    } else {
+        pending
+    }
+}
