@@ -188,17 +188,20 @@ p.write_text(json.dumps(data)+'\\n')
 
         wanted = {}
         base = None
-        for branch, keys in (("base", "bc"), ("ours", "cd"), ("theirs", "abc")):
+        for branch, keys in (("base", "bc"), ("ours", "cdf"), ("theirs", "abf")):
             if base is not None:
                 self.git("switch", "-c", branch, base)
             for path, (header, pattern) in FORMATS.items():
                 self.write(path, header + "".join(pattern.format(key=key, value="base") for key in keys))
-                wanted[path] = (header + "".join(pattern.format(key=key, value="base") for key in "acd")).encode()
+                wanted[path] = (header + "".join(pattern.format(key=key, value="base") for key in "adf")).encode()
             self.git("add", ".")
             self.git("commit", "-m", branch)
             if branch == "base":
                 base = self.git("rev-parse", "HEAD").stdout.strip()
 
+        jobs = yaml.safe_load((ROOT / ".github/workflows/ci-pr.yml").read_text())["jobs"]
+        candidate = next(step["run"] for step in jobs["scripts_contracts"]["steps"]
+                         if step.get("name") == "Rebuild PR merge tree with list driver")
         source = self.root
         for registered in (True, False):
             with self.subTest(registered=registered):
@@ -208,17 +211,27 @@ p.write_text(json.dumps(data)+'\\n')
                 try:
                     self.git("config", "user.name", "Landing fixture")
                     self.git("config", "user.email", "landing@example.invalid")
+                    self.git("config", "--get", "merge.agentdesk-list.driver", expected=1)
                     if registered:
-                        subprocess.run(["bash", "scripts/setup-merge-drivers.sh"], cwd=clone,
-                                       capture_output=True, check=True)
-                    self.git("config", "--local", "--get", "merge.agentdesk-list.driver",
-                             expected=0 if registered else 1)
+                        # The runner obtains its input refs from the checked-out PR candidate's parents.
+                        ours = self.git("rev-parse", "HEAD").stdout.strip()
+                        tree = self.git("write-tree").stdout.strip()
+                        candidate_commit = self.git("commit-tree", tree, "-p", ours, "-p", "origin/theirs",
+                                                    "-m", "PR candidate").stdout.strip()
+                        self.git("switch", "--detach", candidate_commit)
+                        done = subprocess.run(["bash", "-euo", "pipefail", "-c", candidate], cwd=clone,
+                                              capture_output=True, text=True)
+                        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                        candidate_tree = done.stdout.splitlines()[-1]
+                        self.git("switch", "ours")
                     self.git("merge", "--no-commit", "origin/theirs", expected=0 if registered else 1)
                     if not registered:
                         self.run_regen()
                     self.assertEqual(self.git("diff", "--name-only", "--diff-filter=U").stdout, "")
                     self.assertEqual(REGEN.snapshot(clone, FORMATS), wanted)
                     tree = self.git("write-tree").stdout.strip()
+                    if registered:
+                        self.assertEqual(candidate_tree, tree)
                     guard = subprocess.run(
                         [sys.executable, str(ROOT / "scripts/ci/list_merge_guard.py"),
                          base, "HEAD", "origin/theirs", "--repo", str(clone), "--result", tree],
