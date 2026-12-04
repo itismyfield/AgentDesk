@@ -257,6 +257,14 @@ fn pinned_runtime_host_restores_all_three_paths() {
         &["AGENTDESK_ROOT_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME"],
         true,
         || {
+            let previous_root = std::env::var_os("AGENTDESK_ROOT_DIR");
+            let previous_claude_home = std::env::var_os("CLAUDE_CONFIG_DIR");
+            let _before_codex_restore =
+                teardown_probe::on_before_restore_of("CODEX_HOME", move || {
+                    super::test_env_lock::assert_shared_test_env_lock_held();
+                    assert_eq!(std::env::var_os("AGENTDESK_ROOT_DIR"), previous_root);
+                    assert_eq!(std::env::var_os("CLAUDE_CONFIG_DIR"), previous_claude_home);
+                });
             let host: crate::config::test_env::PinnedRuntimeHost =
                 crate::config::pin_runtime_host_for_test();
             panic_probe::checkpoint(&[

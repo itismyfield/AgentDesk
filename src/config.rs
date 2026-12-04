@@ -2558,10 +2558,9 @@ pub mod test_env_lock {
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_env;
 #[cfg(any(test, feature = "test-support"))]
-pub use test_env::{
-    PinnedRuntimeHost, TestEnvVarGuard, TestRuntimeRootGuard, pin_runtime_host_for_test,
-    set_agentdesk_root_for_test,
-};
+pub use test_env::{PinnedRuntimeHost, pin_runtime_host_for_test};
+#[cfg(any(test, feature = "test-support"))]
+pub use test_env::{TestEnvVarGuard, TestRuntimeRootGuard, set_agentdesk_root_for_test};
 
 #[cfg(test)]
 mod shared_test_env_lock_tests {
