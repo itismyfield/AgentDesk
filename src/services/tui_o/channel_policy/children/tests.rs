@@ -23,6 +23,163 @@ fn store(root: &Path, init: &Initialized) {
     std::fs::write(channel.join("init"), serde_json::to_vec(init).unwrap()).unwrap();
 }
 
+#[test]
+fn provider_switch_isolates_only_conflicting_writer_store() {
+    use crate::services::tui_o::alarm::health_reasons;
+    use crate::services::tui_o::store::StoreConfig;
+    use crate::services::tui_o::store::agy_spool::{AgyReservation, AgySpool};
+    use crate::services::tui_o::writer::activation::{ActivationFacts, activate_with};
+    use std::fs;
+
+    const PANE: u64 = 44;
+    const AGY: u64 = 45;
+    const MESSAGE: u64 = 61;
+
+    for (channel, starts_with_agy) in [(8_654_001, false), (8_654_002, true)] {
+        let root = tempfile::tempdir().unwrap();
+        let boot = |provider| {
+            let config = serde_json::from_value(serde_json::json!({
+                "server": {},
+                "agents": [
+                    {"id":"switch","name":"Switch","channels":{
+                        provider: {"id":channel.to_string(),"runtime":"tui"}}},
+                    {"id":"stable","name":"Stable","channels":{
+                        "codex":{"id":PANE.to_string(),"runtime":"tui"},
+                        "agy":{"id":AGY.to_string()}}}
+                ],
+                "tui_o":{"writer":{"channels":[channel,PANE,AGY]}}
+            }))
+            .unwrap();
+            let configured = BootChannels::validate(&config).unwrap();
+            let boot = seeded_from_store(configured.clone(), &config, Some(root.path()))
+                .expect("the writer boot snapshot must succeed after a provider switch");
+            boot.refuse_explicit_off(&config).unwrap();
+            assert_eq!(boot, configured, "the same selection needs no restart");
+            boot
+        };
+        let disk = OStore::open_if_enabled(&StoreConfig { enabled: true }, root.path())
+            .unwrap()
+            .unwrap();
+        let activate = |boot: &BootChannels, channel| {
+            let candidate = boot.output_candidate(channel).unwrap();
+            assert_eq!(candidate.peek(), Adoption::Deferred);
+            activate_with(
+                &disk,
+                channel,
+                Ok(ActivationFacts::default()),
+                || Ok(false),
+                &candidate,
+                || Ok(Vec::new()),
+            )
+            .unwrap();
+            assert_eq!(candidate.peek(), Adoption::Committed);
+        };
+        let channel_dir = root.path().join("o_store").join(channel.to_string());
+        let spool_dir = channel_dir.join(format!("agy/v1/{MESSAGE}"));
+        let segment = spool_dir.join("0000.jsonl");
+        let checkpoint = spool_dir.join("committed.json");
+        let agy_bytes = starts_with_agy.then(|| {
+            let initial = boot("agy");
+            assert!(initial.agy_target(channel).is_some());
+            assert!(initial.output_candidate(channel).is_none());
+            let spool = AgySpool::reserve(
+                root.path(),
+                AgyReservation {
+                    destination: channel,
+                    logical_channel: channel,
+                    message: MESSAGE,
+                    nonce: uuid::Uuid::new_v4(),
+                    session_key: "provider-switch",
+                    writer_generation: std::num::NonZeroU64::MIN,
+                    resume: None,
+                },
+            )
+            .unwrap();
+            drop(spool);
+            let residue = channel_dir.join("cursor");
+            fs::create_dir(&residue).unwrap();
+            let held = boot("claude");
+            assert_eq!(
+                held.output_candidate(channel).unwrap().peek(),
+                Adoption::Held
+            );
+            fs::remove_dir(residue).unwrap();
+            (fs::read(&segment).unwrap(), fs::read(&checkpoint).unwrap())
+        });
+
+        let claude = boot("claude");
+        assert!(claude.agy_target(channel).is_none());
+        activate(&claude, channel);
+        if !starts_with_agy {
+            activate(&claude, PANE);
+        }
+        let recorded_child = channel + 100;
+        store(root.path(), &init(recorded_child, Some(channel)));
+        let pane_files = [channel_dir.join("init"), channel_dir.join("ledger.jsonl")];
+        let pane_bytes = pane_files.each_ref().map(|path| fs::read(path).unwrap());
+
+        let agy = boot("agy");
+        assert_eq!(agy.agy_channels(), &std::collections::BTreeSet::from([AGY]));
+        assert!(agy.agy_target(AGY).is_some());
+        assert!(agy.agy_target(channel).is_none());
+        assert!(!agy.output_channels().contains(&channel));
+        assert!(agy.output_candidate(channel).is_none());
+        assert!(agy.output_candidate(recorded_child).is_none());
+        let thread = serde_json::from_value(serde_json::json!({
+            "id": (channel + 200).to_string(), "parent_id": channel.to_string(),
+            "type": 11, "name": "fixture"
+        }))
+        .unwrap();
+        assert!(!agy.record_agy_thread(&thread));
+        assert!(agy.agy_target(channel + 200).is_none());
+        if starts_with_agy {
+            activate(&agy, PANE);
+        }
+        assert_eq!(
+            agy.output_candidate(PANE).unwrap().peek(),
+            Adoption::Committed
+        );
+        let reasons = health_reasons();
+        assert!(reasons.contains(&format!(
+            "tui_o:provider_conflict:{channel}:o_store/{channel}"
+        )));
+        assert!(
+            !reasons
+                .iter()
+                .any(|reason| reason.starts_with(&format!("tui_o:provider_conflict:{PANE}:")))
+        );
+        assert_eq!(
+            pane_files.each_ref().map(|path| fs::read(path).unwrap()),
+            pane_bytes
+        );
+
+        // A Claude boot can readopt the same init, including one that coexists with an AGY spool.
+        let claude = boot("claude");
+        assert_eq!(
+            claude.output_candidate(channel).unwrap().peek(),
+            Adoption::Committed
+        );
+        assert_eq!(
+            claude.output_candidate(recorded_child).unwrap().peek(),
+            Adoption::Committed
+        );
+        assert_eq!(
+            claude.output_candidate(PANE).unwrap().peek(),
+            Adoption::Committed
+        );
+        assert_eq!(
+            pane_files.each_ref().map(|path| fs::read(path).unwrap()),
+            pane_bytes
+        );
+        if let Some(bytes) = agy_bytes {
+            assert_eq!(
+                (fs::read(segment).unwrap(), fs::read(checkpoint).unwrap()),
+                bytes
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn thread_children_recorded_store_only_boot_and_refresh_need_no_rest() {
     let config = config();

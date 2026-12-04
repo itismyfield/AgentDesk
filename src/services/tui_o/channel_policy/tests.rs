@@ -1018,20 +1018,3 @@ fn agy_shadow_child_inherits_verified_parent_without_claiming_legacy_body() {
     assert_eq!(snapshot.agy_target(43), None);
     assert!(!snapshot.record_agy_thread(&thread("41", 11)));
 }
-
-#[test]
-fn agy_shadow_selection_rejects_a_committed_pane_store_for_the_same_channel() {
-    let config = serde_json::from_value(serde_json::json!({
-        "server": {}, "agents": [{"id": "agy", "name": "AGY",
-            "channels": {"antigravity": {"id": "41"}}}]
-    }))
-    .unwrap();
-    let snapshot = BootChannels::validate(&config).unwrap();
-    assert!(
-        snapshot
-            .seeded(&config, |_, _| {
-                Ok(BTreeMap::from([(41, Adoption::Committed)]))
-            })
-            .is_err()
-    );
-}
