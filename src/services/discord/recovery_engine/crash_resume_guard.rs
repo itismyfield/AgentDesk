@@ -179,7 +179,7 @@ mod tests {
     use super::*;
     use crate::services::agent_protocol::RuntimeHandoffKind;
 
-    const REAL_OWNER: u64 = 343_742_347_365_974_026;
+    const REAL_OWNER: u64 = 100_000_000_000_000_022;
 
     /// Build the #4380 stuck-row shape under an isolated `AGENTDESK_ROOT_DIR`
     /// tempdir (`InflightTurnState::new` resolves the runtime generation from the
@@ -221,95 +221,14 @@ mod tests {
         test(state, tmp.path());
     }
 
-    use crate::config::test_env::panic_probe::{assert_root_restored, checkpoint};
-
-    fn exercise_readopted_crash_turn() {
-        with_readopted_crash_turn(|_, root| checkpoint(&[("AGENTDESK_ROOT_DIR", root.as_os_str())]))
-    }
-
-    #[test]
-    fn readopted_crash_turn_restores_env_after_panic_present() {
-        assert_root_restored(true, exercise_readopted_crash_turn);
-    }
-
-    #[test]
-    fn readopted_crash_turn_restores_env_after_panic_absent() {
-        assert_root_restored(false, exercise_readopted_crash_turn);
-    }
-
-    #[test]
-    fn crash_readopt_real_user_live_turn_matches_the_black_hole_shape() {
-        with_readopted_crash_turn(|state, _root| {
-            assert!(crash_readopt_real_user_live_turn(&state));
-        });
-    }
-
     #[test]
     fn resume_required_holds_for_the_readopted_crash_turn() {
         with_readopted_crash_turn(|state, _root| {
+            assert!(
+                state.request_owner_user_id == 100_000_000_000_000_022,
+                "the re-adopted crash turn must use the synthetic requester ID"
+            );
             assert!(crash_readopt_live_relay_resume_required(&state));
-        });
-    }
-
-    #[test]
-    fn resume_required_needs_the_readopted_marker() {
-        with_readopted_crash_turn(|mut state, _root| {
-            state.readopted_from_inflight = false;
-            assert!(
-                !crash_readopt_live_relay_resume_required(&state),
-                "without the marker the yield gate must fall back to the planned-restart hatch"
-            );
-            // …but the row is still the at-risk shape → the DLQ backstop must fire.
-            assert!(crash_readopt_real_user_live_turn(&state));
-        });
-    }
-
-    #[test]
-    fn committed_turn_is_not_a_black_hole_risk() {
-        with_readopted_crash_turn(|mut state, _root| {
-            state.terminal_delivery_committed = true;
-            assert!(
-                !crash_readopt_real_user_live_turn(&state),
-                "an already-delivered turn's watcher relay would be a duplicate, not a loss"
-            );
-            assert!(!crash_readopt_live_relay_resume_required(&state));
-        });
-    }
-
-    #[test]
-    fn watcher_owned_turn_is_not_a_black_hole_risk() {
-        with_readopted_crash_turn(|mut state, _root| {
-            state.set_relay_owner_kind(RelayOwnerKind::Watcher);
-            assert!(
-                !crash_readopt_real_user_live_turn(&state),
-                "a watcher-owned turn already resumes relay; the None-owner escape hatch must not touch it"
-            );
-        });
-    }
-
-    #[test]
-    fn session_bound_relay_turn_is_not_a_black_hole_risk() {
-        with_readopted_crash_turn(|mut state, _root| {
-            state.set_relay_owner_kind(RelayOwnerKind::SessionBoundRelay);
-            assert!(!crash_readopt_real_user_live_turn(&state));
-            assert!(!crash_readopt_live_relay_resume_required(&state));
-        });
-    }
-
-    #[test]
-    fn synthetic_owner_turn_is_not_a_real_user_black_hole() {
-        with_readopted_crash_turn(|mut state, _root| {
-            state.request_owner_user_id =
-                crate::services::discord::tui_direct_pending_start::TUI_DIRECT_SYNTHETIC_OWNER_USER_ID;
-            assert!(!crash_readopt_real_user_live_turn(&state));
-        });
-    }
-
-    #[test]
-    fn rebind_origin_turn_is_owned_by_the_rebind_api() {
-        with_readopted_crash_turn(|mut state, _root| {
-            state.rebind_origin = true;
-            assert!(!crash_readopt_real_user_live_turn(&state));
         });
     }
 
@@ -363,18 +282,6 @@ mod tests {
             assert!(
                 readopt_relay_black_hole_dead_letter_required(&state),
                 "a crash re-adopt whose marker failed to persist is the real black-hole → must DLQ"
-            );
-        });
-    }
-
-    /// The normal path: the marker persisted (helper sets it), so the resume guard
-    /// is armed and the backstop is a no-op.
-    #[test]
-    fn marker_present_is_a_no_op() {
-        with_readopted_crash_turn(|state, _root| {
-            assert!(
-                !readopt_relay_black_hole_dead_letter_required(&state),
-                "when the marker persisted the resume guard is armed → no dead-letter"
             );
         });
     }

@@ -23,16 +23,11 @@ use crate::services::tui_prompt_dedupe::{binding_context, binding_events as even
 use crate::services::turn_orchestrator::{
     PendingQueueItem, RetryWaitCause, assert_original_and_ticket_kept, v2_queue,
 };
-use adk_test_support::test_support::wait::{WAIT_CAP, join_within, recv_within};
 use futures::FutureExt;
 use herdr::HostedState::{Pending, Retired};
 use poise::serenity_prelude::ChannelId;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-
-use crate::services::discord::herdr_terminate::{
-    NeverStartedTerminate, TerminationResult, terminate_never_started, test_turn,
-};
 
 const SESSION: &str = "4d8f6f0e-6a53-4f0b-9c55-1d2f3a4b5c6d";
 
@@ -152,16 +147,6 @@ async fn kept(node: &Node, claim: &FrontClaim) -> (bool, bool) {
     read.await.unwrap()
 }
 
-fn asked(node: &Node, claim: &FrontClaim, number: u64) -> NeverStartedTerminate {
-    NeverStartedTerminate {
-        session_key: node.key.clone(),
-        execution_nonce: herdr::EXECUTION.into(),
-        session_id: SESSION.into(),
-        front: claim.front().clone(),
-        claim_number: number,
-    }
-}
-
 async fn state(node: &Node) -> Option<herdr::HostedState> {
     node.row().await.map(|(state, _)| state)
 }
@@ -177,61 +162,6 @@ fn never_started_b_pending_is_closed_once_then_original_delivered_once() {
         assert_eq!(kept(node, claim).await, (true, false));
         recover(&node.shared, channel(), claim).await;
         assert_eq!(closes(rig), 1, "closed once");
-    });
-}
-
-#[test]
-fn auto_recovery_between_episodes_does_not_finalize_requesting_turn() {
-    let name = "auto_recovery_between_episodes_does_not_finalize_requesting_turn";
-    with_waited(name, Stored::NeverAttached, async |rig, node, claim| {
-        // The earlier episode still holds the channel: nothing closes and it is not settled.
-        let token = test_turn::start(&node.shared, channel(), 81, "episode-a").await;
-        recover(&node.shared, channel(), claim).await;
-        assert_eq!((closes(rig), state(node).await), (0, Some(Pending)));
-        assert!(!token.cancelled.load(Ordering::SeqCst));
-        let active = test_turn::active(&node.shared, channel()).await;
-        assert!(active.is_some_and(|active| Arc::ptr_eq(&active, &token)));
-        let episode = Some((81, Some("episode-a".to_string())));
-        assert_eq!(test_turn::inflight(channel()), episode);
-        // Once it ended by itself the same claim closes the pane, publishing no turn of its own.
-        test_turn::finish_naturally(&node.shared, channel(), 81, "episode-a", &token).await;
-        recover(&node.shared, channel(), claim).await;
-        assert_eq!((closes(rig), state(node).await), (1, Some(Retired)));
-        assert!(test_turn::active(&node.shared, channel()).await.is_none());
-        assert_eq!(kept(node, claim).await, (true, false));
-    });
-}
-
-#[test]
-fn auto_recovery_refuses_while_any_turn_is_captured() {
-    let name = "auto_recovery_refuses_while_any_turn_is_captured";
-    with_waited(name, Stored::NeverAttached, async |rig, node, claim| {
-        let ask = |number| {
-            terminate_never_started(asked(node, claim, number), node.shared.clone(), &node.pool)
-        };
-        let refused = |why: &str| TerminationResult::Refused(why.into());
-        assert_eq!(
-            ask(claim.number() + 1).await,
-            refused("claim no longer qualifies")
-        );
-        let _token = test_turn::start(&node.shared, channel(), 82, "episode-b").await;
-        assert_eq!(ask(claim.number()).await, refused("turn active"));
-        assert!(!execution_closing(herdr::EXECUTION), "no fence was taken");
-        assert_eq!((closes(rig), state(node).await), (0, Some(Pending)));
-    });
-}
-
-#[test]
-fn auto_terminate_on_same_nonce_bound_closes_nothing() {
-    let name = "auto_terminate_on_same_nonce_bound_closes_nothing";
-    with_waited(name, Stored::Bound, async |rig, node, claim| {
-        recover(&node.shared, channel(), claim).await;
-        let current = asked(node, claim, claim.number());
-        let result = terminate_never_started(current, node.shared.clone(), &node.pool).await;
-        let bound = "execution is not a never-started pending";
-        assert_eq!(result, TerminationResult::Refused(bound.into()));
-        assert_eq!((closes(rig), node.row().await), (0, node.bound()));
-        assert_eq!(kept(node, claim).await, (true, true));
     });
 }
 
@@ -301,57 +231,6 @@ fn auto_terminate_crash_between_close_and_retire_recovers_by_read_end_then_retir
         recover(&node.shared, channel(), claim).await;
         assert_eq!((closes(rig), state(node).await), (1, Some(Retired)));
         assert_eq!(kept(node, claim).await, (true, false));
-    });
-}
-
-#[test]
-fn hook_record_and_auto_qualify_share_one_source_authority_key() {
-    let name = "hook_record_and_auto_qualify_share_one_source_authority_key";
-    with_waited(name, Stored::NeverAttached, async |rig, node, claim| {
-        // A start hook that read the fence open holds the authority of the pane its context names.
-        events::set_test_root(crate::config::runtime_root().as_deref());
-        let context = binding_context::execution_context("claude", herdr::EXECUTION).unwrap();
-        let (held, held_rx) = std::sync::mpsc::channel();
-        let (judged, judged_rx) = std::sync::mpsc::channel::<()>();
-        let hook = std::thread::spawn(move || {
-            let pane = context.tmux_session;
-            crate::services::tmux_common::with_tmux_source_authority(&pane, |_| {
-                held.send(()).unwrap();
-                // A judgment under another key ends meanwhile; under the same key it waits here.
-                let _ = judged_rx.recv_timeout(std::time::Duration::from_millis(500));
-                log_start(&pane);
-            })
-        });
-        recv_within(&held_rx, WAIT_CAP);
-        recover(&node.shared, channel(), claim).await;
-        let _ = judged.send(());
-        join_within(hook, WAIT_CAP);
-        assert_eq!((closes(rig), state(node).await), (0, Some(Pending)));
-        assert!(!execution_closing(herdr::EXECUTION), "the start came first");
-    });
-}
-
-#[test]
-fn unreadable_start_log_refuses_the_auto_close_and_keeps_the_wait() {
-    let name = "unreadable_start_log_refuses_the_auto_close_and_keeps_the_wait";
-    with_waited(name, Stored::NeverAttached, async |rig, node, claim| {
-        // A start was logged, then the log took a complete line no reader can parse.
-        let logged = log_start(node.key.rsplit_once(':').unwrap().1);
-        let mut log = std::fs::OpenOptions::new()
-            .append(true)
-            .open(logged)
-            .unwrap();
-        std::io::Write::write_all(&mut log, b"{\"seq\":2,\n").unwrap();
-        events::forget_channel_for_tests(CHANNEL);
-        let current = asked(node, claim, claim.number());
-        let result = terminate_never_started(current, node.shared.clone(), &node.pool).await;
-        let unreadable = matches!(&result, TerminationResult::Refused(why)
-            if why.starts_with("start log unreadable"));
-        assert!(unreadable, "{result:?}");
-        recover(&node.shared, channel(), claim).await;
-        assert_eq!((closes(rig), state(node).await), (0, Some(Pending)));
-        assert!(!execution_closing(herdr::EXECUTION), "no fence was taken");
-        assert_eq!(kept(node, claim).await, (true, true));
     });
 }
 

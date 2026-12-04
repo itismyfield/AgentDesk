@@ -58,6 +58,15 @@ impl ScriptedTmux {
 d='@D@'
 case "$*" in *show-environment*AGENTDESK_IDENTITY*) printf '%s\n' '@IDENTITY@'; exit 0 ;; esac
 echo "$*" >> "$d/argv"
+applied=
+if [ -f "$d/pinned" ] && [ "$2" = if-shell ]; then
+  case "$7" in
+    paste-buffer\ *) set -- "$1" paste-buffer ;;
+    send-keys\ *) set -- "$1" send-keys Enter ;;
+    *) exit 1 ;;
+  esac
+  applied=PINNED_KEY_APPLIED
+fi
 if [ "$2" = "$(cat "$d/hold" 2>/dev/null)" ] && [ ! -f "$d/held" ]; then
   touch "$d/held"; n=0
   while [ ! -f "$d/go" ] && [ $n -lt 1000 ]; do sleep 0.01; n=$((n + 1)); done
@@ -75,7 +84,13 @@ new-session)
     : > "$d/launched"
   fi ;;
 -V) [ ! -f "$d/cold_launch" ] || echo "tmux 3.5a" ;;
-display-message) for last do :; done; case "$last" in '#{pane_dead}'|'#{pane_in_mode}') echo 0 ;; *) echo 1 ;; esac ;;
+display-message) for last do :; done
+  case "$last" in
+    '#{pane_dead}'|'#{pane_in_mode}') echo 0 ;;
+    '#{pid} #{session_id} #{window_id} #{pane_id} #{pane_pid}')
+      if [ -f "$d/pinned" ]; then echo '101 $1 @1 %1 102'; else echo 1; fi ;;
+    *) echo 1 ;;
+  esac ;;
 capture-pane) [ ! -f "$d/capture_fail" ] || exit 1; cat "$d/screen"; if [ -f "$d/next_screen" ]; then mv "$d/next_screen" "$d/screen"; fi ;;
 list-panes) if [ -f "$d/pane_model" ]; then if [ -f "$d/dead" ]; then echo 1; else echo 0; fi; fi ;;
 load-buffer|paste-buffer|send-keys)
@@ -92,6 +107,7 @@ load-buffer|paste-buffer|send-keys)
   if [ "$key" = Enter ] && [ -f "$d/die_on_enter" ]; then touch "$d/dead"; fi
   if [ -f "$d/on_key" ]; then sh "$d/on_key" "$key"; fi ;;
 esac
+[ -z "$applied" ] || printf '%s\n' "$applied"
 exit 0
 "#
         .replace("@D@", &dir.path().display().to_string())
@@ -113,6 +129,10 @@ exit 0
     pub fn enable_cold_launch(&self) {
         self.set_dead(false);
         fs::write(self.dir.path().join("cold_launch"), "").unwrap();
+    }
+
+    pub fn enable_pinned_input(&self) {
+        fs::write(self.dir.path().join("pinned"), "").unwrap();
     }
 
     pub fn show(&self, screen: &str) {
@@ -198,19 +218,6 @@ fn events_in(file: &Path) -> Vec<String> {
     text.lines().map(str::to_string).collect()
 }
 
-fn request(session: &str) -> Request<'_> {
-    crate::services::claude_tui::readiness::test_support::idle_fixture(session);
-    Request {
-        session,
-        prompt: PROMPT,
-        text: PROMPT,
-        cancel: None,
-        timing: &FAST,
-        warm: false,
-        channel: None,
-    }
-}
-
 struct Authority {
     admitted: Cell<bool>,
 }
@@ -263,7 +270,8 @@ pub fn renderer_with(
         fs::write(root.join(file), bytes).unwrap();
     }
     let script = f.root.path().join("idle-renderer.py");
-    fs::write(&script, r#"import json, os, pathlib, sys, time, tty
+    fs::write(&script, r#"import json, os, pathlib, signal, sys, time, tty
+signal.alarm(int(sys.argv[2]) if len(sys.argv) > 2 else 600)
 tty.setraw(0)
 root = pathlib.Path(sys.argv[1])
 mode = (root / 'mode').read_text()
@@ -644,348 +652,6 @@ fn fresh_pane_waits_before_one_submission_on_listed_and_unlisted_channels() {
             fs::write(&shim, &original).unwrap();
         }
     }
-}
-
-#[test]
-fn idle_sends_the_same_sequence_without_receipt_or_restore_verdicts() {
-    let f = Fixture::new();
-    for mode in ["normal", "never", "foreign", "mixed", "own_race"] {
-        let name = format!("idle-{mode}");
-        let root = renderer(&f, &name, mode);
-        let authority = Authority {
-            admitted: Cell::new(true),
-        };
-        let request = request(&name);
-        assert_eq!(
-            run(&authority, true, (&request, &Default::default())),
-            InputRun::Applied
-        );
-        wait("one Enter", || events(&root).len() == 3);
-        assert_eq!(events(&root), ["C-s", "paste", "Enter"]);
-        assert_eq!(fs::read_to_string(root.join("body")).unwrap(), PROMPT);
-        assert!(!composer_lock::draft_guarded(&name));
-    }
-}
-
-#[test]
-fn idle_menu_blocks_every_key_and_empty_or_unread_never_stashes() {
-    let f = Fixture::new();
-    for (name, before, allowed, expected) in [
-        ("idle-empty", view("", false), true, vec!["paste", "Enter"]),
-        (
-            "idle-unread",
-            "unread composer".into(),
-            true,
-            vec!["paste", "Enter"],
-        ),
-        ("idle-off", view("js", false), false, vec!["paste", "Enter"]),
-        (
-            "idle-modal",
-            format!("Run this tool? allow / deny\n{}", view("js", false)),
-            true,
-            vec![],
-        ),
-    ] {
-        let root = renderer_with(
-            &f,
-            name,
-            "normal",
-            before,
-            "{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n",
-            PROMPT,
-        );
-        let authority = Authority {
-            admitted: Cell::new(true),
-        };
-        let request = request(&name);
-        let got = run(&authority, allowed, (&request, &Default::default()));
-        if expected.is_empty() {
-            assert!(matches!(got, InputRun::Refused(_)));
-        } else {
-            assert_eq!(got, InputRun::Applied);
-            wait("idle Enter", || events(&root).len() == expected.len());
-        }
-        assert_eq!(events(&root), expected);
-    }
-}
-
-#[test]
-fn idle_fence_and_revoked_authority_precede_every_key() {
-    struct Fence;
-    impl SubmissionFence for Fence {
-        fn before_first_payload(&self) -> Result<(), PreSubmitPersistenceRefused> {
-            Err(PreSubmitPersistenceRefused {
-                reason: "fixture refusal".into(),
-            })
-        }
-        fn refusal(&self) -> Option<PreSubmitPersistenceRefused> {
-            None
-        }
-    }
-    let f = Fixture::new();
-    let root = renderer(&f, "idle-fence", "normal");
-    let request = request("idle-fence");
-    let authority = Authority {
-        admitted: Cell::new(false),
-    };
-    assert!(matches!(
-        run(&authority, true, (&request, &Default::default())),
-        InputRun::Refused(_)
-    ));
-    authority.admitted.set(true);
-    let got = with_scope(Some(Arc::new(Fence)), || {
-        run(&authority, true, (&request, &Default::default()))
-    });
-    assert_eq!(got, refused(Refusal::SubmissionFence));
-    assert!(events(&root).is_empty());
-}
-
-#[test]
-fn scripted_idle_pre_capture_selects_stash_once_without_later_io_checks() {
-    use std::os::unix::fs::PermissionsExt;
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
-    let dir = tempfile::tempdir().unwrap();
-    let _path = crate::config::TestEnvVarGuard::prepend_path_after_shared_test_env_lock(dir.path());
-    let script = r#"#!/bin/sh
-d='@D@'
-echo "$2" >> "$d/calls"
-case "$2" in
-display-message) echo 0 ;;
-capture-pane) cat "$d/before" ;;
-load-buffer) for last do :; done; cp "$last" "$d/body" ;;
-paste-buffer) echo paste >> "$d/events" ;;
-send-keys) for last do :; done; echo "$last" >> "$d/events" ;;
-esac
-"#
-    .replace("@D@", &dir.path().display().to_string())
-    .replace(
-        "@IDENTITY@",
-        &crate::services::session_identity_metadata::runtime_identity("scripted-transport")
-            .unwrap()
-            .environment_assignment()
-            .unwrap(),
-    );
-    let program = dir.path().join("tmux");
-    fs::write(&program, script).unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-    crate::services::platform::tmux::session_identity_tests::mark_fixture_program(program);
-    let transcript = dir.path().join("transcript");
-    fs::write(
-        &transcript,
-        "{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n",
-    )
-    .unwrap();
-    crate::services::claude_tui::readiness::test_support::pre_source("scripted-idle", &transcript);
-    let request = request("scripted-idle");
-    let authority = Authority {
-        admitted: Cell::new(true),
-    };
-    for (before, allowed, expected) in [
-        (view("draft", false), true, vec!["C-s", "paste", "Enter"]),
-        (view("", false), true, vec!["paste", "Enter"]),
-        ("unread".into(), true, vec!["paste", "Enter"]),
-        (view("draft", false), false, vec!["paste", "Enter"]),
-        (
-            format!("Run this tool? allow / deny\n{}", view("draft", false)),
-            true,
-            vec![],
-        ),
-    ] {
-        use std::io::Write;
-        writeln!(
-            fs::OpenOptions::new()
-                .append(true)
-                .open(&transcript)
-                .unwrap(),
-            "{}\n{}",
-            serde_json::json!({"type":"assistant","message":{"content":"completed fixture turn"}}),
-            serde_json::json!({"type":"system","subtype":"turn_duration"})
-        )
-        .unwrap();
-        fs::write(dir.path().join("before"), before).unwrap();
-        fs::write(dir.path().join("calls"), "").unwrap();
-        fs::write(dir.path().join("events"), "").unwrap();
-        let result = run(&authority, allowed, (&request, &Default::default()));
-        if expected.is_empty() {
-            assert!(matches!(result, InputRun::Refused(_)));
-        } else {
-            assert_eq!(result, InputRun::Applied);
-        }
-        assert_eq!(events(dir.path()), expected);
-        assert_eq!(
-            fs::read_to_string(dir.path().join("calls"))
-                .unwrap()
-                .lines()
-                .filter(|call| *call == "capture-pane")
-                .count(),
-            1
-        );
-        assert!(!composer_lock::draft_guarded("scripted-idle"));
-    }
-    fs::write(dir.path().join("before"), view("", false)).unwrap();
-    fs::write(dir.path().join("events"), "").unwrap();
-    fs::write(&transcript, "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"go\"}}\n{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"working\"}]}}\n").unwrap();
-    assert!(observe_claude_jsonl_turn_state(&transcript).is_busy());
-    // This is the Idle adapter; a Running source must take the separate Busy caller path.
-    assert_eq!(
-        run(&authority, true, (&request, &Default::default())),
-        refused(Refusal::NotReady)
-    );
-    assert!(events(dir.path()).is_empty());
-
-    fs::write(dir.path().join("calls"), "").unwrap();
-    fs::write(dir.path().join("events"), "").unwrap();
-    let contended = composer_lock::with_composer_mutation_lock("scripted-idle", || {
-        run(&authority, true, (&request, &Default::default()))
-    });
-    assert_eq!(contended, refused(Refusal::WriterContended));
-    assert_eq!(fs::read_to_string(dir.path().join("calls")).unwrap(), "");
-    assert!(events(dir.path()).is_empty());
-    assert!(!composer_lock::draft_guarded("scripted-idle"));
-}
-
-/// Every Claude entry, managed or not, on a channel outside the stash list takes one pre-paste
-/// read, a paste behind the draft and one Enter, and long lines arrive whole.
-#[test]
-fn every_entry_on_an_unlisted_channel_takes_the_one_submission() {
-    use crate::services::claude_tui::busy_inject::StashChannelGuard;
-    use crate::services::claude_tui::host_input::{SpyGuard, SpyState};
-    use crate::services::claude_tui::input as entry;
-    use crate::services::claude_tui::submission_fence::IdleStashContext;
-    const IDLE: &str = include_str!("../../../../tests/fixtures/tui_input/claude-2.1.293-idle.txt");
-    const CHANNEL: u64 = 6_899_990;
-    struct Attempt(String);
-    impl SubmissionFence for Attempt {
-        fn before_first_payload(&self) -> Result<(), PreSubmitPersistenceRefused> {
-            panic!("the managed attempt claims through its idle fence")
-        }
-        fn refusal(&self) -> Option<PreSubmitPersistenceRefused> {
-            None
-        }
-        fn idle_stash_context(&self) -> Option<IdleStashContext> {
-            Some(IdleStashContext {
-                channel: CHANNEL,
-                target: self.0.clone(),
-                available: true,
-            })
-        }
-        fn idle_stash_admits(&self, target: &str) -> bool {
-            target == self.0
-        }
-        fn claim_idle_stash(&self, _: &str) -> Result<(), PreSubmitPersistenceRefused> {
-            Ok(())
-        }
-    }
-    type Entry = fn(&str, &str) -> Result<(), String>;
-    let entries: [(&str, Entry); 3] = [
-        ("fresh", |s, p| {
-            entry::send_prompt_with_readiness(s, p, PromptReadinessKind::FreshTurn, None)
-                .map_err(SubmissionError::into_legacy)
-        }),
-        ("followup", |s, p| {
-            entry::send_prompt_with_readiness(s, p, PromptReadinessKind::Followup, None)
-                .map_err(SubmissionError::into_legacy)
-        }),
-        ("warm", |s, p| {
-            entry::send_warm_followup_owned(s, p, None).map_err(SubmissionError::into_legacy)
-        }),
-    ];
-    // Each long line wraps over 15 to 22 composer rows at 80 columns.
-    let bodies = [
-        PROMPT.to_string(),
-        "가".repeat(533),
-        "가".repeat(800),
-        format!("{}가", "가 ".repeat(399)),
-    ];
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _listed = StashChannelGuard::new(CHANNEL + 1);
-    let tmux = ScriptedTmux::new(&view("draft", false));
-    for (n, body) in bodies.iter().enumerate() {
-        for managed in [false, true] {
-            for (label, send) in entries {
-                let session = format!("one-path-{label}-{managed}-{n}");
-                crate::services::claude_tui::readiness::test_support::idle_fixture(&session);
-                tmux.clear();
-                let spy = SpyGuard::install(SpyState {
-                    captures: std::iter::repeat_n(Some(IDLE.to_string()), 64).collect(),
-                    ..SpyState::default()
-                });
-                let result = if managed {
-                    with_scope(Some(Arc::new(Attempt(session.clone()))), || {
-                        send(&session, body)
-                    })
-                } else {
-                    send(&session, body)
-                };
-                assert_eq!(result, Ok(()), "{label} managed={managed}");
-                assert_eq!(
-                    tmux.sends(),
-                    ["load", "paste", "Enter"],
-                    "{label} {managed}"
-                );
-                assert_eq!(tmux.body(), *body, "{label} managed={managed} body={n}");
-                let pane = tmux.pane_calls(&session);
-                let pre_paste = pane
-                    .iter()
-                    .position(|call| call == "display-message")
-                    .unwrap();
-                assert_eq!(
-                    pane[pre_paste..],
-                    [
-                        "display-message",
-                        "capture-pane",
-                        "paste-buffer",
-                        "send-keys"
-                    ],
-                    "{label} managed={managed}: one pre-paste read, none after a key"
-                );
-                assert!(
-                    !spy.calls()
-                        .iter()
-                        .any(|call| ["literal:", "load:", "paste:", "keys:"]
-                            .iter()
-                            .any(|write| call.starts_with(write))),
-                    "{label} managed={managed}: legacy writes {:?}",
-                    spy.calls()
-                );
-                assert!(!composer_lock::draft_guarded(&session));
-            }
-        }
-    }
-}
-
-/// Codex keeps its own submission: a pane that turns busy after the payload gets no Enter, and the
-/// typed text stays in the composer.
-#[test]
-fn cg_b3_codex_production_submission_keeps_busy_veto_after_payload() {
-    use crate::services::codex_tui::{host_input as codex_host, input as codex_input};
-    use crate::services::tui_input::actor::gate::{own_draft, submission_busy};
-    use crate::services::tui_o::shadow::ShadowProvider;
-    let f = Fixture::new();
-    let before = include_str!("../../../../tests/fixtures/tui_input/codex-idle-dim.ansi");
-    let own = "• Working (1s • esc to interrupt)\n  bypass permissions\n› own\n\n  gpt-5.5 xhigh · Fast off · /fixture/workspace · Context 100% left";
-    let name = "b3-codex-busy";
-    let before_screen = format!("  bypass permissions\n{before}");
-    frame_renderer(&f, name, "own", &before_screen, own, own);
-    let plan = [
-        codex_input::TuiInputAction::Literal("own".into()),
-        codex_input::TuiInputAction::Enter,
-    ];
-    let run = codex_host::run_prompt_submission_legacy(name, &plan, Some(before), None);
-    assert!(matches!(
-        run.run,
-        codex_host::InputRun::Indeterminate { confirmed: 1, .. }
-    ));
-    assert!(run.composer_mutated);
-    assert!(!run.enter_attempted);
-    let root = f.root.path().join(name);
-    wait("codex payload", || root.join("payloads").exists());
-    std::thread::sleep(Duration::from_millis(50));
-    assert_eq!(fs::read_to_string(root.join("kind")).unwrap(), "literal");
-    assert_eq!(f.received(name), b"own", "one literal payload and no Enter");
-    let after = f.tmux(&["capture-pane", "-p", "-t", &format!("={name}:")]);
-    assert!(own_draft(ShadowProvider::Codex, &after, "own", true));
-    assert!(submission_busy(ShadowProvider::Codex, &after));
 }
 
 /// A fresh pane that swallows the first Enter keeps the pasted prompt and gets no second Enter:

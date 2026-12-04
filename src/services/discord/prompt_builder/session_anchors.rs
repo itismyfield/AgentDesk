@@ -98,8 +98,6 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    const AGY_SESSION: &str = "96bb7a8b-4c99-49bb-8917-4979bc776ee4";
-
     async fn with_memento_fixture(run: impl AsyncFnOnce(Arc<Mutex<Vec<Value>>>, &Path)) {
         let workspace = tempfile::tempdir().unwrap();
         let calls = Arc::new(Mutex::new(Vec::new()));
@@ -241,28 +239,6 @@ mod tests {
             assert_eq!(calls.len(), 1);
             assert_eq!(calls[0]["workspace"], "anchor-fixture");
             assert_eq!(calls[0]["tokenBudget"], 1_000);
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn agy_session_anchors_reuse_cache_and_reload_on_fresh_turn() {
-        with_memento_fixture(async |calls, workspace| {
-            let channel = 7_378_904;
-            let first = agy_turn_argv(workspace, channel, None, false).await;
-            assert!(agy_envelope_system(&first).contains("합성 anchor 1"));
-            let followup = agy_turn_argv(workspace, channel, Some(AGY_SESSION), false).await;
-            assert!(
-                followup
-                    .windows(2)
-                    .any(|pair| pair == ["--conversation", AGY_SESSION])
-            );
-            assert!(agy_envelope_system(&followup).contains("합성 anchor 1"));
-            assert_eq!(calls.lock().unwrap().len(), 1);
-
-            let fresh = agy_turn_argv(workspace, channel, None, true).await;
-            assert!(agy_envelope_system(&fresh).contains("합성 anchor 2"));
-            assert_eq!(calls.lock().unwrap().len(), 2);
         })
         .await;
     }

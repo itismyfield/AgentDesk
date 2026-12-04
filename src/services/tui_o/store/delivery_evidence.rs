@@ -27,7 +27,30 @@ pub fn json<T: DeserializeOwned>(path: &Path, cap: u64) -> Option<T> {
         .flatten()
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn source(root: &Path, channel: u64, path: &Path, file: (u64, u64)) -> Option<spool::Cursor> {
+    source_for_turn(
+        root,
+        channel,
+        path,
+        file,
+        (0, 0),
+        Some(crate::services::tui_o::shadow::IDENTITY_VERSION),
+        Instant::now(),
+    )
+    .map(|(cursor, _)| cursor)
+}
+
+/// `unspooled_version` is used only when no retained segment intersects the requested range.
+pub fn source_for_turn(
+    root: &Path,
+    channel: u64,
+    path: &Path,
+    file: (u64, u64),
+    range: (u64, u64),
+    unspooled_version: Option<u32>,
+    deadline: Instant,
+) -> Option<(spool::Cursor, u32)> {
     let store = OStore::existing(root)?;
     let dir = store.channel_dir(channel);
     let _publication = super::source_refresh::snapshot(&dir).ok()??;
@@ -52,7 +75,11 @@ pub fn source(root: &Path, channel: u64, path: &Path, file: (u64, u64)) -> Optio
             .join(format!("{}.json", spool::source_key(&source))),
         64 * 1024,
     )?;
-    (cursor.source == source).then_some(cursor)
+    if cursor.source != source {
+        return None;
+    }
+    let version = spool::turn_version(&dir, &cursor, range, unspooled_version, deadline)?;
+    Some((cursor, version))
 }
 
 pub fn stamp(root: &Path, channel: u64) -> Option<std::time::SystemTime> {
@@ -162,6 +189,8 @@ thread_local! {
     pub static AFTER_SNAPSHOT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
+pub const MAX_REQUESTED_KEYS: usize = 256;
+
 pub fn local(
     root: &Path,
     channel: u64,
@@ -171,7 +200,7 @@ pub fn local(
     const LINE_CAP: usize = 1024 * 1024;
     const PAYLOAD_CAP: usize = 2 * 1024 * 1024;
     if requested.is_empty()
-        || requested.len() > 256
+        || requested.len() > MAX_REQUESTED_KEYS
         || requested
             .iter()
             .map(|(key, _)| key.native_key.len())
@@ -284,6 +313,7 @@ pub fn local(
                             unit_key,
                             piece_index,
                             payload,
+                            posted_payload_nonblank: false,
                             anchor_id,
                             epoch,
                             prepared_at: parsed.at,

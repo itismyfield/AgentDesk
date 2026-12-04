@@ -65,6 +65,7 @@ mod deps;
 mod frontier_evidence;
 pub(in crate::services::discord) mod handled_command;
 mod held_range;
+mod o_threads;
 mod phase1_sweep;
 mod phase2;
 mod phase2_sweep;
@@ -179,27 +180,6 @@ fn insert_configured_catch_up_candidate(
             true
         }
     }
-}
-
-fn catch_up_candidate_allowed_for_bot(
-    settings: &DiscordBotSettings,
-    provider: &ProviderKind,
-    candidate: &CatchUpChannelCandidate,
-) -> bool {
-    if candidate.disk_checkpoint.is_some()
-        || scan_progress::has_file(provider, candidate.channel_id)
-    {
-        return settings::bot_settings_allow_channel(settings, candidate.channel_id, false);
-    }
-
-    settings::validate_bot_channel_routing(
-        settings,
-        provider,
-        candidate.channel_id,
-        candidate.fallback_name.as_deref(),
-        false,
-    )
-    .is_ok()
 }
 
 fn collect_catch_up_channel_candidates(
@@ -532,6 +512,7 @@ async fn run_catch_up_sweep<A: CatchUpDiscordApi + ?Sized>(deps: CatchUpDeps<'_,
                 disk_checkpoint: None,
             });
     }
+    o_threads::collect(api, shared, provider, &mut candidates).await;
     if candidates.is_empty() {
         return;
     }
