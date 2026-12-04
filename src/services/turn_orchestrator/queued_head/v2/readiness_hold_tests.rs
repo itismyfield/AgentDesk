@@ -264,7 +264,7 @@ fn regrants_of_one_held_original_post_its_notice_once_and_edit_it() {
         requests.push((now, request.stage, request.edit, request.semantic_id()));
     }
     let expected = vec![
-        (60_000, 1, None, "0:1".to_string()),
+        (30_000, 1, None, "0:1".to_string()),
         (120_000, 2, Some(9_001), "0:2".to_string()),
     ];
     assert_eq!(requests, expected, "one post, then edits of it");
@@ -282,22 +282,34 @@ fn deliver(owner: &mut Owner, now: u64) {
 }
 
 /// A restart's first input (cold session) posts no readiness notice for 60 s; ready
-/// within it tells nothing, past it posts as before. A session that delivered here keeps 30 s.
+/// within it tells nothing, past it posts as before. A session that delivered here, or an owner
+/// adopted for the first time (no restart), keeps 30 s.
 #[test]
 fn a_cold_first_input_waits_the_grace_before_its_hold_notice() {
     use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
     let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = 8_459_302;
     let _switch = force_pre_key_hold_for_test(channel);
-    // (warm, ready at, claim times, the (time, stage) of each notice claimed)
-    let rows: [(bool, Option<u64>, &[u64], &[(u64, u8)]); 3] = [
-        (false, Some(59_000), &[30_000, 59_999, 60_000, 130_000], &[]),
-        (false, None, &[30_000, 59_999, 60_000], &[(60_000, 1)]),
-        (true, None, &[30_000], &[(30_000, 1)]),
+    // (restarted, warm, ready at, claim times, the (time, stage) of each notice claimed)
+    let rows: [(bool, bool, Option<u64>, &[u64], &[(u64, u8)]); 4] = [
+        (
+            true,
+            false,
+            Some(59_000),
+            &[30_000, 59_999, 60_000, 130_000],
+            &[],
+        ),
+        (true, false, None, &[30_000, 59_999, 60_000], &[(60_000, 1)]),
+        (true, true, None, &[30_000], &[(30_000, 1)]),
+        (false, false, None, &[30_000], &[(30_000, 1)]),
     ];
-    for (row, (warm, ready, claims, stages)) in rows.into_iter().enumerate() {
+    for (row, (restarted, warm, ready, claims, stages)) in rows.into_iter().enumerate() {
         let dir = queue_dir();
         let mut owner = owner(&dir, &[]);
+        if restarted {
+            drop(owner);
+            owner = Owner::adopt(dir.path().join("q.json"), "readiness".into()).unwrap();
+        }
         let mut original = item(71, 7);
         original.channel_id = Some(channel);
         if warm {
