@@ -20,6 +20,21 @@ pub const THINKING_FENCE_REPAIR_VERSION: u32 = 10;
 /// Raised when unit identity, turn extraction or historical rules change; old samples do not mix.
 pub const IDENTITY_VERSION: u32 = THINKING_FENCE_REPAIR_VERSION;
 
+/// Estimate occupied map entries and their owned values. Sample heap lengths so logging
+/// does not walk the whole replayed history. Table slack and node overhead are omitted.
+pub(super) fn estimate_map_bytes<'a, K: 'a, V: 'a>(
+    entries: impl ExactSizeIterator<Item = (&'a K, &'a V)>,
+    heap_bytes: impl FnMut((&'a K, &'a V)) -> usize,
+) -> usize {
+    let len = entries.len();
+    let sampled = len.min(128);
+    if sampled == 0 {
+        return 0;
+    }
+    let heap: usize = entries.take(sampled).map(heap_bytes).sum();
+    len * size_of::<(K, V)>() + heap.saturating_mul(len) / sampled
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ShadowProvider {
