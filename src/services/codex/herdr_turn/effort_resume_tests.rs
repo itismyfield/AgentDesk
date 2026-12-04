@@ -22,6 +22,8 @@ fn nonce(row: &HostedRecord) -> String {
 #[tokio::test]
 async fn effort_restart_launch_resumes_the_thread_it_ended() {
     let _root = crate::config::TestRuntimeRootGuard::new();
+    // An earlier clear left a drained source behind. Its cursor must not block this resume.
+    ended_source(0);
     let (source, _) = ended_source(0);
     let row = retired();
     for required in [false, true] {

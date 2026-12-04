@@ -454,6 +454,17 @@ pub fn install_ticket(
     true
 }
 
+pub(super) fn forget_ticket(channel: u64, authority: &tc::TmuxSourceAuthority<'_>) {
+    let Some(scope) = Scope::new(channel, authority.session()) else {
+        return;
+    };
+    let mut registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(entry) = registry.scopes.get_mut(&scope) {
+        entry.ticket = None;
+        entry.claims.clear();
+    }
+}
+
 #[cfg(any(test, feature = "test-support"))]
 pub fn ticket(channel: u64, pane: &str) -> Option<String> {
     let scope = Scope::new(channel, pane)?;

@@ -103,8 +103,11 @@ mod greeting {
     use crate::services::codex::herdr_turn::*;
     use crate::services::herdr_launch::{HerdrLaunch, HerdrLaunchEndpoint};
     use crate::services::tui_o::store::spool::Cursor;
-    use crate::services::tui_prompt_dedupe::binding_events::SourceId;
+    use crate::services::tui_prompt_dedupe::binding_events::{
+        self, BindingCause, BindingEvent, BindingEvidence, BindingTarget, SourceId,
+    };
     use sha2::{Digest, Sha256};
+    use std::io::Write;
     use std::os::unix::fs::MetadataExt;
     use std::path::Path;
     use std::path::PathBuf;
@@ -170,8 +173,37 @@ mod greeting {
             retired: false,
             transition_cleanup: None,
         };
-        let file = dir.join("source.json");
+        let file = dir.join(format!("{}.json", source.session_id));
         std::fs::write(&file, serde_json::to_vec(&cursor).unwrap()).unwrap();
+        let path = binding_events::log_path(CHANNEL).unwrap().unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let prior = binding_events::binding_events_since(CHANNEL, 0).unwrap();
+        let now = chrono::Utc::now();
+        let event = BindingEvent {
+            seq: prior.last().map_or(1, |last| last.seq + 1),
+            channel_id: CHANNEL,
+            provider: "codex".into(),
+            tmux_session: owner().logical_key,
+            execution_nonce: Some("00112233445566778899aabbccddeeff".into()),
+            old: prior.last().and_then(|last| match &last.new {
+                BindingTarget::Source(source) => Some(source.clone()),
+                _ => None,
+            }),
+            new: BindingTarget::Source(source.clone()),
+            cause: BindingCause::Startup,
+            parent_hint: None,
+            evidence: BindingEvidence {
+                hook_event: Some("SessionStart".into()),
+                received_at: now,
+            },
+            committed_at: now,
+        };
+        let mut log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        writeln!(log, "{}", serde_json::to_string(&event).unwrap()).unwrap();
         (source, file)
     }
 
