@@ -173,9 +173,19 @@ pub(crate) fn await_resumed_start(
     session_id: &str,
     nonce: &str,
     cancel: Option<&crate::services::provider::CancelToken>,
+    launch: crate::services::claude_tui::session::ClaudeTuiLaunchSettings<'_>,
 ) -> Result<(), String> {
     use tokio::sync::broadcast::error::TryRecvError;
     let deadline = Instant::now() + START_WAIT;
+    let expired = || Instant::now() >= deadline;
+    #[cfg(test)]
+    let expired = || {
+        launch
+            .resumed_start_clock
+            .map_or_else(expired, |clock| clock.get() >= START_WAIT)
+    };
+    #[cfg(not(test))]
+    let _ = launch;
     loop {
         match starts.try_recv() {
             Ok(event) if resumed_start(&event, session_id, nonce) => return Ok(()),
@@ -183,8 +193,13 @@ pub(crate) fn await_resumed_start(
             Err(TryRecvError::Closed) => return Err("resumed start: hook events closed".into()),
             Err(TryRecvError::Empty) => {}
         }
-        if crate::services::provider::cancel_requested(cancel) || Instant::now() >= deadline {
+        if crate::services::provider::cancel_requested(cancel) || expired() {
             return Err(format!("no resumed start of {session_id} by {nonce}"));
+        }
+        #[cfg(test)]
+        if let Some(clock) = launch.resumed_start_clock {
+            clock.set(clock.get() + EXIT_POLL);
+            continue;
         }
         std::thread::sleep(EXIT_POLL);
     }
