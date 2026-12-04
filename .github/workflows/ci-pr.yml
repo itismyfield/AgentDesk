@@ -1180,7 +1180,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 848002627c31b8d665a0b1488a436ba1c7df2eedbcfd3a67cd3f14f6105a8000
-          pin scripts/check-ci-runner-hardening.sh 946a202cf802a0c2eaea807b3acf00d60e2b20ac0a615b2093a109eabcc8c930
+          pin scripts/check-ci-runner-hardening.sh ab2c1aca039975bf4c4e157302ad9d4e47f0e2772beb9ac17d27236cab535d0c
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Judge required checks
@@ -1372,13 +1372,9 @@ jobs:
     # Relay-contract changes, doc-only included, run this job too: its clippy
     # compile is the existence proof for the `relay_state_contract_refs` blocks.
     if: ${{ !github.event.pull_request.draft && (needs.changes.outputs.rust_or_policy == 'true' || needs.changes.outputs.relay_contract == 'true') }}
-    runs-on: >-
-      ${{ fromJSON(((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
-      '["self-hosted","linux","x64","adk-wsl-lint"]' || '["ubuntu-latest"]') }}
+    runs-on: ubuntu-latest
     env:
-      # Limit simultaneous workspace target checks on either runner.
+      # Limit simultaneous workspace target checks.
       CARGO_BUILD_JOBS: "2"
     steps:
       - uses: actions/checkout@v4
@@ -1397,22 +1393,12 @@ jobs:
           toolchain: "1.94.1"
           components: clippy, rustfmt
 
-      - name: Check preinstalled just
-        id: preinstalled_just
-        if: runner.environment == 'self-hosted'
-        shell: bash
-        env:
-          BASH_ENV: /dev/null
-          TOOL: just@1.51.0
-        run: bash scripts/ci/preinstalled-tool.sh "$TOOL"
       - name: Install just
-        if: steps.preinstalled_just.outputs.found != 'true'
         uses: taiki-e/install-action@v2
         with:
           tool: just@1.51.0
 
       - name: Setup sccache
-        if: runner.environment == 'github-hosted'
         uses: ./.github/actions/sccache-or-nothing
 
       # `target/` is intentionally NOT cached — sccache (GHA-backed) handles
@@ -1421,19 +1407,12 @@ jobs:
       # Rust hit-rate collapse: 99.80% → 0.00% within hours of merges). See
       # docs/ci/sccache-setup.md §4.2.
       - name: Cache Cargo dependencies
-        if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@v2
         with:
           cache-targets: false
           cache-bin: false
           shared-key: cargo-dependencies-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Disable remote compiler cache
-        if: runner.environment == 'self-hosted'
-        shell: bash
-        env:
-          BASH_ENV: /dev/null
-        run: printf 'RUSTC_WRAPPER=\nSCCACHE_GHA_ENABLED=\nADK_CARGO_PRIORITY=1\n' >> "$GITHUB_ENV"
 
       - name: just fmt-check
         run: just fmt-check
@@ -1448,7 +1427,6 @@ jobs:
 
       # Workspace clippy can exhaust hosted-runner memory; swap pages it instead of killing the runner.
       - name: Ensure swap for clippy
-        if: runner.environment == 'github-hosted'
         uses: ./.github/actions/ensure-swap
 
       - name: Save runner memory checkpoint
@@ -1482,7 +1460,7 @@ jobs:
           set -o pipefail
           mkdir -p target/clippy-observation
           cargo clippy --workspace --all-targets --features adk-base/test-support --message-format=json -- -W clippy::all | tee target/clippy-observation/diagnostics.jsonl
-          ${{ runner.environment == 'self-hosted' && 'ADK_CARGO_SLOT_HELD=1 ' || '' }}python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref "$CLIPPY_BASE_REF"
+          python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref "$CLIPPY_BASE_REF"
 
       - name: End runner memory step
         if: always()
