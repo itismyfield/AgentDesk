@@ -259,7 +259,7 @@ async fn writer_boot_native_gateway_redelivery_starts_one_original_after_ready_p
     .await;
 }
 
-async fn assert_startup_custody(f: &mut Fixture, timed_out: bool) {
+async fn stop_fixture_writer(f: &mut Fixture) {
     f.release.add_permits(1);
     for handle in f.handles.drain(..) {
         crate::test_support::wait::await_within(handle.stop_and_join(), Duration::from_secs(5))
@@ -267,19 +267,15 @@ async fn assert_startup_custody(f: &mut Fixture, timed_out: bool) {
             .unwrap();
     }
     assert!(!host::process_readiness().is_hosted(f.channel));
+}
+
+async fn assert_startup_custody(f: &mut Fixture) {
+    stop_fixture_writer(f).await;
     let snapshot = cutover::boot_snapshot().unwrap();
     snapshot.install_execution(f.channel, None);
     let boot = snapshot.adopted(crate::services::tui_o::channel_policy::Adoption::Committed);
     let _boot = cutover::test_override::force_boot(boot);
     let snapshot = cutover::boot_snapshot().unwrap();
-    if timed_out {
-        snapshot.install_execution_observation(
-            f.channel,
-            Err(execution::ReadError::temporary(
-                "execution owner PG read timed out",
-            )),
-        );
-    }
     prepare_gateway(f).await;
     let event = gateway_message(f);
     deliver_gateway(f, &event).await;
@@ -335,7 +331,7 @@ async fn writer_boot_startup_custody_before_writer_registration_pg() {
         "boot_input_gateway_tests::writer_boot_startup_custody_before_writer_registration_pg",
         73_369_544,
         "mac-a",
-        |f| Box::pin(assert_startup_custody(f, false)),
+        |f| Box::pin(assert_startup_custody(f)),
     )
     .await;
 }
@@ -346,7 +342,121 @@ async fn writer_boot_startup_custody_after_owner_read_timeout_pg() {
         "boot_input_gateway_tests::writer_boot_startup_custody_after_owner_read_timeout_pg",
         73_369_545,
         "mac-a",
-        |f| Box::pin(assert_startup_custody(f, true)),
+        |f| {
+            Box::pin(async move {
+                use crate::services::discord::runtime_bootstrap::{owner_cleanup, owner_execution};
+                prepare_gateway(f).await;
+                let provider = ProviderKind::Claude;
+                let pool = f.shared.pg_pool.as_ref().unwrap();
+                let timed = sqlx::postgres::PgPoolOptions::new()
+                    .max_connections(1)
+                    .connect_with(
+                        (*pool.connect_options())
+                            .clone()
+                            .options([("statement_timeout", "150ms")]),
+                    )
+                    .await
+                    .unwrap();
+                let mut lock = pool.begin().await.unwrap();
+                sqlx::query("LOCK TABLE intake_session_owners IN ACCESS EXCLUSIVE MODE")
+                    .execute(&mut *lock)
+                    .await
+                    .unwrap();
+                owner_execution::refresh(&provider, Some(&timed)).await;
+                lock.rollback().await.unwrap();
+                let view = cutover::boot_snapshot()
+                    .unwrap()
+                    .execution(f.channel)
+                    .unwrap();
+                assert!(
+                    view.permit.unwrap_err().contains("statement timeout"),
+                    "Postgres returned its own timeout before the outer deadline"
+                );
+                deliver_gateway(f, &gateway_message(f)).await;
+                let blocked = f
+                    .gateway_posts
+                    .written_texts()
+                    .iter()
+                    .any(|text| text.starts_with("⛔"));
+                assert_eq!(
+                    (blocked, f.disk().len()),
+                    (false, 1),
+                    "statement timeout must preserve custody"
+                );
+                assert_one_custody(f);
+
+                owner_cleanup::refresh_writers(&f.shared, &provider, None).await;
+                release_and_assert_one_effect(f).await;
+                timed.close().await;
+            })
+        },
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn writer_boot_startup_custody_refuses_damaged_store_pg() {
+    scenario(
+        "boot_input_gateway_tests::writer_boot_startup_custody_refuses_damaged_store_pg",
+        73_369_546,
+        "mac-a",
+        |f| {
+            Box::pin(async move {
+                use crate::services::tui_o::{
+                    channel_policy::Adoption,
+                    store::{ERA_FILE, STORE_DIR_NAME},
+                };
+                stop_fixture_writer(f).await;
+                let snapshot = cutover::boot_snapshot().unwrap();
+                snapshot.install_execution(f.channel, None);
+                let _boot =
+                    cutover::test_override::force_boot(snapshot.adopted(Adoption::Committed));
+                let root = crate::config::runtime_root().unwrap();
+                std::fs::remove_file(root.join(STORE_DIR_NAME).join(ERA_FILE)).unwrap();
+                let parts = parts_with_rest(
+                    &f.shared,
+                    &ProviderKind::Claude,
+                    None,
+                    Some(f.discord.http.clone()),
+                );
+                let mut handles = host::start_managed(
+                    ShadowProvider::Claude,
+                    true,
+                    cutover::boot_ownership(),
+                    || parts,
+                );
+                assert_eq!(handles.len(), 1);
+                crate::test_support::wait::poll_within(
+                    async || {
+                        (!host::process_readiness().is_hosted(f.channel))
+                            .then_some(())
+                            .ok_or_else(|| "writer has not settled the startup failure".into())
+                    },
+                    Duration::from_secs(5),
+                    "permanent store recovery refusal",
+                )
+                .await
+                .unwrap();
+                crate::test_support::wait::await_within(
+                    handles.pop().unwrap().stop_and_join(),
+                    Duration::from_secs(5),
+                )
+                .await
+                .unwrap();
+                deliver_gateway(f, &gateway_message(f)).await;
+                let blocked = f
+                    .gateway_posts
+                    .written_texts()
+                    .iter()
+                    .any(|text| text.starts_with("⛔"));
+                assert_eq!(
+                    (blocked, f.disk().len()),
+                    (true, 0),
+                    "confirmed store damage must refuse immediately"
+                );
+                assert_eq!(f.effects.load(Ordering::SeqCst), 0);
+            })
+        },
     )
     .await;
 }
