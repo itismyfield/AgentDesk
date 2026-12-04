@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::{AgentChannel, is_false};
+use super::AgentChannel;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(transparent)]
@@ -109,7 +109,7 @@ pub struct AgentChannelConfig {
     /// Whether threads inherit this channel's role and placement policy.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub thread_inherit: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub a2ui_enabled: bool,
     #[serde(
         default,
