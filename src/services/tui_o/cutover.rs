@@ -15,7 +15,7 @@ pub use channel_gate::{
     BodyClaim, BodySend, BodySite, BodyTransport, IdentityError, claim_then_send,
     claim_then_send_at, claim_then_send_held_at, legacy_sends_report, o_keeps_body,
     o_owns_tui_output_for_channel_reserving, peek_o_owns_tui_output_for_channel,
-    peek_o_owns_tui_output_for_channel_tmux,
+    peek_o_owns_tui_output_for_channel_tmux, resolve_process_thread, selects_process_parent,
 };
 pub use channel_gate::{CleanupReach, cleanup_reach};
 #[cfg(all(test, unix))]
@@ -399,7 +399,11 @@ async fn wait_codex_first_id(channel: u64, nonce: Option<[u8; 32]>) {
 
 /// Before a new placement: a non-home node holds a selected channel, and the home releases a
 /// pending adoption so the placed Legacy turn never shares the channel with O.
-fn claim_for_placement(channel: Option<u64>) -> Result<(), String> {
+fn claim_for_placement(
+    provider: &str,
+    channel: Option<u64>,
+) -> Result<(), intake_route::PlacementHold> {
+    use intake_route::PlacementHold;
     test_override::with_channels(|snapshot| {
         let Some(snapshot) = snapshot.filter(|s| !s.channels().is_empty()) else {
             return Ok(());
@@ -410,20 +414,27 @@ fn claim_for_placement(channel: Option<u64>) -> Result<(), String> {
         {
             return Ok(());
         }
+        if let Some(remote) =
+            channel.and_then(|channel| intake_route::remote_in(snapshot, provider, channel))
+        {
+            return Err(PlacementHold::Remote(remote));
+        }
         // The input stales any older retirement ticket and supersedes a retired store.
         if let Some(channel) = channel.filter(|_| child.is_some()) {
-            snapshot.child_input_arrived(channel)?;
+            snapshot
+                .child_input_arrived(channel)
+                .map_err(PlacementHold::Blocked)?;
         }
         if let Some(channel) = channel
             && let Some(view) = snapshot.execution(channel)
         {
-            return view.permit.map(|_| ());
+            return view.permit.map(|_| ()).map_err(PlacementHold::Blocked);
         }
         if let Site::Foreign { home } = snapshot.site() {
             let channel = channel.map_or("an unknown channel".into(), |c| c.to_string());
-            return Err(format!(
+            return Err(PlacementHold::Blocked(format!(
                 "O channel {channel} is served only on O home {home}"
-            ));
+            )));
         }
         // A placement never releases a child's adoption to Legacy.
         if let Some(channel) = channel.filter(|_| child.is_none())

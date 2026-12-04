@@ -32,6 +32,8 @@ pub const ROUTINE_RUN_LEASE_SECS: u64 = 30 * 60;
 const RUN_LEASE_SECS: i64 = ROUTINE_RUN_LEASE_SECS as i64;
 const RESUME_NEXT_DUE_REQUIRED_MESSAGE: &str =
     "next_due_at required to resume schedule-less routine";
+pub(super) const ROUTINE_HISTORY_GUIDANCE: &str =
+    "대시보드의 ‘루틴’ 화면에서 해당 루틴의 실행 이력과 오류를 확인해 주세요.";
 
 /// pause_reason column values written to `routines.pause_reason`.
 /// The column is nullable: pre-existing paused rows retain NULL (unknown cause)

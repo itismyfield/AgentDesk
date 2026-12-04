@@ -2,13 +2,16 @@ use std::future::Future;
 use std::time::{Duration, Instant};
 
 use crate::db::postgres::{BACKPRESSURE_LOG_THROTTLE, PressureSnapshot};
+use crate::logging::observation::{self, Change};
 
 const FAST_POLL: Duration = Duration::from_millis(500);
 const MAX_POLL: Duration = Duration::from_secs(5);
 
 pub(super) struct OutboxPressure {
     poll_interval: Duration,
-    last_pressure_log: Instant,
+    under_pressure: Option<bool>,
+    /// First idle tick of a pending clear; the clear counts only after it holds.
+    clear_since: Option<Instant>,
     window_started: Instant,
     skip_count: u64,
     drain_attempt_count: u64,
@@ -20,7 +23,8 @@ impl OutboxPressure {
     pub(super) fn new(now: Instant) -> Self {
         Self {
             poll_interval: FAST_POLL,
-            last_pressure_log: now - BACKPRESSURE_LOG_THROTTLE,
+            under_pressure: None,
+            clear_since: None,
             window_started: now,
             skip_count: 0,
             drain_attempt_count: 0,
@@ -39,32 +43,56 @@ impl OutboxPressure {
         claim_owner: &str,
         now: Instant,
     ) -> bool {
-        if !snapshot.should_yield() {
+        let busy = snapshot.should_yield();
+        if !busy {
+            // Pressure that flaps back within the hold is one episode: only a
+            // clear sustained for BACKPRESSURE_LOG_THROTTLE is a state change.
+            if self.under_pressure == Some(true) {
+                let since = *self.clear_since.get_or_insert(now);
+                if now.saturating_duration_since(since) < BACKPRESSURE_LOG_THROTTLE {
+                    return false;
+                }
+            }
+            self.clear_since = None;
+            if observation::record(&mut self.under_pressure, false) == Change::Changed {
+                tracing::info!(
+                    target: "agentdesk::services::dispatches::outbox_queue",
+                    claim_owner,
+                    skip_count = self.skip_count,
+                    drain_attempt_count = self.drain_attempt_count,
+                    claim_count = self.claim_count,
+                    window_elapsed_ms = elapsed_ms(now, self.window_started),
+                    "[dispatch-outbox] foreground pool pressure cleared; drain admitted"
+                );
+            }
             return false;
         }
+        self.clear_since = None;
+        let change = observation::record(&mut self.under_pressure, true);
         self.skip_count = self.skip_count.saturating_add(1);
-        if now.duration_since(self.last_pressure_log) >= BACKPRESSURE_LOG_THROTTLE {
-            let last_completed_drain_elapsed_ms = self
-                .last_completed_drain
-                .map(|completed| serde_json::Value::from(elapsed_ms(now, completed)))
-                .unwrap_or(serde_json::Value::Null);
-            tracing::warn!(
-                target: "agentdesk::services::dispatches::outbox_queue",
-                claim_owner,
-                pool_size = snapshot.pool_size,
-                pool_idle = snapshot.pool_idle,
-                pool_max = snapshot.pool_max,
-                effective_reserve = snapshot.effective_reserve,
-                in_flight = snapshot.in_flight(),
-                background_budget = snapshot.background_budget(),
-                skip_count = self.skip_count,
-                drain_attempt_count = self.drain_attempt_count,
-                claim_count = self.claim_count,
-                window_elapsed_ms = elapsed_ms(now, self.window_started),
-                last_completed_drain_elapsed_ms = %last_completed_drain_elapsed_ms,
-                "[dispatch-outbox] yielding drain to foreground under pool pressure"
-            );
-            self.last_pressure_log = now;
+        let last_completed_drain_elapsed_ms = self
+            .last_completed_drain
+            .map(|completed| serde_json::Value::from(elapsed_ms(now, completed)))
+            .unwrap_or(serde_json::Value::Null);
+        adk_runtime::log_observation!(
+            change, WARN, target: "agentdesk::services::dispatches::outbox_queue",
+            claim_owner,
+            pool_size = snapshot.pool_size,
+            pool_idle = snapshot.pool_idle,
+            pool_max = snapshot.pool_max,
+            effective_reserve = snapshot.effective_reserve,
+            in_flight = snapshot.in_flight(),
+            background_budget = snapshot.background_budget(),
+            skip_count = self.skip_count,
+            drain_attempt_count = self.drain_attempt_count,
+            claim_count = self.claim_count,
+            window_elapsed_ms = elapsed_ms(now, self.window_started),
+            last_completed_drain_elapsed_ms = %last_completed_drain_elapsed_ms,
+            "[dispatch-outbox] yielding drain to foreground under pool pressure"
+        );
+        if change != Change::Repeated
+            || now.duration_since(self.window_started) >= BACKPRESSURE_LOG_THROTTLE
+        {
             self.window_started = now;
             self.skip_count = 0;
             self.drain_attempt_count = 0;

@@ -659,11 +659,9 @@ async fn residual_home_row_does_not_change_writer_or_turn_host_pg() {
     let posted = writer
         .deliver(&piece("poison-home", "ignored-home-row"))
         .await;
-    let refusal =
-        turn_host::refusal_before_turn(Some(&pool), &ProviderKind::Claude, CHANNEL, || async {
-            None
-        })
-        .await;
+    let judge = turn_host::refusal_before_turn;
+    let key = || async { None };
+    let refusal = judge(Some(&pool), &ProviderKind::Claude, CHANNEL, key, true).await;
     let host = turn_host::for_turn(Some(&pool), &ProviderKind::Claude, CHANNEL, None).await;
     assert_eq!(
         (

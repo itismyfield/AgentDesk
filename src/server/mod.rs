@@ -1865,7 +1865,7 @@ mod message_outbox_retry_tests {
         };
         let pool = pg_db.connect_and_migrate().await;
         let target = "channel:1479662682909966499";
-        let session_key = "codex/test/host:AgentDesk-codex-dm-343742347365974026";
+        let session_key = "codex/test/host:AgentDesk-codex-dm-900000000004865101";
         let inserted = crate::services::message_outbox::enqueue_outbox_pg_with_ttl(
             &pool,
             crate::services::message_outbox::OutboxMessage {

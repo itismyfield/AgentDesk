@@ -51,6 +51,9 @@ pub struct PendingEvent {
 pub struct BroadcastBus {
     tx: broadcast::Sender<BroadcastEvent>,
     history: StdMutex<VecDeque<BroadcastEvent>>,
+    /// Random per-process token prefixed to every event id, so a cursor saved
+    /// before a restart is never compared numerically with the new sequence.
+    incarnation: String,
     next_event_id: AtomicU64,
 }
 
@@ -60,25 +63,31 @@ impl BroadcastBus {
         Self {
             tx,
             history: StdMutex::new(VecDeque::with_capacity(BROADCAST_HISTORY_LIMIT)),
+            incarnation: format!("{:016x}", rand::random::<u64>()),
             next_event_id: AtomicU64::new(1),
         }
     }
 
+    /// Id assignment, history append and broadcast share one critical section so
+    /// history and live delivery always follow id order under concurrent publishers.
     fn send(&self, event: &str, data: serde_json::Value) -> BroadcastEvent {
+        let mut history = self
+            .history
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let envelope = BroadcastEvent {
-            id: self
-                .next_event_id
-                .fetch_add(1, Ordering::Relaxed)
-                .to_string(),
+            id: format!(
+                "{}-{}",
+                self.incarnation,
+                self.next_event_id.fetch_add(1, Ordering::Relaxed)
+            ),
             event: event.to_string(),
             data,
         };
-        if let Ok(mut history) = self.history.lock() {
-            if history.len() >= BROADCAST_HISTORY_LIMIT {
-                history.pop_front();
-            }
-            history.push_back(envelope.clone());
+        if history.len() >= BROADCAST_HISTORY_LIMIT {
+            history.pop_front();
         }
+        history.push_back(envelope.clone());
         let _ = self.tx.send(envelope.clone());
         envelope
     }
@@ -87,26 +96,31 @@ impl BroadcastBus {
         self.tx.subscribe()
     }
 
+    /// Events after `last_event_id`. A cursor from another incarnation (or the
+    /// legacy bare-number form) replays the whole retained history instead.
     pub fn replay_since(&self, last_event_id: &str) -> Vec<BroadcastEvent> {
-        let Ok(last_seen) = last_event_id.parse::<u64>() else {
-            return Vec::new();
-        };
+        let last_seen = self.sequence_of(last_event_id);
         self.history
             .lock()
             .map(|history| {
                 history
                     .iter()
                     .filter(|event| {
-                        event
-                            .id
-                            .parse::<u64>()
-                            .ok()
-                            .is_some_and(|event_id| event_id > last_seen)
+                        last_seen.is_none_or(|seen| self.sequence_of(&event.id) > Some(seen))
                     })
                     .cloned()
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// Sequence number of an id minted by this incarnation, `None` otherwise.
+    fn sequence_of(&self, event_id: &str) -> Option<u64> {
+        let (incarnation, sequence) = event_id.rsplit_once('-')?;
+        if incarnation != self.incarnation {
+            return None;
+        }
+        sequence.parse().ok()
     }
 }
 
@@ -158,4 +172,124 @@ pub fn spawn_batch_flusher(tx: BroadcastTx) -> BatchBuffer {
         }
     });
     buffer
+}
+
+#[cfg(test)]
+mod replay_incarnation_tests {
+    use super::BroadcastBus;
+    use crate::test_support::wait::{WAIT_CAP, join_within};
+    use serde_json::json;
+    use tokio::sync::broadcast::error::RecvError;
+
+    const PUBLISHERS: usize = 8;
+    const EVENTS_PER_PUBLISHER: usize = 2_000;
+
+    fn ids(events: &[super::BroadcastEvent]) -> Vec<String> {
+        events.iter().map(|event| event.id.clone()).collect()
+    }
+
+    fn sequence(id: &str) -> u64 {
+        id.rsplit('-')
+            .next()
+            .and_then(|tail| tail.parse().ok())
+            .expect("event id ends in a sequence number")
+    }
+
+    fn publish_concurrently(bus: &BroadcastBus) {
+        std::thread::scope(|scope| {
+            for publisher in 0..PUBLISHERS {
+                scope.spawn(move || {
+                    for n in 0..EVENTS_PER_PUBLISHER {
+                        bus.send("concurrent", json!({ "publisher": publisher, "n": n }));
+                    }
+                });
+            }
+        });
+    }
+
+    /// Live subscribers must see ids in increasing order even when publishers race,
+    /// otherwise the dashboard's saved cursor can move backwards.
+    #[test]
+    fn concurrent_publishers_deliver_live_events_in_id_order() {
+        let bus = BroadcastBus::new();
+        let mut rx = bus.subscribe();
+        let observer = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            loop {
+                match rx.blocking_recv() {
+                    Ok(event) if event.event == "done" => break,
+                    Ok(event) => seen.push(sequence(&event.id)),
+                    Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => break,
+                }
+            }
+            seen
+        });
+
+        publish_concurrently(&bus);
+        bus.send("done", json!({}));
+        let seen = join_within(observer, WAIT_CAP);
+
+        assert!(!seen.is_empty());
+        let inversions = seen.windows(2).filter(|pair| pair[0] >= pair[1]).count();
+        assert_eq!(
+            inversions, 0,
+            "live delivery went backwards {inversions} times"
+        );
+    }
+
+    /// A client that saw history up to some event must get back exactly the events
+    /// delivered after it: no duplicates of earlier deliveries, nothing skipped.
+    #[test]
+    fn same_incarnation_cursor_replays_exactly_the_events_delivered_after_it() {
+        let bus = BroadcastBus::new();
+        publish_concurrently(&bus);
+        let delivered: Vec<String> = bus
+            .history
+            .lock()
+            .expect("history")
+            .iter()
+            .map(|event| event.id.clone())
+            .collect();
+
+        for (index, cursor) in delivered.iter().enumerate() {
+            assert_eq!(
+                ids(&bus.replay_since(cursor)),
+                delivered[index + 1..].to_vec(),
+                "replay after cursor {cursor} at history index {index}"
+            );
+        }
+    }
+
+    /// A cursor saved before a restart must not hide the new process's events,
+    /// even when the old cursor is numerically ahead of the new ids.
+    #[test]
+    fn cursor_from_previous_process_replays_new_process_history() {
+        let previous = BroadcastBus::new();
+        let mut cursor = String::new();
+        for n in 0..5 {
+            cursor = previous.send("before_restart", json!({ "n": n })).id;
+        }
+
+        let restarted = BroadcastBus::new();
+        let emitted: Vec<String> = (0..3)
+            .map(|n| restarted.send("after_restart", json!({ "n": n })).id)
+            .collect();
+
+        assert_eq!(ids(&restarted.replay_since(&cursor)), emitted);
+        // Tabs open across the upgrade still hold a bare numeric cursor.
+        assert_eq!(ids(&restarted.replay_since("10000")), emitted);
+    }
+
+    /// Reconnecting to the same process still replays only events after the cursor.
+    #[test]
+    fn cursor_from_same_process_replays_only_newer_events() {
+        let bus = BroadcastBus::new();
+        let emitted: Vec<String> = (0..4)
+            .map(|n| bus.send("live", json!({ "n": n })).id)
+            .collect();
+
+        assert_eq!(ids(&bus.replay_since(&emitted[1])), emitted[2..].to_vec());
+        assert!(bus.replay_since(&emitted[3]).is_empty());
+    }
 }

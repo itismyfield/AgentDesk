@@ -170,6 +170,7 @@ use current_message_anchor::{
 use guards::{make_bridge_guards, resolve_guard_owner_channel};
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use headless_delivery::enqueue_headless_turn_row_for_test;
+pub use headless_delivery::recover_routine_process_body;
 use headless_delivery::{
     cleanup_headless_streaming_placeholder_after_delivery, enqueue_claimed_headless_delivery,
     is_synthetic_headless_message_id,
@@ -932,6 +933,7 @@ pub fn spawn_turn_bridge_with_pin(
                 spin_idx,
                 status_panel_generation,
                 preserve_inflight_for_cleanup_retry,
+                body_held_for_child_writer: terminal_outcome_delivery_output.body_held_for_child_writer,
                 tmux_last_offset,
                 watcher_owner_channel_id,
                 bridge_relay_delegated_to_watcher,

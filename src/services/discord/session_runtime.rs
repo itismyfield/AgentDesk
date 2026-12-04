@@ -10,12 +10,15 @@ pub mod restore_cwd;
 mod worktree;
 
 use self::channel_routing::choose_restore_channel_name;
+#[cfg(any(test, feature = "test-support"))]
+pub use self::channel_routing::remember_thread_parent_for_tests;
 pub use self::channel_routing::{
-    RuntimeChannelBindingStatus, checked_thread_parent, provider_handles_channel,
-    resolve_channel_category, resolve_channel_name, resolve_is_dm_channel,
-    resolve_runtime_channel_binding_status, resolve_thread_parent, synthetic_thread_channel_name,
-    validate_live_channel_routing, validate_live_channel_routing_with_dm_hint,
-    validate_rest_channel_routing, validate_rest_channel_routing_with_parent,
+    RuntimeChannelBindingStatus, checked_thread_parent, known_thread_parent,
+    provider_handles_channel, resolve_channel_category, resolve_channel_name,
+    resolve_is_dm_channel, resolve_runtime_channel_binding_status, resolve_thread_parent,
+    synthetic_thread_channel_name, validate_live_channel_routing,
+    validate_live_channel_routing_with_dm_hint, validate_rest_channel_routing,
+    validate_rest_channel_routing_with_parent,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use self::restore_cwd::restore_thread_worktree_path_from_db;

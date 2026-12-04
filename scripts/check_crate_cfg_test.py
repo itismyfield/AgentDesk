@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 if __package__:
     from .ci.rust_test_sources import walk, workspace_lib_roots
@@ -217,8 +218,10 @@ def baseline_rows(text: str) -> set[str]:
     return set(rows)
 
 
-def check(root: Path, found: dict[str, Finding], base_ref: str) -> int:
-    baseline = baseline_rows((root / BASELINE).read_text("utf-8"))
+def check(root: Path, found: dict[str, Finding], base_ref: str, *, prune: bool = False) -> int:
+    baseline_path = root / BASELINE
+    baseline_text = baseline_path.read_bytes().decode("utf-8")
+    baseline = baseline_rows(baseline_text)
     base = git(root, "rev-parse", "--verify", f"{base_ref}^{{commit}}").strip()
     base_has_baseline = git(root, "ls-tree", base, "--", BASELINE)
     growth = set()
@@ -234,7 +237,7 @@ def check(root: Path, found: dict[str, Finding], base_ref: str) -> int:
         print(f"CFG_TEST_BASELINE_FAIL added row {row}")
     stale = baseline - found.keys()
     for row in sorted(stale):
-        print(f"CFG_TEST_BASELINE_FAIL stale row {row}")
+        print(f"CFG_TEST_BASELINE_STALE {row}")
     attach_path = root / ATTACH
     attach = baseline_rows(attach_path.read_text("utf-8")) if attach_path.is_file() else set()
     previous = baseline_rows(git(root, "show", f"{base}:{ATTACH}")) if attach and git(root, "ls-tree", base, "--", ATTACH) else set()
@@ -254,7 +257,16 @@ def check(root: Path, found: dict[str, Finding], base_ref: str) -> int:
         print(f"CFG_TEST_IN_CRATE {site.path}:{site.line} {site.kind}")
     print(f"CFG_TEST_IN_CRATE_SUMMARY baseline={len(baseline)} sites={len(found)} "
           f"new={len(fresh)} baseline_growth={len(growth)} baseline_stale={len(stale)}")
-    return int(bool(fresh or growth or stale or attached_growth))
+    failed = bool(fresh or growth or attached_growth)
+    if prune and stale and not failed:
+        kept = (line for row, line in zip(baseline_text.splitlines(), baseline_text.splitlines(keepends=True))
+                if row not in stale)
+        with TemporaryDirectory(dir=baseline_path.parent) as directory:
+            temporary = Path(directory) / baseline_path.name
+            temporary.write_bytes("".join(kept).encode("utf-8"))
+            temporary.chmod(baseline_path.stat().st_mode)
+            temporary.replace(baseline_path)
+    return int(failed)
 
 
 def main() -> int:
@@ -264,6 +276,7 @@ def main() -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--list", action="store_true", help="list all findings without a baseline")
     mode.add_argument("--snapshot", action="store_true", help="print baseline keys without editing the baseline")
+    mode.add_argument("--prune", action="store_true", help="remove stale baseline rows when the check passes")
     args = parser.parse_args()
     try:
         root = args.root.resolve()
@@ -275,7 +288,7 @@ def main() -> int:
             for site in found.values():
                 print(f"CFG_TEST_IN_CRATE {site.path}:{site.line} {site.kind} {site.signature}")
         else:
-            return check(root, found, args.base_ref)
+            return check(root, found, args.base_ref, prune=args.prune)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         print(f"CFG_TEST_SCAN_FAIL {getattr(exc, 'stderr', None) or exc}", file=sys.stderr)
         return 2

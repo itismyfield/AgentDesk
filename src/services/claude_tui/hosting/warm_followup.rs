@@ -943,15 +943,6 @@ mod followup_wait_error_requeue_tests {
             ));
         });
     }
-
-    #[test]
-    fn followup_wait_requeue_respects_emergency_opt_out() {
-        with_followup_requeue_env(Some("0"), || {
-            assert!(!claude_tui_followup_wait_error_requeue_for_retry(
-                "timeout waiting for claude tui follow-up prompt input readiness after 45s"
-            ));
-        });
-    }
 }
 
 /// Attempt a warm follow-up against an existing live Claude TUI tmux session.

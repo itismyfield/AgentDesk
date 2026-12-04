@@ -260,6 +260,7 @@ Usage: `agentdesk send [OPTIONS]`
 | `--target <TARGET>` (required) | `String` |  | Target must be channel:<id>, channel:<name>, or agent:<roleId>; bare channel IDs/names are accepted for compatibility. |
 | `--source <SOURCE>` | `String` |  | Source label recorded in the send envelope |
 | `--bot <BOT>` | `String` |  | Preferred Discord bot name |
+| `--notice-class <NOTICE_CLASS>` | `NoticeClass` |  | Purpose of the message (answer\|progress\|unrequested\|reminder); without it the source decides |
 | `--content <CONTENT>` (required) | `String` |  | Message body |
 
 ## `agentdesk send-to-agent`

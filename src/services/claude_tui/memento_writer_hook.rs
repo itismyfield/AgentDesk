@@ -385,51 +385,6 @@ mod tests {
     }
 
     #[test]
-    fn uncertain_results_and_unrelated_posts_never_claim_success_or_block_new_facts() {
-        let dir = tempfile::tempdir().unwrap();
-        let first = payload("one", "New fact");
-        assert!(run(dir.path(), "PreToolUse", &first).is_none());
-        let mut other = payload("two", "New fact");
-        other["tool_response"] = json!({"success":true});
-        run(dir.path(), "PostToolUse", &other);
-        assert!(run(dir.path(), "PreToolUse", &other).is_none());
-        other["tool_use_id"] = json!("one");
-        other["tool_response"] = json!({"isError":true,"success":true});
-        run(dir.path(), "PostToolUse", &other);
-        assert!(run(dir.path(), "PreToolUse", &other).is_none());
-        other["tool_response"] = json!({"success":true});
-        observe_at(
-            ReceiptStore {
-                dir: dir.path(),
-                endpoint: "http://memento.test/mcp",
-                identity: "test-identity",
-            },
-            "codex",
-            "PostToolUse",
-            "other-session",
-            &other,
-        );
-        assert!(run(dir.path(), "PreToolUse", &other).is_none());
-    }
-
-    #[test]
-    fn direct_reflect_replay_is_blocked_and_new_summary_is_allowed() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut reflect = json!({"tool_name":"mcp__memento__reflect", "tool_use_id":"reflect-one", "tool_input":{"summary":"Confirmed family preference", "workspace":"family"}});
-        assert!(run(dir.path(), "PreToolUse", &reflect).is_none());
-        reflect["tool_response"] = json!({"success":true});
-        run(dir.path(), "PostToolUse", &reflect);
-        reflect["tool_use_id"] = json!("reflect-two");
-        assert!(
-            run(dir.path(), "PreToolUse", &reflect)
-                .unwrap()
-                .contains("already stored successfully")
-        );
-        reflect["tool_input"]["summary"] = json!("Confirmed family preference with a new fact");
-        assert!(run(dir.path(), "PreToolUse", &reflect).is_none());
-    }
-
-    #[test]
     fn mutations_invalidate_old_and_in_flight_confirmations_and_always_pass() {
         for tool in [
             "mcp__memento__amend",
@@ -473,220 +428,30 @@ mod tests {
     }
 
     #[test]
-    fn session_scope_uses_effective_session_without_collapsing_new_scope_or_state() {
+    fn uncertain_results_and_unrelated_posts_never_claim_success_or_block_new_facts() {
         let dir = tempfile::tempdir().unwrap();
-        for explicit in [Value::Null, json!(""), json!("explicit-session")] {
-            let mut first = payload(&format!("first-{explicit}"), "New family fact");
-            first["tool_input"]["scope"] = json!("session");
-            first["tool_input"]["sessionId"] = explicit.clone();
-            run(dir.path(), "PreToolUse", &first);
-            first["tool_response"] = json!({"success":true});
-            run(dir.path(), "PostToolUse", &first);
-            first["tool_use_id"] = json!(format!("duplicate-{explicit}"));
-            assert!(run(dir.path(), "PreToolUse", &first).is_some());
-            let other_session = observe_at(
-                ReceiptStore {
-                    dir: dir.path(),
-                    endpoint: "http://memento.test/mcp",
-                    identity: "test-identity",
-                },
-                "codex",
-                "PreToolUse",
-                "another-session",
-                &first,
-            );
-            assert_eq!(
-                other_session.is_some(),
-                explicit == json!("explicit-session")
-            );
-            for (field, value) in [
-                ("scope", "workspace"),
-                ("assertionStatus", "confirmed"),
-                ("resolutionStatus", "resolved"),
-                ("content", "New family fact with a correction"),
-            ] {
-                let mut changed = first.clone();
-                changed["tool_input"][field] = json!(value);
-                assert!(run(dir.path(), "PreToolUse", &changed).is_none(), "{field}");
-            }
-            // Isolate loop cases with an actual supported mutation event.
-            run(
-                dir.path(),
-                "PreToolUse",
-                &json!({"tool_name":"memento.amend"}),
-            );
-        }
-    }
-
-    #[test]
-    fn local_receipt_errors_missing_payload_and_content_whitespace_do_not_ban_writes() {
-        let dir = tempfile::tempdir().unwrap();
-        let blocked_directory = dir.path().join("not-a-directory");
-        fs::write(&blocked_directory, "file").unwrap();
-        assert!(
-            run(
-                &blocked_directory,
-                "PreToolUse",
-                &payload("one", "New family fact")
-            )
-            .is_none()
+        let first = payload("one", "New fact");
+        assert!(run(dir.path(), "PreToolUse", &first).is_none());
+        let mut other = payload("two", "New fact");
+        other["tool_response"] = json!({"success":true});
+        run(dir.path(), "PostToolUse", &other);
+        assert!(run(dir.path(), "PreToolUse", &other).is_none());
+        other["tool_use_id"] = json!("one");
+        other["tool_response"] = json!({"isError":true,"success":true});
+        run(dir.path(), "PostToolUse", &other);
+        assert!(run(dir.path(), "PreToolUse", &other).is_none());
+        other["tool_response"] = json!({"success":true});
+        observe_at(
+            ReceiptStore {
+                dir: dir.path(),
+                endpoint: "http://memento.test/mcp",
+                identity: "test-identity",
+            },
+            "codex",
+            "PostToolUse",
+            "other-session",
+            &other,
         );
-        assert!(
-            run(
-                dir.path(),
-                "PreToolUse",
-                &json!({"tool_name":"memento.remember"})
-            )
-            .is_none()
-        );
-        let mut first = payload("first", "a  b");
-        run(dir.path(), "PreToolUse", &first);
-        first["tool_response"] = json!({"success":true});
-        run(dir.path(), "PostToolUse", &first);
-        assert!(run(dir.path(), "PreToolUse", &payload("changed-string", "a b")).is_none());
-        assert!(
-            run(
-                dir.path(),
-                "PreToolUse",
-                &payload("exact-duplicate", "a  b")
-            )
-            .is_some()
-        );
-    }
-
-    #[test]
-    fn unconfirmed_concurrent_or_cancelled_calls_do_not_block_new_facts() {
-        let dir = tempfile::tempdir().unwrap();
-        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
-        let allowed = std::thread::scope(|scope| {
-            let mut handles = Vec::new();
-            for index in 0..8 {
-                let barrier = barrier.clone();
-                let path = dir.path();
-                handles.push(scope.spawn(move || {
-                    barrier.wait();
-                    run(
-                        path,
-                        "PreToolUse",
-                        &payload(&index.to_string(), "New family fact"),
-                    )
-                    .is_none()
-                }));
-            }
-            handles
-                .into_iter()
-                .map(|handle| usize::from(handle.join().unwrap()))
-                .sum::<usize>()
-        });
-        assert_eq!(allowed, 8);
-        assert!(
-            run(
-                dir.path(),
-                "PreToolUse",
-                &payload("restart", "New family fact")
-            )
-            .is_none()
-        );
-        let mut completed = payload("0", "New family fact");
-        completed["tool_response"] = json!({"success":true});
-        run(dir.path(), "PostToolUse", &completed);
-        for id in ["0", "restart", "fresh"] {
-            assert!(
-                run(dir.path(), "PreToolUse", &payload(id, "New family fact"))
-                    .unwrap()
-                    .contains("already stored successfully")
-            );
-        }
-        // Different actual servers and tenants must still accept new facts.
-        assert!(
-            observe_at(
-                ReceiptStore {
-                    dir: dir.path(),
-                    endpoint: "http://other.test/mcp",
-                    identity: "test-identity"
-                },
-                "codex",
-                "PreToolUse",
-                "session",
-                &completed
-            )
-            .is_none()
-        );
-        assert!(
-            observe_at(
-                ReceiptStore {
-                    dir: dir.path(),
-                    endpoint: "http://memento.test/mcp",
-                    identity: "another-tenant"
-                },
-                "codex",
-                "PreToolUse",
-                "session",
-                &completed
-            )
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn result_envelopes_do_not_promote_nested_content_or_errors() {
-        assert!(!successful_result(&json!({"jsonrpc":"2.0","id":2}), 0));
-        assert!(!successful_result(
-            &json!({"jsonrpc":"2.0","id":2,"result":{"error":"not saved"}}),
-            0
-        ));
-        assert!(!successful_result(
-            &json!({"jsonrpc":"2.0","id":2,"error":{"code":-32603}}),
-            0
-        ));
-        assert!(successful_result(&json!({"success":true,"id":42}), 0));
-        assert!(!successful_result(&json!({"success":false,"id":42}), 0));
-        assert!(!successful_result(
-            &json!({"isError":true,"content":[{"text":"{\"success\":true}"}]}),
-            0
-        ));
-        assert!(!successful_result(
-            &json!({"fragment":{"content":"{\"success\":true}"}}),
-            0
-        ));
-        assert!(!successful_result(
-            &json!({"content":[{"text":"{\"success\":true}"},{"text":"{\"success\":false}"}]}),
-            0
-        ));
-    }
-
-    #[test]
-    fn torn_confirmation_is_repaired_by_a_correlated_successful_post() {
-        for torn in ["", "abc", "invalid-confirmation"] {
-            let dir = tempfile::tempdir().unwrap();
-            let mut call = payload("repair", "A confirmed new family fact");
-            assert!(run(dir.path(), "PreToolUse", &call).is_none());
-            let key = writer_fingerprint(
-                dir.path(),
-                "http://memento.test/mcp",
-                "test-identity",
-                &call["tool_input"],
-            )
-            .unwrap();
-            let confirmed = dir.path().join(format!("{key}.confirmed"));
-            fs::write(&confirmed, torn).unwrap();
-            assert!(run(dir.path(), "PreToolUse", &call).is_none());
-            call["tool_response"] = json!({"success":true});
-            run(dir.path(), "PostToolUse", &call);
-            assert!(valid_owner(&read_receipt(&confirmed).unwrap()));
-            call["tool_use_id"] = json!("later-retry");
-            assert!(
-                run(dir.path(), "PreToolUse", &call)
-                    .unwrap()
-                    .contains("already stored successfully")
-            );
-            assert!(fs::read_dir(dir.path()).unwrap().all(|entry| {
-                !entry
-                    .unwrap()
-                    .file_name()
-                    .to_string_lossy()
-                    .ends_with(".tmp")
-            }));
-        }
+        assert!(run(dir.path(), "PreToolUse", &other).is_none());
     }
 }

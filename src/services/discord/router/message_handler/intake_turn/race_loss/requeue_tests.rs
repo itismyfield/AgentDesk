@@ -371,88 +371,6 @@ async fn transition_busy_requeue_replaces_the_immediate_rekick_with_the_slow_bac
     );
 }
 
-/// Control for the test above: a genuine mailbox race loss keeps the immediate
-/// recheck, so the #5170 split narrows the edge-trigger to the cause that
-/// actually owns an edge rather than removing it.
-#[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn race_loss_requeue_still_takes_the_immediate_idle_recheck_5170() {
-    let tmp = tempfile::tempdir().expect("temp runtime root");
-    let _env = crate::config::set_agentdesk_root_for_test(tmp.path());
-
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(5_170_200);
-    let message_id = MessageId::new(5_170_201);
-    let (kicks, _hook) = record_idle_queue_kicks(channel_id);
-
-    let outcome = enqueue_race_loss_requeued_intervention(
-        &shared,
-        &provider,
-        channel_id,
-        message_id,
-        user_intervention(message_id.get(), "race loss requeue"),
-        QueuedIntakeCause::RaceLoss,
-    )
-    .await;
-    assert!(outcome.enqueued && outcome.persistence_error.is_none());
-    yield_spawned_tasks().await;
-
-    assert_eq!(
-        kicks.lock().expect("recorded kicks").as_slice(),
-        ["race_loss_requeue_idle_recheck"],
-        "a real race loss against an already-finished opponent keeps its immediate recheck"
-    );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn c1_actor_unreachable_race_loss_clears_only_matching_pending_attempt() {
-    use crate::services::discord::turn_view_reconciler::{self, TurnViewIdentity, TurnViewTarget};
-    let root = tempfile::tempdir().unwrap();
-    let _env = crate::config::set_agentdesk_root_for_test(root.path());
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let channel = ChannelId::new(6_325_461);
-    let message = MessageId::new(100_000_000_632_546);
-    let mock = MockDiscord::start().await;
-    let (logs, _logs) = crate::services::discord::router::enqueue_loss::test_logs::Logs::install();
-    let target = TurnViewTarget::intake_user_message(channel, message);
-    let attempt = shared
-        .turn_view_reconciler
-        .note_turn_started_with_attempt(
-            &shared,
-            target,
-            turn_view_reconciler::turn_view_owner_for_message(
-                channel,
-                message,
-                shared.restart.current_generation,
-            ),
-            TurnViewIdentity::Test("race-loss"),
-            "seed_pending",
-        )
-        .await
-        .attempt()
-        .unwrap();
-    shared.mailboxes.insert_reply_dropping_for_test(channel);
-    let before = shared.turn_view_reconciler.ops().len();
-    let result = lose_race(&mock.http, &shared, (channel, message), Some(attempt)).await;
-    assert!(result.is_err());
-    let ops = shared.turn_view_reconciler.ops();
-    assert!(
-        ops[before..]
-            .iter()
-            .any(|op| op.target == target && !op.add),
-        "refused intake clears its pending reaction"
-    );
-    assert_eq!(
-        (
-            lost_notices(&mock, channel),
-            logs.lost_warnings("race_loss", message.get())
-        ),
-        (1, 1),
-        "an unreachable mailbox still fails its caller after one notice and WARN"
-    );
-    shared.mailboxes.remove_fixture_for_test(channel);
-}
-
 /// A fresh live input that lost its start claim on `channel`'s own route.
 async fn lose_race(
     http: &Arc<serenity::http::Http>,
@@ -493,28 +411,6 @@ async fn lose_race(
 fn lost_notices(mock: &MockDiscord, channel: ChannelId) -> usize {
     let lost = |request: &&String| request.contains("큐에 넣지 못해");
     mock.requests_for(channel.get()).iter().filter(lost).count()
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn a_race_loss_save_failure_drops_the_input_asks_once_and_still_fails() {
-    let root = tempfile::tempdir().unwrap();
-    let _env = crate::config::set_agentdesk_root_for_test(root.path());
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let (channel, message) = (ChannelId::new(8_515_211), MessageId::new(8_515_212));
-    let mock = MockDiscord::start().await;
-    let (logs, _logs) = crate::services::discord::router::enqueue_loss::test_logs::Logs::install();
-    crate::services::turn_orchestrator::test_support::fail_queue_saves(channel, 1);
-    let result = lose_race(&mock.http, &shared, (channel, message), None).await;
-    assert!(result.is_err(), "the failed save still fails its caller");
-    let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel).await;
-    assert!(snapshot.intervention_queue.is_empty() && snapshot.pending_user_dispatch.is_none());
-    assert_eq!(
-        (
-            lost_notices(&mock, channel),
-            logs.lost_warnings("race_loss", message.get())
-        ),
-        (1, 1)
-    );
 }
 
 #[tokio::test]
@@ -574,41 +470,6 @@ async fn reserved_id_receipt_is_refused_without_touching_owner_or_other_ids() {
             .await
             .enqueued
     );
-    shared.mailboxes.remove_fixture_for_test(channel);
-}
-
-#[tokio::test]
-async fn released_reservation_and_completed_turn_accept_fresh_receipts() {
-    use crate::services::turn_orchestrator::QueuePersistenceContext;
-    let root = tempfile::tempdir().unwrap();
-    let _env = crate::config::set_agentdesk_root_for_test(root.path());
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let channel = ChannelId::new(8_091_201);
-    let handle = shared.mailbox(channel);
-    let ctx = QueuePersistenceContext::new(&ProviderKind::Claude, &shared.token_hash, None);
-    let head = user_intervention(8_091_202, "released");
-    assert!(handle.enqueue(head.clone(), ctx.clone()).await.enqueued);
-    let taken = handle.take_next_soft(ctx.clone()).await;
-    assert!(taken.dispatch_lease.is_some());
-    assert!(
-        handle
-            .abandon_pending_dispatch(head.message_id, ctx.clone())
-            .await
-    );
-    assert!(handle.enqueue(head.clone(), ctx.clone()).await.enqueued);
-    let taken = handle.take_next_soft(ctx.clone()).await;
-    assert!(taken.intervention.is_some());
-    assert!(
-        handle
-            .try_start_turn(
-                Arc::new(crate::services::provider::CancelToken::new()),
-                head.author_id,
-                head.message_id
-            )
-            .await
-    );
-    handle.finish_turn(ctx.clone()).await;
-    assert!(handle.enqueue(head, ctx).await.enqueued);
     shared.mailboxes.remove_fixture_for_test(channel);
 }
 

@@ -245,7 +245,7 @@ S14d부터 DB 함수는 완료 직전 지점에서 멈추고(`PreparedCompletion
 
 ## 공유 reader 전수 참고 (outbox INSERT 밖)
 
-`shared-references.git-grep.txt`는 위 다섯 심볼의 괄호 없는 참조도 포함하므로 AgentChannelBindings의 `.or_else(ProviderKind::default_channel_provider)`(:20)를 놓치지 않는다. 아래 원시 37행은 함수 호출/정의/시험이 섞인 별도 모집단이며 outbox 수치에 더하지 않는다. footer/relay/transport의 census 읽기는 기존 outbound-port 및 TUI 모델의 송신 관측이고 이번 INSERT 전이에 편입하지 않는다. 공통 source/default 구현은 이 설계에서 복제하지 않는다.
+`shared-references.git-grep.txt`는 위 다섯 심볼의 괄호 없는 참조도 포함하므로 AgentChannelBindings의 `.or_else(ProviderKind::default_channel_provider)`(:20)를 놓치지 않는다. 아래 34행은 함수 호출/정의/시험이 섞인 별도 모집단이며 outbox 수치에 더하지 않는다. footer/relay/transport의 census 읽기는 기존 outbound-port 및 TUI 모델의 송신 관측이고 이번 INSERT 전이에 편입하지 않는다. 공통 source/default 구현은 이 설계에서 복제하지 않는다.
 
 |좌표|현재 역할/tx·입력 출처|
 |---|---|
@@ -257,9 +257,6 @@ S14d부터 DB 함수는 완료 직전 지점에서 멈추고(`PreparedCompletion
 |`src/services/discord/outbound/body_census.rs:21`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
 |`src/services/discord/outbound/body_census.rs:188`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
 |`src/services/discord/outbound/body_census.rs:234`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
-|`src/services/discord/outbound/body_census.rs:294`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
-|`src/services/discord/outbound/body_census.rs:308`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
-|`src/services/discord/outbound/body_census.rs:326`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
 |`src/services/discord/outbound/raw_output.rs:29`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
 |`src/services/discord/outbound/raw_output.rs:144`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
 |`src/services/message_outbox/source_registry.rs:50`|관측 leaf/경로: 위 표 참조|
@@ -356,8 +353,8 @@ S14d부터 DB 함수는 완료 직전 지점에서 멈추고(`PreparedCompletion
 |`src/server/outbox_worker/session_notice_pg_tests.rs:721`|dto.git-grep.txt|`explicit_autoqueue_notice_does_not_convert_arbitrary_system_content_pg`|src/server/outbox_worker/session_notice_pg_tests.rs:720|
 |`src/server/outbox_worker/session_notice_pg_tests.rs:729`|i7353-d1314-calls.txt|`explicit_autoqueue_notice_does_not_convert_arbitrary_system_content_pg`|src/server/outbox_worker/session_notice_pg_tests.rs:720|
 |`src/server/outbox_worker/session_notice_pg_tests.rs:732`|i7353-d1314-calls.txt|`explicit_autoqueue_notice_does_not_convert_arbitrary_system_content_pg`|src/server/outbox_worker/session_notice_pg_tests.rs:720|
-|`src/server/routes/imessage_input_notice_tests.rs:543`|i7353-d1314-calls.txt|`imessage_echo_enqueue_failure_preserves_result_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/server/routes/imessage_input_notice_tests.rs:545`|dto.git-grep.txt|`imessage_echo_enqueue_failure_preserves_result_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/server/routes/imessage_input_notice_tests.rs`|i7353-d1314-calls.txt|`imessage_echo_enqueue_failure_preserves_result_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/server/routes/imessage_input_notice_tests.rs`|dto.git-grep.txt|`imessage_echo_enqueue_failure_preserves_result_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/cluster/input_fallback/notice/pg_tests.rs:30`|i7353-d1314-calls.txt|`routing_notice_real_outbox_dedupe_reuses_event_and_separates_switches_pg`|src/services/cluster/input_fallback/notice/pg_tests.rs:29|
 |`src/services/cluster/input_fallback/notice/pg_tests.rs:32`|dto.git-grep.txt|`routing_notice_real_outbox_dedupe_reuses_event_and_separates_switches_pg`|src/services/cluster/input_fallback/notice/pg_tests.rs:29|
 |`src/services/cluster/intake_router_hook/owner_record/adoption_tests.rs:49`|i7353-d1314-calls.txt|`original_adoption_binding_history_and_legacy_artifacts_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|

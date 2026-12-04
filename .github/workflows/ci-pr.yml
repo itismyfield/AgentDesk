@@ -446,8 +446,10 @@ jobs:
               - 'src/services/discord/turn_presence/activity/tail.rs'
               - 'src/services/discord/turn_presence/supervisor.rs'
               - 'src/services/discord/turn_presence/supervisor_fixture_test_support.rs'
+              - 'src/services/discord/turn_presence/supervisor_injected_tests.rs'
               - 'src/services/discord/turn_presence/supervisor_tests.rs'
               - 'src/services/discord/turn_presence/unknown_notice.rs'
+              - 'src/services/discord/turn_view_reconciler/**'
               - 'src/services/discord/zombie_foreground_release.rs'
               - 'src/services/git/**'
               # Cover Windows-compiled cfg consumers outside the relay tree;
@@ -519,8 +521,6 @@ jobs:
 
       - name: dashboard build/test
         run: ./scripts/verify-dashboard.sh
-        env:
-          DASHBOARD_AUDIT_WAIVER: "GHSA-fc5q-39xc-vjpf picomatch ReDoS: no patched release; dev-only build tooling (vite/vitest), not in the browser bundle. Remove when patched (#8236)"
 
   # Cross-OS Rust compile lane. The required-context judge makes this
   # conditionally required when `cross_os_rust` is true; unrelated paths may

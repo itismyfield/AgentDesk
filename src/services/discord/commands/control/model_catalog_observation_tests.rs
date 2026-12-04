@@ -206,12 +206,9 @@ async fn observed_gateway_picker(shared: bool) {
 
 #[tokio::test]
 async fn model_catalog_observation_gateway_limit_keeps_new_full_id() {
-    observed_gateway_picker(false).await;
-}
-
-#[tokio::test]
-async fn model_catalog_observation_gateway_shared_id_keeps_winning_metadata() {
-    observed_gateway_picker(true).await;
+    for shared_id in [false, true] {
+        observed_gateway_picker(shared_id).await;
+    }
 }
 
 #[test]

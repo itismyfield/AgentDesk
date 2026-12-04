@@ -289,6 +289,90 @@ impl DiscordPort for ObservedPort {
     }
 }
 
+#[tokio::test]
+async fn repost_failed_dispatch_outcomes_warn_pg() {
+    use crate::test_support::wait::await_within;
+    use tracing::instrument::WithSubscriber;
+
+    const PAYLOAD: &str = "private re-post payload";
+    crate::logging::test_capture::pin_callsite_interest();
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing::Dispatch::new(
+        tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(log.reopen().unwrap())
+            .finish(),
+    );
+    let keys = await_within(
+        async {
+            let db = TestPostgresDb::create().await;
+            let pool = db.connect_and_migrate().await;
+            let mut keys = Vec::new();
+            for (label, outcome) in [
+                ("withdrawn", None),
+                ("refused", Some(WireOutcome::Refused(403))),
+                ("throttled", Some(WireOutcome::Throttled)),
+                ("timed_out", Some(WireOutcome::TimedOut)),
+            ] {
+                let key = admitted(&pool, &format!("dispatch-warn-{label}"), PAYLOAD).await;
+                let harness = Harness::new();
+                harness.gate.acquired();
+                let (stop, stopped) = watch::channel(false);
+                let mut writer = harness.writer().with_repost_stop(stopped);
+                writer.set_live(true);
+                let io = Io::over(&harness.port);
+                let withdrawn = outcome.is_none();
+                io.throttle_first
+                    .store(outcome == Some(WireOutcome::Throttled), Ordering::SeqCst);
+                *io.outcome.lock().unwrap() = outcome;
+                let mut runner = Runner::new(pool.clone(), BOT, run_scope());
+                let admission = runner.try_next_dispatch(&mut writer, evidence(&pool, &key).await);
+                let Admission::Granted { permit, lease } = admission.await.unwrap() else {
+                    panic!("granted");
+                };
+                if withdrawn {
+                    stop.send_replace(true);
+                }
+                dispatch::start(&mut writer, permit, lease, &*io)
+                    .await
+                    .finish(&mut writer, &pool)
+                    .await
+                    .unwrap();
+                assert_eq!(io.wire(), usize::from(!withdrawn), "{label}");
+                keys.push((label, key));
+            }
+            pool.close().await;
+            db.drop().await;
+            keys
+        }
+        .with_subscriber(subscriber),
+        Duration::from_secs(60),
+    )
+    .await;
+
+    let log = std::fs::read_to_string(log.path()).unwrap();
+    let events: Vec<_> = log
+        .lines()
+        .filter(|line| line.contains("re-post dispatch settled"))
+        .collect();
+    let levels: Vec<_> = events
+        .iter()
+        .map(|line| line.split_whitespace().next().unwrap())
+        .collect();
+    assert_eq!(levels, ["WARN"; 4], "{events:#?}");
+    for (event, (label, key)) in events.into_iter().zip(keys) {
+        assert!(event.contains(&format!("outcome={label:?}")), "{event}");
+        assert!(event.contains(&format!("channel={CHANNEL} ")), "{event}");
+        assert!(event.contains(&format!("key={key:?}")), "{event}");
+        assert!(event.contains("slot=1 "), "{event}");
+        assert!(!event.contains(PAYLOAD), "{event}");
+        if label == "withdrawn" {
+            assert!(event.contains("reason=\"writer_not_live\""), "{event}");
+        }
+    }
+}
+
 /// Only confirmed non-sends settle directly; unknown results still consult history.
 #[tokio::test]
 async fn f6_unsent_and_429_do_not_raise_uncertain_alarm_pg() {

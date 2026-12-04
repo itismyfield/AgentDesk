@@ -190,11 +190,13 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             target,
             source,
             bot,
+            notice_class,
             content,
         }) => exit_for_cli(super::direct::run_async(super::direct::cmd_send(
             &target,
             source.as_deref(),
             bot.as_deref(),
+            notice_class,
             &content,
         ))),
         Commands::SendToAgent(SendToAgentArgs {

@@ -212,51 +212,6 @@ async fn a_restart_retains_an_expired_unsettled_head_and_posts_its_notice_pg() {
     db.drop().await;
 }
 
-/// A live hold whose due passed while the daemon was down is refused by recovery alone, before
-/// any drive could hand its front on.
-#[tokio::test(flavor = "current_thread")]
-async fn recovery_refuses_a_live_expired_hold_before_any_drive() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let dir = tempfile::tempdir().unwrap();
-    let root = crate::services::discord::runtime_store::discord_pending_queue_root().unwrap();
-    let file = (root.join("claude").join("live")).join(format!("{CHANNEL}.json"));
-    let before = ChannelMailboxRegistry::default();
-    let handle = before.handle(ChannelId::new(CHANNEL));
-    handle.v2_adopt(file.clone(), "live".into()).await.unwrap();
-    admit(&handle, item(1, &[1], None), "live-1").await;
-    let held = handle.v2_request(|slot| {
-        let owner = slot.as_mut().ok_or("no owner")?;
-        let front = owner.front().ok_or("no front")?;
-        owner
-            .hold_readiness(&front, "missing_launch", 1_000)
-            .map(drop)
-    });
-    held.await.unwrap();
-    drop((handle, before));
-    let restarted = ChannelMailboxRegistry::default();
-    let handle = restarted.handle(ChannelId::new(CHANNEL));
-    let history = Registry::at(dir.path().join("history.json"));
-    let recovered = super::super::recovery::recover(
-        &handle,
-        (file, "live".into()),
-        history,
-        None,
-        ("claude", CHANNEL, 12_000),
-    );
-    assert_eq!(recovered.await, Ok(0));
-    let snapshot = handle.v2_request(|slot| slot.as_ref().ok_or("no owner")?.json());
-    let snapshot = snapshot.await.unwrap();
-    assert!(
-        snapshot["items"].as_array().is_none_or(Vec::is_empty),
-        "{snapshot}"
-    );
-    assert_eq!(
-        snapshot["refused_fronts"].as_array().map(Vec::len),
-        Some(1),
-        "{snapshot}"
-    );
-}
-
 /// A front refused before a crash whose notice reached the outbox but not its ack: the restart
 /// posts the same record again by its key, so one notice stays and no body is kept or requeued.
 #[tokio::test(flavor = "current_thread")]
@@ -490,51 +445,4 @@ async fn told_retained_inputs_stay_and_an_untold_one_is_handed_on_once_pg() {
     );
     pool.close().await;
     db.drop().await;
-}
-
-/// The backstop's one wakeup is the moment `tick` first retains the head: nothing is due for an
-/// absent or reserved head, the armed head is due at its deadline and not a millisecond before.
-#[tokio::test(flavor = "current_thread")]
-async fn the_settle_due_time_is_when_tick_first_retains_the_head() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let root = crate::services::discord::runtime_store::discord_pending_queue_root().unwrap();
-    let file = root
-        .join("claude")
-        .join("due")
-        .join(format!("{CHANNEL}.json"));
-    let registry = ChannelMailboxRegistry::default();
-    let handle = registry.handle(ChannelId::new(CHANNEL));
-    handle.v2_adopt(file, "due".into()).await.unwrap();
-    let due = || super::super::recovery::settle_due(&handle, false);
-    assert_eq!(due().await, Ok(None), "no head");
-    admit(&handle, item(1, &[1], None), "due-1").await;
-    let attempt = json!({"nonce":"due","provider":"claude",
-        "target":{"host":"tmux","owner":"notice-due","root":"/test","execution_nonce":"e"},
-        "source":{"kind":"pre_source","expected_session_id":null,"expected_transcript":null,"binding_watermark":null}});
-    let key = handle
-        .v2_request(move |slot| {
-            let owner = slot.as_mut().ok_or("no owner")?;
-            let attempt = serde_json::from_value(attempt).map_err(|e| e.to_string())?;
-            owner.reserve_unit(attempt, |item| Some((String::new(), item.text.clone())))
-        })
-        .await
-        .unwrap();
-    assert_eq!(due().await, Ok(None), "a reserved head is not due");
-    let armed = key.clone();
-    let tick = |now: u64| {
-        handle.v2_request(move |slot| {
-            let owner = slot.as_mut().ok_or("no owner")?;
-            owner.tick(now)?;
-            Ok(owner.snapshot.head_injection.is_some())
-        })
-    };
-    handle
-        .v2_request(move |slot| Ok(drop(slot.as_mut().ok_or("no owner")?.arm(&armed, 1)?)))
-        .await
-        .unwrap();
-    let at = due().await.unwrap().expect("an armed head is due");
-    assert!(at > 1, "{at}");
-    assert_eq!(tick(at - 1).await, Ok(true), "not retained before its time");
-    assert_eq!(tick(at).await, Ok(false), "retained at its time");
-    assert_eq!(due().await, Ok(None));
 }

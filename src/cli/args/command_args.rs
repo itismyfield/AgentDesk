@@ -3,6 +3,8 @@
 
 use clap::Args;
 
+use crate::services::discord::outbound::notification_policy::NoticeClass;
+
 use super::{
     AgentHandoffChannelKindArg, DoctorProfileArg, FastModeStateArg, FeatureStateArg, InputModeArg,
     PhaseAction, QueryAction, ReportProvider,
@@ -78,6 +80,9 @@ pub(crate) struct SendArgs {
     /// Preferred Discord bot name
     #[arg(long)]
     pub(crate) bot: Option<String>,
+    /// Purpose of the message (answer|progress|unrequested|reminder); without it the source decides
+    #[arg(long)]
+    pub(crate) notice_class: Option<NoticeClass>,
     /// Message body
     #[arg(long)]
     pub(crate) content: String,

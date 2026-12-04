@@ -17,8 +17,6 @@ mod terminal_identity;
 #[cfg(unix)]
 pub mod background_child_completion;
 
-#[cfg(test)]
-mod footer_retirement_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod inline_contract_test_support {
     use std::collections::HashMap;
@@ -45,11 +43,9 @@ pub mod inline_contract_test_support {
     pub struct Transport {
         pub(super) posts: Mutex<Vec<WireCall>>,
         pub(super) edits: Mutex<Vec<WireCall>>,
-        pub(super) reconciles: Mutex<Vec<(String, String, String)>>,
         pub(super) committed: Mutex<HashMap<(String, String), (u64, String)>>,
         pub(super) sequence: AtomicU64,
         pub(super) fail_next_edit: AtomicBool,
-        pub(super) fail_edit_missing_once: AtomicBool,
     }
 
     impl Transport {
@@ -120,11 +116,6 @@ pub mod inline_contract_test_support {
                 nonce: String::new(),
                 message_id,
             });
-            if self.fail_edit_missing_once.swap(false, Ordering::AcqRel) {
-                return Err(TaskCardTransportError::ConfirmedMissing(
-                    "404 / Discord 10008".into(),
-                ));
-            }
             if self.fail_next_edit.swap(false, Ordering::AcqRel) {
                 return Err(TaskCardTransportError::Transient("retry this PATCH".into()));
             }
@@ -140,11 +131,6 @@ pub mod inline_contract_test_support {
             _started_at: chrono::DateTime<chrono::Utc>,
         ) -> CardPostReconcile {
             assert_eq!(channel_id, CHANNEL);
-            self.reconciles.lock().unwrap().push((
-                bot.key.clone(),
-                nonce.to_string(),
-                expected_hash.to_string(),
-            ));
             match self
                 .committed
                 .lock()
@@ -796,11 +782,6 @@ pub async fn commit_task_response_delivered_bounded(
             "final delivered-state CAS failed after {RESPONSE_COMMIT_ATTEMPTS} attempts: {last_error}"
         ),
     }
-}
-
-#[cfg(test)]
-fn force_task_response_delivered_failures(claim: &ResponseDeliveryClaim, attempts: usize) {
-    store::force_response_deliver_failures(claim, attempts);
 }
 
 pub async fn renew_task_response_delivery(

@@ -355,6 +355,50 @@ fn crossing_both_rungs_at_once_reports_only_the_error() {
     );
 }
 
+/// After 63 `not_owned` refusals, a 105 MB Claude Code transcript triggered a 5x-cap error.
+/// Provider-owned files alarm only below 10% free disk. Unproven ownership keeps the cap ladder.
+#[test]
+fn not_owned_refusals_alarm_only_on_low_disk() {
+    use adk_runtime::services::disk_monitor::DiskSpaceSnapshot;
+    let path = std::env::temp_dir().join("adk-8472-not-owned-transcript.jsonl");
+    let path = path.to_str().expect("utf-8 temp path");
+    std::fs::File::create(path)
+        .and_then(|file| file.set_len(CAP * 5 + 1))
+        .expect("sparse 5x-cap transcript");
+    let provider = RotationBusyTerm::NotOwned {
+        provider_owned: true,
+    };
+    let errors_at = |free_bytes: u64, refusals: usize| {
+        (0..refusals)
+            .filter(|_| {
+                record_rotation_refusal_with_disk(path, provider, || {
+                    Some(DiskSpaceSnapshot {
+                        free_bytes,
+                        total_bytes: 100,
+                    })
+                }) == Some(RotationRefusalLevel::Error)
+            })
+            .count()
+    };
+    assert_eq!(errors_at(50, 63), 0, "ample disk: no alarm");
+    assert_eq!(errors_at(9, 2), 1, "under 10% free: once per low-disk run");
+    ROTATION_REFUSAL_LADDERS.lock().unwrap().remove(path);
+    let unknown = record_rotation_refusal_with_disk(
+        path,
+        RotationBusyTerm::NotOwned {
+            provider_owned: false,
+        },
+        || None,
+    );
+    ROTATION_REFUSAL_LADDERS.lock().unwrap().remove(path);
+    let _ = std::fs::remove_file(path);
+    assert_eq!(
+        unknown,
+        Some(RotationRefusalLevel::Error),
+        "unknown owner keeps the 5x rung"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn s2a1_rotation_rename_reset_gap_refusal_cancel_retry_and_old_fd_are_fenced() {

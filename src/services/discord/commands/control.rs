@@ -895,27 +895,26 @@ mod soft_clear_notify_tests {
 
     #[test]
     fn explicit_session_key_wins_over_recomputed_channel_key() {
-        assert_eq!(
-            choose_clear_session_key(
-                Some("claude/token/host:AgentDesk-claude-old-channel"),
-                Some("claude/token/host:AgentDesk-claude-renamed-channel".to_string()),
-            )
-            .as_deref(),
-            Some("claude/token/host:AgentDesk-claude-old-channel"),
-            "an explicit session key must win even when channel-name drift changes the recomputed key"
-        );
-    }
-
-    #[test]
-    fn blank_explicit_session_key_falls_back_to_recomputed_key() {
-        assert_eq!(
-            choose_clear_session_key(
-                Some("  "),
-                Some("claude/token/host:AgentDesk-claude-channel".to_string()),
-            )
-            .as_deref(),
-            Some("claude/token/host:AgentDesk-claude-channel")
-        );
+        for (explicit, recomputed, expected, case) in [
+            (
+                "claude/token/host:AgentDesk-claude-old-channel",
+                "claude/token/host:AgentDesk-claude-renamed-channel",
+                "claude/token/host:AgentDesk-claude-old-channel",
+                "channel name drift",
+            ),
+            (
+                "  ",
+                "claude/token/host:AgentDesk-claude-channel",
+                "claude/token/host:AgentDesk-claude-channel",
+                "blank explicit key",
+            ),
+        ] {
+            assert_eq!(
+                choose_clear_session_key(Some(explicit), Some(recomputed.to_string())).as_deref(),
+                Some(expected),
+                "{case}"
+            );
+        }
     }
 }
 

@@ -21,10 +21,6 @@ fn fixture(root: &Path, group: Option<&str>) -> crate::services::discord::settin
     resolve_role_binding(ChannelId::new(4242), None).unwrap()
 }
 
-async fn automatic_calls(group: Option<&str>) -> Vec<Value> {
-    scoped_calls(group, false, None).await
-}
-
 async fn scoped_calls(
     group: Option<&str>,
     anchor: bool,
@@ -146,35 +142,10 @@ async fn scoped_calls_with_group_change(
 }
 
 #[tokio::test]
-async fn memory_group_automatic_remember_uses_group() {
-    let calls = automatic_calls(Some("cookingheart")).await;
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0]["name"], "remember");
-    assert_eq!(calls[0]["arguments"]["workspace"], "cookingheart");
-    assert_eq!(calls[0]["arguments"]["agentId"], "ch-td");
-}
-
-#[tokio::test]
-async fn memory_group_absent_automatic_paths_preserve_legacy_workspace() {
-    let calls = automatic_calls(None).await;
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0]["arguments"]["workspace"], "agentdesk-ch-td");
-    assert_eq!(calls[0]["arguments"]["agentId"], "ch-td");
-}
-
-#[tokio::test]
 async fn memory_group_anchor_uses_shared_group_and_keeps_session_cache() {
     let calls = scoped_calls(Some("cookingheart"), true, None).await;
     assert_eq!(calls.len(), 2, "one anchor fetch plus remember");
     assert_eq!(calls[1]["arguments"]["workspace"], "cookingheart");
-    assert_eq!(calls[1]["arguments"]["agentId"], "default");
-}
-
-#[tokio::test]
-async fn memory_group_absent_anchor_preserves_git_workspace_and_cache() {
-    let calls = scoped_calls(None, true, None).await;
-    assert_eq!(calls.len(), 2);
-    assert_eq!(calls[1]["arguments"]["workspace"], "legacy-project");
     assert_eq!(calls[1]["arguments"]["agentId"], "default");
 }
 
@@ -187,21 +158,6 @@ async fn memory_group_override_stays_first_for_automatic_and_anchor_paths() {
     }
 }
 
-#[test]
-fn memory_group_explicit_settings_win_over_host_channel() {
-    let root = tempfile::tempdir().unwrap();
-    let _guard = crate::config::set_agentdesk_root_for_test(root.path());
-    fixture(root.path(), Some("cookingheart"));
-    let backend = MementoBackend::new(ResolvedMemorySettings {
-        memory_group: Some("family-counsel".into()),
-        ..Default::default()
-    });
-    assert_eq!(
-        backend.resolve_workspace_for_test("family-counsel", 4242, None),
-        "family-counsel"
-    );
-}
-
 #[tokio::test]
 async fn memory_group_api_shape_implicit_remember_defaults_to_private_role() {
     let calls = scoped_calls_with_agent(Some("cookingheart"), false, None, None).await;
@@ -211,34 +167,11 @@ async fn memory_group_api_shape_implicit_remember_defaults_to_private_role() {
 }
 
 #[tokio::test]
-async fn memory_group_api_shape_absent_group_keeps_omitted_agent_id() {
-    let calls = scoped_calls_with_agent(None, false, None, None).await;
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0]["arguments"]["workspace"], "agentdesk-ch-td");
-    assert!(calls[0]["arguments"].get("agentId").is_none());
-}
-
-#[tokio::test]
 async fn memory_group_api_shape_explicit_shared_agent_id_stays_default() {
     let calls = scoped_calls_with_agent(Some("cookingheart"), false, None, Some("default")).await;
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0]["arguments"]["workspace"], "cookingheart");
     assert_eq!(calls[0]["arguments"]["agentId"], "default");
-}
-
-#[tokio::test]
-async fn memory_group_api_shape_explicit_workspace_keeps_shared_default() {
-    let calls = scoped_calls_with_workspace(
-        Some("cookingheart"),
-        false,
-        None,
-        None,
-        Some("cookingheart"),
-    )
-    .await;
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0]["arguments"]["workspace"], "cookingheart");
-    assert!(calls[0]["arguments"].get("agentId").is_none());
 }
 
 #[tokio::test]

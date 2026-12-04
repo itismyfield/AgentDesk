@@ -49,12 +49,21 @@ impl Drop for PooledAdvisoryLock {
     }
 }
 
+/// The PostgreSQL session that took the lock, read in the same statement that took it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct LeaseSession {
+    pub pid: i32,
+    pub client_addr: Option<String>,
+    pub backend_start: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 /// Session-scoped advisory lock held on a dedicated connection; the server frees it
 /// when it sees that session end (drop, `unlock()`, or an idle expiry it enforces).
 pub struct AdvisoryLockLease {
     conn: PgConnection,
     lock_id: i64,
     label: String,
+    session: LeaseSession,
 }
 
 impl AdvisoryLockLease {
@@ -153,12 +162,24 @@ impl AdvisoryLockLease {
         }
         // None marks the actual SQL attempt; setup failures never invoke the observer.
         observe(None);
-        let acquired = sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_lock($1)")
-            .bind(lock_id)
-            .fetch_one(&mut conn)
-            .await;
-        observe(Some(acquired.as_ref().copied().map_err(|_| ())));
-        let acquired = acquired.map_err(|error| format!("{label} try advisory lock: {error}"))?;
+        let acquired = sqlx::query_as::<
+            _,
+            (
+                bool,
+                i32,
+                Option<String>,
+                Option<chrono::DateTime<chrono::Utc>>,
+            ),
+        >(
+            "SELECT pg_try_advisory_lock($1), pg_backend_pid(), inet_client_addr()::text,
+                    (SELECT backend_start FROM pg_stat_activity WHERE pid = pg_backend_pid())",
+        )
+        .bind(lock_id)
+        .fetch_one(&mut conn)
+        .await;
+        observe(Some(acquired.as_ref().map(|row| row.0).map_err(|_| ())));
+        let (acquired, pid, client_addr, backend_start) =
+            acquired.map_err(|error| format!("{label} try advisory lock: {error}"))?;
         if acquired {
             #[cfg(test)]
             test_seam::stall_after_lock(lock_id).await;
@@ -166,10 +187,19 @@ impl AdvisoryLockLease {
                 conn,
                 lock_id,
                 label,
+                session: LeaseSession {
+                    pid,
+                    client_addr,
+                    backend_start,
+                },
             }))
         } else {
             Ok(None)
         }
+    }
+
+    pub fn session(&self) -> &LeaseSession {
+        &self.session
     }
 
     pub async fn keepalive(&mut self) -> Result<(), String> {

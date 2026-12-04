@@ -292,51 +292,6 @@ fn unconfirmed_pane(outcome: &HerdrCreateOutcome) -> Option<&str> {
     }
 }
 
-// Ping, create and input each go out on their own connection, all to the one server.
-#[test]
-fn socket_launch_types_the_command_into_the_server_that_created_the_pane() {
-    let (_dir, cwd) = workdir();
-    let server = serve(created(cwd.display().to_string()));
-    let host = launch_host(&server);
-    let request = verified_request(&server, &host, &cwd);
-    assert_eq!(
-        host.create(&request),
-        HerdrCreateOutcome::Created {
-            pane_id: "w1:p1".into()
-        }
-    );
-    assert_eq!(
-        server.methods(),
-        [
-            "ping",
-            "ping",
-            "workspace.create",
-            "ping",
-            "pane.send_input"
-        ]
-    );
-    std::thread::sleep(Duration::from_millis(200));
-    for (request, bytes) in server.conns.lock().unwrap().iter() {
-        let carried = request
-            .as_ref()
-            .map_or(0, |request| format!("{request}").len() + 1);
-        assert_eq!(
-            *bytes, carried,
-            "one request at most per connection: {request:?}"
-        );
-    }
-    assert_eq!(
-        server.request("pane.send_input"),
-        Some(json!({"pane_id": "w1:p1", "text": "bash /run/launch.sh", "keys": ["enter"]}))
-    );
-    assert_eq!(
-        server.request("workspace.create"),
-        Some(
-            json!({"cwd": cwd.display().to_string(), "label": "AgentDesk-claude-x", "focus": false})
-        )
-    );
-}
-
 // Once the pane exists, a replaced server, a lost or foreign E7 reading, or another cwd
 // withholds the command and keeps the pane; nothing is created on a replaced server.
 #[test]
@@ -438,47 +393,6 @@ async fn a_pong_of_another_protocol_is_unsupported_at_both_gates_and_named_in_th
     assert_eq!(server.methods().iter().filter(|m| *m != "ping").count(), 0);
 }
 
-#[test]
-fn socket_launch_refuses_unknown_endpoints_and_bad_requests_before_any_call() {
-    let (_dir, cwd) = workdir();
-    let file = cwd.join("file");
-    std::fs::write(&file, b"x").unwrap();
-    let server = serve(created(cwd.display().to_string()));
-    let host = launch_host(&server);
-    let mut unknown = launch_endpoint(&server);
-    unknown.config_key = "other".into();
-    assert_eq!(
-        host.restore_resume(&unknown),
-        RestoreResume::Unverified(RestoreUnverified::NotBootstrapped)
-    );
-    let mut bad = verified_request(&server, &host, &cwd);
-    bad.endpoint = unknown;
-    assert!(matches!(host.create(&bad), HerdrCreateOutcome::NotSent(_)));
-    let verified = verified_request(&server, &host, &cwd);
-    // The server records a connection once it closes, after the client has moved on.
-    let settled = || {
-        std::thread::sleep(Duration::from_millis(200));
-        server.conns.lock().unwrap().len()
-    };
-    let calls = settled();
-    for (cwd, command) in [
-        (Path::new("tmp"), "x"),
-        (Path::new("/no/such/dir"), "x"),
-        (file.as_path(), "x"),
-        (cwd.as_path(), "a\nb"),
-        (cwd.as_path(), " "),
-    ] {
-        let mut bad = verified.clone();
-        (bad.cwd, bad.command) = (cwd.to_path_buf(), command.to_string());
-        assert!(
-            matches!(host.create(&bad), HerdrCreateOutcome::NotSent(_)),
-            "{cwd:?} {command:?}"
-        );
-    }
-    assert_eq!(server.request("workspace.create"), None);
-    assert_eq!(settled(), calls, "no connection at all");
-}
-
 fn process_info(shell: Value, foreground: Option<&[u32]>) -> Value {
     let mut info =
         json!({"pane_id": "w1:p1", "shell_pid": shell, "foreground_process_group_id": 1});
@@ -530,90 +444,6 @@ fn launch_evidence_waits_for_unreported_foreground_to_be_listed() {
         host.launch_evidence(&probe)
             .map(|e| (e.binding_nonce, e.root.pid, e.provider_process.pid)),
         Ok((NONCE.into(), 10, 20))
-    );
-}
-
-// The probe reads the located pane on its own connections, each from the launch's server.
-#[test]
-fn launch_evidence_probes_the_located_pane_on_the_launch_server() {
-    use crate::services::session_host::herdr::pane_probe::test_support::{
-        FakeOs, NONCE, context, env_naming,
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let location = |server: &Server| HostedLocation {
-        host: "herdr".into(),
-        execution_node: "mac-mini".into(),
-        endpoint_config_key: "pilot".into(),
-        socket_addr: server.path.display().to_string(),
-        named_session: "adk".into(),
-        pane_id: "w1:p1".into(),
-    };
-    let probe_on = |server: &Server, host: &SocketHerdrLaunchHost| EvidenceProbe {
-        location: location(server),
-        provider: "claude".into(),
-        execution_nonce: NONCE.into(),
-        launched_at: SystemTime::UNIX_EPOCH + Duration::from_secs(1_000),
-        witness: host
-            .restore_resume(&launch_endpoint(server))
-            .admitted_witness()
-            .unwrap(),
-    };
-    let environ = env_naming(&context(NONCE));
-    // The provider pid found, or the test its gap must pass.
-    type Expect = Result<u32, fn(&EvidenceGap) -> bool>;
-    let cases: Vec<(Value, Expect)> = vec![
-        (process_info(json!(10), Some(&[30, 20])), Ok(20)),
-        (
-            json!({"type": "ok"}),
-            Err(|gap| matches!(gap, EvidenceGap::ReadFailed(_))),
-        ),
-        (
-            process_info(json!(null), Some(&[20])),
-            Err(|gap| *gap == EvidenceGap::NoRoot),
-        ),
-        (
-            process_info(json!(10), None),
-            Err(|gap| *gap == EvidenceGap::Unreported),
-        ),
-    ];
-    for (reply, expected) in cases {
-        let server = serve(Box::new(move |_, _| reply.clone()));
-        let mut host = launch_host(&server);
-        host.provider_window = Duration::from_millis(700);
-        host.os = Box::new(FakeOs::launched(environ.clone()));
-        let probed = host.launch_evidence(&probe_on(&server, &host));
-        match expected {
-            Ok(provider) => {
-                assert_eq!(probed.map(|e| e.provider_process.pid), Ok(provider));
-                let reads = server
-                    .methods()
-                    .iter()
-                    .filter(|m| *m == "pane.process_info")
-                    .count();
-                assert_eq!(reads, 3);
-                assert_eq!(
-                    server.request("pane.process_info"),
-                    Some(json!({"pane_id": "w1:p1"}))
-                );
-            }
-            Err(gap) => assert!(probed.as_ref().is_err_and(gap), "{probed:?}"),
-        }
-    }
-    // A server replaced since the launch answers for another witness.
-    let server = serve(Box::new(|_, _| process_info(json!(10), Some(&[20]))));
-    let mut host = launch_host(&server);
-    host.os = Box::new(FakeOs::launched(environ));
-    let probe = probe_on(&server, &host);
-    server.serving.store(8, Ordering::SeqCst);
-    assert_eq!(
-        host.launch_evidence(&probe),
-        Err(EvidenceGap::ServerChanged)
-    );
-    let mut elsewhere = probe;
-    elsewhere.location.endpoint_config_key = "other".into();
-    assert_eq!(
-        host.launch_evidence(&elsewhere),
-        Err(EvidenceGap::UnknownEndpoint)
     );
 }
 

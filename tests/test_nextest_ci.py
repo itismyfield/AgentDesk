@@ -373,7 +373,7 @@ class Plan(Fixture):
             retry = [o for o in ci["overrides"] if "retries" in o]
             self.assertEqual(retry, [{"filter": f"binary_id(={BIN}) & (test(={FLAKY}))",
                                       "retries": 1, "flaky-result": "pass"}])
-            self.assertEqual((ci["retries"], ci["test-threads"], ci["flaky-result"]), (0, 1, "fail"))
+            self.assertEqual((ci["retries"], ci["test-threads"], ci["flaky-result"]), (0, 4, "fail"))
         self.assertEqual(plan["retry_mode"], "policy")
 
     def test_all_once_config_retries_every_test_once_and_passes_flaky(self):
@@ -385,9 +385,24 @@ class Plan(Fixture):
             ci = cfg["ci"]
             selected = {s.split(")")[0] for s in ci["default-filter"].split("test(=")[1:]}
             self.assertEqual(selected, {t[1] for t in w["tests"]})
-            self.assertEqual((ci["retries"], ci["flaky-result"], ci["test-threads"]), (1, "pass", 1))
+            self.assertEqual((ci["retries"], ci["flaky-result"], ci["test-threads"]), (1, "pass", 4))
             self.assertEqual([o for o in ci["overrides"] if "retries" in o or "flaky-result" in o], [])
             self.assertEqual(cfg["default"]["retries"], 0)
+
+    def test_worker_config_preserves_the_narrow_shared_fixture_group(self):
+        import tomllib
+
+        base = tomllib.loads(BASE_CONFIG)
+        group = [o for o in base["profile"]["ci"]["overrides"] if "test-group" in o]
+        self.assertEqual(base["test-groups"]["shared-fixture"]["max-threads"], 1)
+        self.assertEqual([o["test-group"] for o in group], ["shared-fixture"])
+        self.assertNotEqual(group[0]["filter"], "all()")
+        self.assertIn("test(/_pg$/)", group[0]["filter"])
+        plan = self.plan_ok(self.NAMES, workers=2)
+        for worker in plan["workers"]:
+            cfg = tomllib.loads((self.dir / f"plan/worker-{worker['index']}.toml").read_text())
+            self.assertEqual(cfg["test-groups"], base["test-groups"])
+            self.assertEqual([o for o in cfg["profile"]["ci"]["overrides"] if "test-group" in o], group)
 
     def test_base_config_may_not_carry_retries(self):
         self.write("bad.toml", BASE_CONFIG + '\n[[profile.ci.overrides]]\nfilter = "all()"\nretries = 2\n')

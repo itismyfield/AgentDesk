@@ -248,6 +248,8 @@ pub async fn record_turn_start_origin(
         session_id: None,
         channel_id: Some(channel_id.get().to_string()),
         identity_kind: None,
+        parent_channel_id: super::session_runtime::known_thread_parent(channel_id)
+            .map(|id| id.to_string()),
         discord_token_hash: None,
         turn_start_nonce: Some(turn_nonce.to_string()),
         dispatched_origin: Some(dispatched_origin),

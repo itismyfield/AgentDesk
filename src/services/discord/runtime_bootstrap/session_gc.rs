@@ -20,13 +20,25 @@ pub(super) async fn gc_stale_thread_sessions(shared: &Arc<SharedData>) {
     );
 }
 
-/// Periodic GC: disconnect stale fixed-channel working sessions from the DB so
-/// restart recovery cannot restore dead provider session IDs.
+/// Disconnect stale fixed-channel working sessions owned by this node after
+/// startup recovery completes, preserving live executions and selectors.
 pub(super) async fn gc_stale_fixed_working_sessions(shared: &Arc<SharedData>) {
+    if !shared.restart.reconcile_done.load(Ordering::Acquire) {
+        return;
+    }
     let Some(pool) = shared.pg_pool.as_ref() else {
         return;
     };
-    let cleared = crate::db::dispatched_sessions::gc_stale_fixed_working_sessions_db_pg(pool).await;
+    use crate::db::dispatched_sessions::gc_stale_fixed_working_sessions_filtered_pg as gc_fixed;
+    let p = shared.settings.read().await.provider.clone();
+    let w = &shared.tmux_watchers;
+    let cleared = gc_fixed(pool, |rp, t| {
+        rp == Some(p.as_str())
+            && w.owner_channel_for_tmux_session(t).is_none()
+            && zombie_foreground_release::inflight_episode_lookup_for_tmux_name(&p, t)
+                == zombie_foreground_release::InflightEpisodeLookup::Unclaimed
+    })
+    .await;
 
     if cleared > 0 {
         let ts = chrono::Local::now().format("%H:%M:%S");

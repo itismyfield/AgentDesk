@@ -24,6 +24,7 @@ use crate::domain::bot_role::UtilityBotRole;
 use crate::services::engine_runtime::health_port::{OwnerInputRuntimePort, RoutineProcessPort};
 use crate::services::provider::ProviderKind;
 use crate::services::provider_error_transcript::is_strong_provider_error_transcript;
+use crate::utils::format::is_no_reply_only;
 
 use super::discord_port::{
     RoutineBotHttpPort, RoutineFailureAdmissionPort, resolve_routine_thread_http,
@@ -1121,20 +1122,14 @@ impl RoutineAgentExecutor {
             create_routine_thread(bot_http, provider_name, agent_id, parent_channel_id, &title)
                 .await?;
         let thread_id_string = thread_id.get().to_string();
-        if let Err(error) = store
+        let saved = store
             .update_run_discord_thread_id(&claimed.run_id, &thread_id_string)
-            .await
-        {
-            let warning = format!("persist routine discord_thread_id failed: {error}");
-            let _ = store
-                .record_discord_log_result(&claimed.run_id, "failed", Some(&warning))
-                .await;
-            tracing::warn!(
-                routine_id = claimed.routine_id,
-                run_id = claimed.run_id,
-                error = %warning,
-                "routine discord thread created but persistence failed"
-            );
+            .await;
+        if !matches!(saved, Ok(true)) {
+            // Fails as an unconfirmed create does: no provider starts and no second one is made.
+            let message = format!("routine discord thread {thread_id} not saved: {saved:?}");
+            let unsaved = poise::serenity_prelude::Error::Other("routine thread not saved");
+            return Err(start_deferral::thread_error(message, &unsaved, false));
         }
         Ok(RoutineThreadTarget {
             channel_id: thread_id,
@@ -1793,10 +1788,6 @@ fn completion_last_result(completion: &AgentTurnCompletion) -> String {
     }
 }
 
-fn assistant_message_is_no_reply(message: &str) -> bool {
-    message.trim().eq_ignore_ascii_case("NO_REPLY")
-}
-
 fn terminal_completion_from_quality_event(
     terminal: AgentQualityCompletionRow,
 ) -> Option<AgentTurnCompletion> {
@@ -2029,7 +2020,7 @@ pub(crate) mod tests {
                     "pendingDelivery": {
                         "kind": "family-profile-probe",
                         "targetKey": "obujang",
-                        "target": "343742347365974026",
+                        "target": "000000000000847601",
                         "triggerDate": "2026-05-30",
                         "triggeredAt": "2026-05-30T12:00:00+09:00",
                         "plan": {"date": "2026-05-30", "hour": 12, "minute": 0}
@@ -2074,7 +2065,7 @@ pub(crate) mod tests {
                 "provider": "codex",
                 "channel_id": "500",
                 "parent_channel_id": "100",
-                "dm_user_id": "343742347365974026",
+                "dm_user_id": "000000000000847601",
                 "is_dm": true,
                 "routine_id": "routine-family-profile",
                 "run_id": "run-family-profile",
@@ -2087,7 +2078,7 @@ pub(crate) mod tests {
                     "pendingDelivery": {
                         "kind": "family-profile-probe",
                         "targetKey": "obujang",
-                        "target": "343742347365974026",
+                        "target": "000000000000847601",
                         "triggerDate": "2026-05-30",
                         "triggeredAt": "2026-05-30T12:00:00+09:00",
                         "plan": {"date": "2026-05-30", "hour": 12, "minute": 0}
@@ -2294,6 +2285,21 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn assistant_message_accepts_only_no_reply_tokens() {
+        for message in [
+            "NO_REPLY",
+            "NO_REPLY NO_REPLY",
+            "NO_REPLY\nNO_REPLY",
+            "no_reply",
+        ] {
+            assert!(is_no_reply_only(message), "{message:?}");
+        }
+        for message in ["", " \n\t", "NO_REPLY 결과", "NO_REPLYNO_REPLY"] {
+            assert!(!is_no_reply_only(message), "{message:?}");
+        }
+    }
+
+    #[test]
     fn normal_turn_complete_quality_event_without_transcript_is_not_no_reply_completion() {
         let completion = terminal_completion_from_quality_event(quality_completion_row(
             "turn_complete",
@@ -2357,7 +2363,7 @@ pub(crate) mod tests {
         // (their session is not thread-resolvable).
         assert!(started_turn_is_dm(&json!({ "is_dm": true })));
         assert!(started_turn_is_dm(
-            &json!({ "dm_user_id": "343742347365974026" })
+            &json!({ "dm_user_id": "000000000000847601" })
         ));
         assert!(started_turn_is_dm(
             &json!({ "is_dm": false, "dm_user_id": "1" })

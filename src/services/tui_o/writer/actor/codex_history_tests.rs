@@ -352,13 +352,41 @@ mod companions {
     use crate::services::tui_prompt_dedupe::binding_events::{self as p5, codex};
     use serde_json::Value;
 
-    const CHANNEL: u64 = 1509350778043895902;
+    const CHANNEL: u64 = 100_000_000_000_000_001;
 
     fn rows() -> Vec<Value> {
         include_str!("../../../../../tests/fixtures/codex_history/resume_companions.jsonl")
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn codex_observation_settled_resume_companion_uses_synthetic_channel_id() {
+        const SYNTHETIC_CHANNEL: u64 = 100_000_000_000_000_001;
+        let rows = rows();
+        assert_eq!(rows.len(), 6);
+
+        let mut contexts = 0;
+        for (index, row) in rows.iter().enumerate() {
+            let line = index + 1;
+            assert!(
+                row["channel_id"].as_u64() == Some(SYNTHETIC_CHANNEL),
+                "fixture line {line} must use the synthetic channel ID"
+            );
+            if let Some(ownership) = row.get("codex_ownership") {
+                contexts += 1;
+                assert!(
+                    ownership["context"]["channel_id"].as_u64() == Some(SYNTHETIC_CHANNEL),
+                    "ownership context on fixture line {line} must use the synthetic channel ID"
+                );
+            }
+        }
+        assert_eq!(contexts, 4);
+        assert!(
+            CHANNEL == SYNTHETIC_CHANNEL,
+            "companion test must use the synthetic channel ID"
+        );
     }
 
     struct Fixture {

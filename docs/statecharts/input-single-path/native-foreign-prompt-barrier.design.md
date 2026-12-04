@@ -90,7 +90,7 @@ marker 저장→Idle 전 crash, generic release→row/queue admission 사이 cra
 | B1 batch 입구 | 같은 파일 `:583` | authenticated full capture → native::fold. 현재 test/unix oracle |
 | B1 가입 | `input_facts/native/tests.rs:681` | Opened에 membership/run 연결 |
 | B1 closer 귀속 생성 | 같은 파일 `:721` | Closed와 기존 member.run 일치로 Evidence 생성, closer_range는 `:735` |
-| 3a compact 입구 | `input_facts/native.rs:238` | facts를 registration snapshot으로 재평가 |
+| 3a compact 입구 | `input_facts/native.rs:294` | facts를 registration snapshot으로 재평가 |
 | 3a 경계 운반 | 같은 파일 `:293`, `:325`, `:331` | tracker 결과를 Opened/Closed edge로 운반 |
 | 3a closer 귀속 생성 | 같은 파일 `:446`, `:486`, `:500` | run membership에 closed range 귀속 |
 | live admission | `discord/turn_finalizer/native_supply.rs:199`, `:237` | exact ticket/target/current evidence → NativePrepared.admit |
@@ -99,12 +99,12 @@ marker 저장→Idle 전 crash, generic release→row/queue admission 사이 cra
 | live result 저장 | `discord/turn_finalizer/terminal_handler.rs:645`, `:669` | Evidence를 Outcome으로 복사하고 stamped CAS 저장 |
 | history CAS | `human_frame/history/v2/native.rs:566` | full registration/receipt와 결과 admission 검사, closer 의미 생성은 아님 |
 | saved boot 소비 | `discord/turn_finalizer/native_restore.rs:145`, `:382`, `:436` | 저장 결과/closer 범위 검증·정리; 새로운 실행 결과 생성 아님 |
-| queue remove 결과 | `input_facts/native.rs:588`, `native/tests.rs:824` | withdraw/transferred는 closer_range=None. foreign prompt를 이 결과로 바꾸지 않음 |
+| queue remove 결과 | `input_facts/native/projection/fold.rs:287-314,462-484`, `native/tests.rs:824` | withdraw/transferred는 closer_range=None. foreign prompt를 이 결과로 바꾸지 않음 |
 
 공통 native policy의 Cancel/Terminate/clear/stop/operator release는 명시 control proof의 종결이며 source closer 귀속과 다르다. barrier가 이 기존 권한을 만들어내거나 지우지 않는다.
 
 
-추가 abstain 접점(구현 예정): native.rs:238/486과 B1 fold:653/721 → barrier proof 산출, rotation/owe.rs:417 → 같은 facts/current Idle 공급, native_supply.rs:199/291 → live/boot marker CAS와 handoff, native_prepare.rs:179/251 → exact Scope/BootReady, native_policy.rs:108 → no-key 전용과 분리한 custody 제거, actor_state.rs:80 → 종결 뒤 debt 필터, terminal_handler.rs:73 및 finalize/episode/completion_admission → 위 일반 정리 연결. 표식 없는 입력에는 기존 guard를 유지한다.
+추가 abstain 접점(구현 예정): native.rs:294, native/projection/fold.rs:123과 B1 native/test_support.rs:123 → barrier proof 산출, rotation/owe.rs:417 → 같은 facts/current Idle 공급, native_supply.rs:199/291 → live/boot marker CAS와 handoff, native_prepare.rs:179/251 → exact Scope/BootReady, native_policy.rs:108 → no-key 전용과 분리한 custody 제거, actor_state.rs:80 → 종결 뒤 debt 필터, terminal_handler.rs:73 및 finalize/episode/completion_admission → 위 일반 정리 연결. 표식 없는 입력에는 기존 guard를 유지한다.
 
 ## 시험 계획
 

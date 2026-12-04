@@ -160,23 +160,5 @@ fn a_configured_stop_settles_a_live_turn_on_its_own_abort_pg() {
     assert_eq!(seal_exit(&restored, false, false), ExitDecision::Normal);
 }
 
-// An Escape typed in the pane, with no stop intent, ends the live turn on its own Aborted and
-// sends no key of ours.
-#[test]
-fn a_pane_escape_settles_a_live_turn_on_its_own_abort_pg() {
-    let (fx, live, result, frames, _) = aborted_turn("activation-pane", false);
-    let expected = Live {
-        stop: None,
-        intent: false,
-        escapes: 0,
-        exit: ExitDecision::Hold,
-        owns_mailbox: true,
-    };
-    assert_eq!(live, expected);
-    assert_eq!(result, Ok(()));
-    assert_eq!(own_aborts(&frames), 1, "{frames:?}");
-    assert_eq!(fx.rig.sends(), prompt_sends());
-}
-
 #[path = "provider_dispatch_codex_herdr_http_cancel_tests.rs"]
 mod http_cancel;

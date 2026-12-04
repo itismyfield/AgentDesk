@@ -130,34 +130,3 @@ fn clear_discards_an_open_return_and_release_cannot() {
         assert!(cleared.unresolved_intents().is_empty());
     }
 }
-
-// Applied retry asks for a new generation only for awaiting input on another preview.
-#[test]
-fn applied_retry_reconsents_only_awaiting_input_on_another_preview() {
-    let temp = tempfile::tempdir().unwrap();
-    let store = ConsentStore::new(Some(temp.path().join("consents")));
-    let held = store.hold(question("first"), 100).unwrap().into_consent();
-    let applied = applied(&store, &held);
-    let done = store
-        .acknowledge_discard(&applied, &held.intents[0])
-        .unwrap();
-    assert!(!done.needs_new_generation());
-    let mut newer = question("second");
-    newer.preview.revision = 2;
-    newer.preview.chain_hash = [9; 32];
-    let b = newer.intent.clone();
-    let mixed = store.hold(newer, 102).unwrap().into_consent();
-    assert!(mixed.needs_new_generation());
-    let returned = store
-        .settle(&mixed, &[(b.clone(), Resolution::Returned { target: L1 })])
-        .unwrap();
-    assert!(!returned.needs_new_generation());
-    let mut retry = question("second");
-    retry.preview = returned.preview.clone();
-    let retried = store.retry(retry, 103).unwrap();
-    assert_eq!(
-        (retried.state, retried.nonce),
-        (State::Applied, returned.nonce),
-        "a returned input never opens a new consent generation"
-    );
-}

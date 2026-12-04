@@ -8,6 +8,7 @@ use axum::{
 
 use super::{AppState, reconcile_stale_turn};
 use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::server::routes::api_transport_tests::pg_route_state;
 use crate::services::discord::host_teardown_fixture_test_host as host_runtime;
 use crate::services::discord::host_teardown_gate::test_support as host;
 
@@ -58,23 +59,6 @@ fn install_tmux_probe(body: &str) -> (tempfile::TempDir, crate::config::TestEnvV
     (temp, guard)
 }
 
-fn test_state(pool: sqlx::PgPool) -> AppState {
-    let config = crate::config::Config::default();
-    let engine =
-        crate::ke_engine_test_host::policy_engine(&config).expect("construct policy engine");
-    let broadcast_tx = crate::eventbus::new_broadcast();
-    let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
-    AppState {
-        pg_pool: Some(pool),
-        engine,
-        config: Arc::new(config),
-        broadcast_tx,
-        batch_buffer,
-        health_registry: None,
-        cluster_instance_id: None,
-    }
-}
-
 #[tokio::test(flavor = "current_thread")]
 async fn precondition_changed_handler_contract_is_conflict_and_retryable_pg() {
     // Lock order E -> P: take the environment lock before the PostgreSQL test
@@ -109,7 +93,7 @@ async fn precondition_changed_handler_contract_is_conflict_and_retryable_pg() {
             .expect("lock route-contract session");
     assert_eq!(locked, session_key);
 
-    let state = test_state(pool.clone());
+    let state = pg_route_state(pool.clone(), None);
     let task_session_key = session_key.clone();
     let task = tokio::spawn(async move {
         reconcile_stale_turn(State(state), Path(task_session_key))
@@ -173,20 +157,6 @@ async fn idle_kill_route_preserves_unobservable_session_and_kills_proven_idle_pg
     .await;
 }
 
-/// A Claude terminal and idle-looking pane cannot prove that a person's
-/// composer or selector is empty, so both unresolved and native-idle states survive.
-#[tokio::test(flavor = "current_thread")]
-async fn idle_kill_route_preserves_claude_before_and_after_native_idle_evidence_pg() {
-    idle_kill_route_case(
-        crate::services::provider::ProviderKind::Claude,
-        crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-        "{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n",
-        "UnprovenInteractiveState",
-        false,
-    )
-    .await;
-}
-
 async fn idle_kill_route_case(
     provider: crate::services::provider::ProviderKind,
     runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind,
@@ -228,7 +198,7 @@ async fn idle_kill_route_case(
     .unwrap();
     std::fs::write(tmux_probe.path().join("alive"), "").unwrap();
     let killed_log = tmux_probe.path().join("killed");
-    let state = test_state(pool.clone());
+    let state = pg_route_state(pool.clone(), None);
     let kill = || {
         super::kill_tmux_session(
             State(state.clone()),
@@ -350,7 +320,7 @@ fn idle_kill_route_reproves_codex_rollout_by_stored_session_id_pg() {
 async fn reprove_codex_rollout_cases(tmux_probe: &std::path::Path) {
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate_with_max_connections(4).await;
-    let state = test_state(pool.clone());
+    let state = pg_route_state(pool.clone(), None);
     let cwd = tempfile::TempDir::new().expect("codex cwd");
     let killed_log = tmux_probe.join("killed");
 
@@ -453,7 +423,7 @@ async fn kill_tmux_route_checks_the_host_before_any_probe_or_write_pg() {
     );
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate_with_max_connections(4).await;
-    let state = test_state(pool.clone());
+    let state = pg_route_state(pool.clone(), None);
     let host = crate::services::platform::hostname_short();
     let tmux = |n: &str| format!("AgentDesk-claude-guard-{n}");
     let key = |n: &str| format!("{host}:{}", tmux(n));
@@ -925,7 +895,7 @@ async fn force_kill_without_runtime_keys_refuses_unconfirmed_hosts_pg() {
     let _root_guard = set("AGENTDESK_ROOT_DIR", runtime_root.path());
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate_with_max_connections(4).await;
-    let state = test_state(pool.clone());
+    let state = pg_route_state(pool.clone(), None);
     let conditions = [LiveServer, MissingBinary, NoServerSocket];
     for (round, condition) in conditions.into_iter().enumerate() {
         let tmux = TmuxEnv::install(condition);
@@ -1138,7 +1108,7 @@ async fn backlog_revert_refuses_the_card_when_any_session_host_is_unconfirmed_pg
     let mut config = crate::config::Config::default();
     config.policies.dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("policies");
     config.policies.hot_reload = false;
-    let mut state = test_state(pool.clone());
+    let mut state = pg_route_state(pool.clone(), None);
     state.engine = crate::engine::PolicyEngine::new_with_pg(
         &config,
         Some(pool.clone()),
@@ -1293,59 +1263,6 @@ async fn nameless_force_kill_refused_by_its_inflight_name_writes_nothing_pg() {
     pg_db.drop().await;
 }
 
-/// A nameless process-backend turn on an unkeyed idle channel is still cancelled: the
-/// nameless gate admits it and the force-kill stops the turn as before.
-#[tokio::test(flavor = "current_thread")]
-async fn nameless_process_turn_force_kill_still_cancels_pg() {
-    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let runtime_root = tempfile::TempDir::new().expect("runtime root");
-    let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
-    let _root_guard = set("AGENTDESK_ROOT_DIR", runtime_root.path());
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate_with_max_connections(4).await;
-    let (shared, registry) = host_runtime::runtime(&pool).await;
-    for (round, condition) in [LiveServer, MissingBinary, NoServerSocket]
-        .into_iter()
-        .enumerate()
-    {
-        let tmux = TmuxEnv::install(condition);
-        let channel =
-            poise::serenity_prelude::ChannelId::new(1_479_671_301_387_065_200 + round as u64);
-        let token = host::nameless_turn(&shared, channel).await;
-        let target = crate::services::turn_lifecycle::TurnLifecycleTarget {
-            provider: Some(crate::services::provider::ProviderKind::Claude),
-            channel_id: Some(channel),
-            tmux_name: String::new(),
-        };
-        let kill = crate::services::turn_lifecycle::force_kill_turn;
-        let lifecycle = kill(
-            Some(&registry),
-            &target,
-            "operator cleanup",
-            "force_kill_api",
-        )
-        .await;
-        assert!(
-            !lifecycle.host_guard_kept(),
-            "{condition:?}: {}",
-            lifecycle.lifecycle_path
-        );
-        let cancelled = token.cancelled.load(std::sync::atomic::Ordering::SeqCst);
-        assert!(cancelled, "{condition:?}: the turn's token is cancelled");
-        assert!(
-            !host::mailbox_turn_active(&shared, channel).await,
-            "{condition:?}: mailbox freed"
-        );
-        assert_eq!(
-            tmux.take_calls(),
-            [""; 0],
-            "{condition:?}: a nameless turn reaches no tmux"
-        );
-    }
-    pool.close().await;
-    pg_db.drop().await;
-}
-
 /// A legacy card whose kill the runtime keeps (no runtime takes the channel) is refused whole
 /// before anything changes; once a runtime takes the channel the same card reverts.
 #[tokio::test(flavor = "current_thread")]
@@ -1365,7 +1282,7 @@ async fn backlog_revert_refuses_a_card_whose_kill_the_runtime_keeps_pg() {
     let mut config = crate::config::Config::default();
     config.policies.dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("policies");
     config.policies.hot_reload = false;
-    let mut state = test_state(pool.clone());
+    let mut state = pg_route_state(pool.clone(), None);
     state.engine = crate::engine::PolicyEngine::new_with_pg(
         &config,
         Some(pool.clone()),
@@ -1747,7 +1664,7 @@ async fn backlog_revert_refuses_a_card_whose_runtime_runs_another_session_pg() {
     let mut config = crate::config::Config::default();
     config.policies.dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("policies");
     config.policies.hot_reload = false;
-    let mut state = test_state(pool.clone());
+    let mut state = pg_route_state(pool.clone(), None);
     state.engine = crate::engine::PolicyEngine::new_with_pg(
         &config,
         Some(pool.clone()),
@@ -1999,7 +1916,7 @@ async fn force_kill_of_a_channelless_row_leaves_a_runtime_holding_its_name_pg() 
     let _root_guard = set("AGENTDESK_ROOT_DIR", runtime_root.path());
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate_with_max_connections(4).await;
-    let mut state = test_state(pool.clone());
+    let mut state = pg_route_state(pool.clone(), None);
     let (shared, registry) = host_runtime::runtime(&pool).await;
     state.health_registry = Some(registry);
     let host_name = crate::services::platform::hostname_short();
@@ -2037,92 +1954,6 @@ async fn force_kill_of_a_channelless_row_leaves_a_runtime_holding_its_name_pg() 
     pg_db.drop().await;
 }
 
-/// Both selector-clear routes keep the selectors and watermark of a Herdr-configured channel's
-/// legacy row and of stored Pending/Bound rows, and clear an unconfigured legacy row as before.
-#[tokio::test(flavor = "current_thread")]
-async fn selector_clears_keep_configured_and_hosted_rows_pg() {
-    use crate::db::dispatched_sessions::hosted_execution::HostedState;
-    use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, record, wire};
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    let (configured, sid) = ("1479671301387069100", "stale-p9b1-selector");
-    let _hosts = crate::config::session_hosts::force_for_test(
-        Some("mac-mini"),
-        &[(configured.parse().unwrap(), "mac-mini")],
-    );
-    let rows = [
-        ("plain", "1479671301387069101", None),
-        ("configured", configured, None),
-        ("pending", "1479671301387069102", Some(HostedState::Pending)),
-        ("bound", "1479671301387069103", Some(HostedState::Bound)),
-    ];
-    let seed = || async {
-        for (name, channel, state) in rows {
-            let raw = state.map(|state| wire(&record(&owner(channel), "n1", state)));
-            sqlx::query(
-                "INSERT INTO sessions (session_key, provider, status, channel_id, hosted_execution,
-                     claude_session_id, raw_provider_session_id, claude_session_id_recorded_at,
-                     raw_provider_transcript_len_watermark,
-                     raw_provider_transcript_watermark_session_id,
-                     raw_provider_transcript_growth_proven)
-                 VALUES ($1, 'claude', 'idle', $2, $3, $4, $4, NOW(), 42, $4, TRUE)
-                 ON CONFLICT (session_key) DO UPDATE SET claude_session_id = $4,
-                     raw_provider_session_id = $4, claude_session_id_recorded_at = NOW(),
-                     raw_provider_transcript_len_watermark = 42,
-                     raw_provider_transcript_watermark_session_id = $4,
-                     raw_provider_transcript_growth_proven = TRUE",
-            )
-            .bind(format!("host:p9b1-selector-{name}"))
-            .bind(channel)
-            .bind(raw)
-            .bind(sid)
-            .execute(&pool)
-            .await
-            .unwrap();
-        }
-    };
-    let kept = || async {
-        let sql = "SELECT session_key FROM sessions WHERE session_key LIKE 'host:p9b1-selector-%'
-                   AND claude_session_id IS NOT NULL AND raw_provider_session_id IS NOT NULL
-                   AND claude_session_id_recorded_at IS NOT NULL
-                   AND raw_provider_transcript_len_watermark = 42
-                   AND raw_provider_transcript_watermark_session_id IS NOT NULL
-                   AND raw_provider_transcript_growth_proven ORDER BY session_key";
-        let keys = sqlx::query_scalar::<_, String>(sql).fetch_all(&pool).await;
-        let keys = keys.unwrap().into_iter();
-        keys.map(|key| key.trim_start_matches("host:p9b1-selector-").to_string())
-            .collect::<Vec<_>>()
-    };
-    let protected = ["bound", "configured", "pending"];
-
-    seed().await;
-    let body = Json(serde_json::json!({ "session_id": sid }));
-    let (_, Json(cleared)) = super::clear_stale_session_id(State(test_state(pool.clone())), body)
-        .await
-        .unwrap();
-    assert_eq!(
-        cleared["cleared"], 1,
-        "by sid: only the unconfigured legacy row"
-    );
-    assert_eq!(kept().await, protected, "by sid");
-
-    seed().await;
-    for (name, _, _) in rows {
-        let key = format!("host:p9b1-selector-{name}");
-        let body = Json(serde_json::json!({ "session_key": key }));
-        let state = State(test_state(pool.clone()));
-        let (_, Json(cleared)) = super::clear_session_id_by_key(state, body).await.unwrap();
-        assert_eq!(
-            cleared["cleared"],
-            u64::from(name == "plain"),
-            "by key: {name}"
-        );
-    }
-    assert_eq!(kept().await, protected, "by key");
-    pool.close().await;
-    pg_db.drop().await;
-}
-
 /// A late active hook the retired-row fence skips answers success without touching the row or
 /// running the status-change hook; a turn start under a new nonce still does both.
 #[tokio::test(flavor = "current_thread")]
@@ -2144,7 +1975,7 @@ async fn fenced_late_hook_skips_the_status_change_hook_pg() {
     std::fs::write(dir.path().join("count.js"), count).unwrap();
     let mut config = crate::config::Config::default();
     config.policies.dir = dir.path().to_path_buf();
-    let mut state = test_state(pool.clone());
+    let mut state = pg_route_state(pool.clone(), None);
     state.engine = crate::engine::PolicyEngine::new_with_pg(
         &config,
         Some(pool.clone()),

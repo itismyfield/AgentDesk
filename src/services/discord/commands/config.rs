@@ -685,7 +685,7 @@ mod session_override_cluster_characterization_tests {
     // synchronous `#[test]`: the `test_support` env-lock guard is then never
     // held across an `.await`, keeping the await_holding_lock ratchet flat
     // (same pattern as the S1/S0 queued-placeholder characterization tests).
-    pub(super) fn test_rt() -> tokio::runtime::Runtime {
+    pub(in crate::services::discord::commands) fn test_rt() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -969,26 +969,6 @@ mod session_override_cluster_characterization_tests {
         ));
     }
     #[test]
-    fn truthful_failed_save_does_not_publish_model_or_reset() {
-        let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env = isolate_persistence(tmp.path());
-        std::fs::create_dir_all(tmp.path().join("config/bot_settings.json")).unwrap();
-        let shared = make_shared_data_for_tests();
-        let channel = serenity::ChannelId::new(6486);
-        let result = test_rt().block_on(update_channel_model_override(
-            &shared,
-            "test-token",
-            channel,
-            &ProviderKind::Codex,
-            Some("model-a".into()),
-        ));
-        assert!(result.is_err());
-        assert!(!shared.overrides.model_overrides.contains_key(&channel));
-        assert!(!shared.overrides.session_reset_pending.contains(&channel));
-    }
-
-    #[test]
     fn truthful_foreign_owner_cannot_publish_a_setting() {
         let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
         let tmp = tempfile::tempdir().unwrap();
@@ -1029,6 +1009,9 @@ mod session_override_cluster_characterization_tests {
         assert!(!shared.overrides.session_reset_pending.contains(&channel));
     }
 }
+
+#[cfg(test)]
+pub(in crate::services::discord::commands) use session_override_cluster_characterization_tests::test_rt;
 
 #[cfg(test)]
 mod effort_settings_tests;

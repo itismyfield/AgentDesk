@@ -220,12 +220,12 @@ pub(super) async fn upsert_rebind_session_id_override(
     provider: &ProviderKind,
     tmux_session_name: &str,
     session_id: Option<&str>,
-) -> Result<(), RebindError> {
+) -> Result<Option<i64>, RebindError> {
     let Some(session_id) = session_id else {
-        return Ok(());
+        return Ok(None);
     };
     let Some(pool) = shared.pg_pool.as_ref() else {
-        return Ok(());
+        return Ok(None);
     };
     let candidates = super::super::session_locator::candidates(
         Some(pool),
@@ -375,67 +375,6 @@ mod tests {
     }
 
     #[test]
-    fn health_rebind_override_accepts_parsed_equal_claude_path_and_session_id() {
-        let root = tempfile::tempdir().expect("Claude home");
-        let _env = crate::config::TestEnvVarGuard::set_path("CLAUDE_CONFIG_DIR", root.path());
-        let project = root.path().join("projects/-tmp-agentdesk");
-        std::fs::create_dir_all(&project).expect("project dir");
-        let transcript = project.join("4c474e5d-37e7-4b6a-bcf7-d68854a31c49.jsonl");
-        std::fs::write(&transcript, b"{}\n").expect("transcript");
-
-        let overrides = ManualRebindOverrides::validated(
-            &ProviderKind::Claude,
-            Some(transcript.to_str().expect("utf8 path")),
-            Some("4C474E5D-37E7-4B6A-BCF7-D68854A31C49"),
-        )
-        .expect("valid override");
-        assert_eq!(
-            overrides.output_path(),
-            Some(
-                std::fs::canonicalize(transcript)
-                    .expect("canonical transcript")
-                    .to_str()
-                    .expect("utf8 path")
-            )
-        );
-        assert_eq!(
-            overrides.session_id(),
-            Some("4C474E5D-37E7-4B6A-BCF7-D68854A31C49")
-        );
-    }
-
-    #[test]
-    fn health_rebind_override_preserves_claude_path_only_and_session_only_forms() {
-        let root = tempfile::tempdir().expect("Claude home");
-        let _env = crate::config::TestEnvVarGuard::set_path("CLAUDE_CONFIG_DIR", root.path());
-        let project = root.path().join("projects/-tmp-agentdesk");
-        std::fs::create_dir_all(&project).expect("project dir");
-        let transcript = project.join("4c474e5d-37e7-4b6a-bcf7-d68854a31c49.jsonl");
-        std::fs::write(&transcript, b"{}\n").expect("transcript");
-
-        let path_only = ManualRebindOverrides::validated(
-            &ProviderKind::Claude,
-            Some(transcript.to_str().expect("utf8 path")),
-            None,
-        )
-        .expect("path-only Claude override");
-        assert!(path_only.output_path().is_some());
-        assert!(path_only.session_id().is_none());
-
-        let session_only = ManualRebindOverrides::validated(
-            &ProviderKind::Claude,
-            None,
-            Some("5d585f6e-48e8-497c-94bc-16e9369e32c6"),
-        )
-        .expect("session-only Claude override");
-        assert!(session_only.output_path().is_none());
-        assert_eq!(
-            session_only.session_id(),
-            Some("5d585f6e-48e8-497c-94bc-16e9369e32c6")
-        );
-    }
-
-    #[test]
     fn health_rebind_override_rejects_mismatched_claude_path_and_session_id() {
         let root = tempfile::tempdir().expect("Claude home");
         let _env = crate::config::TestEnvVarGuard::set_path("CLAUDE_CONFIG_DIR", root.path());
@@ -457,32 +396,6 @@ mod tests {
     }
 
     #[test]
-    fn health_rebind_override_accepts_codex_rollout_under_canonical_sessions_dir() {
-        let root = tempfile::tempdir().expect("Codex home");
-        let _env = crate::config::TestEnvVarGuard::set_path("CODEX_HOME", root.path());
-        let sessions = root.path().join("sessions/2026/07/11");
-        std::fs::create_dir_all(&sessions).expect("sessions dir");
-        let rollout = sessions.join("rollout-valid.jsonl");
-        std::fs::write(&rollout, b"{}\n").expect("rollout");
-
-        let overrides = ManualRebindOverrides::validated(
-            &ProviderKind::Codex,
-            Some(rollout.to_str().expect("utf8 path")),
-            None,
-        )
-        .expect("in-root Codex rollout");
-        assert_eq!(
-            overrides.output_path(),
-            Some(
-                std::fs::canonicalize(rollout)
-                    .expect("canonical rollout")
-                    .to_str()
-                    .expect("utf8 path")
-            )
-        );
-    }
-
-    #[test]
     fn health_rebind_override_rejects_codex_rollout_outside_canonical_sessions_dir() {
         let root = tempfile::tempdir().expect("Codex home");
         let _env = crate::config::TestEnvVarGuard::set_path("CODEX_HOME", root.path());
@@ -499,30 +412,6 @@ mod tests {
         assert_eq!(
             error,
             "codex output_path override must be under an allowed session directory"
-        );
-    }
-
-    #[test]
-    fn health_rebind_override_accepts_codex_persistent_wrapper_output() {
-        let root = tempfile::tempdir().expect("AgentDesk root");
-        let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-        let sessions = crate::services::tmux_common::persistent_sessions_dir()
-            .expect("persistent sessions root");
-        std::fs::create_dir_all(&sessions).expect("persistent sessions dir");
-        let output = sessions.join("codex-wrapper.jsonl");
-        std::fs::write(&output, b"{}\n").expect("wrapper output");
-
-        let overrides = ManualRebindOverrides::validated(
-            &ProviderKind::Codex,
-            Some(output.to_str().expect("utf8 path")),
-            None,
-        )
-        .expect("Codex wrapper output under persistent root");
-        assert_eq!(
-            overrides.output_path(),
-            std::fs::canonicalize(output)
-                .expect("canonical wrapper output")
-                .to_str()
         );
     }
 

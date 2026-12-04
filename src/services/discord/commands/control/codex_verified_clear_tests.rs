@@ -1,5 +1,6 @@
 use super::*;
 use crate::config::TestEnvVarGuard;
+use crate::services::discord::commands::config::test_rt as runtime;
 use crate::services::discord::{mailbox_try_start_turn, make_shared_data_for_tests};
 use crate::services::provider_teardown::test_support::FakeTmux;
 use crate::services::tui_o::{
@@ -165,13 +166,6 @@ impl Drop for Fixture {
         dedupe::reset_state_for_tests();
         dedupe::binding_events::set_test_root(None);
     }
-}
-
-fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
 }
 
 #[test]

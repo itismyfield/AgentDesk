@@ -159,6 +159,14 @@ impl LeaderLease {
             && let Err(error) = lease.keepalive().await
         {
             tracing::warn!("[cluster] leader lease keepalive failed: {error}");
+            // Lease loss is the only involuntary leader_active -> false flip: one record per self-fence
+            // (a voluntary yield to the preferred node is not a fence).
+            crate::services::observability::record_cluster_event(
+                "self_fence",
+                "cluster_leader",
+                Some("lease_keepalive_failed"),
+                serde_json::json!({"instance_id": instance_id}),
+            );
             self.active.store(false, Ordering::Release);
             self.lease = None;
         }

@@ -240,28 +240,41 @@ fn u_unbound_none_requires_complete_adapter() {
 
 #[test]
 fn u_fallback_only_live() {
-    let shared = make_shared_data_for_tests();
-    assert!(
-        shared
-            .tmux_watchers
-            .channel_binding(&ChannelId::new(CHANNEL))
-            .is_none()
-    );
-    let registered = fallback(CHANNEL, ProviderKind::Claude, "s0u-fallback");
     let name = ProviderKind::Claude.build_tmux_session_name("s0u-fallback");
-    let owner = shared
-        .tmux_watchers
-        .owner_channel_for_tmux_session(&name)
-        .map(|id| id.get());
-    let owners = [(name.clone(), owner)].into_iter().collect();
-    assert_eq!(
-        decide(
-            candidates(None, &[registered], vec![], None),
-            &[&name],
-            &owners
+    for (name, registered) in [
+        (
+            name,
+            vec![fallback(CHANNEL, ProviderKind::Claude, "s0u-fallback")],
         ),
-        Verdict::Hold("watcher_unbound")
-    );
+        ("adk-s0u-restored-only".to_owned(), vec![]),
+    ] {
+        let shared = make_shared_data_for_tests();
+        let restored = registered.is_empty();
+        if restored {
+            shared
+                .tmux_watchers
+                .restore_owner_channel_for_tmux_session(&name, ChannelId::new(CHANNEL));
+        }
+        assert!(
+            shared
+                .tmux_watchers
+                .channel_binding(&ChannelId::new(CHANNEL))
+                .is_none()
+        );
+        let owner = shared
+            .tmux_watchers
+            .owner_channel_for_tmux_session(&name)
+            .map(|id| id.get());
+        let owners = [(name.clone(), owner)].into_iter().collect();
+        let candidates = candidates(None, &registered, vec![], None);
+        if restored {
+            assert!(candidates.as_ref().unwrap().names.is_empty());
+        }
+        assert_eq!(
+            decide(candidates, &[&name], &owners),
+            Verdict::Hold("watcher_unbound")
+        );
+    }
     for foreign in [
         fallback(CHANNEL + 1, ProviderKind::Claude, "foreign"),
         fallback(CHANNEL, ProviderKind::Codex, "foreign"),
@@ -273,40 +286,6 @@ fn u_fallback_only_live() {
                 .is_empty()
         );
     }
-}
-
-#[test]
-fn u_restored_owner_only_live() {
-    let shared = make_shared_data_for_tests();
-    let name = "adk-s0u-restored-only";
-    shared
-        .tmux_watchers
-        .restore_owner_channel_for_tmux_session(name, ChannelId::new(CHANNEL));
-    assert!(
-        shared
-            .tmux_watchers
-            .channel_binding(&ChannelId::new(CHANNEL))
-            .is_none()
-    );
-    let owners = [(
-        name.into(),
-        shared
-            .tmux_watchers
-            .owner_channel_for_tmux_session(name)
-            .map(|id| id.get()),
-    )]
-    .into_iter()
-    .collect();
-    assert_eq!(
-        decide(candidates(None, &[], vec![], None), &[name], &owners),
-        Verdict::Hold("watcher_unbound")
-    );
-    assert!(
-        candidates(None, &[], vec![], None)
-            .unwrap()
-            .names
-            .is_empty()
-    );
 }
 
 #[test]
@@ -1016,6 +995,45 @@ async fn u_host_scope_matrix_pg() {
         ),
         Scope::Hold(_)
     ));
+}
+
+// A disconnected pre-hosting row on a Herdr channel is no execution; a live status or a host
+// marker keeps the same row held.
+#[tokio::test]
+async fn u_host_scope_herdr_legacy_disconnected_quiet_row_is_absent_pg() {
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (owner, herdr) = (test_owner(CHANNEL), HostKindMarker::Known(HostKind::Herdr));
+    let key =
+        adk_session::build_namespaced_session_key(TOKEN, &ProviderKind::Claude, &owner.logical_key);
+    inflight::seed_session_row_keyed(&pool, &key, CHANNEL, None).await;
+    let mut disconnected = None;
+    for (status, marker) in [
+        ("disconnected", HostKindMarker::Absent),
+        ("disconnected", herdr),
+        ("idle", HostKindMarker::Absent),
+    ] {
+        let set = sqlx::query("UPDATE sessions SET status = $1 WHERE session_key = $2");
+        set.bind(status).bind(&key).execute(&pool).await.unwrap();
+        let found = lookup(&pool, &key).await;
+        // A status flip between the two snapshot reads must break their equality (rv P1).
+        let first = disconnected.get_or_insert_with(|| found.clone());
+        assert_eq!(*first == found, status == "disconnected", "{status}");
+        let absent = status == "disconnected" && marker == HostKindMarker::Absent;
+        let mut e = evidence(&found, &key, &owner.logical_key);
+        e.host_marker = marker_witness(marker.clone());
+        let got = scope(
+            &config(CHANNEL, true),
+            &owner,
+            &key,
+            (&found, &found),
+            Ok(e),
+            marker,
+            &Ok(None),
+        );
+        assert_eq!(got == Scope::HerdrFirstCreate, absent, "{status} {got:?}");
+        assert!(absent || got == Scope::Hold("hosted_active_or_unknown"));
+    }
 }
 
 // A thread has no agent binding, so its scope ends before the boot entry read whatever its

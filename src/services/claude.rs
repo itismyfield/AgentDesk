@@ -1833,6 +1833,12 @@ fn execute_streaming_local_tui_tmux(
         ),
     )?;
     drop(fence);
+    tui_session_launch::register_reserved_thread_launch(
+        report_channel_id,
+        tmux_session_name,
+        &prepared,
+        (&resolved_session_id, &transcript_path),
+    );
     if let Some(starts) = starts.as_mut() {
         let nonce = &prepared.context.execution_nonce;
         let cancel = cancel_token.as_deref();
@@ -3321,7 +3327,7 @@ mod local_tmux_lifecycle_tests {
         let routine_transcript = tempfile::NamedTempFile::new().expect("routine transcript");
         let suffix = uuid::Uuid::new_v4();
         // The two names the DM channel produces with and without a routine label.
-        let canonical_tmux = format!("AgentDesk-claude-dm-343742347365974026-{suffix}");
+        let canonical_tmux = format!("AgentDesk-claude-dm-100000000000000001-{suffix}");
         let routine_tmux = format!("AgentDesk-claude-routine-family-probe---obujang-{suffix}");
         let canonical_session_id = uuid::Uuid::new_v4().to_string();
         let routine_session_id = uuid::Uuid::new_v4().to_string();
@@ -3474,8 +3480,9 @@ mod local_tmux_lifecycle_tests {
             second_turn_started_at,
             0,
         );
-        assert!(start_offset > 0);
-
+        let transcript = std::fs::read_to_string(transcript_path.path()).unwrap();
+        let second_prompt = transcript.find(r#"{"timestamp":"2026-05-28T00:01:00Z""#);
+        assert_eq!(start_offset, second_prompt.unwrap() as u64);
         let (sender, receiver) = std::sync::mpsc::channel();
         let result = read_output_file_until_result(
             transcript_path.path().to_str().unwrap(),
@@ -3485,7 +3492,6 @@ mod local_tmux_lifecycle_tests {
             SessionProbe::new(|| true, || false),
         )
         .unwrap();
-
         assert!(matches!(result, ReadOutputResult::Completed { .. }));
         let messages: Vec<_> = receiver.try_iter().collect();
         assert!(

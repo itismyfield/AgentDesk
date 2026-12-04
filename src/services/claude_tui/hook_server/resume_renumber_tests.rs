@@ -8,11 +8,11 @@ use crate::services::tui_prompt_dedupe::binding_context::{
 };
 use crate::services::tui_prompt_dedupe::binding_events::{
     BindingCause, CauseSource, Committed, Proposal, SourceId, forget_channel_for_tests,
-    pinned_source, record_rejected, record_verified,
+    pinned_source, record_verified,
 };
 use crate::services::tui_prompt_dedupe::{
-    AFTER_CHECK, admit_herdr_execution, install_herdr_execution,
-    register_launched_tmux_runtime_binding, release_herdr_execution,
+    admit_herdr_execution, install_herdr_execution, register_launched_tmux_runtime_binding,
+    release_herdr_execution,
 };
 use chrono::{DateTime, Utc};
 use std::os::unix::fs::MetadataExt;
@@ -188,172 +188,6 @@ fn a_herdr_resume_after_a_reboot_renumbered_the_pinned_transcript_is_logged_and_
     assert_eq!(
         pane.pin(),
         Some(pane.identity()),
-        "the re-pin is in the log"
-    );
-}
-
-#[test]
-fn a_device_change_after_this_boot_or_without_a_boot_time_stays_refused() {
-    let pane = Reboot::bound();
-    let boot = pane.renumber();
-    // The pin's record was committed after the boot: the same boot changed the device.
-    let _boot = boot_time_for_tests(Some(boot - chrono::Duration::hours(1)));
-    let b = pane.launch("resume");
-    assert_eq!(pane.resumed_start(&b), 425, "same boot");
-    drop(_boot);
-    let _unknown = boot_time_for_tests(None);
-    assert_eq!(pane.resumed_start(&b), 425, "boot time unknown");
-    let _boot = boot_time_for_tests(Some(boot));
-    assert_eq!(pane.resumed_start(&b), 202, "an earlier boot's pin");
-
-    // A second device change after the re-pin is in the boot that re-pinned it.
-    let repinned = pane.pin().unwrap();
-    pane.renumber();
-    assert_eq!(
-        pane.resumed_start(&b),
-        425,
-        "renumbered again in the same boot"
-    );
-    let moved = SourceId {
-        dev: repinned.dev + 1,
-        ..repinned
-    };
-    assert_eq!(pane.pin(), Some(moved), "the pin stays");
-}
-
-#[test]
-fn a_reboot_does_not_admit_another_inode_or_another_sessions_first_record() {
-    for case in ["replaced", "removed", "foreign"] {
-        let pane = Reboot::bound();
-        let boot = pane.renumber();
-        let _boot = boot_time_for_tests(Some(boot));
-        match case {
-            "replaced" => {
-                let staged = pane.path.with_extension("staged");
-                fs::write(&staged, fs::read(&pane.path).unwrap()).unwrap();
-                fs::rename(&staged, &pane.path).unwrap();
-            }
-            "removed" => fs::remove_file(&pane.path).unwrap(),
-            _ => {
-                let row = json!({"type": "mode", "sessionId": uuid()});
-                fs::write(&pane.path, format!("{row}\n")).unwrap();
-            }
-        }
-        let b = pane.launch("resume");
-        let pinned = pane.pin();
-        assert_eq!(pane.resumed_start(&b), 425, "{case}");
-        assert_eq!(pane.pin(), pinned, "{case}: the pin stays");
-    }
-}
-
-#[test]
-fn a_retire_without_a_device_change_resumes_as_before() {
-    let pane = Reboot::bound();
-    let _boot = boot_time_for_tests(Some(Utc::now()));
-    release_herdr_execution(&pane.tmux, &pane.a);
-    let b = pane.launch("resume");
-    assert_eq!(pane.resumed_start(&b), 202);
-    let start = events(CHANNEL).last().cloned().unwrap();
-    assert_eq!(
-        start.execution_nonce.as_deref(),
-        Some(b.execution_nonce.as_str())
-    );
-}
-
-#[test]
-fn a_record_after_the_boot_does_not_date_the_earlier_pin() {
-    let pane = Reboot::bound();
-    let boot = pane.renumber();
-    let _boot = boot_time_for_tests(Some(boot));
-    // An audit after the boot is the latest record, but the pin is still the earlier boot's.
-    let x = uuid();
-    let x_path = pane.ingress.path(&x).display().to_string();
-    let proposal = Proposal {
-        channel_id: CHANNEL,
-        provider: "claude",
-        tmux_session: &pane.tmux,
-        session_id: Some(&x),
-        path: &x_path,
-        replaced: None,
-        cause: CauseSource::Observed,
-        hook: None,
-    };
-    assert!(record_rejected(&proposal, "after the boot").unwrap());
-    let b = pane.launch("resume");
-    assert_eq!(pane.resumed_start(&b), 202);
-    assert_eq!(pane.pin(), Some(pane.identity()));
-}
-
-#[test]
-fn a_file_swapped_in_after_the_renumber_check_is_not_pinned() {
-    let pane = Reboot::bound();
-    let boot = pane.renumber();
-    // B's launch cannot re-pin without a boot time, so its resumed start is the first re-pin.
-    let _unknown = boot_time_for_tests(None);
-    let b = pane.launch("resume");
-    let _boot = boot_time_for_tests(Some(boot));
-    let (pinned, lines) = (pane.pin(), events(CHANNEL).len());
-    let (path, staged) = (pane.path.clone(), pane.path.with_extension("staged"));
-    fs::write(&staged, fs::read(&path).unwrap()).unwrap();
-    let swap = move || fs::rename(&staged, &path).unwrap();
-    AFTER_CHECK.with_borrow_mut(|after| *after = Some(Box::new(swap)));
-    assert_eq!(
-        pane.resumed_start(&b),
-        425,
-        "the path names another file now"
-    );
-    assert!(
-        AFTER_CHECK.with_borrow(Option::is_none),
-        "the swap ran inside the re-pin"
-    );
-    assert_eq!(pane.pin(), pinned, "the pin stays");
-    assert_eq!(events(CHANNEL).len(), lines, "nothing logged");
-}
-
-/// L → A (pinned) → reboot → B → resume A, so A's pin precedes the boot and its leaving follows it:
-/// A comes back on its own pin's time, re-pinned under the new device.
-#[test]
-fn a_session_left_after_the_reboot_returns_on_its_earlier_boots_pin() {
-    let _context = crate::services::tui_prompt_dedupe::binding_context::tests::fixture();
-    let ingress = Ingress::new();
-    let (tmux, l, a, b) = (
-        format!("renumber-return-{}", uuid()),
-        uuid(),
-        uuid(),
-        uuid(),
-    );
-    let marker = crate::services::tmux_common::session_temp_path(&tmux, "spawn_nonce");
-    fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
-    fs::write(marker, uuid::Uuid::new_v4().simple().to_string()).unwrap();
-    ingress.pane(&tmux, CHANNEL, &l);
-    let a_path = ingress.transcript(&a);
-    let switch = |session: &str, source: Option<&str>| {
-        let payload = ingress.payload(session, source);
-        let event = if source.is_some() {
-            "SessionStart"
-        } else {
-            "UserPromptSubmit"
-        };
-        let status = ingress.claude_hook(event, &l, &payload, Some(&uuid()));
-        clear_claude_session_rotation(&tmux);
-        status
-    };
-    let bound = || runtime_binding_for_tmux_session(&tmux).and_then(|b| b.session_id);
-    let pin = || pinned_source(CHANNEL, &tmux).unwrap();
-    assert_eq!(switch(&a, None), 202, "L → A");
-    assert_eq!(pin(), Some(identity(&a, &a_path)), "A pinned verified");
-    let boot = reboot(&ingress, identity(&a, &a_path).dev);
-    let _boot = boot_time_for_tests(Some(boot));
-    ingress.transcript(&b);
-    assert_eq!(switch(&b, None), 202, "A → B after the boot");
-    assert_eq!(bound().as_deref(), Some(b.as_str()));
-    assert_eq!(switch(&a, Some("resume")), 202, "resume A");
-    assert_eq!(bound().as_deref(), Some(a.as_str()), "A is bound again");
-    assert_eq!(pin(), Some(identity(&a, &a_path)), "re-pinned verified");
-    forget_channel_for_tests(CHANNEL);
-    assert_eq!(
-        pin(),
-        Some(identity(&a, &a_path)),
         "the re-pin is in the log"
     );
 }

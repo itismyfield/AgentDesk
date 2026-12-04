@@ -13,7 +13,9 @@ use super::{POLL_INTERVAL, run_channel};
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId, UnitKey, UnitKind};
-use crate::services::tui_o::store::ledger::{LedgerEntry, PieceOutcome};
+use crate::services::tui_o::store::ledger::{
+    LedgerEntry, PieceOutcome, prepared_payloads_for_test,
+};
 use crate::services::tui_o::store::restart_end::{self, RestartEnd};
 use crate::services::tui_o::store::{ChannelStore, InitSource, Initialized, OStore, StoreConfig};
 use crate::services::tui_o::writer::binding::{
@@ -292,6 +294,16 @@ impl Harness {
             .unwrap()
             .unwrap()
     }
+
+    fn prepared_payloads(&self) -> std::collections::BTreeMap<u64, String> {
+        let path = self
+            .runtime
+            .path()
+            .join("o_store")
+            .join(self.channel.to_string())
+            .join("ledger.jsonl");
+        prepared_payloads_for_test(&path)
+    }
     fn start(&self) -> (watch::Sender<bool>, Actor, watch::Receiver<bool>) {
         let writer = ChannelWriter::new(
             self.channel(),
@@ -387,11 +399,12 @@ async fn exercise(channel: u64, prepared: bool) {
             .is_none(),
         "a physical end must not invent a completed native summary"
     );
-    let (_, summary) = ledger
+    let (serial, summary) = ledger
         .latest_piece(&key(channel, "new-body:0#turn_end", UnitKind::Tool), 0)
         .expect("the new native turn owns its summary");
     assert_eq!(
-        summary.payload, NEW_SUMMARY,
+        harness.prepared_payloads()[&serial],
+        NEW_SUMMARY,
         "the old prompt's timestamp must not leak into the new turn"
     );
     assert!(matches!(summary.outcome, Some(PieceOutcome::Posted(_))));
@@ -468,10 +481,10 @@ async fn an_end_published_during_post_precedes_the_next_live_capture() {
             .latest_piece(&key(channel, "old-body:0#turn_end", UnitKind::Tool), 0)
             .is_none()
     );
-    let (_, summary) = ledger
+    let (serial, summary) = ledger
         .latest_piece(&key(channel, "new-body:0#turn_end", UnitKind::Tool), 0)
         .expect("the next native turn owns its summary even when the end arrives inside POST");
-    assert_eq!(summary.payload, NEW_SUMMARY);
+    assert_eq!(harness.prepared_payloads()[&serial], NEW_SUMMARY);
     assert!(matches!(summary.outcome, Some(PieceOutcome::Posted(_))));
     assert_eq!(harness.port.posted(), [OLD_BODY, NEW_BODY, NEW_SUMMARY]);
     assert_eq!(ledger.next_serial(), 3);

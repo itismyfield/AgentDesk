@@ -1130,20 +1130,42 @@ fn herdr_effort_rejects_unknown_option_layout_before_navigation_pg() {
     let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]);
     let _hosting = hosting();
     for labels in [
-        "low medium high max",
-        "medium low high xhigh max",
-        "low medium high xhigh max ultra",
-        "low medium high xhigh max\nultra",
-        "low medium ⚡ high xhigh max",
+        Some("low medium high max"),
+        Some("medium low high xhigh max"),
+        Some("low medium high xhigh max ultra"),
+        Some("low medium high xhigh max\nultra"),
+        Some("low medium ⚡ high xhigh max"),
+        None,
     ] {
         let rig = HerdrRig::start();
         runtime(&rig, Arc::new(AtomicUsize::new(0))).block_on(async {
             let fx = Fixture::new(&rig).await;
-            rig.answer_after_send("pane.read", screen(&format!("Effort\n{labels}\n←/→ to adjust · Enter to confirm")));
+            if let Some(labels) = labels {
+                rig.answer_after_send("pane.read", screen(&format!("Effort\n{labels}\n←/→ to adjust · Enter to confirm")));
+            } else {
+                rig.answer_sends_then_leave_unanswered(3);
+            }
             let notice = fx.command().await;
             let sends = rig.sends();
-            assert_eq!(sends.len(), 3, "unknown options permit only opening /effort and Enter, then Escape: {labels}; {notice}");
-            assert_eq!(sends[2]["keys"], json!(["esc"]), "the opened selector is closed: {labels}");
+            if let Some(labels) = labels {
+                assert_eq!(sends.len(), 3, "unknown options permit only opening /effort and Enter, then Escape: {labels}; {notice}");
+                assert_eq!(sends[2]["keys"], json!(["esc"]), "the opened selector is closed: {labels}");
+            } else {
+                assert_eq!(
+                    sends.len(),
+                    5,
+                    "stop after the second navigation send loses its ACK, then close the selector: {sends:?}"
+                );
+                assert_eq!(sends[4]["keys"], json!(["esc"]));
+                assert_eq!(
+                    sends
+                        .iter()
+                        .filter(|p| p["keys"] == json!(["enter"]))
+                        .count(),
+                    1,
+                    "only the opening Enter may be sent"
+                );
+            }
             assert!(!notice.contains("적용했습니다"), "{notice}");
             fx.finish().await;
         });
@@ -1228,47 +1250,6 @@ fn herdr_effort_on_long_history_names_read_failure_and_closes_selector_pg() {
             ),
             "{next:?}"
         );
-        fx.finish().await;
-    });
-}
-
-#[test]
-fn herdr_effort_partial_navigation_failure_sends_no_confirmation_pg() {
-    let _hosting_lock = crate::services::provider_hosting::TEST_CONFIG_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _node = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-        "AGENTDESK_INSTANCE_ID",
-        std::ffi::OsStr::new(NODE),
-    );
-    let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_CONFIG",
-        &crate::config::runtime_root().unwrap().join("missing.yaml"),
-    );
-    let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]);
-    let _hosting = hosting();
-    let rig = HerdrRig::start();
-    runtime(&rig, Arc::new(AtomicUsize::new(0))).block_on(async {
-        let fx = Fixture::new(&rig).await;
-        rig.answer_sends_then_leave_unanswered(3);
-        let notice = fx.command().await;
-        let sends = rig.sends();
-        assert_eq!(
-            sends.len(),
-            5,
-            "stop after the second navigation send loses its ACK, then close the selector: {sends:?}"
-        );
-        assert_eq!(sends[4]["keys"], json!(["esc"]));
-        assert_eq!(
-            sends
-                .iter()
-                .filter(|p| p["keys"] == json!(["enter"]))
-                .count(),
-            1,
-            "only the opening Enter may be sent"
-        );
-        assert!(!notice.contains("적용했습니다"), "{notice}");
         fx.finish().await;
     });
 }

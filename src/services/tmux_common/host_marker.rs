@@ -2,9 +2,12 @@
 //! authority; the Claude TUI launch writes it for its tmux session.
 #![cfg_attr(not(test), allow(dead_code))]
 
+use std::sync::LazyLock;
+
 use super::session_temp_path;
 use crate::domain::host_observation::HostKind;
 pub use crate::domain::host_observation::HostKindMarker;
+use crate::logging::observation::{Change, Observations};
 
 const HOST_KIND_TEMP_EXT: &str = "host_kind";
 
@@ -42,13 +45,18 @@ pub fn marker_is_tmux(marker: &HostKindMarker) -> bool {
 pub fn marker_refusal(tmux_name: &str) -> Option<String> {
     let marker = read_host_kind_marker(tmux_name);
     let tmux = marker_is_tmux(&marker);
+    static OBSERVATIONS: LazyLock<Observations<String, Option<HostKindMarker>>> =
+        LazyLock::new(Observations::default);
+    let change = OBSERVATIONS.record(tmux_name.to_owned(), (!tmux).then(|| marker.clone()));
     if !tmux {
+        crate::logging::observation::log_observation!(
+            change, INFO, target: "agentdesk::services::session_host::operation_policy",
+            name = tmux_name, ?marker, row_present = false, "tmux probe deferred: host is not tmux"
+        );
+    } else if change == Change::Changed {
         tracing::info!(
             target: "agentdesk::services::session_host::operation_policy",
-            name = tmux_name,
-            ?marker,
-            row_tmux = true,
-            "tmux probe deferred: host is not tmux"
+            name = tmux_name, ?marker, row_present = false, "tmux probe resumed"
         );
     }
     (!tmux).then(|| format!("the host marker of {tmux_name} is not tmux"))

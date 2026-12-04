@@ -417,12 +417,9 @@ async fn run_matrix(entry: Entry) {
 
 #[tokio::test]
 async fn slash_clear_commits_and_warns_once_whatever_fails_pg() {
-    run_matrix(Entry::Slash).await;
-}
-
-#[tokio::test]
-async fn text_clear_commits_and_warns_once_whatever_fails_pg() {
-    run_matrix(Entry::Text).await;
+    for entry in [Entry::Slash, Entry::Text] {
+        run_matrix(entry).await;
+    }
 }
 
 fn v2_snapshot(channel: ChannelId) -> Value {
@@ -491,12 +488,9 @@ async fn run_v2_clear(entry: Entry) {
 
 #[tokio::test]
 async fn slash_clear_discards_v2_queue_and_retained_with_an_exact_count_pg() {
-    run_v2_clear(Entry::Slash).await;
-}
-
-#[tokio::test]
-async fn text_clear_discards_v2_queue_and_retained_with_an_exact_count_pg() {
-    run_v2_clear(Entry::Text).await;
+    for entry in [Entry::Slash, Entry::Text] {
+        run_v2_clear(entry).await;
+    }
 }
 
 /// Without a pool the clear still commits through both entries; the skipped boundary is warned.

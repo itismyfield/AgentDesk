@@ -22,17 +22,11 @@ use crate::services::tmux_turn_liveness::IndependentTmuxReadiness;
 pub fn local_tmux(name: &str, row: Option<&InflightTurnState>) -> bool {
     let marker = read_host_kind_marker(name);
     let marker_tmux = crate::services::session_host::operation_policy::marker_is_tmux(&marker);
-    let row_tmux =
-        row.is_none_or(|row| row.host_locator.is_none() && !row.runtime_kind_unknown_on_disk);
-    if !(marker_tmux && row_tmux) {
-        tracing::info!(
-            name,
-            ?marker,
-            row_tmux,
-            "tmux probe deferred: host is not tmux"
-        );
-    }
-    marker_tmux && row_tmux
+    let row_tmux = row.map(|row| row.host_locator.is_none() && !row.runtime_kind_unknown_on_disk);
+    let admitted = marker_tmux && row_tmux.unwrap_or(true);
+
+    probe_log::observe(name, &marker, row_tmux, admitted);
+    admitted
 }
 
 /// Pane liveness of a local tmux session; anything else is `Unknown` with no probe.
@@ -149,3 +143,4 @@ pub fn tui_structurally_idle(provider: &ProviderKind, token: &Arc<CancelToken>) 
 mod krx_discord_dl_tests;
 #[cfg(all(test, unix))]
 mod krx_discord_dl_unix_tests;
+mod probe_log;

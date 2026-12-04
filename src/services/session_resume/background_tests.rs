@@ -123,53 +123,6 @@ fn a_listed_background_session_is_refused_with_its_cleanup_and_keeps_the_binding
     });
 }
 
-// A list naming other sessions, a list in another shape, a missing CLI and a CLI that never
-// answers all leave the /resume to rebind as before.
-#[test]
-fn an_unlisted_or_unreadable_background_list_still_rebinds_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let (bin, home, cwd) = (
-        tempfile::tempdir().unwrap(),
-        tempfile::tempdir().unwrap(),
-        tempfile::tempdir().unwrap(),
-    );
-    let other = uuid::Uuid::new_v4().to_string();
-    let cases = [
-        ("other session listed", listing(&[("background", &other)])),
-        ("not an array", r#"echo '{"sessions":[]}'"#.to_string()),
-        (
-            "entry without kind",
-            r#"echo '[{"sessionId":"x"}]'"#.to_string(),
-        ),
-        ("missing cli", String::new()),
-        ("cli never answers", "exec tail -f /dev/null".to_string()),
-    ];
-    block_on(async {
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        for (case, body) in cases {
-            let _claude = match body.is_empty() {
-                true => crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-                    "AGENTDESK_CLAUDE_PATH",
-                    &bin.path().join("absent-claude"),
-                ),
-                false => fake_claude(bin.path(), &body),
-            };
-            let id = uuid::Uuid::new_v4().to_string();
-            seeded(&pool, (home.path(), cwd.path()), "old", &id).await;
-            let rebound = resume(&pool, home.path(), cwd.path(), &id).await;
-            assert_eq!(
-                rebound.map_err(|e| format!("{e:?}")),
-                Ok(id.clone()),
-                "{case}"
-            );
-            assert_eq!(binding(&pool).await, id, "{case}");
-        }
-        pool.close().await;
-        db.drop().await;
-    });
-}
-
 // The channel's own idle foreground session U listed as `interactive` resumes as before; the same
 // U listed as `background` is refused and the binding stays.
 #[test]

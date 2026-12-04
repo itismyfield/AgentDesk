@@ -1,3 +1,4 @@
+use super::session_override_cluster_characterization_tests::test_rt as runtime;
 use super::*;
 use crate::config::{TestEnvVarGuard, TestRuntimeRootGuard};
 use crate::services::discord::{SharedData, make_shared_data_for_tests};
@@ -53,13 +54,6 @@ fn fixture(check: impl FnOnce(&Arc<SharedData>, serenity::ChannelId, &Path)) {
     crate::services::provider_hosting::install_provider_hosting_config(&config);
     let shared = make_shared_data_for_tests();
     check(&shared, serenity::ChannelId::new(8109101), &home);
-}
-
-fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
 }
 
 #[test]
@@ -209,201 +203,74 @@ fn invalid_raw_effort_cannot_be_saved_or_promoted() {
 
 #[test]
 fn ultra_saved_model_change_rejects_unsupported_model() {
-    fixture(|shared, channel, _| {
-        runtime().block_on(async {
-            shared
-                .overrides
-                .model_overrides
-                .insert(channel, ASTRA.into());
-            shared
-                .settings
-                .write()
-                .await
-                .channel_effort_levels
-                .insert(channel.to_string(), "ultra".into());
-            let result = update_channel_model_override(
-                shared,
-                TOKEN,
-                channel,
-                &ProviderKind::Codex,
-                Some(LUNA.into()),
-            )
-            .await;
-            assert!(result.is_err(), "{result:?}");
-            assert!(result.unwrap_err().to_string().contains("ultra"));
-            assert_eq!(
+    for (level, model, supported) in [
+        ("ultra", LUNA, false),
+        ("ultra", SOL, true),
+        ("max", "gpt-5.5", false),
+        ("high", "gpt-5.5", true),
+    ] {
+        fixture(|shared, channel, _| {
+            runtime().block_on(async {
+                let key = channel.to_string();
                 shared
                     .overrides
                     .model_overrides
-                    .get(&channel)
-                    .unwrap()
-                    .as_str(),
-                ASTRA
-            );
-            let settings = shared.settings.read().await;
-            assert_eq!(
-                settings.channel_effort_levels[&channel.to_string()],
-                "ultra"
-            );
-            assert!(
-                !settings
-                    .channel_model_overrides
-                    .contains_key(&channel.to_string())
-            );
-            assert!(
-                !settings
-                    .channel_relaunch_pending
-                    .contains(&channel.to_string())
-            );
-            assert!(!shared.overrides.session_reset_pending.contains(&channel));
-        })
-    });
-}
-
-#[test]
-fn ultra_saved_model_change_keeps_supported_model_timing() {
-    fixture(|shared, channel, _| {
-        runtime().block_on(async {
-            shared
-                .overrides
-                .model_overrides
-                .insert(channel, ASTRA.into());
-            shared
-                .settings
-                .write()
-                .await
-                .channel_effort_levels
-                .insert(channel.to_string(), "ultra".into());
-            assert!(
-                update_channel_model_override(
+                    .insert(channel, ASTRA.into());
+                shared
+                    .settings
+                    .write()
+                    .await
+                    .channel_effort_levels
+                    .insert(key.clone(), level.into());
+                let result = update_channel_model_override(
                     shared,
                     TOKEN,
                     channel,
                     &ProviderKind::Codex,
-                    Some(SOL.into())
+                    Some(model.into()),
                 )
-                .await
-                .unwrap()
-            );
-            assert_eq!(
-                shared
-                    .overrides
-                    .model_overrides
-                    .get(&channel)
-                    .unwrap()
-                    .as_str(),
-                SOL
-            );
-            let settings = shared.settings.read().await;
-            assert_eq!(
-                settings.channel_effort_levels[&channel.to_string()],
-                "ultra"
-            );
-            assert!(
-                !settings
-                    .channel_relaunch_pending
-                    .contains(&channel.to_string())
-            );
-            assert!(
-                shared
-                    .overrides
-                    .model_session_reset_pending
-                    .contains(&channel)
-            );
-            assert!(shared.overrides.session_reset_pending.contains(&channel));
-        })
-    });
-}
-
-#[test]
-fn saved_codex_max_rejects_a_model_with_only_xhigh() {
-    fixture(|shared, channel, _| {
-        runtime().block_on(async {
-            shared
-                .overrides
-                .model_overrides
-                .insert(channel, ASTRA.into());
-            shared
-                .settings
-                .write()
-                .await
-                .channel_effort_levels
-                .insert(channel.to_string(), "max".into());
-            assert!(
-                update_channel_model_override(
-                    shared,
-                    TOKEN,
-                    channel,
-                    &ProviderKind::Codex,
-                    Some("gpt-5.5".into())
-                )
-                .await
-                .is_err()
-            );
-            assert_eq!(
-                shared
-                    .overrides
-                    .model_overrides
-                    .get(&channel)
-                    .unwrap()
-                    .as_str(),
-                ASTRA
-            );
-            assert_eq!(
-                shared.settings.read().await.channel_effort_levels[&channel.to_string()],
-                "max"
-            );
-            assert!(!shared.overrides.session_reset_pending.contains(&channel));
-        })
-    });
-}
-
-#[test]
-fn saved_codex_high_keeps_a_supported_older_model_selectable() {
-    fixture(|shared, channel, _| {
-        runtime().block_on(async {
-            shared
-                .overrides
-                .model_overrides
-                .insert(channel, ASTRA.into());
-            shared
-                .settings
-                .write()
-                .await
-                .channel_effort_levels
-                .insert(channel.to_string(), "high".into());
-            assert!(
-                update_channel_model_override(
-                    shared,
-                    TOKEN,
-                    channel,
-                    &ProviderKind::Codex,
-                    Some("gpt-5.5".into())
-                )
-                .await
-                .unwrap()
-            );
-            assert_eq!(
-                shared
-                    .overrides
-                    .model_overrides
-                    .get(&channel)
-                    .unwrap()
-                    .as_str(),
-                "gpt-5.5"
-            );
-            assert_eq!(
-                shared.settings.read().await.channel_effort_levels[&channel.to_string()],
-                "high"
-            );
-            assert!(
-                shared
-                    .overrides
-                    .model_session_reset_pending
-                    .contains(&channel)
-            );
-        })
-    });
+                .await;
+                if supported {
+                    assert!(result.unwrap(), "{level} on {model}");
+                    assert!(
+                        shared
+                            .overrides
+                            .model_session_reset_pending
+                            .contains(&channel)
+                    );
+                } else {
+                    let error = result.expect_err("unsupported effort must prevent a model change");
+                    if level == "ultra" {
+                        assert!(error.to_string().contains("ultra"));
+                    }
+                }
+                assert_eq!(
+                    shared
+                        .overrides
+                        .model_overrides
+                        .get(&channel)
+                        .unwrap()
+                        .as_str(),
+                    if supported { model } else { ASTRA },
+                    "{level} on {model}",
+                );
+                let settings = shared.settings.read().await;
+                assert_eq!(settings.channel_effort_levels[&key], level);
+                if level == "ultra" {
+                    assert!(!settings.channel_relaunch_pending.contains(&key));
+                    if !supported {
+                        assert!(!settings.channel_model_overrides.contains_key(&key));
+                    }
+                }
+                if level != "high" {
+                    assert_eq!(
+                        shared.overrides.session_reset_pending.contains(&channel),
+                        supported
+                    );
+                }
+            })
+        });
+    }
 }
 
 #[test]

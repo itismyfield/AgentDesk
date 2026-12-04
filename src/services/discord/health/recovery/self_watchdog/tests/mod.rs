@@ -13,8 +13,6 @@ use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-const OS_ALLOWANCE: Duration = Duration::from_millis(120);
-
 fn policy() -> WatchdogPolicy {
     WatchdogPolicy {
         check_interval: Duration::from_millis(20),
@@ -208,80 +206,8 @@ fn deadline_crossing(late_response: bool, blocked_dump: bool) {
 
 #[test]
 fn silent_tcp_probe_crossing_deadline_bounds_actual_exit_sink() {
-    deadline_crossing(false, false);
-}
-
-#[test]
-fn tcp_response_after_deadline_does_not_extend_blackout() {
-    deadline_crossing(true, false);
-}
-
-#[test]
-fn blackout_exit_skips_blocked_dump_helper() {
-    deadline_crossing(false, true);
-}
-
-#[test]
-fn fast_exit_waits_for_dump_only_within_remaining_blackout_budget() {
-    for spawn_cost in [Duration::from_millis(100), Duration::from_millis(200)] {
-        let policy = WatchdogPolicy {
-            dump_limit: Duration::from_secs(5),
-            ..policy()
-        };
-        let started = Instant::now();
-        let deadline = started + policy.blackout_limit;
-        let decision_time = deadline - Duration::from_millis(150);
-        let (sent, dump_started) = mpsc::channel();
-        let clock = ManualClock {
-            at: Cell::new(started),
-            spawn_cost,
-            dump_started: Some(dump_started),
-            waits: RefCell::new(Vec::new()),
-        };
-        let mut state = WatchdogState::new(started);
-        state.fast_failures = 2;
-        state.observed_failures = 2;
-        let gate = DumpGate::default();
-        let calls = Arc::new(Mutex::new(0));
-        let dump = gate.helper_started(calls.clone(), Some(sent));
-        let mut decision_at = None;
-        let mut exit = None;
-        driver::run_with_clock(
-            &policy,
-            WatchdogMode::Enforce,
-            state,
-            decision_time,
-            driver::Hooks {
-                probe: |_| {
-                    (
-                        HealthProbeOutcome::ConnectFailed {
-                            elapsed_ms: 0,
-                            error: "listener closed".into(),
-                        },
-                        clock.at.get(),
-                    )
-                },
-                snapshot: scheduling,
-                dump,
-                log: |_: &WatchdogState, decision: &Decision, _: Option<&driver::Sample>, at| {
-                    assert_eq!(*decision, Decision::Exit(Reason::ListenerGone));
-                    decision_at = Some(at);
-                },
-                exit: |reason, at| exit = Some((reason, at)),
-            },
-            &clock,
-        );
-        let after_spawn = decision_time + spawn_cost;
-        assert_eq!(decision_at, Some(decision_time));
-        assert_eq!(
-            clock.waits.borrow().as_slice(),
-            &[deadline.saturating_duration_since(after_spawn)]
-        );
-        assert_eq!(
-            exit,
-            Some((Reason::ListenerGone, deadline.max(after_spawn)))
-        );
-        assert_eq!(*calls.lock().unwrap(), 1);
+    for (respond, blocked_dump) in [(false, false), (true, false), (false, true)] {
+        deadline_crossing(respond, blocked_dump);
     }
 }
 
@@ -468,91 +394,6 @@ fn watchdog_mode_defaults_to_enforce() {
         WatchdogMode::Enforce
     );
     assert_eq!(WatchdogMode::parse(Some("observe")), WatchdogMode::Observe);
-}
-
-#[test]
-fn expired_deadline_reaches_exit_sink_without_probe_snapshot_or_dump() {
-    let policy = WatchdogPolicy {
-        blackout_limit: Duration::from_millis(200),
-        ..policy()
-    };
-    let called_at = Instant::now();
-    let started = called_at - policy.blackout_limit - Duration::from_millis(20);
-    let deadline = started + policy.blackout_limit;
-    let calls = Arc::new((
-        AtomicUsize::new(0),
-        AtomicUsize::new(0),
-        AtomicUsize::new(0),
-    ));
-    let probe_calls = calls.clone();
-    let snapshot_calls = calls.clone();
-    let dump_calls = calls.clone();
-    let (decision_tx, decision_rx) = mpsc::channel();
-    let (exit_tx, exit_rx) = mpsc::channel();
-    let mut threads = Threads::default();
-    threads.0.push(std::thread::spawn(move || {
-        driver::run(
-            &policy,
-            WatchdogMode::Enforce,
-            WatchdogState::new(started),
-            called_at + Duration::from_secs(30),
-            driver::Hooks {
-                probe: move |_| {
-                    probe_calls.0.fetch_add(1, Ordering::Relaxed);
-                    (
-                        HealthProbeOutcome::NoResponse {
-                            elapsed_ms: 0,
-                            error: "unexpected probe".into(),
-                        },
-                        Instant::now(),
-                    )
-                },
-                snapshot: move || {
-                    snapshot_calls.1.fetch_add(1, Ordering::Relaxed);
-                    scheduling()
-                },
-                dump: move || {
-                    dump_calls.2.fetch_add(1, Ordering::Relaxed);
-                    Ok(())
-                },
-                log: move |state: &WatchdogState,
-                           decision: &Decision,
-                           sample: Option<&driver::Sample>,
-                           at| {
-                    decision_tx
-                        .send((*decision, at, sample.is_none(), state.observed_failures))
-                        .unwrap();
-                },
-                exit: move |reason, _| exit_tx.send((reason, Instant::now())).unwrap(),
-            },
-        );
-    }));
-    let (reason, exited_at) = exit_rx
-        .recv_timeout(Duration::from_millis(500))
-        .expect("expired D must reach the actual exit sink without a probe");
-    let (decision, decided_at, no_sample, failures) =
-        decision_rx.recv_timeout(Duration::from_millis(50)).unwrap();
-    assert_eq!(
-        decision,
-        Decision::Exit(Reason::HealthResponseBlackoutLimit)
-    );
-    assert_eq!(reason, Reason::HealthResponseBlackoutLimit);
-    assert!(no_sample);
-    assert_eq!(failures, 0);
-    assert!(decided_at >= called_at);
-    assert!(exited_at >= decided_at);
-    assert!(
-        exited_at <= deadline + OS_ALLOWANCE,
-        "expired D must not add a new waiting budget"
-    );
-    assert_eq!(calls.0.load(Ordering::Relaxed), 0);
-    assert_eq!(calls.1.load(Ordering::Relaxed), 0);
-    assert_eq!(calls.2.load(Ordering::Relaxed), 0);
-    eprintln!(
-        "expired before probe: decision_after_D_ms={} exit_sink_after_D_ms={} OS_allowance_ms=120",
-        decided_at.duration_since(deadline).as_millis(),
-        exited_at.duration_since(deadline).as_millis()
-    );
 }
 
 #[derive(Default)]

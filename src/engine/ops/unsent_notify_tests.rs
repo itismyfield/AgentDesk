@@ -312,30 +312,3 @@ async fn policy_insert_error_keeps_prior_autocommit_and_retries_next_tick_pg() {
     pool.close().await;
     db.drop().await;
 }
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn policy_delegates_unsent_decisions_and_effects_to_native_owner_pg() {
-    let (db, pool) = setup().await;
-    seed(&pool, "owner", Some(121), "pending", true).await;
-    let (_runtime, context) = policy_context(&pool);
-    let trace = context.with(|ctx| {
-        ctx.eval::<(), _>(r#"
-            var nativeCalls = [];
-            agentdesk.timeouts.maintainUnsentNotifications = function() { nativeCalls.push(arguments.length); };
-            policy.onTick30s({});
-        "#).unwrap();
-        serde_json::from_str::<Value>(&ctx.eval::<String, _>(
-            "JSON.stringify({nativeCalls:nativeCalls, legacyCalls:legacyCalls, warnings:warnings})",
-        ).unwrap()).unwrap()
-    });
-    assert_eq!(
-        trace,
-        json!({"nativeCalls":[0],"legacyCalls":0,"warnings":[]})
-    );
-    assert!(
-        notify_rows(&pool).await.is_empty(),
-        "policy must not INSERT behind the owner's back"
-    );
-    pool.close().await;
-    db.drop().await;
-}

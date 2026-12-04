@@ -581,11 +581,11 @@ fn aged_marker_authorized_bot_settles_without_warning_but_fresh_trigger_recovers
 
 type ScopedRuntimeRoot = crate::config::TestRuntimeRootGuard;
 
-fn scoped_runtime_root() -> ScopedRuntimeRoot {
+pub(super) fn scoped_runtime_root() -> ScopedRuntimeRoot {
     ScopedRuntimeRoot::with_isolated_config()
 }
 
-fn message_id_with_age(sequence: u64, age: Duration) -> MessageId {
+pub(super) fn message_id_with_age(sequence: u64, age: Duration) -> MessageId {
     const DISCORD_EPOCH_MS: i64 = 1_420_070_400_000;
     let age_ms = i64::try_from(age.as_millis()).expect("test age fits in i64 millis");
     let timestamp_ms = chrono::Utc::now().timestamp_millis() - age_ms;
@@ -594,7 +594,7 @@ fn message_id_with_age(sequence: u64, age: Duration) -> MessageId {
     MessageId::new((discord_ms << 22) | sequence)
 }
 
-fn discord_message(
+pub(super) fn discord_message(
     channel_id: ChannelId,
     message_id: MessageId,
     author_id: u64,
@@ -615,7 +615,7 @@ fn discord_message(
     message
 }
 
-fn write_checkpoint(
+pub(super) fn write_checkpoint(
     root: &std::path::Path,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -1586,168 +1586,117 @@ async fn phase2_checkpointed_input_does_not_retry_when_utility_identity_is_unava
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn phase2_fresh_announce_unavailable_then_resolved_recovers_eventually() {
-    let root = scoped_runtime_root();
-    let shared = super::super::make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(4_453_013);
-    let bot_response_id = message_id_with_age(1, Duration::from_secs(60));
-    let announce_message_id = message_id_with_age(2, Duration::from_secs(30));
-    write_checkpoint(root.path(), &provider, channel_id, bot_response_id.get());
-    let phase2_messages = vec![
-        discord_message(
-            channel_id,
-            announce_message_id,
-            ANNOUNCE_BOT_ID,
+async fn phase2_false_flag_announce_unavailable_preserves_then_recovers_exact_message() {
+    for (author_is_bot, channel, text) in [
+        (
             true,
+            4_453_013,
             "PM triage: recover this markerless trigger",
         ),
-        discord_message(
-            channel_id,
-            bot_response_id,
-            CURRENT_BOT_ID,
-            true,
-            "previous bot response",
-        ),
-    ];
+        (false, 4_453_014, "PM triage: recover false-flag announce"),
+    ] {
+        let root = scoped_runtime_root();
+        let shared = super::super::make_shared_data_for_tests();
+        let provider = ProviderKind::Claude;
+        let channel_id = ChannelId::new(channel);
+        let bot_response_id = message_id_with_age(1, Duration::from_secs(60));
+        let announce_message_id = message_id_with_age(2, Duration::from_secs(30));
+        write_checkpoint(root.path(), &provider, channel_id, bot_response_id.get());
+        let phase2_messages = vec![
+            discord_message(
+                channel_id,
+                announce_message_id,
+                ANNOUNCE_BOT_ID,
+                author_is_bot,
+                text,
+            ),
+            discord_message(
+                channel_id,
+                bot_response_id,
+                CURRENT_BOT_ID,
+                true,
+                "previous bot response",
+            ),
+        ];
 
-    let first_api = TestCatchUpApi::new(Vec::new());
-    let first_api = first_api
-        .with_utility_bot_resolutions(
-            UtilityBotUserIdResolution::Unavailable,
-            UtilityBotUserIdResolution::Unconfigured,
+        let first_api = TestCatchUpApi::new(Vec::new());
+        let first_api = first_api
+            .with_utility_bot_resolutions(
+                UtilityBotUserIdResolution::Unavailable,
+                UtilityBotUserIdResolution::Unconfigured,
+            )
+            .with_phase2_messages(phase2_messages.clone());
+        run_catch_up_sweep(CatchUpDeps::new(&first_api, &shared, &provider)).await;
+
+        let retry = shared
+            .catch_up_retry_pending
+            .get(&channel_id)
+            .expect("unresolved announce authorization bypass must arm a retry");
+        assert_eq!(
+            retry.checkpoint,
+            bot_response_id.get(),
+            "the retry must preserve the durable frontier before the ambiguous message"
+        );
+        drop(retry);
+        assert_eq!(
+            std::fs::read_to_string(checkpoint_path(root.path(), &provider, channel_id))
+                .expect("read preserved durable checkpoint")
+                .trim(),
+            bot_response_id.get().to_string(),
+            "the unavailable scan must not advance the durable checkpoint"
+        );
+        assert!(
+            super::super::mailbox_snapshot(&shared, channel_id)
+                .await
+                .intervention_queue
+                .is_empty()
+        );
+
+        let pending_retry_channels = HashSet::from([channel_id]);
+        let second_api = TestCatchUpApi::new(Vec::new());
+        let second_api = second_api
+            .with_utility_bot_resolutions(
+                UtilityBotUserIdResolution::Resolved(ANNOUNCE_BOT_ID),
+                UtilityBotUserIdResolution::Unconfigured,
+            )
+            .with_phase2_messages(phase2_messages);
+        run_catch_up_sweep(
+            CatchUpDeps::new(&second_api, &shared, &provider)
+                .with_pending_retry_channels(&pending_retry_channels),
         )
-        .with_phase2_messages(phase2_messages.clone());
-    run_catch_up_sweep(CatchUpDeps::new(&first_api, &shared, &provider)).await;
-    assert!(shared.catch_up_retry_pending.contains_key(&channel_id));
-    assert!(
-        super::super::mailbox_snapshot(&shared, channel_id)
-            .await
-            .intervention_queue
-            .is_empty(),
-        "fresh identity-dependent work must wait while announce identity is unavailable"
-    );
+        .await;
 
-    let pending_retry_channels = HashSet::from([channel_id]);
-    let second_api = TestCatchUpApi::new(Vec::new());
-    let second_api = second_api
-        .with_utility_bot_resolutions(
-            UtilityBotUserIdResolution::Resolved(ANNOUNCE_BOT_ID),
-            UtilityBotUserIdResolution::Unconfigured,
-        )
-        .with_phase2_messages(phase2_messages);
-    run_catch_up_sweep(
-        CatchUpDeps::new(&second_api, &shared, &provider)
-            .with_pending_retry_channels(&pending_retry_channels),
-    )
-    .await;
-
-    assert_eq!(
-        super::super::mailbox_snapshot(&shared, channel_id)
-            .await
-            .intervention_queue
-            .iter()
-            .map(|intervention| intervention.message_id)
-            .collect::<Vec<_>>(),
-        vec![announce_message_id]
-    );
-    assert!(!shared.catch_up_retry_pending.contains_key(&channel_id));
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn phase2_false_flag_announce_unavailable_preserves_then_recovers_exact_message() {
-    let root = scoped_runtime_root();
-    let shared = super::super::make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(4_453_014);
-    let bot_response_id = message_id_with_age(1, Duration::from_secs(60));
-    let announce_message_id = message_id_with_age(2, Duration::from_secs(30));
-    write_checkpoint(root.path(), &provider, channel_id, bot_response_id.get());
-    let phase2_messages = vec![
-        discord_message(
-            channel_id,
-            announce_message_id,
-            ANNOUNCE_BOT_ID,
-            false,
-            "PM triage: recover false-flag announce",
-        ),
-        discord_message(
-            channel_id,
-            bot_response_id,
-            CURRENT_BOT_ID,
-            true,
-            "previous bot response",
-        ),
-    ];
-
-    let first_api = TestCatchUpApi::new(Vec::new());
-    let first_api = first_api
-        .with_utility_bot_resolutions(
-            UtilityBotUserIdResolution::Unavailable,
-            UtilityBotUserIdResolution::Unconfigured,
-        )
-        .with_phase2_messages(phase2_messages.clone());
-    run_catch_up_sweep(CatchUpDeps::new(&first_api, &shared, &provider)).await;
-
-    let retry = shared
-        .catch_up_retry_pending
-        .get(&channel_id)
-        .expect("unresolved announce authorization bypass must arm a retry");
-    assert_eq!(
-        retry.checkpoint,
-        bot_response_id.get(),
-        "the retry must preserve the durable frontier before the ambiguous message"
-    );
-    drop(retry);
-    assert_eq!(
-        std::fs::read_to_string(checkpoint_path(root.path(), &provider, channel_id))
-            .expect("read preserved durable checkpoint")
-            .trim(),
-        bot_response_id.get().to_string(),
-        "the unavailable scan must not advance the durable checkpoint"
-    );
-    assert!(
-        super::super::mailbox_snapshot(&shared, channel_id)
-            .await
-            .intervention_queue
-            .is_empty()
-    );
-
-    let pending_retry_channels = HashSet::from([channel_id]);
-    let second_api = TestCatchUpApi::new(Vec::new());
-    let second_api = second_api
-        .with_utility_bot_resolutions(
-            UtilityBotUserIdResolution::Resolved(ANNOUNCE_BOT_ID),
-            UtilityBotUserIdResolution::Unconfigured,
-        )
-        .with_phase2_messages(phase2_messages);
-    run_catch_up_sweep(
-        CatchUpDeps::new(&second_api, &shared, &provider)
-            .with_pending_retry_channels(&pending_retry_channels),
-    )
-    .await;
-
-    assert_eq!(
-        super::super::mailbox_snapshot(&shared, channel_id)
-            .await
-            .intervention_queue
-            .iter()
-            .map(|intervention| (intervention.message_id, intervention.text.as_str()))
-            .collect::<Vec<_>>(),
-        vec![(
-            announce_message_id,
-            "PM triage: recover false-flag announce"
-        )]
-    );
-    assert_eq!(
-        shared.last_message_ids.get(&channel_id).map(|id| *id),
-        Some(announce_message_id.get())
-    );
-    assert!(!shared.catch_up_retry_pending.contains_key(&channel_id));
+        assert_eq!(
+            super::super::mailbox_snapshot(&shared, channel_id)
+                .await
+                .intervention_queue
+                .iter()
+                .map(|intervention| (intervention.message_id, intervention.text.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(announce_message_id, text)]
+        );
+        assert_eq!(
+            shared.last_message_ids.get(&channel_id).map(|id| *id),
+            Some(announce_message_id.get())
+        );
+        assert!(!shared.catch_up_retry_pending.contains_key(&channel_id));
+    }
 }
 
 #[path = "too_old_drop_pg_tests.rs"]
 mod too_old_drop_pg_tests;
+
+async fn queued_sources(
+    shared: &crate::services::discord::SharedData,
+    channel_id: ChannelId,
+) -> Vec<MessageId> {
+    crate::services::discord::mailbox_snapshot(shared, channel_id)
+        .await
+        .intervention_queue
+        .iter()
+        .flat_map(|intervention| intervention.source_message_ids.clone())
+        .collect()
+}
 
 fn queued_intervention(message_id: MessageId, index: usize) -> Intervention {
     Intervention {
@@ -2580,20 +2529,12 @@ async fn assert_phase2_owner_gate(grant: OwnerlessGrant, channel_id: u64) {
 #[tokio::test(flavor = "current_thread")]
 async fn phase1_ownerless_allow_all_human_is_not_enqueued() {
     assert_phase1_owner_gate(OwnerlessGrant::AllowAll, 4_605_901).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn phase1_ownerless_listed_human_is_not_enqueued() {
     assert_phase1_owner_gate(OwnerlessGrant::Listed, 4_605_903).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn phase2_ownerless_allow_all_human_is_not_enqueued() {
     assert_phase2_owner_gate(OwnerlessGrant::AllowAll, 4_605_905).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn phase2_ownerless_listed_human_is_not_enqueued() {
     assert_phase2_owner_gate(OwnerlessGrant::Listed, 4_605_907).await;
 }
 

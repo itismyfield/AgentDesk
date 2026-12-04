@@ -191,69 +191,50 @@ async fn a_clear_ends_a_running_tmux_session_and_forgets_its_provider_session_pg
     db.drop().await;
 }
 
-// A tmux session whose kill fails outlives the clear: the clear still commits, and its reply
-// warns that the old session's end was not confirmed.
-#[tokio::test]
-async fn a_clear_whose_tmux_kill_fails_commits_and_warns_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let (db, pool) = postgres().await;
-    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let (provider, channel) = (
-        ProviderKind::Claude,
-        ChannelId::new(1_479_671_305_341_100_010),
-    );
-    let name = format!("adk-clear-kill-fails-{}", uuid::Uuid::new_v4().simple());
-    let managed = Managed::start(&shared, &pool, &provider, (channel, &name)).await;
-    managed.fake.fail_kills();
-
-    let reply = clear(&shared, &provider, channel).await;
-
-    let warned = format!("{}\n⚠️ {END_UNCONFIRMED}", cleared(0));
-    assert_eq!(reply, warned);
-    assert!(managed.ended(), "the process ends and the kill is tried");
-    assert!(crate::services::platform::tmux::has_session(&managed.tmux));
-    assert_eq!(session_state(&shared, channel).await, (None, true));
-    pool.close().await;
-    db.drop().await;
-}
-
 // A tmux probe that fails with a socket error cannot rule the session out: the clear still kills
 // it, and warns exactly once only when that kill also fails.
 #[tokio::test]
 async fn a_clear_whose_tmux_probe_fails_kills_and_warns_only_if_the_kill_fails_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let (db, pool) = postgres().await;
-    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let provider = ProviderKind::Claude;
-    let warned = format!("{}\n⚠️ {END_UNCONFIRMED}", cleared(0));
-    for (n, (kill_fails, reply)) in [(true, warned), (false, cleared(0))]
-        .into_iter()
-        .enumerate()
-    {
-        let channel = ChannelId::new(1_479_671_305_341_100_020 + n as u64);
+    for (channel_id, probe_fails, kill_fails) in [
+        (1_479_671_305_341_100_020, true, true),
+        (1_479_671_305_341_100_021, true, false),
+        (1_479_671_305_341_100_010, false, true),
+    ] {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let (db, pool) = postgres().await;
+        let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let provider = ProviderKind::Claude;
+        let channel = ChannelId::new(channel_id);
         let name = format!(
-            "adk-clear-probe-fails-{n}-{}",
+            "adk-clear-kill-probe-{channel_id}-{}",
             uuid::Uuid::new_v4().simple()
         );
         let managed = Managed::start(&shared, &pool, &provider, (channel, &name)).await;
-        managed.fake.fail_probes();
+        if probe_fails {
+            managed.fake.fail_probes();
+        }
         if kill_fails {
             managed.fake.fail_kills();
         }
 
+        let mut expected = cleared(0);
+        if kill_fails {
+            expected.push_str(&format!("\n⚠️ {END_UNCONFIRMED}"));
+        }
         assert_eq!(
             clear(&shared, &provider, channel).await,
-            reply,
-            "kill fails: {kill_fails}"
+            expected,
+            "channel {channel_id}"
         );
-        assert!(
-            managed.ended(),
-            "kill fails: {kill_fails}: the kill is tried"
-        );
+        assert!(managed.ended(), "channel {channel_id}: the kill is tried");
+        if !probe_fails {
+            assert!(crate::services::platform::tmux::has_session(&managed.tmux));
+        }
         assert_eq!(session_state(&shared, channel).await, (None, true));
+        drop(managed);
+        pool.close().await;
+        db.drop().await;
     }
-    pool.close().await;
-    db.drop().await;
 }
 
 // A Herdr endpoint with no live execution behind it is no Herdr session: the channel's managed

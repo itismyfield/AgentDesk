@@ -274,3 +274,212 @@ async fn legacy_tool_result_retries_and_refusals_are_excluded_across_restart() {
         }
     }
 }
+
+fn image_row(id: &str, images: &[(&str, &str)]) -> CapturedRecord {
+    let content = images.iter().map(|(media_type, data)| {
+        serde_json::json!({"type":"image", "source":{"type":"base64", "media_type":media_type, "data":data}})
+    }).collect();
+    result(id, serde_json::Value::Array(content), false)
+}
+
+const PNG: (&str, &str) = ("image/png", "iVBORw0KGgo=");
+const JPEG: (&str, &str) = ("image/jpeg", "/9j/");
+
+fn image_work(writer: &mut Writer, row: &CapturedRecord) -> Vec<Derived> {
+    super::super::actor::fresh_resume::configured_deriver(
+        writer.channel(),
+        ShadowProvider::Claude,
+        writer.store().ledger(),
+    )
+    .derive(row)
+}
+
+#[tokio::test(start_paused = true)]
+async fn tool_image_post_restart_never_reposts_an_attempted_or_committed_image() {
+    let harness = Harness::new();
+    harness.gate.acquired();
+    let mut writer = harness.writer();
+    let old = image_row("before-activation", &[JPEG]);
+    for item in UnitDeriver::new(CHANNEL, ShadowProvider::Claude).derive(&old) {
+        assert_eq!(writer.deliver(&item).await, Step::Done);
+    }
+    drop(writer);
+
+    let mut writer = harness.writer();
+    for item in image_work(&mut writer, &old) {
+        assert_eq!(writer.deliver(&item).await, Step::Done);
+    }
+    assert!(harness.port.posts().is_empty());
+
+    let new = image_row("new-call", &[PNG]);
+    let work = image_work(&mut writer, &new);
+    let image = work
+        .first()
+        .expect("the row owes an image before its exclusion");
+    harness.port.lazy.store(true, Ordering::SeqCst);
+    let (_release, hold) = tokio::sync::oneshot::channel();
+    *harness.port.hold.lock().unwrap() = Some(hold);
+    {
+        let sending = writer.deliver(image);
+        let sending = std::pin::pin!(sending);
+        assert!(futures::poll!(sending).is_pending());
+        assert_eq!(harness.port.attachments.lock().unwrap().len(), 1);
+        assert_eq!(harness.port.history.lock().unwrap().len(), 1);
+    }
+    assert!(writer.store().ledger().unresolved().is_some());
+    assert!(writer.store().ledger().excluded(&key("new-call")).is_none());
+    drop(writer);
+
+    let mut writer = harness.writer();
+    for item in image_work(&mut writer, &new) {
+        assert_eq!(writer.deliver(&item).await, Step::Done);
+    }
+    assert_eq!(harness.port.attachments.lock().unwrap().len(), 1);
+    assert!(writer.store().ledger().excluded(&key("new-call")).is_some());
+}
+
+#[tokio::test]
+async fn tool_image_post_same_hash_is_sent_once_across_calls_and_restart() {
+    let harness = Harness::new();
+    harness.gate.acquired();
+    let provider = ShadowProvider::Codex;
+    for id in ["one", "two"] {
+        let mut writer = harness.writer();
+        let mut deriver = super::super::actor::fresh_resume::configured_deriver(
+            writer.channel(),
+            provider,
+            writer.store().ledger(),
+        );
+        let data_url = format!("data:{};base64,{}", PNG.0, PNG.1);
+        let rows = [
+            record(
+                serde_json::json!({"type":"event_msg","payload":{"type":"task_started","turn_id":id}}),
+            ),
+            record(serde_json::json!({"type":"response_item","payload":{
+                "type":"function_call_output","call_id":id,
+                "output":[{"type":"input_image","image_url":data_url}]}})),
+            record(
+                serde_json::json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":id}}),
+            ),
+        ];
+        for row in &rows {
+            for item in deriver.derive(row) {
+                assert_eq!(writer.deliver(&item).await, Step::Done);
+            }
+        }
+        assert!(
+            writer
+                .store()
+                .ledger()
+                .excluded(&UnitKey {
+                    provider,
+                    ..key(id)
+                })
+                .is_some()
+        );
+        assert_eq!(harness.port.attachments.lock().unwrap().len(), 1, "{id}");
+    }
+    let mut restarted = harness.writer();
+    let ledger = restarted.store().ledger();
+    assert_eq!(ledger.next_serial(), 1);
+    assert!(matches!(
+        ledger.piece(0).unwrap().outcome,
+        Some(PieceOutcome::Posted(1000))
+    ));
+    assert!(ledger.violation().is_none());
+}
+
+#[tokio::test]
+async fn tool_image_post_attachment_refusal_skips_only_that_attachment() {
+    let harness = Harness::new();
+    harness.gate.acquired();
+    harness
+        .port
+        .replies
+        .lock()
+        .unwrap()
+        .push_back(Reply::Refused(403));
+    let mut writer = harness.writer();
+    for item in image_work(&mut writer, &image_row("two-images", &[PNG, JPEG])) {
+        assert_eq!(writer.deliver(&item).await, Step::Done);
+    }
+    assert_eq!(
+        writer.deliver(&piece("next", "next body")).await,
+        Step::Done
+    );
+    drop(writer);
+
+    let mut writer = harness.writer();
+    let ledger = writer.store().ledger();
+    assert!(matches!(ledger.piece(0).unwrap().outcome.as_ref(),
+        Some(PieceOutcome::Unresolved(reason)) if reason == "image_refused:403"));
+    assert!(matches!(
+        ledger.piece(1).unwrap().outcome,
+        Some(PieceOutcome::Posted(_))
+    ));
+    for serial in [0, 1] {
+        let image = ledger.piece(serial).unwrap();
+        assert_eq!(image.unit_key.kind, UnitKind::ToolImage);
+        assert_eq!(ledger.excluded(&image.unit_key), Some("image_attempted"));
+    }
+    assert_eq!(ledger.blocked(), None);
+    assert_eq!(ledger.violation(), None);
+    assert_eq!(harness.alarms.taken(), []);
+    let attachments = harness.port.attachments.lock().unwrap();
+    assert_eq!(attachments.len(), 2);
+    assert!(attachments[0].0.ends_with(".png"));
+    assert!(attachments[1].0.ends_with(".jpeg"));
+    assert_eq!(harness.port.posts().last().unwrap(), "next body");
+}
+
+#[tokio::test]
+async fn tool_image_post_gateway_refusal_leaves_the_image_eligible() {
+    let harness = Harness::new();
+    let mut writer = harness.writer();
+    let work = image_work(&mut writer, &image_row("waits", &[PNG]));
+    assert_eq!(writer.deliver(&work[0]).await, Step::NoGateway);
+    assert_eq!(writer.store().ledger().next_serial(), 0);
+    assert!(harness.port.posts().is_empty());
+    harness.gate.acquired();
+    assert_eq!(writer.deliver(&work[0]).await, Step::Done);
+    assert_eq!(harness.port.attachments.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn tool_image_post_open_image_closes_at_boot_without_lookup() {
+    use sha2::{Digest, Sha256};
+
+    let harness = Harness::new();
+    let mut store = harness.channel();
+    let sha256 = format!("{:x}", Sha256::digest(b"\x89PNG\r\n\x1a\n"));
+    let unit_key = UnitKey {
+        kind: UnitKind::ToolImage,
+        ..unit(&format!("img:older-turn:{sha256}"))
+    };
+    store
+        .append_ledger(LedgerEntry::Prepared {
+            serial: 0,
+            unit_key,
+            piece_index: 0,
+            payload: "same caption".into(),
+            anchor_id: 100,
+            epoch: 1,
+            reply_to: Some(None),
+            local_retry: None,
+            notice_origin: None,
+        })
+        .unwrap();
+    drop(store);
+    harness.port.say(BOT, "same caption");
+
+    let mut writer = harness.writer();
+    let ledger = writer.store().ledger();
+    assert!(ledger.unresolved().is_none());
+    assert!(matches!(
+        ledger.piece(0).unwrap().outcome,
+        Some(PieceOutcome::Unresolved(_))
+    ));
+    assert_eq!(harness.port.history_reads.load(Ordering::SeqCst), 0);
+    assert_eq!(harness.port.message_reads.load(Ordering::SeqCst), 0);
+    assert_eq!(harness.alarms.taken(), []);
+}

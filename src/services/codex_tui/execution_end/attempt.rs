@@ -467,18 +467,6 @@ pub fn ticket(channel: u64, pane: &str) -> Option<String> {
         .map(|ticket| ticket.0.clone())
 }
 
-#[cfg(test)]
-pub(crate) fn claim_for_tests(id: &AttemptId) -> Option<String> {
-    REGISTRY
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .scopes
-        .get(&id.scope)?
-        .claims
-        .get(&id.token)
-        .map(|ticket| ticket.0.clone())
-}
-
 #[cfg(any(test, feature = "test-support"))]
 pub fn reset_for_tests() {
     let mut registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());

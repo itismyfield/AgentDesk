@@ -1,5 +1,7 @@
 use super::*;
 use crate::services::tui_o::shadow::tap::TuiOConfig;
+use crate::services::tui_o::store::ledger::prepared_payloads_for_test;
+use crate::services::tui_o::writer::test_support::ledger_path;
 use crate::services::tui_prompt_dedupe::codex_verified::provenance::admission;
 #[path = "tool_card_actor_replay_tests.rs"]
 mod replay;
@@ -153,12 +155,13 @@ async fn default_actor_posts_card_before_body(provider: ShadowProvider, channel:
     let ledger = store.ledger();
     assert_eq!(ledger.next_serial(), expected as u64);
     assert_eq!(ledger.piece(0).unwrap().unit_key, card_key);
-    assert_eq!(ledger.piece(0).unwrap().payload, posts[0]);
+    let payloads = prepared_payloads_for_test(&ledger_path(&harness));
+    assert_eq!(payloads[&0], posts[0]);
     assert!(matches!(
         ledger.piece(0).unwrap().outcome,
         Some(PieceOutcome::Posted(_))
     ));
-    assert_eq!(ledger.piece(1).unwrap().payload, "answer");
+    assert_eq!(payloads[&1], "answer");
     assert_eq!(ledger.violation(), None);
     drop(store);
     let (stop, task) = spawn_with(harness.writer(), provider, bindings);

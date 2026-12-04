@@ -163,6 +163,48 @@ async fn headless_streak_notifies_n_times_then_one_incident_then_merged_notices_
             .unwrap();
     assert_eq!(thread, None, "headless never creates a routine thread");
 
+    let mut attached = routine("attention");
+    attached.agent_id = None;
+    attached.discord_thread_id = Some("6551999".into());
+    let attached = store.attach_routine(attached).await.unwrap();
+    let claimed = store.claim_run_now(&attached.id).await.unwrap().unwrap();
+    assert!(fail(&store, &claimed.run_id).await);
+    let attention = RoutineRunOutcome {
+        run_id: claimed.run_id,
+        routine_id: attached.id,
+        script_ref: attached.script_ref,
+        ..outcome
+    };
+    assert_eq!(
+        logger.log_run_outcome(&store, &attention).await.status,
+        "ok"
+    );
+
+    let messages: Vec<(String, String)> = sqlx::query_as(
+        "SELECT reason_code, content FROM message_outbox WHERE source = 'routine-runtime'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(messages.len(), 6);
+    assert!(
+        messages
+            .iter()
+            .any(|(reason, _)| reason == "routine_run_attention")
+    );
+    for (reason, content) in messages {
+        assert!(
+            content.contains(
+                "대시보드의 ‘루틴’ 화면에서 해당 루틴의 실행 이력과 오류를 확인해 주세요."
+            ),
+            "{content:?}"
+        );
+        assert!(!content.contains("](/routines)"), "{content:?}");
+        if reason == INCIDENT {
+            assert!(content.contains("실패한 루틴을 다시 실행하지는 마세요."));
+        }
+    }
+
     pool.close().await;
     db.drop().await;
 }

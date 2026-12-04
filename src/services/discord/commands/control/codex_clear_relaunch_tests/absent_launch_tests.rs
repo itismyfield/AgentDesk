@@ -32,7 +32,7 @@ impl Drop for HoldHookReset {
     }
 }
 
-fn isolated(test: &str) -> bool {
+pub(in crate::services::discord::commands::control) fn isolated(test: &str) -> bool {
     crate::services::tui_o::cutover::test_override::in_empty_list_process(test)
         && crate::services::discord::admin_host_guard::tests::api_child(
             test.split_once("::").unwrap().1,
@@ -45,91 +45,52 @@ async fn absent_pin_restored_head_reaches_fresh_provider_pg() {
         module_path!(),
         "::absent_pin_restored_head_reaches_fresh_provider_pg"
     );
-    if isolated(test) {
-        restored_head_reaches_provider(HistoricalMarker::Absent, true, true).await;
+    let cases = [
+        (
+            "absent_pin_restored_head_reaches_fresh_provider_pg",
+            (HistoricalMarker::Absent, true, true),
+        ),
+        (
+            "disconnected_foreign_identity_queue_kickoff_starts_turn_pg",
+            (HistoricalMarker::ForeignIdentity, true, true),
+        ),
+        (
+            "disconnected_renamed_identity_queue_kickoff_starts_turn_pg",
+            (HistoricalMarker::RenamedIdentity, true, true),
+        ),
+        (
+            "canonical_missing_identity_queue_kickoff_starts_turn_pg",
+            (HistoricalMarker::MissingIdentity, true, true),
+        ),
+        (
+            "owned_pin_memory_restored_head_reaches_fresh_provider_pg",
+            (HistoricalMarker::OwnedMemory, true, true),
+        ),
+        (
+            "owned_pin_boot_restored_head_reaches_fresh_provider_pg",
+            (HistoricalMarker::OwnedBoot, true, true),
+        ),
+        (
+            "absent_pin_warm_off_with_stale_session_reaches_fresh_provider_pg",
+            (HistoricalMarker::Absent, false, true),
+        ),
+        (
+            "absent_pin_warm_off_without_session_reaches_fresh_provider_pg",
+            (HistoricalMarker::Absent, false, false),
+        ),
+        (
+            "absent_pin_warm_on_without_session_reaches_fresh_provider_pg",
+            (HistoricalMarker::Absent, true, false),
+        ),
+    ];
+    let Some(case) = isolated_case(test, &cases) else {
+        return;
+    };
+    if !isolated(test) {
+        return;
     }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn disconnected_foreign_identity_queue_kickoff_starts_turn_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::disconnected_foreign_identity_queue_kickoff_starts_turn_pg"
-    )) {
-        restored_head_reaches_provider(HistoricalMarker::ForeignIdentity, true, true).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn disconnected_renamed_identity_queue_kickoff_starts_turn_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::disconnected_renamed_identity_queue_kickoff_starts_turn_pg"
-    )) {
-        restored_head_reaches_provider(HistoricalMarker::RenamedIdentity, true, true).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn canonical_missing_identity_queue_kickoff_starts_turn_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::canonical_missing_identity_queue_kickoff_starts_turn_pg"
-    )) {
-        restored_head_reaches_provider(HistoricalMarker::MissingIdentity, true, true).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn owned_pin_memory_restored_head_reaches_fresh_provider_pg() {
-    let test = concat!(
-        module_path!(),
-        "::owned_pin_memory_restored_head_reaches_fresh_provider_pg"
-    );
-    if isolated(test) {
-        restored_head_reaches_provider(HistoricalMarker::OwnedMemory, true, true).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn owned_pin_boot_restored_head_reaches_fresh_provider_pg() {
-    let test = concat!(
-        module_path!(),
-        "::owned_pin_boot_restored_head_reaches_fresh_provider_pg"
-    );
-    if isolated(test) {
-        restored_head_reaches_provider(HistoricalMarker::OwnedBoot, true, true).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn absent_pin_warm_off_with_stale_session_reaches_fresh_provider_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::absent_pin_warm_off_with_stale_session_reaches_fresh_provider_pg"
-    )) {
-        restored_head_reaches_provider(HistoricalMarker::Absent, false, true).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn absent_pin_warm_off_without_session_reaches_fresh_provider_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::absent_pin_warm_off_without_session_reaches_fresh_provider_pg"
-    )) {
-        restored_head_reaches_provider(HistoricalMarker::Absent, false, false).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn absent_pin_warm_on_without_session_reaches_fresh_provider_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::absent_pin_warm_on_without_session_reaches_fresh_provider_pg"
-    )) {
-        restored_head_reaches_provider(HistoricalMarker::Absent, true, false).await;
-    }
+    let (marker, warm, has_session) = case;
+    restored_head_reaches_provider(marker, warm, has_session).await;
 }
 
 async fn restore_disk_head(fixture: &mut CanaryFixture) -> QueueIdentity {

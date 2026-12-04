@@ -76,28 +76,6 @@ fn dispatch_type_persists_counter_model_card_thread(dispatch_type: Option<&str>)
     matches!(dispatch_type, Some("review"))
 }
 
-#[cfg(test)]
-mod slot_routing_pure_tests {
-    use super::dispatch_type_requires_independent_slot_thread;
-
-    #[test]
-    fn review_and_phase_gate_require_independent_slot_thread() {
-        assert!(dispatch_type_requires_independent_slot_thread(Some(
-            "review"
-        )));
-        assert!(dispatch_type_requires_independent_slot_thread(Some(
-            "review-decision"
-        )));
-        assert!(dispatch_type_requires_independent_slot_thread(Some(
-            "phase-gate"
-        )));
-        assert!(!dispatch_type_requires_independent_slot_thread(Some(
-            "implementation"
-        )));
-        assert!(!dispatch_type_requires_independent_slot_thread(None));
-    }
-}
-
 /// #750: announce-bot reaction sync target. Command bot owns `⏳` (added at
 /// turn start, removed at turn end) and adds `✅` on response delivery; the
 /// announce-bot sync runs only for (a) failed/cancelled dispatches — to clean

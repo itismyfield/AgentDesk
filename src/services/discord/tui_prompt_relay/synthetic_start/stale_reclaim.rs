@@ -4,16 +4,6 @@ use super::*;
 #[path = "claim_entry_tests.rs"]
 mod claim_entry_tests;
 
-#[cfg(test)]
-pub(in crate::services::discord::tui_prompt_relay) async fn finish_tui_direct_synthetic_pre_save_failure(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-) {
-    // This cleanup runs before the synthetic path increments global_active.
-    let _ = super::super::super::mailbox_finish_turn(shared, provider, channel_id).await;
-}
-
 /// #4370 R3-4 — the positive-staleness age gate, and the timing tradeoff it buys.
 ///
 /// Which stuck-mailbox shape a starved follow-up frees, and WHEN:

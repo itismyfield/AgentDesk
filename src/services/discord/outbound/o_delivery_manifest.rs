@@ -25,9 +25,6 @@ use tokio::time::Instant;
 pub(super) const BODY_CAP: usize = 1024 * 1024;
 const SOURCE_CAP: usize = 2 * 1024 * 1024;
 pub(super) const PREFIX_CAP: usize = 64 * 1024 * 1024;
-#[cfg(any(test, feature = "test-support"))]
-pub(super) static SOURCE_BYTES: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Piece {
@@ -116,8 +113,6 @@ pub(super) fn build_terminal(root: &Path, query: Query<'_>, deadline: Instant) -
             if read == 0 {
                 return None;
             }
-            #[cfg(any(test, feature = "test-support"))]
-            SOURCE_BYTES.fetch_add(read, std::sync::atomic::Ordering::Relaxed);
             digest.update(&chunk[..read]);
             if index == 1 {
                 preceding = chunk.get(read - 1).copied();
@@ -145,8 +140,6 @@ pub(super) fn build_terminal(root: &Path, query: Query<'_>, deadline: Instant) -
             .take(SOURCE_CAP as u64 + 1)
             .read_until(b'\n', &mut line)
             .ok()?;
-        #[cfg(any(test, feature = "test-support"))]
-        SOURCE_BYTES.fetch_add(read, std::sync::atomic::Ordering::Relaxed);
         if read == 0 || read > SOURCE_CAP || line.last() != Some(&b'\n') {
             return Some(None);
         }
@@ -373,8 +366,6 @@ fn build_with_prefix_limit(
         if read == 0 {
             return None;
         }
-        #[cfg(any(test, feature = "test-support"))]
-        SOURCE_BYTES.fetch_add(read, std::sync::atomic::Ordering::Relaxed);
         digest.update(&chunk[..read]);
         let from = selection_start.max(position);
         let through = end.min(position + read as u64);
@@ -399,8 +390,6 @@ fn build_with_prefix_limit(
         if read == 0 {
             return None;
         }
-        #[cfg(any(test, feature = "test-support"))]
-        SOURCE_BYTES.fetch_add(read, std::sync::atomic::Ordering::Relaxed);
         bytes.extend_from_slice(&chunk[..read]);
         position += read as u64;
     }

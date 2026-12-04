@@ -17,27 +17,6 @@ fn should_reset_slot_thread_before_reuse(
         && (has_slot_thread_binding || has_dispatch_thread_history)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::should_reset_slot_thread_before_reuse;
-
-    #[test]
-    fn reset_before_reuse_requires_reassignment_and_existing_thread_state() {
-        assert!(!should_reset_slot_thread_before_reuse(
-            false, false, true, true
-        ));
-        assert!(!should_reset_slot_thread_before_reuse(
-            true, false, false, false
-        ));
-        assert!(should_reset_slot_thread_before_reuse(
-            true, false, true, false
-        ));
-        assert!(should_reset_slot_thread_before_reuse(
-            false, true, false, true
-        ));
-    }
-}
-
 pub(super) fn json_value_kind(value: &serde_json::Value) -> &'static str {
     match value {
         serde_json::Value::Null => "null",
@@ -259,4 +238,25 @@ pub(super) async fn group_has_dispatched_entries_pg(
         format!("count dispatched postgres auto-queue entries for {run_id}:{thread_group}: {error}")
     })?;
     Ok(exists)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_reset_slot_thread_before_reuse;
+
+    #[test]
+    fn reset_before_reuse_requires_reassignment_and_existing_thread_state() {
+        assert!(!should_reset_slot_thread_before_reuse(
+            false, false, true, true
+        ));
+        assert!(!should_reset_slot_thread_before_reuse(
+            true, false, false, false
+        ));
+        assert!(should_reset_slot_thread_before_reuse(
+            true, false, true, false
+        ));
+        assert!(should_reset_slot_thread_before_reuse(
+            false, true, false, true
+        ));
+    }
 }

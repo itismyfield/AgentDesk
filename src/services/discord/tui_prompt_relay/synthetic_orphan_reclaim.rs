@@ -241,52 +241,15 @@ mod tests {
     fn orphan_row_is_reclaimable_matches_stale_session_bound_orphan_on_caller_session() {
         let (_root, _env) = isolated_runtime_root();
         let tmux = "AgentDesk-claude-adk-cc";
-        let orphan = session_bound_row(4242, tmux, true);
-        // Sanity: this is a genuine producer-dead SessionBoundRelay orphan.
-        assert!(
-            session_bound_relay_external_input_orphan_shape(&orphan),
-            "the fixture is orphan-shaped (300s-quiescent, zero-progress, never-delivered)"
-        );
-        assert!(
-            orphan_row_is_reclaimable(&orphan, tmux),
-            "an orphan-shaped row on the caller session is reclaimable (#3982)"
-        );
-    }
-
-    /// #3982: a FRESH (recently-advanced) `SessionBoundRelay` row is NOT
-    /// orphan-shaped — it could be a genuinely live turn — so it is NEVER
-    /// reclaimable. Guards over-reclaim of a slow-but-live turn.
-    #[test]
-    fn orphan_row_is_reclaimable_skips_fresh_row() {
-        let (_root, _env) = isolated_runtime_root();
-        let tmux = "AgentDesk-claude-adk-cc";
-        let fresh = session_bound_row(4343, tmux, false);
-        assert!(
-            !session_bound_relay_external_input_orphan_shape(&fresh),
-            "a fresh row is not orphan-shaped"
-        );
-        assert!(
-            !orphan_row_is_reclaimable(&fresh, tmux),
-            "a fresh (non-stale) SessionBoundRelay row is never reclaimed (over-reclaim guard)"
-        );
-    }
-
-    /// #3982: an orphan on a DIFFERENT tmux session than the worker's own (caller)
-    /// session is never reclaimable — the trigger only downgrades an orphan
-    /// belonging to the session it is deferring for, even though the row is
-    /// otherwise orphan-shaped.
-    #[test]
-    fn orphan_row_is_reclaimable_skips_foreign_session() {
-        let (_root, _env) = isolated_runtime_root();
-        let orphan = session_bound_row(4444, "AgentDesk-claude-adk-cc", true);
-        assert!(
-            session_bound_relay_external_input_orphan_shape(&orphan),
-            "the fixture is orphan-shaped"
-        );
-        assert!(
-            !orphan_row_is_reclaimable(&orphan, "AgentDesk-claude-OTHER"),
-            "an orphan on a foreign session must not be reclaimed by this worker (#3982)"
-        );
+        for (id, caller, stale, reclaimable) in [
+            (4242, tmux, true, true),
+            (4343, tmux, false, false),
+            (4444, "AgentDesk-claude-OTHER", true, false),
+        ] {
+            let row = session_bound_row(id, tmux, stale);
+            assert_eq!(session_bound_relay_external_input_orphan_shape(&row), stale);
+            assert_eq!(orphan_row_is_reclaimable(&row, caller), reclaimable);
+        }
     }
 
     /// A prior process's Herdr row the end pass owns is no orphan to downgrade here.

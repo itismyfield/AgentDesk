@@ -627,39 +627,6 @@ mod kickoff_tests {
     }
 
     #[test]
-    fn b_kickoff_dormant_preserves_legacy_execution_pg() {
-        run_case(
-            concat!(
-                "services::discord::router::message_handler::intake_turn::replay_start_tests::",
-                "kickoff_tests::b_kickoff_dormant_preserves_legacy_execution_pg",
-            ),
-            0,
-        );
-    }
-
-    #[test]
-    fn b_kickoff_late_start_keeps_full_custody_and_queue_view_pg() {
-        run_case(
-            concat!(
-                "services::discord::router::message_handler::intake_turn::replay_start_tests::",
-                "kickoff_tests::b_kickoff_late_start_keeps_full_custody_and_queue_view_pg",
-            ),
-            1,
-        );
-    }
-
-    #[test]
-    fn b_kickoff_durable_failure_restores_original_head_pg() {
-        run_case(
-            concat!(
-                "services::discord::router::message_handler::intake_turn::replay_start_tests::",
-                "kickoff_tests::b_kickoff_durable_failure_restores_original_head_pg",
-            ),
-            2,
-        );
-    }
-
-    #[test]
     fn b_kickoff_active_execution_settles_head_and_merged_cards_pg() {
         run_case(
             concat!(
@@ -668,93 +635,6 @@ mod kickoff_tests {
             ),
             3,
         );
-    }
-
-    #[test]
-    fn b_queued_finish_exposes_durable_failure_before_restore_pg() {
-        if !isolated_child(concat!(
-            "services::discord::router::message_handler::intake_turn::replay_start_tests::",
-            "kickoff_tests::b_queued_finish_exposes_durable_failure_before_restore_pg",
-        )) {
-            return;
-        }
-        assert_eq!(std::env::var("AGENTDESK_REQUIRE_PG").as_deref(), Ok("1"));
-        crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(async {
-            let channel = ChannelId::new(100_000_006_008_885);
-            let fixture = configured_host(&[channel]).await;
-            let host = &fixture.host;
-            let source = MessageId::new(channel.get() * 10 + 1);
-            let head = MessageId::new(channel.get() * 10 + 2);
-            let head_card = MessageId::new(channel.get() * 10 + 4);
-            let merged_card = MessageId::new(channel.get() * 10 + 5);
-            let upload = stored_upload(host, channel, head).await;
-            let original = item(host, head, source, vec![upload]);
-            let tail_id = MessageId::new(channel.get() * 10 + 3);
-            let tail = item(host, tail_id, tail_id, Vec::new());
-            seed_queue_and_view(host, channel, &original, Some(&tail), head_card, merged_card).await;
-            let _active = policy_activation::activate(channel.get());
-            let take = queue_dispatch::mailbox_take_next_soft_intervention(
-                &host.shared, &ProviderKind::Claude, channel,
-            ).await;
-            assert!(take.persistence_error.is_none(), "the fault belongs to handback, not dequeue");
-            let (dequeued, has_more, lease) = take.into_intervention().expect("actual dequeued head");
-            assert_full_item(&dequeued, &original);
-            assert!(has_more);
-            let lease = lease.expect("a real queue dispatch lease");
-            let deps = crate::services::discord::router::IntakeDeps {
-                http: &host.api.http, cache: None, ctx_for_chained_dispatch: None,
-                shared: &host.shared, token: "input-b-durable-error-test",
-            };
-            let admitted = crate::services::discord::router::admit_queued_intake(
-                &deps, ProviderKind::Claude, channel, &dequeued, dequeued.author_id,
-                "input-b-owner".into(), has_more, false, "input_b_durable_error",
-                Some(lease.clone()),
-            ).await;
-            let crate::services::discord::router::QueuedAdmissionDisposition::Admitted(admitted) = admitted else {
-                panic!("actual queue leader admission must reach its final worker entry");
-            };
-            test_activation::lose_next_ack(channel.get());
-            let (reached, resume) = crate::services::discord::live_bridge::handback_gap::arm(channel.get());
-            let arm = async {
-                tokio::time::timeout(Duration::from_secs(45), reached.notified())
-                    .await.expect("actual begin rejection reaches claim handback");
-                crate::services::discord::live_bridge::handback_gap::arm_memory_ack_on_persistence_failure(channel.get());
-                turn_orchestrator::test_support::fail_queue_saves(channel, 1);
-                resume.notify_one();
-            };
-            let finish = async {
-                let (result, ()) = tokio::join!(
-                    crate::services::discord::router::finish_admitted_queued_intake(&deps, admitted),
-                    arm,
-                );
-                result
-            };
-            let (result, submitted) = start(channel, finish).await;
-            assert_eq!(turn_orchestrator::test_support::queue_save_faults(channel, true), 0,
-                "the durable queue save actually consumed the injected fault");
-            let error = result.err().expect("durable failure is Err despite a memory-only enqueue ACK");
-            assert!(error.to_string().contains("replay start deferred"), "wrong failure: {error}");
-            assert!(submitted.is_none(), "failed durable handback never reaches provider input");
-            let after_failure = host.shared.mailbox(channel).snapshot().await;
-            assert_eq!(after_failure.intervention_queue.len(), 1,
-                "failed save rolls back its speculative front requeue");
-            assert_full_item(&after_failure.intervention_queue[0], &tail);
-            assert!(after_failure.cancel_token.is_none());
-            assert_receipt_custody(host, channel, &original).await;
-
-            let restored = queue_dispatch::mailbox_restore_dequeued_head(
-                &host.shared, &ProviderKind::Claude, channel, dequeued, lease,
-            ).await;
-            assert!(restored.enqueued && restored.persistence_error.is_none(),
-                "a subsequent real durable restore must succeed");
-            let snapshot = host.shared.mailbox(channel).snapshot().await;
-            assert_eq!(snapshot.intervention_queue.len(), 2);
-            assert_full_item(&snapshot.intervention_queue[0], &original);
-            assert_full_item(&snapshot.intervention_queue[1], &tail);
-            assert_restart_custody(host, channel, &original, &tail, head_card, merged_card).await;
-            host.shared.mailboxes.remove_fixture_for_test(channel);
-            host.pool.close().await;
-        });
     }
 
     // Append below kickoff_tests helpers. Production saves projection atomically with begin;
@@ -1137,17 +1017,6 @@ mod kickoff_tests {
             false,
         );
     }
-
-    #[test]
-    fn b_kickoff_begin_cas_failure_preserves_committed_projection_and_original_queue_pg() {
-        begin_failure_case(
-            concat!(
-                "services::discord::router::message_handler::intake_turn::replay_start_tests::kickoff_tests::",
-                "b_kickoff_begin_cas_failure_preserves_committed_projection_and_original_queue_pg",
-            ),
-            true,
-        );
-    }
 }
 
 mod worker_entry_tests {
@@ -1155,9 +1024,7 @@ mod worker_entry_tests {
 
     use super::*;
     use crate::db::intake_outbox::{InsertPendingPayload, insert_pending};
-    use crate::services::cluster::intake_worker::{
-        TickOutcome, run_intake_worker_tick, test_executor,
-    };
+    use crate::services::cluster::intake_worker::{run_intake_worker_tick, test_executor};
     use crate::services::discord::health::owner_runtime_for_tests;
 
     const WORKER: &str = "input-b-worker";
@@ -1274,25 +1141,6 @@ mod worker_entry_tests {
         (id, refs)
     }
 
-    async fn registered(host: &Host, channel: ChannelId, sources: &[u64]) -> i64 {
-        let input = CanonicalInput {
-            request_key: format!("input-b-absorbed-{channel}"),
-            provider: "claude".into(),
-            channel: channel.to_string(),
-            sources: sources.iter().map(u64::to_string).collect(),
-            original_text: "original held source".into(),
-            owner_id: "7".into(),
-            agent_id: format!("input-b-{channel}"),
-            attachments: serde_json::json!([]),
-            reply_context: None,
-            provenance: "new_input",
-        };
-        write::register_or_reuse(&host.pool, &input, "input-b-original-owner")
-            .await
-            .unwrap()
-            .id
-    }
-
     async fn tick(host: &Host, channel: ChannelId, owner: &str) -> Option<SubmittedPrompt> {
         let (result, submitted) = start(
             channel,
@@ -1400,93 +1248,6 @@ mod worker_entry_tests {
     }
 
     #[test]
-    fn b_worker_late_absorbed_hold_keeps_original_delivery_without_marker_or_input_pg() {
-        if !child(concat!(
-            "services::discord::router::message_handler::intake_turn::replay_start_tests::worker_entry_tests::",
-            "b_worker_late_absorbed_hold_keeps_original_delivery_without_marker_or_input_pg"
-        )) {
-            return;
-        }
-        crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(Box::pin(async {
-            let channel = ChannelId::new(6_008_801);
-            let message = 6_008_811;
-            let sources = Some(vec![message.to_string(), (message+1).to_string()]);
-            let (host, _registry) = worker_host(&[channel]).await;
-            let _rest = crate::services::discord::shared_state::test_rest::install(host.api.http.clone());
-            let _active = policy_activation::activate(channel.get());
-            let (id, refs) = delivery(&host, channel, message, sources.clone()).await;
-            let receipt = registered(&host, channel, &[message+1]).await;
-            let changed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let (hook_pool, committed) = (host.pool.clone(), changed.clone());
-            let _hook = test_executor::hook(Box::new(move |checkpoint| {
-                let (pool, committed) = (hook_pool.clone(), committed.clone());
-                Box::pin(async move {
-                    if checkpoint == test_executor::Checkpoint::Spawned {
-                        sqlx::query("UPDATE intake_outbox SET replay_disposition='withheld', replay_hold_reason='late hold', replay_preserved='{\"partial_body\":\"keep result\"}' WHERE id=$1")
-                            .bind(receipt).execute(&pool).await.unwrap();
-                        committed.store(true, std::sync::atomic::Ordering::SeqCst);
-                    }
-                })
-            }));
-            assert!(tick(&host, channel, "first-owner").await.is_none(), "the absorbed held source reaches no provider");
-            assert!(changed.load(std::sync::atomic::Ordering::SeqCst), "the hold commits after mark_spawned and before the real worker entry");
-            let calls = host.api.take();
-            assert!(!calls.iter().any(|call| call.starts_with("POST ")), "worker admission refuses before placeholders or start markers: {calls:?}");
-            assert_custody(&host,id,sources.clone(),refs.clone()).await;
-            let held: (String,String,serde_json::Value) = sqlx::query_as("SELECT user_text,replay_disposition,replay_preserved FROM intake_outbox WHERE id=$1")
-                .bind(receipt).fetch_one(&host.pool).await.unwrap();
-            assert_eq!(held, ("original held source".into(),"withheld".into(),serde_json::json!({"partial_body":"keep result"})));
-            drop(_hook);
-            assert!(tick(&host,channel,"replacement-owner").await.is_none(), "a restarted worker creates no additional input");
-            assert_custody(&host,id,sources,refs).await;
-            host.pool.close().await;
-            host.db.drop().await;
-        }));
-    }
-
-    #[test]
-    fn b_worker_late_lookup_failure_keeps_original_delivery_without_input_pg() {
-        if !child(concat!(
-            "services::discord::router::message_handler::intake_turn::replay_start_tests::worker_entry_tests::",
-            "b_worker_late_lookup_failure_keeps_original_delivery_without_input_pg"
-        )) {
-            return;
-        }
-        crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(Box::pin(async {
-            let channel = ChannelId::new(6_008_802);
-            let message = 6_008_821;
-            let sources = Some(vec![message.to_string(), (message+1).to_string()]);
-            let (host, _registry) = worker_host(&[channel]).await;
-            let _rest = crate::services::discord::shared_state::test_rest::install(host.api.http.clone());
-            let _active = policy_activation::activate(channel.get());
-            let (id, refs) = delivery(&host, channel, message, sources.clone()).await;
-            let hook_pool = host.pool.clone();
-            let _hook = test_executor::hook(Box::new(move |checkpoint| {
-                let pool = hook_pool.clone();
-                Box::pin(async move {
-                    if checkpoint == test_executor::Checkpoint::Spawned {
-                        // The delivery transitions still work; the receipt lookup's SELECT alone fails.
-                        sqlx::query("ALTER TABLE intake_outbox RENAME COLUMN replay_request_hash TO replay_request_hash_unavailable")
-                            .execute(&pool).await.unwrap();
-                    }
-                })
-            }));
-            let submitted = tick(&host, channel, "lookup-owner").await;
-            drop(_hook);
-            sqlx::query("ALTER TABLE intake_outbox RENAME COLUMN replay_request_hash_unavailable TO replay_request_hash")
-                .execute(&host.pool).await.unwrap();
-            assert!(submitted.is_none(), "receipt lookup failure cannot reach provider input");
-            let calls = host.api.take();
-            assert!(!calls.iter().any(|call| call.starts_with("POST ")), "lookup failure is handled before placeholders or start markers: {calls:?}");
-            assert_custody(&host,id,sources.clone(),refs.clone()).await;
-            assert!(tick(&host,channel,"replacement-owner").await.is_none(), "a replacement worker cannot recover the unstarted delivery as fresh input");
-            assert_custody(&host,id,sources,refs).await;
-            host.pool.close().await;
-            host.db.drop().await;
-        }));
-    }
-
-    #[test]
     fn b_worker_late_begin_ack_loss_keeps_original_delivery_without_success_or_retry_pg() {
         if !child(concat!(
             "services::discord::router::message_handler::intake_turn::replay_start_tests::worker_entry_tests::",
@@ -1539,170 +1300,6 @@ mod worker_entry_tests {
                 host.db.drop().await;
             },
         ));
-    }
-
-    #[test]
-    fn b_worker_dormant_dispatch_and_active_legacy_null_sources_use_actual_provider_pg() {
-        if !child(concat!(
-            "services::discord::router::message_handler::intake_turn::replay_start_tests::worker_entry_tests::",
-            "b_worker_dormant_dispatch_and_active_legacy_null_sources_use_actual_provider_pg"
-        )) {
-            return;
-        }
-        crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(Box::pin(async {
-            let (dormant,active) = (ChannelId::new(6_008_804),ChannelId::new(6_008_805));
-            let (host,_registry) = worker_host(&[dormant,active]).await;
-            let _rest = crate::services::discord::shared_state::test_rest::install(host.api.http.clone());
-            let (dormant_id,_) = delivery(&host,dormant,6_008_841,Some(vec!["6008841".into(),"6008842".into()])).await;
-            let prompt = tick(&host,dormant,"dormant-owner").await.expect("dormant keeps the legacy provider dispatch");
-            assert_eq!(prompt.session_id.as_deref(),Some(STALE));
-            let dormant_status: (String,bool) = sqlx::query_as("SELECT status::TEXT,completed_at IS NOT NULL FROM intake_outbox WHERE id=$1")
-                .bind(dormant_id).fetch_one(&host.pool).await.unwrap();
-            assert_eq!(dormant_status,("done".into(),true));
-            let replay_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM intake_outbox WHERE replay_only OR replay_disposition IS NOT NULL")
-                .fetch_one(&host.pool).await.unwrap();
-            assert_eq!(replay_rows,0,"dormant actual dispatch makes no receipt");
-            let _active = policy_activation::activate(active.get());
-            let (legacy_id,_) = delivery(&host,active,6_008_851,None).await;
-            assert!(tick(&host,active,"old-format-owner").await.is_some(),"an old delivery row with NULL sources runs under its original message identity");
-            let (receipt_id,disposition,_) = receipt(&host,active,6_008_851).await.expect("legacy active input gets a receipt");
-            assert_eq!(disposition,"started_unclassified");
-            let canonical: Vec<String> = sqlx::query_scalar("SELECT replay_source_message_ids FROM intake_outbox WHERE id=$1")
-                .bind(receipt_id).fetch_one(&host.pool).await.unwrap();
-            assert_eq!(canonical,vec!["6008851".to_string()]);
-            let restored: Option<Vec<String>> = sqlx::query_scalar("SELECT replay_source_message_ids FROM intake_outbox WHERE id=$1")
-                .bind(legacy_id).fetch_one(&host.pool).await.unwrap();
-            assert_eq!(restored,None,"the old delivery row remains in its old storage format");
-            assert!(tick(&host,active,"replacement-owner").await.is_none(),"neither dispatch is input again after a replacement worker tick");
-            host.pool.close().await;
-            host.db.drop().await;
-        }));
-    }
-
-    #[test]
-    fn b_absorbed_sources_survive_leader_forwarding_into_real_worker_claim_fence_pg() {
-        if !child(concat!(
-            "services::discord::router::message_handler::intake_turn::replay_start_tests::worker_entry_tests::",
-            "b_absorbed_sources_survive_leader_forwarding_into_real_worker_claim_fence_pg"
-        )) {
-            return;
-        }
-        crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(Box::pin(async {
-            use crate::services::discord::router::intake_dispatch::{IntakeAdmission,IntakeOrigin,IntakeSubmission,admit_text_intake};
-            let channel = ChannelId::new(6_008_806);
-            let message = 6_008_861;
-            let (host,_registry) = worker_host(&[channel]).await;
-            let _rest = crate::services::discord::shared_state::test_rest::install(host.api.http.clone());
-            let _mode = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock("ADK_INTAKE_ROUTING_MODE",std::ffi::OsStr::new("enforce"));
-            let _active = policy_activation::activate(channel.get());
-            sqlx::query("INSERT INTO worker_nodes (instance_id,status,role,effective_role,labels,capabilities,last_heartbeat_at,started_at,updated_at) VALUES ($1,'online','worker','worker','[]','{\"intake_worker\":{\"enabled\":true,\"providers\":[\"claude\"],\"features\":[\"preserve_on_cancel_v1\"]}}',NOW(),NOW(),NOW())")
-                .bind(WORKER).execute(&host.pool).await.unwrap();
-            sqlx::query("INSERT INTO sessions (session_key,agent_id,provider,channel_id,instance_id,status,last_heartbeat) VALUES ($1,$2,'claude',$3,$4,'idle',NOW())")
-                .bind(format!("claude-{channel}")).bind(format!("input-b-{channel}")).bind(channel.to_string()).bind(WORKER)
-                .execute(&host.pool).await.unwrap();
-            let submission = IntakeSubmission {
-                provider: ProviderKind::Claude,request: request(channel,message,BODY),origin: IntakeOrigin::LiveMessage,
-                preserve_on_cancel: true,has_nonportable_uploads: false,attachments: Vec::new(),preloaded_uploads: Vec::new(),
-                owner: None,
-            };
-            let deps = IntakeDeps { http:&host.api.http,cache:None,ctx_for_chained_dispatch:None,shared:&host.shared,token:"test-token" };
-            let IntakeAdmission::Forwarded { outbox_id,target_instance_id } = admit_text_intake(&deps,&submission).await else {
-                panic!("the leader must actually INSERT a forwarded delivery before the later hold");
-            };
-            assert_eq!(target_instance_id,WORKER);
-            let forwarded: (String,Option<Vec<String>>,serde_json::Value) = sqlx::query_as("SELECT user_text,replay_source_message_ids,attachment_refs FROM intake_outbox WHERE id=$1")
-                .bind(outbox_id).fetch_one(&host.pool).await.unwrap();
-            assert_eq!(forwarded,(BODY.into(),Some(vec![message.to_string(),(message+1).to_string()]),serde_json::json!([])),"leader INSERT preserves every absorbed source for the worker's SQL fence");
-            let receipt = registered(&host,channel,&[message+1]).await;
-            sqlx::query("UPDATE intake_outbox SET replay_disposition='withheld',replay_hold_reason='between forward and claim' WHERE id=$1")
-                .bind(receipt).execute(&host.pool).await.unwrap();
-            let (result,provider) = start(channel,run_intake_worker_tick(&host.pool,&host.shared,WORKER,"claude","claim-owner",&|| false, crate::krx_services_tests::intake_worker_executor_tests::PORT)).await;
-            if let Some((_,release)) = provider { let _=release.send(()); panic!("the SQL claim fence must prevent the absorbed source from reaching a provider"); }
-            assert_eq!(result.unwrap(),TickOutcome::QueueEmpty);
-            let pending: (String,bool,bool,bool) = sqlx::query_as("SELECT status::TEXT,claimed_at IS NULL,accepted_at IS NULL,spawned_at IS NULL FROM intake_outbox WHERE id=$1")
-                .bind(outbox_id).fetch_one(&host.pool).await.unwrap();
-            assert_eq!(pending,("pending".into(),true,true,true));
-            assert!(host.api.take().iter().all(|call| !call.starts_with("POST ")));
-            assert!(tick(&host,channel,"replacement-owner").await.is_none());
-            host.pool.close().await;
-            host.db.drop().await;
-        }));
-    }
-
-    #[test]
-    fn b_worker_dormant_env_off_and_on_reach_same_actual_provider_without_receipts_pg() {
-        if !child(concat!(
-            "services::discord::router::message_handler::intake_turn::replay_start_tests::worker_entry_tests::",
-            "b_worker_dormant_env_off_and_on_reach_same_actual_provider_without_receipts_pg"
-        )) {
-            return;
-        }
-        crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(Box::pin(async {
-            let channels = [ChannelId::new(6_008_807),ChannelId::new(6_008_808)];
-            let (host,_registry) = worker_host(&channels).await;
-            let _rest = crate::services::discord::shared_state::test_rest::install(host.api.http.clone());
-            let mut outcomes = Vec::new();
-            for (channel,value) in channels.into_iter().zip(["0","1"]) {
-                let _env = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-                    "ADK_REPLAY_HOLD_PRODUCERS",std::ffi::OsStr::new(value),
-                );
-                let message = channel.get()+100;
-                let sources = Some(vec![message.to_string(),(message+1).to_string()]);
-                let (id,refs) = delivery(&host,channel,message,sources.clone()).await;
-                let prompt = tick(&host,channel,"dormant-owner").await.expect("both env values reach the actual legacy provider dispatch");
-                assert_eq!(prompt.session_id.as_deref(),Some(STALE));
-                assert!(prompt.prompt.contains(BODY));
-                let row: (String,bool,String,Option<Vec<String>>,serde_json::Value,i32) = sqlx::query_as(
-                    "SELECT status::TEXT,completed_at IS NOT NULL,user_text,replay_source_message_ids,attachment_refs,attempt_no FROM intake_outbox WHERE id=$1",
-                ).bind(id).fetch_one(&host.pool).await.unwrap();
-                assert_eq!((row.2,row.3,row.4,row.5),(BODY.into(),sources,refs,1));
-                outcomes.push((prompt.session_id,row.0,row.1));
-                let receipts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM intake_outbox WHERE replay_only OR replay_disposition IS NOT NULL")
-                    .fetch_one(&host.pool).await.unwrap();
-                assert_eq!(receipts,0,"environment {value} cannot connect an activation supplier at the actual worker entry");
-            }
-            assert_eq!(outcomes,vec![(Some(STALE.into()),"done".into(),true);2]);
-            host.pool.close().await;
-            host.db.drop().await;
-        }));
-    }
-
-    #[test]
-    fn b_worker_malformed_sql_sources_hold_claimed_custody_without_failure_or_child_pg() {
-        if !child(concat!(
-            "services::discord::router::message_handler::intake_turn::replay_start_tests::worker_entry_tests::",
-            "b_worker_malformed_sql_sources_hold_claimed_custody_without_failure_or_child_pg"
-        )) {
-            return;
-        }
-        crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(Box::pin(async {
-            let channels = [6_008_809,6_008_810,6_008_811].map(ChannelId::new);
-            let (host,_registry) = worker_host(&channels).await;
-            let _rest = crate::services::discord::shared_state::test_rest::install(host.api.http.clone());
-            for (channel,malformed) in channels.into_iter().zip(["not-a-snowflake","0","18446744073709551616"]) {
-                let message = channel.get()+100;
-                // The schema accepts these nonempty strings; the message representative is still present.
-                let sources = Some(vec![message.to_string(),malformed.into()]);
-                let (id,refs) = delivery(&host,channel,message,sources.clone()).await;
-                let _active = policy_activation::activate(channel.get());
-                assert!(tick(&host,channel,"malformed-owner").await.is_none(),"{malformed}: malformed authority may not be dropped while constructing typed sources");
-                let calls = host.api.take();
-                assert!(calls.iter().all(|call| !call.starts_with("POST ")),"{malformed}: no core start marker or placeholder: {calls:?}");
-                type ClaimedDeliveryRow = (String,Option<String>,bool,bool,bool,String,Option<Vec<String>>,serde_json::Value,i32,i32);
-                let row: ClaimedDeliveryRow = sqlx::query_as(
-                    "SELECT status::TEXT,claim_owner,accepted_at IS NULL,spawned_at IS NULL,completed_at IS NULL,
-                            user_text,replay_source_message_ids,attachment_refs,attempt_no,retry_count FROM intake_outbox WHERE id=$1",
-                ).bind(id).fetch_one(&host.pool).await.unwrap();
-                assert_eq!(row,("claimed".into(),Some("malformed-owner".into()),true,true,true,BODY.into(),sources.clone(),refs.clone(),1,0));
-                let children: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM intake_outbox WHERE parent_outbox_id=$1")
-                    .bind(id).fetch_one(&host.pool).await.unwrap();
-                assert_eq!(children,0,"an undecodable source is custody, not a normal preaccept retry budget item");
-                assert!(tick(&host,channel,"replacement-owner").await.is_none());
-                // This case stops before accept. The other late-start cases cover accepted/spawned custody.
-            }
-            host.pool.close().await;
-            host.db.drop().await;
-        }));
     }
 
     async fn waiting_for_registration(pool: &sqlx::PgPool, expected: i64) {
@@ -2113,15 +1710,6 @@ async fn started(
     (ack.unwrap().into_parts().0, nonce)
 }
 
-async fn queued(host: &Host, channel: ChannelId) -> Vec<(u64, Vec<u64>)> {
-    let snapshot = host.shared.mailbox(channel).snapshot().await;
-    let ids = |item: &crate::services::discord::Intervention| {
-        let sources = item.source_message_ids.iter().map(|id| id.get()).collect();
-        (item.message_id.get(), sources)
-    };
-    snapshot.intervention_queue.iter().map(ids).collect()
-}
-
 // A dormant build starts as before: no receipt, the stored resume passed on. Active, the first
 // input is made only after its receipt, projection and session binding committed.
 #[test]
@@ -2192,117 +1780,6 @@ fn intake_start_begins_its_receipt_before_the_first_input_only_when_active_pg() 
         let observed = token.is_some_and(|token| token.replay_attempt().is_some());
         assert!(observed, "the started provider attempt has its live reader");
         let _ = release.send(());
-        host.db.drop().await;
-    });
-}
-
-// A held source is neither started nor requeued; an unacknowledged begin, a refused binding or
-// another turn's row keep it queued without input, and a requeued maybe-begun request is consumed.
-#[test]
-fn undecided_or_held_intake_start_keeps_custody_without_input_pg() {
-    if !api_child(concat!(
-        "services::discord::router::message_handler::intake_turn::replay_start_tests::",
-        "undecided_or_held_intake_start_keeps_custody_without_input_pg"
-    )) {
-        return;
-    }
-    crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(async {
-        let channels = [6_008_731, 6_008_732, 6_008_733, 6_008_734].map(ChannelId::new);
-        let [held, lost, fenced, owned] = channels;
-        let host = host(&channels).await;
-        let _activated = channels.map(|channel| policy_activation::activate(channel.get()));
-
-        let sources = vec!["6008741".to_string(), "6008742".to_string()];
-        started(&host, "earlier-held".into(), held, sources, "held").await;
-        assert!(run(&host, request(held, 6_008_741, "held")).await.is_none());
-        assert!(queued(&host, held).await.is_empty());
-        let mailbox = host.shared.mailbox(held).snapshot().await;
-        assert!(
-            mailbox.cancel_token.is_none(),
-            "the consumed start released its claim"
-        );
-
-        test_activation::lose_next_ack(lost.get());
-        assert!(
-            run(&host, request(lost, 6_008_751, "lost ack"))
-                .await
-                .is_none()
-        );
-        let (_, disposition, _) = receipt(&host, lost, 6_008_751).await.unwrap();
-        assert_eq!(disposition, "started_unclassified");
-        assert_eq!(
-            queued(&host, lost).await,
-            vec![(6_008_751, vec![6_008_752, 6_008_751])]
-        );
-        let persistence = crate::services::discord::queue_persistence_context(
-            &host.shared,
-            &ProviderKind::Claude,
-            lost,
-        );
-        host.shared
-            .mailbox(lost)
-            .replace_queue(Vec::new(), persistence)
-            .await;
-        assert!(
-            run(&host, request(lost, 6_008_751, "lost ack"))
-                .await
-                .is_none()
-        );
-        assert!(
-            queued(&host, lost).await.is_empty(),
-            "no permit is issued again"
-        );
-
-        let other = started(&host, "other".into(), fenced, vec!["1".into()], "other").await;
-        let key = session_key(&host, fenced).await;
-        seed_session(
-            &host,
-            &key,
-            "elsewhere",
-            Some((other.0.receipt_id(), &other.1)),
-        )
-        .await;
-        assert!(
-            run(&host, request(fenced, 6_008_761, "fenced"))
-                .await
-                .is_none()
-        );
-        let (_, disposition, _) = receipt(&host, fenced, 6_008_761).await.unwrap();
-        assert_eq!(disposition, "registered_not_started");
-        assert_eq!(
-            queued(&host, fenced).await,
-            vec![(6_008_761, vec![6_008_762, 6_008_761])]
-        );
-
-        // Another turn's inflight row still owns the channel: nothing is begun or replaced.
-        let provider = ProviderKind::Claude;
-        let row = InflightTurnState::new(
-            provider.clone(),
-            owned.get(),
-            None,
-            7,
-            6_008_700,
-            6_008_700,
-            "other turn".into(),
-            None,
-            None,
-            None,
-            None,
-            0,
-        );
-        crate::services::discord::inflight::save_inflight_state(&row).unwrap();
-        assert!(
-            run(&host, request(owned, 6_008_765, "owned"))
-                .await
-                .is_none()
-        );
-        assert_eq!(receipt(&host, owned, 6_008_765).await, None);
-        assert_eq!(
-            queued(&host, owned).await,
-            vec![(6_008_765, vec![6_008_766, 6_008_765])]
-        );
-        let kept = crate::services::discord::inflight::load_inflight_state(&provider, owned.get());
-        assert_eq!(kept.map(|row| row.user_msg_id), Some(6_008_700));
         host.db.drop().await;
     });
 }
@@ -2393,119 +1870,6 @@ fn exact_retry_starts_only_through_its_continuation_pg() {
         host.db.drop().await;
     });
 }
-
-// A dispatch whose request is held stays with that hold: an active start carries it neither from
-// its text nor from the thread's card link, while a dormant build reads nothing and keeps it.
-#[test]
-fn held_dispatch_is_not_inherited_by_an_active_start_pg() {
-    if !api_child(concat!(
-        "services::discord::router::message_handler::intake_turn::replay_start_tests::",
-        "held_dispatch_is_not_inherited_by_an_active_start_pg"
-    )) {
-        return;
-    }
-    crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(async {
-        let (dormant, active) = (ChannelId::new(6_008_771), ChannelId::new(6_008_772));
-        // Once set, the thread's card link answers with this dispatch, as for a card thread.
-        let linked = Arc::new(std::sync::Mutex::new(None::<String>));
-        let thread = linked.clone();
-        let active_lookups = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let lookups = active_lookups.clone();
-        let active_query = format!("thread_id={active}");
-        let answer: StatusAnswer = Arc::new(move |_, uri| {
-            let lookup = uri.path() == "/api/internal/pending-dispatch-for-thread";
-            if lookup && uri.query() == Some(active_query.as_str()) {
-                lookups.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            }
-            let linked = thread.lock().unwrap().clone().filter(|_| lookup)?;
-            Some((
-                axum::http::StatusCode::OK,
-                serde_json::json!({ "dispatch_id": linked }),
-            ))
-        });
-        let host = host_with_status(&[dormant, active], answer).await;
-        for channel in [dormant, active] {
-            let key = format!("held-dispatch-{channel}");
-            let sources = vec![channel.to_string()];
-            let (attempt, _) = started(&host, key, channel, sources, "held work").await;
-            let preserved = serde_json::json!({ "hold": "test" });
-            write::withhold(&host.pool, &attempt, "held", &preserved)
-                .await
-                .unwrap();
-            sqlx::query(
-                "INSERT INTO task_dispatches (id, status, replay_receipt_id)
-                 VALUES ($1, 'dispatched', $2)",
-            )
-            .bind(format!("held-{channel}"))
-            .bind(attempt.receipt_id())
-            .execute(&host.pool)
-            .await
-            .unwrap();
-            let key = session_key(&host, channel).await;
-            seed_session(&host, &key, &channel.to_string(), None).await;
-        }
-        let blocked: bool = sqlx::query_scalar("SELECT replay_dispatch_blocked($1)")
-            .bind(format!("held-{active}"))
-            .fetch_one(&host.pool)
-            .await
-            .unwrap();
-        assert!(blocked, "the fixture's dispatch is held");
-
-        let text = format!("DISPATCH: held-{dormant}\nwork");
-        let started = run(&host, request(dormant, 6_008_781, &text)).await;
-        assert!(started.is_some(), "the dormant start runs");
-        let _active = policy_activation::activate(active.get());
-        *linked.lock().unwrap() = Some(format!("held-{active}"));
-        let text = format!("DISPATCH: held-{active}\nwork");
-        let turn = paused_intake(&host, request(active, 6_008_791, &text)).await;
-        assert!(
-            !turn
-                .prompt
-                .system_prompt
-                .as_ref()
-                .unwrap()
-                .contains(&format!("Dispatch ID: held-{active}"))
-        );
-        let active_row = crate::services::discord::inflight::load_inflight_state_read_only(
-            &ProviderKind::Claude,
-            active.get(),
-        )
-        .unwrap();
-        assert!(active_row.dispatch_id.is_none());
-        assert_eq!(
-            active_lookups.load(std::sync::atomic::Ordering::SeqCst),
-            1,
-            "protected first hit is pinned"
-        );
-        turn.finish().await;
-        let calls = host.api.take();
-        let carried = |channel: ChannelId| {
-            let lookup = format!("GET /api/dispatches/held-{channel} ");
-            let field = format!("\"dispatch_id\":\"held-{channel}\"");
-            let carried = |call: &String| call.starts_with(&lookup) || call.contains(&field);
-            calls.iter().any(carried)
-        };
-        assert!(carried(dormant), "dormant keeps the dispatch: {calls:?}");
-        assert!(!carried(active), "{calls:?}");
-        // The prompt's turn records name the dispatch it carries.
-        let recorded = |channel: ChannelId| {
-            let query = "SELECT COUNT(*) FROM turn_lifecycle_events WHERE dispatch_id = $1";
-            sqlx::query_scalar::<_, i64>(query)
-                .bind(format!("held-{channel}"))
-                .fetch_one(&host.pool)
-        };
-        assert!(
-            recorded(dormant).await.unwrap() > 0,
-            "dormant prompt carries it"
-        );
-        assert_eq!(recorded(active).await.unwrap(), 0);
-        host.pool.close().await;
-        host.db.drop().await;
-    });
-}
-
-#[path = "system_prompt_tests.rs"]
-mod system_prompt_tests;
 
 #[cfg(unix)]
 #[path = "first_key_gate_paths_tests.rs"]

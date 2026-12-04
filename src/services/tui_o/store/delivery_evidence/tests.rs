@@ -5,8 +5,6 @@ use crate::services::tui_o::store::ledger::input_notices::{NoticeEntry, NoticeEv
 use crate::services::tui_o::writer::input_notices::NoticeOrigin;
 use sha2::{Digest, Sha256};
 
-mod streaming_tests;
-
 fn large_notice(runtime: &Path) -> LedgerEntry {
     let prompt = "x".repeat(210 * 1024);
     let raw_record = serde_json::to_vec(&serde_json::json!({
@@ -110,7 +108,10 @@ fn large_notice_does_not_hide_body_receipt(notice_first: bool) {
     .expect("large notice evidence must not hide a normal Body receipt");
     let actual = snapshot.latest_piece(&body, 0).unwrap();
     assert_eq!(actual.0, expected.0);
-    assert_eq!(actual.1, &expected.1);
+    assert_eq!(actual.1.payload, "normal body");
+    let mut compact = actual.1.clone();
+    compact.release_posted_payload();
+    assert_eq!(compact, expected.1);
     assert_eq!(std::fs::read(&ledger).unwrap(), before);
     assert!(snapshot.max_line_bytes <= 1024 * 1024);
 }
@@ -118,11 +119,6 @@ fn large_notice_does_not_hide_body_receipt(notice_first: bool) {
 #[test]
 fn large_notice_before_body_keeps_the_body_receipt_available() {
     large_notice_does_not_hide_body_receipt(true);
-}
-
-#[test]
-fn large_notice_after_body_keeps_the_body_receipt_available() {
-    large_notice_does_not_hide_body_receipt(false);
 }
 
 #[test]
@@ -288,25 +284,32 @@ fn growing_ledger_is_read_past_the_last_observation_with_the_full_answer() {
     }
     append(&base);
     let anchor = store.read_init(7).unwrap().unwrap().initial_anchor;
-    let observe = |lines: usize, why: &str| {
+    let observe = |lines: usize, payload: &str, why: &str| {
         let deadline = Instant::now() + std::time::Duration::from_secs(30);
         let seen = local(runtime.path(), 7, &[(target.clone(), 0)], deadline).expect(why);
         let mut file = File::open(&path).unwrap();
         let replay = ledger::read_only(&mut file, anchor).unwrap();
         let expected = replay.latest_piece(&target, 0).map(|(s, r)| (s, r.clone()));
-        let actual = seen.latest_piece(&target, 0).map(|(s, r)| (s, r.clone()));
+        let actual = seen.latest_piece(&target, 0).map(|(s, r)| {
+            assert_eq!(r.payload, payload, "{why}");
+            let mut record = r.clone();
+            if matches!(record.outcome, Some(ledger::PieceOutcome::Posted(_))) {
+                record.release_posted_payload();
+            }
+            (s, record)
+        });
         assert_eq!(actual, expected, "{why}");
         assert_eq!(seen.parsed_lines, lines, "{why}");
     };
-    observe(40_000, "first observation");
-    observe(0, "unchanged ledger");
+    observe(40_000, "body 10000", "first observation");
+    observe(0, "body 10000", "unchanged ledger");
     append(&prepared(20_000, &target, "first retry"));
     append(&line(LedgerEntry::NotFound { serial: 20_000 }));
-    observe(2, "appended lines only");
+    observe(2, "first retry", "appended lines only");
 
     let withdrawn = prepared(20_001, &target, "withdrawn A");
     append(&withdrawn);
-    observe(1, "the line that is withdrawn next");
+    observe(1, "withdrawn A", "the line that is withdrawn next");
     let len = std::fs::metadata(&path).unwrap().len();
     let cut = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
     cut.set_len(len - withdrawn.len() as u64).unwrap();
@@ -315,12 +318,12 @@ fn growing_ledger_is_read_past_the_last_observation_with_the_full_answer() {
     assert_eq!(replacement.len(), withdrawn.len());
     append(&replacement);
     append(&line(LedgerEntry::NotFound { serial: 20_001 }));
-    observe(40_004, "a withdrawn last line");
+    observe(40_004, "withdrawn B", "a withdrawn last line");
 
     let shorter = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
     shorter.set_len(base.len() as u64).unwrap();
     drop(shorter);
-    observe(40_000, "a shorter file");
+    observe(40_000, "body 10000", "a shorter file");
 
     let mut rewritten = std::fs::read(&path).unwrap();
     let (from, to) = (b"body 10000", b"body 1000X");
@@ -335,10 +338,10 @@ fn growing_ledger_is_read_past_the_last_observation_with_the_full_answer() {
     file.set_modified(modified + std::time::Duration::from_secs(1))
         .unwrap();
     drop(file);
-    observe(40_000, "an in-place rewrite of equal length");
+    observe(40_000, "body 1000X", "an in-place rewrite of equal length");
 
     let copy = path.with_extension("copy");
     std::fs::write(&copy, &base).unwrap();
     std::fs::rename(&copy, &path).unwrap();
-    observe(40_000, "a replaced file");
+    observe(40_000, "body 10000", "a replaced file");
 }

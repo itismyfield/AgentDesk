@@ -265,6 +265,37 @@ pub async fn resolve_channel_name(
     })
 }
 
+/// Parent channel of each thread whose parent a Discord read confirmed in this process.
+static KNOWN_THREAD_PARENTS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<u64, u64>>,
+> = std::sync::LazyLock::new(Default::default);
+
+fn remember_thread_parent(
+    thread: serenity::model::id::ChannelId,
+    parent: serenity::model::id::ChannelId,
+) {
+    let mut known = KNOWN_THREAD_PARENTS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    known.insert(thread.get(), parent.get());
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn remember_thread_parent_for_tests(
+    thread: serenity::model::id::ChannelId,
+    parent: serenity::model::id::ChannelId,
+) {
+    remember_thread_parent(thread, parent);
+}
+
+/// The confirmed parent channel of `thread`, if this process has read it.
+pub fn known_thread_parent(thread: serenity::model::id::ChannelId) -> Option<u64> {
+    let known = KNOWN_THREAD_PARENTS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    known.get(&thread.get()).copied()
+}
+
 /// If `channel_id` is a Discord thread, return the parent channel ID and name.
 /// For non-thread channels, returns `None`.
 pub async fn resolve_thread_parent(
@@ -278,6 +309,7 @@ pub async fn resolve_thread_parent(
     match gc.kind {
         kind if is_actual_thread_kind(kind) => {
             let parent_id = gc.parent_id?;
+            remember_thread_parent(channel_id, parent_id);
             let parent_name = resolve_channel_name(http, parent_id).await.ok().flatten();
             Some((parent_id, parent_name))
         }
@@ -294,7 +326,11 @@ pub async fn checked_thread_parent(
     let serenity::model::channel::Channel::Guild(gc) = channel_id.to_channel(http).await? else {
         return Ok(None);
     };
-    Ok(gc.parent_id.filter(|_| is_actual_thread_kind(gc.kind)))
+    let parent = gc.parent_id.filter(|_| is_actual_thread_kind(gc.kind));
+    if let Some(parent) = parent {
+        remember_thread_parent(channel_id, parent);
+    }
+    Ok(parent)
 }
 
 #[cfg(test)]

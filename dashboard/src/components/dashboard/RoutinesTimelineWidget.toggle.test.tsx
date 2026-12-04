@@ -171,7 +171,7 @@ describe("RoutinesTimelineWidget pause and resume", () => {
 
     const board = container.querySelector<HTMLElement>("[data-testid='routines-scheduled-runs']")!;
     expect(board.textContent).toContain("7-day routine board");
-    expect(board.textContent).toContain("Unscheduled");
+    expect(board.querySelectorAll("[data-piece-key]").length).toBe(7);
     expect(board.textContent).toContain("1 routines");
     expect(board.querySelector("[role='grid']")?.getAttribute("aria-label")).toBe("Sessions by day");
     expect(board.querySelector(".aui-scheduled-runs-agents")?.getAttribute("aria-label")).toBe("Highlight agent");

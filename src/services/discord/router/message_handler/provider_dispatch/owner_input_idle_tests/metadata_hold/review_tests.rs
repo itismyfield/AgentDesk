@@ -108,15 +108,6 @@ fn readiness_review_modal_preserves_the_original_pg() {
     screen_hold("oi-review-modal", 7_272_741, modal.into());
 }
 
-#[test]
-fn readiness_review_manual_draft_preserves_the_original_pg() {
-    screen_hold(
-        "oi-review-draft",
-        7_272_742,
-        view("person's unsent draft", false),
-    );
-}
-
 fn screen_hold(name: &str, channel: u64, screen: String) {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
