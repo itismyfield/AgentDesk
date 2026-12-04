@@ -11,11 +11,6 @@ use chrono::{DateTime, Utc};
 #[cfg(any(test, feature = "test-support"))]
 pub use failure_escalation::incident_content;
 pub use retirement::DeleteRoutineResult;
-#[cfg(test)]
-use retirement::{
-    RoutineDeleteScopeGate, RoutineHardDeleteGate, routine_delete_scope_gate,
-    routine_hard_delete_gate,
-};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sqlx::{PgPool, Postgres, Row, Transaction};
@@ -3156,6 +3151,10 @@ struct CloseRun<'a> {
 
 #[cfg(test)]
 mod tests {
+    use super::retirement::{
+        RoutineDeleteScopeGate, RoutineHardDeleteGate, routine_delete_identity_consumption_fields,
+        routine_delete_scope_gate, routine_hard_delete_gate,
+    };
     use super::{
         API_FRICTION_OBSERVATION_QUERY, CONFIRM_AGENT_TURN_STARTED_QUERY, checkpoint_size_error,
         include_automation_candidate_card_observations, precomputed_observation_from_kv,
@@ -3560,18 +3559,18 @@ mod tests {
     #[test]
     fn routine_hard_delete_gate_allows_only_detached_without_inflight() {
         assert_eq!(
-            super::routine_hard_delete_gate("detached", None, false),
-            super::RoutineHardDeleteGate::Allowed
+            routine_hard_delete_gate("detached", None, false),
+            RoutineHardDeleteGate::Allowed
         );
         assert_eq!(
-            super::routine_hard_delete_gate("paused", None, false),
-            super::RoutineHardDeleteGate::NotDetached {
+            routine_hard_delete_gate("paused", None, false),
+            RoutineHardDeleteGate::NotDetached {
                 status: "paused".to_string()
             }
         );
         assert_eq!(
-            super::routine_hard_delete_gate("enabled", None, false),
-            super::RoutineHardDeleteGate::NotDetached {
+            routine_hard_delete_gate("enabled", None, false),
+            RoutineHardDeleteGate::NotDetached {
                 status: "enabled".to_string()
             }
         );
@@ -3580,38 +3579,38 @@ mod tests {
     #[test]
     fn routine_hard_delete_gate_rejects_inflight_signals() {
         assert_eq!(
-            super::routine_hard_delete_gate("detached", Some("run-1"), false),
-            super::RoutineHardDeleteGate::InFlight
+            routine_hard_delete_gate("detached", Some("run-1"), false),
+            RoutineHardDeleteGate::InFlight
         );
         assert_eq!(
-            super::routine_hard_delete_gate("detached", Some("  "), true),
-            super::RoutineHardDeleteGate::InFlight
+            routine_hard_delete_gate("detached", Some("  "), true),
+            RoutineHardDeleteGate::InFlight
         );
         assert_eq!(
-            super::routine_hard_delete_gate("enabled", Some("run-1"), true),
-            super::RoutineHardDeleteGate::InFlight
+            routine_hard_delete_gate("enabled", Some("run-1"), true),
+            RoutineHardDeleteGate::InFlight
         );
     }
 
     #[test]
     fn routine_hard_delete_scope_gate_fails_closed_for_owned_routine() {
         assert_eq!(
-            super::routine_delete_scope_gate(Some("codex"), Some("codex"), None),
-            super::RoutineDeleteScopeGate::Allowed
+            routine_delete_scope_gate(Some("codex"), Some("codex"), None),
+            RoutineDeleteScopeGate::Allowed
         );
         assert_eq!(
-            super::routine_delete_scope_gate(None, None, None),
-            super::RoutineDeleteScopeGate::Allowed
+            routine_delete_scope_gate(None, None, None),
+            RoutineDeleteScopeGate::Allowed
         );
         assert_eq!(
-            super::routine_delete_scope_gate(Some("codex"), None, None),
-            super::RoutineDeleteScopeGate::Unresolved {
+            routine_delete_scope_gate(Some("codex"), None, None),
+            RoutineDeleteScopeGate::Unresolved {
                 owner: "codex".to_string()
             }
         );
         assert_eq!(
-            super::routine_delete_scope_gate(Some("codex"), Some("claude"), None),
-            super::RoutineDeleteScopeGate::OtherAgent {
+            routine_delete_scope_gate(Some("codex"), Some("claude"), None),
+            RoutineDeleteScopeGate::OtherAgent {
                 owner: "codex".to_string(),
                 caller: "claude".to_string()
             }
@@ -3620,11 +3619,6 @@ mod tests {
 
     #[test]
     fn routine_delete_scope_gate_preserves_typed_audit_projection() {
-        use super::retirement::{
-            RoutineDeleteScopeGate, routine_delete_identity_consumption_fields,
-            routine_delete_scope_gate,
-        };
-
         let principal = RequestPrincipal {
             auth_strength: AuthStrength::ServerAdmin,
             claimed_agent_id: Some("codex".to_string()),
