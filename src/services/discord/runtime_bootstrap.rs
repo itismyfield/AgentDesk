@@ -25,7 +25,7 @@ mod missing_marker_tests;
 mod o_writer_host;
 mod orphan_recovery;
 mod owner_cleanup;
-mod owner_execution;
+pub(super) mod owner_execution;
 mod queued_placeholders;
 mod queued_recovery;
 
@@ -304,6 +304,7 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
     if let Some(root) = replay_restart {
         let _ = shared.restart.replay_restart.set(root);
     }
+    let _ = shared.http.cached_bot_token.set(token.to_string());
     // Sole boot owner of loader-verdict row retirement: every runtime shape
     // passes here after the generation is allocated and before any mint surface.
     // Only the utility branch leaves earlier: it builds no runtime or mint surface. Its
@@ -319,18 +320,6 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
     super::turn_presence::supervisor::register(&provider, &confirmed);
     super::tui_prompt_relay::spawn_tui_prompt_relay(shared.clone(), provider.clone());
 
-    // Phase 5.2 of intake-node-routing (issue #2009): populate
-    // `cached_bot_token` BEFORE the gateway lease check so the
-    // standby-side response path (`turn_bridge` tmux watcher,
-    // placeholder edits) can build a REST `Arc<Http>` via
-    // `shared.serenity_http_or_token_fallback()` even when
-    // `cached_serenity_ctx` stays empty (no gateway runtime).
-    //
-    // On the leader the OnceCell is also set later inside the poise
-    // setup callback — that second `set` is a no-op (`OnceCell::set`
-    // returns Err on already-set), preserving the leader's existing
-    // semantics.
-    let _ = shared.http.cached_bot_token.set(token.to_string());
     // Presence sends only after the token is set, and only where turn mode is configured.
     if tui_o.turn.selects_any() {
         super::turn_presence::supervisor::spawn(shared.clone(), provider.clone());

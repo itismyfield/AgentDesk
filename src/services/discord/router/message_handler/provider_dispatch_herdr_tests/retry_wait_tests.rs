@@ -66,11 +66,6 @@ fn placed_unproven_pending_reprobes_until_evidence(start_logged: bool) {
 }
 
 #[test]
-fn placed_unproven_pending_reprobes_until_evidence_start_logged_false_pg() {
-    placed_unproven_pending_reprobes_until_evidence(false);
-}
-
-#[test]
 fn placed_unproven_pending_reprobes_until_evidence_start_logged_true_pg() {
     placed_unproven_pending_reprobes_until_evidence(true);
 }

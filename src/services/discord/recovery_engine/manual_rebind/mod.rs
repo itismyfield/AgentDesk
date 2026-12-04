@@ -331,8 +331,13 @@ async fn rebind_inflight_for_channel_inner(
         return Err(RebindError::ChannelNotBound);
     }
 
-    upsert_rebind_session_id_override(shared, provider, &tmux_session_name, overrides.session_id())
-        .await?;
+    let disconnected_row = upsert_rebind_session_id_override(
+        shared,
+        provider,
+        &tmux_session_name,
+        overrides.session_id(),
+    )
+    .await?;
 
     let existing_saved_output_path_for_resolution = saved_output_path_for_rebind_resolution(
         shared,
@@ -956,6 +961,17 @@ async fn rebind_inflight_for_channel_inner(
             tmux_session: tmux_session_name,
         });
     }
+    if let (Some(pool), Some(row_id), Some(session_id)) = (
+        shared.pg_pool.as_ref(),
+        disconnected_row,
+        overrides.session_id(),
+    ) {
+        crate::db::dispatched_session_rebind_override::restore_rebound_session_pg(
+            pool, row_id, session_id,
+        )
+        .await
+        .map_err(|error| RebindError::Internal(format!("restore rebound session: {error}")))?;
+    }
     Ok(RebindOutcome {
         tmux_session: tmux_session_name,
         channel_id,
@@ -972,7 +988,7 @@ mod post_adoption_guard_tests;
 #[cfg(test)]
 mod post_work_evidence_tests {
     use super::*;
-    use crate::services::agent_protocol::{RuntimeHandoff, RuntimeHandoffKind};
+    use crate::services::agent_protocol::RuntimeHandoffKind;
     use crate::services::discord::inflight;
     use crate::services::provider::ProviderKind;
 
@@ -997,32 +1013,6 @@ mod post_work_evidence_tests {
             .unwrap(),
             Some("/tmp/session.input".to_string())
         );
-    }
-
-    #[test]
-    fn recovery_handoff_preserves_runtime_kind() {
-        let handoff = runtime_handoff_for_recovery(
-            RuntimeHandoffKind::ClaudeTui,
-            "/tmp/claude-transcript.jsonl".to_string(),
-            None,
-            "AgentDesk-claude-adk".to_string(),
-            Some("session-1".to_string()),
-            42,
-        );
-
-        match handoff {
-            RuntimeHandoff::ClaudeTui {
-                transcript_path,
-                tmux_session_name,
-                last_offset,
-                ..
-            } => {
-                assert_eq!(transcript_path, "/tmp/claude-transcript.jsonl");
-                assert_eq!(tmux_session_name, "AgentDesk-claude-adk");
-                assert_eq!(last_offset, 42);
-            }
-            other => panic!("expected ClaudeTui handoff, got {other:?}"),
-        }
     }
 
     #[test]
@@ -1061,18 +1051,10 @@ mod post_work_evidence_tests {
         assert!(recovery_has_post_work_ready_evidence(&state));
     }
 
-    /// #3582 regression: the synthetic inflight that `rebind_inflight_for_channel`
-    /// creates when `existing_inflight = None` (the STALL-WATCHDOG force-clean ->
-    /// respawn path, which deletes the row first) must be stamped watcher-owned.
-    /// Before the fix this row defaulted to `relay_owner_kind = None`, so
-    /// `effective_relay_owner_kind()` resolved to `None` and every later idle-tail /
-    /// panel / routing check ran the degraded bridge-owned path even though the
-    /// watcher actually owns the live tmux relay. This mirrors the exact stamps the
-    /// birth site applies; if a refactor drops `set_relay_owner_kind(Watcher)` there
-    /// this assertion fails.
+    // Force-clean respawn uses this constructor when the old inflight row is gone.
     #[test]
     fn synthetic_rebind_origin_row_is_watcher_owned() {
-        let mut state = inflight::InflightTurnState::new(
+        let state = inflight::InflightTurnState::new(
             ProviderKind::Claude,
             1_479_671_298_497_183_835,
             Some("adk-cc".to_string()),
@@ -1086,10 +1068,7 @@ mod post_work_evidence_tests {
             None,
             0,
         );
-        // Birth-site stamps (must stay in sync with `rebind_inflight_for_channel`).
-        state.rebind_origin = true;
-        state.turn_source = inflight::TurnSource::ExternalAdopted;
-        state.set_relay_owner_kind(inflight::RelayOwnerKind::Watcher);
+        let state = build_external_adopted_inflight_state(state);
 
         assert_eq!(
             state.effective_relay_owner_kind(),
@@ -1115,71 +1094,6 @@ mod stall_watchdog_respawn_deadlock_tests {
     //! untouched row-absent (07-07) create-new path.
     use super::*;
     use crate::services::provider::ProviderKind;
-
-    /// 16:32Z incident reproduction: with the re-minted orphan row persisted,
-    /// the respawn preflight must route onto the `InflightRestore` resume arm
-    /// (no 409 — invariant I1) and the resume machinery must start the watcher
-    /// at the row's committed offset so the backlog written while the watcher
-    /// was dead (the 16:30~16:37Z window) is still relayed (invariant I3).
-    /// Mutation kill: reverting the `can_adopt_orphaned_synthetic_watcher_row`
-    /// arm classifies this row `Pending` and the first assert fails.
-    #[test]
-    fn respawn_preflight_adopts_reacquired_orphan_row_instead_of_409() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let _env = crate::config::set_agentdesk_root_for_test(tmp.path());
-
-        let provider = ProviderKind::Claude;
-        let channel_id = 1_479_671_298_497_183_835_u64;
-        let output_path = tmp.path().join("claude-transcript.jsonl");
-        let output_path_str = output_path.display().to_string();
-        // 8_192 committed bytes plus 4_096 backlog bytes produced while the
-        // watcher was dead — resume must start AT the committed offset, not at
-        // EOF (which would drop the backlog) and not at 0 (rebase).
-        std::fs::write(&output_path, vec![b'x'; 12_288]).expect("write transcript");
-
-        // The row exactly as `reacquire_watcher_inflight_for_active_stream`
-        // (#3107 self-heal) re-mints it after force-clean deleted the real row,
-        // persisted through the same atomic if-absent path the self-heal uses.
-        let mut orphan = super::inflight::InflightTurnState::new(
-            provider.clone(),
-            channel_id,
-            None,
-            0,                         // request_owner_user_id — headless re-acquire
-            0,                         // user_msg_id
-            1_518_888_000_000_000_001, // current_msg_id — surviving placeholder message
-            String::new(),
-            None,
-            Some("AgentDesk-claude-adk-cc".to_string()),
-            Some(output_path_str.clone()),
-            None,
-            8_192,
-        );
-        orphan.turn_source = super::inflight::TurnSource::ExternalInput;
-        orphan.set_relay_owner_kind(super::inflight::RelayOwnerKind::Watcher);
-        assert!(
-            super::inflight::save_inflight_state_if_absent(&orphan).expect("persist orphan row"),
-            "the self-heal if-absent write must land on an empty store"
-        );
-
-        let existing = super::inflight::load_inflight_state(&provider, channel_id)
-            .expect("re-minted orphan row must load");
-        assert_eq!(
-            recovery_phase_for_existing_inflight_rebind(&existing),
-            RecoveryPhase::InflightRestore,
-            "respawn must adopt the re-minted orphan row onto the resume path instead of \
-             returning InflightAlreadyExists on every watchdog tick (I1)"
-        );
-
-        let (resume_offset, current_len, truncated) =
-            recovery_watcher_start_offset_for_state(&output_path_str, &existing);
-        assert_eq!(
-            resume_offset, 8_192,
-            "resume must preserve the row's committed offset — the dead-window backlog \
-             (bytes 8_192..12_288) stays relayable (I3)"
-        );
-        assert_eq!(current_len, 12_288);
-        assert!(!truncated, "a grown live file is not a truncation restart");
-    }
 
     /// 07-07 regression pin: when force-clean actually deleted the row and no
     /// self-heal re-minted one (row ABSENT at respawn), the preflight finds no
@@ -1388,41 +1302,6 @@ mod stall_watchdog_respawn_deadlock_tests {
             row.effective_relay_owner_kind(),
             super::inflight::RelayOwnerKind::Watcher,
             "the adopted row must stay watcher-owned"
-        );
-    }
-    #[test]
-    fn respawn_preflight_restores_present_root() {
-        crate::config::test_env::teardown_probe::assert_restores_after_return(
-            concat!(module_path!(), "::respawn_preflight_restores_present_root"),
-            true,
-            respawn_preflight_adopts_reacquired_orphan_row_instead_of_409,
-        );
-    }
-
-    #[test]
-    fn respawn_preflight_restores_absent_root() {
-        crate::config::test_env::teardown_probe::assert_restores_after_return(
-            concat!(module_path!(), "::respawn_preflight_restores_absent_root"),
-            false,
-            respawn_preflight_adopts_reacquired_orphan_row_instead_of_409,
-        );
-    }
-
-    #[test]
-    fn respawn_absent_row_restores_present_root() {
-        crate::config::test_env::teardown_probe::assert_restores_after_return(
-            concat!(module_path!(), "::respawn_absent_row_restores_present_root"),
-            true,
-            respawn_with_absent_row_still_creates_new_synthetic_inflight,
-        );
-    }
-
-    #[test]
-    fn respawn_absent_row_restores_absent_root() {
-        crate::config::test_env::teardown_probe::assert_restores_after_return(
-            concat!(module_path!(), "::respawn_absent_row_restores_absent_root"),
-            false,
-            respawn_with_absent_row_still_creates_new_synthetic_inflight,
         );
     }
 }

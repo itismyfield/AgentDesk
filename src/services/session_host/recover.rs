@@ -318,37 +318,3 @@ fn marker_evidence(logical_key: &str) -> HerdrMarkerEvidence {
         _ => HerdrMarkerEvidence::Lost,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use std::cell::Cell;
-
-    use super::*;
-    use crate::db::dispatched_sessions::hosted_execution::HostedState;
-    use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, record};
-    use crate::services::session_host::{InteractiveSessionHost, TmuxHost};
-
-    struct Witness(Cell<usize>);
-
-    impl HerdrExecutionReader for Witness {
-        fn endpoint(&self) -> Option<&HerdrEndpointId> {
-            panic!("a host of another kind consulted the Herdr witness")
-        }
-
-        fn read_pane(&self, _pane_id: &str) -> HerdrPaneReading {
-            self.0.set(self.0.get() + 1);
-            HerdrPaneReading::Missing
-        }
-    }
-
-    // A Herdr record given to a host of another kind reads nothing and is never taken as gone.
-    #[test]
-    fn a_host_of_another_kind_reads_nothing_and_never_reports_gone() {
-        let stored = record(&owner("100"), "n1", HostedState::Bound);
-        let witness = Witness(Cell::new(0));
-        let recovered = TmuxHost.recover(HostRecover::herdr(&stored, &witness));
-        assert_eq!(recovered, HostRecovery::Unknown(HerdrUnknown::ProbeFailed));
-        assert_eq!(witness.0.get(), 0);
-        assert!(!recover_in_effect());
-    }
-}

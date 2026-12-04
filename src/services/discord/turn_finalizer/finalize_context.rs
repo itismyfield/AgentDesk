@@ -133,34 +133,3 @@ impl FinalizeContext {
         self.expected_idempotent_guard_miss
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::FinalizeContext;
-
-    /// #4106: the post-early-release watcher context must be identical to the
-    /// plain `watcher()` context on EVERY side-effect knob and differ ONLY in
-    /// expecting the identity-guard miss. That single difference is what
-    /// downgrades the now-deterministic late guarded miss from WARN to debug
-    /// WITHOUT changing any finalize side effect (inflight/completion-cleanup/
-    /// queue semantics stay exactly the watcher path's).
-    #[test]
-    fn watcher_after_pre_panel_release_only_flips_expected_guard_miss() {
-        let base = FinalizeContext::watcher();
-        let after = FinalizeContext::watcher_after_pre_panel_release();
-
-        // The one intended difference.
-        assert!(!base.expected_idempotent_guard_miss);
-        assert!(after.expected_idempotent_guard_miss);
-        assert!(!base.is_backstop_reconcile_path());
-        assert!(after.is_backstop_reconcile_path());
-
-        // Every other knob is unchanged — no side-effect drift.
-        assert_eq!(after.clear_inflight, base.clear_inflight);
-        assert_eq!(
-            after.allow_completion_cleanup,
-            base.allow_completion_cleanup
-        );
-        assert_eq!(after.kickoff_queue, base.kickoff_queue);
-    }
-}

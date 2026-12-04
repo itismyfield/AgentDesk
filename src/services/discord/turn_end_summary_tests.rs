@@ -36,6 +36,7 @@ impl Isolation {
 pub(in crate::services::discord) struct Gateway {
     pub(in crate::services::discord) sent: Mutex<Vec<String>>,
     pub(in crate::services::discord) edited: Mutex<Vec<String>>,
+    silenced: Mutex<Vec<bool>>,
     fail: AtomicBool,
     pending: AtomicBool,
 }
@@ -49,11 +50,14 @@ impl Gateway {
 impl TurnGateway for Gateway {
     fn send_message<'a>(
         &'a self,
-        _: ChannelId,
+        channel: ChannelId,
         content: &'a str,
     ) -> GatewayFuture<'a, Result<MessageId, String>> {
         Box::pin(async move {
             self.sent.lock().unwrap().push(content.into());
+            let silenced =
+                crate::services::discord::outbound::notification_policy::scoped_suppresses;
+            self.silenced.lock().unwrap().push(silenced(channel.get()));
             if self.pending.load(Ordering::SeqCst) {
                 std::future::pending::<()>().await;
             }
@@ -300,6 +304,25 @@ async fn uncertain_or_cancelled_sends_are_consumed_without_a_second_producer_ret
         assert_eq!(gateway.posts(), ["-# ✅ 완료"]);
         assert!(gateway.edited.lock().unwrap().is_empty());
     }
+}
+
+// Antigravity's legacy duration footer pushed on every turn in a secretary channel.
+#[tokio::test(flavor = "current_thread")]
+async fn legacy_duration_footer_posts_silently_in_a_secretary_channel() {
+    let _isolation = Isolation::new();
+    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    let mut config = crate::config::Config::default();
+    config.discord.secretary_channels = vec!["586007".into()];
+    crate::config_live_reload::install(config);
+    let gateway = Gateway::default();
+    post_live(
+        &gateway,
+        &ProviderKind::Antigravity,
+        summary(586_007, 1, "agy"),
+    )
+    .await;
+    assert_eq!(gateway.posts().len(), 1);
+    assert_eq!(*gateway.silenced.lock().unwrap(), [true]);
 }
 
 #[tokio::test(flavor = "current_thread")]

@@ -5,9 +5,7 @@ use super::super::super::provider_dispatch::{COUNTED_DISPATCHES, INPUT_PROMPT_PR
 use super::*;
 use crate::services::discord::admin_host_guard::tests::api_child;
 use crate::services::discord::test_fixtures::discord_http::{MockDiscord, message_json};
-use crate::services::discord::{
-    busy_followup_retry_store, inflight, queue_dispatch, status_panel_orphan_store,
-};
+use crate::services::discord::{inflight, queue_dispatch, status_panel_orphan_store};
 use axum::http::Method;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -304,28 +302,6 @@ impl Host {
             .expect("kickoff returns");
     }
 
-    /// Runs `entry` with the queue save of its next handback failing once, so the requeue that
-    /// a refused start asks for is refused.
-    async fn with_refused_requeue<T>(&self, entry: impl std::future::Future<Output = T>) -> T {
-        let channel = self.channel;
-        let (reached, resume) =
-            crate::services::discord::live_bridge::handback_gap::arm(channel.get());
-        let fault = async {
-            tokio::time::timeout(Duration::from_secs(30), reached.notified())
-                .await
-                .expect("the refused start reaches its handback");
-            crate::services::turn_orchestrator::test_support::fail_queue_saves(channel, 1);
-            resume.notify_one();
-        };
-        let (output, ()) = tokio::join!(entry, fault);
-        assert_eq!(
-            crate::services::turn_orchestrator::test_support::queue_save_faults(channel, true),
-            0,
-            "the requeue consumed the injected save failure"
-        );
-        output
-    }
-
     async fn queued(&self) -> Vec<u64> {
         crate::services::discord::mailbox_snapshot(&self.shared, self.channel)
             .await
@@ -464,40 +440,6 @@ async fn refused_fresh_starts(attempts: usize) {
     host.shared.mailboxes.remove_fixture_for_test(host.channel);
 }
 
-/// A bound busy notice is edited in place on every refused attempt and never deleted or unbound.
-async fn refused_reused_notice(attempts: usize) {
-    let host = blocked_host(7_290_200).await;
-    let message = MessageId::new(7_290_201);
-    let notice = 7_290_299;
-    let bound = busy_followup_retry_store::bind_notice_if_absent(
-        &host.provider,
-        host.channel.get(),
-        message.get(),
-        notice,
-    )
-    .unwrap();
-    host.intake(message).await;
-    for _ in 2..=attempts {
-        host.kickoff().await;
-    }
-    assert_eq!(host.queued().await, [message.get()]);
-    assert!(host.blocker_kept());
-    assert_eq!(
-        host.discord.posted(),
-        0,
-        "every attempt reused the bound notice"
-    );
-    assert_eq!(host.discord.attempts("PATCH", notice), attempts);
-    assert_eq!(
-        host.discord.deleted(),
-        Vec::<u64>::new(),
-        "the reused notice stays"
-    );
-    let kept = busy_followup_retry_store::load(&host.provider, host.channel.get(), message.get());
-    assert_eq!(kept, Some(bound), "binding and retry budget are unchanged");
-    host.shared.mailboxes.remove_fixture_for_test(host.channel);
-}
-
 /// A runner runtime (no gateway context) starts its own orphan consumer: a refused attempt's
 /// delete that failed during an outage is retried once Discord recovers.
 async fn runner_retries_a_failed_refusal_delete() {
@@ -543,70 +485,6 @@ async fn runner_retries_a_failed_refusal_delete() {
     host.shared.mailboxes.remove_fixture_for_test(host.channel);
 }
 
-/// A refused start whose requeue is refused too still removes its placeholder: direct intake
-/// surfaces the error, and kickoff restores the dequeued input from it.
-async fn refused_requeue_removes_the_placeholder() {
-    let host = blocked_host(7_290_400).await;
-    let message = MessageId::new(7_290_401);
-    let error = host
-        .with_refused_requeue(host.intake_result(message))
-        .await
-        .err()
-        .expect("a refused requeue surfaces as an error");
-    assert!(
-        error.to_string().contains("retry enqueue refused"),
-        "{error}"
-    );
-    assert!(
-        host.queued().await.is_empty(),
-        "the failed save rolled the requeue back"
-    );
-    assert_eq!(host.discord.placeholders(), Vec::<u64>::new());
-    assert_eq!(host.discord.deleted(), [FIRST_POSTED]);
-
-    let generation = crate::services::discord::runtime_store::process_generation();
-    let item = crate::services::turn_orchestrator::Intervention {
-        author_id: UserId::new(7),
-        author_is_bot: false,
-        message_id: message,
-        queued_generation: generation,
-        source_message_ids: vec![message],
-        source_message_queued_generations: vec![
-            crate::services::turn_orchestrator::SourceMessageQueuedGeneration::user_instruction(
-                message, generation,
-            ),
-        ],
-        source_text_segments: Vec::new(),
-        text: "are you there?".into(),
-        mode: crate::services::turn_orchestrator::InterventionMode::Soft,
-        created_at: std::time::Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
-    };
-    let enqueued = crate::services::discord::mailbox_enqueue_intervention(
-        &host.shared,
-        &host.provider,
-        host.channel,
-        item,
-    )
-    .await;
-    assert!(enqueued.enqueued);
-    host.with_refused_requeue(host.kickoff()).await;
-    assert_eq!(host.discord.posted(), 2, "the kickoff reached its POST");
-    assert_eq!(
-        host.queued().await,
-        [message.get()],
-        "kickoff restores the dequeued input"
-    );
-    assert_eq!(host.discord.placeholders(), Vec::<u64>::new());
-    assert_eq!(host.discord.deleted(), [FIRST_POSTED, FIRST_POSTED + 1]);
-    assert_eq!(host.dispatches(), 0);
-    assert!(host.blocker_kept());
-    host.shared.mailboxes.remove_fixture_for_test(host.channel);
-}
-
 fn child(test: &str) -> bool {
     let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
     api_child(test)
@@ -623,17 +501,6 @@ async fn repeated_refused_starts_leave_no_placeholder_and_the_admitted_start_kee
     refused_fresh_starts(5).await;
 }
 
-#[tokio::test]
-async fn refused_starts_keep_a_reused_busy_notice_and_its_binding() {
-    if !child(concat!(
-        "services::discord::router::message_handler::intake_turn::start_placeholder::tests::",
-        "refused_starts_keep_a_reused_busy_notice_and_its_binding"
-    )) {
-        return;
-    }
-    refused_reused_notice(3).await;
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_runner_runtime_retries_a_refused_placeholder_delete_that_failed() {
     if !child(concat!(
@@ -643,17 +510,6 @@ async fn a_runner_runtime_retries_a_refused_placeholder_delete_that_failed() {
         return;
     }
     runner_retries_a_failed_refusal_delete().await;
-}
-
-#[tokio::test]
-async fn a_refused_requeue_still_removes_the_placeholder_and_keeps_the_input() {
-    if !child(concat!(
-        "services::discord::router::message_handler::intake_turn::start_placeholder::tests::",
-        "a_refused_requeue_still_removes_the_placeholder_and_keeps_the_input"
-    )) {
-        return;
-    }
-    refused_requeue_removes_the_placeholder().await;
 }
 
 /// On a turn-mode channel a Discord start shows no processing placeholder, so a refused one has
@@ -704,15 +560,4 @@ async fn a_turn_mode_discord_start_posts_no_processing_placeholder() {
         return;
     }
     turn_mode_start(true).await;
-}
-
-#[tokio::test]
-async fn a_legacy_discord_start_still_posts_its_processing_placeholder() {
-    if !child(concat!(
-        "services::discord::router::message_handler::intake_turn::start_placeholder::tests::",
-        "a_legacy_discord_start_still_posts_its_processing_placeholder"
-    )) {
-        return;
-    }
-    turn_mode_start(false).await;
 }

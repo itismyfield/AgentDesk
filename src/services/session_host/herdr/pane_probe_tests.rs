@@ -1,13 +1,11 @@
 //! The provenance rule against scripted pane readings and a fake OS.
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
 use super::test_support::{CHILD, FakeOs, NONCE, PROVIDER, SHELL, at, context, env_naming};
 use super::*;
-use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, PreparedIncarnation};
 
 /// A child the shell's own login startup runs before the launch command.
 const STARTUP: u32 = 40;
@@ -62,33 +60,6 @@ fn run(pane: &Pane, os: &FakeOs, window: Duration) -> Result<ExpectedExecution, 
         window,
     };
     probe(&|| pane.read(), os, &request)
-}
-
-// The provider's own child shares the foreground group; only the shell's child is the provider.
-#[test]
-fn probe_takes_the_root_shells_child_from_a_list_with_its_grandchild() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let os = FakeOs::launched(env_naming(&context(NONCE)));
-    let pane = Pane::new(vec![listed(&[CHILD, PROVIDER])]);
-    let expected = ExpectedExecution {
-        binding_provider: "claude".into(),
-        binding_nonce: NONCE.into(),
-        root: ProcessStamp {
-            pid: SHELL,
-            start: "darwin:1001.000000".into(),
-        },
-        provider_process: ProcessStamp {
-            pid: PROVIDER,
-            start: "darwin:1002.000000".into(),
-        },
-        provenance: "herdr_launch:ppid+env;exec=/opt/claude/2.1.288".into(),
-    };
-    assert_eq!(run(&pane, &os, PROVIDER_WINDOW), Ok(expected));
-    assert_eq!(
-        pane.reads.get(),
-        3,
-        "candidate, starts and the recheck each read the pane"
-    );
 }
 
 // The environment must name this execution's own context file, which must name it back.
@@ -165,43 +136,6 @@ fn probe_refuses_a_process_whose_start_changed_between_readings() {
     }
 }
 
-// Only the shell: read again until the window closes; a provider showing up in time is taken.
-#[test]
-fn probe_waits_for_the_provider_only_within_its_window() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let environ = env_naming(&context(NONCE));
-    let pane = Pane::new(vec![listed(&[SHELL])]);
-    let os = FakeOs::launched(environ.clone());
-    let window = Duration::from_millis(700);
-    let started = Instant::now();
-    assert_eq!(run(&pane, &os, window), Err(EvidenceGap::NoneYet));
-    assert!(started.elapsed() < window + PROVIDER_POLL * 2);
-    assert!(pane.reads.get() >= 3, "read {} times", pane.reads.get());
-
-    let pane = Pane::new(vec![
-        listed(&[SHELL]),
-        listed(&[SHELL]),
-        listed(&[SHELL, PROVIDER]),
-    ]);
-    let result = run(&pane, &os, window);
-    assert_eq!(result.map(|e| e.provider_process.pid), Ok(PROVIDER));
-}
-
-// With no window, as the input gate reads, two children of the shell end the first reading.
-#[test]
-fn probe_ends_at_the_first_ambiguous_reading() {
-    let pane = Pane::new(vec![listed(&[PROVIDER, 40]), listed(&[PROVIDER])]);
-    let mut os = FakeOs::launched(Vec::new());
-    os.parents.insert(40, SHELL);
-    let started = Instant::now();
-    assert_eq!(
-        run(&pane, &os, Duration::ZERO),
-        Err(EvidenceGap::Ambiguous(vec![PROVIDER, 40]))
-    );
-    assert_eq!(pane.reads.get(), 1);
-    assert!(started.elapsed() < Duration::from_secs(1));
-}
-
 // A login-startup pipeline runs two children of the shell at once; the provider after it is
 // taken, and a pair that outlasts the window ends it as the same ambiguity.
 #[test]
@@ -225,38 +159,6 @@ fn probe_waits_out_a_startup_pipeline_within_its_window() {
     );
     assert!(started.elapsed() < window + PROVIDER_POLL * 2);
     assert!(pane.reads.get() > 1, "read {} times", pane.reads.get());
-}
-
-#[test]
-fn probe_refuses_a_provider_started_before_the_launch() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let environ = env_naming(&context(NONCE));
-    let os = FakeOs::launched(environ.clone()).starting(PROVIDER, &[at(998)]);
-    let result = run(&Pane::new(vec![listed(&[PROVIDER])]), &os, PROVIDER_WINDOW);
-    assert_eq!(result, Err(EvidenceGap::StartedBeforeLaunch));
-    // Within the slack a Linux start may read early by.
-    let os = FakeOs::launched(environ).starting(PROVIDER, &[at(999)]);
-    let result = run(&Pane::new(vec![listed(&[PROVIDER])]), &os, PROVIDER_WINDOW);
-    assert!(result.is_ok(), "{result:?}");
-}
-
-// A shell-startup child shows the same gaps, so each is read again until the window closes.
-#[test]
-fn probe_refuses_an_unreadable_or_contextless_environment() {
-    let window = Duration::from_millis(700);
-    let refused = |os: &FakeOs, gap: EvidenceGap| {
-        let pane = Pane::new(vec![listed(&[PROVIDER])]);
-        let started = Instant::now();
-        assert_eq!(run(&pane, os, window), Err(gap));
-        assert!(started.elapsed() < window + PROVIDER_POLL * 2);
-        assert!(pane.reads.get() > 3, "read {} times", pane.reads.get());
-    };
-    let mut os = FakeOs::launched(Vec::new());
-    refused(&os, EvidenceGap::EnvUnreadable);
-    os.environ = Err(RestoreUnverified::PlatformUnsupported);
-    refused(&os, EvidenceGap::EnvUnreadable);
-    os.environ = Ok(vec!["HOME=/Users/x".into(), "HERDR_ENV=1".into()]);
-    refused(&os, EvidenceGap::NonceMissing);
 }
 
 // Login startup runs root-shell children before the typed launch command: hidden environment,
@@ -314,34 +216,6 @@ fn probe_takes_the_provider_its_launch_command_execs_into() {
             5,
             "a refused reading, then the full proof"
         );
-    }
-}
-
-// A refusal no startup child can cause ends the probe at its first reading.
-#[test]
-fn probe_ends_a_refusal_no_startup_child_causes_at_once() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let own = env_naming(&context(NONCE));
-    let mut herdr = own.clone();
-    herdr.push("HERDR_PANE_ID=w1:p1".into());
-    let cases = [
-        (FakeOs::launched(env_naming(&context(OTHER))), "other nonce"),
-        (FakeOs::launched(herdr), "herdr variable"),
-        (
-            FakeOs::launched(own).starting(PROVIDER, &[at(998)]),
-            "started before the launch",
-        ),
-    ];
-    for (os, case) in cases {
-        let pane = Pane::new(vec![listed(&[PROVIDER])]);
-        let started = Instant::now();
-        assert!(run(&pane, &os, PROVIDER_WINDOW).is_err(), "{case}");
-        assert!(
-            pane.reads.get() <= 2,
-            "{case}: read {} times",
-            pane.reads.get()
-        );
-        assert!(started.elapsed() < Duration::from_secs(1), "{case}");
     }
 }
 

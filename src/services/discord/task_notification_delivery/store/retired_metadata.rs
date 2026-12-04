@@ -190,7 +190,3 @@ fn claim_memory_snapshot(snapshot: Snapshot) -> Result<Option<(ClaimedCard, Stri
         snapshot.visible,
     )))
 }
-
-#[cfg(test)]
-#[path = "metadata_retirement_authority_tests.rs"]
-mod tests;

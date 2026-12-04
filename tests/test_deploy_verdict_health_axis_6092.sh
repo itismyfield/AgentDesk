@@ -290,7 +290,8 @@ else
 fi
 # Nothing may build the set except through the wrapper, or a call site could
 # supply its own structural proof and drift from the body.
-for f in "$REPO_ROOT/scripts/deploy-release.sh" "$REPO_ROOT/scripts/deploy.sh" \
+PEER_VERDICT_SH="$REPO_ROOT/scripts/lib/deploy_peer_verdict.sh"
+for f in "$REPO_ROOT/scripts/deploy-release.sh" "$REPO_ROOT/scripts/deploy.sh" "$PEER_VERDICT_SH" \
     "$REPO_ROOT/scripts/_defaults.sh"; do
     [ -e "$f" ] || continue
     builders=$(grep -n "_health_json_deploy_nonblocking_ere " "$f" \
@@ -319,8 +320,7 @@ done
 HEALTHY_WITH_STALE='{"db":true,"dashboard":true,"server_up":true,"status":"healthy","ok":true,"degraded_reasons":["some_stale_reason"]}'
 expect_ready "a healthy body is ready whatever stale reasons it carries" "$HEALTHY_WITH_STALE"
 # The diagnostic must not classify reasons the health axis never refused.
-DEPLOY_SH="$REPO_ROOT/scripts/deploy-release.sh"
-diag=$(grep -n -B4 '_health_json_deploy_blocking_reasons' "$DEPLOY_SH" || true)
+diag=$(grep -n -B4 '_health_json_deploy_blocking_reasons' "$PEER_VERDICT_SH" || true)
 if grep -q 'health_ready' <<<"$diag" && grep -q 'degraded' <<<"$diag"; then
     pass "the timeout diagnostic runs only when the health axis refused a degraded body"
 else

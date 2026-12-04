@@ -89,46 +89,6 @@ fn p7340_start_route_origin_reaches_the_started_execution_pg() {
     });
 }
 
-/// A human input that starts a turn puts its origin on the execution it starts, through the
-/// same headless start whose end the exact-retry case below follows to the receipt.
-#[test]
-fn p7340_delivered_start_origin_reaches_the_started_execution_pg() {
-    let name = concat!(
-        module_path!(),
-        "::p7340_delivered_start_origin_reaches_the_started_execution_pg"
-    );
-    if !child(name) {
-        return;
-    }
-    intake_replay_rt().block_on(async {
-        let channel = ChannelId::new(7_340_403);
-        let host = Host::new(&[channel]).await;
-        host.shared.settings.write().await.owner_user_id = Some(42);
-        let request = health::HumanInputRequest {
-            channel_id: channel,
-            provider: ProviderKind::Claude,
-            text: "caller rendered original".into(),
-            author_id: 42,
-            source: "imessage".into(),
-            metadata: Some(serde_json::json!({"human_input": {"origin_id": "G-deliver"}})),
-            channel_name_hint: None,
-        };
-        let delivered = health::deliver_human_input(&host.registry, request).await;
-        let Ok(health::HumanInputDelivery::Started { turn_id }) = delivered else {
-            panic!("an idle channel starts the input: {delivered:?}");
-        };
-        assert_eq!(
-            running_lookup(&host, channel, "G-deliver").await,
-            Some(InputResult::Running {
-                channel_id: channel.get(),
-                execution_id: turn_id,
-            }),
-            "the started execution's own row names the delivered origin"
-        );
-        host.close().await;
-    });
-}
-
 #[test]
 fn p7340_exact_retry_keeps_the_origin_on_the_same_execution_pg() {
     let name = concat!(

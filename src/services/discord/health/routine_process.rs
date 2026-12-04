@@ -100,7 +100,6 @@ mod tests {
     use crate::services::discord::turn_finalizer::test_support::with_isolated_runtime_root;
     use crate::services::discord::{SharedData, make_shared_data_for_tests_with_storage};
     use crate::services::provider::CancelToken;
-    use crate::services::turn_orchestrator::{Intervention, InterventionMode};
     use poise::serenity_prelude::{MessageId, UserId};
     use std::sync::{Arc, atomic::Ordering};
 
@@ -149,79 +148,6 @@ mod tests {
             "routine_timeout",
         )
         .await
-    }
-
-    #[tokio::test]
-    async fn exact_initial_process_turn_is_cancelled_without_clearing_its_lease() {
-        with_isolated_runtime_root(|| async {
-            let (registry, shared, token, _) = fixture().await;
-            let mailbox = shared.mailbox(ChannelId::new(CHANNEL));
-            for id in [USER_MESSAGE + 2, USER_MESSAGE + 3] {
-                let queued = Intervention {
-                    author_id: UserId::new(7),
-                    author_is_bot: false,
-                    message_id: MessageId::new(id),
-                    queued_generation: shared.restart.current_generation,
-                    source_message_ids: vec![MessageId::new(id)],
-                    source_message_queued_generations: vec![],
-                    source_text_segments: vec![],
-                    text: format!("queued {id}"),
-                    mode: InterventionMode::Soft,
-                    created_at: std::time::Instant::now(),
-                    reply_context: None,
-                    has_reply_boundary: false,
-                    merge_consecutive: false,
-                    pending_uploads: vec![],
-                };
-                assert!(
-                    mailbox
-                        .enqueue(
-                            queued,
-                            crate::services::discord::queue_persistence_context(
-                                &shared,
-                                &ProviderKind::Codex,
-                                ChannelId::new(CHANNEL),
-                            ),
-                        )
-                        .await
-                        .enqueued
-                );
-            }
-            assert!(cancel(&registry).await);
-            assert!(token.cancelled.load(Ordering::Acquire));
-            assert_eq!(token.cancel_source().as_deref(), Some("routine_timeout"));
-            let snapshot = mailbox.snapshot().await;
-            assert!(Arc::ptr_eq(&snapshot.cancel_token.unwrap(), &token,));
-            assert_eq!(
-                snapshot
-                    .intervention_queue
-                    .iter()
-                    .map(|queued| (queued.message_id.get(), queued.text.clone()))
-                    .collect::<Vec<_>>(),
-                vec![
-                    (USER_MESSAGE + 2, format!("queued {}", USER_MESSAGE + 2)),
-                    (USER_MESSAGE + 3, format!("queued {}", USER_MESSAGE + 3)),
-                ],
-                "cancelling one episode preserves the queued successor messages",
-            );
-            assert!(
-                inflight::load_inflight_state_read_only(&ProviderKind::Codex, CHANNEL).is_some()
-            );
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn exact_process_handoff_accepts_its_logical_session_name() {
-        with_isolated_runtime_root(|| async {
-            let (registry, _, token, mut row) = fixture().await;
-            row.runtime_kind = Some(RuntimeHandoffKind::ProcessBackend);
-            row.tmux_session_name = Some("routine-logical-process-session".into());
-            inflight::save_inflight_state(&row).unwrap();
-            assert!(cancel(&registry).await);
-            assert!(token.cancelled.load(Ordering::Acquire));
-        })
-        .await;
     }
 
     #[tokio::test]

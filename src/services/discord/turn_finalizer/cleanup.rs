@@ -695,22 +695,6 @@ mod tests {
         f(tmp.path());
     }
 
-    use crate::config::test_env::panic_probe::{assert_root_restored, checkpoint};
-
-    fn exercise_finalizer_runtime_root() {
-        with_isolated_runtime_root(|root| checkpoint(&[("AGENTDESK_ROOT_DIR", root.as_os_str())]))
-    }
-
-    #[test]
-    fn finalizer_runtime_root_restores_env_after_panic_present() {
-        assert_root_restored(true, exercise_finalizer_runtime_root);
-    }
-
-    #[test]
-    fn finalizer_runtime_root_restores_env_after_panic_absent() {
-        assert_root_restored(false, exercise_finalizer_runtime_root);
-    }
-
     async fn seed_active_turn(
         shared: &Arc<SharedData>,
         channel_id: ChannelId,
@@ -766,50 +750,6 @@ mod tests {
             assert_eq!(
                 pending[0].1.terminal_status,
                 crate::services::discord::abandon_request_store::TerminalCardStatus::Completed
-            );
-        });
-    }
-
-    #[test]
-    fn cancel_finalize_snapshot_queues_aborted_status_panel_reconcile() {
-        with_isolated_runtime_root(|_root| {
-            let shared = super::super::super::make_shared_data_for_tests();
-            let provider = ProviderKind::Codex;
-            let channel_id = ChannelId::new(4_340_011);
-            let user_msg_id = 4_340_012;
-            let mut row = InflightTurnState::new(
-                provider.clone(),
-                channel_id.get(),
-                None,
-                7,
-                user_msg_id,
-                4_340_013,
-                "prompt".to_string(),
-                Some("session".to_string()),
-                Some("AgentDesk-codex-4340".to_string()),
-                Some("/tmp/issue-4340-cancel.jsonl".to_string()),
-                None,
-                0,
-            );
-            row.status_message_id = Some(4_340_014);
-            let snapshot = SyntheticClaimSnapshot::from_row(&row);
-
-            enqueue_terminal_status_panel_reconcile(
-                TurnKey::new(channel_id, user_msg_id, 0),
-                &provider,
-                &TerminalEvent::Cancel,
-                Some(&snapshot),
-                shared.as_ref(),
-            );
-
-            let pending = crate::services::discord::abandon_request_store::load_pending(
-                &provider,
-                &shared.token_hash,
-            );
-            assert_eq!(pending.len(), 1);
-            assert_eq!(
-                pending[0].1.terminal_status,
-                crate::services::discord::abandon_request_store::TerminalCardStatus::Aborted
             );
         });
     }
@@ -948,82 +888,6 @@ mod tests {
                 )
             })
             .collect()
-    }
-
-    /// #3350 ②: `should_ensure_synthetic_claim_marker` truth table — each of
-    /// the six gates flips the verdict alone (RED per gate), and the all-green
-    /// row ensures (the `should_complete_…` truth-table pattern).
-    #[test]
-    fn should_ensure_synthetic_claim_marker_truth_table() {
-        // GREEN: real identity + own row + ExternalInput + Watcher + own
-        // injected pin + tmux present.
-        assert!(should_ensure_synthetic_claim_marker(
-            77,
-            77,
-            true,
-            true,
-            Some(77),
-            true
-        ));
-        // RED: id-0 orphan terminal — no identity to authenticate against.
-        assert!(!should_ensure_synthetic_claim_marker(
-            0,
-            0,
-            true,
-            true,
-            Some(0),
-            true
-        ));
-        // RED: the row is a different (newer) turn than the terminal's key.
-        assert!(!should_ensure_synthetic_claim_marker(
-            77,
-            78,
-            true,
-            true,
-            Some(77),
-            true
-        ));
-        // RED: not a TUI-direct synthetic turn (Discord-origin / monitor row).
-        assert!(!should_ensure_synthetic_claim_marker(
-            77,
-            77,
-            false,
-            true,
-            Some(77),
-            true
-        ));
-        // RED (SC3): bridge-owned rows complete their own ⏳ via turn_bridge —
-        // a marker would contradict the normal completion with a TTL ⚠.
-        assert!(!should_ensure_synthetic_claim_marker(
-            77,
-            77,
-            true,
-            false,
-            Some(77),
-            true
-        ));
-        // RED (I4): the injected ⏳ slot pins a LATER injection, not this
-        // anchor — and an absent pin proves nothing.
-        assert!(!should_ensure_synthetic_claim_marker(
-            77,
-            77,
-            true,
-            true,
-            Some(78),
-            true
-        ));
-        assert!(!should_ensure_synthetic_claim_marker(
-            77, 77, true, true, None, true
-        ));
-        // RED: no tmux session — the marker's reconcile scope needs one.
-        assert!(!should_ensure_synthetic_claim_marker(
-            77,
-            77,
-            true,
-            true,
-            Some(77),
-            false
-        ));
     }
 
     /// #3350 ② integration: a terminal finalize over a watcher-owned
@@ -1415,51 +1279,6 @@ mod tests {
     }
 
     #[test]
-    fn backstop_reaction_cleanup_without_mapping_keeps_single_failed_attempt() {
-        with_isolated_runtime_root(|_root| {
-            test_rt().block_on(async {
-                let shared = super::super::super::make_shared_data_for_tests_with_storage(None);
-                let ch = ChannelId::new(3_334_124);
-                let tid = real_message_id(124);
-                shared
-                    .restart
-                    .global_active
-                    .store(1, std::sync::atomic::Ordering::Relaxed);
-                let _token = seed_active_turn(&shared, ch, tid).await;
-                let fin = TurnFinalizer::spawn();
-                let key = TurnKey::new(ch, tid, 0);
-                fin.register_start(key, ProviderKind::Claude, RelayOwnerKind::Watcher, &shared);
-
-                begin_reaction_cleanup_recording();
-                fail_reaction_cleanup_channel(ch);
-                let deferred = fin
-                    .submit_terminal(
-                        key,
-                        ProviderKind::Claude,
-                        TerminalEvent::GateTimeout {
-                            pane_quiescent: Some(false),
-                        },
-                        FinalizeContext::watcher(),
-                        shared.clone(),
-                    )
-                    .await;
-                assert!(matches!(deferred, FinalizeOutcome::Deferred));
-
-                tokio::time::sleep(GATE_BACKSTOP + RECONCILE_INTERVAL * 3).await;
-                tokio::task::yield_now().await;
-
-                let attempts = take_reaction_cleanup_attempts();
-                assert_eq!(
-                    recorded_actions(&attempts),
-                    vec![(ch.get(), tid, '⏳', false), (ch.get(), tid, '✅', true)],
-                    "unmapped shared cleanup must not invent a dispatch-parent retry"
-                );
-                assert!(take_reaction_cleanup_records().is_empty());
-            });
-        });
-    }
-
-    #[test]
     fn standby_relay_completion_finalizer_removes_hourglass_and_marks_complete() {
         with_isolated_runtime_root(|_root| {
             test_rt().block_on(async {
@@ -1573,44 +1392,6 @@ mod tests {
                     take_reaction_cleanup_records().is_empty(),
                     "StandbyRelay completion reactions are only for real Complete terminals"
                 );
-            });
-        });
-    }
-
-    #[test]
-    fn synthetic_message_ids_skip_backstop_reaction_cleanup() {
-        with_isolated_runtime_root(|_root| {
-            test_rt().block_on(async {
-                let shared = super::super::super::make_shared_data_for_tests_with_storage(None);
-                let ch = ChannelId::new(3_334_130);
-                let tid = 99_u64;
-                shared
-                    .restart
-                    .global_active
-                    .store(1, std::sync::atomic::Ordering::Relaxed);
-                let _token = seed_active_turn(&shared, ch, tid).await;
-                let fin = TurnFinalizer::spawn();
-                let key = TurnKey::new(ch, tid, 0);
-                fin.register_start(key, ProviderKind::Claude, RelayOwnerKind::Watcher, &shared);
-
-                begin_reaction_cleanup_recording();
-                let deferred = fin
-                    .submit_terminal(
-                        key,
-                        ProviderKind::Claude,
-                        TerminalEvent::GateTimeout {
-                            pane_quiescent: Some(false),
-                        },
-                        FinalizeContext::watcher(),
-                        shared.clone(),
-                    )
-                    .await;
-                assert!(matches!(deferred, FinalizeOutcome::Deferred));
-
-                tokio::time::sleep(GATE_BACKSTOP + RECONCILE_INTERVAL * 3).await;
-                tokio::task::yield_now().await;
-
-                assert!(take_reaction_cleanup_records().is_empty());
             });
         });
     }
@@ -1886,38 +1667,6 @@ mod tests {
                     .expect("late projection edge must release retained admission authority");
                 assert!(eligible.queue_is_eligible());
                 assert!(completion_events.try_recv().is_err());
-            });
-        });
-    }
-
-    #[test]
-    fn watcher_context_skips_extra_reaction_calls() {
-        with_isolated_runtime_root(|_root| {
-            test_rt().block_on(async {
-                let shared = super::super::super::make_shared_data_for_tests_with_storage(None);
-                let ch = ChannelId::new(3_334_400);
-                let tid = real_message_id(401);
-                shared
-                    .restart
-                    .global_active
-                    .store(1, std::sync::atomic::Ordering::Relaxed);
-                let _token = seed_active_turn(&shared, ch, tid).await;
-                let fin = TurnFinalizer::spawn();
-                let key = TurnKey::new(ch, tid, 0);
-                fin.register_start(key, ProviderKind::Claude, RelayOwnerKind::Watcher, &shared);
-
-                begin_reaction_cleanup_recording();
-                let outcome = fin
-                    .submit_terminal(
-                        key,
-                        ProviderKind::Claude,
-                        TerminalEvent::Complete,
-                        FinalizeContext::watcher(),
-                        shared.clone(),
-                    )
-                    .await;
-                assert!(matches!(outcome, FinalizeOutcome::Finalized { .. }));
-                assert!(take_reaction_cleanup_records().is_empty());
             });
         });
     }

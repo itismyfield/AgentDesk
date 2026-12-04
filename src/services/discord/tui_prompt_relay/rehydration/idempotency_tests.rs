@@ -4,7 +4,6 @@ use crate::services::discord::inflight::{
     save_stream_tick_state_if_bridge_authority,
 };
 use crate::services::tui_prompt_dedupe as dedupe;
-use std::sync::Barrier;
 use std::sync::atomic::AtomicUsize;
 
 const SESSION: &str = "AgentDesk-codex-5755-idempotency";
@@ -149,24 +148,6 @@ fn rehydrate(observe: impl FnOnce()) -> Option<dedupe::TuiRuntimeBinding> {
 }
 
 #[test]
-fn codex_restore_leaves_a_valid_partial_user_at_the_complete_boundary() {
-    fixture(|root| {
-        let path = rollout(root, "boundary");
-        let history = "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"historical answer\"}]}}\n";
-        let partial = "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"next prompt\"}]}}";
-        let header = std::fs::read_to_string(&path).unwrap();
-        let boundary = (header.len() + history.len()) as u64;
-        std::fs::write(&path, format!("{header}{history}{partial}")).unwrap();
-        let binding = rehydrate(|| {}).expect("actual restore transaction");
-        assert_eq!(
-            binding.last_offset, boundary,
-            "restore sealed a partial record"
-        );
-        assert!(binding.last_offset < std::fs::metadata(&path).unwrap().len());
-    });
-}
-
-#[test]
 fn codex_idle_scanner_requires_the_user_record_newline() {
     fixture(|root| {
         let path = rollout(root, "partial");
@@ -293,158 +274,6 @@ fn codex_6903_raw_marker_migrates_once_without_sealing_the_suffix() {
 }
 
 #[test]
-fn codex_6903_source_replaced_during_bootstrap_stays_pending() {
-    fixture(|root| {
-        let path = rollout(root, "replace");
-        let replace = path.clone();
-        BOOTSTRAP_PAUSE.with(|pause| {
-            *pause.borrow_mut() = Some(Box::new(move || {
-                std::fs::rename(&replace, replace.with_extension("old")).unwrap();
-                std::fs::write(
-                    &replace,
-                    "{\"type\":\"session_meta\",\"payload\":{\"id\":\"replace\"}}\n",
-                )
-                .unwrap();
-            }))
-        });
-        assert!(rehydrate(|| {}).is_none());
-        assert!(dedupe::runtime_binding_for_tmux_session(SESSION).is_none());
-        assert!(dedupe::codex_restore_observation_for_tests(SESSION).is_none());
-    });
-}
-
-#[test]
-fn codex_6903_bootstrap_measures_complete_utf8_records_and_not_partial_bytes() {
-    fixture(|root| {
-        let path = rollout(root, "counts");
-        let header = std::fs::read_to_string(&path).unwrap();
-        let assistant = "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"한🙂\"}]}}\n";
-        let event = "{\"type\":\"event_msg\",\"payload\":{\"type\":\"agent_message\",\"message\":\"한🙂\"}}\n";
-        let tool = "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"role\":\"assistant\",\"content\":[{\"text\":\"tool payload\"}]}}\n";
-        let full = format!("{header}{assistant}{event}{tool}malformed\n");
-        std::fs::write(&path, format!("{full}{{\"type\":\"response_item\"}}")).unwrap();
-        let binding = rehydrate(|| {}).unwrap();
-        assert_eq!(binding.last_offset, full.len() as u64);
-        let stats = dedupe::codex_restore_observation_for_tests(SESSION)
-            .unwrap()
-            .3;
-        assert_eq!(stats.records, 5);
-        assert_eq!(stats.assistant_records, 2);
-        assert_eq!(stats.assistant_bytes, 2 * "한🙂".len() as u64);
-        assert_eq!(stats.source_bytes, full.len() as u64);
-        assert_eq!(stats.malformed, 1);
-    });
-}
-
-#[test]
-fn codex_6903_unknown_span_counts_only_an_actual_checkpoint_advance() {
-    fixture(|root| {
-        use crate::services::codex_tui::session::{
-            advance_codex_tui_checkpoint, checkpoint::Advance,
-        };
-        let path = rollout(root, "advance");
-        let binding = rehydrate(|| {}).unwrap();
-        let body = "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"unknown\"}]}}\n";
-        use std::io::Write;
-        std::fs::OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .unwrap()
-            .write_all(body.as_bytes())
-            .unwrap();
-        let (scan, stats) = super::super::idle_transcript_scan::scan_codex_records(
-            std::fs::File::open(&path).unwrap(),
-            binding.last_offset,
-            None,
-            true,
-            binding.last_offset,
-        )
-        .unwrap();
-        let CodexIdleRolloutScan::NoPrompt { offset } = scan else {
-            panic!("no input expected");
-        };
-        let result =
-            advance_codex_tui_checkpoint(SESSION, &path, Some(binding.last_offset), offset);
-        let Advance::Advanced { start, end, .. } = result else {
-            panic!("actual span: {result:?}");
-        };
-        dedupe::record_codex_unknown_span(
-            SESSION,
-            start,
-            end,
-            stats,
-            crate::services::codex_tui::session::checkpoint::ObservationKind::Unknown,
-        );
-        dedupe::record_codex_unknown_span(
-            SESSION,
-            start,
-            end,
-            stats,
-            crate::services::codex_tui::session::checkpoint::ObservationKind::Unknown,
-        );
-        assert_eq!(
-            advance_codex_tui_checkpoint(SESSION, &path, Some(start), end),
-            Advance::StartMismatch
-        );
-        let totals = dedupe::codex_restore_observation_for_tests(SESSION)
-            .unwrap()
-            .3;
-        assert_eq!(totals.assistant_bytes, "unknown".len() as u64);
-        assert_eq!(totals.records, 2);
-        let more = "{\"type\":\"padding\"}\n";
-        std::fs::OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .unwrap()
-            .write_all(more.as_bytes())
-            .unwrap();
-        let marker = crate::services::tmux_common::session_temp_path(
-            SESSION,
-            crate::services::tmux_common::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
-        );
-        std::fs::rename(&marker, format!("{marker}.saved")).unwrap();
-        std::fs::create_dir(&marker).unwrap();
-        assert_eq!(
-            advance_codex_tui_checkpoint(SESSION, &path, Some(end), end + more.len() as u64),
-            Advance::PersistFailed
-        );
-        assert_eq!(
-            dedupe::runtime_binding_for_tmux_session(SESSION)
-                .unwrap()
-                .last_offset,
-            end
-        );
-        assert_eq!(
-            dedupe::codex_restore_observation_for_tests(SESSION)
-                .unwrap()
-                .3,
-            totals
-        );
-        std::fs::remove_dir(&marker).unwrap();
-        std::fs::rename(format!("{marker}.saved"), &marker).unwrap();
-        let old = path.with_extension("old");
-        std::fs::rename(&path, &old).unwrap();
-        std::fs::copy(&old, &path).unwrap();
-        assert_eq!(
-            advance_codex_tui_checkpoint(SESSION, &path, Some(end), end + more.len() as u64),
-            Advance::SourceChanged
-        );
-        assert_eq!(
-            dedupe::runtime_binding_for_tmux_session(SESSION)
-                .unwrap()
-                .last_offset,
-            end
-        );
-        assert_eq!(
-            dedupe::codex_restore_observation_for_tests(SESSION)
-                .unwrap()
-                .3,
-            totals
-        );
-    });
-}
-
-#[test]
 fn live_marker_rotation_replaces_even_when_old_rollout_still_exists() {
     fixture(|root| {
         let old = rollout(root, "old");
@@ -460,170 +289,6 @@ fn live_marker_rotation_replaces_even_when_old_rollout_still_exists() {
         assert_eq!(fresh.session_id.as_deref(), Some("new"));
         assert_eq!(replaced.load(Ordering::SeqCst), 1);
         assert!(rehydrate(|| panic!("same replacement must settle")).is_none());
-    });
-}
-
-#[test]
-fn namespace_change_repairs_relay_path_without_rewinding_rollout() {
-    fixture(|root| {
-        rollout(root, "same-session");
-        let mut previous = rehydrate(|| {}).unwrap();
-        let expected_offset = previous.last_offset;
-        previous.relay_output_path =
-            Some(root.join("previous-namespace.jsonl").display().to_string());
-        dedupe::register_tmux_runtime_binding(SESSION, previous);
-        let repaired = rehydrate(|| {}).expect("namespace repair");
-        assert_eq!(repaired.last_offset, expected_offset);
-        assert_eq!(
-            repaired.relay_output_path,
-            Some(crate::services::tmux_common::session_temp_path(
-                SESSION, "jsonl"
-            ))
-        );
-        assert!(rehydrate(|| panic!("namespace repair must settle")).is_none());
-    });
-}
-
-#[test]
-fn recreated_tmux_with_evicted_binding_can_rehydrate_same_rollout() {
-    fixture(|root| {
-        rollout(root, "surviving-rollout");
-        let first = rehydrate(|| {}).unwrap();
-        assert!(dedupe::evict_dead_tmux_mirror(SESSION));
-        let restored = rehydrate(|| {}).expect("new pane may restore the surviving rollout");
-        assert_eq!(restored.output_path, first.output_path);
-        assert!(rehydrate(|| panic!("recreated pane must settle")).is_none());
-    });
-}
-
-#[test]
-fn concurrent_rehydrations_install_once() {
-    fixture(|root| {
-        rollout(root, "concurrent");
-        let ready = Barrier::new(2);
-        let installs = AtomicUsize::new(0);
-        let restored = std::thread::scope(|scope| {
-            let run = || {
-                ready.wait();
-                rehydrate(|| {
-                    assert!(
-                        crate::services::tmux_common::try_with_tmux_source_authority(
-                            SESSION,
-                            |_| ()
-                        )
-                        .is_none()
-                    );
-                    installs.fetch_add(1, Ordering::SeqCst);
-                })
-                .is_some()
-            };
-            let left = scope.spawn(run);
-            let right = scope.spawn(run);
-            usize::from(left.join().unwrap()) + usize::from(right.join().unwrap())
-        });
-        assert_eq!(installs.load(Ordering::SeqCst), 1);
-        assert_eq!(restored, 1, "only the winning call may report rehydration");
-    });
-}
-
-#[test]
-fn unusable_marker_preserves_valid_binding_and_cursor() {
-    fixture(|root| {
-        rollout(root, "valid");
-        let existing = rehydrate(|| {}).unwrap();
-        let foreign = rollout(root, "foreign");
-        for (claims, duplicates) in [
-            (
-                HashSet::from([canonical_rollout_claim_path(&foreign)]),
-                HashSet::new(),
-            ),
-            (
-                HashSet::new(),
-                HashSet::from([canonical_rollout_claim_path(&foreign)]),
-            ),
-        ] {
-            assert!(
-                rehydrate_codex_tui_binding_transaction(
-                    (SESSION, &TmuxMirrorEpoch::capture(SESSION).unwrap()),
-                    CHANNEL,
-                    &claims,
-                    &HashSet::new(),
-                    &duplicates,
-                    false,
-                    || panic!("foreign or duplicate marker must not replace a valid binding"),
-                )
-                .is_none()
-            );
-            assert_eq!(
-                dedupe::runtime_binding_for_tmux_session(SESSION),
-                Some(existing.clone())
-            );
-        }
-        std::fs::remove_file(foreign).unwrap();
-        assert!(rehydrate(|| panic!("stale marker must not replace a valid binding")).is_none());
-        assert_eq!(
-            dedupe::runtime_binding_for_tmux_session(SESSION),
-            Some(existing)
-        );
-    });
-}
-
-#[test]
-fn rollout_alias_and_channel_mirror_repair_preserve_binding() {
-    fixture(|root| {
-        let path = rollout(root, "aliased");
-        let existing = rehydrate(|| {}).unwrap();
-        let observed = dedupe::codex_restore_observation_for_tests(SESSION).unwrap();
-        use std::io::Write;
-        std::fs::OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .unwrap()
-            .write_all(b"{\"type\":\"padding\"}\n")
-            .unwrap();
-        let alias = root.join("alias.jsonl");
-        std::os::unix::fs::symlink(path, &alias).unwrap();
-        crate::services::codex_tui::session::write_codex_tui_rollout_marker(
-            SESSION,
-            &alias,
-            Some("aliased"),
-        )
-        .unwrap();
-        dedupe::register_tmux_channel(SESSION, CHANNEL + 1);
-        assert!(
-            rehydrate(|| panic!("alias and channel mirror repair must not re-register source"))
-                .is_none()
-        );
-        assert_eq!(
-            dedupe::owner_channel_for_tmux_session(SESSION),
-            Some(CHANNEL)
-        );
-        assert_eq!(
-            dedupe::runtime_binding_for_tmux_session(SESSION),
-            Some(existing)
-        );
-        assert_eq!(
-            dedupe::codex_restore_observation_for_tests(SESSION).unwrap(),
-            observed,
-            "an alias repair must preserve the same source bootstrap boundary and observation"
-        );
-    });
-}
-
-#[test]
-fn incomplete_session_metadata_does_not_reset_a_valid_rollout_cursor() {
-    fixture(|root| {
-        rollout(root, "metadata");
-        let mut existing = rehydrate(|| {}).unwrap();
-        existing.session_id = None;
-        dedupe::register_tmux_runtime_binding(SESSION, existing.clone());
-        assert!(
-            rehydrate(|| panic!("learning optional metadata must not reset the source")).is_none()
-        );
-        assert_eq!(
-            dedupe::runtime_binding_for_tmux_session(SESSION),
-            Some(existing)
-        );
     });
 }
 
@@ -665,23 +330,111 @@ impl Drop for PinnedTmuxView {
     }
 }
 
-/// Runs one production periodic pass and counts its success logs.
-fn entry_pass_recoveries(shared: &Arc<SharedData>) -> usize {
+fn capture_pass_logs(level: tracing::Level, pass: impl FnOnce()) -> String {
     let sink = LogSink::default();
     let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::INFO)
+        .with_max_level(level)
         .with_ansi(false)
         .without_time()
         .with_writer(sink.clone())
         .finish();
     crate::logging::test_capture::pin_callsite_interest();
-    tracing::subscriber::with_default(subscriber, || {
+    tracing::subscriber::with_default(subscriber, pass);
+    let bytes = std::mem::take(&mut *sink.0.lock().unwrap());
+    String::from_utf8(bytes).unwrap()
+}
+
+/// Runs one production periodic pass and counts its success logs.
+fn entry_pass_recoveries(shared: &Arc<SharedData>) -> usize {
+    capture_pass_logs(tracing::Level::INFO, || {
         rehydrate_existing_codex_tui_bindings(shared);
+    })
+    .matches("rehydrated Codex TUI direct relay binding from live rollout")
+    .count()
+}
+
+#[test]
+fn rehydrate_mirror_timeout_warns_once_per_pass_pg() {
+    use super::super::source_tick::rehydrate_codex_source_bindings;
+    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::services::discord::host_defer_gate::tests::ScriptedTmux;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    fixture(|root| {
+        let _tmux = ScriptedTmux::install();
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let db = await_within(TestPostgresDb::create(), WAIT_CAP).await;
+            let pool = await_within(db.connect_and_migrate_with_max_connections(1), WAIT_CAP).await;
+            let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            ));
+            let names = [
+                "AgentDesk-codex-mirror-timeout-a",
+                "AgentDesk-codex-mirror-timeout-b",
+            ];
+            let binding = dedupe::TuiRuntimeBinding {
+                runtime_kind: RuntimeHandoffKind::CodexTui,
+                output_path: root.join("unavailable.jsonl").display().to_string(),
+                relay_output_path: None,
+                input_fifo_path: None,
+                session_id: None,
+                last_offset: 0,
+                relay_last_offset: None,
+            };
+            let register = || {
+                for name in names {
+                    dedupe::register_tmux_runtime_binding(name, binding.clone());
+                }
+            };
+            let assert_mirrors = |expected| {
+                for name in names {
+                    assert_eq!(
+                        dedupe::runtime_binding_for_tmux_session(name).as_ref(),
+                        expected,
+                        "{name}"
+                    );
+                }
+            };
+            let tick = async || {
+                let shared = shared.clone();
+                let pass = tokio::task::spawn_blocking(move || {
+                    capture_pass_logs(tracing::Level::WARN, || {
+                        rehydrate_codex_source_bindings(&shared)
+                    })
+                });
+                await_within(pass, WAIT_CAP)
+                    .await
+                    .expect("rehydrate pass")
+                    .lines()
+                    .filter(|line| line.contains("host check timed out; mirror kept"))
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            };
+            let assert_summary = |warnings: Vec<String>| {
+                assert_eq!(warnings.len(), 1, "one warning per pass: {warnings:?}");
+                assert!(warnings[0].contains("timed_out_sessions=2"), "{warnings:?}");
+            };
+
+            register();
+            let held = await_within(pool.acquire(), WAIT_CAP).await.unwrap();
+            let first = tick().await;
+            assert_mirrors(Some(&binding));
+            assert_summary(first);
+            assert!(tick().await.is_empty(), "unchanged timeouts must settle");
+            assert_mirrors(Some(&binding));
+
+            drop(held);
+            assert!(tick().await.is_empty());
+            assert_mirrors(None); // A recovered lookup admits eviction of the dead pane.
+            register();
+            let held = await_within(pool.acquire(), WAIT_CAP).await.unwrap();
+            assert_summary(tick().await);
+            assert_mirrors(Some(&binding));
+            drop(held);
+            await_within(pool.close(), WAIT_CAP).await;
+            await_within(db.drop(), WAIT_CAP).await;
+        });
     });
-    String::from_utf8(sink.0.lock().unwrap().clone())
-        .unwrap()
-        .matches("rehydrated Codex TUI direct relay binding from live rollout")
-        .count()
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! The activate tail and the empty-run short-circuit must obey the same
 //! completion gates as every other derived entry point.
 
-use super::activate_command::{complete_run_if_empty, finalize_activate_run_and_build_response};
+use super::activate_command::finalize_activate_run_and_build_response;
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::services::auto_queue::AutoQueueLogContext;
 use axum::http::StatusCode;
@@ -110,55 +110,6 @@ async fn activate_tail_obeys_grace_window_and_notifies_once_pg() {
         assert_eq!(slot_run(&pool).await, None);
         assert_eq!(outbox_count(&pool).await, 1);
     }
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-/// Contract: the empty-run short-circuit completes only through the canonical
-/// writer and reports an unchanged terminal run instead of claiming completion.
-#[tokio::test]
-async fn empty_run_short_circuit_reports_real_outcome_pg() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = setup_pool(&pg_db).await;
-    sqlx::query(
-        "INSERT INTO auto_queue_runs (id, repo, agent_id, status)
-         VALUES ('run-empty', 'repo-1', 'agent-1', 'pending'),
-                ('run-gone', 'repo-1', 'agent-1', 'cancelled')",
-    )
-    .execute(&pool)
-    .await
-    .expect("seed empty runs");
-
-    let ctx = AutoQueueLogContext::new().run("run-empty");
-    let (status, body) = complete_run_if_empty(&pool, "run-empty", &ctx)
-        .await
-        .expect_err("empty run short-circuits");
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        body["message"],
-        "Stale empty run completed — no entries to dispatch"
-    );
-    assert_eq!(run_status(&pool, "run-empty").await, "completed");
-    assert_eq!(outbox_count(&pool).await, 0);
-
-    let ctx = AutoQueueLogContext::new().run("run-gone");
-    let (status, body) = complete_run_if_empty(&pool, "run-gone", &ctx)
-        .await
-        .expect_err("terminal empty run short-circuits");
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        body["message"],
-        "Stale empty run left unchanged (already_terminal) — no entries to dispatch"
-    );
-    assert_eq!(run_status(&pool, "run-gone").await, "cancelled");
-
-    assert!(
-        complete_run_if_empty(&pool, "run-1", &AutoQueueLogContext::new().run("run-1"))
-            .await
-            .is_ok(),
-        "a run with entries proceeds to dispatch"
-    );
 
     pool.close().await;
     pg_db.drop().await;

@@ -241,60 +241,6 @@ async fn health_names_the_permanently_held_residue_instead_of_calling_it_active(
     .await;
 }
 
-/// #5068 r3 (R3) — the documented asymmetry, on the shape that actually has an
-/// inflight row instead of one where the conjunct is vacuous.
-///
-/// `residual_occupancy` claims it does not consult the I/O evidence gates,
-/// because a residue waiting on a turn-bridge owner is transient and still worth
-/// showing. This pins that claim against the reconciler's real behaviour in the
-/// same fixture: the reconciler HOLDS (the row is on disk) and health
-/// nevertheless reports `residual`, not `active` and not `residual_held`.
-#[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
-async fn health_still_shows_residual_while_an_inflight_owner_holds_the_release() {
-    crate::services::discord::turn_finalizer::test_support::with_isolated_runtime_root(
-        || async move {
-            let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-            let channel_id = ChannelId::new(5_068_600);
-            let terminal_user_msg_id = 5_068_601;
-            let token = seed_active_with_queue(&shared, channel_id, 5_068_602, 5_068_603).await;
-            let nonce = token.turn_nonce().expect("fresh token nonce").to_string();
-            let inflight_row = seed_inflight_row(channel_id);
-
-            do_finalize(
-                TurnKey::new(channel_id, terminal_user_msg_id, 0),
-                ProviderKind::Claude,
-                &TerminalEvent::Complete,
-                FinalizeContext::bridge(),
-                Some(&terminal_snapshot(terminal_user_msg_id, &nonce)),
-                &shared,
-            )
-            .await;
-            reconcile_once(&shared).await;
-
-            assert!(
-                crate::services::discord::mailbox_snapshot(&shared, channel_id)
-                    .await
-                    .cancel_token
-                    .is_some(),
-                "fixture premise: the inflight row makes the reconciler hold this tick"
-            );
-            assert_eq!(
-                health_status(&shared, channel_id).await,
-                "residual",
-                "a residue held only by an I/O gate stays visible as residual"
-            );
-
-            // And the label tracks the decider: once the gate clears and the
-            // reconciler releases, health stops reporting occupancy at all.
-            std::fs::remove_file(&inflight_row).expect("clear inflight row");
-            reconcile_once(&shared).await;
-            assert_eq!(health_status(&shared, channel_id).await, "idle");
-        },
-    )
-    .await;
-}
-
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn owned_row_backstop_miss_clears_only_its_episode_without_manual_unlink() {

@@ -175,6 +175,7 @@ export default function PipelineCanvas({ label, graph, nodeData, eventData, chos
   useEffect(() => { if (reveal) void flow.current?.fitView({ nodes: [{ id: reveal.id }], minZoom: 0.8, maxZoom: 1, duration: 200 }); }, [reveal]);
   // A card handed over as a new object keeps its last size, or React Flow hides it until it measures it again.
   const sizes = useRef(new Map<string, NonNullable<Node["measured"]>>());
+  const fittedAfterMeasure = useRef(false);
   const nodes = useMemo(() => [...graph.main, ...graph.off].map((id): Node => ({ id, type: "pipelineState", position: graph.positions.get(id)!, data: nodeData.get(id)!,
     selected: id === chosen, draggable: false, ariaLabel: nodeData.get(id)!.aria, measured: sizes.current.get(id), initialWidth: PIPE_WIDTH, initialHeight: cardHeight(graph.rows.get(id)!) }))
     .sort((a, b) => Number(graph.off.includes(a.id)) - Number(graph.off.includes(b.id)) || a.position.x - b.position.x || a.position.y - b.position.y)
@@ -242,7 +243,17 @@ export default function PipelineCanvas({ label, graph, nodeData, eventData, chos
           deleteKeyCode={null} selectionKeyCode={null} multiSelectionKeyCode={null}
           // A click or Enter on a focused card arrives as a select change; the pane lets it go.
           onNodesChange={(changes) => {
-            for (const change of changes) if (change.type === "dimensions" && change.dimensions) sizes.current.set(change.id, change.dimensions);
+            let measuredAny = false;
+            for (const change of changes) {
+              if (change.type === "dimensions" && change.dimensions) {
+                sizes.current.set(change.id, change.dimensions);
+                measuredAny = true;
+              }
+            }
+            if (measuredAny && !full && !fittedAfterMeasure.current && flow.current) {
+              fittedAfterMeasure.current = true;
+              requestAnimationFrame(() => { if (flow.current) void flow.current.fitView(FIT); });
+            }
             const picked = changes.find((change) => change.type === "select" && change.selected);
             if (picked && "id" in picked) onChoose(picked.id);
             else if (changes.some((change) => change.type === "select") && Date.now() - ended.current > 300) onChoose(null);

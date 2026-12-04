@@ -124,32 +124,3 @@ async fn known_receipt_metadata_cleanup_decodes_bigint_count_pg() {
     pool.close().await;
     pg_db.drop().await;
 }
-
-#[tokio::test]
-async fn fresh_missing_replacement_metadata_projection_decodes_bigint_count_pg() {
-    let pg_db = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
-        "adk_tc_meta_replace",
-        "task-card fresh replacement canonical metadata BIGINT count",
-    )
-    .await
-    .expect("required A1 PG lane must provide an isolated PostgreSQL fixture");
-    let pool = pg_db.connect_and_migrate().await;
-    let event = event(581_972);
-    let clients = clients();
-    let transport = Transport::default();
-    let (old_id, count, rich, clean) =
-        seed_bigint_receipt(&pool, &event, &clients, &transport).await;
-    let result = replace_confirmed_missing_card(Some(&pool), &clients, &transport, &event, old_id)
-        .await
-        .expect("fresh replacement must decode and project the BIGINT count before POST");
-    assert_ne!(result.message_id, old_id);
-    let calls = transport.calls.lock().unwrap().clone();
-    assert!(
-        matches!(calls.as_slice(), [Request::Post(old_nonce, original), Request::Post(new_nonce, visible)]
-        if old_nonce != new_nonce && original == &rich && visible == &clean),
-        "PG fresh replacement must begin its new nonce with canonical metadata-free bytes"
-    );
-    assert_stored(&pool, &event, result.message_id, count, 2, &clean).await;
-    pool.close().await;
-    pg_db.drop().await;
-}

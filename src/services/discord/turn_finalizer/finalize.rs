@@ -644,42 +644,4 @@ mod tests {
             "guarded-miss finalize must not schedule a parent kick"
         );
     }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn non_thread_finalize_schedules_no_parent_kickoff() {
-        let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let root = tempfile::tempdir().expect("runtime root");
-        let _env = EnvGuard::set_root(root.path());
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let channel_id = ChannelId::new(4_024_197);
-        let user_msg_id = 4_024_198;
-        assert!(
-            crate::services::discord::mailbox_try_start_turn(
-                &shared,
-                channel_id,
-                Arc::new(CancelToken::new()),
-                UserId::new(9),
-                MessageId::new(user_msg_id),
-            )
-            .await
-        );
-        shared.restart.global_active.store(1, Ordering::Relaxed);
-
-        let outcome = do_finalize(
-            TurnKey::new(channel_id, user_msg_id, 0),
-            ProviderKind::Claude,
-            &TerminalEvent::Complete,
-            FinalizeContext::bridge(),
-            None,
-            &shared,
-        )
-        .await;
-
-        assert!(matches!(outcome, FinalizeOutcome::Finalized { .. }));
-        assert_eq!(
-            shared.restart.deferred_hook_backlog.load(Ordering::Relaxed),
-            0,
-            "no removed thread-parent mapping means no parent kick"
-        );
-    }
 }

@@ -132,9 +132,10 @@ pub async fn enqueue_headless_outbox(
     provider: &ProviderKind,
     born_generation: u64,
     cancel_token: Option<&CancelToken>,
-    (origin, producer_turn_nonce): (
+    (origin, producer_turn_nonce, require_exact): (
         Option<&crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
         Option<&str>,
+        bool,
     ),
 ) -> Result<
     crate::services::message_outbox::OutboxEnqueueOutcome,
@@ -151,6 +152,7 @@ pub async fn enqueue_headless_outbox(
             durable_headless_outbox_enabled(),
             origin,
             producer_turn_nonce,
+            require_exact,
         ),
     )
     .await
@@ -176,7 +178,7 @@ pub async fn enqueue_headless_outbox_with_rollout(
         provider,
         born_generation,
         cancel_token,
-        (durable_enabled, None, producer_turn_nonce),
+        (durable_enabled, None, producer_turn_nonce, false),
     )
     .await
 }
@@ -188,10 +190,11 @@ pub async fn enqueue_headless_outbox_with_origin(
     provider: &ProviderKind,
     born_generation: u64,
     cancel_token: Option<&CancelToken>,
-    (durable_enabled, origin, producer_turn_nonce): (
+    (durable_enabled, origin, producer_turn_nonce, require_exact): (
         bool,
         Option<&crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
         Option<&str>,
+        bool,
     ),
 ) -> Result<
     crate::services::message_outbox::OutboxEnqueueOutcome,
@@ -204,7 +207,7 @@ pub async fn enqueue_headless_outbox_with_origin(
     let bounded_session_key = message
         .session_key
         .and_then(HeadlessSessionRoutingKey::<MAX_HEADLESS_SESSION_ROUTING_KEY_BYTES>::new);
-    let identity = durable_enabled
+    let identity = (durable_enabled || require_exact)
         .then(|| {
             channel_id.and_then(|channel_id| {
                 DurableHeadlessOutboxIdentity::new(
@@ -219,6 +222,9 @@ pub async fn enqueue_headless_outbox_with_origin(
     let identity =
         identity.filter(|_| message.session_key.is_none() || bounded_session_key.is_some());
     let Some(identity) = identity else {
+        if require_exact {
+            return Ok(crate::services::message_outbox::OutboxEnqueueOutcome::NoRow);
+        }
         return crate::services::message_outbox::enqueue_outbox_pg_with_ttl_origin(
             pool,
             message,
@@ -305,6 +311,44 @@ mod tests {
         ] {
             assert_ne!(changed, base);
         }
+    }
+
+    /// A body that must be queued at most once is not queued at all without its exact identity.
+    #[tokio::test]
+    async fn require_exact_without_an_identity_queues_nothing_pg() {
+        use crate::services::message_outbox::{OutboxEnqueueOutcome, OutboxMessage};
+        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        for (require_exact, queued) in [(true, 0_i64), (false, 1)] {
+            let message = OutboxMessage {
+                target: "channel:5191",
+                content: "routine body",
+                bot: "claude",
+                source: "headless_turn",
+                reason_code: None,
+                session_key: None,
+            };
+            // Generation 0 leaves the body without a durable identity.
+            let outcome = enqueue_headless_outbox_with_origin(
+                &pool,
+                message,
+                Some(MessageId::new(8)),
+                &ProviderKind::Claude,
+                0,
+                None,
+                (false, None, None, require_exact),
+            )
+            .await
+            .unwrap();
+            let refused = matches!(outcome, OutboxEnqueueOutcome::NoRow);
+            let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM message_outbox")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!((refused, rows), (require_exact, queued));
+        }
+        pool.close().await;
+        db.drop().await;
     }
 
     #[test]

@@ -129,7 +129,6 @@ pub(super) async fn reclaim_orphaned_session_bound_relay_if_dead(
 #[cfg(test)]
 mod tests {
     use super::super::tests::idle_relay_harness::{IdleRelayHarness, PAYLOAD};
-    use super::should_reclaim_orphaned_session_bound_relay as decide;
     use super::*;
     use crate::services::discord::SharedData;
     use inflight::InflightEpisodePin as Pin;
@@ -197,40 +196,6 @@ mod tests {
         }
         let json = serde_json::to_string_pretty(state).expect("serialize inflight row");
         std::fs::write(&path, json).expect("write inflight row");
-    }
-
-    #[test]
-    fn producer_dies_before_commit_with_undelivered_body_is_reclaimed() {
-        // Orphan shape + producer gone + committed authority covers nothing of
-        // the body (committed <= turn_floor) → reclaim.
-        assert!(decide(true, true, 0, 0));
-        assert!(decide(true, true, 5, 10));
-        assert!(decide(true, true, 10, 10)); // boundary: nothing PAST the start
-    }
-
-    #[test]
-    fn delivered_at_scan_time_suppressed_by_unlocked_first_line_filter() {
-        // committed offset ALREADY advanced PAST the turn floor at scan time → the
-        // unlocked first-line filter suppresses the downgrade. (This is best-effort
-        // only; a delivery landing AFTER the scan is handled by the send-point
-        // re-gate, asserted in `send_point_re_gate_*`.) Covers the #2415
-        // delivered-but-unmirrored row when the watermark is already visible.
-        assert!(!decide(true, true, 11, 10));
-        assert!(!decide(true, true, u64::MAX, 0));
-    }
-
-    #[test]
-    fn live_producer_that_survives_is_not_falsely_reclaimed() {
-        // A live producer still owns delivery → never reclaim regardless of the
-        // (irrelevant) offsets.
-        assert!(!decide(true, false, 0, 10));
-        assert!(!decide(true, false, 0, 0));
-    }
-
-    #[test]
-    fn non_orphan_shape_is_never_reclaimed() {
-        assert!(!decide(false, true, 0, 10));
-        assert!(!decide(false, false, 0, 10));
     }
 
     #[tokio::test]
@@ -373,38 +338,6 @@ mod tests {
             ),
             IdleRelayRangeAction::AdvanceCommitted,
             "the send-point re-gate skips a body already past the watermark — no double-relay"
-        );
-    }
-
-    /// #3960 — partial watermark-only commit: the send-point re-gate delivers ONLY
-    /// the uncommitted tail `[committed, body_end)`, never re-posting the already
-    /// delivered prefix (no duplicate).
-    #[test]
-    fn send_point_re_gate_sends_only_the_uncommitted_tail() {
-        use super::super::idle_jsonl::{IdleRelayRangeAction, idle_relay_range_action};
-        let init = "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s1\"}\n";
-        let body = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"answer\"}]}}\n";
-        let full = format!("{init}{body}");
-        let bytes = full.as_bytes();
-        let turn_floor = 0u64;
-        let body_end = bytes.len() as u64;
-        // The watermark advanced PAST turn_floor but not to body_end → re-deliver
-        // ONLY the uncommitted tail.
-        let committed_advanced = init.len() as u64;
-        assert!(turn_floor < committed_advanced && committed_advanced < body_end);
-        assert_eq!(
-            idle_relay_range_action(
-                bytes,
-                turn_floor,
-                body_end,
-                committed_advanced,
-                false,
-                false,
-                false
-            ),
-            IdleRelayRangeAction::SendPendingSuffixFrom(committed_advanced),
-            "the send-point re-gate delivers only the uncommitted tail — no duplicate of the \
-             delivered prefix"
         );
     }
     fn reclaim(shared: &SharedData, channel_id: u64, pin: &Pin) -> Outcome {

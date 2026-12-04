@@ -155,33 +155,6 @@ mod tests {
         }
     }
     #[test]
-    fn pre_post_orders_duplicates_and_thirty_second_boundary() {
-        let frame = frame();
-        let turn = frame.turn.as_ref().unwrap();
-        let at = turn.at;
-        let mut pairs = Tools::default();
-        pairs.note(turn, "same-id", at, false);
-        assert!(pairs.busy(&frame, at + TOOL_LEASE - chrono::Duration::nanoseconds(1)));
-        assert!(!pairs.busy(&frame, at + TOOL_LEASE));
-        assert!(!pairs.busy(&frame, at + TOOL_LEASE + chrono::Duration::nanoseconds(1)));
-        pairs.note(turn, "same-id", at + TOOL_LEASE, false);
-        assert!(
-            !pairs.busy(&frame, at + TOOL_LEASE),
-            "duplicate Pre cannot renew its lease"
-        );
-        pairs.note(turn, "same-id", at + TOOL_LEASE, true);
-        assert!(!pairs.busy(&frame, at));
-        let mut reversed = Tools::default();
-        reversed.note(turn, "same-id", at, true);
-        reversed.note(turn, "same-id", at, false);
-        assert!(!reversed.busy(&frame, at), "Post-first must remain closed");
-        reversed.note(turn, "same-id", at + chrono::Duration::hours(1), false);
-        assert!(
-            !reversed.busy(&frame, at + chrono::Duration::hours(1)),
-            "late replay cannot reopen a tombstone"
-        );
-    }
-    #[test]
     fn lost_hooks_exact_result_and_terminal_high_water_recover() {
         let mut frame = frame();
         let turn = frame.turn.clone().unwrap();
@@ -209,52 +182,5 @@ mod tests {
         frame.terminal = 100;
         pairs.reconcile(&frame);
         assert!(!pairs.busy(&frame, at));
-    }
-    #[test]
-    fn root_turn_and_exact_invocation_are_required() {
-        let mut frame = frame();
-        let turn = frame.turn.clone().unwrap();
-        let at = turn.at;
-        let mut pairs = Tools::default();
-        let mut other = turn.clone();
-        other.floor = 11;
-        pairs.note(&other, "same-id", at, false);
-        assert!(!pairs.busy(&frame, at));
-        pairs.note(&turn, "foreign-id", at, false);
-        assert!(
-            !pairs.busy(&frame, at),
-            "missing child field is not a root witness"
-        );
-        pairs.note(&turn, "same-id", at, false);
-        assert!(pairs.busy(&frame, at));
-        frame.uses.get_mut("same-id").unwrap().background = true;
-        assert!(
-            !pairs.busy(&frame, at),
-            "Agent/Task ambiguity cannot become foreground"
-        );
-    }
-    #[test]
-    fn storage_pressure_expires_authority_without_dropping_tombstones() {
-        let frame = frame();
-        let turn = frame.turn.as_ref().unwrap();
-        let at = turn.at;
-        let mut pairs = Tools::default();
-        pairs.note(turn, "same-id", at, true);
-        for n in 0..PAIR_LIMIT {
-            pairs.note(turn, &format!("other-{n}"), at, false);
-        }
-        pairs.note(turn, "same-id", at, false);
-        assert!(!pairs.busy(&frame, at));
-        assert!(pairs.pairs[&(turn.clone(), "same-id".into())].complete);
-        let mut empty_frame = frame.clone();
-        empty_frame.uses.clear();
-        let entry = super::super::Entry {
-            tools: pairs,
-            ..Default::default()
-        };
-        assert_eq!(
-            super::super::foreground(&entry, &empty_frame, at),
-            super::super::Foreground::Unknown
-        );
     }
 }

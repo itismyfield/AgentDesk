@@ -22,6 +22,7 @@ use crate::services::tmux_diagnostics::{
 use finalize::finalize_stale_busy_turn;
 use host_guard::{
     HostGate, keyed_host_gate, routine_teardown, tmux_session_not_missing, unified_thread_target,
+    with_reaper_list,
 };
 use stale_busy_identity::{recorded_inflight_tmux_session_name, stale_busy_turn_is_still_reapable};
 
@@ -183,16 +184,8 @@ async fn reap_stale_busy_mailboxes(shared: &Arc<SharedData>) {
 /// Kill orphan tmux sessions (AgentDesk-*) that don't map to any known channel.
 /// Called after restore_tmux_watchers to clean up sessions from renamed/deleted channels.
 pub(super) async fn cleanup_orphan_tmux_sessions(shared: &Arc<SharedData>) {
-    let output = match tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        tokio::task::spawn_blocking(crate::services::platform::tmux::list_session_names),
-    )
-    .await
-    {
-        Ok(Ok(Ok(names))) => names,
-        _ => return,
-    };
-    clean_orphan_sessions(shared, &output).await;
+    let clean = |names: Vec<String>| async move { clean_orphan_sessions(shared, &names).await };
+    with_reaper_list("boot", clean).await;
 }
 
 /// Cleans the unowned sessions among `output`. An orphan has no channel, so no inflight
@@ -353,17 +346,10 @@ async fn clean_orphan_sessions(shared: &Arc<SharedData>, output: &[String]) {
 pub(super) async fn reap_dead_tmux_sessions(shared: &Arc<SharedData>) {
     reap_stale_busy_mailboxes(shared).await;
 
-    // List all tmux sessions
-    let output = match tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        tokio::task::spawn_blocking(|| crate::services::platform::tmux::list_session_names()),
-    )
-    .await
-    {
-        Ok(Ok(Ok(names))) => names,
-        _ => return,
-    };
-    reap_listed_dead_sessions(shared, &output).await;
+    let reap = |names: Vec<String>| async move { reap_listed_dead_sessions(shared, &names).await };
+    if !with_reaper_list("periodic", reap).await {
+        return;
+    }
 
     // #145: Process kill_unified_thread signals from auto-queue.js
     // When a unified-thread run completes, the JS policy writes a kv_meta flag

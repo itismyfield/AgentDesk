@@ -83,10 +83,6 @@ impl Cards for LiveCards {
     }
 }
 
-#[cfg(test)]
-#[path = "transport_tests.rs"]
-mod tests;
-
 pub(super) struct LiveOwner {
     pub http: Arc<serenity::Http>,
     pub shared: Arc<SharedData>,

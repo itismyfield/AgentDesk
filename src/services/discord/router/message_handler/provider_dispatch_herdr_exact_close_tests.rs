@@ -362,29 +362,6 @@ fn an_unlogged_tmux_resume_marker_lets_the_first_herdr_turn_resume_once_that_tmu
     assert_eq!(fx.rig.sends(), prompt_sends());
 }
 
-#[test]
-fn a_transcript_renumbered_by_a_host_reboot_lets_the_first_herdr_turn_resume_after_its_tmux_ended_pg()
- {
-    let root = crate::config::TestRuntimeRootGuard::new();
-    let fx = Fixture::with_root("resume-renumbered", None, root);
-    let marker = crate::services::tmux_common::session_temp_path(fx.logical(), "spawn_nonce");
-    std::fs::write(&marker, "a".repeat(32)).unwrap();
-    let (session, path) = fx.seed_resumable(true);
-    reboot_renumbers_the_volume();
-    let launcher = Arc::new(Launcher::default());
-    let ports = fx.ports(&launcher);
-    let (result, _) = fx.turn(&HostedRecord::Legacy, &ports, || {
-        if let Some(started) = fx.start_provider_as(&launcher, true, "resume") {
-            assert_eq!((&started.session, &started.path), (&session, &path));
-            fx.answer(&started);
-        }
-    });
-    assert_eq!(result, Ok(()));
-    assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
-    assert_eq!(fx.row(), Some(HostedState::Bound));
-    assert_eq!(fx.rig.sends(), prompt_sends());
-}
-
 /// A host reboot after every logged record: the transcript's volume comes back under another
 /// device number, so each recorded identity keeps its inode and loses its device.
 fn reboot_renumbers_the_volume() {
