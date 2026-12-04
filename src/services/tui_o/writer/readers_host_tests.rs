@@ -6,7 +6,7 @@ mod archived_host;
 #[path = "current_host_tests.rs"]
 mod current_host;
 use crate::services::tui_o::channel_policy;
-use crate::services::tui_o::store::rotation::{Boundary, SourceLink};
+use crate::services::tui_o::store::rotation::{Boundary, Rotation, SourceLink, Successor};
 use crate::services::tui_o::store::spool::source_key;
 
 const CHILD: &str = "ADK_TEST_READERS_HOST_BOOT_CHILD";
@@ -60,6 +60,147 @@ fn install_boot(on: bool) {
             .selected_for_test()
             .contains(&CHANNEL)
     );
+}
+
+/// Counts this fixture's inode, so other tests' readers cannot satisfy the assertion.
+fn inode_fds(source: &SourceId) -> usize {
+    fn identity<D: Into<i128>, I: Into<i128>>(dev: D, ino: I) -> (u64, u64) {
+        (dev.into() as u64, ino.into() as u64)
+    }
+    let directory = if cfg!(target_os = "linux") {
+        "/proc/self/fd"
+    } else {
+        "/dev/fd"
+    };
+    std::fs::read_dir(directory)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<libc::c_int>().ok())
+        .filter(|fd| {
+            // macOS /dev/fd path metadata reports fdescfs dev, not the opened file's dev.
+            // fstat borrows the descriptor and never opens, closes or changes its offset.
+            let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+            if unsafe { libc::fstat(*fd, stat.as_mut_ptr()) } != 0 {
+                return false;
+            }
+            let stat = unsafe { stat.assume_init() };
+            identity(stat.st_dev, stat.st_ino) == (source.dev, source.ino)
+        })
+        .count()
+}
+
+struct ReaderHost {
+    h: Harness,
+    old: SourceId,
+    latest: SourceId,
+    io: Arc<TestIo>,
+    ready: Arc<Readiness>,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+    _selected: test_override::ChannelsGuard,
+}
+
+impl ReaderHost {
+    fn legacy(on: bool, pending: bool) -> Self {
+        let mut ids = Vec::new();
+        let h = Harness::build(|root| {
+            [
+                ("old", row("before", "before the switch")),
+                ("latest", Vec::new()),
+            ]
+            .into_iter()
+            .map(|(session, body)| {
+                let path = root.join(format!("{session}.jsonl"));
+                std::fs::write(&path, &body).unwrap();
+                let source_id = source_id_for(session, &path).unwrap();
+                ids.push(source_id.clone());
+                InitSource {
+                    source_id,
+                    delivery_start: body.len() as u64,
+                    prefix_hash: hex::encode(sha2::Sha256::digest(&body)),
+                }
+            })
+            .collect()
+        });
+        let old = ids.remove(0);
+        let latest = ids.remove(0);
+        std::fs::File::open(&old.path)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(48 * 3600))
+            .unwrap();
+        p5_log(
+            h._runtime.path(),
+            CHANNEL,
+            &[logged(1, None, &old), logged(2, Some(&old), &latest)].concat(),
+        );
+        let mut store = h.channel();
+        let mut rotation = Rotation::default();
+        rotation.successors.insert(
+            source_key(&old),
+            Successor {
+                source: latest.clone(),
+                seq: Some(2),
+                tmux_session: Some("readers-host".into()),
+                drain_to: Some(store.cursor(&old).unwrap().captured_through),
+                proof: None,
+            },
+        );
+        if pending {
+            rotation.links.insert(
+                source_key(&old),
+                SourceLink {
+                    source: old.clone(),
+                    seq: 1,
+                    parent: None,
+                    hot_candidate: None,
+                    committed_at: Utc::now(),
+                    boundary: Boundary::Undecided,
+                },
+            );
+        }
+        store.write_rotation(&rotation).unwrap();
+        store.set_binding_checkpoint(2).unwrap();
+        drop(store);
+        let selected = test_override::force_channels(&[(CHANNEL, ClaudeTui)]);
+        install_boot(on);
+        let io = TestIo::over(&h);
+        let ready = Arc::new(Readiness::default());
+        let scene = Self {
+            h,
+            old,
+            latest,
+            io,
+            ready,
+            tasks: Vec::new(),
+            _selected: selected,
+        };
+        assert!(
+            !scene.witness_dir().exists(),
+            "fixture is an old store without witness storage"
+        );
+        let probe = std::fs::File::open(&scene.old.path).unwrap();
+        assert_eq!(
+            inode_fds(&scene.old),
+            1,
+            "FD probe sees this fixture's owned inode"
+        );
+        drop(probe);
+        assert_eq!(inode_fds(&scene.old), 0, "FD probe sees its actual close");
+        scene.h.gate.acquired();
+        scene
+    }
+
+    fn witness_dir(&self) -> PathBuf {
+        root(&self.h)
+            .join("o_store")
+            .join(CHANNEL.to_string())
+            .join("cleanup_witness")
+    }
+}
+
+impl Drop for ReaderHost {
+    fn drop(&mut self) {
+        abort(std::mem::take(&mut self.tasks));
+    }
 }
 
 fn logged(seq: u64, old: Option<&SourceId>, new: &SourceId) -> Vec<u8> {
