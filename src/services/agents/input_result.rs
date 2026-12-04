@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use super::delegation::{DelegationOrigin, ORIGIN_PREFIX};
+use super::delegation::{DelegationOrigin, ORIGIN_PREFIX, REFERENCE_FIELD, is_receipt_reference};
 use crate::db::turns::{OriginReceipt, TerminalOutcome, find_origin_receipt};
 
 pub const MAX_ORIGIN_ID_LEN: usize = 256;
@@ -22,6 +22,19 @@ pub fn metadata_origin_id(metadata: Option<&Value>) -> Option<String> {
     (!origin.is_empty() && origin.len() <= MAX_ORIGIN_ID_LEN).then(|| origin.to_string())
 }
 
+/// The public input ID and any server-owned delegation reference carried to its receipt.
+pub fn metadata_receipt_origins(metadata: Option<&Value>) -> impl Iterator<Item = String> {
+    let origin = metadata_origin_id(metadata);
+    let reference = origin.as_ref().and_then(|_| {
+        metadata?
+            .get(REFERENCE_FIELD)?
+            .as_str()
+            .filter(|reference| is_receipt_reference(reference))
+            .map(str::to_string)
+    });
+    origin.into_iter().chain(reference)
+}
+
 /// Checks a caller-supplied origin without changing its spelling.
 pub fn validate_public_origin(origin_id: Option<&str>) -> Result<(), &'static str> {
     if origin_id.is_some_and(|origin| origin.trim().starts_with(ORIGIN_PREFIX)) {
@@ -32,20 +45,28 @@ pub fn validate_public_origin(origin_id: Option<&str>) -> Result<(), &'static st
 
 /// Validates origins supplied in a public start or plain handoff, then places the body origin.
 pub fn start_metadata_with_origin(
-    metadata: Option<Value>,
+    mut metadata: Option<Value>,
     origin_id: Option<&str>,
 ) -> Result<Option<Value>, &'static str> {
     validate_public_origin(origin_id)?;
     validate_public_origin(raw_metadata_origin(metadata.as_ref()))?;
+    clear_receipt_reference(&mut metadata);
     place_start_origin(metadata, origin_id)
 }
 
 /// Carries a server-minted delegation through the same metadata conflict check.
 pub(super) fn start_metadata_with_delegation(
-    metadata: Option<Value>,
+    mut metadata: Option<Value>,
     origin: &DelegationOrigin,
 ) -> Result<Option<Value>, &'static str> {
+    clear_receipt_reference(&mut metadata);
     place_start_origin(metadata, Some(&origin.id()))
+}
+
+fn clear_receipt_reference(metadata: &mut Option<Value>) {
+    if let Some(fields) = metadata.as_mut().and_then(Value::as_object_mut) {
+        fields.remove(REFERENCE_FIELD);
+    }
 }
 
 fn place_start_origin(

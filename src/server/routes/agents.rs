@@ -106,7 +106,7 @@ pub struct AgentHandoffBody {
     /// Accepted-input id the execution's receipt names, as on turn/start.
     #[serde(default)]
     pub origin_id: Option<String>,
-    /// A delegation: the server mints the origin and reports back to the requester's channel.
+    /// A delegation reports back to the requester and mints an origin when none is supplied.
     #[serde(default)]
     pub delegation: Option<bool>,
 }
