@@ -112,7 +112,3 @@ pub(super) async fn admit_reserved(
         Err(error) => Admission::Rejected(error.into()),
     }
 }
-
-#[cfg(test)]
-#[path = "admission_tests.rs"]
-mod tests;

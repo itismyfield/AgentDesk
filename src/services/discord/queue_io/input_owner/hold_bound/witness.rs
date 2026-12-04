@@ -141,8 +141,10 @@ pub(super) async fn observe(
         _ => return Unknown("provider_unsupported"),
     };
     #[cfg(test)]
-    if let Some((sample, claude_source)) = super::super::hold_bound_tests::observation(channel) {
-        use super::super::hold_bound_tests::Transcript;
+    if let Some((sample, claude_source)) =
+        super::super::input_owner_admission_tests::observation(channel)
+    {
+        use super::super::input_owner_admission_tests::Transcript;
         let host = if sample.host == "herdr" {
             Host::Herdr
         } else {

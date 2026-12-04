@@ -2395,8 +2395,6 @@ src/
 │   │   │   │   ├── hold_bound/
 │   │   │   │   │   └── witness.rs
 │   │   │   │   ├── hold_bound_tests/
-│   │   │   │   │   ├── claude_transcript_tests.rs
-│   │   │   │   │   └── restart_notice_tests.rs
 │   │   │   │   ├── admission.rs
 │   │   │   │   ├── admission_tests.rs
 │   │   │   │   ├── claude_handoff.rs
@@ -2414,7 +2412,6 @@ src/
 │   │   │   │   ├── effort_continue_tests.rs
 │   │   │   │   ├── held_watch.rs
 │   │   │   │   ├── hold_bound.rs
-│   │   │   │   ├── hold_bound_tests.rs
 │   │   │   │   ├── ingress.rs
 │   │   │   │   ├── ingress_hook_test_support.rs
 │   │   │   │   ├── ingress_tests.rs
