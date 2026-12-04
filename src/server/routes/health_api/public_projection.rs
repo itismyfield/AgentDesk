@@ -151,6 +151,20 @@ pub(super) fn sanitize_public_degraded_reasons(reasons: serde_json::Value) -> se
     serde_json::Value::Array(sanitized)
 }
 
+fn e2e_cells_summary(cells: &serde_json::Value) -> serde_json::Value {
+    let mut alarm_kinds = std::collections::BTreeMap::new();
+    for alarm in cells["alarms"].as_array().into_iter().flatten() {
+        if let Some(kind) = alarm["kind"].as_str() {
+            *alarm_kinds.entry(kind).or_insert(0usize) += 1;
+        }
+    }
+    serde_json::json!({
+        "alarm_count": alarm_kinds.values().sum::<usize>(),
+        "alarm_kinds": alarm_kinds,
+        "gateway_only_channel_count": cells["gateway_only_channels"].as_array().map_or(0, Vec::len),
+    })
+}
+
 pub(super) fn public_health_json(json: serde_json::Value) -> serde_json::Value {
     let status = json
         .get("status")
@@ -244,6 +258,9 @@ pub(super) fn public_health_json(json: serde_json::Value) -> serde_json::Value {
     }
     if !tui_output_gateway_channels.is_empty() {
         public["tui_output_gateway_channels"] = tui_output_gateway_channels.into();
+    }
+    if let Some(cells) = json.get("e2e_cells") {
+        public["e2e_cells"] = e2e_cells_summary(cells);
     }
     for (field, value) in role_expected {
         public[field] = value;
