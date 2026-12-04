@@ -73,7 +73,7 @@ mod tests {
     use super::watcher_resume_outcome;
 
     /// #5943. The live shape from `~/.adk/release/logs/dcserver.stdout.log` at
-    /// 2026-09-15T21:37 on channel 1479671298497183835: the watcher had read
+    /// 2026-09-15T21:37 on a Discord channel: the watcher had read
     /// 10_914_930 bytes and the redrive asked it to resume at `0`.
     ///
     /// Before #5943 the redrive cleared `turn_delivered` itself, so this fold

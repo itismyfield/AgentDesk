@@ -48,6 +48,15 @@ class PortableDocsExamplesTests(unittest.TestCase):
                 text = self.read(relative_path)
                 self.assertIsNone(SPECIFIC_USER_HOME.search(text))
 
+    def test_watcher_resume_incident_note_uses_a_generic_channel_reference(self):
+        text = self.read(
+            "src/services/discord/tmux_watcher/loop_poll_prologue/watcher_resume.rs"
+        )
+        self.assertFalse(
+            bool(re.search(r"\bon channel\s+[0-9]{17,20}\b", text)),
+            "Use a generic channel reference in the watcher resume incident note",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
