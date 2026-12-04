@@ -66,9 +66,11 @@ describe("detectProviderSuffix", () => {
     expect(result.source).toBeNull();
   });
 
-  it("handles qwen suffix and no longer routes the retired gemini suffix", () => {
-    expect(detectProviderSuffix("news-qw", null).provider).toBe("qwen");
-    expect(detectProviderSuffix("news-qwen", null).provider).toBeNull();
+  it("routes the Antigravity suffix and omits retired suffixes", () => {
+    expect(detectProviderSuffix("news-ag", null).provider).toBe("antigravity");
+    for (const suffix of ["qw", "gx", "oc"]) {
+      expect(detectProviderSuffix(`news-${suffix}`, null).provider).toBeNull();
+    }
     expect(detectProviderSuffix("news-gm", null).provider).toBeNull();
   });
 });

@@ -16,7 +16,7 @@ class NamingTests(unittest.TestCase):
             "Ismcptool": "ismcptool",
             "DiscordSenddm": "discord-senddm",
             "ReleaseMigratePostgres": "release-migrate-postgres",
-            "OpenCode": "open-code",
+            "InputMode": "input-mode",
             "report_channel_id": "report-channel-id",
         }
         for name, expected in cases.items():

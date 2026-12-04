@@ -11,8 +11,8 @@ subcommand starts the server.
 
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
-- Top-level commands: 56
-- Commands including nested subcommands: 104
+- Top-level commands: 55
+- Commands including nested subcommands: 103
 
 ## Global options
 
@@ -71,7 +71,6 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk cherry-merge`](#agentdesk-cherry-merge) | Cherry-pick a worktree branch into main and optionally close its issue |  |
 | [`agentdesk tmux-wrapper`](#agentdesk-tmux-wrapper) | Claude session wrapper (tmux FIFO on Unix, process pipe on all platforms) |  |
 | [`agentdesk codex-tmux-wrapper`](#agentdesk-codex-tmux-wrapper) | Codex session wrapper (tmux FIFO on Unix, process pipe on all platforms) |  |
-| [`agentdesk qwen-tmux-wrapper`](#agentdesk-qwen-tmux-wrapper) | Qwen session wrapper (tmux FIFO on Unix, process pipe on all platforms) |  |
 | [`agentdesk claude-hook-relay`](#agentdesk-claude-hook-relay) | Relay Claude Code hook stdin JSON to the AgentDesk TUI hook receiver |  |
 | [`agentdesk codex-hook-relay`](#agentdesk-codex-hook-relay) | Relay Codex hook stdin JSON to the AgentDesk TUI hook receiver |  |
 | [`agentdesk reset-tmux`](#agentdesk-reset-tmux) | Kill all AgentDesk-* tmux sessions and clean temp files |  |
@@ -198,7 +197,7 @@ Usage: `agentdesk restart-dcserver [OPTIONS]`
 | Argument | Value | Default | Description |
 |---|---|---|---|
 | `--report-channel-id <REPORT_CHANNEL_ID>` | `u64` |  | Discord channel ID for restart completion report |
-| `--report-provider <REPORT_PROVIDER>` | `claude`, `codex`, `qwen` |  | Provider for restart report (claude, codex, or qwen) |
+| `--report-provider <REPORT_PROVIDER>` | `claude`, `codex` |  | Provider for restart report (claude or codex) |
 | `--report-message-id <REPORT_MESSAGE_ID>` | `u64` |  | Existing message ID to edit for restart report |
 
 ## `agentdesk discord-sendfile`
@@ -686,25 +685,6 @@ Usage: `agentdesk codex-tmux-wrapper [OPTIONS]`
 | `--input-mode <INPUT_MODE>` | `fifo`, `pipe` | `default` | Input mode: fifo on Unix or pipe on all platforms |
 | `--compact-token-limit <COMPACT_TOKEN_LIMIT>` | `u64` |  | Auto-compact token limit (absolute token count) |
 
-## `agentdesk qwen-tmux-wrapper`
-
-Qwen session wrapper (tmux FIFO on Unix, process pipe on all platforms)
-
-Usage: `agentdesk qwen-tmux-wrapper [OPTIONS]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--output-file <OUTPUT_FILE>` (required) | `String` |  | Path to the output capture file |
-| `--input-fifo <INPUT_FIFO>` (required) | `String` |  | Path to the input FIFO |
-| `--prompt-file <PROMPT_FILE>` (required) | `String` |  | Path to the prompt file |
-| `--qwen-bin <QWEN_BIN>` (required) | `String` |  | Path to qwen binary |
-| `--qwen-model <QWEN_MODEL>` | `String` |  | Optional qwen model override |
-| `--qwen-core-tool <QWEN_CORE_TOOLS>...` | `String` (repeatable) |  | Qwen built-in core tool allowlist entry |
-| `--resume-session-id <RESUME_SESSION_ID>` | `String` |  | Optional resume session id for the first turn |
-| `--fresh-session` | flag |  | Force the first turn to start without reusing provider session state |
-| `--cwd <CWD>` | `String` | `.` | Working directory (defaults to ".") |
-| `--input-mode <INPUT_MODE>` | `fifo`, `pipe` | `default` | Input mode: fifo on Unix or pipe on all platforms |
-
 ## `agentdesk claude-hook-relay`
 
 Relay Claude Code hook stdin JSON to the AgentDesk TUI hook receiver
@@ -1066,7 +1046,7 @@ Usage: `agentdesk provider-cli status [OPTIONS] [PROVIDER]`
 
 | Argument | Value | Default | Description |
 |---|---|---|---|
-| `[PROVIDER]` | `String` |  | Restrict output to a single provider (codex, claude, qwen) |
+| `[PROVIDER]` | `String` |  | Restrict output to a single provider (codex, claude) |
 | `--json` | flag |  | Output raw JSON instead of the default table |
 
 ### `agentdesk provider-cli plan`
@@ -1077,7 +1057,7 @@ Usage: `agentdesk provider-cli plan <PROVIDER>`
 
 | Argument | Value | Default | Description |
 |---|---|---|---|
-| `<PROVIDER>` | `String` |  | Provider to plan (codex, claude, qwen) |
+| `<PROVIDER>` | `String` |  | Provider to plan (codex, claude) |
 
 ### `agentdesk provider-cli upgrade`
 

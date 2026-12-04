@@ -345,7 +345,7 @@ CREATE TABLE agents (
   name        TEXT NOT NULL,
   name_ko     TEXT,
   department  TEXT,
-  provider    TEXT DEFAULT 'claude',      -- claude/codex/gemini/opencode/qwen
+  provider    TEXT DEFAULT 'claude',      -- claude/codex/antigravity
   discord_channel_id    TEXT,             -- primary channel (claude)
   discord_channel_alt   TEXT,             -- alt channel (codex)
   avatar_emoji TEXT,

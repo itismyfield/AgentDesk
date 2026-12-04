@@ -2369,7 +2369,6 @@ typed terminal resolutions moved to `stream_relay/terminal_resolution.rs`),
 `src/services/routines/loader.rs`, `src/services/platform/shell.rs`,
 `src/services/platform/tmux.rs`, `src/services/mcp_config.rs`,
 `src/services/process.rs`, `src/services/discord/tmux_lifecycle.rs`,
-`src/services/qwen_tmux_wrapper.rs`,
 `src/services/discord/session_runtime.rs`,
 `src/services/tui_turn_state.rs`,
 `src/voice/turn_link.rs`, `src/services/discord/commands/config.rs`,
@@ -2502,7 +2501,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/onboarding/mod.rs`
 - `src/services/platform/binary_resolver.rs`
 - `src/services/platform/tmux.rs`
-- `src/services/qwen.rs`
 - `src/services/routines/agent_executor.rs`
 - `src/services/routines/discord_log.rs`
 - `src/services/routines/store.rs`

@@ -13,7 +13,7 @@ export interface BotInfo {
 }
 
 export interface CommandBotEntry {
-  provider: "claude" | "codex" | "gemini" | "opencode" | "qwen";
+  provider: "claude" | "codex" | "gemini";
   token: string;
   botInfo: BotInfo | null;
 }
@@ -180,14 +180,18 @@ function normalizeBotInfo(parsed: ServerOnboardingDraftBotInfo | BotInfo | null 
 }
 
 function normalizeCommandBots(parsed: Partial<OnboardingDraft>["commandBots"]): CommandBotEntry[] {
-  if (!Array.isArray(parsed) || parsed.length === 0) {
-    return [{ provider: "claude", token: "", botInfo: null }];
-  }
-  return parsed.map((entry) => ({
-    provider: entry?.provider ?? "claude",
-    token: entry?.token ?? "",
-    botInfo: normalizeBotInfo(entry?.botInfo),
-  }));
+  const bots = Array.isArray(parsed)
+    ? parsed
+        .filter((entry) =>
+          entry?.provider == null || entry.provider === "claude" || entry.provider === "codex" || entry.provider === "gemini"
+        )
+        .map((entry) => ({
+          provider: entry?.provider ?? "claude" as const,
+          token: entry?.token ?? "",
+          botInfo: normalizeBotInfo(entry?.botInfo),
+        }))
+    : [];
+  return bots.length ? bots : [{ provider: "claude", token: "", botInfo: null }];
 }
 
 export function normalizeOnboardingDraft(parsed: Partial<OnboardingDraft> | null | undefined): OnboardingDraft | null {

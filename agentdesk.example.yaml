@@ -111,15 +111,11 @@ providers:
     # for the per-channel override) to avoid confusion.
   codex:
     tui_hosting: true
-  qwen:
-    tui_hosting: false
-  gemini:
-    tui_hosting: false
 
 shared_prompt: "~/.adk/release/config/agents/_shared.prompt.md"
 
 # 런타임 MCP 서버 카탈로그입니다. 기본값은 비어 있으며, MEMENTO_ACCESS_KEY가 있으면 memento가 자동 보강됩니다.
-# Codex/Qwen/Gemini MCP 설정 동기화와 Claude MCP 인자 생성에 필요할 때만 추가하세요.
+# Codex/Antigravity MCP 설정 동기화와 Claude MCP 인자 생성에 필요할 때만 추가하세요.
 # mcp_servers:
 #   example-server:
 #     url: "http://127.0.0.1:8765/mcp"
@@ -332,7 +328,7 @@ runtime:
   rate_limit_warning_pct: 80
   rate_limit_danger_pct: 95
   rate_limit_stale_sec: 600
-  # StreamJson (Grok/AGY) silence before the first non-empty stdout line.
+  # Antigravity silence before the first non-empty stdout line.
   # Unset or zero retains the 60s default. This example explicitly allows
   # 300s for a slow model to emit its first line.
   stream_json_startup_output_timeout_secs: 300
@@ -382,7 +378,6 @@ prompt_manifest_retention:
 #   hardcoded numeric IDs.
 # - provider_suffix_map: overlays registry defaults. Add or replace a key;
 #   use null to remove a suffix. Empty preserves all registry defaults.
-#   The example adds -gem; -gm (gemini) and -gx (grok) remain registered.
 # - provider_options: reserved compatibility field; currently no runtime effect.
 # - default_provider: provider used when nothing else hints (empty = registry
 #   default, currently `claude`).
@@ -396,9 +391,7 @@ onboarding:
   provider_suffix_map:
     "-cc": claude
     "-cdx": codex
-    "-gem": gemini
-    "-qw": qwen
-    # "-gm": null # Uncomment to remove the registry's Gemini suffix.
+    "-ag": antigravity
   provider_options: []
   default_provider: claude
 

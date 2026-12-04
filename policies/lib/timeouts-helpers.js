@@ -218,7 +218,7 @@ function backfillMissingSessionAgentIds(agents, reserveMs) {
   var rows = agentdesk.db.query(
     "SELECT session_key, agent_id, provider, active_dispatch_id, thread_channel_id " +
     "FROM sessions " +
-    "WHERE provider IN ('claude', 'codex', 'qwen') " +
+    "WHERE provider IN ('claude', 'codex') " +
     "AND (agent_id IS NULL OR TRIM(agent_id) = '')",
     [], reserveMs
   );

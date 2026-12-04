@@ -62,8 +62,6 @@ export function normalizeMiniRateLimitProviderLabel(provider: string): string {
       return "Codex";
     case "gemini":
       return "Gemini";
-    case "qwen":
-      return "Qwen";
     default:
       return provider ? provider.charAt(0).toUpperCase() + provider.slice(1) : provider;
   }
