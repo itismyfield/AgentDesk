@@ -443,6 +443,62 @@ async fn boot_output_notice_waits_for_tui_o_replay_pg() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
+async fn boot_output_notice_waits_for_the_live_turn_to_end_pg() {
+    use crate::services::provider::CancelToken;
+    use crate::services::tui_o::store::ledger::LedgerEntry;
+    use crate::services::tui_o::writer::progress::{ChannelProgress, Publisher};
+    use crate::services::turn_orchestrator::{ChannelMailboxRegistry, QueuePersistenceContext};
+    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+
+    let (env, db, pool) = harness("boot output beside a live turn").await.unwrap();
+    let (posted, missed) = (851, 861);
+    let mut delivered = replay_pending(&env, posted);
+    let mut rejected = replay_pending(&env, missed);
+    rejected
+        .append_ledger(LedgerEntry::Rejected { serial: 1, status: 403 })
+        .unwrap();
+    super::boot_custody::preserve_before_boot_reap(&env.dir(), &CLAUDE);
+    let registry = ChannelMailboxRegistry::default();
+    let mut writers = Vec::new();
+    for channel in [posted, missed] {
+        let row = load_inflight_state_read_only(&CLAUDE, channel).unwrap();
+        let token = Arc::new(CancelToken::from_persisted_turn_nonce(row.turn_nonce));
+        assert!(
+            registry
+                .handle(ChannelId::new(channel))
+                .try_start_turn(
+                    token,
+                    UserId::new(row.request_owner_user_id),
+                    MessageId::new(row.user_msg_id),
+                )
+                .await
+        );
+        let writer = Publisher::new(channel);
+        writer.publish(ChannelProgress::default());
+        writers.push(writer);
+    }
+
+    enqueue_custody_notices(&custody(&env), &CLAUDE, Some(&pool)).await;
+    let while_live = rows(&pool).await;
+    delivered
+        .append_ledger(LedgerEntry::Posted { serial: 1, msg_id: 102, confirmation: None })
+        .unwrap();
+    for channel in [posted, missed] {
+        registry
+            .handle(ChannelId::new(channel))
+            .finish_turn(QueuePersistenceContext::new(&CLAUDE, "test", None))
+            .await;
+    }
+    enqueue_custody_notices(&custody(&env), &CLAUDE, Some(&pool)).await;
+    let notices = rows(&pool).await;
+    finish(db, pool).await;
+    assert!(while_live.is_empty(), "custody warned while replay could still advance");
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].0, format!("channel:{missed}"));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
 async fn custody_notice_waits_for_writer_start_and_finishes_after_abort_pg() {
     use super::custody_notice::spawn_boot_custody_notice;
     use crate::services::discord::inflight::stale_read_test_support::CLAUDE;

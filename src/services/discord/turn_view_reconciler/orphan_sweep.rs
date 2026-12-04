@@ -743,6 +743,53 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn intake_sweep_clears_only_unowned_messages_beside_a_v2_queue() {
+        use crate::services::turn_orchestrator::v2_queue;
+
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let mut paths = Vec::new();
+        for (channel, live_owner) in [(61, true), (62, false)] {
+            let channel = ChannelId::new(channel);
+            let [orphan, primary, merged] = [101, 102, 103].map(|offset| channel.get() + offset);
+            let persistence = crate::services::discord::queue_dispatch::persistence_context(
+                &shared, &shared.provider, channel,
+            );
+            let (queue, namespace) = v2_queue(&persistence, channel).unwrap();
+            fs::create_dir_all(queue.parent().unwrap()).unwrap();
+            fs::write(
+                &queue,
+                serde_json::json!({
+                    "version": 2, "namespace": namespace,
+                    "items": [{"author_id": 7, "message_id": primary, "text": "queued input",
+                               "queued_generation": 7, "source_message_ids": [primary, merged]}],
+                    "head_injection": null, "retained_inputs": [], "terminal_identities": [],
+                })
+                .to_string(),
+            )
+            .unwrap();
+            if live_owner {
+                shared.mailbox(channel).v2_ensure(queue, namespace).await.unwrap();
+            }
+            for message in [orphan, primary, merged] {
+                let target = TurnViewTarget::intake_user_message(channel, MessageId::new(message));
+                let path = write_pending_target(&shared, target);
+                crate::services::discord::test_fixtures::age_file(&path, 8 * 24 * 60 * 60);
+                paths.push((path, message, message != orphan));
+            }
+        }
+
+        let cleared = sweep_orphan_tui_anchor_reactions(&shared, &shared.provider).await;
+        let remaining: Vec<_> = paths.iter().map(|(path, _, _)| path.exists()).collect();
+        assert_eq!(remaining, [false, true, true, false, true, true]);
+        assert_eq!(cleared, 2);
+        for (_, message, owned) in paths {
+            assert_eq!(hourglass_removed(&shared.turn_view_reconciler, message), !owned);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn intake_sweep_cleans_other_views_when_a_native_transcript_is_missing() {
         use crate::services::tui_input::human_frame::history::v2::{
             Registry,
