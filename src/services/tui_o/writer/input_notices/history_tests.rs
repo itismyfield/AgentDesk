@@ -1,6 +1,74 @@
 use super::{Projection, ShadowProvider, origin, project, record};
 use crate::services::tui_input::human_frame::{self, history};
 
+#[cfg(unix)]
+#[tokio::test]
+async fn failed_migration_record_stops_before_import_or_ready_success() {
+    use crate::services::tui_o::store::fault;
+    use crate::services::tui_o::store::ledger::LedgerEntry;
+    use crate::services::tui_o::store::ledger::input_notices::{
+        MigrationHistory, MigrationSnapshot, MigrationSource, NoticeEntry,
+    };
+    use crate::services::tui_o::writer::deliver::Step;
+    use crate::services::tui_o::writer::test_support::{BOT, Harness, ledger_path};
+    use sha2::{Digest, Sha256};
+    use std::io::ErrorKind::StorageFull;
+
+    let _runtime = crate::config::TestRuntimeRootGuard::new();
+    let fixture = Harness::new();
+    let row = record("legacy-native", "unique");
+    let origin = origin(&row);
+    let source = origin.record.source.clone();
+    let binding_checkpoint = origin.binding_seq;
+    let mut projection = Projection::for_tests();
+    let piece = projection
+        .project_record(
+            fixture.channel_id,
+            ShadowProvider::Claude,
+            &source,
+            &row,
+            Ok(origin),
+        )
+        .unwrap()
+        .unwrap();
+    let evidence = Box::new(projection.take_evidence().pop().unwrap());
+    let upper = fixture.port.say(BOT, &piece.payload).id;
+    let snapshot = MigrationSnapshot {
+        sources: vec![MigrationSource {
+            source,
+            lower: 0,
+            upper: row.end,
+            prefix_hash: hex::encode(Sha256::digest(b"")),
+        }],
+        binding_checkpoint,
+        history: MigrationHistory::Fixed { lower: 100, upper },
+    };
+    let mut writer = fixture.writer();
+    for entry in [
+        NoticeEntry::MigrationStarted { snapshot },
+        NoticeEntry::Materialized { evidence },
+    ] {
+        writer
+            .record_for_test(LedgerEntry::InputNotice {
+                entry: Box::new(entry),
+            })
+            .unwrap();
+    }
+
+    let append = fault::Step::Append(fault::Keep::Nothing);
+    let _fault = fault::plant(&ledger_path(&fixture), append, StorageFull, Some(1));
+    let eligible = std::slice::from_ref(&piece.unit_key);
+    let result = writer
+        .reconcile_notice_migration(true, &[], eligible, &[])
+        .await;
+    assert_eq!(result, Err(Step::Stopped));
+    assert_eq!(writer.stop_cause().unwrap().io, Some(StorageFull));
+    let ledger = writer.store().ledger();
+    assert!(ledger.input_notices().imported.is_empty());
+    assert_eq!(ledger.next_serial(), 0);
+    assert!(fixture.port.posts().is_empty());
+}
+
 /// Typed input showing an attempt-tagged header nobody recorded, alone or quoted mid-text, is a
 /// person's terminal input and gets its notice; the untagged relay header still gets none.
 #[test]
