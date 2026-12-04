@@ -265,8 +265,7 @@ async fn a_launch_stays_in_flight_until_its_create_worker_returns_even_when_its_
             let checked = launching.scope().check_epoch().unwrap();
             let created = prepared::create(
                 &pool,
-                (&owner, super::super::CHANNEL_OWNER),
-                None,
+                &owner,
                 &endpoint,
                 command,
                 &host,
