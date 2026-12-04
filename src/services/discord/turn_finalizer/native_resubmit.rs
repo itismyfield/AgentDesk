@@ -3,8 +3,22 @@ use super::*;
 use crate::services::provider::{CancelToken, ProviderKind};
 use std::time::SystemTime;
 
-/// More remembered jobs than this are forgotten together, so each is tried once more.
-const KEPT: usize = 256;
+/// Failed database steps of native cleanup, per channel. A try during which its channel's count
+/// moved may have met a saturated pool, so it waits only while the pool stays saturated.
+static DB_FAILURES: std::sync::LazyLock<Mutex<HashMap<u64, u64>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Called where a channel's outbox write or terminal receipt commit fails.
+pub fn note_db_failure(channel: u64) {
+    let mut failures = DB_FAILURES.lock().unwrap_or_else(|e| e.into_inner());
+    *failures.entry(channel).or_default() += 1;
+}
+
+/// Read before a try, then handed to [`Seen::record`] with its result.
+pub fn db_failures(channel: u64) -> u64 {
+    let failures = DB_FAILURES.lock().unwrap_or_else(|e| e.into_inner());
+    failures.get(&channel).copied().unwrap_or(0)
+}
 
 /// An `Arc` compared by identity. Holding it keeps its address from being reused.
 #[derive(Clone)]
@@ -18,10 +32,10 @@ impl PartialEq for Same {
 type Offered = (Observation, Observation, usize, NoticeOrigin);
 
 /// What a job was last tried against. A registry write, custody change, newly held job, turn
-/// owner change, inflight row write or the outbox pool regaining a free connection makes it
+/// owner change, inflight row write or the pool freeing after a database failure makes it
 /// differ. Nothing expires by time. A new port starts with no stamps.
 #[derive(Clone, PartialEq)]
-pub(super) struct Stamp {
+pub struct Stamp {
     registries: Vec<u64>,
     custody: Vec<(String, u64, Option<Same>)>,
     pending: Vec<String>,
@@ -31,21 +45,53 @@ pub(super) struct Stamp {
     offer: Option<Offered>,
 }
 
+impl Stamp {
+    /// A stamp naming only registry revision `registry` and whether the pool is free.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_test(registry: u64, pool: bool) -> Self {
+        Self {
+            registries: vec![registry],
+            custody: Vec::new(),
+            pending: Vec::new(),
+            owner: None,
+            row: None,
+            pool: Some(pool),
+            offer: None,
+        }
+    }
+
+    /// The state every job of one poll shares; pool and offer may differ per entry.
+    fn same_state(&self, other: &Self) -> bool {
+        (self.registries == other.registries && self.custody == other.custody)
+            && (self.pending == other.pending && self.owner == other.owner)
+            && self.row == other.row
+    }
+}
+
 #[derive(Default)]
-pub(super) struct Seen(Mutex<HashMap<String, Stamp>>);
+pub struct Seen(Mutex<HashMap<String, Stamp>>);
 
 impl Seen {
     /// True while `id` was last tried against this same stamp.
-    pub(super) fn holds(&self, id: &str, stamp: &Stamp) -> bool {
+    pub fn holds(&self, id: &str, stamp: &Stamp) -> bool {
         let seen = self.0.lock().unwrap_or_else(|e| e.into_inner());
         seen.get(id).is_some_and(|seen| seen == stamp)
     }
 
-    /// A finished job is forgotten. Any other result waits for its stamp to change.
-    pub(super) fn record(&self, id: String, stamp: Stamp, result: &Result<bool, String>) {
+    /// A finished job is forgotten. Any other result waits for its stamp to change; one that
+    /// met a database failure since `failures` waits only while the pool is saturated.
+    pub fn record(
+        &self,
+        (id, channel): (String, u64),
+        mut stamp: Stamp,
+        result: &Result<bool, String>,
+        failures: u64,
+    ) {
         let mut seen = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if seen.len() >= KEPT {
-            seen.clear();
+        // An entry from another state would be tried again anyway, so it is dropped.
+        seen.retain(|_, old| old.same_state(&stamp));
+        if result != &Ok(true) && db_failures(channel) != failures {
+            stamp.pool = Some(false);
         }
         match result {
             Ok(true) => seen.remove(&id),

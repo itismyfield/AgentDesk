@@ -235,7 +235,7 @@ async fn a_cut_source_submits_nothing_until_a_reopened_seed_reads_new_rows_pg() 
 
 use crate::services::discord::turn_finalizer::terminal_handler::native_supply;
 use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
-use native_supply::native_resubmit::tries;
+use native_supply::native_resubmit::{Seen, Stamp, db_failures, tries};
 
 /// Holds the outbox, then polls until the saved result's cleanup has been tried once.
 async fn held_cleanup(rig: &mut Rig) -> sqlx::pool::PoolConnection<sqlx::Postgres> {
@@ -351,6 +351,53 @@ async fn a_new_port_submits_the_cleanup_its_predecessor_held_back_pg() {
     assert_eq!(tries(channel), before + 1);
     release(&rig, held).await;
     poll(&mut rig.capture, &fresh).await;
+    assert!(rig.saved().cleanup_complete);
+    rig.close().await;
+}
+
+/// Polls `jobs` held jobs that stay unsettled against `stamp`, counting those it tries.
+fn memo_poll(seen: &Seen, jobs: usize, stamp: &Stamp) -> usize {
+    let ids = (0..jobs).map(|i| i.to_string());
+    let tried: Vec<_> = ids.filter(|id| !seen.holds(id, stamp)).collect();
+    for id in &tried {
+        let id = (id.clone(), 83850026);
+        seen.record(id, stamp.clone(), &Ok(false), db_failures(83850026));
+    }
+    tried.len()
+}
+
+/// #8385 review: a memo cleared at 256 entries tried 257 unchanged held jobs on every poll.
+/// Each is tried once per state.
+#[test]
+fn many_unchanged_held_jobs_are_tried_once_per_state() {
+    let seen = Seen::default();
+    let (first, second) = (Stamp::for_test(1, true), Stamp::for_test(2, true));
+    assert_eq!(memo_poll(&seen, 257, &first), 257);
+    assert_eq!(memo_poll(&seen, 257, &first), 0);
+    assert_eq!(memo_poll(&seen, 257, &first), 0);
+    assert_eq!(memo_poll(&seen, 257, &second), 257);
+    assert_eq!(memo_poll(&seen, 257, &second), 0);
+}
+
+/// #8385 review: the outbox failed while the pool looked free, so the stamp never changed and
+/// the cleanup was never retried. Once the outbox works, the next poll finishes it.
+#[tokio::test]
+async fn a_cleanup_whose_outbox_failed_while_the_pool_was_free_is_retried_pg() {
+    let mut rig = Rig::new(83850027, true).await;
+    let channel = rig.f.ticket.channel_id;
+    rig.custody().await;
+    let rename = |from: &str, to: &str| format!("ALTER TABLE {from} RENAME TO {to}");
+    let away = rename("message_outbox", "message_outbox_away");
+    sqlx::query(&away).execute(&rig.pool).await.unwrap();
+    poll(&mut rig.capture, &rig.port).await;
+    poll(&mut rig.capture, &rig.port).await;
+    let owed = rig.saved();
+    assert!(owed.outcome.is_some() && !owed.cleanup_complete);
+    let back = rename("message_outbox_away", "message_outbox");
+    sqlx::query(&back).execute(&rig.pool).await.unwrap();
+    let before = tries(channel);
+    poll(&mut rig.capture, &rig.port).await;
+    assert_eq!(tries(channel), before + 1);
     assert!(rig.saved().cleanup_complete);
     rig.close().await;
 }

@@ -487,10 +487,12 @@ impl Port {
         if self.offered.holds(&id, &stamp) {
             return Ok(false);
         }
+        let failures = native_resubmit::db_failures(self.channel);
         let result = self
             .offer_held(observed, current, index, origin, custody)
             .await;
-        self.offered.record(id, stamp, &result);
+        let id = (id, self.channel);
+        self.offered.record(id, stamp, &result, failures);
         result
     }
 
@@ -757,6 +759,7 @@ impl EvidencePort for Port {
                 }
             }
             for (id, job) in jobs {
+                let failures = native_resubmit::db_failures(self.channel);
                 let result = match job {
                     Some(job) => self.submit(&id, job).await,
                     None => Ok(false),
@@ -765,7 +768,8 @@ impl EvidencePort for Port {
                     tracing::debug!(%error,"native acknowledgement remains pending");
                 }
                 if let Some(stamp) = &stamp {
-                    self.retried.record(id, stamp.clone(), &result);
+                    let id = (id, self.channel);
+                    self.retried.record(id, stamp.clone(), &result, failures);
                 }
             }
         })
