@@ -471,6 +471,8 @@ exit 0
     }
 
     impl Harness {
+        const DEFAULT_QUIET_SAMPLES: usize = 10;
+
         pub fn watcher_cancel_token(&self) -> Arc<AtomicBool> {
             self.watcher.as_ref().unwrap().cancel.clone()
         }
@@ -757,6 +759,10 @@ exit 0
         /// Waits until the watcher has read through everything appended so far and has come back
         /// to its poll loop after handling that read, then for quiet.
         pub async fn drained(&self, what: &str) -> u64 {
+            self.drained_with_quiet_samples(what, Self::DEFAULT_QUIET_SAMPLES).await
+        }
+
+        pub async fn drained_with_quiet_samples(&self, what: &str, samples: usize) -> u64 {
             let end = self.len();
             self.until(what, |h| h.read_ends().iter().any(|&read| read >= end))
                 .await;
@@ -764,7 +770,7 @@ exit 0
             let read_seen = crate::services::discord::tmux_watcher_now_ms();
             self.until("poll loop return", |h| h.heartbeat() > read_seen)
                 .await;
-            self.settle().await;
+            self.settle_with_quiet_samples(samples).await;
             end
         }
 
@@ -774,12 +780,16 @@ exit 0
 
         /// Waits until neither Discord nor the relay plan has moved for two seconds.
         pub async fn settle(&self) {
+            self.settle_with_quiet_samples(Self::DEFAULT_QUIET_SAMPLES).await;
+        }
+
+        async fn settle_with_quiet_samples(&self, samples: usize) {
             let mut last = (usize::MAX, usize::MAX);
             let mut quiet = 0;
             for _ in 0..150 {
                 let now = (self.discord.lock().unwrap().calls, self.frames().len());
                 quiet = if now == last { quiet + 1 } else { 0 };
-                if quiet == 10 {
+                if quiet == samples {
                     return;
                 }
                 last = now;
