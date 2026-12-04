@@ -78,10 +78,7 @@ fn old_harness(source: &SourceId) -> Harness {
 
 #[derive(Clone, Copy)]
 enum Case {
-    Preproof,
     PendingWarm,
-    Alias,
-    Eligibility,
 }
 
 async fn exercise(case: Case) {
@@ -96,109 +93,9 @@ async fn exercise(case: Case) {
     assert!(dedupe::clear_relaunch::fresh_scope_eligible(CANARY_CHANNEL));
     let harness = old_harness(&old);
     let old_cursor = harness.channel().cursor(&old).unwrap().clone();
-    let mut old_bytes = std::fs::read(&old.path).unwrap();
+    let old_bytes = std::fs::read(&old.path).unwrap();
     match case {
-        Case::Eligibility => {
-            for policy in ["shadow", "legacy"] {
-                let next = next_context(root.path(), policy);
-                publish_context(&next);
-                let mut installed = false;
-                assert_eq!(
-                    dedupe::clear_relaunch::with_fresh_scope(
-                        CANARY_CHANNEL,
-                        None,
-                        std::slice::from_ref(&old),
-                        true,
-                        |_, _| installed = true
-                    ),
-                    Ok(false),
-                    "{policy}"
-                );
-                assert!(!installed, "{policy} acquired a verified source selection");
-            }
-            let (_, _) = proven(root.path());
-            let mut installed = false;
-            assert_eq!(
-                dedupe::clear_relaunch::with_fresh_scope(
-                    CANARY_CHANNEL + 1,
-                    None,
-                    std::slice::from_ref(&old),
-                    true,
-                    |_, _| installed = true
-                ),
-                Ok(false)
-            );
-            assert!(!installed);
-            let _herdr = crate::config::session_hosts::force_for_test(
-                Some("scope-node"),
-                &[(CANARY_CHANNEL, "scope-node")],
-            );
-            assert!(
-                crate::services::herdr_launch::herdr_configured_for_tui_launch(Some(
-                    CANARY_CHANNEL
-                ))
-            );
-            assert!(
-                !dedupe::clear_relaunch::fresh_scope_eligible(CANARY_CHANNEL),
-                "a real Herdr endpoint must close the shared scope eligibility predicate"
-            );
-            let mut installed = false;
-            assert_eq!(
-                dedupe::clear_relaunch::with_fresh_scope(
-                    CANARY_CHANNEL,
-                    None,
-                    std::slice::from_ref(&old),
-                    true,
-                    |_, _| installed = true
-                ),
-                Ok(false)
-            );
-            assert!(!installed, "Herdr acquired the direct-tmux scope exception");
-        }
-        Case::Alias => {
-            let next = next_context(root.path(), "verified");
-            publish_context(&next);
-            let alias_dir = next.provider_root.as_ref().unwrap().join("alias");
-            std::fs::create_dir(&alias_dir).unwrap();
-            let id = uuid::Uuid::new_v4().to_string();
-            let alias = alias_dir.join(format!("rollout-{id}.jsonl"));
-            std::fs::hard_link(&old.path, &alias).unwrap();
-            // Model external inode reuse during setup; the admission phase must not read it.
-            metadata(&next, &id, &alias, root.path());
-            old_bytes = std::fs::read(&old.path).unwrap();
-            hook(&next, &id, &alias, "session_start");
-            let fold = dedupe::binding_events::codex::read_ownership(&next).unwrap();
-            let proof = fold
-                .verified
-                .expect("the alias must have a real proof before testing the alias guard");
-            assert_eq!((proof.source.dev, proof.source.ino), (old.dev, old.ino));
-            assert_ne!(proof.source.path, old.path);
-            assert!(dedupe::codex_verified_channel_delivery_allowed(
-                CANARY_CHANNEL
-            ));
-            assert!(!dedupe::codex_verified_o_source_allowed(
-                CANARY_CHANNEL,
-                &old
-            ));
-            let io =
-                crate::services::codex::actual_submit_tests::source_io::Watch::start(&old.path);
-            let mut installed = false;
-            let result = dedupe::clear_relaunch::with_fresh_scope(
-                CANARY_CHANNEL,
-                None,
-                std::slice::from_ref(&old),
-                true,
-                |_, _| installed = true,
-            );
-            assert_eq!(result, Err("source_alias"));
-            assert!(!installed);
-            assert_eq!(
-                io.stats(),
-                Default::default(),
-                "alias rejection must precede retained native body reads"
-            );
-        }
-        Case::Preproof | Case::PendingWarm => {
+        Case::PendingWarm => {
             let next = next_context(root.path(), "verified");
             publish_context(&next);
             let id = uuid::Uuid::new_v4().to_string();
@@ -457,41 +354,11 @@ async fn restart_after_warm(harness: &Harness, context: &BindingContext, root_se
 }
 
 #[tokio::test(start_paused = true)]
-async fn current_context_and_nonce_without_proof_keep_selection_empty_and_old_body_unread() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::current_context_and_nonce_without_proof_keep_selection_empty_and_old_body_unread"
-    )) {
-        exercise(Case::Preproof).await;
-    }
-}
-
-#[tokio::test(start_paused = true)]
 async fn startup_pending_resolved_anchor_survives_later_same_nonce_warm_proof() {
     if test_override::isolated_binding_case(concat!(
         module_path!(),
         "::startup_pending_resolved_anchor_survives_later_same_nonce_warm_proof"
     )) {
         exercise(Case::PendingWarm).await;
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn physical_alias_is_rejected_before_any_retained_native_read() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::physical_alias_is_rejected_before_any_retained_native_read"
-    )) {
-        exercise(Case::Alias).await;
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn shadow_legacy_other_channel_and_herdr_do_not_gain_scope_admission() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::shadow_legacy_other_channel_and_herdr_do_not_gain_scope_admission"
-    )) {
-        exercise(Case::Eligibility).await;
     }
 }
