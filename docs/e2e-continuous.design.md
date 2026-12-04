@@ -57,7 +57,8 @@ Notify는 turn sender로 허용하지 않고, Announce의 일반 입력은 기�
 이미 있는 **queued_head의 Herdr gate 포함**(`src/services/discord/router/intake_gate/busy_inject.rs:90`)과
 **#8115 제품 수정**은 다시 구현하지 않는다. #8115는 main에 포함된 `135a168e6`(#8129)가
 `src/services/cluster/execution_capacity.rs:57`에서 슬롯 미광고 primary만 보존하도록 고쳤다.
-대상 PG 시험도 `src/services/cluster/intake_router_hook/agent_execution_node_tests.rs:233`에 있다.
+대상 PG 시험도 `src/services/cluster/intake_router_hook/agent_execution_node_tests.rs`의
+`ready_primary_without_slots_starts_there_but_unbounded_others_never_absorb_pg`에 있다.
 상시 fresh-thread E2E는 아직 없으므로 #8120 전체가 ALREADY_DONE인 것은 아니다.
 
 ## 2. 실측과 실행 묶음
@@ -138,7 +139,7 @@ provider별 일일 turn/token/time 한도도 `null`이다. 미지정 한도는 �
    tool/API 요청이 여러 번인 턴을 1 token 단위처럼 취급하지 않는다. session/source identity 및 offset으로
    Claude usage message ID 중복을 제거하고 Codex 누적 token count는 baseline delta로 계산한다.
    참고 parser는 `src/services/codex_tui/rollout_tail/parser.rs:752`,
-   `src/services/claude_tui/transcript_tail.rs:731`의 usage 형식이다. 일반 작업 계정 전체의 usage를 긁지 않는다.
+   `src/services/claude_tui/transcript_tail.rs`의 usage 형식이다. 일반 작업 계정 전체의 usage를 긁지 않는다.
 3. 각 묶음에 실제 elapsed·native turn count·input/output/cache usage의 n/min/median/max를 기록한다.
    적은 표본에 p95를 붙이지 않는다. 종료되지 않은 턴은 시간/usage의 하한과 incomplete를 보존한다.
 4. 측정 후 **배포 이벤트만 / 6시간 회전 / 12시간 회전 / 일일 전체**의 일일 예상 사용량을

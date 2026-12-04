@@ -109,8 +109,15 @@ pub(super) fn unmet_dependency<'a>(state: &'a CampaignState, node_id: &str) -> O
     let node = definition.nodes.iter().find(|n| n.id == node_id)?;
     node.dependencies
         .iter()
-        .find(|d| !state.nodes.get(*d).is_some_and(|n| n.main_integrated))
         .map(String::as_str)
+        .find(|id| !dependency_integrated(state, id))
+}
+
+pub(super) fn dependency_integrated(state: &CampaignState, node_id: &str) -> bool {
+    state
+        .nodes
+        .get(node_id)
+        .is_some_and(|node| node.main_integrated)
 }
 
 // Every Work waits for its predecessors' main integration and the approvals of its candidate and pin.

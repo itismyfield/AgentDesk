@@ -1,11 +1,13 @@
 use super::super::queued_head::compat::{self, SnapshotRead};
 use super::{
-    ChannelId, Instant, MessageId, PendingQueueRecovery, ProviderKind, STALE_PENDING_QUEUE_TMP_AGE,
-    SystemTime, cleanup_stale_pending_queue_tmp_files_in_dir, fs,
+    ChannelId, Instant, MessageId, PendingQueueRecovery, ProviderKind, RECOVERY_LOG_TARGET,
+    STALE_PENDING_QUEUE_TMP_AGE, SystemTime, cleanup_stale_pending_queue_tmp_files_in_dir, fs,
     pending_dispatch_marker_channel_id, pending_queue_items_to_interventions, pending_queue_root,
 };
-use std::collections::HashMap;
+use crate::logging::observation::{Change, Observations, log_observation};
+use std::collections::{HashMap, HashSet};
 use std::io;
+use std::sync::LazyLock;
 
 #[cfg(test)]
 #[path = "queued_recovery_tests.rs"]
@@ -16,6 +18,11 @@ pub struct SnapshotCatalog {
     pub snapshots: HashMap<ChannelId, SnapshotRead>,
     pub(crate) quarantined: Vec<(ChannelId, String)>,
     pub(crate) scan_errors: Vec<String>,
+}
+
+pub(crate) enum QuarantineReason {
+    ReadOnlyV2(usize),
+    FileError(String),
 }
 
 pub fn load_pending_queues_checked(
@@ -34,7 +41,11 @@ pub fn load_pending_queues_checked(
     }
     let catalog = read_catalog(provider, token_hash);
     let mut recovery = PendingQueueRecovery {
-        quarantined: catalog.quarantined,
+        quarantined: catalog
+            .quarantined
+            .into_iter()
+            .map(|(channel, error)| (channel, QuarantineReason::FileError(error)))
+            .collect(),
         scan_errors: catalog.scan_errors,
         ..Default::default()
     };
@@ -63,10 +74,7 @@ pub fn load_pending_queues_checked(
             SnapshotRead::ReadOnlyV2(snapshot) => {
                 recovery.quarantined.push((
                     channel,
-                    format!(
-                        "queue V2 is read-only: {} retained inputs",
-                        snapshot.retained_inputs.len()
-                    ),
+                    QuarantineReason::ReadOnlyV2(snapshot.retained_inputs.len()),
                 ));
                 continue;
             }
@@ -241,7 +249,85 @@ fn read_queue_dir(dir: &super::Path) -> io::Result<fs::ReadDir> {
     fs::read_dir(dir)
 }
 
-pub(super) fn report_scan_errors(provider: &ProviderKind, errors: &[String]) {
+pub(super) fn report_recovery(
+    provider: &ProviderKind,
+    token_hash: &str,
+    loaded: &PendingQueueRecovery,
+) {
+    report_scan_errors(provider, &loaded.scan_errors);
+    report_quarantines(provider, token_hash, loaded);
+    for channel in &loaded.v2_idle {
+        tracing::info!(
+            target: RECOVERY_LOG_TARGET,
+            channel_id = channel.get(),
+            "pending queue recovery left a V2 file holding no input"
+        );
+    }
+}
+
+fn report_quarantines(provider: &ProviderKind, token_hash: &str, loaded: &PendingQueueRecovery) {
+    type Queue = (ProviderKind, String, ChannelId);
+    static OBSERVATIONS: LazyLock<Observations<Queue, usize>> =
+        LazyLock::new(Observations::default);
+
+    let mut readonly = Vec::new();
+    let mut file_errors = Vec::new();
+    let mut quarantined = HashSet::new();
+    for &(channel, ref reason) in &loaded.quarantined {
+        quarantined.insert(channel);
+        match reason {
+            QuarantineReason::ReadOnlyV2(retained_inputs) => {
+                readonly.push((channel, *retained_inputs))
+            }
+            QuarantineReason::FileError(error) => file_errors.push((channel, error)),
+        }
+    }
+
+    // A complete scan can clear a channel's observation. An unreadable file stays quarantined.
+    let changes = OBSERVATIONS.retain_and_record(
+        |(seen_provider, seen_hash, channel)| {
+            !loaded.scan_errors.is_empty()
+                || seen_provider != provider
+                || seen_hash != token_hash
+                || quarantined.contains(channel)
+        },
+        readonly.iter().map(|&(channel, retained_inputs)| {
+            (
+                (provider.clone(), token_hash.to_owned(), channel),
+                retained_inputs,
+            )
+        }),
+    );
+    if loaded.quarantined.is_empty() {
+        return;
+    }
+
+    let summary =
+        if file_errors.is_empty() && changes.iter().all(|&change| change == Change::Repeated) {
+            Change::Repeated
+        } else {
+            Change::Changed
+        };
+    log_observation!(
+        summary, WARN, target: RECOVERY_LOG_TARGET,
+        provider = provider.as_str(),
+        quarantined_channels = loaded.quarantined.len(),
+        "pending queue recovery kept quarantined channels"
+    );
+    for (channel, error) in file_errors {
+        tracing::warn!(target: RECOVERY_LOG_TARGET, channel_id = channel.get(), %error, "pending queue recovery quarantined channel");
+    }
+    for ((channel, retained_inputs), change) in readonly.into_iter().zip(changes) {
+        log_observation!(
+            change, WARN, target: RECOVERY_LOG_TARGET,
+            channel_id = channel.get(),
+            error = %format_args!("queue V2 is read-only: {retained_inputs} retained inputs"),
+            "pending queue recovery quarantined channel"
+        );
+    }
+}
+
+fn report_scan_errors(provider: &ProviderKind, errors: &[String]) {
     if errors.is_empty() {
         return;
     }

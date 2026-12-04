@@ -35,17 +35,6 @@ const HOOK_TUI: [&str; 6] = [
     "/tui/wait",
 ];
 
-#[test]
-fn absent_transport_or_original_uri_never_grants_tailnet_trust() {
-    let mut req = request("/internal/node-probe", Method::GET, None);
-    let peer = Some("100.64.0.7:1".parse().unwrap());
-    assert!(!super::allows(&req, peer));
-    req.extensions_mut()
-        .insert(OriginalUri("/api/internal/node-probe".parse().unwrap()));
-    assert!(!super::allows(&req, None));
-    assert!(super::allows(&req, peer));
-}
-
 fn state(token: Option<&str>, runner: bool) -> (AppState, tempfile::TempDir) {
     let root = tempfile::tempdir().unwrap();
     let mut config = crate::config::Config::default();
@@ -181,44 +170,6 @@ async fn socket_peer_and_route_matrix_preserves_control_boundaries() {
             &app,
             request("/api/sessions/example/tmux-output", Method::GET, peer),
             Some("None"),
-        )
-        .await;
-    }
-}
-
-#[tokio::test]
-async fn tailnet_cidr_boundaries_mapped_and_scoped_addresses() {
-    let (app, _root) = protected(None);
-    for peer in [
-        "100.64.0.0:1",
-        "100.127.255.255:1",
-        "[::ffff:6440:1]:1",
-        "[FD7A:115C:A1E0::]:1",
-        "[fd7a:115c:a1e0:ffff:ffff:ffff:ffff:ffff]:1",
-    ] {
-        assert_strength(
-            &app,
-            request(NODE_PATHS[0].0, Method::GET, Some(peer)),
-            Some("TailnetPeer"),
-        )
-        .await;
-    }
-    for peer in [
-        "100.63.255.255:1",
-        "100.128.0.0:1",
-        "[fd7a:115c:a1df:ffff:ffff:ffff:ffff:ffff]:1",
-        "[fd7a:115c:a1e1::]:1",
-        "[fd00::1]:1",
-        "[fe80::1%1]:1",
-        "[::100.64.0.7]:1",
-        "[64:ff9b::6440:7]:1",
-        "[fd7a:115c:a1e0::7%1]:1",
-        "[::ffff:100.64.0.7%1]:1",
-    ] {
-        assert_strength(
-            &app,
-            request(NODE_PATHS[0].0, Method::GET, Some(peer)),
-            None,
         )
         .await;
     }

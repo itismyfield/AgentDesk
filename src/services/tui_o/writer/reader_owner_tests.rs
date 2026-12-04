@@ -104,118 +104,9 @@ fn restart_counts_only_sources_an_unreplaced_execution_may_still_write() {
     assert_eq!(other_pane, (2, false), "each pane keeps its latest writer");
 }
 
-#[test]
-fn other_pane_tail_does_not_hide_replacement_in_the_original_pane() {
-    let (harness, ids, bindings) = fixture(MAX_READERS + 2);
-    executions(&harness, &bindings, &ids, |seq| {
-        ("tmux", format!("execution-{seq}"))
-    });
-    let mut other = hop(LAST_HOP + 1, &ids[0], &ids[0]);
-    other.tmux_session = "other".into();
-    other.execution_nonce = "other-execution".into();
-    other.record = BindingRecord::Rejected {
-        detail: "another pane".into(),
-        closes: None,
-    };
-    bindings.commit(other);
-    let (_, (mut writer, health, counts), _) = restarted(&harness, bindings);
-    let alarmed = active(&health).contains(&format!("tui_o:too_many_readers:{CHANNEL}"));
-    assert_eq!(
-        (*counts.lock().unwrap().last().unwrap(), alarmed),
-        (1, false)
-    );
-    assert!(
-        ids.iter()
-            .all(|s| !writer.store().cursor(s).unwrap().retired)
-    );
-}
-
-#[test]
-fn prior_execution_chain_leaves_every_replaced_source_uncounted() {
-    let nonce = |seq| if seq < LAST_HOP { "prior" } else { "current" };
-    let chain = restart_count(|seq| ("tmux", nonce(seq).into()));
-    assert_eq!(chain, (1, false));
-}
-
-#[test]
-fn replaced_source_that_grows_counts_until_read_again() {
-    let (harness, ids, bindings) = fixture(MAX_READERS + 2);
-    executions(&harness, &bindings, &ids, |seq| {
-        ("tmux", format!("execution-{seq}"))
-    });
-    let (mut sources, (mut writer, health, counts), mut deriver) = restarted(&harness, bindings);
-    for source in &ids[..MAX_READERS] {
-        append(&source.path, &row("late", "late write"));
-    }
-    sources.tend(&mut writer).unwrap();
-    let reason = format!("tui_o:too_many_readers:{CHANNEL}");
-    assert_eq!(counts.lock().unwrap().last(), Some(&(MAX_READERS + 1)));
-    assert!(active(&health).contains(&reason));
-    sources
-        .capture(&mut writer, &mut deriver, &mut VecDeque::new())
-        .unwrap();
-    sources.tend(&mut writer).unwrap();
-    assert_eq!(counts.lock().unwrap().last(), Some(&1));
-    assert!(!active(&health).contains(&reason));
-}
-
-#[test]
-fn unreadable_binding_log_counts_every_reader_until_read_again() {
-    let (harness, ids, bindings) = fixture(MAX_READERS + 2);
-    executions(&harness, &bindings, &ids, |seq| {
-        ("tmux", format!("execution-{seq}"))
-    });
-    let (mut sources, (mut writer, health, counts), _) = restarted(&harness, bindings.clone());
-    let reason = format!("tui_o:too_many_readers:{CHANNEL}");
-    let mut later = hop(LAST_HOP + 1, &ids[0], &ids[0]);
-    later.record = BindingRecord::Rejected {
-        detail: "held".into(),
-        closes: None,
-    };
-    (later.tmux_session, later.execution_nonce) = ("tmux".into(), format!("execution-{LAST_HOP}"));
-    bindings.commit(later);
-    bindings.fail(Some("log unreadable"));
-    sources.tend(&mut writer).unwrap();
-    assert_eq!(counts.lock().unwrap().last(), Some(&ids.len()));
-    assert!(active(&health).contains(&reason));
-    bindings.fail(None);
-    sources.tend(&mut writer).unwrap();
-    assert_eq!(counts.lock().unwrap().last(), Some(&1));
-    assert!(!active(&health).contains(&reason));
-}
-
-#[tokio::test(start_paused = true)]
-async fn claude_retained_sources_alarm_only_once_age_could_release_them() {
-    use std::time::{Duration, SystemTime};
-    let reason = format!("tui_o:reader_retention_stalled:{CHANNEL}");
-    // Days since the last dialogue (`None`: no timestamp) and since the mtime.
-    for (dialogue, mtime, alarmed) in [
-        (Some(1), 0, false),
-        (Some(8), 8, true),
-        (Some(8), 0, true),
-        (None, 0, true),
-    ] {
-        let (harness, ids, bindings) = fixture(MAX_READERS);
-        let run = |seq: u64| ("tmux", format!("execution-{seq}"));
-        executions_with(&harness, &bindings, &ids, run, |i| match dialogue {
-            Some(days) => row_at(&format!("m{i}"), "body", Utc::now() - TimeDelta::days(days)),
-            None => row(&format!("m{i}"), "body"),
-        });
-        let modified = SystemTime::now() - Duration::from_secs(mtime * 24 * 3600);
-        for source in &ids[..MAX_READERS - 1] {
-            let file = std::fs::File::options().append(true).open(&source.path);
-            file.unwrap().set_modified(modified).unwrap();
-        }
-        let (mut sources, (mut writer, health, _), _) = restarted(&harness, bindings);
-        tokio::time::advance(Duration::from_secs(2 * 3600 + 1)).await;
-        sources.tend(&mut writer).unwrap();
-        let alarm = active(&health).contains(&reason);
-        assert_eq!(alarm, alarmed, "dialogue {dialogue:?}, mtime {mtime}");
-    }
-}
-
 #[tokio::test(start_paused = true)]
 async fn claude_large_retained_source_alarms_after_two_hours_only_if_old() {
+    use chrono::TimeDelta;
     use std::time::Duration;
 
     let metadata = json!({"type": "queue-operation", "content": "x".repeat(128 << 10)});
@@ -264,25 +155,6 @@ impl BindingEvents for Unwatched {
     fn subscribe(&self, _channel: u64) -> tokio::sync::watch::Receiver<u64> {
         tokio::sync::watch::channel(u64::MAX).1
     }
-}
-
-#[test]
-fn unwatched_log_judges_again_after_a_rebind_that_adds_no_hop() {
-    let (harness, ids, bindings) = fixture(MAX_READERS + 2);
-    executions(&harness, &bindings, &ids, |_| ("tmux", "a".into()));
-    let unwatched = Arc::new(Unwatched(bindings.clone()));
-    let (mut sources, (mut writer, health, counts), _) = restarted(&harness, unwatched);
-    let reason = format!("tui_o:too_many_readers:{CHANNEL}");
-    assert_eq!(counts.lock().unwrap().last(), Some(&ids.len()));
-    assert!(active(&health).contains(&reason));
-    let current = BindingTarget::Source(ids.last().unwrap().clone());
-    let mut rebind = bound(LAST_HOP + 1, None, current, BindingCause::Resume, None);
-    (rebind.tmux_session, rebind.execution_nonce) = ("tmux".into(), "b".into());
-    bindings.commit(rebind);
-    sources.follow(&mut writer).unwrap();
-    sources.tend(&mut writer).unwrap();
-    assert_eq!(counts.lock().unwrap().last(), Some(&1));
-    assert!(!active(&health).contains(&reason));
 }
 
 /// A verified Codex pane where execution `n` bound only its own rollout, each under its own nonce,

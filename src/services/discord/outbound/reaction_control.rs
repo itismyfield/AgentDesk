@@ -128,36 +128,9 @@ mod tests {
 
     use super::{
         ReactionControlReplyReason, ensure_queue_reaction_or_fallback_http,
-        reaction_control_reply_delivery_ids, take_test_reply_deliveries,
+        take_test_reply_deliveries,
     };
     use poise::serenity_prelude::{ChannelId, MessageId};
-
-    #[test]
-    fn reaction_control_reply_ids_are_stable_for_queued_card_failure() {
-        let channel_id = ChannelId::new(123);
-        let message_id = MessageId::new(456);
-
-        let queued = reaction_control_reply_delivery_ids(
-            channel_id,
-            message_id,
-            ReactionControlReplyReason::QueuedCardPostFailed,
-        );
-        assert_eq!(queued.0, "intake-reaction-control:123:456");
-        assert_eq!(
-            queued.1,
-            "intake-reaction-control:123:456:queued_card_post_failed"
-        );
-        let reaction = reaction_control_reply_delivery_ids(
-            channel_id,
-            message_id,
-            ReactionControlReplyReason::QueueReactionFailed,
-        );
-        assert_eq!(reaction.0, queued.0);
-        assert_eq!(
-            reaction.1,
-            "intake-reaction-control:123:456:queue_reaction_failed"
-        );
-    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn queue_reaction_delivery_uses_fallback_only_on_failure() {

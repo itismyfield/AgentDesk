@@ -48,7 +48,7 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
 
         {
             let settings = shared.settings.read().await;
-            if !catch_up_candidate_allowed_for_bot(&settings, provider, candidate) {
+            if !o_threads::candidate_allowed(&settings, provider, candidate) {
                 continue;
             }
         }
@@ -357,7 +357,7 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             author_is_bot: msg.author.bot,
             is_processable_kind: true,
             age_secs,
-            trimmed_text: intervention_text.clone(),
+            trimmed_text: o_threads::classification_text(&intervention_text, msg),
         };
         match classify_catch_up_message_with_utility_resolution(
             &utility_view,
@@ -465,11 +465,12 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             evidence.allowed_bot_ids_phase2,
             evidence.announce_resolution_phase2,
         );
-        let enqueue = A::enqueue_intervention(
+        let enqueue = o_threads::enqueue(
             api,
             shared,
             provider,
             channel_id,
+            msg,
             Intervention {
                 author_id: msg.author.id,
                 author_is_bot: msg.author.bot,

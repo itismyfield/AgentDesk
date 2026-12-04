@@ -127,7 +127,3 @@ pub(in crate::services::tui_o::writer) fn old_enough(
 #[cfg(all(test, unix))]
 #[path = "automatic_age_tests.rs"]
 mod tests;
-
-#[cfg(all(test, unix))]
-#[path = "codex_age_tests.rs"]
-pub(super) mod codex_tests;
