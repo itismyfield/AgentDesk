@@ -250,13 +250,6 @@ impl Pane {
         p5::forget_channel_for_tests(self.channel);
     }
 
-    fn install_ticket(&self, id: &str) {
-        tc::with_tmux_source_authority(&self.name, |authority| {
-            let epoch = attempt::generation(self.channel, authority);
-            assert!(attempt::install_ticket(self.channel, authority, epoch, id));
-        });
-    }
-
     fn assert_no_end(&self, case: &str) {
         assert!(self.records().is_empty(), "{case} must remain Unknown");
         assert!(
