@@ -294,36 +294,51 @@ fn deliver_through(owner: &mut Owner, now: u64, fault: Fault) {
     }
 }
 
-/// A held original's notice, posted at 30 s, whose episode a live turn ended at 40 s: the wait
-/// that starts again at 150 s edits the same message at 2 min of its own, not at once.
+/// A held original's 30 s post, answered before a live turn ended its episode at 40 s or still
+/// in flight when it ended at 32 s: the late answer keeps the one message, and the wait that
+/// starts again edits it at 2 min of its own start, not at once and never with a new post.
 #[test]
 fn a_later_episode_times_its_notice_from_its_own_start() {
     use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
     let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = 8_459_303;
     let _switch = force_pre_key_hold_for_test(channel);
-    let dir = queue_dir();
-    let mut owner = owner(&dir, &[]);
-    let mut original = item(81, 7);
-    original.channel_id = Some(channel);
-    owner.enqueue_fixture(&original).unwrap();
-    let front = owner.front().unwrap();
-    owner
-        .hold_readiness(&front, "idle_evidence_pending", 0)
-        .unwrap();
-    let posted = owner.claim_hold_notice(30_000).unwrap().expect("30 s post");
-    assert!(owner.finish_hold_notice(&posted, Some(9_003)).unwrap());
-    owner.end_episode_for_turn(&front).unwrap();
-    owner.grant_front(&front).unwrap();
-    owner.open_episode(&front, 150_000);
-    owner.keep_episode(&front, 150_000).unwrap();
-    let mut claimed = vec![];
-    for now in (150_000..=270_000).step_by(10_000) {
-        if let Some(request) = owner.claim_hold_notice(now).unwrap() {
-            claimed.push((now, request.stage, request.edit));
+    // (answered before the end, ended at, restarted at, the claims after the restart)
+    let rows: [(bool, u64, u64, &[(u64, u8, Option<u64>)]); 2] = [
+        (true, 40_000, 150_000, &[(270_000, 2, Some(9_003))]),
+        (false, 32_000, 36_000, &[(156_000, 2, Some(9_003))]),
+    ];
+    for (row, (answered, ended, restarted, expected)) in rows.into_iter().enumerate() {
+        let dir = queue_dir();
+        let mut owner = owner(&dir, &[]);
+        let mut original = item(81, 7);
+        original.channel_id = Some(channel);
+        owner.enqueue_fixture(&original).unwrap();
+        let front = owner.front().unwrap();
+        owner
+            .hold_readiness(&front, "idle_evidence_pending", 0)
+            .unwrap();
+        let posted = owner.claim_hold_notice(30_000).unwrap().expect("30 s post");
+        if answered {
+            assert!(owner.finish_hold_notice(&posted, Some(9_003)).unwrap());
         }
+        owner.end_episode_for_turn(&front).unwrap();
+        assert!(ended < restarted);
+        owner.grant_front(&front).unwrap();
+        owner.open_episode(&front, restarted);
+        owner.keep_episode(&front, restarted).unwrap();
+        if !answered {
+            let late = owner.finish_hold_notice(&posted, Some(9_003)).unwrap();
+            assert!(late, "row {row}: the late answer keeps its message");
+        }
+        let mut claimed = vec![];
+        for now in (restarted..=restarted + 130_000).step_by(1_000) {
+            if let Some(request) = owner.claim_hold_notice(now).unwrap() {
+                claimed.push((now, request.stage, request.edit));
+            }
+        }
+        assert_eq!(claimed, expected, "row {row}");
     }
-    assert_eq!(claimed, [(270_000, 2, Some(9_003))]);
 }
 
 /// A restart's first delivery whose settle only a later recovery confirmed still warms the

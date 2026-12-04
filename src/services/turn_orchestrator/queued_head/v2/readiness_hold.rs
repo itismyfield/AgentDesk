@@ -467,10 +467,18 @@ impl SnapshotV2 {
                 || hold.identity != member.identity
                 || hold.fingerprint != member.fingerprint
         });
-        // Its notice keeps its message, but a later episode times its stages from its own start.
+        // Its notice keeps its message, but a later episode times its stages from its own start;
+        // a request still open keeps the pin until it settles.
         let mut unpinned = false;
         for notice in (self.hold_notices.iter_mut()).filter(|notice| notice.names(member)) {
-            unpinned |= notice.started_at_ms.take().is_some();
+            if notice.started_at_ms.is_none() || notice.episode_ended {
+                continue;
+            }
+            unpinned = true;
+            match notice.pending {
+                Some(_) => notice.episode_ended = true,
+                None => notice.started_at_ms = None,
+            }
         }
         self.readiness_holds.len() != before || unpinned
     }

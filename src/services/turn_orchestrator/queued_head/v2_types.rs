@@ -338,6 +338,10 @@ pub(crate) struct HoldNotice {
     /// every stage and retry stays one message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) started_at_ms: Option<u64>,
+    /// Its episode ended while a request was open: the pin stays for that request, so its answer
+    /// and retries keep one message, and settling it unpins the notice.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) episode_ended: bool,
     pub(crate) stage: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pending: Option<u8>,

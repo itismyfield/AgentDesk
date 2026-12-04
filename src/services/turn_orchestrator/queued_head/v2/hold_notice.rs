@@ -197,6 +197,9 @@ impl Owner {
             return Ok(false);
         }
         notice.message_id = posted.or(notice.message_id);
+        if std::mem::take(&mut notice.episode_ended) {
+            notice.started_at_ms = None;
+        }
         notice.pending = None;
         notice.next_try_ms = None;
         notice.tries = 0;
@@ -211,6 +214,7 @@ impl HoldNotice {
             identity: member.identity.clone(),
             fingerprint: member.fingerprint.clone(),
             started_at_ms: None,
+            episode_ended: false,
             stage: 0,
             pending: None,
             next_try_ms: None,
