@@ -520,6 +520,28 @@ mod memento_feedback_stats_pg_tests {
     async fn stats_kanban_counts_use_one_statement_pg() {
         let pg_db = DispatchPostgresTestDb::create(PG_TEST_PREFIX, "stats kanban pg test").await;
         let pool = pg_db.connect_and_migrate().await;
+
+        let (empty_kanban, empty_github_closed_today) = super::load_kanban_stats_pg(&pool)
+            .await
+            .expect("empty kanban aggregate");
+        assert_eq!(empty_github_closed_today, 0);
+        assert_eq!(
+            empty_kanban,
+            json!({
+                "open_total": 0,
+                "review_queue": 0,
+                "blocked": 0,
+                "failed": 0,
+                "waiting_acceptance": 0,
+                "stale_in_progress": 0,
+                "by_status": {
+                    "backlog": 0, "ready": 0, "requested": 0, "in_progress": 0,
+                    "review": 0, "failed": 0, "done": 0, "cancelled": 0,
+                },
+                "top_repos": [],
+            }),
+        );
+
         sqlx::query(
             "INSERT INTO kanban_cards (
                  id, title, repo_id, status, review_status, blocked_reason, github_issue_url
