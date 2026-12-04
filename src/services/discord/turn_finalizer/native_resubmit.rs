@@ -75,6 +75,7 @@ impl Seen {
     /// True while `id` was last tried against this same stamp.
     pub fn holds(&self, id: &str, stamp: &Stamp) -> bool {
         let seen = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        eprintln!("HOLDDIAG present={} pool_now={:?} pool_then={:?} eq={}", seen.contains_key(id), stamp.pool, seen.get(id).map(|s| s.pool), seen.get(id).is_some_and(|s| s == stamp));
         seen.get(id).is_some_and(|seen| seen == stamp)
     }
 
@@ -90,6 +91,7 @@ impl Seen {
         let mut seen = self.0.lock().unwrap_or_else(|e| e.into_inner());
         // An entry from another state would be tried again anyway, so it is dropped.
         seen.retain(|_, old| old.same_state(&stamp));
+        eprintln!("RECDIAG ch={channel} id_len={} result={result:?} failures={failures}->{} pool={:?}", id.len(), db_failures(channel), stamp.pool);
         if result != &Ok(true) && db_failures(channel) != failures {
             stamp.pool = Some(false);
         }
