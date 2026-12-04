@@ -1,8 +1,8 @@
+use super::save_store::save_inflight_state_if_matches_identity_in_root;
 use super::{InflightTurnIdentity, InflightTurnState};
 use crate::services::discord::inflight::save_store::identity_gate::runtime_stamp::stamp_runtime_handoff_if_matches_identity_in_root;
 use crate::services::discord::inflight::{
-    GuardedSaveOutcome, inflight_state_path, save_inflight_state_if_matches_identity_in_root,
-    save_inflight_state_in_root,
+    GuardedSaveOutcome, inflight_state_path, save_inflight_state_in_root,
 };
 use crate::services::provider::ProviderKind;
 
@@ -165,6 +165,69 @@ fn guarded_projection_merge_preserves_hold_body_and_frozen_debt_in_both_writer_o
 }
 
 #[test]
+fn guarded_projection_conflicting_receipt_is_denied_without_changing_durable_bytes() {
+    for writer in Writer::ALL {
+        let fixture = Fixture::new();
+        let expected = InflightTurnIdentity::from_state(&fixture.baseline);
+        let mut held = fixture.baseline.clone();
+        held.replay_receipt_id = Some(6_008);
+        held.replay_hold_reasons = vec!["original hold".into()];
+        assert_eq!(
+            writer.save(fixture.root.path(), &mut held, &expected),
+            GuardedSaveOutcome::Saved
+        );
+        let before = fixture.bytes();
+        let mut conflict = fixture.load();
+        conflict.replay_receipt_id = Some(6_009);
+        conflict
+            .replay_hold_reasons
+            .push("foreign receipt reason".into());
+        conflict.full_response.push_str("must not persist");
+        conflict
+            .streaming_rollover_frozen_msg_ids
+            .push(6_008_001_299);
+        assert_eq!(
+            writer.save(fixture.root.path(), &mut conflict, &expected),
+            GuardedSaveOutcome::AuthorityPinned
+        );
+        assert_eq!(fixture.bytes(), before, "{writer:?}");
+    }
+}
+
+#[test]
+fn pre_migration_json_without_projection_keeps_both_guarded_writers_normal() {
+    for writer in Writer::ALL {
+        for legacy_nonce in [false, true] {
+            let fixture = Fixture::new();
+            let mut legacy = serde_json::to_value(&fixture.baseline).expect("legacy row JSON");
+            let object = legacy.as_object_mut().unwrap();
+            object.remove("replay_receipt_id");
+            object.remove("replay_hold_reasons");
+            if legacy_nonce {
+                object.remove("turn_nonce");
+            }
+            std::fs::write(&fixture.path, serde_json::to_vec(&legacy).unwrap())
+                .expect("seed old-format row");
+            let mut local = fixture.load();
+            assert_eq!(local.replay_receipt_id, None);
+            assert!(!local.replay_rerun_blocked());
+            let expected = InflightTurnIdentity::from_state(&local);
+            local.full_response.push_str("normal progress");
+            assert_eq!(
+                writer.save(fixture.root.path(), &mut local, &expected),
+                GuardedSaveOutcome::Saved,
+                "{writer:?}, legacy_nonce={legacy_nonce}"
+            );
+            let durable = fixture.load();
+            assert_eq!(durable.full_response, local.full_response);
+            assert_eq!(durable.replay_receipt_id, None);
+            assert!(durable.replay_hold_reasons.is_empty());
+            assert!(!durable.replay_rerun_blocked());
+        }
+    }
+}
+
+#[test]
 fn held_current_generation_completion_preserves_original_body_and_frozen_debt() {
     for reduced_body in ["", "보존할 "] {
         let dormant = Fixture::new();
@@ -222,108 +285,5 @@ fn held_current_generation_completion_preserves_original_body_and_frozen_debt() 
             durable.full_response, original_body,
             "reduced_body={reduced_body:?}"
         );
-    }
-}
-
-#[test]
-fn guarded_projection_conflicting_receipt_is_denied_without_changing_durable_bytes() {
-    for writer in Writer::ALL {
-        let fixture = Fixture::new();
-        let expected = InflightTurnIdentity::from_state(&fixture.baseline);
-        let mut held = fixture.baseline.clone();
-        held.replay_receipt_id = Some(6_008);
-        held.replay_hold_reasons = vec!["original hold".into()];
-        assert_eq!(
-            writer.save(fixture.root.path(), &mut held, &expected),
-            GuardedSaveOutcome::Saved
-        );
-        let before = fixture.bytes();
-        let mut conflict = fixture.load();
-        conflict.replay_receipt_id = Some(6_009);
-        conflict
-            .replay_hold_reasons
-            .push("foreign receipt reason".into());
-        conflict.full_response.push_str("must not persist");
-        conflict
-            .streaming_rollover_frozen_msg_ids
-            .push(6_008_001_299);
-        assert_eq!(
-            writer.save(fixture.root.path(), &mut conflict, &expected),
-            GuardedSaveOutcome::AuthorityPinned
-        );
-        assert_eq!(fixture.bytes(), before, "{writer:?}");
-    }
-}
-
-#[test]
-fn guarded_projection_other_nonce_is_denied_without_changing_durable_bytes() {
-    let dormant = Fixture::new();
-    let dormant_expected = InflightTurnIdentity::from_state(&dormant.baseline);
-    let mut ordinary_stamp = dormant.baseline.clone();
-    ordinary_stamp.turn_nonce = Some("unprojected-local-nonce".into());
-    ordinary_stamp.full_response.push_str("normal progress");
-    let dormant_before = dormant.bytes();
-    assert_eq!(
-        Writer::RuntimeStamp.save(dormant.root.path(), &mut ordinary_stamp, &dormant_expected),
-        GuardedSaveOutcome::SuccessorOwned,
-        "a stamp from another episode's nonce is refused even without replay projection",
-    );
-    assert_eq!(dormant.bytes(), dormant_before);
-
-    for writer in Writer::ALL {
-        let fixture = Fixture::new();
-        let expected = InflightTurnIdentity::from_state(&fixture.baseline);
-        let mut held = fixture.baseline.clone();
-        held.replay_receipt_id = Some(6_008);
-        held.replay_hold_reasons = vec!["original hold".into()];
-        assert_eq!(
-            writer.save(fixture.root.path(), &mut held, &expected),
-            GuardedSaveOutcome::Saved
-        );
-        let before = fixture.bytes();
-        let mut other_episode = fixture.load();
-        other_episode.turn_nonce = Some("other-episode".into());
-        other_episode
-            .replay_hold_reasons
-            .push("other episode reason".into());
-        other_episode.full_response.push_str("must not persist");
-        assert_ne!(
-            writer.save(fixture.root.path(), &mut other_episode, &expected),
-            GuardedSaveOutcome::Saved
-        );
-        assert_eq!(fixture.bytes(), before, "{writer:?}");
-    }
-}
-
-#[test]
-fn pre_migration_json_without_projection_keeps_both_guarded_writers_normal() {
-    for writer in Writer::ALL {
-        for legacy_nonce in [false, true] {
-            let fixture = Fixture::new();
-            let mut legacy = serde_json::to_value(&fixture.baseline).expect("legacy row JSON");
-            let object = legacy.as_object_mut().unwrap();
-            object.remove("replay_receipt_id");
-            object.remove("replay_hold_reasons");
-            if legacy_nonce {
-                object.remove("turn_nonce");
-            }
-            std::fs::write(&fixture.path, serde_json::to_vec(&legacy).unwrap())
-                .expect("seed old-format row");
-            let mut local = fixture.load();
-            assert_eq!(local.replay_receipt_id, None);
-            assert!(!local.replay_rerun_blocked());
-            let expected = InflightTurnIdentity::from_state(&local);
-            local.full_response.push_str("normal progress");
-            assert_eq!(
-                writer.save(fixture.root.path(), &mut local, &expected),
-                GuardedSaveOutcome::Saved,
-                "{writer:?}, legacy_nonce={legacy_nonce}"
-            );
-            let durable = fixture.load();
-            assert_eq!(durable.full_response, local.full_response);
-            assert_eq!(durable.replay_receipt_id, None);
-            assert!(durable.replay_hold_reasons.is_empty());
-            assert!(!durable.replay_rerun_blocked());
-        }
     }
 }

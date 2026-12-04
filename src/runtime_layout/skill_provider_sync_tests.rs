@@ -394,12 +394,21 @@ fn retired_gemini_preserves_mixed_files_unknown_links_and_directory_aliases() {
                 "{level}"
             );
             assert_eq!(fs::read_to_string(skill.join("SKILL.md")).unwrap(), "demo");
-            assert!(
-                String::from_utf8(captured.lock().unwrap().clone())
-                    .unwrap()
-                    .contains("Preserving"),
-                "{level}"
-            );
+            let logs = String::from_utf8(captured.lock().unwrap().clone()).unwrap();
+            let message = match level {
+                "workspaces" => Some("Preserving Gemini skills under aliased workspaces root"),
+                "workspace" => Some("Preserving Gemini skills under aliased workspace path="),
+                _ => None,
+            };
+            if let Some(message) = message {
+                let logged_level = logs
+                    .lines()
+                    .find(|line| line.contains(message))
+                    .and_then(|line| line.split_whitespace().next());
+                assert_eq!(logged_level, Some("INFO"), "{level}\n{logs}");
+            } else {
+                assert!(logs.contains("Preserving"), "{level}");
+            }
         }
     });
 }
