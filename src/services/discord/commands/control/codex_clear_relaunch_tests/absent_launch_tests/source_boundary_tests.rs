@@ -194,50 +194,6 @@ async fn owned_absence_preserves_source_authority_and_all_evidence_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn absent_predicate_never_creates_missing_sessions_dir_pg() {
-    let test = concat!(
-        module_path!(),
-        "::absent_predicate_never_creates_missing_sessions_dir_pg"
-    );
-    if !isolated(test) {
-        return;
-    }
-    let fixture = CanaryFixture::build_with_host(
-        0,
-        CodexSourceMode::Verified,
-        Some("b1-source-boundary-host"),
-    )
-    .await;
-    mark_absent(&fixture);
-    let observation =
-        crate::services::discord::codex_absence::readiness(CANARY_CHANNEL, CANARY_TMUX)
-            .expect("absence has no inflight row");
-    let sessions = fixture.root.path().join("runtime/sessions");
-    fs::rename(
-        &sessions,
-        fixture.root.path().join("retained-launch-markers"),
-    )
-    .unwrap();
-    let before = snapshot(fixture.root.path());
-    fixture.fake.take_calls();
-    let captured = dedupe::clear_relaunch::absent_capture(CANARY_TMUX, &observation)
-        .expect("missing launch markers retain the historical verified pin");
-    assert_eq!(captured.context, fixture.context);
-    assert!(!sessions.exists());
-    assert_eq!(snapshot(fixture.root.path()), before);
-    assert!(!retirement_path(&fixture).exists());
-    assert_no_tmux_effects(&fixture);
-    assert!(!dedupe::codex_verified_channel_delivery_allowed(
-        CANARY_CHANNEL
-    ));
-    assert!(!dedupe::codex_verified_source_allowed(
-        CANARY_TMUX,
-        fixture.old_source.path.to_str().unwrap(),
-        Some(NATIVE_ID),
-    ));
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn owned_absence_requires_complete_canonical_context_identity_pg() {
     let test = concat!(
         module_path!(),

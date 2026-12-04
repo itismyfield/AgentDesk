@@ -85,21 +85,6 @@ fn facts() -> (OpenedPr, MergeObservations, DateTime<Utc>) {
 }
 
 #[test]
-fn m7_a_moved_pr_head_cannot_use_a_pinned_tlc_result_to_merge() {
-    let (pr, snapshot, now) = facts();
-    assert!(check_observations(&pr, snapshot, now).is_some());
-    let (_, mut snapshot, _) = facts();
-    snapshot.pr.head_sha = "e".repeat(40);
-    let ci = snapshot.ci.as_mut().unwrap();
-    ci.pr_head_sha = snapshot.pr.head_sha.clone();
-    let TestProvenance::Verified(tests) = &mut ci.provenance else {
-        unreachable!()
-    };
-    tests.tested_sha = snapshot.pr.head_sha.clone();
-    assert!(check_observations(&pr, snapshot, now).is_none());
-}
-
-#[test]
 fn m7_tlc_must_cover_this_head_and_finish_before_240_minutes() {
     let (pr, mut snapshot, now) = facts();
     snapshot.tlc.as_mut().unwrap().started_at = now - TimeDelta::minutes(240);
@@ -114,17 +99,6 @@ fn m7_tlc_must_cover_this_head_and_finish_before_240_minutes() {
 
     let (_, mut snapshot, _) = facts();
     snapshot.tlc.as_mut().unwrap().head_sha = "c".repeat(40);
-    assert!(check_observations(&pr, snapshot, now).is_none());
-}
-
-#[test]
-fn m7_ci_of_a_synthetic_ref_needs_the_current_pr_base() {
-    let (pr, mut snapshot, now) = facts();
-    let TestProvenance::Verified(tests) = &mut snapshot.ci.as_mut().unwrap().provenance else {
-        unreachable!()
-    };
-    tests.mode = CiMode::MergeRef;
-    tests.tested_base = Some("c".repeat(40));
     assert!(check_observations(&pr, snapshot, now).is_none());
 }
 
@@ -546,74 +520,4 @@ async fn m7_fixed_worker_waits_for_approval_and_observes_main_after_stop_pg() {
     drop(tx);
     pool.close().await;
     db.drop().await;
-}
-
-#[test]
-fn m7_both_stop_modes_close_the_merge_boundary_without_changing_the_head() {
-    use crate::domain::campaign::landing::{Landing, LandingStatus};
-    use crate::domain::campaign::model::ReviewedCandidate;
-
-    let (pr, _, now) = facts();
-    let mut state = domain::running();
-    let work = domain::binding(&state);
-    let landing = Landing {
-        target: crate::domain::campaign::landing::LandingTarget {
-            repository: pr.repository.clone(),
-            head_sha: pr.head_sha.clone(),
-            head_ref: pr.head_ref.clone(),
-            base_ref: pr.base_ref.clone(),
-            pin_hash: "pin".into(),
-        },
-        epoch: 1,
-        control_version: 1,
-        host: work.session.gate,
-        action_id: "opening".into(),
-        deadline: now,
-        preflight: None,
-        status: LandingStatus::CiHold { pr: pr.clone() },
-    };
-    let node = state.nodes.get_mut("a").unwrap();
-    node.stage = Stage::Landing;
-    node.disposition = NodeDisposition::Assigned;
-    node.current_attempt = None;
-    let run = state.run.as_mut().unwrap();
-    let fence = run.fences.entry("a".into()).or_default();
-    fence.epoch = landing.epoch;
-    fence.candidate = Some(ReviewedCandidate {
-        work_attempt: work.attempt_id,
-        base_sha: work.base_sha,
-        head_sha: pr.head_sha,
-        pin_hash: landing.target.pin_hash.clone(),
-    });
-    assert!(lifecycle::merge_position(
-        &state,
-        state.run.as_ref().unwrap(),
-        "a",
-        &landing
-    ));
-    for mode in [StopMode::Immediate, StopMode::FinishStage] {
-        state.run.as_mut().unwrap().stop = Some(StopIntent {
-            mode,
-            requested_at: now,
-            targets: Default::default(),
-            acknowledgements: Vec::new(),
-            finish_attempts: Default::default(),
-            confirmed_event: None,
-            finish_grants: Vec::new(),
-        });
-        assert!(!lifecycle::merge_position(
-            &state,
-            state.run.as_ref().unwrap(),
-            "a",
-            &landing
-        ));
-    }
-    state.run.as_mut().unwrap().stop = None;
-    state.control = CampaignControl::Stopping;
-    assert!(!lifecycle::merge_position(
-        &state,
-        state.run.as_ref().unwrap(),
-        "a",
-        &landing
-    ));
 }

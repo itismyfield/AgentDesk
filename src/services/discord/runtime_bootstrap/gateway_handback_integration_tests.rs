@@ -441,11 +441,11 @@ async fn backend_exit_removes_home_waiter_until_live_home_takes_handback_pg() {
         "backend exit clears the heartbeat waiter"
     );
     let mut backup = fixture.backup().await;
-    fixture.ticks(2).await;
+    let observation = mock::observe_two_keepalives(&fixture).await;
     assert!(!backup.backend.is_finished());
     let waiter = GatewayWaiterGuard::new("claude");
     assert!(fixture.publish_waiter().await);
-    fixture.unlock_observation().await;
+    mock::advance_to_handback(&fixture, observation).await;
     let home = try_acquire_discord_gateway_lease(&fixture.pool, TOKEN, &ProviderKind::Claude)
         .await
         .unwrap()
@@ -483,26 +483,16 @@ async fn cancelled_deferred_restart_keeps_the_serving_holders_lease_pg() {
     fixture.advertise(false).await;
     let backup = fixture.backup().await;
     fixture.ticks(1).await;
-    // What the deferred-restart poller publishes when a restart request appears.
-    backup.shared.restart.legacy_deferred_begin();
-    // Give the keepalive one full interval to react, however it reacts.
-    let observed = tokio::time::timeout(Duration::from_secs(20), async {
-        loop {
-            if fixture.holder().await.is_none() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await;
+    let pid = mock::observe_deferred_restart(&fixture, &backup).await;
     // The restart request is cancelled: the runtime stays up and must keep serving.
     backup.shared.restart.legacy_deferred_rollback();
     assert!(
         !backup.backend.is_finished(),
         "backend keeps serving across a cancelled restart"
     );
-    assert!(
-        observed.is_err() && fixture.holder().await.is_some(),
+    assert_eq!(
+        fixture.holder().await,
+        Some(pid),
         "a cancelled deferred restart must leave the serving gateway holding its lease"
     );
     fixture.ticks(1).await;
@@ -782,9 +772,9 @@ async fn handback_health_restores_legacy_manual_state_and_clears_after_observed_
     let legacy =
         r#"{"pending":null,"empty":[1,2,3,4],"activations":[4],"suppress_until":0,"manual":true}"#;
     std::fs::write(&path, legacy).unwrap();
-    fixture.ticks(2).await;
     let expected =
         vec!["provider:claude:gateway_handback_breaker:manual:empty=4:activations=1".to_owned()];
+    mock::wait_for_handback_health(&registry, &expected).await;
     assert_eq!(handback_health(&registry).await, expected);
     let manual = serde_json::to_value(health::build_health_snapshot(&registry).await).unwrap();
     assert_eq!(manual["status"], "degraded");
@@ -804,7 +794,7 @@ async fn handback_health_restores_legacy_manual_state_and_clears_after_observed_
         expected,
         "health reads the cached observation without disk I/O"
     );
-    fixture.ticks(2).await;
+    mock::wait_for_handback_health(&registry, &[]).await;
     assert!(handback_health(&registry).await.is_empty());
     let cleared = serde_json::to_value(health::build_health_snapshot(&registry).await).unwrap();
     assert_eq!(cleared["status"], "healthy", "{cleared}");

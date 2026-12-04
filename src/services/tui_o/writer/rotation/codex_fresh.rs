@@ -179,11 +179,6 @@ impl<B: BindingEvents> Sources<B> {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn native_checks() -> usize {
-        NATIVE_CHECKS.with(std::cell::Cell::get)
-    }
-
     /// Resolves each proven Codex `Pending{[0]}` link, or only `only`'s, through the ledger,
     /// deriving its retained spool when `replay`; resume derives it with the rest of the spool.
     pub(super) fn settle_codex_fresh<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
