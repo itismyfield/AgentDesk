@@ -1,5 +1,7 @@
 # #8472 세션 회전 구현 조각
 
+<!-- doc-path-refs: proposed services/transcript_rotation/request.rs services/transcript_rotation/machine.rs services/transcript_rotation/admission.rs services/transcript_rotation/recovery.rs -->
+
 기준 `59a4a5d6576a8517e72f0fbd1bd96a1a42d719f2`. 설계 4판의 제품 착지 순서와 수용 시험 목록이다. [0단계 상태 차트와 TLC 결과](../statecharts/session-rotation/session-rotation.report.md)
 
 ## P2-2 제품 범위 결정
