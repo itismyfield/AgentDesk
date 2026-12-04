@@ -101,6 +101,12 @@ mod tests {
                 Some(("Codex", None)),
             ),
             (ProviderKind::Claude, "request failed", "", None),
+            (
+                ProviderKind::Claude,
+                "API Error: Server is temporarily limiting requests (not your usage limit) · The usage limit has been reached",
+                "",
+                None,
+            ),
             (ProviderKind::Antigravity, "HTTP 429", "", None),
             (ProviderKind::Codex, "rate limit exceeded", "", None),
         ] {

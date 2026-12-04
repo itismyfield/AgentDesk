@@ -3535,6 +3535,8 @@ src/
 │   │   │   │   └── singleton.rs
 │   │   │   ├── stream_loop/
 │   │   │   │   ├── content_arms/
+│   │   │   │   │   ├── provider_error_presentation/
+│   │   │   │   │   │   └── quota_reset.rs
 │   │   │   │   │   ├── provider_error_presentation.rs
 │   │   │   │   │   ├── tui_error_classification.rs
 │   │   │   │   │   └── types.rs
