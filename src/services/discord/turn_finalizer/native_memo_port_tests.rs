@@ -240,7 +240,7 @@ async fn a_cut_source_submits_nothing_until_a_reopened_seed_reads_new_rows_pg() 
     rig.close().await;
 }
 
-/// #8385: a restored input's record refused at an unchanged history is not tried again on every
+/// A restored input's record refused at an unchanged history is not tried again on every
 /// publishing cycle; a new stamp is recorded at once.
 #[tokio::test]
 async fn a_refused_boot_record_is_tried_once_until_its_input_changes_pg() {
