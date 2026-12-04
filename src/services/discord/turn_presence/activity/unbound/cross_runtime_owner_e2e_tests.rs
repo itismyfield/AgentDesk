@@ -24,6 +24,8 @@ pub(super) fn isolated(test: &str) -> bool {
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test, "--nocapture", "--test-threads=1"])
         .env(CHILD, test)
+        // #8648: current_thread polls the debug B dispatch chain (intake 716K + turn bridge ~650K) on libtest's 2 MiB thread.
+        .env("RUST_MIN_STACK", "8388608")
         .env(
             crate::services::tui_o::cutover::test_override::CHANNELS_ENV,
             "[]",
