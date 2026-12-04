@@ -22,9 +22,8 @@
 //!    (someone asked for this turn to stop; we never release an uncancelled turn),
 //! 2. the persistent inflight-turn record for this provider/channel is absent
 //!    (no turn-bridge loop owns this turn), and
-//! 3. the host supplies terminal evidence. For legacy tmux this is a missing
-//!    pane or `ReadyForInput` from `tmux_turn_liveness`. Local Herdr `/stop`
-//!    requires the token's own provider terminal or its exact execution's exit.
+//! 3. legacy tmux proves termination via a missing pane or `ReadyForInput` from `tmux_turn_liveness`.
+//!    Local Herdr `/stop` requires the token's own provider terminal or its exact execution's exit.
 //!
 //! A live turn fails (2) — it has an inflight record — and typically fails (3)
 //! as well. Ambiguous or unprobeable panes resolve to `LiveOrAmbiguous`, which
