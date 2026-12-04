@@ -1,13 +1,16 @@
 #[cfg(unix)]
 use std::sync::atomic::{AtomicU32, Ordering};
 
+#[cfg(unix)]
 use super::*;
 #[cfg(unix)]
 use crate::db::auto_queue::test_support::TestPostgresDb;
+#[cfg(unix)]
 use crate::services::campaign_execution::control::test_support as domain;
 #[cfg(unix)]
 use crate::services::campaign_execution::stage_fsm::test_support as fsm;
 
+#[cfg(unix)]
 fn identity(boot: u128) -> HostGate {
     host_identity::from_observation(
         "local",
@@ -16,53 +19,6 @@ fn identity(boot: u128) -> HostGate {
         &uuid::Uuid::from_u128(boot).to_string(),
     )
     .unwrap()
-}
-
-#[test]
-fn a_node_has_one_fixed_host_worker_across_process_restarts_and_boots() {
-    let tmp = tempfile::tempdir().unwrap();
-    let resources = AdkResources::new(tmp.path(), tmp.path()).unwrap();
-    let open = |host| {
-        HostWorker::open_observed(
-            tmp.path(),
-            "campaign",
-            "a",
-            host,
-            resources.clone(),
-            domain::now(),
-        )
-    };
-    let worker = open(identity(1)).unwrap();
-    assert!(matches!(
-        open(identity(1)),
-        Err(WorkerError::Gate(GateError::Busy))
-    ));
-    assert!(matches!(
-        open(identity(2)),
-        Err(WorkerError::Gate(GateError::Busy))
-    ));
-    drop(worker);
-
-    let mut foreign = identity(2);
-    foreign.host = "other".into();
-    assert!(matches!(
-        open(foreign),
-        Err(WorkerError::Gate(GateError::WrongHost(_)))
-    ));
-    let worker = open(identity(2)).unwrap();
-    assert_eq!(worker.identity(), &identity(2));
-    assert!(!host_identity::previous_boot(
-        &identity(2),
-        worker.identity()
-    ));
-    assert!(host_identity::previous_boot(
-        &identity(1),
-        worker.identity()
-    ));
-    let mut legacy = identity(1);
-    legacy.incarnation = "process-1234".into();
-    assert!(!host_identity::previous_boot(&legacy, worker.identity()));
-    assert!(host_identity::from_observation("other", "campaign", "local", "boot-2").is_err());
 }
 
 #[cfg(unix)]

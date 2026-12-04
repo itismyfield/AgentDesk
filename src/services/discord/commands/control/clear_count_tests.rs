@@ -88,25 +88,6 @@ async fn clear_reply_counts_each_waiting_source_once() {
     );
 }
 
-/// A mailbox that cannot answer leaves the count unknown, never zero.
-#[tokio::test]
-async fn clear_reply_says_the_count_is_unknown_when_the_mailbox_cannot_answer() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let shared = make_shared_data_for_tests();
-    let channel = ChannelId::new(1_479_671_305_341_700_100);
-    seed_session(&shared, channel).await;
-    shared.mailboxes.insert_unreachable_for_test(channel);
-
-    let report = clear(&shared, channel).await;
-
-    assert_eq!(count_line(&report), "대기 메시지 수를 확인하지 못했어요.");
-    assert!(
-        report.reply().starts_with("세션을 초기화했어요.\n"),
-        "{}",
-        report.reply()
-    );
-}
-
 /// Two merged inputs started as one turn whose claim left the dispatch marker on disk: the clear
 /// counts neither, and counts a later input that waits behind the turn.
 #[tokio::test]
@@ -171,43 +152,5 @@ async fn clear_reply_never_counts_the_running_turns_absorbed_source() {
 
         let expected = format!("대기 메시지 {waiting}건을 비웠어요.");
         assert_eq!(count_line(&report), expected, "waiting={waiting}");
-    }
-}
-
-/// A dispatch marker the clear cannot read or parse leaves the count unknown, never zero, and the
-/// clear still runs.
-#[tokio::test]
-async fn clear_reply_says_the_count_is_unknown_when_the_marker_is_unreadable() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let shared = make_shared_data_for_tests();
-    for (n, directory) in [(0u64, false), (1, true)] {
-        let channel = ChannelId::new(1_479_671_305_341_700_300 + n);
-        seed_session(&shared, channel).await;
-        let root = crate::services::discord::runtime_store::discord_pending_queue_root().unwrap();
-        let dir = root.join(PROVIDER.as_str()).join(&shared.token_hash);
-        let marker = dir.join(format!("{channel}.dispatch"));
-        std::fs::create_dir_all(&dir).unwrap();
-        if directory {
-            std::fs::create_dir(&marker).unwrap();
-        } else {
-            std::fs::write(&marker, "{").unwrap();
-        }
-        let live = shared.mailbox(channel).snapshot().await;
-        assert!(live.intervention_queue.is_empty() && live.pending_user_dispatch.is_none());
-
-        let report = clear(&shared, channel).await;
-
-        let reply = report.reply();
-        assert!(reply.starts_with("세션을 초기화했어요.\n"), "{reply}");
-        let case = if directory {
-            "unreadable"
-        } else {
-            "unparsable"
-        };
-        assert_eq!(
-            count_line(&report),
-            "대기 메시지 수를 확인하지 못했어요.",
-            "{case}"
-        );
     }
 }

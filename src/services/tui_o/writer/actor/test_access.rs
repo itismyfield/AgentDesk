@@ -32,11 +32,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         }
     }
 
-    /// The writer and bindings a fresh `run_channel_at` takes over; the rest of the actor drops.
-    pub fn into_writer_and_bindings_for_test(self) -> (ChannelWriter<P, L, A>, Arc<B>) {
-        (self.writer, self.bindings)
-    }
-
     pub fn writer_for_test(&self) -> &ChannelWriter<P, L, A> {
         &self.writer
     }
@@ -81,27 +76,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         &mut self.owed
     }
 
-    pub fn sources_for_test(&self) -> &Sources<B> {
-        &self.sources
-    }
-
-    #[cfg(unix)]
-    pub fn sources_mut_for_test(&mut self) -> &mut Sources<B> {
-        &mut self.sources
-    }
-
-    pub fn bindings_for_test(&self) -> &Arc<B> {
-        &self.bindings
-    }
-
-    pub fn replay_deferred_for_test(&self) -> bool {
-        self.replay_deferred
-    }
-
-    pub fn set_replay_deferred_for_test(&mut self, deferred: bool) {
-        self.replay_deferred = deferred;
-    }
-
     pub fn waiting_ready_for_test(&self) -> &HashMap<(UnitKey, u32), tokio::time::Instant> {
         &self.waiting.ready
     }
@@ -129,10 +103,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
 
     pub async fn deliver_owed_for_test(&mut self, progress: &super::super::progress::Publisher) {
         self.deliver_owed(progress).await;
-    }
-
-    pub fn collect_settled_for_test(&mut self) {
-        self.collect_settled();
     }
 
     pub fn progress_for_test(&mut self) -> super::super::progress::ChannelProgress {

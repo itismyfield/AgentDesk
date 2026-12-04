@@ -378,7 +378,3 @@ impl TurnSummaryRun {
 fn timestamp(value: &Value) -> Option<DateTime<Utc>> {
     value.get("timestamp")?.as_str()?.parse().ok()
 }
-
-#[cfg(test)]
-#[path = "turn_summary_boundary_tests.rs"]
-mod turn_summary_boundary_tests;

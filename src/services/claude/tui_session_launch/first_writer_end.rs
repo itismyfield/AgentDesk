@@ -1,20 +1,24 @@
 //! Keep the old Claude binding's confirmed end before a launch or cleanup removes its markers.
 
+use std::sync::OnceLock;
+
 use crate::services::claude::host_gate;
 use crate::services::platform::tmux::{self, PaneLiveness, SessionPresence};
 use crate::services::process::{
     ProcessGroupProbe, ProcessIdentity, ProcessIdentityProbe, process_group_probe,
 };
 use crate::services::tmux_common;
-use crate::services::tui_o::{
-    channel_policy::Adoption,
-    cutover,
-    store::{clear_end, no_channel_store},
-};
+use crate::services::tui_o::store::{clear_end, no_channel_store};
 use crate::services::tui_prompt_dedupe::{
     binding_context::{self, SpawnNonceMarker},
     binding_events::{self, BindingTarget},
 };
+
+static SELECTION: OnceLock<fn(u64) -> bool> = OnceLock::new();
+
+pub(crate) fn install_selection(read: fn(u64) -> bool) {
+    let _ = SELECTION.set(read);
+}
 
 pub(in crate::services::claude) fn presence(
     tmux: &str,
@@ -38,11 +42,7 @@ pub(in crate::services::claude) fn presence(
 }
 
 fn selected(channel: u64) -> bool {
-    cutover::boot_snapshot()
-        .and_then(|snapshot| snapshot.output_candidate(channel))
-        .is_some_and(|candidate| {
-            candidate.peek() == Adoption::Deferred && candidate.child_surface().is_none()
-        })
+    SELECTION.get().is_some_and(|read| read(channel))
 }
 
 struct End {
@@ -69,8 +69,9 @@ fn capture(tmux: &str, expected_channel: Option<u64>) -> Option<End> {
         return None;
     }
     let events = binding_events::records_strict(channel).ok()?.ok()?;
-    let binding = events.iter().rev().find(|event| {
-        event.tmux_session == tmux && !matches!(event.new, BindingTarget::Rejected { .. })
+    let binding = events.iter().rev().find(|event| match event.new {
+        BindingTarget::Rejected { .. } => false,
+        _ => event.tmux_session == tmux,
     })?;
     let (BindingTarget::Source(source) | BindingTarget::Resolved { source, .. }) = &binding.new
     else {
@@ -98,10 +99,11 @@ impl End {
         self.record.ended_at = chrono::Utc::now();
         let channel = self.record.channel;
         if let Err(error) = clear_end::append_launch_absence(&self.root, self.record) {
-            tracing::warn!(
-                channel,
-                error,
-                "Claude launch end could not be kept for first adoption"
+            super::warn_launch_evidence(
+                None,
+                Some(channel),
+                &error,
+                "Claude launch end could not be kept for first adoption",
             );
         }
     }
@@ -169,7 +171,7 @@ impl PaneProcess {
         // SAFETY: getpgid only observes the process named by a validated positive PID.
         let pgid = unsafe { libc::getpgid(process_id) };
         let group = if pgid > 1 {
-            u32::try_from(pgid).ok()?
+            std::primitive::u32::try_from(pgid).ok()?
         } else if identity.probe(pid) == ProcessIdentityProbe::GoneOrReused
             && tmux::pane_liveness(tmux) == PaneLiveness::DeadOrAbsent
         {

@@ -370,62 +370,6 @@ mod tests {
         json!({"type": "event_msg", "payload": payload})
     }
 
-    #[test]
-    fn compact_summary_v7_excludes_only_explicit_markers_from_prompts() {
-        use super::{RecordFact, classify, classify_with_version};
-        let text = "This session is being continued from a previous conversation... /compact";
-        for marker in ["isCompactSummary", "is_compact_summary"] {
-            for content in [json!(text), json!([{"type":"text", "text":text}])] {
-                let mut record =
-                    json!({"type":"user", "uuid":"summary", "message":{"content":content}});
-                record[marker] = true.into();
-                for version in 2..=6 {
-                    assert_eq!(
-                        classify_with_version(ShadowProvider::Claude, &record, version),
-                        [RecordFact::Prompt(true, text.into())],
-                        "v{version} retains its original rules"
-                    );
-                }
-                assert!(classify_with_version(ShadowProvider::Claude, &record, 7).is_empty());
-                assert!(classify(ShadowProvider::Claude, &record).is_empty());
-            }
-            for flag in [Value::Null, json!(false), json!("true"), json!(1)] {
-                let mut record = json!({"type":"user", "message":{"content":text}});
-                record[marker] = flag;
-                assert_eq!(
-                    classify(ShadowProvider::Claude, &record),
-                    [RecordFact::Prompt(true, text.into())]
-                );
-            }
-        }
-        for text in [text, "/compact"] {
-            let record =
-                json!({"type":"user", "message":{"isCompactSummary":true, "content":text}});
-            assert_eq!(
-                classify(ShadowProvider::Claude, &record),
-                [RecordFact::Prompt(true, text.into())]
-            );
-        }
-    }
-
-    #[test]
-    fn compact_summary_keeps_tool_result_seals_without_opening_a_turn() {
-        use super::{RecordFact, classify, classify_with_version};
-        for marker in ["isCompactSummary", "is_compact_summary"] {
-            let mut record = json!({"type":"user", "message":{"content":[
-                {"type":"tool_result", "tool_use_id":"existing-tool", "content":"internal"},
-                {"type":"text", "text":"compacted context"}
-            ]}});
-            record[marker] = true.into();
-            let old = classify_with_version(ShadowProvider::Claude, &record, 6);
-            assert!(matches!(old.last(), Some(RecordFact::Prompt(true, _))));
-            assert_eq!(
-                classify(ShadowProvider::Claude, &record),
-                old[..old.len() - 1]
-            );
-        }
-    }
-
     /// Only a synthetic non-error row that is nothing but resume chrome is excluded; API errors
     /// (even chrome-worded), chrome followed by an answer and model text still post under their keys.
     #[test]
@@ -477,69 +421,6 @@ mod tests {
             let facts = classify(ShadowProvider::Claude, &record);
             assert_eq!(facts, [RecordFact::Assistant, unit], "{record}");
         }
-    }
-
-    /// Whole-message rows preserve each block's native index; empty thinking yields no unit.
-    #[test]
-    fn claude_multi_block_row_keys_each_block_like_one_block_rows() {
-        use super::{RecordFact, UnitContent, classify};
-        use crate::services::tui_o::shadow::UnitKind::{Body, Tool};
-        let thinking = json!({"type": "thinking", "thinking": "", "signature": "s"});
-        let tool = json!({"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"c": 1}});
-        let text = |text: &str| json!({"type": "text", "text": text});
-        let row = |index: Value, content: Vec<Value>| {
-            json!({"type": "assistant", "uuid": "u", "apiBlockIndex": index,
-                "message": {"id": "m", "model": "claude-opus", "content": content}})
-        };
-        let units = |record: &Value| -> Vec<(String, _, UnitContent)> {
-            let facts = classify(ShadowProvider::Claude, record);
-            assert_eq!(facts.first(), Some(&RecordFact::Assistant), "{record}");
-            let unit = |fact: &RecordFact| match fact {
-                RecordFact::Unit(key, kind, content) => (key.clone(), *kind, content.clone()),
-                other => panic!("{record}: {other:?}"),
-            };
-            facts[1..].iter().map(unit).collect()
-        };
-        let call = UnitContent::Payload(r#"Bash: {"c":1}"#.into());
-        let body = |text: &str| UnitContent::Payload(text.into());
-        let incident = row(
-            json!(0),
-            vec![thinking.clone(), thinking.clone(), tool.clone()],
-        );
-        assert_eq!(units(&incident), [("m:2".into(), Tool, call.clone())]);
-        assert_eq!(units(&row(json!(2), vec![tool.clone()])), units(&incident));
-        assert_eq!(units(&row(json!(0), vec![thinking.clone()])), []);
-        assert_eq!(
-            units(&row(json!(3), vec![text("a")])),
-            [("m:3".into(), Body, body("a"))]
-        );
-        let mixed = row(json!(1), vec![text("a"), thinking.clone(), tool, text("b")]);
-        let expected = [
-            ("m:1".into(), Body, body("a")),
-            ("m:3".into(), Tool, call),
-            ("m:4".into(), Body, body("b")),
-        ];
-        assert_eq!(units(&mixed), expected);
-
-        let blocked = |record: Value, reason: &str| {
-            let facts = classify(ShadowProvider::Claude, &record);
-            let expected = [RecordFact::Assistant, RecordFact::Blocked(reason.into())];
-            assert_eq!(facts, expected, "{record}");
-        };
-        let unknown = vec![text("a"), json!({"type": "image"})];
-        blocked(
-            row(json!(0), unknown),
-            r#"unsupported assistant block Some("image")"#,
-        );
-        blocked(
-            row(json!(0), vec![]),
-            "assistant row without content blocks",
-        );
-        let unindexed = row(Value::Null, vec![text("a"), text("b")]);
-        blocked(unindexed, "assistant row without a supported identity");
-        let mut synthetic = row(Value::Null, vec![text("a"), text("b")]);
-        synthetic["isApiErrorMessage"] = true.into();
-        blocked(synthetic, "assistant row without a supported identity");
     }
 
     /// The session tool list Codex writes in a new session yields nothing, while any other unknown

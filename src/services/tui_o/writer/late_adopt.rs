@@ -72,16 +72,6 @@ pub fn baseline(events: &[BindingEvent], boundary: u64) -> Option<(SourceId, u64
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn first_bound_for_test(events: &[BindingEvent]) -> Option<(SourceId, u64)> {
-    first_bound(events)
-}
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn baseline_for_test(events: &[BindingEvent], boundary: u64) -> Option<(SourceId, u64)> {
-    baseline(events, boundary)
-}
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
 pub fn thread_plan_for_test(
     events: &[BindingEvent],
     parent: u64,
@@ -232,7 +222,7 @@ async fn attempt<I: HostIo>(
                     claude::Look::Pass(format!("old source completion unproven: {detail}"))
                 }
             };
-            if matches!(looked, claude::Look::Pass(_))
+            if let claude::Look::Pass(_) = &looked
                 && let Some(first) = claude::look_first_successor(&at, &events, sends).await
             {
                 looked = first;

@@ -57,24 +57,37 @@ impl Proof {
         let next = events.iter().find(|event| event.seq == seq)?;
         let launch = match &next.record {
             BindingRecord::Resolved { resolves_seq, .. } => {
-                events.iter().find(|event| {
-                    event.seq == *resolves_seq && matches!(&event.record, BindingRecord::Bound {
-                        new: BindingTarget::Pending { payload_session_id, payload_transcript_path },
+                events.iter().find(|event| match &event.record {
+                    BindingRecord::Bound {
+                        new:
+                            BindingTarget::Pending {
+                                payload_session_id,
+                                payload_transcript_path,
+                            },
                         ..
-                    } if *payload_session_id == source.session_id && *payload_transcript_path == source.path)
+                    } => {
+                        event.seq == *resolves_seq
+                            && *payload_session_id == source.session_id
+                            && *payload_transcript_path == source.path
+                    }
+                    _ => false,
                 })?
             }
             _ => next,
         };
+        let BindingRecord::Bound {
+            old: Some(previous),
+            cause: BindingCause::Startup | BindingCause::Clear,
+            parent_hint: None,
+            ..
+        } = &launch.record
+        else {
+            return None;
+        };
         if old.execution_nonce.is_empty()
             || next.execution_nonce.is_empty()
             || next.execution_nonce == old.execution_nonce
-            || !matches!(&launch.record, BindingRecord::Bound {
-                old: Some(previous),
-                cause: BindingCause::Startup | BindingCause::Clear,
-                parent_hint: None,
-                ..
-            } if previous == old_source)
+            || previous != old_source
             || events.iter().any(|event| {
                 event.tmux_session != old.tmux_session
                     || event.execution_nonce.as_str()

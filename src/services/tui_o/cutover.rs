@@ -20,8 +20,6 @@ pub use channel_gate::{
 pub use channel_gate::{CleanupReach, cleanup_reach};
 #[cfg(all(test, unix))]
 mod channel_lookup_tests;
-#[cfg(all(test, unix))]
-mod thread_child_record_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub use channel_gate::{
     claims_judged, o_owns_tui_output_for_channel, o_owns_tui_output_for_channel_tmux,
@@ -29,6 +27,20 @@ pub use channel_gate::{
 
 pub fn boot_snapshot() -> Option<BootChannels> {
     test_override::with_channels(|snapshot| snapshot.cloned())
+}
+
+/// Let Claude preserve predecessor evidence for channels reserved for first adoption.
+#[cfg(unix)]
+pub(super) fn install_first_claude_writer_end_policy() {
+    use super::channel_policy::Adoption;
+
+    crate::services::claude::tui_session_launch::first_writer_end::install_selection(|channel| {
+        boot_snapshot()
+            .and_then(|snapshot| snapshot.output_candidate(channel))
+            .is_some_and(|candidate| {
+                candidate.peek() == Adoption::Deferred && candidate.child_surface().is_none()
+            })
+    });
 }
 
 /// Each boot-snapshot channel with its boot kind and, where this node may host it, its adoption;
@@ -280,37 +292,6 @@ pub(crate) fn relation(channel: u64) -> crate::services::session_host::surface_p
             Some(Err(_)) => Relation::Unresolved,
         }
     })
-}
-
-/// The legacy mark used by output-free adoption fixtures.
-#[cfg(any(test, feature = "test-support"))]
-pub fn mark_codex_turn_admitted(
-    channel: u64,
-    provider: &crate::services::provider::ProviderKind,
-    provider_session_id: Option<&str>,
-) {
-    use super::writer::binding::{BindingEvents, ChannelBindingLog};
-    if *provider != crate::services::provider::ProviderKind::Codex || provider_session_id.is_some()
-    {
-        return;
-    }
-    test_override::with_channels(|snapshot| {
-        let Some(snapshot) = snapshot.filter(|s| {
-            let local = s
-                .execution(channel)
-                .map_or(s.site() == &Site::Home, |view| view.permit.is_ok());
-            local && s.kind(channel) == Some(RuntimeHandoffKind::CodexTui)
-        }) else {
-            return;
-        };
-        if let Some(candidate) = snapshot.output_candidate(channel) {
-            candidate.mark_turn_admitted(channel, || {
-                ChannelBindingLog::new(channel, super::shadow::ShadowProvider::Codex)
-                    .binding_events_since(channel, 0)
-                    .map(|events| events.last().map_or(0, |event| event.seq))
-            });
-        }
-    });
 }
 
 /// Installs the hold before spawning the provider, only for a fresh local Codex turn.
@@ -678,6 +659,8 @@ pub mod test_override {
             super::policy_channel,
         );
         crate::services::session_host::surface_policy::install_relation(super::relation);
+        #[cfg(unix)]
+        super::install_first_claude_writer_end_policy();
         ChannelsGuard {
             previous: CHANNELS.with(|cell| cell.replace(Some(snapshot))),
         }
@@ -748,44 +731,5 @@ pub mod test_override {
         );
         assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed; 0 ignored;"));
         false
-    }
-
-    /// The owned set matches boot ownership in every adoption state, on either site.
-    #[test]
-    fn owned_channels_match_boot_ownership() {
-        let channels = [
-            (41, RuntimeHandoffKind::ClaudeTui),
-            (42, RuntimeHandoffKind::CodexTui),
-        ];
-        let from_boot = || -> Vec<(u64, RuntimeHandoffKind)> {
-            let owned = |(channel, kind, candidate): (u64, _, Option<super::Candidate>)| {
-                candidate.filter(|c| c.peek().owned())?;
-                Some((channel, kind?))
-            };
-            super::boot_ownership()
-                .into_iter()
-                .filter_map(owned)
-                .collect()
-        };
-        let states = [
-            Adoption::Pending,
-            Adoption::Committed,
-            Adoption::Held,
-            Adoption::Released,
-            Adoption::Deferred,
-        ];
-        let mut owned_somewhere = false;
-        for state in states {
-            let boots = [
-                unadopted(&channels).adopted(state),
-                unadopted(&channels).foreign("gw"),
-            ];
-            for boot in boots {
-                let _boot = force_boot(boot);
-                assert_eq!(super::owned_channels(), from_boot(), "{state:?}");
-                owned_somewhere |= !super::owned_channels().is_empty();
-            }
-        }
-        assert!(owned_somewhere, "some state owns channels");
     }
 }

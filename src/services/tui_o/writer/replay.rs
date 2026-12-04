@@ -66,11 +66,6 @@ pub fn after_open(pending: &mut bool, ledger: &LedgerState) -> bool {
     true
 }
 
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn after_open_for_test(pending: &mut bool, ledger: &LedgerState) -> bool {
-    after_open(pending, ledger)
-}
-
 pub(super) struct Budget {
     steps: usize,
     started: std::time::Instant,
