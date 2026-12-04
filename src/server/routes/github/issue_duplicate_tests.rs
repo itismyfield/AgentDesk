@@ -12,6 +12,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 const SENTINEL: &str = "decision-duplicate-fixture-secret";
+// Fake gh startup (pwsh on Windows) must not race the production 2s fetch budget.
+const FAKE_GH_UPPER_BOUND: std::time::Duration = std::time::Duration::from_secs(120);
 
 fn body() -> CreateIssueBody {
     serde_json::from_value(json!({
@@ -412,7 +414,9 @@ async fn candidate_query_uses_open_latest_minimal_fields_and_sanitizes_failures(
         json!([candidate]).to_string(),
     )
     .unwrap();
-    let found = fetch_candidates("itismyfield/AgentDesk").await.unwrap();
+    let found = fetch_candidates("itismyfield/AgentDesk", FAKE_GH_UPPER_BOUND)
+        .await
+        .unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].number, 17);
     let args = std::fs::read_to_string(temp.path().join("listed")).unwrap();
@@ -422,7 +426,9 @@ async fn candidate_query_uses_open_latest_minimal_fields_and_sanitizes_failures(
     );
     assert_eq!(create_count(temp.path()), 0);
     std::fs::write(temp.path().join("candidates.json"), SENTINEL).unwrap();
-    let error = fetch_candidates("itismyfield/AgentDesk").await.unwrap_err();
+    let error = fetch_candidates("itismyfield/AgentDesk", FAKE_GH_UPPER_BOUND)
+        .await
+        .unwrap_err();
     assert_eq!(error, FetchError::Failed);
     assert!(!format!("{error:?}").contains(SENTINEL));
 }
