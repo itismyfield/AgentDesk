@@ -31,7 +31,7 @@ pub(super) fn attach(body: &mut Value, detailed: bool) {
                 && let Some(reason) =
                     candidate.and_then(|candidate| candidate.late_adoption_reason())
             {
-                row["adoption_reason"] = json!(reason);
+                row["adoption_reason"] = reason.into();
             }
             Some(row)
         })
