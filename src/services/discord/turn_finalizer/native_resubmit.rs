@@ -108,7 +108,11 @@ impl Port {
             owner,
             row,
             pool,
-            offer,
+            // Each poll numbers its observation anew; only what it observed names a change.
+            offer: offer.map(|(mut observed, mut current, index, origin)| {
+                (observed.revision, current.revision) = (0, 0);
+                (observed, current, index, origin)
+            }),
         })
     }
 }
