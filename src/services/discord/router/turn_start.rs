@@ -390,7 +390,7 @@ pub(super) async fn emit_session_strategy_lifecycle(
     dispatch_id: Option<&str>,
     provider_session_id: Option<&str>,
     reason: &'static str,
-    cli_was_just_spawned: bool,
+    (provider, session_name): (&ProviderKind, Option<&str>),
     recovery_message_count: Option<usize>,
 ) {
     let Some(pool) = shared.pg_pool.as_ref() else {
@@ -399,10 +399,20 @@ pub(super) async fn emit_session_strategy_lifecycle(
     let provider_session_id = provider_session_id
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    if !should_emit_session_strategy_lifecycle(provider_session_id, reason, cli_was_just_spawned) {
+    let resumed = provider_session_id.is_some();
+    // A cold DB restore is reported even if its session is already running.
+    if resumed
+        && reason != "db_provider_session_restored"
+        && !crate::services::turn_host::session_start_is_cold(
+            pool,
+            provider,
+            channel_id.get(),
+            (session_key, session_name),
+        )
+        .await
+    {
         return;
     }
-    let resumed = provider_session_id.is_some();
     let event = session_strategy_lifecycle_event(
         provider_session_id,
         reason,
@@ -437,21 +447,6 @@ pub(super) async fn emit_session_strategy_lifecycle(
     }
 }
 
-pub(super) fn should_emit_session_strategy_lifecycle(
-    provider_session_id: Option<&str>,
-    reason: &str,
-    cli_was_just_spawned: bool,
-) -> bool {
-    let resumed = provider_session_id.is_some_and(|value| !value.trim().is_empty());
-    if !resumed || cli_was_just_spawned {
-        return true;
-    }
-
-    // This reason is assigned only at the cold DB restore boundary where
-    // in-memory session_id was None before fetching the persisted provider id.
-    reason == "db_provider_session_restored"
-}
-
 pub(super) fn session_strategy_lifecycle_event(
     provider_session_id: Option<&str>,
     reason: &'static str,
@@ -465,15 +460,6 @@ pub(super) fn session_strategy_lifecycle_event(
             None => SessionStrategyDetails::fresh(reason),
         };
         TurnEvent::SessionFresh(details)
-    }
-}
-
-pub(super) fn cli_just_spawned_for_emit(tmux_session_name: Option<&str>) -> bool {
-    match tmux_session_name {
-        Some(name) if !name.trim().is_empty() => {
-            !crate::services::platform::tmux::has_session(name)
-        }
-        _ => true,
     }
 }
 

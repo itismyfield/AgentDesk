@@ -19,7 +19,7 @@ pub(crate) use super::turn_start::{
     HeadlessTurnReservation, HeadlessTurnStartError, HeadlessTurnStartOutcome,
 };
 use super::turn_start::{
-    cli_just_spawned_for_emit, dispatch_reset_lifecycle_code, emit_session_strategy_lifecycle,
+    dispatch_reset_lifecycle_code, emit_session_strategy_lifecycle,
     log_session_strategy_diagnostic, put_back_session_retry_context, put_back_turn_end_wip_warning,
     put_back_voluntary_feedback_reminder, refresh_session_strategy_after_pending_reset,
     release_mailbox_after_hosted_tui_busy_pre_submit,
