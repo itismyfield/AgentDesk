@@ -29,7 +29,7 @@ fn seed(actor_nonce: Option<&str>, durable_nonce: Option<&str>, shape: Shape) ->
         ProviderKind::Codex,
         CHANNEL,
         Some("adk-7219".into()),
-        343_742_347_365_974_026,
+        100_000_000_000_000_022,
         7_219_101,
         0,
         "same identity, another episode".into(),
@@ -261,6 +261,7 @@ fn row_bytes() -> Vec<u8> {
 /// is the legacy `None`.
 #[test]
 fn successor_nonce_refused_by_every_store_writer_7219() {
+    let synthetic_requester = 100_000_000_000_000_022;
     let mut adopted = Vec::new();
     let pairs = [
         (Some("episode-a"), Some("episode-b")),
@@ -272,6 +273,11 @@ fn successor_nonce_refused_by_every_store_writer_7219() {
             let root = tempfile::tempdir().expect("runtime root");
             let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
             let mut episode = seed(actor, successor, writer.shape());
+            assert!(
+                episode.durable.request_owner_user_id == synthetic_requester
+                    && episode.local.request_owner_user_id == synthetic_requester,
+                "durable row and local copy must share the synthetic requester"
+            );
             let before = row_bytes();
             let (accepted, outcome) = writer.run(&mut episode);
             let row_kept = row_bytes() == before;
