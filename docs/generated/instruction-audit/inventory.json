@@ -1,0 +1,45 @@
+{
+  "by_role": {
+    "consumed_prose": 9,
+    "evidence_prose": 364,
+    "executable_spec": 2674,
+    "generated": 8,
+    "mixed_generated_prose": 4,
+    "prose": 224,
+    "runtime_asset": 4,
+    "skill_code": 1,
+    "skill_metadata": 1,
+    "structured_data": 589
+  },
+  "by_scope": {
+    "primary": {
+      "bytes": 8072737,
+      "files": 766
+    },
+    "supporting": {
+      "bytes": 5326722,
+      "files": 3112
+    }
+  },
+  "bytes": 13399459,
+  "candidate_categories": {
+    "code_restatement": 63,
+    "judgment": 27519,
+    "mechanically_enforceable": 4280
+  },
+  "claim_units": 31862,
+  "files": 3878,
+  "limitations": [
+    "Units are paragraphs, list items and table rows, not semantically atomic assertions.",
+    "All category labels are unreviewed candidates; references do not prove behavior.",
+    "Code fences, front matter and structured inputs are inventoried separately, not semantically audited.",
+    "Protected consumers are observed minimum dependencies, not a complete runtime or CI dependency graph.",
+    "File availability, automatic prompt injection and actual reads are different measurements.",
+    "External operator instructions and skills are outside this Git snapshot."
+  ],
+  "manually_reviewed_claims": 0,
+  "parse_warnings": 0,
+  "revision": "8f50b06144e202db7fade1df166b9819059748ed",
+  "schema_version": 1,
+  "source": "git"
+}

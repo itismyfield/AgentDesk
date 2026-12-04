@@ -1920,12 +1920,11 @@ def replace_generated_block(
 
 def render_architecture_doc() -> str:
     current = read_text(ARCHITECTURE_DOC)
-    src_tree = "\n".join(["```text", *render_ascii_tree(SRC_ROOT), "```"])
     current = replace_generated_block(
         current,
         ARCHITECTURE_SRC_TREE_START,
         ARCHITECTURE_SRC_TREE_END,
-        src_tree,
+        "Run `python3 scripts/generate_inventory_docs.py --src-tree` for the current source tree.",
     )
     return replace_generated_block(
         current,
@@ -2146,12 +2145,20 @@ def parse_args() -> argparse.Namespace:
                         help="write only ARCHITECTURE, route and worker tracked inventories")
     parser.add_argument("--sync-giant-docs", action="store_true",
                         help="refresh the measured giant-path block in change-surfaces.md")
-    return parser.parse_args()
+    parser.add_argument("--src-tree", action="store_true",
+                        help="print the current src/ tree to stdout without generating documents")
+    args = parser.parse_args()
+    if args.src_tree and (args.check or args.review_docs_only or args.sync_giant_docs):
+        parser.error("--src-tree cannot be combined with document generation options")
+    return args
 
 
 def main() -> int:
     args = parse_args()
     try:
+        if args.src_tree:
+            print("\n".join(render_ascii_tree(SRC_ROOT)))
+            return 0
         documents = generated_documents()
         if args.review_docs_only:
             documents = {path: content for path, content in documents.items()

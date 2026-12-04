@@ -74,3 +74,4 @@ routines/monitoring/*
 !routines/monitoring/log_digest_issue_drafts.py
 !routines/monitoring/weekly_churn_audit.py
 !routines/monitoring/local_worktree_inventory.js
+/docs/generated/instruction-audit/claims.jsonl.gz
