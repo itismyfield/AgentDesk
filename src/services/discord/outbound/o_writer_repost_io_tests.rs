@@ -455,7 +455,11 @@ mod settle_over_http {
             }
         }
 
-        async fn history_after(&self, channel: u64, after: u64) -> Result<Vec<SeenMessage>, String> {
+        async fn history_after(
+            &self,
+            channel: u64,
+            after: u64,
+        ) -> Result<Vec<SeenMessage>, String> {
             let mut clock = RunningClock::resume();
             let request = self.gateway.history_after(channel, after);
             tokio::pin!(request);

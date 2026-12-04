@@ -21,7 +21,7 @@ tokio::task_local! {
 }
 
 #[cfg(test)]
-pub(super) async fn plan_terminal_denial(
+pub(super) async fn plan_denial(
     f: &Fixture,
     shared: &Arc<SharedData>,
     http: &Arc<serenity::Http>,
