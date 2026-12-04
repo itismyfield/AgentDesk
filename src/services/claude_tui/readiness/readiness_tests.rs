@@ -826,9 +826,9 @@ fn workspace_trust_live_smoke(workspace: &Path) {
     println!("first input submitted; session={}", r.session);
     // The input is echoed in the TUI, so the reply must match on its own output line.
     wait("Claude reply", || {
-        capture()
-            .lines()
-            .any(|line| line.trim().trim_start_matches("⏺ ").trim() == "WORKSPACE_TRUST_SMOKE_OK")
+        capture().lines().any(|line| {
+            line.trim().trim_start_matches(['●', '⏺']).trim_start() == "WORKSPACE_TRUST_SMOKE_OK"
+        })
     });
     assert!(super::super::host_input::legacy_pane_alive(&r.session));
     assert!(!capture().contains("prompt was not delivered"));
