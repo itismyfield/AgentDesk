@@ -1,4 +1,11 @@
 use super::*;
+
+#[derive(PartialEq, Eq)]
+enum HeldWait {
+    Ordinary,
+    Readiness,
+    ConfirmedTurn,
+}
 use crate::db::turns::TerminalOutcome;
 
 impl Owner {
@@ -169,7 +176,17 @@ impl Owner {
         proof: crate::services::claude_tui::owner_input::NotSentProof,
         now: u64,
     ) -> Result<(), String> {
-        self.hold_not_sent_with_due(key, proof, now, false)
+        self.hold_not_sent_with_due(key, proof, now, HeldWait::Ordinary)
+    }
+
+    /// Ends the preparation clock while a verified running turn owns the execution.
+    pub fn hold_turn_not_sent(
+        &mut self,
+        key: &AttemptRef,
+        proof: crate::services::claude_tui::owner_input::NotSentProof,
+        now: u64,
+    ) -> Result<(), String> {
+        self.hold_not_sent_with_due(key, proof, now, HeldWait::ConfirmedTurn)
     }
 
     /// The exact leaf proved no key; leave its original and first readiness due in one commit.
@@ -179,7 +196,7 @@ impl Owner {
         proof: crate::services::claude_tui::owner_input::NotSentProof,
         now: u64,
     ) -> Result<(), String> {
-        self.hold_not_sent_with_due(key, proof, now, true)
+        self.hold_not_sent_with_due(key, proof, now, HeldWait::Readiness)
     }
 
     fn hold_not_sent_with_due(
@@ -187,7 +204,7 @@ impl Owner {
         key: &AttemptRef,
         proof: crate::services::claude_tui::owner_input::NotSentProof,
         now: u64,
-        readiness: bool,
+        wait: HeldWait,
     ) -> Result<(), String> {
         let pre_key_hold =
             crate::services::claude_tui::owner_input::pre_key_hold_enabled(proof.channel());
@@ -201,7 +218,7 @@ impl Owner {
             .take_if(|head| key.matches(head))
             .ok_or("stale held attempt")?;
         let message = head.original.message_id;
-        if readiness {
+        if wait == HeldWait::Readiness {
             let cause = crate::services::claude_tui::input::PreparationHold::IDLE_EVIDENCE_PENDING;
             next.remember_readiness_hold(head.members(), cause, now);
         }
@@ -209,7 +226,7 @@ impl Owner {
             next.remember_unkeyed_attempt(key, now);
         }
         // A wait behind a person's screen or a live turn is not timed: the episode ends here.
-        if pre_key_hold && !readiness {
+        if wait == HeldWait::ConfirmedTurn || (pre_key_hold && wait == HeldWait::Ordinary) {
             next.end_episode(&refused::refused_member(&head.original));
             self.granted = None;
         }
