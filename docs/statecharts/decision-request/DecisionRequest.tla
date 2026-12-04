@@ -394,6 +394,6 @@ NoIntakeLeak == ~leaked
 StrictDisplayEquality == view = "none" \/ view = Desired
 EventuallySettled == accepted ~> ((phase = "delivered" /\ view = "delivered")
     \/ (phase = "failed" /\ view = "failed") \/ (phase = "unknown_closed" /\ view = "unknown") \/ gone)
-\* Contrast configs let writes repeat without end; this bound only stops exploring past two.
-ContrastBound == sent <= 2 /\ writes <= 2
+\* Keep the second effect visible while bounding contrast runs after their invariant is removed.
+ContrastBound == sent <= 2 /\ writes <= 2 /\ posts <= 2
 =============================================================================

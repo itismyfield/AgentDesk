@@ -231,3 +231,7 @@ online이 아닐 때를 "죽음"으로 읽는다(leader의 heartbeat 정리가 o
 | Activate → `open` | 선택 처리 조각에서 같은 starter의 버튼을 활성화한다. |
 
 요청 상태는 같은 멱등 키(기본값은 ref)로 재호출한 ask와 소유자의 GET 모두에 노출된다. 게시 원장만 있는 이 시점에는 일반 ask가 `pending`을 반환한다.
+
+`NoPostJournal.cfg`의 `ContrastBound`는 두 번째 starter까지 허용한다. CI가 `OnePost` 위반을 확인한 뒤 해당 불변식을 빼고 다시 탐색해도 상태 공간은 유한하다.
+
+원장을 커밋하고 POST 전에 재시작하면 `posting`이 남을 수 있다. 후속 게시 조각에서 확정 미게시 증거가 있을 때만 POST 권한을 다시 부여하는 전이와, 확정 증거를 얻는 경우의 정산 진행성을 모델링한다. 조회 결과가 비어 있거나 권한이 부족하면 결과는 계속 불명이다.
