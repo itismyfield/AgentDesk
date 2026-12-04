@@ -146,7 +146,7 @@ Initial ==
      stashRoundTrips |-> 0,
      badIdleRunning |-> FALSE, badDraft |-> FALSE, badEarly |-> FALSE,
      dialog |-> IF Dialog THEN "Boot" ELSE "None", dialogKeys |-> 0,
-     trustNoEnter |-> FALSE,
+     trustNoEnter |-> FALSE, trustMoves |-> 0,
      permissionStage |-> 0, poisoned |-> FALSE,
      badCompact |-> FALSE, badContinuation |-> FALSE,
      ledgerCurrent |-> Mode # "ready-dual-stale-ledger",
@@ -227,9 +227,11 @@ PollTrust ==
          [] r.dialog = "No" ->
                IF TrustBefore
                THEN r' = [r EXCEPT !.dialog = "Exited", !.dialogKeys = @ + 1, !.trustNoEnter = TRUE]
-               ELSE r' = [r EXCEPT !.dialog = "Moved"]
+               ELSE IF r.trustMoves < 5
+                    THEN r' = [r EXCEPT !.dialog = "Moved", !.trustMoves = @ + 1]
+                    ELSE r' = [r EXCEPT !.dialog = "Unread"]
          [] r.dialog = "Moved" ->
-               \E shown \in {"Yes", "Unread", "Replaced"} : r' = [r EXCEPT !.dialog = shown]
+               \E shown \in {"Yes", "No", "Unread", "Replaced"} : r' = [r EXCEPT !.dialog = shown]
          [] r.dialog = "Yes" -> r' = [r EXCEPT !.dialog = "Dismissed", !.dialogKeys = @ + 1]
          [] OTHER -> FALSE
 PollDialog ==

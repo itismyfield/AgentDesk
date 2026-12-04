@@ -684,6 +684,11 @@ fn workspace_trust_picker_selects_yes_before_enter() {
             &["Down", "Enter", "load", "paste", "Enter"][..],
         ),
         (
+            "first navigation ignored",
+            "❯ No, exit\n   Yes, I trust this folder",
+            &["Down", "Down", "Enter", "load", "paste", "Enter"][..],
+        ),
+        (
             "numbered",
             "❯ 1. Yes, I trust this folder\n   2. No, exit",
             &["Enter", "load", "paste", "Enter"][..],
@@ -723,6 +728,9 @@ fn workspace_trust_picker_selects_yes_before_enter() {
         if sample == "pane replaced after move" {
             fs::write(dir.join("replace_on_move"), "").unwrap();
         }
+        if sample == "first navigation ignored" {
+            fs::write(dir.join("ignore_first_move"), "").unwrap();
+        }
         fs::write(dir.join("composer"), view("", false)).unwrap();
         fs::write(
             dir.join("on_key"),
@@ -730,6 +738,7 @@ fn workspace_trust_picker_selects_yes_before_enter() {
                 r#"cd {dir} || exit 1
 case "$1" in
   Down)
+    if [ -f ignore_first_move ]; then rm ignore_first_move; exit 0; fi
     cp selected_yes screen
     if [ -f replace_on_move ]; then touch replacement; fi ;;
   Enter)
@@ -744,7 +753,7 @@ esac
             ),
         )
         .unwrap();
-        input::FRESH_TIMEOUT_FOR_TESTS.with(|budget| budget.set(Some(Duration::from_secs(2))));
+        input::FRESH_TIMEOUT_FOR_TESTS.with(|budget| budget.set(Some(Duration::from_secs(4))));
         let result = input::send_prompt_with_readiness(
             &r.session,
             "one original",

@@ -190,7 +190,12 @@ pub(in crate::services::claude_tui) fn confirm_workspace_trust(
             send(direction)?;
             std::thread::sleep(settle);
             let shown = read().ok_or_else(changed)?;
-            if !TrustMenu::read(&shown).is_some_and(|shown| menu.confirmed_by(&shown)) {
+            let shown = TrustMenu::read(&shown).ok_or_else(changed)?;
+            if &shown == menu {
+                // The picker can render before Claude starts reading navigation keys.
+                return Ok(false);
+            }
+            if !menu.confirmed_by(&shown) {
                 return Err(changed());
             }
         }
