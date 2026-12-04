@@ -2332,7 +2332,7 @@ async fn canonical_identity_missing_owner_promotes_operational_row_and_refuses_a
         return;
     };
     let pool = db.migrate().await;
-    let channel = "1490141485167808532";
+    let channel = "1499000000000000862";
     let old = "claude/discord_0123456789abcdef/mac-mini:AgentDesk-claude-missing";
     let live = "claude/discord_0123456789abcdef/mac-book:AgentDesk-claude-missing";
     let alias = "claude/discord_0123456789abcdef/mac-mini:AgentDesk-claude-missing-alias";
