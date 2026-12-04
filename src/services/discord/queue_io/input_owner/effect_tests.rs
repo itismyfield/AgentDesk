@@ -138,7 +138,11 @@ fn cold_claude_identity_hold() {
 d=${0%/*}
 case "$*" in
   *'#{pid} #{session_id} #{window_id} #{pane_id} #{pane_pid}')
-    test -f "$d/identity" || exit 1 ;;
+    if test -f "$d/first-identity"; then
+      rm "$d/first-identity"
+    else
+      test -f "$d/identity" || exit 1
+    fi ;;
   *if-shell*' Enter ; display-message -p PINNED_KEY_APPLIED'*)
     if test -f "$d/lost-enter"; then
       "$d/fixture-tmux" "$@" >/dev/null
@@ -162,12 +166,16 @@ exec "$d/fixture-tmux" "$@"
         .join("claude/input-owner-cold");
     fs::create_dir_all(&queue).unwrap();
     let frame = "first + attachments\nsecond source";
-    for (name, channel, wait, expire, uncertain, payloads, notices) in [
-        ("cold-recovered", 8_652_001, true, false, false, 1, 0),
-        ("cold-expired", 8_652_002, true, true, false, 0, 1),
-        ("cold-uncertain", 8_652_003, false, false, true, 1, 0),
+    for (name, channel, wait, pinned, expire, uncertain, payloads, notices) in [
+        ("cold-recovered", 8_652_001, true, false, false, false, 1, 0),
+        ("cold-expired", 8_652_002, true, false, true, false, 0, 1),
+        ("cold-uncertain", 8_652_003, false, false, false, true, 1, 0),
+        ("cold-first-key", 8_652_004, true, true, false, false, 1, 0),
     ] {
         let (target, transcript) = cold_claude_fixture(&fixture, name, channel, frame);
+        if pinned {
+            fs::write(root.join("first-identity"), "").unwrap();
+        }
         if uncertain {
             fs::write(root.join("lost-enter"), "").unwrap();
         }
@@ -269,7 +277,19 @@ exec "$d/fixture-tmux" "$@"
         }
         assert_eq!(keys("payloads"), payloads, "{name}");
         assert_eq!(keys("enters"), payloads, "{name}");
+        let received = fs::read(pane.join("received")).unwrap_or_default();
+        assert_eq!(
+            received
+                .windows(frame.len())
+                .filter(|bytes| *bytes == frame.as_bytes())
+                .count(),
+            payloads,
+            "{name}"
+        );
         fs::remove_file(identity).unwrap();
+        if uncertain {
+            fs::remove_file(root.join("lost-enter")).unwrap();
+        }
     }
 }
 

@@ -316,9 +316,17 @@ pub struct ReadinessHold {
     /// The original's identity check owns this wait across queue adoption.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity_held_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cold_pane: Option<ColdPaneHold>,
     /// The first held unit in queue order, including the front. Legacy holds cover the front only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) members: Option<Vec<RefusedMember>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColdPaneHold {
+    pub attempt: AttemptIdentity,
+    pub epoch: Option<crate::services::tui_input::target_epoch::PaneEpoch>,
 }
 
 impl ReadinessHold {

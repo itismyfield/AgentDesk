@@ -117,7 +117,8 @@ pub async fn run(
     if let Some(mut proof) = outcome.not_sent {
         let pre_key_hold = owner_input::pre_key_hold_enabled(proof.channel());
         let turn_held = matches!(&completion, Completion::TurnHeld(_));
-        let readiness_held = matches!(&completion, Completion::ReadinessHeld(_))
+        let readiness_held = proof.cold_pane_held()
+            || matches!(&completion, Completion::ReadinessHeld(_))
             || (pre_key_hold
                 && match &completion {
                     Completion::Refused(_) => true,
@@ -239,8 +240,11 @@ fn held(hold: &crate::services::claude_tui::input::PreparationHold) -> Completio
         Some(Unproven::Retained | Unproven::Lost) => {
             Completion::NotSent(format!("unproven: {hold:?}"))
         }
-        None if hold.reason
-            == crate::services::claude_tui::input::PreparationHold::HERDR_SCREEN_UNPROVEN =>
+        None if matches!(
+            hold.reason,
+            crate::services::claude_tui::input::PreparationHold::HERDR_SCREEN_UNPROVEN
+                | crate::services::claude_tui::input::PreparationHold::COLD_PANE_UNOBSERVED
+        ) =>
         {
             Completion::ReadinessHeld(format!("held: {hold:?}"))
         }

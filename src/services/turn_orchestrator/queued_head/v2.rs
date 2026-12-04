@@ -315,6 +315,13 @@ impl Owner {
             next.unfinished_handoff = None;
         }
         let original = next.items.first().ok_or("empty queue")?.clone();
+        if let Some(cold) = next
+            .readiness_hold(&original)
+            .and_then(|hold| hold.cold_pane.as_ref())
+            && (cold.attempt.target != attempt.target || cold.attempt.source != attempt.source)
+        {
+            return Err("cold pane execution changed".into());
+        }
         if let Some(hold) = next.readiness_hold(&original)
             && hold.matching_followers(payload.followers.iter()).count() != payload.followers.len()
         {
