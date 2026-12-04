@@ -236,18 +236,29 @@ async fn held_front_rechecks_without_wake_or_arm() {
                 sent.send(frame.to_owned()).unwrap();
                 Completion::Submitted
             } else {
-                Completion::Held(MODAL.into())
+                panic!("a held writer must not reach the leaf");
             }
         },
     );
     let first = AtomicBool::new(true);
+    let ready_for_handoff = ready.clone();
     let owner = mailbox.clone();
     let send: Handoff = Arc::new(move |front| {
-        if !first.swap(false, Ordering::SeqCst) {
+        let first = first.swap(false, Ordering::SeqCst);
+        if !first && ready_for_handoff.load(Ordering::SeqCst) {
             return send(front);
         }
         let owner = owner.clone();
         Box::pin(async move {
+            if !first {
+                claim_turn(&owner, front.1.message_id, &front)
+                    .await?
+                    .expect("writer boot entered after the claim");
+                owner
+                    .v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front))
+                    .await?;
+                return Err("NotSent(\"writer_boot_held\")".into());
+            }
             owner
                 .v2_request(move |slot| {
                     let owner = slot.as_mut().unwrap();
