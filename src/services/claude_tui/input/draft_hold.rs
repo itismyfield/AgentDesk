@@ -168,7 +168,7 @@ pub(in crate::services::claude_tui) fn confirm_workspace_trust(
                 && detect_claude_startup_dialog(&capture).as_ref() == Some(dialog))
             .then_some(capture)
         };
-        let send = |key| {
+        let send = |key| -> Result<(), String> {
             owner_input::ready_payload().map_err(|refusal| format!("{refusal:?}"))?;
             super::check_prompt_cancel(cancel)?;
             if !pane.first_key() {
