@@ -186,7 +186,12 @@ pub(in crate::services::claude_tui) fn confirm_workspace_trust(
         if TrustMenu::read(&shown).as_ref() != Some(menu) {
             return Err(changed());
         }
-        if let Some(direction) = menu.direction() {
+        let direction = match menu.selection_order() {
+            std::cmp::Ordering::Less => Some(HostKey::Down),
+            std::cmp::Ordering::Greater => Some(HostKey::Up),
+            std::cmp::Ordering::Equal => None,
+        };
+        if let Some(direction) = direction {
             send(direction)?;
             std::thread::sleep(settle);
             let shown = read().ok_or_else(changed)?;

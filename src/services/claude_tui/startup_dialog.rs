@@ -149,13 +149,8 @@ impl<'a> TrustMenu<'a> {
         })
     }
 
-    pub(super) fn direction(&self) -> Option<crate::services::session_host::HostKey> {
-        use crate::services::session_host::HostKey;
-        match self.selected.cmp(&self.yes) {
-            std::cmp::Ordering::Less => Some(HostKey::Down),
-            std::cmp::Ordering::Greater => Some(HostKey::Up),
-            std::cmp::Ordering::Equal => None,
-        }
+    pub(super) fn selection_order(&self) -> std::cmp::Ordering {
+        self.selected.cmp(&self.yes)
     }
 
     pub(super) fn confirmed_by(&self, shown: &Self) -> bool {
