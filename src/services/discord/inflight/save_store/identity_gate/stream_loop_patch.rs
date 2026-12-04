@@ -835,24 +835,48 @@ mod tests {
             let expected = InflightTurnIdentity::from_state(&baseline);
             let mut local = baseline.clone();
             local.response_sent_offset = offset;
-            let (outcome, logs) = capture_logs(|| {
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    save_stream_tick_state_preserving_current_message_races_in_root(
+            let caller = "turn_bridge::stream_tick::dirty_flush_o_cut";
+            let (_, logs) = capture_logs(|| {
+                if offset == 0 {
+                    let outcome = save_stream_tick_state_preserving_current_message_races_in_root(
                         root.path(),
                         &mut baseline,
                         &mut local,
                         &expected,
                         0,
                         0,
-                        "turn_bridge::stream_tick::dirty_flush_o_cut",
+                        caller,
+                    );
+                    assert_eq!(outcome, GuardedSaveOutcome::AuthorityPinned);
+                    return;
+                }
+
+                // Exercise the storage tripwire with an invalid merged candidate.
+                let path =
+                    inflight_state_path(root.path(), &ProviderKind::Claude, local.channel_id);
+                let _lock =
+                    crate::services::discord::inflight::store::try_lock_inflight_state_path(&path)
+                        .expect("lock seeded row");
+                let outcome = std::panic::catch_unwind(|| {
+                    persist_stream_merge_under_lock(
+                        root.path(),
+                        &path,
+                        &local,
+                        StreamResponseOffsetInputs {
+                            entrypoint: caller,
+                            merge_branch: "before_eq_durable",
+                            before: &baseline,
+                            local: &local,
+                            durable: &baseline,
+                        },
                     )
-                }))
+                });
+                if cfg!(debug_assertions) {
+                    assert!(outcome.is_err());
+                } else {
+                    assert!(outcome.unwrap().unwrap().is_some());
+                }
             });
-            match offset {
-                0 => assert_eq!(outcome.unwrap(), GuardedSaveOutcome::AuthorityPinned),
-                _ if cfg!(debug_assertions) => assert!(outcome.is_err()),
-                _ => assert_eq!(outcome.unwrap(), GuardedSaveOutcome::Saved),
-            }
             logs
         }
 

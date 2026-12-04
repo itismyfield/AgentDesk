@@ -128,6 +128,11 @@ fn v2_boot_recovery_uses_shared_retained_ownership_cases() {
     let _root = TestRuntimeRootGuard::new();
     let ctx = context();
     let mut expected = Vec::new();
+    assert!(
+        shared_ownership_cases()[0].1["retained_inputs"][0]["input"]["original"]["channel_id"]
+            == 900_000_000_008_476_231_u64,
+        "shared case channel is not the synthetic fixture id"
+    );
     for (index, (case, snapshot)) in shared_ownership_cases().into_iter().enumerate() {
         let channel = ChannelId::new(7_962_000 + index as u64);
         let (path, bytes) = seed(channel.get(), &snapshot);
