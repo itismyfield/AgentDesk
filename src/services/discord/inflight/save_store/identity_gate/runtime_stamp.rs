@@ -718,7 +718,7 @@ mod tests {
             provider,
             channel_id,
             Some("adk-4259-r2".to_string()),
-            343_742_347_365_974_026,
+            42_001,
             77_010,
             18,
             "runtime handoff".to_string(),
@@ -922,8 +922,8 @@ mod tests {
         );
         let persisted = load(root.path(), &provider, channel_id);
         assert_eq!(
-            persisted.output_path.as_deref(),
-            Some("/projects/claude-4997.jsonl")
+            (persisted.output_path.as_deref(), persisted.request_owner_user_id),
+            (Some("/projects/claude-4997.jsonl"), 42_001)
         );
         assert_eq!(persisted.input_fifo_path, seed.input_fifo_path);
     }
