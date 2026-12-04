@@ -68,6 +68,28 @@ class InventoryTrackingContractTest(unittest.TestCase):
             )
         return result
 
+    def test_policy_tick_loop_is_defined_in_child_module_and_called_by_worker(self) -> None:
+        definitions = self._git_ok(
+            REPO_ROOT,
+            "grep",
+            "--untracked",
+            "--no-color",
+            "-E",
+            r"^[[:space:]]*(pub(\([^)]*\))?[[:space:]]+)?"
+            r"async[[:space:]]+fn[[:space:]]+policy_tick_loop[[:space:]]*\(",
+            "--",
+            ":(glob)src/**/*.rs",
+        )
+        self.assertEqual(
+            [line.split(":", 1)[0] for line in definitions.stdout.splitlines()],
+            ["src/server/policy_tick.rs"],
+        )
+        registry = REPO_ROOT / "src/server/worker_registry/registry.rs"
+        self.assertRegex(
+            registry.read_text(encoding="utf-8"),
+            r"\bpolicy_tick::policy_tick_loop\s*\(",
+        )
+
     def test_line_count_snapshots_remain_untracked(self) -> None:
         for snapshot in self.SNAPSHOTS:
             tracked = self._git(REPO_ROOT, "ls-files", "--error-unmatch", snapshot)
