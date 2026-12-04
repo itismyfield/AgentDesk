@@ -1835,6 +1835,8 @@ fn relaunch(
             .then_some(())
             .ok_or("respawn failed")?;
         wait("relaunched", || ready.exists());
+        let replies = format!("{ASSISTANT}\n{IDLE}");
+        fs::write(ready.with_file_name("answer-turns"), replies).map_err(|e| e.to_string())?;
         let hook = scope::launch_hook().ok_or("no owner hook")?;
         let target = scope::created_tmux_target("claude", &name)?;
         let source = json!({"kind":"pre_source","expected_session_id":null,
@@ -1888,7 +1890,6 @@ fn a_pane_under_another_account_is_replaced_before_any_front_is_written() {
         .open(rig.transcript())
         .unwrap();
     writeln!(file, "{}", IDLE.trim_end()).unwrap();
-    let mut answering = answers(&rig);
     {
         let _entered = rig.runtime.enter();
         crate::services::discord::queue_io::input_owner::drive::wake(drive);
@@ -1898,12 +1899,10 @@ fn a_pane_under_another_account_is_replaced_before_any_front_is_written() {
         handed.push(front.1.text.clone());
         rehydrate(&rig, &session);
         let at = (session.as_str(), elsewhere.path());
-        let (first, observed) = (handed.len() == 1, answering.token());
-        let driver =
-            |sender: &Sender<StreamMessage>| first.then(|| relaunch(&rig, at, sender, observed));
-        let cancel = answering.token();
-        let (result, sent) = idle_turn(&rig, at, cancel, (front, settled), driver);
-        answering.check();
+        let driver = |sender: &Sender<StreamMessage>| {
+            (handed.len() == 1).then(|| relaunch(&rig, at, sender, fresh()))
+        };
+        let (result, sent) = idle_turn(&rig, at, fresh(), (front, settled), driver);
         assert_eq!(result, Ok(()), "{handed:?}");
         assert!(
             CLAUDE_LEGACY_PROBE.lock().unwrap().is_none(),
@@ -1917,11 +1916,11 @@ fn a_pane_under_another_account_is_replaced_before_any_front_is_written() {
             break;
         }
     }
-    answering.finish();
     assert_eq!(handed, [PROMPT, "second question"], "in order, each once");
-    let events = rig.events();
+    let events = events(&rig.renderer);
     let count = |key: &str| events.iter().filter(|e| *e == key).count();
     assert_eq!((count("paste"), count("Enter")), (2, 2), "{events:?}");
+    assert_eq!(count("answer-and-end"), 2, "{events:?}");
     let answered = |n: &str| said.iter().filter(|text| text.contains(n)).count();
     assert_eq!(
         (answered("answer 1"), answered("answer 2")),
