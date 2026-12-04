@@ -20,6 +20,18 @@ pub const SETTLE_DEADLINE: Duration = Duration::from_secs(110);
 /// How many of this bot's latest posts an empty history may be checked against.
 pub(crate) const PROOF_IDS: usize = 3;
 
+#[cfg(any(test, feature = "test-support"))]
+tokio::task_local! {
+    static LOOK_DELAYS: (Duration, Duration);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub async fn with_fast_looks_for_test<F: Future>(test: F) -> F::Output {
+    LOOK_DELAYS
+        .scope((Duration::from_millis(10), Duration::from_millis(30)), test)
+        .await
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
     Posted(u64),
@@ -168,14 +180,18 @@ async fn settle_filtered<P: DiscordPort>(
     proof_ids: &[u64],
     notices: Option<&NoticeState>,
 ) -> Verdict {
+    let look_delays = (FIRST_LOOK, LAST_LOOK);
+    #[cfg(any(test, feature = "test-support"))]
+    let look_delays = LOOK_DELAYS.try_with(|delays| *delays).unwrap_or(look_delays);
+    let (first_look, last_look) = look_delays;
     let looks = async {
-        tokio::time::sleep(FIRST_LOOK).await;
+        tokio::time::sleep(first_look).await;
         if let Ok(seen) = scan(port, channel, anchor, payload, notices).await
             && let Some(verdict) = judge(&seen.exact, earlier_same_payload)
         {
             return verdict;
         }
-        tokio::time::sleep(LAST_LOOK - FIRST_LOOK).await;
+        tokio::time::sleep(last_look - first_look).await;
         match scan(port, channel, anchor, payload, notices).await {
             Err(reason) => Verdict::Unresolved(reason),
             Ok(seen) => match judge(&seen.exact, earlier_same_payload) {
