@@ -78,6 +78,7 @@ fn server_view_serialization_has_explicit_versions_modes_nulls_and_public_comman
                 "quality_failures": 0, "repair_cycles": 0, "review_rounds": 0,
                 "current_attempt": null, "main_integrated": false, "acceptance_complete": false,
                 "evidence_current": false, "wait_reason": null,
+                "required_inputs": [], "satisfied_inputs": [], "awaiting_human": false,
                 "pending_gate": null, "wait_started_at": null, "evidence_url": null,
                 "reminder_interval_seconds": null, "human_status": null
             }, "direct_successors": ["b"], "ready_after_main": ["b"]
