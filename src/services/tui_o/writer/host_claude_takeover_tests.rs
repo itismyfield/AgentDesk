@@ -385,3 +385,144 @@ fn a_reserved_thread_launch_registers_its_pane_before_the_first_input() {
         "only the reserved thread's pane is registered, and before any hook or rehydrate pass"
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn existing_tmux_thread_holds_buffered_body_until_previous_sources_are_proven_pg() {
+    use crate::services::provider::ProviderKind;
+    use crate::services::tui_o::cutover::{
+        BodyClaim, BodySend, BodySite, IdentityError, claim_then_send_at,
+    };
+    use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
+    use crate::services::turn_host::{self, TurnHost};
+
+    const CH: u64 = 8_118_132;
+    const PARENT: u64 = 8_118_133;
+    const KEY: &str = "test-node:claude-takeover-fixture-8118132";
+    const OLD: &str = "c1a0de00-0000-4000-8000-000000007619";
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id) VALUES ($1, 'claude', 'disconnected', 'discord_channel', '0123456789abcdef', $2)")
+        .bind(KEY)
+        .bind(CH.to_string())
+        .execute(&pool)
+        .await.unwrap();
+    let _hosts =
+        crate::config::session_hosts::force_for_test(Some("test-node"), &[(PARENT, "test-node")]);
+    let _policy = reserve_for(CH, Some(PARENT));
+    assert!(matches!(
+        turn_host::for_turn(Some(&pool), &ProviderKind::Claude, CH, Some(KEY)).await,
+        TurnHost::Tmux
+    ));
+    tokio::time::pause();
+    let mut f = reserved_for(CH, Some(PARENT), |h, binds| {
+        let root = h._runtime.path();
+        for (name, nonce) in [("old-source", "old"), ("middle-source", "middle")] {
+            let path = root.join(name);
+            std::fs::write(
+                &path,
+                record(serde_json::json!({"type": "mode", "sessionId": OLD})),
+            )
+            .unwrap();
+            let source = source_id_for(OLD, &path).unwrap();
+            binds.bind(root, nonce, p5::BindingTarget::Source(source));
+        }
+        root.join("middle-source")
+    })
+    .await;
+    let missing = f.root().join("old-source");
+    let aside = f.root().join("old-source-aside");
+    std::fs::rename(&missing, &aside).unwrap();
+    *f.io.custody.lock().unwrap() = Ok(Custody::Active);
+    let policy = cutover::claude_thread::launch_policy(CH);
+    assert!(policy.is_some());
+    let launch = PreparedIncarnation::prepare_pinned(
+        "claude",
+        &f.binds.tmux,
+        Some(CH),
+        Some(SESSION),
+        false,
+        Some(f.root().to_owned()),
+        (None, policy),
+    )
+    .unwrap();
+    crate::services::tmux_common::host_marker::record_tmux_host_marker(&f.binds.tmux);
+    let nonce = &launch.context.execution_nonce;
+    std::fs::write(
+        crate::services::tmux_common::session_temp_path(&f.binds.tmux, "spawn_nonce"),
+        nonce,
+    )
+    .unwrap();
+    let tmux = f.binds.tmux.clone();
+    let claim = BodyClaim::tmux(CH, Some(&tmux));
+    let legacy = std::cell::Cell::new(0);
+    let send = || async { legacy.set(legacy.get() + 1) };
+    assert_eq!(
+        claim_then_send_at(BodySite::WatcherStreaming, Some(claim), send).await,
+        Err(IdentityError::ChildDeliveryHeld)
+    );
+    {
+        let _before_restore = test_override::force_channels(&[(PARENT, ClaudeTui)]);
+        assert_eq!(claim.peek(), Err(IdentityError::ChildDeliveryHeld));
+    }
+    let path = f.file(
+        "current.jsonl",
+        &[
+            prompted(),
+            answer("msg_2", "buffered child answer"),
+            turn_end(),
+        ]
+        .concat(),
+    );
+    let source = f.binds.source(f.root(), nonce, &path);
+    f.binds.append(
+        f.root(),
+        nonce,
+        Some(source.clone()),
+        p5::BindingTarget::Source(source.clone()),
+        p5::BindingCause::SameSessionVerified,
+    );
+    settle().await;
+    assert_eq!(reserved_adoption(CH), Adoption::Deferred);
+    assert!(f.harness.port.posts().is_empty());
+    assert_eq!(
+        claim_then_send_at(BodySite::WatcherStreaming, Some(claim), send).await,
+        Err(IdentityError::ChildDeliveryHeld)
+    );
+    assert_eq!(legacy.get(), 0);
+    f.stop_host().await;
+    let boot = boot_for(PARENT);
+    boot.reserve_boot_children(&[(CH, PARENT)]);
+    let _restored = test_override::force_boot(boot);
+    assert_eq!(claim.peek(), Err(IdentityError::ChildDeliveryHeld));
+    cutover::claude_thread::record_restored(&thread_for(CH, PARENT), &f.binds.tmux);
+    assert_eq!(reserved_adoption(CH), Adoption::Deferred);
+    f.start_host();
+    tokio::time::advance(std::time::Duration::from_secs(81 * 60)).await;
+    settle().await;
+    assert_eq!(claim.peek(), Err(IdentityError::ChildDeliveryHeld));
+    assert_eq!(reserved_adoption(CH), Adoption::Deferred);
+    assert!(f.harness.port.posts().is_empty());
+    *f.io.custody.lock().unwrap() = Ok(Custody::Free);
+    *f.io.intake_pool.lock().unwrap() = Some(pool.clone());
+    tokio::time::resume();
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        while f.body_posts().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(reserved_adoption(CH), Adoption::Committed);
+    assert_eq!(f.init(), [(source, 0)]);
+    assert_eq!(f.body_posts(), ["buffered child answer"]);
+    assert_eq!(
+        claim_then_send_at(BodySite::WatcherStreaming, Some(claim), send).await,
+        Ok(BodySend::OwnedByO)
+    );
+    assert_eq!(legacy.get(), 0);
+    f.stop_host().await;
+    pool.close().await;
+    db.drop().await;
+}

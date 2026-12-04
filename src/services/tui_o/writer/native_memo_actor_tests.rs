@@ -171,3 +171,25 @@ fn start_idle(
     let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
     (harness, path, source, bindings, stop, task)
 }
+
+async fn idle_window() {
+    polls(10).await;
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_tick_durable_input_registration_wakes_the_waiting_actor() {
+    use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
+
+    let channel = 838503;
+    let (_harness, _, _, bindings, stop, task) = start_idle(channel);
+    idle_window().await;
+    let before = bindings.source_checks.load(Ordering::SeqCst);
+    {
+        let root = crate::config::TestRuntimeRootGuard::new();
+        Fixture::at(root.path().join("runtime/test-frames.json"), channel, true);
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(bindings.source_checks.load(Ordering::SeqCst) > before);
+    halt(stop, task).await;
+}
