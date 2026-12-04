@@ -1,7 +1,7 @@
 //! `server` surface settings that live outside the giant `config.rs`.
 use serde::{Deserialize, Serialize};
 
-use super::{compiled_defaults, PeerFilterMode};
+use super::{PeerFilterMode, compiled_defaults};
 
 #[derive(Clone, Deserialize, Serialize, PartialEq)]
 pub struct ServerConfig {
