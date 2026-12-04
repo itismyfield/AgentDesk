@@ -142,6 +142,12 @@ impl<W> RepostHook<W> for CountedTurn {
 }
 
 impl TestIo {
+    pub fn for_late_adoption(harness: &Harness) -> Arc<Self> {
+        let io = Self::over(harness);
+        io.late_enabled.store(true, Ordering::SeqCst);
+        io
+    }
+
     pub(super) fn over(harness: &Harness) -> Arc<Self> {
         Arc::new(Self {
             port: Arc::clone(&harness.port),
