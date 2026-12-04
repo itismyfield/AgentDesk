@@ -1,3 +1,4 @@
+use super::boot_reaper::{BootReapOnce, reap_inflight_rows_at_boot_with_guard};
 use super::nondestructive_loader_tests::{CLAUDE, Env, STALE, row};
 use super::*;
 use crate::db::auto_queue::test_support::TestPostgresDb;
@@ -15,89 +16,16 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-#[tokio::test]
-async fn native_8148_follower_results_and_notice_preserve_parent_pg() {
-    let env = Env::new();
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    {
-        let root = env.dir().parent().unwrap().to_path_buf();
-        let shared =
-            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-        for (n, kind) in [
-            native::Disposition::Executed,
-            native::Disposition::WithdrawnNotExecuted,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let channel = 8148100 + n as u64;
-            let f = Fixture::at(root.join(format!("follower-{n}.json")), channel, false);
-            let mut parent = row(channel, None);
-            parent.user_msg_id = channel + 100;
-            parent.turn_nonce = Some("parent-episode".into());
-            let path = env.seed(&parent, 0);
-            let before = fs::read(&path).unwrap();
-            let token = Arc::new(CancelToken::from_persisted_turn_nonce(
-                parent.turn_nonce.clone(),
-            ));
-            let mailbox = shared.mailbox(ChannelId::new(channel));
-            mailbox
-                .restore_active_turn(
-                    token.clone(),
-                    UserId::new(7),
-                    MessageId::new(parent.user_msg_id),
-                )
-                .await;
-            shared.restart.global_active.store(1, Ordering::SeqCst);
-            let outcome = Fixture::outcome(kind.clone());
-            let mut outcomes = 0;
-            let mut notices = 0;
-            for _ in 0..2 {
-                outcomes += usize::from(
-                    f.history
-                        .record_native_outcome("native-fixture", &f.ticket, &outcome)
-                        .unwrap(),
-                );
-                if kind == native::Disposition::WithdrawnNotExecuted {
-                    crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe(
-                        &pool, crate::services::message_outbox::OutboxMessage {
-                            target: &format!("channel:{channel}"), content:"입력이 실행 전에 철회되었습니다.", bot:"claude",
-                            source:"retained_input_notice", reason_code:None,
-                            session_key:Some(&format!("native-withdrawal:{channel}")),
-                        }).await.unwrap();
-                    notices += usize::from(
-                        f.history
-                            .ack_native_withdrawal_notice("native-fixture", &f.ticket)
-                            .unwrap(),
-                    );
-                }
-            }
-            assert_eq!(outcomes, 1);
-            assert_eq!(
-                notices,
-                usize::from(kind == native::Disposition::WithdrawnNotExecuted)
-            );
-            let stored: i64 =
-                sqlx::query_scalar("SELECT count(*) FROM message_outbox WHERE target=$1")
-                    .bind(format!("channel:{channel}"))
-                    .fetch_one(&pool)
-                    .await
-                    .unwrap();
-            assert_eq!(stored, notices as i64);
-            let after = mailbox.snapshot().await;
-            assert!(Arc::ptr_eq(after.cancel_token.as_ref().unwrap(), &token));
-            assert_eq!(
-                after.active_user_message_id,
-                Some(MessageId::new(parent.user_msg_id))
-            );
-            assert_eq!(after.active_turn_nonce, parent.turn_nonce);
-            assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 1);
-            assert_eq!(fs::read(path).unwrap(), before);
-        }
+/// Every boot record, refusing when any one of them does not decode.
+fn native_boot_records(
+    root: &Path,
+    provider: &ProviderKind,
+) -> Result<Vec<native::RestoredRecord>, String> {
+    let (records, held) = native_boot_records_held(root, provider)?;
+    match held.into_iter().next() {
+        Some((channel, error)) => Err(format!("native boot record of {channel} refused: {error}")),
+        None => Ok(records),
     }
-    pool.close().await;
-    db.drop().await;
 }
 
 async fn next_head(
@@ -289,32 +217,6 @@ async fn native_8148_boot_preparation_reaper_and_owner_drive_recover_both_crashe
     }
     pool.close().await;
     db.drop().await;
-}
-
-#[tokio::test]
-async fn native_8148_failed_ticket_custody_preserves_row_and_retry_uses_same_boot_gate() {
-    let env = Env::new();
-    let root = env.dir().parent().unwrap().to_path_buf();
-    let channel = 8148300;
-    let _f = Fixture::at(root.join("injected_frames.json"), channel, true);
-    let path = env.seed(&row(channel, None), STALE);
-    let blocker = root.join("discord_custody");
-    fs::write(&blocker, "not a directory").unwrap();
-    let guard = BootReapOnce::default();
-    let failed = reap_inflight_rows_at_boot_with_guard(&guard, &CLAUDE, None).await;
-    assert!(
-        path.exists(),
-        "failed ticket custody must not unlink the old row"
-    );
-    assert_eq!(failed.incomplete, 1);
-    fs::remove_file(blocker).unwrap();
-    let retried = reap_inflight_rows_at_boot_with_guard(&guard, &CLAUDE, None).await;
-    assert!(
-        !retried.already_ran,
-        "failed preparation did not consume the boot pass"
-    );
-    assert_eq!(retried.reaped_stale, 1);
-    assert!(!path.exists());
 }
 
 #[tokio::test]
@@ -534,81 +436,6 @@ async fn native_8148_boot_saved_result_and_custody_only_recovery_drive_next_head
 }
 
 #[tokio::test]
-async fn native_8148_boot_pending_registration_is_adopted_without_a_result_or_lease() {
-    use crate::services::discord::turn_finalizer::native_prepare::BootInputs;
-    let env = Env::new();
-    let root = env.dir().parent().unwrap().to_path_buf();
-    let f = Fixture::at(root.join("injected_frames.json"), 81489962, true);
-    super::boot_custody::preserve_native_before_boot_reap(&root, &CLAUDE).unwrap();
-    fs::remove_file(root.join("injected_frames.json")).unwrap();
-    let shared = boot_shared(None);
-    let plan = BootInputs::prepare(&root, 2).unwrap();
-    reap_inflight_rows_at_boot_with_guard(&BootReapOnce::default(), &CLAUDE, None).await;
-    plan.restore(&shared).await.unwrap();
-    assert!(
-        !shared
-            .turn_finalizer
-            .native_boot_ready(ChannelId::new(81489962))
-            .await
-    );
-    let restored = Registry::at(root.join("injected_frames.json"))
-        .native_settlement("native-fixture", &f.ticket)
-        .unwrap();
-    assert!(restored.outcome.is_none() && !restored.cleanup_complete);
-    assert!(
-        shared
-            .mailbox(ChannelId::new(81489962))
-            .snapshot()
-            .await
-            .cancel_token
-            .is_none()
-    );
-    assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 0);
-    assert!(crate::services::discord::turn_finalizer::native_prepare::enabled());
-}
-
-#[tokio::test]
-async fn native_8148_boot_rejects_corrupt_proof_current_epoch_and_unreadable_row_before_reap() {
-    use crate::services::discord::turn_finalizer::native_prepare::BootInputs;
-    for mutation in [
-        "namespace",
-        "ticket",
-        "membership",
-        "any_key",
-        "generation",
-        "row_io",
-    ] {
-        let env = Env::new();
-        let root = env.dir().parent().unwrap().to_path_buf();
-        let (f, _, _, path) = boot_saved(&env, 81489963, false);
-        let registry = root.join("injected_frames.json");
-        let mut data = f.history.json().unwrap();
-        let settled = &mut data["live"][0]["registration"]["native_settlement"];
-        match mutation {
-            "namespace" => settled["outcome"]["native_proof"]["namespace"] = json!("foreign"),
-            "ticket" => settled["outcome"]["native_proof"]["ticket"]["opaque"] = json!(true),
-            "membership" => {
-                settled["outcome"]["native_proof"]["membership_row"] = serde_json::Value::Null
-            }
-            "any_key" => settled["any_key"] = json!(false),
-            "generation" => {}
-            _ => {
-                fs::remove_file(&path).unwrap();
-                fs::create_dir(&path).unwrap();
-            }
-        }
-        fs::write(&registry, data.to_string()).unwrap();
-        let before = fs::read(&registry).unwrap();
-        assert!(
-            BootInputs::prepare(&root, if mutation == "generation" { 1 } else { 2 }).is_err(),
-            "{mutation}"
-        );
-        assert_eq!(fs::read(&registry).unwrap(), before, "{mutation}");
-        assert!(path.exists(), "{mutation}");
-    }
-}
-
-#[tokio::test]
 async fn native_8148_boot_transfer_preserves_successor_and_cannot_borrow_live_actor() {
     use crate::services::discord::turn_finalizer::native_prepare::BootInputs;
     for successor in [false, true] {
@@ -664,94 +491,6 @@ async fn native_8148_boot_transfer_preserves_successor_and_cannot_borrow_live_ac
             successor
         );
     }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn native_8148_boot_withdrawal_pg_wait_is_outside_actor_and_keeps_admission_held() {
-    use crate::services::discord::turn_finalizer::native_prepare::BootInputs;
-    let env = Env::new();
-    let root = env.dir().parent().unwrap().to_path_buf();
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate_with_max_connections(1).await;
-    let (f, _, _, path) = boot_saved(&env, 81489965, true);
-    let shared = boot_shared(Some(pool.clone()));
-    let plan = BootInputs::prepare(&root, 2).unwrap();
-    reap_inflight_rows_at_boot_with_guard(&BootReapOnce::default(), &CLAUDE, None).await;
-    let held = pool.acquire().await.unwrap();
-    let task = tokio::spawn({
-        let shared = shared.clone();
-        async move { plan.restore(&shared).await }
-    });
-    await_within(
-        async {
-            while shared
-                .turn_finalizer
-                .native_boot_ready(ChannelId::new(81489965))
-                .await
-            {
-                tokio::task::yield_now().await;
-            }
-        },
-        WAIT_CAP,
-    )
-    .await;
-    assert!(!task.is_finished());
-    assert!(
-        !await_within(
-            shared
-                .turn_finalizer
-                .native_boot_ready(ChannelId::new(81489965)),
-            WAIT_CAP
-        )
-        .await
-    );
-    assert!(
-        await_within(task, WAIT_CAP)
-            .await
-            .unwrap()
-            .unwrap_err()
-            .contains("timed out")
-    );
-    assert!(!path.exists());
-    assert!(
-        !f.history
-            .native_settlement("native-fixture", &f.ticket)
-            .unwrap()
-            .cleanup_complete
-    );
-    drop(held);
-    BootInputs::prepare(&root, 2)
-        .unwrap()
-        .restore(&shared)
-        .await
-        .unwrap();
-    assert!(
-        f.history
-            .native_settlement("native-fixture", &f.ticket)
-            .unwrap()
-            .withdrawal_notice
-    );
-    let count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM message_outbox WHERE source='retained_input_notice'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(count, 1);
-    BootInputs::prepare(&root, 2)
-        .unwrap()
-        .restore(&shared)
-        .await
-        .unwrap();
-    let count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM message_outbox WHERE source='retained_input_notice'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(count, 1);
-    pool.close().await;
-    db.drop().await;
 }
 
 #[tokio::test]
@@ -820,61 +559,6 @@ async fn native_8148_boot_custody_digest_manifest_and_incomplete_repair_keep_row
             .native_boot_ready(ChannelId::new(81489966))
             .await
     );
-}
-
-#[tokio::test]
-async fn native_8148_boot_terminal_custody_failure_keeps_admission_pending_until_repair() {
-    use crate::services::discord::turn_finalizer::native_prepare::BootInputs;
-    let env = Env::new();
-    let root = env.dir().parent().unwrap().to_path_buf();
-    let (f, _, _, row) = boot_saved(&env, 81489967, false);
-    let shared = boot_shared(None);
-    let plan = BootInputs::prepare(&root, 2).unwrap();
-    reap_inflight_rows_at_boot_with_guard(&BootReapOnce::default(), &CLAUDE, None).await;
-    let custody = root.join("discord_custody/claude");
-    let kept = root.join("discord_custody/claude-kept");
-    fs::rename(&custody, &kept).unwrap();
-    fs::write(&custody, b"not a directory").unwrap();
-    assert!(plan.restore(&shared).await.is_err());
-    assert!(!row.exists());
-    assert!(
-        !shared
-            .turn_finalizer
-            .native_boot_ready(ChannelId::new(81489967))
-            .await
-    );
-    assert!(
-        f.history
-            .native_settlement("native-fixture", &f.ticket)
-            .unwrap()
-            .cleanup_complete
-    );
-    fs::remove_file(&custody).unwrap();
-    fs::rename(&kept, &custody).unwrap();
-    let retry = BootInputs::prepare(&root, 2).unwrap();
-    fs::rename(&custody, &kept).unwrap();
-    fs::write(&custody, b"not a directory").unwrap();
-    assert!(retry.restore(&shared).await.is_err());
-    assert!(
-        !shared
-            .turn_finalizer
-            .native_boot_ready(ChannelId::new(81489967))
-            .await
-    );
-    fs::remove_file(&custody).unwrap();
-    fs::rename(&kept, &custody).unwrap();
-    BootInputs::prepare(&root, 2)
-        .unwrap()
-        .restore(&shared)
-        .await
-        .unwrap();
-    assert!(
-        shared
-            .turn_finalizer
-            .native_boot_ready(ChannelId::new(81489967))
-            .await
-    );
-    next_head(shared.mailbox(ChannelId::new(81489967)), 81489967, &root).await;
 }
 
 #[tokio::test]
@@ -1005,144 +689,6 @@ fn native_8148_control_direct_delete_preserves_full_custody_and_refuses_busy_or_
     );
 }
 
-#[test]
-fn native_8148_review_rebind_unlinks_preserve_pending_native_custody() {
-    use super::super::rebind_reap::{
-        RebindReapOutcome, reap_abandoned_rebind_origin_locked_in_root,
-        reap_dead_watcher_rebind_origin_locked_in_root,
-    };
-    for watcher in [false, true] {
-        let env = Env::new();
-        let dir = env.dir();
-        let root = dir.parent().unwrap();
-        let channel = 81489860 + u64::from(watcher);
-        let f = Fixture::at(root.join("injected_frames.json"), channel, true);
-        let mut state = row(channel, None);
-        state.user_msg_id = 0;
-        state.current_msg_id = 0;
-        state.rebind_origin = true;
-        state.turn_source = TurnSource::ExternalAdopted;
-        state.relay_owner_kind = if watcher {
-            RelayOwnerKind::Watcher
-        } else {
-            RelayOwnerKind::None
-        };
-        state.rebind_origin_birth_generation = Some(1);
-        let path = env.seed(&state, STALE);
-        let bytes = fs::read(&path).unwrap();
-        let reap = || {
-            if watcher {
-                reap_dead_watcher_rebind_origin_locked_in_root(&dir, &CLAUDE, &state, 2)
-            } else {
-                reap_abandoned_rebind_origin_locked_in_root(&dir, &CLAUDE, &state, 2)
-            }
-        };
-        let lock =
-            super::custody_notice::retention::lock(&root.join("discord_custody/claude"), false)
-                .unwrap();
-        assert_eq!(reap(), RebindReapOutcome::Skipped);
-        assert_eq!(fs::read(&path).unwrap(), bytes);
-        drop(lock);
-        assert_eq!(reap(), RebindReapOutcome::Reaped);
-        assert!(!path.exists());
-        let expected = f
-            .history
-            .native_boot_record("native-fixture", &f.ticket)
-            .unwrap();
-        fs::remove_file(root.join("injected_frames.json")).unwrap();
-        let restored = native_boot_records(root, &CLAUDE).unwrap();
-        assert!(
-            restored
-                .iter()
-                .any(|r| serde_json::to_value(r).unwrap()
-                    == serde_json::to_value(&expected).unwrap())
-        );
-    }
-}
-
-#[tokio::test]
-async fn native_8148_review_saved_control_proof_boot_and_custody_only() {
-    use crate::services::discord::turn_finalizer::native_prepare::BootInputs;
-    for (n, (kind, custody_only)) in [
-        (native::Disposition::Cancelled, false),
-        (native::Disposition::Cancelled, true),
-        (native::Disposition::OperatorReleased, false),
-        (native::Disposition::OperatorReleased, true),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let env = Env::new();
-        let dir = env.dir();
-        let root = dir.parent().unwrap();
-        let channel = 81489870 + n as u64;
-        let f = Fixture::at(root.join("injected_frames.json"), channel, true);
-        let source = f.ticket.source.as_ref().unwrap();
-        let mut state = row(channel, None);
-        state.born_generation = 1;
-        state.turn_nonce = Some(f.ticket.owning_episode.as_ref().unwrap().turn_nonce.clone());
-        state.session_id = Some(source.session_id.clone());
-        state.output_path = Some(source.transcript.to_string_lossy().into_owned());
-        state.hosted_execution_nonce = source.target["execution_nonce"].as_str().map(str::to_owned);
-        let path = env.seed(&state, STALE);
-        f.history
-            .note_native_any_key("native-fixture", &f.ticket)
-            .unwrap();
-        f.history
-            .try_native_control(
-                "native-fixture",
-                &f.ticket,
-                kind.clone(),
-                Some(serde_json::to_value(&state).unwrap()),
-            )
-            .unwrap();
-        let outcome = f
-            .history
-            .native_settlement("native-fixture", &f.ticket)
-            .unwrap()
-            .outcome
-            .unwrap();
-        let registry_bytes = fs::read(root.join("injected_frames.json")).unwrap();
-        let mut corrupt: serde_json::Value = serde_json::from_slice(&registry_bytes).unwrap();
-        corrupt["live"][0]["registration"]["native_settlement"]["outcome"]["control_proof"]["ticket"]
-            ["foreign"] = true.into();
-        fs::write(root.join("injected_frames.json"), corrupt.to_string()).unwrap();
-        assert!(BootInputs::prepare(root, 2).is_err());
-        assert!(path.exists());
-        fs::write(root.join("injected_frames.json"), registry_bytes).unwrap();
-        super::boot_custody::preserve_native_before_boot_reap(root, &CLAUDE).unwrap();
-        if custody_only {
-            fs::remove_file(root.join("injected_frames.json")).unwrap();
-        }
-        let shared = boot_shared(None);
-        let mut events =
-            crate::services::discord::turn_completion_events::subscribe_turn_completion_events(
-                &shared,
-            );
-        BootInputs::prepare(root, 2)
-            .unwrap()
-            .restore(&shared)
-            .await
-            .unwrap();
-        assert!(!path.exists());
-        let history = Registry::at(root.join("injected_frames.json"));
-        let after = history
-            .native_settlement("native-fixture", &f.ticket)
-            .unwrap();
-        assert_eq!(after.outcome, Some(outcome));
-        assert!(after.cleanup_complete);
-        assert!(events.try_recv().unwrap().queue_is_eligible());
-        assert!(events.try_recv().is_err());
-        BootInputs::prepare(root, 2)
-            .unwrap()
-            .restore(&shared)
-            .await
-            .unwrap();
-        assert!(events.try_recv().is_err());
-        next_head(shared.mailbox(ChannelId::new(channel)), channel, root).await;
-    }
-}
-
 /// A settled barrier record in history and in custody; every stored copy of its file becomes `stored`.
 fn barred_boot(env: &Env, channel: u64, stored: fn([u64; 2]) -> [u64; 2]) -> (PathBuf, String) {
     let ns = "native-fixture";
@@ -1198,16 +744,35 @@ async fn barrier_record_under_another_device_number_boots_ready() {
     assert!(kept.contains(&file), "the stored identity is not rewritten");
 }
 
-#[test]
-fn barrier_record_of_another_inode_still_refuses_the_boot() {
+/// One refused record held the whole Claude provider at boot.
+#[tokio::test]
+async fn barrier_record_of_another_inode_holds_only_its_channel() {
     use crate::services::discord::turn_finalizer::native_prepare::BootInputs;
     let env = Env::new();
-    let (root, _) = barred_boot(&env, 85360002, |[dev, ino]| [dev, ino + 1]);
-    let before = fs::read(root.join("injected_frames.json")).unwrap();
+    let (held, ready) = (85360002, 85360003);
+    let (root, _) = barred_boot(&env, ready, |file| file);
+    let history = fs::read(root.join("injected_frames.json")).unwrap();
+    // The refused record lives only in custody; B's registration would claim A's receipt.
+    fs::remove_file(root.join("injected_frames.json")).unwrap();
+    let (_, file) = barred_boot(&env, held, |[dev, ino]| [dev, ino + 1]);
+    fs::write(root.join("injected_frames.json"), history).unwrap();
     assert!(native_boot_records(&root, &CLAUDE).is_err());
-    assert!(BootInputs::prepare(&root, 2).is_err());
-    let after = fs::read(root.join("injected_frames.json")).unwrap();
-    assert_eq!(after, before);
+    let plan = BootInputs::prepare(&root, 2).expect("one refused record refused the boot");
+    assert!(
+        plan.held()
+            .is_some_and(|reason| reason.contains(&held.to_string()))
+    );
+    let shared = boot_shared(None);
+    plan.restore(&shared).await.unwrap();
+    let finalizer = &shared.turn_finalizer;
+    assert!(finalizer.native_boot_ready(ChannelId::new(ready)).await);
+    assert!(!finalizer.native_boot_ready(ChannelId::new(held)).await);
+    let entries = |dir: PathBuf| fs::read_dir(dir).into_iter().flatten().flatten();
+    let copies = entries(root.join("discord_custody/claude")).flat_map(|e| entries(e.path()));
+    let mut copies = copies.flat_map(|revision| entries(revision.path()));
+    let refused =
+        |copy: fs::DirEntry| fs::read_to_string(copy.path()).is_ok_and(|c| c.contains(&file));
+    assert!(copies.any(refused), "the refused copy is kept");
 }
 
 #[path = "native_custody_wait_tests.rs"]

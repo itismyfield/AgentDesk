@@ -59,8 +59,7 @@ fn provider_exec_registry_conformance_invariant() {
                 assert!(provider.compact_env_vars(80).is_empty());
                 assert!(!provider.compact_cli_config(80, 100_000).is_empty());
             }
-            ProviderCompactionAdapter::OpenCodeDisabled
-            | ProviderCompactionAdapter::QwenDisabled
+            ProviderCompactionAdapter::QwenDisabled
             | ProviderCompactionAdapter::StreamJsonDisabled(_) => {
                 assert!(provider.compact_env_vars(80).is_empty());
                 assert!(provider.compact_cli_config(80, 100_000).is_empty());
@@ -94,7 +93,7 @@ fn provider_exec_registry_conformance_invariant() {
     );
     assert_eq!(
         supported_provider_ids(),
-        vec!["claude", "codex", "opencode", "qwen", "grok", "antigravity"]
+        vec!["claude", "codex", "qwen", "grok", "antigravity"]
     );
     for provider_id in supported_provider_ids() {
         assert_eq!(
@@ -176,30 +175,11 @@ fn provider_exec_registry_conformance_invariant() {
     let expected_counterparts = [
         (
             ProviderKind::Claude,
-            vec![
-                ProviderKind::Codex,
-                ProviderKind::Grok,
-                ProviderKind::OpenCode,
-                ProviderKind::Qwen,
-            ],
+            vec![ProviderKind::Codex, ProviderKind::Grok, ProviderKind::Qwen],
         ),
         (
             ProviderKind::Codex,
-            vec![
-                ProviderKind::Claude,
-                ProviderKind::Grok,
-                ProviderKind::OpenCode,
-                ProviderKind::Qwen,
-            ],
-        ),
-        (
-            ProviderKind::OpenCode,
-            vec![
-                ProviderKind::Codex,
-                ProviderKind::Claude,
-                ProviderKind::Grok,
-                ProviderKind::Qwen,
-            ],
+            vec![ProviderKind::Claude, ProviderKind::Grok, ProviderKind::Qwen],
         ),
         (
             ProviderKind::Qwen,
@@ -207,7 +187,6 @@ fn provider_exec_registry_conformance_invariant() {
                 ProviderKind::Codex,
                 ProviderKind::Claude,
                 ProviderKind::Grok,
-                ProviderKind::OpenCode,
             ],
         ),
         (
@@ -215,7 +194,6 @@ fn provider_exec_registry_conformance_invariant() {
             vec![
                 ProviderKind::Codex,
                 ProviderKind::Claude,
-                ProviderKind::OpenCode,
                 ProviderKind::Qwen,
             ],
         ),
@@ -238,7 +216,6 @@ fn provider_exec_registry_conformance_invariant() {
             ProviderKind::Codex,
             ProviderKind::Claude,
             ProviderKind::Grok,
-            ProviderKind::OpenCode,
             ProviderKind::Qwen,
         ]
     );

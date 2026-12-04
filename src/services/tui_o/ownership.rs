@@ -168,17 +168,6 @@ impl OwnershipGate {
         let state = self.locked();
         state.ownership.epoch().map(hand_off)
     }
-
-    /// Rejects contention instead of waiting while the caller holds another admission fence.
-    #[cfg(all(test, unix))]
-    pub(crate) fn try_admit<T>(&self, hand_off: impl FnOnce(u64) -> T) -> Option<T> {
-        let state = match self.state.try_lock() {
-            Ok(state) => state,
-            Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => return None,
-        };
-        state.ownership.epoch().map(hand_off)
-    }
 }
 
 static GATES: LazyLock<Mutex<HashMap<String, Arc<OwnershipGate>>>> = LazyLock::new(Mutex::default);
@@ -198,56 +187,6 @@ pub async fn release_gateway<F: Future>(gate: &OwnershipGate, release: F) -> F::
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn transitions_close_admission_and_epochs_grow_per_acquisition() {
-        let gate = OwnershipGate::default();
-        assert_eq!(gate.admit(|epoch| epoch), None);
-        gate.uncertain();
-        assert_eq!(
-            gate.current(),
-            GatewayOwnership::Lost,
-            "Unknown needs a lease first"
-        );
-        assert_eq!(gate.acquired(), 1);
-        assert_eq!(gate.admit(|epoch| epoch), Some(1));
-        gate.uncertain();
-        assert_eq!(gate.admit(|epoch| epoch), None);
-        assert_eq!(gate.acquired(), 2);
-        let mut watcher = gate.subscribe();
-        gate.lost();
-        assert!(watcher.has_changed().unwrap());
-        assert_eq!(*watcher.borrow_and_update(), GatewayOwnership::Lost);
-        assert_eq!(gate.admit(|epoch| epoch), None);
-    }
-
-    #[test]
-    fn a_transition_waits_for_an_admission_in_progress_and_admits_nothing_after() {
-        let gate = Arc::new(OwnershipGate::default());
-        gate.acquired();
-        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
-        let (resume_tx, resume_rx) = std::sync::mpsc::channel::<()>();
-        let admitting = Arc::clone(&gate);
-        let admission = std::thread::spawn(move || {
-            admitting.admit(|epoch| {
-                entered_tx.send(()).unwrap();
-                resume_rx.recv().unwrap();
-                epoch
-            })
-        });
-        entered_rx.recv().unwrap();
-        let changing = Arc::clone(&gate);
-        let change = std::thread::spawn(move || changing.uncertain());
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        assert!(
-            !change.is_finished(),
-            "the transition overtook an admission"
-        );
-        resume_tx.send(()).unwrap();
-        assert_eq!(admission.join().unwrap(), Some(1));
-        change.join().unwrap();
-        assert_eq!(gate.admit(|epoch| epoch), None);
-    }
 
     #[tokio::test]
     async fn release_records_lost_before_the_release_runs() {

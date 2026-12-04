@@ -46,6 +46,7 @@ use crate::services::tui_o::shadow::capture::SourceCapture;
 use crate::services::tui_o::shadow::{
     CaptureOutcome, CaptureSource, MAX_READ_BYTES, ShadowProvider, SourceId,
 };
+use crate::services::tui_o::store::ledger::{PieceOutcome, prepared_payloads_for_test};
 use crate::services::tui_o::store::rotation::Successor as Rotated;
 use crate::services::tui_o::store::spool::source_key;
 use crate::services::tui_o::store::{
@@ -651,17 +652,16 @@ fn posted_in_ledger(payload: &str) -> usize {
     let era = store.read_era().unwrap().expect("the era");
     let channel = store.open_channel(&era, CHANNEL_ID).unwrap().unwrap();
     let ledger = channel.ledger();
-    let pieces = (0..ledger.next_serial()).filter_map(|serial| ledger.piece(serial));
-    let posted = pieces.filter(|piece| {
-        piece.payload == payload
-            && matches!(
-                piece.outcome,
-                Some(crate::services::tui_o::store::ledger::PieceOutcome::Posted(
-                    _
-                ))
-            )
-    });
-    posted.count()
+    let path = format!("{STORE_DIR_NAME}/{CHANNEL_ID}/ledger.jsonl");
+    prepared_payloads_for_test(&root().join(path))
+        .into_iter()
+        .filter(|(serial, body)| {
+            let outcome = ledger
+                .piece(*serial)
+                .and_then(|piece| piece.outcome.as_ref());
+            body.as_str() == payload && matches!(outcome, Some(PieceOutcome::Posted(_)))
+        })
+        .count()
 }
 
 /// The channel's store as the switch leaves it, with `source` bound from its empty start.

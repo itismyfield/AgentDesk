@@ -4,14 +4,14 @@ import { canCleanupStaleIdleSession, canReconcileStaleSession, compareSessions, 
 
 const NOW = Date.now();
 const DAY = 86_400_000;
-const KEY = "claude/discord_c2/MacBook-Pro-14:AgentDesk-claude-adk-cc-t1570308839910412348";
+const KEY = "claude/discord_c2/MacBook-Pro-14:AgentDesk-claude-adk-cc-t9000000000000008476";
 const row = (id: string, status: string, ago: number | null, key = KEY, session_info: string | null = null) =>
   ({ id, session_key: key, name: key, status, session_info, last_seen_at: ago === null ? null : new Date(NOW - ago).toISOString(), connected_at: null }) as unknown as DispatchedSession;
 
 describe("SessionPanelModel", () => {
   it("names a session by its channel and distinguishes background children", () => {
-    expect(sessionTitle(row("a", "idle", 0))).toEqual({ title: "#adk-cc-t1570308839910412348", child: false });
-    expect(sessionTitle(row("b", "idle", 0, `${KEY}:child:toolu_01Dd`))).toEqual({ title: "#adk-cc-t1570308839910412348 · toolu_01Dd", child: true });
+    expect(sessionTitle(row("a", "idle", 0))).toEqual({ title: "#adk-cc-t9000000000000008476", child: false });
+    expect(sessionTitle(row("b", "idle", 0, `${KEY}:child:toolu_01Dd`))).toEqual({ title: "#adk-cc-t9000000000000008476 · toolu_01Dd", child: true });
     expect(sessionTitle(row("c", "idle", 0, "mac-mini:scratch-42"))).toEqual({ title: "mac-mini:scratch-42", child: false });
   });
 

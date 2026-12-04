@@ -71,7 +71,7 @@
 
 ## agy 셀
 
-제안 시나리오 ID는 E-65(배포), E-66(상시 짧은 답), E-67(HTTP 입력)이다. 세 시나리오는 같은 셀 식별·읽기 전용 preflight·Discord 본문 판정기를 공유한다. 셀 이름은 `agy-headless`, provider 식별은 `antigravity`다. 시험 instance 안의 agent ID는 다른 시험 agent와 같은 규칙으로 provider 이름 `antigravity`다(`scripts/dev_instance/config.py:131–149`). runtime은 `pipe`, `tui_hosting=false`이고 Herdr 채널 매핑에는 넣지 않는다. `src/domain/provider/catalog/rows.rs:156–178`의 alias·실행 어댑터와 `src/services/stream_json_cli/dialects/agy.rs:27–52`의 spawn 옵션을 사용한다.
+제안 시나리오 ID는 E-65(배포), E-66(상시 짧은 답), E-67(HTTP 입력)이다. 세 시나리오는 같은 셀 식별·읽기 전용 preflight·Discord 본문 판정기를 공유한다. 셀 이름은 `agy-headless`, provider 식별은 `antigravity`다. 시험 instance 안의 agent ID는 다른 시험 agent와 같은 규칙으로 provider 이름 `antigravity`다(`scripts/dev_instance/config.py:131–149`). runtime은 `pipe`, `tui_hosting=false`이고 Herdr 채널 매핑에는 넣지 않는다. `src/domain/provider/catalog/rows.rs:127–149`의 alias·실행 어댑터와 `src/services/stream_json_cli/dialects/agy.rs:27–52`의 spawn 옵션을 사용한다.
 
 | 시나리오 | 입력과 관측 |
 | --- | --- |

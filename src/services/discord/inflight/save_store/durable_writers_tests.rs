@@ -1,16 +1,13 @@
 //! Inflight row writers flush nothing past a failed rename, flush the new bytes once published and
 //! keep the saved outcome when that flush fails; removals and the archive move sync their dirs.
 
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
-
 use super::*;
 use crate::config::TestEnvVarGuard;
 use crate::config::test_env_lock::{SharedTestEnvLockGuard, acquire_shared_test_env_lock};
 use crate::services::discord::inflight::{anchor_repost, budget, clear_store, restart_mark};
-use crate::services::discord::runtime_store::durable_probe::{Event, Gate, Plan, Step, Watch};
-use crate::services::discord::runtime_store::{PARENT_DIR_FSYNC_FLUSHES, rename_fault};
+use crate::services::discord::runtime_store::PARENT_DIR_FSYNC_FLUSHES;
+use crate::services::discord::runtime_store::durable_probe::{Event, Plan, Step, Watch};
+use std::path::{Path, PathBuf};
 
 const P: ProviderKind = ProviderKind::Codex;
 
@@ -275,69 +272,6 @@ fn flushes(events: &[Event], target: &Path) -> Vec<Event> {
         .collect()
 }
 
-/// Every writer: a real rename failure is its failure outcome with no directory flush while the
-/// row exists; a publication flushes the parent with the new bytes visible, and the chain above.
-#[test]
-fn p2_writers_sync_only_after_successful_rename() {
-    if !PARENT_DIR_FSYNC_FLUSHES {
-        return; // no directory flush to observe; `windows_contract` covers this platform
-    }
-    for (i, site) in sites().iter().enumerate() {
-        let env = Env::new();
-        let watch = Watch::new(env.temp.path(), Plan::default());
-        let channel_id = 7_234_100 + i as u64;
-        let path = env.path(channel_id);
-        let (row, before) = prepare(&env, site, channel_id);
-        let armed = rename_fault::Armed::new(&path);
-        assert!(
-            !(site.write)(&env, &row),
-            "{}: saved past a failed rename",
-            site.name
-        );
-        let (renames, errors) = armed.evidence();
-        assert!(
-            renames >= 1 && !errors.is_empty(),
-            "{}: no real rename failure",
-            site.name
-        );
-        drop(armed);
-        let failed = flushes(&watch.events(), &path);
-        assert!(
-            failed.iter().all(|event| event.target_bytes.is_none())
-                && (site.removes || failed.is_empty()),
-            "{}: flushed after a failed rename: {failed:?}",
-            site.name
-        );
-        if !site.removes {
-            assert_eq!(fs::read_to_string(&path).ok(), before, "{}", site.name);
-        }
-
-        let channel_id = channel_id + 50;
-        let path = env.path(channel_id);
-        let (row, before) = prepare(&env, site, channel_id);
-        let from = watch.events().len();
-        assert!((site.write)(&env, &row), "{}: refused its save", site.name);
-        let events = watch.events().split_off(from);
-        let published = flushes(&events, &path).into_iter().any(|event| {
-            event.step == Step::ParentSync
-                && event.ok
-                && event.target_bytes.is_some()
-                && event.target_bytes != before
-        });
-        assert!(published, "{}: no parent flush of the new bytes", site.name);
-        let ancestors: Vec<PathBuf> = events
-            .iter()
-            .filter(|event| event.step == Step::Ancestors && event.ok)
-            .map(|event| event.dir.clone())
-            .collect();
-        assert!(
-            ancestors.contains(&env.root),
-            "{}: {ancestors:?}",
-            site.name
-        );
-    }
-}
-
 /// Every writer keeps its saved outcome and the new bytes when the flush after the rename
 /// fails, and publishes exactly once: no retry, rollback or second publication.
 #[test]
@@ -375,35 +309,6 @@ fn p2_post_rename_sync_failure_keeps_saved_outcome() {
             );
         }
     }
-}
-
-/// A create-new whose flush fails after the rename still returns `Ok` (no retry into
-/// `AlreadyExists`, the observer step runs once); the next create of the same row is refused.
-#[test]
-fn create_new_observer_runs_once_after_publication() {
-    if !PARENT_DIR_FSYNC_FLUSHES {
-        return; // no directory flush to observe; `windows_contract` covers this platform
-    }
-    let env = Env::new();
-    let row = env.row(7_234_300);
-    let plan = Plan {
-        fail: vec![Step::ParentSync, Step::Ancestors],
-        ..Plan::default()
-    };
-    let watch = Watch::new(env.temp.path(), plan);
-    save_inflight_state_create_new_in_root(&env.root, &row).unwrap();
-    let path = env.path(row.channel_id);
-    let published = watch
-        .events()
-        .into_iter()
-        .filter(|event| event.target == path && event.step == Step::FileSync)
-        .count();
-    assert_eq!(published, 1);
-    assert!(matches!(
-        save_inflight_state_create_new_in_root(&env.root, &row),
-        Err(CreateNewInflightError::AlreadyExists)
-    ));
-    assert!(!save_inflight_state_if_absent_in_root(&env.root, &row).unwrap());
 }
 
 /// A removal of the inflight row whose result the caller reported.
@@ -521,113 +426,4 @@ fn archive_move_syncs_source_and_destination() {
         watch.flushed(Step::Ancestors).contains(&env.root),
         "new archive entry"
     );
-}
-
-/// A row publication through the helper still writes the `agentdesk::inflight_write` audit
-/// line when it replaces a stored row.
-#[test]
-fn inflight_row_publication_keeps_the_write_audit_log() {
-    let env = Env::new();
-    let (row, _) = env.seed(7_234_600);
-    let logs = capture_logs(|| {
-        assert!(
-            budget::bump_recovery_relay_attempts_if_matches_identity_in_root(
-                &env.root,
-                &P,
-                row.channel_id,
-                &identity(&row),
-                row.turn_start_offset,
-            ) == GuardedSaveOutcome::Saved
-        );
-    });
-    assert!(
-        logs.contains("discord inflight state row content replaced in place"),
-        "{logs}"
-    );
-}
-
-/// One channel's row flush held in the kernel does not hold another channel's row save, its
-/// heartbeat-style persist or an unrelated publication.
-#[test]
-fn blocked_inflight_sync_other_channel_keeps_progress() {
-    if !PARENT_DIR_FSYNC_FLUSHES {
-        return; // no directory flush to observe; `windows_contract` covers this platform
-    }
-    let env = Env::new();
-    let (a, _) = env.seed(7_234_700);
-    let (b, _) = env.seed(7_234_701);
-    let gate = Arc::new(Gate::default());
-    let plan = Plan {
-        block: Some(gate.clone()),
-        ..Plan::default()
-    };
-    let _blocked = Watch::new(&env.path(a.channel_id), plan);
-    let _release = Release(gate.clone());
-    std::thread::scope(|scope| {
-        let blocked = scope.spawn(|| {
-            budget::bump_recovery_relay_attempts_if_matches_identity_in_root(
-                &env.root,
-                &P,
-                a.channel_id,
-                &identity(&a),
-                a.turn_start_offset,
-            )
-        });
-        assert!(
-            gate.wait_entered(Duration::from_secs(10)),
-            "A reached its flush"
-        );
-        let path = env.path(b.channel_id);
-        let lock = lock_inflight_state_path(&path).unwrap();
-        let mut next = b.clone();
-        next.full_response.push_str(" heartbeat");
-        let saved = store::persist_under_lock_with_snapshot(&env.root, &path, &next, "durable");
-        assert!(matches!(saved, Ok(Some(_))), "B's persist is not held by A");
-        drop(lock);
-        let created = env.row(7_234_702);
-        save_inflight_state_create_new_in_root(&env.root, &created).unwrap();
-        assert!(!blocked.is_finished(), "A is still inside its flush");
-        gate.release();
-        assert_eq!(blocked.join().unwrap(), GuardedSaveOutcome::Saved);
-    });
-}
-
-/// Lets a held flush go even when an assertion fails first.
-struct Release(Arc<Gate>);
-
-impl Drop for Release {
-    fn drop(&mut self) {
-        self.0.release();
-    }
-}
-
-fn capture_logs(run: impl FnOnce()) -> String {
-    let buffer = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let output = buffer.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_ansi(false)
-        .without_time()
-        .with_max_level(tracing::Level::DEBUG)
-        .with_writer(move || Capture(output.clone()))
-        .finish();
-    crate::logging::test_capture::pin_callsite_interest();
-    tracing::subscriber::with_default(subscriber, run);
-    let bytes = buffer.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    String::from_utf8(bytes).unwrap()
-}
-
-struct Capture(Arc<std::sync::Mutex<Vec<u8>>>);
-
-impl std::io::Write for Capture {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
 }

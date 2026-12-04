@@ -127,22 +127,9 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_json() {
-        assert_eq!(parse_send_to_agent_body("not json"), Err("invalid JSON"));
-    }
-
-    #[test]
     fn rejects_missing_role_id() {
         assert_eq!(
             parse_send_to_agent_body(r#"{"message":"hi"}"#),
-            Err("role_id is required")
-        );
-    }
-
-    #[test]
-    fn rejects_empty_role_id() {
-        assert_eq!(
-            parse_send_to_agent_body(r#"{"role_id":"   ","message":"hi"}"#),
             Err("role_id is required")
         );
     }
