@@ -38,14 +38,15 @@ VARIABLES entry, proof, cache, restarted, sinceRestart, restored,
           exec, made, tabs, tmuxs, inq, submits, oready, late, epoch, restarts2, idle, slot,
           judged, unsent, receipt,
           \* design w2 (review-design-s2-1 P1 1,2,3,5,7)
-          reserved, hkey, boot, other, v2, rst
+          reserved, hkey, boot, other, v2, rst,
+          relationState
 
 vars == <<entry, proof, cache, restarted, sinceRestart, restored,
           restartHost, tmuxOp, relaunch, consent, sync>>
 s2vars == <<exec, made, tabs, tmuxs, inq, submits, oready, late, epoch, restarts2, idle, slot,
             judged, unsent, receipt>>
 w2vars == <<reserved, hkey, boot, other, v2, rst>>
-allvars == <<vars, s2vars, w2vars>>
+allvars == <<vars, s2vars, w2vars, relationState>>
 
 Threads == {"LiveTmux", "DeadTmux", "ProbeFail", "HerdrBound", "Unresolved", "SlotGc", "LegacyKey"}
 KeyHolders == {"SlotGc", "LegacyKey"}
@@ -125,6 +126,7 @@ S2Entries == {"NewThread", "FreshAfterKill", "ResumeTmux", "TmuxParentThread",
               "LiveTmuxNoSel", "SelUnknown", "RetiredNative",
               "RetryNew", "DispatchNew", "StaleBound", "RestartVacant"}
 HerdrParentS2 == S2Entries \ {"TmuxParentThread"}
+Q14Cases == {"Q14Selected", "Q14Unselected", "Q14NonThread"}
 S2Init == /\ exec = CASE entry \in {"FreshAfterKill", "ResumeTmux"} -> "LegacyDead"
                       [] entry = "LiveTmuxNoSel" -> "Tmux"
                       [] entry = "SelUnknown" -> "Unread"
@@ -136,8 +138,9 @@ S2Init == /\ exec = CASE entry \in {"FreshAfterKill", "ResumeTmux"} -> "LegacyDe
           /\ submits = 0
           \* turn_host.rs:446 o_writer_ready(child, kind) at the first judgement; a child that
           \* already ran on Herdr (RetiredNative) has its writer.
-          /\ oready \in (IF entry \in HerdrParentS2 \ {"RetiredNative", "StaleBound"} THEN BOOLEAN
-                         ELSE {TRUE})
+          /\ oready \in (IF entry \in Q14Cases THEN {FALSE}
+                         ELSE IF entry \in HerdrParentS2 \ {"RetiredNative", "StaleBound"}
+                         THEN BOOLEAN ELSE {TRUE})
           \* Late origin (tui_o/cutover/claude_thread.rs:14-22, Deferred or parked) or an ordinary
           \* fresh adoption (channel_policy/children.rs:205-212 Adoption::Pending).
           /\ late \in (IF entry \in HerdrParentS2 THEN BOOLEAN ELSE {FALSE})
@@ -159,6 +162,7 @@ Init == /\ entry \in Entries
         /\ restartHost = "None" /\ tmuxOp = "None" /\ relaunch = "None"
         /\ consent = "None" /\ sync = "None"
         /\ S2Init
+        /\ relationState = [status |-> "Unchecked", writerCandidate |-> FALSE]
 
 
 CmdRestart == /\ restartHost = "None" /\ restartHost' = RestartOutcome
@@ -209,9 +213,11 @@ SyncRead == /\ entry \in Threads /\ sync = "None"
 Next == CmdRestart \/ CmdTmuxOp \/ CmdRelaunch \/ Input \/ Turn \/ Restart \/ BootRestore
         \/ SyncRead
 
-Spec == Init /\ [][Next /\ UNCHANGED <<s2vars, w2vars>>]_allvars
-        /\ WF_allvars(CmdRestart /\ UNCHANGED <<s2vars, w2vars>>) /\ WF_allvars(CmdTmuxOp /\ UNCHANGED <<s2vars, w2vars>>)
-        /\ WF_allvars(CmdRelaunch /\ UNCHANGED <<s2vars, w2vars>>) /\ WF_allvars(Input /\ UNCHANGED <<s2vars, w2vars>>)
+Spec == Init /\ [][Next /\ UNCHANGED <<s2vars, w2vars, relationState>>]_allvars
+        /\ WF_allvars(CmdRestart /\ UNCHANGED <<s2vars, w2vars, relationState>>)
+        /\ WF_allvars(CmdTmuxOp /\ UNCHANGED <<s2vars, w2vars, relationState>>)
+        /\ WF_allvars(CmdRelaunch /\ UNCHANGED <<s2vars, w2vars, relationState>>)
+        /\ WF_allvars(Input /\ UNCHANGED <<s2vars, w2vars, relationState>>)
 
 TmuxThread == entry \in {"LiveTmux", "DeadTmux"}
 
@@ -483,18 +489,45 @@ SlotReset == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ idle /\ slot = "Bound"
              /\ UNCHANGED <<exec, made, tabs, tmuxs, inq, submits, oready, late, epoch, restarts2,
                             idle, judged, unsent, receipt>>
 
-NextS2 == Launch \/ OrdinaryReady \/ GateRefused \/ ReadRecovers \/ ReadRefused \/ Create
+PlacementS2 == Launch \/ OrdinaryReady \/ GateRefused \/ ReadRecovers \/ ReadRefused \/ Create
           \/ Resolve \/ Bind \/ Rejudge \/ Reserve \/ SubmitHerdr \/ SubmitTmux \/ Settle
           \/ Restart2 \/ Idle \/ ReleaseIdle \/ Gc \/ SlotReset \/ DispatchReset \/ BootNoGate
           \/ BootRetireDead \/ RelayRetire \/ OtherServe \/ CmdRestartVacant
+
+\* Q14 exercises the recorder before any input has been admitted. The two thread cases
+\* have the same checked parent policy and differ only in their O selection.
+Q14Record == /\ relationState.status \in {"Unchecked", "ReadFailed", "ChildReadFailed"}
+             /\ relationState' = [status |-> IF entry = "Q14NonThread" THEN "NotChild" ELSE "Child",
+                                  writerCandidate |-> entry = "Q14Selected"]
+Q14ReadFails == /\ relationState.status \in {"Unchecked", "Child"}
+                /\ relationState' = [relationState EXCEPT
+                       !.status = IF @ = "Child" THEN "ChildReadFailed" ELSE "ReadFailed"]
+Q14Conflict == /\ relationState.status \in {"Child", "ChildReadFailed"}
+               /\ relationState' = [status |-> "Conflict", writerCandidate |-> FALSE]
+Q14Next == /\ (Q14Record \/ Q14ReadFails \/ Q14Conflict)
+           /\ UNCHANGED <<vars, s2vars, w2vars>>
+
+Q14Relation == CASE relationState.status = "Child" -> "Child"
+                   [] relationState.status \in {"Unchecked", "NotChild"} -> "NotChild"
+                   [] OTHER -> "Unresolved"
+Q14RelationshipIndependent == entry \in Q14Cases =>
+    /\ (Q14Relation = "Child" => entry # "Q14NonThread")
+    /\ (relationState.status \in {"ReadFailed", "ChildReadFailed", "Conflict"}
+        => Q14Relation = "Unresolved")
+    /\ (relationState.status = "NotChild" => Q14Relation = "NotChild")
+    /\ (relationState.writerCandidate <=> entry = "Q14Selected"
+        /\ relationState.status \in {"Child", "ChildReadFailed"})
+    /\ ~oready /\ ~reserved /\ exec = "None" /\ inq = "None" /\ ~ENABLED Launch
+
+NextS2 == IF entry \in Q14Cases THEN Q14Next ELSE PlacementS2 /\ UNCHANGED relationState
 SpecS2 == Init /\ [][NextS2]_allvars
-          /\ WF_allvars(Launch) /\ WF_allvars(OrdinaryReady) /\ WF_allvars(ReadRecovers)
-          /\ WF_allvars(Create) /\ WF_allvars(Resolve) /\ WF_allvars(Bind)
-          /\ WF_allvars(SubmitHerdr) /\ WF_allvars(SubmitTmux) /\ WF_allvars(Settle)
-          /\ WF_allvars(Idle) /\ WF_allvars(ReleaseIdle) /\ WF_allvars(Gc) /\ WF_allvars(SlotReset)
-          /\ WF_allvars(Reserve) /\ WF_allvars(DispatchReset) /\ WF_allvars(BootNoGate)
-          /\ WF_allvars(BootRetireDead) /\ WF_allvars(RelayRetire) /\ WF_allvars(OtherServe)
-          /\ WF_allvars(CmdRestartVacant)
+          /\ WF_allvars(Launch /\ UNCHANGED relationState) /\ WF_allvars(OrdinaryReady /\ UNCHANGED relationState) /\ WF_allvars(ReadRecovers /\ UNCHANGED relationState)
+          /\ WF_allvars(Create /\ UNCHANGED relationState) /\ WF_allvars(Resolve /\ UNCHANGED relationState) /\ WF_allvars(Bind /\ UNCHANGED relationState)
+          /\ WF_allvars(SubmitHerdr /\ UNCHANGED relationState) /\ WF_allvars(SubmitTmux /\ UNCHANGED relationState) /\ WF_allvars(Settle /\ UNCHANGED relationState)
+          /\ WF_allvars(Idle /\ UNCHANGED relationState) /\ WF_allvars(ReleaseIdle /\ UNCHANGED relationState) /\ WF_allvars(Gc /\ UNCHANGED relationState) /\ WF_allvars(SlotReset /\ UNCHANGED relationState)
+          /\ WF_allvars(Reserve /\ UNCHANGED relationState) /\ WF_allvars(DispatchReset /\ UNCHANGED relationState) /\ WF_allvars(BootNoGate /\ UNCHANGED relationState)
+          /\ WF_allvars(BootRetireDead /\ UNCHANGED relationState) /\ WF_allvars(RelayRetire /\ UNCHANGED relationState) /\ WF_allvars(OtherServe /\ UNCHANGED relationState)
+          /\ WF_allvars(CmdRestartVacant /\ UNCHANGED relationState)
 
 \* A new execution under a Herdr parent is Herdr: no tmux session, after restart, thread_gc and
 \* slot reset included (every relaunch goes through Launch).

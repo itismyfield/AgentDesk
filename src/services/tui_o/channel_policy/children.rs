@@ -6,19 +6,20 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use super::{Adoption, BootChannels, Candidate};
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::session_host::surface_policy::VerifiedSurface;
+use crate::services::session_host::surface_policy::{Relation, VerifiedSurface};
 use crate::services::tui_o::store::{Initialized, OStore};
 
 mod lifecycle;
 pub(crate) use lifecycle::RetirementTicket;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct ChildEntry {
     parent: Option<u64>,
     kind: Option<RuntimeHandoffKind>,
     candidate: Option<Candidate>,
     held: bool,
     conflict: bool,
+    lookup_failed: bool,
     record_unreadable: bool,
     boot_discovered: bool,
     /// The checked relationship a placement resolved; only a child holding it can first init.
@@ -75,9 +76,19 @@ impl ChildEntry {
 pub struct ChildHeld;
 
 impl ChildEntry {
+    fn relation(&self) -> Relation {
+        match (
+            self.parent,
+            self.held || self.conflict || self.lookup_failed,
+        ) {
+            (Some(parent), false) => Relation::Child { parent },
+            _ => Relation::Unresolved,
+        }
+    }
+
     /// `None` once the child resolved under a parent O does not select.
     fn read(&self) -> Option<Result<Child, ChildHeld>> {
-        if self.unresolved_late().is_some() {
+        if self.unresolved_late().is_some() || (self.candidate.is_none() && !self.held) {
             return None;
         }
         let (Some(parent), false, false) = (self.parent, self.held, self.conflict) else {
@@ -140,6 +151,7 @@ impl ChildEntries {
                     candidate: Some(Candidate::new(if held { Adoption::Held } else { adoption })),
                     held,
                     conflict: held,
+                    lookup_failed: false,
                     record_unreadable: false,
                     boot_discovered: true,
                     surface: None,
@@ -155,53 +167,37 @@ impl ChildEntries {
         &self,
         boot: &BootChannels,
         channel: u64,
-        surface: VerifiedSurface,
+        parent: u64,
+        surface: Option<VerifiedSurface>,
         fresh: bool,
     ) -> bool {
         // A configured binding keeps its own member adoption; a second one would split its writer.
-        if boot.configured_binding(channel) {
-            return false;
-        }
-        let (destination, parent, kind) = surface.relationship();
-        let expected = boot
-            .configured_binding(parent)
+        let expected = (!boot.configured_binding(channel) && boot.configured_binding(parent))
             .then(|| boot.kinds.get(&parent).copied())
             .flatten();
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        if expected.is_none() && !entries.contains_key(&channel) {
-            return false;
-        }
-        let entry = entries.entry(channel).or_insert_with(|| ChildEntry {
-            parent: None,
-            kind: None,
-            candidate: None,
-            held: false,
-            conflict: false,
-            record_unreadable: false,
-            boot_discovered: false,
-            surface: None,
-            life: lifecycle::Lifecycle::default(),
-        });
+        let entry = entries.entry(channel).or_default();
         if entry.conflict {
             return false;
         }
-        if destination != channel || expected.is_some_and(|expected| expected != kind) {
+        if entry.parent.is_some_and(|known| known != parent)
+            || surface.is_some_and(|surface| surface.relationship().0 != channel)
+            || expected.is_some_and(|kind| {
+                !surface.is_some_and(|surface| surface.matches(channel, parent, Some(kind)))
+            })
+        {
             entry.conflict = true;
-            entry.held = true;
+            entry.held |= entry.candidate.is_some();
             return false;
         }
-        if let Some(known) = entry.parent {
-            // A resolved child is never moved to another parent.
-            if known != parent {
-                entry.conflict = true;
-                entry.held = true;
-            }
-            return !entry.conflict && entry.candidate.is_some();
+        entry.lookup_failed = false;
+        if entry.parent.is_some() {
+            return !entry.held && entry.candidate.is_some();
         }
         entry.parent = Some(parent);
-        entry.kind = Some(kind);
+        entry.kind = expected;
         entry.held = false;
-        entry.surface = Some(surface);
+        entry.surface = surface.filter(|_| expected.is_some());
         let late = entry.boot_discovered || !fresh;
         entry.candidate = expected.map(|_| {
             entry.candidate.take().unwrap_or_else(|| {
@@ -220,15 +216,9 @@ impl ChildEntries {
     fn reserve(&self, channel: u64) {
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         entries.entry(channel).or_insert_with(|| ChildEntry {
-            parent: None,
-            kind: None,
             candidate: Some(Candidate::reserved_late()),
-            held: false,
-            conflict: false,
-            record_unreadable: false,
             boot_discovered: true,
-            surface: None,
-            life: lifecycle::Lifecycle::default(),
+            ..ChildEntry::default()
         });
     }
 
@@ -263,7 +253,13 @@ impl ChildEntries {
                 .get(&channel)
                 .is_some_and(|entry| unresolved(entry) && entry.boot_discovered == boot_discovered);
             if still {
-                self.resolve(boot, channel, surface, !boot_discovered);
+                self.resolve(
+                    boot,
+                    channel,
+                    surface.parent(),
+                    Some(surface),
+                    !boot_discovered,
+                );
             }
         }
     }
@@ -431,17 +427,18 @@ impl BootChannels {
         surface: VerifiedSurface,
         fresh: bool,
     ) -> bool {
-        self.resolve_child(channel, surface, fresh)
+        self.resolve_child(channel, surface.parent(), Some(surface), fresh)
     }
 
     /// Records a relationship Discord itself returned; `fresh` when no Legacy turn ever ran there.
     pub(crate) fn resolve_child(
         &self,
         channel: u64,
-        surface: VerifiedSurface,
+        parent: u64,
+        surface: Option<VerifiedSurface>,
         fresh: bool,
     ) -> bool {
-        self.children.resolve(self, channel, surface, fresh)
+        self.children.resolve(self, channel, parent, surface, fresh)
     }
 
     /// Reserves each unconfigured thread a boot read left open whose hinted parent O selects. The
@@ -454,19 +451,39 @@ impl BootChannels {
         }
     }
 
-    /// A reservation whose channel turned out to be no O thread: plain Legacy from now on.
-    pub(crate) fn release_reservation(&self, channel: u64) {
+    /// A checked non-thread clears an unresolved reservation and conflicts with a known parent.
+    pub(crate) fn record_non_thread(&self, channel: u64) {
         let mut entries = self
             .children
             .entries
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if entries
-            .get(&channel)
-            .is_some_and(|entry| entry.unresolved_late().is_some())
-        {
-            entries.remove(&channel);
+        if let std::collections::btree_map::Entry::Occupied(mut known) = entries.entry(channel) {
+            if known.get().parent.is_some() {
+                known.get_mut().conflict = true;
+            } else if !known.get().conflict {
+                known.remove();
+            }
         }
+    }
+
+    pub(crate) fn record_thread_lookup_failure(&self, channel: u64) {
+        self.children
+            .entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(channel)
+            .or_default()
+            .lookup_failed = true;
+    }
+
+    pub(crate) fn relation(&self, channel: u64) -> Relation {
+        self.children
+            .entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&channel)
+            .map_or(Relation::NotChild, ChildEntry::relation)
     }
 
     /// Boot membership plus every known child, held ones included so no reader drops them.

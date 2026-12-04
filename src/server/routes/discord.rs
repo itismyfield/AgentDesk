@@ -3,7 +3,7 @@ use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
 };
-use poise::serenity_prelude::ChannelId;
+use poise::serenity_prelude::{Channel, ChannelId};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -114,6 +114,22 @@ async fn ensure_channel_is_role_mapped(
 
     let client = reqwest::Client::new();
     let channel_info = fetch_discord_channel_info(&client, read.api_base, &token, channel_id).await;
+    let checked = channel_info
+        .clone()
+        .ok_or_else(|| "Discord channel read failed".to_owned())
+        .and_then(|info| {
+            serde_json::from_value::<Channel>(info).map_err(|error| error.to_string())
+        });
+    if let Err(detail) = crate::services::tui_o::cutover::record_discord_channel_read(
+        channel_id.get(),
+        checked.as_ref().map_err(Clone::clone),
+    ) {
+        tracing::debug!(
+            channel = channel_id.get(),
+            detail,
+            "Discord API thread relation unresolved"
+        );
+    }
     let channel_name = channel_info.as_ref().and_then(discord_channel_name);
 
     if (read.mapped)(channel_id, channel_name.as_deref()) {
@@ -121,18 +137,6 @@ async fn ensure_channel_is_role_mapped(
     }
 
     if let Some(parent_id) = channel_info.as_ref().and_then(thread_parent_id) {
-        // The JSON parent only picks the checked read that records an O thread target.
-        let recorded = crate::services::tui_o::cutover::record_thread_child_by_id(
-            channel_id.get(),
-            parent_id.get(),
-        );
-        if let Err(detail) = recorded.await {
-            tracing::warn!(
-                channel = channel_id.get(),
-                detail,
-                "[tui_o] API thread parent not recorded"
-            );
-        }
         let parent_info =
             fetch_discord_channel_info(&client, read.api_base, &token, parent_id).await;
         let parent_name = parent_info.as_ref().and_then(discord_channel_name);
