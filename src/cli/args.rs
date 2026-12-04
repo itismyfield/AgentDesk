@@ -436,6 +436,14 @@ pub(crate) enum DiscordAction {
         #[arg(long, default_value_t = 1440)]
         auto_archive_minutes: u16,
     },
+    /// Archive a thread after verifying its parent channel.
+    ThreadArchive {
+        /// Thread channel id
+        thread: String,
+        /// Expected parent channel id
+        #[arg(long)]
+        expect_parent: String,
+    },
 }
 
 #[derive(Subcommand)]

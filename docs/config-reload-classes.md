@@ -64,6 +64,7 @@ seconds with content comparison, independently of native filesystem notification
 | `agents.*.channels.*.workspace` | live | `src/services/discord/agentdesk_config.rs` resolve_workspace |
 | `agents.*.channels.*.provider` | restart | `src/services/provider_hosting.rs` install_provider_hosting_config (channel map key) |
 | `agents.*.channels.*.tui_hosting` | restart | `src/services/provider_hosting.rs` install_provider_hosting_config |
+| `agents.*.channels.*.e2e_cell` | live | `src/services/discord/health/e2e_cells.rs` reads the validated snapshot |
 | `agents.*.channels.*.runtime` | restart | `src/services/provider_hosting.rs` install_provider_hosting_config |
 | `agents.*.channels.*.model` | live | `src/services/discord/agentdesk_config.rs` role_binding_from_channel |
 | `agents.*.channels.*.reasoning_effort` | live | `src/services/discord/agentdesk_config.rs` role_binding_from_channel |

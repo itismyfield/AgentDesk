@@ -697,6 +697,31 @@ The orchestrator drives worker channels from outside the workers. Workers must
 not run `run_tui_relay.py` against their own channel; doing so makes their
 mailbox busy and can recursively start nested E2E runs.
 
+### Releasing a verification cell
+
+Use the same unique `RUN_ID` for the cell occupation and its thread names.
+For each thread the leg opens, save the `thread-create` JSON receipt in the
+leg's output directory. Use a distinct suffix for each thread.
+
+```bash
+agentdesk discord thread-create --parent-channel-id "$CELL_CHANNEL" \
+    --name "$RUN_ID--probe" --json > "$LEG_OUT/probe-thread.json"
+```
+
+At the end of the leg, record `CELL_RELEASE` through the runner. Pass one
+`--receipt` per thread, or `--no-threads` if the leg created none.
+
+```bash
+python3 scripts/e2e/run_tui_relay.py cell-release \
+    --cell "$CELL" --run-id "$RUN_ID" --parent-channel-id "$CELL_CHANNEL" \
+    --receipt "$LEG_OUT/probe-thread.json" --event-writer "$COORD_TOOLS/ev.sh"
+```
+
+The runner validates all receipts against the leg and parent before archiving
+threads marked `created: true`. If Discord fails to confirm any archive, keep
+the receipts and retry the same command. The release event is written after
+all archives are confirmed, including threads already archived on a retry.
+
 ## Provisioning (cold start)
 
 Initial setup uses the announce-bot-backed CLI added in PR 2. The order
@@ -756,6 +781,15 @@ yq '.agents[] | select(.id == "adk-claude-pipe-e2e") | .channels.claude.id' \
 Substitute the cell's worker agent id (`adk-<cell>-e2e`, except
 `claude-tui`, which uses `adk-claude-tui-2-e2e`). The
 orchestrator entry follows the same shape with id `adk-e2e-orchestrator`.
+
+## Health check after restart
+
+During the first E2E run after a restart, record the Discord thread IDs created
+by that run. While the run is active, check `/api/health` on the restarted node
+and count `tui_o:<kind>:<thread_id>` entries in `degraded_reasons` for those
+IDs. Expect zero. If any match, record the thread ID, reason, and time, and
+check whether Discord intake or recovery has confirmed the thread's parent
+since the restart. An unknown parent keeps the alarm in operational health.
 
 ## Skill
 
