@@ -1,5 +1,5 @@
 #[cfg(any(test, feature = "test-support"))]
-use crate::services::routines::execution_mode::DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT;
+use super::DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT;
 
 use super::{
     ExecutionDefinition, NewRoutine, ProviderChoice, Result, RoutinePatch, RoutineRecord,
