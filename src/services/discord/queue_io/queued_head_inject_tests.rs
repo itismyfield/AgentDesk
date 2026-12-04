@@ -32,7 +32,8 @@ const GUILD: &str = "6813000";
 
 struct Fixture {
     probe: Probe,
-    _db: TestPostgresDb,
+    _db: Option<TestPostgresDb>,
+    agent_id: String,
     pool: sqlx::PgPool,
     context: serenity::Context,
     app: Router,
@@ -61,56 +62,21 @@ impl Drop for Fixture {
 }
 
 impl Fixture {
-    async fn new(channel: u64, mode: &str) -> Self {
-        let fixture = Self::build(channel, mode).await;
-        let channel = fixture.channel;
-        // The real route must enqueue H, rather than inject it on arrival, and schedule nothing.
-        let transition = fixture
-            .shared
-            .session_transition_locks
-            .lock(channel)
-            .lock_owned()
-            .await;
-        queue_io::with_post_enqueue_idle_queue_kick_suppressed(async {
-            fixture.enqueue("status?").await;
-            fixture.enqueue("distinct tail B").await;
-        })
-        .await;
-        drop(transition);
-        let queue = fixture.queue().await;
-        assert_eq!(queue.len(), 2);
-        assert_ne!(queue[0].message_id, queue[1].message_id);
-        assert_eq!(queue[0].source_message_ids, [queue[0].message_id]);
-        assert_eq!(
-            queue[0].source_text_segments.len(),
-            1,
-            "the live route's canonical singleton is not an empty-segment restore fixture"
-        );
-        assert_eq!(
-            queue[0].source_text_segments[0].message_id,
-            queue[0].message_id
-        );
-        assert_eq!(queue[0].source_text_segments[0].text, "status?");
-        assert_eq!(
-            fixture.pane.tmux_calls(),
-            0,
-            "setup must not call the executor"
-        );
-        fixture
-    }
-
     /// A busy Claude channel behind the real route, with nothing queued yet.
     async fn build(channel: u64, mode: &str) -> Self {
         Self::build_in(channel, mode, None).await
     }
 
-    /// As `build`, for a thread of `parent` when one is named.
-    async fn build_in(channel: u64, mode: &str, parent: Option<ChannelId>) -> Self {
-        let db = TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
+    async fn build_with_pool(
+        channel: u64,
+        mode: &str,
+        parent: Option<ChannelId>,
+        pool: sqlx::PgPool,
+        agent_id: String,
+    ) -> Self {
         crate::db::agents::insert_agent_channels_for_tests(
             &pool,
-            "s2b-head-agent",
+            &agent_id,
             Some(&channel.to_string()),
             None,
         )
@@ -280,7 +246,8 @@ impl Fixture {
         );
         Self {
             probe,
-            _db: db,
+            _db: None,
+            agent_id,
             pool,
             context,
             app,
@@ -313,7 +280,7 @@ impl Fixture {
         // Startup restores only channels the configuration binds, where the route read the allowlist.
         crate::services::discord::agentdesk_config::write_bindings_for_test(
             &crate::config::runtime_root().unwrap(),
-            json!([{"id": "s2b-head-agent", "name": "Head", "provider": "claude", "channels": {
+            json!([{"id": self.agent_id, "name": "Head", "provider": "claude", "channels": {
                 "claude": {"id": self.channel.to_string(), "prompt_file": "prompt.md"}
             }}]),
         );
@@ -343,7 +310,7 @@ impl Fixture {
     async fn deliver_as(&self, text: &str, author: u64) -> Value {
         let request = Request::builder()
             .method(Method::POST)
-            .uri("/agents/s2b-head-agent/turn/deliver")
+            .uri(format!("/agents/{}/turn/deliver", self.agent_id))
             .header("content-type", "application/json")
             .extension(crate::server::routes::auth::loopback_peer())
             .body(Body::from(

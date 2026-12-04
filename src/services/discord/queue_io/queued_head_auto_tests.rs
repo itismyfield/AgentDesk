@@ -27,6 +27,68 @@ async fn quiet() {
 }
 
 impl Fixture {
+    pub(super) async fn new(channel: u64, mode: &str) -> Self {
+        Self::seed_queue(Self::build(channel, mode).await).await
+    }
+
+    pub(super) async fn build_in(channel: u64, mode: &str, parent: Option<ChannelId>) -> Self {
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let mut fixture =
+            Self::build_with_pool(channel, mode, parent, pool, "s2b-head-agent".into()).await;
+        fixture._db = Some(db);
+        fixture
+    }
+
+    async fn new_in_pool(channel: u64, mode: &str, pool: &sqlx::PgPool) -> Self {
+        let fixture = Self::build_with_pool(
+            channel,
+            mode,
+            None,
+            pool.clone(),
+            format!("s2b-head-agent-{channel}"),
+        )
+        .await;
+        Self::seed_queue(fixture).await
+    }
+
+    async fn seed_queue(fixture: Self) -> Self {
+        let channel = fixture.channel;
+        // The real route must enqueue H, rather than inject it on arrival, and schedule nothing.
+        let transition = fixture
+            .shared
+            .session_transition_locks
+            .lock(channel)
+            .lock_owned()
+            .await;
+        queue_io::with_post_enqueue_idle_queue_kick_suppressed(async {
+            fixture.enqueue("status?").await;
+            fixture.enqueue("distinct tail B").await;
+        })
+        .await;
+        drop(transition);
+        let queue = fixture.queue().await;
+        assert_eq!(queue.len(), 2);
+        assert_ne!(queue[0].message_id, queue[1].message_id);
+        assert_eq!(queue[0].source_message_ids, [queue[0].message_id]);
+        assert_eq!(
+            queue[0].source_text_segments.len(),
+            1,
+            "the live route's canonical singleton is not an empty-segment restore fixture"
+        );
+        assert_eq!(
+            queue[0].source_text_segments[0].message_id,
+            queue[0].message_id
+        );
+        assert_eq!(queue[0].source_text_segments[0].text, "status?");
+        assert_eq!(
+            fixture.pane.tmux_calls(),
+            0,
+            "setup must not call the executor"
+        );
+        fixture
+    }
+
     /// One input through the real route while the session transition is held, so it is queued
     /// rather than typed on arrival; the transition is free again when this returns.
     async fn arrive_held(&self, text: &str) -> MessageId {
