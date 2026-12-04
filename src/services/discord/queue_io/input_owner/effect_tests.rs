@@ -154,6 +154,7 @@ exec "$d/fixture-tmux" "$@"
         .enable_all()
         .build()
         .unwrap();
+    let _entered = runtime.enter();
     let registry = ChannelMailboxRegistry::default();
     let cap = Duration::from_secs(8);
     let frame = "first + attachments\nsecond source";
