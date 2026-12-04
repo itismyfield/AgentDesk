@@ -16,6 +16,18 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+/// Every boot record, refusing when any one of them does not decode.
+fn native_boot_records(
+    root: &Path,
+    provider: &ProviderKind,
+) -> Result<Vec<native::RestoredRecord>, String> {
+    let (records, held) = native_boot_records_held(root, provider)?;
+    match held.into_iter().next() {
+        Some((channel, error)) => Err(format!("native boot record of {channel} refused: {error}")),
+        None => Ok(records),
+    }
+}
+
 async fn next_head(
     mailbox: crate::services::turn_orchestrator::ChannelMailboxHandle,
     channel: u64,
@@ -730,6 +742,37 @@ async fn barrier_record_under_another_device_number_boots_ready() {
     assert!(ready.await);
     let kept = fs::read_to_string(root.join("injected_frames.json")).unwrap();
     assert!(kept.contains(&file), "the stored identity is not rewritten");
+}
+
+/// One refused record held the whole Claude provider at boot.
+#[tokio::test]
+async fn barrier_record_of_another_inode_holds_only_its_channel() {
+    use crate::services::discord::turn_finalizer::native_prepare::BootInputs;
+    let env = Env::new();
+    let (held, ready) = (85360002, 85360003);
+    let (root, _) = barred_boot(&env, ready, |file| file);
+    let history = fs::read(root.join("injected_frames.json")).unwrap();
+    // The refused record lives only in custody; B's registration would claim A's receipt.
+    fs::remove_file(root.join("injected_frames.json")).unwrap();
+    let (_, file) = barred_boot(&env, held, |[dev, ino]| [dev, ino + 1]);
+    fs::write(root.join("injected_frames.json"), history).unwrap();
+    assert!(native_boot_records(&root, &CLAUDE).is_err());
+    let plan = BootInputs::prepare(&root, 2).expect("one refused record refused the boot");
+    assert!(
+        plan.held()
+            .is_some_and(|reason| reason.contains(&held.to_string()))
+    );
+    let shared = boot_shared(None);
+    plan.restore(&shared).await.unwrap();
+    let finalizer = &shared.turn_finalizer;
+    assert!(finalizer.native_boot_ready(ChannelId::new(ready)).await);
+    assert!(!finalizer.native_boot_ready(ChannelId::new(held)).await);
+    let entries = |dir: PathBuf| fs::read_dir(dir).into_iter().flatten().flatten();
+    let copies = entries(root.join("discord_custody/claude")).flat_map(|e| entries(e.path()));
+    let mut copies = copies.flat_map(|revision| entries(revision.path()));
+    let refused =
+        |copy: fs::DirEntry| fs::read_to_string(copy.path()).is_ok_and(|c| c.contains(&file));
+    assert!(copies.any(refused), "the refused copy is kept");
 }
 
 #[path = "native_custody_wait_tests.rs"]
