@@ -1,6 +1,7 @@
 use anyhow::{Result, anyhow};
 mod agent_start;
 mod execution_modes;
+mod records;
 mod recovery;
 mod session_interrupt;
 mod thread_choices;
@@ -26,7 +27,7 @@ use crate::utils::api::clamp_api_limit;
 
 use super::execution_mode::ProviderChoice;
 use super::execution_mode::{DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT, ExecutionDefinition};
-pub use super::store_records::*;
+pub use records::{RoutineMetrics, RoutineRecord, RoutineRunRecord, RoutineRunSearchRecord};
 
 pub const ROUTINE_RUN_LEASE_SECS: u64 = 30 * 60;
 const RUN_LEASE_SECS: i64 = ROUTINE_RUN_LEASE_SECS as i64;

@@ -57,7 +57,7 @@ class InventoryTrackingContractTest(unittest.TestCase):
         store_code, _ = GEN.RustSource.read(routines / "store.rs").active_views
         self.assertEqual(records.intersection(struct_name.findall(store_code)), set())
 
-        records_code, _ = GEN.RustSource.read(routines / "store_records.rs").active_views
+        records_code, _ = GEN.RustSource.read(routines / "store/records.rs").active_views
         self.assertEqual(records.difference(struct_name.findall(records_code)), set())
 
     SNAPSHOTS = (
