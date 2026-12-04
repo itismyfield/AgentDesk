@@ -139,7 +139,18 @@ async fn claude_thinking_repairs_only_the_overflowing_label_boundary() {
                 assert_eq!(posts.len(), 2);
                 assert!(posts[1].ends_with("a\nbbbbbbbb\n```"));
             }
-            _ => assert!(posts.ends_with(&previous[2..])),
+            _ => {
+                let opener = "a".repeat(500);
+                assert_eq!(
+                    posts,
+                    [
+                        format!("```{}\n```", "a".repeat(1984)),
+                        format!("```{opener}\naaa{}\n```", "b".repeat(1480)),
+                        format!("```{opener}\nbbb{}\n```", "c".repeat(1480)),
+                        format!("```{opener}\nccc\nend\n```"),
+                    ]
+                );
+            }
         }
     }
 }

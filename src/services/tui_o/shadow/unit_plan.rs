@@ -53,21 +53,15 @@ pub fn split_thinking(text: &str, identity_version: u32) -> (Vec<(String, usize)
         return (pieces, false);
     }
     let label_units = discord_message_units(THINKING_LABEL);
-    if pieces
-        .first()
-        .is_some_and(|(_, units)| units + label_units > DISCORD_MSG_LIMIT)
-    {
+    let Some((_, first_units)) = pieces.first() else {
+        return (pieces, false);
+    };
+    if first_units + label_units > DISCORD_MSG_LIMIT {
         if identity_version < THINKING_FENCE_REPAIR_VERSION {
             return (pieces, false);
         }
-        let repaired = split_for_shadow_with_prefix_budget(text, label_units);
-        if repaired.ends_with(pieces.get(2..).unwrap_or_default()) {
-            pieces = repaired;
-        } else {
-            // Split the first legacy piece in place if reflow shifts later boundaries.
-            let first = split_for_shadow_with_prefix_budget(&pieces[0].0, label_units);
-            pieces.splice(..1, first);
-        }
+        // Preserve the deployed split when replaying an overflowing thinking record.
+        pieces = split_for_shadow_with_prefix_budget(text, label_units);
     }
     let Some((first, units)) = pieces.first_mut() else {
         return (pieces, false);
