@@ -1281,7 +1281,7 @@ fn discord_relayed_user_prompt_format_is_recognized_3527() {
     // AgentDesk's own `[User: <author> (ID: <digits>)]` relay lines — author
     // may contain parens; prefix may be followed by a newline (multi-line).
     assert!(is_discord_relayed_user_prompt(
-        "[User: 0hbujang (ID: 343742347365974026)] A부턱ㄱ"
+        "[User: 0hbujang (ID: 900000000004865321)] A부턱ㄱ"
     ));
     assert!(is_discord_relayed_user_prompt(
         "[User: Alice (ops) team (ID: 77)] deploy it"
@@ -1308,7 +1308,7 @@ fn discord_relayed_user_prompt_format_is_recognized_3527() {
         "[External Recall]\n- prior context\n\n[User: Alice (ID: 77)] deploy it"
     ));
     assert!(is_discord_relayed_user_prompt(
-        "[Reply context] ...\n[User: 0hbujang (ID: 343742347365974026)] hi"
+        "[Reply context] ...\n[User: 0hbujang (ID: 900000000004865321)] hi"
     ));
     let reply = "[Reply context — earlier messages]\nbot: earlier\n\n[Reply context — replied-to message]\nAuthor: bot\nContent: quote\n[End of reply context — the user's reply follows]\n\n[User: Alice (ID: 77)] hi";
     for prompt in [
@@ -1369,7 +1369,7 @@ fn observe_skips_discord_relayed_user_line_without_ledger_3527() {
         observe_prompt_by_tmux(
             "claude",
             "tmux-3527",
-            "[User: 0hbujang (ID: 343742347365974026)] A부턱ㄱ"
+            "[User: 0hbujang (ID: 900000000004865321)] A부턱ㄱ"
         ),
         PromptObservation::Ignored
     );
