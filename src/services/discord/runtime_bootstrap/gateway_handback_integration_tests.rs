@@ -1019,13 +1019,13 @@ async fn gateway_holder_is_own_lease_session_pg() {
         Some(first),
         "boot adoption shows the lease session"
     );
-    sqlx::query("SELECT pg_terminate_backend($1)")
+    sqlx::query("SELECT 1 WHERE pg_terminate_backend($1, 5000)")
         .bind(first.0)
-        .execute(&fixture.pool)
+        .fetch_one(&fixture.pool)
         .await
-        .unwrap();
-    // The 15s keepalive notices the cut and re-acquires on a new session.
-    let second = tokio::time::timeout(Duration::from_secs(40), async {
+        .expect("PostgreSQL confirmed the old lease session exited");
+    mock::advance_lease_keepalive().await;
+    let second = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if let Some(now) = actual().await.filter(|now| now.0 != first.0)
                 && shown() == Some(now)
