@@ -161,8 +161,8 @@ fn process_resumes(sent: &[StreamMessage]) -> usize {
     sent.iter().filter(resumed).count()
 }
 
-// #8280: a resume launch whose first turn ended waiting for its SessionStart(resume), re-entered
-// Pending once that start is logged, reports its process resume once; the reconnect after, none.
+// If the first turn ends waiting for SessionStart(resume), Pending re-entry reports the resume
+// once that start is logged. A later reconnect reports no resume.
 #[test]
 fn a_pending_resume_reentered_after_its_start_reports_one_process_resume_pg() {
     let fx = Fixture::new("pending-resume", None);

@@ -13,9 +13,8 @@ pub fn process_resumed_event(session_id: &str, nonce: &str) -> TurnEvent {
     TurnEvent::SessionResumed(details)
 }
 
-/// Records execution `nonce`'s process resume once. A Pending re-entry, or a turn after one whose
-/// row stayed Pending, finds that row and records nothing again; a lost first record is written.
-/// The check is part of the insert, so a failed write records nothing and a later delivery retries.
+/// Records one process resume per execution nonce, including on Pending re-entry.
+/// The atomic insert skips an existing record and lets a later delivery retry a failed write.
 pub async fn record_process_resume_once(
     pool: Option<&sqlx::PgPool>,
     channel_id: ChannelId,

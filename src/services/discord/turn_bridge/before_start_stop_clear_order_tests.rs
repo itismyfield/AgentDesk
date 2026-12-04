@@ -98,7 +98,7 @@ async fn coldstop_policy_clear_refused_releases_nothing() {
     );
 }
 
-// #8280: one recorded process resume per execution, however many turns deliver its proof.
+// One recorded process resume per execution, however many turns deliver its proof.
 #[tokio::test]
 async fn a_process_resume_delivered_again_records_one_lifecycle_row_per_execution_pg() {
     let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
