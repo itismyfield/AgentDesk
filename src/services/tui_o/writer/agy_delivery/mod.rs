@@ -8,7 +8,7 @@ use std::future::{Future, poll_fn};
 use std::num::NonZeroU64;
 use std::task::Poll;
 
-pub use plan::{Piece, Plan, hash};
+pub use plan::{DONE_FOOTER, Piece, Plan, hash};
 
 use crate::services::tui_o::ownership::OwnershipGate;
 pub use crate::services::tui_o::store::agy_delivery::TurnLease;

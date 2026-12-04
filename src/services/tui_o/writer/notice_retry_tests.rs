@@ -63,7 +63,8 @@ async fn a_notice_retry_budget_does_not_hold_fresh_body_with_repost_on_or_off() 
             panic!("body fixture")
         };
         assert!(local_retry::may_prepare(
-            writer.store().ledger(),
+            writer.store(),
+            None,
             body_piece,
             None
         ));

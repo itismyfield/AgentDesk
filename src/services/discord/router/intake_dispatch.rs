@@ -27,8 +27,8 @@ use crate::services::cluster::intake_router_hook::owner_record::custody as route
 mod admission;
 #[cfg(test)]
 use admission::admission_for_decision;
-pub(crate) use admission::admit_text_intake;
 pub(in crate::services::discord::router) use admission::turn_mode_uploads;
+pub(crate) use writer_hold::admit_text_intake;
 mod attachment;
 mod boot_custody;
 #[cfg(test)]
@@ -39,6 +39,7 @@ mod local_turn;
 mod notice;
 mod policy_channel;
 mod queued;
+mod writer_hold;
 #[cfg(test)]
 pub(super) use queued::transition_busy_tests::after_upload_take;
 pub(crate) mod replay_admission;
@@ -49,6 +50,7 @@ mod skill;
 mod tests;
 
 pub(in crate::services::discord::router) use attachment::prepare_admitted_live_attachments;
+pub(in crate::services::discord) use attachment::prepare_catch_up_uploads;
 pub(crate) use attachment::resolve_attachment_admission;
 pub(in crate::services::discord) use boot_custody::{WRITER_HELD, writer_boot_held};
 use notice::notify_blocked_intake;

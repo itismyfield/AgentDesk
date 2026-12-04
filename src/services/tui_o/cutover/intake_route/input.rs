@@ -1,6 +1,6 @@
 //! Fresh admission is only for input; ordinary writer readiness retains its own meaning.
 
-use super::{IntakeRoute, RuntimeHandoffKind, TransientIntake};
+use super::{IntakeRoute, RemoteWriter, RuntimeHandoffKind, TransientIntake};
 use crate::services::tui_o::writer::host;
 use crate::services::tui_prompt_dedupe::clear_relaunch;
 
@@ -10,79 +10,82 @@ pub async fn for_input_placement(provider: &str, channel: u64) -> IntakeRoute {
         .unwrap_or_else(|_| super::writer_unready(channel))
 }
 
-#[cfg(test)]
 pub async fn text_for_input_placement(provider: &str, channel: &str) -> IntakeRoute {
-    placement(provider, channel.parse().ok(), false)
+    placement(provider, channel.parse().ok())
         .await
-        .expect("unclassified placement")
+        .unwrap_or_else(RemoteWriter::hold)
+}
+
+pub async fn observe_input_placement(
+    provider: &str,
+    channel: u64,
+) -> Result<IntakeRoute, RemoteWriter> {
+    placement(provider, Some(channel)).await
 }
 
 pub async fn classify_input_placement(
     provider: &str,
     channel: u64,
 ) -> Result<IntakeRoute, TransientIntake> {
-    placement(provider, Some(channel), true).await
+    classify(provider, Some(channel)).await
 }
 
 pub async fn classify_text_input_placement(
     provider: &str,
     channel: &str,
 ) -> Result<IntakeRoute, TransientIntake> {
-    placement(provider, channel.parse().ok(), true).await
+    classify(provider, channel.parse().ok()).await
 }
 
-async fn placement(
-    provider: &str,
-    channel: Option<u64>,
-    classify: bool,
-) -> Result<IntakeRoute, TransientIntake> {
-    if let Some(channel) = channel
-        && let Err(detail) = super::super::resolve_reserved_child(provider, channel).await
-    {
-        return Ok(IntakeRoute::Hold(detail));
+async fn classify(provider: &str, channel: Option<u64>) -> Result<IntakeRoute, TransientIntake> {
+    let route = match placement(provider, channel).await {
+        Ok(route) => route,
+        Err(remote) => return Ok(remote.hold()),
+    };
+    match channel.and_then(|channel| transient_placement(provider, channel, &route)) {
+        Some(reason) => Err(reason),
+        None => Ok(route),
     }
-    let fresh = channel.is_some_and(|channel| selected_codex_input(provider, channel));
-    if !fresh {
-        return observe_placement(provider, channel, super::judge, classify);
-    }
-    let provider = provider.to_owned();
-    tokio::task::spawn_blocking(move || observe_placement(&provider, channel, judge, classify))
-        .await
-        .unwrap_or_else(|error| Ok(placement_failed(error)))
 }
 
-fn observe_placement(
+pub fn transient_placement(
     provider: &str,
-    channel: Option<u64>,
-    judge: fn(&str, u64, RuntimeHandoffKind) -> IntakeRoute,
-    classify: bool,
-) -> Result<IntakeRoute, TransientIntake> {
-    let route = super::placed_with(provider, channel, judge);
-    let Some(channel) = channel.filter(|_| classify) else {
-        return Ok(route);
-    };
-    let Some(kind) = super::super::owned_kind(channel) else {
-        return Ok(route);
-    };
+    channel: u64,
+    route: &IntakeRoute,
+) -> Option<TransientIntake> {
+    let kind = super::super::owned_kind(channel)?;
     let mut reason = None;
     super::judge_with(provider, channel, kind, |channel| {
         reason = super::writer_wait(provider, channel);
         IntakeRoute::Gateway
     });
-    match (reason, &route) {
-        (Some(TransientIntake::GatewayLease), IntakeRoute::Gateway) => {
-            Err(TransientIntake::GatewayLease)
-        }
-        (Some(reason), _) if route == super::writer_unready(channel) => Err(reason),
+    match (reason, route) {
+        (Some(TransientIntake::GatewayLease), IntakeRoute::Gateway) => reason,
+        (Some(_), _) if *route == super::writer_unready(channel) => reason,
         (Some(TransientIntake::ExecutionRead), IntakeRoute::Hold(detail))
             if super::super::boot_snapshot()
                 .and_then(|s| s.execution(channel))
                 .is_some_and(|view| view.permit.as_ref().err() == Some(detail)) =>
         {
-            Err(TransientIntake::ExecutionRead)
+            reason
         }
-        _ => Ok(route),
+        _ => None,
     }
+}
+
+async fn placement(provider: &str, channel: Option<u64>) -> Result<IntakeRoute, RemoteWriter> {
+    if let Some(channel) = channel
+        && let Err(detail) = super::super::resolve_reserved_child(provider, channel).await
+    {
+        return Ok(IntakeRoute::Hold(detail));
+    }
+    if !channel.is_some_and(|channel| selected_codex_input(provider, channel)) {
+        return super::placed_with(provider, channel, super::judge);
+    }
+    let provider = provider.to_owned();
+    tokio::task::spawn_blocking(move || super::placed_with(&provider, channel, judge))
+        .await
+        .unwrap_or_else(|error| Ok(observation_failed(error)))
 }
 
 /// A claimed row keeps its adoption; only its current intake eligibility is checked again.
@@ -133,10 +136,10 @@ pub fn selected_codex_input(provider: &str, channel: u64) -> bool {
 async fn blocking_route(work: impl FnOnce() -> IntakeRoute + Send + 'static) -> IntakeRoute {
     tokio::task::spawn_blocking(work)
         .await
-        .unwrap_or_else(placement_failed)
+        .unwrap_or_else(observation_failed)
 }
 
-fn placement_failed(error: tokio::task::JoinError) -> IntakeRoute {
+fn observation_failed(error: tokio::task::JoinError) -> IntakeRoute {
     IntakeRoute::Hold(format!("O input observation failed: {error}"))
 }
 

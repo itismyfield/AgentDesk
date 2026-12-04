@@ -30,7 +30,7 @@ pub(super) async fn notify_blocked_intake(
     reason: &IntakeBlockedReason,
 ) {
     let (detail, recovery) = match reason {
-        IntakeBlockedReason::Transient(_) => return,
+        IntakeBlockedReason::Transient(_) | IntakeBlockedReason::RemoteOWriter { .. } => return,
         IntakeBlockedReason::NonPortableAttachmentForeignOwner { owner_instance_id } => (
             format!(
                 "기존 세션 owner `{owner_instance_id}`는 다른 노드에 있고 첨부파일 경로는 현재 노드 전용입니다."
@@ -92,7 +92,7 @@ pub(super) async fn notify_blocked_intake(
     );
     match crate::services::discord::http::send_channel_message(
         deps.http.as_ref(),
-        submission.request.channel_id,
+        channel_id,
         &content,
     )
     .await

@@ -404,6 +404,126 @@ impl Drop for CatchUpTask {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn foreign_o_input_recovers_once_after_handback_pg() {
+    scenario(
+        "boot_input_gateway_tests::foreign_o_input_recovers_once_after_handback_pg",
+        73_369_522,
+        "mac-a",
+        |f| {
+            Box::pin(async move {
+                use crate::services::discord::{advance_last_message_checkpoint, catch_up};
+                use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
+
+                let subscriber = tracing_subscriber::fmt()
+                    .with_test_writer()
+                    .with_max_level(tracing::Level::INFO)
+                    .with_ansi(false)
+                    .finish();
+                let _trace = tracing::subscriber::set_default(subscriber);
+                prepare_gateway(f).await;
+                let provider = ProviderKind::Claude;
+                let channel = serenity::ChannelId::new(f.channel);
+                let checkpoint = f.message - 1;
+                advance_last_message_checkpoint(
+                    &f.shared,
+                    &provider,
+                    channel,
+                    serenity::MessageId::new(checkpoint),
+                );
+                let history = HistoryHttp::start(f).await;
+                history.state.release.add_permits(1);
+
+                {
+                    let _foreign = select(&provider, f.channel, "mac-b", "mac-b");
+                    let observed = execution::read_observation(
+                        f.shared.pg_pool.as_ref().unwrap(),
+                        provider.as_str(),
+                        f.channel,
+                        "mac-b",
+                        || Ok(false),
+                    )
+                    .await;
+                    assert!(observed.is_err(), "the PG execution owner is mac-a");
+                    cutover::boot_snapshot()
+                        .unwrap()
+                        .install_execution_observation(f.channel, observed);
+                    f.live(provider.clone()).await.unwrap();
+                    deliver_gateway(f, &gateway_message(f)).await;
+                    await_within(
+                        catch_up::catch_up_missed_messages(&history.http, &f.shared, &provider),
+                        WAIT_CAP,
+                    )
+                    .await;
+                    assert!(f.discord.posts.lock().unwrap().is_empty());
+                    assert_eq!(f.checkpoints.load(Ordering::SeqCst), 0);
+                    assert_eq!(f.effects.load(Ordering::SeqCst), 0);
+                    assert!(f.disk().is_empty());
+                    assert_eq!(
+                        f.shared.last_message_ids.get(&channel).map(|id| *id),
+                        Some(checkpoint)
+                    );
+                }
+
+                let expected = f.request();
+                let effects = f.effects.clone();
+                let _effect = herdr_consent::override_boot_effect_for_tests(move |request| {
+                    assert_eq!(request.user_msg_id, expected.user_msg_id);
+                    assert_eq!(request.user_text, expected.user_text);
+                    effects.fetch_add(1, Ordering::SeqCst);
+                    Ok(crate::services::cluster::intake_turn::IntakeExecution::Executed)
+                });
+                f.release.add_permits(1);
+                poll_within(
+                    async || {
+                        host::channel_accepts(f.channel)
+                            .then_some(())
+                            .ok_or_else(|| "home writer is still starting".into())
+                    },
+                    WAIT_CAP,
+                    "home writer readiness",
+                )
+                .await
+                .unwrap();
+                await_within(
+                    Box::pin(catch_up::catch_up_missed_messages(
+                        &history.http,
+                        &f.shared,
+                        &provider,
+                    )),
+                    WAIT_CAP,
+                )
+                .await;
+                assert!(history.state.returned.lock().unwrap().contains(&f.message));
+                poll_within(
+                    async || {
+                        (f.effects.load(Ordering::SeqCst) == 1 && f.disk().is_empty())
+                            .then_some(())
+                            .ok_or_else(|| "the recovered original has not drained once".into())
+                    },
+                    WAIT_CAP,
+                    "home catch-up execution",
+                )
+                .await
+                .unwrap();
+                assert_eq!(
+                    f.shared.last_message_ids.get(&channel).map(|id| *id),
+                    Some(f.message)
+                );
+                await_within(
+                    catch_up::catch_up_missed_messages(&history.http, &f.shared, &provider),
+                    WAIT_CAP,
+                )
+                .await;
+                assert!(history.state.unhandled.lock().unwrap().is_empty());
+                assert!(f.disk().is_empty());
+                assert_eq!(f.effects.load(Ordering::SeqCst), 1);
+            })
+        },
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn writer_boot_native_gateway_and_inflight_catchup_keep_one_original_pg() {
     scenario(
         "boot_input_gateway_tests::writer_boot_native_gateway_and_inflight_catchup_keep_one_original_pg",

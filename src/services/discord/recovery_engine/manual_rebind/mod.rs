@@ -331,8 +331,13 @@ async fn rebind_inflight_for_channel_inner(
         return Err(RebindError::ChannelNotBound);
     }
 
-    upsert_rebind_session_id_override(shared, provider, &tmux_session_name, overrides.session_id())
-        .await?;
+    let disconnected_row = upsert_rebind_session_id_override(
+        shared,
+        provider,
+        &tmux_session_name,
+        overrides.session_id(),
+    )
+    .await?;
 
     let existing_saved_output_path_for_resolution = saved_output_path_for_rebind_resolution(
         shared,
@@ -955,6 +960,17 @@ async fn rebind_inflight_for_channel_inner(
         return Err(RebindError::WatcherWithheld {
             tmux_session: tmux_session_name,
         });
+    }
+    if let (Some(pool), Some(row_id), Some(session_id)) = (
+        shared.pg_pool.as_ref(),
+        disconnected_row,
+        overrides.session_id(),
+    ) {
+        crate::db::dispatched_session_rebind_override::restore_rebound_session_pg(
+            pool, row_id, session_id,
+        )
+        .await
+        .map_err(|error| RebindError::Internal(format!("restore rebound session: {error}")))?;
     }
     Ok(RebindOutcome {
         tmux_session: tmux_session_name,
