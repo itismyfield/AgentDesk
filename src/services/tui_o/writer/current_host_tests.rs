@@ -642,3 +642,111 @@ async fn parked_source_refined_within_resume_view_halts_before_ready() {
     assert!(task.await.unwrap().is_some());
     drop(stop);
 }
+
+#[tokio::test(start_paused = true)]
+async fn missing_parked_source_warns_once_across_restarts() {
+    const NAME: &str = concat!(
+        module_path!(),
+        "::missing_parked_source_warns_once_across_restarts"
+    );
+    const PHASE: &str = "ADK_TEST_MISSING_PARK_BOOT_PHASE";
+    const RETURNED: &str = "only the returned source tail";
+
+    if !child_case(NAME) {
+        return;
+    }
+    if let Ok(phase) = std::env::var(PHASE) {
+        let runtime = PathBuf::from(std::env::var_os("AGENTDESK_ROOT_DIR").unwrap());
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(std::io::stderr)
+            .finish();
+        let _logging = tracing::subscriber::set_default(subscriber);
+        let h = Harness::new();
+        *h.port.ledger.lock().unwrap() =
+            Some(runtime.join(ledger_path(&h).strip_prefix(h._runtime.path()).unwrap()));
+        let io = TestIo::over(&h);
+        let ready = Arc::new(Readiness::default());
+        let _selected = test_override::force_channels(&[(CHANNEL, ClaudeTui)]);
+        install_boot(false);
+        p5::set_test_root(Some(&runtime));
+        h.gate.acquired();
+        let tasks = start(ShadowProvider::Claude, true, || HostParts {
+            io: io.clone(),
+            runtime_root: Some(runtime.clone()),
+            gate: h.gate.clone(),
+            readiness: ready.clone(),
+        });
+        assert_eq!(tasks.len(), 1);
+        until("writer must finish resume on the shared store", || {
+            ready.accepts(CHANNEL) || !io.alarms.halted().is_empty()
+        })
+        .await;
+        assert!(ready.accepts(CHANNEL), "{:?}", io.alarms.halted());
+        if phase == "returned" {
+            until("returned source tail must post", || {
+                !h.port.posts().is_empty()
+            })
+            .await;
+            polls(3).await;
+            assert_eq!(h.port.posts(), [RETURNED]);
+        } else {
+            assert!(h.port.posts().is_empty());
+        }
+        abort(tasks);
+        return;
+    }
+
+    let scene = ReaderHost::legacy(false, false);
+    let held = scene.old.path.with_extension("held");
+    std::fs::rename(&scene.old.path, &held).unwrap();
+    let boot = |phase: &str| {
+        let output = child_command(NAME, scene.h._runtime.path())
+            .env(PHASE, phase)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("1 passed; 0 failed; 0 ignored;"),
+            "{phase} BOOT: {stdout}\n{stderr}"
+        );
+        stderr
+            .lines()
+            .filter(|line| {
+                line.contains("WARN")
+                    && line.contains("missing source parked; later bytes cannot be recovered")
+                    && line.contains(scene.old.path.to_str().unwrap())
+            })
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let first = boot("first");
+    assert_eq!(first.len(), 1, "first BOOT WARN: {first:?}");
+    let cursor = scene.h.channel().cursor(&scene.old).unwrap().clone();
+    assert!(
+        first[0].ends_with(&format!("captured_through={}", cursor.captured_through)),
+        "first BOOT WARN must name the saved offset: {first:?}"
+    );
+
+    let second = boot("second");
+    assert_eq!(second.len(), 0, "second BOOT WARN: {second:?}");
+    assert_eq!(
+        serde_json::to_value(&cursor).unwrap()["missing_parked_warned_through"],
+        cursor.captured_through
+    );
+
+    std::fs::rename(&held, &scene.old.path).unwrap();
+    append(&scene.old.path, &row("returned-parked-tail", RETURNED));
+    assert!(boot("returned").is_empty());
+    let channel = scene.h.channel();
+    let cursor = channel.cursor(&scene.old).unwrap();
+    assert!(
+        serde_json::to_value(cursor)
+            .unwrap()
+            .get("missing_parked_warned_through")
+            .is_none()
+    );
+}
