@@ -2548,7 +2548,7 @@ async fn canonical_identity_hosted_handoff_preserves_both_rows_pg() {
         return;
     };
     let pool = db.migrate().await;
-    let channel = "1490141485167808532";
+    let channel = "900000000008476201";
     let old = "claude/discord_0123456789abcdef/mac-mini:AgentDesk-claude-hosted-handoff";
     let live = "claude/discord_0123456789abcdef/mac-book:AgentDesk-claude-hosted-handoff";
     for on_old in [true, false] {
