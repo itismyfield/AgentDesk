@@ -188,7 +188,7 @@ two_cells='agents:
   - id: adk-claude-tui-2-e2e
     channels: {claude: {id: "1000000000000047611"}}
   - id: adk-codex-tui-e2e
-    channels: {codex: {id: "1509350778043895902"}}'
+    channels: {codex: {id: "1000000000000084751"}}'
 claude_only='agents:
   - id: adk-claude-tui-2-e2e
     channels: {claude: {id: "1000000000000047611"}}'
@@ -203,7 +203,7 @@ grep -q '^relay E-50 cell=claude-tui result=pass path=tui deliveries T1=1 T2=1 A
 grep -q '^relay E-51 cell=codex-tui result=pass ' "$root/evidence" || fail_test "clean: E-51 pass line missing"
 grep -q -- '--cell claude-tui --channel-id 1000000000000047611 .*--filter E-50 --run-id fixture-E-50-claude-tui --no-reset-before-each --phase-deadline-s 120 ' "$root/argv" \
     || fail_test "clean: E-50 driver args $(cat "$root/argv")"
-grep -q -- '--cell codex-tui --channel-id 1509350778043895902 .*--filter E-51 --run-id fixture-E-51-codex-tui --no-reset-before-each --phase-deadline-s 150 ' "$root/argv" \
+grep -q -- '--cell codex-tui --channel-id 1000000000000084751 .*--filter E-51 --run-id fixture-E-51-codex-tui --no-reset-before-each --phase-deadline-s 150 ' "$root/argv" \
     || fail_test "clean: E-51 driver args"
 ! grep -q '^FAIL:' "$root/evidence" || fail_test "clean: unexpected FAIL"
 
@@ -297,7 +297,7 @@ old_agent_only='agents:
   - id: adk-claude-tui-e2e
     channels: {claude: {id: "1509350490461180100"}}
   - id: adk-codex-tui-e2e
-    channels: {codex: {id: "1509350778043895902"}}'
+    channels: {codex: {id: "1000000000000084751"}}'
 root=$(run_case e1_old_agent_only "" "$old_agent_only" 0)
 grep -q '^RC=1$' "$root/out" || fail_test "old agent only: rc $(cat "$root/out")"
 grep -q '^FAIL: relay E-1: could not resolve claude-tui channel' "$root/evidence" || fail_test "old agent only: not a FAIL"

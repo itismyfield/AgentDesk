@@ -36,7 +36,7 @@ from tui_relay.tests.clear_fresh_session_cases import AfterClearCaptureTests  # 
 SCENARIOS = ROOT / "tests/e2e/tui_relay/scenarios"
 FIXTURES = ROOT / "tests/e2e/tui_relay/fixtures/turn_smoke"
 RUN_ID = "post-deploy-smoke-turns-fixture"
-CHANNELS = {"claude-tui": "1509350490461180105", "codex-tui": "1509350778043895902"}
+CHANNELS = {"claude-tui": "1000000000000047611", "codex-tui": "1000000000000084751"}
 NOTIFY_BOT = "1480000000000000009"
 CLEARED = "세션을 초기화했어요."
 
