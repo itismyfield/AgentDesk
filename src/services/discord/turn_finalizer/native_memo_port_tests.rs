@@ -272,18 +272,16 @@ fn unrelated_write(rig: &Rig) {
     rig.f.history.prepare("unrelated", &other).unwrap();
 }
 
-/// #8385: every idle poll resubmitted the held cleanup. Unchanged, past the old 15s floor too,
-/// it is not submitted. A registry write, then the outbox freeing, each submit it exactly once,
-/// and the second try finishes it.
+/// #8385: every idle poll resubmitted the held cleanup. Unchanged within its first backoff it is
+/// not submitted. A registry write, then the outbox freeing, each submit it exactly once, and the
+/// second try finishes it.
 #[tokio::test]
 async fn a_held_cleanup_is_resubmitted_only_after_what_it_read_changes_pg() {
     let mut rig = Rig::new(83850023, true).await;
     let channel = rig.f.ticket.channel_id;
     let held = held_cleanup(&mut rig).await;
     let before = tries(channel);
-    poll(&mut rig.capture, &rig.port).await;
-    tokio::time::sleep(Duration::from_secs(16)).await;
-    for _ in 0..2 {
+    for _ in 0..3 {
         poll(&mut rig.capture, &rig.port).await;
     }
     assert_eq!(tries(channel), before);
@@ -310,8 +308,8 @@ async fn hold_turn(rig: &Rig, actor: Arc<CancelToken>) {
 }
 
 /// #8385: evidence whose custody actor no longer holds the turn was offered again on every
-/// poll. While nothing changes it is not offered; the actor regaining the turn offers it exactly
-/// once, and that offer settles it.
+/// poll. Unchanged, past the old 15s floor too, it is not offered; the actor regaining the turn
+/// offers it exactly once, and that offer settles it.
 #[tokio::test]
 async fn unsettled_evidence_is_offered_again_only_after_its_turn_owner_changes_pg() {
     let mut rig = Rig::new(83850025, false).await;
@@ -327,7 +325,9 @@ async fn unsettled_evidence_is_offered_again_only_after_its_turn_owner_changes_p
     let before = tries(channel);
     assert!(before > 0, "the evidence reached the offer");
     assert!(rig.saved().outcome.is_none());
-    for _ in 0..3 {
+    poll(&mut rig.capture, &rig.port).await;
+    tokio::time::sleep(Duration::from_secs(16)).await;
+    for _ in 0..2 {
         poll(&mut rig.capture, &rig.port).await;
     }
     assert_eq!(tries(channel), before);
@@ -384,8 +384,9 @@ fn many_unchanged_held_jobs_are_tried_once_per_state() {
     assert_eq!(memo_poll(&seen, 257, &second), 0);
 }
 
-/// #8385 review: the outbox failed while the pool looked free, so the stamp never changed and
-/// the cleanup was never retried. Once the outbox works, the next poll finishes it.
+/// #8385 review: an outbox failing while the pool looked free was either never retried or
+/// retried on every poll. Over 5s of polls it is retried on its backoff (after 1s, then 3s), and
+/// once the outbox works a later retry finishes it.
 #[tokio::test]
 async fn a_cleanup_whose_outbox_failed_while_the_pool_was_free_is_retried_pg() {
     let mut rig = Rig::new(83850027, true).await;
@@ -397,12 +398,25 @@ async fn a_cleanup_whose_outbox_failed_while_the_pool_was_free_is_retried_pg() {
     poll(&mut rig.capture, &rig.port).await;
     let owed = rig.saved();
     assert!(owed.outcome.is_some() && !owed.cleanup_complete);
+    let (before, started) = (tries(channel), tokio::time::Instant::now());
+    while started.elapsed() < Duration::from_secs(5) {
+        pool_free(&rig).await;
+        poll(&mut rig.capture, &rig.port).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let retried = tries(channel) - before;
+    assert!((1..=3).contains(&retried), "{retried} retries in 5s");
     let back = "ALTER TABLE message_outbox_away RENAME TO message_outbox";
     sqlx::query(back).execute(&rig.pool).await.unwrap();
-    pool_free(&rig).await;
-    let before = tries(channel);
-    poll(&mut rig.capture, &rig.port).await;
-    assert_eq!(tries(channel), before + 1);
-    assert!(rig.saved().cleanup_complete);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while !rig.saved().cleanup_complete {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the restored outbox finished it"
+        );
+        pool_free(&rig).await;
+        poll(&mut rig.capture, &rig.port).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     rig.close().await;
 }

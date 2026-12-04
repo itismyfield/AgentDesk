@@ -1,12 +1,16 @@
 //! A held native job is submitted again only once what it read has changed (#8385).
 use super::*;
 use crate::services::provider::{CancelToken, ProviderKind};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 /// Failed database steps of native cleanup, per channel. A try during which its channel's count
-/// moved may have met a saturated pool, so it waits only while the pool stays saturated.
+/// moved is held on a backoff, since nothing reports the database recovering.
 static DB_FAILURES: std::sync::LazyLock<Mutex<HashMap<u64, u64>>> =
     std::sync::LazyLock::new(Default::default);
+
+/// User decision 12-04: only database-failure holds retry on a doubling backoff; none else expires.
+const FIRST_WAIT: Duration = Duration::from_secs(1);
+const LONGEST_WAIT: Duration = Duration::from_secs(60);
 
 /// Called where a channel's outbox write or terminal receipt commit fails.
 pub fn note_db_failure(channel: u64) {
@@ -31,16 +35,21 @@ impl PartialEq for Same {
 
 type Offered = (Observation, Observation, usize, NoticeOrigin);
 
-/// What a job was last tried against. A registry write, custody change, newly held job, turn
-/// owner change, inflight row write or the pool freeing after a database failure makes it
-/// differ. Nothing expires by time. A new port starts with no stamps.
-#[derive(Clone, PartialEq)]
-pub struct Stamp {
+/// What every job of one poll read alike.
+#[derive(PartialEq)]
+struct State {
     registries: Vec<u64>,
     custody: Vec<(String, u64, Option<Same>)>,
     pending: Vec<String>,
     owner: Option<(Option<u64>, Option<String>, Option<Same>)>,
     row: Option<(u64, Option<SystemTime>)>,
+}
+
+/// What a job was last tried against. A registry write, custody change, newly held job, turn
+/// owner change, inflight row write or pool change makes it differ. A new port starts empty.
+#[derive(Clone)]
+pub struct Stamp {
+    state: Arc<State>,
     pool: Option<bool>,
     offer: Option<Offered>,
 }
@@ -49,54 +58,101 @@ impl Stamp {
     /// A stamp naming only registry revision `registry` and whether the pool is free.
     #[cfg(any(test, feature = "test-support"))]
     pub fn for_test(registry: u64, pool: bool) -> Self {
-        Self {
+        let state = State {
             registries: vec![registry],
             custody: Vec::new(),
             pending: Vec::new(),
             owner: None,
             row: None,
+        };
+        Self {
+            state: Arc::new(state),
             pool: Some(pool),
             offer: None,
         }
     }
+}
 
-    /// The state every job of one poll shares; pool and offer may differ per entry.
-    fn same_state(&self, other: &Self) -> bool {
-        (self.registries == other.registries && self.custody == other.custody)
-            && (self.pending == other.pending && self.owner == other.owner)
-            && self.row == other.row
+/// One job's last try: what differed per job, and the backoff of a database failure.
+struct Tried {
+    pool: Option<bool>,
+    offer: Option<Offered>,
+    backoff: Option<(Instant, Duration)>,
+}
+
+/// The shared state is kept once, so each try compares it once rather than per entry.
+#[derive(Default)]
+struct Memo {
+    state: Option<Arc<State>>,
+    tried: HashMap<String, Tried>,
+}
+
+impl Memo {
+    /// Whether `state` is the kept one; an equal copy replaces it so later checks are pointer
+    /// checks.
+    fn same_state(&mut self, state: &Arc<State>) -> bool {
+        match &self.state {
+            Some(kept) if Arc::ptr_eq(kept, state) => true,
+            Some(kept) if **kept == **state => {
+                self.state = Some(state.clone());
+                true
+            }
+            _ => false,
+        }
     }
 }
 
 #[derive(Default)]
-pub struct Seen(Mutex<HashMap<String, Stamp>>);
+pub struct Seen(Mutex<Memo>);
 
 impl Seen {
-    /// True while `id` was last tried against this same stamp.
+    /// True while `id` was last tried against this same stamp and any backoff is still running.
     pub fn holds(&self, id: &str, stamp: &Stamp) -> bool {
-        let seen = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        seen.get(id).is_some_and(|seen| seen == stamp)
+        let mut memo = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        memo.same_state(&stamp.state)
+            && memo.tried.get(id).is_some_and(|tried| {
+                tried.pool == stamp.pool
+                    && tried.offer == stamp.offer
+                    && tried.backoff.is_none_or(|(at, wait)| at.elapsed() < wait)
+            })
     }
 
     /// A finished job is forgotten. Any other result waits for its stamp to change; one that
-    /// met a database failure since `failures` waits only while the pool is saturated.
+    /// met a database failure since `failures` also retries once its backoff runs out.
     pub fn record(
         &self,
         (id, channel): (String, u64),
-        mut stamp: Stamp,
+        stamp: Stamp,
         result: &Result<bool, String>,
         failures: u64,
     ) {
-        let mut seen = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        // An entry from another state would be tried again anyway, so it is dropped.
-        seen.retain(|_, old| old.same_state(&stamp));
-        if result != &Ok(true) && db_failures(channel) != failures {
-            stamp.pool = Some(false);
+        let mut memo = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if !memo.same_state(&stamp.state) {
+            memo.tried.clear();
+            memo.state = Some(stamp.state.clone());
         }
-        match result {
-            Ok(true) => seen.remove(&id),
-            _ => seen.insert(id, stamp),
-        };
+        if result == &Ok(true) {
+            memo.tried.remove(&id);
+            return;
+        }
+        let backoff = (db_failures(channel) != failures).then(|| {
+            let wait = match memo.tried.get(&id) {
+                Some(tried) if tried.pool == stamp.pool && tried.offer == stamp.offer => {
+                    tried.backoff.map_or(FIRST_WAIT, |(_, wait)| wait * 2)
+                }
+                _ => FIRST_WAIT,
+            };
+            (Instant::now(), wait.min(LONGEST_WAIT))
+        });
+        let (pool, offer) = (stamp.pool, stamp.offer);
+        memo.tried.insert(
+            id,
+            Tried {
+                pool,
+                offer,
+                backoff,
+            },
+        );
     }
 }
 
@@ -144,15 +200,18 @@ impl Port {
             })
             .and_then(|path| std::fs::metadata(path).ok())
             .map(|meta| (meta.len(), meta.modified().ok()));
-        // A connection could be taken without waiting; a refused notice retries when this turns.
+        // A connection could be taken without waiting.
         let pool = (self.shared.pg_pool.as_ref())
             .map(|pool| pool.num_idle() > 0 || pool.size() < pool.options().get_max_connections());
-        Ok(Stamp {
+        let state = State {
             registries,
             custody,
             pending,
             owner,
             row,
+        };
+        Ok(Stamp {
+            state: Arc::new(state),
             pool,
             // Each poll numbers its observation anew; only what it observed names a change.
             offer: offer.map(|(mut observed, mut current, index, origin)| {
