@@ -4207,6 +4207,8 @@ src/
 │   │   ├── relay_state.rs
 │   │   └── session.rs
 │   ├── git/
+│   │   ├── worktree_cleanup/
+│   │   │   └── cwd.rs
 │   │   ├── branch_resolver.rs
 │   │   ├── commit_resolver.rs
 │   │   ├── mod.rs
@@ -4215,6 +4217,7 @@ src/
 │   │   ├── repo_resolver_snapshot_tests.rs
 │   │   ├── runner.rs
 │   │   ├── test_origin_fixture.rs
+│   │   ├── worktree_cleanup.rs
 │   │   └── worktree_resolver.rs
 │   ├── hang_forensics/
 │   │   └── tests/
