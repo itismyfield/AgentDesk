@@ -138,3 +138,32 @@ pub(super) async fn observe_deferred_restart(fixture: &Fixture, backup: &Running
     eprintln!("cancelled drain observation: {:?}", started.elapsed());
     pid
 }
+
+// Only the current-thread live-waiter test jumps the clock. Keep the PG observations on real time.
+async fn advance_keepalive_clock() {
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(15)).await;
+    tokio::time::resume();
+}
+
+pub(super) async fn observe_two_keepalives(fixture: &Fixture) -> (i32, Instant) {
+    let started = Instant::now();
+    let pid = fixture.holder().await.expect("backup holds the lease");
+    for _ in 0..2 {
+        let after = postgres_now(fixture).await;
+        advance_keepalive_clock().await;
+        wait_for_keepalive(fixture, pid, after).await;
+    }
+    (pid, started)
+}
+
+pub(super) async fn advance_to_handback(fixture: &Fixture, (pid, started): (i32, Instant)) {
+    assert_eq!(
+        fixture.holder().await,
+        Some(pid),
+        "backup holds until handback"
+    );
+    advance_keepalive_clock().await;
+    fixture.unlock_observation().await;
+    eprintln!("live waiter observation: {:?}", started.elapsed());
+}

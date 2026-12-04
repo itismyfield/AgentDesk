@@ -441,11 +441,11 @@ async fn backend_exit_removes_home_waiter_until_live_home_takes_handback_pg() {
         "backend exit clears the heartbeat waiter"
     );
     let mut backup = fixture.backup().await;
-    fixture.ticks(2).await;
+    let observation = mock::observe_two_keepalives(&fixture).await;
     assert!(!backup.backend.is_finished());
     let waiter = GatewayWaiterGuard::new("claude");
     assert!(fixture.publish_waiter().await);
-    fixture.unlock_observation().await;
+    mock::advance_to_handback(&fixture, observation).await;
     let home = try_acquire_discord_gateway_lease(&fixture.pool, TOKEN, &ProviderKind::Claude)
         .await
         .unwrap()
