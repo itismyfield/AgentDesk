@@ -173,19 +173,16 @@ impl Owner {
         self.path == path && self.snapshot.namespace.as_deref() == Some(namespace)
     }
 
-    #[cfg(test)]
-    pub(crate) fn rotation_request_idle(&self) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn rotation_request_idle(&self) -> bool {
         self.pending.is_none()
             && self.starts.closing.is_none()
             && self.snapshot.unfinished_handoff.is_none()
             && !self.snapshot.holds_input()
     }
 
-    #[cfg(test)]
-    pub(crate) fn commit_rotation_request(
-        &mut self,
-        request: RotationIntent,
-    ) -> Result<(), String> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn commit_rotation_request(&mut self, request: RotationIntent) -> Result<(), String> {
         let mut next = self.snapshot.clone();
         next.rotation = Some(request);
         self.commit(next)
@@ -225,7 +222,7 @@ impl RotationIntent {
         Ok(None)
     }
 
-    pub(crate) fn closed(&self, now: DateTime<Utc>) -> bool {
+    pub fn closed(&self, now: DateTime<Utc>) -> bool {
         self.ticket.revoked || now >= self.ticket.expires_at
     }
 

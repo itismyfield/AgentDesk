@@ -49,9 +49,9 @@
 |---|---|
 | `Reserve` (SessionRotation.tla:96) | `src/services/transcript_rotation/request.rs:22–59`에서 설정, Owner 유휴, 자격, 예약 및 Old 신원을 확인한다. |
 | `AskConsume` (SessionRotation.tla:101) | `src/services/transcript_rotation/request.rs:61–74` → `src/db/transcript_rotation_requests.rs:13–33`. 유일 키의 INSERT가 해당 op를 반환하면 이 호출이 기회를 소진했다. |
-| `AskOwnerCommit`, `AskOwnerFailed` (SessionRotation.tla:106,113) | `src/services/transcript_rotation/request.rs:73–79`에서 권한과 마감을 재확인하고 `src/services/turn_orchestrator/queued_head/v2/rotation.rs:185–192` → `src/services/turn_orchestrator/queued_head/v2/commit.rs:17`에서 `MayHaveSent`를 커밋한다. 성공한 호출만 permit을 받는다. |
+| `AskOwnerCommit`, `AskOwnerFailed` (SessionRotation.tla:106,113) | `src/services/transcript_rotation/request.rs:73–79`에서 권한과 마감을 재확인하고 `src/services/turn_orchestrator/queued_head/v2/rotation.rs:185–189` → `src/services/turn_orchestrator/queued_head/v2/commit.rs:17`에서 `MayHaveSent`를 커밋한다. 성공한 호출만 permit을 받는다. |
 | `AskSend` (SessionRotation.tla:109) | `src/services/transcript_rotation/request.rs:82–100`에서 permit을 값으로 소비하고 권한을 재확인한 뒤 op와 정확한 Old로 송신 경계를 한 번 호출한다. |
-| `Stage`, `Tick`, `AbortPre` (SessionRotation.tla:116,120,123) | `src/services/turn_orchestrator/queued_head/v2/rotation.rs:142,196,229`에서 본문·영수증을 저장하고 기존 영수증 재생을 우선한다. `src/services/transcript_rotation/request.rs:73,92,111–137`에서 권한과 마감을 평가한다. |
+| `Stage`, `Tick`, `AbortPre` (SessionRotation.tla:116,120,123) | `src/services/turn_orchestrator/queued_head/v2/rotation.rs:142,193,225`에서 본문·영수증을 저장하고 기존 영수증 재생을 우선한다. `src/services/transcript_rotation/request.rs:73,92,111–137`에서 권한과 마감을 평가한다. |
 | `OwnerClearCommit` (SessionRotation.tla:420) | `src/services/turn_orchestrator/queued_head/v2/clear.rs:171–183,260`에서 배리어 전 요청 ticket을 회수한다. 영수증과 PG 소진 기록은 보존된다. |
 | `Crash`, `BootLoad`, `BootReady` (SessionRotation.tla:528,531,548) | `src/services/turn_orchestrator/queued_head/v2.rs:190–260`으로 기존 snapshot을 읽고 `src/services/transcript_rotation/request.rs:111–137`에서 PG 래치와 attempt를 대조한다. PG만 있으면 소진으로, 커밋된 유효한 요청은 기존 마감까지 본문 대기로 판정한다. 부팅에서 송신 권한은 0이다. |
 
