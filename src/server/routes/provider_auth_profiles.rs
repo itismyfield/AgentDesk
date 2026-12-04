@@ -451,8 +451,7 @@ fn account_payload(
                 "unsupported": entry.get("unsupported").and_then(Value::as_bool).unwrap_or(false),
                 "reason": entry.get("reason").cloned().unwrap_or(Value::Null),
             })
-        })
-        .or_else(|| unsupported_usage(provider));
+        });
     json!({
         "id": profile_id,
         "home": home,
@@ -460,21 +459,6 @@ fn account_payload(
         "bound_channels": bound_channels,
         "usage": usage,
     })
-}
-
-/// Keep a missing telemetry source distinguishable from an empty rate-limit
-/// response.  This is per account too: a profile must not look healthy merely
-/// because its provider has no supported usage endpoint.
-fn unsupported_usage(provider: &ProviderKind) -> Option<Value> {
-    let reason = match provider {
-        _ => return None,
-    };
-    Some(json!({
-        "buckets": [],
-        "stale": false,
-        "unsupported": true,
-        "reason": reason,
-    }))
 }
 
 fn spawn_login_tmux(
