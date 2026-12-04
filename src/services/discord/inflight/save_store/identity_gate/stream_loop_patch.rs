@@ -1105,7 +1105,10 @@ mod tests {
             "a blind adopt of the durable row would drop the bridge's unflushed tail",
         );
         assert_eq!(
-            (persisted.request_owner_user_id, persisted.response_sent_offset),
+            (
+                persisted.request_owner_user_id,
+                persisted.response_sent_offset
+            ),
             (42_001, "base plus shared".len()),
             "the delivery watermark must stay at the durable maximum, not jump to the merged tail",
         );
