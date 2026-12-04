@@ -357,7 +357,7 @@ while True:
         if (root/'draft-stash-chip').exists(): (root/'draft-stash-chip').rename(root/'draft-chip')
         render('after'); pending=b''
 "#).unwrap();
-    let command = format!("python3 {} {}", quote(&script), quote(&root));
+    let command = format!("exec python3 {} {}", quote(&script), quote(&root));
     let pane = f.tmux(&[
         "new-session",
         "-d",
@@ -455,7 +455,7 @@ while True:
 "#,
     )
     .unwrap();
-    let command = format!("python3 {} {}", quote(&script), quote(&root));
+    let command = format!("exec python3 {} {}", quote(&script), quote(&root));
     let pane = f.tmux(&[
         "new-session",
         "-d",

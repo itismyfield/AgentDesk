@@ -371,7 +371,11 @@ async fn hand_busy_children(
     let script = renderer.join("queued-renderer.py");
     std::fs::write(&script, queued).unwrap();
     std::fs::remove_file(renderer.join("ready")).unwrap();
-    let command = format!("python3 '{}' '{}'", script.display(), renderer.display());
+    let command = format!(
+        "exec python3 '{}' '{}'",
+        script.display(),
+        renderer.display()
+    );
     fixture.tmux(&[
         "respawn-pane",
         "-k",
