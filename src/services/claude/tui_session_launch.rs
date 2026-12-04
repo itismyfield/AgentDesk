@@ -210,11 +210,46 @@ pub fn register_reserved_thread_launch(
     channel: Option<u64>,
     tmux_session_name: &str,
     prepared: &PreparedIncarnation,
-    (native_session_id, transcript): (&str, &std::path::Path),
+    source: (&str, &std::path::Path),
 ) -> bool {
     let Some((channel, _)) = thread_resume_for(channel) else {
         return false;
     };
+    register_tmux_launch(channel, tmux_session_name, &prepared.path, source)
+}
+
+/// Publishes the launch's expected source before the owner pins its first input.
+/// An already published hook binding wins the registration's source comparison.
+#[cfg(unix)]
+pub(super) fn register_owned_tmux_launch(
+    tmux: &str,
+    nonce: &str,
+    (session, transcript): (&str, &std::path::Path),
+) {
+    use crate::services::claude_tui::source_verify::is_top_level_transcript;
+    use crate::services::tui_prompt_dedupe::binding_context::{context_path, execution_context};
+
+    if let Ok(context) = execution_context("claude", nonce)
+        && let Some(channel) = context.channel_id
+        && context.expected_native_session_id.as_deref() == Some(session)
+        && matches!(context.launch_mode.as_str(), "fresh" | "resume")
+        && context
+            .provider_root
+            .as_deref()
+            .is_some_and(|root| is_top_level_transcript(root, transcript, session))
+        && let Ok(path) = context_path("claude", nonce)
+    {
+        register_tmux_launch(channel, tmux, &path, (session, transcript));
+    }
+}
+
+#[cfg(unix)]
+fn register_tmux_launch(
+    channel: u64,
+    tmux: &str,
+    context_path: &std::path::Path,
+    (native_session_id, transcript): (&str, &std::path::Path),
+) -> bool {
     let binding = crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
         runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
         output_path: transcript.display().to_string(),
@@ -225,10 +260,10 @@ pub fn register_reserved_thread_launch(
         relay_last_offset: None,
     };
     crate::services::tui_prompt_dedupe::pane_registration::register_judged_claude_pane(
-        tmux_session_name,
+        tmux,
         channel,
         binding,
-        Some(&prepared.path),
+        Some(context_path),
         None,
     )
 }
