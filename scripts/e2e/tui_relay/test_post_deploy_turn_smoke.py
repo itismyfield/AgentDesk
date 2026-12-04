@@ -802,14 +802,14 @@ class RuntimeQueueWaitingInputs(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        self.target = self.root / "discord_pending_queue/claude/discord_c2adc5461e12b989/1559670200419352696.json"
+        self.target = self.root / "discord_pending_queue/claude/discord_c2adc5461e12b989/1000000000000047612.json"
         self.target.parent.mkdir(parents=True)
         self.snapshot = json.loads(QUEUE_V2_SETTLED.read_text(encoding="utf-8"))
 
     def violations(self, payload):
         self.target.write_text(json.dumps(payload), encoding="utf-8")
         return driver._runtime_queue_violations(  # noqa: SLF001
-            runtime_root=self.root, provider="claude", channel_id="1559670200419352696")
+            runtime_root=self.root, provider="claude", channel_id="1000000000000047612")
 
     def test_drained_v2_file_with_settled_metadata_is_not_waiting(self):
         self.assertEqual(self.violations(self.snapshot), [])
