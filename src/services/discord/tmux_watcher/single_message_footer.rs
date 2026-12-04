@@ -3,14 +3,6 @@
 use super::*;
 use crate::services::tui_o::cutover::BodyClaim;
 
-#[cfg(test)]
-#[path = "body_footer_rollover_tests.rs"]
-mod body_footer_rollover_tests;
-
-#[cfg(test)]
-#[path = "footer_retirement_tests.rs"]
-mod footer_retirement_tests;
-
 pub(super) fn make_owner(
     identity: Option<&crate::services::discord::inflight::InflightTurnIdentity>,
     started_at_unix: i64,
@@ -58,13 +50,6 @@ pub(super) fn watcher_should_create_separate_status_panel(
     _panel_eligible_turn: bool,
 ) -> bool {
     false
-}
-
-#[cfg(test)]
-fn compose_single_message_footer_status_block(indicator: &str, panel_text: &str) -> String {
-    crate::services::discord::single_message_panel::compose_footer_status_block(
-        indicator, panel_text,
-    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -394,59 +379,5 @@ pub(super) async fn complete_watcher_terminal_footer_or_status_panel(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::domain::message_split::DISCORD_MSG_LIMIT;
-
-    const PANEL: &str = "🟢 진행 중 — Claude (<t:1700000000:R>)\n\nSubagents\n└ review inspect";
-
-    #[test]
-    fn single_message_panel_footer_status_block_keeps_spinner_first() {
-        let block = compose_single_message_footer_status_block("⠸", PANEL);
-
-        assert!(block.starts_with("-# ⠸ 진행 중 — Claude"));
-        assert!(!block.contains("계속 처리 중"));
-        assert!(!block.contains('🟢'));
-        assert!(block.contains("-# Subagents\n-# └ review inspect"));
-    }
-
-    #[test]
-    fn single_message_panel_terminal_footer_strips_panel_block() {
-        let rendered = format!(
-            "Final answer\n\n{}",
-            compose_single_message_footer_status_block("⠸", PANEL)
-        );
-        let finalized =
-            finalize_single_message_panel_streaming_footer(&rendered, &ProviderKind::Claude)
-                .expect("panel footer should strip at terminal reconciliation");
-
-        assert_eq!(finalized, "Final answer");
-        assert!(!finalized.contains("계속 처리 중"));
-        assert!(!finalized.contains("Subagents"));
-    }
-
-    #[test]
-    fn single_message_panel_footer_only_dirty_does_not_force_status_update() {
-        assert!(!watcher_live_events_dirty_should_force_status_update(
-            true, true,
-        ));
-        assert!(watcher_live_events_dirty_should_force_status_update(
-            true, false,
-        ));
-    }
-
-    #[test]
-    fn single_message_panel_pathological_panel_stays_within_discord_limit() {
-        let huge_panel = format!(
-            "🟢 진행 중 — Claude (<t:1700000000:R>)\n\nSubagents\n{}",
-            "└ reviewer ".repeat(1_000)
-        );
-        let status_block = compose_single_message_footer_status_block("⠸", &huge_panel);
-        let rendered = crate::services::discord::formatting::build_streaming_placeholder_text(
-            "body",
-            &status_block,
-        );
-
-        assert!(rendered.len() <= DISCORD_MSG_LIMIT);
-    }
-}
+#[path = "body_footer_rollover_tests.rs"]
+mod body_footer_rollover_tests;

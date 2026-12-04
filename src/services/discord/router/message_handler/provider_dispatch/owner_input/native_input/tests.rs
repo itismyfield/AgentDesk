@@ -4,6 +4,164 @@ use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket
 use crate::services::tui_input::human_frame::history::v2::Registry;
 use crate::test_support::wait::{WAIT_CAP, await_within};
 
+#[cfg(unix)]
+#[test]
+fn first_claude_input_after_clear_reaches_the_new_tmux_execution() {
+    use crate::services::claude::first_input::submit_owned_for_test;
+    use crate::services::claude_tui::input::submission::tests::{frame_renderer, screen, wait};
+    use crate::services::claude_tui::{hook_server::HookEventKind, readiness};
+    use crate::services::tmux_common::{current_tmux_owner_marker, session_temp_path};
+    use crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixture;
+    use crate::services::tui_prompt_dedupe::binding_context::{
+        BindingContext, PreparedIncarnation,
+    };
+    use crate::services::tui_prompt_dedupe::{self as dedupe, TuiRuntimeBinding};
+    use std::{fs, path::Path};
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let _binding_root = native_prepare::BindingRoot::enter(Some(root.path()));
+    let fixture = Fixture::after_shared_test_env_lock();
+    let channel = ChannelId::new(8_614_012);
+    let message = 8_000_000_000_008_614_012u64;
+    let (name, prompt) = ("first-claude-input-after-clear", "first input after clear");
+    let projects = root.path().join("projects");
+    let project = projects.join("project");
+    fs::create_dir_all(&project).unwrap();
+    let old = project.join("old.jsonl");
+    let transcript = project.join("current.jsonl");
+    let old_contents = b"{\"sessionId\":\"old\"}\n";
+    fs::write(&old, old_contents).unwrap();
+    let marker = session_temp_path(name, "spawn_nonce");
+    fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
+    fs::write(&marker, uuid::Uuid::new_v4().simple().to_string()).unwrap();
+    dedupe::register_tmux_channel(name, channel.get());
+    dedupe::register_launched_tmux_runtime_binding(
+        name,
+        TuiRuntimeBinding {
+            runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+            output_path: old.display().to_string(),
+            relay_output_path: None,
+            input_fifo_path: None,
+            session_id: None,
+            last_offset: old_contents.len() as u64,
+            relay_last_offset: None,
+        },
+    );
+    assert_eq!(
+        dedupe::runtime_binding_for_tmux_session(name)
+            .unwrap()
+            .output_path,
+        old.to_str().unwrap(),
+    );
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+    std::sync::Arc::get_mut(&mut shared)
+        .unwrap()
+        .restart
+        .current_generation = 1;
+    let mailbox = shared.mailbox(channel);
+    let key = TurnKey::new(channel, message, shared.restart.current_generation);
+    let original = serde_json::from_value(json!({"author_id":7,"message_id":message,
+        "channel_id":channel.get(),"source_message_ids":[message],"queued_generation":1,
+        "text":prompt}))
+    .unwrap();
+    let persistence = crate::services::turn_orchestrator::QueuePersistenceContext::new(
+        &ProviderKind::Claude,
+        &shared.token_hash,
+        None,
+    );
+    let (queue, namespace) =
+        crate::services::turn_orchestrator::v2_queue(&persistence, channel).unwrap();
+    runtime.block_on(await_within(
+        async {
+            mailbox.v2_adopt(queue, namespace).await.unwrap();
+            let admission = admit(&mailbox, &original, AdmissionTicket::new()).await;
+            assert!(
+                matches!(
+                    admission,
+                    crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(
+                        _
+                    )
+                ),
+                "{admission:?}"
+            );
+        },
+        WAIT_CAP,
+    ));
+
+    let mut registration = Registration::read_as(
+        mailbox.clone(),
+        ("claude", InputOrigin::Discord, false),
+        (&TurnHost::Tmux, name, None),
+        &original,
+        (None, Some(false)),
+    )
+    .unwrap();
+    registration.native = Some(Producer::at(shared, key, None));
+    let hook = created(
+        registration,
+        prompt.into(),
+        (scope::Lineage::Created, Some(name.into())),
+        (None, reply_once(None)),
+    );
+    frame_renderer(
+        &fixture,
+        name,
+        prompt,
+        &screen(""),
+        &screen(prompt),
+        &screen(""),
+    );
+    let launch = PreparedIncarnation::create(BindingContext {
+        schema: 1,
+        provider: "claude".into(),
+        created_at: chrono::Utc::now(),
+        execution_nonce: uuid::Uuid::new_v4().simple().to_string(),
+        tmux_session: name.into(),
+        channel_id: Some(channel.get()),
+        owner_runtime_root: current_tmux_owner_marker(),
+        host: Some("fixture".into()),
+        expected_native_session_id: Some("current".into()),
+        launch_mode: "fresh".into(),
+        provider_root: Some(projects),
+        first_prompt_digest: None,
+        source_policy: None,
+        resume_start: None,
+    })
+    .unwrap();
+    fs::write(marker, &launch.context.execution_nonce).unwrap();
+    readiness::initialize();
+    readiness::note_hook(
+        "claude",
+        &HookEventKind::SessionStart,
+        name,
+        &json!({"session_id":"current","transcript_path":transcript,"source":"startup"}),
+        Some(&launch.context),
+        Some(chrono::Utc::now()),
+        false,
+    );
+
+    submit_owned_for_test(hook, transcript.to_str().unwrap(), 0, None, name, "current")
+        .unwrap_or_else(|error| {
+            panic!("the queued first input must reach the new pane: {error:?}")
+        });
+    let pane = fixture.root.path().join(name);
+    wait("first input reached the pane", || {
+        pane.join("enters").is_file()
+    });
+    assert_eq!(fs::read(pane.join("payloads")).unwrap().len(), 1);
+    assert_eq!(fs::read(pane.join("enters")).unwrap().len(), 1);
+    assert_eq!(fs::read_to_string(pane.join("frame")).unwrap(), prompt);
+    assert_eq!(fs::read(old).unwrap(), old_contents);
+    assert!(!transcript.exists(), "first input precedes the transcript");
+}
+
 fn cold_attempt(
     root: &std::path::Path,
     channel: u64,

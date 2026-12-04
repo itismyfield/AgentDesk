@@ -726,7 +726,7 @@ async fn fire_tick_hook_by_name_with_pg(
     if let Some(pool) = pg_pool.or_else(|| engine.pg_pool()) {
         record_tick_hook_execution_pg(pool, tick_logging, label, &execution).await;
     }
-    crate::kanban::drain_hook_side_effects_with_backends(engine);
+    policy_tick_logging::observe_outer_drain(engine, hook_name, label, execution.outcome);
 }
 
 async fn fire_tick_hook_by_name_with_timeout(
@@ -1888,7 +1888,7 @@ mod message_outbox_retry_tests {
         };
         let pool = pg_db.connect_and_migrate().await;
         let target = "channel:1479662682909966499";
-        let session_key = "codex/test/host:AgentDesk-codex-dm-343742347365974026";
+        let session_key = "codex/test/host:AgentDesk-codex-dm-900000000004865101";
         let inserted = crate::services::message_outbox::enqueue_outbox_pg_with_ttl(
             &pool,
             crate::services::message_outbox::OutboxMessage {

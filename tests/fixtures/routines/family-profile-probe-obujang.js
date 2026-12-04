@@ -14,7 +14,7 @@ agentdesk.routines.register({
 
     return {
       action: "agent",
-      dmUserId: "343742347365974026",
+      dmUserId: "000000000000847601",
       prompt: "Ask 오부장 one family profile follow-up question.",
       checkpoint,
       lastResult: "family profile probe pending delivery",

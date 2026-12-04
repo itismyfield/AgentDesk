@@ -165,12 +165,12 @@ class DiscordClientSendPrompt(unittest.TestCase):
         client = DiscordClient(base_url="http://127.0.0.1:8791", timeout_s=12)
 
         with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
-            response = client.send_control("1509350393350459434", "### E2E SETUP E-1")
+            response = client.send_control("1000000000000000001", "### E2E SETUP E-1")
 
         self.assertEqual(response["ok"], True)
         self.assertEqual(captured["url"], "http://127.0.0.1:8791/api/discord/send")
         self.assertEqual(captured["timeout"], 12)
-        self.assertEqual(captured["body"]["target"], "channel:1509350393350459434")
+        self.assertEqual(captured["body"]["target"], "channel:1000000000000000001")
         self.assertEqual(captured["body"]["bot"], "notify")
         self.assertEqual(captured["body"]["source"], "adk-e2e-orchestrator")
 
@@ -191,7 +191,7 @@ class DiscordClientSendPrompt(unittest.TestCase):
         )
 
         with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
-            response = client.send_prompt("1509350688667205752", "hello", channel_kind="cdx")
+            response = client.send_prompt("1000000000000000002", "hello", channel_kind="cdx")
 
         self.assertEqual(response["ok"], True)
         self.assertEqual(
@@ -202,7 +202,7 @@ class DiscordClientSendPrompt(unittest.TestCase):
         self.assertEqual(captured["body"]["prompt"], "hello")
         self.assertEqual(captured["body"]["source"], "adk-e2e-orchestrator")
         self.assertEqual(captured["body"]["provider"], "codex")
-        self.assertEqual(captured["body"]["channel_id"], "1509350688667205752")
+        self.assertEqual(captured["body"]["channel_id"], "1000000000000000002")
 
     def test_handoff_prompt_starts_headless_claude_turn(self):
         captured = {}
@@ -218,7 +218,7 @@ class DiscordClientSendPrompt(unittest.TestCase):
         )
 
         with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
-            client.send_prompt("1509350393350459434", "hello", channel_kind="cc")
+            client.send_prompt("1000000000000000001", "hello", channel_kind="cc")
 
         self.assertEqual(captured["body"]["provider"], "claude")
 
@@ -253,7 +253,7 @@ class DiscordClientSendPrompt(unittest.TestCase):
             mock.patch("urllib.request.urlopen", side_effect=fake_urlopen),
             mock.patch("time.sleep") as sleep,
         ):
-            response = client.send_prompt("1509350393350459434", "hello", channel_kind="cc")
+            response = client.send_prompt("1000000000000000001", "hello", channel_kind="cc")
 
         self.assertEqual(response["turn_id"], "turn-2")
         self.assertEqual(len(attempts), 2)
@@ -285,7 +285,7 @@ class DiscordClientSendPrompt(unittest.TestCase):
 
         client = EditingClient()
         found, observed = client.wait_for_message(
-            "1509350393350459434",
+            "1000000000000000001",
             predicate=lambda message: "[E2E:EDIT]" in (message.get("content") or ""),
             after_id="9",
             timeout_s=1,

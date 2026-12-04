@@ -266,6 +266,32 @@ fn a_tail_no_record_decides_is_read_further_back() {
     }
 }
 
+#[test]
+fn a_completed_reply_survives_metadata_across_the_deciding_window() {
+    let deciding_bytes = TURN_STATE_TAIL_BYTES * 4;
+    let snapshot = filler("file-history-snapshot", 70_000);
+    let last_mode = META[2];
+    let metadata_bytes =
+        PERMISSION_MODE.len() + snapshot.len() + filler("mode", 0).len() + last_mode.len() + 3;
+    let mode = filler(
+        "mode",
+        deciding_bytes as usize - metadata_bytes - END_TURN.len() / 2,
+    );
+    let file = transcript(&[&[END_TURN, PERMISSION_MODE, &snapshot, &mode, last_mode]]);
+
+    let first = read_recent_jsonl_window(file.path(), TURN_STATE_TAIL_BYTES).unwrap();
+    assert_eq!(first.lines, [last_mode]);
+    assert!(!decides(&first));
+    let deciding = read_recent_jsonl_window(file.path(), deciding_bytes).unwrap();
+    assert_eq!(
+        deciding.lines,
+        [PERMISSION_MODE, &snapshot, &mode, last_mode]
+    );
+    assert!(decides(&deciding));
+    assert_eq!(observe_running(file.path()), TuiTurnState::Unknown);
+    assert_eq!(observe(file.path()), TuiTurnState::Idle);
+}
+
 // A marker, an open compaction or a torn record stays the answer, and so does a 4 MiB cut.
 #[test]
 fn a_decided_or_unreachable_tail_stays_unknown() {
@@ -274,9 +300,12 @@ fn a_decided_or_unreachable_tail_stays_unknown() {
     let meta = filler("file-history-snapshot", 70_000);
     let boundary = r#"{"type":"system","subtype":"compact_boundary"}"#;
     let cases: [(&str, &[&str]); 7] = [
-        ("over 4 MiB back", &[TURN_DURATION, &far, META[0]]),
+        ("over 4 MiB back", &[END_TURN, &far, META[0]]),
         ("cut at 4 MiB", &[TURN_DURATION, &huge, META[0]]),
-        ("marker over a reply", &[END_TURN, &meta, PERMISSION_MODE]),
+        (
+            "local command over a reply",
+            &[END_TURN, LOCAL_COMMAND, &meta, PERMISSION_MODE],
+        ),
         (
             "marker further back",
             &[TURN_DURATION, PERMISSION_MODE, &meta, META[0]],
