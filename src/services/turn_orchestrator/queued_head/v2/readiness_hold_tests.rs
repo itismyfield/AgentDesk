@@ -294,9 +294,8 @@ fn deliver_through(owner: &mut Owner, now: u64, fault: Fault) {
     }
 }
 
-/// A held original's 30 s post, answered before a live turn ended its episode at 40 s or still
-/// in flight when it ended at 32 s: the late answer keeps the one message, and the wait that
-/// starts again edits it at 2 min of its own start, not at once and never with a new post.
+/// A held original's 30 s post, answered before its episode ended (40 s) or after (32 s), keeps
+/// one message: the wait that starts again edits it at 2 min of its own start, never re-posts.
 #[test]
 fn a_later_episode_times_its_notice_from_its_own_start() {
     use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
