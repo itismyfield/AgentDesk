@@ -1,15 +1,20 @@
 use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
 use crate::services::agent_protocol::StreamMessage;
-use crate::services::codex_tui::rollout_tail::tail_rollout_file_from_offset;
+use crate::services::codex_tui::rollout_tail::{
+    RolloutTailOptions,
+    following_source::{TailClock, tail_with_clock},
+    tail_rollout_file_from_offset,
+};
 use crate::services::provider::{CancelToken, ProviderKind, ReadOutputResult};
 use serde_json::json;
+use std::cell::Cell;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const LOGICAL: &str = "AgentDesk-codex-herdr-terminal";
 
@@ -71,17 +76,12 @@ fn spawn_tail(
 }
 
 struct Tail {
-    path: PathBuf,
     alive: Arc<AtomicBool>,
     frames: Receiver<StreamMessage>,
     reader: JoinHandle<Result<ReadOutputResult, String>>,
 }
 
 impl Tail {
-    fn start(dir: &Path, name: &str, token: &Arc<CancelToken>, settlement: bool) -> Self {
-        Self::start_with(dir, name, token, settlement, running_turn())
-    }
-
     fn start_with(
         dir: &Path,
         name: &str,
@@ -93,9 +93,8 @@ impl Tail {
         std::fs::write(&path, body).unwrap();
         let alive = Arc::new(AtomicBool::new(true));
         let (tx, frames) = mpsc::channel();
-        let reader = spawn_tail(path.clone(), token.clone(), settlement, alive.clone(), tx);
+        let reader = spawn_tail(path, token.clone(), settlement, alive.clone(), tx);
         Self {
-            path,
             alive,
             frames,
             reader,
@@ -127,6 +126,54 @@ fn terminal_frames(frames: &[StreamMessage]) -> Vec<String> {
         .collect()
 }
 
+struct FixtureClock {
+    start: Instant,
+    elapsed: Cell<Duration>,
+    drain: Duration,
+}
+
+impl TailClock for FixtureClock {
+    fn now(&self) -> Instant {
+        self.start + self.elapsed.get()
+    }
+
+    fn sleep(&self, duration: Duration) {
+        let elapsed = self.elapsed.get() + duration;
+        assert!(
+            elapsed <= crate::test_support::wait::WAIT_CAP,
+            "rollout stopped making progress"
+        );
+        self.elapsed.set(elapsed);
+    }
+}
+
+fn read_with_clock(
+    path: &Path,
+    token: &Arc<CancelToken>,
+    settlement: bool,
+    mut pane_alive: impl FnMut(&FixtureClock, &Receiver<StreamMessage>) -> bool,
+) -> (ReadOutputResult, Vec<StreamMessage>, FixtureClock) {
+    use crate::services::provider::cancel_token_claude_interrupt::HERDR_SETTLEMENT_OVERRIDE;
+    let options = RolloutTailOptions::default();
+    let clock = FixtureClock {
+        start: Instant::now(),
+        elapsed: Cell::new(Duration::ZERO),
+        drain: options.terminal_drain,
+    };
+    let (tx, frames) = mpsc::channel();
+    let before = HERDR_SETTLEMENT_OVERRIDE.replace(settlement);
+    let result = tail_with_clock(
+        (path, 0, Some("herdr-session".into())),
+        &tx,
+        Some(token.clone()),
+        || pane_alive(&clock, &frames),
+        options,
+        &clock,
+    );
+    HERDR_SETTLEMENT_OVERRIDE.set(before);
+    (result.unwrap().0, frames.try_iter().collect(), clock)
+}
+
 /// A Herdr Codex read ends only on its own turn's record: never at the drain, an abort typed at its
 /// end, a completion after a stop typed too; unnamed aborts and dead panes end nothing. Off: drain.
 #[test]
@@ -134,21 +181,33 @@ fn a_herdr_codex_turn_ends_only_on_its_own_rollout_terminal() {
     let dir = tempfile::tempdir().unwrap();
     let token = herdr_token(false);
 
-    let aborted = Tail::start(dir.path(), "aborted.jsonl", &token, true);
-    std::thread::sleep(Duration::from_millis(1_600));
-    assert!(
-        terminal_frames(&aborted.frames.try_iter().collect::<Vec<_>>()).is_empty(),
-        "past the drain a Herdr turn without its terminal is not done"
-    );
-    assert!(!aborted.reader.is_finished(), "the reader keeps reading");
-    let abort_end = running_turn().len() + event("turn_aborted", Some("t1")).len();
+    let aborted = dir.path().join("aborted.jsonl");
+    let running = running_turn();
+    std::fs::write(&aborted, &running).unwrap();
+    let abort = event("turn_aborted", Some("t1"));
+    let offset = (running.len() + abort.len()) as u64;
     let next_turn = event("task_started", Some("t2")) + &reply("next turn");
-    append(
-        &aborted.path,
-        &(event("turn_aborted", Some("t1")) + &next_turn),
+    let mut ending = Some(abort + &next_turn);
+    let (result, frames, clock) = read_with_clock(&aborted, &token, true, |clock, frames| {
+        if clock.elapsed.get() <= clock.drain {
+            // Let the reader reach EOF again with the clock already past the drain.
+            clock.sleep(clock.drain + Duration::from_millis(1));
+            return true;
+        }
+        let Some(ending) = ending.take() else {
+            return false;
+        };
+        assert!(
+            terminal_frames(&frames.try_iter().collect::<Vec<_>>()).is_empty(),
+            "past the drain a Herdr turn without its terminal is not done"
+        );
+        append(&aborted, &ending);
+        true
+    });
+    assert!(
+        clock.elapsed.get() > clock.drain,
+        "the reader passed the drain"
     );
-    let (result, frames) = aborted.finish();
-    let offset = abort_end as u64;
     assert_eq!(result, ReadOutputResult::Completed { offset });
     assert_eq!(terminal_frames(&frames), ["native:Aborted:partial"]);
     let Some(StreamMessage::CodexTuiTerminalDone {
@@ -165,30 +224,53 @@ fn a_herdr_codex_turn_ends_only_on_its_own_rollout_terminal() {
     assert_eq!(Some(turn_nonce.as_str()), token.turn_nonce());
 
     let stopped = herdr_token(true);
-    let completed = Tail::start(dir.path(), "completed.jsonl", &stopped, true);
-    append(&completed.path, &event("task_complete", Some("t1")));
-    let (result, frames) = completed.finish();
-    assert!(matches!(result, ReadOutputResult::Completed { .. }));
+    let completed = dir.path().join("completed.jsonl");
+    let body = running_turn() + &event("task_complete", Some("t1"));
+    std::fs::write(&completed, &body).unwrap();
+    let (result, frames, _) = read_with_clock(&completed, &stopped, true, |_, _| false);
+    assert_eq!(
+        result,
+        ReadOutputResult::Completed {
+            offset: body.len() as u64
+        }
+    );
     assert_eq!(terminal_frames(&frames), ["native:Completed:partial"]);
 
-    let unnamed = Tail::start(dir.path(), "unnamed.jsonl", &token, true);
-    append(&unnamed.path, &event("turn_aborted", None));
-    std::thread::sleep(Duration::from_millis(500));
+    let unnamed = dir.path().join("unnamed.jsonl");
+    let body = running_turn() + &event("turn_aborted", None);
+    std::fs::write(&unnamed, &body).unwrap();
+    let mut alive = true;
+    let (result, frames, _) = read_with_clock(&unnamed, &token, true, |_, _| {
+        std::mem::replace(&mut alive, false)
+    });
     assert!(
-        !unnamed.reader.is_finished(),
-        "an unnamed abort ends nothing"
+        !alive,
+        "an unnamed abort ends nothing while the pane is live"
     );
-    unnamed.alive.store(false, Ordering::SeqCst);
-    let (result, frames) = unnamed.finish();
-    assert!(matches!(result, ReadOutputResult::SessionDied { .. }));
+    assert_eq!(
+        result,
+        ReadOutputResult::SessionDied {
+            offset: body.len() as u64
+        }
+    );
     assert!(
         terminal_frames(&frames).is_empty(),
         "a dead pane is no terminal: {frames:?}"
     );
 
-    let legacy = Tail::start(dir.path(), "legacy.jsonl", &token, false);
-    let (result, frames) = legacy.finish();
-    assert!(matches!(result, ReadOutputResult::Completed { .. }));
+    let legacy = dir.path().join("legacy.jsonl");
+    std::fs::write(&legacy, &running).unwrap();
+    let (result, frames, clock) = read_with_clock(&legacy, &token, false, |_, _| true);
+    assert_eq!(
+        result,
+        ReadOutputResult::Completed {
+            offset: running.len() as u64
+        }
+    );
+    assert!(
+        clock.elapsed.get() >= clock.drain,
+        "settlement OFF used the same virtual drain"
+    );
     assert_eq!(
         terminal_frames(&frames),
         ["done:partial"],
