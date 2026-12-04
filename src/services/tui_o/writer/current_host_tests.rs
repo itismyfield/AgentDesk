@@ -651,6 +651,7 @@ async fn missing_parked_source_skips_replay_and_warning_after_restart() {
     );
     const PHASE: &str = "ADK_TEST_MISSING_PARK_BOOT_PHASE";
     const OWED: &str = "still owed from the missing source";
+    const SUMMARY: &str = "-# ✅ 완료";
     const RETURNED: &str = "only the returned source tail";
     const REPLAYED: &str = "resume replay records=";
 
@@ -671,6 +672,7 @@ async fn missing_parked_source_skips_replay_and_warning_after_restart() {
             Some(runtime.join(ledger_path(&h).strip_prefix(h._runtime.path()).unwrap()));
         if phase != "first" {
             h.port.say(BOT, OWED);
+            h.port.say(BOT, SUMMARY);
         }
         let io = TestIo::over(&h);
         let ready = Arc::new(Readiness::default());
@@ -691,22 +693,20 @@ async fn missing_parked_source_skips_replay_and_warning_after_restart() {
         })
         .await;
         assert!(ready.accepts(CHANNEL), "{:?}", io.alarms.halted());
-        let expected = match phase.as_str() {
-            "first" => Some(OWED),
-            "second" => None,
-            "returned" => Some(RETURNED),
+        let expected: &[&str] = match phase.as_str() {
+            "first" => &[OWED, SUMMARY],
+            "second" => &[],
+            "returned" => &[RETURNED],
             _ => panic!("unknown fixture BOOT phase {phase}"),
         };
-        if let Some(expected) = expected {
-            until("only the owed reply must post", || {
-                !h.port.posts().is_empty()
+        if !expected.is_empty() {
+            until("all owed output must post", || {
+                h.port.posts().len() >= expected.len()
             })
             .await;
             polls(3).await;
-            assert_eq!(h.port.posts(), [expected]);
-        } else {
-            assert!(h.port.posts().is_empty());
         }
+        assert_eq!(h.port.posts(), expected);
         let records = crate::services::tui_o::writer::boot::events()
             .into_iter()
             .find(|event| event.channel == CHANNEL && event.stage == "resume_replay")
@@ -728,10 +728,14 @@ async fn missing_parked_source_skips_replay_and_warning_after_restart() {
     )
     .unwrap();
     append(&scene.old.path, &row("owed-at-first-boot", OWED));
+    append(
+        &scene.old.path,
+        b"{\"type\":\"system\",\"subtype\":\"stop_hook_summary\"}\n",
+    );
     let CaptureOutcome::Batch(batch) = capture.poll(MAX_READ_BYTES) else {
         panic!("fixture must retain the unposted source row");
     };
-    assert_eq!(batch.records.len(), 1);
+    assert_eq!(batch.records.len(), 2);
     channel
         .append_spool(&batch, &capture.prefix_hash())
         .unwrap();
@@ -766,7 +770,7 @@ async fn missing_parked_source_skips_replay_and_warning_after_restart() {
         (records, warnings)
     };
     let (first_records, first_warnings) = boot("first");
-    assert_eq!(first_records, 1, "unposted spool output still needs replay");
+    assert_eq!(first_records, 2, "unposted spool output still needs replay");
     assert!(first_warnings <= 1, "first BOOT WARN: {first_warnings}");
     let second = boot("second");
 
