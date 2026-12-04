@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import re
 import subprocess
 import sys
 import textwrap
@@ -43,6 +44,22 @@ def _write(root: Path, rel: str, body: str) -> None:
 
 
 class InventoryTrackingContractTest(unittest.TestCase):
+    def test_routine_lookup_records_are_defined_in_store_records(self) -> None:
+        routines = REPO_ROOT / "src/services/routines"
+        records = {
+            "RoutineMetrics",
+            "RoutineRecord",
+            "RoutineRunRecord",
+            "RoutineRunSearchRecord",
+        }
+        struct_name = re.compile(r"\bstruct\s+(\w+)")
+
+        store_code, _ = GEN.RustSource.read(routines / "store.rs").active_views
+        self.assertEqual(records.intersection(struct_name.findall(store_code)), set())
+
+        records_code, _ = GEN.RustSource.read(routines / "store_records.rs").active_views
+        self.assertEqual(records.difference(struct_name.findall(records_code)), set())
+
     SNAPSHOTS = (
         "docs/generated/module-inventory.md",
         "docs/generated/giant-file-registry.md",
