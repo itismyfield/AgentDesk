@@ -673,14 +673,6 @@ pub async fn attach_retry_dispatch_on_pg_tx(
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod selector_cleanup_tests {
-    #[cfg(test)]
-    use super::{
-        HookSessionUpsert, clear_session_id_by_key_pg, clear_stale_session_id_pg,
-        disconnect_stale_fixed_session_by_key_pg, load_provider_session_ids_pg,
-        mark_raw_provider_transcript_growth_if_observed_pg, reconcile_orphaned_tmuxless_session_pg,
-        update_raw_provider_transcript_len_watermark_pg, upsert_hook_session_pg,
-    };
-
     pub struct TestPostgresDb {
         _lifecycle: crate::db::postgres::PostgresTestLifecycleGuard,
         admin_url: String,
@@ -796,6 +788,8 @@ pub mod selector_cleanup_tests {
         claude_session_id: Option<&str>,
         raw_provider_session_id: Option<&str>,
     ) {
+        use super::{HookSessionUpsert, upsert_hook_session_pg};
+
         upsert_hook_session_pg(
             pool,
             HookSessionUpsert {
@@ -825,6 +819,13 @@ pub mod selector_cleanup_tests {
     // their bodies reach a PG fixture.
     #[cfg(test)]
     mod session_authority_pg_tests {
+        use super::super::{
+            clear_session_id_by_key_pg, clear_stale_session_id_pg,
+            disconnect_stale_fixed_session_by_key_pg, load_provider_session_ids_pg,
+            mark_raw_provider_transcript_growth_if_observed_pg,
+            reconcile_orphaned_tmuxless_session_pg,
+            update_raw_provider_transcript_len_watermark_pg,
+        };
         use super::*;
 
         #[tokio::test]

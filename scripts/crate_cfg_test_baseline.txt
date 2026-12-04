@@ -12,7 +12,6 @@
 ["src/db/auto_queue/entries.rs", "cfg-test-item", "# [ cfg ( test ) ] use super : : * ;", "site", 1]
 ["src/db/decisions.rs", "cfg-test-item", "# [ cfg ( test ) ] impl DecisionProvenance", "site", 1]
 ["src/db/dispatched_sessions.rs", "cfg-test-item", "# [ cfg ( test ) ] async fn upsert_claude_selector_session ( pool : & sqlx : : PgPool , session_key : & str , claude_session_id : Option < & str > , raw_provider_session_id : Option < & str > , )", "site", 1]
-["src/db/dispatched_sessions.rs", "cfg-test-item", "# [ cfg ( test ) ] use super : : { HookSessionUpsert , clear_session_id_by_key_pg , clear_stale_session_id_pg , disconnect_stale_fixed_session_by_key_pg , gc_stale_fixed_working_sessions_db_pg , load_provider_session_ids_pg , mark_raw_provider_transcript_growth_if_observed_pg , reconcile_orphaned_tmuxless_session_pg , update_raw_provider_transcript_len_watermark_pg , upsert_hook_session_pg , }", "site", 1]
 ["src/db/fixture_target.rs", "cfg-test-item", "# [ cfg ( test ) ] pub ( super ) fn config_base_is_representable ( parsed_base : & ParsedFixtureUrl ) - > Result < ( ) , String >", "site", 1]
 ["src/db/intake_outbox.rs", "cfg-test-item", "# [ cfg ( test ) ] pub ( crate ) async fn channel_has_open_row ( pool : & PgPool , channel_id : & str , ) - > Result < bool , sqlx : : Error >", "site", 1]
 ["src/db/intake_outbox.rs", "cfg-test-item", "# [ cfg ( test ) ] use sqlx : : AssertSqlSafe ;", "site", 1]
