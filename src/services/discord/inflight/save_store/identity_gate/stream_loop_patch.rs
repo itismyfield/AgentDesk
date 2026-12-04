@@ -610,7 +610,7 @@ mod tests {
             ProviderKind::Codex,
             channel_id,
             Some("adk-4259-r3".to_string()),
-            343_742_347_365_974_026,
+            42_001,
             user_msg_id,
             18,
             "stream loop patch".to_string(),
@@ -1105,8 +1105,8 @@ mod tests {
             "a blind adopt of the durable row would drop the bridge's unflushed tail",
         );
         assert_eq!(
-            persisted.response_sent_offset,
-            "base plus shared".len(),
+            (persisted.request_owner_user_id, persisted.response_sent_offset),
+            (42_001, "base plus shared".len()),
             "the delivery watermark must stay at the durable maximum, not jump to the merged tail",
         );
         assert!(
