@@ -99,3 +99,58 @@ async fn missing_placement_provider_keeps_reservation_and_never_uses_another_bot
     assert!(boot.unresolved_child(72).is_some());
     assert_eq!(calls(&[other]), [0]);
 }
+
+#[tokio::test]
+async fn checked_thread_relation_is_independent_of_writer_selection() {
+    use crate::services::session_host::surface_policy::{Relation, relation};
+    use poise::serenity_prelude::ChannelType;
+
+    let _boot = test_override::force_channels(&[(81, ClaudeTui)]);
+    let _lookups = test_override::force_channel_lookups();
+    let boot = boot_snapshot().unwrap();
+    let mut text = discord(85, 81);
+    text.kind = ChannelType::Text;
+    for (channel, read, expected, writer_policy) in [
+        (
+            82,
+            Ok(Some(discord(82, 80))),
+            Relation::Child { parent: 80 },
+            false,
+        ),
+        (
+            83,
+            Ok(Some(discord(83, 81))),
+            Relation::Child { parent: 81 },
+            true,
+        ),
+        (
+            84,
+            Err("Missing Access".into()),
+            Relation::Unresolved,
+            false,
+        ),
+        (85, Ok(Some(text)), Relation::NotChild, false),
+    ] {
+        let failed = read.is_err();
+        let _lookup = install("claude", read);
+        assert_eq!(
+            record_thread_child_by_id(channel, 81).await.is_err(),
+            failed
+        );
+        assert_eq!(relation(channel), expected, "channel {channel}");
+        assert_eq!(
+            boot.hosts_output(channel),
+            writer_policy,
+            "channel {channel}"
+        );
+        assert_eq!(
+            claude_thread::launch_policy(channel).is_some(),
+            writer_policy
+        );
+    }
+
+    let _lookup = install("claude", Ok(Some(discord(82, 81))));
+    assert_eq!(record_thread_child_by_id(82, 81).await, Ok(false));
+    assert_eq!(relation(82), Relation::Unresolved);
+    assert!(!boot.hosts_output(82));
+}
