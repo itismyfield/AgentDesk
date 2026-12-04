@@ -783,10 +783,8 @@ async fn hold_bound_target_late_terminal_cannot_relay_or_clear_the_successor() {
         &rig.shared,
     );
     let new = rig.mailbox.snapshot().await.cancel_token.unwrap();
-    let old_other_key = TurnKey {
-        generation: old.generation + 1,
-        ..old
-    };
+    let mut old_other_key = old;
+    old_other_key.generation += 1;
     for key in [old, old_other_key] {
         let outcome = rig
             .shared
