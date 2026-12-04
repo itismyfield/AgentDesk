@@ -251,6 +251,11 @@ async fn held_cleanup(rig: &mut Rig) -> sqlx::pool::PoolConnection<sqlx::Postgre
 /// Returns the held connection and waits until the pool can hand it out again.
 async fn release(rig: &Rig, held: sqlx::pool::PoolConnection<sqlx::Postgres>) {
     drop(held);
+    pool_free(rig).await;
+}
+
+/// A returned connection reaches the pool's idle set asynchronously.
+async fn pool_free(rig: &Rig) {
     let free = async {
         while rig.pool.num_idle() == 0 {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -394,6 +399,7 @@ async fn a_cleanup_whose_outbox_failed_while_the_pool_was_free_is_retried_pg() {
     assert!(owed.outcome.is_some() && !owed.cleanup_complete);
     let back = "ALTER TABLE message_outbox_away RENAME TO message_outbox";
     sqlx::query(back).execute(&rig.pool).await.unwrap();
+    pool_free(&rig).await;
     let before = tries(channel);
     poll(&mut rig.capture, &rig.port).await;
     assert_eq!(tries(channel), before + 1);
