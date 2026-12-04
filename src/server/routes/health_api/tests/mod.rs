@@ -624,6 +624,32 @@ fn public_health_json_sanitizes_provider_ids_including_colons() {
     assert!(!mixed_text.contains("customerA"));
 }
 
+#[test]
+fn public_health_preserves_native_boot_refused_without_detail() {
+    let detail = "cold_source_boundary_unreadable:/private/transcript.jsonl:Permission_denied";
+    let public = public_health_json(json!({
+        "status": "degraded",
+        "degraded_reasons": [
+            format!("provider:claude:native_boot_refused:{detail}"),
+            format!("provider:claude:private-host:native_boot_refused:{detail}"),
+            format!("provider:claude:native_boot_refused_extra:{detail}"),
+            "provider:claude:native_boot_refused",
+            "provider:claude:native_boot_refused:",
+        ],
+    }));
+    assert_eq!(
+        public["degraded_reasons"],
+        json!([
+            "provider:claude:native_boot_refused",
+            "provider:unsupported",
+            "provider:unsupported",
+            "provider:unsupported",
+            "provider:unsupported",
+        ])
+    );
+    assert!(!public.to_string().contains("/private/transcript.jsonl"));
+}
+
 /// Operators need these keywords publicly to tell a standby node from a wedged reconcile.
 #[test]
 fn public_health_json_preserves_standby_and_stalled_reconcile_reasons() {

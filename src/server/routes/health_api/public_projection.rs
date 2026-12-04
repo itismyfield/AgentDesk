@@ -87,12 +87,20 @@ const PROVIDER_COUNTED_REASONS: &[&str] = &[
 
 /// Sanitize one `provider:<name>:<reason>` string for public exposure.
 ///
-/// `<name>` is operator-controlled and may contain `:`, so a first-colon split or a
-/// known-id prefix check leaks part of it. Anchor on the fixed reason vocabulary from the
-/// RIGHT instead: the name survives only if it is exactly a supported id (those never
-/// contain `:`), else it is replaced wholesale with `unsupported`. Only the reason keyword
-/// and an all-digits count can survive; any other shape fails closed to `provider:unsupported`.
+/// A native boot refusal from a supported provider keeps only the fixed kind, with the
+/// entire error detail discarded. For probe reasons, parse the fixed suffix from the
+/// right because operator-controlled provider names may contain `:`. The name survives
+/// only if it is exactly a supported id. A recognized probe reason and its numeric
+/// count can survive; other shapes fall back to `provider:unsupported`.
 fn sanitize_provider_reason(rest: &str, supported: &[&str]) -> String {
+    if let Some((name, reason)) = rest.split_once(':')
+        && supported.contains(&name)
+        && let Some(detail) = reason.strip_prefix("native_boot_refused:")
+        && !detail.is_empty()
+    {
+        return format!("provider:{name}:native_boot_refused");
+    }
+
     let segments: Vec<&str> = rest.split(':').collect();
     // Counted reason: `<name...> : <keyword> : <digits>`.
     if segments.len() >= 3 {
