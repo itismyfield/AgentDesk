@@ -103,6 +103,7 @@ impl NativeFloor {
             prefix_hash: self.prefix_hash.clone(),
             retired: false,
             transition_cleanup: None,
+            missing_parked_warned_through: None,
         };
         let current = NativeSubmitFloor::capture_before_submit(&self.execution, &cursor)?;
         (self.valid(self.launch.episode.channel_id) && current.checkpoint() == self.checkpoint())

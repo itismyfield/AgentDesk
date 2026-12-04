@@ -4,9 +4,9 @@ CONSTANTS ParkRule, Case
 VARIABLE restart
 RestartDormant == restart = [mode |-> "dormant"]
 VARIABLES presence, loss, drain, unsealed, successor, writer, parked, alarm,
-          boots, restarted, input, newSource, posted, oldDebt
+          boots, restarted, input, newSource, posted, oldDebt, parkWarning
 vars == <<presence, loss, drain, unsealed, successor, writer, parked, alarm,
-          boots, restarted, input, newSource, posted, oldDebt>>
+          boots, restarted, input, newSource, posted, oldDebt, parkWarning>>
 
 \* Source baseline 7a0c819e12; park-and-run contract, issue 7845.
 \* One unretired missing cursor, no live capture; retained spool debt may remain.
@@ -25,6 +25,7 @@ BaseInit ==
         /\ restarted = FALSE
         /\ input = (IF Case = "superseded" THEN "launched" ELSE "waiting")
         /\ newSource = (Case = "superseded") /\ posted = 0 /\ oldDebt = 1
+        /\ parkWarning = [saved |-> FALSE, count |-> 0]
 
 CanPark == loss = "missing" /\ ~drain
            /\ (successor \/ presence = "absent")
@@ -32,53 +33,63 @@ CanPark == loss = "missing" /\ ~drain
 Min2(n) == IF n > 2 THEN 2 ELSE n
 
 \* Every gateway, execution/standby and owner_cleanup entry reaches this resume.
+\* src/services/tui_o/writer/rotation/missing_park.rs:19
 ResumePark == /\ writer = "booting" /\ ParkRule /\ CanPark
               /\ writer' = "running" /\ parked' = TRUE /\ alarm' = FALSE
+              /\ parkWarning' = IF parkWarning.saved THEN parkWarning
+                                 ELSE [saved |-> TRUE, count |-> Min2(parkWarning.count + 1)]
               /\ UNCHANGED <<presence,loss,drain,unsealed,successor,boots,
                               restarted,input,newSource,posted,oldDebt>>
+\* src/services/tui_o/writer/rotation/readers.rs:166 and src/services/tui_o/writer/rotation/missing_park.rs:3
+ResumeReopened == /\ writer = "booting" /\ restarted /\ loss = "missing" /\ parkWarning.saved
+                  /\ loss' = "restored" /\ writer' = "running" /\ parked' = FALSE /\ alarm' = FALSE
+                  /\ parkWarning' = [parkWarning EXCEPT !.saved = FALSE]
+                  /\ UNCHANGED <<presence,drain,unsealed,successor,boots,
+                                  restarted,input,newSource,posted,oldDebt>>
 ResumeHalt == /\ writer = "booting" /\ ~(ParkRule /\ CanPark)
               /\ writer' = "halted" /\ alarm' = TRUE
               /\ UNCHANGED <<presence,loss,drain,unsealed,successor,parked,boots,
-                              restarted,input,newSource,posted,oldDebt>>
+                              restarted,input,newSource,posted,oldDebt,parkWarning>>
 HostEnds == /\ writer = "halted" /\ writer' = "ended"
             /\ UNCHANGED <<presence,loss,drain,unsealed,successor,parked,alarm,
-                            boots,restarted,input,newSource,posted,oldDebt>>
+                            boots,restarted,input,newSource,posted,oldDebt,parkWarning>>
 PeriodicBoot == /\ writer = "ended" /\ writer' = "booting"
                 /\ boots' = Min2(boots + 1)
                 /\ UNCHANGED <<presence,loss,drain,unsealed,successor,parked,alarm,
-                                restarted,input,newSource,posted,oldDebt>>
+                                restarted,input,newSource,posted,oldDebt,parkWarning>>
 
 \* Pending input cannot create a session until the unchanged readiness gate admits it.
 InputArrives == /\ input = "waiting" /\ input' = "held"
                 /\ UNCHANGED <<presence,loss,drain,unsealed,successor,writer,
-                                parked,alarm,boots,restarted,newSource,posted,oldDebt>>
+                                parked,alarm,boots,restarted,newSource,posted,oldDebt,parkWarning>>
 AdmitInput == /\ input = "held" /\ writer = "running"
               /\ input' = "accepted"
               /\ UNCHANGED <<presence,loss,drain,unsealed,successor,writer,
-                              parked,alarm,boots,restarted,newSource,posted,oldDebt>>
+                              parked,alarm,boots,restarted,newSource,posted,oldDebt,parkWarning>>
 \* FreshSubstitution chooses a fresh UUID/resume=false; startup creates Owed{0}.
 NewSessionSource == /\ input = "accepted" /\ writer = "running"
                     /\ input' = "launched" /\ presence' = "present"
                     /\ newSource' = TRUE /\ successor' = TRUE
                     /\ UNCHANGED <<loss,drain,unsealed,writer,parked,alarm,
-                                    boots,restarted,posted,oldDebt>>
+                                    boots,restarted,posted,oldDebt,parkWarning>>
 PostFirstReply == /\ input \in {"launched", "done"} /\ newSource /\ writer = "running"
                   /\ posted = 0 /\ posted' = Min2(posted + 1) /\ input' = "done"
                   /\ UNCHANGED <<presence,loss,drain,unsealed,successor,writer,
-                                  parked,alarm,boots,restarted,newSource,oldDebt>>
+                                  parked,alarm,boots,restarted,newSource,oldDebt,parkWarning>>
 \* Redundant bind and periodic refresh cannot post a second durable reply.
 RepeatNotification == /\ writer = "running" /\ input = "done" /\ UNCHANGED vars
 \* One bounded process restart resets memory, retaining the new binding/source.
+\* src/services/tui_o/store/spool.rs:429 and src/services/tui_o/writer/rotation/missing_park.rs:43
 Restart == /\ ~restarted /\ writer = "running"
            /\ restarted' = TRUE /\ writer' = "booting" /\ parked' = FALSE /\ boots' = 1
            /\ UNCHANGED <<presence,loss,drain,unsealed,successor,alarm,input,
-                           newSource,posted,oldDebt>>
+                           newSource,posted,oldDebt,parkWarning>>
 \* Resume replays all retained records; parked source debt is still delivered.
 DeliverRetainedSpool == /\ writer = "running" /\ oldDebt = 1 /\ oldDebt' = 0
                        /\ UNCHANGED <<presence,loss,drain,unsealed,successor,writer,
-                                       parked,alarm,boots,restarted,input,newSource,posted>>
+                                       parked,alarm,boots,restarted,input,newSource,posted,parkWarning>>
 Rest == UNCHANGED vars
-BaseNext == ResumePark \/ ResumeHalt \/ HostEnds \/ PeriodicBoot \/ InputArrives \/
+BaseNext == ResumePark \/ ResumeReopened \/ ResumeHalt \/ HostEnds \/ PeriodicBoot \/ InputArrives \/
         AdmitInput \/ NewSessionSource \/ PostFirstReply \/ RepeatNotification \/
         Restart \/ DeliverRetainedSpool \/ Rest
 \* Boot ingress uses one stable (provider, channel, source-id) across gateway and catch-up.
@@ -116,6 +127,8 @@ ReadyHasNoStaleHalt == writer = "running" => ~alarm
 FirstReplyOnce == posted <= 1
 FirstReplyNeedsAdmission == posted = 1 => newSource /\ input = "done"
 ParkedKeepsHost == (writer = "running" /\ parked) => boots = 1
+ParkWarnsOnce == parkWarning.count <= 1
+ReopenClearsParkWarning == loss = "restored" => ~parkWarning.saved
 NewSourceGetsFirstReply == (input = "launched") ~> (posted = 1)
 RetainedSpoolDelivered == (writer = "running" /\ oldDebt = 1) ~> (oldDebt = 0)
 WaitingInputGetsFirstReply == (input = "held") ~> (posted = 1)

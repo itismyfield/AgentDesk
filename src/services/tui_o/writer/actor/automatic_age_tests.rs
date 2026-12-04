@@ -10,6 +10,7 @@ fn cursor(dir: &std::path::Path, bytes: &[u8]) -> Cursor {
         prefix_hash: hex::encode(Sha256::digest(bytes)),
         retired: false,
         transition_cleanup: None,
+        missing_parked_warned_through: None,
     }
 }
 

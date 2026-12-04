@@ -4,6 +4,9 @@ use super::*;
 use crate::logging::observation::{Change, Observations};
 use std::sync::LazyLock;
 
+#[path = "missing_park.rs"]
+mod missing_park;
+
 fn log_source_parked(
     provider: ShadowProvider,
     channel: u64,
@@ -160,7 +163,7 @@ impl<B: BindingEvents> Sources<B> {
                 Err(failed) => return Err(failed.halt_at(&cursor.source)),
             };
             if capture.is_some() {
-                log_source_parked(self.provider, self.channel, &cursor.source, None);
+                missing_park::reopened(writer.store(), self.provider, self.channel, &cursor)?;
             }
             let mut reader = Reader::new(cursor.source.clone(), capture);
             reader.captured_any = captured_any
@@ -232,7 +235,7 @@ impl<B: BindingEvents> Sources<B> {
                 if missing_reader(&self.readers[index]) {
                     if let Err(alarm) = self.cleanup_missing(writer, index, wall_now) {
                         if writer.store().io_failure().is_some()
-                            || !self.park_missing(writer, index, deriver.has_unsealed())
+                            || !self.park_missing(writer, index, deriver.has_unsealed())?
                         {
                             return Err(alarm);
                         }
@@ -279,7 +282,7 @@ impl<B: BindingEvents> Sources<B> {
         if self.reader_config.is_none() {
             for index in 0..self.readers.len() {
                 if missing_reader(&self.readers[index])
-                    && !self.park_missing(writer, index, deriver.has_unsealed())
+                    && !self.park_missing(writer, index, deriver.has_unsealed())?
                 {
                     return Err(WriterAlarm::HaltedMissingSource {
                         source: self.readers[index].source.clone(),
@@ -563,40 +566,6 @@ impl<B: BindingEvents> Sources<B> {
         tracing::info!(channel = self.channel, path = %source.path.display(),
             offset = cursor.captured_through, "[tui_o] retired archive at verified boot EOF");
         Ok(())
-    }
-
-    fn park_missing<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
-        &mut self,
-        writer: &mut ChannelWriter<P, L, A>,
-        index: usize,
-        unsealed: bool,
-    ) -> bool {
-        let reader = &self.readers[index];
-        let store = writer.store();
-        let Some(cursor) = store.cursor(&reader.source) else {
-            return false;
-        };
-        let superseded = self.current.historical(&reader.source);
-        if cursor.retired
-            || (!superseded && self.archived_source(&reader.source))
-            || reader.drain_to.is_some()
-            || !(superseded || self.producer_absent)
-            || (!superseded && unsealed)
-            || !matches!(
-                Fingerprint::path(&reader.source),
-                Err((SourceAnomalyKind::Missing, _))
-            )
-        {
-            return false;
-        }
-        log_source_parked(
-            self.provider,
-            self.channel,
-            &reader.source,
-            Some(cursor.captured_through),
-        );
-        self.readers[index].parked = true;
-        true
     }
 
     fn archived_source(&self, source: &SourceId) -> bool {

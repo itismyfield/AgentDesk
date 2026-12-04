@@ -10,6 +10,9 @@ use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::store::cleanup_witness::CleanupWitness;
 use crate::services::tui_o::store::rotation::Rotation;
 
+#[path = "missing_park.rs"]
+mod missing_park;
+
 /// Each read as it came back; an error stays an error.
 pub(crate) struct TransitionFacts {
     pub rotation: Result<Rotation, String>,

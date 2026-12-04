@@ -38,6 +38,8 @@ pub struct Cursor {
     /// Absent unless an operator's transition cleanup retired the source; never written as null.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition_cleanup: Option<TransitionCleanup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_parked_warned_through: Option<u64>,
 }
 
 mod retention;
@@ -416,6 +418,7 @@ pub(super) fn recover_sources(
             prefix_hash: source.prefix_hash.clone(),
             retired: false,
             transition_cleanup: None,
+            missing_parked_warned_through: None,
         };
         cursors.insert(
             source_key(&source.source_id),
@@ -531,6 +534,7 @@ impl ChannelStore {
                         prefix_hash,
                         retired,
                         transition_cleanup: None,
+                        missing_parked_warned_through: None,
                     };
                     write_cursor(&store.dir, slot.key(), &cursor)?;
                     store.spool_generation += 1;
@@ -868,6 +872,7 @@ mod tests {
                 prefix_hash: first_spooled,
                 retired: false,
                 transition_cleanup: None,
+                missing_parked_warned_through: None,
             };
             std::fs::write(fixture.cursor_path(), serde_json::to_vec(&stale).unwrap()).unwrap();
             let _reboot = renumber::shift(&fixture.path, 1 << 40);

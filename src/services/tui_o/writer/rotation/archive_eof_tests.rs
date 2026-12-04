@@ -29,6 +29,7 @@ impl Fixture {
             prefix_hash: hex::encode(Sha256::digest(body)),
             retired: false,
             transition_cleanup: None,
+            missing_parked_warned_through: None,
         };
         Self {
             dir,

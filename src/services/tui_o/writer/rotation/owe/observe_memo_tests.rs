@@ -205,6 +205,7 @@ fn a_reopened_or_replaced_source_never_answers_from_an_older_memo() {
             prefix_hash: hex::encode(sha2::Sha256::digest(&bytes)),
             retired: false,
             transition_cleanup: None,
+            missing_parked_warned_through: None,
         };
         super::super::open_native(native, channel, ShadowProvider::Claude, &cursor).unwrap();
         assert_eq!(native.as_ref().unwrap().seeds[source].reduced(), 0);

@@ -388,6 +388,7 @@ mod tests {
             prefix_hash,
             retired,
             transition_cleanup: None,
+            missing_parked_warned_through: None,
         }
     }
 

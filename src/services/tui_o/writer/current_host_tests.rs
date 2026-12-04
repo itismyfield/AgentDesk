@@ -1,5 +1,6 @@
 //! Current-source safety through retained cursors, real resume, and the actor's ready boundary.
 use super::*;
+use crate::services::tui_o::store::spool::Cursor as StoredCursor;
 use crate::services::tui_o::writer::actor::{Owing, spawn_projecting};
 use crate::services::tui_o::writer::pieces::UnitDeriver;
 use crate::services::tui_o::writer::rotation::Sources;
@@ -86,13 +87,19 @@ impl View {
     }
 
     fn evidence(&self) -> BTreeMap<PathBuf, Vec<u8>> {
-        fn visit(path: &Path, files: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        fn visit(path: &Path, cursors: bool, files: &mut BTreeMap<PathBuf, Vec<u8>>) {
             for entry in std::fs::read_dir(path).unwrap() {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
-                    visit(&path, files);
+                    visit(&path, cursors, files);
                 } else {
-                    files.insert(path.clone(), std::fs::read(path).unwrap());
+                    let mut bytes = std::fs::read(&path).unwrap();
+                    if cursors {
+                        let mut cursor: StoredCursor = serde_json::from_slice(&bytes).unwrap();
+                        cursor.missing_parked_warned_through = None;
+                        bytes = serde_json::to_vec(&cursor).unwrap();
+                    }
+                    files.insert(path, bytes);
                 }
             }
         }
@@ -104,7 +111,7 @@ impl View {
             .join(CHANNEL.to_string());
         let mut files = BTreeMap::new();
         for directory in ["cursor", "spool"] {
-            visit(&base.join(directory), &mut files);
+            visit(&base.join(directory), directory == "cursor", &mut files);
         }
         assert!(
             files

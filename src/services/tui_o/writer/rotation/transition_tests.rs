@@ -222,6 +222,7 @@ fn reading(
         prefix_hash: String::new(),
         retired: false,
         transition_cleanup: None,
+        missing_parked_warned_through: None,
     };
     sources.validation = Some(Validation {
         cursor,

@@ -103,6 +103,7 @@ impl Fixture {
             prefix_hash: checkpoint.prefix_hash.clone(),
             retired: false,
             transition_cleanup: None,
+            missing_parked_warned_through: None,
         };
         let floor = NativeSubmitFloor::capture_before_submit(&proof, &cursor).unwrap();
         let (writer, port) = owed_writer(store);

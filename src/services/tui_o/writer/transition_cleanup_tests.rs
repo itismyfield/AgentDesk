@@ -45,6 +45,7 @@ fn cursor(n: u64) -> Cursor {
         prefix_hash: format!("{n:064x}"),
         retired: false,
         transition_cleanup: None,
+        missing_parked_warned_through: None,
     }
 }
 

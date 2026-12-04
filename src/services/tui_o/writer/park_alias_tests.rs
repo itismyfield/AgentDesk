@@ -217,7 +217,8 @@ async fn parked_confirmed_empty_session_old_alias_posts_fresh_reply_once_across_
     }
     let (h, empty, filled, bindings) = aliases(true);
     let original = retained(&h, &empty);
-    let cursor = h.channel().cursor(&empty).unwrap().clone();
+    let mut cursor = h.channel().cursor(&empty).unwrap().clone();
+    cursor.missing_parked_warned_through = Some(cursor.captured_through);
     let serial = h.channel().ledger().next_serial();
     std::fs::remove_file(&empty.path).unwrap();
     let _selected = cutover::test_override::force_channels(&[(CHANNEL, ClaudeTui)]);

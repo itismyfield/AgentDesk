@@ -131,6 +131,7 @@ fn rescope_reset_keeps_reader_policy_binding_port_and_suspension() {
             prefix_hash: offsets.2.clone(),
             retired: false,
             transition_cleanup: None,
+            missing_parked_warned_through: None,
         },
         fingerprint: Fingerprint::path(&source).unwrap(),
         observed_at: SystemTime::now(),

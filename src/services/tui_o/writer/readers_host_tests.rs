@@ -133,7 +133,8 @@ struct ReaderHost {
 async fn missing_predecessor_stays_hosted(readers: bool) {
     let mut scene = ReaderHost::legacy(readers, false);
     std::fs::remove_file(&scene.old.path).unwrap();
-    let before = scene.h.channel().cursor(&scene.old).unwrap().clone();
+    let mut before = scene.h.channel().cursor(&scene.old).unwrap().clone();
+    before.missing_parked_warned_through = Some(before.captured_through);
     scene.launch();
     scene
         .wait("a missing superseded source leaves the actor ready", || {
@@ -143,10 +144,7 @@ async fn missing_predecessor_stays_hosted(readers: bool) {
     polls(5).await;
     assert!(scene.ready.accepts(CHANNEL));
     assert!(scene.io.alarms.halted().is_empty());
-    assert_eq!(
-        serde_json::to_vec(scene.h.channel().cursor(&scene.old).unwrap()).unwrap(),
-        serde_json::to_vec(&before).unwrap()
-    );
+    assert_eq!(scene.h.channel().cursor(&scene.old).unwrap(), &before);
     assert!(!scene.h.channel().cursor(&scene.old).unwrap().retired);
     abort(std::mem::take(&mut scene.tasks));
 }

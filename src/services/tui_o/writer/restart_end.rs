@@ -575,6 +575,7 @@ mod tests {
             prefix_hash: hex::encode(Sha256::digest(&bytes)),
             retired: true,
             transition_cleanup: None,
+            missing_parked_warned_through: None,
         };
         let end = end(&binding, &opener, &last, &bytes);
         assert!(cursor.retired && cursor.captured_through > end.cutoff);
