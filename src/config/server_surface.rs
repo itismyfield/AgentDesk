@@ -59,7 +59,7 @@ impl ServerConfig {
 
     /// Build a base URL for self-referencing API calls: `http://{loopback}:{port}`.
     pub fn local_base_url(&self) -> String {
-        format!("http://{}:{}", Self::loopback(), self.port)
+        ["http://", &Self::loopback(), ":", &self.port.to_string()].concat()
     }
 }
 
