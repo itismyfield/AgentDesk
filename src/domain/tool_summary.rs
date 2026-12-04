@@ -339,8 +339,13 @@ fn redact_token_prefixes(input: &str) -> String {
         // alphanumeric/'-'/'_') so words like `task-notification` stay intact.
         Regex::new(r"(?i)(^|[^a-z0-9_-])(?:gh[pousr]_[a-z0-9_]+|github_pat_[a-z0-9_]+|sk-(?:ant-)?[a-z0-9_-]+|xox[bp]-[a-z0-9-]+|(?:AKIA|ASIA)[a-z0-9]+|AIza[a-z0-9_-]+|eyJ[a-z0-9_-]+(?:\.[a-z0-9_-]+){0,2})").expect("known token prefixes")
     });
+    // AWS access key IDs have a fixed shape, so they are masked even right after `-`/`_`.
+    static AWS_KEY_ID: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(^|[^A-Za-z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}\b").expect("AWS access key IDs")
+    });
     let masked = redact_extra_tokens(input);
-    KNOWN.replace_all(&masked, "${1}***").into_owned()
+    let masked = KNOWN.replace_all(&masked, "${1}***");
+    AWS_KEY_ID.replace_all(&masked, "${1}***").into_owned()
 }
 
 fn redact_tokens(input: &str) -> String {
