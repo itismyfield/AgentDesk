@@ -1,5 +1,6 @@
 //! A delegation: a handoff whose origin names the requesting channel, which gets one result card
-//! per ended execution and `[상태]`/`[중단]` controls backed by input-result and turn/stop.
+//! per ended execution and `[상태]`/`[중단]` controls backed by input-result and the cancel of the
+//! channel turn it names.
 
 use poise::serenity_prelude::ChannelId;
 use serde_json::Value;
@@ -185,15 +186,16 @@ impl Actor {
     }
 }
 
-/// The existing APIs a card control calls: input-result to read, turn/stop to stop.
+/// The existing APIs a card control calls: input-result to read, the channel turn cancel to stop.
 #[async_trait::async_trait]
 pub trait DelegationControl {
     async fn input_result(&self, agent_id: &str, origin_id: &str) -> Result<Value, String>;
-    async fn stop(&self, agent_id: &str) -> Result<Value, String>;
+    /// A non-forced cancel of the turn on `channel_id`; each host stops its own way, queue kept.
+    async fn stop(&self, channel_id: &str) -> Result<Value, String>;
 }
 
 /// Only the owner pressing in the requesting channel may read or stop; a stop goes out only while
-/// input-result names a running execution, so a later press never reaches another turn.
+/// input-result names a running execution, and only to the channel that execution runs on.
 pub async fn click_reply(
     control: &(dyn DelegationControl + Sync),
     click: Click,
@@ -215,13 +217,22 @@ pub async fn click_reply(
     };
     let line = status_line(&state);
     let running = state["consumption"] == "consumed" && state["terminal"].is_null();
-    match click {
-        Click::Status => line,
-        Click::Stop if running => match control.stop(&origin.worker_agent).await {
+    let channel = state["channel_id"]
+        .as_str()
+        .filter(|id| running && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
+    match (click, channel) {
+        (Click::Status, _) => line,
+        (Click::Stop, Some(channel)) => match control.stop(channel).await {
+            // A Herdr holder that refused its `/stop` answers 200 with the turn still running.
+            Ok(answer) if answer["turn_status"] == "refused" => {
+                let reason = answer["reason"].as_str().or(answer["intent"].as_str());
+                let reason = reason.unwrap_or("refused");
+                format!("중단 요청이 받아들여지지 않았습니다: {reason}\n{line}")
+            }
             Ok(_) => format!("⏹ 중단을 요청했습니다.\n{line}"),
             Err(error) => format!("중단 요청이 받아들여지지 않았습니다: {error}\n{line}"),
         },
-        Click::Stop => format!("중단할 실행이 없습니다.\n{line}"),
+        (Click::Stop, None) => format!("중단할 실행이 없습니다.\n{line}"),
     }
 }
 

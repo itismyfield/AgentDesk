@@ -245,7 +245,7 @@ S14d부터 DB 함수는 완료 직전 지점에서 멈추고(`PreparedCompletion
 
 ## 공유 reader 전수 참고 (outbox INSERT 밖)
 
-`shared-references.git-grep.txt`는 위 다섯 심볼의 괄호 없는 참조도 포함하므로 AgentChannelBindings의 `.or_else(ProviderKind::default_channel_provider)`(:20)를 놓치지 않는다. 아래 원시 37행은 함수 호출/정의/시험이 섞인 별도 모집단이며 outbox 수치에 더하지 않는다. footer/relay/transport의 census 읽기는 기존 outbound-port 및 TUI 모델의 송신 관측이고 이번 INSERT 전이에 편입하지 않는다. 공통 source/default 구현은 이 설계에서 복제하지 않는다.
+`shared-references.git-grep.txt`는 위 다섯 심볼의 괄호 없는 참조도 포함하므로 AgentChannelBindings의 `.or_else(ProviderKind::default_channel_provider)`(:20)를 놓치지 않는다. 아래 34행은 함수 호출/정의/시험이 섞인 별도 모집단이며 outbox 수치에 더하지 않는다. footer/relay/transport의 census 읽기는 기존 outbound-port 및 TUI 모델의 송신 관측이고 이번 INSERT 전이에 편입하지 않는다. 공통 source/default 구현은 이 설계에서 복제하지 않는다.
 
 |좌표|현재 역할/tx·입력 출처|
 |---|---|
@@ -257,9 +257,6 @@ S14d부터 DB 함수는 완료 직전 지점에서 멈추고(`PreparedCompletion
 |`src/services/discord/outbound/body_census.rs:21`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
 |`src/services/discord/outbound/body_census.rs:188`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
 |`src/services/discord/outbound/body_census.rs:234`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
-|`src/services/discord/outbound/body_census.rs:294`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
-|`src/services/discord/outbound/body_census.rs:308`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
-|`src/services/discord/outbound/body_census.rs:326`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
 |`src/services/discord/outbound/raw_output.rs:29`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
 |`src/services/discord/outbound/raw_output.rs:144`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
 |`src/services/message_outbox/source_registry.rs:50`|관측 leaf/경로: 위 표 참조|

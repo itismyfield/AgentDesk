@@ -15,6 +15,22 @@ const TAIL_GUARD_BYTES: u64 = 4096;
 /// A record still missing its newline past this size halts the source instead of growing memory.
 pub const MAX_PARTIAL_BYTES: usize = 16 * 1024 * 1024;
 
+fn report_oversized_record(
+    start_offset: u64,
+    observed_bytes: usize,
+    lf_arrived: bool,
+    outcome: &'static str,
+) {
+    tracing::info!(
+        name: "oversized_transcript_record",
+        start_offset,
+        observed_bytes,
+        lf_arrived,
+        outcome,
+        "[tui_o] oversized transcript record"
+    );
+}
+
 #[cfg(unix)]
 pub fn file_identity(meta: &Metadata) -> (u64, u64) {
     use std::os::unix::fs::MetadataExt;
@@ -389,6 +405,8 @@ impl SourceCapture {
         let last_newline = chunk.iter().rposition(|b| *b == b'\n');
         let rest = last_newline.map_or(self.partial.len() + chunk.len(), |at| chunk.len() - at - 1);
         if rest > MAX_PARTIAL_BYTES {
+            let start = last_newline.map_or(self.captured_through, |at| cursor + at as u64 + 1);
+            report_oversized_record(start, rest, false, "halted");
             return Err((
                 Kind::Oversized,
                 format!("record without newline passed {rest} bytes"),
@@ -412,6 +430,9 @@ impl SourceCapture {
             (consumed, search) = (search + pos + 1, search + pos + 1);
             if !std::mem::take(&mut self.skip_torn_line) {
                 let (end, line) = (start + line.len() as u64, line[..line.len() - 1].to_vec());
+                if line.len() > MAX_PARTIAL_BYTES {
+                    report_oversized_record(start, line.len(), true, "captured");
+                }
                 records.push(CapturedRecord { start, end, line });
             }
         }
@@ -596,6 +617,91 @@ mod tests {
         file.write_all(b"a").unwrap();
         assert_eq!(poll(&mut capture, budget), Err(Kind::Oversized));
     }
+
+    #[test]
+    fn capture_reports_oversized_record_outcomes() {
+        use std::collections::BTreeMap;
+        use std::sync::{Arc, Mutex};
+        use tracing_subscriber::prelude::*;
+
+        #[derive(Default)]
+        struct Fields(BTreeMap<&'static str, String>);
+
+        impl tracing::field::Visit for Fields {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                self.0.insert(field.name(), format!("{value:?}"));
+            }
+        }
+
+        #[derive(Clone, Default)]
+        struct Reports(Arc<Mutex<Vec<BTreeMap<&'static str, String>>>>);
+
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Reports {
+            fn on_event(
+                &self,
+                event: &tracing::Event<'_>,
+                _: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                if event.metadata().name() == "oversized_transcript_record" {
+                    assert_eq!(*event.metadata().level(), tracing::Level::INFO);
+                    let mut fields = Fields::default();
+                    event.record(&mut fields);
+                    fields.0.remove("message");
+                    self.0.lock().unwrap().push(fields.0);
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let prefix = b"previous\n";
+        let start = prefix.len() as u64;
+        let row_bytes = MAX_PARTIAL_BYTES + 1;
+        let chunk = vec![b'a'; MAX as usize];
+        let reports = Reports::default();
+        let subscriber = tracing_subscriber::registry().with(reports.clone());
+        tracing::subscriber::with_default(subscriber, || {
+            for (name, suffix) in [("complete", &b"a\n"[..]), ("partial", &b"a"[..])] {
+                let path = dir.path().join(name);
+                let mut file = File::create(&path).unwrap();
+                file.write_all(prefix).unwrap();
+                let mut capture =
+                    SourceCapture::open(source_id_for(name, &path).unwrap(), 0).unwrap();
+                assert_eq!(poll(&mut capture, MAX).unwrap().len(), 1);
+                for _ in 0..MAX_PARTIAL_BYTES as u64 / MAX {
+                    file.write_all(&chunk).unwrap();
+                    assert!(poll(&mut capture, MAX).unwrap().is_empty());
+                }
+                file.write_all(suffix).unwrap();
+                if suffix.ends_with(b"\n") {
+                    let records = poll(&mut capture, MAX).unwrap();
+                    let [record] = records.as_slice() else {
+                        panic!("expected one oversized captured record");
+                    };
+                    assert_eq!(record.start, start);
+                    assert_eq!(record.end, start + row_bytes as u64 + 1);
+                    assert_eq!(record.line.len(), row_bytes);
+                    assert!(poll(&mut capture, MAX).unwrap().is_empty());
+                } else {
+                    assert_eq!(poll(&mut capture, MAX), Err(Kind::Oversized));
+                    assert_eq!(poll(&mut capture, MAX), Err(Kind::Oversized));
+                }
+            }
+        });
+
+        let event = |lf_arrived: bool, outcome: &str| {
+            BTreeMap::from([
+                ("start_offset", start.to_string()),
+                ("observed_bytes", row_bytes.to_string()),
+                ("lf_arrived", lf_arrived.to_string()),
+                ("outcome", format!("{outcome:?}")),
+            ])
+        };
+        assert_eq!(
+            *reports.0.lock().unwrap(),
+            [event(true, "captured"), event(false, "halted")],
+        );
+    }
+
     /// Open names the stored source by path and inode: a new inode at the path is refused at once,
     /// while a dev a reboot renumbered opens and polls.
     #[cfg(unix)]

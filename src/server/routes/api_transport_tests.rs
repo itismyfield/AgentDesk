@@ -73,6 +73,149 @@ fn request(method: &str, path: &str, peer: &str, body: &str) -> Request<Body> {
     req
 }
 
+#[test]
+fn claude_accounts_public_response_omits_raw_identity() {
+    use super::claude_accounts_api::{list_response, switch_response};
+    use crate::server::ClaudeRateLimitRefreshOutcome;
+    use crate::services::cswap::{ClaudeAccountsResponse, ClaudeAccountsStatus, CswapError};
+    use axum::Json;
+
+    let email = "private.operator@example.com";
+    let secret = "nested-secret-marker";
+    let reset = "2026-12-03T09:00:00+09:00";
+    let fetched_at = "2026-12-02T23:30:00Z".parse().unwrap();
+    let fresh = ClaudeAccountsResponse {
+        schema_version: 1,
+        status: ClaudeAccountsStatus::Ok,
+        hostname: "fixture-node".to_owned(),
+        instance_id: None,
+        fetched_at,
+        served_at: fetched_at,
+        cache_ttl_seconds: 60,
+        usage_data_stale: false,
+        stale_reason: None,
+        active_account_number: Some(2),
+        accounts: serde_json::from_value(json!([{
+            "number": 2,
+            "email": email,
+            "active": true,
+            "usageStatus": "ok",
+            "usageFetchedAt": email,
+            "metadata": {"private": secret},
+            "usage": {
+                "fiveHour": {"pct": 0, "resetsAt": reset, "metadata": {"private": secret}},
+                "sevenDay": {"pct": 23, "resetsAt": email},
+                "7d Fable": {"pct": 64, "resetsAt": reset, "metadata": {"private": secret}},
+                "scoped": [{"name": "Sonnet", "pct": 39, "resetsAt": reset, "private": secret}],
+                "unapprovedWindow": {"pct": 12, "resetsAt": reset, "private": secret}
+            }
+        }, {
+            "number": 3,
+            "active": false,
+            "usageStatus": "token_expired"
+        }]))
+        .unwrap(),
+    };
+    let stale = ClaudeAccountsResponse {
+        status: ClaudeAccountsStatus::UsageDataStale,
+        usage_data_stale: true,
+        stale_reason: Some(format!("CLI refresh failed for {email} with {secret}")),
+        ..fresh.clone()
+    };
+    let failure = CswapError::CommandFailed {
+        status: "exit status: 1".to_owned(),
+        stderr: format!("CLI error for {email} with {secret}"),
+        stdout: format!("CLI output with {secret}"),
+    };
+    let cases = [
+        ("fresh", Ok(fresh), StatusCode::OK, "ok"),
+        ("stale", Ok(stale), StatusCode::OK, "usage_data_stale"),
+        (
+            "failed",
+            Err(failure),
+            StatusCode::BAD_GATEWAY,
+            "execution_failure",
+        ),
+    ];
+    let mut leaks = Vec::new();
+    let responses = cases.map(|(name, input, expected_http, expected_status)| {
+        let (http, Json(body)) = list_response(input, "fixture-node".to_owned(), None);
+        assert_eq!(http, expected_http, "{name}");
+        let body = serde_json::to_value(body).unwrap();
+        assert_eq!(body["status"], expected_status, "{name}");
+        let serialized = body.to_string();
+        if serialized.contains(email) || serialized.contains(secret) {
+            leaks.push(name);
+        }
+        body
+    });
+    assert!(
+        leaks.is_empty(),
+        "raw CLI identity or secret exposed in {leaks:?}"
+    );
+
+    let [fresh, stale, failure] = responses;
+    for body in [&fresh, &stale] {
+        let account = &body["accounts"][0];
+        assert_eq!(body["activeAccountNumber"], 2);
+        assert_eq!(account["number"], 2);
+        assert_eq!(account["active"], true);
+        assert_eq!(account["label"], "#2");
+        assert_eq!(account["usage"]["fiveHour"]["pct"], 0.0);
+        assert_eq!(account["usage"]["fiveHour"]["resetsAt"], reset);
+        assert_eq!(account["usage"]["sevenDay"]["pct"], 23.0);
+        assert!(account["usage"]["sevenDay"]["resetsAt"].is_null());
+        assert_eq!(account["usage"]["7d Fable"]["pct"], 64.0);
+        assert_eq!(account["usage"]["7d Sonnet"]["pct"], 39.0);
+        assert!(account["usage"].get("unapprovedWindow").is_none());
+        assert_eq!(body["accounts"][1]["usageStatus"], "token_expired");
+    }
+    assert_eq!(stale["usageDataStale"], true);
+    assert_eq!(stale["staleCode"], "refresh_failed");
+    assert_eq!(stale["staleReason"], "Claude usage refresh failed");
+    assert_eq!(failure["code"], "execution_failure");
+    let (missing_status, missing) =
+        list_response(Err(CswapError::NotInstalled), "fixture-node".into(), None);
+    let switched = serde_json::from_value(json!({
+        "switched": true, "from": {"email": email}, "to": 2,
+        "reason": email, "debug": {"identity": secret}
+    }))
+    .unwrap();
+    let (switch_status, switch) = switch_response(
+        switched,
+        "fixture-node".into(),
+        None,
+        fetched_at,
+        Some(ClaudeRateLimitRefreshOutcome {
+            triggered: true,
+            dispatch_gate_refreshed: false,
+            refreshed_at: None,
+            reason: Some("refresh_scheduled"),
+            error: Some(email.into()),
+        }),
+    );
+
+    let missing = serde_json::to_value(missing.0).unwrap();
+    for (description, body) in [("missing CLI", &missing), ("switch", &switch.0)] {
+        let serialized = body.to_string();
+        assert!(
+            !serialized.contains(email),
+            "{description} contains raw identity"
+        );
+        assert!(
+            !serialized.contains(secret),
+            "{description} contains raw CLI data"
+        );
+    }
+    assert_eq!(missing_status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(missing["code"], "not_installed");
+    assert_eq!(switch_status, StatusCode::OK);
+    assert_eq!(switch["switched"], true);
+    assert!(switch["from"].is_null());
+    assert_eq!(switch["to"], 2);
+    assert_eq!(switch["rateLimitRefresh"]["triggered"], true);
+}
+
 #[tokio::test]
 async fn search_requires_auth_and_redacts_results_pg() {
     let root = crate::config::TestRuntimeRootGuard::new();

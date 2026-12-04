@@ -1,8 +1,9 @@
 //! A native-owned turn's completion records, read from its own proven run instead of the bridge
-//! body: the transcript row, the channel session selector, the scheduled outcome and work dispatch.
+//! body: the first input reaction, transcript, session selector, scheduled outcome and work dispatch.
 use super::*;
 use crate::db::session_transcripts::{PersistSessionTranscript, SessionTranscriptEvent};
 use crate::services::discord::inflight::InflightTurnState;
+use crate::services::discord::outbound::completed_turn_ledger::o_pending;
 use crate::services::scheduled_messages::turn_completion::{
     ScheduledTurnOutcome, classify, terminal_error_event,
 };
@@ -26,20 +27,24 @@ pub async fn record(
     captured: Option<&InflightTurnState>,
     actor: Option<&CancelToken>,
 ) {
-    let (Some(source), Some(captured)) = (evidence.ticket.source.as_ref(), captured) else {
+    let (Some(source), Some(episode), Some(captured)) = (
+        evidence.ticket.source.as_ref(),
+        evidence.ticket.owning_episode.as_ref(),
+        captured,
+    ) else {
         return;
     };
-    if evidence.ticket.owning_episode.is_none() || evidence.disposition != Disposition::Executed {
+    if evidence.disposition != Disposition::Executed {
         return;
     }
     #[cfg(any(test, feature = "test-support"))]
     let _registry_lock = hook_tests::lock_registry();
+    let Some(saved) = &settlement.outcome else {
+        return;
+    };
     if settlement.ticket != evidence.ticket
         || settlement.cleanup_complete
-        || !settlement
-            .outcome
-            .as_ref()
-            .is_some_and(|saved| saved.disposition == Disposition::Executed)
+        || saved.disposition != Disposition::Executed
     {
         return;
     }
@@ -59,7 +64,17 @@ pub async fn record(
         return;
     }
     match read_run(evidence, source) {
-        Ok((body, events)) => write(shared, &row, &source.session_id, &body, &events, actor).await,
+        Ok((body, events)) => {
+            if row.channel_id == evidence.ticket.channel_id
+                && row.user_msg_id == episode.user_message_id
+                && row.born_generation == episode.generation
+                && row.turn_nonce.as_deref() == Some(episode.turn_nonce.as_str())
+                && saved.range == Some([evidence.range.0, evidence.range.1])
+            {
+                o_pending::mark_done(shared, &row, MessageId::new(row.user_msg_id)).await;
+            }
+            write(shared, &row, &source.session_id, &body, &events, actor).await;
+        }
         Err(error) => tracing::warn!(
             channel_id = row.channel_id,
             user_msg_id = row.user_msg_id,

@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RUN = """set -o pipefail
 mkdir -p target/clippy-observation
 cargo clippy --workspace --all-targets --features adk-base/test-support --message-format=json -- -W clippy::all | tee target/clippy-observation/diagnostics.jsonl
-${{ runner.environment == 'self-hosted' && 'ADK_CARGO_SLOT_HELD=1 ' || '' }}python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref HEAD^1
+python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref HEAD^1
 """
 PR_RUN = RUN.replace("--base-ref HEAD^1", '--base-ref "$CLIPPY_BASE_REF"')
 
@@ -71,34 +71,31 @@ class QualityWiringTest(unittest.TestCase):
             env = dict(os.environ, PATH=str(root / "bin") + ":" + os.environ["PATH"], RUSTC_VERSION=RUSTC, RUNNER_OS="Linux")
             env.pop("ADK_CARGO_SLOT_HELD", None)
             from tests.test_clippy_warning_count import stream
-            from tests.test_fast_check_ci_wiring import eval_expression
             warning = {"reason": "compiler-message", "message": {"level": "warning"}}
             finished = {"reason": "build-finished", "success": True}
-            for run, runner in ((run, runner) for run in (RUN, PR_RUN) for runner in ("self-hosted", "github-hosted")):
-                env["CLIPPY_BASE_REF"] = "HEAD^1"
-                script = re.sub(r"\$\{\{ [^{}]+ \}\}", lambda m: eval_expression(m[0], {"runner.environment": runner}), run)
-                limit = json.loads((ROOT / "scripts/clippy_warning_baseline.json").read_text())["warnings"]
+            env["CLIPPY_BASE_REF"] = "HEAD^1"
+            limit = json.loads((ROOT / "scripts/clippy_warning_baseline.json").read_text())["warnings"]
+            for run in (RUN, PR_RUN):
                 for payload, rc, expected in ((stream(*([warning] * limit), finished), 0, 0), (stream(*([warning] * (limit + 1)), finished), 0, 1), ("garbage", 0, 1), ("garbage", 17, 17)):
-                    with self.subTest(run=run, runner=runner, cargo_rc=rc, gate_rc=expected):
+                    with self.subTest(run=run, cargo_rc=rc, gate_rc=expected):
                         env.update(PAYLOAD=payload, RC=str(rc))
                         report = root / "target/clippy-observation/report.json"
                         report.unlink(missing_ok=True)
                         (root / "version_held").unlink(missing_ok=True)
-                        result = subprocess.run(["bash", "-e", "-c", script], cwd=root, env=env, capture_output=True, text=True)
+                        result = subprocess.run(["bash", "-e", "-c", run], cwd=root, env=env, capture_output=True, text=True)
                         self.assertEqual(result.returncode, expected, result.stderr)
                         self.assertEqual((root / "argv").read_text().strip(), "clippy --workspace --all-targets --features adk-base/test-support --message-format=json -- -W clippy::all")
                         if payload == "garbage" and rc == 0:
                             self.assertFalse(json.loads(report.read_text())["valid"])
-                        # The Clippy build takes the WSL cargo slot; only the later version query skips it.
                         self.assertEqual((root / "build_held").read_text(), "")
                         if rc == 17:
                             self.assertFalse(report.exists())
                         else:
-                            self.assertEqual((root / "version_held").read_text(), "1" if runner == "self-hosted" else "")
+                            self.assertEqual((root / "version_held").read_text(), "")
 
     def test_configured_denies_are_documented(self):
         import tomllib
-        lints = tomllib.loads((ROOT / "Cargo.toml").read_text())["lints"]["clippy"]
+        lints = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["lints"]["clippy"]
         doc = (ROOT / "docs/ci/rust-quality-gates.md").read_text()
         self.assertEqual(sum((v.get("level") if isinstance(v, dict) else v) == "deny"
                              for v in lints.values()), 11)
@@ -194,16 +191,27 @@ class QualityWiringTest(unittest.TestCase):
             "Effective denies for lib/bin under the staged command:")]
         self.assertEqual(len(paragraphs), 1)
         effective = set(re.findall(r"`([a-z_]+)`", paragraphs[0]))
-        lints = tomllib.loads((ROOT / "Cargo.toml").read_text())["lints"]["clippy"]
-        self.assertLessEqual(effective, {lint for lint, level in lints.items()
-                                         if (level.get("level") if isinstance(level, dict) else level) == "deny"})
-        group_members = effective - {"dbg_macro", "todo", "unimplemented"}
-        self.assertTrue(group_members, "document the effective group-member deny")
-        for filename in ("src/lib.rs", "src/main.rs"):
-            code, ambiguous = neutralize_source((ROOT / filename).read_text())
-            self.assertFalse(ambiguous, filename)
-            attributes = re.match(r"\s*(?:#!\[[^\[\]]*\]\s*)*", code).group()
-            for lint in sorted(group_members):
-                with self.subTest(crate=filename, lint=lint):
-                    self.assertRegex(attributes, r"#!\[\s*deny\s*\([^)]*\bclippy::"
-                                     + re.escape(lint) + r"\b[^)]*\)\s*\]")
+        group_members = {
+            "await_holding_lock", "correctness", "drop_non_drop", "mistyped_literal_suffixes",
+        }
+        self.assertEqual(effective, group_members | {"dbg_macro", "todo", "unimplemented"})
+        metadata = json.loads(subprocess.check_output(
+            ["cargo", "metadata", "--offline", "--no-deps", "--format-version", "1"], cwd=ROOT,
+        ))
+        lib_bin_kinds = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro", "bin"}
+        for package in metadata["packages"]:
+            manifest = Path(package["manifest_path"])
+            with self.subTest(package=package["name"], manifest=manifest.relative_to(ROOT)):
+                self.assertEqual(tomllib.loads(manifest.read_text()).get("lints"), {"workspace": True})
+
+            for target in package["targets"]:
+                if lib_bin_kinds.isdisjoint(target["kind"]):
+                    continue
+                source = Path(target["src_path"]).resolve()
+                with self.subTest(package=package["name"], crate=source.relative_to(ROOT)):
+                    code, ambiguous = neutralize_source(source.read_text())
+                    self.assertFalse(ambiguous, source)
+                    attributes = re.match(r"\s*(?:#!\[[^\[\]]*\]\s*)*", code).group()
+                    for lint in sorted(group_members):
+                        self.assertRegex(attributes, r"#!\[\s*deny\s*\([^)]*\bclippy::"
+                                         + re.escape(lint) + r"\b[^)]*\)\s*\]", lint)

@@ -1,5 +1,54 @@
 use super::*;
 
+use crate::services::tui_o::shadow::ShadowProvider;
+use crate::services::tui_o::writer::AlarmSink;
+use crate::services::tui_o::writer::actor::{POLL_INTERVAL, run_channel_at};
+use crate::services::tui_o::writer::confirm::SETTLE_DEADLINE;
+use crate::services::tui_o::writer::local_retry::LOCAL_RETRY_DELAY;
+use crate::services::tui_o::writer::test_support::{Alarms, FakeLease, startup_log};
+use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
+use tokio::time::Instant;
+
+struct PollObserver {
+    alarms: Alarms,
+    tended: watch::Sender<Option<Instant>>,
+}
+
+impl AlarmSink for PollObserver {
+    fn raise(&self, channel: u64, alarm: WriterAlarm) {
+        self.alarms.raise(channel, alarm);
+    }
+
+    fn reconcile_reader_count(&self, channel: u64, count: usize) {
+        self.alarms.reconcile_reader_count(channel, count);
+        // Source tending follows the delivery and re-post decision in each poll.
+        self.tended.send_replace(Some(Instant::now()));
+    }
+}
+
+type ObservedWriter = ChannelWriter<FakePort, Arc<FakeLease>, PollObserver>;
+
+async fn advance_to_poll(tended: &watch::Receiver<Option<Instant>>, at: Instant) {
+    let delay = at
+        .checked_duration_since(Instant::now())
+        .expect("target poll time has not passed");
+    tokio::time::advance(delay).await;
+    poll_within(
+        async || {
+            // Keep the runtime runnable while PG responds so the clock stays at this poll.
+            while *tended.borrow() != Some(at) {
+                tended.has_changed().expect("writer is still running");
+                tokio::task::yield_now().await;
+            }
+            Ok(())
+        },
+        Duration::from_secs(5),
+        "writer tended sources after the re-post decision",
+    )
+    .await
+    .unwrap();
+}
+
 struct ReadyPg {
     runner: Runner,
     pool: PgPool,
@@ -9,7 +58,7 @@ struct ReadyPg {
     turns: Arc<AtomicUsize>,
 }
 
-impl RepostHook<Writer> for ReadyPg {
+impl RepostHook<ObservedWriter> for ReadyPg {
     fn original(&mut self, _: u64, _: PieceRecord) -> Turned<'_, OriginalGate> {
         self.armed = true;
         Box::pin(std::future::ready(OriginalGate::SendLocal))
@@ -21,7 +70,7 @@ impl RepostHook<Writer> for ReadyPg {
             crate::services::tui_o::repost::projection::ReceiptOverlay::Disabled,
         ))
     }
-    fn turn<'a>(&'a mut self, writer: &'a mut Writer) -> Turned<'a, ()> {
+    fn turn<'a>(&'a mut self, writer: &'a mut ObservedWriter) -> Turned<'a, ()> {
         Box::pin(async move {
             if !self.armed {
                 return;
@@ -68,57 +117,91 @@ async fn local_retry_not_found_poll_holds_ready_pg_and_following_ordinary_work_p
             armed: false,
             turns: turns.clone(),
         };
-        let mut writer = harness.writer();
-        writer = writer.with_repost(Some(Box::new(hook)));
-        let (stop, task) = spawn(writer);
+        let (tended, mut polls) = watch::channel(None);
+        let alarms = PollObserver {
+            alarms: harness.alarms.clone(),
+            tended,
+        };
+        let bindings = startup_log(&mut harness.writer());
+        let writer = ChannelWriter::new(
+            harness.channel(),
+            harness.gate.clone(),
+            harness.port.clone(),
+            harness.lease.clone(),
+            alarms,
+        )
+        .with_repost(Some(Box::new(hook)));
         append(&path, &row("root", "local payload"));
         if following {
             append(&path, &row("following", "following"));
         }
-        for _ in 0..4000 {
-            if harness
-                .alarms
-                .raised
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|a| matches!(a, WriterAlarm::NotFound { .. }))
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert!(
-            harness
-                .alarms
-                .raised
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|a| matches!(a, WriterAlarm::NotFound { .. }))
-        );
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        tokio::time::pause();
+        let started = Instant::now();
+        // The ledger stamps outcomes with wall UTC. Leave room for virtual settlement before it.
+        let utc = Utc::now() - chrono::Duration::from_std(SETTLE_DEADLINE).unwrap();
+        let (stop, stopped) = watch::channel(false);
+        let task = tokio::spawn(run_channel_at(
+            writer,
+            ShadowProvider::Claude,
+            bindings,
+            stopped,
+            utc,
+        ));
+        let serial = await_within(
+            async {
+                loop {
+                    polls.changed().await.expect("writer is still running");
+                    if let Some(serial) =
+                        harness
+                            .alarms
+                            .raised
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .find_map(|alarm| match alarm {
+                                WriterAlarm::NotFound { serial } => Some(*serial),
+                                _ => None,
+                            })
+                    {
+                        break serial;
+                    }
+                }
+            },
+            SETTLE_DEADLINE + POLL_INTERVAL * 4,
+        )
+        .await;
+        let store = harness.channel();
+        let record = store.ledger().piece(serial).expect("settled local piece");
+        assert_eq!(record.outcome, Some(PieceOutcome::NotFound));
+        let settled = record
+            .outcome_at
+            .expect("ledger recorded the settlement time");
+        let due = started + (settled - utc).to_std().unwrap() + LOCAL_RETRY_DELAY;
         assert_eq!(harness.port.posts(), ["local payload"]);
         assert_eq!(
             (turns.load(Ordering::SeqCst), io.wire()),
             (0, 0),
             "same NotFound poll"
         );
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        let tick = Duration::from_millis(1);
+        let before = due - tick;
+        advance_to_poll(&polls, before).await;
         assert_eq!(
             (turns.load(Ordering::SeqCst), io.wire()),
             (0, 0),
             "delay blocks PG"
         );
         assert_eq!(harness.port.posts(), ["local payload"]);
-        tokio::time::sleep(Duration::from_secs(33)).await;
+        // The next poll's sleep can round up to the next millisecond.
+        advance_to_poll(&polls, before + POLL_INTERVAL + tick).await;
         assert_eq!(io.wire(), 1);
         let posts = harness.port.posts();
         assert_eq!(&posts[..2], ["local payload", "local payload"]);
         if following {
             assert_eq!(posts[2], "following");
         }
-        halt(stop, task).await;
+        await_within(halt(stop, task), WAIT_CAP).await;
+        tokio::time::resume();
     }
     pool.close().await;
     db.drop().await;
