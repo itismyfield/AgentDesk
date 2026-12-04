@@ -10,7 +10,8 @@ pub(super) struct Created {
 
 pub(super) async fn create(
     pool: &PgPool,
-    owner: &HostedOwner,
+    (owner, kind): (&HostedOwner, SessionIdentityKind),
+    relay: RecordedRelay,
     endpoint: &HerdrLaunchEndpoint,
     command: HerdrLaunchCommand,
     host: &Arc<dyn HerdrLaunchHost>,
@@ -25,7 +26,7 @@ pub(super) async fn create(
         if let Err(detail) = host.grants().save(grant.clone()).await {
             return Err(retire_unsent(
                 pool,
-                owner,
+                (owner, kind),
                 nonce,
                 HerdrLaunchError::GrantUnavailable(detail),
             )
@@ -47,8 +48,9 @@ pub(super) async fn create(
                 Ok(permit) => permit,
                 Err(detail) => return HerdrCreateOutcome::NotSent(detail),
             };
+            let create = HostCreate::herdr_user_default(host, &request, &permit);
             host_for(HostKind::Herdr)
-                .create(HostCreate::herdr_user_default(host, &request, &permit))
+                .create(recorded(create, relay.as_ref()))
                 .into_herdr()
         })
         .await;
@@ -57,7 +59,7 @@ pub(super) async fn create(
         // Repeat E7 immediately before the legacy create, preserving its original ordering.
         let Some(restore_off_witness) = restore_off_witness(host, endpoint).await else {
             let error = HerdrLaunchError::NotSent(RESTORE_RESUME_NOT_OFF.into());
-            return Err(retire_unsent(pool, owner, nonce, error).await);
+            return Err(retire_unsent(pool, (owner, kind), nonce, error).await);
         };
         let witness = restore_off_witness.clone();
         let request = HerdrCreateRequest {
@@ -74,8 +76,9 @@ pub(super) async fn create(
                 Ok(permit) => permit,
                 Err(detail) => return HerdrCreateOutcome::NotSent(detail),
             };
+            let create = HostCreate::herdr(host, &request, &permit);
             host_for(HostKind::Herdr)
-                .create(HostCreate::herdr(host, &request, &permit))
+                .create(recorded(create, relay.as_ref()))
                 .into_herdr()
         })
         .await;
@@ -86,4 +89,27 @@ pub(super) async fn create(
         created,
         sent_at,
     })
+}
+
+/// The create carries the relay so the host admits it against its plan.
+#[cfg(unix)]
+fn recorded<'a>(
+    create: HostCreate<'a>,
+    relay: Option<&'a Arc<crate::services::agy_acp::relay::launch::RelayLaunch>>,
+) -> HostCreate<'a> {
+    match relay {
+        Some(relay) => create.recorded(relay),
+        None => create,
+    }
+}
+
+#[cfg(not(unix))]
+fn recorded<'a>(
+    create: HostCreate<'a>,
+    relay: Option<&std::convert::Infallible>,
+) -> HostCreate<'a> {
+    match relay {
+        Some(never) => match *never {},
+        None => create,
+    }
 }
