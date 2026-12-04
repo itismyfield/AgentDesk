@@ -101,7 +101,7 @@ impl Report {
             "BLOCKED"
         } else if self.missing > 0 || self.read_failures > 0 {
             "INCOMPLETE"
-        } else if self.checked == 0 {
+        } else if self.records == 0 {
             "NO_DATA"
         } else {
             "CLEAN"
@@ -153,14 +153,18 @@ fn replay(args: &ReplayArgs, home: &Path) -> Result<Report, String> {
     let mut targets = Vec::new();
     for root in roots {
         match root.canonicalize() {
-            Ok(root) if root.starts_with(&home) => list(&root, cutoff, &mut targets, &mut report),
+            Ok(root) if root.starts_with(&home) => {
+                list(&root, &home, cutoff, &mut targets, &mut report)
+            }
             Ok(_) => return Err("o replay: root is outside the home directory".into()),
-            // No root yet means nothing to check (NO_DATA), not a target that went unread.
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            // An absent default root means nothing to check yet; a named root that is gone is unread.
+            Err(error) if error.kind() == io::ErrorKind::NotFound && args.root.is_empty() => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => report.missing += 1,
             Err(_) => report.read_failures += 1,
         }
     }
     targets.sort();
+    targets.dedup();
     report.files = targets.len() as u64;
     for path in targets {
         derive_file(&path, args.provider.shadow(), &mut report);
@@ -171,7 +175,13 @@ fn replay(args: &ReplayArgs, home: &Path) -> Result<Report, String> {
 
 /// Collects `*.jsonl` files modified since `cutoff`; a listed file that cannot be stat'ed is
 /// counted as unobserved rather than skipped.
-fn list(dir: &Path, cutoff: SystemTime, targets: &mut Vec<PathBuf>, report: &mut Report) {
+fn list(
+    dir: &Path,
+    home: &Path,
+    cutoff: SystemTime,
+    targets: &mut Vec<PathBuf>,
+    report: &mut Report,
+) {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) => return report.unreadable(&error),
@@ -186,12 +196,24 @@ fn list(dir: &Path, cutoff: SystemTime, targets: &mut Vec<PathBuf>, report: &mut
         };
         let path = entry.path();
         if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            list(&path, cutoff, targets, report);
+            list(&path, home, cutoff, targets, report);
             continue;
         }
         if path.extension().is_none_or(|ext| ext != "jsonl") {
             continue;
         }
+        // Targets are named by their resolved path, so a link out of the home is never read.
+        let path = match path.canonicalize() {
+            Ok(path) if path.starts_with(home) => path,
+            Ok(_) => {
+                report.read_failures += 1;
+                continue;
+            }
+            Err(error) => {
+                report.unreadable(&error);
+                continue;
+            }
+        };
         match std::fs::metadata(&path) {
             Ok(meta) if !meta.is_file() => report.read_failures += 1,
             Ok(meta) if meta.modified().is_ok_and(|modified| modified < cutoff) => {}
@@ -316,9 +338,13 @@ mod replay_tests {
     }
 
     fn replay_in(home: &Path) -> (String, Result<(), String>) {
+        replay_roots(home, Vec::new())
+    }
+
+    fn replay_roots(home: &Path, root: Vec<PathBuf>) -> (String, Result<(), String>) {
         let args = ReplayArgs {
             provider: ReplayProvider::Claude,
-            root: Vec::new(),
+            root,
             days: 7,
         };
         let mut out = Vec::new();
@@ -385,6 +411,31 @@ mod replay_tests {
         assert_eq!(field(&line, "records"), "1");
         assert_eq!(field(&line, "partial_tails"), "1");
         assert_eq!(field(&line, "blocked"), "0");
+
+        // A file holding only an unfinished first record gave the deriver nothing to check.
+        let empty = tempfile::tempdir().unwrap();
+        transcript(empty.path(), "a.jsonl", &[], r#"{"type":"assistant","#);
+        let (line, result) = replay_in(empty.path());
+        assert_eq!(field(&line, "status"), "NO_DATA", "{line}");
+        assert_eq!(field(&line, "records"), "0");
+        assert_eq!(result, Err("o replay: status NO_DATA".into()));
+    }
+
+    #[test]
+    fn a_named_root_that_is_gone_is_unread_and_overlapping_roots_count_each_file_once() {
+        let home = tempfile::tempdir().unwrap();
+        transcript(home.path(), "a.jsonl", &[assistant("m", "x")], "");
+        let projects = home.path().join(".claude/projects");
+        let roots = vec![projects.clone(), projects.join("p"), projects.clone()];
+        let (line, result) = replay_roots(home.path(), roots.clone());
+        assert_eq!(result, Ok(()), "{line}");
+        assert_eq!((field(&line, "files"), field(&line, "records")), ("1", "1"));
+
+        let gone = [roots, vec![home.path().join("gone")]].concat();
+        let (line, result) = replay_roots(home.path(), gone);
+        assert_eq!(field(&line, "status"), "INCOMPLETE", "{line}");
+        assert_eq!(field(&line, "missing"), "1");
+        assert_eq!(result, Err("o replay: status INCOMPLETE".into()));
     }
 
     #[test]
@@ -443,5 +494,19 @@ mod replay_tests {
         let error = replay_to(&args, home.path(), &mut out).unwrap_err();
         assert!(out.is_empty());
         assert!(!error.contains(outside.path().to_str().unwrap()), "{error}");
+
+        // A transcript link leading out of the home is refused before it is opened.
+        let linked = tempfile::tempdir().unwrap();
+        let away = transcript(outside.path(), "away.jsonl", &[assistant("m", "x")], "");
+        let dir = linked.path().join(".claude/projects");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::os::unix::fs::symlink(away, dir.join("link.jsonl")).unwrap();
+        let (line, result) = replay_in(linked.path());
+        assert_eq!(field(&line, "status"), "INCOMPLETE", "{line}");
+        assert_eq!(
+            (field(&line, "read_failures"), field(&line, "records")),
+            ("1", "0")
+        );
+        assert!(result.is_err());
     }
 }
