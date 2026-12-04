@@ -193,10 +193,10 @@ fn history_v2_enqueue_evidence_survives_slot_return_and_blocks_late_command_misa
 #[test]
 fn history_v2_five_thousand_registrations_return_slots_and_keep_old_recognition() {
     let _root = TestRuntimeRootGuard::new();
-    let (_dir, path, history) = setup();
+    let (_dir, path, mut history) = setup();
     // A reduced slot limit drives the same transaction and publication path past the boundary.
     const CAPACITY: usize = 32;
-    let history = history.with_capacity(CAPACITY);
+    history.capacity = CAPACITY;
     std::fs::write(
         &path,
         "{\"type\":\"session_meta\",\"payload\":{\"id\":\"native\",\"cwd\":\"/tmp\"}}\n",

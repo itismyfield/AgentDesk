@@ -205,8 +205,7 @@ pub struct Registry {
     /// (old, candidate) of a publication whose durability is unconfirmed.
     pending: Arc<Mutex<PendingPublication>>,
     encode_fault: Arc<std::sync::atomic::AtomicBool>,
-    /// Test-only active slot limit for this handle; production always uses `CAPACITY`.
-    #[cfg(test)]
+    /// Active slot limit for this handle; only tests lower it below `CAPACITY`.
     capacity: usize,
 }
 impl Registry {
@@ -216,20 +215,11 @@ impl Registry {
             cached: Arc::default(),
             pending: Arc::new(Mutex::new(None)),
             encode_fault: Arc::default(),
-            #[cfg(test)]
             capacity: CAPACITY,
         }
     }
-    #[cfg(test)]
-    pub(crate) fn with_capacity(mut self, capacity: usize) -> Self {
-        self.capacity = capacity;
-        self
-    }
     fn capacity(&self) -> usize {
-        #[cfg(test)]
-        return self.capacity;
-        #[cfg(not(test))]
-        CAPACITY
+        self.capacity
     }
     pub fn runtime() -> Result<Self, String> {
         Ok(Self::shared(path()?))
