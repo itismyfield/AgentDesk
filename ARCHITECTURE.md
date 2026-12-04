@@ -3176,6 +3176,8 @@ src/
 │   │   │   │   ├── completion.rs
 │   │   │   │   ├── completion_actor_capture_tests.rs
 │   │   │   │   └── interrupted_adoption_tests.rs
+│   │   │   ├── fixture_test_support/
+│   │   │   │   └── residual_frames_test_support.rs
 │   │   │   ├── jsonl_rotation/
 │   │   │   │   ├── backstop.rs
 │   │   │   │   ├── backstop_tests.rs

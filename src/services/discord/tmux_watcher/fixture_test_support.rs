@@ -6,7 +6,7 @@ use crate::services::discord::outbound::o_delivery_evidence::tests::{Fixture, bo
 use std::sync::atomic::Ordering;
 
 #[cfg(test)]
-#[path = "fixture_test_support/residual_frames.rs"]
+#[path = "fixture_test_support/residual_frames_test_support.rs"]
 pub(super) mod residual_frames;
 
 pub async fn flush_dlq_tasks() {

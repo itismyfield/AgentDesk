@@ -3,6 +3,7 @@ use std::io::Write;
 use super::*;
 use crate::config::{TestEnvVarGuard, TestRuntimeRootGuard, test_env_lock};
 use crate::dispatch::test_support::DispatchPostgresTestDb;
+use crate::services::discord::inflight::save_inflight_state_create_new;
 
 /// Records Claude writes after an injected turn's Stop hook summary; none carries a body.
 pub(in super::super) fn append_after_stop_hook(f: &mut Fixture) {
@@ -127,7 +128,7 @@ async fn residual_frame_case(
     };
     let mut before = f.row.clone();
     before.turn_start_offset = Some(turn_start);
-    save_inflight_state(&before).unwrap();
+    save_inflight_state_create_new(&before).unwrap();
     let authority = watcher_soft_terminal_has_turn_authority(
         Some(&before),
         f.row.tmux_session_name.as_deref().unwrap(),
