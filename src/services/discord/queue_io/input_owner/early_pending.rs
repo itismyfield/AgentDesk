@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use poise::serenity_prelude::{ChannelId, MessageId};
 
+use crate::services::discord::synthetic_headless_message_id::is_internal_message_id;
 use crate::services::discord::turn_view_reconciler::{
     AcceptSettle, TurnViewIdentity, TurnViewTarget,
 };
@@ -20,7 +21,7 @@ pub(crate) fn eligible(raw: &Intervention) -> bool {
     !raw.author_is_bot
         && !raw.text.starts_with(DISPATCH_PREFIX)
         && crate::services::discord::reaction_lifecycle::is_real_discord_message_id(raw.message_id)
-        && !crate::services::discord::is_internal_message_id(raw.message_id)
+        && !is_internal_message_id(raw.message_id)
 }
 
 /// Puts the early ⏳ on the input the owner just opened its idle head with. The record lands only
