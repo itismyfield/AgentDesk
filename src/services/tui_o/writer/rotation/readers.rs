@@ -4,6 +4,9 @@ use super::*;
 use crate::logging::observation::{Change, Observations};
 use std::sync::LazyLock;
 
+#[path = "missing_park.rs"]
+mod missing_park;
+
 fn log_source_parked(
     provider: ShadowProvider,
     channel: u64,
@@ -115,7 +118,7 @@ impl<B: BindingEvents> Sources<B> {
             .collect();
         self.reevaluate_boundaries(writer, deriver, owed, false)?;
         for cursor in cursors {
-            let (key, mut captured_any) = (source_key(&cursor.source), false);
+            let key = source_key(&cursor.source);
             self.sync_parent(&key, |parent| consumed.get(&source_key(parent)).cloned());
             if let Some(SourceLink {
                 boundary: Boundary::Pending { .. },
@@ -125,21 +128,20 @@ impl<B: BindingEvents> Sources<B> {
                 let source = cursor.source.clone();
                 self.raised.push(WriterAlarm::BoundaryPending { source });
             }
-            let replay =
-                writer
-                    .store()
-                    .for_each_frame(&cursor.source, |frame, identity_version| {
-                        if let SpoolFrame::Record(record) = frame {
-                            records += 1;
-                            captured_any = true;
-                            self.owe(deriver, owed, &cursor.source, &record, identity_version);
-                        }
-                    });
-            replay.map_err(halted("spool replay"))?;
-            let missing = matches!(
-                Fingerprint::path(&cursor.source),
-                Err((SourceAnomalyKind::Missing, _))
-            );
+            let missing_now = || {
+                matches!(
+                    Fingerprint::path(&cursor.source),
+                    Err((SourceAnomalyKind::Missing, _))
+                )
+            };
+            let settled = self
+                .settled_parked_replay(&cursor, &key)
+                .filter(|_| missing_now());
+            let mut captured_any = match settled {
+                Some(captured_any) => captured_any,
+                None => self.replay_cursor(writer.store(), deriver, owed, &cursor, &mut records)?,
+            };
+            let missing = missing_now();
             let capture = match self.reopen_native(&cursor) {
                 Ok(capture) => Some(capture),
                 Err(Reopen::Unread(_)) if cursor.retired => None,
@@ -160,6 +162,11 @@ impl<B: BindingEvents> Sources<B> {
                 Err(failed) => return Err(failed.halt_at(&cursor.source)),
             };
             if capture.is_some() {
+                if settled.is_some() {
+                    captured_any =
+                        self.replay_cursor(writer.store(), deriver, owed, &cursor, &mut records)?;
+                }
+                self.dirty |= self.rotation.missing_parked.remove(&key).is_some();
                 log_source_parked(self.provider, self.channel, &cursor.source, None);
             }
             let mut reader = Reader::new(cursor.source.clone(), capture);
@@ -289,6 +296,7 @@ impl<B: BindingEvents> Sources<B> {
                 }
             }
         }
+        self.flush(writer)?;
         // Clear ends published while the actor was down, and proofs boot put to sleep, apply now.
         self.clear_due = true;
         self.settle_cleared(writer)?;
@@ -563,40 +571,6 @@ impl<B: BindingEvents> Sources<B> {
         tracing::info!(channel = self.channel, path = %source.path.display(),
             offset = cursor.captured_through, "[tui_o] retired archive at verified boot EOF");
         Ok(())
-    }
-
-    fn park_missing<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
-        &mut self,
-        writer: &mut ChannelWriter<P, L, A>,
-        index: usize,
-        unsealed: bool,
-    ) -> bool {
-        let reader = &self.readers[index];
-        let store = writer.store();
-        let Some(cursor) = store.cursor(&reader.source) else {
-            return false;
-        };
-        let superseded = self.current.historical(&reader.source);
-        if cursor.retired
-            || (!superseded && self.archived_source(&reader.source))
-            || reader.drain_to.is_some()
-            || !(superseded || self.producer_absent)
-            || (!superseded && unsealed)
-            || !matches!(
-                Fingerprint::path(&reader.source),
-                Err((SourceAnomalyKind::Missing, _))
-            )
-        {
-            return false;
-        }
-        log_source_parked(
-            self.provider,
-            self.channel,
-            &reader.source,
-            Some(cursor.captured_through),
-        );
-        self.readers[index].parked = true;
-        true
     }
 
     fn archived_source(&self, source: &SourceId) -> bool {

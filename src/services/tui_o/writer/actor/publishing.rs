@@ -276,6 +276,18 @@ where
         actor.poll_transition(sources_resumed, &unsettled).await;
         actor.observe_waiting(sources_resumed);
         let position = actor.progress();
+        if sources_resumed
+            && restart_ready
+            && position.debt == 0
+            && !position.unsealed
+            && !actor.replay_deferred
+            && !actor.deriver.has_pending_projection_probe()
+            && !actor.writer.is_stopped()
+            && actor.writer.store().ledger().violation().is_none()
+            && let Err(alarm) = actor.sources.record_settled_parked(&mut actor.writer)
+        {
+            actor.writer.stop(alarm);
+        }
         progress.publish(position);
         #[cfg(any(test, feature = "test-support"))]
         fresh_resume::note_work(actor.owed.len(), actor.deriver.has_unsealed());
