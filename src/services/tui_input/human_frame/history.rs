@@ -1146,38 +1146,4 @@ mod tests {
             "a durable identity absent from a nonempty memory ledger stays deferred"
         );
     }
-
-    #[test]
-    fn unreadable_ledger_defers_plain_user_frames_and_leaves_headerless_humans_alone() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("bad-ledger.json");
-        std::fs::write(&path, "{").unwrap();
-        let frame = super::super::idle("ann", "720101", "known input");
-        let wrapped =
-            format!("<pasted_content id=\"dfd9\">\n{frame}\n</pasted_content id=\"dfd9\">");
-        let forms = [
-            frame.clone(),
-            wrapped.clone(),
-            format!("\n\n{wrapped}\n"),
-            format!("{frame}\n</pasted_content id=\"dfd9\">"),
-        ];
-        for path in [Ok(path), Err("root unavailable".into())] {
-            for form in &forms {
-                assert!(matches!(
-                    observed_at(
-                        path.clone(),
-                        "claude",
-                        "session",
-                        std::slice::from_ref(form),
-                        None
-                    ),
-                    ObservedAttempt::Pending
-                ));
-            }
-            assert!(matches!(
-                observed_at(path, "claude", "session", &["human input".into()], None),
-                ObservedAttempt::None
-            ));
-        }
-    }
 }

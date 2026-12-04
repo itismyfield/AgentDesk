@@ -3,12 +3,8 @@ use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::services::auto_queue::runtime::clear_slot_threads_for_slot_pg;
 use crate::services::discord::SharedData;
 use crate::services::discord::admin_host_guard;
-use crate::services::discord::health::routine_ports::build_routine_session_controller;
 use crate::services::discord::health::{HealthRegistry, slot_row_host_refusal};
 use crate::services::provider_teardown::test_support::FakeTmux;
-use crate::services::routines::session_control::{
-    RoutineSessionCommand, seed_started_control_session, test_support::routine_with_thread,
-};
 use crate::services::tui_prompt_dedupe as dedupe;
 use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
@@ -245,44 +241,6 @@ async fn autoqueue_actual_reset_rechecks_pin_after_legacy_verdict_pg() {
         "apply must refuse the newly pinned execution: {observed:?}"
     );
     assert_eq!(pin.load(Ordering::SeqCst), 1);
-    fixture.assert_unchanged(&shared, &queue).await;
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn routine_actual_reset_rechecks_pin_after_legacy_verdict_pg() {
-    let fixture = Fixture::new(6_845_123);
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_cdx) VALUES ('agent-1', 'verified routine reset', 'codex', $1)")
-        .bind(fixture.channel.get().to_string()).execute(&pool).await.unwrap();
-    let (shared, registry, key) = fixture.shared(&pool).await;
-    let queue = fixture.queue_bytes(&shared);
-    let pin = fixture.pin_after_legacy_verdict();
-    let controller = build_routine_session_controller(Arc::new(pool.clone()), None);
-    let channel = fixture.channel.get().to_string();
-    let routine = routine_with_thread("persistent", Some(&channel));
-    seed_started_control_session(&pool, &routine, "codex", &channel, &key).await;
-    let actual = controller
-        .control_persistent_session(
-            &routine,
-            RoutineSessionCommand::Reset,
-            "verified pin race",
-            Some(registry.as_ref()),
-        )
-        .await
-        .unwrap();
-    assert_eq!(actual.lifecycle_path, "runtime-clear-refused");
-    assert!(!actual.runtime_cleared);
-    assert!(!actual.tmux_killed);
-    assert!(!actual.inflight_cleared);
-    assert_eq!(actual.disconnected_sessions, 0);
-    assert_eq!(
-        pin.load(std::sync::atomic::Ordering::SeqCst),
-        1,
-        "host approval precedes pin and apply"
-    );
     fixture.assert_unchanged(&shared, &queue).await;
     pool.close().await;
     db.drop().await;

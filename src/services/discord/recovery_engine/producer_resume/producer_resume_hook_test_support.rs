@@ -3,7 +3,6 @@ use std::sync::{
     LazyLock, Mutex, Weak,
     atomic::{AtomicU64, Ordering},
 };
-use std::time::Duration;
 
 pub(in crate::services::discord) type EpilogueObservers = HashMap<(u64, String), Weak<AtomicU64>>;
 pub static EPILOGUES: LazyLock<Mutex<EpilogueObservers>> =
@@ -30,16 +29,5 @@ pub(super) fn preflight_refused(tmux: &str) {
         && let Some(notification) = notification.upgrade()
     {
         notification.notify_one();
-    }
-}
-
-thread_local! {
-    pub static ENSURE_HOOK: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
-}
-pub(super) async fn before_ensure() {
-    match ENSURE_HOOK.with(|hook| hook.replace(0)) {
-        1 => panic!("injected producer startup panic"),
-        2 => tokio::time::sleep(Duration::from_secs(5)).await,
-        _ => {}
     }
 }

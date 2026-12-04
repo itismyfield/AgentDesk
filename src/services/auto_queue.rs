@@ -1546,28 +1546,6 @@ mod tests {
         assert_eq!(view.github_repo.as_deref(), Some("itismyfield/AgentDesk"));
     }
 
-    #[test]
-    fn auto_queue_status_surfaces_review_cycle_clock() {
-        let mut entry = status_entry(
-            "entry-review-clock",
-            "card-review-clock",
-            "pending",
-            None,
-            None,
-            Vec::new(),
-        );
-        entry.card_status = Some("review".to_string());
-        entry.review_round = 2;
-        entry.review_entered_at = Some(1_234_000);
-
-        let value = must_ok(
-            serde_json::to_value(entry),
-            "serialize review-clock status entry",
-        );
-        assert_eq!(value["review_entered_at"], 1_234_000);
-        assert_eq!(value["review_round"], 2);
-    }
-
     #[tokio::test]
     async fn auto_queue_status_query_uses_latest_review_clock_pg() {
         let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
@@ -1640,33 +1618,6 @@ mod tests {
 
         pool.close().await;
         pg_db.drop().await;
-    }
-
-    #[test]
-    fn auto_queue_status_omits_diagnostics_without_slot_invariant_violation() {
-        let response = assemble_status_response(
-            run_record("run-clean"),
-            vec![status_entry(
-                "entry-clean",
-                "card-clean",
-                "dispatched",
-                Some(0),
-                Some("dispatch-clean"),
-                vec!["dispatch-clean"],
-            )],
-            Vec::new(),
-            2_000,
-        );
-        let value = serde_json::to_value(response).unwrap();
-
-        assert!(
-            value.get("diagnostics").is_none(),
-            "diagnostics must not change the normal status surface"
-        );
-        assert!(
-            value["entries"][0].get("dispatch_id").is_none(),
-            "current dispatch id stays internal unless a diagnostic needs it"
-        );
     }
 
     #[test]

@@ -6,17 +6,21 @@ VARIABLE drive
 
 schedule == <<1, 2, 5, 10>>
 
+External == Blocker \in {"externalBefore", "externalAfter"}
+
 Init ==
     drive = [original |-> IF Blocker = "head" THEN "head" ELSE "items",
              hostReady |-> Blocker \in {"noGrant", "head"},
              ownerGate |-> Blocker \in {"noGrant", "head"},
              wake |-> TRUE, held |-> FALSE, probe |-> FALSE,
              retryArmed |-> (Blocker = "retryWait"),
-             phase |-> "ready", step |-> 1, remaining |-> 0,
+             phase |-> IF External THEN "external-ready" ELSE "ready", step |-> 1, remaining |-> 0,
              hints |-> 2, sends |-> 0,
+             busy |-> External, elapsed |-> FALSE, execution |-> 0,
+             watched |-> 2, granted |-> 2, sentOn |-> 2,
              reason |-> "A", gen |-> 0, edges |-> 0, noted |-> <<>>, effects |-> 0]
 
-HasInput == drive.original \in {"items", "head"}
+HasInput == ~External /\ drive.original \in {"items", "head"}
 DeliveryAllowed == HasInput /\ drive.hostReady /\ ~drive.ownerGate
 
 \* Readiness, the release of an exact claim, or settlement of an existing head can
@@ -89,19 +93,68 @@ Cancel ==
                  !.held = FALSE, !.probe = FALSE, !.retryArmed = FALSE, !.phase = "stopped",
                  !.remaining = 0, !.step = 1, !.noted = <<>>]
 
+ConfirmExternalTurn ==
+    /\ drive.phase = "external-ready" /\ drive.busy
+    /\ drive' = [drive EXCEPT !.phase = "turn-held", !.wake = FALSE,
+                 !.watched = drive.execution]
+
+PreparationDue ==
+    /\ drive.phase = "turn-held" /\ ~drive.elapsed /\ drive.busy
+    /\ drive' = [drive EXCEPT !.elapsed = TRUE,
+                 !.original = IF Blocker = "externalBefore" THEN "refused" ELSE @,
+                 !.phase = IF Blocker = "externalBefore" THEN "stopped" ELSE @]
+
+ObserveIdle ==
+    /\ drive.phase = "turn-held" /\ drive.busy
+    /\ drive' = [drive EXCEPT !.busy = FALSE]
+
+IdleWatchWake ==
+    /\ drive.phase = "turn-held" /\ ~drive.busy /\ ~drive.wake
+    /\ drive.watched = drive.execution
+    /\ drive' = [drive EXCEPT !.wake = TRUE]
+
+TerminalWake ==
+    /\ drive.phase \in {"turn-held", "granted"} /\ ~drive.busy /\ drive.hints > 0
+    /\ drive' = [drive EXCEPT !.wake = TRUE, !.hints = @ - 1]
+
+GrantAfterIdle ==
+    /\ drive.phase = "turn-held" /\ drive.wake /\ ~drive.busy
+    /\ drive.watched = drive.execution
+    /\ drive' = [drive EXCEPT !.phase = "granted", !.granted = drive.execution,
+                 !.wake = FALSE]
+
+MoveSource ==
+    /\ drive.phase \in {"turn-held", "granted"} /\ drive.execution = 0
+    /\ drive' = [drive EXCEPT !.execution = 1]
+
+SubmitExternalFront ==
+    /\ drive.phase = "granted" /\ drive.original = "items"
+    /\ ~drive.busy /\ drive.granted = drive.execution
+    /\ drive' = [drive EXCEPT !.phase = "stopped", !.original = "delivered",
+                 !.sends = @ + 1, !.sentOn = drive.granted, !.wake = FALSE]
+
 Next == HostReady \/ ReleaseOwnerGate \/ Wake \/ Rehold \/ Arm \/ ProbeWake \/ ProofWake
         \/ Look \/ Second \/ Due \/ Cancel
+        \/ ConfirmExternalTurn \/ PreparationDue \/ ObserveIdle \/ IdleWatchWake
+        \/ TerminalWake \/ GrantAfterIdle \/ MoveSource \/ SubmitExternalFront
 
 \* Time and a runnable drive advance. Wake or a successful probe is never owed.
 Spec == Init /\ [][Next]_drive /\ WF_drive(Look) /\ WF_drive(Second) /\ WF_drive(Due)
+        /\ WF_drive(IdleWatchWake) /\ WF_drive(GrantAfterIdle) /\ WF_drive(SubmitExternalFront)
 
 QueueEventuallyDelivered == DeliveryAllowed ~> (drive.original = "delivered")
-EmptyHasNoWork == ~HasInput =>
+EmptyHasNoWork == ~External /\ ~HasInput =>
     (drive.phase = "stopped" /\ ~drive.wake /\ ~drive.probe /\ drive.remaining = 0)
 OneDelivery == drive.sends \in 0..1
-NoDeliveryBeforeClear == drive.sends > 0 => drive.hostReady /\ ~drive.ownerGate /\ ~drive.retryArmed
+NoDeliveryBeforeClear == ~External /\ drive.sends > 0 => drive.hostReady /\ ~drive.ownerGate /\ ~drive.retryArmed
 \* Plain re-looks of one hold repeat none of its effects; only a new reason or generation does.
 HoldSideEffectOnce == drive.effects <= drive.edges + 1
 TimerBound == drive.step \in 1..Len(schedule)
               /\ drive.remaining \in 0..schedule[drive.step]
+NoDisposalDuringTurn == External /\ drive.busy => drive.original \notin {"refused", "retained"}
+NoStaleExternalSubmission == External /\ drive.sends > 0 => drive.sentOn = drive.execution
+ExternalIdleEventuallySubmitted ==
+    (External /\ drive.original = "items" /\ ~drive.busy /\ drive.execution = 0)
+      ~> (drive.original = "delivered" \/ drive.execution # 0)
 =============================================================================
+================================================================

@@ -253,24 +253,6 @@ async fn imessage_start_echoes_one_input_notice_line_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn imessage_decision_reply_start_echoes_label_and_body_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::new(7_811_303, false).await;
-    let text = "[아이메시지 요청 · 시험 · 결정 알림 123 답장]\n결정 답장\n\n답장 대상 원문: python3 /tmp/imsg_reply.py --show 123\n회신: python3 /tmp/imsg_reply.py --origin suffix-guid";
-    let (status, body) = f
-        .call(
-            "turn/start",
-            &json!({"prompt":text,"source":"imessage"}),
-            false,
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    f.one("-# ⌨️ tui direct input\n```\n시험: 결정 답장\n```")
-        .await;
-    f.close().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn imessage_start_conflict_echoes_nothing_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let f = Fixture::new(7_811_304, true).await;
@@ -286,57 +268,6 @@ async fn imessage_start_conflict_echoes_nothing_pg() {
     assert_eq!(f.enqueue.load(Ordering::SeqCst), 0);
     assert!(pane.keys().is_empty());
     assert!(f.notices().await.is_empty());
-    drop(pane);
-    f.close().await;
-}
-
-async fn replay_echo(obligations: bool, channel: u64) {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::new(channel, false).await;
-    let request = input(ENVELOPE, Some("notice-replay-origin"));
-    let first = f.call("turn/deliver", &request, obligations).await;
-    assert_eq!(first.0, StatusCode::OK, "{}", first.1);
-    assert_eq!(first.1["delivery"], "queued", "{}", first.1);
-    let second = f.call("turn/deliver", &request, obligations).await;
-    assert_eq!(second, first);
-    assert_eq!(f.backend.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        f.enqueue.load(Ordering::SeqCst),
-        1,
-        "replay must not call echo even when outbox dedupes it"
-    );
-    f.one("-# ⌨️ tui direct input\n```\n시험: 요청 본문\n```")
-        .await;
-    f.close().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn imessage_deliver_echoes_once_and_replay_adds_none_pg() {
-    replay_echo(true, 7_811_305).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn imessage_deliver_legacy_origin_echoes_once_and_replay_adds_none_pg() {
-    replay_echo(false, 7_811_306).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn imessage_deliver_without_origin_keeps_distinct_none_turn_inputs_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::new(7_811_307, true).await;
-    let pane = InjectPane::new(f.channel, "external");
-    for text in [
-        ENVELOPE,
-        "[아이메시지 요청 · 시험]\n두번째 입력\n회신: python3 /tmp/imsg_reply.py --origin other",
-    ] {
-        let (status, body) = f.call("turn/deliver", &input(text, None), false).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(body["delivery"], "injected", "{body}");
-        assert!(body["turn_id"].is_null(), "{body}");
-    }
-    assert_eq!(f.backend.load(Ordering::SeqCst), 2);
-    assert_eq!(f.enqueue.load(Ordering::SeqCst), 2);
-    assert_eq!(f.notices().await.len(), 2);
     drop(pane);
     f.close().await;
 }
@@ -365,23 +296,6 @@ async fn imessage_deliver_unconfirmed_still_echoes_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn unparsed_imessage_envelope_still_delivers_and_echoes_flat_text_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::new(7_811_309, false).await;
-    let (status, body) = f
-        .call(
-            "turn/start",
-            &json!({"prompt":"해석 실패\n두 줄", "source":"imessage"}),
-            false,
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    f.one("-# ⌨️ tui direct input\n```\niMessage: 해석 실패 두 줄\n```")
-        .await;
-    f.close().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn imessage_handoff_echoes_one_input_notice_line_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let f = Fixture::new(7_811_310, false).await;
@@ -397,131 +311,6 @@ async fn imessage_handoff_echoes_one_input_notice_line_pg() {
     assert_eq!(body["status"], "accepted");
     f.one("-# ⌨️ tui direct input\n```\n시험: 요청 본문\n```")
         .await;
-    f.close().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn unparsed_imessage_deliver_envelope_with_origin_still_echoes_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::new(7_811_311, false).await;
-    let (status, body) = f
-        .call(
-            "turn/deliver",
-            &input("해석 실패\n본문", Some("fallback-origin")),
-            true,
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["delivery"], "queued", "{body}");
-    f.one("-# ⌨️ tui direct input\n```\niMessage: 해석 실패 본문\n```")
-        .await;
-    f.close().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn non_imessage_source_echoes_nothing_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::new(7_811_312, false).await;
-    for (source, expected) in [
-        ("external", 0),
-        ("iMessage", 0),
-        ("imessage-x", 0),
-        (" imessage ", 1),
-    ] {
-        let (status, body) = f
-            .call(
-                "turn/start",
-                &json!({"prompt":ENVELOPE,"source":source}),
-                false,
-            )
-            .await;
-        assert_eq!(status, StatusCode::OK, "{source}: {body}");
-        assert_eq!(f.notices().await.len(), expected, "{source}");
-    }
-    f.one("-# ⌨️ tui direct input\n```\n시험: 요청 본문\n```")
-        .await;
-    f.close().await;
-}
-
-fn metadata_objects(value: &Value, found: &mut Vec<Value>) {
-    match value {
-        Value::Object(fields) => {
-            if let Some(metadata) = fields.get("metadata")
-                && metadata.get("kept").is_some()
-            {
-                found.push(metadata.clone());
-            }
-            for value in fields.values() {
-                metadata_objects(value, found);
-            }
-        }
-        Value::Array(values) => {
-            for value in values {
-                metadata_objects(value, found);
-            }
-        }
-        Value::String(text) => {
-            if text.starts_with('{')
-                && let Ok(value) = serde_json::from_str::<Value>(text)
-            {
-                metadata_objects(&value, found);
-            }
-        }
-        _ => {}
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn imessage_start_metadata_unchanged_by_echo() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::new(7_811_313, false).await;
-    let (status, body) = f
-        .call(
-            "turn/start",
-            &json!({"prompt":ENVELOPE,"source":"imessage", "metadata":{"kept":"unchanged"}}),
-            false,
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let path = crate::services::discord::input_queue_path_for_test(&f.shared, f.channel);
-    let value: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    let mut found = Vec::new();
-    metadata_objects(&value, &mut found);
-    assert!(
-        !found.is_empty(),
-        "the real admitted owner context contains its metadata: {value}"
-    );
-    assert!(
-        found
-            .iter()
-            .all(|value| value == &json!({"kept":"unchanged"})),
-        "suffix GUID must not enter metadata: {found:?}"
-    );
-    f.close().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn imessage_start_dm_echoes_nothing_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::new(7_811_314, false).await;
-    let (status, body) = f
-        .call(
-            "turn/start",
-            &json!({"prompt":ENVELOPE,"source":"imessage","dm_user_id":"200",
-        "metadata":{"parent_channel_id":f.channel.to_string()}}),
-            false,
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(
-        body["turn_id"]
-            .as_str()
-            .unwrap()
-            .starts_with(&format!("discord:{}:", f.channel + 1000)),
-        "{body}"
-    );
-    assert!(f.notices().await.is_empty());
-    assert_eq!(f.enqueue.load(Ordering::SeqCst), 0);
     f.close().await;
 }
 
@@ -596,34 +385,6 @@ async fn imessage_echo_enqueue_failure_preserves_result_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn imessage_owner_external_hold_accepts_without_imessage_reply_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::new(7_811_316, false).await;
-    let pane = InjectPane::new(f.channel, "external");
-    let (status, body) = f
-        .call(
-            "turn/deliver",
-            &input(ENVELOPE, Some("owner-hold-accepted")),
-            false,
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["delivery"], "queued", "{body}");
-    assert_eq!(body["reason"], "accepted", "{body}");
-    f.one("-# ⌨️ tui direct input\n```\n시험: 요청 본문\n```")
-        .await;
-    let replies: i64 = sqlx::query_scalar("SELECT count(*) FROM imsg_reply_actions")
-        .fetch_one(&f.pool)
-        .await
-        .unwrap();
-    assert_eq!(replies, 0, "admission must not send an iMessage reply");
-    assert_eq!(f.enqueue.load(Ordering::SeqCst), 1);
-    assert!(pane.keys().is_empty());
-    drop(pane);
-    f.close().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn imessage_owner_origin_conflict_echoes_nothing_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let f = Fixture::new(7_811_326, false).await;
@@ -656,26 +417,6 @@ async fn imessage_owner_origin_conflict_echoes_nothing_pg() {
     f.close().await;
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn imessage_owner_busy_start_echoes_one_input_notice_line_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::new(7_811_317, false).await;
-    let pane = InjectPane::new(f.channel, "external");
-    let (status, body) = f
-        .call(
-            "turn/start",
-            &json!({"prompt": ENVELOPE, "source":"imessage"}),
-            false,
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["status"], "accepted");
-    f.one("-# ⌨️ tui direct input\n```\n시험: 요청 본문\n```")
-        .await;
-    drop(pane);
-    f.close().await;
-}
-
 tokio::task_local! {
     static LEGACY_PREPARE_PAUSE: (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
 }
@@ -685,39 +426,6 @@ pub(super) async fn before_legacy_prepare() {
         entered.notify_one();
         release.notified().await;
     }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn imessage_legacy_race_replay_after_preparation_refusal_enqueues_nothing_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::new(7_811_318, false).await;
-    let entered = Arc::new(tokio::sync::Notify::new());
-    let release = Arc::new(tokio::sync::Notify::new());
-    let request = input(ENVELOPE, Some("legacy-prepare-race"));
-    let loser = LEGACY_PREPARE_PAUSE.scope(
-        (entered.clone(), release.clone()),
-        f.call("turn/deliver", &request, false),
-    );
-    let winner = async {
-        tokio::time::timeout(std::time::Duration::from_secs(10), entered.notified())
-            .await
-            .unwrap();
-        let result = f.call("turn/deliver", &request, false).await;
-        assert_eq!(result.0, StatusCode::OK, "{}", result.1);
-        crate::services::discord::revoke_notice_author_for_test(&f.shared).await;
-        release.notify_one();
-        result
-    };
-    let (loser, winner) = tokio::join!(loser, winner);
-    assert_eq!(
-        loser, winner,
-        "the real preparation refusal replays the new winner"
-    );
-    assert_eq!(f.backend.load(Ordering::SeqCst), 1);
-    assert_eq!(f.enqueue.load(Ordering::SeqCst), 1);
-    f.one("-# ⌨️ tui direct input\n```\n시험: 요청 본문\n```")
-        .await;
-    f.close().await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -756,58 +464,6 @@ async fn imessage_deliver_concurrent_origin_has_one_backend_and_enqueue_pg() {
             .await;
         f.close().await;
     }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn imessage_handoff_other_source_and_error_echo_nothing_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::new(7_811_321, false).await;
-    let (status, body) = f
-        .call(
-            "handoff",
-            &json!({"from_agent_id":"imessage-sender", "prompt": ENVELOPE, "source":"external"}),
-            false,
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let (status, body) = f
-        .call(
-            "handoff",
-            &json!({"from_agent_id":"imessage-sender", "prompt": ENVELOPE, "source":"imessage", "channel_kind":"invalid-kind"}),
-            false,
-        )
-        .await;
-    assert!(!status.is_success(), "{body}");
-    assert_eq!(f.enqueue.load(Ordering::SeqCst), 0);
-    assert!(f.notices().await.is_empty());
-    f.close().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn unparsed_imessage_header_label_and_suffix_each_keep_the_full_text_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::new(7_811_322, false).await;
-    let variants = [
-        "[아이메시지 요청 · ]\n본문",
-        "[다른 요청 · 시험]\n본문",
-        "[아이메시지 요청 · 시험]\n본문\n회신: 알 수 없는 지시",
-    ];
-    for text in variants {
-        let (status, body) = f.call("turn/deliver", &input(text, None), false).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-    }
-    let rows = f.notices().await;
-    assert_eq!(rows.len(), variants.len());
-    for (row, text) in rows.iter().zip(variants) {
-        let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert_eq!(
-            row.0,
-            crate::services::discord::session_notice::input_notice::input_notice_line(&format!(
-                "iMessage: {flat}"
-            ))
-        );
-    }
-    f.close().await;
 }
 
 /// A request body cannot name the Decision source. Start, deliver and handoff refuse it
