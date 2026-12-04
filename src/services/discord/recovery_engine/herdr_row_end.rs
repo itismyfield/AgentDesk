@@ -134,9 +134,16 @@ pub async fn row_end_pass(shared: &Arc<SharedData>, provider: &ProviderKind) {
         let (shared, provider) = (shared.clone(), provider.clone());
         super::task_supervisor::spawn_observed("herdr_row_end", async move {
             let _ending = ending;
+            #[cfg(test)]
+            let channel = row.channel_id;
             match live {
                 true => _ = live::end_live(&shared, &provider, row).await,
                 false => end_row(&shared, &provider, row).await,
+            }
+            #[cfg(test)]
+            {
+                drop(_ending);
+                row_end_hook_tests::pass_finished(channel).await;
             }
         });
     }
