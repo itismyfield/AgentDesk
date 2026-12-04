@@ -1046,6 +1046,7 @@ fn herdr_first_input_and_effort_never_submit_mixed_content_pg() {
                 force_fresh: false,
                 system_prompt: None,
                 model: None,
+                effort: None,
                 hook_endpoint: None,
                 cancel: None,
             };

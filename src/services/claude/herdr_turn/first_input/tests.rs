@@ -133,6 +133,7 @@ fn run_case(refuse_commit: bool, clear_first: bool, worker_clear: bool, clear_ch
                     force_fresh: false,
                     system_prompt: None,
                     model: None,
+                    effort: None,
                     hook_endpoint: None,
                     cancel: None,
                 };

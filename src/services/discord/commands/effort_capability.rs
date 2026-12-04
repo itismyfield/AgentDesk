@@ -70,19 +70,6 @@ pub(in crate::services::discord) fn refused(reason: String) -> Capability {
     }
 }
 
-/// A live Herdr pane sets the five overlay levels; ultra waits for its restart path.
-pub(in crate::services::discord) fn herdr_claude() -> Capability {
-    Capability {
-        levels: CLAUDE_LEVELS.into_iter().map(str::to_string).collect(),
-        unavailable: Some(
-            "Herdr 채널의 ultra는 아직 지원하지 않아 변경하지 않았습니다. 모델은 그대로 유지됩니다."
-                .into(),
-        ),
-        unknown: None,
-        ultra: None,
-    }
-}
-
 /// The levels the next launch of `model` on `channel` takes, `cwd` being the folder it starts in.
 pub(in crate::services::discord) fn for_model(
     provider: &ProviderKind,
@@ -202,9 +189,6 @@ mod tests {
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert!(lazy.supports("ultra").is_ok());
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
-        let herdr = herdr_claude();
-        assert_eq!(herdr.choices(""), CLAUDE_LEVELS);
-        assert!(herdr.supports("ultra").unwrap_err().contains("Herdr"));
         let none = refused("이 채널은 안 됩니다".into());
         assert!(none.choices("").is_empty());
         assert_eq!(none.supports("high").unwrap_err(), "이 채널은 안 됩니다");

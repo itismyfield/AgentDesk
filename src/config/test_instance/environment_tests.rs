@@ -1255,6 +1255,7 @@ mod login_admission_tests {
                     force_fresh: false,
                     system_prompt: None,
                     model: None,
+                    effort: None,
                     hook_endpoint: Some("http://127.0.0.1:18791".into()),
                     cancel: None,
                 };
@@ -1290,6 +1291,7 @@ mod login_admission_tests {
             force_fresh: true,
             system_prompt: None,
             model: None,
+            effort: None,
             hook_endpoint: None,
             cancel: None,
         };

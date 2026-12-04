@@ -137,7 +137,7 @@ pub(super) fn launched_source(
             working_dir,
             session,
             system,
-            model,
+            (model, turn.effort),
             hooks,
             &auth,
         )
