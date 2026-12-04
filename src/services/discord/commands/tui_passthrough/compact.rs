@@ -105,8 +105,9 @@ pub(super) async fn notice(
             format!("{name} 전달이 취소됐습니다. 다른 stop/restart/reset이 먼저 들어온 상태입니다.")
         }
         Outcome::Refused(reason) => format!("{name}를 전달하지 않았어요. {reason}"),
-        Outcome::Indeterminate(reason) => format!(
-            "{name} 전달 결과를 확인하지 못했습니다. 자동 재전송 없이 종료했습니다. {reason}"
-        ),
+        Outcome::Indeterminate(reason) => {
+            tracing::warn!(channel = %channel, %logical, %reason, "Claude compact result unknown");
+            format!("{name} 전달 결과를 확인하지 못했습니다. 자동 재전송 없이 종료했습니다.")
+        }
     }
 }

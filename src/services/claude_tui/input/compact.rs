@@ -72,7 +72,7 @@ impl Target {
                         } else if is_prompt_ready_cancelled_error(&detail) {
                             Outcome::Cancelled
                         } else {
-                            Outcome::Refused(detail)
+                            refused(detail)
                         }
                     }
                 }
@@ -101,12 +101,17 @@ fn replaced() -> Outcome {
     Outcome::Refused("채널의 현재 Claude 실행을 확인하지 못했습니다".into())
 }
 
+fn refused(detail: impl std::fmt::Debug) -> Outcome {
+    tracing::warn!(?detail, "Claude compact input refused");
+    Outcome::Refused("현재 Claude pane에 입력할 수 있는 상태인지 확인하지 못했습니다".into())
+}
+
 fn outcome(run: InputRun) -> Outcome {
     match run {
         InputRun::Applied => Outcome::Sent,
         InputRun::Cancelled { .. } => Outcome::Cancelled,
         InputRun::Refused(InputRefusal::IdentityMismatch) => replaced(),
-        InputRun::Refused(reason) => Outcome::Refused(format!("{reason:?}")),
+        InputRun::Refused(reason) => refused(reason),
         InputRun::Indeterminate { cause, .. } => Outcome::Indeterminate(format!("{cause:?}")),
     }
 }

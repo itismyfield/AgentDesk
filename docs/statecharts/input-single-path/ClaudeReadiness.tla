@@ -143,7 +143,9 @@ Initial ==
      compactPending |-> Compact, compacts |-> 0,
      compactFence |-> FALSE, compactEvidence |-> FALSE, compactReady |-> FALSE,
      compactEpoch |-> IF DiscordCompact THEN 0 ELSE 1,
+     compactHost |-> "none",
      compactKeys |-> 0, compactKeyEpoch |-> 0, compactResult |-> "pending",
+     compactPreservesTurn |-> TRUE,
      stashRoundTrips |-> 0,
      badIdleRunning |-> FALSE, badDraft |-> FALSE, badEarly |-> FALSE,
      dialog |-> IF Dialog THEN "Boot" ELSE "None", dialogKeys |-> 0,
@@ -475,31 +477,38 @@ RestartClaimed ==
 Replay(i) ==
     /\ Mode = "ready-replay" /\ r.q[i] = "done" /\ r.effects[i] = 1
     /\ r' = [r EXCEPT !.q[i] = "queued", !.awake = TRUE]
+RecordCompactStep(next) ==
+    [next EXCEPT !.compactPreservesTurn = @ /\
+        <<next.turn, next.inflight, next.q>> = <<r.turn, r.inflight, r.q>>]
 CompactApprove ==
     /\ DiscordCompact /\ r.compactPending /\ r.compactEpoch = 0
-    /\ r' = [r EXCEPT !.compactEpoch = r.epoch]
+    /\ \E host \in {"tmux", "herdr"} :
+        r' = RecordCompactStep([r EXCEPT !.compactEpoch = r.epoch, !.compactHost = host])
 CompactReplaceExecution ==
     /\ DiscordCompact /\ ~r.compactEvidence /\ r.compactEpoch = r.epoch
-    /\ r' = [r EXCEPT !.epoch = @ + 1]
+    /\ r' = RecordCompactStep([r EXCEPT !.epoch = @ + 1])
 CompactRefuse ==
     /\ DiscordCompact /\ r.compactPending /\ r.compactEpoch # r.epoch
-    /\ r' = [r EXCEPT !.compactPending = FALSE,
-                     !.compactResult = IF r.compactKeys = 0 THEN "refused" ELSE "unknown"]
+    /\ r' = RecordCompactStep([r EXCEPT !.compactPending = FALSE,
+                     !.compactResult = IF r.compactKeys = 0 THEN "refused" ELSE "unknown"])
 CompactComposerReady ==
-    /\ Ready /\ r.head = 0 /\ r.draft = "Empty"
+    /\ r.draft = "Empty"
+    /\ IF r.compactHost = "herdr"
+          THEN ScreenIdle /\ ~r.modalOpen
+          ELSE Ready /\ r.head = 0
 CompactWriteText ==
     /\ DiscordCompact /\ r.compactPending /\ r.compactEpoch = r.epoch
     /\ CompactComposerReady /\ r.compactKeys = 0
-    /\ r' = [r EXCEPT !.compactKeys = 1, !.compactKeyEpoch = r.epoch]
+    /\ r' = RecordCompactStep([r EXCEPT !.compactKeys = 1, !.compactKeyEpoch = r.epoch])
 CompactResultUnknown ==
     /\ DiscordCompact /\ r.compactPending /\ r.compactEpoch = r.epoch
     /\ r.compactKeys = 1 \/ CompactComposerReady
-    /\ r' = [r EXCEPT !.compactPending = FALSE, !.compactResult = "unknown",
-                     !.compactKeys = @ + 1, !.compactKeyEpoch = r.epoch]
+    /\ r' = RecordCompactStep([r EXCEPT !.compactPending = FALSE, !.compactResult = "unknown",
+                     !.compactKeys = @ + 1, !.compactKeyEpoch = r.epoch])
 CompactReadinessTimeout ==
     /\ DiscordCompact /\ r.compactPending /\ r.compactEpoch = r.epoch
     /\ r.compactKeys = 0 /\ ~CompactComposerReady
-    /\ r' = [r EXCEPT !.compactPending = FALSE, !.compactResult = "timeout"]
+    /\ r' = RecordCompactStep([r EXCEPT !.compactPending = FALSE, !.compactResult = "timeout"])
 AutoCompactSubmit ==
     /\ r.head = 0 /\ r.draft = "Empty"
     /\ (Ready /\ r.terminal = r.turn /\ r.turn > 0) \/ Mode = "ready-busy-compact"
@@ -511,17 +520,17 @@ AutoCompactSubmit ==
 CompactSubmit ==
     /\ r.compactPending /\ r.compactEpoch = r.epoch
     /\ IF DiscordCompact
-          THEN /\ CompactComposerReady /\ r.compactKeys = 1
-               /\ r' = [r EXCEPT !.compactPending = FALSE, !.compacts = 1,
+          THEN /\ r.compactKeys = 1
+               /\ r' = RecordCompactStep([r EXCEPT !.compactPending = FALSE, !.compacts = 1,
                                  !.compactKeys = 2, !.compactKeyEpoch = r.epoch,
-                                 !.compactResult = "sent"]
+                                 !.compactResult = "sent"])
           ELSE AutoCompactSubmit
 \* A local command finishes without a native assistant/turn-duration record.
 CompactCompletionEvidence ==
     /\ ~r.compactEvidence /\ r.compactEpoch = r.epoch
     /\ IF DiscordCompact
           THEN /\ r.compactKeys = 2 /\ r.compactResult \in {"sent", "unknown"}
-               /\ r' = [r EXCEPT !.compactEvidence = TRUE]
+               /\ r' = RecordCompactStep([r EXCEPT !.compactEvidence = TRUE])
           ELSE /\ CompactCompletion /\ r.compactFence
                /\ r' = [r EXCEPT !.compactEvidence = TRUE, !.phase = "Idle", !.tail = "local-output"]
 FinishSelfCompactFence ==
@@ -569,9 +578,7 @@ CompactUnverifiedNoKey == r.compactEpoch = 0 => r.compactKeys = 0
 CompactRefusalNoKey == r.compactResult \in {"refused", "timeout"} => r.compactKeys = 0
 CompactCompletedOnApprovedExecution == DiscordCompact /\ r.compactEvidence =>
     (r.compactKeys = 2 /\ r.compactEpoch = r.epoch)
-CompactControlStep == CompactApprove \/ CompactReplaceExecution \/ CompactRefuse \/ CompactWriteText
-                      \/ CompactSubmit \/ CompactResultUnknown \/ CompactReadinessTimeout \/ CompactCompletionEvidence
-CompactNoSyntheticTurn == [][(DiscordCompact /\ CompactControlStep) => UNCHANGED <<r.turn, r.inflight, r.q>>]_r
+CompactNoSyntheticTurn == r.compactPreservesTurn
 NoContinuationEarlyInput == ~r.badContinuation
 BusyKeyPlanPreserved == \A i \in Ids : r.busyWrites[i] > 0 =>
     (r.route[i] = "busy" /\ r.busyWrites[i] = 1 /\ r.busyKeys[i] = "paste,Enter")
