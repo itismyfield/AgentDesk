@@ -139,12 +139,14 @@ fn load_channel_in_root(
     provider: &ProviderKind,
     token_hash: &str,
     channel_id: u64,
-) -> Vec<AbandonRecord> {
+) -> Result<Vec<AbandonRecord>, String> {
     let path = channel_file_path_in_root(root, provider, token_hash, channel_id);
-    let Ok(raw) = fs::read_to_string(&path) else {
-        return Vec::new();
+    let raw = match fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("read {}: {error}", path.display())),
     };
-    serde_json::from_str::<Vec<AbandonRecord>>(&raw).unwrap_or_default()
+    serde_json::from_str(&raw).map_err(|error| format!("parse {}: {error}", path.display()))
 }
 
 /// #3859 r5: returns `Err` when the durable write FAILED (ENOSPC / permission /
@@ -170,7 +172,7 @@ fn save_channel_in_root(
 
 /// `Ok(())` means the record is DURABLY queued (or was already present, or the
 /// ids are degenerate so there is no real Discord message to finalize). `Err`
-/// means the durable write failed and NOTHING was persisted — the caller must not
+/// means the store could not be read or updated — the caller must not
 /// delete the inflight row.
 fn enqueue_in_root(
     root: &Path,
@@ -184,7 +186,7 @@ fn enqueue_in_root(
         return Ok(());
     }
     let _guard = STORE_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut records = load_channel_in_root(root, provider, token_hash, channel_id);
+    let mut records = load_channel_in_root(root, provider, token_hash, channel_id)?;
     // A reused message id belongs to exactly one episode. Status dominance is
     // monotonic only inside that episode; a newer/different episode replaces the
     // old record without inheriting its terminal status.
@@ -228,7 +230,9 @@ fn remove_matching_in_root(
     matches: impl Fn(&AbandonRecord) -> bool,
 ) {
     let _guard = STORE_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut records = load_channel_in_root(root, provider, token_hash, channel_id);
+    let Ok(mut records) = load_channel_in_root(root, provider, token_hash, channel_id) else {
+        return;
+    };
     let before = records.len();
     records.retain(|record| !matches(record));
     if records.len() != before {
@@ -271,9 +275,11 @@ fn is_record_queued_in_root(
     channel_id: u64,
     target: &AbandonRecord,
 ) -> bool {
-    load_channel_in_root(root, provider, token_hash, channel_id)
-        .iter()
-        .any(|record| record.same_queued_record(target))
+    load_channel_in_root(root, provider, token_hash, channel_id).is_ok_and(|records| {
+        records
+            .iter()
+            .any(|record| record.same_queued_record(target))
+    })
 }
 
 fn load_pending_in_root(
@@ -283,15 +289,14 @@ fn load_pending_in_root(
 ) -> Vec<(u64, AbandonRecord)> {
     let dir = provider_dir_in_root(root, provider, token_hash);
     runtime_store::collect_pending_channels(&dir, |channel_id| {
-        load_channel_in_root(root, provider, token_hash, channel_id)
+        load_channel_in_root(root, provider, token_hash, channel_id).unwrap_or_default()
     })
 }
 
 /// Record a stranded placeholder for durable finalize. Idempotent (set semantics
 /// keyed by `(channel_id, msg_id, episode)`, with a same-message replacement when
-/// a different episode takes ownership). #3859 r5: returns `Err` when the durable
-/// write failed (or no runtime root is resolvable) so the failure-path caller can
-/// PRESERVE the inflight row instead of deleting it without a record.
+/// a different episode takes ownership). Returns `Err` when the store cannot be
+/// opened or updated so the failure-path caller can preserve the inflight row.
 pub fn enqueue(
     provider: &ProviderKind,
     token_hash: &str,
@@ -651,6 +656,39 @@ mod tests {
     }
 
     #[test]
+    fn enqueue_preserves_corrupt_channel_file() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let provider = ProviderKind::Codex;
+        let path = channel_file_path_in_root(root.path(), &provider, "tok", 100);
+        fs::create_dir_all(path.parent().unwrap()).expect("create store directory");
+
+        for (description, original) in [("invalid JSON", &b"[{"[..]), ("invalid UTF-8", &[0xff])] {
+            fs::write(&path, original).expect("seed corrupt channel file");
+            let result = enqueue_in_root(root.path(), &provider, "tok", 100, rec(5001));
+            let original_preserved = fs::read(&path).expect("read channel file") == original;
+            assert!(
+                original_preserved,
+                "{description}: original_preserved={original_preserved}"
+            );
+            assert!(result.is_err(), "{description}: got {result:?}");
+        }
+    }
+
+    #[test]
+    fn enqueue_creates_missing_channel_file() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let provider = ProviderKind::Codex;
+        assert!(load_pending_in_root(root.path(), &provider, "tok").is_empty());
+
+        enqueue_in_root(root.path(), &provider, "tok", 100, rec(5001)).expect("first enqueue");
+
+        assert_eq!(
+            load_pending_in_root(root.path(), &provider, "tok"),
+            vec![(100, rec(5001))]
+        );
+    }
+
+    #[test]
     fn completed_terminal_request_upgrades_abort_for_same_panel() {
         let root = tempfile::tempdir().expect("tempdir");
         let root = root.path();
@@ -753,16 +791,14 @@ mod tests {
     /// caller preserves the inflight row instead of stranding the placeholder).
     #[test]
     fn enqueue_surfaces_write_failure() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        // Make the store root a FILE so `create_dir_all(root/provider/token)` —
-        // and thus the atomic_write — fails.
-        let bad_root = tmp.path().join("not_a_dir");
-        std::fs::write(&bad_root, b"x").expect("seed file at root path");
+        let root = tempfile::tempdir().expect("tempdir");
         let provider = ProviderKind::Claude;
-        assert!(
-            enqueue_in_root(&bad_root, &provider, "tok", 100, rec(5001)).is_err(),
-            "atomic_write failure must surface as Err"
-        );
+        let path = channel_file_path_in_root(root.path(), &provider, "tok", 100);
+        let fault = runtime_store::rename_fault::Armed::new(&path);
+
+        enqueue_in_root(root.path(), &provider, "tok", 100, rec(5001))
+            .expect_err("atomic_write failure must surface as Err");
+        assert_eq!(fault.evidence().0, 1);
     }
 
     #[test]

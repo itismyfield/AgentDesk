@@ -100,8 +100,6 @@ impl HerdrFrame {
             }
             let source = canonical_source(channel, &self.logical, &self.provider, &start)
                 .ok_or_else(|| self.refuse("source", None, refused))?;
-            #[cfg(any(test, feature = "test-support"))]
-            test_hooks::after_source_check(channel);
             let mut file = std::fs::File::open(&source.path)
                 .map_err(|_| self.refuse("source", None, refused))?;
             let meta = file
@@ -235,6 +233,42 @@ fn canonical_source(
     (canonical(&start.source)? == canonical(&source.path)?).then_some(source)
 }
 
+/// Reads a token's own terminal for mailbox recovery, without admitting a bridge frame.
+#[cfg(unix)]
+pub(in crate::services::discord) fn observed_own_terminal(
+    channel: u64,
+    logical: &str,
+    provider: &ProviderKind,
+    state: &crate::services::provider::cancel_token_claude_interrupt::HerdrInterruptState,
+    actor: &std::sync::Arc<CancelToken>,
+) -> Option<()> {
+    let start = state.turn_start.get()?;
+    crate::services::tmux_common::with_tmux_source_authority(logical, |_| {
+        if !crate::services::discord::turn_bridge::herdr_marked(logical) {
+            return None;
+        }
+        let source = canonical_source(channel, logical, provider, start)?;
+        let mut file = std::fs::File::open(&source.path).ok()?;
+        let meta = file.metadata().ok()?;
+        let opened = opened_identity(&meta);
+        if opened != Some((source.dev, source.ino))
+            || start.file.is_some_and(|file| Some(file) != opened)
+            || meta.len() <= start.offset
+        {
+            return None;
+        }
+        if *provider == ProviderKind::Codex
+            && let Some(seen) = state.seen_turn_id()
+            && start.codex_own_turn().ok()?.turn_id != seen
+        {
+            return None;
+        }
+        let terminal = replay(provider, &mut file, start, meta.len(), actor)?;
+        let named = std::fs::metadata(&source.path).ok()?;
+        (terminal.start >= start.offset && opened_identity(&named) == opened).then_some(())
+    })
+}
+
 fn opened_identity(meta: &std::fs::Metadata) -> Option<(u64, u64)> {
     #[cfg(unix)]
     {
@@ -280,27 +314,3 @@ fn replay(
 #[cfg(all(test, unix))]
 #[path = "herdr_terminal_admission_tests.rs"]
 mod tests;
-
-#[cfg(any(test, feature = "test-support"))]
-pub mod test_hooks {
-    type Hook = Box<dyn FnMut() + Send>;
-    static AFTER_SOURCE_CHECK: std::sync::Mutex<Vec<(u64, Hook)>> =
-        std::sync::Mutex::new(Vec::new());
-
-    /// Runs `hook` once between the Source judgement and the commit of `channel`'s admission.
-    pub fn after_source_check_once(channel: u64, hook: Hook) {
-        let mut hooks = AFTER_SOURCE_CHECK.lock().unwrap_or_else(|e| e.into_inner());
-        hooks.push((channel, hook));
-    }
-
-    pub(super) fn after_source_check(channel: u64) {
-        let hook = {
-            let mut hooks = AFTER_SOURCE_CHECK.lock().unwrap_or_else(|e| e.into_inner());
-            let at = hooks.iter().position(|(owner, _)| *owner == channel);
-            at.map(|at| hooks.remove(at).1)
-        };
-        if let Some(mut hook) = hook {
-            hook();
-        }
-    }
-}
