@@ -213,7 +213,7 @@ pub(crate) fn arm_deadline(drive: Arc<Drive>) {
 }
 
 /// The owner's next deadline (head window, readiness due, delay notice) is awaited once, never
-/// polled; under the staged policy a tick, failed or not, arms the next one.
+/// polled. A failed tick retries after a delay so a pending deadline still takes effect.
 fn settle_at_deadline(lane: Arc<Lane>, drive: Arc<Drive>) {
     tokio::spawn(async move {
         let staged = staged(&drive);
@@ -261,9 +261,6 @@ fn settle_at_deadline(lane: Arc<Lane>, drive: Arc<Drive>) {
                 }
                 Err(error) => {
                     tracing::warn!(channel_id = drive.channel, %error, "owner deadline unsettled");
-                    if !staged {
-                        return;
-                    }
                     due = at.saturating_add(TICK_RETRY_MS);
                 }
             }

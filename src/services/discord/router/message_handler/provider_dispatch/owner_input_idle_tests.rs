@@ -1238,7 +1238,7 @@ fn idle_observer_delivers_the_first_input_before_its_transcript_exists() {
     assert!(live_path.is_file());
     assert!(sent.iter().any(|message| matches!(message,
         StreamMessage::Text { content } if content.contains("answer 1"))));
-    rig.delivered();
+    assert!(matches!(rig.bind(), TurnBind::Settled(_)));
 }
 
 /// After a person's turn ends, one wake hands two queued inputs to an idle pane whose transcript only
