@@ -28,7 +28,8 @@ pub use force_kill::{
 #[path = "dispatched_sessions/thread_gc.rs"]
 mod thread_gc;
 pub use thread_gc::{
-    delete_stale_thread_cleanup_row_pg, gc_stale_fixed_working_sessions_filtered_pg,
+    StaleFixedWorkingSession, delete_stale_thread_cleanup_row_pg,
+    disconnect_stale_fixed_working_session_pg, load_stale_fixed_working_sessions_pg,
     load_stale_thread_cleanup_rows_pg, thread_session_exists_pg,
 };
 
@@ -675,10 +676,9 @@ pub mod selector_cleanup_tests {
     #[cfg(test)]
     use super::{
         HookSessionUpsert, clear_session_id_by_key_pg, clear_stale_session_id_pg,
-        disconnect_stale_fixed_session_by_key_pg, gc_stale_fixed_working_sessions_db_pg,
-        load_provider_session_ids_pg, mark_raw_provider_transcript_growth_if_observed_pg,
-        reconcile_orphaned_tmuxless_session_pg, update_raw_provider_transcript_len_watermark_pg,
-        upsert_hook_session_pg,
+        disconnect_stale_fixed_session_by_key_pg, load_provider_session_ids_pg,
+        mark_raw_provider_transcript_growth_if_observed_pg, reconcile_orphaned_tmuxless_session_pg,
+        update_raw_provider_transcript_len_watermark_pg, upsert_hook_session_pg,
     };
 
     pub struct TestPostgresDb {
@@ -826,51 +826,6 @@ pub mod selector_cleanup_tests {
     #[cfg(test)]
     mod session_authority_pg_tests {
         use super::*;
-
-        #[tokio::test]
-        async fn gc_stale_fixed_working_sessions_db_pg_preserves_provider_selectors() {
-            use crate::services::session_host::{
-                HostLiveness, HostSessionRef, test_support::InjectedLivenessGuard as Guard,
-            };
-            let pg_db = TestPostgresDb::create().await;
-            let pool = pg_db.connect_and_migrate().await;
-            let host = crate::services::platform::session_host_label();
-            let orphan_key = format!("claude/selector-gc/{host}:selector-gc-stale");
-            let remote_key = "claude/selector-gc/remote-selector-gc:selector-gc-remote";
-            let live_key = format!("claude/selector-gc/{host}:selector-gc-live");
-            for (key, dispatch) in [
-                (&*orphan_key, "dispatch-gc-orphan"),
-                (remote_key, "dispatch-gc-remote"),
-                (&*live_key, "dispatch-gc-live"),
-            ] {
-                seed_session_with_selectors(&pool, key, "turn_active", Some(dispatch)).await;
-                sqlx::query("INSERT INTO task_dispatches (id, status) VALUES ($1, 'dispatched')")
-                    .bind(dispatch)
-                    .execute(&pool)
-                    .await
-                    .expect("seed dispatch");
-            }
-            let t = HostSessionRef::tmux;
-            let _o = Guard::set(t("selector-gc-stale"), HostLiveness::DeadOrAbsent);
-            let _l = Guard::set(t("selector-gc-live"), HostLiveness::Live);
-            let cleared = gc_stale_fixed_working_sessions_db_pg(&pool).await;
-            assert_cleanup_preserved_selectors(&pool, &orphan_key).await;
-            let remote = session_state(&pool, remote_key).await;
-            let live = session_state(&pool, &live_key).await;
-            let dispatches: Vec<String> = sqlx::query_scalar(
-                "SELECT status FROM task_dispatches WHERE id LIKE 'dispatch-gc-%' ORDER BY id",
-            )
-            .fetch_all(&pool)
-            .await
-            .expect("load dispatches");
-            pool.close().await;
-            pg_db.drop().await;
-            for (s, d) in [(remote, "dispatch-gc-remote"), (live, "dispatch-gc-live")] {
-                assert_eq!((&*s.0, s.1.as_deref()), ("turn_active", Some(d)));
-            }
-            assert_eq!(dispatches, ["dispatched", "failed", "dispatched"]);
-            assert_eq!(cleared, 1);
-        }
 
         #[tokio::test]
         async fn disconnect_stale_fixed_session_by_key_pg_preserves_provider_selectors() {
@@ -1649,12 +1604,6 @@ pub async fn refresh_session_heartbeat_by_key_to_unix_nanos_pg(
             false
         }
     }
-}
-
-/// Mark stale fixed-channel working sessions as disconnected without clearing
-/// provider selectors needed for resume after runtime cleanup.
-pub async fn gc_stale_fixed_working_sessions_db_pg(pool: &PgPool) -> usize {
-    gc_stale_fixed_working_sessions_filtered_pg(pool, |_, _| true).await
 }
 
 pub async fn disconnect_stale_fixed_session_by_key_pg(pool: &PgPool, session_key: &str) -> usize {
