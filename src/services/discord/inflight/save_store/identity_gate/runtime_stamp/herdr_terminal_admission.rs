@@ -100,8 +100,6 @@ impl HerdrFrame {
             }
             let source = canonical_source(channel, &self.logical, &self.provider, &start)
                 .ok_or_else(|| self.refuse("source", None, refused))?;
-            #[cfg(any(test, feature = "test-support"))]
-            test_hooks::after_source_check(channel);
             let mut file = std::fs::File::open(&source.path)
                 .map_err(|_| self.refuse("source", None, refused))?;
             let meta = file
@@ -280,27 +278,3 @@ fn replay(
 #[cfg(all(test, unix))]
 #[path = "herdr_terminal_admission_tests.rs"]
 mod tests;
-
-#[cfg(any(test, feature = "test-support"))]
-pub mod test_hooks {
-    type Hook = Box<dyn FnMut() + Send>;
-    static AFTER_SOURCE_CHECK: std::sync::Mutex<Vec<(u64, Hook)>> =
-        std::sync::Mutex::new(Vec::new());
-
-    /// Runs `hook` once between the Source judgement and the commit of `channel`'s admission.
-    pub fn after_source_check_once(channel: u64, hook: Hook) {
-        let mut hooks = AFTER_SOURCE_CHECK.lock().unwrap_or_else(|e| e.into_inner());
-        hooks.push((channel, hook));
-    }
-
-    pub(super) fn after_source_check(channel: u64) {
-        let hook = {
-            let mut hooks = AFTER_SOURCE_CHECK.lock().unwrap_or_else(|e| e.into_inner());
-            let at = hooks.iter().position(|(owner, _)| *owner == channel);
-            at.map(|at| hooks.remove(at).1)
-        };
-        if let Some(mut hook) = hook {
-            hook();
-        }
-    }
-}
