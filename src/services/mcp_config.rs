@@ -512,7 +512,6 @@ fn codex_config_contains_server(server_name: &str) -> bool {
         .any(|candidate| candidate == server_name)
 }
 
-
 fn json_mcp_config_contains_server(path: &Path, server_name: &str) -> bool {
     let Ok(raw) = std::fs::read_to_string(path) else {
         return false;
