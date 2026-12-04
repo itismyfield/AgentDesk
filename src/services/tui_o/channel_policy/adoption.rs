@@ -164,11 +164,6 @@ pub struct Candidate {
 }
 
 impl Candidate {
-    #[cfg(test)]
-    pub(crate) fn bound_init_scope(&self) -> bool {
-        self.init_scope.is_some()
-    }
-
     pub(crate) fn with_init_scope(
         mut self,
         scope: Arc<crate::services::session_host::surface_policy::InitScope>,
@@ -380,11 +375,6 @@ impl Candidate {
             .late_adoption_reason
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn claim_for_test(&self, channel: u64) -> bool {
-        self.claim(channel)
     }
 
     /// Whether O owns the channel for a placement, which carries no body; a pending adoption is
