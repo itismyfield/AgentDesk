@@ -33,6 +33,26 @@ pub(super) fn mark_forwarded_recv(
     }
 }
 
+pub(in crate::services::discord) async fn prepare_catch_up_uploads(
+    shared: &crate::services::discord::SharedData,
+    provider: &crate::services::provider::ProviderKind,
+    message: &serenity::Message,
+) -> Result<crate::services::cluster::attachment_transfer::uploads::PendingUploads, String> {
+    use super::message_handler::{describe_attachments, prepare_portable_attachments};
+    use crate::services::cluster::attachment_transfer::AttachmentMessageIdentity;
+
+    let pool = shared
+        .pg_pool
+        .as_ref()
+        .ok_or("no Postgres for recovered O attachments")?;
+    let identity = AttachmentMessageIdentity {
+        provider: provider.as_str().to_string(),
+        channel_id: message.channel_id.to_string(),
+        user_msg_id: message.id.to_string(),
+    };
+    prepare_portable_attachments(pool, identity, &describe_attachments(message)).await
+}
+
 async fn record_upload_history(
     shared: &std::sync::Arc<crate::services::discord::SharedData>,
     channel_id: serenity::ChannelId,

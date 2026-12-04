@@ -4,9 +4,9 @@
 use std::collections::VecDeque;
 
 use super::{
-    BindingEvents, BindingRecord, BindingTarget, Boundary, CaptureBatch, CleanupWitness, Derived,
-    Fingerprint, Instant, RetiredWatch, SourceCapture, Sources, SystemTime, UnitDeriver,
-    claude_boundary,
+    BindingEvent, BindingEvents, BindingRecord, BindingTarget, Boundary, CaptureBatch,
+    CleanupWitness, Derived, Fingerprint, Instant, RetiredWatch, SourceCapture, Sources,
+    SystemTime, UnitDeriver, claude_boundary,
     fork_lineage::{Class, RowIds},
 };
 use crate::services::tui_o::shadow::{CapturedRecord, SourceId};
@@ -52,12 +52,24 @@ impl<B: BindingEvents> Sources<B> {
         if let Some(native) = &mut self.native {
             native.append(source, record);
         }
+        self.owe_with_binding_log(deriver, owed, source, record, (identity_version, None));
+    }
+
+    // Resume rebuilds the native seed by verifying the original file at its durable cursor.
+    pub(super) fn owe_with_binding_log(
+        &mut self,
+        deriver: &mut UnitDeriver,
+        owed: &mut impl Owe,
+        source: &SourceId,
+        record: &CapturedRecord,
+        (identity_version, bindings): (u32, Option<&[BindingEvent]>),
+    ) {
         let key = source_key(source);
         let Some(link) = self.rotation.links.get(&key).cloned() else {
             owed.owe(
                 source,
                 record,
-                self.derive_record(deriver, source, record, identity_version),
+                self.derive_record(deriver, source, record, identity_version, bindings),
             );
             return;
         };
@@ -69,7 +81,7 @@ impl<B: BindingEvents> Sources<B> {
                         Ok(false) => owed.owe(
                             source,
                             record,
-                            self.derive_record(deriver, source, record, identity_version),
+                            self.derive_record(deriver, source, record, identity_version, bindings),
                         ),
                         Ok(true) => {}
                         Err(reason) => owed.owe(
@@ -98,7 +110,7 @@ impl<B: BindingEvents> Sources<B> {
                         owed.owe(
                             source,
                             record,
-                            self.derive_record(deriver, source, record, identity_version),
+                            self.derive_record(deriver, source, record, identity_version, bindings),
                         );
                         self.decide(&key, Boundary::Owed { from: record.start });
                     }
@@ -114,20 +126,21 @@ impl<B: BindingEvents> Sources<B> {
         source: &SourceId,
         record: &CapturedRecord,
         version: u32,
+        bindings: Option<&[BindingEvent]>,
     ) -> Vec<Derived> {
         deriver.enter_source(source);
         let mut ended = deriver.restart_before(source, record);
-        let logical_session = || {
-            self.notice_origin(source, record)
-                .ok()
-                .map(|origin| origin.logical_session)
+        let notice_origin = || match bindings {
+            Some(events) => self.notice_origin_from(source, record, events),
+            None => self.notice_origin(source, record),
         };
+        let logical_session = || notice_origin().ok().map(|origin| origin.logical_session);
         if !deriver.input_notices_enabled() {
             ended.extend(deriver.derive_with_session(record, version, logical_session));
             return ended;
         }
         let origin = if super::super::input_notices::needs_origin(record) {
-            self.notice_origin(source, record)
+            notice_origin()
         } else {
             Err("input notice candidate absent".into())
         };
@@ -141,6 +154,15 @@ impl<B: BindingEvents> Sources<B> {
         record: &CapturedRecord,
     ) -> Result<super::super::input_notices::NoticeOrigin, String> {
         let events = self.bindings.binding_events_since(self.channel, 0)?;
+        self.notice_origin_from(source, record, &events)
+    }
+
+    fn notice_origin_from(
+        &self,
+        source: &SourceId,
+        record: &CapturedRecord,
+        events: &[BindingEvent],
+    ) -> Result<super::super::input_notices::NoticeOrigin, String> {
         let refreshed = events.iter().any(|event| {
             self.checkpoint.is_some_and(|seq| event.seq <= seq)
                 && event.source_refresh().is_some_and(|(_, new)| new == source)

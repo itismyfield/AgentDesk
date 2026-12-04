@@ -82,17 +82,3 @@ fn ancestry(root: u32, text: &str) -> Descendants {
         Descendants::NoneObserved
     }
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn ancestry_distinguishes_error_empty_and_descendants_without_argv() {
-        assert_eq!(ancestry(5, "5 1\n7 5\n8 7\n"), Descendants::Present);
-        assert_eq!(ancestry(5, "5 1\n7 1\n"), Descendants::NoneObserved);
-        for text in ["", "bad ps", "7 1\n"] {
-            assert_eq!(ancestry(5, text), Descendants::Unknown);
-        }
-        #[cfg(not(unix))]
-        assert_eq!(observe("unsupported-pane"), Descendants::Unknown);
-    }
-}

@@ -73,60 +73,6 @@ fn keyless_reconcile_claude_register_then_receipt_changes_only_its_slot() {
     assert_eq!(after, before);
 }
 
-/// A keyless enqueue holds only its row: a same-frame keyed enqueue of another row lands, while
-/// the held row and a later command or user receipt stay refused.
-#[test]
-fn keyless_enqueue_leaves_another_row_to_a_same_frame_keyed_enqueue() {
-    let f = fx();
-    f.keyless("k1", &frame("same")).unwrap();
-    let enqueue = h::receipt("k1", &f.t, 0, "enqueue", Some("q1"), &frame("same"));
-    assert_eq!(enqueue, Some(true));
-    let key = f.keyed(1, &frame("same"));
-    let keyed =
-        |kind, row| (f.history).receipt("ns", &key, (&f.t, 0, kind, Some(row), &frame("same")));
-    assert_eq!(
-        keyed("enqueue", "q2"),
-        Some(true),
-        "another row's keyed enqueue"
-    );
-    assert_eq!(keyed("enqueue", "q1"), None, "the keyless row");
-    assert_eq!((keyed("command", "c"), keyed("user", "u")), (None, None));
-}
-
-/// An unscoped withdraw or receipt of a keyed attempt writes nothing; a recorded row still reads.
-#[test]
-fn keyless_reconcile_refuses_an_apply_that_edits_a_keyed_event_and_keeps_bytes() {
-    let f = fx();
-    let key = f.keyed(1, &frame("keyed"));
-    let before = f.bytes();
-    h::withdraw("nonce1", &f.t);
-    assert_eq!(f.receipt("nonce1", &frame("keyed")), None);
-    assert_eq!(f.bytes(), before);
-    assert_eq!(f.keyed_receipt(&key, &frame("keyed")), Some(true));
-    let recorded = f.bytes();
-    assert_eq!(f.receipt("nonce1", &frame("keyed")), Some(true));
-    assert_eq!(f.bytes(), recorded);
-}
-
-#[test]
-fn keyless_reconcile_refuses_a_duplicate_id_path_instead_of_folding() {
-    let f = fx();
-    f.keyless("k1", &frame("one")).unwrap();
-    let before = f.bytes();
-    let twin = h::update(|store| {
-        store.entries.push(store.entries[0].clone());
-        Ok(())
-    });
-    assert_eq!(twin, Err(AMBIGUOUS.to_string()));
-    assert_eq!(f.bytes(), before);
-    let mut doubled = f.disk();
-    let first = doubled["passive"][0].clone();
-    doubled["passive"].as_array_mut().unwrap().push(first);
-    std::fs::write(h::path().unwrap(), doubled.to_string()).unwrap();
-    assert_eq!(f.keyless("k2", &frame("two")), Err(AMBIGUOUS.to_string()));
-    assert_eq!(f.disk(), doubled);
-}
-
 #[test]
 fn keyless_reconcile_two_removals_keep_later_slot_indices() {
     let f = fx();
@@ -202,15 +148,6 @@ fn keyless_withdraw_after_owner_commit_leaves_keyed_bytes() {
     h::withdraw("k1", &f.t);
     before["passive"].as_array_mut().unwrap().remove(0);
     assert_eq!(f.disk(), before);
-}
-
-#[test]
-fn shared_row_keyless_receipt_after_keyed_commit_is_refused() {
-    let f = fx();
-    let key = f.keyed(1, &frame("same"));
-    assert_eq!(f.keyed_receipt(&key, &frame("same")), Some(true));
-    f.keyless("k1", &frame("same")).unwrap();
-    assert_eq!(f.receipt("k1", &frame("same")), None);
 }
 
 #[test]

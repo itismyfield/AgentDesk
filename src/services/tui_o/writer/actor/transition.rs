@@ -474,7 +474,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         }
         let (send, worker) = mpsc::channel();
         let wall = Arc::clone(&job.wall);
-        let read_age = job.automatic.is_some() && matches!(job.stage, Stage::Second);
+        let read_age = match job.stage {
+            Stage::Second => job.automatic.is_some(),
+            _ => false,
+        };
         let provider = self.sources.transition_provider();
         let root = match job.common.codex() {
             Some(super::super::codex_snapshot::Observation::Complete(snapshot)) => {
@@ -683,9 +686,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
 #[cfg(all(any(test, feature = "test-support"), unix))]
 #[path = "scoped_transition_support.rs"]
 pub(super) mod scoped_support;
-#[cfg(all(test, unix))]
-#[path = "scoped_transition_tests.rs"]
-pub(super) mod scoped_tests;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_hooks {

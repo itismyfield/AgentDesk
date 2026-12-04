@@ -58,7 +58,6 @@ pub(in crate::services::discord) fn build_provider_skill_prompt(
                 ))
             }
         }
-        ProviderKind::OpenCode => Ok(format_local_skill_prompt("OpenCode", skill, args_str)),
         ProviderKind::Grok => Ok(format_local_skill_prompt("Grok", skill, args_str)),
         ProviderKind::Antigravity => {
             Err("Antigravity native skill invocation is not supported.".to_string())

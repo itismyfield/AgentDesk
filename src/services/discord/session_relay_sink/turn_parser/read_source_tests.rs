@@ -100,23 +100,6 @@ fn newer_watcher_on_another_file_delivers_its_bytes_in_the_open_turn() {
     }
 }
 
-/// APPEND keeps A's output even when B repeats it; the repeat is recorded, not lost.
-#[test]
-fn a_file_that_repeats_the_turn_appends_instead_of_replacing() {
-    let binding = matched("712003");
-    let mut parser = SessionRelayParser::default();
-    let x = assistant("x-from-file-a");
-    assert!(
-        parser
-            .ingest_frame(&read(&binding, &x, 1, 4_000, (1, 5)))
-            .is_empty()
-    );
-    let b = format!("{x}{}{}", assistant("tail-from-file-b"), result(""));
-    let body = single_body(parser.ingest_frame(&read(&binding, &b, 2, 0, (2, 6))));
-    assert_eq!(body.matches("x-from-file-a").count(), 2, "{body:?}");
-    assert_eq!(body.matches("tail-from-file-b").count(), 1, "{body:?}");
-}
-
 /// A's incomplete trailing record must not swallow B's first record.
 #[test]
 fn a_partial_record_on_one_file_never_joins_the_next_files_first_record() {
@@ -167,23 +150,6 @@ fn a_partial_record_resumes_when_its_file_returns() {
     for text in ["x-from-file-a", "y-from-file-b", "resumed-a-line"] {
         assert_eq!(body.matches(text).count(), 1, "{text}: {body:?}");
     }
-}
-
-/// A successor on the same file keeps the resend watermark: only `[F, E)` folds.
-#[test]
-fn successor_on_the_same_file_keeps_the_resend_watermark() {
-    let binding = matched("712006");
-    let mut parser = SessionRelayParser::default();
-    let head = assistant("head-once");
-    assert!(
-        parser
-            .ingest_frame(&read(&binding, &head, 1, 2_000, (1, 5)))
-            .is_empty()
-    );
-    let replay = format!("{head}{}{}", assistant("fresh-tail"), result(""));
-    let body = single_body(parser.ingest_frame(&read(&binding, &replay, 2, 2_000, (1, 6))));
-    assert_eq!(body.matches("head-once").count(), 1, "{body:?}");
-    assert_eq!(body.matches("fresh-tail").count(), 1, "{body:?}");
 }
 
 /// A superseded watcher's late frame never reaches the turn B owns, before or

@@ -98,6 +98,7 @@ pub async fn run_postlude_for_owner(
         spin_idx: 0,
         status_panel_generation: 0,
         preserve_inflight_for_cleanup_retry: output.preserve_inflight_for_cleanup_retry,
+        body_held_for_child_writer: output.body_held_for_child_writer,
         tmux_last_offset: Some(64),
         watcher_owner_channel_id: channel_id,
         bridge_relay_delegated_to_watcher: owner.is_some(),

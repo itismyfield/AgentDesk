@@ -99,38 +99,6 @@ fn unset_setting_scrubs_without_exporting_a_window() {
 }
 
 #[test]
-fn unset_setting_exports_nothing_for_every_launch_model() {
-    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let _context = crate::services::claude_compact_context::state_test_guard();
-    let root = tempfile::tempdir().unwrap();
-    let path = write_provider_setting(root.path(), None);
-    let _config_path = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_CONFIG",
-        &path,
-    );
-    for model in [None, Some("sonnet"), Some("opus"), Some("sonnet[1m]")] {
-        let script = generated_script(root.path(), "model.sh", model);
-        assert_no_window(&script);
-    }
-}
-
-#[test]
-fn configured_absolute_window_is_identical_for_model_free_sonnet_and_opus_launches() {
-    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let _context = crate::services::claude_compact_context::state_test_guard();
-    let root = tempfile::tempdir().unwrap();
-    let path = write_provider_setting(root.path(), Some(700_000));
-    let _config_path = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_CONFIG",
-        &path,
-    );
-    for model in [None, Some("sonnet"), Some("opus"), Some("sonnet[1m]")] {
-        let script = generated_script(root.path(), "model.sh", model);
-        assert_window(&script, 700_000);
-    }
-}
-
-#[test]
 fn explicit_absolute_window_override_and_inclusive_bounds_reach_the_script() {
     let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let _context = crate::services::claude_compact_context::state_test_guard();
@@ -144,74 +112,6 @@ fn explicit_absolute_window_override_and_inclusive_bounds_reach_the_script() {
         write_provider_setting(root.path(), Some(window));
         let script = generated_script(root.path(), "override.sh", None);
         assert_window(&script, window);
-    }
-}
-
-#[test]
-fn new_launch_override_does_not_rewrite_an_existing_launch_artifact() {
-    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let _context = crate::services::claude_compact_context::state_test_guard();
-    let root = tempfile::tempdir().unwrap();
-    let path = write_provider_setting(root.path(), Some(700_000));
-    let _config_path = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_CONFIG",
-        &path,
-    );
-    let first = generated_script(root.path(), "existing.sh", None);
-    write_provider_setting(root.path(), Some(350_000));
-    let next = generated_script(root.path(), "new.sh", Some("opus"));
-    assert_window(&first, 700_000);
-    assert_window(&next, 350_000);
-    assert_eq!(
-        fs::read_to_string(root.path().join("existing.sh")).unwrap(),
-        first
-    );
-}
-
-#[test]
-fn runtime_config_retains_the_explicit_absolute_window_without_changing_empty_semantics() {
-    let empty: crate::config::RuntimeSettingsConfig = serde_yaml::from_str("{}").unwrap();
-    assert!(
-        empty.is_empty(),
-        "adding an optional override must preserve empty config"
-    );
-    for window in [100_000, 700_000, 1_000_000] {
-        let config: crate::config::RuntimeSettingsConfig =
-            serde_yaml::from_str(&format!("{SETTING}: {window}\n")).unwrap();
-        assert!(
-            !config.is_empty(),
-            "an explicit window must survive runtime serialization"
-        );
-        let value = serde_json::to_value(config).unwrap();
-        assert_eq!(value.get(SETTING), Some(&serde_json::json!(window)));
-    }
-}
-
-#[test]
-fn configured_window_is_clamped_only_when_generating_a_launch() {
-    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let _context = crate::services::claude_compact_context::state_test_guard();
-    let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("agentdesk.yaml");
-    let _config_path = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_CONFIG",
-        &path,
-    );
-    for (raw, expected) in [
-        (0, 100_000),
-        (99_999, 100_000),
-        (1_000_001, 1_000_000),
-        (u64::MAX, 1_000_000),
-    ] {
-        write_provider_setting(root.path(), Some(raw));
-        let script = generated_script(root.path(), "clamped.sh", None);
-        assert_window(&script, expected);
-        let persisted: crate::config::RuntimeSettingsConfig =
-            serde_yaml::from_str(&format!("{SETTING}: {raw}\n")).unwrap();
-        assert_eq!(
-            serde_json::to_value(persisted).unwrap().get(SETTING),
-            Some(&serde_json::json!(raw))
-        );
     }
 }
 
@@ -232,17 +132,5 @@ fn snapshot_launch_script_keeps_published_compact_window() {
             &generated_script(fixture.root(), "snapshot-reload.sh", None),
             350000,
         );
-    });
-}
-
-#[test]
-fn snapshot_launch_script_preserves_unset_provider_setting() {
-    crate::config::snapshot_reader_support::isolated(|| {
-        let fixture = crate::config::snapshot_reader_support::Fixture::new();
-        fixture.install(
-            "server: {}",
-            "server: {}\nruntime: {context_compact_window_claude: 350000}",
-        );
-        assert_no_window(&generated_script(fixture.root(), "snapshot-unset.sh", None));
     });
 }

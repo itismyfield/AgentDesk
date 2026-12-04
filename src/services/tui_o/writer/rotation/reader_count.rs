@@ -2,7 +2,10 @@
 //! execution a later one replaced in its pane is left out while fully read.
 //! The retention alarm also leaves out such Claude sources whose known dialogue age is still Young.
 
+use std::sync::mpsc;
+
 use super::*;
+use crate::services::tui_o::shadow::capture::Fingerprint;
 use crate::services::tui_o::writer::RetainedReaderReason;
 use crate::services::tui_o::writer::actor::automatic_age::{self, ClaudeAge};
 use crate::services::tui_o::writer::actor::codex_retention::{Bind, last_bind, superseded};
@@ -172,9 +175,11 @@ fn retained_reason(
     }
     if let Some(seen) = &mut reader.age {
         seen.age.receive();
-        if (seen.fingerprint == fp && &seen.cursor == cursor)
-            || matches!(&seen.age, AgeResult::Pending(_))
-        {
+        let reusable = match &seen.age {
+            AgeResult::Pending(_) => true,
+            AgeResult::Complete(_) => seen.fingerprint == fp && &seen.cursor == cursor,
+        };
+        if reusable {
             return seen.age.reason(now);
         }
     }

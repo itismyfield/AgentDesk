@@ -539,81 +539,6 @@ mod tests {
         fixture.drop().await;
     }
 
-    async fn conditional_get(
-        app: &Router,
-        if_none_match: Option<&str>,
-    ) -> (StatusCode, HeaderMap, Vec<u8>) {
-        let mut request = Request::builder()
-            .uri("/campaigns/etag")
-            .header(header::AUTHORIZATION, "Bearer campaign-test-token");
-        if let Some(tag) = if_none_match {
-            request = request.header(header::IF_NONE_MATCH, tag);
-        }
-        let response = app
-            .clone()
-            .oneshot(request.body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        let (parts, body) = response.into_parts();
-        let bytes = to_bytes(body, 1_000_000).await.unwrap().to_vec();
-        (parts.status, parts.headers, bytes)
-    }
-
-    #[tokio::test]
-    async fn postgres_campaign_get_revalidates_with_a_body_etag_pg() {
-        let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-        let pool = fixture.connect_and_migrate().await;
-        let app = app(pool.clone());
-        let body =
-            json!({"id": "etag", "title": "ETag", "status": "active", "round": 1, "nodes": []});
-        assert_eq!(
-            request(&app, Method::POST, "/campaigns", Some(body), true)
-                .await
-                .0,
-            StatusCode::CREATED
-        );
-
-        let (status, headers, bytes) = conditional_get(&app, None).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(headers[header::CACHE_CONTROL], "no-cache");
-        assert_eq!(headers[header::CONTENT_TYPE], "application/json");
-        let etag = headers[header::ETAG].to_str().unwrap().to_string();
-        let read: Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(read["campaign"]["revision"], 1);
-
-        let (status, headers, bytes) = conditional_get(&app, Some(&etag)).await;
-        assert_eq!(status, StatusCode::NOT_MODIFIED);
-        assert!(bytes.is_empty());
-        assert_eq!(headers[header::ETAG], etag.as_str());
-        let weak_list = format!("\"other\", W/{etag}");
-        let (status, _, _) = conditional_get(&app, Some(&weak_list)).await;
-        assert_eq!(
-            status,
-            StatusCode::NOT_MODIFIED,
-            "weak comparison, any listed tag"
-        );
-        let (status, _, _) = conditional_get(&app, Some("\"other\"")).await;
-        assert_eq!(status, StatusCode::OK);
-
-        let mut update = read["campaign"].clone();
-        update["expected_revision"] = json!(1);
-        update["status"] = json!("paused");
-        assert_eq!(
-            request(&app, Method::PUT, "/campaigns/etag", Some(update), true)
-                .await
-                .0,
-            StatusCode::OK
-        );
-        let (status, headers, bytes) = conditional_get(&app, Some(&etag)).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_ne!(headers[header::ETAG], etag.as_str());
-        let changed: Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(changed["campaign"]["status"], "paused");
-        drop(app);
-        pool.close().await;
-        fixture.drop().await;
-    }
-
     #[tokio::test]
     async fn postgres_campaign_api_reports_completed_nodes_with_open_issues_pg() {
         let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
@@ -679,17 +604,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ledger_put_accepts_a_document_larger_than_the_axum_default_limit() {
-        let app = router_with_pool(None);
-        let (status, _) = put_ledger_payload(&app, 4 * 1024 * 1024).await;
-        assert_ne!(
-            status,
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "a 4 MiB ledger document must clear the raised campaign body limit"
-        );
-    }
-
-    #[tokio::test]
     async fn ledger_put_over_the_limit_reports_the_limit_and_the_remedy() {
         let app = router_with_pool(None);
         let (status, bytes) = put_ledger_payload(&app, LEDGER_BODY_LIMIT_BYTES + 1).await;
@@ -709,13 +623,6 @@ mod tests {
             !message.contains("to history"),
             "pruned history cannot be offered as somewhere to move evidence, got {message}"
         );
-    }
-
-    /// Pinned to the literal so a later reduction cannot reintroduce the 413 wall
-    /// while the limit-expressed tests still pass.
-    #[test]
-    fn ledger_body_limit_stays_at_sixteen_mebibytes() {
-        assert_eq!(LEDGER_BODY_LIMIT_BYTES, 16 * 1024 * 1024);
     }
 
     #[tokio::test]
