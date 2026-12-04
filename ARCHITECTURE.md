@@ -50,6 +50,7 @@ src/
 │   │   │   ├── disk_usage.rs
 │   │   │   ├── dispatch_outbox.rs
 │   │   │   ├── dispatch_outbox_tests.rs
+│   │   │   ├── fd_headroom.rs
 │   │   │   ├── fd_usage.rs
 │   │   │   ├── health_snapshot.rs
 │   │   │   ├── health_snapshot_tests.rs
