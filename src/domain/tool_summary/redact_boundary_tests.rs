@@ -48,3 +48,16 @@ fn known_token_prefixes_respect_word_boundary() {
         );
     }
 }
+
+#[test]
+fn registered_secret_with_an_embedded_aws_key_id_stays_masked_on_tool_cards() {
+    let secret = "cache-AKIAIOSFODNN7EXAMPLE-q7n2p8v4w5";
+    crate::utils::redact::register_known_secret(secret);
+    let input = serde_json::json!({ "description": secret }).to_string();
+    let card = super::safe_tool_summary("Task", &input, None);
+    assert!(
+        card.as_deref()
+            .is_none_or(|card| !card.contains("q7n2p8v4w5") && !card.contains("AKIA")),
+        "{card:?}"
+    );
+}
