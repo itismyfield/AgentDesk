@@ -27,11 +27,13 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
     let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     use crate::db::agents::insert_agent_channels_for_tests as seed_agent;
-    seed_agent(&pool, "requester", Some("7000001"), None).await;
-    seed_agent(&pool, "worker-a", Some("7340901"), None).await;
-    seed_agent(&pool, "worker-b", Some("7340902"), None).await;
-    let origin = |worker| DelegationOrigin::new(7_000_001, worker).unwrap().id();
-    let (done, stopped, failed) = (origin("worker-a"), origin("worker-a"), origin("worker-b"));
+    seed_agent(&pool, "requester", Some("7000001"), Some("7000002")).await;
+    let origin = |worker| {
+        let minted = handoff_origin(&pool, "requester", worker, true, None, None);
+        async move { minted.await.unwrap().1.unwrap().origin.id() }
+    };
+    let (done, stopped) = (origin("worker-a").await, origin("worker-a").await);
+    let failed = origin("worker-b").await;
     let events = json!([{"kind": "result", "status": "success", "content": "Final: 42"}]);
     sqlx::query(
         "INSERT INTO session_transcripts (turn_id, channel_id, provider, events_json)
@@ -62,7 +64,7 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         TerminalOutcome::Failed,
     )
     .await;
-    // A receipt without an agent is the worker's when it ran in one of the worker's channels.
+    // A receipt that names no agent, as a Discord one, still reports for its minted origin.
     sqlx::query("UPDATE turns SET agent_id = NULL, channel_id = '7340902' WHERE turn_id = $1")
         .bind("discord:7340901:3")
         .execute(&pool)
@@ -75,7 +77,7 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         TerminalOutcome::Completed,
     )
     .await;
-    let old = origin("worker-a");
+    let old = origin("worker-a").await;
     end_turn(
         &pool,
         "discord:7340901:5",
@@ -90,10 +92,10 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         .unwrap();
 
     // Reports whose origin the delegation records do not back: another worker's execution, and
-    // a requesting channel no agent delegates from. They are recorded, never posted.
-    let not_its_worker = origin("worker-b");
-    let no_requester = DelegationOrigin::new(7_000_009, "worker-a").unwrap().id();
-    for (turn, forged) in [("7", &not_its_worker), ("8", &no_requester)] {
+    // an origin no handoff minted. They are recorded, never posted.
+    let not_its_worker = origin("worker-b").await;
+    let unminted = DelegationOrigin::new(7_000_001, "worker-a").unwrap().id();
+    for (turn, forged) in [("7", &not_its_worker), ("8", &unminted)] {
         let turn_id = format!("discord:7340901:{turn}");
         end_turn(&pool, &turn_id, &[forged], TerminalOutcome::Completed).await;
     }
@@ -107,11 +109,14 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         rows
     };
 
+    // The requester's primary provider changing after the handoff moves none of its results.
+    sqlx::query("UPDATE agents SET provider = 'codex' WHERE id = 'requester'")
+        .execute(&pool)
+        .await
+        .unwrap();
+
     assert_eq!(publish_result_cards(&pool).await.unwrap(), 3);
-    assert_eq!(
-        withheld().await,
-        [not_its_worker.clone(), no_requester.clone()]
-    );
+    assert_eq!(withheld().await, [not_its_worker.clone(), unminted.clone()]);
     let cards = || async {
         let rows: Vec<(String, String, String)> = sqlx::query_as(
             "SELECT target, bot, content FROM message_outbox
@@ -163,7 +168,7 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         .unwrap();
     assert_eq!(publish_result_cards(&pool).await.unwrap(), 0);
     assert_eq!(cards().await, staged);
-    assert_eq!(withheld().await, [not_its_worker, no_requester]);
+    assert_eq!(withheld().await, [not_its_worker, unminted]);
 
     pool.close().await;
     db.drop().await;

@@ -1,7 +1,7 @@
 //! A delegation: a handoff whose origin names the requesting channel, which gets one result card
 //! per ended execution and `[상태]`/`[중단]` controls backed by input-result and the cancel of the
-//! channel turn it names. A result card is posted only when its origin matches the delegation
-//! records; a report an agent sends itself through `/message` is not checked here.
+//! channel turn it names. A result card is posted only for an origin a delegation handoff recorded
+//! when it minted it; a report an agent sends itself through `/message` is not checked here.
 
 use poise::serenity_prelude::ChannelId;
 use serde_json::Value;
@@ -28,6 +28,9 @@ const RESULT_DEDUPE_PREFIX: &str = "delegation-result:";
 /// sent and later pruned is never posted again.
 const PUBLISH_WINDOW_HOURS: i32 = 24;
 const PUBLISH_BATCH: i64 = 32;
+/// The durable record of each minted origin, written before the worker can start, so ownership
+/// is checked against what held at minting rather than against later agent settings.
+const MINTED_AUDIT_TYPE: &str = "delegation";
 /// Where a result whose origin does not match the delegation records is kept instead of posted.
 const WITHHELD_AUDIT_TYPE: &str = "delegation_result";
 const WITHHELD_AUDIT_ACTOR: &str = "delegation-result-publisher";
@@ -111,28 +114,33 @@ pub async fn handoff_origin(
         .await
         .map_err(|_| (503, "delegation_requester_unavailable"))?
         .ok_or((404, "delegation_requester_not_found"))?;
-    let channel = bindings
-        .primary_channel()
-        .as_deref()
-        .and_then(channel_number);
+    let channel = bindings.primary_channel().and_then(|channel| {
+        crate::services::dispatches::outbox_route::resolve_channel_alias_pub(&channel)
+            .or_else(|| channel.parse::<u64>().ok())
+            .filter(|id| *id > 0)
+    });
     let (Some(channel), Some(requester_provider)) =
         (channel, bindings.resolved_primary_provider_kind())
     else {
         return Err((422, "delegation_requester_has_no_channel"));
     };
     let origin = DelegationOrigin::new(channel, to_agent_id).map_err(|e| (400, e))?;
+    sqlx::query(
+        "INSERT INTO audit_logs (entity_type, entity_id, action, actor) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(MINTED_AUDIT_TYPE)
+    .bind(origin.id())
+    .bind("minted")
+    .bind(from_agent_id.trim())
+    .execute(pool)
+    .await
+    .map_err(|_| (503, "delegation_record_unavailable"))?;
     let metadata = start_metadata_with_delegation(metadata, &origin).map_err(|e| (400, e))?;
     let delegation = Delegation {
         origin,
         requester_provider,
     };
     Ok((metadata, Some(delegation)))
-}
-
-fn channel_number(channel: &str) -> Option<u64> {
-    crate::services::dispatches::outbox_route::resolve_channel_alias_pub(channel)
-        .or_else(|| channel.parse::<u64>().ok())
-        .filter(|id| *id > 0)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -299,9 +307,11 @@ pub async fn publish_result_cards(pool: &PgPool) -> Result<usize, String> {
         String,
         chrono::DateTime<chrono::Utc>,
         String,
+        bool,
     )> = sqlx::query_as(
         "SELECT t.turn_id, t.channel_id, t.agent_id, t.terminal_outcome, t.terminal_confirmed_at,
-                o.origin
+                o.origin, EXISTS (SELECT 1 FROM audit_logs a
+                                   WHERE a.entity_type = $8 AND a.entity_id = o.origin)
                FROM turns t CROSS JOIN LATERAL unnest(t.consumed_origin_ids) AS o(origin)
               WHERE t.finished_at >= NOW() - make_interval(hours => $1)
                 AND t.terminal_outcome IS NOT NULL AND t.terminal_confirmed_at IS NOT NULL
@@ -320,21 +330,25 @@ pub async fn publish_result_cards(pool: &PgPool) -> Result<usize, String> {
     .bind(u64::MAX.to_string())
     .bind(MAX_ORIGIN_LEN)
     .bind(WITHHELD_AUDIT_TYPE)
+    .bind(MINTED_AUDIT_TYPE)
     .fetch_all(pool)
     .await
     .map_err(|error| format!("read ended delegations failed: {error}"))?;
-    if due.is_empty() {
-        return Ok(0);
-    }
-    let owners = crate::db::agents::load_all_agent_channel_bindings_pg(pool)
-        .await
-        .map_err(|error| format!("read delegation owners failed: {error}"))?;
     let mut staged = 0;
-    for (turn_id, channel_id, agent_id, terminal_outcome, terminal_confirmed_at, origin_id) in due {
+    for (
+        turn_id,
+        channel_id,
+        agent_id,
+        terminal_outcome,
+        terminal_confirmed_at,
+        origin_id,
+        minted,
+    ) in due
+    {
         let Some(origin) = DelegationOrigin::parse(&origin_id) else {
             continue;
         };
-        if let Some(reason) = origin_mismatch(&owners, &origin, agent_id.as_deref(), &channel_id) {
+        if let Some(reason) = origin_mismatch(&origin, minted, agent_id.as_deref()) {
             withhold_result(pool, &origin_id, &turn_id, reason).await?;
             continue;
         }
@@ -366,35 +380,20 @@ pub async fn publish_result_cards(pool: &PgPool) -> Result<usize, String> {
     Ok(staged)
 }
 
-/// Why an ended execution may not report for `origin`: the card must go to a channel some agent
-/// delegates from, and the execution must be the named worker's own. None when both hold.
+/// Why an ended execution may not report for `origin`: a handoff must have recorded the origin
+/// when minting it, and a receipt naming its agent must name the worker. None when both hold.
 fn origin_mismatch(
-    owners: &std::collections::BTreeMap<String, crate::db::agents::AgentChannelBindings>,
     origin: &DelegationOrigin,
+    minted: bool,
     turn_agent: Option<&str>,
-    turn_channel: &str,
 ) -> Option<&'static str> {
-    let requester = Some(origin.requester_channel);
-    if !owners.values().any(|bindings| {
-        bindings
-            .primary_channel()
-            .as_deref()
-            .and_then(channel_number)
-            == requester
-    }) {
-        return Some("requester_channel_not_owned");
+    if !minted {
+        return Some("origin_not_minted");
     }
-    let worker_ran = match turn_agent.map(str::trim).filter(|agent| !agent.is_empty()) {
-        Some(agent) => agent == origin.worker_agent,
-        None => owners.get(&origin.worker_agent).is_some_and(|bindings| {
-            let ran_in = turn_channel.trim().parse::<u64>().ok();
-            bindings
-                .all_channels()
-                .iter()
-                .any(|channel| ran_in.is_some() && channel_number(channel) == ran_in)
-        }),
-    };
-    (!worker_ran).then_some("worker_did_not_run_it")
+    let agent = turn_agent.map(str::trim).filter(|agent| !agent.is_empty());
+    agent
+        .is_some_and(|agent| agent != origin.worker_agent)
+        .then_some("worker_did_not_run_it")
 }
 
 /// Keeps an unverified report as a record only: no card, so no channel sees it or wakes on it,
