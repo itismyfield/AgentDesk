@@ -93,7 +93,7 @@ mod evidence_ack {
     };
     use crate::services::discord::outbound::o_delivery_evidence::tests::{Fixture, bounded};
     use crate::services::discord::tmux::WatcherTerminalKind;
-    use crate::services::discord::tmux::tmux_watcher::fixture_test_support::plan;
+    use crate::services::discord::tmux::tmux_watcher::fixture_test_support::plan_with_evidence_budget;
     use crate::services::discord::tmux::tmux_watcher::loop_poll_prologue::WatcherSourceAuthority;
     use crate::services::discord::tmux::tmux_watcher::session_bound_ack::{
         SessionBoundRelayAckOutcome, wait_for_session_bound_relay_delivery_ack,
@@ -144,7 +144,7 @@ mod evidence_ack {
         )
         .await;
         let pool = db.connect_and_migrate().await;
-        for &proof in cases {
+        for (index, &proof) in cases.iter().enumerate() {
             let mut f = if injected {
                 assert!(load_inflight_state(&ProviderKind::Claude, 744260 + proof).is_none());
                 Fixture::injected_with_prefix(
@@ -374,21 +374,23 @@ mod evidence_ack {
                 .tmux_relay_coord(channel)
                 .confirmed_end_offset
                 .load(Ordering::Acquire);
+            // Each table still checks the production window once.
+            let decision_cap = std::time::Duration::from_secs(if index == 0 { 10 } else { 3 });
+            let budget = (index != 0).then(|| decision_cap - std::time::Duration::from_millis(100));
             let began = tokio::time::Instant::now();
-            plan(
+            plan_with_evidence_budget(
                 &f,
                 &shared,
                 &http,
                 None,
                 cached,
                 &mut ack,
-                mirrored,
-                (start as u64, start as u64),
+                (mirrored, (start as u64, start as u64), budget),
             )
             .await;
             assert!(
-                began.elapsed() < std::time::Duration::from_secs(10),
-                "the complete terminal decision stays within 10s"
+                began.elapsed() < decision_cap,
+                "the complete terminal decision stays within {decision_cap:?}"
             );
             assert_eq!(
                 wait_for_session_bound_relay_delivery_ack(
