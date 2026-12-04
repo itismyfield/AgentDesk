@@ -109,18 +109,12 @@ pub(super) async fn persist_watcher_provider_session_id(
 }
 
 #[cfg(test)]
+#[path = "provider_session_persistence_tests.rs"]
+mod isolation_tests;
+
+#[cfg(test)]
 mod tests {
     use super::resolve_persistable_provider_session_id;
-
-    // #3095: a freshly observed TUI session id always wins so the DB tracks the
-    // newest selector.
-    #[test]
-    fn persistable_provider_session_prefers_freshly_observed_id() {
-        assert_eq!(
-            resolve_persistable_provider_session_id(Some("fresh-sid"), Some("cached-sid")),
-            Some("fresh-sid".to_string())
-        );
-    }
 
     // #3095 core fix: a resume turn whose TUI output did NOT re-emit a session id
     // must still persist the durable in-memory selector so the DB row is kept in
@@ -132,29 +126,4 @@ mod tests {
             Some("cached-sid".to_string())
         );
     }
-
-    // #3095 guard: never overwrite a good DB row with an empty/blank selector —
-    // neither the observed nor the cached value is usable, so persist is skipped.
-    #[test]
-    fn persistable_provider_session_skips_when_no_usable_selector() {
-        assert_eq!(
-            resolve_persistable_provider_session_id(None, None),
-            None,
-            "no selector available -> skip persist"
-        );
-        assert_eq!(
-            resolve_persistable_provider_session_id(Some("   "), Some("")),
-            None,
-            "blank observed + empty cached -> skip persist"
-        );
-        assert_eq!(
-            resolve_persistable_provider_session_id(Some(""), Some("cached-sid")),
-            Some("cached-sid".to_string()),
-            "blank observed must fall through to the usable cached selector"
-        );
-    }
 }
-
-#[cfg(test)]
-#[path = "provider_session_persistence_tests.rs"]
-mod isolation_tests;

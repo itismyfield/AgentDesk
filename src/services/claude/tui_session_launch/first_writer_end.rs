@@ -1,20 +1,24 @@
 //! Keep the old Claude binding's confirmed end before a launch or cleanup removes its markers.
 
+use std::sync::OnceLock;
+
 use crate::services::claude::host_gate;
 use crate::services::platform::tmux::{self, PaneLiveness, SessionPresence};
 use crate::services::process::{
     ProcessGroupProbe, ProcessIdentity, ProcessIdentityProbe, process_group_probe,
 };
 use crate::services::tmux_common;
-use crate::services::tui_o::{
-    channel_policy::Adoption,
-    cutover,
-    store::{clear_end, no_channel_store},
-};
+use crate::services::tui_o::store::{clear_end, no_channel_store};
 use crate::services::tui_prompt_dedupe::{
     binding_context::{self, SpawnNonceMarker},
     binding_events::{self, BindingTarget},
 };
+
+static SELECTION: OnceLock<fn(u64) -> bool> = OnceLock::new();
+
+pub(crate) fn install_selection(read: fn(u64) -> bool) {
+    let _ = SELECTION.set(read);
+}
 
 pub(in crate::services::claude) fn presence(
     tmux: &str,
@@ -38,11 +42,7 @@ pub(in crate::services::claude) fn presence(
 }
 
 fn selected(channel: u64) -> bool {
-    cutover::boot_snapshot()
-        .and_then(|snapshot| snapshot.output_candidate(channel))
-        .is_some_and(|candidate| {
-            candidate.peek() == Adoption::Deferred && candidate.child_surface().is_none()
-        })
+    SELECTION.get().is_some_and(|read| read(channel))
 }
 
 struct End {

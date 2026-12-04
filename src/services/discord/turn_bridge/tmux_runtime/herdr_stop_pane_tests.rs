@@ -220,6 +220,200 @@ fn with_pool(check: impl FnOnce(&sqlx::PgPool, &Path, &tokio::runtime::Runtime))
     runtime.block_on(db.drop());
 }
 
+#[test]
+fn slash_stop_recovers_cancelled_herdr_queue_with_exact_end_evidence() {
+    use crate::services::discord::queue_io::cancel_backstop_test_support::KickoffCompletion;
+    use crate::services::discord::zombie_foreground_release::cancel_backstop_test_support::install_release_pause;
+    use crate::services::discord::{self, inflight, mailbox_finish::MailboxLookup};
+    use crate::services::provider::CancelToken;
+    use crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart;
+    use crate::services::session_host::herdr_socket_rig_tests::PROVIDER;
+    use crate::services::turn_orchestrator::{Intervention, InterventionMode, TokenFinish};
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use poise::serenity_prelude::{MessageId, UserId};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Evidence {
+        Live,
+        ForeignEnd,
+        UnreadableInflight,
+        OwnEnd,
+        ExecutionGone,
+        ReplacedSource,
+        ReplacedToken,
+    }
+
+    with_pool(|pool, root, runtime| {
+        let check = async {
+            use Evidence::*;
+            use ProviderKind::{Claude, Codex};
+            let cases = [
+                (Codex, Live),
+                (Codex, ForeignEnd),
+                (Codex, UnreadableInflight),
+                (Codex, OwnEnd),
+                (Claude, OwnEnd),
+                (Codex, ExecutionGone),
+                (Codex, ReplacedSource),
+                (Codex, ReplacedToken),
+            ];
+            for (i, (kind, evidence)) in cases.into_iter().enumerate() {
+                let case = Case::new(make, pool, root, kind, 945 + i as u64).await;
+                let (shared, provider, channel) = (&case.shared, &case.provider, case.channel);
+                let _registry = case.rig.registry_on_this_thread();
+                let kickoff = KickoffCompletion::install(channel);
+                let mailbox = shared.mailbox(channel);
+                let queued = [(channel.get() + 2, "first"), (channel.get() + 3, "second")];
+                let generation = discord::runtime_store::process_generation();
+                mailbox
+                    .replace_queue(
+                        queued
+                            .iter()
+                            .map(|&(id, text)| Intervention {
+                                author_id: UserId::new(7),
+                                author_is_bot: false,
+                                message_id: MessageId::new(id),
+                                queued_generation: generation,
+                                source_message_ids: vec![MessageId::new(id)],
+                                source_message_queued_generations: Vec::new(),
+                                source_text_segments: Vec::new(),
+                                text: text.into(),
+                                mode: InterventionMode::Soft,
+                                created_at: std::time::Instant::now(),
+                                reply_context: None,
+                                has_reply_boundary: false,
+                                merge_consecutive: false,
+                                pending_uploads: Vec::new(),
+                            })
+                            .collect(),
+                        discord::queue_persistence_context(shared, provider, channel),
+                    )
+                    .await;
+                case.token.cancelled.store(true, Ordering::Release);
+                discord::increment_global_active(shared, "cancelled Herdr fixture");
+                let inflight_root = inflight::inflight_runtime_root().unwrap();
+                let row = inflight::inflight_state_path(&inflight_root, provider, channel.get());
+                std::fs::create_dir_all(row.parent().unwrap()).unwrap();
+                if evidence == UnreadableInflight {
+                    std::fs::write(&row, "torn inflight record").unwrap();
+                }
+                if *provider == Claude {
+                    let at = chrono::Utc::now();
+                    let start = HerdrTurnStart::at_end_of(
+                        &case.record.execution_nonce,
+                        &case.path,
+                        Some(at),
+                    );
+                    assert!(
+                        case.token
+                            .herdr_interrupt_state()
+                            .unwrap()
+                            .record_turn_start(start)
+                    );
+                    let mut source = std::fs::OpenOptions::new()
+                        .append(true)
+                        .open(&case.path)
+                        .unwrap();
+                    writeln!(source, "{}", json!({"type":"user","timestamp":at,"message":{"role":"user","content":"own prompt"}})).unwrap();
+                    writeln!(
+                        source,
+                        "{}",
+                        json!({"type":"result","subtype":"success","result":"answer"})
+                    )
+                    .unwrap();
+                } else if let ForeignEnd | UnreadableInflight | OwnEnd | ReplacedSource
+                | ReplacedToken = evidence
+                {
+                    let id = if evidence == ForeignEnd {
+                        "turn-b"
+                    } else {
+                        "turn-a"
+                    };
+                    let mut source = std::fs::OpenOptions::new()
+                        .append(true)
+                        .open(&case.path)
+                        .unwrap();
+                    writeln!(
+                        source,
+                        "{}",
+                        json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":id}})
+                    )
+                    .unwrap();
+                }
+                if evidence == ReplacedSource {
+                    let replacement = case.path.with_extension("replacement");
+                    std::fs::copy(&case.path, &replacement).unwrap();
+                    std::fs::rename(replacement, &case.path).unwrap();
+                }
+                if evidence == ExecutionGone {
+                    case.rig.show_panes(&[]);
+                    case.rig.exists(PROVIDER, false);
+                }
+
+                let reply = run_slash_stop(shared, provider, channel).await;
+                let mut expected = case.token.clone();
+                if evidence == ReplacedToken {
+                    let pause = install_release_pause(channel);
+                    let ((), successor) =
+                        tokio::join!(reply.finish(shared, provider, channel), async {
+                            pause.wait(WAIT_CAP).await;
+                            let settled = discord::mailbox_finish_judged_turn(
+                                shared,
+                                provider,
+                                channel,
+                                Some(&case.token),
+                                MailboxLookup::Peek,
+                            )
+                            .await;
+                            assert!(matches!(settled, TokenFinish::Finished(_)));
+                            let successor = Arc::new(CancelToken::new());
+                            assert!(
+                                mailbox
+                                    .try_start_turn(
+                                        successor.clone(),
+                                        UserId::new(7),
+                                        MessageId::new(channel.get() + 4)
+                                    )
+                                    .await
+                            );
+                            successor.cancelled.store(true, Ordering::Release);
+                            pause.release();
+                            successor
+                        });
+                    expected = successor;
+                } else {
+                    reply.finish(shared, provider, channel).await;
+                }
+                let released = matches!(evidence, OwnEnd | ExecutionGone);
+                let after = mailbox.snapshot().await;
+                assert_eq!(after.cancel_token.is_none(), released, "{evidence:?}");
+                if let Some(current) = after.cancel_token {
+                    assert!(Arc::ptr_eq(&current, &expected), "{evidence:?}");
+                }
+                let custody: Vec<_> = after
+                    .intervention_queue
+                    .iter()
+                    .map(|item| (item.source_message_ids[0].get(), item.text.as_str()))
+                    .collect();
+                assert_eq!(custody, queued, "{evidence:?}");
+                assert_eq!(
+                    kickoff.started_requests(),
+                    usize::from(released),
+                    "{evidence:?}"
+                );
+                assert!(case.rig.sends().is_empty(), "{evidence:?}");
+                assert!(
+                    case.rig
+                        .requests()
+                        .iter()
+                        .all(|r| !r["method"].as_str().unwrap().ends_with(".close"))
+                );
+            }
+        };
+        runtime.block_on(await_within(check, WAIT_CAP));
+    });
+}
+
 /// The plain read as `HerdrTarget::capture` has always written it, byte for byte.
 fn plain_read() -> Vec<String> {
     vec![format!(

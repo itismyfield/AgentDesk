@@ -11,6 +11,8 @@ use serde::Deserialize;
 
 pub struct BootInputs {
     inputs: Vec<RestoredInput>,
+    /// Channels whose boot record was refused, with the refusal; each stays unready alone.
+    held: std::collections::BTreeMap<u64, String>,
 }
 
 #[derive(Clone)]
@@ -383,12 +385,18 @@ impl BootInputs {
     }
 
     pub fn prepare(root: &std::path::Path, generation: u64) -> Result<Self, String> {
-        let records = inflight::native_boot_records(root, &ProviderKind::Claude)?;
+        let (records, held) = inflight::native_boot_records_held(root, &ProviderKind::Claude)?;
+        for (channel, error) in &held {
+            tracing::warn!(channel_id = channel, %error, "native boot record refused; channel held");
+        }
         for record in &records {
             RestoredInput::capture(record.clone(), generation)?;
         }
         if records.is_empty() {
-            return Ok(Self { inputs: Vec::new() });
+            return Ok(Self {
+                inputs: Vec::new(),
+                held,
+            });
         }
         let history = Registry::at(root.join("injected_frames.json"));
         let adopted = history.adopt_native_records(&records)?;
@@ -417,10 +425,23 @@ impl BootInputs {
         }
         Ok(Self {
             inputs: inputs.into_values().collect(),
+            held,
         })
     }
 
+    /// The boot hold reason while any channel's record stays refused.
+    pub fn held(&self) -> Option<String> {
+        let channels: Vec<_> = self.held.keys().map(u64::to_string).collect();
+        (!channels.is_empty())
+            .then(|| format!("record refused for channels {}", channels.join(",")))
+    }
+
     pub async fn restore(self, shared: &Arc<SharedData>) -> Result<(), String> {
+        *shared
+            .turn_finalizer
+            .native_boot_held
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = self.held.keys().copied().collect();
         self.send(self.inputs.clone(), RestoreStep::Register, shared)
             .await?;
         let history = Registry::runtime()?;
@@ -576,6 +597,9 @@ pub async fn boot_ready(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
     if !super::enabled() {
         return true;
     }
+    if shared.turn_finalizer.native_boot_held(channel) {
+        return false;
+    }
     let settled = shared.turn_finalizer.native_boot_ready(channel).await;
     if settled {
         note_gate(shared, channel, (0, 0), false);
@@ -633,7 +657,19 @@ fn note_gate(shared: &SharedData, channel: ChannelId, counts: (usize, usize), ro
 }
 
 impl TurnFinalizer {
+    /// Whether `channel`'s boot record was refused; no settlement or ended row releases it.
+    pub fn native_boot_held(&self, channel: ChannelId) -> bool {
+        (self
+            .native_boot_held
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()))
+        .contains(&channel.get())
+    }
+
     pub async fn native_boot_ready(&self, channel: ChannelId) -> bool {
+        if self.native_boot_held(channel) {
+            return false;
+        }
         let (ack, rx) = oneshot::channel();
         if self
             .tx

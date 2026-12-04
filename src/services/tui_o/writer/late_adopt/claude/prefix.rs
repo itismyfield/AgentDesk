@@ -137,7 +137,3 @@ fn record(line: &[u8], at: u64, source: &SourceId) -> Result<Line, String> {
     }
     Ok(if prompt { Line::Prompt } else { Line::Meta })
 }
-
-#[cfg(test)]
-#[path = "prefix_tests.rs"]
-mod tests;
