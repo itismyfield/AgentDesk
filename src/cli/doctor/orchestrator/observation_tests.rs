@@ -1,5 +1,6 @@
 use super::*;
 use CheckStatus::{Fail, Pass, Warn};
+use report_assembly::build_json_report;
 use stale_mailbox_repair::apply_stale_mailbox_fixes_with_post;
 
 fn fixture() -> Value {
