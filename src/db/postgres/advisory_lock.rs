@@ -88,15 +88,25 @@ impl AdvisoryLockLease {
         let mut conn = PgConnection::connect_with(&options)
             .await
             .map_err(|error| format!("{label} acquire advisory lock connection: {error}"))?;
-        sqlx::query("SELECT pg_advisory_lock($1)")
+        let (pid, client_addr, backend_start) =
+            sqlx::query_as::<_, (i32, Option<String>, Option<chrono::DateTime<chrono::Utc>>)>(
+                "SELECT pg_backend_pid(), inet_client_addr()::text,
+                    (SELECT backend_start FROM pg_stat_activity WHERE pid = pg_backend_pid())
+             FROM (SELECT pg_advisory_lock($1)) AS locked",
+            )
             .bind(lock_id)
-            .execute(&mut conn)
+            .fetch_one(&mut conn)
             .await
             .map_err(|error| format!("{label} wait for advisory lock: {error}"))?;
         Ok(Self {
             conn,
             lock_id,
             label,
+            session: LeaseSession {
+                pid,
+                client_addr,
+                backend_start,
+            },
         })
     }
 
