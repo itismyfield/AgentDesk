@@ -997,7 +997,7 @@ fn tmux_test_turn<'a>(
     }
 }
 
-pub(in crate::services::discord) async fn execute_cold_retry_for_test(
+async fn execute_cold_retry_for_test(
     mailbox: ChannelMailboxHandle,
     claim: FrontClaim,
     channel: u64,
