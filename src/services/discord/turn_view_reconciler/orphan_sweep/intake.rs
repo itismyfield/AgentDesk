@@ -195,21 +195,33 @@ async fn clear_locked(
         return false;
     }
     let terminal = TurnViewState::from_str(&record.applied).is_some_and(TurnViewState::terminal);
-    if mailbox_holds(shared, target).await
-        || (!terminal && native_holds(shared, target).await)
-        || disk_holds(shared, target, record.token_hash.as_deref())
-        || held(target.channel_id.get(), target.message_id.get())
-        || (native
-            && !matches!(
-                crate::services::discord::tui_direct_pending_start::holds_for_retention(
-                    &shared.provider,
-                    record.channel_id,
-                    None
-                ),
-                Ok(false)
-            ))
-        || runtime_retention::regular_file_modified(path) != Some(modified)
+    let hold = if mailbox_holds(shared, target).await {
+        Some("mailbox")
+    } else if !terminal && native_holds(shared, target, *native_generation).await {
+        Some("native")
+    } else if disk_holds(shared, target, record.token_hash.as_deref()) {
+        Some("disk")
+    } else if held(target.channel_id.get(), target.message_id.get()) {
+        Some("retention")
+    } else if native
+        && !matches!(
+            crate::services::discord::tui_direct_pending_start::holds_for_retention(
+                &shared.provider,
+                record.channel_id,
+                None
+            ),
+            Ok(false)
+        )
     {
+        Some("pending_start")
+    } else {
+        None
+    };
+    if let Some(hold) = hold {
+        log_hold(target, native, hold);
+        return false;
+    }
+    if runtime_retention::regular_file_modified(path) != Some(modified) {
         return false;
     }
     let source = if native {
@@ -245,6 +257,9 @@ async fn clear_locked(
     }
     reconciler.discard_target_locked(target, source, lock);
     let cleared = matches!(fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
+    if cleared {
+        logged_holds().retain(|key| (key.0, key.1) != (target.channel_id, target.message_id));
+    }
     if native && cleared {
         tracing::info!(
             channel_id = target.channel_id.get(),
@@ -256,7 +271,40 @@ async fn clear_locked(
     cleared
 }
 
-async fn native_holds(shared: &SharedData, target: TurnViewTarget) -> bool {
+type HoldKey = (ChannelId, MessageId, &'static str);
+
+fn logged_holds() -> std::sync::MutexGuard<'static, std::collections::HashSet<HoldKey>> {
+    static LOGGED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<HoldKey>>> =
+        std::sync::LazyLock::new(Default::default);
+    LOGGED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Names the hold that kept a candidate once per channel, message and hold kind.
+fn log_hold(target: TurnViewTarget, native: bool, hold: &'static str) {
+    if !logged_holds().insert((target.channel_id, target.message_id, hold)) {
+        return;
+    }
+    tracing::info!(
+        channel_id = target.channel_id.get(),
+        message_id = target.message_id.get(),
+        hold,
+        source = if native {
+            NATIVE_RESIDUE
+        } else {
+            INTAKE_RETENTION_SOURCE
+        },
+        "intake reaction cleanup held"
+    );
+}
+
+/// A not-sent copy never finishes cleanup, so it cannot hold an input settled in its generation.
+async fn native_holds(
+    shared: &SharedData,
+    target: TurnViewTarget,
+    settled_generation: Option<u64>,
+) -> bool {
     if shared.provider != ProviderKind::Claude {
         return false;
     }
@@ -278,7 +326,13 @@ async fn native_holds(shared: &SharedData, target: TurnViewTarget) -> bool {
                         let ticket = &record.settlement.ticket;
                         let identity = &ticket.key["identity"];
                         let message = target.message_id.get();
+                        let superseded = settled_generation.is_some_and(|generation| {
+                            record.settlement.not_sent()
+                                && (ticket.owning_episode.as_ref())
+                                    .is_some_and(|episode| episode.generation == generation)
+                        });
                         !record.settlement.cleanup_complete
+                            && !superseded
                             && ticket.channel_id == target.channel_id.get()
                             && (identity["primary"] == message
                                 || identity["sources"].as_array().is_some_and(|sources| {

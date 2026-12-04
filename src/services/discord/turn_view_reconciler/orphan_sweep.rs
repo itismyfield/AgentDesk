@@ -860,6 +860,70 @@ mod tests {
         }
     }
 
+    /// A not-sent copy of a first input settled in the same generation never
+    /// finishes cleanup, so it must not hold the settled residue forever.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn intake_sweep_clears_settled_residue_beside_a_not_sent_copy() {
+        use crate::services::tui_input::human_frame::history::v2::{
+            native::Disposition, native_support::Fixture,
+        };
+        use serde_json::json;
+
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let history_path = root.path().join("runtime").join("injected_frames.json");
+        let ns = "native-fixture";
+        let channel = 1_200_000_000_200_000_000;
+        let settled = Fixture::at(history_path.clone(), channel, true);
+        let executed = Fixture::outcome(Disposition::Executed);
+        settled
+            .history
+            .record_native_outcome(ns, &settled.ticket, &executed)
+            .unwrap();
+        settled
+            .history
+            .ack_native_cleanup(ns, &settled.ticket, &executed)
+            .unwrap();
+        settled.history.project(&json!({
+            "namespace": ns, "terminal_identities": [{"identity": settled.ticket.key["identity"]}],
+        })).unwrap();
+        let copy = Fixture::at_execution(history_path, channel, true, "incarnation-2");
+        copy.history
+            .native_not_sent_blocking(ns, &copy.ticket)
+            .unwrap();
+
+        let mut shared = crate::services::discord::make_shared_data_for_tests();
+        Arc::get_mut(&mut shared)
+            .unwrap()
+            .restart
+            .current_generation = 2;
+        let (channel, message) = (ChannelId::new(channel), MessageId::new(channel + 1));
+        let target = TurnViewTarget::intake_user_message(channel, message);
+        assert!(
+            shared
+                .turn_view_reconciler
+                .note_turn_started(
+                    &shared,
+                    target,
+                    TurnViewOwner::for_message(channel, message, 1),
+                    TurnViewIdentity::IntakeShared,
+                    "test_intake_sweep",
+                )
+                .await
+        );
+        let path = TurnViewReconciler::persisted_target_path(target).unwrap();
+
+        assert_eq!(
+            sweep_orphan_tui_anchor_reactions(&shared, &shared.provider).await,
+            1
+        );
+        assert!(!path.exists());
+        assert!(hourglass_removed(
+            &shared.turn_view_reconciler,
+            message.get()
+        ));
+    }
+
     #[tokio::test]
     async fn intake_retention_unknown_channel_logs_once() {
         use crate::services::discord::test_fixtures::{age_file, discord_http::MockDiscord};
