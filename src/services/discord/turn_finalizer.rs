@@ -154,7 +154,7 @@ impl TurnKey {
         self
     }
 
-    pub(in crate::services::discord) fn matches_episode_nonce(self, nonce: Option<&str>) -> bool {
+    pub fn matches_episode_nonce(self, nonce: Option<&str>) -> bool {
         self.episode
             .is_none_or(|expected| expected == episode::episode_fingerprint(nonce))
     }
