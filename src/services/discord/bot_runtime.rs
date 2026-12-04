@@ -76,7 +76,6 @@ pub fn has_fresh_inflight_for_channel(channel_id: u64) -> bool {
     [
         ProviderKind::Claude,
         ProviderKind::Codex,
-        ProviderKind::OpenCode,
         ProviderKind::Qwen,
     ]
     .iter()

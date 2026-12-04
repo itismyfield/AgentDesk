@@ -992,9 +992,14 @@
       "version": 204
     },
     {
-      "path": "migrations/postgres/0205_decision_publications.sql",
-      "sha256": "bbc0410998806309b3067662b81049ec4d93b47c33b8af6d564a959caa332f71",
+      "path": "migrations/postgres/0205_release_notes.sql",
+      "sha256": "2c43efe63d5298e0a5d1a2cb258c326ee4b1b965e68965830c2dd799fe6fe4cd",
       "version": 205
+    },
+    {
+      "path": "migrations/postgres/0206_decision_publications.sql",
+      "sha256": "bbc0410998806309b3067662b81049ec4d93b47c33b8af6d564a959caa332f71",
+      "version": 206
     }
   ],
   "version": 1
