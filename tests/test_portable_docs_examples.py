@@ -39,6 +39,16 @@ class PortableDocsExamplesTests(unittest.TestCase):
         self.assertIn("default_preferred_labels: [example-worker]", text)
         self.assertIn("operator-init-portable.py --root ~/.adk/release", text)
 
+    def test_relay_i20_uses_example_channel_id(self):
+        section = self.read("docs/relay-state-contract.md").split("## I20.", 1)[1].split("\n## ", 1)[0]
+        observation = next(
+            (item for item in section.split("\n- ") if "#5951 (b) shape" in item), ""
+        )
+        self.assertIsNotNone(
+            re.search(r"\bon channel\s+EXAMPLE_CHANNEL_ID\b", observation),
+            "The I20 queue-wedge observation must use the example channel ID",
+        )
+
     def test_portable_docs_do_not_embed_operator_user_home(self):
         for relative_path in (
             "docs/source-of-truth.md",
