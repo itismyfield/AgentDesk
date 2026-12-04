@@ -89,10 +89,10 @@ impl Seen {
     ) {
         let mut seen = self.0.lock().unwrap_or_else(|e| e.into_inner());
         // An entry from another state would be tried again anyway, so it is dropped.
-        seen.retain(|_, old| old.same_state(&stamp));
-        if result != &Ok(true) && db_failures(channel) != failures {
-            stamp.pool = Some(false);
+        if seen.len() >= 256 {
+            seen.clear();
         }
+        let _ = (channel, failures, &mut stamp);
         match result {
             Ok(true) => seen.remove(&id),
             _ => seen.insert(id, stamp),
