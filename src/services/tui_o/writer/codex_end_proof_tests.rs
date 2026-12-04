@@ -237,6 +237,15 @@ async fn herdr_codex_clear_drains_and_retires_only_its_old_cursor() {
 
     let _contexts = contexts();
     let fixture = Fixture::with_policy(None);
+    let root = crate::config::runtime_root().unwrap();
+    struct RestoreBindingRoot(Option<PathBuf>);
+    impl Drop for RestoreBindingRoot {
+        fn drop(&mut self) {
+            binding_events::set_test_root(self.0.as_deref());
+        }
+    }
+    let binding_root = RestoreBindingRoot(binding_events::test_root());
+    binding_events::set_test_root(Some(&root));
     std::fs::OpenOptions::new()
         .append(true)
         .open(&fixture.old_path)
@@ -313,13 +322,13 @@ async fn herdr_codex_clear_drains_and_retires_only_its_old_cursor() {
     .expect("the first attempt claims the exact clear");
     bind(&fixture.new_context, &fixture.new);
     claim.seal(&fixture.new_context, &fixture.new);
-    let root = crate::config::runtime_root().unwrap();
     let mut ends = codex_end::read_durable(&root, CHANNEL).unwrap();
     let mut end = ends.pop().expect("the exact Herdr clear produced an end");
     let seal = end
         .successor
         .take()
         .expect("the fresh binding sealed the end");
+    drop(binding_root);
     fixture.publish(&end, Some(&seal));
     fixture.bind();
     let now = SystemTime::now();
