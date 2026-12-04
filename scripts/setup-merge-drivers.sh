@@ -2,6 +2,11 @@
 # Register merge drivers in this clone (also invoked by scripts/setup-hooks.sh).
 set -euo pipefail
 
+if (( $# > 1 )) || { (( $# == 1 )) && [[ $1 != --lists-only ]]; }; then
+  echo "Usage: $0 [--lists-only]" >&2
+  exit 2
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 

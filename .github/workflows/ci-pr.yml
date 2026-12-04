@@ -1775,14 +1775,6 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Rebuild PR merge tree with list driver
-        shell: bash
-        env:
-          BASH_ENV: /dev/null
-        run: |
-          bash scripts/setup-merge-drivers.sh --lists-only
-          git merge-tree --write-tree HEAD^1 HEAD^2
-
       - name: Install script-test Python deps
         run: python3 -m pip install --disable-pip-version-check pyyaml
 
