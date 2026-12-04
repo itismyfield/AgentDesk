@@ -59,6 +59,7 @@ src/
 │   │   │   ├── managed_herdr_config_tests.rs
 │   │   │   ├── observation_checks.rs
 │   │   │   ├── observation_tests.rs
+│   │   │   ├── optional_connector_checks.rs
 │   │   │   ├── provider_credentials.rs
 │   │   │   ├── repair_response.rs
 │   │   │   ├── report_display.rs
@@ -2075,6 +2076,7 @@ src/
 │   │   │   │   ├── custody_notice/
 │   │   │   │   │   ├── delivery.rs
 │   │   │   │   │   ├── input_evidence.rs
+│   │   │   │   │   ├── output_replay.rs
 │   │   │   │   │   └── retention.rs
 │   │   │   │   ├── boot_custody.rs
 │   │   │   │   ├── boot_custody_tests.rs
