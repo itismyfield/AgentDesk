@@ -7,7 +7,12 @@ use crate::services::tui_o::cutover::test_override;
 const BODY: &str = "ADK-C1A-bridge-tick-body";
 
 /// One real bridge stream tick for a Codex TUI turn whose anchor already exists.
-async fn tick(channel: ChannelId, full_response: &str, gateway: Arc<CapturingGateway>, done: bool) {
+async fn tick(
+    channel: ChannelId,
+    full_response: &str,
+    gateway: Arc<CapturingGateway>,
+    done: bool,
+) -> InflightTurnState {
     let shared = crate::services::discord::make_shared_data_for_tests();
     tick_with(
         shared,
@@ -17,7 +22,8 @@ async fn tick(channel: ChannelId, full_response: &str, gateway: Arc<CapturingGat
         done,
         false,
     )
-    .await;
+    .await
+    .0
 }
 
 /// The same tick on `shared`, in footer mode or not; returns the turn's inflight state after it
@@ -34,7 +40,7 @@ async fn tick_with(
         ProviderKind::Codex,
         channel.get(),
         Some("adk-c1a".to_string()),
-        343_742_347_365_974_026,
+        7_750_011,
         77_010,
         18,
         "prompt".to_string(),
@@ -186,11 +192,12 @@ async fn only_a_tick_that_streams_a_body_ends_a_pending_adoption() {
     }
 
     let body = gateway();
-    tick(channel, BODY, body.clone(), false).await;
+    let state = tick(channel, BODY, body.clone(), false).await;
     check.assert_settled();
     let edits = body.edits.lock().unwrap().clone();
     let shown: Vec<_> = edits.iter().filter(|edit| edit.contains(BODY)).collect();
     assert_eq!(shown.len(), 1, "{edits:?}");
+    assert_eq!(state.request_owner_user_id, 7_750_011);
 }
 
 /// A footer-mode shared state whose live panel saw `Bash` start in `channel`.

@@ -721,7 +721,7 @@ pub(crate) mod provider_output_guard_tests {
             ProviderKind::Codex,
             channel_id,
             Some("stream-tick-anchor".to_string()),
-            343_742_347_365_974_026,
+            42_596_099,
             user_msg_id,
             0,
             "anchor prompt".to_string(),
@@ -773,14 +773,15 @@ pub(crate) mod provider_output_guard_tests {
             gateway.deletes.lock().expect("deletes lock").as_slice(),
             &[99]
         );
-        assert_eq!(
-            crate::services::discord::inflight::load_inflight_state(
-                &ProviderKind::Codex,
-                channel_id.get(),
-            )
-            .expect("bound row")
-            .current_msg_id,
-            2
+        let bound = crate::services::discord::inflight::load_inflight_state(
+            &ProviderKind::Codex,
+            channel_id.get(),
+        )
+        .expect("bound row");
+        assert_eq!(bound.current_msg_id, 2);
+        assert!(
+            bound.request_owner_user_id == 42_596_099,
+            "guarded anchor binding did not preserve the fixture requester"
         );
     }
 

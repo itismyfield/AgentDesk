@@ -21,7 +21,7 @@ env:
   POSTGRES_SERVICE_IMAGE: ${{ vars.AGENTDESK_POSTGRES_SERVICE_IMAGE }}
 
 jobs:
-  # The same nextest build, workers and audit as ci-pr.yml; hardening keeps the jobs equal.
+  # The six-worker nextest sweep also supplies timing data to CI PR.
   rust_build:
     name: Rust tests build and plan
     runs-on: >-

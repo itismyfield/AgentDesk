@@ -12,7 +12,7 @@
 변수 `phase`(idle → live → down → recovered → finished), `token`, `active`(메일박스 `active_user_message_id`), `holder`, `wrong`, `staleDone`.
 
 - `RowKind = "real"`: 행에 Discord 메시지 id가 있다(`user_msg_id = effective_finalizer_turn_id = 1`).
-- `RowKind = "zero"`: `user_msg_id = 0`(TUI 직접 입력, turn/deliver 주입 입력). finalizer 키는 `effective_finalizer_turn_id`(주입 id·finalizer id·합성 id, 모델 값 2). `inflight/model.rs:1241`
+- `RowKind = "zero"`: `user_msg_id = 0`(TUI 직접 입력, turn/deliver 주입 입력). finalizer 키는 `effective_finalizer_turn_id`(주입 id·finalizer id·합성 id, 모델 값 2). `inflight/model.rs`의 `effective_finalizer_turn_id`
 - `Policy = "before"`: 복구 kickoff가 `optional_message_id(row.user_msg_id)`로 메일박스를 잡는다(0 → None).
 - `Policy = "after"`: 복구 kickoff가 행의 finalizer 키로 잡는다.
 - `Policy = "weak"`: 버린 대안. guarded miss에서 active id가 0이면 채널 단위로 푼다.
@@ -38,7 +38,7 @@
 
 | 모델 전이 | 구현 좌표와 동작 |
 |---|---|
-| `Start` | `src/services/discord/mailbox_ops.rs:162`에서 턴을 받고, `src/services/discord/inflight/model.rs:1050`에서 행의 턴 식별자를 만든다. |
+| `Start` | `src/services/discord/mailbox_ops.rs:162`에서 턴을 받고, `src/services/discord/inflight/model.rs`의 `InflightTurnState::new`에서 행의 턴 식별자를 만든다. |
 | `Restart` | `src/services/discord/runtime_bootstrap/shared_data.rs:114`에서 메일박스 레지스트리를 초기화하고 `src/services/discord/recovery_engine/restore_inflight.rs:98`에서 디스크 행을 읽는다. |
 | `Reattach` | `src/services/discord/recovery_engine/restore_inflight.rs:766`, `:1920` → `src/services/discord/recovery_engine/runtime.rs:325`에서 행의 finalizer 키로 메일박스를 다시 잡는다. |
 | `Kickoff` | `src/services/discord/recovery_engine/restore_inflight.rs:2058`, `:2206` → `src/services/discord/queue_io/turn_admission.rs:219`에서 복구 리더의 메일박스를 잡는다. |
@@ -53,7 +53,7 @@
 | `ObserveAgain` | `src/services/discord/recovery_engine/restore_inflight.rs:98`에서 같은 행을 다시 읽으면 `src/services/message_outbox.rs:288`의 충돌 처리가 같은 예약을 돌려준다. |
 | `Done` | `src/services/discord/recovery_engine/restore_inflight.rs:239`, `:1701`에서 이 행의 처리를 끝낸다. |
 
-현재 FIFO 누락 분기는 방어 분기다. `src/services/discord/inflight/model.rs:1373`에서 FIFO가 필요한 형식은 비어 있지 않은 FIFO 경로가 있을 때만 추론한다. `src/services/discord/recovery_engine/restore_inflight.rs:954`–`:971`도 세션 이름이 있으면 대체 경로를 만든다. PG 회귀 시험은 실제 진입점에서 미상 형식 및 미래 버전 행, 동일 턴 재관측, 같은 채널의 별도 메시지 없는 턴, 정상 구버전 재부착을 검증한다.
+현재 FIFO 누락 분기는 방어 분기다. `src/services/discord/inflight/model.rs`의 `runtime_kind_for_recovery`에서 FIFO가 필요한 형식은 비어 있지 않은 FIFO 경로가 있을 때만 추론한다. `src/services/discord/recovery_engine/restore_inflight.rs:954`–`:971`도 세션 이름이 있으면 대체 경로를 만든다. PG 회귀 시험은 실제 진입점에서 미상 형식 및 미래 버전 행, 동일 턴 재관측, 같은 채널의 별도 메시지 없는 턴, 정상 구버전 재부착을 검증한다.
 
 모델은 부팅 정산이 빈 메일박스에서 시작하는 경우를 다룬다. 이후 후속 턴이 메일박스를 잡으면 안내 예약, 예약 실패, 행 정리가 그 슬롯을 해제할 수 없다. 부팅 정산에 앞서 이미 다른 턴이 같은 채널의 슬롯을 잡은 경우는 이 모델의 검증 범위 밖이다. 중복 예약은 기존 outbox에서 pending 또는 sent 상태로 유지되는 행을 기준으로 한다.
 

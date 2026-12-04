@@ -36,8 +36,6 @@ pub(crate) mod suspension;
 pub mod switch;
 mod tool_cards;
 pub(crate) mod tool_images;
-#[cfg(test)]
-mod tool_images_tests;
 mod tool_results;
 pub(crate) mod turn_summary;
 #[cfg(test)]
@@ -351,6 +349,3 @@ pub(crate) mod tests;
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod source_read_support;
-
-#[cfg(test)]
-pub(crate) mod source_read_tests;

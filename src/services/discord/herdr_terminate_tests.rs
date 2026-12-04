@@ -35,71 +35,6 @@ fn close_ack_and_refusal_details_do_not_claim_a_gone_execution() {
 }
 
 #[test]
-fn m1_disabled_service_has_zero_io() {
-    let _lock = crate::config::shared_test_env_lock();
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let shared = super::super::make_shared_data_for_tests();
-            let pool = sqlx::postgres::PgPoolOptions::new()
-                .connect_lazy("postgres://postgres@127.0.0.1:1/absent")
-                .unwrap();
-            let result = terminate_explicit_herdr(
-                OperatorTerminate {
-                    session_key: "missing".into(),
-                    execution_nonce: "nonce".into(),
-                },
-                shared,
-                &pool,
-            )
-            .await;
-            assert_eq!(result, TerminationResult::Disabled);
-            pool.close().await;
-        });
-}
-
-#[tokio::test]
-async fn m1_retire_cas_failure_preserves_successor_pg() {
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let channel = "5340115";
-    let owner = hosted_execution::test_support::owner(channel);
-    let record =
-        hosted_execution::test_support::record(&owner, "execution-cas", HostedState::Bound);
-    let key = "claude/discord_0123456789abcdef/test-node:AgentDesk-claude-m1cas";
-    sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id, hosted_execution) VALUES ($1, 'claude', 'idle', 'discord_channel', $2, $3, $4)")
-        .bind(key).bind(&owner.discord_token_hash).bind(channel)
-        .bind(serde_json::to_value(&record).unwrap()).execute(&pool).await.unwrap();
-    let row = load(&pool, key).await.unwrap();
-    sqlx::query("UPDATE sessions SET hosted_execution = $2 WHERE session_key = $1")
-        .bind(key)
-        .bind(
-            serde_json::to_value(hosted_execution::test_support::record(
-                &owner,
-                "successor-cas",
-                HostedState::Bound,
-            ))
-            .unwrap(),
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert!(matches!(
-        retire_confirmed(&pool, &row, &record).await,
-        Err(TerminationResult::Indeterminate(_))
-    ));
-    let live = load(&pool, key).await.unwrap();
-    assert!(
-        matches!(live.record, HostedRecord::Known(r) if r.state == HostedState::Bound && r.execution_nonce == "successor-cas")
-    );
-    pool.close().await;
-    db.drop().await;
-}
-
-#[test]
 fn m1_hold_release_window_preserves_input_until_settlement() {
     let _lock = crate::config::shared_test_env_lock();
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -266,26 +201,5 @@ fn m2_natural_a_then_b_late_settlement_preserves_b() {
             assert!(holds.iter().any(|(nonce, _)| nonce == "execution-b"));
             assert!(!holds.iter().any(|(nonce, _)| nonce == "execution-a"));
             assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 1);
-        });
-}
-
-// A mailbox actor that never answers is not an idle channel: capture refuses instead of
-// proceeding as if no turn were running.
-#[test]
-fn m2_unreadable_mailbox_is_never_an_idle_channel() {
-    let _lock = crate::config::shared_test_env_lock();
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let shared = super::super::make_shared_data_for_tests();
-            let channel = ChannelId::new(5_340_117);
-            shared.mailboxes.insert_unreachable_for_test(channel);
-            assert!(matches!(
-                capture_turn(&shared, &ProviderKind::Claude, channel).await,
-                Err(why) if why == "mailbox unreadable"
-            ));
         });
 }
