@@ -5,6 +5,18 @@ use serde::de::{self, DeserializeOwned, Visitor};
 use super::*;
 use crate::config::Config;
 
+#[test]
+fn database_values_preserve_serde_defaults() {
+    use crate::config::database_values::DatabaseConfig;
+
+    let defaults: DatabaseConfig = serde_json::from_str("{}").expect("empty database config");
+    assert_eq!(defaults, DatabaseConfig::default());
+
+    let explicit: DatabaseConfig =
+        serde_json::from_str(r#"{"foreground_reserve":0}"#).expect("explicit foreground reserve");
+    assert_eq!(explicit.foreground_reserve, 0);
+}
+
 /// Captures the serde field names a derived `Deserialize` asks for, without values.
 struct FieldProbe<'a>(&'a mut Option<&'static [&'static str]>);
 
