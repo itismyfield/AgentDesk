@@ -552,7 +552,8 @@ impl SnapshotV2 {
     }
 
     fn ticket_receipt(&self, prefix: &str) -> Option<&String> {
-        self.known_receipts().find(|known| known.starts_with(prefix))
+        self.known_receipts()
+            .find(|known| known.starts_with(prefix))
     }
 
     /// After queue items moved, every ticket receipt whose original is queued binds to the first

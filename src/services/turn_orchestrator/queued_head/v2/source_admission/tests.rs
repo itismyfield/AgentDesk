@@ -204,7 +204,10 @@ fn receipt_cap_on_restore_keeps_an_older_queued_ticket() {
 fn receipt_cap_on_merging_a_retained_copy_keeps_its_ticket() {
     let _root = TestRuntimeRootGuard::new();
     let mut owner = owner();
-    let item = original(8_000_000_000_000_001_322, "retained original and queued copy");
+    let item = original(
+        8_000_000_000_000_001_322,
+        "retained original and queued copy",
+    );
     let ticket = Ticket::new("retained-ticket").unwrap();
     assert_eq!(
         Custody::with_ticket(&item, ticket.clone()).advance(&mut owner),
@@ -213,7 +216,7 @@ fn receipt_cap_on_merging_a_retained_copy_keeps_its_ticket() {
     let attempt = serde_json::from_value(json!({"nonce":"retained","provider":"claude",
         "target":{"host":"tmux","owner":"pane","root":"/test","execution_nonce":"e"},
         "source":{"kind":"pre_source"}}))
-        .unwrap();
+    .unwrap();
     owner
         .reserve_unit(attempt, |item| Some(("user".into(), item.text.clone())))
         .unwrap();
