@@ -1,52 +1,59 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { installStaleChunkReload } from "./staleChunkReload";
+// @vitest-environment happy-dom
+import { describe, expect, it, vi } from "vitest";
+import { reloadIfRedeployed } from "./staleChunkReload";
 
-// One page load of one build; documents in the same tab share sessionStorage.
-function loadPage(store: Map<string, string>, build: string) {
+const indexHtml = (entry: string) => `<!doctype html><html><head><script type="module" crossorigin src="/assets/${entry}"></script></head></html>`;
+
+// A page running `running` while the server's index.html points at `served`; `tab` is the tab's sessionStorage.
+function page(running: string, served: string | Error, tab = new Map<string, string>()) {
   const reload = vi.fn();
-  const win = Object.assign(new EventTarget(), {
-    location: { reload },
+  const win = {
+    location: { href: "http://dash.test/stats", reload },
+    document: new DOMParser().parseFromString(indexHtml(running), "text/html"),
+    fetch: vi.fn(async () => {
+      if (served instanceof Error) throw served;
+      return new Response(indexHtml(served));
+    }),
     sessionStorage: {
-      getItem: (key: string) => store.get(key) ?? null,
-      setItem: (key: string, value: string) => void store.set(key, value),
+      getItem: (key: string) => tab.get(key) ?? null,
+      setItem: (key: string, value: string) => void tab.set(key, value),
     },
-  });
-  installStaleChunkReload(win as unknown as Window, build);
-  const failChunk = () => {
-    const event = new Event("vite:preloadError", { cancelable: true });
-    win.dispatchEvent(event);
-    return event.defaultPrevented;
   };
-  return { reload, failChunk };
+  return { win: win as unknown as Window, reload, tab };
 }
 
-afterEach(() => {
-  vi.useRealTimers();
-});
-
-describe("installStaleChunkReload", () => {
-  it("reloads the tab when a lazy chunk fails to load", () => {
-    const page = loadPage(new Map(), "index-a.js");
-    expect(page.failChunk()).toBe(true);
-    expect(page.reload).toHaveBeenCalledTimes(1);
+describe("reloadIfRedeployed", () => {
+  it("reloads when the server now serves another build", async () => {
+    const { win, reload } = page("index-a.js", "index-b.js");
+    await reloadIfRedeployed(win);
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 
-  it("does not reload the reloaded page of the same build again, even when its failure arrives late", () => {
-    vi.useFakeTimers();
-    const tab = new Map<string, string>();
-    loadPage(tab, "index-a.js").failChunk();
-    const reloaded = loadPage(tab, "index-a.js");
-    vi.advanceTimersByTime(31_000);
-    expect(reloaded.failChunk()).toBe(false);
-    expect(reloaded.reload).not.toHaveBeenCalled();
+  it("leaves the error on screen when the server still serves this build, however late the failure arrives", async () => {
+    const { win, reload } = page("index-a.js", "index-a.js");
+    await reloadIfRedeployed(win);
+    expect(reload).not.toHaveBeenCalled();
   });
 
-  it("recovers again when the tab later meets another deploy, once per build", () => {
+  it("still recovers a tab that already reloaded once when a later deploy removes a route it opens for the first time", async () => {
     const tab = new Map<string, string>();
-    loadPage(tab, "index-a.js").failChunk();
-    const afterDeploy = loadPage(tab, "index-b.js");
-    expect(afterDeploy.failChunk()).toBe(true);
-    expect(afterDeploy.reload).toHaveBeenCalledTimes(1);
-    expect(loadPage(tab, "index-b.js").failChunk()).toBe(false);
+    await reloadIfRedeployed(page("index-z.js", "index-a.js", tab).win);
+    const later = page("index-a.js", "index-b.js", tab);
+    await reloadIfRedeployed(later.win);
+    expect(later.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not reload toward the same build twice when the reload lands on the old page again", async () => {
+    const tab = new Map<string, string>();
+    await reloadIfRedeployed(page("index-a.js", "index-b.js", tab).win);
+    const again = page("index-a.js", "index-b.js", tab);
+    await reloadIfRedeployed(again.win);
+    expect(again.reload).not.toHaveBeenCalled();
+  });
+
+  it("does nothing when index.html cannot be fetched", async () => {
+    const { win, reload } = page("index-a.js", new Error("offline"));
+    await reloadIfRedeployed(win);
+    expect(reload).not.toHaveBeenCalled();
   });
 });
