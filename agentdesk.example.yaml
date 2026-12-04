@@ -115,13 +115,11 @@ providers:
     tui_hosting: false
   gemini:
     tui_hosting: false
-  opencode:
-    tui_hosting: false
 
 shared_prompt: "~/.adk/release/config/agents/_shared.prompt.md"
 
 # 런타임 MCP 서버 카탈로그입니다. 기본값은 비어 있으며, MEMENTO_ACCESS_KEY가 있으면 memento가 자동 보강됩니다.
-# Codex/OpenCode/Qwen/Gemini MCP 설정 동기화와 Claude MCP 인자 생성에 필요할 때만 추가하세요.
+# Codex/Qwen/Gemini MCP 설정 동기화와 Claude MCP 인자 생성에 필요할 때만 추가하세요.
 # mcp_servers:
 #   example-server:
 #     url: "http://127.0.0.1:8765/mcp"
@@ -153,11 +151,6 @@ agents:
       codex:
         id: "223456789012345678"
         name: "td-cdx"
-        workspace: "~/.adk/release/workspaces/ch-td"
-        prompt_file: "~/.adk/release/config/agents/ch-td.prompt.md"
-      opencode:
-        id: "323456789012345678"
-        name: "td-oc"
         workspace: "~/.adk/release/workspaces/ch-td"
         prompt_file: "~/.adk/release/config/agents/ch-td.prompt.md"
     keywords:
@@ -407,7 +400,6 @@ onboarding:
     "-cc": claude
     "-cdx": codex
     "-gem": gemini
-    "-oc": opencode
     "-qw": qwen
     # "-gm": null # Uncomment to remove the registry's Gemini suffix.
   provider_options: []

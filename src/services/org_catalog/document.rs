@@ -75,8 +75,9 @@ pub struct ChannelsByName {
 }
 
 pub fn parse_org_schema(content: &str) -> Result<OrgSchema, String> {
-    let schema: OrgSchema =
+    let mut schema: OrgSchema =
         serde_yaml::from_str(content).map_err(|error| format!("org schema yaml: {error}"))?;
+    drop_retired_provider_auth(&mut schema);
     if let Some(catalog) = schema.provider_auth_profiles.as_ref() {
         validate_catalog(catalog).map_err(|error| error.to_string())?;
     }
@@ -120,6 +121,20 @@ pub fn parse_org_schema(content: &str) -> Result<OrgSchema, String> {
         }
     }
     Ok(schema)
+}
+
+/// Auth entries of a removed provider are left over, not errors: they are dropped before validation.
+fn drop_retired_provider_auth(schema: &mut OrgSchema) {
+    let retired = |raw: &str| crate::domain::provider::retired_provider_id(raw).is_some();
+    schema
+        .provider_auth_fallbacks
+        .retain(|name, _| !retired(name));
+    if let Some(primary) = schema.provider_auth_primary_profiles.as_mut() {
+        primary.retain(|name, _| !retired(name));
+    }
+    if let Some(catalog) = schema.provider_auth_profiles.as_mut() {
+        catalog.retain(|_, profile| !retired(&profile.provider));
+    }
 }
 
 pub(in crate::services) fn read_document_at(path: &Path) -> Result<Option<OrgSchema>, String> {

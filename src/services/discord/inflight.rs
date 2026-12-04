@@ -42,9 +42,6 @@ pub use native_stop_pin::{
     restore_native_stop_pin,
 };
 #[cfg(all(test, unix))]
-#[path = "inflight/native_stop_busy_tests.rs"]
-mod native_stop_busy_tests;
-#[cfg(all(test, unix))]
 #[path = "inflight/native_stop_pin/retry_tests.rs"]
 mod native_stop_pin_retry_tests;
 #[cfg(test)]
@@ -184,11 +181,6 @@ pub(in crate::services::discord) use self::watcher_state::{
     commit_watcher_terminal_delivery_locked, persist_watcher_relay_watermark_locked,
     persist_watcher_stream_progress_locked,
 };
-#[cfg(test)]
-use self::watcher_state::{
-    WatcherRelayWatermarkOutcome, commit_watcher_terminal_delivery_locked_in_root,
-    persist_watcher_relay_watermark_locked_in_root, persist_watcher_stream_progress_locked_in_root,
-};
 // Typed status-panel / current-message ownership writes, re-exported for `inflight::*` callers.
 mod ownership_ops;
 #[cfg(test)]
@@ -197,12 +189,6 @@ pub(in crate::services::discord) use self::ownership_ops::{
     StatusPanelBindGuard, StatusPanelBindOutcome, StatusPanelClearGuard, bind_status_panel,
     clear_current_msg_if_matches, clear_status_panel_if_current,
 };
-#[cfg(test)]
-use self::ownership_ops::{
-    bind_status_panel_in_root, clear_current_msg_if_matches_in_root,
-    clear_status_panel_if_current_in_root,
-};
-
 // #3960: producer-liveness TOCTOU reclaim for orphaned `SessionBoundRelay`
 // TUI-direct rows (the #3876 residual deferred from PR #3953).
 mod orphan_relay_reclaim;
@@ -267,14 +253,6 @@ pub use self::save_store::{
     save_stream_tick_state_preserving_current_message_races,
     stamp_runtime_handoff_if_matches_identity, touch_inflight_state_if_matches_identity,
 };
-// Explicit-root save seams reached only by the parent's / siblings' test modules.
-#[cfg(test)]
-use self::save_store::{
-    save_existing_inflight_rebind_adoption_if_matches_identity_in_root,
-    save_existing_inflight_rebind_adoption_with_offset_rebase_if_matches_identity_in_root,
-    save_inflight_state_if_matches_identity_in_root,
-};
-
 // Clear/Abandon cluster re-exports (original visibility mirrored).
 #[cfg(unix)]
 pub(in crate::services::discord) use self::clear_store::clear_admitted_restart_terminal;
@@ -307,17 +285,6 @@ pub use self::clear_store::{
 use self::clear_store::normalize_response_sent_offset;
 #[cfg(any(test, feature = "test-support"))]
 pub use self::clear_store::refresh_inflight_last_offset_if_matches_identity_in_root;
-// Explicit-root clear seams reached only by the parent's / siblings' test modules.
-#[cfg(test)]
-use self::clear_store::{
-    clear_inflight_state_if_matches_identity_after_delivery_in_root,
-    clear_inflight_state_if_matches_identity_in_root,
-    clear_inflight_state_if_matches_tmux_response_in_root,
-    clear_rebind_origin_inflight_state_if_matches_identity_in_root,
-    request_inflight_abandon_if_matches_in_root,
-    request_inflight_abandon_if_matches_zero_owned_in_root, row_has_finalizable_placeholder,
-};
-
 use finalizer_identity::{
     backfill_finalizer_turn_id_under_lock, parse_inflight_state_content,
     parse_inflight_state_content_with_finalizer_backfill, read_inflight_state_content,
@@ -427,10 +394,6 @@ pub fn delete_inflight_state_file<'a>(
 }
 
 fn now_string() -> String {
-    #[cfg(all(any(test, feature = "test-support"), unix))]
-    if let Some(now) = stale_read_test_support::fixed_now() {
-        return now.into();
-    }
     chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
@@ -695,7 +658,7 @@ fn record_inflight_invariant_with_severity(
     // witness instead; production logging/event behavior remains byte-identical.
     #[cfg(any(test, feature = "test-support"))]
     if !condition {
-        invariant_test_capture::record(invariant, severity);
+        invariant_test_capture::record(invariant, severity, message);
     }
     let turn_id = turn_id_for_state(state);
     crate::services::observability::record_invariant_check_with_severity(
@@ -732,6 +695,10 @@ pub(crate) fn inflight_state_allows_idle_tmux_repair(
     load_inflight_state(provider, channel_id)
         .map(|state| inflight_state_allows_idle_tmux_repair_state(&state))
 }
+
+#[cfg(test)]
+#[path = "inflight/save_store/post_loop_identity_guard_tests.rs"]
+mod post_loop_identity_guard_tests;
 
 pub fn inflight_state_file_exists(provider: &ProviderKind, channel_id: u64) -> bool {
     let Some(root) = inflight_runtime_root() else {
@@ -930,10 +897,6 @@ pub fn load_inflight_state_read_only_result(
 #[path = "inflight/o_seed_observation.rs"]
 pub mod o_seed_observation;
 
-#[cfg(test)]
-#[path = "inflight/o_seed_observation_tests.rs"]
-mod o_seed_observation_tests;
-
 /// TUI turns left open on disk with the parent each recorded: a hint for which threads O reserves
 /// at boot, never evidence of the relationship.
 pub fn open_tui_thread_hints() -> Vec<(u64, u64)> {
@@ -971,49 +934,45 @@ pub enum InflightSignal {
     Completed { channel_id: u64, turn_id: u64 },
 }
 
-#[cfg(test)]
-#[path = "inflight/save_store/post_loop_identity_guard_tests.rs"]
-mod post_loop_identity_guard_tests;
-
-/// #1446 Layer 1 — `inflight_state_is_stale` is a pure helper with no
-/// filesystem or runtime dependencies, so we keep its test always-on
-/// (`#[cfg(test)]`) rather than tying it to the removed SQLite-only harness.
-/// The heavier tests below require fixtures that still are not available in
-/// plain `cargo test --bin agentdesk` invocations.
 #[cfg(any(test, feature = "test-support"))]
 #[path = "inflight/synthetic_carry_forward_fixture_test_support.rs"]
 pub mod synthetic_carry_forward_fixture_tests;
 
 #[cfg(test)]
 mod stall_recovery_tests {
+    use super::clear_store::clear_rebind_origin_inflight_state_if_matches_identity_in_root;
+    use super::clear_store::{
+        clear_inflight_state_if_matches_identity_in_root,
+        clear_inflight_state_if_matches_tmux_response_in_root,
+        request_inflight_abandon_if_matches_in_root,
+    };
+    use super::ownership_ops::{bind_status_panel_in_root, clear_current_msg_if_matches_in_root};
+    use super::save_store::identity_gate::save_existing_inflight_rebind_adoption_if_matches_identity_in_root;
+    use super::save_store::{
+        save_existing_inflight_rebind_adoption_with_offset_rebase_if_matches_identity_in_root,
+        save_inflight_state_if_matches_identity_in_root,
+    };
     use super::synthetic_carry_forward_fixture_tests::{
         build_synth_3358, monotonic_3358_test_mutex,
     };
-    use super::{
-        GuardedClearOutcome, GuardedSaveOutcome, INFLIGHT_STALENESS_THRESHOLD_SECS,
-        InflightRestartMode, InflightTurnIdentity, InflightTurnState, RelayOwnerKind,
-        StatusPanelBindGuard, StatusPanelBindOutcome, StatusPanelClearGuard,
-        WatcherProgressOutcome, WatcherRelayWatermarkOutcome, WatcherRelayWatermarkPatch,
-        WatcherStreamProgressPatch, WatcherTerminalCommitOutcome, WatcherTerminalCommitPatch,
-        bind_status_panel_in_root, clear_current_msg_if_matches_in_root,
-        clear_inflight_state_if_matches_identity_after_delivery_in_root,
-        clear_inflight_state_if_matches_identity_in_root, clear_inflight_state_if_matches_in_root,
-        clear_inflight_state_if_matches_tmux_response_in_root,
-        clear_inflight_state_if_matches_zero_owned_in_root,
-        clear_rebind_origin_inflight_state_if_matches_identity_in_root,
-        clear_status_panel_if_current_in_root, commit_watcher_terminal_delivery_locked_in_root,
-        inflight_state_allows_idle_tmux_repair_state, inflight_state_is_stale, inflight_state_path,
-        load_inflight_states_from_root, lock_inflight_state_path, normalize_response_sent_offset,
-        offset_monotonic_invariant_severity, ownerless_external_input_inflight_is_stale_at,
-        persist_watcher_relay_watermark_locked_in_root,
+    use super::watcher_state::{
+        commit_watcher_terminal_delivery_locked_in_root,
         persist_watcher_stream_progress_locked_in_root,
-        refresh_inflight_last_offset_if_matches_identity_in_root,
-        request_inflight_abandon_if_matches_in_root,
-        request_inflight_abandon_if_matches_zero_owned_in_root, row_has_finalizable_placeholder,
-        save_existing_inflight_rebind_adoption_if_matches_identity_in_root,
-        save_existing_inflight_rebind_adoption_with_offset_rebase_if_matches_identity_in_root,
-        save_inflight_state_if_matches_identity_in_root, save_inflight_state_in_root,
+    };
+    use super::{
+        GuardedClearOutcome, GuardedSaveOutcome, InflightRestartMode, InflightTurnIdentity,
+        InflightTurnState, RelayOwnerKind, StatusPanelBindGuard, StatusPanelBindOutcome,
+        WatcherProgressOutcome, WatcherStreamProgressPatch, WatcherTerminalCommitOutcome,
+        WatcherTerminalCommitPatch, clear_inflight_state_if_matches_in_root,
+        clear_inflight_state_if_matches_zero_owned_in_root,
+        inflight_state_allows_idle_tmux_repair_state, inflight_state_path,
+        load_inflight_states_from_root, normalize_response_sent_offset,
+        refresh_inflight_last_offset_if_matches_identity_in_root, save_inflight_state_in_root,
         validate_inflight_state_for_save,
+    };
+    use super::{
+        INFLIGHT_STALENESS_THRESHOLD_SECS, inflight_state_is_stale,
+        ownerless_external_input_inflight_is_stale_at,
     };
     use crate::services::agent_protocol::RuntimeHandoffKind;
     use crate::services::provider::ProviderKind;
@@ -1027,6 +986,7 @@ mod stall_recovery_tests {
     // these fixtures (`build_synth_3358`, `monotonic_3358_test_mutex`, the
     // `_in_root` helpers, …) via `use super::*`.
     mod flake_isolation_4361;
+
     mod flake_isolation_4422;
 
     /// `inflight_state_is_stale` must flip to true once `updated_at` is
@@ -1081,79 +1041,6 @@ mod stall_recovery_tests {
         assert!(
             !inflight_state_is_stale(&state, now_unix, INFLIGHT_STALENESS_THRESHOLD_SECS),
             "unparseable updated_at must NOT be treated as stale"
-        );
-    }
-
-    #[test]
-    fn ownerless_external_input_stale_only_for_unowned_pre_placeholder_synthetic_rows() {
-        let now_unix = chrono::Utc::now().timestamp();
-        let stale_unix = now_unix - (INFLIGHT_STALENESS_THRESHOLD_SECS as i64) - 1;
-        let fresh_unix = now_unix - 5;
-        let to_local = |unix: i64| {
-            chrono::Local
-                .timestamp_opt(unix, 0)
-                .single()
-                .expect("valid local time")
-                .format("%Y-%m-%d %H:%M:%S")
-                .to_string()
-        };
-        let mut state: InflightTurnState = serde_json::from_value(serde_json::json!({
-            "version": 9,
-            "provider": "codex",
-            "channel_id": 42,
-            "channel_name": "adk-cdx",
-            "request_owner_user_id": 7,
-            "user_msg_id": 8,
-            "current_msg_id": 0,
-            "current_msg_len": 3,
-            "user_text": "typed in TUI",
-            "source": "text",
-            "session_id": null,
-            "tmux_session_name": "AgentDesk-codex-adk-cdx",
-            "output_path": "/tmp/rollout.jsonl",
-            "input_fifo_path": null,
-            "last_offset": 0,
-            "full_response": "",
-            "response_sent_offset": 0,
-            "started_at": to_local(stale_unix),
-            "updated_at": to_local(stale_unix),
-            "terminal_delivery_committed": false,
-            "relay_owner_kind": "none",
-            "turn_source": "external_input",
-            "injected_prompt_message_id": 8
-        }))
-        .expect("deserialize external-input inflight row");
-
-        assert!(
-            ownerless_external_input_inflight_is_stale_at(&state, now_unix),
-            "stale bridge-owned synthetic claim without a response placeholder is not live evidence"
-        );
-
-        state.updated_at = to_local(fresh_unix);
-        assert!(
-            !ownerless_external_input_inflight_is_stale_at(&state, now_unix),
-            "fresh synthetic rows still block to protect live turns"
-        );
-
-        state.restart_mode = Some(InflightRestartMode::DrainRestart);
-        assert!(
-            ownerless_external_input_inflight_is_stale_at(&state, now_unix),
-            "planned-restart rows use started_at because updated_at is rewritten during boot"
-        );
-
-        state.restart_mode = None;
-        state.updated_at = to_local(stale_unix);
-        state.set_relay_owner_kind(RelayOwnerKind::Watcher);
-        assert!(
-            !ownerless_external_input_inflight_is_stale_at(&state, now_unix),
-            "watcher-owned TUI-direct rows have a live relay owner"
-        );
-
-        state.set_relay_owner_kind(RelayOwnerKind::None);
-        state.current_msg_id = 9002;
-        assert!(
-            !ownerless_external_input_inflight_is_stale_at(&state, now_unix),
-            "rows that already created a Discord response placeholder use terminal recovery paths"
         );
     }
 
@@ -1361,45 +1248,6 @@ mod stall_recovery_tests {
         )
     }
 
-    /// `row_has_finalizable_placeholder` gate: a pure spinner is finalizable; a
-    /// placeholderless (`current_msg_id == user_msg_id`) or partial-output row is
-    /// not (so the failure path deletes the row WITHOUT a "중단됨" clobber).
-    #[test]
-    fn finalizable_placeholder_gate_matches_pure_spinner_only() {
-        // #3859 r5 (codex P2): seed a temp runtime root — `spinner_row` builds via
-        // `InflightTurnState::new`, which loads the generation and trips the #3293
-        // "test must set AGENTDESK_ROOT_DIR" guard under an isolated run.
-        let (_lock, _temp, _env) = status_panel_test_root();
-        let mut state = spinner_row(100, 8, 9001);
-        assert!(row_has_finalizable_placeholder(&state), "pure spinner");
-
-        let placeholderless = spinner_row(100, 8, 8);
-        assert!(
-            !row_has_finalizable_placeholder(&placeholderless),
-            "anchor mirrors user msg → no separate placeholder card"
-        );
-
-        let mut zero = spinner_row(100, 0, 0);
-        zero.current_msg_id = 0;
-        assert!(!row_has_finalizable_placeholder(&zero), "no anchor");
-
-        state.full_response = "partial answer".to_string();
-        assert!(
-            !row_has_finalizable_placeholder(&state),
-            "partial output → keep delivered text, no clobber"
-        );
-        state.full_response.clear();
-        state.response_sent_offset = 5;
-        assert!(!row_has_finalizable_placeholder(&state), "streamed offset");
-        state.response_sent_offset = 0;
-        state.long_running_placeholder_active = true;
-        state.full_response = "prose then long-running card".to_string();
-        assert!(
-            row_has_finalizable_placeholder(&state),
-            "explicit long-running placeholder is finalizable even with prose"
-        );
-    }
-
     /// The failure path on a pure-spinner row: enqueue a durable abandon-request
     /// (so the sweeper finalizes the "🔄 처리 중" card to "중단됨" by msg id) AND
     /// DELETE the inflight row — freeing the channel immediately (no flag-on-live-
@@ -1431,114 +1279,6 @@ mod stall_recovery_tests {
         assert_eq!(pending[0].0, 4242);
         assert_eq!(pending[0].1.msg_id, 9001);
         assert_eq!(pending[0].1.started_at, state.started_at);
-    }
-
-    /// A placeholderless row (anchor == user msg) and a partial-output row are
-    /// DELETED but NOT enqueued — no "중단됨" clobber of the user's message / the
-    /// delivered partial answer.
-    #[test]
-    fn abandon_request_deletes_without_enqueue_for_non_finalizable_rows() {
-        let (_lock, temp, _env) = status_panel_test_root();
-        // Placeholderless: current_msg_id == user_msg_id.
-        let pl = spinner_row(4243, 8, 8);
-        save_inflight_state_in_root(temp.path(), &pl).expect("seed");
-        assert_eq!(
-            request_inflight_abandon_if_matches_in_root(
-                temp.path(),
-                &ProviderKind::Claude,
-                4243,
-                8,
-                "tok"
-            ),
-            GuardedClearOutcome::Cleared
-        );
-
-        // Partial-output row.
-        let mut partial = spinner_row(4244, 9, 9100);
-        partial.full_response = "partial".to_string();
-        force_write_state(temp.path(), &partial);
-        assert_eq!(
-            request_inflight_abandon_if_matches_in_root(
-                temp.path(),
-                &ProviderKind::Claude,
-                4244,
-                9,
-                "tok"
-            ),
-            GuardedClearOutcome::Cleared
-        );
-
-        assert!(
-            load_inflight_states_from_root(temp.path(), &ProviderKind::Claude).is_empty(),
-            "both rows deleted (channels freed)"
-        );
-        assert!(
-            super::super::abandon_request_store::load_pending(&ProviderKind::Claude, "tok")
-                .is_empty(),
-            "non-finalizable rows must NOT enqueue an abandon-request"
-        );
-    }
-
-    /// Restart-mode / rebind-origin / newer-owner rows are PRESERVED: no enqueue,
-    /// no delete (recovery owns their lifecycle).
-    #[test]
-    fn abandon_request_preserves_recovery_owned_and_newer_owner_rows() {
-        let (_lock, temp, _env) = status_panel_test_root();
-
-        let mut restart = spinner_row(4245, 8, 9001);
-        restart.restart_mode = Some(InflightRestartMode::DrainRestart);
-        save_inflight_state_in_root(temp.path(), &restart).expect("seed restart");
-        assert_eq!(
-            request_inflight_abandon_if_matches_in_root(
-                temp.path(),
-                &ProviderKind::Claude,
-                4245,
-                8,
-                "tok"
-            ),
-            GuardedClearOutcome::PlannedRestartSkipped
-        );
-
-        let mut rebind = spinner_row(4246, 0, 9002);
-        rebind.rebind_origin = true;
-        save_inflight_state_in_root(temp.path(), &rebind).expect("seed rebind");
-        assert_eq!(
-            request_inflight_abandon_if_matches_zero_owned_in_root(
-                temp.path(),
-                &ProviderKind::Claude,
-                4246,
-                "tok"
-            ),
-            GuardedClearOutcome::RebindOriginSkipped
-        );
-
-        let newer = spinner_row(4247, 99, 9003);
-        save_inflight_state_in_root(temp.path(), &newer).expect("seed newer");
-        assert_eq!(
-            request_inflight_abandon_if_matches_in_root(
-                temp.path(),
-                &ProviderKind::Claude,
-                4247,
-                8, // stale signal for an older turn
-                "tok"
-            ),
-            GuardedClearOutcome::UserMsgMismatch
-        );
-
-        // All three row FILES survive on disk (the helpers returned early without
-        // deleting). Check paths directly — `load_inflight_states_from_root` GCs a
-        // generation-mismatched restart row and filters rebind-origin rows on read.
-        for ch in [4245u64, 4246, 4247] {
-            assert!(
-                inflight_state_path(temp.path(), &ProviderKind::Claude, ch).exists(),
-                "preserved row {ch} must survive on disk"
-            );
-        }
-        assert!(
-            super::super::abandon_request_store::load_pending(&ProviderKind::Claude, "tok")
-                .is_empty(),
-            "preserved rows must NOT enqueue"
-        );
     }
 
     /// #3859 r5 (codex P1): if the abandon-request fails to persist for a
@@ -1636,114 +1376,6 @@ mod stall_recovery_tests {
         );
     }
 
-    /// #3558: a streaming write must be SKIPPED when a fresh turn (row B) with a
-    /// different `turn_start_offset` replaced the row mid-frame — the identity
-    /// guard rejects it and leaves row B untouched.
-    #[test]
-    fn watcher_stream_progress_skips_on_fresh_row_identity_mismatch() {
-        let temp = TempDir::new().unwrap();
-        let channel_id = 35_580_002;
-        let session = "AgentDesk-claude-3558-b";
-        let state = seed_watcher_stream_state(temp.path(), channel_id, session, "old", 50);
-        let stale_identity = InflightTurnIdentity::from_state(&state);
-
-        // A fresh turn B replaces the row (different turn_start_offset). A legit
-        // fresh-turn reset lowers last_offset/offset on purpose, so seed it via a
-        // direct write (the on-disk pre-condition the helper must reject).
-        let mut fresh = state.clone();
-        fresh.turn_start_offset = Some(999);
-        fresh.full_response = "fresh".to_string();
-        fresh.response_sent_offset = "fresh".len();
-        fresh.last_offset = 0;
-        force_write_state(temp.path(), &fresh);
-
-        let outcome = persist_watcher_stream_progress_locked_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            channel_id,
-            Some(&stale_identity),
-            session,
-            WatcherStreamProgressPatch {
-                current_msg_id: Some(43),
-                full_response: "stale write".to_string(),
-                response_sent_offset: 11,
-                current_tool_line: None,
-                prev_tool_status: None,
-                task_notification_kind: None,
-                any_tool_used: false,
-                has_post_tool_text: false,
-                streaming_rollover_frozen_msg_ids: Vec::new(),
-            },
-        );
-        assert_eq!(outcome, WatcherProgressOutcome::SuccessorOwned);
-
-        let persisted = loaded_row(temp.path(), channel_id);
-        assert_eq!(
-            persisted.full_response, "fresh",
-            "fresh row B must be untouched by the stale streaming write"
-        );
-        assert_eq!(persisted.turn_start_offset, Some(999));
-    }
-
-    /// #3558: the terminal-commit RMW max-serializes `last_offset` /
-    /// `response_sent_offset` / `full_response` — a late commit observing a NEWER
-    /// disk watermark (a concurrent stream persisted a longer body / larger
-    /// offset) must not move any of them backward. The commit owns the fields but
-    /// clamps up, keeping the longer already-relayed body so nothing is truncated.
-    #[test]
-    fn watcher_terminal_commit_max_serializes_backward_offsets() {
-        let temp = TempDir::new().unwrap();
-        let channel_id = 35_580_003;
-        let session = "AgentDesk-claude-3558-c";
-        // Disk carries a LONGER already-streamed body + watermark than the
-        // (stale) commit — the concurrent-advance pre-condition. Seed via a
-        // direct write since this is the on-disk state the commit must handle.
-        let long_body = "delivered body plus a much longer already-relayed tail";
-        let mut state = seed_watcher_stream_state(temp.path(), channel_id, session, long_body, 300);
-        state.response_sent_offset = long_body.len();
-        force_write_state(temp.path(), &state);
-        let identity = InflightTurnIdentity::from_state(&state);
-
-        // Commit arrives with a SMALLER last_offset (250 < disk 300) and a
-        // SHORTER body than disk.
-        let outcome = commit_watcher_terminal_delivery_locked_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            channel_id,
-            &identity,
-            session,
-            WatcherTerminalCommitPatch {
-                full_response: "delivered body".to_string(),
-                last_offset: 250,
-                last_watcher_relayed_offset: Some(64),
-                last_watcher_relayed_generation_mtime_ns: Some(7),
-                scheduled_outcome: None,
-                ends_turn: true,
-            },
-        );
-        assert_eq!(outcome, WatcherTerminalCommitOutcome::Committed);
-
-        let persisted = loaded_row(temp.path(), channel_id);
-        assert!(persisted.terminal_delivery_committed);
-        assert_eq!(
-            persisted.last_offset, 300,
-            "backward commit last_offset must clamp UP to the disk watermark"
-        );
-        assert_eq!(
-            persisted.full_response, long_body,
-            "the longer already-relayed body must NOT be truncated by a shorter stale commit"
-        );
-        assert_eq!(
-            persisted.response_sent_offset,
-            long_body.len(),
-            "response_sent_offset must clamp UP to the longer body length, never backward"
-        );
-        assert!(
-            persisted.response_sent_offset <= persisted.full_response.len(),
-            "response_sent_offset must stay in bounds"
-        );
-    }
-
     /// A stale watcher terminal commit must exercise the real identity gate and
     /// return `Skipped` without modifying the newer row. The separate outcome
     /// routing tests verify the operator-visible WARN for this typed result.
@@ -1784,223 +1416,6 @@ mod stall_recovery_tests {
         assert_eq!(persisted.user_msg_id, newer.user_msg_id);
         assert_eq!(persisted.full_response, "new turn body");
         assert!(!persisted.terminal_delivery_committed);
-    }
-
-    /// #3558: a forward commit (larger watermark than disk) advances normally —
-    /// the max-serialize is a no-op when the commit is the authoritative tip.
-    #[test]
-    fn watcher_terminal_commit_advances_forward_offset() {
-        let temp = TempDir::new().unwrap();
-        let channel_id = 35_580_004;
-        let session = "AgentDesk-claude-3558-d";
-        let state = seed_watcher_stream_state(temp.path(), channel_id, session, "body", 100);
-        let identity = InflightTurnIdentity::from_state(&state);
-
-        let outcome = commit_watcher_terminal_delivery_locked_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            channel_id,
-            &identity,
-            session,
-            WatcherTerminalCommitPatch {
-                full_response: "delivered response".to_string(),
-                last_offset: 256,
-                last_watcher_relayed_offset: Some(64),
-                last_watcher_relayed_generation_mtime_ns: Some(9),
-                scheduled_outcome: None,
-                ends_turn: true,
-            },
-        );
-        assert_eq!(outcome, WatcherTerminalCommitOutcome::Committed);
-
-        let persisted = loaded_row(temp.path(), channel_id);
-        assert_eq!(persisted.last_offset, 256);
-        assert_eq!(persisted.full_response, "delivered response");
-        assert_eq!(
-            persisted.response_sent_offset,
-            "delivered response".len(),
-            "forward commit sets response_sent_offset to the committed body length"
-        );
-        assert_eq!(persisted.last_watcher_relayed_offset, Some(64));
-        assert_eq!(persisted.last_watcher_relayed_generation_mtime_ns, Some(9));
-    }
-
-    /// #3558 (codex review follow-up): the two `tmux_watcher.rs`
-    /// session-bound-relay-success sites only mean to advance the relay
-    /// watermark, but the OLD unlocked `load_inflight_state` → mutate →
-    /// `save_inflight_state(&inflight)` re-wrote the WHOLE stale row — including a
-    /// `last_offset`/`response_sent_offset`/`full_response` that a concurrent
-    /// owner-gated refresh had since advanced — reintroducing the exact
-    /// backward-write TOCTOU. The locked relay-watermark RMW must patch ONLY
-    /// `last_watcher_relayed_*` and PRESERVE the concurrently-advanced disk
-    /// watermark.
-    #[test]
-    fn watcher_relay_watermark_preserves_concurrently_advanced_last_offset() {
-        let temp = TempDir::new().unwrap();
-        let channel_id = 35_580_007;
-        let session = "AgentDesk-claude-3558-g";
-        // Disk carries a SHORT body the relay observed when it loaded.
-        let state = seed_watcher_stream_state(temp.path(), channel_id, session, "hello", 100);
-        let identity = InflightTurnIdentity::from_state(&state);
-
-        // Between the relay's (now-removed) unlocked load and its save, a
-        // concurrent owner-gated refresh advances the watermark to 200 AND a
-        // concurrent stream lengthens the body — the race window the old
-        // load→save clobbered. Seed via a direct write (the on-disk pre-condition
-        // the helper must handle, not produce).
-        assert!(refresh_inflight_last_offset_if_matches_identity_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            channel_id,
-            &identity,
-            Some(64),
-            "/tmp/agentdesk-3558.jsonl",
-            None,
-            200,
-            RelayOwnerKind::None,
-        ));
-        let mut advanced = loaded_row(temp.path(), channel_id);
-        advanced.full_response = "hello world longer body".to_string();
-        advanced.response_sent_offset = advanced.full_response.len();
-        force_write_state(temp.path(), &advanced);
-
-        // The relay-success site patches only the watcher watermark.
-        let outcome = persist_watcher_relay_watermark_locked_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            channel_id,
-            &identity,
-            session,
-            WatcherRelayWatermarkPatch {
-                last_watcher_relayed_offset: Some(64),
-                last_watcher_relayed_generation_mtime_ns: Some(11),
-            },
-        );
-        assert_eq!(outcome, WatcherRelayWatermarkOutcome::Saved);
-
-        let persisted = loaded_row(temp.path(), channel_id);
-        assert_eq!(persisted.last_watcher_relayed_offset, Some(64));
-        assert_eq!(persisted.last_watcher_relayed_generation_mtime_ns, Some(11));
-        assert_eq!(
-            persisted.last_offset, 200,
-            "last_offset must be preserved at the concurrently-advanced value, NOT clobbered back to the relay's stale 100"
-        );
-        assert_eq!(
-            persisted.full_response, "hello world longer body",
-            "the concurrently-advanced body must NOT be re-written back to the relay's stale snapshot"
-        );
-        assert_eq!(
-            persisted.response_sent_offset,
-            "hello world longer body".len(),
-            "response_sent_offset must stay at the concurrently-advanced value, never backward"
-        );
-        assert!(
-            !persisted.terminal_delivery_committed,
-            "the relay-watermark write must NOT set terminal_delivery_committed (commit owns that)"
-        );
-    }
-
-    /// #3558 (codex review follow-up): a relay-watermark write must be SKIPPED
-    /// when a fresh turn (row B) with a different `turn_start_offset` replaced
-    /// the row between the relay's load and save — the identity guard rejects it
-    /// and leaves row B untouched, so a late relay can never stamp its stale
-    /// watermark over a newer turn.
-    #[test]
-    fn watcher_relay_watermark_skips_on_fresh_row_identity_mismatch() {
-        let temp = TempDir::new().unwrap();
-        let channel_id = 35_580_008;
-        let session = "AgentDesk-claude-3558-h";
-        let state = seed_watcher_stream_state(temp.path(), channel_id, session, "old", 50);
-        let stale_identity = InflightTurnIdentity::from_state(&state);
-
-        let mut fresh = state.clone();
-        fresh.turn_start_offset = Some(999);
-        fresh.full_response = "fresh".to_string();
-        fresh.response_sent_offset = "fresh".len();
-        fresh.last_offset = 0;
-        fresh.last_watcher_relayed_offset = None;
-        force_write_state(temp.path(), &fresh);
-
-        let outcome = persist_watcher_relay_watermark_locked_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            channel_id,
-            &stale_identity,
-            session,
-            WatcherRelayWatermarkPatch {
-                last_watcher_relayed_offset: Some(64),
-                last_watcher_relayed_generation_mtime_ns: Some(7),
-            },
-        );
-        assert_eq!(outcome, WatcherRelayWatermarkOutcome::Skipped);
-
-        let persisted = loaded_row(temp.path(), channel_id);
-        assert_eq!(
-            persisted.turn_start_offset,
-            Some(999),
-            "fresh row B must be untouched by the stale relay-watermark write"
-        );
-        assert_eq!(
-            persisted.last_watcher_relayed_offset, None,
-            "fresh row B's relay watermark must not be stamped by the stale relay"
-        );
-        assert_eq!(persisted.last_offset, 0);
-    }
-
-    /// After a same-turn full reset (full_response="", response_sent_offset=0),
-    /// a streaming write that itself
-    /// carries the reset (empty body) must NOT pull the offset back up via any
-    /// blanket max-merge — the patched value is preserved exactly and stays
-    /// in-bounds.
-    #[test]
-    fn watcher_stream_progress_preserves_same_turn_full_reset() {
-        let temp = TempDir::new().unwrap();
-        let channel_id = 35_580_005;
-        let session = "AgentDesk-claude-3558-e";
-        let mut state =
-            seed_watcher_stream_state(temp.path(), channel_id, session, "first attempt", 100);
-        let identity = InflightTurnIdentity::from_state(&state);
-
-        // Legitimate same-turn full reset. A reset lowers full_response/offset to 0 on purpose for the SAME turn
-        // identity — the bridge persists it; seed it via a direct write so the
-        // intentional backward reset does not trip the test-only monotonic
-        // tripwire (the production save records it OBSERVE-ONLY, never skips).
-        state.full_response = String::new();
-        state.response_sent_offset = 0;
-        force_write_state(temp.path(), &state);
-
-        // Watcher streams the retried turn from empty; the patch carries the
-        // post-reset body. No blanket max-merge: the offset follows the patch.
-        let outcome = persist_watcher_stream_progress_locked_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            channel_id,
-            Some(&identity),
-            session,
-            WatcherStreamProgressPatch {
-                current_msg_id: Some(43),
-                full_response: "retry body".to_string(),
-                response_sent_offset: 10,
-                current_tool_line: None,
-                prev_tool_status: None,
-                task_notification_kind: None,
-                any_tool_used: false,
-                has_post_tool_text: false,
-                streaming_rollover_frozen_msg_ids: Vec::new(),
-            },
-        );
-        assert_eq!(outcome, WatcherProgressOutcome::Saved);
-
-        let persisted = loaded_row(temp.path(), channel_id);
-        assert_eq!(persisted.full_response, "retry body");
-        assert_eq!(
-            persisted.response_sent_offset, 10,
-            "post-reset offset must follow the patch, not be pulled back up to the pre-reset value"
-        );
-        assert!(
-            persisted.response_sent_offset <= persisted.full_response.len(),
-            "response_sent_offset must stay in bounds after a retry reset"
-        );
     }
 
     /// A same-turn full reset (empty body, `response_sent_offset`→0) must not be
@@ -2180,73 +1595,6 @@ mod stall_recovery_tests {
     }
 
     #[test]
-    fn bind_status_panel_sets_id_when_unguarded() {
-        let (_lock, temp, _env_reset) = status_panel_test_root();
-        seed_status_panel_state(temp.path(), 7001, 10, 11, Some("AgentDesk-claude-a"), None);
-
-        let outcome = bind_status_panel_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            7001,
-            5555,
-            &StatusPanelBindGuard::default(),
-        );
-
-        assert!(outcome.is_bound());
-        assert_eq!(loaded_status_message_id(temp.path(), 7001), Some(5555));
-    }
-
-    #[test]
-    fn bind_status_panel_opens_generation_epoch_only_on_fresh_bind() {
-        // #3805 P2 (PR-C): the two-message watcher create stamps the panel
-        // generation atomically with the fresh bind. A DEFAULT (OFF) bind never
-        // touches it (byte-identical); an `AlreadyBound` re-bind never re-opens it.
-        let (_lock, temp, _env_reset) = status_panel_test_root();
-
-        // OFF / default guard → generation untouched (stays 0).
-        seed_status_panel_state(temp.path(), 7101, 10, 11, Some("AgentDesk-claude-a"), None);
-        let off = bind_status_panel_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            7101,
-            5555,
-            &StatusPanelBindGuard::default(),
-        );
-        assert!(off.is_bound());
-        assert_eq!(loaded_status_panel_generation(temp.path(), 7101), Some(0));
-
-        // ON / fresh bind → generation bumped from the row under the bind lock.
-        seed_status_panel_state(temp.path(), 7102, 10, 11, Some("AgentDesk-claude-a"), None);
-        let fresh = bind_status_panel_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            7102,
-            6666,
-            &StatusPanelBindGuard {
-                bump_status_panel_generation: true,
-                ..Default::default()
-            },
-        );
-        assert_eq!(fresh.bound_status_panel_generation(), Some(1));
-        assert_eq!(loaded_status_message_id(temp.path(), 7102), Some(6666));
-        assert_eq!(loaded_status_panel_generation(temp.path(), 7102), Some(1));
-
-        // ON / same-id re-bind → AlreadyBound, epoch NOT re-opened (stays 1).
-        let again = bind_status_panel_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            7102,
-            6666,
-            &StatusPanelBindGuard {
-                bump_status_panel_generation: true,
-                ..Default::default()
-            },
-        );
-        assert_eq!(again, StatusPanelBindOutcome::AlreadyBound);
-        assert_eq!(loaded_status_panel_generation(temp.path(), 7102), Some(1));
-    }
-
-    #[test]
     fn reanchor_bind_requires_old_panel_and_bumps_generation_from_disk() {
         // #3805 P2 (PR-D): overlapping same-identity re-anchor frames must not
         // both overwrite the row with caller-computed `seed + 1`. The old panel
@@ -2296,84 +1644,6 @@ mod stall_recovery_tests {
         assert_eq!(second, StatusPanelBindOutcome::GuardMismatch);
         assert_eq!(loaded_status_message_id(temp.path(), 7103), Some(6000));
         assert_eq!(loaded_status_panel_generation(temp.path(), 7103), Some(2));
-    }
-
-    #[test]
-    fn bind_status_panel_is_idempotent_when_already_bound() {
-        let (_lock, temp, _env_reset) = status_panel_test_root();
-        seed_status_panel_state(
-            temp.path(),
-            7002,
-            10,
-            11,
-            Some("AgentDesk-claude-a"),
-            Some(5555),
-        );
-
-        let outcome = bind_status_panel_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            7002,
-            5555,
-            &StatusPanelBindGuard::default(),
-        );
-
-        assert_eq!(outcome, StatusPanelBindOutcome::AlreadyBound);
-        assert_eq!(loaded_status_message_id(temp.path(), 7002), Some(5555));
-    }
-
-    #[test]
-    fn bind_status_panel_respects_user_msg_id_guard() {
-        let (_lock, temp, _env_reset) = status_panel_test_root();
-        seed_status_panel_state(temp.path(), 7003, 10, 11, Some("AgentDesk-claude-a"), None);
-
-        // Guard expects a different user_msg_id (a newer turn now owns the row).
-        let outcome = bind_status_panel_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            7003,
-            5555,
-            &StatusPanelBindGuard {
-                require_user_msg_id: Some(99),
-                ..Default::default()
-            },
-        );
-
-        assert_eq!(outcome, StatusPanelBindOutcome::GuardMismatch);
-        assert_eq!(loaded_status_message_id(temp.path(), 7003), None);
-    }
-
-    #[test]
-    fn bind_status_panel_skips_when_real_panel_already_set() {
-        let (_lock, temp, _env_reset) = status_panel_test_root();
-        // A real (non-synthetic) panel id already on the row.
-        seed_status_panel_state(
-            temp.path(),
-            7004,
-            10,
-            11,
-            Some("AgentDesk-claude-a"),
-            Some(4242),
-        );
-
-        let outcome = bind_status_panel_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            7004,
-            5555,
-            &StatusPanelBindGuard {
-                skip_if_panel_already_set: true,
-                ..Default::default()
-            },
-        );
-
-        // Carries the row's owned (DIFFERENT) panel id so the caller can adopt it.
-        assert_eq!(
-            outcome,
-            StatusPanelBindOutcome::SkippedPanelAlreadySet(4242)
-        );
-        // Canonical panel preserved — not overwritten by the duplicate.
-        assert_eq!(loaded_status_message_id(temp.path(), 7004), Some(4242));
     }
 
     #[test]
@@ -2437,166 +1707,6 @@ mod stall_recovery_tests {
             StatusPanelBindOutcome::SkippedPanelAlreadySet(4242)
         );
         assert_eq!(loaded_status_message_id(temp.path(), 7008), Some(4242));
-    }
-
-    #[test]
-    fn bind_status_panel_overwrites_synthetic_even_with_skip_flag() {
-        let (_lock, temp, _env_reset) = status_panel_test_root();
-        // A synthetic-headless id does NOT count as "already set".
-        seed_status_panel_state(
-            temp.path(),
-            7005,
-            10,
-            11,
-            Some("AgentDesk-claude-a"),
-            Some(crate::services::discord::SYNTHETIC_HEADLESS_MESSAGE_ID_FLOOR + 1),
-        );
-
-        let outcome = bind_status_panel_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            7005,
-            5555,
-            &StatusPanelBindGuard {
-                skip_if_panel_already_set: true,
-                ..Default::default()
-            },
-        );
-
-        assert!(outcome.is_bound());
-        assert_eq!(loaded_status_message_id(temp.path(), 7005), Some(5555));
-    }
-
-    #[test]
-    fn bind_status_panel_missing_row_reports_missing() {
-        let temp = TempDir::new().unwrap();
-        let outcome = bind_status_panel_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            7006,
-            5555,
-            &StatusPanelBindGuard::default(),
-        );
-        assert_eq!(outcome, StatusPanelBindOutcome::Missing);
-    }
-
-    #[test]
-    fn clear_status_panel_if_current_clears_on_match() {
-        let (_lock, temp, _env_reset) = status_panel_test_root();
-        seed_status_panel_state(
-            temp.path(),
-            7101,
-            10,
-            11,
-            Some("AgentDesk-claude-a"),
-            Some(5555),
-        );
-
-        let cleared = clear_status_panel_if_current_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            7101,
-            5555,
-            &StatusPanelClearGuard::default(),
-        );
-
-        assert!(cleared);
-        assert_eq!(loaded_status_message_id(temp.path(), 7101), None);
-    }
-
-    #[test]
-    fn clear_status_panel_if_current_preserves_newer_turns_panel_on_mismatch() {
-        let (_lock, temp, _env_reset) = status_panel_test_root();
-        // A newer turn already rebound the panel to 9999; a stale actor still
-        // believes it owns 5555 and asks to clear it. The compare-and-clear
-        // must NOT wipe the newer turn's panel.
-        seed_status_panel_state(
-            temp.path(),
-            7102,
-            10,
-            11,
-            Some("AgentDesk-claude-a"),
-            Some(9999),
-        );
-
-        let cleared = clear_status_panel_if_current_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            7102,
-            5555,
-            &StatusPanelClearGuard::default(),
-        );
-
-        assert!(!cleared);
-        assert_eq!(loaded_status_message_id(temp.path(), 7102), Some(9999));
-    }
-
-    #[test]
-    fn clear_status_panel_if_current_respects_extra_guards() {
-        let (_lock, temp, _env_reset) = status_panel_test_root();
-        seed_status_panel_state(
-            temp.path(),
-            7103,
-            10,
-            11,
-            Some("AgentDesk-claude-a"),
-            Some(5555),
-        );
-
-        // msg-id matches, but user_msg_id/current_msg_id/tmux guards point at a
-        // different turn → must NOT clear.
-        let user_mismatch = clear_status_panel_if_current_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            7103,
-            5555,
-            &StatusPanelClearGuard {
-                require_user_msg_id: Some(99),
-                ..Default::default()
-            },
-        );
-        assert!(!user_mismatch);
-
-        let current_mismatch = clear_status_panel_if_current_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            7103,
-            5555,
-            &StatusPanelClearGuard {
-                require_current_msg_id: Some(99),
-                ..Default::default()
-            },
-        );
-        assert!(!current_mismatch);
-
-        let tmux_mismatch = clear_status_panel_if_current_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            7103,
-            5555,
-            &StatusPanelClearGuard {
-                require_tmux_session_name: Some("AgentDesk-claude-other".to_string()),
-                ..Default::default()
-            },
-        );
-        assert!(!tmux_mismatch);
-
-        assert_eq!(loaded_status_message_id(temp.path(), 7103), Some(5555));
-
-        // All guards satisfied → clears.
-        let cleared = clear_status_panel_if_current_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            7103,
-            5555,
-            &StatusPanelClearGuard {
-                require_user_msg_id: Some(10),
-                require_current_msg_id: Some(11),
-                require_tmux_session_name: Some("AgentDesk-claude-a".to_string()),
-            },
-        );
-        assert!(cleared);
-        assert_eq!(loaded_status_message_id(temp.path(), 7103), None);
     }
 
     // ---- #3351: relay-placeholder (`current_msg_id`) compare-and-clear ----
@@ -2664,95 +1774,6 @@ mod stall_recovery_tests {
     }
 
     #[test]
-    fn clear_current_msg_if_matches_respects_tmux_guard() {
-        let temp = TempDir::new().unwrap();
-        seed_status_panel_state(
-            temp.path(),
-            7203,
-            10,
-            5555,
-            Some("AgentDesk-claude-a"),
-            None,
-        );
-
-        assert!(!clear_current_msg_if_matches_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            7203,
-            5555,
-            Some("AgentDesk-claude-other"),
-        ));
-        assert_eq!(loaded_current_msg_id(temp.path(), 7203), Some(5555));
-    }
-
-    #[test]
-    fn clear_current_msg_if_matches_preserves_placeholderless_turn() {
-        let temp = TempDir::new().unwrap();
-        // Placeholderless Discord turn: `current_msg_id` mirrors the user's own
-        // message id — never clear it (adopt-guard mirror).
-        seed_status_panel_state(
-            temp.path(),
-            7204,
-            5555,
-            5555,
-            Some("AgentDesk-claude-a"),
-            None,
-        );
-
-        assert!(!clear_current_msg_if_matches_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            7204,
-            5555,
-            Some("AgentDesk-claude-a"),
-        ));
-        assert_eq!(loaded_current_msg_id(temp.path(), 7204), Some(5555));
-    }
-
-    #[test]
-    fn clear_status_panel_if_current_noops_on_missing_row() {
-        let temp = TempDir::new().unwrap();
-        let cleared = clear_status_panel_if_current_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            7104,
-            5555,
-            &StatusPanelClearGuard::default(),
-        );
-        assert!(!cleared);
-    }
-
-    #[test]
-    fn bind_then_clear_if_current_round_trips_atomically() {
-        let temp = TempDir::new().unwrap();
-        seed_status_panel_state(temp.path(), 7200, 10, 11, Some("AgentDesk-claude-a"), None);
-
-        // bind then clear-if-current with the same id returns the row to None,
-        // mirroring the watcher publish → orphan-cleanup lifecycle through the
-        // single locked store path.
-        assert!(
-            bind_status_panel_in_root(
-                temp.path(),
-                &ProviderKind::Claude,
-                7200,
-                5555,
-                &StatusPanelBindGuard::default(),
-            )
-            .is_bound()
-        );
-        assert_eq!(loaded_status_message_id(temp.path(), 7200), Some(5555));
-
-        assert!(clear_status_panel_if_current_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            7200,
-            5555,
-            &StatusPanelClearGuard::default(),
-        ));
-        assert_eq!(loaded_status_message_id(temp.path(), 7200), None);
-    }
-
-    #[test]
     fn runtime_kind_round_trips_and_direct_tui_has_no_fifo_requirement() {
         let temp = TempDir::new().unwrap();
         let mut state = InflightTurnState::new(
@@ -2782,103 +1803,6 @@ mod stall_recovery_tests {
         );
         assert!(loaded[0].input_fifo_path.is_none());
         assert!(!loaded[0].runtime_kind_for_recovery().requires_input_fifo());
-    }
-
-    /// #2235 v8 compat shape: a ClaudeTui inflight row that carries both a
-    /// stamped `runtime_kind` and a populated `input_fifo_path` must
-    /// round-trip cleanly under `INFLIGHT_STATE_VERSION` = 8 so an old
-    /// (pre-#2213) binary rolling back over the file can still satisfy its
-    /// FIFO-required recovery branch.
-    #[test]
-    fn inflight_v8_claude_tui_round_trips_with_fifo_for_rollback_compat() {
-        let temp = TempDir::new().unwrap();
-        let mut state = InflightTurnState::new(
-            ProviderKind::Claude,
-            55,
-            Some("adk-claude".to_string()),
-            7,
-            8,
-            99,
-            "hello".to_string(),
-            Some("session-1".to_string()),
-            Some("AgentDesk-claude-adk-claude".to_string()),
-            Some("/tmp/claude-transcript.jsonl".to_string()),
-            Some("/tmp/claude-fifo.input".to_string()),
-            12,
-        );
-        state.runtime_kind = Some(RuntimeHandoffKind::ClaudeTui);
-
-        save_inflight_state_in_root(temp.path(), &state).expect("save inflight state");
-
-        let loaded = load_inflight_states_from_root(temp.path(), &ProviderKind::Claude);
-        assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded[0].version, super::INFLIGHT_STATE_VERSION);
-        assert_eq!(loaded[0].version, 9);
-        assert_eq!(loaded[0].runtime_kind, Some(RuntimeHandoffKind::ClaudeTui));
-        assert_eq!(
-            loaded[0].input_fifo_path.as_deref(),
-            Some("/tmp/claude-fifo.input")
-        );
-        assert_eq!(
-            loaded[0].runtime_kind_for_recovery(),
-            RuntimeHandoffKind::ClaudeTui
-        );
-    }
-
-    /// Removed wire kinds use the existing unknown-runtime policy without finalizer backfill.
-    #[test]
-    fn inflight_unknown_runtime_kind_string_deserializes_as_none() {
-        let content = include_str!(
-            "../../../tests/fixtures/discord_inflight/claude_e_adapter_v9_historical.json"
-        );
-        let (state, backfilled) =
-            super::parse_inflight_state_content_with_finalizer_backfill(content).unwrap();
-        assert_eq!(
-            (state.runtime_kind, state.runtime_kind_unknown_on_disk),
-            (None, true),
-            "removed wire kind must remain unknown rather than select a supported runtime"
-        );
-        assert!(
-            !backfilled,
-            "historical writer already supplied the finalizer ID"
-        );
-        assert_eq!(state.version, 9);
-        assert_eq!(state.finalizer_turn_id, 11);
-        let serialized = serde_json::to_value(&state).unwrap();
-        let raw: serde_json::Value = serde_json::from_str(content).unwrap();
-        let removed: Vec<_> = raw
-            .as_object()
-            .unwrap()
-            .keys()
-            .filter(|key| key.starts_with("claude_e_"))
-            .collect();
-        assert_eq!(removed.len(), 3);
-        for field in removed {
-            assert!(
-                serialized.get(field).is_none(),
-                "removed field {field} must be ignored"
-            );
-        }
-
-        let temp = TempDir::new().unwrap();
-        let dir = temp.path().join(ProviderKind::Claude.as_str());
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(format!("{}.json", state.channel_id));
-        std::fs::write(&path, content).unwrap();
-        let loaded = load_inflight_states_from_root(temp.path(), &ProviderKind::Claude);
-        assert_eq!(loaded.len(), 1, "actual loader must keep a historical row");
-        assert_eq!(loaded[0].channel_id, state.channel_id);
-        assert_eq!(
-            (
-                loaded[0].runtime_kind,
-                loaded[0].runtime_kind_unknown_on_disk
-            ),
-            (None, true)
-        );
-        assert!(
-            path.exists(),
-            "historical row must not be discarded as malformed"
-        );
     }
 
     /// #2235: legacy v7 rows have NO `runtime_kind` field on disk at all.
@@ -2962,45 +1886,6 @@ mod stall_recovery_tests {
         assert_eq!(
             loaded[0].runtime_kind_for_recovery(),
             RuntimeHandoffKind::ClaudeTui
-        );
-    }
-
-    #[test]
-    fn inflight_malformed_json_graceful_skip() {
-        let temp = TempDir::new().unwrap();
-        let root = temp.path();
-
-        let dir = root.join(ProviderKind::Claude.as_str());
-        std::fs::create_dir_all(&dir).unwrap();
-
-        let valid_state = InflightTurnState::new(
-            ProviderKind::Claude,
-            111,
-            Some("adk-claude".to_string()),
-            222,
-            333,
-            444,
-            "hello".to_string(),
-            None,
-            Some("AgentDesk-claude-adk-claude".to_string()),
-            Some("/tmp/out.jsonl".to_string()),
-            Some("/tmp/in.fifo".to_string()),
-            0,
-        );
-        let valid_path = dir.join("111.json");
-        std::fs::write(&valid_path, serde_json::to_string(&valid_state).unwrap()).unwrap();
-
-        let malformed_path = dir.join("999.json");
-        std::fs::write(&malformed_path, "{ malformed json ]").unwrap();
-
-        let loaded = load_inflight_states_from_root(root, &ProviderKind::Claude);
-
-        assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded[0].channel_id, 111);
-        assert!(valid_path.exists());
-        assert!(
-            malformed_path.exists(),
-            "a read hides a malformed row, never unlinks it"
         );
     }
 
@@ -3120,24 +2005,6 @@ mod stall_recovery_tests {
         );
     }
 
-    /// #2427 Pitfall #1 — stale TurnCompleted carrying the previous
-    /// turn's `user_msg_id` must NOT delete the next turn's inflight.
-    #[test]
-    fn clear_inflight_state_if_matches_protects_next_turn_against_stale_signal() {
-        let temp = TempDir::new().unwrap();
-        let next_turn = build_inflight_for_guard_tests(ProviderKind::Claude, 321, 100);
-        save_inflight_state_in_root(temp.path(), &next_turn).unwrap();
-
-        // Stale completion for previous turn user_msg_id = 50 arrives now.
-        let outcome =
-            clear_inflight_state_if_matches_in_root(temp.path(), &ProviderKind::Claude, 321, 50);
-        assert_eq!(outcome, GuardedClearOutcome::UserMsgMismatch);
-
-        let still_there = load_inflight_states_from_root(temp.path(), &ProviderKind::Claude);
-        assert_eq!(still_there.len(), 1);
-        assert_eq!(still_there[0].user_msg_id, 100);
-    }
-
     #[test]
     fn tmux_response_guard_clears_matching_delivered_idle_relay() {
         let temp = TempDir::new().unwrap();
@@ -3155,27 +2022,6 @@ mod stall_recovery_tests {
 
         assert_eq!(outcome, GuardedClearOutcome::Cleared);
         assert!(load_inflight_states_from_root(temp.path(), &ProviderKind::Claude).is_empty());
-    }
-
-    #[test]
-    fn tmux_response_guard_preserves_new_turn_with_different_response() {
-        let temp = TempDir::new().unwrap();
-        let mut state = build_inflight_for_guard_tests(ProviderKind::Claude, 321, 101);
-        state.full_response = String::new();
-        save_inflight_state_in_root(temp.path(), &state).unwrap();
-
-        let outcome = clear_inflight_state_if_matches_tmux_response_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            321,
-            "AgentDesk-claude-adk",
-            "previous idle relay response",
-        );
-
-        assert_eq!(outcome, GuardedClearOutcome::UserMsgMismatch);
-        let still_there = load_inflight_states_from_root(temp.path(), &ProviderKind::Claude);
-        assert_eq!(still_there.len(), 1);
-        assert_eq!(still_there[0].user_msg_id, 101);
     }
 
     #[test]
@@ -3267,152 +2113,10 @@ mod stall_recovery_tests {
         assert!(load_inflight_states_from_root(temp.path(), &ProviderKind::Claude).is_empty());
     }
 
-    #[test]
-    fn identity_delivery_clear_removes_matching_turn() {
-        let temp = TempDir::new().unwrap();
-        let state = build_inflight_for_guard_tests(ProviderKind::Claude, 321, 100);
-        let identity = InflightTurnIdentity::from_state(&state);
-        save_inflight_state_in_root(temp.path(), &state).unwrap();
-
-        let (outcome, mirrored) = clear_inflight_state_if_matches_identity_after_delivery_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            321,
-            &identity,
-            state.turn_start_offset,
-            "hello\nworld",
-            "hello\nworld".len(),
-            99,
-        );
-
-        assert_eq!(outcome, GuardedClearOutcome::Cleared);
-        assert!(mirrored);
-        assert!(load_inflight_states_from_root(temp.path(), &ProviderKind::Claude).is_empty());
-    }
-
-    #[test]
-    fn identity_delivery_clear_does_not_overwrite_fresh_turn() {
-        let temp = TempDir::new().unwrap();
-        let mut old_turn = build_inflight_for_guard_tests(ProviderKind::Claude, 321, 100);
-        old_turn.started_at = "2026-05-17 10:00:00".to_string();
-        save_inflight_state_in_root(temp.path(), &old_turn).unwrap();
-        let old_identity = InflightTurnIdentity::from_state(&old_turn);
-
-        // Same user_msg_id on purpose: only started_at tells the fresh turn apart.
-        let mut fresh_turn = build_inflight_for_guard_tests(ProviderKind::Claude, 321, 100);
-        fresh_turn.started_at = "2026-05-17 10:00:05".to_string();
-        fresh_turn.user_text = "fresh prompt".to_string();
-        save_inflight_state_in_root(temp.path(), &fresh_turn).unwrap();
-
-        let (outcome, mirrored) = clear_inflight_state_if_matches_identity_after_delivery_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            321,
-            &old_identity,
-            old_turn.turn_start_offset,
-            "stale delivered response",
-            "stale delivered response".len(),
-            99,
-        );
-
-        assert_eq!(outcome, GuardedClearOutcome::UserMsgMismatch);
-        assert!(!mirrored);
-        let still_there = load_inflight_states_from_root(temp.path(), &ProviderKind::Claude);
-        assert_eq!(still_there.len(), 1);
-        assert_eq!(still_there[0].started_at, fresh_turn.started_at);
-        assert_eq!(still_there[0].user_text, "fresh prompt");
-        assert!(still_there[0].full_response.is_empty());
-        assert_eq!(still_there[0].response_sent_offset, 0);
-    }
-
-    #[test]
-    fn identity_delivery_clear_checks_turn_start_offset() {
-        let temp = TempDir::new().unwrap();
-        let state = build_inflight_for_guard_tests(ProviderKind::Claude, 321, 100);
-        let identity = InflightTurnIdentity::from_state(&state);
-        save_inflight_state_in_root(temp.path(), &state).unwrap();
-
-        let (outcome, mirrored) = clear_inflight_state_if_matches_identity_after_delivery_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            321,
-            &identity,
-            Some(999),
-            "stale delivered response",
-            "stale delivered response".len(),
-            99,
-        );
-
-        assert_eq!(outcome, GuardedClearOutcome::UserMsgMismatch);
-        assert!(!mirrored);
-        let still_there = load_inflight_states_from_root(temp.path(), &ProviderKind::Claude);
-        assert_eq!(still_there.len(), 1);
-        assert!(still_there[0].full_response.is_empty());
-        assert_eq!(still_there[0].response_sent_offset, 0);
-    }
-
-    #[test]
-    fn identity_heartbeat_refresh_updates_matching_turn_under_lock() {
-        let temp = TempDir::new().unwrap();
-        let state = build_inflight_for_guard_tests(ProviderKind::Claude, 321, 100);
-        let identity = InflightTurnIdentity::from_state(&state);
-        let output_path = state.output_path.clone().expect("test output path");
-        save_inflight_state_in_root(temp.path(), &state).unwrap();
-
-        let refreshed = refresh_inflight_last_offset_if_matches_identity_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            321,
-            &identity,
-            state.turn_start_offset,
-            &output_path,
-            Some(state.current_msg_id),
-            123,
-            RelayOwnerKind::StandbyRelay,
-        );
-
-        assert!(refreshed);
-        let loaded = load_inflight_states_from_root(temp.path(), &ProviderKind::Claude);
-        assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded[0].last_offset, 123);
-    }
-
-    #[test]
-    fn identity_heartbeat_refresh_does_not_overwrite_fresh_turn() {
-        let temp = TempDir::new().unwrap();
-        let mut old_turn = build_inflight_for_guard_tests(ProviderKind::Claude, 321, 100);
-        old_turn.current_msg_id = 0;
-        old_turn.started_at = "2026-05-17 10:00:00".to_string();
-        let old_identity = InflightTurnIdentity::from_state(&old_turn);
-        let output_path = old_turn.output_path.clone().expect("test output path");
-        save_inflight_state_in_root(temp.path(), &old_turn).unwrap();
-
-        let mut fresh_turn = build_inflight_for_guard_tests(ProviderKind::Claude, 321, 101);
-        fresh_turn.current_msg_id = 0;
-        fresh_turn.started_at = "2026-05-17 10:00:05".to_string();
-        fresh_turn.output_path = Some(output_path.clone());
-        fresh_turn.last_offset = 20;
-        save_inflight_state_in_root(temp.path(), &fresh_turn).unwrap();
-
-        let refreshed = refresh_inflight_last_offset_if_matches_identity_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            321,
-            &old_identity,
-            old_turn.turn_start_offset,
-            &output_path,
-            None,
-            123,
-            RelayOwnerKind::StandbyRelay,
-        );
-
-        assert!(!refreshed);
-        let loaded = load_inflight_states_from_root(temp.path(), &ProviderKind::Claude);
-        assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded[0].user_msg_id, 101);
-        assert_eq!(loaded[0].started_at, "2026-05-17 10:00:05");
-        assert_eq!(loaded[0].last_offset, 20);
-    }
+    // #3358: pin the EXACT incident at the save level. The synthetic inflight's
+    // birth offset is the relay-cursor base AND the `turn_start_offset` identity
+    // key (`InflightTurnState::new`: turn_start_offset == last_offset, rso == 0).
+    //
 
     #[test]
     fn identity_heartbeat_refresh_rejects_backward_offset_same_identity() {
@@ -3443,11 +2147,6 @@ mod stall_recovery_tests {
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].last_offset, 200);
     }
-
-    // #3358: pin the EXACT incident at the save level. The synthetic inflight's
-    // birth offset is the relay-cursor base AND the `turn_start_offset` identity
-    // key (`InflightTurnState::new`: turn_start_offset == last_offset, rso == 0).
-    //
 
     #[test]
     fn synthetic_lagging_birth_reproduces_backward_regression_3358() {
@@ -3486,157 +2185,6 @@ mod stall_recovery_tests {
             lag.is_err() || cfg!(not(debug_assertions)),
             "lagging-birth re-claim must trip the monotonicity guard (incident + genuine-regression witness)"
         );
-    }
-
-    #[test]
-    fn identity_heartbeat_refresh_advances_forward_offset_same_identity() {
-        // #3017 I6: a forward watermark write for the same identity advances.
-        let temp = TempDir::new().unwrap();
-        let mut state = build_inflight_for_guard_tests(ProviderKind::Claude, 321, 100);
-        state.last_offset = 200;
-        let identity = InflightTurnIdentity::from_state(&state);
-        let output_path = state.output_path.clone().expect("test output path");
-        save_inflight_state_in_root(temp.path(), &state).unwrap();
-
-        let refreshed = refresh_inflight_last_offset_if_matches_identity_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            321,
-            &identity,
-            state.turn_start_offset,
-            &output_path,
-            Some(state.current_msg_id),
-            250,
-            RelayOwnerKind::StandbyRelay,
-        );
-
-        assert!(refreshed);
-        let loaded = load_inflight_states_from_root(temp.path(), &ProviderKind::Claude);
-        assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded[0].last_offset, 250);
-    }
-
-    #[test]
-    fn identity_heartbeat_refresh_standby_yields_to_watcher_owner() {
-        // #3017 I6 (last_offset_owner_gated): a StandbyRelay caller must not
-        // advance the watermark while the persisted owner is the live Watcher.
-        let temp = TempDir::new().unwrap();
-        let mut state = build_inflight_for_guard_tests(ProviderKind::Claude, 321, 100);
-        state.last_offset = 100;
-        state.set_relay_owner_kind(RelayOwnerKind::Watcher);
-        let identity = InflightTurnIdentity::from_state(&state);
-        let output_path = state.output_path.clone().expect("test output path");
-        save_inflight_state_in_root(temp.path(), &state).unwrap();
-
-        let refreshed = refresh_inflight_last_offset_if_matches_identity_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            321,
-            &identity,
-            state.turn_start_offset,
-            &output_path,
-            Some(state.current_msg_id),
-            250,
-            RelayOwnerKind::StandbyRelay,
-        );
-
-        assert!(!refreshed);
-        let loaded = load_inflight_states_from_root(temp.path(), &ProviderKind::Claude);
-        assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded[0].last_offset, 100);
-    }
-
-    #[test]
-    fn identity_heartbeat_refresh_allows_fresh_turn_reset() {
-        // #3017 I6 fresh-turn exemption: a NEW turn identity legitimately
-        // resets the watermark to a smaller offset; the identity guards reject
-        // the refresh BEFORE the monotonic clamp ever runs, so the standby
-        // caller simply does not clobber the new turn.
-        let temp = TempDir::new().unwrap();
-        let mut old_turn = build_inflight_for_guard_tests(ProviderKind::Claude, 321, 100);
-        old_turn.current_msg_id = 0;
-        old_turn.started_at = "2026-05-17 10:00:00".to_string();
-        old_turn.last_offset = 500;
-        old_turn.turn_start_offset = Some(0);
-        let old_identity = InflightTurnIdentity::from_state(&old_turn);
-        let output_path = old_turn.output_path.clone().expect("test output path");
-        save_inflight_state_in_root(temp.path(), &old_turn).unwrap();
-
-        // A fresh turn: new user_msg_id AND a new turn_start_offset that
-        // legitimately resets the watermark to a smaller value.
-        let mut fresh_turn = build_inflight_for_guard_tests(ProviderKind::Claude, 321, 101);
-        fresh_turn.current_msg_id = 0;
-        fresh_turn.started_at = "2026-05-17 10:00:05".to_string();
-        fresh_turn.output_path = Some(output_path.clone());
-        fresh_turn.last_offset = 10;
-        fresh_turn.turn_start_offset = Some(10);
-        save_inflight_state_in_root(temp.path(), &fresh_turn).unwrap();
-
-        // The standby caller still believes it is the OLD turn; the identity
-        // guards reject it, leaving the fresh turn's small offset intact.
-        let refreshed = refresh_inflight_last_offset_if_matches_identity_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            321,
-            &old_identity,
-            old_turn.turn_start_offset,
-            &output_path,
-            None,
-            123,
-            RelayOwnerKind::StandbyRelay,
-        );
-
-        assert!(!refreshed);
-        let loaded = load_inflight_states_from_root(temp.path(), &ProviderKind::Claude);
-        assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded[0].user_msg_id, 101);
-        assert_eq!(loaded[0].last_offset, 10);
-    }
-
-    #[test]
-    fn offset_monotonic_severity_uses_warn_when_downgrade_selected() {
-        use crate::services::observability::InvariantSeverity;
-        // #3552: this helper applies the call site's mechanical severity
-        // selection without interpreting why the WARN branch was selected.
-        assert_eq!(
-            offset_monotonic_invariant_severity(true),
-            InvariantSeverity::Warn
-        );
-        assert_eq!(
-            offset_monotonic_invariant_severity(false),
-            InvariantSeverity::Error
-        );
-    }
-
-    #[test]
-    fn validate_save_records_backward_last_offset_violation_same_identity() {
-        // A same-turn backward last_offset with an empty body matches the full-reset
-        // signature: the write is permitted, so the violation trips the debug_assert.
-        let temp = TempDir::new().unwrap();
-        let mut existing = build_inflight_for_guard_tests(ProviderKind::Claude, 321, 100);
-        existing.last_offset = 300;
-        save_inflight_state_in_root(temp.path(), &existing).unwrap();
-
-        let provider = ProviderKind::Claude;
-        let path = inflight_state_path(temp.path(), &provider, 321);
-
-        // Same identity (user_msg_id + turn_start_offset) but a backward
-        // last_offset → records a violation. Run with the debug_assert
-        // disabled by catching the panic so we can assert observability fired.
-        let mut backward = existing.clone();
-        backward.last_offset = 100;
-
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            validate_inflight_state_for_save(
-                temp.path(),
-                &path,
-                &backward,
-                "src/services/discord/inflight.rs:test",
-            );
-        }));
-        // In debug builds the debug_assert fires; in release it returns.
-        // Either way the invariant record was emitted before the assert.
-        assert!(result.is_err() || cfg!(not(debug_assertions)));
     }
 
     #[test]
@@ -3697,80 +2245,6 @@ mod stall_recovery_tests {
     }
 
     #[test]
-    fn validate_save_allows_synthetic_overwrite_after_user_turn_3154() {
-        // #3154 replay: a prior USER turn persisted response_sent_offset > 0,
-        // then a wakeup/background (TUI-direct synthetic) turn resets inflight
-        // via InflightTurnState::new (new identity, response_sent_offset 0).
-        // This is a LEGITIMATE new-turn transition and must NOT be flagged as a
-        // response_sent_offset_monotonic regression.
-        let temp = TempDir::new().unwrap();
-
-        // Prior USER turn with response_sent_offset > 0.
-        let mut user_turn = build_inflight_for_guard_tests(ProviderKind::Claude, 321, 555);
-        user_turn.turn_start_offset = Some(0);
-        user_turn.full_response = "user turn response body".to_string();
-        user_turn.response_sent_offset = 15;
-        save_inflight_state_in_root(temp.path(), &user_turn).unwrap();
-
-        let provider = ProviderKind::Claude;
-        let path = inflight_state_path(temp.path(), &provider, 321);
-
-        // Synthetic turn freshly constructed via InflightTurnState::new — a new
-        // identity (different user_msg_id / turn_start_offset) and
-        // response_sent_offset 0.
-        let synthetic = InflightTurnState::new(
-            ProviderKind::Claude,
-            321,
-            Some("adk".to_string()),
-            42,
-            0, // synthetic user_msg_id
-            0,
-            "synthetic wakeup".to_string(),
-            None,
-            Some("AgentDesk-claude-adk".to_string()),
-            Some("/tmp/out.jsonl".to_string()),
-            Some("/tmp/in.fifo".to_string()),
-            900, // new last_offset → new turn_start_offset
-        );
-        assert_eq!(synthetic.response_sent_offset, 0);
-        assert_ne!(synthetic.turn_start_offset, user_turn.turn_start_offset);
-
-        // No panic — the fresh synthetic identity is exempt from the monotonic
-        // clamp, so no response_sent_offset_monotonic violation is recorded.
-        validate_inflight_state_for_save(
-            temp.path(),
-            &path,
-            &synthetic,
-            "src/services/discord/inflight.rs:test",
-        );
-    }
-
-    #[test]
-    fn authority_guard_distinguishes_legit_reset_from_stale_regression_3933() {
-        // The guard tells a same-turn full reset apart from a genuine
-        // stale-snapshot backward regression (a non-empty body moving back).
-        use crate::services::discord::outbound::delivery_record as dr;
-        // Same-turn backward move + legit reset signature → PERMIT.
-        assert!(!dr::authority_blocks_backward_inflight_write(
-            false, true, true
-        ));
-        assert!(!dr::authority_blocks_backward_inflight_write(
-            true, false, true
-        ));
-        // Same-turn backward move + NON-reset (non-empty body) → BLOCK.
-        assert!(dr::authority_blocks_backward_inflight_write(
-            false, true, false
-        ));
-        assert!(dr::authority_blocks_backward_inflight_write(
-            true, false, false
-        ));
-        // Fully monotonic → not blocked (forward writes pass).
-        assert!(!dr::authority_blocks_backward_inflight_write(
-            true, true, false
-        ));
-    }
-
-    #[test]
     fn delivery_response_sent_offset_stays_on_utf8_boundary() {
         let response = "안녕";
         let first_char_middle = 1;
@@ -3823,97 +2297,6 @@ mod stall_recovery_tests {
             assert_eq!(loaded[0].started_at, fresh_turn.started_at);
             assert_eq!(loaded[0].user_text, "fresh prompt");
         }
-    }
-
-    /// #2427 — planned-restart markers must survive the explicit-signal
-    /// hook because their lifetime is owned by the next dcserver boot's
-    /// recovery. We bypass `load_inflight_states_from_root` here (which
-    /// has its own retention-eviction side-effect) and assert directly
-    /// on the file system that the row is intact after the guarded
-    /// clear refused to touch it.
-    #[test]
-    fn clear_inflight_state_if_matches_preserves_planned_restart() {
-        let temp = TempDir::new().unwrap();
-        let mut state = build_inflight_for_guard_tests(ProviderKind::Codex, 555, 333);
-        state.restart_mode = Some(InflightRestartMode::DrainRestart);
-        state.restart_generation = Some(7);
-        let user_msg_id = state.user_msg_id;
-        save_inflight_state_in_root(temp.path(), &state).unwrap();
-
-        let outcome = clear_inflight_state_if_matches_in_root(
-            temp.path(),
-            &ProviderKind::Codex,
-            555,
-            user_msg_id,
-        );
-        assert_eq!(outcome, GuardedClearOutcome::PlannedRestartSkipped);
-
-        let provider_dir = temp.path().join(ProviderKind::Codex.as_str());
-        let path = provider_dir.join("555.json");
-        assert!(
-            path.exists(),
-            "planned-restart marker file should survive guarded clear"
-        );
-    }
-
-    /// #2427 Pitfall #5 — rebind_origin rows are owned by the
-    /// `/api/inflight/rebind` API. The explicit signal must NOT touch
-    /// them even when user_msg_id matches.
-    #[test]
-    fn clear_inflight_state_if_matches_preserves_rebind_origin() {
-        let temp = TempDir::new().unwrap();
-        let mut state = build_inflight_for_guard_tests(ProviderKind::Qwen, 901, 444);
-        state.rebind_origin = true;
-        let user_msg_id = state.user_msg_id;
-        save_inflight_state_in_root(temp.path(), &state).unwrap();
-
-        let outcome = clear_inflight_state_if_matches_in_root(
-            temp.path(),
-            &ProviderKind::Qwen,
-            901,
-            user_msg_id,
-        );
-        assert_eq!(outcome, GuardedClearOutcome::RebindOriginSkipped);
-        assert_eq!(
-            load_inflight_states_from_root(temp.path(), &ProviderKind::Qwen).len(),
-            1
-        );
-    }
-
-    /// `expected_user_msg_id = 0` is the "no guard available" sentinel —
-    /// refuse to clear so the helper never accidentally deletes a row
-    /// it cannot authenticate against.
-    #[test]
-    fn clear_inflight_state_if_matches_refuses_zero_guard() {
-        let temp = TempDir::new().unwrap();
-        let state = build_inflight_for_guard_tests(ProviderKind::Qwen, 8, 12_345);
-        save_inflight_state_in_root(temp.path(), &state).unwrap();
-
-        let outcome =
-            clear_inflight_state_if_matches_in_root(temp.path(), &ProviderKind::Qwen, 8, 0);
-        assert_eq!(outcome, GuardedClearOutcome::UserMsgMismatch);
-        assert_eq!(
-            load_inflight_states_from_root(temp.path(), &ProviderKind::Qwen).len(),
-            1
-        );
-    }
-
-    /// #3161 (codex P1): the zero-owned guarded clear removes a genuine
-    /// zero-id-owned row (recovery / external-input turn whose on-disk
-    /// `user_msg_id` is 0). Recovery cleanup must keep working.
-    #[test]
-    fn clear_inflight_state_if_matches_zero_owned_clears_zero_id_row() {
-        let temp = TempDir::new().unwrap();
-        let state = build_inflight_for_guard_tests(ProviderKind::Claude, 9, 0);
-        save_inflight_state_in_root(temp.path(), &state).unwrap();
-
-        let outcome = clear_inflight_state_if_matches_zero_owned_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            9,
-        );
-        assert_eq!(outcome, GuardedClearOutcome::Cleared);
-        assert!(load_inflight_states_from_root(temp.path(), &ProviderKind::Claude).is_empty());
     }
 
     /// #3161 (codex P1): the zero-owned guarded clear must NOT delete a NEWER
@@ -3970,15 +2353,6 @@ mod stall_recovery_tests {
         assert_eq!(surviving[0].current_msg_id, progressed.current_msg_id);
     }
 
-    /// No on-disk row → `Missing`. Idempotency safety net.
-    #[test]
-    fn clear_inflight_state_if_matches_missing_is_noop() {
-        let temp = TempDir::new().unwrap();
-        let outcome =
-            clear_inflight_state_if_matches_in_root(temp.path(), &ProviderKind::Claude, 42, 999);
-        assert_eq!(outcome, GuardedClearOutcome::Missing);
-    }
-
     // ---------------------------------------------------------------------
     // #3041 P1-2 (codex P1-2 R3): identity-guarded epilogue re-save. On a
     // delivery-lease `Skip` the watcher (holder) owns the inflight lifecycle
@@ -4012,158 +2386,6 @@ mod stall_recovery_tests {
         assert!(
             load_inflight_states_from_root(temp.path(), &ProviderKind::Claude).is_empty(),
             "no row may be recreated for an already-delivered turn"
-        );
-    }
-
-    /// Skip → holder FAILED (NotDelivered) and did NOT clear; the turn-start row
-    /// is still on disk with matching identity. The bridge epilogue's
-    /// identity-guarded save refreshes it (`Saved`) so retry can re-deliver —
-    /// no black-hole.
-    #[test]
-    fn skip_save_preserves_inflight_when_holder_did_not_clear() {
-        let temp = TempDir::new().unwrap();
-        let mut state = build_inflight_for_guard_tests(ProviderKind::Claude, 321, 777);
-        save_inflight_state_in_root(temp.path(), &state).unwrap();
-
-        // The bridge accumulated more of the answer during the turn; it preserves
-        // this updated copy for retry. Identity (user_msg_id/started_at/tmux) is
-        // unchanged, so the guarded save must land.
-        state.full_response = "partially delivered answer, retry me".to_string();
-        let expected = InflightTurnIdentity::from_state(&state);
-
-        let outcome = save_inflight_state_if_matches_identity_in_root(
-            temp.path(),
-            &state,
-            &expected,
-            state.turn_start_offset,
-        );
-
-        assert_eq!(
-            outcome,
-            GuardedSaveOutcome::Saved,
-            "a still-present matching row must be refreshed so retry survives a holder failure"
-        );
-        let rows = load_inflight_states_from_root(temp.path(), &ProviderKind::Claude);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(
-            rows[0].full_response,
-            "partially delivered answer, retry me"
-        );
-    }
-
-    /// Skip → a NEWER turn (different `user_msg_id`) already wrote its inflight
-    /// before the preserving bridge's epilogue ran. The guarded save must NOT
-    /// clobber the fresh turn (`SuccessorOwned`).
-    #[test]
-    fn skip_save_does_not_clobber_newer_turn() {
-        let temp = TempDir::new().unwrap();
-        // Newer turn currently owns the row on disk.
-        let newer = build_inflight_for_guard_tests(ProviderKind::Claude, 321, 999);
-        save_inflight_state_in_root(temp.path(), &newer).unwrap();
-
-        // The preserving bridge is still holding the PREVIOUS turn (user_msg_id
-        // 777). Its identity no longer matches the on-disk newer turn.
-        let mut preserved = build_inflight_for_guard_tests(ProviderKind::Claude, 321, 777);
-        // Pin nonce + started_at so user_msg_id is the ONLY differing axis; otherwise the
-        // completion_preserve nonce check (or a 1s started_at tick) rejects first and masks it.
-        preserved.turn_nonce = newer.turn_nonce.clone();
-        preserved.started_at = newer.started_at.clone();
-        let expected = InflightTurnIdentity::from_state(&preserved);
-
-        let outcome = save_inflight_state_if_matches_identity_in_root(
-            temp.path(),
-            &preserved,
-            &expected,
-            preserved.turn_start_offset,
-        );
-
-        assert!(
-            outcome.is_identity_mismatch_legacy(),
-            "a preserved older turn must NOT overwrite a newer turn's inflight"
-        );
-        let rows = load_inflight_states_from_root(temp.path(), &ProviderKind::Claude);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(
-            rows[0].user_msg_id, 999,
-            "the newer turn's inflight must remain intact"
-        );
-    }
-
-    /// Skip → the on-disk row's `turn_start_offset` no longer matches (a newer
-    /// turn reusing the same `user_msg_id`/session at a different offset). The
-    /// guarded save must refuse (an identity mismatch).
-    #[test]
-    fn skip_save_checks_turn_start_offset() {
-        let temp = TempDir::new().unwrap();
-        let mut on_disk = build_inflight_for_guard_tests(ProviderKind::Claude, 321, 777);
-        on_disk.turn_start_offset = Some(500);
-        save_inflight_state_in_root(temp.path(), &on_disk).unwrap();
-
-        // Same identity (user_msg_id/started_at/tmux) as on_disk so ONLY the
-        // turn_start_offset differs — isolating the offset guard.
-        let mut preserved = on_disk.clone();
-        preserved.turn_start_offset = Some(0);
-        let expected = InflightTurnIdentity::from_state(&preserved);
-
-        // The preserving bridge expects offset 0 but disk shows 500.
-        let outcome = save_inflight_state_if_matches_identity_in_root(
-            temp.path(),
-            &preserved,
-            &expected,
-            Some(0),
-        );
-
-        assert!(outcome.is_identity_mismatch_legacy());
-    }
-
-    #[test]
-    fn existing_rebind_adoption_persists_paths_for_planned_restart() {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let temp = TempDir::new().unwrap();
-        let _env_reset = set_agentdesk_root_for_test(temp.path());
-        let mut on_disk = build_inflight_for_guard_tests(ProviderKind::Claude, 321, 777);
-        on_disk.current_msg_id = 778;
-        on_disk.set_restart_mode(InflightRestartMode::DrainRestart);
-        save_inflight_state_in_root(temp.path(), &on_disk).unwrap();
-
-        let expected = InflightTurnIdentity::from_state(&on_disk);
-        let mut adopted = on_disk.clone();
-        adopted.tmux_session_name = Some("AgentDesk-claude-adk-restored".to_string());
-        adopted.output_path = Some("/tmp/restored-output.jsonl".to_string());
-        adopted.input_fifo_path = Some("/tmp/restored-input.fifo".to_string());
-        adopted.set_relay_owner_kind(RelayOwnerKind::Watcher);
-
-        let outcome = save_existing_inflight_rebind_adoption_if_matches_identity_in_root(
-            temp.path(),
-            &adopted,
-            &expected,
-            on_disk.turn_start_offset,
-        );
-
-        assert_eq!(outcome, GuardedSaveOutcome::Saved);
-        let rows = load_inflight_states_from_root(temp.path(), &ProviderKind::Claude);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(
-            rows[0].tmux_session_name.as_deref(),
-            Some("AgentDesk-claude-adk-restored")
-        );
-        assert_eq!(
-            rows[0].output_path.as_deref(),
-            Some("/tmp/restored-output.jsonl")
-        );
-        assert_eq!(
-            rows[0].input_fifo_path.as_deref(),
-            Some("/tmp/restored-input.fifo")
-        );
-        assert_eq!(
-            rows[0].effective_relay_owner_kind(),
-            RelayOwnerKind::Watcher
-        );
-        assert_eq!(
-            rows[0].restart_mode,
-            Some(InflightRestartMode::DrainRestart)
         );
     }
 
@@ -4282,54 +2504,7 @@ mod stall_recovery_tests {
         );
     }
 
-    #[test]
-    fn existing_rebind_adoption_with_offset_rebase_rejects_progressed_raw_cursor() {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let temp = TempDir::new().unwrap();
-        let _env_reset = set_agentdesk_root_for_test(temp.path());
-        let mut on_disk = build_inflight_for_guard_tests(ProviderKind::Codex, 325, 777);
-        on_disk.current_msg_id = 778;
-        on_disk.output_path = Some("/tmp/raw-rollout.jsonl".to_string());
-        on_disk.last_offset = 4096;
-        on_disk.turn_start_offset = Some(1024);
-        save_inflight_state_in_root(temp.path(), &on_disk).unwrap();
-
-        let expected = InflightTurnIdentity::from_state(&on_disk);
-        let mut adopted = on_disk.clone();
-        adopted.tmux_session_name = Some("AgentDesk-codex-adk-restored".to_string());
-        adopted.output_path = Some("/tmp/normalized-rebind.jsonl".to_string());
-        adopted.last_offset = 0;
-        adopted.turn_start_offset = Some(0);
-        adopted.set_relay_owner_kind(RelayOwnerKind::Watcher);
-
-        let mut progressed = on_disk.clone();
-        progressed.last_offset = 8192;
-        progressed.last_watcher_relayed_offset = Some(6144);
-        save_inflight_state_in_root(temp.path(), &progressed).unwrap();
-
-        let outcome =
-            save_existing_inflight_rebind_adoption_with_offset_rebase_if_matches_identity_in_root(
-                temp.path(),
-                &adopted,
-                &expected,
-                on_disk.turn_start_offset,
-                on_disk.last_offset,
-            );
-
-        assert!(outcome.is_identity_mismatch_legacy());
-        let rows = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(
-            rows[0].output_path.as_deref(),
-            Some("/tmp/raw-rollout.jsonl")
-        );
-        assert_eq!(rows[0].last_offset, 8192);
-        assert_eq!(rows[0].turn_start_offset, Some(1024));
-        assert_eq!(rows[0].last_watcher_relayed_offset, Some(6144));
-        assert_eq!(rows[0].effective_relay_owner_kind(), RelayOwnerKind::None);
-    }
+    pub(super) use super::stale_read_test_support::stale_override_test_mutex;
 
     #[test]
     fn clear_rebind_origin_identity_clears_matching_synthetic_row() {
@@ -4356,127 +2531,6 @@ mod stall_recovery_tests {
         assert_eq!(outcome, GuardedClearOutcome::Cleared);
         assert!(load_inflight_states_from_root(temp.path(), &ProviderKind::Codex).is_empty());
     }
-
-    #[test]
-    fn clear_rebind_origin_identity_preserves_non_rebind_turn() {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let temp = TempDir::new().unwrap();
-        let _env_reset = set_agentdesk_root_for_test(temp.path());
-        let state = build_rebind_guard_row(ProviderKind::Codex, 327, false);
-        save_inflight_state_in_root(temp.path(), &state).unwrap();
-
-        let expected = InflightTurnIdentity::from_state(&state);
-        // #5880 fixture regression tripwire: these guards are only meaningful
-        // on genuine id-0 rows (a rebind origin is id-0 by construction).
-        assert_eq!(expected.user_msg_id, 0, "rebind guard row must be id-0");
-        let outcome = clear_rebind_origin_inflight_state_if_matches_identity_in_root(
-            temp.path(),
-            &ProviderKind::Codex,
-            state.channel_id,
-            &expected,
-            state.turn_nonce.as_deref(),
-        );
-
-        assert_eq!(outcome, GuardedClearOutcome::UserMsgMismatch);
-        assert_eq!(
-            load_inflight_states_from_root(temp.path(), &ProviderKind::Codex).len(),
-            1
-        );
-    }
-
-    #[test]
-    fn clear_rebind_origin_identity_preserves_mismatched_synthetic_row() {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let temp = TempDir::new().unwrap();
-        let _env_reset = set_agentdesk_root_for_test(temp.path());
-        let state = build_rebind_guard_row(ProviderKind::Codex, 328, true);
-        save_inflight_state_in_root(temp.path(), &state).unwrap();
-
-        let mut expected = InflightTurnIdentity::from_state(&state);
-        // #5880 fixture regression tripwire (see above).
-        assert_eq!(expected.user_msg_id, 0, "rebind guard row must be id-0");
-        expected.turn_start_offset = Some(99);
-        let outcome = clear_rebind_origin_inflight_state_if_matches_identity_in_root(
-            temp.path(),
-            &ProviderKind::Codex,
-            state.channel_id,
-            &expected,
-            state.turn_nonce.as_deref(),
-        );
-
-        assert_eq!(outcome, GuardedClearOutcome::UserMsgMismatch);
-        assert_eq!(
-            load_inflight_states_from_root(temp.path(), &ProviderKind::Codex).len(),
-            1
-        );
-    }
-
-    #[test]
-    fn existing_rebind_adoption_does_not_clobber_rebind_origin() {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let temp = TempDir::new().unwrap();
-        let _env_reset = set_agentdesk_root_for_test(temp.path());
-        let mut on_disk = build_inflight_for_guard_tests(ProviderKind::Claude, 322, 777);
-        on_disk.current_msg_id = 778;
-        on_disk.rebind_origin = true;
-        save_inflight_state_in_root(temp.path(), &on_disk).unwrap();
-
-        let expected = InflightTurnIdentity::from_state(&on_disk);
-        let mut adopted = on_disk.clone();
-        adopted.tmux_session_name = Some("AgentDesk-claude-adk-restored".to_string());
-        adopted.output_path = Some("/tmp/restored-output.jsonl".to_string());
-        adopted.input_fifo_path = Some("/tmp/restored-input.fifo".to_string());
-        adopted.set_relay_owner_kind(RelayOwnerKind::Watcher);
-
-        let outcome = save_existing_inflight_rebind_adoption_if_matches_identity_in_root(
-            temp.path(),
-            &adopted,
-            &expected,
-            on_disk.turn_start_offset,
-        );
-
-        assert!(outcome.is_identity_mismatch_legacy());
-        let rows = load_inflight_states_from_root(temp.path(), &ProviderKind::Claude);
-        assert_eq!(rows.len(), 1);
-        assert!(rows[0].rebind_origin);
-        assert_eq!(rows[0].output_path.as_deref(), Some("/tmp/out.jsonl"));
-        assert_eq!(rows[0].effective_relay_owner_kind(), RelayOwnerKind::None);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn load_inflight_states_revalidates_malformed_row_under_lock() {
-        let temp = TempDir::new().unwrap();
-        let path = inflight_state_path(temp.path(), &ProviderKind::Codex, 18_001);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, "{ definitely not valid json").unwrap();
-        let lock = lock_inflight_state_path(&path).unwrap();
-        let root = temp.path().to_path_buf();
-
-        let loader =
-            std::thread::spawn(move || load_inflight_states_from_root(&root, &ProviderKind::Codex));
-
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        let fresh = build_inflight_for_guard_tests(ProviderKind::Codex, 18_001, 88_001);
-        std::fs::write(&path, serde_json::to_string_pretty(&fresh).unwrap()).unwrap();
-        drop(lock);
-
-        let states = loader.join().unwrap();
-        assert_eq!(states.len(), 1);
-        assert_eq!(states[0].user_msg_id, 88_001);
-        assert_eq!(
-            load_inflight_states_from_root(temp.path(), &ProviderKind::Codex).len(),
-            1
-        );
-    }
-
-    pub(super) use super::stale_read_test_support::stale_override_test_mutex;
 
     #[test]
     fn stale_preservation_log_does_not_claim_unconfirmed_tmux_alive() {
@@ -4589,107 +2643,6 @@ mod stall_recovery_tests {
         );
     }
 
-    /// Mirror of the above: when the same aged DrainRestart row has NO live
-    /// tmux pane, the existing stale-removal still fires.
-    #[test]
-    fn stale_drain_restart_removed_when_tmux_pane_dead() {
-        let _guard = stale_override_test_mutex()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        super::set_test_tmux_alive_override(Some(&[])); // empty override = nothing alive
-
-        let mut state = InflightTurnState::new(
-            ProviderKind::Codex,
-            78,
-            Some("adk-cdx".to_string()),
-            7,
-            42,
-            43,
-            "hello".to_string(),
-            Some("session-78".to_string()),
-            Some("AgentDesk-codex-adk-cdx-stale-dead-78".to_string()),
-            Some("/tmp/out.jsonl".to_string()),
-            Some("/tmp/in.fifo".to_string()),
-            0,
-        );
-        state.restart_mode = Some(InflightRestartMode::DrainRestart);
-        state.restart_generation = Some(7);
-
-        let result = super::stale_removal_reason(&state, 2000, 7);
-        super::set_test_tmux_alive_override(None);
-        let reason = result.expect("dead-pane DrainRestart past 1800s must be removed");
-        assert!(
-            reason.contains("removing stale drain_restart"),
-            "unexpected removal reason: {reason}"
-        );
-    }
-
-    /// 2026-05-28 adk-cdx relay gap regression: normal, non-restart inflight
-    /// rows must also be preserved while their tmux pane is alive. Otherwise a
-    /// long-running Codex turn can finish after the 300s cleanup and have its
-    /// terminal response suppressed because the inflight anchor vanished.
-    #[test]
-    fn stale_normal_inflight_preserved_when_tmux_pane_alive() {
-        let _guard = stale_override_test_mutex()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        super::set_test_tmux_alive_override(Some(&["AgentDesk-codex-adk-cdx-stale-alive-79"]));
-
-        let state = InflightTurnState::new(
-            ProviderKind::Codex,
-            79,
-            Some("adk-cdx".to_string()),
-            7,
-            42,
-            43,
-            "hello".to_string(),
-            Some("session-79".to_string()),
-            Some("AgentDesk-codex-adk-cdx-stale-alive-79".to_string()),
-            Some("/tmp/out.jsonl".to_string()),
-            Some("/tmp/in.fifo".to_string()),
-            0,
-        );
-
-        let result = super::stale_removal_reason(&state, super::INFLIGHT_MAX_AGE_SECS + 1, 7);
-        super::set_test_tmux_alive_override(None);
-        assert!(
-            result.is_none(),
-            "alive tmux pane must preserve normal inflight rows; got {:?}",
-            result
-        );
-    }
-
-    #[test]
-    fn stale_normal_inflight_removed_when_tmux_pane_dead() {
-        let _guard = stale_override_test_mutex()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        super::set_test_tmux_alive_override(Some(&[]));
-
-        let state = InflightTurnState::new(
-            ProviderKind::Codex,
-            80,
-            Some("adk-cdx".to_string()),
-            7,
-            42,
-            43,
-            "hello".to_string(),
-            Some("session-80".to_string()),
-            Some("AgentDesk-codex-adk-cdx-stale-dead-80".to_string()),
-            Some("/tmp/out.jsonl".to_string()),
-            Some("/tmp/in.fifo".to_string()),
-            0,
-        );
-
-        let result = super::stale_removal_reason(&state, super::INFLIGHT_MAX_AGE_SECS + 1, 7);
-        super::set_test_tmux_alive_override(None);
-        let reason = result.expect("dead-pane normal inflight past 300s must be removed");
-        assert!(
-            reason.contains("removing stale inflight state file"),
-            "unexpected removal reason: {reason}"
-        );
-    }
-
     #[test]
     fn destructive_loader_preserves_current_generation_named_row_even_when_stale() {
         let _guard = stale_override_test_mutex()
@@ -4742,76 +2695,286 @@ mod stall_recovery_tests {
         );
     }
 
-    /// §4.4 narrowed the loader's refusal to `row_is_current_generation(state,
-    /// current) && state.tmux_session_name.is_some()`, so an unnamed
-    /// current-generation row stays inside the loader verdict's reclaim scope.
-    /// The loader only hides it; the boot reaper retires it. Accepted cost: the
-    /// row is unmeasured and retiring it by age alone is what I20 forbids, so
-    /// until the next boot that channel's new turns run without a durable row
-    /// (no restart recovery, no sweeper tracking). A witness-based verdict is
-    /// the fix.
-    ///
-    /// The generation must be pinned explicitly (both test mutexes + a rooted
-    /// env guard + `set_process_generation_for_tests`, matching the named-row
-    /// sibling above). Reading the ambient `process_generation()` instead yields
-    /// 0 in this test binary, which fails the fence's first term and diverts the
-    /// row into the §9-8 legacy fail-open — the hiding below would then hold
-    /// for a reason that never evaluates the narrowing term at all.
     #[test]
-    fn destructive_loader_keeps_unnamed_current_generation_rows_in_reclaim_scope() {
-        let _guard = stale_override_test_mutex()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let _env_lock = crate::config::shared_test_env_lock()
+    fn inflight_malformed_json_graceful_skip() {
+        let temp = TempDir::new().unwrap();
+        let _env = crate::config::set_agentdesk_root_for_test(temp.path());
+        let root = temp.path();
+
+        let dir = root.join(ProviderKind::Claude.as_str());
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let valid_state = InflightTurnState::new(
+            ProviderKind::Claude,
+            111,
+            Some("adk-claude".to_string()),
+            222,
+            333,
+            444,
+            "hello".to_string(),
+            None,
+            Some("AgentDesk-claude-adk-claude".to_string()),
+            Some("/tmp/out.jsonl".to_string()),
+            Some("/tmp/in.fifo".to_string()),
+            0,
+        );
+        let valid_path = dir.join("111.json");
+        std::fs::write(&valid_path, serde_json::to_string(&valid_state).unwrap()).unwrap();
+
+        let malformed_path = dir.join("999.json");
+        std::fs::write(&malformed_path, "{ malformed json ]").unwrap();
+
+        let loaded = load_inflight_states_from_root(root, &ProviderKind::Claude);
+
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].channel_id, 111);
+        assert!(valid_path.exists());
+        assert!(
+            malformed_path.exists(),
+            "a read hides a malformed row, never unlinks it"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn load_inflight_states_revalidates_malformed_row_under_lock() {
+        use super::lock_inflight_state_path;
+        use super::store::boot_observation::Probe;
+        use crate::test_support::wait::{WAIT_CAP, join_within, poll_within};
+
+        let temp = TempDir::new().unwrap();
+        let path = inflight_state_path(temp.path(), &ProviderKind::Codex, 18_001);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "{ definitely not valid json").unwrap();
+        let lock = lock_inflight_state_path(&path).unwrap();
+        let root = temp.path().to_path_buf();
+        let (_release, latch) = tokio::sync::oneshot::channel();
+        let probe = Probe::new(root.clone(), latch);
+
+        let loader =
+            std::thread::spawn(move || load_inflight_states_from_root(&root, &ProviderKind::Codex));
+
+        poll_within(
+            async || match probe.counts().sources.get(&path) {
+                Some([locks, _, _]) if *locks > 0 => Ok(()),
+                _ => Err("loader has not reached the malformed row's sidecar".into()),
+            },
+            WAIT_CAP,
+            "malformed row recheck",
+        )
+        .await
+        .unwrap();
+        let fresh = build_inflight_for_guard_tests(ProviderKind::Codex, 18_001, 88_001);
+        std::fs::write(&path, serde_json::to_string_pretty(&fresh).unwrap()).unwrap();
+        drop(lock);
+
+        let states = join_within(loader, WAIT_CAP);
+        assert_eq!(states.len(), 1);
+        assert_eq!(states[0].user_msg_id, 88_001);
+        assert_eq!(
+            load_inflight_states_from_root(temp.path(), &ProviderKind::Codex).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn tmux_response_guard_preserves_new_turn_with_different_response() {
+        let temp = TempDir::new().unwrap();
+        let mut state = build_inflight_for_guard_tests(ProviderKind::Claude, 321, 101);
+        state.full_response = String::new();
+        save_inflight_state_in_root(temp.path(), &state).unwrap();
+
+        let outcome = clear_inflight_state_if_matches_tmux_response_in_root(
+            temp.path(),
+            &ProviderKind::Claude,
+            321,
+            "AgentDesk-claude-adk",
+            "previous idle relay response",
+        );
+
+        assert_eq!(outcome, GuardedClearOutcome::UserMsgMismatch);
+        let still_there = load_inflight_states_from_root(temp.path(), &ProviderKind::Claude);
+        assert_eq!(still_there.len(), 1);
+        assert_eq!(still_there[0].user_msg_id, 101);
+    }
+
+    #[test]
+    fn existing_rebind_adoption_persists_paths_for_planned_restart() {
+        let _lock = crate::config::shared_test_env_lock()
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         let temp = TempDir::new().unwrap();
-        let _root_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            temp.path(),
-        );
-        let current = 54_621;
-        crate::services::discord::runtime_store::set_process_generation_for_tests(Some(current));
-        let mut state = InflightTurnState::new(
-            ProviderKind::Codex,
-            82,
-            Some("adk-cdx".to_string()),
-            7,
-            42,
-            43,
-            "hello".to_string(),
-            Some("session-82".to_string()),
-            None,
-            Some("/tmp/out.jsonl".to_string()),
-            None,
-            0,
-        );
-        state.born_generation = current;
-        save_inflight_state_in_root(temp.path(), &state).expect("seed unnamed row");
-        let path = inflight_state_path(temp.path(), &ProviderKind::Codex, state.channel_id);
-        filetime::set_file_mtime(
-            &path,
-            filetime::FileTime::from_unix_time(
-                chrono::Utc::now().timestamp() - super::INFLIGHT_MAX_AGE_SECS as i64 - 2,
-                0,
-            ),
-        )
-        .expect("age row past loader threshold");
+        let _env_reset = set_agentdesk_root_for_test(temp.path());
+        let mut on_disk = build_inflight_for_guard_tests(ProviderKind::Claude, 321, 777);
+        on_disk.current_msg_id = 778;
+        on_disk.set_restart_mode(InflightRestartMode::DrainRestart);
+        save_inflight_state_in_root(temp.path(), &on_disk).unwrap();
 
-        let loaded = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
-        crate::services::discord::runtime_store::set_process_generation_for_tests(None);
-        assert!(
-            super::row_is_current_generation(&state, current),
-            "the seeded row must clear the fence's first term, or this test says nothing about the narrowing term"
+        let expected = InflightTurnIdentity::from_state(&on_disk);
+        let mut adopted = on_disk.clone();
+        adopted.tmux_session_name = Some("AgentDesk-claude-adk-restored".to_string());
+        adopted.output_path = Some("/tmp/restored-output.jsonl".to_string());
+        adopted.input_fifo_path = Some("/tmp/restored-input.fifo".to_string());
+        adopted.set_relay_owner_kind(RelayOwnerKind::Watcher);
+
+        let outcome = save_existing_inflight_rebind_adoption_if_matches_identity_in_root(
+            temp.path(),
+            &adopted,
+            &expected,
+            on_disk.turn_start_offset,
+        );
+
+        assert_eq!(outcome, GuardedSaveOutcome::Saved);
+        let rows = load_inflight_states_from_root(temp.path(), &ProviderKind::Claude);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].tmux_session_name.as_deref(),
+            Some("AgentDesk-claude-adk-restored")
+        );
+        assert_eq!(
+            rows[0].output_path.as_deref(),
+            Some("/tmp/restored-output.jsonl")
+        );
+        assert_eq!(
+            rows[0].input_fifo_path.as_deref(),
+            Some("/tmp/restored-input.fifo")
+        );
+        assert_eq!(
+            rows[0].effective_relay_owner_kind(),
+            RelayOwnerKind::Watcher
+        );
+        assert_eq!(
+            rows[0].restart_mode,
+            Some(InflightRestartMode::DrainRestart)
+        );
+    }
+
+    /// After a same-turn full reset (full_response="", response_sent_offset=0),
+    /// a streaming write that itself
+    /// carries the reset (empty body) must NOT pull the offset back up via any
+    /// blanket max-merge — the patched value is preserved exactly and stays
+    /// in-bounds.
+    #[test]
+    fn watcher_stream_progress_preserves_same_turn_full_reset() {
+        let temp = TempDir::new().unwrap();
+        let channel_id = 35_580_005;
+        let session = "AgentDesk-claude-3558-e";
+        let mut state =
+            seed_watcher_stream_state(temp.path(), channel_id, session, "first attempt", 100);
+        let identity = InflightTurnIdentity::from_state(&state);
+
+        // Legitimate same-turn full reset. A reset lowers full_response/offset to 0 on purpose for the SAME turn
+        // identity — the bridge persists it; seed it via a direct write so the
+        // intentional backward reset does not trip the test-only monotonic
+        // tripwire (the production save records it OBSERVE-ONLY, never skips).
+        state.full_response = String::new();
+        state.response_sent_offset = 0;
+        force_write_state(temp.path(), &state);
+
+        // Watcher streams the retried turn from empty; the patch carries the
+        // post-reset body. No blanket max-merge: the offset follows the patch.
+        let outcome = persist_watcher_stream_progress_locked_in_root(
+            temp.path(),
+            &ProviderKind::Claude,
+            channel_id,
+            Some(&identity),
+            session,
+            WatcherStreamProgressPatch {
+                current_msg_id: Some(43),
+                full_response: "retry body".to_string(),
+                response_sent_offset: 10,
+                current_tool_line: None,
+                prev_tool_status: None,
+                task_notification_kind: None,
+                any_tool_used: false,
+                has_post_tool_text: false,
+                streaming_rollover_frozen_msg_ids: Vec::new(),
+            },
+        );
+        assert_eq!(outcome, WatcherProgressOutcome::Saved);
+
+        let persisted = loaded_row(temp.path(), channel_id);
+        assert_eq!(persisted.full_response, "retry body");
+        assert_eq!(
+            persisted.response_sent_offset, 10,
+            "post-reset offset must follow the patch, not be pulled back up to the pre-reset value"
         );
         assert!(
-            state.tmux_session_name.is_none(),
-            "the missing tmux name is the only thing standing between this row and the fence's refusal"
+            persisted.response_sent_offset <= persisted.full_response.len(),
+            "response_sent_offset must stay in bounds after a retry reset"
         );
-        assert!(loaded.is_empty());
+    }
+
+    #[test]
+    fn ownerless_external_input_stale_only_for_unowned_pre_placeholder_synthetic_rows() {
+        let now_unix = chrono::Utc::now().timestamp();
+        let stale_unix = now_unix - (INFLIGHT_STALENESS_THRESHOLD_SECS as i64) - 1;
+        let fresh_unix = now_unix - 5;
+        let to_local = |unix: i64| {
+            chrono::Local
+                .timestamp_opt(unix, 0)
+                .single()
+                .expect("valid local time")
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string()
+        };
+        let mut state: InflightTurnState = serde_json::from_value(serde_json::json!({
+            "version": 9,
+            "provider": "codex",
+            "channel_id": 42,
+            "channel_name": "adk-cdx",
+            "request_owner_user_id": 7,
+            "user_msg_id": 8,
+            "current_msg_id": 0,
+            "current_msg_len": 3,
+            "user_text": "typed in TUI",
+            "source": "text",
+            "session_id": null,
+            "tmux_session_name": "AgentDesk-codex-adk-cdx",
+            "output_path": "/tmp/rollout.jsonl",
+            "input_fifo_path": null,
+            "last_offset": 0,
+            "full_response": "",
+            "response_sent_offset": 0,
+            "started_at": to_local(stale_unix),
+            "updated_at": to_local(stale_unix),
+            "terminal_delivery_committed": false,
+            "relay_owner_kind": "none",
+            "turn_source": "external_input",
+            "injected_prompt_message_id": 8
+        }))
+        .expect("deserialize external-input inflight row");
+
         assert!(
-            path.exists(),
-            "the loader hides the unnamed row; only the boot reaper retires it"
+            ownerless_external_input_inflight_is_stale_at(&state, now_unix),
+            "stale bridge-owned synthetic claim without a response placeholder is not live evidence"
+        );
+
+        state.updated_at = to_local(fresh_unix);
+        assert!(
+            !ownerless_external_input_inflight_is_stale_at(&state, now_unix),
+            "fresh synthetic rows still block to protect live turns"
+        );
+
+        state.restart_mode = Some(InflightRestartMode::DrainRestart);
+        assert!(
+            ownerless_external_input_inflight_is_stale_at(&state, now_unix),
+            "planned-restart rows use started_at because updated_at is rewritten during boot"
+        );
+
+        state.restart_mode = None;
+        state.updated_at = to_local(stale_unix);
+        state.set_relay_owner_kind(RelayOwnerKind::Watcher);
+        assert!(
+            !ownerless_external_input_inflight_is_stale_at(&state, now_unix),
+            "watcher-owned TUI-direct rows have a live relay owner"
+        );
+
+        state.set_relay_owner_kind(RelayOwnerKind::None);
+        state.current_msg_id = 9002;
+        assert!(
+            !ownerless_external_input_inflight_is_stale_at(&state, now_unix),
+            "rows that already created a Discord response placeholder use terminal recovery paths"
         );
     }
 }
@@ -4823,8 +2986,8 @@ mod wave_a_cleanup_tests {
     //! with #2427's D / A wires and is already covered by the
     //! `clear_inflight_state_if_matches_*` tests in the parent mod.
     use super::{
-        InflightTurnState, inflight_state_path, invalidate_stale_generation_in_root,
-        load_inflight_states_from_root, lock_inflight_state_path, save_inflight_state_in_root,
+        InflightTurnState, invalidate_stale_generation_in_root, load_inflight_states_from_root,
+        save_inflight_state_in_root,
     };
     use crate::domain::lifecycle::InflightRestartMode;
     use crate::services::provider::ProviderKind;
@@ -4938,6 +3101,54 @@ mod wave_a_cleanup_tests {
         assert!(after[0].restart_mode.is_some());
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn invalidate_stale_generation_revalidates_row_under_lock() {
+        use super::store::boot_observation::Probe;
+        use super::{inflight_state_path, lock_inflight_state_path};
+        use crate::test_support::wait::{WAIT_CAP, join_within, poll_within};
+
+        let temp = TempDir::new().unwrap();
+        let _env = crate::config::set_agentdesk_root_for_test(temp.path());
+        let mut stale = make_state(951, 77);
+        stale.restart_generation = Some(1);
+        save_inflight_state_in_root(temp.path(), &stale).expect("save stale");
+
+        let path = inflight_state_path(temp.path(), &ProviderKind::Codex, stale.channel_id);
+        let lock = lock_inflight_state_path(&path).unwrap();
+        let root = temp.path().to_path_buf();
+        let (_release, latch) = tokio::sync::oneshot::channel();
+        let probe = Probe::new(root.clone(), latch);
+        let invalidator = std::thread::spawn(move || {
+            invalidate_stale_generation_in_root(&root, &ProviderKind::Codex, 2)
+        });
+
+        poll_within(
+            async || match probe.counts().sources.get(&path) {
+                Some([locks, _, _]) if *locks > 0 => Ok(()),
+                _ => Err("invalidator has not reached the stale row's sidecar".into()),
+            },
+            WAIT_CAP,
+            "generation invalidation recheck",
+        )
+        .await
+        .unwrap();
+        let mut fresh = make_state(951, 78);
+        fresh.restart_generation = Some(2);
+        std::fs::write(&path, serde_json::to_string_pretty(&fresh).unwrap()).unwrap();
+        drop(lock);
+
+        let removed = join_within(invalidator, WAIT_CAP);
+        assert!(
+            removed.is_empty(),
+            "fresh same-generation row written before the delete lock was acquired must survive"
+        );
+        let after = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].restart_generation, Some(2));
+        assert_eq!(after[0].user_msg_id, 78);
+    }
+
     #[test]
     fn invalidate_stale_generation_preserves_rebind_origin_rows() {
         let temp = TempDir::new().unwrap();
@@ -4952,24 +3163,6 @@ mod wave_a_cleanup_tests {
         let after = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
         assert_eq!(after.len(), 1);
         assert!(after[0].rebind_origin);
-    }
-
-    #[test]
-    fn invalidate_stale_generation_preserves_current_generation_rows() {
-        let temp = TempDir::new().unwrap();
-
-        let mut fresh = make_state(801, 55);
-        fresh.restart_generation = Some(7);
-        save_inflight_state_in_root(temp.path(), &fresh).expect("save");
-
-        let removed = invalidate_stale_generation_in_root(temp.path(), &ProviderKind::Codex, 7);
-        assert!(
-            removed.is_empty(),
-            "rows whose restart_generation matches current_generation must NOT be evicted"
-        );
-
-        let after = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
-        assert_eq!(after.len(), 1);
     }
 
     #[test]
@@ -4990,46 +3183,6 @@ mod wave_a_cleanup_tests {
         let after = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
         assert_eq!(after.len(), 1);
     }
-
-    #[test]
-    fn invalidate_stale_generation_empty_dir_is_no_op() {
-        let temp = TempDir::new().unwrap();
-        let removed = invalidate_stale_generation_in_root(temp.path(), &ProviderKind::Codex, 1);
-        assert!(removed.is_empty());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn invalidate_stale_generation_revalidates_row_under_lock() {
-        let temp = TempDir::new().unwrap();
-
-        let mut stale = make_state(951, 77);
-        stale.restart_generation = Some(1);
-        save_inflight_state_in_root(temp.path(), &stale).expect("save stale");
-
-        let path = inflight_state_path(temp.path(), &ProviderKind::Codex, stale.channel_id);
-        let lock = lock_inflight_state_path(&path).unwrap();
-        let root = temp.path().to_path_buf();
-        let invalidator = std::thread::spawn(move || {
-            invalidate_stale_generation_in_root(&root, &ProviderKind::Codex, 2)
-        });
-
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        let mut fresh = make_state(951, 78);
-        fresh.restart_generation = Some(2);
-        std::fs::write(&path, serde_json::to_string_pretty(&fresh).unwrap()).unwrap();
-        drop(lock);
-
-        let removed = invalidator.join().unwrap();
-        assert!(
-            removed.is_empty(),
-            "fresh same-generation row written before the delete lock was acquired must survive"
-        );
-        let after = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
-        assert_eq!(after.len(), 1);
-        assert_eq!(after[0].restart_generation, Some(2));
-        assert_eq!(after[0].user_msg_id, 78);
-    }
 }
 
 #[cfg(test)]
@@ -5045,14 +3198,12 @@ mod rebind_origin_reap_tests {
     //! reap so a genuinely-live rebind is never destroyed (#3154 / #3540
     //! no-regression pins).
     use super::{
-        DEAD_WATCHER_PROVEN_DEAD_SECS, InflightTurnState, REBIND_ORIGIN_DEADLINE_SECS_DEFAULT,
-        RebindReapOutcome, RelayOwnerKind, TurnSource, WatcherLiveness,
-        invalidate_stale_generation_in_root, load_inflight_states_from_root,
-        proven_dead_from_signals, reap_abandoned_rebind_origin_locked_in_root,
+        InflightTurnState, REBIND_ORIGIN_DEADLINE_SECS_DEFAULT, RebindReapOutcome, RelayOwnerKind,
+        TurnSource, WatcherLiveness, load_inflight_states_from_root, proven_dead_from_signals,
+        reap_abandoned_rebind_origin_locked_in_root,
         reap_dead_watcher_rebind_origin_locked_in_root, save_inflight_state_in_root,
         should_reap_abandoned_rebind_origin, should_reap_dead_watcher_rebind_origin,
     };
-    use crate::domain::lifecycle::InflightRestartMode;
     use crate::services::platform::tmux::PaneLiveness;
     use crate::services::provider::ProviderKind;
     use tempfile::TempDir;
@@ -5107,117 +3258,6 @@ mod rebind_origin_reap_tests {
     }
 
     #[test]
-    fn preserves_fresh_rebind_within_deadline() {
-        // (b) Same signature but within deadline and same generation → preserve.
-        let state = reapable_rebind(2, 4096, CURRENT_GEN);
-        assert!(!should_reap_abandoned_rebind_origin(
-            &state,
-            WITHIN_DEADLINE,
-            CURRENT_GEN
-        ));
-    }
-
-    #[test]
-    fn live_protect_offset_progress_never_reaped() {
-        // (c-1) Watcher advanced past the birth offset → never reaped even past
-        // the deadline. last_offset != turn_start_offset.
-        let mut state = reapable_rebind(3, 4096, CURRENT_GEN);
-        state.last_offset = state.turn_start_offset.unwrap() + 100;
-        assert!(!should_reap_abandoned_rebind_origin(
-            &state,
-            PAST_DEADLINE,
-            CURRENT_GEN
-        ));
-    }
-
-    #[test]
-    fn live_protect_owner_watcher_never_reaped() {
-        // (c-2) A live relay owner (MonitorTriggered watcher rebind shape) →
-        // never reaped. Test both the typed field and the legacy bool.
-        let mut typed = reapable_rebind(4, 4096, CURRENT_GEN);
-        typed.set_relay_owner_kind(RelayOwnerKind::Watcher);
-        assert!(!should_reap_abandoned_rebind_origin(
-            &typed,
-            PAST_DEADLINE,
-            CURRENT_GEN
-        ));
-
-        let mut legacy = reapable_rebind(5, 4096, CURRENT_GEN);
-        legacy.relay_owner_kind = RelayOwnerKind::None;
-        legacy.watcher_owns_live_relay = true; // legacy bool only
-        assert!(!should_reap_abandoned_rebind_origin(
-            &legacy,
-            PAST_DEADLINE,
-            CURRENT_GEN
-        ));
-    }
-
-    #[test]
-    fn live_protect_adopted_user_msg_never_reaped() {
-        // (c-3) Adopted (user_msg_id != 0) → never reaped.
-        let mut state = reapable_rebind(6, 4096, CURRENT_GEN);
-        state.user_msg_id = 42;
-        assert!(!should_reap_abandoned_rebind_origin(
-            &state,
-            PAST_DEADLINE,
-            CURRENT_GEN
-        ));
-    }
-
-    #[test]
-    fn live_protect_delivered_response_never_reaped() {
-        // (c-4) Any delivered text (response_sent_offset > 0 or non-empty
-        // full_response) → never reaped.
-        let mut sent = reapable_rebind(7, 4096, CURRENT_GEN);
-        sent.response_sent_offset = 10;
-        assert!(!should_reap_abandoned_rebind_origin(
-            &sent,
-            PAST_DEADLINE,
-            CURRENT_GEN
-        ));
-
-        let mut accumulated = reapable_rebind(8, 4096, CURRENT_GEN);
-        accumulated.full_response = "partial answer".to_string();
-        assert!(!should_reap_abandoned_rebind_origin(
-            &accumulated,
-            PAST_DEADLINE,
-            CURRENT_GEN
-        ));
-    }
-
-    #[test]
-    fn live_protect_anchor_or_terminal_never_reaped() {
-        // Anchor placeholder present (current_msg_id != 0) or terminal commit →
-        // never reaped.
-        let mut anchored = reapable_rebind(9, 4096, CURRENT_GEN);
-        anchored.current_msg_id = 777;
-        assert!(!should_reap_abandoned_rebind_origin(
-            &anchored,
-            PAST_DEADLINE,
-            CURRENT_GEN
-        ));
-
-        let mut committed = reapable_rebind(10, 4096, CURRENT_GEN);
-        committed.terminal_delivery_committed = true;
-        assert!(!should_reap_abandoned_rebind_origin(
-            &committed,
-            PAST_DEADLINE,
-            CURRENT_GEN
-        ));
-    }
-
-    #[test]
-    fn reaps_on_generation_mismatch_within_deadline() {
-        // (d) Born in a prior generation → reap even within the deadline.
-        let state = reapable_rebind(11, 4096, 1);
-        assert!(should_reap_abandoned_rebind_origin(
-            &state,
-            WITHIN_DEADLINE,
-            CURRENT_GEN
-        ));
-    }
-
-    #[test]
     fn legacy_row_reaps_via_mtime_age() {
         // (e) Legacy row: no created_at / birth_generation stamps. Reaps only
         // via the supplied (file-mtime) age; preserved while within deadline.
@@ -5236,93 +3276,6 @@ mod rebind_origin_reap_tests {
         );
     }
 
-    #[test]
-    fn planned_restart_rebind_never_reaped() {
-        // (f) restart_mode set → planned restart owns retention; never reaped.
-        let mut state = reapable_rebind(13, 4096, CURRENT_GEN);
-        state.set_restart_mode(InflightRestartMode::DrainRestart);
-        assert!(!should_reap_abandoned_rebind_origin(
-            &state,
-            PAST_DEADLINE,
-            CURRENT_GEN
-        ));
-    }
-
-    #[test]
-    fn non_rebind_row_never_reaped() {
-        // A normal (non-rebind) row that happens to match every other conjunct
-        // is out of scope entirely.
-        let mut state = reapable_rebind(14, 4096, CURRENT_GEN);
-        state.rebind_origin = false;
-        assert!(!should_reap_abandoned_rebind_origin(
-            &state,
-            PAST_DEADLINE,
-            CURRENT_GEN
-        ));
-    }
-
-    #[test]
-    fn invalidate_stale_generation_reaps_prior_generation_rebind_orphan() {
-        // Boot-time integration: a rebind orphan stamped from a prior
-        // generation is reaped by `invalidate_stale_generation_in_root` even
-        // though it has no `restart_generation` stamp (the old skip path would
-        // have preserved it forever).
-        let temp = TempDir::new().unwrap();
-        let orphan = reapable_rebind(2001, 4096, 1); // birth gen 1
-        save_inflight_state_in_root(temp.path(), &orphan).expect("save");
-
-        let removed =
-            invalidate_stale_generation_in_root(temp.path(), &ProviderKind::Codex, CURRENT_GEN);
-        assert_eq!(
-            removed.len(),
-            1,
-            "prior-generation rebind orphan must be reaped"
-        );
-        assert_eq!(removed[0], (2001, Some(1)));
-        let after = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
-        assert!(after.is_empty());
-    }
-
-    #[test]
-    fn invalidate_stale_generation_preserves_same_generation_fresh_rebind() {
-        // A same-generation rebind orphan whose file mtime is fresh (age 0)
-        // must survive the boot-time pass — neither the deadline nor the
-        // generation disjunct fires.
-        let temp = TempDir::new().unwrap();
-        let fresh = reapable_rebind(2002, 4096, CURRENT_GEN);
-        save_inflight_state_in_root(temp.path(), &fresh).expect("save");
-
-        let removed =
-            invalidate_stale_generation_in_root(temp.path(), &ProviderKind::Codex, CURRENT_GEN);
-        assert!(
-            removed.is_empty(),
-            "fresh same-generation rebind row must survive the boot-time pass"
-        );
-        let after = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
-        assert_eq!(after.len(), 1);
-        assert!(after[0].rebind_origin);
-    }
-
-    #[test]
-    fn invalidate_stale_generation_preserves_live_owned_rebind_prior_generation() {
-        // Even with a prior-generation stamp, a rebind row that has a live
-        // owner (Watcher) must NOT be reaped at boot — the live-protection
-        // conjunction overrides the generation disjunct.
-        let temp = TempDir::new().unwrap();
-        let mut live = reapable_rebind(2003, 4096, 1); // prior gen
-        live.set_relay_owner_kind(RelayOwnerKind::Watcher);
-        save_inflight_state_in_root(temp.path(), &live).expect("save");
-
-        let removed =
-            invalidate_stale_generation_in_root(temp.path(), &ProviderKind::Codex, CURRENT_GEN);
-        assert!(
-            removed.is_empty(),
-            "owner-Watcher rebind must survive boot reap even from a prior generation"
-        );
-        let after = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
-        assert_eq!(after.len(), 1);
-    }
-
     // ----------------------------------------------------------------------
     // #3581 (codex TOCTOU fix): locked re-validate boundary for the periodic
     // placeholder-sweeper reap path. The sweeper passes an UNLOCKED snapshot to
@@ -5332,31 +3285,6 @@ mod rebind_origin_reap_tests {
     // must reload + re-validate identity + eligibility under the lock and skip
     // the unlink when the on-disk row is no longer the snapshotted orphan.
     // ----------------------------------------------------------------------
-
-    #[test]
-    fn locked_reap_unlinks_orphan_that_is_still_the_same_row() {
-        // (b) The on-disk row is unchanged since the snapshot and is still a
-        // prior-generation orphan → the locked re-validate succeeds and unlinks.
-        let temp = TempDir::new().unwrap();
-        let orphan = reapable_rebind(3001, 4096, 1); // prior gen → reap disjunct
-        save_inflight_state_in_root(temp.path(), &orphan).expect("save");
-        // Pre-check passes on the unlocked snapshot (mirrors the sweeper).
-        assert!(should_reap_abandoned_rebind_origin(&orphan, 0, CURRENT_GEN));
-
-        let outcome = reap_abandoned_rebind_origin_locked_in_root(
-            temp.path(),
-            &ProviderKind::Codex,
-            &orphan,
-            CURRENT_GEN,
-        );
-        assert_eq!(
-            outcome,
-            RebindReapOutcome::Reaped,
-            "unchanged prior-generation orphan must be unlinked under the lock"
-        );
-        let after = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
-        assert!(after.is_empty(), "orphan file must be gone after reap");
-    }
 
     #[test]
     fn locked_reap_skips_when_row_replaced_by_new_live_turn() {
@@ -5399,64 +3327,6 @@ mod rebind_origin_reap_tests {
         assert!(!after[0].rebind_origin);
     }
 
-    #[test]
-    fn locked_reap_skips_when_orphan_replaced_by_fresh_rebind_orphan() {
-        // (a') Subtle variant: the replacement is ALSO a structurally-abandoned
-        // rebind orphan, but a NEW birth (different created_at/generation). The
-        // bare `should_reap_*` re-check could still fire on it, so the identity
-        // guard is what blocks the wrong unlink — proving identity re-validation
-        // (not just predicate re-run) is load-bearing.
-        let temp = TempDir::new().unwrap();
-        let snapshot = reapable_rebind(3003, 4096, 1); // birth gen 1
-        save_inflight_state_in_root(temp.path(), &snapshot).expect("save snapshot");
-
-        // Racing rebind respawn: same channel, fresh birth (gen 2, new
-        // created_at, different turn_start_offset) but still prior to CURRENT_GEN
-        // so the predicate alone would happily reap it.
-        let mut respawn = reapable_rebind(3003, 8192, 2); // different offset + gen
-        respawn.rebind_origin_created_at_unix =
-            Some(snapshot.rebind_origin_created_at_unix.unwrap() + 100);
-        save_inflight_state_in_root(temp.path(), &respawn).expect("save respawn");
-        // Sanity: the predicate WOULD reap the respawn on its own (gen 2 != 9).
-        assert!(should_reap_abandoned_rebind_origin(
-            &respawn,
-            0,
-            CURRENT_GEN
-        ));
-
-        let outcome = reap_abandoned_rebind_origin_locked_in_root(
-            temp.path(),
-            &ProviderKind::Codex,
-            &snapshot, // stale snapshot drives the reap
-            CURRENT_GEN,
-        );
-        assert_eq!(
-            outcome,
-            RebindReapOutcome::Skipped,
-            "a freshly-reborn orphan must not be reaped under the prior snapshot's identity"
-        );
-        let after = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
-        assert_eq!(after.len(), 1, "the respawned row must survive this pass");
-        assert_eq!(after[0].rebind_origin_birth_generation, Some(2));
-    }
-
-    #[test]
-    fn locked_reap_missing_when_file_already_gone() {
-        // Idempotency: a snapshot whose file was already removed (e.g. a peer
-        // sweep / claim cleared it) yields Missing, never a spurious Reaped.
-        let temp = TempDir::new().unwrap();
-        std::fs::create_dir_all(temp.path().join(ProviderKind::Codex.as_str())).unwrap();
-        let snapshot = reapable_rebind(3004, 4096, 1);
-        // Deliberately do NOT save the row.
-        let outcome = reap_abandoned_rebind_origin_locked_in_root(
-            temp.path(),
-            &ProviderKind::Codex,
-            &snapshot,
-            CURRENT_GEN,
-        );
-        assert_eq!(outcome, RebindReapOutcome::Missing);
-    }
-
     // ----------------------------------------------------------------------
     // #3635: dead-watcher rebind-origin reap. A Watcher-owned rebind orphan
     // (the #897 birth shape) is invisible to `should_reap_abandoned_rebind_origin`
@@ -5479,8 +3349,6 @@ mod rebind_origin_reap_tests {
         }
     }
     const DEAD: StubLiveness = StubLiveness { proven_dead: true };
-    const ALIVE: StubLiveness = StubLiveness { proven_dead: false };
-
     /// A Watcher-owned reapable rebind orphan: identical to `reapable_rebind`
     /// but with `relay_owner_kind = Watcher` (the #897 birth shape). This is the
     /// row the None-owner predicate can never touch.
@@ -5498,19 +3366,6 @@ mod rebind_origin_reap_tests {
             CURRENT_GEN
         ));
         state
-    }
-
-    #[test]
-    fn dead_watcher_rebind_reaps_when_proven_dead() {
-        // (A) Watcher-owned + past deadline + proven dead → reap. This is the
-        // exact #3635 leaked-row signature finally made reapable.
-        let state = watcher_owned_rebind(7001, 4096, CURRENT_GEN);
-        assert!(should_reap_dead_watcher_rebind_origin(
-            &state,
-            PAST_DEADLINE,
-            CURRENT_GEN,
-            &DEAD
-        ));
     }
 
     #[test]
@@ -5577,144 +3432,6 @@ mod rebind_origin_reap_tests {
             !should_reap_dead_watcher_rebind_origin(&state, PAST_DEADLINE, CURRENT_GEN, &oracle),
             "active/re-adoptable watcher is NOT reaped — #897/#3635 re-adopt preserved"
         );
-    }
-
-    #[test]
-    fn dead_watcher_rebind_reaps_on_prior_generation_when_dead() {
-        // (A') Generation disjunct mirrors the None-owner predicate: a prior-
-        // generation dead-watcher orphan reaps even within the deadline.
-        let state = watcher_owned_rebind(7002, 4096, 1); // prior gen
-        assert!(should_reap_dead_watcher_rebind_origin(
-            &state,
-            WITHIN_DEADLINE,
-            CURRENT_GEN,
-            &DEAD
-        ));
-    }
-
-    #[test]
-    fn live_watcher_rebind_never_reaped_when_alive() {
-        // (B) THE LIVE-PROTECTION INVARIANT (#3154/#3540 homologue): a Watcher
-        // that is still alive (tmux pane up OR recent runtime activity) is NEVER
-        // reaped, even past the deadline and even from a prior generation.
-        let past = watcher_owned_rebind(7003, 4096, CURRENT_GEN);
-        assert!(!should_reap_dead_watcher_rebind_origin(
-            &past,
-            PAST_DEADLINE,
-            CURRENT_GEN,
-            &ALIVE
-        ));
-        let prior_gen = watcher_owned_rebind(7004, 4096, 1);
-        assert!(!should_reap_dead_watcher_rebind_origin(
-            &prior_gen,
-            WITHIN_DEADLINE,
-            CURRENT_GEN,
-            &ALIVE
-        ));
-    }
-
-    #[test]
-    fn dead_watcher_rebind_never_reaped_within_deadline_same_generation() {
-        // (B') Even proven-dead, a current-generation orphan within its deadline
-        // is preserved — the deadline/generation disjunct gates first, before
-        // liveness. Matches the None-owner predicate's timing exactly.
-        let state = watcher_owned_rebind(7005, 4096, CURRENT_GEN);
-        assert!(!should_reap_dead_watcher_rebind_origin(
-            &state,
-            WITHIN_DEADLINE,
-            CURRENT_GEN,
-            &DEAD
-        ));
-    }
-
-    #[test]
-    fn dead_watcher_reap_respects_structural_conjunction() {
-        // (C) Every non-owner live signal still independently blocks the reap,
-        // even with a proven-dead liveness verdict: adoption, anchor, terminal
-        // commit, streamed bytes, offset progress, planned restart.
-        let mut adopted = watcher_owned_rebind(7006, 4096, CURRENT_GEN);
-        adopted.user_msg_id = 42;
-        assert!(!should_reap_dead_watcher_rebind_origin(
-            &adopted,
-            PAST_DEADLINE,
-            CURRENT_GEN,
-            &DEAD
-        ));
-
-        let mut anchored = watcher_owned_rebind(7007, 4096, CURRENT_GEN);
-        anchored.current_msg_id = 777;
-        assert!(!should_reap_dead_watcher_rebind_origin(
-            &anchored,
-            PAST_DEADLINE,
-            CURRENT_GEN,
-            &DEAD
-        ));
-
-        let mut committed = watcher_owned_rebind(7008, 4096, CURRENT_GEN);
-        committed.terminal_delivery_committed = true;
-        assert!(!should_reap_dead_watcher_rebind_origin(
-            &committed,
-            PAST_DEADLINE,
-            CURRENT_GEN,
-            &DEAD
-        ));
-
-        let mut sent = watcher_owned_rebind(7009, 4096, CURRENT_GEN);
-        sent.response_sent_offset = 10;
-        assert!(!should_reap_dead_watcher_rebind_origin(
-            &sent,
-            PAST_DEADLINE,
-            CURRENT_GEN,
-            &DEAD
-        ));
-
-        let mut progressed = watcher_owned_rebind(7010, 4096, CURRENT_GEN);
-        progressed.last_offset = progressed.turn_start_offset.unwrap() + 100;
-        assert!(!should_reap_dead_watcher_rebind_origin(
-            &progressed,
-            PAST_DEADLINE,
-            CURRENT_GEN,
-            &DEAD
-        ));
-
-        let mut planned = watcher_owned_rebind(7011, 4096, CURRENT_GEN);
-        planned.set_restart_mode(InflightRestartMode::DrainRestart);
-        assert!(!should_reap_dead_watcher_rebind_origin(
-            &planned,
-            PAST_DEADLINE,
-            CURRENT_GEN,
-            &DEAD
-        ));
-    }
-
-    #[test]
-    fn none_owner_orphan_not_matched_by_dead_watcher_gate() {
-        // The two predicates are disjoint on the owner conjunct: a None-owner
-        // orphan (handled by the legacy predicate) is NOT in scope for the
-        // dead-watcher gate even when proven dead, so no double-reap path.
-        let none_owner = reapable_rebind(7012, 4096, CURRENT_GEN);
-        assert_eq!(
-            none_owner.effective_relay_owner_kind(),
-            RelayOwnerKind::None
-        );
-        assert!(!should_reap_dead_watcher_rebind_origin(
-            &none_owner,
-            PAST_DEADLINE,
-            CURRENT_GEN,
-            &DEAD
-        ));
-    }
-
-    #[test]
-    fn non_rebind_row_never_matched_by_dead_watcher_gate() {
-        let mut state = watcher_owned_rebind(7013, 4096, CURRENT_GEN);
-        state.rebind_origin = false;
-        assert!(!should_reap_dead_watcher_rebind_origin(
-            &state,
-            PAST_DEADLINE,
-            CURRENT_GEN,
-            &DEAD
-        ));
     }
 
     #[test]
@@ -5786,51 +3503,6 @@ mod rebind_origin_reap_tests {
         assert_eq!(after.len(), 1, "the resumed watcher's row must survive");
         assert!(after[0].rebind_origin);
     }
-
-    #[test]
-    fn boot_path_preserves_dead_watcher_rebind() {
-        // The boot path (`invalidate_stale_generation_in_root`) is intentionally
-        // NOT wired to the dead-watcher liveness gate: at cold start a just-
-        // restarted live watcher's synthetic session reads as dead, so applying
-        // the gate at boot would risk reaping a row a recovering watcher is about
-        // to re-adopt. A Watcher-owned dead-shape orphan from a PRIOR generation
-        // must therefore survive the boot pass entirely (only the warm 30s
-        // sweeper, with a real runtime probe, may reap it). This is the keystone
-        // `invalidate_stale_generation_preserves_live_owned_rebind_prior_generation`
-        // invariant, re-pinned for the #3635 owner-Watcher dead shape.
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let temp = TempDir::new().unwrap();
-        let _env_reset = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            temp.path(),
-        );
-
-        let dead_shape = watcher_owned_rebind(7103, 4096, 1); // prior gen
-        save_inflight_state_in_root(temp.path(), &dead_shape).expect("save");
-
-        let removed =
-            invalidate_stale_generation_in_root(temp.path(), &ProviderKind::Codex, CURRENT_GEN);
-        assert!(
-            removed.is_empty(),
-            "boot must NOT reap a Watcher-owned rebind (no liveness gate at boot)"
-        );
-        let after = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
-        assert_eq!(after.len(), 1);
-        assert!(after[0].rebind_origin);
-    }
-
-    #[test]
-    fn proven_dead_window_is_conservative() {
-        // The proven-dead floor must be far larger than the stall-watchdog's
-        // 120s positive-liveness window so a live-but-between-turns watcher is
-        // never false-classified as dead.
-        assert!(
-            DEAD_WATCHER_PROVEN_DEAD_SECS >= 600,
-            "proven-dead floor must be conservative (>= 10 minutes)"
-        );
-    }
 }
 
 #[cfg(test)]
@@ -5844,8 +3516,8 @@ mod recovery_relay_attempts_tests {
     //! (the infinite-WARN-loop carrier), and never weaken the pane-alive
     //! stale-removal guard.
     use super::{
-        InflightTurnState, RECOVERY_RELAY_RESTART_ATTEMPT_BUDGET, inflight_state_path,
-        load_inflight_states_from_root, save_inflight_state_in_root,
+        InflightTurnState, inflight_state_path, load_inflight_states_from_root,
+        save_inflight_state_in_root,
     };
     use crate::domain::lifecycle::InflightRestartMode;
     use crate::services::provider::ProviderKind;
@@ -5882,64 +3554,9 @@ mod recovery_relay_attempts_tests {
     }
 
     #[test]
-    fn budget_is_three_restarts() {
-        assert_eq!(RECOVERY_RELAY_RESTART_ATTEMPT_BUDGET, 3);
-    }
-
-    #[test]
-    fn legacy_row_without_field_deserializes_to_zero() {
-        // A pre-#3293 on-disk row has no `recovery_relay_attempts` key; the
-        // additive field must default to 0 instead of failing the parse
-        // (which would GC the row as malformed).
-        let state: InflightTurnState = serde_json::from_value(serde_json::json!({
-            "version": 8,
-            "provider": "codex",
-            "channel_id": 42,
-            "channel_name": "adk-cdx",
-            "request_owner_user_id": 7,
-            "user_msg_id": 8,
-            "current_msg_id": 9,
-            "current_msg_len": 0,
-            "user_text": "hello",
-            "source": "text",
-            "session_id": null,
-            "tmux_session_name": "AgentDesk-codex-adk-cdx",
-            "output_path": "/tmp/out.jsonl",
-            "input_fifo_path": null,
-            "last_offset": 0,
-            "full_response": "",
-            "response_sent_offset": 0,
-            "started_at": "2026-05-17 10:00:00",
-            "updated_at": "2026-05-17 10:00:00"
-        }))
-        .expect("legacy row without recovery_relay_attempts must deserialize");
-        assert_eq!(state.recovery_relay_attempts, 0);
-    }
-
-    #[test]
-    fn counter_round_trips_through_serde() {
-        let mut state = make_state(3293);
-        state.recovery_relay_attempts = 2;
-        let json = serde_json::to_string(&state).expect("serialize");
-        let parsed: InflightTurnState = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(parsed.recovery_relay_attempts, 2);
-    }
-
-    #[test]
-    fn counter_survives_disk_round_trip_in_isolated_root() {
-        let temp = TempDir::new().unwrap();
-        let mut state = make_state(932_931);
-        state.recovery_relay_attempts = 2;
-        save_inflight_state_in_root(temp.path(), &state).expect("save");
-
-        let loaded = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
-        assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded[0].recovery_relay_attempts, 2);
-    }
-
-    #[test]
     fn finalizer_turn_id_uses_injected_prompt_and_round_trips() {
         let temp = TempDir::new().unwrap();
+        let _env = isolated_root_env(&temp);
         let mut state = make_state(932_932);
         state.user_msg_id = 0;
         state.current_msg_id = 0;
@@ -5990,101 +3607,6 @@ mod recovery_relay_attempts_tests {
             state.finalizer_turn_id,
         );
         assert_eq!(outcome, super::GuardedClearOutcome::Cleared);
-    }
-
-    /// The boot-time `mark_all_inflight_states_restart_mode` pass rewrites
-    /// every row (the carrier of the pre-#3293 infinite WARN loop). The
-    /// counter must survive that rewrite or the budget could never trip.
-    #[test]
-    fn counter_survives_restart_mode_remarking() {
-        // `mark_all_inflight_states_restart_mode` resolves the root from the
-        // process-global `AGENTDESK_ROOT_DIR`; serialize against every other
-        // env-touching test and restore the previous value on exit.
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let temp = TempDir::new().unwrap();
-        let _restore = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            temp.path(),
-        );
-
-        // `mark_all_…` scans `$AGENTDESK_ROOT_DIR/runtime/discord_inflight`;
-        // seed the row under that exact root.
-        let inflight_root = super::inflight_runtime_root().expect("env root must resolve");
-        let mut state = make_state(932_932);
-        state.recovery_relay_attempts = 2;
-        save_inflight_state_in_root(&inflight_root, &state).expect("save");
-
-        let updated = super::mark_all_inflight_states_restart_mode(
-            &ProviderKind::Codex,
-            InflightRestartMode::DrainRestart,
-        );
-        assert_eq!(updated, 1, "the seeded row must be re-marked");
-
-        let loaded = load_inflight_states_from_root(&inflight_root, &ProviderKind::Codex);
-        assert_eq!(loaded.len(), 1);
-        assert_eq!(
-            loaded[0].restart_mode,
-            Some(InflightRestartMode::DrainRestart)
-        );
-        assert_eq!(
-            loaded[0].recovery_relay_attempts, 2,
-            "re-marking must not reset the restart-relay budget counter"
-        );
-    }
-
-    /// #3860: model the shutdown bulk restart-mode mark racing a draining
-    /// watcher. The marker conceptually observed the row at rso=10; the watcher
-    /// then advanced the durable delivery frontier to rso=40 before the marker
-    /// wrote. The RMW marker must re-read the FRESH frontier (40) under the
-    /// advisory lock and never rewind it to 10 — otherwise the replacement watcher
-    /// re-relays `full_response[10..40]`, a duplicate Discord send.
-    #[test]
-    fn restart_marker_rmw_preserves_concurrently_advanced_frontier_3860() {
-        let temp = TempDir::new().unwrap();
-        // `set_restart_mode`/`make_state` resolve the global runtime root; isolate
-        // it so the test is order-independent and never touches the live store.
-        let _env = isolated_root_env(&temp);
-        let provider = ProviderKind::Codex;
-
-        // The marker's stale view (rso=10) — what `load_inflight_states_from_root`
-        // returned at shutdown before the watcher advanced.
-        let mut early = make_state(555);
-        early.full_response = "Y".repeat(10);
-        early.response_sent_offset = 10;
-        early.last_offset = 10;
-        save_inflight_state_in_root(temp.path(), &early).unwrap();
-        let path = inflight_state_path(temp.path(), &provider, 555);
-
-        // The draining watcher advances the durable frontier (forward, same
-        // identity) to rso=40 before the marker writes.
-        let mut advanced = early.clone();
-        advanced.full_response = "Y".repeat(40);
-        advanced.response_sent_offset = 40;
-        advanced.last_offset = 40;
-        save_inflight_state_in_root(temp.path(), &advanced).unwrap();
-
-        // The marker writes LAST (the regression-prone ordering). RMW re-reads
-        // the on-disk frontier (40) rather than carrying the stale rso=10.
-        assert!(matches!(
-            super::set_inflight_restart_mode_under_lock(&path, InflightRestartMode::DrainRestart),
-            super::restart_mark::MarkOutcome::Marked
-        ));
-
-        let loaded = load_inflight_states_from_root(temp.path(), &provider);
-        assert_eq!(loaded.len(), 1);
-        assert_eq!(
-            loaded[0].response_sent_offset, 40,
-            "RMW marker must keep the watcher's advanced frontier, not the stale rso=10"
-        );
-        assert_eq!(loaded[0].last_offset, 40, "last_offset must not regress");
-        assert_eq!(loaded[0].full_response.len(), 40);
-        assert_eq!(
-            loaded[0].restart_mode,
-            Some(InflightRestartMode::DrainRestart),
-            "the marker still records the restart mode"
-        );
     }
 
     /// #3860 end-to-end: `mark_all_inflight_states_restart_mode` (the boot/
@@ -6162,100 +3684,6 @@ mod recovery_relay_attempts_tests {
             Some(InflightRestartMode::DrainRestart)
         );
     }
-
-    /// #3860 edge: a row removed between the unlocked enumeration and the RMW
-    /// (e.g. a concurrent clear/finalize) must be skipped gracefully — the RMW
-    /// re-read returns `None`, so the marker reports no write and never
-    /// resurrects a stale row at the vacated path.
-    #[test]
-    fn restart_marker_skips_deleted_row_3860() {
-        let temp = TempDir::new().unwrap();
-        let _env = isolated_root_env(&temp);
-        let provider = ProviderKind::Codex;
-
-        let state = make_state(557);
-        save_inflight_state_in_root(temp.path(), &state).unwrap();
-        let path = inflight_state_path(temp.path(), &provider, 557);
-        assert!(path.exists());
-
-        // The row vanishes after enumeration, before the RMW write.
-        std::fs::remove_file(&path).unwrap();
-
-        assert!(
-            !matches!(
-                super::set_inflight_restart_mode_under_lock(
-                    &path,
-                    InflightRestartMode::DrainRestart
-                ),
-                super::restart_mark::MarkOutcome::Marked
-            ),
-            "a deleted row must report no write"
-        );
-        assert!(
-            !path.exists(),
-            "the marker must not resurrect a stale row for a path that was cleared"
-        );
-        assert!(
-            load_inflight_states_from_root(temp.path(), &provider).is_empty(),
-            "no inflight row should exist after the skip"
-        );
-    }
-
-    /// #3860 edge: if the on-disk row is unparseable when the RMW re-reads it,
-    /// the marker must skip it gracefully (no panic) and leave the bytes
-    /// untouched rather than clobbering them with a regenerated state.
-    #[test]
-    fn restart_marker_skips_corrupt_row_3860() {
-        let temp = TempDir::new().unwrap();
-        let _env = isolated_root_env(&temp);
-        let provider = ProviderKind::Codex;
-
-        let state = make_state(558);
-        save_inflight_state_in_root(temp.path(), &state).unwrap();
-        let path = inflight_state_path(temp.path(), &provider, 558);
-
-        // Corrupt the row to an unparseable blob.
-        let corrupt: &[u8] = b"{ this is not valid inflight json";
-        std::fs::write(&path, corrupt).unwrap();
-
-        assert!(
-            !matches!(
-                super::set_inflight_restart_mode_under_lock(
-                    &path,
-                    InflightRestartMode::DrainRestart
-                ),
-                super::restart_mark::MarkOutcome::Marked
-            ),
-            "an unparseable row must report no write (graceful skip, no panic)"
-        );
-        assert_eq!(
-            std::fs::read(&path).unwrap(),
-            corrupt,
-            "the marker must not overwrite an unparseable row with a regenerated state"
-        );
-    }
-
-    /// #3293 invariant: the counter must not interact with the pane-alive
-    /// stale-removal guard — a row carrying a saturated counter whose tmux
-    /// pane is still alive is preserved by `stale_removal_reason`.
-    #[test]
-    fn saturated_counter_does_not_weaken_pane_alive_stale_guard() {
-        let _guard = super::stall_recovery_tests::stale_override_test_mutex()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        super::set_test_tmux_alive_override(Some(&["AgentDesk-codex-adk-cdx-932933"]));
-
-        let mut state = make_state(932_933);
-        state.tmux_session_name = Some("AgentDesk-codex-adk-cdx-932933".to_string());
-        state.recovery_relay_attempts = 99;
-
-        let result = super::stale_removal_reason(&state, super::INFLIGHT_MAX_AGE_SECS + 1, 7);
-        super::set_test_tmux_alive_override(None);
-        assert!(
-            result.is_none(),
-            "alive tmux pane must preserve the row regardless of the relay counter; got {result:?}"
-        );
-    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -6275,3 +3703,11 @@ pub fn reap_abandoned_rebind_origin_for_test(
 ) -> RebindReapOutcome {
     reap_abandoned_rebind_origin_locked_in_root(root, provider, row, generation)
 }
+
+#[cfg(all(test, unix))]
+#[path = "inflight/native_stop_busy_tests.rs"]
+mod native_stop_busy_tests;
+
+#[cfg(test)]
+#[path = "inflight/o_seed_observation_tests.rs"]
+mod o_seed_observation_tests;
