@@ -371,3 +371,67 @@ async fn campaign_node_patch_is_advertised_by_api_docs() {
         "GET /api/docs must advertise node PATCH"
     );
 }
+
+#[tokio::test]
+async fn postgres_campaign_node_phase_is_enum_and_repair_entries_count_attempts_pg() {
+    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    let app = app(pool.clone());
+    let (_, created) = request(
+        &app,
+        Method::POST,
+        "/campaigns",
+        Some(document(false)),
+        true,
+    )
+    .await;
+    let node = &created["campaign"]["nodes"][1];
+    assert_eq!(
+        (&node["phase"], &node["attempts"]),
+        (&Value::Null, &json!(0))
+    );
+    let mut revision = 1;
+    for (phase, attempts) in [
+        ("review", 0),
+        ("repair", 1),
+        ("repair", 1),
+        ("ci", 1),
+        ("repair", 2),
+    ] {
+        let (status, saved) = patch(
+            &app,
+            "second",
+            json!({"expected_revision": revision, "phase": phase}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{phase}: {saved}");
+        revision += 1;
+        let node = &saved["campaign"]["nodes"][1];
+        assert_eq!(
+            (node["phase"].as_str(), &node["attempts"]),
+            (Some(phase), &json!(attempts))
+        );
+        assert_eq!(node["stage"], "review", "free-text stage stays separate");
+    }
+    for body in [
+        json!({"expected_revision": revision, "phase": "merge"}),
+        json!({"expected_revision": revision, "attempts": 0}),
+    ] {
+        assert_eq!(patch(&app, "second", body).await.0, StatusCode::BAD_REQUEST);
+    }
+    let (_, read) = request(&app, Method::GET, "/campaigns/patch", None, true).await;
+    let mut document = read["campaign"].clone();
+    document["expected_revision"] = json!(revision);
+    document["nodes"][1]["attempts"] = json!(0);
+    document["nodes"][1]["phase"] = json!("landing_prep");
+    let (status, saved) =
+        request(&app, Method::PUT, "/campaigns/patch", Some(document), true).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let node = &saved["campaign"]["nodes"][1];
+    assert_eq!(
+        (&node["phase"], &node["attempts"]),
+        (&json!("landing_prep"), &json!(2))
+    );
+    pool.close().await;
+    fixture.drop().await;
+}

@@ -335,16 +335,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         )
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn repost_posts_counter(&mut self) -> Arc<AtomicUsize> {
-        let channel = self.channel;
-        self.posts
-            .get_or_insert_with(|| {
-                with_in_flight(|counts| Arc::clone(counts.entry(channel).or_default()))
-            })
-            .clone()
-    }
-
     /// One re-post turn, after this poll's owed pieces; nothing without a turn or once stopped.
     pub(crate) async fn repost_turn(&mut self) {
         let allowed = self.suspension.is_empty();
@@ -941,11 +931,4 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> TurnWriter for ChannelWrite
         let live = live && self.stopped.is_none();
         self.repost_live.0.store(live, Ordering::SeqCst);
     }
-}
-
-#[cfg(test)]
-pub(super) fn forget_posts_for_test(channel: u64) {
-    with_in_flight(|counts| {
-        counts.remove(&channel);
-    });
 }

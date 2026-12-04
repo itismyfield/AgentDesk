@@ -1,7 +1,7 @@
 use axum::http::StatusCode;
 use serde::Serialize;
 use serde_json::{Value, json};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 
 use super::health::{self, HealthRegistry};
 use super::router::{HeadlessTurnStartError, HeadlessTurnStartOutcome};
@@ -515,6 +515,7 @@ pub(crate) async fn start_agent_handoff_turn(
     expect_reply: Option<bool>,
     source: Option<String>,
     metadata: Option<Value>,
+    route: Option<&mut PgConnection>,
 ) -> Result<AgentHandoffTurnResponse, AgentHandoffError> {
     super::queue_io::decision_drain::reject_handoff_source(source.as_deref(), metadata.as_ref())
         .map_err(AgentHandoffError::bad_request)?;
@@ -541,6 +542,15 @@ pub(crate) async fn start_agent_handoff_turn(
         reply_route,
     )?;
 
+    // A delegation's channel is recorded before its turn starts, so its result names this run.
+    crate::services::agents::delegation::record_target(
+        pg_pool,
+        metadata.as_ref(),
+        target.channel_id_num,
+        route,
+    )
+    .await
+    .map_err(AgentHandoffError::internal)?;
     let result = health::start_headless_agent_turn(
         registry,
         poise::serenity_prelude::ChannelId::new(target.channel_id_num),
@@ -1054,6 +1064,41 @@ mod tests {
             error.body()["error"],
             "turn already active for this agent mailbox"
         );
+    }
+
+    /// A delegation records the channel the handoff picked before its turn starts, so the result
+    /// card checks that very run, not the worker's channels as read earlier or later.
+    #[tokio::test(flavor = "current_thread")]
+    async fn delegation_records_the_picked_channel_before_its_turn_starts_pg() {
+        use crate::db::agents::insert_agent_channels_for_tests as seed_agent;
+        use crate::services::agents::delegation::{HandoffOrigin, handoff_origin};
+        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        seed_agent(&pool, "sec", Some("7100001"), None).await;
+        seed_agent(&pool, "worker", Some("7100011"), Some("7100012")).await;
+        let HandoffOrigin {
+            metadata,
+            delegation,
+            ..
+        } = handoff_origin(&pool, "sec", "worker", true, None, None)
+            .await
+            .unwrap();
+        let origin = delegation.unwrap().origin.id();
+        let registry = HealthRegistry::new();
+        let cdx = AgentHandoffChannelKind::Cdx;
+        let start = start_agent_handoff_turn(
+            &registry, &pool, "sec", "worker", "prompt", cdx, true, None, None, metadata, None,
+        );
+        let _ = start.await;
+        let recorded: Vec<(String, String)> = sqlx::query_as(
+            "SELECT entity_id, action FROM audit_logs WHERE entity_type = 'delegation_target'",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+        db.drop().await;
+        assert_eq!(recorded, [(origin, "channel=7100012".to_string())]);
     }
 
     #[test]

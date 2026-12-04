@@ -2,6 +2,7 @@
 use super::evidence::{self, Stamp};
 use super::source::Source;
 use super::{clear, ledger, observe};
+use chrono::{DateTime, Utc};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -13,6 +14,7 @@ pub struct Watched {
     session: String,
     path: Option<PathBuf>,
     seen: Option<(Source, Option<Stamp>)>,
+    started: Option<DateTime<Utc>>,
     /// Windows this wait opened after its transcript moved.
     windows: u8,
     /// Whether an older execution's missing source settles; only the Herdr first input opts in.
@@ -26,9 +28,73 @@ pub fn watched(session: &str, path: Option<&Path>) -> Watched {
     Watched {
         session: session.into(),
         path: path.map(Path::to_path_buf),
+        started: seen.as_ref().and_then(|(source, _)| start(source)),
         seen,
         windows: 0,
         settle_lost: false,
+    }
+}
+
+fn start(source: &Source) -> Option<DateTime<Utc>> {
+    let key = (source.session.clone(), source.nonce.clone()?);
+    ledger().starts.get(&key).map(|(at, _)| *at)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfirmedTurn {
+    source: Source,
+    stamp: Stamp,
+    clear: Option<clear::Evidence>,
+    started: Option<DateTime<Utc>>,
+}
+
+impl ConfirmedTurn {
+    #[cfg(unix)]
+    pub(crate) fn matches_epoch(
+        &self,
+        epoch: &crate::services::tui_input::target_epoch::PaneEpoch,
+    ) -> bool {
+        epoch.owner == self.source.session
+            && self.source.nonce.as_deref() == Some(epoch.execution_nonce.as_str())
+    }
+
+    #[cfg(unix)]
+    pub(super) fn current(&self, session: &str, path: Option<&Path>) -> bool {
+        self.current_stamp(session, path).is_some()
+    }
+
+    #[cfg(unix)]
+    fn current_stamp(&self, session: &str, path: Option<&Path>) -> Option<Stamp> {
+        if Source::current(session, path).as_ref() != Some(&self.source)
+            || clear::current(&self.source).as_ref() != Some(&self.clear)
+            || start(&self.source) != self.started
+        {
+            return None;
+        }
+        Stamp::read(&self.source.path)
+            .filter(|stamp| stamp.file == self.stamp.file && stamp.len >= self.stamp.len)
+    }
+
+    #[cfg(unix)]
+    pub(super) fn active_current(&self, session: &str, path: Option<&Path>) -> bool {
+        let Some(tail) = evidence::read(&self.source.path) else {
+            return false;
+        };
+        tail.native.as_deref() == Some(self.source.native.as_str())
+            && super::super::transcript_tail::observe_transcript_turn_state(&self.source.path)
+                .is_busy()
+            && self.current_stamp(session, path).as_ref() == Some(&tail.stamp)
+    }
+
+    #[cfg(unix)]
+    pub(super) fn idle_current(&self, proof: &super::Proof) -> bool {
+        proof.source == self.source
+            && proof.clear == self.clear
+            && Stamp::read(&self.source.path) == proof.stamp
+            && ledger()
+                .entries
+                .get(&self.source)
+                .is_some_and(|entry| entry.revision == proof.revision)
     }
 }
 
@@ -44,12 +110,13 @@ pub enum Unproven {
 }
 
 /// What a budget that ended without a proof says of its source.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Expiry {
     /// Idle with no turn, control or fence open: only new activity can make it ready.
     Unproven(Unproven),
     /// The same, but its transcript moved: the same wait runs one more short window.
     Requiet,
+    ConfirmedTurn(ConfirmedTurn),
     /// A turn, a fence, a clear or another source may still supply the evidence; the cause says
     /// which, so a hold that never clears names its branch.
     Waits(WaitCause),
@@ -67,7 +134,7 @@ pub enum WaitCause {
     SourceMoved,
     /// The transcript changed under this look.
     StampRace,
-    /// The transcript shows a running turn or another native session.
+    /// Non-idle transcript evidence with no confirmed turn on this execution.
     Running,
     /// A Stop continuation, unread or not, still fences the file.
     Fenced,
@@ -106,8 +173,11 @@ impl Watched {
         if observe(&self.session, path).is_some() {
             return Expiry::Waits(WaitCause::Observed);
         }
+        let Some(clear) = clear::current(source) else {
+            return Expiry::Waits(WaitCause::SourceMoved);
+        };
         if Source::current(&self.session, path).as_ref() != Some(source)
-            || clear::current(source).is_none()
+            || start(source) != self.started
         {
             return Expiry::Waits(WaitCause::SourceMoved);
         }
@@ -126,16 +196,33 @@ impl Watched {
         {
             return Expiry::Waits(WaitCause::SourceMoved);
         }
-        let running = tail.as_ref().is_some_and(|tail| {
-            tail.native
-                .as_deref()
-                .is_some_and(|native| native != source.native)
-                || crate::services::claude_tui::transcript_tail::observe_transcript_turn_state(
-                    &source.path,
-                ) != crate::services::tui_turn_state::TuiTurnState::Idle
-        });
-        if running {
-            return Expiry::Waits(WaitCause::Running);
+        if let Some(tail) = &tail {
+            use crate::services::tui_turn_state::TuiTurnState;
+            let turn = crate::services::claude_tui::transcript_tail::observe_transcript_turn_state(
+                &source.path,
+            );
+            if Stamp::read(&source.path) != now {
+                return Expiry::Waits(WaitCause::StampRace);
+            }
+            if turn.is_busy()
+                && source.nonce.is_some()
+                && tail.native.as_deref() == Some(source.native.as_str())
+            {
+                return Expiry::ConfirmedTurn(ConfirmedTurn {
+                    source: source.clone(),
+                    stamp: tail.stamp.clone(),
+                    clear,
+                    started: self.started,
+                });
+            }
+            if turn != TuiTurnState::Idle
+                || tail
+                    .native
+                    .as_deref()
+                    .is_some_and(|native| native != source.native)
+            {
+                return Expiry::Waits(WaitCause::Running);
+            }
         }
         let state = ledger();
         let fenced = [source.nonce.clone(), None].into_iter().any(|nonce| {
