@@ -88,6 +88,14 @@ impl TurnSummaryRun {
             .is_some_and(|turn| turn.first.is_some() && turn.eligible)
     }
 
+    pub(super) fn has_pending_source(&self, path: &Path) -> bool {
+        let pending = |turn: &Turn| turn.first.is_some() && turn.eligible;
+        self.open
+            .as_ref()
+            .is_some_and(|turn| turn.source.as_deref() == Some(path) && pending(turn))
+            || self.parked.get(path).is_some_and(pending)
+    }
+
     fn open(&mut self, value: &Value, id: Option<String>) {
         let codex_model = self
             .pending_codex_model
