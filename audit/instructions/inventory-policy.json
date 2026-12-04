@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "reviewed": true,
+  "base_revision": "8f50b06144e202db7fade1df166b9819059748ed",
+  "review_scope": "Byte budgets, observed protected inputs, and explicitly listed claims only; all other semantic claims remain unreviewed.",
+  "budgets": [
+    {
+      "name": "documentation_bytes",
+      "paths": [
+        "*.md",
+        "*.markdown",
+        "*.mdown",
+        "*.mdc",
+        "*.rst",
+        "*.adoc",
+        "*.asciidoc",
+        "docs/*.txt",
+        ".cursorrules",
+        ".clinerules",
+        ".windsurfrules"
+      ],
+      "max_bytes": 7771028
+    },
+    {
+      "name": "root_instruction_bytes",
+      "paths": [
+        "AGENTS.md",
+        "CLAUDE.md",
+        "GEMINI.md",
+        ".cursorrules",
+        ".clinerules",
+        ".windsurfrules"
+      ],
+      "max_bytes": 0
+    },
+    {
+      "name": "repository_skill_prose_bytes",
+      "paths": [
+        "skills/*.md",
+        "skills/*.markdown",
+        "skills/*.mdown",
+        "skills/*.mdc",
+        "skills/*.rst",
+        "skills/*.adoc"
+      ],
+      "max_bytes": 0
+    },
+    {
+      "name": "repository_rule_bytes",
+      "paths": [
+        ".cursor/rules/*",
+        ".claude/rules/*",
+        ".codex/rules/*",
+        ".github/instructions/*"
+      ],
+      "max_bytes": 0
+    }
+  ],
+  "reviews": [
+    {
+      "claim_id": "c4c0679ea9f1ba04156fca90",
+      "sha256": "1c29e7b6efa8198a3043cc46e6f2e59ffe8ce4e79638dd94665343fdbc2ab194",
+      "reviewed": true,
+      "category": "code_restatement",
+      "evidence": [
+        {
+          "kind": "code",
+          "path": "scripts/generate_inventory_docs.py"
+        },
+        {
+          "kind": "test",
+          "path": "tests/test_inventory_giant_split.py"
+        }
+      ],
+      "decision": "replace_generated_tree_with_on_demand_command",
+      "reason": "Current source-tree output is derived from files; no behavioral requirement removed."
+    }
+  ],
+  "protected_migrations": []
+}

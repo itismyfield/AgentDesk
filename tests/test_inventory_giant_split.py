@@ -15,7 +15,7 @@ import subprocess
 import sys
 import textwrap
 import unittest
-from contextlib import contextmanager, redirect_stderr
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -82,6 +82,51 @@ class InventoryTrackingContractTest(unittest.TestCase):
                 0,
                 f"{snapshot} must remain ignored after de-commit",
             )
+
+    def test_source_tree_is_current_on_demand_without_repopulating_architecture(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "src"
+            architecture = root / "ARCHITECTURE.md"
+            _write(root, "src/domain/value.rs", "pub struct Value;\n")
+            _write(root, "src/main.rs", "fn main() {}\n")
+            _write(root, "ARCHITECTURE.md", "# Domain decisions\n\n"
+                   + GEN.ARCHITECTURE_SRC_TREE_START + "\nold recursive tree\n"
+                   + GEN.ARCHITECTURE_SRC_TREE_END + "\n\n"
+                   + GEN.ARCHITECTURE_TOP_LEVEL_MAP_START + "\nold module map\n"
+                   + GEN.ARCHITECTURE_TOP_LEVEL_MAP_END + "\n\nPreserve human judgment.\n")
+            with patch.multiple(GEN, REPO_ROOT=root, SRC_ROOT=source,
+                                ARCHITECTURE_DOC=architecture,
+                                TOP_LEVEL_MODULE_PURPOSES={
+                                    "domain/": "Owns domain values.",
+                                    "main.rs": "Starts the application.",
+                                }):
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(GEN.write_documents(
+                        {architecture: GEN.render_architecture_doc()}, check=False), 0)
+                compact = architecture.read_text()
+                self.assertNotIn("old recursive tree", compact)
+                self.assertIn("--src-tree", compact)
+                self.assertIn("Owns domain values.", compact)
+                self.assertTrue(compact.endswith("Preserve human judgment.\n"))
+                for name in ("before.rs", "after.rs"):
+                    _write(root, "src/domain/" + name, "pub fn value() {}\n")
+                    before = {p.relative_to(root): p.read_bytes()
+                              for p in root.rglob("*") if p.is_file()}
+                    output = io.StringIO()
+                    with patch.object(sys, "argv", [str(SCRIPT_PATH), "--src-tree"]), \
+                            redirect_stdout(output):
+                        self.assertEqual(GEN.main(), 0)
+                    self.assertIn(name, output.getvalue())
+                    self.assertEqual(before, {p.relative_to(root): p.read_bytes()
+                                             for p in root.rglob("*") if p.is_file()})
+                    self.assertEqual(GEN.render_architecture_doc(), compact)
+                for option in ("--check", "--review-docs-only", "--sync-giant-docs"):
+                    with self.subTest(option=option), \
+                            patch.object(sys, "argv", [str(SCRIPT_PATH), "--src-tree", option]), \
+                            redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                        GEN.main()
+                    self.assertEqual(error.exception.code, 2)
 
     def test_independent_module_branches_rebase_without_snapshot_conflict(self) -> None:
         """Exercise the #4724 failure mode with two real branches and a rebase.

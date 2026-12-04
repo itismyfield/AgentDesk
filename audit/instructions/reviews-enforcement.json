@@ -1,0 +1,374 @@
+{
+  "schema_version": 1,
+  "base_revision": "8f50b06144e202db7fade1df166b9819059748ed",
+  "claim_source": "docs/generated/instruction-audit/claims.jsonl.gz",
+  "reviewer": "enforcement_audit",
+  "reviews": [
+    {
+      "path": "docs/agent-maintenance/test-policy.md",
+      "source_claim_ids": [
+        "d0b556471c7ccc983fa94823",
+        "fc87c086f35a46c0c5a9a7de"
+      ],
+      "base_file_sha256": "183f0b690bd50298209948c2c2e6357336b25c0a8a0e91f56bbbfce08d4167cb",
+      "reviewed": true,
+      "review_scope": "edited fragments only; parent paragraphs contain retained obligations",
+      "parent_claims_fully_classified": false,
+      "prune_basis": "code_restatement",
+      "retention_evaluated": false,
+      "evidence": [
+        {
+          "kind": "lint",
+          "path": "scripts/audit_state_lint_hardening.py",
+          "symbols": [
+            "audit_mutant_hooks",
+            "audit_source_text_guards",
+            "main"
+          ]
+        },
+        {
+          "kind": "lint",
+          "path": "scripts/ci/rust_test_inflow.py",
+          "symbols": [
+            "audit_test_files"
+          ]
+        },
+        {
+          "kind": "lint",
+          "path": "scripts/ci/rust_test_sources.py",
+          "symbols": [
+            "test_wait_findings",
+            "allowlist_growth"
+          ]
+        },
+        {
+          "kind": "test",
+          "path": "tests/test_audit_state_lint_hardening.py",
+          "symbols": [
+            "MutantHookAuditTests",
+            "SourceTextGuardAuditTests",
+            "TestInflowAuditTests"
+          ]
+        },
+        {
+          "kind": "test",
+          "path": "tests/test_rust_test_wait_caps.py",
+          "symbols": [
+            "UnboundedWaitCheckTest"
+          ]
+        },
+        {
+          "kind": "code",
+          "path": "scripts/ci-script-checks.sh",
+          "commands": [
+            "python3 scripts/audit_state_lint_hardening.py",
+            "python3 scripts/ci/rust_test_sources.py check"
+          ]
+        }
+      ],
+      "limits": "Rules 2, 3, 10, 14 are retained: recognized Rust names/paths and test-file shapes are not all source reads, test switches, test removals, or test organization. Rule 13 helper use and blocking teardown limits remain. Six categories and human judgment remain unevaluated.",
+      "edited_baseline_spans": [
+        {
+          "base_start_line": 50,
+          "base_end_line": 53,
+          "removed_text_sha256": "902bfd776d1a1fda0902c53461575cbe722a89d7092145c42dc67bb6b4e261c9",
+          "removed_span_bytes": 227,
+          "replacement_bytes": 27
+        },
+        {
+          "base_start_line": 59,
+          "base_end_line": 61,
+          "removed_text_sha256": "84196c456d73c94dc57987a41ffc3d0c56255bb8187dcdb29be702135aee4b38",
+          "removed_span_bytes": 243,
+          "replacement_bytes": 98
+        },
+        {
+          "base_start_line": 63,
+          "base_end_line": 65,
+          "removed_text_sha256": "1e26ff5e0139880fbbaeb28fe6466f05e4f312c832793cd11effd930e174de8f",
+          "removed_span_bytes": 223,
+          "replacement_bytes": 59
+        }
+      ]
+    },
+    {
+      "path": "docs/agent-maintenance/index.md",
+      "source_claim_ids": [
+        "28d226e305a0a8c951f32b12"
+      ],
+      "base_file_sha256": "e0244d040e90a4e2d5ab0377f5c0ecc67e7c2469cb11be17e842d2506f29e4f4",
+      "reviewed": true,
+      "review_scope": "edited fragments only; parent paragraphs contain retained obligations",
+      "parent_claims_fully_classified": false,
+      "prune_basis": "code_restatement",
+      "retention_evaluated": false,
+      "evidence": [
+        {
+          "kind": "lint",
+          "path": "scripts/check_agent_maintenance_docs.py",
+          "symbols": [
+            "parse_last_refreshed",
+            "check_doc_headers",
+            "check_doc_touch_rules",
+            "check_change_surface_line_counts",
+            "parse_args"
+          ]
+        },
+        {
+          "kind": "test",
+          "path": "tests/test_agent_maintenance_docs.py",
+          "symbols": [
+            "LastRefreshedHeaderTest",
+            "HeaderValidationTest",
+            "DocTouchRulesTest",
+            "ChangeSurfaceLineCountTest"
+          ]
+        },
+        {
+          "kind": "code",
+          "path": "scripts/ci-script-checks.sh",
+          "commands": [
+            "python3 scripts/check_agent_maintenance_docs.py --warning-only --line-count-gate --migration-0093-rollout-gate"
+          ]
+        }
+      ],
+      "limits": "Only descriptions of parsing, ancestry, line-count and touch checks are removed. Content review and approval before promoting warning-only remain. CI freshness checks are advisory; no semantic freshness or deployment safety proof is claimed.",
+      "edited_baseline_spans": [
+        {
+          "base_start_line": 119,
+          "base_end_line": 137,
+          "removed_text_sha256": "4f9a57fea32069eea3d6eb538bf3f25a89d91e7b602e258810c4b14ab691d12e",
+          "removed_span_bytes": 1337,
+          "replacement_bytes": 284
+        }
+      ]
+    },
+    {
+      "path": "docs/source-of-truth.md",
+      "source_claim_ids": [
+        "fcdd19ec6a59688c886c3683"
+      ],
+      "base_file_sha256": "aec0bf6d0f0fe585e8900067e16bc081c87bea9793dfe09580adebebf6c4cd8b",
+      "reviewed": true,
+      "review_scope": "edited fragments only; parent paragraphs contain retained obligations",
+      "parent_claims_fully_classified": false,
+      "prune_basis": "duplicate_mechanically_checked_clause",
+      "retention_evaluated": false,
+      "evidence": [
+        {
+          "kind": "lint",
+          "path": "scripts/check_operator_private_paths.py",
+          "symbols": [
+            "check"
+          ]
+        },
+        {
+          "kind": "test",
+          "path": "tests/test_operator_private_paths.py",
+          "symbols": [
+            "OperatorPrivatePathsTest.test_git_index_boundary_and_inspection_failures"
+          ]
+        },
+        {
+          "kind": "code",
+          "path": "scripts/ci-script-checks.sh",
+          "commands": [
+            "python3 scripts/check_operator_private_paths.py",
+            "python3 -m unittest tests.test_operator_private_paths"
+          ]
+        }
+      ],
+      "limits": "Checks the current Git index, not historical commits or disclosure before CI. The first public-history prohibition, repository edit scope, and all loader, retirement and peer-copy contracts remain. Only the duplicate no-commit clause and obsolete shell inspection example change.",
+      "edited_baseline_spans": [
+        {
+          "base_start_line": 52,
+          "base_end_line": 52,
+          "removed_text_sha256": "07ff7c43bb2c771fd9fa9900bae463e4decf4567fb54c2243772ec52ef6a827a",
+          "removed_span_bytes": 1870,
+          "replacement_bytes": 1846
+        }
+      ]
+    },
+    {
+      "path": "docs/source-of-truth.md",
+      "source_claim_ids": [
+        "16ca0b479f7c264a08b4fd39"
+      ],
+      "base_file_sha256": "aec0bf6d0f0fe585e8900067e16bc081c87bea9793dfe09580adebebf6c4cd8b",
+      "reviewed": true,
+      "review_scope": "superseded document status and absence of direct executable consumers",
+      "parent_claims_fully_classified": false,
+      "prune_basis": "superseded_dead_narrative",
+      "retention_evaluated": false,
+      "evidence": [
+        {
+          "kind": "document_status",
+          "path": "docs/source-of-truth.md",
+          "baseline_path": "docs/architecture.md",
+          "baseline_frontmatter": {
+            "deprecated": true,
+            "deprecated_by": "docs/source-of-truth.md"
+          }
+        },
+        {
+          "kind": "reference_search",
+          "path": "docs/source-of-truth.md",
+          "command": "git grep -n -F architecture.md 8f50b06144e202db7fade1df166b9819059748ed",
+          "result": "The only matching tracked line is docs/source-of-truth.md:167; removed in the same change."
+        },
+        {
+          "kind": "inventory",
+          "path": "docs/generated/instruction-audit/inventory.csv",
+          "result": "docs/architecture.md role=prose; known_consumer is empty."
+        }
+      ],
+      "limits": "Deleted as an explicitly superseded historical document. Its individual architecture assertions were not revalidated against current code and are not presented as executable guarantees.",
+      "edited_baseline_spans": [
+        {
+          "base_start_line": 167,
+          "base_end_line": 167,
+          "removed_text_sha256": "d34b0cc787ee4a8e97557d3cbdaec68444f386da6f49da372b6cc10b3a9fd934",
+          "removed_span_bytes": 274,
+          "replacement_bytes": 0
+        }
+      ]
+    },
+    {
+      "path": "docs/architecture.md",
+      "source_claim_ids": [
+        "9da93cfd90d67d62fc61f396",
+        "3736916227b1f9906cb3d763",
+        "b417feda442865ac0040542e",
+        "469162200b8b933c608519c0",
+        "57005c730aa0b9a5e2d0c0ce",
+        "a207f0a76110e3c3975d1907",
+        "4872f7d01d3a75e0504a88df",
+        "37bbffc11b44dd042d917792",
+        "1c6db2d953cffe7aa65a072c",
+        "74958d40d6fbb481843c53f2",
+        "83dc4f0fe4e6b07f5b972286",
+        "06c922501e61e7739a42180b",
+        "ab90ab38bce83de768a5395a",
+        "4f5488c03ef7835511552eca",
+        "3b83b8f17e8bf0e9e2a4ad9b",
+        "ebef524e8f7eda09a5b0642c",
+        "0235d54721cd68fcb79d15e3",
+        "fa9dc6f8cac06411a8dedfe6",
+        "2040473d9e1edafd1d0a548c",
+        "f4b5bdfa5a73938464fd70b2",
+        "087b99fa98fa8d67254165ec",
+        "9feee1c0ab20d4e5b6b94fc8",
+        "be1766c2bfe28abca10b6d65",
+        "64de240d65bd19154ae749bd",
+        "9eab18444408281a2b8f5616",
+        "9d8c961336268e16badd96f5",
+        "70a18cf38172f25e06487c89",
+        "aaf660c118f593c3c4502ff5",
+        "9e463b26b0361c524e0fbb1d",
+        "2a26811c2fb8cf5ebc7fd2a2",
+        "0abeb1778b1f63875921afd8",
+        "b719e7b371d079543144fd22",
+        "806d452ae23682a600be15b6",
+        "ba995c73ae0d811cfe38ce19",
+        "ffbd86cad1553c828e8b9488",
+        "af9ae20a7c14721ea58b4a1a",
+        "9bc271f0449f94ee76f11a26",
+        "2305d11b9fd39b6e08b35cd5",
+        "e177c0d134f04117f0e408f6",
+        "47129870b58e5854ac0533dc",
+        "6c35870902fd7cfd6225d60a",
+        "c1f72058963b0b0bf32d111e",
+        "1990c2de410f56f2bcd51418",
+        "89c177be41dfc8b6ca10a5dc",
+        "7e18fd9e0827918c425825cf",
+        "a1ae67eb2097f562f6893cd3",
+        "cc6042bc0e51e87c37d9ca31",
+        "5e1e07767400d368dafe5626",
+        "3310e95e7e1185ec136d035b",
+        "735a022c2a7e0ddeeff87ddc",
+        "744fa0edf764a62bb5aa986c",
+        "abc567795235a3f2f96798cf",
+        "7ff2b729f339aeb81f36e6f9",
+        "5a35ee07e8601c1427f8c3cb",
+        "6b1201a2efe3f4365abf10e5",
+        "79874a545ae21bb7ed89ef1e",
+        "1db074642011141994354353",
+        "d22166921a62332e1db8331b",
+        "c3c0272584edf8430342cece",
+        "ab8d0041eadf08a54ddd098a",
+        "035b6a7576010b8ec68175cc",
+        "b97272975ff18d527819f939",
+        "c9013a78c27e37d512db61ae",
+        "88fe5f0c4286f2933a5ae0fa",
+        "77c60bf5b8c578a9dad7eae7",
+        "29bd5682f9fac6379c16f353",
+        "7664059040ac7e66dda2a864",
+        "a7d10ff6d2443437a325db63",
+        "6558143814d30da22d0d1d0d",
+        "370acbc62db9ce8ea4c6e7f4",
+        "ddac95c4fdb999687fb23b9b",
+        "fcc89310a8fccdb9510a25c5",
+        "f6f39a09b9be54a33020e726",
+        "c155cab5564a3d52775b595b",
+        "0ee56613ffe95d52fd092265",
+        "451a746b91f7248db9861ec8",
+        "d7d960a58d6bf714d4775b9c",
+        "27c97d5f89c52dfd5944019d",
+        "22bc1184eaff74f128f29676"
+      ],
+      "base_file_sha256": "e0f8bfc4279499fb3bc6768774f73b4c33b554579f09c46a5e69ff4905d26c25",
+      "reviewed": true,
+      "review_scope": "superseded document status and absence of direct executable consumers",
+      "parent_claims_fully_classified": false,
+      "prune_basis": "superseded_dead_narrative",
+      "retention_evaluated": false,
+      "evidence": [
+        {
+          "kind": "document_status",
+          "path": "docs/source-of-truth.md",
+          "baseline_path": "docs/architecture.md",
+          "baseline_frontmatter": {
+            "deprecated": true,
+            "deprecated_by": "docs/source-of-truth.md"
+          }
+        },
+        {
+          "kind": "reference_search",
+          "path": "docs/source-of-truth.md",
+          "command": "git grep -n -F architecture.md 8f50b06144e202db7fade1df166b9819059748ed",
+          "result": "The only matching tracked line is docs/source-of-truth.md:167; removed in the same change."
+        },
+        {
+          "kind": "inventory",
+          "path": "docs/generated/instruction-audit/inventory.csv",
+          "result": "docs/architecture.md role=prose; known_consumer is empty."
+        }
+      ],
+      "limits": "Deleted as an explicitly superseded historical document. Its individual architecture assertions were not revalidated against current code and are not presented as executable guarantees.",
+      "edited_baseline_spans": [
+        {
+          "base_start_line": 1,
+          "base_end_line": 738,
+          "removed_text_sha256": "e0f8bfc4279499fb3bc6768774f73b4c33b554579f09c46a5e69ff4905d26c25",
+          "removed_span_bytes": 27066,
+          "replacement_bytes": 0
+        }
+      ]
+    }
+  ],
+  "limitations": [
+    "These records do not claim that mixed source paragraphs have a single fully reviewed category.",
+    "No remaining judgment text is labeled empirically useful; ablation retention is separate."
+  ],
+  "validation": {
+    "status": "passed",
+    "reference_search_after": "git grep -n -F docs/architecture.md -- :!audit/** returned no matches",
+    "diff_check": "passed",
+    "focused_tests": {
+      "command": "python -m unittest tests.test_audit_state_lint_hardening.MutantHookAuditTests tests.test_audit_state_lint_hardening.SourceTextGuardAuditTests tests.test_audit_state_lint_hardening.TestInflowAuditTests tests.test_agent_maintenance_docs.LastRefreshedHeaderTest tests.test_agent_maintenance_docs.HeaderValidationTest tests.test_agent_maintenance_docs.DocTouchRulesTest tests.test_rust_test_wait_caps.UnboundedWaitCheckTest.test_a_new_bare_join_in_a_test_file_fails tests.test_rust_test_wait_caps.UnboundedWaitCheckTest.test_the_allowlist_only_shrinks_against_its_base tests.test_operator_private_paths",
+      "tests": 40,
+      "exit_code": 0,
+      "duration_seconds": 5.621
+    }
+  }
+}
