@@ -83,6 +83,17 @@ class InventoryTrackingContractTest(unittest.TestCase):
                 f"{snapshot} must remain ignored after de-commit",
             )
 
+    def test_routine_store_manual_pause_and_resume_live_in_child(self) -> None:
+        store = "src/services/routines/store"
+        for method in ("pause_routine", "resume_routine"):
+            with self.subTest(method=method):
+                definitions = self._git_ok(
+                    REPO_ROOT,
+                    "grep", "--untracked", "-l", "-F", "-e", f"fn {method}(",
+                    "--", f"{store}.rs", f"{store}/",
+                )
+                self.assertEqual(definitions.stdout.splitlines(), [f"{store}/pause_resume.rs"])
+
     def test_independent_module_branches_rebase_without_snapshot_conflict(self) -> None:
         """Exercise the #4724 failure mode with two real branches and a rebase.
 
