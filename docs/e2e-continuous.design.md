@@ -57,7 +57,8 @@ Notify는 turn sender로 허용하지 않고, Announce의 일반 입력은 기�
 이미 있는 **queued_head의 Herdr gate 포함**(`src/services/discord/router/intake_gate/busy_inject.rs:90`)과
 **#8115 제품 수정**은 다시 구현하지 않는다. #8115는 main에 포함된 `135a168e6`(#8129)가
 `src/services/cluster/execution_capacity.rs:57`에서 슬롯 미광고 primary만 보존하도록 고쳤다.
-대상 PG 시험도 `src/services/cluster/intake_router_hook/agent_execution_node_tests.rs:233`에 있다.
+대상 PG 시험도 `src/services/cluster/intake_router_hook/agent_execution_node_tests.rs`의
+`ready_primary_without_slots_starts_there_but_unbounded_others_never_absorb_pg`에 있다.
 상시 fresh-thread E2E는 아직 없으므로 #8120 전체가 ALREADY_DONE인 것은 아니다.
 
 ## 2. 실측과 실행 묶음

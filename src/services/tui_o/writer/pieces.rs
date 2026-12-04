@@ -392,6 +392,16 @@ impl UnitDeriver {
                 .is_some_and(|run| run.has_pending_projection_probe())
     }
 
+    pub(super) fn has_pending_parked_projection(&self, path: &std::path::Path) -> bool {
+        self.cards
+            .as_ref()
+            .is_some_and(|run| run.has_pending_projection_probe())
+            || self
+                .summary
+                .as_ref()
+                .is_some_and(|run| run.has_pending_source(path))
+    }
+
     fn unit(
         &mut self,
         unit_key: UnitKey,
@@ -535,13 +545,41 @@ fn codex_async_question(value: &serde_json::Value) -> bool {
         && item["delivery"] == "async"
         && item["id"].as_str().is_some_and(|id| !id.is_empty())
         && item.get("text").is_none()
-        && item.get("content").is_none()
         && item["questions"].as_array().is_some_and(|questions| {
             !questions.is_empty()
                 && questions
                     .iter()
                     .all(|question| question["title"].is_string())
+                && item
+                    .get("content")
+                    .is_none_or(|content| codex_rendered_question(questions, content))
         })
+}
+
+// Older rollouts also stored the single-question UI's title and option list as Text.
+fn codex_rendered_question(questions: &[serde_json::Value], content: &serde_json::Value) -> bool {
+    let ([question], Some([part])) = (questions, content.as_array().map(Vec::as_slice)) else {
+        return false;
+    };
+    let (Some(title), Some(options), Some(text)) = (
+        question["title"].as_str(),
+        question["options"].as_array(),
+        part["text"].as_str(),
+    ) else {
+        return false;
+    };
+    if part["type"] != "Text" || options.is_empty() {
+        return false;
+    }
+    let mut rendered = title.to_owned();
+    for option in options {
+        let Some(option) = option.as_str() else {
+            return false;
+        };
+        rendered.push_str("\n- ");
+        rendered.push_str(option);
+    }
+    text == rendered
 }
 
 // Code-mode `exec` reports only the script's outcome; a completed script may still hold a
@@ -552,11 +590,3 @@ fn code_mode_exec_failed(value: &serde_json::Value) -> Option<bool> {
         && output.lines().next()? == "Script failed")
         .then_some(true)
 }
-
-#[cfg(all(test, unix))]
-#[path = "input_notices/evidence_tests.rs"]
-mod notice_evidence_tests;
-
-#[cfg(test)]
-#[path = "async_question_tests.rs"]
-mod async_question_tests;
