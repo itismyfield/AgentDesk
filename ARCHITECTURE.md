@@ -2033,6 +2033,7 @@ src/
 │   │   │   ├── ke_session_tests.rs
 │   │   │   └── ke_tests.rs
 │   │   ├── host_liveness/
+│   │   │   ├── herdr_turn_end.rs
 │   │   │   ├── krx_discord_dl_tests.rs
 │   │   │   ├── krx_discord_dl_unix_tests.rs
 │   │   │   └── probe_log.rs
@@ -4393,7 +4394,8 @@ src/
 │   │   │   ├── liveness.rs
 │   │   │   ├── session_identity.rs
 │   │   │   ├── session_identity_tests.rs
-│   │   │   └── session_inventory.rs
+│   │   │   ├── session_inventory.rs
+│   │   │   └── session_list.rs
 │   │   ├── binary_resolver.rs
 │   │   ├── dump_tool.rs
 │   │   ├── mod.rs
@@ -5036,6 +5038,7 @@ src/
 │   │   │   │   └── scan.rs
 │   │   │   ├── deliver/
 │   │   │   │   ├── prepared.rs
+│   │   │   │   ├── repost.rs
 │   │   │   │   ├── test_access.rs
 │   │   │   │   └── usage_footer.rs
 │   │   │   ├── fresh_resume_tests/

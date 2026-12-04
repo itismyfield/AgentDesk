@@ -259,9 +259,9 @@
 | `GET` | `/api/queue/status` | `auto_queue::status` | `src/server/routes/auto_queue.rs:39` | `src/server/routes/domains/ops.rs:226` |
 | `GET` | `/api/rate-limits` | `analytics::rate_limits` | `src/server/routes/analytics.rs:384` | `src/server/routes/domains/analytics.rs:19` |
 | `GET` | `/api/receipt` | `receipt::get_receipt` | `src/server/routes/receipt.rs:486` | `src/server/routes/domains/analytics.rs:15` |
-| `GET` | `/api/release-notes` | `release_notes::list` | `src/server/routes/release_notes.rs:158` | `src/server/routes/domains/admin.rs:90` |
+| `GET` | `/api/release-notes` | `release_notes::list` | `src/server/routes/release_notes.rs:157` | `src/server/routes/domains/admin.rs:90` |
 | `PUT` | `/api/release-notes` | `release_notes::put` | `src/server/routes/release_notes.rs:112` | `src/server/routes/domains/admin.rs:90` |
-| `GET` | `/api/release-notes/{id}` | `release_notes::get` | `src/server/routes/release_notes.rs:173` | `src/server/routes/domains/admin.rs:94` |
+| `GET` | `/api/release-notes/{id}` | `release_notes::get` | `src/server/routes/release_notes.rs:172` | `src/server/routes/domains/admin.rs:94` |
 | `POST` | `/api/reviews/decision` | `review_verdict::submit_review_decision` | `src/server/routes/review_verdict/decision_route.rs:45` | `src/server/routes/domains/reviews.rs:23` |
 | `POST` | `/api/reviews/recovery` | `reviews::recover_review_target` | `src/server/routes/reviews.rs:613` | `src/server/routes/domains/reviews.rs:21` |
 | `POST` | `/api/reviews/tuning/aggregate` | `review_verdict::aggregate_review_tuning` | `src/server/routes/review_verdict/tuning_aggregate.rs:10` | `src/server/routes/domains/reviews.rs:27` |
@@ -324,8 +324,8 @@
 | `GET` | `/api/skills/catalog` | `skills_api::catalog` | `src/server/routes/skills_api.rs:368` | `src/server/routes/domains/ops.rs:154` |
 | `POST` | `/api/skills/prune` | `skills_api::prune` | `src/server/routes/skills_api.rs:620` | `src/server/routes/domains/ops.rs:156` |
 | `GET` | `/api/skills/ranking` | `skills_api::ranking` | `src/server/routes/skills_api.rs:470` | `src/server/routes/domains/ops.rs:155` |
-| `GET` | `/api/stats` | `stats::get_stats` | `src/server/routes/stats.rs:362` | `src/server/routes/domains/admin.rs:117` |
-| `GET` | `/api/stats/memento` | `stats::get_memento_stats` | `src/server/routes/stats.rs:379` | `src/server/routes/domains/admin.rs:118` |
+| `GET` | `/api/stats` | `stats::get_stats` | `src/server/routes/stats.rs:327` | `src/server/routes/domains/admin.rs:117` |
+| `GET` | `/api/stats/memento` | `stats::get_memento_stats` | `src/server/routes/stats.rs:344` | `src/server/routes/domains/admin.rs:118` |
 | `GET` | `/api/token-analytics` | `receipt::get_token_analytics` | `src/server/routes/receipt.rs:566` | `src/server/routes/domains/analytics.rs:16` |
 | `POST` | `/api/turn-lease/release` | `turn_lease::release` | `src/server/routes/turn_lease.rs:32` | `src/server/routes/domains/runtime.rs:21` |
 | `GET` | `/api/turn-lease/{provider}/{channel_id}` | `turn_lease::inspect` | `src/server/routes/turn_lease.rs:14` | `src/server/routes/domains/runtime.rs:17` |
