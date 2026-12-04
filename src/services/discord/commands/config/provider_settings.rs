@@ -612,12 +612,6 @@ mod truthful_tests {
 mod revision_tests;
 
 #[cfg(test)]
-pub(super) fn local_tui_for_test(channel: u64) -> crate::config::session_hosts::ForcedSessionHosts {
-    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
-    crate::config::session_hosts::force_for_test(Some(&local), &[(channel, &local)])
-}
-
-#[cfg(test)]
 #[path = "provider_settings_snapshot_tests.rs"]
 mod snapshot_tests;
 
