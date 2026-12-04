@@ -4,6 +4,8 @@
 use poise::serenity_prelude::ChannelId;
 use sqlx::PgPool;
 #[cfg(unix)]
+use std::cell::RefCell;
+#[cfg(unix)]
 use std::collections::{HashMap, HashSet};
 #[cfg(unix)]
 use std::sync::{LazyLock, Mutex};
@@ -350,7 +352,14 @@ impl TmuxMirrorEpoch {
 }
 
 #[cfg(unix)]
-static MIRROR_WARNED: LazyLock<Mutex<HashMap<String, HashSet<ProviderKind>>>> =
+#[derive(Default)]
+struct MirrorLookupObservation {
+    providers: HashSet<ProviderKind>,
+    timed_out: bool,
+}
+
+#[cfg(unix)]
+static MIRROR_WARNED: LazyLock<Mutex<HashMap<String, MirrorLookupObservation>>> =
     LazyLock::new(Default::default);
 
 #[cfg(unix)]
@@ -358,12 +367,69 @@ pub fn retain_mirror_lookup_warnings(provider: &ProviderKind, is_target: impl Fn
     MIRROR_WARNED
         .lock()
         .unwrap_or_else(|error| error.into_inner())
-        .retain(|name, passes| {
+        .retain(|name, observation| {
             if !is_target(name) {
-                passes.remove(provider);
+                observation.providers.remove(provider);
             }
-            !passes.is_empty()
+            !observation.providers.is_empty()
         });
+}
+
+#[cfg(unix)]
+#[derive(Default)]
+struct MirrorTimeoutPass {
+    sessions: HashSet<String>,
+    entered_timeout: bool,
+}
+
+#[cfg(unix)]
+thread_local! {
+    static MIRROR_TIMEOUT_PASS: RefCell<Option<MirrorTimeoutPass>> = const { RefCell::new(None) };
+}
+
+#[cfg(unix)]
+const MIRROR_TIMEOUT_MESSAGE: &str = "host check timed out; mirror kept";
+
+/// Scope the summary to one synchronous rehydration pass on the blocking pool.
+#[cfg(unix)]
+pub fn with_mirror_timeout_summary(provider: &ProviderKind, rehydrate: impl FnOnce()) {
+    struct PassGuard<'a> {
+        provider: &'a ProviderKind,
+        previous: Option<MirrorTimeoutPass>,
+    }
+    impl Drop for PassGuard<'_> {
+        fn drop(&mut self) {
+            let pass = MIRROR_TIMEOUT_PASS.replace(self.previous.take());
+            if let Some(pass) = pass.filter(|pass| pass.entered_timeout) {
+                tracing::warn!(
+                    provider = self.provider.as_str(),
+                    timed_out_sessions = pass.sessions.len(),
+                    "{MIRROR_TIMEOUT_MESSAGE}"
+                );
+            }
+        }
+    }
+
+    let _pass = PassGuard {
+        provider,
+        previous: MIRROR_TIMEOUT_PASS.replace(Some(MirrorTimeoutPass::default())),
+    };
+    rehydrate();
+}
+
+#[cfg(unix)]
+fn log_mirror_timeout(tmux_name: &str, entered_timeout: bool) {
+    let in_pass = MIRROR_TIMEOUT_PASS.with_borrow_mut(|pass| {
+        let Some(pass) = pass else { return false };
+        pass.sessions.insert(tmux_name.to_owned());
+        pass.entered_timeout |= entered_timeout;
+        true
+    });
+    if !in_pass && entered_timeout {
+        tracing::warn!(tmux_name, "{MIRROR_TIMEOUT_MESSAGE}");
+    } else {
+        tracing::debug!(tmux_name, "{MIRROR_TIMEOUT_MESSAGE}");
+    }
 }
 
 /// Read the keyed guard's host evidence on the blocking pool before probing a pane.
@@ -425,15 +491,22 @@ pub fn mirror_evict_admitted(
             _ => None,
         }
     };
+    enum LookupFailure {
+        Timeout,
+        Other(&'static str),
+    }
+
     let result = match tokio::runtime::Handle::try_current() {
         Ok(handle) => match handle
             .block_on(async { tokio::time::timeout(MIRROR_LOOKUP_BUDGET, gate).await })
         {
             Ok(Some(host)) => Ok(host),
-            Ok(_) => Err("host check inconclusive; mirror kept"),
-            Err(_) => Err("host check timed out; mirror kept"),
+            Ok(_) => Err(LookupFailure::Other("host check inconclusive; mirror kept")),
+            Err(_) => Err(LookupFailure::Timeout),
         },
-        Err(_) => Err("no runtime for the host check; mirror kept"),
+        Err(_) => Err(LookupFailure::Other(
+            "no runtime for the host check; mirror kept",
+        )),
     };
     let mut warned = MIRROR_WARNED
         .lock()
@@ -443,13 +516,18 @@ pub fn mirror_evict_admitted(
             warned.remove(tmux_name);
             host
         }
-        Err(message) => {
-            let passes = warned.entry(tmux_name.to_owned()).or_default();
-            let first = passes.is_empty();
-            passes.insert(provider.clone());
-            if first {
-                drop(warned);
-                tracing::warn!(tmux_name, "{message}");
+        Err(failure) => {
+            let observation = warned.entry(tmux_name.to_owned()).or_default();
+            let first = observation.providers.is_empty();
+            observation.providers.insert(provider.clone());
+            let timed_out = matches!(failure, LookupFailure::Timeout);
+            let entered_timeout = timed_out && !observation.timed_out;
+            observation.timed_out = timed_out;
+            drop(warned);
+            match failure {
+                LookupFailure::Timeout => log_mirror_timeout(tmux_name, entered_timeout),
+                LookupFailure::Other(message) if first => tracing::warn!(tmux_name, "{message}"),
+                LookupFailure::Other(_) => {}
             }
             MirrorHost::Deferred
         }

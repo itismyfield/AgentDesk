@@ -3,6 +3,7 @@
 use super::hold_record::{self, CleanupPhase, Held, HoldRecord, SendOutcome, UnsentProof};
 use crate::services::claude_tui::busy_inject::{HeldRead, Screen, held_read};
 use crate::services::claude_tui::readiness::Reservation;
+use crate::services::claude_tui::source_verify::renumbered_file;
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -315,9 +316,18 @@ fn delivered(record: &HoldRecord) -> bool {
     let Ok(meta) = file.metadata() else {
         return false;
     };
-    if record
-        .file
-        .is_some_and(|file| file != (meta.dev(), meta.ino()))
+    let current = (meta.dev(), meta.ino());
+    let file_matches = record.file.is_none_or(|saved| {
+        saved == current
+            || renumbered_file(
+                saved,
+                chrono::DateTime::parse_from_rfc3339(&record.recorded_at)
+                    .ok()
+                    .map(|at| at.to_utc()),
+                current,
+            )
+    });
+    if !file_matches
         || meta.len() < record.offset_before
         || file
             .seek(std::io::SeekFrom::Start(record.offset_before))
