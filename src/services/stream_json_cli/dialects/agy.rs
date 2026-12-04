@@ -106,10 +106,6 @@ pub fn build_argv(request: &ProviderTurnRequest) -> Result<Vec<String>, String> 
     }
     Ok(args)
 }
-#[cfg(test)]
-pub(crate) fn prepare(request: &ProviderTurnRequest) -> Result<PreparedCommand, String> {
-    prepare_with_codec(request, AgyCodec::new())
-}
 
 fn prepare_with_codec(
     request: &ProviderTurnRequest,
@@ -172,10 +168,14 @@ pub fn resolve_agy_path() -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::services::stream_json_cli::policy::ConfiguredToolPolicy;
     use std::time::Duration;
+
+    pub(crate) fn prepare(request: &ProviderTurnRequest) -> Result<PreparedCommand, String> {
+        prepare_with_codec(request, AgyCodec::new())
+    }
 
     fn request() -> ProviderTurnRequest {
         ProviderTurnRequest {
