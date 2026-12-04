@@ -2007,15 +2007,10 @@ mod tests {
 
     #[test]
     fn ledger_append_keys_by_delivery_channel_not_watcher_owner_4564() {
-        // #4564 channel-split silent-loss regression (counter-model finding). A
-        // recovered/reused-watcher bridge delivers channel Y's answered turn while
-        // reusing channel X's tmux session, so the funnel is invoked with
-        // `channel = watcher_owner_channel_id = X` even though the delivered turn
-        // belongs to Y. X still holds a PRESERVED, UNANSWERED inflight row
-        // (user_msg_id = B). The completed-turn ledger MUST key by the delivery
-        // channel Y and record Y's EXPLICIT user_msg_id (A) — it must NOT reload X's
-        // row and false-Settle B (which would make catch-up skip B's recovery on the
-        // next restart = silent loss, the #4600 class re-introduced by a new vector).
+        // #4564 channel-split regression: a reused-watcher bridge delivers Y's answered
+        // turn on X's tmux session, so the funnel gets `channel = X` though the turn
+        // belongs to Y. X keeps an UNANSWERED row (B); the ledger MUST key by Y and
+        // record A — never false-Settle B (#4600-class silent loss on restart).
         let _root = IsolatedRoot::new();
         let shared = crate::services::discord::make_shared_data_for_tests();
         let provider = ProviderKind::Codex;
@@ -2029,7 +2024,7 @@ mod tests {
             provider.clone(),
             watcher_owner_x.get(),
             Some("adk-test".to_string()),
-            343_742_347_365_974_026,
+            100_000_000_000_047_606, // fake requester
             unanswered_b,
             0,
             "미답변 메시지".to_string(),
@@ -2073,13 +2068,17 @@ mod tests {
         let x_settled =
             completed_turn_ledger::settled_user_msg_ids(&provider, watcher_owner_x.get());
         assert!(
-            !x_settled.contains(&unanswered_b),
-            "MUTATION: reverting to a commit-time reload of `channel`=X would append X's \
-             unanswered B here — silently losing B on restart (#4600 class)"
-        );
-        assert!(
             x_settled.is_empty(),
-            "no ledger entry may be written under the offset-authority channel X"
+            "no ledger entry (incl. X's unanswered B) may be written under channel X"
+        );
+        let x_row = crate::services::discord::inflight::load_inflight_state(
+            &provider,
+            watcher_owner_x.get(),
+        )
+        .expect("X row kept");
+        assert_eq!(
+            (x_row.user_msg_id, x_row.request_owner_user_id),
+            (unanswered_b, 100_000_000_000_047_606)
         );
     }
 
