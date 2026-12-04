@@ -3,6 +3,20 @@ use super::*;
 use crate::services::tui_o::store::restart_notice::{self, Intent};
 use crate::services::tui_o::writer::restart_notice::TEXT;
 
+fn spawn_notice_actor(harness: &Harness, source: SourceId) -> (watch::Sender<bool>, Actor) {
+    let bindings = Arc::new(FakeBindings::new());
+    let mut startup = bound(
+        1,
+        None,
+        BindingTarget::Source(source),
+        BindingCause::Startup,
+        None,
+    );
+    startup.channel_id = harness.channel_id;
+    bindings.commit(startup);
+    spawn_with(harness.writer(), ShadowProvider::Claude, bindings)
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_actor_posts_a_recorded_restart_notice_once_across_a_restart() {
     let (harness, _, _) = switched_over(&row("m0", "before"));
