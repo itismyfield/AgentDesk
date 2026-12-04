@@ -1,7 +1,30 @@
 use super::*;
 use crate::services::tui_o::repost::identity::piece_of;
 use crate::services::tui_o::repost::io::probe::evidence::{FIRST_PASS_AFTER, SECOND_PASS_AFTER};
+use crate::services::tui_o::repost::o_piece_attempts::AttemptResult;
+use crate::services::tui_o::repost::o_piece_delivery::{
+    Receipt, ReceiptMethod, ReceiptOutcome, record_receipt,
+};
+use crate::services::tui_o::repost::runner::ChannelTurn;
 use crate::services::tui_o::store::delivery_evidence;
+use crate::services::tui_o::writer::test_support::Reply;
+use std::time::Duration;
+
+fn sidecar(harness: &Harness) -> std::path::PathBuf {
+    harness._runtime.path().join("repost").join("7.jsonl")
+}
+
+async fn results(pool: &PgPool, key: &PieceKey) -> Vec<Option<AttemptResult>> {
+    let spent = attempts(pool, key).await.unwrap();
+    spent.into_iter().map(|attempt| attempt.result).collect()
+}
+
+/// Whether message `id` already is `key`'s receipt, read back by recording it once more.
+async fn is_receipt(pool: &PgPool, key: &PieceKey, id: u64) -> bool {
+    let receipt = Receipt::for_test(key.clone(), id, BOT, None, ReceiptMethod::PostResponse);
+    let outcome = record_receipt(pool, &receipt).await.unwrap();
+    outcome == ReceiptOutcome::Known
+}
 
 fn default_hook(harness: &Harness, pool: PgPool, io: &Arc<Io>) -> ChannelTurn<Io> {
     let runner = Runner::new(pool, BOT, run_scope());

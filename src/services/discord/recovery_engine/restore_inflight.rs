@@ -2447,11 +2447,12 @@ mod tests {
         let shared = super::super::make_shared_data_for_tests_with_storage(None);
         let provider = ProviderKind::Claude;
         let channel_id = 4_259_703;
+        let requester = 3_900_000_000_000_047_613;
         let mut state = InflightTurnState::new(
             provider.clone(),
             channel_id,
             Some("adk-4259-generic-recovery".to_string()),
-            343_742_347_365_974_026,
+            requester,
             4_259_713,
             4_259_714,
             "generic recovery runtime handoff".to_string(),
@@ -2464,7 +2465,6 @@ mod tests {
         state.set_restart_mode(InflightRestartMode::DrainRestart);
         inflight::save_inflight_state(&state).expect("seed planned-restart row");
         let expected = InflightTurnIdentity::from_state(&state);
-
         let mut runtime_state = state.clone();
         runtime_state.runtime_kind = Some(RuntimeHandoffKind::ClaudeTui);
         runtime_state.output_path = Some("/runtime/recovered-transcript.jsonl".to_string());
@@ -2490,7 +2490,6 @@ mod tests {
             GuardedSaveOutcome::Saved,
             "runtime stamp must succeed only after generic recovery consumes restart authority"
         );
-
         let persisted = inflight::load_inflight_state(&provider, channel_id)
             .expect("runtime-stamped recovery row");
         assert!(persisted.readopted_from_inflight);
@@ -2503,6 +2502,7 @@ mod tests {
         );
         assert_eq!(persisted.last_offset, 4_096);
         assert_eq!(persisted.watcher_owner_channel_id, Some(channel_id));
+        assert!(persisted.request_owner_user_id == requester);
         assert_eq!(
             persisted.effective_relay_owner_kind(),
             RelayOwnerKind::Watcher

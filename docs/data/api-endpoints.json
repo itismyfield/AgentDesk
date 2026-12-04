@@ -9498,7 +9498,7 @@
   },
   {
     "category": "ops",
-    "description": "Store one daily release-note issue (A2UI messages plus data model). The same `period_start`/`period_end` replaces the stored issue. Validates dates (YYYY-MM-DD, start <= end), `messages` array, `data_model` object, and a 1 MiB body limit (413); A2UI content is stored as given. Also deletes issues whose `updated_at` is more than 7 days old. Answers the summary only.",
+    "description": "Store one daily release-note issue (A2UI messages plus data model). The same `period_start`/`period_end` replaces the stored issue. Validates dates (YYYY-MM-DD, start <= end), `messages` array, `data_model` object, and a 1 MiB body limit (413); A2UI content is stored as given. Also deletes issues whose `period_end` is more than 7 calendar days ago. Answers the summary only.",
     "error_example": {
       "request": {
         "body": {
@@ -9585,7 +9585,7 @@
   },
   {
     "category": "ops",
-    "description": "List retained release-note issue summaries, newest `period_end` first. Issues untouched for more than 7 days after `updated_at` are hidden.",
+    "description": "List retained release-note issue summaries, newest `period_end` first. Issues whose `period_end` is more than 7 calendar days ago are hidden.",
     "example": {
       "request": {},
       "response": {
@@ -9609,7 +9609,7 @@
   },
   {
     "category": "ops",
-    "description": "One retained release-note issue in full (summary fields plus `messages` and `data_model`). Unknown or expired ids answer 404. Issues untouched for more than 7 days after `updated_at` are hidden.",
+    "description": "One retained release-note issue in full (summary fields plus `messages` and `data_model`). Unknown ids and issues whose `period_end` is more than 7 calendar days ago answer 404.",
     "error_example": {
       "request": {
         "path": {
@@ -11702,7 +11702,7 @@
         "type": "string"
       },
       "nodes": {
-        "description": "Full DAG: id/title/status/stage/group/round, dependencies, assignee/session_id/provider, issue_url/pr_url/head_sha, details/acceptance/findings/evidence/evidence_records/next_action/blocker, optional summary/benefit/post_merge_hold (work left after merge; while set a closed issue does not complete the node). Optional group is trimmed; blank/omitted/null stays unclassified, independent of stage/status. See docs/campaign-ledger.md.",
+        "description": "Full DAG: id/title/status/stage/group/round, dependencies, assignee/session_id/provider, issue_url/pr_url/head_sha, details/acceptance/findings/evidence/evidence_records/next_action/blocker, optional summary/benefit/post_merge_hold (work left after merge; while set a closed issue does not complete the node). Optional phase: design|implement|review|repair|landing_prep|ci|deploy_check or null; server-owned attempts (ignored on input) adds one each time phase enters repair. Optional group is trimmed; blank/omitted/null stays unclassified, independent of stage/status. See docs/campaign-ledger.md.",
         "location": "body",
         "required": false,
         "type": "array"
@@ -11846,7 +11846,7 @@
         "type": "string"
       },
       "nodes": {
-        "description": "Complete replacement DAG, including durable evidence, next actions and optional group labels. Group changes share revision CAS/history; blank/omitted/null means unclassified.",
+        "description": "Complete replacement DAG, including durable evidence, next actions and optional group labels. Group changes share revision CAS/history; blank/omitted/null means unclassified. A supplied attempts is ignored; the server keeps it and adds one when phase enters repair.",
         "location": "body",
         "required": false,
         "type": "array"
@@ -12058,6 +12058,12 @@
         "location": "path",
         "required": true,
         "type": "string"
+      },
+      "phase": {
+        "description": "design|implement|review|repair|landing_prep|ci|deploy_check, or null to clear; entering repair adds one to the read-only attempts.",
+        "location": "body",
+        "required": false,
+        "type": "string|null"
       },
       "post_merge_hold": {
         "description": "Remaining post-merge work; null clears it.",

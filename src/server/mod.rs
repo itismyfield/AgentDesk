@@ -727,7 +727,7 @@ async fn fire_tick_hook_by_name_with_pg(
         policy_tick_logging::record_tick_hook_execution_pg(pool, tick_logging, label, &execution)
             .await;
     }
-    crate::kanban::drain_hook_side_effects_with_backends(engine);
+    policy_tick_logging::observe_outer_drain(engine, hook_name, label, execution.outcome);
 }
 
 async fn fire_tick_hook_by_name_with_timeout(
