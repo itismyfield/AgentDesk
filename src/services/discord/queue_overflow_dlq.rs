@@ -188,6 +188,12 @@ mod tests {
             2,
             "placeholder-less overflow evicts must be notice-counted"
         );
+
+        let overflow = queue_exit_card_body(QueueExitKind::Overflow);
+        assert!(overflow.contains("대기열 용량을 초과"), "{overflow}");
+        assert!(overflow.contains("다시 보내 주세요."), "{overflow}");
+        let superseded = queue_exit_card_body(QueueExitKind::Superseded);
+        assert!(superseded.contains("후속 메시지로 대체"), "{superseded}");
     }
 
     #[test]

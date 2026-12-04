@@ -1,3 +1,5 @@
+use super::phase1_sweep::warn_scan_failure;
+use super::settled_ledger_consult;
 use super::*;
 
 // Run unanswered-message recovery after phase one has retained its barriers.
@@ -48,7 +50,7 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
 
         {
             let settings = shared.settings.read().await;
-            if !catch_up_candidate_allowed_for_bot(&settings, provider, candidate) {
+            if !o_threads::candidate_allowed(&settings, provider, candidate) {
                 continue;
             }
         }
@@ -120,18 +122,27 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
         }
         let last_bot_response_id = recent[last_bot_idx].id.get();
         let unanswered_slice = &recent[..slice_end];
-        let Some(shared_completed_ids) = settled_ledger_consult::shared_completed_ids(
+        let shared_completed_ids = match settled_ledger_consult::shared_completed_ids(
             shared.pg_pool.as_ref(),
             channel_id,
             unanswered_slice,
-            "phase2",
         )
         .await
-        else {
-            if let Some(retry_state) = consumed_retry_states_this_cycle.get(&channel_id).copied() {
-                rearm_catch_up_retry_after_fetch_failure(shared, channel_id, retry_state);
+        {
+            Ok(ids) => ids,
+            Err(error) => {
+                warn_scan_failure(
+                    channel_id,
+                    "phase2 shared turn completion unread; preserving checkpoint",
+                    &error,
+                );
+                if let Some(retry_state) =
+                    consumed_retry_states_this_cycle.get(&channel_id).copied()
+                {
+                    rearm_catch_up_retry_after_fetch_failure(shared, channel_id, retry_state);
+                }
+                continue;
             }
-            continue;
         };
         // Notice replies come from the whole fetched page, as in phase 1, not only the slice.
         let noticed = super::classification::noticed_messages(&recent, current_bot_user_id);
@@ -374,7 +385,7 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             author_is_bot: msg.author.bot,
             is_processable_kind: true,
             age_secs,
-            trimmed_text: intervention_text.clone(),
+            trimmed_text: o_threads::classification_text(&intervention_text, msg),
         };
         match classify_catch_up_message_with_utility_resolution(
             &utility_view,
@@ -482,11 +493,12 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             evidence.allowed_bot_ids_phase2,
             evidence.announce_resolution_phase2,
         );
-        let enqueue = A::enqueue_intervention(
+        let enqueue = o_threads::enqueue(
             api,
             shared,
             provider,
             channel_id,
+            msg,
             Intervention {
                 author_id: msg.author.id,
                 author_is_bot: msg.author.bot,

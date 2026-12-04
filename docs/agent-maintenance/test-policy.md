@@ -1,8 +1,10 @@
 # Test Authoring Policy
 
-Write tests that keep working when the implementation is rewritten with the same
-behavior. Ask of every new test: "Would this break if the code were rewritten to
-do the same thing?" If yes, do not write it.
+꼭 필요한 시험만 쓴다 — 6범주(① 실제 사고·이슈 RED→GREEN 회귀 ② 전달 보장 불변식(유실·중복·custody·outbox), 불변식마다 대표 1~2 ③ DB migration·스키마·데이터 삭제 경로 ④ 보안·인증 경계 ⑤ 외부 계약(HTTP API·CLI 출력·설정 파싱) ⑥ TLC·E2E·smoke). 그 밖(내부 helper 단위·문자열·포맷·값만 바꾼 반복·legacy)은 쓰지 않는다.
+리뷰는 6범주 밖 새 시험을 P1로 센다.
+
+A test inside the six categories must survive a rewrite with the same behavior;
+one that would break (change detector, tautology) is not written.
 
 ## Rules
 
@@ -17,17 +19,16 @@ do the same thing?" If yes, do not write it.
    test needs a situation, inject it through an argument.
 4. Name tests and files after behavior (`queued_followup_survives_restart`).
    Issue and stage numbers (`_7441`, `s2a_`, `f4r2_`) belong in PRs and commits.
-   Rename an existing test only when you are already changing it for another
-   reason.
-5. Keep operational boundary tests: restart, loss, duplication, exactly-once,
-   ordering, crash replay, and module contracts (relay state, API DTOs, DB
-   migrations and state, provider output format, Discord output boundary,
-   server↔lane receipts). When cleaning these up, only merge them into tables.
-6. Variants that differ only by channel, provider or flag are one table-driven
-   test.
-7. Add a regression test only for a defect that actually reproduced, once, at
-   the owning boundary. Do not write defensive tests for states no caller can
-   produce.
+   Rename an existing test only while changing it for another reason.
+5. Category ② covers restart, loss, duplication, exactly-once, ordering, crash
+   replay and server↔lane receipts; ⑤ includes API DTOs and the Discord output
+   boundary. Internal module state and format helpers are outside. When
+   cleaning up kept tests, only merge them into tables.
+6. Variants that differ only by channel, provider, flag or value are one
+   table-driven test.
+7. Category ① needs a defect that actually reproduced (RED before the fix,
+   GREEN after), once, at the owning boundary. No defensive tests for states no
+   caller can produce.
 8. Do not build infrastructure for tests (lexers, censuses, probes, tests of
    tests).
 9. Do not synchronize with fixed sleeps. Use `tokio::time::pause`/`advance` or
@@ -39,10 +40,9 @@ do the same thing?" If yes, do not write it.
     process-wide `static Mutex<()>` locks or test-hook statics. Where existing
     code still reads an env var, use the shared `TestEnvVarGuard` until it takes
     the value as an argument.
-12. Keep the test diff within the production diff: added test lines should not
-    exceed changed production lines. State the reason in the PR when they do (a
-    reproduced defect, replacing a deleted guard). An exception to rule 8 (new
-    test infrastructure) needs coordinator approval.
+12. Added test lines do not exceed changed production lines unless the PR
+    states why (a category ① defect, a replaced guard). A rule 8 exception
+    needs coordinator approval.
 13. Every wait in a test goes through the capped helpers in `test_support::wait`
     (`join_within`, `recv_within`, `await_within`, default cap `WAIT_CAP`; a
     longer cap is an explicit argument). The cap bounds a cooperative wait; a

@@ -223,7 +223,7 @@ async fn the_first_judgement_passes_only_a_tmux_policy_unread() {
             keys.fetch_add(1, Ordering::Relaxed);
             Some(SESSION_KEY.to_owned())
         };
-        let refusal = refusal_before_turn(None, &ProviderKind::Claude, channel, key).await;
+        let refusal = refusal_before_turn(None, &ProviderKind::Claude, channel, key, true).await;
         (refusal, keys.load(Ordering::Relaxed) - before)
     };
     assert_eq!(judged(tmux_child).await, (None, 0));

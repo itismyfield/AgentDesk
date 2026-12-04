@@ -392,7 +392,13 @@ pub async fn completed_turn_ids(pool: &PgPool, turn_ids: &[&str]) -> Result<Vec<
 }
 
 pub fn discord_turn_id(channel_id: u64, message_id: u64) -> String {
-    format!("discord:{channel_id}:{message_id}")
+    [
+        "discord:",
+        &channel_id.to_string(),
+        ":",
+        &message_id.to_string(),
+    ]
+    .concat()
 }
 
 fn normalized_opt(value: Option<&str>) -> Option<String> {

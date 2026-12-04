@@ -5,7 +5,7 @@ use std::path::Path;
 
 use chrono::{DateTime, Utc};
 
-use super::{LedgerEntry, LedgerState, StoreError};
+use super::{LedgerEntry, LedgerLine, LedgerState, StoreError};
 use crate::services::tui_o::shadow::UnitKey;
 
 impl LedgerState {
@@ -32,4 +32,19 @@ pub fn append_for_test(
 
 pub fn recover_for_test(path: &Path, initial_anchor: u64) -> Result<LedgerState, StoreError> {
     super::recover(path, initial_anchor)
+}
+
+pub fn prepared_payloads_for_test(path: &Path) -> BTreeMap<u64, String> {
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .filter_map(
+            |line| match serde_json::from_str::<LedgerLine>(line).unwrap().entry {
+                LedgerEntry::Prepared {
+                    serial, payload, ..
+                } => Some((serial, payload)),
+                _ => None,
+            },
+        )
+        .collect()
 }

@@ -471,12 +471,22 @@ async fn gateway_execution_available(provider: &ProviderKind) -> bool {
     if reasons.is_empty() {
         return true;
     }
+    log_gateway_standby(
+        provider,
+        "local execution unavailable; skipping lease attempt",
+        &reasons,
+    );
+    false
+}
+
+fn log_gateway_standby(provider: &ProviderKind, status: &str, reasons: &[String]) {
+    let ts = chrono::Local::now().format("%H:%M:%S");
     tracing::info!(
         provider = provider.as_str(),
         ?reasons,
-        "GATEWAY-LEASE: local execution unavailable; skipping lease attempt"
+        "  [{ts}] ⏭ GATEWAY-LEASE: {} {status}",
+        provider.display_name()
     );
-    false
 }
 
 /// Outcome of the gateway singleton-lease acquisition phase.
@@ -596,7 +606,7 @@ pub(super) async fn run_bot_acquire_gateway_lease(
             };
             match acquired {
                 Ok(Some(lease)) => {
-                    diagnostics.adopted();
+                    diagnostics.adopted(Some(lease.lease.session()));
                     tenure_gate::begin(
                         shared,
                         preference
@@ -627,11 +637,7 @@ pub(super) async fn run_bot_acquire_gateway_lease(
                         api_port,
                     )
                     .await;
-                    let ts = chrono::Local::now().format("%H:%M:%S");
-                    tracing::info!(
-                        "  [{ts}] ⏭ GATEWAY-LEASE: {} standing by without a singleton lease",
-                        provider.display_name()
-                    );
+                    log_gateway_standby(provider, "standing by without a singleton lease", &[]);
                     GatewayLeaseOutcome::Standby
                 }
                 Err(error) => {
@@ -794,6 +800,14 @@ pub(crate) async fn request_gateway_release(
     answer.await.map_err(|_| not_serving())?
 }
 
+struct ClearHolderOnEnd(Arc<SharedData>);
+
+impl Drop for ClearHolderOnEnd {
+    fn drop(&mut self) {
+        self.0.restart.gateway_lease_diagnostics.lease_lost();
+    }
+}
+
 /// Keep the lease alive while serving, and self-fence when another node holds it.
 /// Voluntary handback suppression never bypasses lease recovery or fencing.
 pub(super) fn run_bot_spawn_gateway_lease_keepalive(
@@ -823,6 +837,8 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
         .unwrap_or_else(|e| e.into_inner())
         .insert(provider.as_str().to_owned(), release_sender);
     tokio::spawn(async move {
+        // Every end of this task — yield, self-fence, or abort on backend exit — drops the lease.
+        let _holder = ClearHolderOnEnd(shared_for_lease.clone());
         // Resolved once, inside the task because it may await bootstrap (#4356):
         // the self-id is stable for the life of the process, and a hot config
         // reload that changed the preferred node mid-flight would race the yield
@@ -900,6 +916,10 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                             error
                         );
                         gate.uncertain();
+                        shared_for_lease
+                            .restart
+                            .gateway_lease_diagnostics
+                            .lease_lost();
                         current_lease = None;
                     }
                 }
@@ -933,7 +953,10 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                     );
                     tenure_gate::restart(&shared_for_lease);
                     gate.reacquired();
-                    shared_for_lease.restart.gateway_lease_diagnostics.adopted();
+                    shared_for_lease
+                        .restart
+                        .gateway_lease_diagnostics
+                        .adopted(Some(new_lease.session()));
                     current_lease = Some(new_lease);
                 }
                 Err(error) => {
@@ -953,6 +976,12 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                     tracing::error!(
                         "  [{ts}] ⛔ GATEWAY-LEASE: {} singleton lease taken by another instance — self-fencing",
                         provider_for_lease.display_name()
+                    );
+                    crate::services::observability::record_cluster_event(
+                        "self_fence",
+                        "gateway_lease",
+                        Some("lease_held_by_peer"),
+                        serde_json::json!({"provider": provider_for_lease.as_str()}),
                     );
                     let (shared, provider) = (&shared_for_lease, &provider_for_lease);
                     gate.lost();

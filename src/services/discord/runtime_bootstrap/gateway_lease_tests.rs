@@ -6,7 +6,7 @@
 use super::super::gateway_lease_recovery::standby_retry_delay;
 use super::create_gateway_self_fence_restart_request;
 use super::*;
-use crate::services::cluster::readiness::fixture_tests::ScopedExecutionProbe;
+use crate::services::cluster::readiness::ScopedExecutionProbe;
 use crate::services::provider::ProviderKind;
 use serde_json::json;
 

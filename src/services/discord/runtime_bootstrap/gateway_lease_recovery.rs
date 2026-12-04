@@ -662,7 +662,7 @@ pub(super) async fn spawn_standby_gateway_retry(
             {
                 Ok(Some(lease)) => {
                     if attempt_clean_standby_promotion(&shared, &provider, lease).await {
-                        diagnostics.adopted();
+                        diagnostics.adopted(None);
                         tracing::warn!(
                             provider = provider.as_str(),
                             "GATEWAY-LEASE: standby published a fenced graceful promotion restart"

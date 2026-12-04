@@ -2,7 +2,6 @@ use anyhow::{Result, anyhow};
 mod agent_start;
 mod execution_modes;
 mod recovery;
-use recovery::ClosingRun;
 mod session_interrupt;
 mod thread_choices;
 #[macro_use]
@@ -32,6 +31,8 @@ pub const ROUTINE_RUN_LEASE_SECS: u64 = 30 * 60;
 const RUN_LEASE_SECS: i64 = ROUTINE_RUN_LEASE_SECS as i64;
 const RESUME_NEXT_DUE_REQUIRED_MESSAGE: &str =
     "next_due_at required to resume schedule-less routine";
+pub(super) const ROUTINE_HISTORY_GUIDANCE: &str =
+    "대시보드의 ‘루틴’ 화면에서 해당 루틴의 실행 이력과 오류를 확인해 주세요.";
 
 /// pause_reason column values written to `routines.pause_reason`.
 /// The column is nullable: pre-existing paused rows retain NULL (unknown cause)
@@ -3261,173 +3262,6 @@ impl RoutineStore {
 
     async fn close_run(&self, run_id: &str, close: CloseRun<'_>) -> Result<bool> {
         self.close_run_guarded(run_id, close, None).await
-    }
-
-    async fn close_run_guarded(
-        &self,
-        run_id: &str,
-        close: CloseRun<'_>,
-        owner: Option<(&str, &Value)>,
-    ) -> Result<bool> {
-        let checkpoint_size_error = match close.checkpoint.as_ref() {
-            Some(checkpoint) => checkpoint_size_error(checkpoint, self.max_checkpoint_bytes)?,
-            None => None,
-        };
-        let mut result_json = close.result_json;
-        let mut checkpoint = close.checkpoint;
-        if let Some(message) = checkpoint_size_error.as_deref() {
-            result_json = Some(json!({
-                "status": "failed",
-                "error": message,
-                "checkpoint_rejected": true,
-                "max_checkpoint_bytes": self.max_checkpoint_bytes,
-            }));
-            checkpoint = None;
-        }
-        let run_status = if checkpoint_size_error.is_some() {
-            "failed"
-        } else {
-            close.run_status
-        };
-        let error = checkpoint_size_error.as_deref().or(close.error);
-        let last_result = checkpoint_size_error.as_deref().or(close.last_result);
-
-        let mut tx = self.pool.begin().await?;
-
-        let target: Option<ClosingRun> = sqlx::query_as(
-            r#"
-            SELECT r.id AS routine_id, r.schedule, r.next_due_at, rr.started_at, rr.result_json
-            FROM routine_runs rr
-            JOIN routines r ON r.id = rr.routine_id
-            WHERE rr.id = $1
-              AND rr.status = 'running'
-              AND rr.result_json->>'owner_recovering' IS DISTINCT FROM 'true'
-              AND ($2::text IS NULL OR (rr.turn_id = $2 AND rr.result_json->'owner_input' = $3))
-            FOR UPDATE OF rr, r
-            "#,
-        )
-        .bind(run_id)
-        .bind(owner.map(|(turn, _)| turn))
-        .bind(owner.map(|(_, intent)| intent))
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|e| anyhow!("close run {run_id}: lock running run: {e}"))?;
-
-        let Some(ClosingRun {
-            routine_id,
-            schedule,
-            next_due_at: current_next_due_at,
-            started_at,
-            result_json: current_result_json,
-        }) = target
-        else {
-            tx.commit().await?;
-            return Ok(false);
-        };
-        result_json = preserve_fresh_context_evidence(result_json, current_result_json.as_ref());
-        let scheduled_next_due_at = if close.next_due_at.should_update() {
-            close.next_due_at.value()
-        } else if let Some(schedule) = schedule.as_deref() {
-            match current_next_due_at {
-                Some(anchor) if anchor <= started_at => Some(
-                    Self::next_due_from_schedule_anchor_tx(
-                        &mut tx,
-                        schedule,
-                        &self.default_timezone,
-                        anchor,
-                    )
-                    .await?,
-                ),
-                Some(_) => None,
-                None => Some(
-                    Self::next_due_from_schedule_tx(&mut tx, schedule, &self.default_timezone)
-                        .await?,
-                ),
-            }
-        } else {
-            None
-        };
-        let should_update_next_due_at =
-            close.next_due_at.should_update() || scheduled_next_due_at.is_some();
-
-        let routine_updated = sqlx::query(
-            r#"
-            UPDATE routines
-            SET in_flight_run_id = NULL,
-                status = CASE WHEN $5 THEN 'paused' ELSE status END,
-                next_due_at = CASE WHEN $7 THEN $2 ELSE next_due_at END,
-                checkpoint = COALESCE($3, checkpoint),
-                last_result = $4,
-                pause_reason = CASE WHEN $5 THEN $8 ELSE pause_reason END,
-                updated_at = NOW()
-            WHERE id = $1
-              AND in_flight_run_id = $6
-            "#,
-        )
-        .bind(&routine_id)
-        .bind(scheduled_next_due_at)
-        .bind(&checkpoint)
-        .bind(last_result)
-        .bind(close.pause_routine)
-        .bind(run_id)
-        .bind(should_update_next_due_at)
-        .bind(close.pause_reason)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| anyhow!("close run {run_id}: update routine {routine_id}: {e}"))?;
-
-        if routine_updated.rows_affected() != 1 {
-            tx.commit().await?;
-            return Ok(false);
-        }
-
-        let run_updated = sqlx::query(
-            r#"
-            UPDATE routine_runs
-            SET status = $2,
-                action = $3,
-                result_json = $4,
-                error = $5,
-                attempts = CASE
-                    WHEN $3 = 'agent' THEN COALESCE(attempts, '[]'::jsonb) || jsonb_build_array(
-                        jsonb_build_object(
-                            'event', 'closed',
-                            'agent_id', COALESCE($4::jsonb ->> 'agent_id', $4::jsonb ->> 'failed_agent_id'),
-                            'kind', COALESCE($4::jsonb ->> 'attempt_kind', 'primary'),
-                            'outcome', $2,
-                            'error', $5,
-                            'at', NOW()
-                        )
-                    )
-                    ELSE attempts
-                END,
-                finished_at = NOW(),
-                lease_expires_at = NULL,
-                next_retry_at = NULL,
-                updated_at = NOW()
-            WHERE id = $1
-              AND status = 'running'
-            "#,
-        )
-        .bind(run_id)
-        .bind(run_status)
-        .bind(close.action)
-        .bind(&result_json)
-        .bind(error)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| anyhow!("close run {run_id}: update run: {e}"))?;
-
-        if run_updated.rows_affected() != 1 {
-            return Err(anyhow!("close run {run_id}: running run guard lost row"));
-        }
-        if run_status == "failed" {
-            Self::reserve_headless_failure_event(&mut tx, &routine_id, run_id, close.pause_routine)
-                .await?;
-        }
-
-        tx.commit().await?;
-        Ok(true)
     }
 }
 

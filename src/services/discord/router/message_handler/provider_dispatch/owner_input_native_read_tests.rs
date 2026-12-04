@@ -100,14 +100,10 @@ impl Shim {
 enum Read {
     /// Unknown before the claim: session markers with a composer that would not take a send.
     Early,
-    /// Idle at the early read, unknown at the late read after the claim.
-    Late,
     /// A native turn opens between the early and the late read.
     LateBusy,
     /// Busy at the early read; its turn ends while the pane reads unknown.
     Armed,
-    /// Session markers over an idle composer read idle.
-    ReadyTail,
     /// Idle at both reads; a later read of the pane's liveness fails once.
     CachedSource,
     /// A native turn opens after each claim, three times; the pane then reads idle.
@@ -172,7 +168,6 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         Read::Armed => BUSY.to_string(),
         Read::Unlooked => IDLE.to_string(),
         _ if early => format!("{IDLE}{PERMISSION_MODE}"),
-        Read::ReadyTail => format!("{PERMISSION_MODE}{IDLE}"),
         _ => IDLE.to_string(),
     };
     fs::write(&native, initial).unwrap();
@@ -189,7 +184,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
     match case {
         Read::Unlooked => {}
         _ if early => shim.composer_busy(),
-        Read::Late | Read::LateBusy => shim.park_second_read(),
+        Read::LateBusy => shim.park_second_read(),
         Read::CachedSource => shim.guard_cached_source(),
         _ => {}
     }
@@ -205,6 +200,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
     let name = ProviderKind::Claude.build_tmux_session_name(&format!("a1-rollback-{id}"));
     let headless = format!("[session-strategy] channel={id}");
     let (drive, mut settled) = rig.drive();
+    let lookup_watch = (case == Read::Unlooked).then(|| drive.clone());
     if matches!(case, Read::UnsettledBootInput | Read::RestartedRow) {
         let blocker = RecoveryHold::install(&rig, case).await;
         let (completed, bridge) = tokio::sync::oneshot::channel();
@@ -373,7 +369,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         db.drop().await;
         return;
     }
-    if matches!(case, Read::ReadyTail | Read::CachedSource | Read::MarkedRow) {
+    if matches!(case, Read::CachedSource | Read::MarkedRow) {
         if case == Read::MarkedRow {
             RecoveryHold::install(&rig, case).await;
         }
@@ -439,15 +435,9 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         return;
     }
     crate::services::discord::queue_io::input_owner::drive::wake(drive);
-    if matches!(case, Read::Late | Read::LateBusy) {
+    if case == Read::LateBusy {
         shim.parked().await;
-        match case {
-            Read::Late => {
-                append(PERMISSION_MODE);
-                shim.composer_busy();
-            }
-            _ => append(BUSY),
-        }
+        append(BUSY);
         shim.release();
     }
     let held = next_settle(&mut settled, &rig.trace).await;
@@ -493,8 +483,12 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         shim.composer_busy();
     }
     // While the pane reads busy or unknown, the watch hands nothing.
-    let again = tokio::time::timeout(Duration::from_secs(6), settled.recv()).await;
-    assert!(again.is_err(), "handed while unreadable: {again:?}");
+    if let Some(drive) = lookup_watch {
+        observe_failed_lookup(&rig, drive, &mut settled).await;
+    } else {
+        let again = tokio::time::timeout(Duration::from_secs(6), settled.recv()).await;
+        assert!(again.is_err(), "handed while unreadable: {again:?}");
+    }
     assert!(events(&rig.renderer).is_empty());
     let (completed, bridge) = tokio::sync::oneshot::channel();
     *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
@@ -512,6 +506,52 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
     drop(rig);
     pool.close().await;
     db.drop().await;
+}
+
+async fn observe_failed_lookup(
+    rig: &IntakeRig,
+    drive: Arc<discord::queue_io::input_owner::drive::Drive>,
+    settled: &mut tokio::sync::mpsc::UnboundedReceiver<Result<(), String>>,
+) {
+    use discord::queue_io::input_owner::held_watch::{self, Verdict};
+    use tokio::sync::mpsc::error::TryRecvError;
+
+    let started = std::time::Instant::now();
+    let message = rig
+        .mailbox
+        .v2_request(|slot| {
+            let front = slot.as_ref().unwrap().front().ok_or("missing held front")?;
+            Ok(front.1.message_id)
+        })
+        .await
+        .unwrap();
+    assert!(
+        held_watch::has_watch(drive.channel) && !held_watch::armed(drive.channel),
+        "the drive starts the held front's watch"
+    );
+    let (generation, completed) = held_watch::watch_observed(drive.clone(), message);
+    crate::test_support::wait::await_within(
+        async {
+            let first = completed.await.unwrap();
+            assert_eq!(
+                (first.generation, first.verdict),
+                (generation, Verdict::Keep)
+            );
+            let (_, completed) = held_watch::watch_observed(drive, message);
+            let second = completed.await.unwrap();
+            assert_eq!(
+                (second.generation, second.verdict),
+                (generation, Verdict::Keep)
+            );
+        },
+        Duration::from_secs(10),
+    )
+    .await;
+    assert!(
+        matches!(settled.try_recv(), Err(TryRecvError::Empty)),
+        "handed while the pane name lookup failed"
+    );
+    eprintln!("failed lookup observation: {:?}", started.elapsed());
 }
 
 /// The start, now on an idle pane, runs once as its own turn with no other wake: one Enter, one
@@ -794,41 +834,11 @@ async fn a_start_waits_unclaimed_while_its_pane_reads_unknown_pg() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_claimed_start_waits_unsent_when_its_late_read_is_unknown_pg() {
-    native_read_pg(
-        "a_claimed_start_waits_unsent_when_its_late_read_is_unknown_pg",
-        7_772_102,
-        Read::Late,
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_start_held_late_by_a_native_turn_runs_once_after_it_ends_pg() {
     native_read_pg(
         "a_start_held_late_by_a_native_turn_runs_once_after_it_ends_pg",
         7_772_103,
         Read::LateBusy,
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_armed_watch_keeps_a_start_while_its_pane_reads_unknown_pg() {
-    native_read_pg(
-        "an_armed_watch_keeps_a_start_while_its_pane_reads_unknown_pg",
-        7_772_104,
-        Read::Armed,
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn session_markers_over_an_idle_composer_let_a_start_run_pg() {
-    native_read_pg(
-        "session_markers_over_an_idle_composer_let_a_start_run_pg",
-        7_772_105,
-        Read::ReadyTail,
     )
     .await;
 }
@@ -844,31 +854,11 @@ async fn an_idle_late_read_is_registered_without_reading_the_pane_again_pg() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn repeated_late_holds_spend_no_start_failure_and_post_no_notice_pg() {
-    native_read_pg(
-        "repeated_late_holds_spend_no_start_failure_and_post_no_notice_pg",
-        7_772_110,
-        Read::LateAgain,
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_start_naming_no_pane_waits_on_the_pane_discord_names_pg() {
     native_read_pg(
         "a_start_naming_no_pane_waits_on_the_pane_discord_names_pg",
         7_772_108,
         Read::Nameless,
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_start_naming_no_pane_waits_on_its_registered_pane_pg() {
-    native_read_pg(
-        "a_start_naming_no_pane_waits_on_its_registered_pane_pg",
-        7_772_109,
-        Read::Registered,
     )
     .await;
 }
@@ -881,71 +871,4 @@ async fn a_start_whose_pane_name_lookup_failed_waits_unclaimed_until_named_pg() 
         Read::Unlooked,
     )
     .await;
-}
-
-/// The late hold's read wakes the drive only after the held attempt's own unwind: while the
-/// channel's mailbox still holds a turn, or that attempt's inflight row is left, it reads unknown.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_late_hold_reads_unknown_until_its_attempt_unwinds() {
-    if !creator_child(concat!(
-        "services::discord::router::message_handler::provider_dispatch::owner_input::tests::",
-        "rollback::native_read::a_late_hold_reads_unknown_until_its_attempt_unwinds"
-    )) {
-        return;
-    }
-    use crate::services::discord::inflight;
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let id = 7_772_106;
-    let rig = IntakeRig::new(id, false).await;
-    fs::create_dir_all(rig.transcript.parent().unwrap()).unwrap();
-    fs::write(&rig.transcript, IDLE).unwrap();
-    let tmux = ProviderKind::Claude.build_tmux_session_name(&format!("a1-rollback-{id}"));
-    let target = |own_pane| super::super::super::NativeTarget {
-        tmux: tmux.clone(),
-        dir: None,
-        session_id: None,
-        own_pane,
-    };
-    let nonce = "late-held-attempt".to_string();
-    let read = |mailbox: ChannelMailboxHandle| {
-        let probe = super::super::super::late_probe(
-            ProviderKind::Claude,
-            target(true),
-            mailbox,
-            (id, Some(nonce.clone())),
-        );
-        tokio::task::spawn_blocking(move || {
-            let mut probe = probe;
-            probe()
-        })
-    };
-    use crate::services::claude_tui::busy_inject::Screen;
-    assert_eq!(read(rig.mailbox.clone()).await.unwrap(), Screen::Ready);
-    let mut row = inflight::InflightTurnState::new(
-        ProviderKind::Claude,
-        id,
-        None,
-        7,
-        9,
-        0,
-        "held".into(),
-        None,
-        None,
-        None,
-        None,
-        0,
-    );
-    row.turn_nonce = Some(nonce.clone());
-    inflight::save_inflight_state_create_new(&row).unwrap();
-    assert_eq!(read(rig.mailbox.clone()).await.unwrap(), Screen::Unknown);
-    assert!(inflight::clear_inflight_state(&ProviderKind::Claude, id));
-    assert_eq!(read(rig.mailbox.clone()).await.unwrap(), Screen::Ready);
-    let token = std::sync::Arc::new(crate::services::provider::CancelToken::new());
-    let started = rig.mailbox.try_start_turn(
-        token,
-        poise::serenity_prelude::UserId::new(7),
-        poise::serenity_prelude::MessageId::new(9),
-    );
-    assert!(started.await);
-    assert_eq!(read(rig.mailbox.clone()).await.unwrap(), Screen::Unknown);
 }

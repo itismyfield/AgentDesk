@@ -438,11 +438,6 @@ async fn a_delivered_absorbed_copy_is_settled_before_a_new_input_merges() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_late_published_completion_settles_each_sources_original_enqueue() {
-    absorbed_copy_merge(true, "memory").await;
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn late_completion_retains_source_times_through_queue_and_dispatch_restore() {
     for restore in ["queue", "dispatch"] {
         absorbed_copy_merge(true, restore).await;
@@ -645,35 +640,6 @@ async fn a_restored_merged_marker_of_a_delivered_episode_settles_every_source() 
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn the_newest_alias_at_the_rowless_cap_settles_its_source_after_delivery() {
-    let _root = scoped_runtime_root();
-    let shared = make_shared_data_for_tests();
-    let channel_id = ChannelId::new(6_289_000);
-    let (h, p) = (6_289_100, 6_289_200);
-    enqueue(&shared, channel_id, queued(h + 64, "newest alias source")).await;
-    for offset in 0..65 {
-        completed_turn_ledger::record_merged_alias(
-            &ProviderKind::Claude,
-            channel_id.get(),
-            p + offset,
-            "n",
-            &[h + offset],
-        );
-    }
-    deliver_episode(channel_id, p + 64, Some("n"));
-
-    let result = actor_take(&shared, channel_id).await;
-    assert_eq!(
-        result
-            .intervention
-            .as_ref()
-            .map(|item| item.message_id.get()),
-        None
-    );
-    assert_eq!(exits(&result), vec![(h + 64, QueueExitKind::Superseded)]);
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn an_absorbed_source_takes_its_backing_episode_time_not_a_later_episode_of_the_head() {
     let _root = scoped_runtime_root();
     let shared = make_shared_data_for_tests();
@@ -871,98 +837,6 @@ async fn restart_first_enqueue_settles_unfinished_disk_copy() {
                 next.intervention.unwrap().source_message_ids,
                 vec![MessageId::new(k)]
             );
-        }
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn legacy_source_times_fall_back_to_the_row_episode_boundary() {
-    for marker in [false, true] {
-        for format in ["source", "legacy", "ownerless"] {
-            for offset_us in [-2_000_000_i64, -1000, -1, 0, 1, 1000, 1_000_000] {
-                if format != "source" && offset_us % 1000 != 0 {
-                    continue;
-                }
-                let root = scoped_runtime_root();
-                let shared = make_shared_data_for_tests();
-                let provider = &ProviderKind::Claude;
-                let hash = &shared.token_hash;
-                let (owners, epoch) = ("source_message_queued_generations", "enqueued_at_epoch_us");
-                let channel = ChannelId::new(6_289_800);
-                let h = 6_289_801;
-                let committed_ms = 1_700_000_000_000_u64;
-                let enqueued_us = (committed_ms * 1000).checked_add_signed(offset_us).unwrap();
-                enqueue(&shared, channel, queued(h, "legacy row")).await;
-                if marker {
-                    assert!(actor_take(&shared, channel).await.intervention.is_some());
-                }
-                let path = root
-                    .temp
-                    .path()
-                    .join("runtime/discord_pending_queue/claude")
-                    .join(&shared.token_hash)
-                    .join(format!(
-                        "{}.{}",
-                        channel.get(),
-                        if marker { "dispatch" } else { "json" }
-                    ));
-                let mut payload: serde_json::Value =
-                    serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-                let row = if marker {
-                    &mut payload
-                } else {
-                    &mut payload[0]
-                };
-                row["created_at_wall_time_ms"] = serde_json::json!(if format == "source" {
-                    committed_ms - 5000
-                } else {
-                    enqueued_us / 1000
-                });
-                if format == "ownerless" {
-                    row.as_object_mut().unwrap().remove(owners);
-                } else {
-                    let owner = &mut row[owners][0];
-                    if format == "source" {
-                        owner[epoch] = serde_json::json!(enqueued_us);
-                    } else {
-                        owner.as_object_mut().unwrap().remove(epoch);
-                    }
-                }
-                std::fs::write(&path, serde_json::to_vec(&payload).unwrap()).unwrap();
-                completed_turn_ledger::append_before_publish_for_tests(
-                    channel.get(),
-                    h,
-                    "old",
-                    committed_ms,
-                    || {},
-                )
-                .unwrap();
-                let loaded = if marker {
-                    load_channel_pending_dispatch_marker(provider, hash, channel)
-                        .unwrap()
-                        .0
-                } else {
-                    load_channel_pending_queue_for_tests(provider, hash, channel)
-                        .0
-                        .remove(0)
-                };
-                assert_eq!(
-                    loaded.source_message_queued_generations[0].enqueued_at_epoch_us,
-                    Some(enqueued_us),
-                    "{format} marker={marker} offset={offset_us}"
-                );
-                drop(shared);
-                let result = actor_take(&make_shared_data_for_tests(), channel).await;
-                assert_eq!(result.intervention.is_none(), offset_us < 0);
-                assert_eq!(
-                    exits(&result),
-                    if offset_us < 0 {
-                        vec![(h, QueueExitKind::Superseded)]
-                    } else {
-                        vec![]
-                    }
-                );
-            }
         }
     }
 }

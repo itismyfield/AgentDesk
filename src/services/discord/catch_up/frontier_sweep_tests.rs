@@ -1618,10 +1618,6 @@ pub(super) mod exhausted_recovery_tests {
     #[tokio::test(flavor = "current_thread")]
     async fn phase1_exhausted_persistence_retry_recovers_once_after_full_rescan() {
         assert_exhausted_recovery(false).await;
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn phase2_exhausted_persistence_retry_recovers_once_after_full_rescan() {
         assert_exhausted_recovery(true).await;
     }
 
@@ -2253,10 +2249,6 @@ pub(super) mod exhausted_recovery_tests {
     #[tokio::test(flavor = "current_thread")]
     async fn phase1_exhausted_recovery_adopts_busy_drain_retry_before_age_and_budget() {
         assert_drained_retry_handoff(false).await;
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn phase2_exhausted_recovery_adopts_busy_drain_retry_before_age_and_budget() {
         assert_drained_retry_handoff(true).await;
     }
 
@@ -2598,12 +2590,9 @@ pub(super) mod exhausted_recovery_tests {
     #[tokio::test(flavor = "current_thread")]
     async fn exhausted_recovery_failed_phase1_fetch_preserves_unread_hold_gap() {
         assert_failed_phase1_keeps_hold_without_phase2(false).await;
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn exhausted_recovery_unknown_phase1_binding_preserves_unread_hold_gap() {
         assert_failed_phase1_keeps_hold_without_phase2(true).await;
     }
+
     // A full terminal-only After page cannot discharge a hold before the later B is read.
     #[tokio::test(flavor = "current_thread")]
     async fn exhausted_recovery_full_held_after_page_reads_through_its_upper_snapshot() {

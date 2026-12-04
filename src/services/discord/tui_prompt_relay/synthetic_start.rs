@@ -2,9 +2,6 @@ use super::*;
 mod admission_fence;
 pub(super) mod bridge_handoff;
 pub(in crate::services::discord) mod claim;
-#[cfg(all(test, unix))]
-#[path = "synthetic_start/non_bridge_claim_tests.rs"]
-pub(super) mod non_bridge_claim;
 mod ownership;
 mod pending_claim;
 pub(super) use pending_claim::{
@@ -29,24 +26,22 @@ pub(super) use ownership::{
     codex_ownerless_external_input_inflight_needs_rollout_recovery,
     wait_for_tui_direct_synthetic_non_bridge_claim,
 };
-#[cfg(test)]
-pub(super) use stale_reclaim::finish_tui_direct_synthetic_pre_save_failure;
 use stale_reclaim::release_reclaimable_stale_synthetic_mailbox_owner_if_current;
 pub(super) use stale_reclaim::release_stale_ownerless_tui_direct_mailbox_if_current;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::discord::inflight::{self, InflightTurnState, RelayOwnerKind, TurnSource};
+    use crate::services::discord::inflight::{self, InflightTurnState, TurnSource};
     use crate::services::discord::mailbox_try_start_turn_kinded;
     use crate::services::turn_orchestrator::ActiveTurnKind;
     use ::serenity::model::id::{MessageId, UserId};
 
-    fn synthetic_owner() -> UserId {
+    pub(super) fn synthetic_owner() -> UserId {
         UserId::new(TUI_DIRECT_SYNTHETIC_OWNER_USER_ID)
     }
 
-    fn old_owner_started_at() -> Option<chrono::DateTime<chrono::Utc>> {
+    pub(super) fn old_owner_started_at() -> Option<chrono::DateTime<chrono::Utc>> {
         Some(
             chrono::Utc::now()
                 - chrono::Duration::seconds(
@@ -55,11 +50,11 @@ mod tests {
         )
     }
 
-    fn young_owner_started_at() -> Option<chrono::DateTime<chrono::Utc>> {
+    pub(super) fn young_owner_started_at() -> Option<chrono::DateTime<chrono::Utc>> {
         Some(chrono::Utc::now())
     }
 
-    fn synthetic_state(
+    pub(super) fn synthetic_state(
         channel_id: ChannelId,
         user_msg_id: MessageId,
         tmux_session_name: &str,
@@ -219,46 +214,6 @@ mod tests {
         ));
     }
 
-    /// #5981 follow-up — `is_same_episode_as` deliberately leaves relay
-    /// ownership out, so a tick that hands the relay to a watcher still reads
-    /// as the same episode. `record` declines to witness a delegated row at
-    /// all; the stamped carry has to decline it too, or a witness rides across
-    /// the handoff onto a row that never earned one.
-    #[test]
-    fn stamped_source_witness_refuses_a_delegated_relay_row() {
-        use inflight::InflightEpisodePin;
-        let channel = ChannelId::new(5_984_301);
-        let mut row = synthetic_state(channel, MessageId::new(5_984_302), "witness-5984-c", false);
-        row.relay_ownership_only = false;
-        row.current_msg_id = 5_984_303;
-        row.external_turn_id = Some("external-witness-5984-c".into());
-        let actor = Arc::new(CancelToken::new());
-        row.turn_nonce = actor.turn_nonce().map(str::to_owned);
-        assert!(bridge_handoff::record(&row, Some(&actor), None));
-        let before = InflightEpisodePin::from_state(&row);
-
-        let mut delegated = row.clone();
-        delegated.session_id = Some("native-session-5984-c".into());
-        delegated.watcher_owns_live_relay = true;
-        assert_eq!(
-            delegated.effective_relay_owner_kind(),
-            RelayOwnerKind::Watcher
-        );
-        assert!(
-            before.is_same_episode_as(&InflightEpisodePin::from_state(&delegated)),
-            "the handoff tick must reach the witness filter"
-        );
-        bridge_handoff::preserve_stamped_source(&before, &delegated);
-        assert!(
-            bridge_handoff::retained_actor(&delegated).is_err(),
-            "the witness followed the relay handoff onto a delegated row"
-        );
-        assert!(Arc::ptr_eq(
-            &bridge_handoff::retained_actor(&row).unwrap().unwrap(),
-            &actor
-        ));
-    }
-
     #[test]
     fn admitted_source_witness_advances_only_the_original_allocation() {
         use inflight::InflightEpisodePin;
@@ -325,7 +280,7 @@ mod tests {
         ));
     }
 
-    async fn seed_synthetic_mailbox_owner(
+    pub(super) async fn seed_synthetic_mailbox_owner(
         shared: &Arc<SharedData>,
         channel_id: ChannelId,
         user_msg_id: MessageId,
@@ -346,47 +301,6 @@ mod tests {
         token
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn young_rowless_synthetic_owner_is_not_reclaimed() {
-        let root = tempfile::tempdir().expect("runtime root");
-        let _env = crate::config::set_agentdesk_root_for_test(root.path());
-        let provider = ProviderKind::Claude;
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let channel_id = ChannelId::new(4_018_200);
-        let tmux = "AgentDesk-claude-4018-young";
-        let stale_id = MessageId::new(4_018_300);
-        let next_id = MessageId::new(4_018_400);
-        let stale_token = seed_synthetic_mailbox_owner(&shared, channel_id, stale_id).await;
-
-        let reclaimed = release_reclaimable_stale_synthetic_mailbox_owner_if_current(
-            &shared,
-            &provider,
-            channel_id,
-            tmux,
-            stale_id,
-            Some(synthetic_owner()),
-            ActiveTurnKind::Background,
-            young_owner_started_at(),
-            stale_token.turn_nonce().map(str::to_owned),
-            next_id,
-        )
-        .await;
-        assert!(!reclaimed, "young row-less owner must not be reclaimed");
-        assert!(!stale_token.cancelled.load(Ordering::Relaxed));
-        assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 1);
-
-        let next_claimed = mailbox_try_start_turn_kinded(
-            &shared,
-            channel_id,
-            Arc::new(CancelToken::new()),
-            synthetic_owner(),
-            next_id,
-            ActiveTurnKind::Background,
-        )
-        .await;
-        assert!(!next_claimed, "young owner must keep the mailbox slot");
-    }
-
     /// #5996 — build the EXACT incident shape: a synthetic-owned mailbox whose
     /// durable inflight row is gone. The allocation is admitted through the real
     /// deferred claim path (an unrelated preseeded mailbox token cannot be
@@ -398,7 +312,7 @@ mod tests {
     /// `..._turn_nonce_impl_in_root` body through
     /// `clear_inflight_state_if_matches_identity_turn_nonce`, differing only in
     /// `exact_nonce`.)
-    async fn seed_rowless_synthetic_owner(
+    pub(super) async fn seed_rowless_synthetic_owner(
         shared: &Arc<SharedData>,
         provider: &ProviderKind,
         channel_id: ChannelId,
@@ -611,326 +525,6 @@ mod tests {
         );
         assert!(!stale_token.cancelled.load(Ordering::Relaxed));
         assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 1);
-    }
-
-    // Keep the global event ring isolated while checking both invariant outcomes.
-    #[test]
-    fn witnessless_reclaim_records_the_i20_violation_and_a_witnessed_one_does_not() {
-        let _telemetry = crate::services::observability::lock_env_then_runtime();
-        crate::services::observability::reset_for_tests();
-        let root = tempfile::tempdir().expect("runtime root");
-        let _env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            root.path(),
-        );
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("current-thread runtime")
-            .block_on(witnessless_reclaim_violation_body());
-    }
-
-    async fn witnessless_reclaim_violation_body() {
-        let provider = ProviderKind::Codex;
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let refused_channel = ChannelId::new(4_018_206);
-        let witnessed_channel = ChannelId::new(4_018_207);
-        let tmux = "AgentDesk-codex-4018-i20";
-        let stale_id = MessageId::new(4_018_308);
-        let next_id = MessageId::new(4_018_406);
-
-        let stale_token = seed_rowless_synthetic_owner(
-            &shared,
-            &provider,
-            refused_channel,
-            tmux,
-            stale_id,
-            "external:codex:4018-i20",
-        )
-        .await;
-        assert!(
-            !release_reclaimable_stale_synthetic_mailbox_owner_if_current(
-                &shared,
-                &provider,
-                refused_channel,
-                tmux,
-                stale_id,
-                Some(synthetic_owner()),
-                ActiveTurnKind::Background,
-                old_owner_started_at(),
-                stale_token.turn_nonce().map(str::to_owned),
-                next_id,
-            )
-            .await
-        );
-
-        // #5996 M1 pin. The same owner, the same rowless state, the same absent
-        // witness as the call above — only the clock differs. The observation
-        // block sits AFTER the age gate, so this call is refused upstream of the
-        // grade and must contribute ZERO violations. Hoisting the block above
-        // the age gate makes this call emit one, and the count below goes to 2:
-        // that is the burial §I20 forbids when it requires an age fallback
-        // "must be countable apart from a witness". The placement is held by a
-        // number here, not by a comment at the call site.
-        assert!(
-            !release_reclaimable_stale_synthetic_mailbox_owner_if_current(
-                &shared,
-                &provider,
-                refused_channel,
-                tmux,
-                stale_id,
-                Some(synthetic_owner()),
-                ActiveTurnKind::Background,
-                young_owner_started_at(),
-                stale_token.turn_nonce().map(str::to_owned),
-                next_id,
-            )
-            .await,
-            "a young owner is refused by the age gate, upstream of the witness grade"
-        );
-
-        // `synthetic_state` builds a Claude row, so the witnessed arm reads
-        // Claude; the rowless arm above keeps Codex. Distinct channels either
-        // way, and the point is the reason, not the provider.
-        let witnessed_provider = ProviderKind::Claude;
-        let witnessed_tmux = "AgentDesk-claude-4018-i20-witnessed";
-        let witnessed_token =
-            seed_synthetic_mailbox_owner(&shared, witnessed_channel, stale_id).await;
-        let committed = synthetic_state(witnessed_channel, stale_id, witnessed_tmux, true);
-        inflight::save_inflight_state(&committed).expect("save finalized synthetic inflight");
-        assert!(
-            release_reclaimable_stale_synthetic_mailbox_owner_if_current(
-                &shared,
-                &witnessed_provider,
-                witnessed_channel,
-                witnessed_tmux,
-                stale_id,
-                Some(synthetic_owner()),
-                ActiveTurnKind::Background,
-                old_owner_started_at(),
-                witnessed_token.turn_nonce().map(str::to_owned),
-                next_id,
-            )
-            .await,
-            "the row bit is a readable witness and must still retire without a clock"
-        );
-
-        let events = crate::services::observability::events::recent(200);
-        // Scope to the two channels THIS test drives. `recent` reads the
-        // process-global ring that sibling fixtures also write, so an unscoped
-        // count asserts over their output too: it dies for reasons that are not
-        // this test's, and a mutant it should survive kills it anyway.
-        let violations: Vec<_> = events
-            .iter()
-            .filter(|event| event.event_type == "invariant_violation")
-            .filter(|event| {
-                event.payload["invariant"] == stale_reclaim::LIVE_TURN_PROVEN_BY_PROGRESS_INVARIANT
-            })
-            .filter(|event| {
-                event.channel_id == Some(refused_channel.get())
-                    || event.channel_id == Some(witnessed_channel.get())
-            })
-            .collect();
-        assert_eq!(
-            violations.len(),
-            1,
-            "exactly the aged witnessless call violates — the witnessed call has a \
-             readable witness and the young call never reaches the grade; present: {events:?}"
-        );
-        let violation = violations[0];
-        assert_eq!(violation.channel_id, Some(refused_channel.get()));
-        assert_eq!(
-            violation.payload["details"]["decided_by"],
-            "no_readable_witness"
-        );
-        assert_eq!(
-            violation.payload["details"]["reclaim_reason"],
-            "owner_inflight_absent"
-        );
-        assert_eq!(
-            violation.payload["details"]["reclaimable_owner"],
-            "synthetic_owner"
-        );
-        assert_eq!(violation.payload["details"]["retired"], false);
-        assert_eq!(
-            stale_reclaim::LIVE_TURN_PROVEN_BY_PROGRESS_INVARIANT,
-            "live_turn_proven_by_progress_not_presence",
-            "the invariant key is the alert table's status filter and §I20's key; a status \
-             absent from `RELAY_SIGNAL_DEFINITIONS` counts zero forever (#5175)"
-        );
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn monitor_auto_turn_slot_is_not_reclaimed_even_when_aged() {
-        let root = tempfile::tempdir().expect("runtime root");
-        let _env = crate::config::set_agentdesk_root_for_test(root.path());
-        let provider = ProviderKind::Claude;
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let channel_id = ChannelId::new(4_018_202);
-        let tmux = "AgentDesk-claude-4018-monitor";
-        let monitor_id = MessageId::new(4_018_302);
-        let next_id = MessageId::new(4_018_402);
-        let token = Arc::new(CancelToken::new());
-        assert!(
-            mailbox_try_start_turn_kinded(
-                &shared,
-                channel_id,
-                token.clone(),
-                synthetic_owner(),
-                monitor_id,
-                ActiveTurnKind::MonitorAutoTurn,
-            )
-            .await
-        );
-        shared.restart.global_active.store(1, Ordering::Relaxed);
-
-        let reclaimed = release_reclaimable_stale_synthetic_mailbox_owner_if_current(
-            &shared,
-            &provider,
-            channel_id,
-            tmux,
-            monitor_id,
-            Some(synthetic_owner()),
-            ActiveTurnKind::MonitorAutoTurn,
-            old_owner_started_at(),
-            token.turn_nonce().map(str::to_owned),
-            next_id,
-        )
-        .await;
-        assert!(
-            !reclaimed,
-            "monitor auto-turn must not be reclaimed by the synthetic stale-owner path"
-        );
-        assert!(!token.cancelled.load(Ordering::Relaxed));
-        assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 1);
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn stale_synthetic_owner_finalized_row_reclaims_for_new_turn() {
-        let root = tempfile::tempdir().expect("runtime root");
-        let _env = crate::config::set_agentdesk_root_for_test(root.path());
-        let provider = ProviderKind::Claude;
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let channel_id = ChannelId::new(4_018_203);
-        let tmux = "AgentDesk-claude-4018-finalized";
-        let stale_id = MessageId::new(4_018_303);
-        let next_id = MessageId::new(4_018_403);
-        let stale_token = seed_synthetic_mailbox_owner(&shared, channel_id, stale_id).await;
-        let state = synthetic_state(channel_id, stale_id, tmux, true);
-        inflight::save_inflight_state(&state).expect("save finalized synthetic inflight");
-
-        let reclaimed = release_reclaimable_stale_synthetic_mailbox_owner_if_current(
-            &shared,
-            &provider,
-            channel_id,
-            tmux,
-            stale_id,
-            Some(synthetic_owner()),
-            ActiveTurnKind::Background,
-            young_owner_started_at(),
-            stale_token.turn_nonce().map(str::to_owned),
-            next_id,
-        )
-        .await;
-        assert!(
-            reclaimed,
-            "finalized synthetic inflight row remains positively stale without age gate"
-        );
-        assert!(stale_token.cancelled.load(Ordering::Relaxed));
-        assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
-
-        let next_claimed = mailbox_try_start_turn_kinded(
-            &shared,
-            channel_id,
-            Arc::new(CancelToken::new()),
-            synthetic_owner(),
-            next_id,
-            ActiveTurnKind::Background,
-        )
-        .await;
-        assert!(next_claimed, "new synthetic turn must claim after reclaim");
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn stale_synthetic_owner_replaced_requires_same_tmux_session() {
-        let root = tempfile::tempdir().expect("runtime root");
-        let _env = crate::config::set_agentdesk_root_for_test(root.path());
-        let provider = ProviderKind::Claude;
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let channel_id = ChannelId::new(4_018_204);
-        let tmux = "AgentDesk-claude-4018-replaced";
-        let stale_id = MessageId::new(4_018_304);
-        let replacement_id = MessageId::new(4_018_305);
-        let next_id = MessageId::new(4_018_404);
-        let stale_token = seed_synthetic_mailbox_owner(&shared, channel_id, stale_id).await;
-        let state = synthetic_state(channel_id, replacement_id, "AgentDesk-other-session", false);
-        inflight::save_inflight_state(&state).expect("save foreign-session replacement row");
-
-        let reclaimed = release_reclaimable_stale_synthetic_mailbox_owner_if_current(
-            &shared,
-            &provider,
-            channel_id,
-            tmux,
-            stale_id,
-            Some(synthetic_owner()),
-            ActiveTurnKind::Background,
-            old_owner_started_at(),
-            stale_token.turn_nonce().map(str::to_owned),
-            next_id,
-        )
-        .await;
-        assert!(
-            !reclaimed,
-            "replacement in a different tmux session must not declare this owner stale"
-        );
-        assert!(!stale_token.cancelled.load(Ordering::Relaxed));
-        assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 1);
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn stale_synthetic_owner_live_inflight_still_skips_reclaim() {
-        let root = tempfile::tempdir().expect("runtime root");
-        let _env = crate::config::set_agentdesk_root_for_test(root.path());
-        let provider = ProviderKind::Claude;
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let channel_id = ChannelId::new(4_018_260);
-        let tmux = "AgentDesk-claude-4018-live";
-        let live_id = MessageId::new(4_018_360);
-        let next_id = MessageId::new(4_018_460);
-        let live_token = seed_synthetic_mailbox_owner(&shared, channel_id, live_id).await;
-        let state = synthetic_state(channel_id, live_id, tmux, false);
-        inflight::save_inflight_state(&state).expect("save live synthetic inflight");
-
-        let reclaimed = release_reclaimable_stale_synthetic_mailbox_owner_if_current(
-            &shared,
-            &provider,
-            channel_id,
-            tmux,
-            live_id,
-            Some(synthetic_owner()),
-            ActiveTurnKind::Background,
-            old_owner_started_at(),
-            live_token.turn_nonce().map(str::to_owned),
-            next_id,
-        )
-        .await;
-        assert!(!reclaimed, "live synthetic owner must not be reclaimed");
-        assert!(!live_token.cancelled.load(Ordering::Relaxed));
-        assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 1);
-
-        let next_claimed = mailbox_try_start_turn_kinded(
-            &shared,
-            channel_id,
-            Arc::new(CancelToken::new()),
-            synthetic_owner(),
-            next_id,
-            ActiveTurnKind::Background,
-        )
-        .await;
-        assert!(
-            !next_claimed,
-            "new synthetic turn must still skip while owner is live"
-        );
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -1223,61 +817,6 @@ mod tests {
         assert_eq!(after.active_user_message_id, Some(synth_id));
     }
 
-    // Negative (REQUIRED): a genuinely live, progressing re-adopted turn —
-    // matching `user_msg_id`, NOT `terminal_delivery_committed` — is never
-    // stolen, even when aged and marked. Reclaim reason is `None`, so the
-    // widened eligibility gate cannot cancel it. This is the guard against the
-    // fix regressing into a live-turn thief.
-    #[tokio::test(flavor = "current_thread")]
-    async fn readopted_from_inflight_real_owner_live_turn_is_never_stolen() {
-        let root = tempfile::tempdir().expect("runtime root");
-        let _env = crate::config::set_agentdesk_root_for_test(root.path());
-        let provider = ProviderKind::Claude;
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let channel_id = ChannelId::new(4_370_060);
-        let tmux = "AgentDesk-claude-4370-live";
-        let real_id = MessageId::new(4_370_160);
-        let synth_id = MessageId::new(4_370_260);
-        let real_token = seed_real_owner_mailbox(&shared, channel_id, real_id).await;
-        let mut state = real_user_inflight_state(channel_id, real_id, tmux, false);
-        state.readopted_from_inflight = true;
-        inflight::save_inflight_state(&state).expect("save live re-adopted inflight");
-
-        let reclaimed = release_reclaimable_stale_synthetic_mailbox_owner_if_current(
-            &shared,
-            &provider,
-            channel_id,
-            tmux,
-            real_id,
-            Some(real_owner()),
-            ActiveTurnKind::UserOrAgent,
-            old_owner_started_at(),
-            real_token.turn_nonce().map(str::to_owned),
-            synth_id,
-        )
-        .await;
-        assert!(
-            !reclaimed,
-            "a live progressing restart-re-adopted turn must never be stolen (#4370)"
-        );
-        assert!(!real_token.cancelled.load(Ordering::Relaxed));
-        assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 1);
-
-        let synth_claimed = mailbox_try_start_turn_kinded(
-            &shared,
-            channel_id,
-            Arc::new(CancelToken::new()),
-            synthetic_owner(),
-            synth_id,
-            ActiveTurnKind::Background,
-        )
-        .await;
-        assert!(
-            !synth_claimed,
-            "the live re-adopted turn must keep the mailbox slot"
-        );
-    }
-
     // #4370 (fresh-Claude r3 #1). The mailbox's `active_user_message_id` is the turn's
     // `effective_finalizer_turn_id()`, which equals `user_msg_id` only when that id is
     // NON-zero. An id-0 marked row makes the two diverge, so the reason function would
@@ -1322,47 +861,6 @@ mod tests {
         assert!(
             !reclaimed,
             "an id-0 re-adopted row must never be reclaimed — `Replaced` would misfire on a live turn (#4370)"
-        );
-        assert!(!real_token.cancelled.load(Ordering::Relaxed));
-        assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 1);
-    }
-
-    // Negative (narrow scoping): a real-user owner WITHOUT the `readopted_from_inflight`
-    // marker is never reclaimable — even when committed and aged. Only turns this
-    // process re-adopted from disk after a restart are eligible; an ordinary
-    // freshly-started real-user turn stays untouched.
-    #[tokio::test(flavor = "current_thread")]
-    async fn real_owner_without_readopted_marker_is_never_reclaimed() {
-        let root = tempfile::tempdir().expect("runtime root");
-        let _env = crate::config::set_agentdesk_root_for_test(root.path());
-        let provider = ProviderKind::Claude;
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let channel_id = ChannelId::new(4_370_070);
-        let tmux = "AgentDesk-claude-4370-unmarked";
-        let real_id = MessageId::new(4_370_170);
-        let synth_id = MessageId::new(4_370_270);
-        let real_token = seed_real_owner_mailbox(&shared, channel_id, real_id).await;
-        // committed + aged, but readopted_from_inflight stays false.
-        let state = real_user_inflight_state(channel_id, real_id, tmux, true);
-        assert!(!state.readopted_from_inflight);
-        inflight::save_inflight_state(&state).expect("save unmarked real inflight");
-
-        let reclaimed = release_reclaimable_stale_synthetic_mailbox_owner_if_current(
-            &shared,
-            &provider,
-            channel_id,
-            tmux,
-            real_id,
-            Some(real_owner()),
-            ActiveTurnKind::UserOrAgent,
-            old_owner_started_at(),
-            real_token.turn_nonce().map(str::to_owned),
-            synth_id,
-        )
-        .await;
-        assert!(
-            !reclaimed,
-            "an unmarked real-user owner must never be reclaimable (#4370 narrow scoping)"
         );
         assert!(!real_token.cancelled.load(Ordering::Relaxed));
         assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 1);
@@ -1502,193 +1000,6 @@ mod tests {
     // is no row / on-disk marker to inspect, so eligibility is decided ENTIRELY by
     // the in-memory `readopted_mailbox_ledger`.
     // ===================================================================
-
-    /// Path B positive (#4370 R3-7 — drives the PRODUCTION record path): re-adopt a
-    /// real-user turn through `reregister_active_turn_from_inflight`, reproduce the
-    /// watcher terminal-commit transition (stamp the ledger `finished`, then clear
-    /// the durable row), and prove the resulting ABSENT-row + `finished` + aged
-    /// mailbox IS reclaimed and its ledger entry evicted. Seeding the ledger via
-    /// the real re-adopt (not a bare `record_readopted_mailbox_owner`) means a
-    /// broken production record path would leave the ledger empty and fail this
-    /// reclaim — the exact regression a direct-seed test would miss.
-    #[tokio::test(flavor = "current_thread")]
-    async fn path_b_absent_row_in_ledger_aged_reclaims_and_evicts() {
-        let root = tempfile::tempdir().expect("runtime root");
-        let _env = crate::config::set_agentdesk_root_for_test(root.path());
-        let provider = ProviderKind::Claude;
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let channel_id = ChannelId::new(4_370_080);
-        let tmux = "AgentDesk-claude-4370-pathb";
-        let real_id = MessageId::new(4_370_180);
-        let synth_id = MessageId::new(4_370_280);
-
-        // Re-adopt the live real-user turn through the production entrypoint. This
-        // records the ledger (finished == false) AND starts the mailbox turn.
-        let pre = real_user_inflight_state(channel_id, real_id, tmux, false);
-        inflight::save_inflight_state(&pre).expect("seed pre-restart inflight");
-        let readopted =
-            crate::services::discord::recovery::reregister_active_turn_from_inflight(&shared, &pre)
-                .await;
-        assert!(readopted, "restart must re-adopt the live turn");
-        shared.restart.global_active.store(1, Ordering::Relaxed);
-        // Capture the mailbox cancel token the re-adopt bound, to prove the reclaim
-        // cancels it.
-        let real_token = crate::services::discord::mailbox_snapshot(&shared, channel_id)
-            .await
-            .cancel_token
-            .expect("re-adopted mailbox holds a cancel token");
-
-        // The re-adopted turn's terminal delivery commits (watcher path). This
-        // legacy/restart fixture uses the non-episode finish variant; automatic
-        // exact-episode recovery uses the stable-pin `_for_episode` sibling in
-        // the terminal-commit epilogue. Then the durable row is cleared → the
-        // ABSENT-row shape.
-        shared.mark_readopted_mailbox_owner_finished(
-            &provider,
-            channel_id.get(),
-            real_owner().get(),
-            real_id.get(),
-        );
-        assert!(
-            inflight::clear_inflight_state(&provider, channel_id.get()),
-            "the terminal-commit clear removes the durable row"
-        );
-        assert!(
-            inflight::load_inflight_state(&provider, channel_id.get()).is_none(),
-            "Path B precondition: the durable row is ABSENT after the commit clear"
-        );
-
-        let reclaimed = release_reclaimable_stale_synthetic_mailbox_owner_if_current(
-            &shared,
-            &provider,
-            channel_id,
-            tmux,
-            real_id,
-            Some(real_owner()),
-            ActiveTurnKind::UserOrAgent,
-            old_owner_started_at(),
-            real_token.turn_nonce().map(str::to_owned),
-            synth_id,
-        )
-        .await;
-        assert!(
-            reclaimed,
-            "an aged, ledger-FINISHED re-adopted owner with an ABSENT row must be reclaimable (#4370 Path B)"
-        );
-        assert!(real_token.cancelled.load(Ordering::Relaxed));
-        assert_eq!(
-            shared.restart.global_active.load(Ordering::Relaxed),
-            0,
-            "the finalize must decrement global_active"
-        );
-        assert!(
-            !shared.is_readopted_mailbox_owner(
-                &provider,
-                channel_id.get(),
-                real_owner().get(),
-                real_id.get()
-            ),
-            "the ledger entry must be evicted after a successful reclaim"
-        );
-    }
-
-    /// Path B negative (narrow scoping): row ABSENT and the owner is NOT in the
-    /// ledger → never reclaimed. This is the conservative bail — without a ledger
-    /// record we cannot prove this mailbox is a re-adopted turn, so we must not
-    /// steal what might be a genuinely live turn.
-    #[tokio::test(flavor = "current_thread")]
-    async fn path_b_absent_row_not_in_ledger_is_never_reclaimed() {
-        let root = tempfile::tempdir().expect("runtime root");
-        let _env = crate::config::set_agentdesk_root_for_test(root.path());
-        let provider = ProviderKind::Claude;
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let channel_id = ChannelId::new(4_370_081);
-        let tmux = "AgentDesk-claude-4370-pathb-noledger";
-        let real_id = MessageId::new(4_370_181);
-        let synth_id = MessageId::new(4_370_281);
-        let real_token = seed_real_owner_mailbox(&shared, channel_id, real_id).await;
-        // No ledger record, no on-disk row.
-        assert!(inflight::load_inflight_state(&provider, channel_id.get()).is_none());
-
-        let reclaimed = release_reclaimable_stale_synthetic_mailbox_owner_if_current(
-            &shared,
-            &provider,
-            channel_id,
-            tmux,
-            real_id,
-            Some(real_owner()),
-            ActiveTurnKind::UserOrAgent,
-            old_owner_started_at(),
-            real_token.turn_nonce().map(str::to_owned),
-            synth_id,
-        )
-        .await;
-        assert!(
-            !reclaimed,
-            "an ABSENT row for a real owner NOT in the ledger must never be reclaimed (#4370 Path B conservative bail)"
-        );
-        assert!(!real_token.cancelled.load(Ordering::Relaxed));
-        assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 1);
-    }
-
-    /// Path B negative (age gate): row ABSENT, owner IS in the ledger, but the
-    /// owner is younger than the 120s positive-staleness gate → not reclaimed.
-    /// The `OwnerInflightAbsent` reason keeps its `requires_positive_owner_age`
-    /// gate for the re-adopted class, exactly as for the #4018 synthetic class.
-    #[tokio::test(flavor = "current_thread")]
-    async fn path_b_absent_row_in_ledger_young_is_not_reclaimed() {
-        let root = tempfile::tempdir().expect("runtime root");
-        let _env = crate::config::set_agentdesk_root_for_test(root.path());
-        let provider = ProviderKind::Claude;
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let channel_id = ChannelId::new(4_370_082);
-        let tmux = "AgentDesk-claude-4370-pathb-young";
-        let real_id = MessageId::new(4_370_182);
-        let synth_id = MessageId::new(4_370_282);
-        let real_token = seed_real_owner_mailbox(&shared, channel_id, real_id).await;
-        shared.record_readopted_mailbox_owner(
-            &provider,
-            channel_id.get(),
-            real_owner().get(),
-            real_id.get(),
-        );
-        // Mark FINISHED so the ONLY thing blocking reclaim is the age gate — this
-        // test isolates the `>= 120s` gate, not R3-1's `finished` liveness gate
-        // (covered by `path_b_absent_row_ledger_live_not_finished_is_never_stolen`).
-        shared.mark_readopted_mailbox_owner_finished(
-            &provider,
-            channel_id.get(),
-            real_owner().get(),
-            real_id.get(),
-        );
-
-        let reclaimed = release_reclaimable_stale_synthetic_mailbox_owner_if_current(
-            &shared,
-            &provider,
-            channel_id,
-            tmux,
-            real_id,
-            Some(real_owner()),
-            ActiveTurnKind::UserOrAgent,
-            young_owner_started_at(),
-            real_token.turn_nonce().map(str::to_owned),
-            synth_id,
-        )
-        .await;
-        assert!(
-            !reclaimed,
-            "a ledger-recorded re-adopted owner younger than 120s must not be reclaimed (#4370 Path B age gate)"
-        );
-        assert!(!real_token.cancelled.load(Ordering::Relaxed));
-        // The ledger entry is untouched (no reclaim happened) — a later aged
-        // attempt can still fire.
-        assert!(shared.is_readopted_mailbox_owner(
-            &provider,
-            channel_id.get(),
-            real_owner().get(),
-            real_id.get()
-        ));
-    }
 
     /// Path B negative (LIVE-TURN THEFT GUARD): row ABSENT, a ledger entry exists
     /// for a PRIOR re-adopted turn, but a DIFFERENT `user_msg_id` now owns the

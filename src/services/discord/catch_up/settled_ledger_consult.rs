@@ -17,10 +17,9 @@ pub(super) async fn shared_completed_ids(
     pool: Option<&sqlx::PgPool>,
     channel: ChannelId,
     messages: &[Message],
-    phase: &'static str,
-) -> Option<HashSet<u64>> {
+) -> anyhow::Result<HashSet<u64>> {
     let Some(pool) = pool else {
-        return Some(HashSet::new());
+        return Ok(HashSet::new());
     };
     let ids: HashMap<_, _> = messages
         .iter()
@@ -29,21 +28,14 @@ pub(super) async fn shared_completed_ids(
         .map(|id| (turns::discord_turn_id(channel.get(), id), id))
         .collect();
     if ids.is_empty() {
-        return Some(HashSet::new());
+        return Ok(HashSet::new());
     }
     let keys: Vec<_> = ids.keys().map(String::as_str).collect();
-    match turns::completed_turn_ids(pool, &keys).await {
-        Ok(completed) => Some(
-            completed
-                .iter()
-                .filter_map(|key| ids.get(key).copied())
-                .collect(),
-        ),
-        Err(error) => {
-            tracing::warn!(%phase, %channel, %error, "catch-up: shared turn completion unread; preserving checkpoint");
-            None
-        }
-    }
+    let completed = turns::completed_turn_ids(pool, &keys).await?;
+    Ok(completed
+        .iter()
+        .filter_map(|key| ids.get(key).copied())
+        .collect())
 }
 
 /// One channel's completed-turn ledger, read once per scan. Absent or

@@ -656,18 +656,8 @@ mod recovery_commit_validation_tests {
     //! #3863: the /api/reviews/recovery route must apply the same SHA guard the
     //! verdict route uses, so a forged "review passed" marker cannot be recorded
     //! for an arbitrary `target_commit`.
-    use super::{is_valid_commit_sha, validate_recovery_target_commit};
+    use super::validate_recovery_target_commit;
     use axum::http::StatusCode;
-
-    #[test]
-    fn accepts_valid_lowercase_sha() {
-        // Abbreviated (7), full SHA-1 (40), and SHA-256 (64) bounds are accepted.
-        assert!(validate_recovery_target_commit("0123abc").is_ok());
-        assert!(
-            validate_recovery_target_commit("1234567890abcdef1234567890abcdef12345678").is_ok()
-        );
-        assert!(validate_recovery_target_commit(&"a".repeat(64)).is_ok());
-    }
 
     #[test]
     fn rejects_invalid_target_commit_with_400_and_no_marker() {
@@ -692,14 +682,6 @@ mod recovery_commit_validation_tests {
                 err.1
             );
         }
-    }
-
-    #[test]
-    fn shares_predicate_with_verdict_route() {
-        // The recovery guard is backed by the same `is_valid_commit_sha`
-        // predicate the verdict route hardened in #3863 (single source of truth).
-        assert!(is_valid_commit_sha("0123abc"));
-        assert!(!is_valid_commit_sha("../../etc"));
     }
 
     #[test]

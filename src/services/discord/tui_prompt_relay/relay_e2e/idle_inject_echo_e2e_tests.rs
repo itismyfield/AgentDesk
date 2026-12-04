@@ -177,15 +177,13 @@ async fn r1_unsent_full_frame_keeps_external_direct_notice_pg() {
 }
 
 /// One hook prompt whose own transcript row is a scheduled fire or a typed input, on a channel
-/// whose turns are transcript-driven or not; returns the one notice that names `canary`.
-async fn announce_hook_prompt(turn_mode: bool, scheduled: bool, canary: &str) -> String {
+/// without transcript-driven turns; returns the one notice that names `canary`.
+async fn announce_hook_prompt(scheduled: bool, canary: &str) -> String {
     let busy = idle().await;
     let rt = &busy.rt;
-    let _confirmed = turn_mode.then(|| TestConfirmation::new(CHANNEL_ID));
-    assert_eq!(
-        crate::services::tui_o::turn_mode::transcript_turns(CHANNEL_ID),
-        turn_mode
-    );
+    assert!(!crate::services::tui_o::turn_mode::transcript_turns(
+        CHANNEL_ID
+    ));
     let tx = observer(rt);
     let session = busy.pane.session();
     let transcript = busy.pane.path(InjectPane::TRANSCRIPT);
@@ -236,19 +234,11 @@ async fn announce_hook_prompt(turn_mode: bool, scheduled: bool, canary: &str) ->
     matching[0].clone()
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn scheduled_fire_hook_is_announced_under_the_scheduled_header_pg() {
-    assert_eq!(
-        announce_hook_prompt(true, true, "i8142 turn-mode fire").await,
-        "-# ⏰ scheduled prompt\n```\ni8142 turn-mode fire\nsecond line\n```"
-    );
-}
-
 /// A channel whose turns are not transcript-driven posts from the relay's own turn start.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn scheduled_fire_hook_without_transcript_turns_keeps_the_scheduled_header_pg() {
     assert_eq!(
-        announce_hook_prompt(false, true, "i8142 relay-turn fire").await,
+        announce_hook_prompt(true, "i8142 relay-turn fire").await,
         "-# ⏰ scheduled prompt\n```\ni8142 relay-turn fire\nsecond line\n```"
     );
 }
@@ -256,7 +246,7 @@ async fn scheduled_fire_hook_without_transcript_turns_keeps_the_scheduled_header
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn typed_hook_prompt_without_transcript_turns_keeps_the_typed_header_pg() {
     assert_eq!(
-        announce_hook_prompt(false, false, "i8142 relay-turn typed").await,
+        announce_hook_prompt(false, "i8142 relay-turn typed").await,
         "-# ⌨️ tui direct input\n```\ni8142 relay-turn typed\nsecond line\n```"
     );
 }

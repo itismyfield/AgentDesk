@@ -1,6 +1,19 @@
 use std::ops::ControlFlow;
 
+use super::classification::CatchUpClassification;
+use super::settled_ledger_consult;
 use super::*;
+
+pub(super) fn warn_scan_failure(
+    channel_id: ChannelId,
+    action: &str,
+    error: &dyn std::fmt::Display,
+) {
+    let ts = chrono::Local::now().format("%H:%M:%S");
+    tracing::warn!(target: "agentdesk::services::discord::catch_up",
+        "  [{ts}] ⚠ catch-up: {action} for channel {channel_id}: {error}"
+    );
+}
 
 // Run the checkpoint phase before the unanswered-message phase shares its retry state.
 pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
@@ -36,7 +49,7 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
         // have no channel read permissions → every API call fails slowly.
         {
             let settings = shared.settings.read().await;
-            if !catch_up_candidate_allowed_for_bot(&settings, provider, candidate) {
+            if !o_threads::candidate_allowed(&settings, provider, candidate) {
                 continue;
             }
         }
@@ -120,19 +133,26 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
             ControlFlow::Continue(messages) => messages,
             ControlFlow::Break(()) => continue,
         };
-        let Some(shared_completed_ids) = settled_ledger_consult::shared_completed_ids(
+        let shared_completed_ids = match settled_ledger_consult::shared_completed_ids(
             shared.pg_pool.as_ref(),
             channel_id,
             &messages,
-            "phase1",
         )
         .await
-        else {
-            incomplete_recent_channels.insert(channel_id);
-            if let Some(retry_state) = retry_state {
-                rearm_catch_up_retry_after_fetch_failure(shared, channel_id, retry_state);
+        {
+            Ok(ids) => ids,
+            Err(error) => {
+                warn_scan_failure(
+                    channel_id,
+                    "phase1 shared turn completion unread; preserving checkpoint",
+                    &error,
+                );
+                incomplete_recent_channels.insert(channel_id);
+                if let Some(retry_state) = retry_state {
+                    rearm_catch_up_retry_after_fetch_failure(shared, channel_id, retry_state);
+                }
+                continue;
             }
-            continue;
         };
         // Phase 1's barrier and retry own every id it read, so phase 2 must not retry them.
         if let Some(newest) = messages.last() {
@@ -332,10 +352,7 @@ async fn fetch_messages<A: CatchUpDiscordApi + ?Sized>(
     let mut messages = match api.fetch_messages(channel_id, request).await {
         Ok(msgs) => msgs,
         Err(e) => {
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::warn!(target: "agentdesk::services::discord::catch_up",
-                "  [{ts}] ⚠ catch-up: failed to fetch messages for channel {channel_id}: {e}"
-            );
+            warn_scan_failure(channel_id, "failed to fetch messages", &e);
             // A failed first page leaves the Recent or held range unproven.
             // Phase 2 must not replace that gap with a newer last-20 frontier.
             if matches!(fetch_mode, CatchUpFetchMode::Recent)
@@ -550,7 +567,7 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             author_is_bot: msg.author.bot,
             is_processable_kind: router::should_process_turn_message(msg.kind),
             age_secs,
-            trimmed_text: intervention_text.clone(),
+            trimmed_text: o_threads::classification_text(&intervention_text, msg),
         };
         let outcome = match classify_catch_up_message_with_utility_resolution(
             &view,
@@ -720,11 +737,12 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             evidence.allowed_bot_ids,
             evidence.announce_resolution,
         );
-        let enqueue = A::enqueue_intervention(
+        let enqueue = o_threads::enqueue(
             api,
             shared,
             provider,
             channel_id,
+            msg,
             Intervention {
                 author_id: msg.author.id,
                 author_is_bot: msg.author.bot,

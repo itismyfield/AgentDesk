@@ -52,102 +52,53 @@ enum Refusal {
 
 #[tokio::test(flavor = "current_thread")]
 async fn rn1_foreign_spawn_nonce_keeps_restored_head_pg() {
-    if isolated(concat!(
+    let test = concat!(
         module_path!(),
         "::rn1_foreign_spawn_nonce_keeps_restored_head_pg"
-    )) {
-        restored_head_stays_held(Refusal::OtherSpawnNonce).await;
+    );
+    let cases = [
+        (
+            "rn1_foreign_spawn_nonce_keeps_restored_head_pg",
+            Refusal::OtherSpawnNonce,
+        ),
+        (
+            "rn2_blank_nonce_keeps_restored_head_pg",
+            Refusal::BlankNonce,
+        ),
+        (
+            "rn2_missing_context_keeps_restored_head_pg",
+            Refusal::MissingContext,
+        ),
+        (
+            "rn3_present_session_keeps_restored_head_pg",
+            Refusal::PresentSession,
+        ),
+        (
+            "rn3_present_dead_session_keeps_restored_head_pg",
+            Refusal::PresentDeadSession,
+        ),
+        (
+            "rn4_foreign_ownership_keeps_restored_head_pg",
+            Refusal::OtherOwnership,
+        ),
+        (
+            "rn5_unproved_successor_keeps_restored_head_pg",
+            Refusal::UnprovedSuccessor,
+        ),
+        ("process_pid_keeps_restored_head_pg", Refusal::ProcessPid),
+        ("probe_failure_keeps_restored_head_pg", Refusal::ProbeFailed),
+        (
+            "missing_endpoint_keeps_restored_head_pg",
+            Refusal::MissingEndpoint,
+        ),
+    ];
+    let Some(case) = isolated_case(test, &cases) else {
+        return;
+    };
+    if !isolated(test) {
+        return;
     }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn rn2_blank_nonce_keeps_restored_head_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::rn2_blank_nonce_keeps_restored_head_pg"
-    )) {
-        restored_head_stays_held(Refusal::BlankNonce).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn rn2_missing_context_keeps_restored_head_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::rn2_missing_context_keeps_restored_head_pg"
-    )) {
-        restored_head_stays_held(Refusal::MissingContext).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn rn3_present_session_keeps_restored_head_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::rn3_present_session_keeps_restored_head_pg"
-    )) {
-        restored_head_stays_held(Refusal::PresentSession).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn rn3_present_dead_session_keeps_restored_head_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::rn3_present_dead_session_keeps_restored_head_pg"
-    )) {
-        restored_head_stays_held(Refusal::PresentDeadSession).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn rn4_foreign_ownership_keeps_restored_head_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::rn4_foreign_ownership_keeps_restored_head_pg"
-    )) {
-        restored_head_stays_held(Refusal::OtherOwnership).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn rn5_unproved_successor_keeps_restored_head_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::rn5_unproved_successor_keeps_restored_head_pg"
-    )) {
-        restored_head_stays_held(Refusal::UnprovedSuccessor).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn process_pid_keeps_restored_head_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::process_pid_keeps_restored_head_pg"
-    )) {
-        restored_head_stays_held(Refusal::ProcessPid).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn probe_failure_keeps_restored_head_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::probe_failure_keeps_restored_head_pg"
-    )) {
-        restored_head_stays_held(Refusal::ProbeFailed).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn missing_endpoint_keeps_restored_head_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::missing_endpoint_keeps_restored_head_pg"
-    )) {
-        restored_head_stays_held(Refusal::MissingEndpoint).await;
-    }
+    restored_head_stays_held(case).await;
 }
 
 async fn restored_head_stays_held(refusal: Refusal) {

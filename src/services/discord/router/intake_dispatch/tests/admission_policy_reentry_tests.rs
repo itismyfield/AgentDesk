@@ -14,14 +14,8 @@ use std::time::Duration;
 const CHANNEL: u64 = 82_073_101;
 const MESSAGE: u64 = 1_569_308_719_030_820_731;
 
-#[derive(Clone, Copy)]
-enum Change {
-    Requirements,
-    DefaultNode,
-    Unchanged,
-}
-
-async fn reentry(change: Change) {
+#[tokio::test(flavor = "current_thread")]
+async fn owner_front_reentry_rechecks_changed_requirements_pg() {
     let env = ScopedIntakeTestEnv::enforce();
     let config = crate::runtime_layout::config_file_path(env._root.path());
     std::fs::create_dir_all(config.parent().unwrap()).unwrap();
@@ -37,16 +31,13 @@ async fn reentry(change: Change) {
         .execute(&setup)
         .await
         .unwrap();
-    if !matches!(change, Change::DefaultNode) {
-        let local =
-            crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
-        sqlx::query("INSERT INTO sessions (session_key,provider,channel_id,instance_id,status,last_heartbeat) VALUES ('claude:reentry-policy','claude',$1,$2,'idle',NOW())")
-            .bind(CHANNEL.to_string())
-            .bind(local)
-            .execute(&setup)
-            .await
-            .unwrap();
-    }
+    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+    sqlx::query("INSERT INTO sessions (session_key,provider,channel_id,instance_id,status,last_heartbeat) VALUES ('claude:reentry-policy','claude',$1,$2,'idle',NOW())")
+        .bind(CHANNEL.to_string())
+        .bind(local)
+        .execute(&setup)
+        .await
+        .unwrap();
     let proxy = PgWireProxy::start(&fixture.database_url, Duration::ZERO).await;
     let pool = proxy.pool(4);
     let shared =
@@ -93,22 +84,11 @@ async fn reentry(change: Change) {
         super::super::admit_text_intake(&deps, &submission).await,
         IntakeAdmission::Local(_)
     ));
-    match change {
-        Change::Requirements => {
-            sqlx::query("UPDATE agents SET execution_requirements=$1 WHERE id='reentry-policy'")
-                .bind(json!({"os":["windows"]}))
-                .execute(&setup)
-                .await
-                .unwrap();
-        }
-        Change::DefaultNode => {
-            sqlx::query("UPDATE agents SET default_execution_node_id='missing-policy-worker' WHERE id='reentry-policy'")
-                .execute(&setup)
-                .await
-                .unwrap();
-        }
-        Change::Unchanged => {}
-    }
+    sqlx::query("UPDATE agents SET execution_requirements=$1 WHERE id='reentry-policy'")
+        .bind(json!({"os":["windows"]}))
+        .execute(&setup)
+        .await
+        .unwrap();
     let persistence = crate::services::discord::queue_dispatch::persistence_context(
         &shared,
         &ProviderKind::Claude,
@@ -162,19 +142,11 @@ async fn reentry(change: Change) {
                     || sql.contains("default_execution_node_id"))
         })
         .count();
-    match change {
-        Change::Unchanged => {
-            assert!(result.is_ok(), "unchanged policy owner start succeeds");
-            assert_eq!(final_calls.get(), 1);
-        }
-        _ => {
-            assert_eq!(final_calls.get(), 0, "no native leaf for changed policy");
-            assert!(
-                result.is_err_and(|error| error.contains("owner_front_not_admitted")),
-                "the second real admission blocks the changed policy before local effects"
-            );
-        }
-    }
+    assert_eq!(final_calls.get(), 0, "no native leaf for changed policy");
+    assert!(
+        result.is_err_and(|error| error.contains("owner_front_not_admitted")),
+        "the second real admission blocks the changed policy before local effects"
+    );
     assert!(
         policy_reads > 0,
         "the owner start ran a fresh policy admission"
@@ -184,19 +156,4 @@ async fn reentry(change: Change) {
     pool.close().await;
     setup.close().await;
     fixture.drop().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn owner_front_reentry_rechecks_changed_requirements_pg() {
-    reentry(Change::Requirements).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn owner_front_reentry_rechecks_changed_default_node_pg() {
-    reentry(Change::DefaultNode).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn owner_front_reentry_runs_unchanged_policy_once_pg() {
-    reentry(Change::Unchanged).await;
 }

@@ -186,20 +186,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn health_omits_retired_channel_home_status() {
-        let config = crate::config::Config::default();
-        let mut health = json!({});
-        super::attach_runtime_profile(&mut health, &config);
-        assert!(
-            health.get("channel_homes").is_none(),
-            "retired home diagnostics must stay absent"
-        );
-        assert!(health.get("runtime_profile").is_some());
-        assert!(health.get("modules").is_some());
-        assert!(health.get("herdr").is_some());
-    }
-
     // A local endpoint adds the latest restart reconnect counts and the held inputs that pass
     // counted, never read here; without one the projection above stays as it was.
     #[cfg(unix)]

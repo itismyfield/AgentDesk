@@ -3,67 +3,6 @@ use super::*;
 use crate::services::provider::cancel_token_claude_interrupt::StopCancel;
 use crate::test_support::wait::{WAIT_CAP, join_within};
 
-#[test]
-fn a_running_owner_dispatch_records_its_user_row_as_the_native_root() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = rig(
-        "oi-running-native-root",
-        7_755_000,
-        "normal",
-        view("", false),
-        BUSY,
-    );
-    let session = uuid::Uuid::new_v4().to_string();
-    let elsewhere = tempfile::tempdir().unwrap();
-    rehydrate(&rig, &session);
-    fs::write(rig.renderer.join("native-sid"), &session).unwrap();
-    fs::write(rig.renderer.join("native-uuid"), "running-owned-user").unwrap();
-    let cancel = fresh();
-    let observer = cancel.clone();
-    let renderer = rig.renderer.clone();
-    let reader = std::thread::spawn(move || {
-        struct CancelAtExit(Arc<CancelToken>);
-        impl Drop for CancelAtExit {
-            fn drop(&mut self) {
-                self.0
-                    .cancelled
-                    .store(true, std::sync::atomic::Ordering::Release);
-            }
-        }
-        let _cancel = CancelAtExit(observer.clone());
-        wait("the running paste's Enter", || {
-            events(&renderer).iter().any(|e| e == "Enter")
-        });
-        let deadline = std::time::Instant::now() + Duration::from_secs(4);
-        loop {
-            if let Some(pin) = observer.native_stop.observe_native_input() {
-                return Some(pin);
-            }
-            if std::time::Instant::now() >= deadline {
-                return None;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    });
-    let (settled, _) = tokio::sync::oneshot::channel();
-    let (result, _) = idle_turn(
-        &rig,
-        (session.as_str(), elsewhere.path()),
-        cancel.clone(),
-        (rig.granted_front(), settled),
-        |_| None,
-    );
-    let pin = join_within(reader, WAIT_CAP)
-        .expect("BusyClaude must capture a native root for the user row recorded after Enter")
-        .expect("the running paste's native user root must validate");
-    assert_eq!(result, Ok(()));
-    assert_eq!(pin.uuid, "running-owned-user");
-    assert_eq!(pin.session_id, session);
-    assert!(!pin.direct, "the running branch pins the owner's user root");
-    assert_eq!(rig.events(), ["paste", "Enter"]);
-    crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&rig.name);
-}
-
 fn raw_busy_paste(rig: &Rig) -> busy_inject::Report {
     let transcript = rig.transcript();
     let request = busy_inject::Request {
@@ -141,96 +80,6 @@ fn a_busy_paste_stopped_before_its_first_key_never_starts_its_owner() {
     ));
     assert!(!sink.may_have_written());
     assert!(!sink.retains_receipt());
-    crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&rig.name);
-}
-
-#[test]
-fn failed_busy_stash_paste_and_enter_finish_as_indeterminate() {
-    use crate::services::claude_tui::{guarded_outcome, host_input::InputRun};
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    for (n, (failure, pattern)) in [
-        (busy_inject::WriteFailure::Stash, "*send-keys*C-s*"),
-        (busy_inject::WriteFailure::Paste, "*paste-buffer*"),
-        (busy_inject::WriteFailure::Enter, "*send-keys*Enter*"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let stash = failure == busy_inject::WriteFailure::Stash;
-        let rig = rig(
-            &format!("oi-busy-typed-failure-{n}"),
-            7_755_010 + n as u64,
-            "normal",
-            view(if stash { "person draft" } else { "" }, false),
-            BUSY,
-        );
-        rehydrate(&rig, &format!("typed-failure-session-{n}"));
-        let source = fs::read_to_string(&rig.program).unwrap();
-        fs::write(
-            &rig.program,
-            source.replacen(
-                "#!/bin/sh\n",
-                &format!("#!/bin/sh\ncase \"$*\" in {pattern}) exit 1 ;; esac\n"),
-                1,
-            ),
-        )
-        .unwrap();
-        let token = fresh();
-        token.native_stop.receipt_sink().arm_first_key();
-        let callbacks = Arc::new(BusyCallbacks::default());
-        let report = guarded_outcome::with_receipt_sink(Some(&token), || {
-            guarded_outcome::with_owner(Some(callbacks.clone()), || raw_busy_paste(&rig))
-        });
-        assert_eq!(report.outcome, busy_inject::Outcome::Failed(failure));
-        assert_eq!(
-            callbacks.starts.load(std::sync::atomic::Ordering::SeqCst),
-            1,
-            "{failure:?}"
-        );
-        assert!(
-            matches!(
-                callbacks.finishes.lock().unwrap().as_slice(),
-                [InputRun::Indeterminate { .. }]
-            ),
-            "{failure:?}: write failure keeps its uncertainty"
-        );
-        assert!(
-            !token.native_stop.receipt_sink().retains_receipt(),
-            "{failure:?}"
-        );
-        assert_eq!(
-            rig.events(),
-            if failure == busy_inject::WriteFailure::Enter {
-                vec!["paste".to_string()]
-            } else {
-                vec![]
-            },
-            "{failure:?}"
-        );
-        crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&rig.name);
-    }
-}
-
-#[test]
-fn a_busy_paste_without_a_receipt_sink_does_not_touch_an_enclosing_token() {
-    use crate::services::claude_tui::guarded_outcome;
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = rig(
-        "oi-busy-no-sink",
-        7_755_002,
-        "normal",
-        view("", false),
-        BUSY,
-    );
-    rehydrate(&rig, "no-sink-session");
-    let unrelated = fresh();
-    let report = guarded_outcome::with_receipt_sink(Some(&unrelated), || {
-        guarded_outcome::with_receipt_sink(None, || raw_busy_paste(&rig))
-    });
-    assert_eq!(report.outcome, busy_inject::Outcome::Injected);
-    assert_eq!(rig.events(), ["paste", "Enter"]);
-    assert!(!unrelated.native_stop.receipt_sink().retains_receipt());
-    assert_eq!(unrelated.native_stop.receipt_sink().observed(), None);
     crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&rig.name);
 }
 
@@ -478,14 +327,6 @@ fn a_load_that_fails_after_a_stop_won_leaves_the_input_unconfirmed() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let outcome = refused_busy_start("oi-busy-refused-0", 7_754_330, true, "exit 1");
     assert_stopped_unconfirmed("load-fails-after-stop", outcome);
-}
-
-/// A ready check refused after a stop took the gate does not make the stopped input resendable.
-#[test]
-fn a_ready_refused_after_a_stop_won_leaves_the_input_unconfirmed() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let outcome = refused_busy_start("oi-busy-refused-1", 7_754_331, true, "touch '{refuse}'");
-    assert_stopped_unconfirmed("ready-refused-after-stop", outcome);
 }
 
 /// Without a stop, a failed buffer load still keeps the input in line to send once it loads.

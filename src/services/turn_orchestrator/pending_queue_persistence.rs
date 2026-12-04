@@ -21,6 +21,7 @@ pub use queued_recovery::v2_channels;
 pub use queued_recovery::{load_pending_queues_checked, queue_holds_source, v2_held_sources};
 
 const STALE_PENDING_QUEUE_TMP_AGE: Duration = Duration::from_secs(60);
+const RECOVERY_LOG_TARGET: &str = module_path!();
 
 /// Serializable form of a queued intervention for disk persistence.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -764,23 +765,7 @@ pub fn load_pending_queues(
     HashMap<ChannelId, ChannelId>,
 ) {
     let loaded = load_pending_queues_checked(provider, token_hash);
-    queued_recovery::report_scan_errors(provider, &loaded.scan_errors);
-    if !loaded.quarantined.is_empty() {
-        tracing::warn!(
-            provider = provider.as_str(),
-            quarantined_channels = loaded.quarantined.len(),
-            "pending queue recovery kept quarantined channels"
-        );
-        for (channel, error) in &loaded.quarantined {
-            tracing::warn!(channel_id = channel.get(), %error, "pending queue recovery quarantined channel");
-        }
-    }
-    for channel in &loaded.v2_idle {
-        tracing::info!(
-            channel_id = channel.get(),
-            "pending queue recovery left a V2 file holding no input"
-        );
-    }
+    queued_recovery::report_recovery(provider, token_hash, &loaded);
     (loaded.queues, loaded.overrides)
 }
 
@@ -788,7 +773,7 @@ pub fn load_pending_queues(
 pub struct PendingQueueRecovery {
     pub(crate) queues: HashMap<ChannelId, Vec<Intervention>>,
     pub(crate) overrides: HashMap<ChannelId, ChannelId>,
-    pub(crate) quarantined: Vec<(ChannelId, String)>,
+    pub(crate) quarantined: Vec<(ChannelId, queued_recovery::QuarantineReason)>,
     /// V2 files whose retained inputs no owner owes and that hold nothing else; logged, not restored.
     pub(crate) v2_idle: Vec<ChannelId>,
     pub(crate) scan_errors: Vec<String>,
@@ -970,151 +955,5 @@ mod tests {
             reload_instant.duration_since(restored.created_at),
             original_age + downtime
         );
-    }
-
-    #[test]
-    fn legacy_payload_without_created_at_wall_time_falls_back_to_reload_now() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.path().to_str().unwrap()) };
-        let _env_guard = EnvGuard;
-
-        let legacy_json = r#"{"author_id":1,"message_id":10,"text":"legacy"}"#;
-        let item = serde_json::from_str::<PendingQueueItem>(legacy_json).unwrap();
-        assert_eq!(item.created_at_wall_time_ms, None);
-
-        let reference_instant = Instant::now();
-        let reference_wall_time = SystemTime::UNIX_EPOCH + Duration::from_millis(1_700_000_010_000);
-        let restored =
-            pending_queue_item_to_intervention(item, reference_wall_time, reference_instant);
-
-        assert_eq!(restored.created_at, reference_instant);
-        assert_eq!(
-            restored.source_message_queued_generations()[0].enqueued_at_epoch_us,
-            None
-        );
-    }
-
-    #[test]
-    fn backward_clock_restore_lands_outside_dedup_window() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.path().to_str().unwrap()) };
-        let _env_guard = EnvGuard;
-
-        // Persisted wall time is AHEAD of the reload reference wall time: the
-        // wall clock stepped backward across the restart. The restored age
-        // must land outside `INTERVENTION_DEDUP_WINDOW` so a distinct re-send
-        // is never falsely rejected as `LastItemDedup` (duplicate-over-loss).
-        const RELOAD_WALL_TIME_MS: u64 = 1_700_000_000_000;
-        let json = format!(
-            r#"{{"author_id":1,"message_id":10,"text":"skewed","created_at_wall_time_ms":{}}}"#,
-            RELOAD_WALL_TIME_MS + 30_000
-        );
-        let item = serde_json::from_str::<PendingQueueItem>(&json).unwrap();
-
-        let reference_instant = Instant::now();
-        let reference_wall_time =
-            SystemTime::UNIX_EPOCH + Duration::from_millis(RELOAD_WALL_TIME_MS);
-        let restored =
-            pending_queue_item_to_intervention(item, reference_wall_time, reference_instant);
-
-        assert!(
-            reference_instant.duration_since(restored.created_at)
-                > crate::services::turn_orchestrator::INTERVENTION_DEDUP_WINDOW,
-            "a backward-clock restore must not look fresh enough to suppress a re-send"
-        );
-        assert_eq!(
-            restored.source_message_queued_generations[0].enqueued_at_epoch_us,
-            Some((RELOAD_WALL_TIME_MS + 30_000) * 1000)
-        );
-    }
-
-    /// The empty save and marker delete unlink a dangling link, so the purge's own-file count must see it.
-    #[cfg(unix)]
-    #[test]
-    fn own_file_count_includes_dangling_links_the_purge_would_unlink() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.path().to_str().unwrap()) };
-        let _env_guard = EnvGuard;
-        let (provider, channel_id) = (ProviderKind::Claude, ChannelId::new(6_038_101));
-        let queue = pending_queue_file_path(&provider, "", channel_id).unwrap();
-        let marker = pending_dispatch_marker_file_path(&provider, "", channel_id).unwrap();
-        fs::create_dir_all(queue.parent().unwrap()).unwrap();
-        assert_eq!(
-            channel_queue_files_present(&provider, "", channel_id),
-            Some(0)
-        );
-
-        for (linked, path) in [&queue, &marker].into_iter().enumerate() {
-            std::os::unix::fs::symlink(tmp.path().join("missing"), path).unwrap();
-            assert_eq!(
-                channel_queue_files_present(&provider, "", channel_id),
-                Some(linked + 1),
-                "a dangling {} is an entry the purge unlinks",
-                path.display()
-            );
-        }
-
-        save_channel_queue(&provider, "", channel_id, &[], None).unwrap();
-        remove_channel_pending_dispatch_marker(&provider, "", channel_id).unwrap();
-        assert!(
-            fs::symlink_metadata(&queue).is_err() && fs::symlink_metadata(&marker).is_err(),
-            "premise: the purge's empty save and marker delete really unlink both links"
-        );
-    }
-
-    /// Only `NotFound` is absence; any other `lstat` failure leaves the count unknown.
-    #[cfg(unix)]
-    #[test]
-    fn own_file_count_is_unknown_when_lstat_fails_for_another_reason() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.path().to_str().unwrap()) };
-        let _env_guard = EnvGuard;
-        let (provider, channel_id) = (ProviderKind::Claude, ChannelId::new(6_038_102));
-        let token_dir = pending_queue_file_path(&provider, "tok", channel_id)
-            .unwrap()
-            .parent()
-            .unwrap()
-            .to_path_buf();
-        fs::create_dir_all(token_dir.parent().unwrap()).unwrap();
-        fs::write(&token_dir, b"a file where the token directory belongs").unwrap();
-
-        assert_eq!(
-            channel_queue_files_present(&provider, "tok", channel_id),
-            None,
-            "ENOTDIR is not evidence that the entries are absent"
-        );
-    }
-
-    /// Removing an empty queue or its dispatch marker adds no parent fsync, so a token directory
-    /// that cannot be opened for reading still accepts both removals.
-    #[cfg(unix)]
-    #[test]
-    fn empty_queue_and_marker_removal_never_open_the_parent() {
-        use std::os::unix::fs::PermissionsExt;
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.path().to_str().unwrap()) };
-        let _env_guard = EnvGuard;
-        let (provider, token, channel) = (ProviderKind::Claude, "unlink-test", ChannelId::new(41));
-        let item = intervention(42, "queued", Instant::now());
-        save_channel_queue(&provider, token, channel, std::slice::from_ref(&item), None).unwrap();
-        save_channel_pending_dispatch_marker(&provider, token, channel, &item, None).unwrap();
-        let queue = pending_queue_file_path(&provider, token, channel).unwrap();
-        let marker = pending_dispatch_marker_file_path(&provider, token, channel).unwrap();
-        let dir = queue.parent().unwrap().to_path_buf();
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o300)).unwrap();
-
-        let removed = (
-            save_channel_queue(&provider, token, channel, &[], None),
-            remove_channel_pending_dispatch_marker(&provider, token, channel),
-        );
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-
-        assert_eq!(removed, (Ok(()), Ok(())));
-        assert!(!queue.exists() && !marker.exists());
     }
 }

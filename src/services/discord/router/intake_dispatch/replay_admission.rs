@@ -444,9 +444,6 @@ pub(crate) async fn prepare_effect_start(
             let nonce = receipt.episode_nonce.as_deref().unwrap_or_default();
             if effect.requires_prior_ack() {
                 let saved = effect.save(ctx.pool, receipt.id, nonce).await;
-                #[cfg(test)]
-                let saved =
-                    test_activation::lose_ack(&format!("projection:{}", input.channel), saved);
                 saved.map_err(StartRefusal::Write)?;
             }
             if let Some(session_key) = projection.session_key.as_deref() {
@@ -487,14 +484,6 @@ pub(crate) mod test_activation {
     /// The channel's next committed begin loses its acknowledgement.
     pub(crate) fn lose_next_ack(channel: u64) {
         ACK_LOST.lock().unwrap().push(channel.to_string());
-    }
-
-    /// The next committed busy projection loses its acknowledgement.
-    pub(crate) fn lose_next_projection_ack(channel: u64) {
-        ACK_LOST
-            .lock()
-            .unwrap()
-            .push(format!("projection:{channel}"));
     }
 
     pub(super) fn lose_ack<T>(

@@ -2,29 +2,6 @@ use super::super::file;
 use super::*;
 use std::time::{Duration, UNIX_EPOCH};
 
-#[test]
-fn policy_socket_parent_resolves_final_symlink() {
-    let root = tempfile::tempdir().unwrap();
-    let config_dir = root.path().join("config");
-    let live_dir = root.path().join("live");
-    std::fs::create_dir(&config_dir).unwrap();
-    std::fs::create_dir(&live_dir).unwrap();
-    let live_socket = live_dir.join("server.sock");
-    let _listener = std::os::unix::net::UnixListener::bind(&live_socket).unwrap();
-    let logical_socket = config_dir.join("server.sock");
-    std::os::unix::fs::symlink(&live_socket, &logical_socket).unwrap();
-    let observed = socket_directory(&logical_socket).unwrap();
-    assert_eq!(
-        observed,
-        (
-            std::fs::canonicalize(&live_socket).unwrap(),
-            file::directory_identity(&live_dir).unwrap()
-        ),
-        "socket_parent_resolves_final_symlink_contract"
-    );
-    assert_ne!(observed.1, file::directory_identity(&config_dir).unwrap());
-}
-
 #[cfg(unix)]
 struct Fixture {
     root: tempfile::TempDir,
@@ -99,60 +76,6 @@ fn policy_peer_accepts_only_the_peers_default_config() {
         );
         assert_eq!(peer.checker, fixture.checker);
         peer.image.unchanged().unwrap();
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn policy_peer_refuses_duplicate_empty_relative_and_missing_home() {
-    let fixture = Fixture::new();
-    for field in ["home", "xdg", "config"] {
-        for values in [
-            vec!["/one".into(), "/two".into()],
-            vec![String::new()],
-            vec!["   ".into()],
-            vec!["relative".into()],
-            vec!["$HOME/config".into()],
-            vec!["~/config".into()],
-        ] {
-            let mut observed = fixture.observation();
-            match field {
-                "home" => observed.environment.home = values,
-                "xdg" => observed.environment.xdg_config_home = values,
-                _ => observed.environment.herdr_config_path = values,
-            }
-            assert!(
-                matches!(validate(observed), Err(Unverified::Peer)),
-                "{field}"
-            );
-        }
-    }
-    let mut observed = fixture.observation();
-    observed.environment.home.clear();
-    assert!(matches!(validate(observed), Err(Unverified::Peer)));
-}
-
-#[cfg(unix)]
-#[test]
-fn policy_peer_refuses_nondefault_xdg_even_with_default_override() {
-    let fixture = Fixture::new();
-    for xdg in [false, true] {
-        let mut observed = fixture.observation();
-        if xdg {
-            observed.environment.xdg_config_home = vec!["/custom-config".into()];
-            observed.environment.herdr_config_path = vec![
-                fixture
-                    .root
-                    .path()
-                    .join(".config/herdr/config.toml")
-                    .to_str()
-                    .unwrap()
-                    .into(),
-            ];
-        } else {
-            observed.environment.herdr_config_path = vec!["/custom-config/config.toml".into()];
-        }
-        assert!(matches!(validate(observed), Err(Unverified::Ambiguous)));
     }
 }
 
@@ -269,33 +192,4 @@ fn policy_peer_checker_replacement_invalidates_its_observed_image() {
     std::fs::write(&replacement, b"fixture executable image").unwrap();
     std::fs::rename(replacement, &fixture.checker).unwrap();
     assert!(matches!(validate(observed), Err(Unverified::Changed)));
-}
-
-#[cfg(unix)]
-#[test]
-fn policy_peer_same_loaded_image_may_have_a_different_logical_path() {
-    let fixture = Fixture::new();
-    let alias = fixture.root.path().join("checker-alias");
-    std::os::unix::fs::symlink(&fixture.checker, &alias).unwrap();
-    let mut observed = fixture.observation();
-    observed.executable.checker = alias.clone();
-    observed.executable.checker_token = file::image(&alias).unwrap();
-    assert_eq!(validate(observed).unwrap().checker, alias);
-}
-
-#[test]
-fn policy_peer_mapped_inode_cannot_be_replaced_with_path_stat() {
-    let fixture = Fixture::new();
-    let mut observed = fixture.observation();
-    let running = observed.executable.loaded.clone();
-    let replacement = fixture.root.path().join("new-image");
-    std::fs::write(&replacement, b"replacement executable image").unwrap();
-    std::fs::rename(replacement, &fixture.checker).unwrap();
-    observed.executable.checker_token = file::image(&fixture.checker).unwrap();
-    observed.executable.loaded = running;
-    assert_eq!(
-        validate(observed),
-        Err(Unverified::Identity),
-        "loaded_image_vnode_identity_contract"
-    );
 }

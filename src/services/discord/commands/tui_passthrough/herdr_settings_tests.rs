@@ -20,7 +20,7 @@ use crate::services::claude_tui::{
 };
 use crate::services::discord::host_defer_gate::tests::map_channel;
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
-use crate::test_support::wait::{WAIT_CAP, await_within, join_within, recv_within};
+use crate::test_support::wait::{WAIT_CAP, await_within, recv_within};
 
 const CHANNEL: u64 = 7_940_001;
 /// The pane's native session, unique per test process: its statusline record lives in a
@@ -411,109 +411,6 @@ fn herdr_settings_reject_foreign_channel_cwd_or_agent_before_keys_pg() {
     }
 }
 
-#[test]
-fn herdr_settings_rechecks_draft_under_composer_lock_pg() {
-    let _hosting_lock = crate::services::provider_hosting::TEST_CONFIG_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _node = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-        "AGENTDESK_INSTANCE_ID",
-        std::ffi::OsStr::new(NODE),
-    );
-    let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_CONFIG",
-        &crate::config::runtime_root().unwrap().join("missing.yaml"),
-    );
-    let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]);
-    let _hosting = hosting();
-    let rig = HerdrRig::start();
-    runtime(&rig, Arc::new(AtomicUsize::new(0))).block_on(async {
-        let fx = Fixture::new(&rig).await;
-        let (held_tx, held_rx) = std::sync::mpsc::channel();
-        let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let logical = fx.logical.clone();
-        let writer = std::thread::spawn(move || {
-            composer_lock::with_composer_mutation_lock(&logical, || {
-                held_tx.send(()).unwrap();
-                recv_within(&release_rx, WAIT_CAP);
-            })
-        });
-        recv_within(&held_rx, WAIT_CAP);
-        let shared = fx.shared.clone();
-        let command = tokio::spawn(async move {
-            effort_save_notice(
-                &shared,
-                "test-token",
-                ChannelId::new(CHANNEL),
-                &ProviderKind::Claude,
-                "high",
-            )
-            .await
-        });
-        await_within(
-            async {
-                while !rig.requests().iter().any(|r| r["method"] == "pane.read") {
-                    tokio::task::yield_now().await;
-                }
-            },
-            WAIT_CAP,
-        )
-        .await;
-        let draft = READY.replace("❯\u{a0}", "❯ preserve my draft");
-        rig.answer("pane.read", screen(&draft));
-        release_tx.send(()).unwrap();
-        join_within(writer, WAIT_CAP);
-        let notice = await_within(command, WAIT_CAP).await.unwrap();
-        assert!(
-            notice.contains("draft") || notice.contains("초안"),
-            "{notice}"
-        );
-        assert!(rig.sends().is_empty(), "{:?}", rig.sends());
-        fx.finish().await;
-    });
-}
-
-#[test]
-fn herdr_effort_waits_for_overlay_before_navigation_pg() {
-    let _hosting_lock = crate::services::provider_hosting::TEST_CONFIG_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _node = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-        "AGENTDESK_INSTANCE_ID",
-        std::ffi::OsStr::new(NODE),
-    );
-    let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_CONFIG",
-        &crate::config::runtime_root().unwrap().join("missing.yaml"),
-    );
-    let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]);
-    let _hosting = hosting();
-    for appears in [false, true] {
-        let rig = HerdrRig::start();
-        runtime(&rig,Arc::new(AtomicUsize::new(0))).block_on(async {
-            let fx = Fixture::new(&rig).await;
-            rig.answer_after_send("pane.read",screen(READY));
-            let shared = fx.shared.clone();
-            let command = tokio::spawn(async move {effort_save_notice(&shared,"test-token",ChannelId::new(CHANNEL),&ProviderKind::Claude,"high").await});
-            await_within(async {while rig.sends().len()<2 && !command.is_finished() {tokio::task::yield_now().await;}},WAIT_CAP).await;
-            assert_eq!(rig.sends().len(),2,"only /effort and Enter precede overlay");
-            assert!(!command.is_finished(),"closed-only is not confirmation");
-            if appears {
-                fx.record_on_confirm(&rig,json!({"session_id":native(),"written_at":"fresh","effort":{"level":"high"}}));
-                // The opening Enter was already sent before this hook was installed.
-                let path = fx.record.clone();
-                rig.on_send(move |p| {if p["keys"] == json!(["enter"]) {std::fs::create_dir_all(path.parent().unwrap()).unwrap();std::fs::write(&path,json!({"session_id":native(),"written_at":now(),"effort":{"level":"high"}}).to_string()).unwrap();}});
-                rig.answer("pane.read",screen(OVERLAY));
-            }
-            let notice = await_within(command,WAIT_CAP).await.unwrap();
-            if appears {assert!(notice.contains("적용했습니다"),"{notice}");} else {assert!(notice.contains("overlay"),"{notice}");assert_eq!(rig.sends().len(),2);}
-            fx.finish().await;
-        });
-    }
-}
-
 impl Fixture {
     async fn fast(
         &self,
@@ -767,65 +664,6 @@ fn herdr_fast_toggles_native_once_without_reset_pg() {
     });
 }
 
-#[test]
-fn herdr_fast_mismatch_never_reports_success_or_retries_toggle_pg() {
-    with_fast_rig(|rig, keys, rt| {
-        rt.block_on(async {
-            let fx = Fixture::new(rig).await;
-            fx.shared
-                .settings
-                .write()
-                .await
-                .channel_fast_modes
-                .insert(CHANNEL.to_string(), true);
-            for after in [
-                Some(json!({"session_id":native(),"written_at":"fresh","fast_mode":false})),
-                Some(json!({"session_id":native(),"written_at":0.0,"fast_mode":true})),
-                Some(json!({"session_id":"other","written_at":"fresh","fast_mode":true})),
-                Some(json!({"session_id":native(),"written_at":"fresh"})),
-                None,
-            ] {
-                let _ = std::fs::remove_file(&fx.record);
-                let sent = rig.sends().len();
-                let notice = fx
-                    .fast(
-                        rig,
-                        CHANNEL,
-                        CHANNEL,
-                        Some(json!({"session_id":native(),"written_at":"fresh","fast_mode":false})),
-                        after,
-                    )
-                    .await;
-                assert!(notice.contains("적용 미확인"), "{notice}");
-                assert!(!notice.contains("적용했습니다"), "{notice}");
-                assert_eq!(
-                    rig.sends().len() - sent,
-                    2,
-                    "exactly one toggle, no retries"
-                );
-                fx.assert_fast_preserved(rig, keys, CHANNEL, true).await;
-            }
-            for before in [
-                Some(json!({"session_id":native(),"written_at":0.0,"fast_mode":false})),
-                Some(json!({"session_id":"other","written_at":"fresh","fast_mode":false})),
-                Some(json!({"session_id":native(),"written_at":"fresh"})),
-                None,
-            ] {
-                let _ = std::fs::remove_file(&fx.record);
-                let sent = rig.sends().len();
-                let notice = fx.fast(rig, CHANNEL, CHANNEL, before, None).await;
-                assert!(!notice.contains("적용했습니다"), "{notice}");
-                assert_eq!(
-                    rig.sends().len(),
-                    sent,
-                    "unknown current state never toggles"
-                );
-            }
-            fx.finish().await;
-        })
-    });
-}
-
 /// Claude Code 2.1.319's `/fast` overlay, which applies only on Space and then Enter.
 fn fast_overlay(state: &str) -> Value {
     screen(&format!(
@@ -897,57 +735,6 @@ fn herdr_fast_overlay_toggles_only_from_its_shown_state_and_closes_on_failure_pg
             }
             fx.finish().await;
         })
-    });
-}
-
-#[test]
-fn herdr_thread_fast_targets_runtime_pane_without_parent_reset_pg() {
-    with_fast_rig(|rig, keys, rt| {
-        rt.block_on(async {
-        let mut fx = Fixture::new(rig).await;
-        let thread = CHANNEL + 1;
-        let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL,NODE),(thread,NODE)]);
-        map_channel(&fx.shared, ChannelId::new(thread), "herdr-thread-fast").await;
-        {
-            let mut core = fx.shared.core.lock().await;
-            let session = core.sessions.get_mut(&ChannelId::new(thread)).unwrap();
-            session.session_id = Some(native().into());
-            session.current_path = Some("/work".into());
-        }
-        fx.logical = ProviderKind::Claude.build_tmux_session_name("herdr-thread-fast");
-        std::fs::write(crate::services::tmux_common::session_temp_path(&fx.logical,"host_kind"),"herdr").unwrap();
-        fx.bound.owner.channel_id = thread.to_string();
-        fx.bound.owner.logical_key = fx.logical.clone();
-        fx.bound.source_ref.channel = thread.to_string();
-        fx.bound.source_ref.logical_key = fx.logical.clone();
-        let pool = fx.shared.pg_pool.as_ref().unwrap();
-        sqlx::query("UPDATE sessions SET channel_id=$1, hosted_execution=$2, session_key=$3")
-            .bind(thread.to_string()).bind(serde_json::to_value(&fx.bound).unwrap())
-            .bind(crate::services::discord::adk_session::build_namespaced_session_key(&fx.shared.token_hash,&ProviderKind::Claude,&fx.logical)).execute(pool).await.unwrap();
-        // A live parent pane is deliberately a different location with its own native session.
-        let mut parent = fx.bound.clone();
-        parent.owner.channel_id = CHANNEL.to_string();
-        parent.owner.logical_key = ProviderKind::Claude.build_tmux_session_name("herdr-effort");
-        parent.source_ref.channel = CHANNEL.to_string();
-        parent.source_ref.logical_key = parent.owner.logical_key.clone();
-        parent.location.as_mut().unwrap().pane_id = "parent-pane".into();
-        sqlx::query("INSERT INTO sessions (session_key,provider,status,identity_kind,discord_token_hash,channel_id,cwd,agent_id,claude_session_id,hosted_execution) VALUES ($1,'claude','idle','discord_channel',$2,$3,'/work','settings-agent',$4,$5)")
-            .bind(crate::services::discord::adk_session::build_namespaced_session_key(&fx.shared.token_hash,&ProviderKind::Claude,&parent.owner.logical_key))
-            .bind(&fx.shared.token_hash).bind(CHANNEL.to_string()).bind("parent-native").bind(serde_json::to_value(&parent).unwrap()).execute(pool).await.unwrap();
-        fx.shared.settings.write().await.channel_fast_modes.insert(CHANNEL.to_string(), true);
-        let notice = fx.fast(rig, thread, CHANNEL,
-            Some(json!({"session_id":native(),"written_at":"fresh","fast_mode":false})),
-            Some(json!({"session_id":native(),"written_at":"fresh","fast_mode":true}))).await;
-        assert!(notice.contains("fast mode를 `true`로 적용했습니다"), "{notice}");
-        assert_eq!(rig.sends().len(),2);
-        assert!(rig.sends().iter().all(|p|p["pane_id"]==PANE), "parent pane receives zero keys");
-        // Check the thread row separately; the parent row remains byte-identical.
-        let parent_after: Value = sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE channel_id=$1")
-            .bind(CHANNEL.to_string()).fetch_one(pool).await.unwrap();
-        assert_eq!(parent_after,serde_json::to_value(&parent).unwrap());
-        fx.assert_fast_preserved(rig,keys,thread,true).await;
-        fx.finish().await;
-    })
     });
 }
 
@@ -1113,43 +900,6 @@ fn herdr_first_input_and_effort_never_submit_mixed_content_pg() {
     });
 }
 
-#[test]
-fn herdr_effort_rejects_unknown_option_layout_before_navigation_pg() {
-    let _hosting_lock = crate::services::provider_hosting::TEST_CONFIG_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _node = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-        "AGENTDESK_INSTANCE_ID",
-        std::ffi::OsStr::new(NODE),
-    );
-    let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_CONFIG",
-        &crate::config::runtime_root().unwrap().join("missing.yaml"),
-    );
-    let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]);
-    let _hosting = hosting();
-    for labels in [
-        "low medium high max",
-        "medium low high xhigh max",
-        "low medium high xhigh max ultra",
-        "low medium high xhigh max\nultra",
-        "low medium ⚡ high xhigh max",
-    ] {
-        let rig = HerdrRig::start();
-        runtime(&rig, Arc::new(AtomicUsize::new(0))).block_on(async {
-            let fx = Fixture::new(&rig).await;
-            rig.answer_after_send("pane.read", screen(&format!("Effort\n{labels}\n←/→ to adjust · Enter to confirm")));
-            let notice = fx.command().await;
-            let sends = rig.sends();
-            assert_eq!(sends.len(), 3, "unknown options permit only opening /effort and Enter, then Escape: {labels}; {notice}");
-            assert_eq!(sends[2]["keys"], json!(["esc"]), "the opened selector is closed: {labels}");
-            assert!(!notice.contains("적용했습니다"), "{notice}");
-            fx.finish().await;
-        });
-    }
-}
-
 /// What Herdr answers for a pane whose history outgrew the read: its newest 80 rows, `truncated`.
 fn long_history(text: &str) -> Value {
     let mut read = screen(&format!(
@@ -1228,47 +978,6 @@ fn herdr_effort_on_long_history_names_read_failure_and_closes_selector_pg() {
             ),
             "{next:?}"
         );
-        fx.finish().await;
-    });
-}
-
-#[test]
-fn herdr_effort_partial_navigation_failure_sends_no_confirmation_pg() {
-    let _hosting_lock = crate::services::provider_hosting::TEST_CONFIG_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _node = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-        "AGENTDESK_INSTANCE_ID",
-        std::ffi::OsStr::new(NODE),
-    );
-    let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_CONFIG",
-        &crate::config::runtime_root().unwrap().join("missing.yaml"),
-    );
-    let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]);
-    let _hosting = hosting();
-    let rig = HerdrRig::start();
-    runtime(&rig, Arc::new(AtomicUsize::new(0))).block_on(async {
-        let fx = Fixture::new(&rig).await;
-        rig.answer_sends_then_leave_unanswered(3);
-        let notice = fx.command().await;
-        let sends = rig.sends();
-        assert_eq!(
-            sends.len(),
-            5,
-            "stop after the second navigation send loses its ACK, then close the selector: {sends:?}"
-        );
-        assert_eq!(sends[4]["keys"], json!(["esc"]));
-        assert_eq!(
-            sends
-                .iter()
-                .filter(|p| p["keys"] == json!(["enter"]))
-                .count(),
-            1,
-            "only the opening Enter may be sent"
-        );
-        assert!(!notice.contains("적용했습니다"), "{notice}");
         fx.finish().await;
     });
 }

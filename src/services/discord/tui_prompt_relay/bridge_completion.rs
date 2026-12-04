@@ -237,17 +237,7 @@ mod tests {
         }
     }
 
-    /// #5464 S2 — `:9`'s ABSENT row is NO EVIDENCE, not failure.
-    ///
-    /// This is a NEGATIVE probe: it asks whether OUR durable row testifies to a
-    /// missed delivery. With no row there is no witness at all — not a witness
-    /// for failure — so it folds to `None` and the caller returns `Ok(())`.
-    /// That is the landed contract (#5844); `turn_bridge/context.rs:3-8` gives
-    /// its basis: "Delivery evidence still comes from the durable row, never
-    /// from this signal." `s3t4_finalized_accepts_successor_and_missing_row`
-    /// pins the disposition only through the adapter, where it is
-    /// indistinguishable from the identity fold at `:10-12` (sibling test), so
-    /// a later lane could fail-close one fold and still be green here.
+    /// Delivery evidence belongs to the durable row for this turn.
     #[test]
     fn missing_durable_row_is_contracted_as_no_evidence_not_failure() {
         let temp = tempfile::tempdir().expect("temp runtime root");
@@ -288,132 +278,50 @@ mod tests {
             )
             .is_some(),
             "premise: with OUR uncommitted row present the probe must testify, \
-             or the absence case below proves nothing"
+             or the foreign and missing cases below prove nothing"
         );
 
-        std::fs::remove_file(&path).expect("remove the durable row");
-        assert!(
-            !path.exists(),
-            "premise: the durable row must actually be gone"
-        );
-        assert!(
-            tui_direct_bridge_uncommitted_delivery_error(
-                &provider,
-                channel_id,
-                user_msg_id,
-                current_msg_id,
-            )
-            .is_none(),
-            "an ABSENT durable row is no evidence of a missed delivery; \
-             promoting it to an error would fail-close every rowless turn"
-        );
-        assert_eq!(
-            ensure_tui_direct_bridge_delivery_committed(
-                &provider,
-                channel_id,
-                user_msg_id,
-                current_msg_id,
-                tmux,
-                &lease,
-                None,
-                false,
-            ),
-            Ok(()),
-            "…and the caller's disposition for an absent row is Ok — the landed \
-             contract s3t4 pins through the adapter"
-        );
-    }
-
-    /// #5464 S2 — `:10-12`'s FOREIGN row is NO EVIDENCE, not failure.
-    ///
-    /// A row carrying ANOTHER turn's identity says nothing about THIS turn's
-    /// delivery; reading it as failure is "another turn's ACK" in the negative
-    /// direction, which `docs/relay-state-contract.md:41` forbids in either
-    /// polarity. The absent fold (`:9`) and this one reach the SAME `Ok`, and
-    /// that sameness is INTENTIONAL rather than a defect awaiting repair: this
-    /// seam's whole input is `(provider, channel_id, user_msg_id,
-    /// current_msg_id)` plus the one row on disk, so nothing observable
-    /// separates "no witness" from "someone else's witness".
-    #[test]
-    fn foreign_durable_row_is_contracted_as_no_evidence_not_failure() {
-        let temp = tempfile::tempdir().expect("temp runtime root");
-        let _root = crate::config::set_agentdesk_root_for_test(temp.path());
-
-        let provider = ProviderKind::Codex;
-        let channel_id = ChannelId::new(88_301);
-        let foreign_user = MessageId::new(88_302);
-        let foreign_current = MessageId::new(88_303);
-        let tmux = "AgentDesk-codex-s2-foreign";
-        let lease = ExternalInputRelayLease::unassigned(Some(channel_id.get()));
-
-        let foreign = super::super::build_tui_direct_bridge_inflight_state(
-            provider.clone(),
-            channel_id,
-            foreign_user,
-            foreign_current,
-            "another turn",
-            tmux,
-            temp.path().join("out.jsonl").as_path(),
-            0,
-            &lease,
-        );
-        super::super::super::inflight::save_inflight_state(&foreign).expect("save inflight");
-
-        // PREMISE: this row, probed with ITS OWN identity, IS an uncommitted
-        // delivery error. Without it the `None`s below could come from the
-        // committed fold (`:13`) or the delivered fold (`:16-19`) instead of
-        // the identity fold (`:10-12`), pinning the wrong line.
-        assert!(
-            tui_direct_bridge_uncommitted_delivery_error(
-                &provider,
-                channel_id,
-                foreign_user,
-                foreign_current,
-            )
-            .is_some(),
-            "premise: the seeded row must be an uncommitted delivery error for \
-             its OWN turn, or the identity fold is not what returns None below"
-        );
-
-        // `:10` is a DISJUNCTION — either half alone makes the row foreign, so
-        // probe both and neither half can hide behind the other.
-        for (label, user_msg_id, current_msg_id) in [
+        for (label, mismatched_user, mismatched_current) in [
             (
                 "user_msg_id differs",
                 MessageId::new(88_304),
-                foreign_current,
+                current_msg_id,
             ),
             (
                 "current_msg_id differs",
-                foreign_user,
+                user_msg_id,
                 MessageId::new(88_305),
             ),
+            ("row is absent", user_msg_id, current_msg_id),
         ] {
+            if mismatched_user == user_msg_id && mismatched_current == current_msg_id {
+                std::fs::remove_file(&path).expect("remove the durable row");
+                assert!(!path.exists());
+            }
             assert!(
                 tui_direct_bridge_uncommitted_delivery_error(
                     &provider,
                     channel_id,
-                    user_msg_id,
-                    current_msg_id,
+                    mismatched_user,
+                    mismatched_current,
                 )
                 .is_none(),
-                "{label}: another turn's row is no evidence about THIS turn"
+                "{label}: no delivery evidence for this turn"
+            );
+            assert_eq!(
+                ensure_tui_direct_bridge_delivery_committed(
+                    &provider,
+                    channel_id,
+                    mismatched_user,
+                    mismatched_current,
+                    tmux,
+                    &lease,
+                    None,
+                    false,
+                ),
+                Ok(()),
+                "{label}"
             );
         }
-        assert_eq!(
-            ensure_tui_direct_bridge_delivery_committed(
-                &provider,
-                channel_id,
-                MessageId::new(88_304),
-                foreign_current,
-                tmux,
-                &lease,
-                None,
-                false,
-            ),
-            Ok(()),
-            "…and the caller's disposition is Ok — the same landed contract the \
-             absent-row fold receives"
-        );
     }
 }

@@ -396,7 +396,8 @@ pub(super) async fn run_bridge_stream_tick(
     );
     let body_claim =
         super::terminal_controller_cutover::bridge_body_claim(channel_id, &inflight_state, direct);
-    let body_held = o_body_cut.unwrap_or(true);
+    let body_held =
+        o_body_cut.unwrap_or(true) || inflight_state.routine_presentation.process_thread.is_some();
     if o_body_cut == Ok(true) {
         response_sent_offset = full_response.len();
         inflight_state.response_sent_offset = response_sent_offset;
@@ -720,7 +721,7 @@ pub(crate) mod provider_output_guard_tests {
             ProviderKind::Codex,
             channel_id,
             Some("stream-tick-anchor".to_string()),
-            343_742_347_365_974_026,
+            42_596_099,
             user_msg_id,
             0,
             "anchor prompt".to_string(),
@@ -772,14 +773,15 @@ pub(crate) mod provider_output_guard_tests {
             gateway.deletes.lock().expect("deletes lock").as_slice(),
             &[99]
         );
-        assert_eq!(
-            crate::services::discord::inflight::load_inflight_state(
-                &ProviderKind::Codex,
-                channel_id.get(),
-            )
-            .expect("bound row")
-            .current_msg_id,
-            2
+        let bound = crate::services::discord::inflight::load_inflight_state(
+            &ProviderKind::Codex,
+            channel_id.get(),
+        )
+        .expect("bound row");
+        assert_eq!(bound.current_msg_id, 2);
+        assert!(
+            bound.request_owner_user_id == 42_596_099,
+            "guarded anchor binding did not preserve the fixture requester"
         );
     }
 

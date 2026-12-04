@@ -1277,6 +1277,12 @@
         "required": false,
         "type": "string"
       },
+      "notice_class": {
+        "description": "Purpose of the message for secretary-channel push: answer, progress, unrequested or reminder; without it the source label decides",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
       "source": {
         "description": "Source label allowed for the caller class: CLI uses agentdesk-cli/operator, dashboard uses dashboard or an agent role_id, and internal labels such as system/headless_turn require a loopback internal caller",
         "location": "body",
@@ -1965,7 +1971,7 @@
         }
       },
       "response": {
-        "error": "provider must be one of claude|codex|opencode|qwen"
+        "error": "provider must be one of claude|codex|qwen"
       },
       "scenario": "error",
       "status": 400
@@ -2025,7 +2031,6 @@
         "enum": [
           "claude",
           "codex",
-          "opencode",
           "qwen"
         ],
         "location": "body",
@@ -5737,6 +5742,56 @@
   },
   {
     "category": "ops",
+    "curl_example": "curl -H 'Authorization: Bearer <dashboard-token>' 'http://localhost:8787/api/search?q=8377'",
+    "description": "Read-only search using dashboard authentication. Returns up to 30 results, with at most 10 per kind (agent, campaign, card, pr, routine). Campaigns share the limit and carry source legacy or server. Matching is case-insensitive and literal. Exact IDs and numbers rank ahead of prefixes and substrings. Search covers IDs, names or titles, repository names and issue or PR numbers where present. PRs use the linked card title and a repo#number ID. Only undeleted cards and PRs linked to visible cards are returned. PRs require a registered repository. Result strings are redacted for secrets and email addresses. Each result has kind, id and title, plus status, repo and number when available. A database failure returns HTTP 500.",
+    "error_example": {
+      "request": {
+        "query": {
+          "q": "8377"
+        }
+      },
+      "response": {
+        "code": "database",
+        "context": {},
+        "error": "search database unavailable"
+      },
+      "scenario": "error",
+      "status": 500
+    },
+    "example": {
+      "request": {
+        "query": {
+          "q": "8377"
+        }
+      },
+      "response": {
+        "results": [
+          {
+            "id": "owner/repo#8377",
+            "kind": "pr",
+            "number": 8377,
+            "repo": "owner/repo",
+            "status": "create-pr",
+            "title": "Dashboard search"
+          }
+        ]
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "params": {
+      "q": {
+        "description": "Search term. Missing, empty or whitespace-only terms return an empty results array.",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/search"
+  },
+  {
+    "category": "ops",
     "description": "Get hourly Memento logical call counts and dedup hit rates",
     "example": {
       "request": {
@@ -9147,7 +9202,7 @@
         "type": "integer"
       },
       "provider": {
-        "description": "Filter by provider id (claude/codex/opencode/qwen)",
+        "description": "Filter by provider id (claude/codex/qwen)",
         "location": "query",
         "required": false,
         "type": "string"
@@ -9209,7 +9264,7 @@
         "type": "integer"
       },
       "provider": {
-        "description": "Filter by provider id (claude/codex/opencode/qwen)",
+        "description": "Filter by provider id (claude/codex/qwen)",
         "location": "query",
         "required": false,
         "type": "string"
@@ -9439,6 +9494,172 @@
       }
     },
     "path": "/api/home/kpi-trends",
+    "subcategory": "analytics"
+  },
+  {
+    "category": "ops",
+    "description": "Store one daily release-note issue (A2UI messages plus data model). The same `period_start`/`period_end` replaces the stored issue. Validates dates (YYYY-MM-DD, start <= end), `messages` array, `data_model` object, and a 1 MiB body limit (413); A2UI content is stored as given. Also deletes issues whose `period_end` is more than 7 calendar days ago. Answers the summary only.",
+    "error_example": {
+      "request": {
+        "body": {
+          "data_model": {},
+          "messages": [],
+          "period_end": "2026-12-02",
+          "period_start": "2026-12-03",
+          "title": "12월 3일 릴리스 노트"
+        }
+      },
+      "response": {
+        "code": "validation",
+        "error": "period_start must not be after period_end"
+      },
+      "scenario": "validation",
+      "status": 400
+    },
+    "example": {
+      "request": {
+        "body": {
+          "data_model": {
+            "deploys": 3
+          },
+          "messages": [
+            {
+              "beginRendering": {
+                "surfaceId": "main"
+              }
+            }
+          ],
+          "period_end": "2026-12-03",
+          "period_start": "2026-12-02",
+          "title": "12월 3일 릴리스 노트"
+        }
+      },
+      "response": {
+        "created_at": "2026-12-03T00:00:05Z",
+        "expired_deleted": 0,
+        "id": 12,
+        "period_end": "2026-12-03",
+        "period_start": "2026-12-02",
+        "replaced": false,
+        "title": "12월 3일 릴리스 노트",
+        "updated_at": "2026-12-03T00:00:05Z"
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "PUT",
+    "params": {
+      "data_model": {
+        "description": "A2UI data model object, stored as given.",
+        "location": "body",
+        "required": true,
+        "type": "object"
+      },
+      "messages": {
+        "description": "A2UI message array, stored as given.",
+        "location": "body",
+        "required": true,
+        "type": "array"
+      },
+      "period_end": {
+        "description": "Period end date, YYYY-MM-DD; not before period_start.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "period_start": {
+        "description": "Period start date, YYYY-MM-DD.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "title": {
+        "description": "Non-empty issue title.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/release-notes",
+    "subcategory": "analytics"
+  },
+  {
+    "category": "ops",
+    "description": "List retained release-note issue summaries, newest `period_end` first. Issues whose `period_end` is more than 7 calendar days ago are hidden.",
+    "example": {
+      "request": {},
+      "response": {
+        "notes": [
+          {
+            "created_at": "2026-12-03T00:00:05Z",
+            "id": 12,
+            "period_end": "2026-12-03",
+            "period_start": "2026-12-02",
+            "title": "12월 3일 릴리스 노트",
+            "updated_at": "2026-12-03T00:00:05Z"
+          }
+        ]
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "path": "/api/release-notes",
+    "subcategory": "analytics"
+  },
+  {
+    "category": "ops",
+    "description": "One retained release-note issue in full (summary fields plus `messages` and `data_model`). Unknown ids and issues whose `period_end` is more than 7 calendar days ago answer 404.",
+    "error_example": {
+      "request": {
+        "path": {
+          "id": 999
+        }
+      },
+      "response": {
+        "code": "not_found",
+        "error": "release note not found"
+      },
+      "scenario": "not_found",
+      "status": 404
+    },
+    "example": {
+      "request": {
+        "path": {
+          "id": 12
+        }
+      },
+      "response": {
+        "created_at": "2026-12-03T00:00:05Z",
+        "data_model": {
+          "deploys": 3
+        },
+        "id": 12,
+        "messages": [
+          {
+            "beginRendering": {
+              "surfaceId": "main"
+            }
+          }
+        ],
+        "period_end": "2026-12-03",
+        "period_start": "2026-12-02",
+        "title": "12월 3일 릴리스 노트",
+        "updated_at": "2026-12-03T00:00:05Z"
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "params": {
+      "id": {
+        "description": "Release-note id from the list.",
+        "location": "path",
+        "required": true,
+        "type": "integer"
+      }
+    },
+    "path": "/api/release-notes/{id}",
     "subcategory": "analytics"
   },
   {
@@ -10376,14 +10597,15 @@
   },
   {
     "category": "ops",
-    "description": "List Claude accounts with 5h/7d usage from cswap --list --json (60s server cache). Reports installed=false with an install hint when cswap is absent.",
+    "description": "List Claude accounts with masked slot labels and usage from the 60s server cache. A failed refresh can return cached usage with status usage_data_stale. If cswap is absent, reports not_installed with an install hint.",
     "example": {
       "request": null,
       "response": {
         "accounts": [
           {
             "active": true,
-            "email": "user@example.com",
+            "label": "#2",
+            "number": 2,
             "usage": {
               "fiveHour": {
                 "pct": 12,
@@ -10393,12 +10615,20 @@
                 "pct": 40,
                 "resetsAt": "2026-01-04T00:00:00Z"
               }
-            }
+            },
+            "usageAgeSeconds": 0,
+            "usageFetchedAt": "2026-01-01T00:00:00Z",
+            "usageStatus": "ok"
           }
         ],
-        "fetched_at": "2026-01-01T00:00:00Z",
+        "activeAccountNumber": 2,
+        "cacheTtlSeconds": 60,
+        "fetchedAt": "2026-01-01T00:00:00Z",
         "hostname": "mac-mini",
-        "installed": true
+        "schemaVersion": 1,
+        "servedAt": "2026-01-01T00:00:00Z",
+        "status": "ok",
+        "usageDataStale": false
       },
       "scenario": "happy",
       "status": 200
@@ -10509,7 +10739,7 @@
         "type": "string"
       },
       "provider": {
-        "description": "Provider id (claude, codex, grok, qwen, opencode)",
+        "description": "Provider id (claude, codex, grok, qwen)",
         "location": "path",
         "required": true,
         "type": "string"
@@ -10639,22 +10869,29 @@
   },
   {
     "category": "ops",
-    "description": "Switch the machine-global Claude auth via cswap --switch-to (single-flight, 20s timeout). Schedules a best-effort leader rate-limit refresh; the switch applies on the receiving node only.",
+    "description": "Switch the machine-global Claude auth by account slot via cswap --switch-to (single-flight, 20s timeout). Schedules a best-effort leader rate-limit refresh; the switch applies on the receiving node only.",
     "example": {
       "request": {
         "body": {
-          "account": "user@example.com"
+          "account": "2"
         }
       },
       "response": {
-        "from": "old@example.com",
+        "from": null,
         "hostname": "mac-mini",
-        "rate_limit_refresh": {
-          "scheduled": true
+        "instanceId": null,
+        "rateLimitRefresh": {
+          "dispatchGateRefreshed": false,
+          "error": null,
+          "reason": "refresh_scheduled",
+          "refreshedAt": null,
+          "triggered": true
         },
-        "reason": null,
+        "schemaVersion": 1,
+        "status": "ok",
         "switched": true,
-        "to": "user@example.com"
+        "switchedAt": "2026-01-01T00:00:00Z",
+        "to": null
       },
       "scenario": "happy",
       "status": 200
@@ -10662,7 +10899,7 @@
     "method": "POST",
     "params": {
       "account": {
-        "description": "Account number or email as shown by the list endpoint",
+        "description": "Account slot number from the list endpoint, encoded as a string",
         "location": "body",
         "required": true,
         "type": "string"
@@ -11465,7 +11702,7 @@
         "type": "string"
       },
       "nodes": {
-        "description": "Full DAG: id/title/status/stage/group/round, dependencies, assignee/session_id/provider, issue_url/pr_url/head_sha, details/acceptance/findings/evidence/evidence_records/next_action/blocker, optional summary/benefit/post_merge_hold (work left after merge; while set a closed issue does not complete the node). Optional group is trimmed; blank/omitted/null stays unclassified, independent of stage/status. See docs/campaign-ledger.md.",
+        "description": "Full DAG: id/title/status/stage/group/round, dependencies, assignee/session_id/provider, issue_url/pr_url/head_sha, details/acceptance/findings/evidence/evidence_records/next_action/blocker, optional summary/benefit/post_merge_hold (work left after merge; while set a closed issue does not complete the node). Optional phase: design|implement|review|repair|landing_prep|ci|deploy_check or null; server-owned attempts (ignored on input) adds one each time phase enters repair. Optional group is trimmed; blank/omitted/null stays unclassified, independent of stage/status. See docs/campaign-ledger.md.",
         "location": "body",
         "required": false,
         "type": "array"
@@ -11609,7 +11846,7 @@
         "type": "string"
       },
       "nodes": {
-        "description": "Complete replacement DAG, including durable evidence, next actions and optional group labels. Group changes share revision CAS/history; blank/omitted/null means unclassified.",
+        "description": "Complete replacement DAG, including durable evidence, next actions and optional group labels. Group changes share revision CAS/history; blank/omitted/null means unclassified. A supplied attempts is ignored; the server keeps it and adds one when phase enters repair.",
         "location": "body",
         "required": false,
         "type": "array"
@@ -11821,6 +12058,12 @@
         "location": "path",
         "required": true,
         "type": "string"
+      },
+      "phase": {
+        "description": "design|implement|review|repair|landing_prep|ci|deploy_check, or null to clear; entering repair adds one to the read-only attempts.",
+        "location": "body",
+        "required": false,
+        "type": "string|null"
       },
       "post_merge_hold": {
         "description": "Remaining post-merge work; null clears it.",
@@ -12596,6 +12839,32 @@
       }
     },
     "path": "/api/agents/{id}/anchors"
+  },
+  {
+    "category": "queue",
+    "description": "List human waits for all open server campaigns without query parameters or detail reads. Rows are ordered by campaign_id, then node_id. human_status is decision_required, awaiting_approval, awaiting_deploy or awaiting_start. wait_started_at is the RFC 3339 opening time of the current bound gate through the campaign snapshot's event sequence, or null when unavailable. A successful empty result is {waits:[]}. Requires dashboard authentication and uses Cache-Control: no-store. PostgreSQL unavailable is 503 and other read errors are 500.",
+    "example": {
+      "request": {},
+      "response": {
+        "waits": [
+          {
+            "campaign_id": "release",
+            "campaign_title": "Release",
+            "human_status": "awaiting_approval",
+            "issue_url": "https://github.com/itismyfield/AgentDesk/issues/7438",
+            "node_id": "a",
+            "source": "server",
+            "title": "Verify release",
+            "wait_started_at": "2026-11-19T00:00:00Z"
+          }
+        ]
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "path": "/api/human-waits",
+    "subcategory": "campaigns"
   },
   {
     "category": "queue",

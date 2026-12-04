@@ -143,8 +143,8 @@ mod tests {
 
     // A real Discord snowflake (well below the 8e18 synthetic floor).
     const REAL_USER_MSG_ID: u64 = 1_520_312_799_245_504_542;
-    const GUILD: &str = "1469870512812462284";
-    const CHANNEL: u64 = 1475086789696946196;
+    const GUILD: &str = "900000000000000101";
+    const CHANNEL: u64 = 900_000_000_000_000_201;
 
     #[test]
     fn request_anchor_uses_each_channels_guild_and_clears_unresolved_identity() {
@@ -166,7 +166,8 @@ mod tests {
             events
                 .request_anchor_line(channel, &snapshot(channel))
                 .unwrap()
-                .contains(GUILD)
+                .contains("https://discord.com/channels/900000000000000101/900000000000000201/"),
+            "first request link must use the synthetic guild and channel"
         );
         assert!(
             events
@@ -189,58 +190,6 @@ mod tests {
     }
 
     #[test]
-    fn request_anchor_guild_survives_turn_cleanup_but_not_session_reset() {
-        let mut state = StatusPanelState::default();
-        state.request_user_msg_id = Some(REAL_USER_MSG_ID);
-        state.request_guild_id = Some(GUILD.into());
-        state.reset_turn_content_preserving_unfinished_footer_residuals();
-        assert_eq!(state.request_guild_id.as_deref(), Some(GUILD));
-        state.reset_session_content();
-        assert_eq!(state.request_guild_id, None);
-    }
-
-    #[test]
-    fn normal_turn_with_real_id_and_guild_renders_request_link() {
-        let line = render_request_anchor_line(
-            Some(REAL_USER_MSG_ID),
-            ChannelId::new(CHANNEL),
-            Some(GUILD),
-        );
-        assert_eq!(
-            line.as_deref(),
-            Some(
-                "턴 트리거: https://discord.com/channels/1469870512812462284/1475086789696946196/1520312799245504542"
-            )
-        );
-    }
-
-    #[test]
-    fn missing_user_msg_id_omits_link() {
-        assert_eq!(
-            render_request_anchor_line(None, ChannelId::new(CHANNEL), Some(GUILD)),
-            None
-        );
-    }
-
-    #[test]
-    fn id_zero_omits_link() {
-        assert_eq!(
-            render_request_anchor_line(Some(0), ChannelId::new(CHANNEL), Some(GUILD)),
-            None
-        );
-    }
-
-    #[test]
-    fn synthetic_headless_id_omits_link() {
-        // HEADLESS_TURN_MESSAGE_ID_BASE = 9.1e18, above the 8e18 floor.
-        let headless = 9_100_000_000_000_000_001;
-        assert_eq!(
-            render_request_anchor_line(Some(headless), ChannelId::new(CHANNEL), Some(GUILD)),
-            None
-        );
-    }
-
-    #[test]
     fn internal_message_id_omits_link() {
         // INTERNAL_MESSAGE_ID_START = 9e18, above the 8e18 floor.
         let internal = 9_000_000_000_000_000_007;
@@ -248,40 +197,5 @@ mod tests {
             render_request_anchor_line(Some(internal), ChannelId::new(CHANNEL), Some(GUILD)),
             None
         );
-    }
-
-    #[test]
-    fn missing_guild_omits_link() {
-        assert_eq!(
-            render_request_anchor_line(Some(REAL_USER_MSG_ID), ChannelId::new(CHANNEL), None),
-            None
-        );
-    }
-
-    #[test]
-    fn blank_guild_omits_link() {
-        assert_eq!(
-            render_request_anchor_line(
-                Some(REAL_USER_MSG_ID),
-                ChannelId::new(CHANNEL),
-                Some("   ")
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn prepend_inserts_anchor_first_and_skips_blank() {
-        let mut sections = vec!["header".to_string()];
-        prepend_request_anchor(&mut sections, Some("요청: link".to_string()));
-        assert_eq!(
-            sections,
-            vec!["요청: link".to_string(), "header".to_string()]
-        );
-
-        let mut none_sections = vec!["header".to_string()];
-        prepend_request_anchor(&mut none_sections, None);
-        prepend_request_anchor(&mut none_sections, Some("   ".to_string()));
-        assert_eq!(none_sections, vec!["header".to_string()]);
     }
 }

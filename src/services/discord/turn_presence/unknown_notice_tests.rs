@@ -155,7 +155,7 @@ async fn nonce_temporarily_unavailable_preserves_the_same_execution_receipt() {
 
 #[tokio::test(start_paused = true)]
 async fn actual_reason_or_hold_leaf_change_rearms_after_its_own_grace() {
-    for (channel, previous, next) in [
+    for (channel, previous, next, expected_posts) in [
         (
             7_180_104,
             nonce("A", "L1"),
@@ -165,6 +165,7 @@ async fn actual_reason_or_hold_leaf_change_rearms_after_its_own_grace() {
                 "facts_halted",
                 None,
             ),
+            2,
         ),
         (
             7_180_105,
@@ -180,19 +181,27 @@ async fn actual_reason_or_hold_leaf_change_rearms_after_its_own_grace() {
                 "session_identity_unresolved",
                 Some("hosted_active_or_unknown"),
             ),
+            0,
         ),
     ] {
         let (_root, owner) = isolated(channel);
         let sends = Sends::default();
-        first_notice(&owner, &previous, &sends).await;
+        update(&owner, Some(previous.clone()), &sends).await;
+        tokio::time::advance(Duration::from_secs(61)).await;
+        let prior_posts = expected_posts / 2;
+        update(&owner, Some(previous), &sends).await;
+        assert_eq!(lock(&sends).len(), prior_posts);
         update(&owner, Some(next.clone()), &sends).await;
         assert!(owner.posted_at().is_none());
         tokio::time::advance(Duration::from_secs(59)).await;
         update(&owner, Some(next.clone()), &sends).await;
-        assert_eq!(lock(&sends).len(), 1);
+        assert_eq!(lock(&sends).len(), prior_posts);
         tokio::time::advance(Duration::from_secs(2)).await;
-        update(&owner, Some(next), &sends).await;
-        assert_eq!(lock(&sends).len(), 2);
+        update(&owner, Some(next.clone()), &sends).await;
+        assert_eq!(lock(&sends).len(), expected_posts);
+        let health = owner.snapshot(Instant::now()).unwrap();
+        assert_eq!(health.reason, next.reason);
+        assert_eq!(health.hold_leaf.as_deref(), next.hold_leaf);
     }
 }
 
@@ -263,54 +272,6 @@ async fn successful_http_with_save_failure_retries_only_the_dirty_receipt() {
     assert!(!lock(&owner.state).dirty);
     assert!(lock(&owner.state).store_error.is_none());
     assert_eq!(lock(&sends).len(), 1);
-}
-
-#[tokio::test(start_paused = true)]
-async fn old_http_success_after_known_cannot_resurrect_a_receipt_or_suppress_recurrence() {
-    let (_root, owner) = isolated(7_180_108);
-    let sends = Sends::default();
-    let actual = nonce("A", "L1");
-    update(&owner, Some(actual.clone()), &sends).await;
-    tokio::time::advance(Duration::from_secs(61)).await;
-    assert!(owner.observe(Some(actual.clone()), true, None, Instant::now()));
-    let entered = Arc::new(tokio::sync::Notify::new());
-    let resume = Arc::new(tokio::sync::Notify::new());
-    let task = {
-        let (owner, entered, resume, sends) = (
-            owner.clone(),
-            entered.clone(),
-            resume.clone(),
-            sends.clone(),
-        );
-        tokio::spawn(async move {
-            owner
-                .drive(move |reason| async move {
-                    entered.notify_one();
-                    resume.notified().await;
-                    lock(&sends).push(reason);
-                    Ok(())
-                })
-                .await;
-        })
-    };
-    entered.notified().await;
-    assert!(!owner.observe(None, true, None, Instant::now()));
-    resume.notify_one();
-    task.await.unwrap();
-    assert_eq!(
-        lock(&sends).len(),
-        1,
-        "the already-submitted HTTP succeeded"
-    );
-    assert!(owner.posted_at().is_none());
-    assert!(owner.scope.load().unwrap().is_none());
-    update(&owner, Some(actual.clone()), &sends).await;
-    tokio::time::advance(Duration::from_secs(59)).await;
-    update(&owner, Some(actual.clone()), &sends).await;
-    assert_eq!(lock(&sends).len(), 1);
-    tokio::time::advance(Duration::from_secs(2)).await;
-    update(&owner, Some(actual), &sends).await;
-    assert_eq!(lock(&sends).len(), 2);
 }
 
 #[derive(Clone, Default)]
@@ -504,8 +465,12 @@ async fn published_recovery_clears_a_corrupt_receipt_and_rearms_after_the_new_gr
 
 #[tokio::test(start_paused = true)]
 async fn late_http_cannot_suppress_a_changed_cause_or_a_recovered_same_cause() {
-    for recovered in [false, true] {
-        let (_root, owner) = isolated(if recovered { 7_180_114 } else { 7_180_113 });
+    for (channel, recovered, still_known) in [
+        (7_180_113, false, false),
+        (7_180_114, true, false),
+        (7_180_108, true, true),
+    ] {
+        let (_root, owner) = isolated(channel);
         let sends = Sends::default();
         let actual = nonce("A", "L1");
         update(&owner, Some(actual.clone()), &sends).await;
@@ -538,7 +503,9 @@ async fn late_http_cannot_suppress_a_changed_cause_or_a_recovered_same_cause() {
         } else {
             next.reason = "facts_halted";
         }
-        assert!(!owner.observe(Some(next.clone()), true, None, Instant::now()));
+        if !still_known {
+            assert!(!owner.observe(Some(next.clone()), true, None, Instant::now()));
+        }
         resume.notify_one();
         task.await.unwrap();
         assert!(
@@ -547,6 +514,9 @@ async fn late_http_cannot_suppress_a_changed_cause_or_a_recovered_same_cause() {
         );
         assert!(owner.scope.load().unwrap().is_none());
         assert_eq!(lock(&sends).len(), 1);
+        if still_known {
+            update(&owner, Some(next.clone()), &sends).await;
+        }
         tokio::time::advance(Duration::from_secs(59)).await;
         update(&owner, Some(next.clone()), &sends).await;
         assert_eq!(lock(&sends).len(), 1);

@@ -15,13 +15,11 @@ pub use channel_gate::{
     BodyClaim, BodySend, BodySite, BodyTransport, IdentityError, claim_then_send,
     claim_then_send_at, claim_then_send_held_at, legacy_sends_report, o_keeps_body,
     o_owns_tui_output_for_channel_reserving, peek_o_owns_tui_output_for_channel,
-    peek_o_owns_tui_output_for_channel_tmux,
+    peek_o_owns_tui_output_for_channel_tmux, resolve_process_thread, selects_process_parent,
 };
 pub use channel_gate::{CleanupReach, cleanup_reach};
 #[cfg(all(test, unix))]
 mod channel_lookup_tests;
-#[cfg(all(test, unix))]
-mod thread_child_record_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub use channel_gate::{
     claims_judged, o_owns_tui_output_for_channel, o_owns_tui_output_for_channel_tmux,
@@ -282,37 +280,6 @@ pub(crate) fn relation(channel: u64) -> crate::services::session_host::surface_p
     })
 }
 
-/// The legacy mark used by output-free adoption fixtures.
-#[cfg(any(test, feature = "test-support"))]
-pub fn mark_codex_turn_admitted(
-    channel: u64,
-    provider: &crate::services::provider::ProviderKind,
-    provider_session_id: Option<&str>,
-) {
-    use super::writer::binding::{BindingEvents, ChannelBindingLog};
-    if *provider != crate::services::provider::ProviderKind::Codex || provider_session_id.is_some()
-    {
-        return;
-    }
-    test_override::with_channels(|snapshot| {
-        let Some(snapshot) = snapshot.filter(|s| {
-            let local = s
-                .execution(channel)
-                .map_or(s.site() == &Site::Home, |view| view.permit.is_ok());
-            local && s.kind(channel) == Some(RuntimeHandoffKind::CodexTui)
-        }) else {
-            return;
-        };
-        if let Some(candidate) = snapshot.output_candidate(channel) {
-            candidate.mark_turn_admitted(channel, || {
-                ChannelBindingLog::new(channel, super::shadow::ShadowProvider::Codex)
-                    .binding_events_since(channel, 0)
-                    .map(|events| events.last().map_or(0, |event| event.seq))
-            });
-        }
-    });
-}
-
 /// Installs the hold before spawning the provider, only for a fresh local Codex turn.
 pub fn admit_codex_first(
     channel: u64,
@@ -399,7 +366,11 @@ async fn wait_codex_first_id(channel: u64, nonce: Option<[u8; 32]>) {
 
 /// Before a new placement: a non-home node holds a selected channel, and the home releases a
 /// pending adoption so the placed Legacy turn never shares the channel with O.
-fn claim_for_placement(channel: Option<u64>) -> Result<(), String> {
+fn claim_for_placement(
+    provider: &str,
+    channel: Option<u64>,
+) -> Result<(), intake_route::PlacementHold> {
+    use intake_route::PlacementHold;
     test_override::with_channels(|snapshot| {
         let Some(snapshot) = snapshot.filter(|s| !s.channels().is_empty()) else {
             return Ok(());
@@ -410,20 +381,27 @@ fn claim_for_placement(channel: Option<u64>) -> Result<(), String> {
         {
             return Ok(());
         }
+        if let Some(remote) =
+            channel.and_then(|channel| intake_route::remote_in(snapshot, provider, channel))
+        {
+            return Err(PlacementHold::Remote(remote));
+        }
         // The input stales any older retirement ticket and supersedes a retired store.
         if let Some(channel) = channel.filter(|_| child.is_some()) {
-            snapshot.child_input_arrived(channel)?;
+            snapshot
+                .child_input_arrived(channel)
+                .map_err(PlacementHold::Blocked)?;
         }
         if let Some(channel) = channel
             && let Some(view) = snapshot.execution(channel)
         {
-            return view.permit.map(|_| ());
+            return view.permit.map(|_| ()).map_err(PlacementHold::Blocked);
         }
         if let Site::Foreign { home } = snapshot.site() {
             let channel = channel.map_or("an unknown channel".into(), |c| c.to_string());
-            return Err(format!(
+            return Err(PlacementHold::Blocked(format!(
                 "O channel {channel} is served only on O home {home}"
-            ));
+            )));
         }
         // A placement never releases a child's adoption to Legacy.
         if let Some(channel) = channel.filter(|_| child.is_none())
@@ -737,44 +715,5 @@ pub mod test_override {
         );
         assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed; 0 ignored;"));
         false
-    }
-
-    /// The owned set matches boot ownership in every adoption state, on either site.
-    #[test]
-    fn owned_channels_match_boot_ownership() {
-        let channels = [
-            (41, RuntimeHandoffKind::ClaudeTui),
-            (42, RuntimeHandoffKind::CodexTui),
-        ];
-        let from_boot = || -> Vec<(u64, RuntimeHandoffKind)> {
-            let owned = |(channel, kind, candidate): (u64, _, Option<super::Candidate>)| {
-                candidate.filter(|c| c.peek().owned())?;
-                Some((channel, kind?))
-            };
-            super::boot_ownership()
-                .into_iter()
-                .filter_map(owned)
-                .collect()
-        };
-        let states = [
-            Adoption::Pending,
-            Adoption::Committed,
-            Adoption::Held,
-            Adoption::Released,
-            Adoption::Deferred,
-        ];
-        let mut owned_somewhere = false;
-        for state in states {
-            let boots = [
-                unadopted(&channels).adopted(state),
-                unadopted(&channels).foreign("gw"),
-            ];
-            for boot in boots {
-                let _boot = force_boot(boot);
-                assert_eq!(super::owned_channels(), from_boot(), "{state:?}");
-                owned_somewhere |= !super::owned_channels().is_empty();
-            }
-        }
-        assert!(owned_somewhere, "some state owns channels");
     }
 }

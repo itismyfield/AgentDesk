@@ -9,7 +9,7 @@ use crate::services::claude_tui::owner_input::pre_key_hold_enabled;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 
 /// Judges the delay clock of a start that waits before any reserve by the read that held it: a
-/// live turn (`Blocked`) ends the original's episode, any other read keeps it on a recorded hold.
+/// verified active turn ends the original's episode, any other read keeps it on a recorded hold.
 pub async fn start_clock(
     mailbox: &ChannelMailboxHandle,
     channel: u64,
@@ -26,7 +26,7 @@ pub async fn start_clock(
     let judged = mailbox.v2_request(move |slot| {
         let owner = slot.as_mut().ok_or("V2 not adopted")?;
         match cause {
-            Screen::Blocked => owner.end_episode_for_turn(&front),
+            Screen::ActiveTurn => owner.end_episode_for_turn(&front),
             _ => owner.keep_episode(&front, now),
         }
     });

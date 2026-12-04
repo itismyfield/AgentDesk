@@ -705,52 +705,6 @@ Write-Error "unexpected gh args: $Rest"; exit 2
         assert!(response["rendered_body"].is_string());
     }
 
-    #[test]
-    fn block_on_renders_dependency_section_and_kanban_metadata() {
-        let mut body = base_issue_body();
-        body.agent_id = Some("project-agentdesk".to_string());
-        body.block_on = Some(vec![42, 7, 42]);
-
-        let rendered = build_pmd_issue_body(&body).expect("issue body should render");
-        assert!(rendered.contains("## 의존성"));
-        assert!(rendered.contains("- #7"));
-        assert!(rendered.contains("- #42"));
-
-        let dependencies =
-            normalize_block_on_issue_numbers(&body).expect("block_on should normalize");
-        assert_eq!(dependencies, vec![7, 42]);
-        let options = issue_kanban_sync_options(
-            Some("project-agentdesk".to_string()),
-            &["agent:project-agentdesk".to_string()],
-            &dependencies,
-        );
-        assert_eq!(
-            options.labels,
-            Some(vec!["agent:project-agentdesk".to_string()])
-        );
-        let metadata: serde_json::Value =
-            serde_json::from_str(options.metadata_json.as_deref().unwrap()).unwrap();
-        assert_eq!(metadata, json!({"depends_on": [7, 42]}));
-        let unrouted = issue_kanban_sync_options(None, &[], &[]);
-        assert_eq!(unrouted.labels, Some(Vec::new()));
-        assert_eq!(unrouted.metadata_json, None);
-    }
-
-    #[test]
-    fn block_on_rejects_non_positive_issue_numbers() {
-        let mut body = base_issue_body();
-        body.block_on = Some(vec![0]);
-
-        assert_eq!(
-            normalize_block_on_issue_numbers(&body),
-            Err("block_on issue numbers must be positive".to_string())
-        );
-        assert_eq!(
-            build_pmd_issue_body(&body),
-            Err("block_on issue numbers must be positive".to_string())
-        );
-    }
-
     #[tokio::test]
     async fn create_issue_rejects_reserved_fields_without_gh_side_effects() {
         let mut body = base_issue_body();

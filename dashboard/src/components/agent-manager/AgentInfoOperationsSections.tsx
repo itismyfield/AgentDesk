@@ -4,7 +4,9 @@ import type * as api from "../../api";
 import type { AgentSkill, CronJob } from "../../api/client";
 import { Badge } from "../../kit/free/badge-clean";
 import { Button } from "../../kit/free/button-clean";
-import { AgentTimeSplit, formatAgentDuration, type TimeSlice } from "../../kit/pro/agent-time-split";
+import { AgentTimeSplit, type TimeSlice } from "../../kit/pro/agent-time-split";
+import { formatDurationMs } from "../../lib/formatDuration";
+import { formatEventStatus } from "./TurnTranscriptModel";
 import { CompactBreakdown } from "../../kit/pro/compact-breakdown";
 import { LatencyRange, type LatencyPoint } from "../../kit/pro/latency-range";
 import type { AuditLogEntry } from "../../types";
@@ -35,10 +37,22 @@ function sourceLabel(source: string, tr: Translator): string {
   return source;
 }
 
-function formatTimelineSplitDuration(ms: number): string {
-  if (!Number.isFinite(ms) || ms <= 0) return "0ms";
-  if (ms < 1_000) return `${Math.round(ms)}ms`;
-  return formatAgentDuration(ms);
+const IDLE_QUEUE_STATUSES = new Set([
+  "backlog",
+  "todo",
+  "ready",
+  "pending",
+  "queued",
+  "archived",
+  "inbox",
+]);
+
+function isExecutionDurationEvent(ev: api.TimelineEvent): ev is api.TimelineEvent & { duration_ms: number } {
+  if (typeof ev.duration_ms !== "number" || !Number.isFinite(ev.duration_ms) || ev.duration_ms <= 0) {
+    return false;
+  }
+  const normalizedStatus = (ev.status ?? "").trim().toLowerCase();
+  return !IDLE_QUEUE_STATUSES.has(normalizedStatus);
 }
 
 function percentile(sortedAsc: number[], q: number): number {
@@ -55,7 +69,7 @@ function percentile(sortedAsc: number[], q: number): number {
 export function buildTimelineTimeSlices(events: api.TimelineEvent[], tr: Translator): TimeSlice[] {
   const sums = new Map<string, number>();
   for (const ev of events) {
-    if (typeof ev.duration_ms !== "number" || !Number.isFinite(ev.duration_ms) || ev.duration_ms <= 0) continue;
+    if (!isExecutionDurationEvent(ev)) continue;
     const key = ev.source || "other";
     sums.set(key, (sums.get(key) ?? 0) + ev.duration_ms);
   }
@@ -73,9 +87,7 @@ export function buildTimelineLatencyPoints(events: api.TimelineEvent[]): Latency
   const timed = events
     .filter(
       (ev): ev is api.TimelineEvent & { duration_ms: number } =>
-        typeof ev.duration_ms === "number" &&
-        Number.isFinite(ev.duration_ms) &&
-        ev.duration_ms > 0 &&
+        isExecutionDurationEvent(ev) &&
         typeof ev.timestamp === "number" &&
         Number.isFinite(ev.timestamp) &&
         ev.timestamp > 0,
@@ -304,7 +316,7 @@ export function AgentActivitySection({ tr, isKo, fold, timeline, audit, onRetryT
                     slices={timeSlices}
                     ticks={48}
                     title={splitTitle}
-                    formatDuration={formatTimelineSplitDuration}
+                    formatDuration={(ms) => formatDurationMs(ms, isKo)}
                     labels={{
                       title: splitTitle,
                       actionLabel: tr("열기", "Open"),
@@ -321,6 +333,7 @@ export function AgentActivitySection({ tr, isKo, fold, timeline, audit, onRetryT
                     points={latencyPoints}
                     target={TIMELINE_LATENCY_TARGET_MS}
                     title={latencyTitle}
+                    formatMs={(ms) => formatDurationMs(ms, isKo)}
                     labels={{
                       title: latencyTitle,
                       actionLabel: tr("열기", "Open"),
@@ -347,7 +360,8 @@ export function AgentActivitySection({ tr, isKo, fold, timeline, audit, onRetryT
           <ul className="m-0 flex max-h-64 list-none flex-col gap-2 overflow-y-auto overscroll-contain p-0">
             {timeline.map((event) => {
               const source = TIMELINE_SOURCE[event.source] ?? TIMELINE_SOURCE.kanban;
-              const duration = event.duration_ms == null ? null : event.duration_ms < 60_000 ? `${Math.round(event.duration_ms / 1000)}s` : `${Math.round(event.duration_ms / 60_000)}m`;
+              const showDuration = isExecutionDurationEvent(event);
+              const duration = showDuration ? formatDurationMs(event.duration_ms, isKo) : null;
               return (
                 <li key={`${event.source}-${event.id}`} className="flex items-start gap-2 text-xs">
                   <span aria-hidden className="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full text-[10px] font-bold" style={{ background: `color-mix(in oklch, ${source.color} 18%, transparent)`, color: source.color }}>{source.letter}</span>
@@ -355,7 +369,7 @@ export function AgentActivitySection({ tr, isKo, fold, timeline, audit, onRetryT
                     <div className="text-[13px] leading-5 text-(--fg) [overflow-wrap:anywhere]">{event.title}</div>
                     <div className="flex flex-wrap gap-x-2 text-(--fg-muted)">
                       <span className="tabular-nums">{timeAgo(event.timestamp, isKo)}</span>
-                      <span>{event.status}</span>
+                      <span>{formatEventStatus(event.status, tr) ?? ""}</span>
                       {duration ? <span className="tabular-nums">{duration}</span> : null}
                       {event.detail && "issue" in event.detail ? <span>#{String(event.detail.issue)}</span> : null}
                     </div>

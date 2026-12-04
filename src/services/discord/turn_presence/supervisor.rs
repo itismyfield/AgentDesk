@@ -308,7 +308,7 @@ pub trait Effects: Send + Sync + 'static {
     /// owner holds that queue.
     async fn mailbox(&self, channel: u64) -> (bool, Option<u64>, bool);
     async fn typing(&self, channel: u64) -> Result<(), String>;
-    fn idle(&self, channel: u64);
+    fn idle(&self, channel: u64, aborted: bool);
     fn kickoff(&self, channel: u64);
     fn wake_owner(&self, channel: u64);
     async fn legacy_gate_blocked(&self, channel: u64) -> bool;
@@ -457,7 +457,12 @@ impl<E: Effects> Supervisor<E> {
                         self.effects.agent_id(channel),
                     );
                     if reading.observed.activity == Activity::Idle {
-                        self.effects.idle(channel);
+                        self.effects.idle(
+                            channel,
+                            reading
+                                .closed_boundary()
+                                .is_ok_and(|boundary| boundary.aborted),
+                        );
                     }
                     actions
                 })
@@ -888,10 +893,12 @@ impl Effects for LiveEffects {
         self.kickoff(channel);
     }
 
-    fn idle(&self, channel: u64) {
-        self.shared
-            .turn_view_reconciler
-            .clear_busy_injected(self.shared.clone(), ChannelId::new(channel));
+    fn idle(&self, channel: u64, aborted: bool) {
+        self.shared.turn_view_reconciler.clear_busy_injected(
+            self.shared.clone(),
+            ChannelId::new(channel),
+            aborted,
+        );
     }
 
     async fn legacy_gate_blocked(&self, channel: u64) -> bool {
