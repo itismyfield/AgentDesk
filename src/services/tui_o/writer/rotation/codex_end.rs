@@ -4,7 +4,7 @@ use super::*;
 use crate::services::codex_tui::execution_end::{identity, producer};
 use crate::services::tmux_common;
 use crate::services::tui_o::store::ChannelStore;
-use crate::services::tui_o::store::codex_end::{CodexEnd, ContextSnapshot, EndBasis};
+use crate::services::tui_o::store::codex_end::{CodexEnd, ContextSnapshot, EndBasis, EndStore};
 use crate::services::tui_prompt_dedupe::binding_context::{
     BindingContext, SpawnNonceMarker, execution_context, observe_spawn_nonce_marker,
     stable_host_identity,
@@ -43,35 +43,38 @@ impl<B: BindingEvents> Sources<B> {
         }
         let store = writer.store();
         // A preliminary read avoids re-publishing seals whose edges already hold durable proof.
-        let relevant = match store.codex_ends() {
-            Ok(records) => records
-                .iter()
-                .any(|record| self.codex_edge(store, record).is_some()),
-            Err(_) => {
-                self.codex_end_due = self
-                    .rotation
-                    .successors
-                    .values()
-                    .any(|next| next.proof.is_none());
-                return Ok(());
+        let mut records = Vec::new();
+        for kind in EndStore::ALL {
+            let relevant = match store.codex_ends(kind) {
+                Ok(records) => records
+                    .iter()
+                    .any(|record| self.codex_edge(store, record).is_some()),
+                Err(_) => {
+                    self.codex_end_due |= self
+                        .rotation
+                        .successors
+                        .values()
+                        .any(|next| next.proof.is_none());
+                    continue;
+                }
+            };
+            if relevant {
+                match store.durable_codex_ends(kind) {
+                    Ok(durable) => records.extend(durable),
+                    Err(reason) => {
+                        self.codex_end_due = true;
+                        tracing::debug!(
+                            channel = self.channel,
+                            reason,
+                            "[tui_o] Codex end evidence pending"
+                        );
+                    }
+                }
             }
-        };
-        if !relevant {
+        }
+        if records.is_empty() {
             return Ok(());
         }
-        let durable = store.durable_codex_ends();
-        let records = match durable {
-            Ok(records) => records,
-            Err(reason) => {
-                self.codex_end_due = true;
-                tracing::debug!(
-                    channel = self.channel,
-                    reason,
-                    "[tui_o] Codex end evidence pending"
-                );
-                return Ok(());
-            }
-        };
         let Some((_, events)) = self.read_log(writer, 0)? else {
             return Ok(());
         };

@@ -51,6 +51,7 @@ impl AttemptId {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Phase {
     MaySpawn,
+    SpawnFinished,
     Bound { nonce: String },
     Done,
 }
@@ -162,6 +163,24 @@ impl AttemptGuard {
             context,
             _same_thread: PhantomData,
         }
+    }
+
+    /// Herdr has finished creating a pane (or is using an existing one). Keep its seal claim
+    /// while the source attaches, but allow an exact clear while the reply is still being read.
+    pub fn finish_spawn(&self) {
+        let Some((id, true)) = self.observed.as_ref() else {
+            return;
+        };
+        tc::with_tmux_source_authority(id.pane(), |_| {
+            let mut registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(phase @ Phase::MaySpawn) = registry
+                .scopes
+                .get_mut(&id.scope)
+                .and_then(|entry| entry.active.get_mut(&id.token))
+            {
+                *phase = Phase::SpawnFinished;
+            }
+        });
     }
 }
 
@@ -452,17 +471,6 @@ pub fn install_ticket(
     entry.claims.clear();
     entry.ticket = Some(PendingEndTicket(end_id.to_owned()));
     true
-}
-
-pub(super) fn forget_ticket(channel: u64, authority: &tc::TmuxSourceAuthority<'_>) {
-    let Some(scope) = Scope::new(channel, authority.session()) else {
-        return;
-    };
-    let mut registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(entry) = registry.scopes.get_mut(&scope) {
-        entry.ticket = None;
-        entry.claims.clear();
-    }
 }
 
 #[cfg(any(test, feature = "test-support"))]

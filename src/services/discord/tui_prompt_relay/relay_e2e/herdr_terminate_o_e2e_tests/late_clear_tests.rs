@@ -38,10 +38,9 @@ async fn seed_selectors(run: &Terminating, native: &str) {
     );
 }
 
-async fn clear_exact(run: &Terminating, rig: &herdr::P11TerminationRig) -> ClearReport {
-    assert!(rig.writes().is_empty(), "no host write before clear");
+async fn clear_report_for(run: &Terminating) -> ClearReport {
     let http = Arc::new(poise::serenity_prelude::Http::new(""));
-    let cleared = clear_channel_session_state_with_session_key(
+    clear_channel_session_state_with_session_key(
         &http,
         &run.harness.shared,
         &ProviderKind::Codex,
@@ -50,7 +49,12 @@ async fn clear_exact(run: &Terminating, rig: &herdr::P11TerminationRig) -> Clear
         Some(&run.session_key),
     )
     .await
-    .expect("the actual channel clear completes");
+    .expect("the actual channel clear completes")
+}
+
+async fn clear_exact(run: &Terminating, rig: &herdr::P11TerminationRig) -> ClearReport {
+    assert!(rig.writes().is_empty(), "no host write before clear");
+    let cleared = clear_report_for(run).await;
     let retired = Some((herdr::HostedState::Retired, herdr::EXECUTION.to_string()));
     assert_eq!(
         herdr::row(&run.pool, &run.session_key).await,

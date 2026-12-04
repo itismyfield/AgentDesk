@@ -7,7 +7,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::services::herdr_launch::HerdrLaunchEndpoint;
 use crate::services::tmux_common::{current_tmux_owner_marker, with_tmux_source_authority};
 use crate::services::tui_o::store::codex_end::{
-    self, Appended, CodexEnd, ContextSnapshot, EndBasis, SuccessorSeal,
+    self, Appended, CodexEnd, ContextSnapshot, EndBasis, EndStore, SuccessorSeal,
 };
 use crate::services::tui_prompt_dedupe::binding_context::{self, BindingContext};
 use crate::services::tui_prompt_dedupe::binding_events::{self, BindingCause, SourceId};
@@ -77,15 +77,6 @@ pub fn record_clear(channel: u64, execution: &HostedExecution) -> Result<(), Str
     })
 }
 
-/// A new clear of a previously retired execution supersedes its unclaimed successor.
-pub fn forget_ticket(channel: u64, execution: &HostedExecution) {
-    if execution.owner.provider == "codex" && execution.owner.channel_id == channel.to_string() {
-        with_tmux_source_authority(&execution.owner.logical_key, |authority| {
-            attempt::forget_ticket(channel, authority);
-        });
-    }
-}
-
 pub(crate) struct Claim {
     attempt: attempt::AttemptId,
     end: CodexEnd,
@@ -114,7 +105,8 @@ impl Claim {
         {
             return None;
         }
-        let end = codex_end::read(attempt.root(), channel)
+        let end = EndStore::Herdr
+            .read(attempt.root(), channel)
             .ok()?
             .into_iter()
             .find(|end| {
@@ -173,7 +165,13 @@ impl Claim {
             source: source.clone(),
             context: ContextSnapshot::from(context),
         };
-        match codex_end::seal(self.attempt.root(), end.channel, &end.end_id, &seal)? {
+        match codex_end::seal_in(
+            EndStore::Herdr,
+            self.attempt.root(),
+            end.channel,
+            &end.end_id,
+            &seal,
+        )? {
             Appended::Durable => Ok(()),
             Appended::PublishedUnsynced(reason) => Err(reason),
         }

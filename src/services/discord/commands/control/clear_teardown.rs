@@ -77,14 +77,7 @@ pub(super) async fn end_session(
     if decision.tmux_refusal().is_some() {
         drop(transition.take());
         clear_epoch.wait_idle().await;
-        match end_herdr(
-            shared,
-            (channel_id.get(), session_key),
-            &mut transition,
-            report,
-        )
-        .await
-        {
+        match end_herdr(shared, session_key, &mut transition, report).await {
             // A channel's own Herdr endpoint with a legacy row ends its managed session as before.
             HerdrEnd::NoExecution if herdr => {}
             // Held: a legacy row or none does not confirm tmux either, so nothing is ended.
@@ -175,7 +168,7 @@ enum HerdrEnd {
 #[cfg(unix)]
 async fn end_herdr(
     shared: &Arc<SharedData>,
-    (channel, session_key): (u64, Option<&str>),
+    session_key: Option<&str>,
     transition: &mut Option<OwnedMutexGuard<()>>,
     report: &mut ClearReport,
 ) -> HerdrEnd {
@@ -198,7 +191,6 @@ async fn end_herdr(
                 Some((id, record.execution_nonce))
             }
             (id, HostedRecord::Known(record)) => {
-                crate::services::codex_tui::execution_end::herdr::forget_ticket(channel, &record);
                 drop(transition.take());
                 let cleared = clear_retired_selector_pg(pool, id, &record).await;
                 note_retired_selector(cleared, report);

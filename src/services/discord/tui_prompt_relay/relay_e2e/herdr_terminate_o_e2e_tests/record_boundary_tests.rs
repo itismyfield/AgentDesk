@@ -1,24 +1,25 @@
 use super::*;
-use crate::services::tui_o::store::codex_end;
+use crate::services::codex_tui::execution_end::attempt;
+use crate::services::tui_o::store::codex_end::EndStore;
 use crate::services::tui_prompt_dedupe::{binding_context, hosted_source};
 
 #[test]
-fn codex_herdr_clear_with_exact_source_exposes_record_gap_pg() {
+fn codex_herdr_clear_keeps_the_exact_end_and_ticket_across_repeated_clear_pg() {
     in_child(
         concat!(
             module_path!(),
-            "::codex_herdr_clear_with_exact_source_exposes_record_gap_pg"
+            "::codex_herdr_clear_keeps_the_exact_end_and_ticket_across_repeated_clear_pg"
         ),
         |rig, _| Box::pin(clear_then_launch(rig, false)),
     );
 }
 
 #[test]
-fn codex_herdr_clear_with_lost_source_exposes_warning_gap_pg() {
+fn codex_herdr_clear_with_lost_source_warns_and_still_starts_fresh_pg() {
     in_child(
         concat!(
             module_path!(),
-            "::codex_herdr_clear_with_lost_source_exposes_warning_gap_pg"
+            "::codex_herdr_clear_with_lost_source_warns_and_still_starts_fresh_pg"
         ),
         |rig, _| Box::pin(clear_then_launch(rig, true)),
     );
@@ -54,24 +55,37 @@ async fn clear_then_launch(rig: herdr::P11TerminationRig, lose_source: bool) {
             "the bound native source became unavailable"
         );
     }
-    assert!(codex_end::read(&root(), CHANNEL_ID).unwrap().is_empty());
+    let ends = || EndStore::Herdr.read(&root(), CHANNEL_ID).unwrap();
+    assert!(ends().is_empty());
 
-    let cleared = clear_exact(&run, &rig).await;
-    launch_fresh(&run, &sessions).await;
+    // Leave the attempt alive as it would be while the reply reader is still unwinding.
+    let reading = attempt::begin(Some(CHANNEL_ID), Some(&run.logical));
+    reading.finish_spawn();
+    let first = clear_exact(&run, &rig).await;
 
-    // These assertions capture the current gap at the clear's durable record and reply.
-    let records = codex_end::read(&root(), CHANNEL_ID).unwrap();
-    assert!(
-        records.is_empty(),
-        "the old execution currently has no End: {records:?}"
-    );
     if lose_source {
+        assert!(ends().is_empty());
+        assert!(first.warning().is_some(), "{first:?}");
+    } else {
+        let records = ends();
+        let [end] = records.as_slice() else {
+            panic!("expected one exact End: {records:?}");
+        };
+        assert_eq!(end.execution_nonce, herdr::EXECUTION);
+        assert_eq!(end.source, old_source);
+        assert!(end.successor.is_none());
+        assert_eq!(first.warning(), None, "{first:?}");
+        let second = clear_report_for(&run).await;
+        assert_eq!(second.warning(), None, "{second:?}");
+        assert_eq!(rig.writes().len(), 1);
+        assert_eq!(ends(), records);
         assert_eq!(
-            cleared.warning(),
-            None,
-            "the lost source currently has no warning"
+            attempt::ticket(CHANNEL_ID, &run.logical),
+            Some(end.end_id.clone())
         );
     }
+    drop(reading);
+    launch_fresh(&run, &sessions).await;
     run.finish().await;
 }
 

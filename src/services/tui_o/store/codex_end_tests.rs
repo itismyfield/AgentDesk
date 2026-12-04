@@ -3,6 +3,10 @@ use std::io::ErrorKind;
 use super::*;
 use crate::services::tui_o::store::fault::{self, Step};
 
+fn path(root: &Path, channel: u64) -> PathBuf {
+    EndStore::Tmux.path(root, channel)
+}
+
 fn context(channel: u64) -> BindingContext {
     BindingContext {
         schema: 1,
@@ -47,6 +51,26 @@ fn record(channel: u64, seq: u64) -> CodexEnd {
         context: ContextSnapshot::from(&context),
         successor: None,
     }
+}
+
+#[test]
+fn herdr_end_leaves_the_v1_tmux_file_readable_and_writable() {
+    let root = tempfile::tempdir().unwrap();
+    let first = record(7, 1);
+    append(root.path(), &first).unwrap();
+    let path = path(root.path(), 7);
+    let original = fs::read(&path).unwrap();
+
+    let mut herdr = record(7, 2);
+    herdr.basis = EndBasis::HerdrClear;
+    herdr.context.source_policy = None;
+    append(root.path(), &herdr).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(EndStore::Herdr.read(root.path(), 7).unwrap(), [herdr]);
+
+    let next = record(7, 3);
+    append(root.path(), &next).unwrap();
+    assert_eq!(read(root.path(), 7).unwrap(), [first, next]);
 }
 
 #[test]
@@ -238,19 +262,19 @@ fn channel_read_uses_its_own_store_root_and_reopened_reads_keep_the_durable_boun
     append(root.path(), &end).unwrap();
     seal(root.path(), 7, &end.end_id, &candidate).unwrap();
     end.successor = Some(candidate);
-    assert_eq!(channel.codex_ends().unwrap(), [end.clone()]);
+    assert_eq!(channel.codex_ends(EndStore::Tmux).unwrap(), [end.clone()]);
     let sync = fault::plant(
         &root.path().join(DIR_NAME),
         Step::ReplaceDirSync,
         ErrorKind::Other,
         None,
     );
-    assert!(channel.durable_codex_ends().is_err());
+    assert!(channel.durable_codex_ends(EndStore::Tmux).is_err());
     let reopened = store.open_channel(&era, 7).unwrap().unwrap();
-    assert_eq!(reopened.codex_ends().unwrap(), [end.clone()]);
-    assert!(reopened.durable_codex_ends().is_err());
+    assert_eq!(reopened.codex_ends(EndStore::Tmux).unwrap(), [end.clone()]);
+    assert!(reopened.durable_codex_ends(EndStore::Tmux).is_err());
     drop(sync);
-    assert_eq!(reopened.durable_codex_ends().unwrap(), [end]);
+    assert_eq!(reopened.durable_codex_ends(EndStore::Tmux).unwrap(), [end]);
 }
 
 #[test]

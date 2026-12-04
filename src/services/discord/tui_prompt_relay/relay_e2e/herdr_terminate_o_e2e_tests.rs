@@ -1031,7 +1031,7 @@ fn announced(id: &str) -> Vec<u8> {
 /// A new Codex rollout of `session` under `sessions`, holding only its header.
 fn rollout(sessions: &Path, session: &str) -> PathBuf {
     let path = sessions.join(format!("rollout-2026-10-11T07-00-00-{session}.jsonl"));
-    let header = serde_json::json!({"timestamp": "2026-10-11T07:00:00.000Z",
+    let header = serde_json::json!({"timestamp": Utc::now().to_rfc3339(),
         "type": "session_meta", "payload": {"id": session, "session_id": session,
             "cwd": sessions, "originator": "codex-tui", "cli_version": "0.160.0",
             "source": "cli"}});

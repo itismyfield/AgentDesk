@@ -311,7 +311,7 @@ impl Fixture {
         let path = self.home.join(format!(
             "sessions/2026/10/07/rollout-2026-10-07T07-00-00-{session}.jsonl"
         ));
-        let header = json!({"timestamp": "2026-10-07T07:00:00.000Z", "type": "session_meta",
+        let header = json!({"timestamp": chrono::Utc::now().to_rfc3339(), "type": "session_meta",
             "payload": {"id": session, "session_id": session, "cwd": self.cwd,
                 "originator": "codex-tui", "cli_version": "0.160.0", "source": "cli"}});
         append(&path, &[header]);

@@ -12,7 +12,7 @@ struct Stamp {
     transcripts: Vec<Option<Fingerprint>>,
     spool: u64,
     restart_notices: Option<Fingerprint>,
-    codex_ends: Option<Fingerprint>,
+    codex_ends: [Option<Fingerprint>; 2],
 }
 
 fn path_stamp(path: &std::path::Path) -> Option<Option<Fingerprint>> {
@@ -33,11 +33,11 @@ impl Stamp {
             .map(|cursor| path_stamp(&cursor.source.path))
             .collect::<Option<_>>()?;
         let codex_ends = if provider == ShadowProvider::Codex
-            && let Some(path) = store.codex_end_path()
+            && let Some([tmux, herdr]) = store.codex_end_paths()
         {
-            path_stamp(&path)?
+            [path_stamp(&tmux)?, path_stamp(&herdr)?]
         } else {
-            None
+            [None, None]
         };
         Some(Self {
             transcripts,

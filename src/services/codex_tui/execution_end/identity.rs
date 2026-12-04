@@ -139,6 +139,10 @@ fn fresh_source_evidence(
         return Err("source is not a fresh execution".into());
     }
     if context.source_policy.as_deref() != policy {
+        if policy == Some("shadow") {
+            let actual = context.source_policy.as_deref().unwrap_or("absent");
+            return Err(format!("fresh policy {actual} outside shadow contract"));
+        }
         return Err("fresh source policy differs from the launch contract".into());
     }
     if !source

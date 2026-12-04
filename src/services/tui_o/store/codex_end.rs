@@ -13,6 +13,7 @@ use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_prompt_dedupe::binding_context::BindingContext;
 
 pub const DIR_NAME: &str = "o_codex_ends";
+const HERDR_DIR_NAME: &str = "o_codex_herdr_ends";
 const MAX_RECORDS: usize = 16;
 const MAX_BYTES: u64 = 16 << 10;
 const SCHEMA: u32 = 1;
@@ -24,6 +25,38 @@ pub enum EndBasis {
     ExplicitClear,
     DirectReplacement,
     HerdrClear,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum EndStore {
+    Tmux,
+    Herdr,
+}
+
+impl EndStore {
+    pub(crate) const ALL: [Self; 2] = [Self::Tmux, Self::Herdr];
+
+    pub(crate) fn for_basis(basis: &EndBasis) -> Self {
+        match basis {
+            EndBasis::HerdrClear => Self::Herdr,
+            _ => Self::Tmux,
+        }
+    }
+
+    fn dir(self, root: &Path) -> PathBuf {
+        root.join(match self {
+            Self::Tmux => DIR_NAME,
+            Self::Herdr => HERDR_DIR_NAME,
+        })
+    }
+
+    fn path(self, root: &Path, channel: u64) -> PathBuf {
+        self.dir(root).join(format!("{channel}.json"))
+    }
+
+    pub fn read(self, root: &Path, channel: u64) -> Result<Vec<CodexEnd>, String> {
+        read_records(self, root, channel).map(|(records, _)| records)
+    }
 }
 
 /// The validated immutable context values; unrelated future launch fields never enter this format.
@@ -126,10 +159,6 @@ pub enum Appended {
     PublishedUnsynced(String),
 }
 
-fn path(root: &Path, channel: u64) -> PathBuf {
-    root.join(DIR_NAME).join(format!("{channel}.json"))
-}
-
 fn valid(record: &CodexEnd, channel: u64) -> bool {
     let context = &record.context;
     let whole = [
@@ -219,16 +248,25 @@ fn known_fields(read: &serde_json::Value, model: &serde_json::Value) -> bool {
 
 /// Missing is empty; malformed, foreign or oversized files are unavailable and remain untouched.
 pub fn read(root: &Path, channel: u64) -> Result<Vec<CodexEnd>, String> {
-    read_records(root, channel).map(|(records, _)| records)
+    EndStore::Tmux.read(root, channel)
+}
+
+#[cfg(test)]
+pub(crate) fn read_durable(root: &Path, channel: u64) -> Result<Vec<CodexEnd>, String> {
+    read_durable_in(EndStore::Tmux, root, channel)
 }
 
 /// Returns existing records only after any sealed evidence is durably published.
 /// Every consumer retry, including restore, must cross this boundary before using a seal.
-pub fn read_durable(root: &Path, channel: u64) -> Result<Vec<CodexEnd>, String> {
+pub(crate) fn read_durable_in(
+    store: EndStore,
+    root: &Path,
+    channel: u64,
+) -> Result<Vec<CodexEnd>, String> {
     let _write = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
-    let (records, bytes) = read_records(root, channel)?;
+    let (records, bytes) = read_records(store, root, channel)?;
     if records.iter().any(|record| record.successor.is_some()) {
-        match publish(root, channel, &bytes)? {
+        match publish(store, root, channel, &bytes)? {
             Appended::Durable => {}
             Appended::PublishedUnsynced(error) => return Err(error),
         }
@@ -236,8 +274,12 @@ pub fn read_durable(root: &Path, channel: u64) -> Result<Vec<CodexEnd>, String> 
     Ok(records)
 }
 
-fn read_records(root: &Path, channel: u64) -> Result<(Vec<CodexEnd>, Vec<u8>), String> {
-    let file = match fs::File::open(path(root, channel)) {
+fn read_records(
+    store: EndStore,
+    root: &Path,
+    channel: u64,
+) -> Result<(Vec<CodexEnd>, Vec<u8>), String> {
+    let file = match fs::File::open(store.path(root, channel)) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return Ok((Vec::new(), Vec::new()));
@@ -265,7 +307,8 @@ fn read_records(root: &Path, channel: u64) -> Result<(Vec<CodexEnd>, Vec<u8>), S
     }
     if records.records.len() > MAX_RECORDS
         || records.records.iter().enumerate().any(|(index, record)| {
-            !valid(record, channel)
+            EndStore::for_basis(&record.basis) != store
+                || !valid(record, channel)
                 || records.records[..index]
                     .iter()
                     .any(|old| old.end_id == record.end_id)
@@ -293,7 +336,8 @@ pub fn append(root: &Path, record: &CodexEnd) -> Result<Appended, String> {
         return Err("Codex end identity or size mismatch".into());
     }
     let _write = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut records = read(root, record.channel)?;
+    let store = EndStore::for_basis(&record.basis);
+    let mut records = store.read(root, record.channel)?;
     if let Some(existing) = records
         .iter()
         .find(|existing| existing.end_id == record.end_id)
@@ -315,18 +359,28 @@ pub fn append(root: &Path, record: &CodexEnd) -> Result<Appended, String> {
         }
         records.remove(0);
     };
-    publish(root, record.channel, &bytes)
+    publish(store, root, record.channel, &bytes)
 }
 
-/// Fills only an existing End's empty seal; identical retries re-establish directory durability.
 pub(crate) fn seal(
     root: &Path,
     channel: u64,
     end_id: &str,
     successor: &SuccessorSeal,
 ) -> Result<Appended, String> {
+    seal_in(EndStore::Tmux, root, channel, end_id, successor)
+}
+
+/// Fills only an existing End's empty seal; identical retries re-establish directory durability.
+pub(crate) fn seal_in(
+    store: EndStore,
+    root: &Path,
+    channel: u64,
+    end_id: &str,
+    successor: &SuccessorSeal,
+) -> Result<Appended, String> {
     let _write = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut records = read(root, channel)?;
+    let mut records = store.read(root, channel)?;
     let record = records
         .iter_mut()
         .find(|record| record.end_id == end_id)
@@ -354,14 +408,14 @@ pub(crate) fn seal(
         }
         records.remove(0);
     };
-    publish(root, channel, &bytes)
+    publish(store, root, channel, &bytes)
 }
 
-fn publish(root: &Path, channel: u64, bytes: &[u8]) -> Result<Appended, String> {
-    let dir = root.join(DIR_NAME);
+fn publish(store: EndStore, root: &Path, channel: u64, bytes: &[u8]) -> Result<Appended, String> {
+    let dir = store.dir(root);
     durable::ensure_dir(&dir).map_err(|error| error.to_string())?;
     durable::sweep_tmp(&dir).map_err(|error| error.to_string())?;
-    let target = path(root, channel);
+    let target = store.path(root, channel);
     let appended = match durable::replace(&target, bytes) {
         Ok(()) => Appended::Durable,
         Err(error) if fs::read(&target).is_ok_and(|now| now.as_slice() == bytes) => {
@@ -386,20 +440,20 @@ impl ChannelStore {
             .ok_or_else(|| "the store has no runtime root".into())
     }
 
-    pub(crate) fn codex_end_path(&self) -> Option<PathBuf> {
+    pub(crate) fn codex_end_paths(&self) -> Option<[PathBuf; 2]> {
         self.codex_end_root()
             .ok()
-            .map(|root| path(root, self.init.channel))
+            .map(|root| EndStore::ALL.map(|kind| kind.path(root, self.init.channel)))
     }
 
     /// Strictly reads this channel's existing End records beside its store.
-    pub(crate) fn codex_ends(&self) -> Result<Vec<CodexEnd>, String> {
-        read(self.codex_end_root()?, self.init.channel)
+    pub(crate) fn codex_ends(&self, store: EndStore) -> Result<Vec<CodexEnd>, String> {
+        store.read(self.codex_end_root()?, self.init.channel)
     }
 
     /// Reads this channel's records only after existing sealed evidence is durable.
-    pub(crate) fn durable_codex_ends(&self) -> Result<Vec<CodexEnd>, String> {
-        read_durable(self.codex_end_root()?, self.init.channel)
+    pub(crate) fn durable_codex_ends(&self, store: EndStore) -> Result<Vec<CodexEnd>, String> {
+        read_durable_in(store, self.codex_end_root()?, self.init.channel)
     }
 }
 

@@ -509,7 +509,7 @@ impl ChannelStore {
     }
 
     #[cfg(not(unix))]
-    pub(crate) fn codex_end_path(&self) -> Option<PathBuf> {
+    pub(crate) fn codex_end_paths(&self) -> Option<[PathBuf; 2]> {
         None
     }
 

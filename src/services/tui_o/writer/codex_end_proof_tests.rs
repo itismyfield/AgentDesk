@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime};
 
 use super::*;
 use crate::services::tui_o::store::codex_end::{
-    self, Appended, CodexEnd, ContextSnapshot, EndBasis, SuccessorSeal,
+    self, Appended, CodexEnd, ContextSnapshot, EndBasis, EndStore, SuccessorSeal,
 };
 use crate::services::tui_o::writer::ReaderConfig;
 use crate::services::tui_o::writer::rotation::{RETIRE_QUIET, Sources, probe};
@@ -164,8 +164,9 @@ impl Fixture {
         let root = self.harness._runtime.path();
         assert_eq!(codex_end::append(root, end), Ok(Appended::Durable));
         if let Some(seal) = seal {
+            let store = EndStore::for_basis(&end.basis);
             assert_eq!(
-                codex_end::seal(root, CHANNEL, &end.end_id, seal),
+                codex_end::seal_in(store, root, CHANNEL, &end.end_id, seal),
                 Ok(Appended::Durable)
             );
         }
@@ -322,7 +323,7 @@ async fn herdr_codex_clear_drains_and_retires_only_its_old_cursor() {
     .expect("the first attempt claims the exact clear");
     bind(&fixture.new_context, &fixture.new);
     claim.seal(&fixture.new_context, &fixture.new);
-    let mut ends = codex_end::read_durable(&root, CHANNEL).unwrap();
+    let mut ends = codex_end::read_durable_in(EndStore::Herdr, &root, CHANNEL).unwrap();
     let mut end = ends.pop().expect("the exact Herdr clear produced an end");
     let seal = end
         .successor
