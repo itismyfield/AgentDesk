@@ -45,11 +45,46 @@ python3 scripts/ci/statecharts_tlc.py --base c7ad3ff2e1f550c4a050067d4c0131257bf
   --jar ~/.cache/tla2tools/tla2tools.jar --jobs 2
 ```
 
-## 조각 A의 타이머 생명주기 모델
+## #8458 S4 구현과 검증
 
-[InputDriveLifecycle](InputDriveLifecycle.tla)은 조각 B에서 검증할 행동을 별도 명세에 둔다. 수락과 복원은 owner의 실행 요청을 만들고, 단일 runner가 timer를 재무장한다. clear와 retire는 그 timer를 취소한다. 새 owner의 요청은 옛 runner의 종료와 늦은 결과에도 유지된다.
+동일 채널의 drive 하나가 실행권을 보유한다. mailbox 한 턴에서 `head_injection` 또는 `items`의 선두 원본과 세대, grant 차단 사유, 기존 due를 읽는다. 단조 시계의 1 → 2 → 5 → 10초 재판정과 기존 due 중 빠른 시각을 기다린다. 외부 wake는 즉시 실행을 요청하고 간격을 1초로 되돌린다. 시각에 도달한 재판정은 기존 grant, claim 및 첫 키 경로를 통과한다. 영속 retry wait는 기존 due 또는 기존 관측 증명으로 풀린다.
 
-[현재 cfg](InputDriveLifecycleDormant.cfg)는 `Enabled = FALSE`로 시작 상태만 확인한다. 기존 여덟 cfg는 기존 투영을 확인한다. 시작·복원·빈 큐 종료·후속 owner 인계는 조각 B에서 활성 전이, liveness 및 해당 연결 제거 뮤턴트로 검증한다.
+완료된 mailbox commit이 현재 판독을 무효화한다. 빈 선두를 읽으면 타이머와 감시를 정리하고 실행을 끝낸다. actor 퇴역 신호가 이전 타이머와 감시를 끝내며, 진행 중이던 handoff의 정산 뒤 후속 actor가 자신의 요청을 처리한다. 같은 원본 세대가 120초 이상 남으면 현재 보류 사유와 경과 시간을 한 번 경고한다.
+
+### 진입점과 모델 전이
+
+위 진입점 전수표는 생산자부터 공통 drive까지의 호출을 기록한다. 이 표는 병합 후 S4에서 모델의 각 전이가 공통 drive 안으로 들어오는 구체적인 경계를 기록한다. #8323 모델 전이와 호출은 이어지는 절에 있다.
+
+| 진입점 | S4 코드 좌표 | 모델 전이 |
+| --- | --- | --- |
+| 신규 수락 및 부팅 채택 | `src/services/discord/queue_io/input_owner/ingress.rs:429`, `src/services/discord/router/message_handler/provider_dispatch/owner_input/native_input.rs:188`, `src/services/discord/router/message_handler/provider_dispatch/owner_input/native_input.rs:211`, `src/services/discord/runtime_bootstrap/queued_recovery.rs:336` | `Offer`, `Restart`, `Adopt`, `Start` |
+| 외부 wake와 세대별 합치기 | `src/services/discord/router/transition_wake.rs:30`, `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:659`, `src/services/discord/queue_io/input_owner/drive.rs:124`, `src/services/discord/queue_io/input_owner/drive.rs:134`, `src/services/discord/queue_io/input_owner/drive.rs:219` | `Wake`, `Start`, `Look` |
+| 서버 관측과 grant 게이트 | `src/services/discord/queue_io/input_owner/target.rs:63`, `src/services/turn_orchestrator/queued_head/v2.rs:452`, `src/services/turn_orchestrator/queued_head/v2.rs:465`, `src/services/discord/queue_io/input_owner/drive.rs:454` | `HostReady`, `HostClears`, `ReleaseOwnerGate`, `Look` |
+| 보류 효과와 감시 등록 | `src/services/discord/queue_io/input_owner/drive.rs:357`, `src/services/discord/queue_io/input_owner/held_watch.rs:177`, `src/services/discord/queue_io/input_owner/held_watch.rs:184` | `Rehold`, `HoldEffects`, `Arm` |
+| 감시의 관측과 결과 | `src/services/discord/queue_io/input_owner/held_watch.rs:285`, `src/services/discord/queue_io/input_owner/held_watch.rs:311`, `src/services/discord/router/message_handler/provider_dispatch/start_failure.rs:513`, `src/services/turn_orchestrator/queued_head/v2/retry_wait.rs:103` | `ProbeWake`, `ProofWake`, `Wake`, `Late` |
+| 재판정 타이머 선정과 만료 | `src/services/discord/queue_io/input_owner/drive.rs:293`, `src/services/discord/queue_io/input_owner/drive.rs:315`, `src/services/discord/queue_io/input_owner/drive.rs:348` | `Rearm`, `Second`, `Due`, `Timer`, `Look` |
+| 기존 due 갱신 및 정확한 정산 | `src/services/discord/queue_io/input_owner/drive.rs:130`, `src/services/discord/queue_io/input_owner/held_watch/readiness.rs:64`, `src/services/discord/queue_io/input_owner/delay_notice.rs:181`, `src/services/discord/queue_io/input_owner/drive.rs:409`, `src/services/turn_orchestrator/queued_head/v2/retained.rs:79` | `ExactDue`, `Look` |
+| 기존 전송의 grant, claim, 첫 키 및 정산 | `src/services/discord/queue_io/input_owner/drive.rs:41`, `src/services/discord/queue_io/input_owner/pump.rs:76`, `src/services/discord/queue_io/input_owner/cold.rs:52`, `src/services/turn_orchestrator/queued_head/v2/retained.rs:125` | `Look`, `OneDelivery` |
+| 취소·clear·빈 큐 종료 | `src/services/turn_orchestrator/queued_head/v2/control.rs:197`, `src/services/turn_orchestrator/queued_head/v2/control.rs:387`, `src/services/turn_orchestrator/queued_head/v2/clear.rs:20`, `src/services/turn_orchestrator/queued_head/v2/commit.rs:79`, `src/services/turn_orchestrator/queued_head/v2/commit.rs:118`, `src/services/discord/queue_io/input_owner/drive.rs:163` | `Cancel`, `Clear`, `Exit` |
+| 퇴역, actor 교체 및 이전 감시 정리 | `src/services/turn_orchestrator/registry_purge/idle_verdict.rs:13`, `src/services/turn_orchestrator/registry_purge.rs:415`, `src/services/turn_orchestrator/actor_lifetime.rs:66`, `src/services/discord/queue_io/input_owner/drive.rs:134`, `src/services/discord/queue_io/input_owner/held_watch.rs:140` | `Retire`, `Successor`, `Restart`, `Late` |
+
+### S4 설정별 판정
+
+TLC 1.7.4로 `InputDriveRecheck`와 `InputDriveLifecycle`의 14개 cfg를 실행했다. 아래 RED는 모두 `expected.tsv`에 등록한 반례이며, 그 외 검사 속성은 통과했다. retry wait 설정의 RED는 기존 due가 먼저 소비되고 호스트가 뒤늦게 조용히 준비되는 순서다. 외부 wake 및 fast watch에는 공정성 가정을 두지 않았다.
+
+| 설정 | 수정 전 | 수정 후 |
+| --- | --- | --- |
+| `InputDriveRecheckHandoff{Before,After}` | RED `QueueEventuallyDelivered` | GREEN |
+| `InputDriveRecheckHead{Before,After}` | RED `QueueEventuallyDelivered` | GREEN |
+| `InputDriveRecheckNoGrant{Before,After}` | RED `QueueEventuallyDelivered` | GREEN |
+| `InputDriveRecheckRetryWait{Before,After}` | RED `QueueEventuallyDelivered` | GREEN |
+| `InputDriveLifecycle{Before,After}` | RED `ReadyEventuallyJudged` | GREEN |
+| `InputDriveRecheckHoldOnce{Before,After}` | S3 RED `HoldSideEffectOnce` | GREEN |
+| `InputDriveRecheckExternal{Before,After}` | #8323 RED `NoDisposalDuringTurn` | GREEN |
+
+Lifecycle의 두 설정은 단일 타이머의 현재 actor 귀속, 빈 큐 종료, 이전 actor의 요청 차단도 확인한다. 10초는 코드의 단조 시계 재판정 간격이다. 화면과 키 전송 자체의 지연은 TLC의 시간 투영에 포함하지 않는다.
+
+범주 ② `held_front_rechecks_without_wake_or_arm`은 기존 retry due 뒤에도 가짜 호스트를 보류 상태로 두고, wake나 probe 등록 없이 관측값만 바꾼다. 가상 시계에서 10초 안에 가짜 전송 1회, 큐 및 head 정산, drive 해제를 확인한다. 기존 외부 wake 시험은 fallback 전에 wake가 선두를 전달하는 경로를 검증한다.
 
 ## #8323 외부 Claude 턴
 

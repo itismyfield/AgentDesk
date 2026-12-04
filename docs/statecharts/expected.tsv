@@ -812,7 +812,8 @@ input-single-path/InputCancelSelection.cfg	InputCancelSelection	-	-
 input-single-path/InputCancelSelectionAmbiguous.cfg	InputCancelSelection	NoAmbiguousExecution,NoAmbiguousOffer	-
 input-single-path/InputCancelSelectionLegacyGuarded.cfg	InputCancelSelection	LegacyFrontRemoved	-
 input-single-path/InputCancelSelectionNoRevoke.cfg	InputCancelSelection	FrontGrantRevoked	-
-input-single-path/InputDriveLifecycleDormant.cfg	InputDriveLifecycle	-	-
+input-single-path/InputDriveLifecycleAfter.cfg	InputDriveLifecycle	-	-
+input-single-path/InputDriveLifecycleBefore.cfg	InputDriveLifecycle	-	ReadyEventuallyJudged
 input-single-path/InputDriveRecheckExternalAfter.cfg	InputDriveRecheck	-	-
 input-single-path/InputDriveRecheckExternalBefore.cfg	InputDriveRecheck	NoDisposalDuringTurn	-
 input-single-path/InputDriveRecheckHandoffAfter.cfg	InputDriveRecheck	-	-

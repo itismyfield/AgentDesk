@@ -2,11 +2,13 @@
 //! transcript) is watched only through that read: the first that clears wakes the drive once.
 #![cfg(unix)]
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
 use super::drive::{Drive, arm_deadline, wake, wall_ms};
 use crate::services::claude_tui::busy_inject::Screen;
+use crate::services::turn_orchestrator::ChannelMailboxHandle;
 
 #[path = "held_watch/readiness.rs"]
 pub mod readiness;
@@ -48,13 +50,17 @@ struct Watch {
     spare: Option<ScreenProbe>,
     stats: Option<WatchStats>,
     running: bool,
+    warn_long: bool,
+    actor: Option<ChannelMailboxHandle>,
+    task: Option<tokio::task::AbortHandle>,
     #[cfg(any(test, feature = "test-support"))]
     completion: Option<tokio::sync::oneshot::Sender<Observation>>,
 }
 
 impl Watch {
     fn warn_if_long(&mut self, channel: u64) {
-        if let Some(stats) = &mut self.stats
+        if self.warn_long
+            && let Some(stats) = &mut self.stats
             && !stats.warned
             && stats.started.elapsed() >= WARN_AFTER
         {
@@ -106,13 +112,8 @@ pub fn watch_observed(
     message: u64,
 ) -> (u64, tokio::sync::oneshot::Receiver<Observation>) {
     let (sender, receiver) = tokio::sync::oneshot::channel();
-    let generation = {
-        let mut all = watches();
-        let watch = all.entry(drive.channel).or_default();
-        watch.completion = Some(sender);
-        watch.generation + u64::from(!watch.running || watch.armed.is_some())
-    };
-    watch(drive, message);
+    watches().entry(drive.channel).or_default().completion = Some(sender);
+    let generation = rewatch(drive, message, false, true).unwrap_or_default();
     (generation, receiver)
 }
 
@@ -129,6 +130,28 @@ fn verdict(read: Option<Screen>, leads: Result<bool, String>) -> Verdict {
 fn watches() -> MutexGuard<'static, HashMap<u64, Watch>> {
     static WATCHES: LazyLock<Mutex<HashMap<u64, Watch>>> = LazyLock::new(Default::default);
     WATCHES.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+fn next_generation() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+pub(super) fn discard_except(drive: &Drive, message: Option<u64>) {
+    let mut all = watches();
+    if all.get(&drive.channel).is_some_and(|watch| {
+        watch
+            .actor
+            .as_ref()
+            .map_or(message.is_none(), |actor| actor.same_actor(&drive.mailbox))
+            && Some(watch.message) != message
+    }) && let Some(mut watch) = all.remove(&drive.channel)
+    {
+        watch.finish_stats(drive.channel, "front_left");
+        if let Some(task) = watch.task.take() {
+            task.abort();
+        }
+    }
 }
 
 /// Whether a refusal left `channel` a probe no drive has taken yet.
@@ -152,109 +175,136 @@ pub fn arm(channel: u64, probe: ScreenProbe) {
 /// Watches the pane that held `message` until its screen would submit, then wakes the drive once.
 /// One task runs per channel; a newer hold replaces the one it watches, never ending with it.
 pub fn watch(drive: Arc<Drive>, message: u64) {
-    rewatch(drive, message, false);
+    let _ = rewatch(drive, message, false, true);
 }
 
 /// As [`watch`], except that a re-judgement of the same hold keeps the live watch of `message`
 /// and leaves the new probe as its spare, taken over if that watch ends; decided under one lock.
-pub fn rewatch(drive: Arc<Drive>, message: u64, same_hold: bool) {
+pub(super) fn rewatch(
+    drive: Arc<Drive>,
+    message: u64,
+    same_hold: bool,
+    warn_long: bool,
+) -> Option<u64> {
+    if drive.mailbox.recovery_done().is_retired() {
+        return None;
+    }
+    let mut all = watches();
+    let watch = all.get_mut(&drive.channel)?;
+    let Some(probe) = watch.armed.take() else {
+        return Some(watch.generation);
+    };
+    if watch
+        .actor
+        .as_ref()
+        .is_some_and(|actor| actor.same_actor(&drive.mailbox))
     {
-        let mut all = watches();
-        let Some(watch) = all.get_mut(&drive.channel) else {
-            return;
-        };
-        let Some(probe) = watch.armed.take() else {
-            return;
-        };
         if same_hold && watch.running && watch.message == message {
             watch.spare = Some(probe);
-            return;
+            return Some(watch.generation);
         }
-        watch.spare = None;
-        watch.finish_stats(drive.channel, "replaced");
-        watch.generation += 1;
-        watch.stats = Some(WatchStats::new());
-        (watch.message, watch.probe) = (message, Some(probe));
-        if std::mem::replace(&mut watch.running, true) {
-            return;
+    } else {
+        if let Some(task) = watch.task.take() {
+            task.abort();
         }
+        watch.running = false;
+        watch.actor = Some(drive.mailbox.clone());
     }
-    tokio::spawn(async move {
-        let channel = drive.channel;
-        let mut last = None;
-        loop {
-            tokio::time::sleep(LOOK).await;
-            let taken = watches()
-                .get_mut(&channel)
-                .map(|w| (w.generation, w.message, w.probe.take()));
-            let Some((generation, message, Some(mut probe))) = taken else {
-                break;
-            };
-            let read = tokio::task::spawn_blocking(move || {
-                // Measure the probe itself, including its blocking reads.
-                let started = std::time::Instant::now();
-                (probe(), probe, started.elapsed())
-            })
-            .await;
-            let (read, probe, elapsed) = read
-                .map_or((None, None, None), |(read, probe, elapsed)| {
-                    (Some(read), Some(probe), Some(elapsed))
-                });
-            // A failed read opens a clock only if the next look is also unreadable or the pane is gone.
-            let unproven = matches!(read, Some(Screen::Unknown | Screen::Gone))
-                && last == Some((generation, Some(Screen::Unknown)));
-            last = Some((generation, read));
-            let observed = observe_front(&drive, generation, message, read, unproven).await;
-            let look = verdict(read, observed);
-            let mut all = watches();
-            let Some(watch) = all.get_mut(&channel) else {
-                break;
-            };
-            if watch.generation != generation {
-                continue;
-            }
-            if let (Some(stats), Some(elapsed)) = (&mut watch.stats, elapsed) {
-                stats.probe_count += 1;
-                stats.probe_elapsed += elapsed;
-            }
-            #[cfg(any(test, feature = "test-support"))]
-            if let Some(completion) = watch.completion.take() {
-                let _ = completion.send(Observation {
-                    generation,
-                    verdict: look,
-                });
-            }
-            match look {
-                Verdict::Keep => {
-                    watch.warn_if_long(channel);
-                    watch.probe = probe;
-                }
-                Verdict::End if watch.spare.is_some() => {
-                    watch.finish_stats(channel, "end");
-                    watch.generation += 1;
-                    watch.stats = Some(WatchStats::new());
-                    watch.probe = watch.spare.take();
-                }
-                Verdict::End | Verdict::Wake => {
-                    watch.spare = None;
-                    let waking = look == Verdict::Wake;
-                    watch.finish_stats(channel, if waking { "wake" } else { "end" });
-                    watch.running = false;
-                    if watch.armed.is_none() {
-                        all.remove(&channel);
+    watch.spare = None;
+    watch.finish_stats(drive.channel, "replaced");
+    watch.generation = next_generation();
+    watch.stats = Some(WatchStats::new());
+    watch.warn_long = warn_long;
+    (watch.message, watch.probe) = (message, Some(probe));
+    if std::mem::replace(&mut watch.running, true) {
+        return Some(watch.generation);
+    }
+    watch.task = Some(
+        tokio::spawn(async move {
+            let channel = drive.channel;
+            let mut last = None;
+            loop {
+                tokio::select! {
+                    _ = tokio::time::sleep(LOOK) => {}
+                    _ = drive.mailbox.recovery_done().wait_for_retirement() => {
+                        discard_except(&drive, None);
+                        return;
                     }
-                    drop(all);
-                    if waking {
-                        wake(drive);
+                }
+                let taken = watches()
+                    .get_mut(&channel)
+                    .map(|w| (w.generation, w.message, w.probe.take()));
+                let Some((generation, message, Some(mut probe))) = taken else {
+                    break;
+                };
+                let read = tokio::task::spawn_blocking(move || {
+                    // Measure the probe itself, including its blocking reads.
+                    let started = std::time::Instant::now();
+                    (probe(), probe, started.elapsed())
+                })
+                .await;
+                let (read, probe, elapsed) = read
+                    .map_or((None, None, None), |(read, probe, elapsed)| {
+                        (Some(read), Some(probe), Some(elapsed))
+                    });
+                // A failed read opens a clock only if the next look is also unreadable or the pane is gone.
+                let unproven = matches!(read, Some(Screen::Unknown | Screen::Gone))
+                    && last == Some((generation, Some(Screen::Unknown)));
+                last = Some((generation, read));
+                let observed = observe_front(&drive, generation, message, read, unproven).await;
+                let look = verdict(read, observed);
+                let mut all = watches();
+                let Some(watch) = all.get_mut(&channel) else {
+                    break;
+                };
+                if watch.generation != generation {
+                    continue;
+                }
+                if let (Some(stats), Some(elapsed)) = (&mut watch.stats, elapsed) {
+                    stats.probe_count += 1;
+                    stats.probe_elapsed += elapsed;
+                }
+                #[cfg(any(test, feature = "test-support"))]
+                if let Some(completion) = watch.completion.take() {
+                    let _ = completion.send(Observation {
+                        generation,
+                        verdict: look,
+                    });
+                }
+                match look {
+                    Verdict::Keep => {
+                        watch.warn_if_long(channel);
+                        watch.probe = probe;
                     }
-                    return;
+                    Verdict::End if watch.spare.is_some() => {
+                        watch.finish_stats(channel, "end");
+                        watch.generation = next_generation();
+                        watch.stats = Some(WatchStats::new());
+                        watch.probe = watch.spare.take();
+                    }
+                    Verdict::End | Verdict::Wake => {
+                        watch.spare = None;
+                        let waking = look == Verdict::Wake;
+                        watch.finish_stats(channel, if waking { "wake" } else { "end" });
+                        watch.running = false;
+                        if watch.armed.is_none() {
+                            all.remove(&channel);
+                        }
+                        drop(all);
+                        if waking {
+                            wake(drive);
+                        }
+                        return;
+                    }
                 }
             }
-        }
-        if let Some(watch) = watches().get_mut(&channel) {
-            watch.running = false;
-        }
-    });
+            if let Some(watch) = watches().get_mut(&channel) {
+                watch.running = false;
+            }
+        })
+        .abort_handle(),
+    );
+    Some(watch.generation)
 }
 
 /// Rechecks the watched front and adjusts its delay clock to the pane's current evidence.

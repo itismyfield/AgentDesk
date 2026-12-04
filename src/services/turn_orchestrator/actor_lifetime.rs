@@ -59,6 +59,15 @@ impl RecoveryDoneSignal {
         }
     }
 
+    pub fn is_retired(&self) -> bool {
+        self.retirement.retired.borrow().is_some()
+    }
+
+    pub async fn wait_for_retirement(&self) {
+        let mut retired = self.retirement.retired.subscribe();
+        let _ = retired.wait_for(Option::is_some).await;
+    }
+
     /// Mark recovery as finished. Wakes all current waiters and latches the
     /// signal so subsequent `wait()` calls return immediately until `reset()`.
     pub fn mark_done(&self) {
