@@ -269,13 +269,21 @@ async fn stop_fixture_writer(f: &mut Fixture) {
     assert!(!host::process_readiness().is_hosted(f.channel));
 }
 
-async fn assert_startup_custody(f: &mut Fixture) {
+async fn assert_startup_custody(f: &mut Fixture, initial_read_timeout: bool) {
     stop_fixture_writer(f).await;
     let snapshot = cutover::boot_snapshot().unwrap();
     snapshot.install_execution(f.channel, None);
     let boot = snapshot.adopted(crate::services::tui_o::channel_policy::Adoption::Committed);
     let _boot = cutover::test_override::force_boot(boot);
     let snapshot = cutover::boot_snapshot().unwrap();
+    if initial_read_timeout {
+        snapshot.install_execution_observation(
+            f.channel,
+            Err(execution::ReadError::temporary(
+                "execution owner PG read timed out",
+            )),
+        );
+    }
     prepare_gateway(f).await;
     let event = gateway_message(f);
     deliver_gateway(f, &event).await;
@@ -327,13 +335,20 @@ async fn assert_startup_custody(f: &mut Fixture) {
 
 #[tokio::test(flavor = "current_thread")]
 async fn writer_boot_startup_custody_before_writer_registration_pg() {
-    scenario(
-        "boot_input_gateway_tests::writer_boot_startup_custody_before_writer_registration_pg",
-        73_369_544,
-        "mac-a",
-        |f| Box::pin(assert_startup_custody(f)),
-    )
-    .await;
+    const CASE: &str =
+        "boot_input_gateway_tests::writer_boot_startup_custody_before_writer_registration_pg";
+    if !cutover::test_override::isolated_binding_case(&format!(
+        "{}::{CASE}",
+        module_path!().rsplit_once("::").unwrap().0,
+    )) {
+        return;
+    }
+    for (channel, initial_read_timeout) in [(73_369_544, false), (73_369_548, true)] {
+        scenario(CASE, channel, "mac-a", move |f| {
+            Box::pin(assert_startup_custody(f, initial_read_timeout))
+        })
+        .await;
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -396,11 +411,16 @@ async fn writer_boot_startup_custody_after_owner_read_timeout_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn writer_boot_startup_custody_refuses_damaged_store_pg() {
-    scenario(
-        "boot_input_gateway_tests::writer_boot_startup_custody_refuses_damaged_store_pg",
-        73_369_546,
-        "mac-a",
-        |f| {
+    const CASE: &str =
+        "boot_input_gateway_tests::writer_boot_startup_custody_refuses_damaged_store_pg";
+    if !cutover::test_override::isolated_binding_case(&format!(
+        "{}::{CASE}",
+        module_path!().rsplit_once("::").unwrap().0,
+    )) {
+        return;
+    }
+    for (channel, v2) in [(73_369_546, false), (73_369_547, true)] {
+        scenario(CASE, channel, "mac-a", move |f| {
             Box::pin(async move {
                 use crate::services::tui_o::{
                     channel_policy::Adoption,
@@ -414,6 +434,14 @@ async fn writer_boot_startup_custody_refuses_damaged_store_pg() {
                     cutover::test_override::force_boot(snapshot.adopted(Adoption::Committed));
                 let root = crate::config::runtime_root().unwrap();
                 std::fs::remove_file(root.join(STORE_DIR_NAME).join(ERA_FILE)).unwrap();
+                let event = gateway_message(f);
+                let channel = serenity::ChannelId::new(f.channel);
+                crate::services::discord::queue_io::input_ingress::ADOPTS
+                    .scope(v2, deliver_gateway(f, &event)).await;
+                let before = crate::services::discord::mailbox_snapshot(&f.shared, channel).await;
+                assert_eq!(before.v2_queue.is_some(), v2);
+                assert_eq!(before.queue_depth(), 1);
+                assert!(f.gateway_posts.written_texts().iter().all(|text| !text.starts_with("⛔")));
                 let parts = parts_with_rest(
                     &f.shared,
                     &ProviderKind::Claude,
@@ -444,22 +472,29 @@ async fn writer_boot_startup_custody_refuses_damaged_store_pg() {
                 )
                 .await
                 .unwrap();
+                let held_notice = "⛔ 실행 조건을 확인할 수 없습니다. writer 저장소를 복구해야 합니다. 보관했던 입력은 실행하지 않았습니다.";
+                crate::test_support::wait::poll_within(async || {
+                    let snapshot = crate::services::discord::mailbox_snapshot(&f.shared, channel).await;
+                    if f.gateway_posts.post_count(f.channel, held_notice) == 1
+                        && snapshot.queue_depth() == 0 && snapshot.pending_user_dispatch.is_none()
+                    {
+                        Ok(())
+                    } else {
+                        Err(format!("confirmed store damage has not settled: queued={} pending={:?} posts={:?}",
+                            snapshot.queue_depth(), snapshot.pending_user_dispatch, f.gateway_posts.written_texts()))
+                    }
+                }, Duration::from_secs(7), "held input must be refused and released").await.unwrap();
+                deliver_gateway(f, &event).await;
+                assert_eq!(f.gateway_posts.post_count(f.channel, held_notice), 1);
+                f.message += 1;
                 deliver_gateway(f, &gateway_message(f)).await;
-                let blocked = f
-                    .gateway_posts
-                    .written_texts()
-                    .iter()
-                    .any(|text| text.starts_with("⛔"));
-                assert_eq!(
-                    (blocked, f.disk().len()),
-                    (true, 0),
-                    "confirmed store damage must refuse immediately"
-                );
+                assert!(f.gateway_posts.written_texts().iter().any(|text| {
+                    text.starts_with("⛔") && text.as_str() != held_notice && !text.contains("/o_store/")
+                }), "new input gets immediate refusal without revealing the store path");
                 assert_eq!(f.effects.load(Ordering::SeqCst), 0);
             })
-        },
-    )
-    .await;
+        }).await;
+    }
 }
 
 #[derive(Clone)]
