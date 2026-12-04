@@ -782,11 +782,6 @@ pub fn derive_control_key_for_test<'a>(
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn control_hmac_for_test(key: &[u8; 32], bytes: &[u8]) -> [u8; 32] {
-    control_hmac(key, bytes)
-}
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
 pub fn hex_digest_for_test(digest: [u8; 32]) -> String {
     hex_digest(digest)
 }

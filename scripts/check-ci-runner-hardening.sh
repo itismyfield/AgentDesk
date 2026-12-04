@@ -993,7 +993,7 @@ nightly_workflow=".github/workflows/ci-nightly.yml"
 sccache_action=".github/actions/sccache-or-nothing/action.yml"
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 870d236cd7867ddb578830cb7e60ce864d3c68ec9a4c89d678cf14c0780e98fb || exit 1
 verify_helper_hash scripts/ci/main_script_check_shards.rb 2f2fe3bffcd7555438f665eeab62a9c190e9c465fa452ed9072143d9fffb7748 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb b3fb029ebc1e2d204a621e241a883e6e7cd5be0869d80d159e43ee1678dce1d5 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 8becf542eaf99c564d4efd28b1c30951e8f4aa2996ded6c2c4375638f0ef3b68 || exit 1
 verify_helper_hash .github/actions/pr-nextest-setup/action.yml eb2bed4b88d18e067175c1e4055471116da4b9fceb849a16e267dc5fe4686965 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh d92e4ba333c114d84f2c6ad8b4c333e892d22a7a3e2af2a6bda173c6c6f114eb || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 386d3beee4a400a3460e3d7ff5b6035c4dd946c6a7a8537125f7ca06ace83f0b || exit 1
