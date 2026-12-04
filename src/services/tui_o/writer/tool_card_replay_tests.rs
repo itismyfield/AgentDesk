@@ -2,7 +2,9 @@ use super::*;
 use crate::services::tui_o::repost::admission::{AdmittedKeys, OriginalGate};
 use crate::services::tui_o::repost::identity::piece_of;
 use crate::services::tui_o::repost::provenance::ProvenanceEntry;
-use crate::services::tui_o::store::ledger::{LocalRetryMark, PieceDisposition};
+use crate::services::tui_o::store::ledger::{
+    LocalRetryMark, PieceDisposition, prepared_payloads_for_test,
+};
 
 fn captured(value: serde_json::Value) -> CapturedRecord {
     let line = serde_json::to_vec(&value).unwrap();
@@ -411,7 +413,8 @@ async fn claude_repl_card_hides_only_empty_successful_poll() {
         }
         let ledger = writer.store().ledger();
         let prepared = ledger.piece(serial).unwrap();
-        assert_eq!(prepared.payload.as_bytes(), saved.as_bytes());
+        let payloads = prepared_payloads_for_test(&ledger_path(&harness));
+        assert_eq!(payloads[&serial].as_bytes(), saved.as_bytes());
         assert_eq!(prepared.outcome, Some(PieceOutcome::Posted(posted.id)));
         assert_eq!(ledger.violation(), None);
     }
