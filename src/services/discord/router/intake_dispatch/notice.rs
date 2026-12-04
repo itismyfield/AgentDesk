@@ -92,7 +92,7 @@ pub(super) async fn notify_blocked_intake(
     );
     match crate::services::discord::http::send_channel_message(
         deps.http.as_ref(),
-        channel_id,
+        channel,
         &content,
     )
     .await
