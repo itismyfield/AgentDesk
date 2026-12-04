@@ -18,6 +18,15 @@ fn question() -> Vec<u8> {
     format!("{value}\n").into_bytes()
 }
 
+fn rendered_question(text: &str) -> Vec<u8> {
+    let value = serde_json::json!({"type":"event_msg", "payload":{
+        "type":"item_completed", "item":{"type":"AgentMessage", "id":"call_question",
+        "phase":"final_answer", "delivery":"async",
+        "questions":[{"title":"Which scope?", "options":["Local", "All"]}],
+        "content":[{"type":"Text", "text":text}]}}});
+    format!("{value}\n").into_bytes()
+}
+
 fn modeled_bytes(length: usize, phantom: bool) -> Vec<u8> {
     let mut bytes = if phantom { question() } else { Vec::new() };
     bytes.extend(codex_body("answer", "already completed"));
@@ -149,10 +158,16 @@ fn archive_boot_rejects_unread_and_corrupt_archives_without_cursor_mutation() {
             "truncated",
             "corrupt",
             "unsealed",
+            "unsealed_rendered",
         ] {
             let mut bytes = codex_body("answer", "must remain captured");
             if case == "unsealed" {
                 bytes.extend(b"{\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"item\":{\"type\":\"AgentMessage\",\"id\":\"waiting-body\"}}}\n");
+            }
+            if case == "unsealed_rendered" {
+                bytes.extend(rendered_question(
+                    "Which scope?\n- Local\n- All\nVisible reply",
+                ));
             }
             let (h, path, source, bindings) = fixture(&bytes);
             let before = h.channel().cursor(&source).unwrap().clone();
@@ -195,6 +210,83 @@ fn archive_boot_rejects_unread_and_corrupt_archives_without_cursor_mutation() {
             assert_eq!(writer.store().cursor(&source), Some(&before), "{case}");
             assert!(h.port.posts().is_empty());
         }
+    }
+}
+
+#[tokio::test]
+async fn archive_boot_retires_posted_source_after_replaying_a_retired_rendered_question() {
+    for readers in [false, true] {
+        let previous_bytes = rendered_question("Which scope?\n- Local\n- All");
+        let (h, previous_path, previous, bindings) = fixture(&previous_bytes);
+        let mut writer = h.writer();
+        writer.store().set_retired(&previous, true).unwrap();
+        compress_missing(&previous_path, &previous_bytes);
+
+        let (path, old) = transcript(&previous_path, "old.jsonl", "old", b"");
+        let mut event = bound(
+            2,
+            Some(&previous),
+            BindingTarget::Source(old.clone()),
+            BindingCause::Startup,
+            None,
+        );
+        event.provider = ShadowProvider::Codex;
+        bindings.commit(event);
+        let mut reader = sources(bindings.clone(), readers, false);
+        let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Codex);
+        let mut owed = VecDeque::new();
+        reader.resume(&mut writer, &mut deriver, &mut owed).unwrap();
+        reader.follow(&mut writer).unwrap();
+
+        let mut bytes = b"{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"old-turn\"}}\n".to_vec();
+        bytes.extend(codex_body("old-answer", "already posted"));
+        bytes.extend(b"{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":\"old-turn\"}}\n");
+        append(&path, &bytes);
+        reader
+            .capture(&mut writer, &mut deriver, &mut owed)
+            .unwrap();
+        while let Some(work) = owed.pop_front() {
+            writer.deliver(&work).await;
+        }
+        assert_eq!(h.port.posts(), ["already posted"]);
+        let mut expected = writer.store().cursor(&old).unwrap().clone();
+        assert_eq!(expected.captured_through, bytes.len() as u64);
+        assert!(!expected.retired);
+        drop((reader, writer, deriver));
+        compress_missing(&path, &bytes);
+
+        let mut writer = h.writer();
+        let mut reader = sources(bindings.clone(), readers, false);
+        let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Codex);
+        reader.resume(&mut writer, &mut deriver, &mut owed).unwrap();
+        expected.retired = true;
+        assert_eq!(writer.store().cursor(&old), Some(&expected));
+        assert!(!deriver.has_unsealed());
+        assert!(owed.is_empty(), "the old reply was already durably posted");
+
+        let (fresh_path, fresh) = transcript(&path, "fresh.jsonl", "fresh", b"");
+        let mut event = bound(
+            3,
+            Some(&old),
+            BindingTarget::Source(fresh),
+            BindingCause::Startup,
+            None,
+        );
+        event.provider = ShadowProvider::Codex;
+        bindings.commit(event);
+        reader.follow(&mut writer).unwrap();
+        append(
+            &fresh_path,
+            &codex_body("fresh-answer", "first fresh reply"),
+        );
+        reader
+            .capture(&mut writer, &mut deriver, &mut owed)
+            .unwrap();
+        while let Some(work) = owed.pop_front() {
+            writer.deliver(&work).await;
+        }
+        assert_eq!(h.port.posts(), ["already posted", "first fresh reply"]);
+        assert!(h.alarms.taken().is_empty());
     }
 }
 
