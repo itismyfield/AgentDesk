@@ -117,11 +117,6 @@ impl DispatchPermit {
         self.grant.slot()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn payload_for_test(&self) -> &str {
-        self.payload()
-    }
-
     pub(crate) fn payload(&self) -> &str {
         &self.payload
     }

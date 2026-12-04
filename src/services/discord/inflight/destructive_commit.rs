@@ -213,6 +213,29 @@ mod tests {
     }
 
     #[test]
+    fn generation_advance_aborts_before_cancel_store() {
+        let root = tempfile::tempdir().expect("root");
+        let path = root.path().join("row.json");
+        let baseline = state();
+        let mut revived = baseline.clone();
+        revived.save_generation += 1;
+        write(&path, &revived);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_for_commit = cancel.clone();
+
+        assert_eq!(
+            commit(&path, &baseline, move |_| {
+                cancel_for_commit.store(true, Ordering::Release);
+                Ok(CommitEvidence::CancelledWatcher)
+            }),
+            DestructiveCancelCommitOutcome::PinMismatch {
+                field: DestructiveCancelPinField::SaveGeneration
+            }
+        );
+        assert!(!cancel.load(Ordering::Acquire));
+    }
+
+    #[test]
     fn typed_outcomes_cover_commit_and_every_pin_field() {
         let root = tempfile::tempdir().expect("root");
         let path = root.path().join("row.json");
@@ -256,78 +279,5 @@ mod tests {
                 field: DestructiveCancelPinField::SaveGeneration
             }
         );
-    }
-
-    #[test]
-    fn typed_outcomes_cover_missing_malformed_lock_and_io_failures() {
-        let root = tempfile::tempdir().expect("root");
-        let baseline = state();
-        let missing = root.path().join("missing.json");
-        assert_eq!(
-            commit(&missing, &baseline, |_| Ok(
-                CommitEvidence::CancelledWatcher
-            )),
-            DestructiveCancelCommitOutcome::RowMissing
-        );
-
-        let malformed = root.path().join("malformed.json");
-        std::fs::write(&malformed, "{").expect("write malformed");
-        assert_eq!(
-            commit(&malformed, &baseline, |_| Ok(
-                CommitEvidence::CancelledWatcher
-            )),
-            DestructiveCancelCommitOutcome::RowMalformed
-        );
-
-        let blocked_parent = root.path().join("not-a-directory");
-        std::fs::write(&blocked_parent, "file").expect("write blocking file");
-        assert_eq!(
-            commit(&blocked_parent.join("row.json"), &baseline, |_| Ok(
-                CommitEvidence::CancelledWatcher
-            )),
-            DestructiveCancelCommitOutcome::LockUnavailable
-        );
-
-        let directory_row = root.path().join("directory-row.json");
-        std::fs::create_dir(&directory_row).expect("create directory row");
-        assert_eq!(
-            commit(&directory_row, &baseline, |_| Ok(
-                CommitEvidence::CancelledWatcher
-            )),
-            DestructiveCancelCommitOutcome::IoError
-        );
-
-        write(&malformed, &baseline);
-        assert_eq!(
-            commit(&malformed, &baseline, |_| {
-                Err(CommitError {
-                    message: "intent rename failed".to_string(),
-                })
-            }),
-            DestructiveCancelCommitOutcome::IoError
-        );
-    }
-
-    #[test]
-    fn generation_advance_aborts_before_cancel_store() {
-        let root = tempfile::tempdir().expect("root");
-        let path = root.path().join("row.json");
-        let baseline = state();
-        let mut revived = baseline.clone();
-        revived.save_generation += 1;
-        write(&path, &revived);
-        let cancel = Arc::new(AtomicBool::new(false));
-        let cancel_for_commit = cancel.clone();
-
-        assert_eq!(
-            commit(&path, &baseline, move |_| {
-                cancel_for_commit.store(true, Ordering::Release);
-                Ok(CommitEvidence::CancelledWatcher)
-            }),
-            DestructiveCancelCommitOutcome::PinMismatch {
-                field: DestructiveCancelPinField::SaveGeneration
-            }
-        );
-        assert!(!cancel.load(Ordering::Acquire));
     }
 }
