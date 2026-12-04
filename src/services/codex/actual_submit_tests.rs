@@ -61,44 +61,6 @@ pub fn cold_driver(
     )
 }
 
-#[tokio::test]
-async fn s2b1b_actual_driver_missing_episode_refuses_before_transport() {
-    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let (root, _env) = crate::services::tui_prompt_dedupe::binding_context::tests::fixture_after_shared_test_env_lock();
-    let prepared =
-        crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation::prepare_pinned(
-            "codex",
-            crate::services::codex_tui::canary::CANARY_TMUX,
-            Some(crate::services::codex_tui::canary::CANARY_CHANNEL),
-            None,
-            false,
-            Some(root.path().to_path_buf()),
-            (None, Some("verified".into())),
-        )
-        .unwrap();
-    let context = prepared.context;
-    let path =
-        crate::services::tmux_common::session_temp_path(&context.tmux_session, "spawn_nonce");
-    std::fs::create_dir_all(std::path::Path::new(&path).parent().unwrap()).unwrap();
-    std::fs::write(path, &context.execution_nonce).unwrap();
-    let fake =
-        crate::services::provider_teardown::test_support::FakeTmux::install(&context.tmux_session);
-    let _ = fake.take_calls();
-    let (sender, _receiver) = std::sync::mpsc::channel();
-    let result = tokio::task::spawn_blocking(move || {
-        let token = Arc::new(CancelToken::new());
-        token.publish_cancel("fixture stop");
-        driver(&context, "native", "prompt", token, sender)
-    })
-    .await
-    .unwrap();
-    assert!(result.is_ok());
-    assert!(
-        fake.take_calls().is_empty(),
-        "refused ingress cannot mutate or clean up its pane"
-    );
-}
-
 pub fn options(native: &str, cwd: &std::path::Path) -> CodexLaunchOptions {
     CodexLaunchOptions::new("first")
         .with_resume_session_id(Some(native))

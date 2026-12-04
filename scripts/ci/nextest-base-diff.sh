@@ -78,8 +78,10 @@ echo "::warning title=nextest baseline fallback::$reason; building the base plan
 echo "nextest baseline fallback: $reason; the base plan was built in this job" >>"$summary"
 printf 'version = 1\n' >"$work/no-retries.toml"
 set +e
-(cd "$work/src" && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" cargo nextest archive --lib --workspace \
-  --archive-file "$work/base-tests.tar.zst") 2>&1 | tee "$work/base-build.log"
+# The head's archive step on the base tree: the same Cargo calls and one merged list.
+script="$PWD/scripts/ci/nextest_ci.py"
+(cd "$work/src" && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" python3 "$script" archive \
+  --output "$work/base-archives" --workspace-remap "$work/src") 2>&1 | tee "$work/base-build.log"
 codes=("${PIPESTATUS[@]}")
 set -e
 [ "${codes[1]}" -eq 0 ] || { echo "ERROR cannot record the base build log" >&2; exit 1; }
@@ -124,12 +126,8 @@ if [ "$build_status" -ne 0 ]; then
   echo "nextest base build failed at $base_sha and no comparable baseline was found within $ancestor_limit first-parent ancestors" >>"$summary"
   exit "$build_status"
 fi
-(
-  cd "$work/src"
-  cargo nextest list --archive-file "$work/base-tests.tar.zst" --workspace-remap "$work/src" \
-    --ignore-default-filter --message-format json >"$work/base-universe.json"
-)
-ci plan --universe "$work/base-universe.json" --archive "$work/base-tests.tar.zst" --workers 1 --sha "$base_sha" \
+mapfile -t base_archives <"$work/base-archives/archive-args"
+ci plan --universe "$work/base-archives/universe.json" "${base_archives[@]}" --workers 1 --sha "$base_sha" \
   --identity-from "$plan" --retry-policy "$work/no-retries.toml" --output "$work/built"
 phase="diff"
 status=0

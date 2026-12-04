@@ -395,21 +395,18 @@ mod tests {
     fn parses_channel_name_from_namespaced_session_key() {
         assert_eq!(
             parse_channel_name_from_session_key(
-                "codex/hash123/mac-mini:AgentDesk-codex-adk-cdx-t1500628371829428350"
+                "codex/hash123/mac-mini:AgentDesk-codex-adk-cdx-t100000000000000081"
             )
             .as_deref(),
-            Some("adk-cdx-t1500628371829428350")
+            Some("adk-cdx-t100000000000000081")
         );
     }
 
     #[test]
     fn parses_thread_channel_id_from_namespaced_session_key() {
-        assert_eq!(
-            parse_thread_channel_id_from_session_key(
-                "codex/hash123/mac-mini:AgentDesk-codex-adk-cdx-t1500628371829428350"
-            )
-            .as_deref(),
-            Some("1500628371829428350")
+        let parsed = parse_thread_channel_id_from_session_key(
+            "codex/hash123/mac-mini:AgentDesk-codex-adk-cdx-t100000000000000081",
         );
+        assert!(parsed.as_deref() == Some("100000000000000081"));
     }
 }
