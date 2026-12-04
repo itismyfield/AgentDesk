@@ -303,7 +303,7 @@ pub(crate) mod tests {
     use tracing_subscriber::layer::SubscriberExt as _;
 
     pub(crate) async fn count_statements<T>(future: impl Future<Output = T>) -> (T, u64) {
-        const PATH: &str = "owner_cleanup.advance_pending";
+        const PATH: &str = "test_statement_count";
         let census = Census::new(4_096);
         test_capture::pin_callsite_interest();
         let result = async { future.instrument(path(PATH)).await }
