@@ -139,7 +139,8 @@ pub async fn load_stale_fixed_working_sessions_pg(pool: &PgPool) -> Vec<StaleFix
     })
 }
 
-/// Recheck the stale row and fail its dispatch only after the session is disconnected.
+/// Recheck and disconnect the stale row using the candidate's session key and active dispatch ID, then fail its dispatch.
+/// First confirm local host ownership, cleared caller occupancy, session death, and that any provider in the key matches the row.
 pub async fn disconnect_stale_fixed_working_session_pg(
     pool: &PgPool,
     key: &str,
