@@ -27,7 +27,7 @@ from typing import Any
 
 DEFAULT_MANIFEST = Path("migrations/postgres/immutable-checksums.json")
 DEFAULT_ALLOWLIST = Path("migrations/postgres/checksum-repair-allowlist.json")
-MIGRATION_NAME_RE = re.compile(r"^(?P<version>[0-9]{4})_.+\.sql$")
+MIGRATION_NAME_RE = re.compile(r"^(?P<version>[0-9]+)_.+\.sql$")
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -86,7 +86,13 @@ def version_collision_errors(migrations: dict[str, Migration], source: str) -> l
     return [
         f"{source}: duplicate migration version {version:04d}: {', '.join(sorted(paths))}"
         for version, paths in sorted(paths_by_version.items())
-        if len(paths) > 1
+        if len(paths) > 1 and not (
+            len(paths) == 2 and any(
+                path.endswith(".up.sql")
+                and path.removesuffix(".up.sql") + ".down.sql" in paths
+                for path in paths
+            )
+        )
     ]
 
 
