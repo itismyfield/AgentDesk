@@ -121,6 +121,95 @@ async fn completed_turn_with_only_native_input_custody_enqueues_nothing_pg() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
+async fn restart_notifies_an_original_once_across_custody_paths_pg() {
+    use crate::services::discord::queue_io::input_owner::notice::drain;
+    use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
+    use crate::services::turn_orchestrator::{ChannelMailboxRegistry, PendingQueueItem};
+    use poise::serenity_prelude::ChannelId;
+
+    let (env, db, pool) = harness("restart custody notice for the same original")
+        .await
+        .expect("mandatory PostgreSQL fixture");
+    let runtime = env.dir().with_file_name("");
+    let namespace = "claude/boot-notice-test";
+    for (channel, already_announced) in [(851, true), (861, false)] {
+        let original = 1_490_000_000_000_008_000_u64 + channel;
+        // The same original has two independently retained attempts.
+        for incarnation in [1, 2] {
+            let fixture = Fixture::at_namespace(
+                runtime.join(format!("history-{original}-{incarnation}.json")),
+                channel,
+                original,
+                true,
+                json!({"host":"herdr","owner":"fixture-pane","root":"/test","execution_nonce":incarnation.to_string()}),
+                namespace,
+            );
+            fixture
+                .history
+                .native_not_sent_blocking(namespace, &fixture.ticket)
+                .unwrap();
+            let record = fixture
+                .history
+                .native_boot_record(namespace, &fixture.ticket)
+                .unwrap();
+            persist_native_boot_record(&runtime, &record).unwrap();
+
+            if already_announced && incarnation == 1 {
+                let registry = ChannelMailboxRegistry::default();
+                let handle = registry.handle(ChannelId::new(channel));
+                let queue = crate::services::discord::runtime_store::discord_pending_queue_root()
+                    .unwrap()
+                    .join(namespace)
+                    .join(format!("{channel}.json"));
+                handle.v2_adopt(queue, namespace.into()).await.unwrap();
+                let item: PendingQueueItem = serde_json::from_value(json!({
+                    "author_id":7, "channel_id":channel, "message_id":original,
+                    "queued_generation":1, "text":"retained original"
+                }))
+                .unwrap();
+                handle
+                    .v2_admit_ticket(item, "retained-original".into())
+                    .await
+                    .unwrap();
+                let attempt =
+                    serde_json::from_value(fixture.ticket.key["attempt"].clone()).unwrap();
+                handle
+                    .v2_request(move |slot| {
+                        let owner = slot.as_mut().ok_or("no input owner")?;
+                        let key = owner.reserve_unit(attempt, |item| {
+                            Some((String::new(), item.text.clone()))
+                        })?;
+                        drop(owner.arm(&key, 1)?);
+                        owner.tick(40_000)
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(drain(&pool, &handle, "claude", channel).await.unwrap(), 1);
+                assert_eq!(
+                    sqlx::query("UPDATE message_outbox SET status='sent', sent_at=NOW() WHERE source='retained_input_notice'")
+                        .execute(&pool).await.unwrap().rows_affected(),
+                    1
+                );
+            }
+        }
+    }
+
+    let custody = custody(&env);
+    assert_eq!(episode_dirs(&env).len(), 2);
+    enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await;
+    enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await;
+    let notices = rows(&pool).await;
+    finish(db, pool).await;
+    let pending: Vec<_> = notices.iter().filter(|row| row.6 == "pending").collect();
+    assert_eq!(
+        pending.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(),
+        ["channel:861"],
+        "only the previously unannounced original can still post: {notices:?}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
 async fn unexecuted_native_copies_do_not_suppress_input_notice_pg() {
     let (env, db, pool) = harness("native copies without execution")
         .await
