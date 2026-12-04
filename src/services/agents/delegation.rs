@@ -1,7 +1,7 @@
 //! A delegation: a handoff whose origin names the requesting channel, which gets one result card
 //! per ended execution and `[상태]`/`[중단]` controls backed by input-result and the cancel of the
-//! channel turn it names. A result card is posted only for the execution its handoff recorded; a
-//! report an agent sends itself through `/message` is not checked here.
+//! channel turn it names. A result card is posted only when the receipt matches the worker and
+//! start channel the handoff recorded; a report an agent sends through `/message` is not checked.
 
 use poise::serenity_prelude::ChannelId;
 use serde_json::Value;
@@ -323,14 +323,11 @@ pub async fn publish_result_cards(pool: &PgPool) -> Result<usize, String> {
         chrono::DateTime<chrono::Utc>,
         String,
         Option<String>,
-        bool,
     )> = sqlx::query_as(
         "SELECT t.turn_id, t.channel_id, t.agent_id, t.terminal_outcome, t.terminal_confirmed_at,
                 o.origin, (SELECT a.action FROM audit_logs a
                             WHERE a.entity_type = $8 AND a.entity_id = o.origin
-                            ORDER BY a.id LIMIT 1),
-                t.started_at < COALESCE((SELECT min(a.timestamp) FROM audit_logs a
-                                          WHERE a.entity_type = $8), 'infinity')
+                            ORDER BY a.id LIMIT 1)
                FROM turns t CROSS JOIN LATERAL unnest(t.consumed_origin_ids) AS o(origin)
               WHERE t.finished_at >= NOW() - make_interval(hours => $1)
                 AND t.terminal_outcome IS NOT NULL AND t.terminal_confirmed_at IS NOT NULL
@@ -364,7 +361,6 @@ pub async fn publish_result_cards(pool: &PgPool) -> Result<usize, String> {
         terminal_confirmed_at,
         origin_id,
         target,
-        before_records,
     ) in due
     {
         let Some(origin) = DelegationOrigin::parse(&origin_id) else {
@@ -372,7 +368,7 @@ pub async fn publish_result_cards(pool: &PgPool) -> Result<usize, String> {
         };
         let agent = agent_id.as_deref().map(str::trim).filter(|a| !a.is_empty());
         let target = target.as_deref().and_then(recorded_target);
-        if let Some(reason) = origin_mismatch(&origin, agent, &channel_id, target, before_records) {
+        if let Some(reason) = origin_mismatch(&origin, agent, &channel_id, target) {
             withhold_result(pool, &origin_id, &turn_id, reason).await?;
             continue;
         }
@@ -408,19 +404,16 @@ fn recorded_target(action: &str) -> Option<u64> {
     action.strip_prefix(TARGET_PREFIX)?.parse().ok()
 }
 
-/// Why an ended execution may not report for `origin`. A recorded start must be this execution:
-/// the named worker's receipt, or an agentless one from the recorded channel. An execution that
-/// started before any start was recorded keeps the earlier rule: a named agent must match.
+/// Why an ended execution may not report for `origin`: a receipt naming its agent must name the
+/// worker, and an agentless one must come from the recorded start channel. Every handoff records
+/// its start before admitting it, so an unrecorded origin was accepted before records existed;
+/// it has no channel to match, and the public entries refuse new ones under the reserved prefix.
 fn origin_mismatch(
     origin: &DelegationOrigin,
     turn_agent: Option<&str>,
     turn_channel: &str,
     target: Option<u64>,
-    before_records: bool,
 ) -> Option<&'static str> {
-    if target.is_none() && !before_records {
-        return Some("start_not_recorded");
-    }
     let worker_ran = match (turn_agent, target) {
         (Some(agent), _) => agent == origin.worker_agent,
         (None, Some(target)) => turn_channel.trim().parse::<u64>().ok() == Some(target),
