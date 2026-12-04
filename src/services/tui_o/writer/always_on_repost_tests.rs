@@ -22,7 +22,8 @@ async fn confirmation_case(found: bool, restart: bool) {
     let io = Io::over(&harness.port);
     let hook = default_hook(&harness, pool.clone(), &io);
     let mut writer = harness.writer().with_repost(Some(Box::new(hook)));
-    let proof = piece("proof", "read permission");
+    let proof_body = "read permission\n\"확인\"";
+    let proof = piece("proof", proof_body);
     assert_eq!(writer.deliver(&proof).await, Step::Done);
     let posted = writer.store().ledger().piece(0).unwrap();
     assert_eq!(posted.payload.capacity(), 0);
@@ -79,6 +80,7 @@ async fn confirmation_case(found: bool, restart: bool) {
         writer = harness.writer().with_repost(Some(Box::new(hook)));
         let posted = writer.store().ledger().piece(0).unwrap();
         assert_eq!(posted.payload.capacity(), 0);
+        assert_eq!(piece_of(posted), Some(key("proof")));
         let proof_key = unit("proof");
         let snapshot = delivery_evidence::local(
             harness._runtime.path(),
@@ -89,7 +91,7 @@ async fn confirmation_case(found: bool, restart: bool) {
         .unwrap();
         assert_eq!(snapshot.confirmed_post(&proof_key, 0, BOT), Some(1000));
         assert_eq!(writer.deliver(&proof).await, Step::Done);
-        assert_eq!(harness.port.posts(), ["read permission", "one answer"]);
+        assert_eq!(harness.port.posts(), [proof_body, "one answer"]);
         writer.repost_turn_for_test().await;
         tokio::time::advance(FIRST_PASS_AFTER - Duration::from_nanos(1)).await;
         writer.repost_turn_for_test().await;
