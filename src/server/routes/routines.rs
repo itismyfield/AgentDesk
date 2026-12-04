@@ -234,6 +234,7 @@ mod tests {
             execution_strategy: "fresh".into(),
             script_ref: "daily.js".into(),
             headless_failure_notice_limit: 3,
+            execution_node: None,
         };
         let parse = |body| serde_json::from_value::<PatchRoutineBody>(body).unwrap();
 
