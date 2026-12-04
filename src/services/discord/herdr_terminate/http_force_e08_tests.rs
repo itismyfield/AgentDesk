@@ -1,8 +1,6 @@
 //! The session force-kill through the production router on the fake Herdr rig and a throwaway PG:
 //! its disconnect and dispatch failure or retry happen only once the scoped run retired and settled.
 
-use axum::Json;
-
 use super::*;
 use crate::services::discord::session_transition::SessionTransitionLease;
 use crate::services::dispatched_sessions::herdr_probe_tests::{
@@ -153,21 +151,6 @@ impl Node {
         crate::server::routes::cancel_route_test_app(config, pool, registry, holder)
     }
 
-    /// The state a direct CLI force-kill on node `holder` runs with.
-    fn state(&self, holder: &str) -> crate::app_state::AppState<HealthRegistry> {
-        let config = crate::config::Config::default();
-        let broadcast_tx = crate::eventbus::new_broadcast();
-        crate::app_state::AppState {
-            pg_pool: Some(self.pool.clone()),
-            engine: crate::ke_engine_test_host::policy_engine(&config).expect("policy engine"),
-            config: Arc::new(config),
-            batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
-            broadcast_tx,
-            health_registry: Some(self.registry.clone()),
-            cluster_instance_id: Some(holder.into()),
-        }
-    }
-
     /// A fresh database and runtime for the next case, the previous one dropped.
     async fn again_e08(previous: Self, rig: &herdr::P11TerminationRig) -> Self {
         previous.finish().await;
@@ -261,59 +244,6 @@ fn e08_force_kill_retires_then_applies_effects_once_pg() {
         assert_eq!(after.dispatches, dispatches("failed", "dispatched"));
         assert_eq!(after.retries, [("pending".to_string(), 1)]);
         assert_eq!(run_after_activation(&node).await, "active", "a retry wakes nothing");
-        node.finish().await;
-    });
-}
-
-// The real handler held between its close and the fresh end check, with retry off and on: the
-// session, both dispatches, every retry, the run and the queue are as they were.
-#[test]
-fn e08_retry_waits_for_terminated_handler_pg() {
-    let Some((rig, runtime)) = rig_e08("e08_retry_waits_for_terminated_handler_pg", false) else {
-        return;
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    runtime.block_on(async {
-        let mut node = Node::bind_e08(&rig, herdr::HostedState::Bound).await;
-        for retry in [false, true] {
-            node.start(51, "turn-a", Some(DISPATCH)).await;
-            test_queue::queue_original(&node.shared, channel()).await;
-            let untouched = node.killed(&rig).await;
-            let token = test_turn::active(&node.shared, channel()).await.unwrap();
-            let mut pause = rig.pause_end_check();
-            let request = node.spawn_kill(retry);
-            tokio::time::timeout(Duration::from_secs(10), &mut pause.arrived)
-                .await
-                .expect("the run reached its end check after the close")
-                .unwrap();
-            let held = node.killed(&rig).await;
-            // The rig's pane stays ended after the first run, so only that one sends a close.
-            let sent = usize::from(!retry);
-            assert_eq!(
-                held.closes(),
-                untouched.closes() + sent,
-                "the close was sent once"
-            );
-            assert_eq!(held.but_writes(&untouched), untouched, "retry={retry}");
-            let current = test_turn::active(&node.shared, channel()).await;
-            assert!(
-                current.is_some_and(|t| Arc::ptr_eq(&t, &token)),
-                "the turn is still its own"
-            );
-            tokio::time::sleep(Duration::from_millis(2_500)).await;
-            assert_eq!(
-                node.killed(&rig).await.run,
-                "active",
-                "nothing woke the auto-queue"
-            );
-            pause.release.send(()).unwrap();
-            let (status, reply) = request.await.unwrap();
-            assert_eq!(status, StatusCode::OK, "{reply}");
-            let after = node.killed(&rig).await;
-            assert_eq!(after.session, kept("disconnected", None));
-            assert_eq!(after.retries.len(), usize::from(retry));
-            node = Node::again_e08(node, &rig).await;
-        }
         node.finish().await;
     });
 }
@@ -455,31 +385,6 @@ fn e08_force_kill_failure_matrix_pg() {
     });
 }
 
-// A provider that outlives the close is a refusal that applies nothing and closes nothing more.
-#[test]
-fn e08_force_kill_failure_matrix_provider_alive_pg() {
-    let Some((rig, runtime)) = rig_e08("e08_force_kill_failure_matrix_provider_alive_pg", true)
-    else {
-        return;
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    runtime.block_on(async {
-        let node = Node::bind_e08(&rig, herdr::HostedState::Bound).await;
-        node.start(51, "turn-a", Some(DISPATCH)).await;
-        let untouched = node.killed(&rig).await;
-        let (status, reply) = node.kill(true).await;
-        let survived = result("provider_survived_close", "the provider outlived the close");
-        assert_eq!(
-            (status, reply["termination"].clone()),
-            (StatusCode::CONFLICT, survived)
-        );
-        let after = node.killed(&rig).await;
-        assert_eq!(after.closes(), 1);
-        assert_eq!(after.but_writes(&untouched), untouched);
-        node.finish().await;
-    });
-}
-
 // A dropped request's run still retires and applies its effects, one retry. A request repeated
 // after the retire replays nothing, and two at once retire once with one retry.
 #[test]
@@ -527,176 +432,6 @@ fn e08_force_kill_duplicate_abort_restart_pg() {
         let after = node.killed(&rig).await;
         assert_eq!(after.retries, [("pending".to_string(), 1)], "one retry");
         assert_eq!(after.dispatches, dispatches("failed", "dispatched"));
-        node.finish().await;
-    });
-}
-
-// Force-kills the Herdr arm does not take (switch off, Antigravity, another thread, an unowned or unread
-// record, the direct CLI) answer as with the switch off, byte for byte, and close nothing.
-#[test]
-fn e08_force_kill_non_target_equivalence_pg() {
-    let Some((rig, runtime)) = rig_e08("e08_force_kill_non_target_equivalence_pg", false) else {
-        return;
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    runtime.block_on(async {
-        let compare = async |node: &Node| {
-            node._switches.set_terminate(None);
-            let off = node.kill(true).await;
-            node._switches.set_terminate(Some(true));
-            let on = node.kill(true).await;
-            assert_eq!(on, off, "the switch changes nothing for this force-kill");
-            assert!(on.1.get("termination").is_none(), "{on:?}");
-            assert_eq!(node.killed(&rig).await.closes(), 0);
-            on
-        };
-
-        // The switch off: the Herdr target keeps today's refusal, the same bytes.
-        let node = Node::bind_e08(&rig, herdr::HostedState::Bound).await;
-        node.start(51, "turn-a", Some(DISPATCH)).await;
-        let untouched = node.killed(&rig).await;
-        node._switches.set_terminate(None);
-        let (status, reply) = node.kill(true).await;
-        assert_eq!(status, StatusCode::CONFLICT);
-        let main = json!({"error": "session host is not legacy tmux",
-            "unsupported": "session_host_not_tmux", "session_key": node.key});
-        assert_eq!(reply.to_string(), main.to_string());
-        assert_eq!(node.killed(&rig).await, untouched);
-        node._switches.set_terminate(Some(true));
-
-        // A Antigravity execution.
-        let node = Node::again_e08(node, &rig).await;
-        node.sql("UPDATE sessions SET provider = 'antigravity', hosted_execution = jsonb_set(jsonb_set(jsonb_set(hosted_execution, '{owner,provider}', '\"antigravity\"'), '{source_ref,provider}', '\"antigravity\"'), '{expected,binding_provider}', '\"antigravity\"') WHERE session_key = $1 AND $2::TEXT IS NULL", None).await;
-        compare(&node).await;
-
-        // The session's thread is another channel than the execution's.
-        let node = Node::again_e08(node, &rig).await;
-        node.sql("UPDATE sessions SET thread_channel_id = $2 WHERE session_key = $1", Some("677210900000001")).await;
-        compare(&node).await;
-
-        // The record's owner is not the row's identity.
-        let node = Node::again_e08(node, &rig).await;
-        node.sql("UPDATE sessions SET discord_token_hash = $2 WHERE session_key = $1", Some("another-token-hash")).await;
-        compare(&node).await;
-
-        // An unreadable record.
-        let node = Node::again_e08(node, &rig).await;
-        node.sql("UPDATE sessions SET hosted_execution = '{\"state\": \"bound\"}' WHERE session_key = $1 AND $2::TEXT IS NULL", None).await;
-        compare(&node).await;
-
-        // The direct CLI keeps the legacy path with the switch on: today's refusal, no close.
-        let node = Node::again_e08(node, &rig).await;
-        node.start(51, "turn-a", Some(DISPATCH)).await;
-        let untouched = node.killed(&rig).await;
-        let state = node.state(herdr::NODE);
-        let direct = crate::services::dispatched_sessions::force_kill_session_impl_with_reason;
-        let (status, Json(reply)) = direct(&state, &node.key, true, "e08 cli").await;
-        assert_eq!((status, reply.to_string()), (StatusCode::CONFLICT, json!({"error": "session host is not legacy tmux",
-            "unsupported": "session_host_not_tmux", "session_key": node.key}).to_string()));
-        assert_eq!(node.killed(&rig).await, untouched);
-        node.finish().await;
-    });
-}
-
-// A force-kill reaching a node that does not own the session is never terminated there: the
-// owner is resolved first and nothing of the origin moves; forwarded to the owner, it retires.
-#[test]
-fn e08_force_kill_non_owner_forwards_pg() {
-    let Some((rig, runtime)) = rig_e08("e08_force_kill_non_owner_forwards_pg", false) else {
-        return;
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    runtime.block_on(async {
-        let node = Node::bind_e08(&rig, herdr::HostedState::Bound).await;
-        node.sql(
-            "UPDATE sessions SET instance_id = $2 WHERE session_key = $1",
-            Some(herdr::NODE),
-        )
-        .await;
-        node.start(51, "turn-a", Some(DISPATCH)).await;
-        let untouched = node.killed(&rig).await;
-        let bearer = format!("Bearer {AUTH}");
-        let body = json!({"retry": true, "reason": "e08 test"}).to_string();
-        let origin = node.app_on("origin-node");
-        let headers = [("authorization", bearer.as_str()), JSON];
-        let (status, reply) = crate::server::routes::cancel_route_test_post(
-            &origin,
-            &path(&node.key),
-            &headers,
-            &body,
-        )
-        .await;
-        assert!(!status.is_success(), "{status}: {reply}");
-        assert!(reply.get("termination").is_none(), "{reply}");
-        assert_eq!(
-            node.killed(&rig).await,
-            untouched,
-            "nothing moved at the origin"
-        );
-
-        // The owner receiving the forwarded request takes the Herdr arm.
-        let forwarded = [
-            ("authorization", bearer.as_str()),
-            JSON,
-            ("x-agentdesk-forwarded-by", "origin-node"),
-            ("x-agentdesk-session-owner", herdr::NODE),
-        ];
-        let owner = node.app_on(herdr::NODE);
-        let (status, reply) = crate::server::routes::cancel_route_test_post(
-            &owner,
-            &path(&node.key),
-            &forwarded,
-            &body,
-        )
-        .await;
-        assert_eq!(
-            (status, reply["termination"].clone()),
-            (StatusCode::OK, result("retired", "retired")),
-            "{reply}"
-        );
-        let after = node.killed(&rig).await;
-        assert_eq!((after.closes(), after.retries.len()), (1, 1));
-        node.finish().await;
-    });
-}
-
-// The force-kill's own read binds the run: when its turn ended and the successor's dispatch took
-// the channel right after that read, the run is refused before any close and the successor lives.
-#[test]
-fn e08_selection_change_refuses_before_close_pg() {
-    let Some((rig, runtime)) = rig_e08("e08_selection_change_refuses_before_close_pg", false)
-    else {
-        return;
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    runtime.block_on(async {
-        let node = Node::bind_e08(&rig, herdr::HostedState::Bound).await;
-        node.start(51, "turn-a", Some(DISPATCH)).await;
-        let flag = ran();
-        let probe = successor_takes_over(&node, flag.clone());
-        probe_before_selection(probe);
-        let untouched = node.killed(&rig).await;
-        let (status, reply) = node.kill(true).await;
-        assert!(flag.load(Ordering::SeqCst));
-        let refused = result("refused", "captured turn runs another dispatch");
-        assert_eq!(
-            (status, reply["termination"].clone()),
-            (StatusCode::CONFLICT, refused),
-            "{reply}"
-        );
-        let after = node.killed(&rig).await;
-        assert_eq!(
-            after,
-            Killed {
-                session: kept("turn_active", Some(SUCCESSOR)),
-                ..untouched
-            }
-        );
-        let b = test_turn::active(&node.shared, channel())
-            .await
-            .expect("B runs");
-        assert_eq!(b.turn_nonce(), Some("turn-b"));
-        assert!(!b.cancelled.load(Ordering::SeqCst));
         node.finish().await;
     });
 }

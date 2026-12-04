@@ -216,7 +216,7 @@ causes were confirmed by reading the tree and the live runtime sessions dir.
   selected for reuse (`resumed=true`, `tmux_alive=true`).
 - The same shape exists in `claude.rs` via
   `classify_local_tmux_startup_plan` → `RecreateStaleSession` (claude.rs:1987,
-  3313) and in `qwen.rs`.
+  3313) and in `qwen.rs` (removed, #8466).
 - **Why the diagnosis agent's naive gate is wrong:** gating the kill behind
   `session_id.is_none()` (or `!resumed`) would *skip the kill but still fall
   through to "create a new tmux session"* with the **same name that still

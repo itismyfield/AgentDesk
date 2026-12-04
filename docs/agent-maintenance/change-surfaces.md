@@ -973,8 +973,8 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     `WatcherTerminalResendAction` + the in-flight-sink-marker gate, the
     `RelaySlotGuard` emission-slot RAII guard, and the ACK delivery wait); split
     into two files only to keep each within the `tmux_watcher/**` 700-line
-    namespace cap, with the moved unit tests in sibling `supervisor_relay_tests.rs`
-    / `session_bound_ack_tests.rs`. The giant ratchet baseline was lowered
+    namespace cap, with the session-bound ACK tests in sibling
+    `session_bound_ack_tests.rs`. The giant ratchet baseline was lowered
     8223 -> 7485 to lock in the shrink (zero logic change). #3479 Phase-1 rank-2
     then lowered the live root 7485 -> 7241 (-244) by extracting two more cohesive
     PURE clusters verbatim (pure move, zero logic change) into `tmux_watcher/`
@@ -2151,7 +2151,7 @@ need not match ordinary LoC churn.
   support extracted from the route layer; split before adding non-bugfix
   behavior.
 - `src/services/claude.rs` (giant review surface; +9 net from #4553 replacing dead native cache-TTL launch wiring with guarded gateway-proxy launch decisions and covering the simple-command spawn; -21 from #4113 backend_routing/availability extraction), `src/services/gemini.rs` (giant review surface),
-  `src/services/qwen.rs` (giant review surface), `src/services/codex.rs` (giant review surface),
+  `src/services/qwen.rs` (removed, #8466), `src/services/codex.rs` (giant review surface),
   `src/services/provider.rs` (giant review surface; +4 from #4566 publishing the session-generation registry binding as a monotonic max() guard with the token-local tmux-session name kept for SIGINT/pid tracking) —
   provider adapters. (#3034 removed dead non-cancel `execute_command_simple*`
   twins from the claude/codex/gemini adapters and a superseded

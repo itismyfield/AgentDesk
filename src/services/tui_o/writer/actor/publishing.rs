@@ -276,13 +276,20 @@ where
         actor.poll_transition(sources_resumed, &unsettled).await;
         actor.observe_waiting(sources_resumed);
         let position = actor.progress();
+        // A held input notice can survive without replay once its evidence is durable.
         if sources_resumed
             && restart_ready
-            && position.debt == 0
             && !position.unsealed
             && !actor.replay_deferred
             && !actor.writer.is_stopped()
+            && !actor.writer.has_local_retry()
+            && actor.writer.store().ledger().unresolved().is_none()
             && actor.writer.store().ledger().violation().is_none()
+            && actor
+                .verified
+                .as_ref()
+                .is_none_or(|log| log.work.is_empty())
+            && actor.notice_raw_independent()
             && let Err(alarm) = actor
                 .sources
                 .record_settled_parked(&mut actor.writer, &actor.deriver)
