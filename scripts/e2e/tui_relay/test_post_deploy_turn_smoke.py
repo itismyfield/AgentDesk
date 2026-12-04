@@ -882,7 +882,9 @@ class CellResetTest(unittest.TestCase):
         self.clear_content = "세션을 초기화했어요. 대기 메시지 0건을 비웠어요."
         self.inspect_override = False
         self.inspect_payload = None
-        self.writers = []
+        self.claude_writer = {"provider": "claude", "channel_id": "222", "accepts": True}
+        self.writers = [self.claude_writer]
+        self.writers_after_e1 = None
         fixture = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -906,7 +908,14 @@ class CellResetTest(unittest.TestCase):
                     value = fixture.inspect_payload if fixture.inspect_override else fixture.identities[provider]
                     self.reply(value)
                 elif self.path == "/api/health/detail":
-                    self.reply({"tui_o_writer_readiness": fixture.writers, "mailboxes": [
+                    writers = fixture.writers
+                    injected = fixture.root / "injected"
+                    if (fixture.writers_after_e1 is not None and injected.exists()
+                            and "E-1" in injected.read_text().splitlines()):
+                        writers = fixture.writers_after_e1
+                    self.reply({"fully_recovered": True, "providers": [
+                        {"name": "claude", "runtime_role": "gateway", "connected": True}],
+                        "tui_o_writer_readiness": writers, "mailboxes": [
                         {"provider": provider, "channel_id": channel,
                          "agent_turn_status": "active" if fixture.identities[provider] else "idle",
                          "has_cancel_token": fixture.identities[provider] is not None,
@@ -1243,7 +1252,7 @@ python3() {
     case "${1:-}" in
         scripts/e2e/post_deploy_turn_smoke.py|*/scripts/e2e/post_deploy_turn_smoke.py)
             shift
-            command python3 -c 'import sys; from pathlib import Path; sys.path.insert(0, str(Path(sys.argv[1]) / "scripts/e2e")); import post_deploy_turn_smoke as smoke; smoke.cell_driver.lease.DEFAULT_LEASE_DIR = Path(sys.argv[2]) / "leases"; a = sys.argv[3:]; print("relay fixture result=pass") if a[0] == "judge" else None; sys.exit(0 if a[0] in ("judge", "gateway-ready") else smoke.main(a))' "$REPO" "$fixture" "$@"
+            command python3 -c 'import sys; from pathlib import Path; sys.path.insert(0, str(Path(sys.argv[1]) / "scripts/e2e")); import post_deploy_turn_smoke as smoke; smoke.cell_driver.lease.DEFAULT_LEASE_DIR = Path(sys.argv[2]) / "leases"; a = sys.argv[3:]; print("relay fixture result=pass") if a[0] == "judge" else None; sys.exit(0 if a[0] == "judge" else smoke.main(a))' "$REPO" "$fixture" "$@"
             return ;;
     esac
     command python3 "$@"
@@ -1277,6 +1286,26 @@ exit "$rc"
         self.assertFalse((self.root / "injected").exists())
         self.assertFalse(any(c[1] == "/api/discord/send" and c[2]["channel_id"] == "222" for c in self.mutations()))
 
+    def test_e50_requires_fresh_writer_readiness_after_e1(self):
+        other_writer = dict(self.claude_writer, channel_id="999")
+        self.writers.append(other_writer)
+        self.writers_after_e1 = [other_writer]
+        injected = self.root / "injected"
+
+        result = self.deploy_round_trip(run_all=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("relay E-1 round-trip=pass", result.stdout)
+        self.assertEqual(injected.read_text().splitlines(), ["E-1", "E-35", "E-51"], result.stdout)
+        self.assertIn("relay E-50=skipped: claude-tui not proven idle (writer not ready: "
+                      "target writer claude:222 missing or ambiguous)", result.stdout)
+
+        injected.unlink()
+        self.writers_after_e1 = self.writers
+        result = self.deploy_round_trip(run_all=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(injected.read_text().splitlines(), ["E-1", "E-35", "E-50", "E-51"], result.stdout)
+        self.assertIn("COVERAGE=E-50=pass E-51=pass", result.stdout)
+
     def test_codex_partial_reset_failure_preserves_all_claude_scenarios(self):
         self.release_responses["codex"] = {"released": False, "status": "already_released"}
         result = self.deploy_round_trip(run_all=True)
@@ -1299,7 +1328,7 @@ exit "$rc"
 
     def test_unready_codex_writer_skips_e51_with_its_hold_reason(self):
         hold = "O channel 333 runs only on the gateway with its writer ready"
-        self.writers = [{"provider": "codex", "channel_id": "333", "accepts": False, "hold_reason": hold}]
+        self.writers.append({"provider": "codex", "channel_id": "333", "accepts": False, "hold_reason": hold})
         result = self.deploy_round_trip(run_all=True)
         self.assertEqual((self.root / "injected").read_text().splitlines(), ["E-1", "E-35", "E-50"])
         self.assertIn("COVERAGE=E-50=pass E-51=skipped", result.stdout)
@@ -1311,8 +1340,9 @@ exit "$rc"
         alert = (f"NOTIFY: ⚠ 배포 스모크 E-51: codex-tui 셀(채널 333)이 배포 2회 연속 idle 미증명으로 건너뛰어졌습니다. "
                  f"셀 점검이 필요합니다. 마지막 사유: {reason}")
         for ready, alerts, streak in ((False, [], 1), (False, [alert], 2), (True, [], None), (False, [], 1)):
-            self.writers = [] if ready else [{"provider": "codex", "channel_id": "333", "accepts": False,
-                                              "hold_reason": "held"}]
+            self.writers = [self.claude_writer]
+            if not ready:
+                self.writers.append({"provider": "codex", "channel_id": "333", "accepts": False, "hold_reason": "held"})
             out = self.deploy_round_trip(run_all=True).stdout
             self.assertEqual([line for line in out.splitlines() if line.startswith("NOTIFY: ")], alerts, out)
             self.assertIn(f"E-51=pass" if ready else f"not proven idle ({reason}) consecutive={streak}", out)
