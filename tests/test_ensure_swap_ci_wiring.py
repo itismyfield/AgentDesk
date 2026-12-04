@@ -215,10 +215,10 @@ class SwapStepWiring(unittest.TestCase):
                 for scope in (document, job, *steps):
                     self.assertNotIn(slot, scope.get("env", {}))
                 run = "\n".join(step.get("run", "") for step in steps)
-                self.assertIn("cargo nextest archive ", run)
+                # The archive step lists under the slot itself on self-hosted runners only.
+                self.assertIn("python3 scripts/ci/nextest_ci.py archive ", run)
                 calls = list(query.finditer(run.replace("\\\n", "")))
                 commands = {call["command"] for call in calls}
-                self.assertIn("cargo nextest list --archive-file", commands)
                 self.assertIn("cargo nextest --version", commands)
                 for call in calls:
                     prefix = call["prefix"]

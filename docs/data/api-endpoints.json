@@ -9498,6 +9498,172 @@
   },
   {
     "category": "ops",
+    "description": "Store one daily release-note issue (A2UI messages plus data model). The same `period_start`/`period_end` replaces the stored issue. Validates dates (YYYY-MM-DD, start <= end), `messages` array, `data_model` object, and a 1 MiB body limit (413); A2UI content is stored as given. Also deletes issues whose `updated_at` is more than 7 days old. Answers the summary only.",
+    "error_example": {
+      "request": {
+        "body": {
+          "data_model": {},
+          "messages": [],
+          "period_end": "2026-12-02",
+          "period_start": "2026-12-03",
+          "title": "12월 3일 릴리스 노트"
+        }
+      },
+      "response": {
+        "code": "validation",
+        "error": "period_start must not be after period_end"
+      },
+      "scenario": "validation",
+      "status": 400
+    },
+    "example": {
+      "request": {
+        "body": {
+          "data_model": {
+            "deploys": 3
+          },
+          "messages": [
+            {
+              "beginRendering": {
+                "surfaceId": "main"
+              }
+            }
+          ],
+          "period_end": "2026-12-03",
+          "period_start": "2026-12-02",
+          "title": "12월 3일 릴리스 노트"
+        }
+      },
+      "response": {
+        "created_at": "2026-12-03T00:00:05Z",
+        "expired_deleted": 0,
+        "id": 12,
+        "period_end": "2026-12-03",
+        "period_start": "2026-12-02",
+        "replaced": false,
+        "title": "12월 3일 릴리스 노트",
+        "updated_at": "2026-12-03T00:00:05Z"
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "PUT",
+    "params": {
+      "data_model": {
+        "description": "A2UI data model object, stored as given.",
+        "location": "body",
+        "required": true,
+        "type": "object"
+      },
+      "messages": {
+        "description": "A2UI message array, stored as given.",
+        "location": "body",
+        "required": true,
+        "type": "array"
+      },
+      "period_end": {
+        "description": "Period end date, YYYY-MM-DD; not before period_start.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "period_start": {
+        "description": "Period start date, YYYY-MM-DD.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "title": {
+        "description": "Non-empty issue title.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/release-notes",
+    "subcategory": "analytics"
+  },
+  {
+    "category": "ops",
+    "description": "List retained release-note issue summaries, newest `period_end` first. Issues untouched for more than 7 days after `updated_at` are hidden.",
+    "example": {
+      "request": {},
+      "response": {
+        "notes": [
+          {
+            "created_at": "2026-12-03T00:00:05Z",
+            "id": 12,
+            "period_end": "2026-12-03",
+            "period_start": "2026-12-02",
+            "title": "12월 3일 릴리스 노트",
+            "updated_at": "2026-12-03T00:00:05Z"
+          }
+        ]
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "path": "/api/release-notes",
+    "subcategory": "analytics"
+  },
+  {
+    "category": "ops",
+    "description": "One retained release-note issue in full (summary fields plus `messages` and `data_model`). Unknown or expired ids answer 404. Issues untouched for more than 7 days after `updated_at` are hidden.",
+    "error_example": {
+      "request": {
+        "path": {
+          "id": 999
+        }
+      },
+      "response": {
+        "code": "not_found",
+        "error": "release note not found"
+      },
+      "scenario": "not_found",
+      "status": 404
+    },
+    "example": {
+      "request": {
+        "path": {
+          "id": 12
+        }
+      },
+      "response": {
+        "created_at": "2026-12-03T00:00:05Z",
+        "data_model": {
+          "deploys": 3
+        },
+        "id": 12,
+        "messages": [
+          {
+            "beginRendering": {
+              "surfaceId": "main"
+            }
+          }
+        ],
+        "period_end": "2026-12-03",
+        "period_start": "2026-12-02",
+        "title": "12월 3일 릴리스 노트",
+        "updated_at": "2026-12-03T00:00:05Z"
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "params": {
+      "id": {
+        "description": "Release-note id from the list.",
+        "location": "path",
+        "required": true,
+        "type": "integer"
+      }
+    },
+    "path": "/api/release-notes/{id}",
+    "subcategory": "analytics"
+  },
+  {
+    "category": "ops",
     "description": "Skill usage trend by day",
     "example": {
       "request": {
