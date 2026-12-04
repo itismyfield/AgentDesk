@@ -22,11 +22,15 @@ use crate::services::session_host::{
 };
 use crate::services::tmux_diagnostics::record_tmux_exit_reason;
 
-const REAPER_TMUX_TIMEOUT: Duration = Duration::from_secs(10);
+pub(super) const REAPER_TMUX_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub(super) fn kill_reaper_tmux(name: &str, reason: &str) -> Result<Output, String> {
+pub(super) fn kill_reaper_tmux(
+    name: &str,
+    reason: &str,
+    timeout: Duration,
+) -> Result<Output, String> {
     record_tmux_exit_reason(name, reason);
-    TmuxHost.kill_output_timeout(name, reason, REAPER_TMUX_TIMEOUT)
+    TmuxHost.kill_output_timeout(name, reason, timeout)
 }
 
 /// Host verdict the stale-busy heal takes before its first probe; `true` lets it go on.
@@ -101,17 +105,19 @@ pub(super) async fn with_reaper_list_using<F: Future<Output = ()>>(
 
     let listed =
         match tokio::time::timeout(timeout.saturating_sub(started.elapsed()), &mut worker).await {
-            Ok(Ok(listed)) => listed,
+            Ok(Ok(listed)) if started.elapsed() < timeout => listed,
             Ok(Err(error)) => {
                 tracing::warn!(%lookup_id, caller, %instance_id, phase = "join_error",
                 %error, elapsed_ms = started.elapsed().as_millis(), "tmux reaper list");
                 return false;
             }
-            Err(_) => {
+            overdue => {
                 // Abort a queued worker. A running worker enforces the process deadline
                 // itself, so wait for it to finish reaping before returning to the caller.
-                worker.abort();
-                let _ = worker.await;
+                if overdue.is_err() {
+                    worker.abort();
+                    let _ = worker.await;
+                }
                 tracing::warn!(%lookup_id, caller, %instance_id, phase = "wait_timeout",
                 elapsed_ms = started.elapsed().as_millis(), "tmux reaper list");
                 return false;
@@ -125,9 +131,7 @@ pub(super) async fn with_reaper_list_using<F: Future<Output = ()>>(
     tracing::info!(%lookup_id, caller, %instance_id, phase = "completed", result, error,
         elapsed_ms = started.elapsed().as_millis(), "tmux reaper list");
 
-    if let Ok(names) = listed
-        && started.elapsed() < timeout
-    {
+    if let Ok(names) = listed {
         clean(names).await;
         true
     } else {

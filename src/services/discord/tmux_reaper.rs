@@ -21,8 +21,8 @@ use crate::services::tmux_diagnostics::{
 };
 use finalize::finalize_stale_busy_turn;
 use host_guard::{
-    HostGate, keyed_host_gate, kill_reaper_tmux, routine_teardown, tmux_session_not_missing,
-    unified_thread_target, with_reaper_list,
+    HostGate, REAPER_TMUX_TIMEOUT, keyed_host_gate, kill_reaper_tmux, routine_teardown,
+    tmux_session_not_missing, unified_thread_target, with_reaper_list,
 };
 use stale_busy_identity::{recorded_inflight_tmux_session_name, stale_busy_turn_is_still_reapable};
 
@@ -316,8 +316,12 @@ async fn clean_orphan_sessions(shared: &Arc<SharedData>, output: &[String]) {
     for (name, teardown) in &orphans {
         let name_clone = name.clone();
         let killed = tokio::task::spawn_blocking(move || {
-            kill_reaper_tmux(&name_clone, "orphan cleanup: no owning channel session")
-                .is_ok_and(|output| output.status.success())
+            kill_reaper_tmux(
+                &name_clone,
+                "orphan cleanup: no owning channel session",
+                REAPER_TMUX_TIMEOUT,
+            )
+            .is_ok_and(|output| output.status.success())
         })
         .await
         .unwrap_or(false);
@@ -528,7 +532,11 @@ async fn reap_listed_dead_sessions(shared: &Arc<SharedData>, output: &[String]) 
         // Kill the dead tmux session
         let sess = session_name.to_string();
         let kill_result = tokio::task::spawn_blocking(move || {
-            kill_reaper_tmux(&sess, "reaper: dead session with no watcher")
+            kill_reaper_tmux(
+                &sess,
+                "reaper: dead session with no watcher",
+                REAPER_TMUX_TIMEOUT,
+            )
         })
         .await;
         match &kill_result {
@@ -643,6 +651,7 @@ async fn reap_fresh_routine_orphan(
         kill_reaper_tmux(
             &name,
             "tmux reaper backstop: completed fresh routine orphan (#3877)",
+            REAPER_TMUX_TIMEOUT,
         )
         .is_ok_and(|output| output.status.success())
     })

@@ -64,11 +64,11 @@ async fn postgres() -> (
 fn reaper_list_and_kill_reap_timed_out_tmux_clients() {
     use std::cell::Cell;
     use std::os::unix::fs::PermissionsExt;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
+    use super::host_guard::kill_reaper_tmux;
     use crate::config::TestEnvVarGuard;
     use crate::services::platform::tmux::list_session_names_with_timeout;
-    use crate::services::session_host::TmuxHost;
     use crate::test_support::wait::{WAIT_CAP, await_within};
 
     const NAME: &str = "AgentDesk-reaper-deadline-fixture";
@@ -96,6 +96,8 @@ esac
     .unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
     let _path = TestEnvVarGuard::prepend_path_after_shared_test_env_lock(dir.path());
+    let _root =
+        TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_ROOT_DIR", dir.path());
     let assert_reaped = |command: &str| {
         let pid: libc::pid_t = std::fs::read_to_string(dir.path().join(format!("{command}.pid")))
             .unwrap()
@@ -127,13 +129,31 @@ esac
         list_session_names_with_timeout,
         clean,
     );
-    assert!(!runtime.block_on(async { await_within(list, WAIT_CAP).await }));
+    let logs = crate::logging::tests::capture_logs_with_default_filter(|| {
+        let started = Instant::now();
+        assert!(!runtime.block_on(async { await_within(list, WAIT_CAP).await }));
+        assert!(started.elapsed() < timeout + Duration::from_secs(3));
+    });
+    let start = logs
+        .lines()
+        .find(|line| line.contains("phase=\"started\""))
+        .unwrap();
+    let timed_out = logs
+        .lines()
+        .find(|line| line.contains("phase=\"wait_timeout\""))
+        .unwrap();
+    let lookup_id = start
+        .split_whitespace()
+        .find(|field| field.starts_with("lookup_id="))
+        .unwrap();
+    assert!(timed_out.split_whitespace().any(|field| field == lookup_id));
+    assert!(timed_out.contains("caller=\"boot\""));
+    assert!(timed_out.contains("instance_id="));
+    assert!(timed_out.contains("elapsed_ms="));
     assert!(!cleaned.get());
     assert_reaped("list-sessions");
 
-    let error = TmuxHost
-        .kill_output_timeout(NAME, "reaper test", timeout)
-        .unwrap_err();
+    let error = kill_reaper_tmux(NAME, "reaper test", timeout).unwrap_err();
     assert!(error.contains("timed out"), "{error}");
     assert_reaped("kill-session");
 
@@ -152,8 +172,7 @@ esac
     assert!(runtime.block_on(async { await_within(list, WAIT_CAP).await }));
     assert!(cleaned.get());
     assert!(
-        TmuxHost
-            .kill_output_timeout(NAME, "reaper test", timeout)
+        kill_reaper_tmux(NAME, "reaper test", timeout)
             .unwrap()
             .status
             .success()
