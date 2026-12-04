@@ -226,7 +226,7 @@ mod tests {
             ProviderKind::Codex,
             channel_id,
             Some("bridge-clear-effect".to_string()),
-            343_742_347_365_974_026,
+            900_000_000_004_865_321,
             77_010,
             18,
             "prompt".to_string(),
