@@ -1,4 +1,4 @@
-use super::*;
+use super::{resolved::origin_tests::send_resolved_manual_message, *};
 use crate::services::discord::outbound::outbound_fingerprint;
 use crate::services::discord::outbound::send_gate::wire_support::{
     WirePayload, client, deliver_options_on_wire,

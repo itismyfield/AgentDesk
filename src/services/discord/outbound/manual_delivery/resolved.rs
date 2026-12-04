@@ -22,17 +22,6 @@ pub(in crate::services::discord::outbound) struct ResolvedManualMessage<'a> {
     pub transcript_source_label: Option<&'a str>,
 }
 
-#[cfg(test)]
-pub(in crate::services::discord::outbound) async fn send_resolved_manual_message<
-    C: ManualOutboundClient,
->(
-    client: &C,
-    dedup: &OutboundDeduper,
-    request: ResolvedManualMessage<'_>,
-) -> (&'static str, String) {
-    send_resolved_with_origin(client, dedup, request, None, None).await
-}
-
 async fn send_resolved_with_origin<C: ManualOutboundClient>(
     client: &C,
     dedup: &OutboundDeduper,
@@ -193,7 +182,7 @@ pub(in crate::services::discord::outbound) async fn send_authorized_manual_messa
 }
 
 #[cfg(test)]
-mod origin_tests {
+pub(super) mod origin_tests {
     use super::*;
     use crate::services::cluster::intake_router_hook::owner_record::{
         OwnerIdentity, custody, output,
@@ -204,6 +193,14 @@ mod origin_tests {
         atomic::{AtomicBool, AtomicUsize, Ordering},
     };
     use tokio::sync::Notify;
+
+    pub(in super::super) async fn send_resolved_manual_message<C: ManualOutboundClient>(
+        client: &C,
+        dedup: &OutboundDeduper,
+        request: ResolvedManualMessage<'_>,
+    ) -> (&'static str, String) {
+        send_resolved_with_origin(client, dedup, request, None, None).await
+    }
 
     struct Client {
         pool: PgPool,

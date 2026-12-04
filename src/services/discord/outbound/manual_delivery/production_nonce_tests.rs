@@ -8,7 +8,7 @@ use axum::routing::any;
 use axum::{Json, Router};
 use serde_json::Value;
 
-use super::{ManualOutboundDeliveryId, send_resolved_manual_message};
+use super::{ManualOutboundDeliveryId, resolved::origin_tests::send_resolved_manual_message};
 use crate::services::discord::outbound::send_gate::production_manual_outbound_client;
 use crate::services::discord::outbound::send_gate::wire_support::{
     CHANNEL_ID, discord_message_json,
