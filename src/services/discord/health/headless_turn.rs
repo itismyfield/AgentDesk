@@ -389,12 +389,12 @@ mod dm_reserved_label_tests {
 
     use super::ChannelId;
     use super::{
-        Arc, HealthRegistry, ProviderKind, reserve_headless_agent_turn, serenity,
+        Arc, HealthRegistry, ProviderKind, reserve_headless_agent_turn, router, serenity,
         start_reserved_headless_agent_turn_in_dm,
     };
 
-    const DM_USER_ID: u64 = 900_000_000_008_476_100;
-    const DM_CHANNEL_HINT: &str = "dm-900000000008476100";
+    const DM_USER_ID: u64 = 8_476_001;
+    const DM_CHANNEL_HINT: &str = "dm-8476001";
     const ROUTINE_LABEL: &str = "routine family-profile-probe-obujang - obujang";
 
     // The stub runtime fails after the starter forwards both labels.
@@ -412,7 +412,7 @@ mod dm_reserved_label_tests {
             .await;
         let dm_channel = ChannelId::new(1_479_662_682_909_966_490);
 
-        start_reserved_headless_agent_turn_in_dm(
+        let result = start_reserved_headless_agent_turn_in_dm(
             &registry,
             ChannelId::new(1_479_791_992_778_264_577),
             dm_channel,
@@ -424,15 +424,22 @@ mod dm_reserved_label_tests {
             Some(ROUTINE_LABEL.to_string()),
             reserve_headless_agent_turn(dm_channel),
         )
-        .await
-        .expect_err("a runtime without a serenity ctx cannot finish the start");
+        .await;
 
-        assert_eq!(
-            SHARED_STARTER_SLOTS.with(|slots| slots.borrow().clone()),
-            Some((
-                Some(DM_CHANNEL_HINT.to_string()),
-                Some(ROUTINE_LABEL.to_string())
-            )),
+        assert!(
+            matches!(
+                result,
+                Err(router::HeadlessTurnStartError::Internal(message))
+                    if message == format!("provider runtime is not ready for channel {}", dm_channel.get())
+            ),
+            "the shared starter must look up the runtime for the reserved DM channel"
+        );
+        assert!(
+            SHARED_STARTER_SLOTS.with(|slots| slots.borrow().clone())
+                == Some((
+                    Some(DM_CHANNEL_HINT.to_string()),
+                    Some(ROUTINE_LABEL.to_string()),
+                )),
             "the shared starter's hint/label slots must arrive filled and unswapped"
         );
     }

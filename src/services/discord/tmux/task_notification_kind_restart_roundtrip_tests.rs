@@ -15,12 +15,13 @@ fn task_notification_kind_restart_roundtrip_4253() {
 
     let provider = ProviderKind::Claude;
     let channel_id = 1_509_350_493_350_459_253;
+    let request_owner_user_id = 100_000_000_000_000_022;
     let tmux_session_name = "AgentDesk-claude-adk-4253-restart-roundtrip";
     let mut state = InflightTurnState::new(
         provider.clone(),
         channel_id,
         Some("claude-pipe".to_string()),
-        900_000_000_008_476_100,
+        request_owner_user_id,
         4_253_001,
         4_253_002,
         "background task notification".to_string(),
@@ -37,6 +38,10 @@ fn task_notification_kind_restart_roundtrip_4253() {
     drop(state);
 
     let reloaded = load_inflight_state(&provider, channel_id).expect("reload inflight from disk");
+    assert!(
+        reloaded.request_owner_user_id == request_owner_user_id,
+        "disk reload must retain the synthetic request owner"
+    );
     assert_eq!(
         reloaded.task_notification_kind,
         Some(TaskNotificationKind::Background),

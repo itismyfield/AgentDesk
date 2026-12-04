@@ -524,7 +524,7 @@ async fn deliver_channel_message(
 mod tests {
     use super::*;
 
-    const USER_ID: u64 = 900_000_000_008_476_100;
+    const USER_ID: u64 = 100_000_000_000_000_072;
     const OTHER_OWNER_ID: u64 = 343_742_347_365_974_030;
 
     struct PolicyCase {
@@ -580,8 +580,11 @@ mod tests {
 
     fn describe(case: &PolicyCase) -> String {
         format!(
-            "{}: owner={:?} allow_all={} listed={}",
-            case.id, case.owner_user_id, case.allow_all_users, case.user_listed
+            "{}: owner_configured={} allow_all={} listed={}",
+            case.id,
+            case.owner_user_id.is_some(),
+            case.allow_all_users,
+            case.user_listed
         )
     }
 
@@ -591,7 +594,13 @@ mod tests {
         for case in &POLICY_MATRIX {
             let mut settings = DiscordBotSettings::default();
             apply_case(&mut settings, case);
-            let actual = user_is_authorized(&settings, USER_ID);
+            let requester_id = if case.id == "C05" {
+                // Keep the owner-only request independent of the fixture constant.
+                100_000_000_000_000_072
+            } else {
+                USER_ID
+            };
+            let actual = user_is_authorized(&settings, requester_id);
             if actual != case.expected {
                 mismatches.push(format!("{} -> {actual}", describe(case)));
             }

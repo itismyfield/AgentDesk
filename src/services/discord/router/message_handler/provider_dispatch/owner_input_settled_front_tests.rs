@@ -14,11 +14,11 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 
 /// The channel and message a standby kept in its queue file when it fenced during a handback.
-const CHANNEL: u64 = 4_000_000_000_008_478_100;
-const MESSAGE: u64 = 1_569_308_719_030_865_952;
+const CHANNEL: u64 = 42_101;
+const MESSAGE: u64 = 42_201;
 /// That file's admission receipt begins with this ticket, derived from provider, channel, sources.
-const KEPT_TICKET: &str = "tk:discord-f90abbbcebce9042ec452940231b46ba";
-const ANNOUNCE_BOT: u64 = 4_000_000_000_008_477_100;
+const KEPT_TICKET: &str = "tk:discord-718066637a98568e2b19a5851d2c4ed4";
+const ANNOUNCE_BOT: u64 = 42_301;
 const RETIRED_LOG: &str = "owner front retired";
 
 /// Restores the config before the root guard releases the shared environment lock.
@@ -298,6 +298,10 @@ async fn a_kept_front_another_node_completed_leaves_without_a_turn_pg() {
         ]
     );
     assert_eq!(kept["version"], 2);
+    assert!(
+        kept["items"][0]["channel_id"].as_u64() == Some(42_101),
+        "the first retained queue item must persist channel 42_101"
+    );
     assert_eq!(kept["items"][0]["message_id"], MESSAGE);
     assert_eq!(kept["items"][0]["queue_notice_claimed"], true);
     assert_eq!(kept["admission_binds"][0]["at"]["kind"], "queued");

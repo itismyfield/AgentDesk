@@ -866,7 +866,7 @@ fn from_inflight_row_carries_every_key_the_row_holds() {
         ProviderKind::Codex,
         5_938_021,
         None,
-        900_000_000_008_476_100,
+        42_001,
         77_012,
         18,
         String::new(),
@@ -878,6 +878,7 @@ fn from_inflight_row_carries_every_key_the_row_holds() {
     );
     row.dispatch_id = Some("dispatch-5938-keys".to_string());
     row.session_key = Some("adk-session-keys".to_string());
+    assert!(row.request_owner_user_id == 42_001);
 
     let correlation = BodyMutationCorrelation::from_inflight_row(&row);
     assert_eq!(correlation.provider, Some("codex"));
@@ -923,7 +924,7 @@ fn an_unanchored_row_emits_no_turn_id() {
         ProviderKind::Codex,
         5_938_022,
         None,
-        900_000_000_008_476_100,
+        42_001,
         0,
         18,
         String::new(),

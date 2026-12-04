@@ -23,7 +23,7 @@ use crate::services::discord::{self, SharedData, TmuxWatcherHandle};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tui_prompt_dedupe::{self as dedupe, TuiRuntimeBinding};
 
-const OWNER: u64 = 900_000_000_008_476_100;
+const OWNER: u64 = 100_000_000_000_000_022;
 const SESSION: &str = "resume-entry-session";
 const NATIVE_TURN: &str = "resume-entry-native-turn";
 const PROMPT: &str = "continue this exact managed turn";
@@ -829,6 +829,7 @@ async fn r1_supervised_restart_restores_direct_watcher_producer_and_final() {
 async fn r1_supervised_restart_preserves_skipped_text_before_terminal_only_fallback() {
     let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let mut f = Box::pin(Fixture::new(7_139_104, false)).await;
+    assert!(f.row.request_owner_user_id == 100_000_000_000_000_022);
     // No assistant suffix record: only task_complete carries the missing native final.
     f.append_completion();
     f.pin_eof_hint();
