@@ -283,8 +283,8 @@ the set comparison.
     itself resolves/pins the initial `current_msg_id`, and the streaming child
     fns it drives write each subsequent rollover.
   - `watcher` pins/rolls its `current_msg_id` in
-    `reacquire_watcher_inflight_for_active_stream`
-    (`sym:tmux_watcher::liveness::reacquire_watcher_inflight_for_active_stream`).
+    `reacquire_from_claude_transcript`
+    (`sym:tmux_watcher::liveness::reacquire_from_claude_transcript`).
 - Invariant: when both owners observe the same `inflight` snapshot, they
   must agree on which `MessageId` is the active streaming placeholder.
   After a rollover one of the owners writes the new id back into

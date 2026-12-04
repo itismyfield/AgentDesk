@@ -66,7 +66,9 @@ async fn watcher_reacquires_claude_from_current_transcript_without_pane() {
     fs::write(tmux_path("generation"), "fixture-generation").unwrap();
     let append = |mut row: Value| {
         row["sessionId"] = json!(native);
-        row["timestamp"] = json!(chrono::Utc::now());
+        if row["timestamp"].is_null() {
+            row["timestamp"] = json!(chrono::Utc::now());
+        }
         writeln!(
             fs::OpenOptions::new()
                 .create(true)
@@ -182,6 +184,11 @@ async fn watcher_reacquires_claude_from_current_transcript_without_pane() {
     };
     user();
     assert!(poll(turn_start).await.is_none(), "submission alone");
+    append(
+        json!({"type":"assistant","timestamp":chrono::Utc::now() - chrono::Duration::minutes(1),
+        "message":{"content":[{"type":"text","text":"expired"}]}}),
+    );
+    assert!(poll(turn_start).await.is_none(), "expired progress");
     progress();
     let intake = SessionTransitionLease::try_acquire(shared.as_ref(), channel).unwrap();
     assert!(
@@ -190,7 +197,7 @@ async fn watcher_reacquires_claude_from_current_transcript_without_pane() {
     );
     drop(intake);
     progress();
-    let watcher = poll(turn_start)
+    let watcher = poll(0)
         .await
         .expect("current transcript progress must reacquire with no pane");
     assert_eq!(watcher.turn_source, inflight::TurnSource::ExternalInput);

@@ -624,6 +624,79 @@ exit 0
             file.write_all(bytes).unwrap();
         }
 
+        /// Pin this fixture's transcript before starting the watcher.
+        pub fn bind_claude_transcript(&mut self) -> u64 {
+            use crate::services::tui_prompt_dedupe::{
+                self as dedupe, binding_context as context, binding_events as events,
+            };
+            use serde_json::json;
+
+            let root = std::path::PathBuf::from(std::env::var_os("AGENTDESK_ROOT_DIR").unwrap());
+            events::set_test_root(Some(&root));
+            let projects = root.join("projects");
+            let project = projects.join("fixture");
+            std::fs::create_dir_all(&project).unwrap();
+            let native = uuid::Uuid::new_v4().to_string();
+            let path = project.join(format!("{native}.jsonl"));
+            let context: context::BindingContext = serde_json::from_value(json!({
+                "schema":1,"provider":"claude","created_at":chrono::Utc::now(),
+                "execution_nonce":uuid::Uuid::new_v4().simple().to_string(),
+                "tmux_session":self.tmux,"channel_id":self.channel.get(),
+                "owner_runtime_root":"fixture","expected_native_session_id":native,
+                "launch_mode":"fresh","provider_root":projects
+            }))
+            .unwrap();
+            context::PreparedIncarnation::create(context.clone()).unwrap();
+            let nonce = crate::services::tmux_common::session_temp_path(&self.tmux, "spawn_nonce");
+            std::fs::write(nonce, &context.execution_nonce).unwrap();
+            let seed = std::fs::read_to_string(&self.path).unwrap();
+            let first = json!({"type":"mode","sessionId":native});
+            std::fs::write(&path, format!("{first}\n{seed}")).unwrap();
+            self.path = path.to_str().unwrap().to_owned();
+            let pin = crate::services::tui_o::shadow::binding_reader::source_id_for(&native, &path)
+                .unwrap();
+            events::record_verified(
+                &events::Proposal {
+                    channel_id: self.channel.get(),
+                    provider: "claude",
+                    tmux_session: &self.tmux,
+                    session_id: Some(&native),
+                    path: &self.path,
+                    replaced: None,
+                    cause: events::CauseSource::Hook(events::BindingCause::Startup),
+                    hook: None,
+                },
+                &pin,
+            )
+            .unwrap();
+            dedupe::register_tmux_runtime_binding(
+                &self.tmux,
+                dedupe::TuiRuntimeBinding {
+                    runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+                    output_path: self.path.clone(),
+                    session_id: Some(native),
+                    relay_output_path: None,
+                    input_fifo_path: None,
+                    last_offset: 0,
+                    relay_last_offset: None,
+                },
+            );
+            self.len()
+        }
+
+        pub fn append_claude_progress(&self, prompt: &str, body: &str) {
+            let now = chrono::Utc::now();
+            let user = serde_json::json!({
+                "type":"user","uuid":uuid::Uuid::new_v4(),"timestamp":now,
+                "message":{"role":"user","content":prompt},
+            });
+            let assistant = serde_json::json!({
+                "type":"assistant","timestamp":now,"message":{"role":"assistant",
+                "content":[{"type":"text","text":body}]},
+            });
+            self.append(format!("{user}\n{assistant}\n").as_bytes());
+        }
+
         pub fn len(&self) -> u64 {
             std::fs::metadata(&self.path).unwrap().len()
         }

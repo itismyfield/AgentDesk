@@ -22,7 +22,7 @@ pub(crate) fn should_skip_streaming_placeholder_without_inflight(
     inflight_missing: bool,
     inflight_reacquired: bool,
 ) -> bool {
-    // #3107: a recovered watcher row gives streaming edits an owner again.
+    // A recovered watcher row gives streaming edits an owner again.
     inflight_missing && !inflight_reacquired
 }
 
@@ -43,7 +43,7 @@ pub(crate) fn should_suppress_post_terminal_output_without_inflight(
     // we must still relay even when notification/anchor creation failed.
     // Likewise, another assistant event after an early terminal relay means
     // the provider turn continued with tool calls or final text; do not drop it.
-    // #3107: a recovered watcher row lets active output resume relay.
+    // A recovered watcher row lets active output resume relay.
     // #3154: while a deferred synthetic turn-start is pending for this channel,
     // the worker has not yet saved the matching inflight. Suppressing here (or
     // advancing the confirmed offset) would EAT the wait window and drop the

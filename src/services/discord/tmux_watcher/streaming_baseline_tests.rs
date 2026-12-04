@@ -26,17 +26,18 @@ fn turn(prompt: &str, body: &str) -> String {
 /// A channel whose transcript holds one turn, durably delivered up to its end `F`.
 async fn delivered_t0(case: u64) -> (Harness, u64) {
     let seed = turn("T0", T0);
-    let h = Harness::new(case, &seed).await;
-    h.commit(0, seed.len() as u64);
-    (h, seed.len() as u64)
+    let mut h = Harness::new(case, &seed).await;
+    let frontier = h.bind_claude_transcript();
+    h.commit(0, frontier);
+    (h, frontier)
 }
 
-/// A watcher attached at `F` with no row and no binding, and T1 streaming until the
+/// A watcher attached at `F` with a verified transcript and T1 streaming until the
 /// tick re-acquires a row at `F`.
 async fn rowless_turn(case: u64) -> (Harness, u64) {
     let (mut h, f) = delivered_t0(case).await;
     h.spawn(f);
-    h.append(format!("{}{}", user("T1"), said(HEAD)).as_bytes());
+    h.append_claude_progress("T1", HEAD);
     h.until("streaming re-acquire", |h| h.row().is_some()).await;
     (h, f)
 }
@@ -52,7 +53,8 @@ async fn next_turn(h: &Harness, body: &str) -> u64 {
 }
 
 /// R1b: a redrive-style resume enqueued mid-stream is consumed after the terminal.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+// The verified-binding fixture is local to the runtime thread.
+#[tokio::test]
 async fn rowless_turn_with_a_mid_stream_resume_baseline() {
     if !isolated("rowless_turn_with_a_mid_stream_resume_baseline") {
         return;

@@ -377,7 +377,7 @@ pub(super) fn watcher_output_progressed_recently(output_path: &str) -> bool {
         .unwrap_or(true)
 }
 
-/// #3107 self-heal: re-establish a minimal
+/// Re-establish a minimal
 /// watcher-owned `InflightTurnState` so subsequent streaming edits relay and the
 /// terminal ack has a target (kills `frame_ack_outcome=MissingTarget`). Mirrors
 /// the watcher-commit / `build_tui_direct_synthetic_inflight_state` construction
@@ -441,7 +441,12 @@ impl ClaudeWatcherRead {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+type ReacquireMessages = (
+    Option<serenity::MessageId>,
+    Option<serenity::MessageId>,
+    Option<u64>,
+);
+
 pub(super) fn reacquire_from_claude_transcript(
     shared: &SharedData,
     channel: ChannelId,
@@ -449,11 +454,7 @@ pub(super) fn reacquire_from_claude_transcript(
     path: &str,
     source: WatcherSourceAuthority,
     range: std::ops::Range<u64>,
-    messages: (
-        Option<serenity::MessageId>,
-        Option<serenity::MessageId>,
-        Option<u64>,
-    ),
+    messages: ReacquireMessages,
 ) -> bool {
     let Some(read) = source.claude_read else {
         return false;
@@ -484,9 +485,7 @@ pub(super) fn reacquire_from_claude_transcript(
             session,
             path,
             range.start.max(floor),
-            messages.0,
-            messages.1,
-            messages.2,
+            messages,
             current,
         )
     })
@@ -512,23 +511,22 @@ pub fn reacquire_watcher_inflight_for_active_stream(
         tmux_session_name,
         output_path,
         start_offset,
-        status_panel_msg_id,
-        placeholder_msg_id,
-        injected_prompt_message_id,
+        (
+            status_panel_msg_id,
+            placeholder_msg_id,
+            injected_prompt_message_id,
+        ),
         || true,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn save_reacquired_inflight(
     provider: &ProviderKind,
     channel_id: ChannelId,
     tmux_session_name: &str,
     output_path: &str,
     start_offset: u64,
-    status_panel_msg_id: Option<serenity::MessageId>,
-    placeholder_msg_id: Option<serenity::MessageId>,
-    injected_prompt_message_id: Option<u64>,
+    (status_panel_msg_id, placeholder_msg_id, injected_prompt_message_id): ReacquireMessages,
     current: impl FnOnce() -> bool,
 ) -> bool {
     if crate::services::tui_o::turn_mode::transcript_turns(channel_id.get()) {
@@ -722,7 +720,7 @@ mod relay_state_contract_refs {
     fn contract_symbols_exist() {
         let _ = super::super::loop_poll_prologue::poll_watcher_output_or_continue;
         let _ = super::super::tmux_output_watcher_with_restore;
-        let _ = super::reacquire_watcher_inflight_for_active_stream;
+        let _ = super::reacquire_from_claude_transcript;
         let _ = crate::services::discord::tmux::advance_watcher_confirmed_end;
         // I5 turn_delivered producer: the watcher terminal-commit epilogue path.
         let _ = super::super::terminal_commit_epilogue::run_terminal_commit_epilogue;
