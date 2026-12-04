@@ -561,6 +561,7 @@ src/
 │   │   ├── ci_recovery_ops.rs
 │   │   ├── config_ops.rs
 │   │   ├── db_ops.rs
+│   │   ├── db_query_observation.rs
 │   │   ├── dispatch_ops.rs
 │   │   ├── dm_reply_ops.rs
 │   │   ├── escalation_ops.rs
@@ -1597,8 +1598,11 @@ src/
 │   │   └── types.rs
 │   ├── discord/
 │   │   ├── a2ui/
+│   │   │   ├── fence.rs
 │   │   │   ├── mod.rs
+│   │   │   ├── projection.rs
 │   │   │   ├── render.rs
+│   │   │   ├── store.rs
 │   │   │   └── tests.rs
 │   │   ├── abandon_request_store/
 │   │   │   └── probe_contract_tests.rs
