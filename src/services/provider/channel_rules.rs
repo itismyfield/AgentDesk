@@ -47,11 +47,44 @@ pub(crate) fn warnings(config: &OnboardingConfig) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{ProviderKind, warnings};
+    use crate::config::{DiscordConfig, OnboardingConfig};
     use crate::services::provider::ProviderRuntimeExt;
 
     fn parse(yaml: &str) -> OnboardingConfig {
         serde_yaml::from_str(yaml).unwrap()
+    }
+
+    #[test]
+    fn onboarding_config_preserves_public_contract() {
+        let defaults = parse("{}");
+        assert_eq!(defaults, OnboardingConfig::default());
+        assert!(defaults.is_empty());
+        assert!(
+            serde_yaml::from_str::<OnboardingConfig>("guild_id_typo: '100000000000000001'")
+                .unwrap_err()
+                .to_string()
+                .contains("unknown field")
+        );
+
+        let discord = DiscordConfig {
+            guild_id: Some("100000000000000001".into()),
+            ..DiscordConfig::default()
+        };
+        assert_eq!(
+            defaults.effective_guild_id(&discord),
+            Some("100000000000000001")
+        );
+        let onboarding = parse("guild_id: '100000000000000002'");
+        assert_eq!(
+            onboarding.effective_guild_id(&discord),
+            Some("100000000000000002")
+        );
+
+        assert_eq!(
+            std::any::type_name::<OnboardingConfig>(),
+            "adk_runtime::config::onboarding::OnboardingConfig"
+        );
     }
 
     // Keep nested libtest summaries out of the parent lane's selection accounting.
