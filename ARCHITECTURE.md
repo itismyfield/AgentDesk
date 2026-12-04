@@ -561,6 +561,7 @@ src/
 │   │   ├── ci_recovery_ops.rs
 │   │   ├── config_ops.rs
 │   │   ├── db_ops.rs
+│   │   ├── db_query_observation.rs
 │   │   ├── dispatch_ops.rs
 │   │   ├── dm_reply_ops.rs
 │   │   ├── escalation_ops.rs
