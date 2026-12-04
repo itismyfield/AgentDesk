@@ -1,19 +1,22 @@
 //! Record-only selection never enters the pane writer's adoption or body gate.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use poise::serenity_prelude::GuildChannel;
 
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::session_host::surface_policy::VerifiedSurface;
+use crate::services::tui_o::alarm::AlarmRouter;
 use crate::services::tui_o::store::agy_spool::replay::AgyTarget;
 
-use super::{BootChannels, Site};
+use super::{Adoption, BootChannels, Site};
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct AgySelection {
-    pub(super) channels: BTreeSet<u64>,
+    pub(super) selected: BTreeSet<u64>,
+    channels: BTreeSet<u64>,
     children: Arc<Mutex<BTreeMap<u64, Option<u64>>>>,
 }
 
@@ -22,17 +25,35 @@ impl AgySelection {
         let mut selection = Self::default();
         kinds.retain(|id, kind| {
             if *kind == RuntimeHandoffKind::ProcessBackend {
-                selection.channels.insert(*id);
+                selection.selected.insert(*id);
                 false
             } else {
                 true
             }
         });
+        selection.channels.clone_from(&selection.selected);
         selection
+    }
+
+    pub(super) fn isolate_pane_stores(&mut self, states: &mut BTreeMap<u64, Adoption>) {
+        self.channels
+            .retain(|channel| states.remove(channel).is_none());
     }
 }
 
 impl BootChannels {
+    /// Whether this boot isolated an AGY selection because it found pane state on disk.
+    pub fn provider_conflict(&self, channel: u64) -> bool {
+        self.agy.selected.contains(&channel) && !self.agy_selected(channel)
+    }
+
+    pub(super) fn report_agy_conflicts(&self, root: &Path) {
+        let alarms = AlarmRouter::for_process(None, None);
+        for &channel in self.agy.selected.difference(&self.agy.channels) {
+            alarms.provider_conflict(channel, root);
+        }
+    }
+
     pub fn agy_channels(&self) -> &BTreeSet<u64> {
         &self.agy.channels
     }
@@ -42,7 +63,7 @@ impl BootChannels {
     }
 
     pub fn agy_target(&self, destination: u64) -> Option<AgyTarget> {
-        if self.site() != &Site::Home {
+        if self.site() != &Site::Home || self.provider_conflict(destination) {
             return None;
         }
         let logical_channel = if self.agy_selected(destination) {
@@ -54,7 +75,8 @@ impl BootChannels {
                 .unwrap_or_else(PoisonError::into_inner)
                 .get(&destination)
                 .copied()
-                .flatten()?
+                .flatten()
+                .filter(|parent| self.agy_selected(*parent))?
         };
         Some(AgyTarget {
             destination,

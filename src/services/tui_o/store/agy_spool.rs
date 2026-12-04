@@ -16,6 +16,8 @@ pub(crate) mod replay;
 
 pub(crate) const SEGMENT: &str = "0000.jsonl";
 pub(crate) const CHECKPOINT: &str = "committed.json";
+const AGY_DIR: &str = "agy";
+const VERSION_DIR: &str = "v1";
 // JSON escaping can expand a single input byte to six bytes.
 const TEXT_BYTES: usize = 4096;
 
@@ -234,6 +236,23 @@ impl AgySpool {
     }
 }
 
+/// A channel containing only the readable AGY namespace is available for a first pane init.
+pub(super) fn is_spool_only(channel: &Path) -> bool {
+    fn only_dir(parent: &Path, name: &str) -> io::Result<bool> {
+        let mut entries = fs::read_dir(parent)?;
+        let Some(entry) = entries.next().transpose()? else {
+            return Ok(false);
+        };
+        Ok(entry.file_name() == name && entry.file_type()?.is_dir() && entries.next().is_none())
+    }
+
+    let agy = channel.join(AGY_DIR);
+    fs::symlink_metadata(channel).is_ok_and(|meta| meta.is_dir())
+        && only_dir(channel, AGY_DIR).unwrap_or(false)
+        && only_dir(&agy, VERSION_DIR).unwrap_or(false)
+        && fs::read_dir(agy.join(VERSION_DIR)).is_ok_and(|mut entries| entries.all(|e| e.is_ok()))
+}
+
 fn ensure_version_dir(root: &Path, destination_id: u64) -> io::Result<PathBuf> {
     if !fs::symlink_metadata(root)?.is_dir() {
         return Err(io::Error::other(
@@ -244,9 +263,9 @@ fn ensure_version_dir(root: &Path, destination_id: u64) -> io::Result<PathBuf> {
     durable::ensure_dir(&store)?;
     let destination = store.join(destination_id.to_string());
     durable::ensure_dir(&destination)?;
-    let agy = destination.join("agy");
+    let agy = destination.join(AGY_DIR);
     private_dir(&agy, true)?;
-    let version = agy.join("v1");
+    let version = agy.join(VERSION_DIR);
     private_dir(&version, true)?;
 
     Ok(version)

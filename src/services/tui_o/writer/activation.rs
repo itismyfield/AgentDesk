@@ -304,7 +304,7 @@ pub(crate) fn settled(store: &OStore, channel: u64) -> Adoption {
     };
     match recovered {
         Some(true) => Adoption::Committed,
-        None if !store.has_channel_dir(channel) => Adoption::Released,
+        None if !store.has_pane_artifacts(channel) => Adoption::Released,
         _ => Adoption::Held,
     }
 }
@@ -317,7 +317,7 @@ fn create(
     origin: InitOrigin,
     scope: &crate::services::session_host::surface_policy::InitScope,
 ) -> Result<(), String> {
-    if store.has_channel_dir(channel) {
+    if store.has_pane_artifacts(channel) {
         return Err("the channel has store files but no init".into());
     }
     let init = Initialized {

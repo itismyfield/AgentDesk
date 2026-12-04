@@ -25,18 +25,23 @@ pub(super) async fn observe(http: &Http, provider: &ProviderKind) {
         return;
     };
     let scan_root = root.clone();
-    let destinations =
-        match tokio::task::spawn_blocking(move || spool_destinations(&scan_root)).await {
-            Ok(Ok(destinations)) => destinations,
-            Ok(Err(error)) => {
-                tracing::warn!(%error, "[tui_o] agy shadow spool index is held");
-                return;
-            }
-            Err(error) => {
-                tracing::warn!(%error, "[tui_o] agy shadow spool index task stopped");
-                return;
-            }
-        };
+    let scan_policy = snapshot.clone();
+    let scan = tokio::task::spawn_blocking(move || {
+        spool_destinations(&scan_root, |channel| {
+            !scan_policy.provider_conflict(channel)
+        })
+    });
+    let destinations = match scan.await {
+        Ok(Ok(destinations)) => destinations,
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "[tui_o] agy shadow spool index is held");
+            return;
+        }
+        Err(error) => {
+            tracing::warn!(%error, "[tui_o] agy shadow spool index task stopped");
+            return;
+        }
+    };
     let destinations: BTreeSet<_> = destinations
         .into_iter()
         .chain(snapshot.agy_channels().iter().copied())
