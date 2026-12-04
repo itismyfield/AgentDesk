@@ -1197,12 +1197,7 @@ fn idle_turn(
     (result, receiver.try_iter().collect())
 }
 
-/// After a person's turn ends, one wake hands two queued inputs to an idle pane whose transcript only
-/// its binding names: in order, each pasted, entered and answered once, then nothing more.
-#[test]
-fn an_idle_pane_takes_each_queued_front_once_through_its_own_observer() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = rig("oi-idle-d2", 7_272_595, "normal", view("", false), BUSY);
+fn admit_second_question(rig: &Rig) {
     let second: PendingQueueItem = serde_json::from_value(json!({"author_id":7,
         "message_id":rig.original.message_id + 1,"channel_id":rig.channel,
         "source_message_ids":[rig.original.message_id + 1],"queued_generation":1,
@@ -1210,6 +1205,15 @@ fn an_idle_pane_takes_each_queued_front_once_through_its_own_observer() {
     .unwrap();
     let admitted = admit(&rig.mailbox, &second, AdmissionTicket::new());
     rig.runtime.block_on(admitted);
+}
+
+/// After a person's turn ends, one wake hands two queued inputs to an idle pane whose transcript only
+/// its binding names: in order, each pasted, entered and answered once, then nothing more.
+#[test]
+fn an_idle_pane_takes_each_queued_front_once_through_its_own_observer() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let rig = rig("oi-idle-d2", 7_272_595, "normal", view("", false), BUSY);
+    admit_second_question(&rig);
     let session = uuid::Uuid::new_v4().to_string();
     let elsewhere = tempfile::tempdir().unwrap();
     let (fronts, inbox) = std::sync::mpsc::channel::<(Front, Settled)>();
@@ -1857,13 +1861,7 @@ fn relaunch(
 fn a_pane_under_another_account_is_replaced_before_any_front_is_written() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let rig = rig("oi-idle-acct", 7_272_597, "normal", view("", false), BUSY);
-    let second: PendingQueueItem = serde_json::from_value(json!({"author_id":7,
-        "message_id":rig.original.message_id + 1,"channel_id":rig.channel,
-        "source_message_ids":[rig.original.message_id + 1],"queued_generation":1,
-        "text":"second question"}))
-    .unwrap();
-    let admitted = admit(&rig.mailbox, &second, AdmissionTicket::new());
-    rig.runtime.block_on(admitted);
+    admit_second_question(&rig);
     crate::services::tmux_common::write_tmux_session_auth_profile(&rig.name, "account-a").unwrap();
     let session = uuid::Uuid::new_v4().to_string();
     let elsewhere = tempfile::tempdir().unwrap();
