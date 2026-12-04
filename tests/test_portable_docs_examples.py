@@ -63,6 +63,22 @@ class PortableDocsExamplesTests(unittest.TestCase):
             "The canary report must reference the channel constant",
         )
 
+    def test_tui_relay_plan_uses_channel_placeholders(self):
+        text = self.read("docs/plans/tui-relay-e2e-stabilization.md")
+        line = next((line for line in text.splitlines() if "Channel ID 소스" in line), "")
+        self.assertTrue(
+            NUMERIC_DISCORD_ID.search(line) is None,
+            "The example must omit numeric Discord IDs",
+        )
+        self.assertTrue(
+            "adk-dash-cc=<CLAUDE_TEST_CHANNEL_ID>" in line,
+            "The relay plan must use the Claude channel placeholder",
+        )
+        self.assertTrue(
+            "adk-dash-cdx=<CODEX_TEST_CHANNEL_ID>" in line,
+            "The relay plan must use the Codex channel placeholder",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
