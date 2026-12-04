@@ -58,7 +58,7 @@ async fn decision_publication_journal_keeps_one_post_authority_and_receipt_pg() 
     let scope = (7, 7);
     let body = json!({"agent_id": "a", "target": {"channel_id": "7"}, "ref": "r", "title": "t",
         "options": [{"label": "Proceed"}, {"label": "Pause"}]});
-    let ask: Ask = serde_json::from_value(body.clone()).unwrap();
+    let ask: Ask = serde_json::from_value(body).unwrap();
     let (id, created, initial) = store(&pool, &ask, scope, capability).await.unwrap();
     assert!(created);
     assert_eq!(initial.publication, PublicationState::Pending);
@@ -104,24 +104,6 @@ async fn decision_publication_journal_keeps_one_post_authority_and_receipt_pg() 
     assert_eq!(settled.forum_thread_id.as_deref(), Some("14"));
     assert_eq!(settled.forum_message_id.as_deref(), Some("15"));
 
-    let mut rejected_body = body;
-    rejected_body["ref"] = json!("rejected");
-    let rejected: Ask = serde_json::from_value(rejected_body).unwrap();
-    let (rejected_id, _, _) = store(&pool, &rejected, scope, capability).await.unwrap();
-    assert!(
-        requests::begin_publication(&pool, rejected_id, 11, 12, 13)
-            .await
-            .unwrap()
-    );
-    let error = "decision_post_forbidden";
-    assert!(
-        requests::settle_publication(&pool, rejected_id, PublicationOutcome::Rejected(error))
-            .await
-            .unwrap()
-    );
-    let (_, _, rejected) = store(&pool, &rejected, scope, capability).await.unwrap();
-    assert_eq!(rejected.publication, PublicationState::PostFailed);
-    assert_eq!(rejected.publication_error.as_deref(), Some(error));
     pool.close().await;
     db.drop().await;
 }

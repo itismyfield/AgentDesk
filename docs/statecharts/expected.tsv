@@ -202,6 +202,7 @@ decision-request/NoDiscard.cfg	DecisionRequest	NoFailureQueue	-
 decision-request/NoIntakeGuard.cfg	DecisionRequest	NoIntakeLeak	-
 decision-request/NoJournal.cfg	DecisionRequest	JournalBeforeWrite	-
 decision-request/NoOfflineSettle.cfg	DecisionRequest	-	AbandonedEnds
+decision-request/NoPostJournal.cfg	DecisionRequest	OnePost	-
 decision-request/NoRecovery.cfg	DecisionRequest	-	EventuallySettled
 decision-request/NoSweep.cfg	DecisionRequest	-	ClosedLeavesNothing
 decision-request/NoSweepNotice.cfg	DecisionRequest	NoDecisionNotice	-

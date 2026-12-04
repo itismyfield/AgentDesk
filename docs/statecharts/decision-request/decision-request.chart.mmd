@@ -1,6 +1,7 @@
 stateDiagram-v2
     [*] --> 게시대기: 요청 저장
-    게시대기 --> 게시중: 포럼 해석 뒤 게시 journal INSERT
+    게시대기 --> 게시중: 포럼 해석 뒤 게시 journal INSERT·최초 POST 권한 부여
+    게시중 --> 게시중: 재시작 때 최초 POST 권한 소멸
     게시중 --> 게시중: 응답 유실·같은 포럼에서 확인
     게시중 --> 비활성게시: provider 글 응답 또는 기존 글 확인·thread/starter ID 저장
     게시중 --> 게시실패: 확정 거절·요청 API에 사유

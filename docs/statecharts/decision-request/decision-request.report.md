@@ -219,7 +219,7 @@ online이 아닐 때를 "죽음"으로 읽는다(leader의 heartbeat 정리가 o
 
 ### 게시 원장과 요청 상태
 
-구현 기준은 `b2ff3623a9` 이후의 게시 원장 변경이다. [Publication.cfg](Publication.cfg)는 포럼 해석 뒤부터 비활성 starter 확인까지를 모델링하고 재시작을 포함한다. `OnePost`는 starter가 한 개 이하인지, `PublicationReceipt`는 확정 거절과 비활성 게시가 각각 그 결과와 일치하는지 확인한다. TLC 1.7.4에서 21개 생성, 15개 고유 상태로 두 규칙을 통과했다.
+구현 기준은 `b2ff3623a9` 이후의 게시 원장 변경이다. [Publication.cfg](Publication.cfg)는 포럼 해석 뒤부터 비활성 starter 확인까지를 모델링하고 재시작을 포함한다. `OnePost`는 starter가 한 개 이하인지, `PublicationReceipt`는 확정 거절과 비활성 게시가 각각 그 결과와 일치하는지 확인한다. PostBegin이 부여한 프로세스 로컬 권한은 POST에 쓰이거나 재시작으로 소멸한다. Boot는 원장을 유지하며 권한을 복구하지 않는다. TLC 1.7.4에서 21개 생성, 16개 고유 상태로 `OnePost`, `PublicationPermit`, `PublicationReceipt`가 통과했다. `NoPostJournal.cfg`는 게시 권한을 우회하면 `OnePost`가 깨지는 대조 설정이다.
 
 | 모델 전이·상태 | 구현 대응 |
 |---|---|
@@ -230,4 +230,4 @@ online이 아닐 때를 "죽음"으로 읽는다(leader의 heartbeat 정리가 o
 | PostRejected → `post_failed` | `requests::settle_publication`이 확정 거절 사유를 보존한다. 응답 유실은 `posting`으로 남는다. |
 | Activate → `open` | 선택 처리 조각에서 같은 starter의 버튼을 활성화한다. |
 
-요청 상태는 같은 ref로 재호출한 ask와 소유자가 읽은 GET 모두에 노출된다. 게시 원장만 있는 이 시점에는 일반 ask가 `pending`을 반환한다.
+요청 상태는 같은 멱등 키(기본값은 ref)로 재호출한 ask와 소유자의 GET 모두에 노출된다. 게시 원장만 있는 이 시점에는 일반 ask가 `pending`을 반환한다.
