@@ -37,6 +37,7 @@ impl Owner {
         if Some(&candidate) == self.bytes.as_ref() {
             self.snapshot = next;
             self.last_success_sequence = self.last_success_sequence.saturating_add(1);
+            self.warm |= std::mem::take(&mut self.warming);
             return Ok(());
         }
         let mut sync_unconfirmed = false;
@@ -76,6 +77,7 @@ impl Owner {
         self.bytes = Some(candidate);
         self.snapshot = next;
         self.last_success_sequence = self.last_success_sequence.saturating_add(1);
+        self.warm |= std::mem::take(&mut self.warming);
         Ok(())
     }
 
@@ -113,10 +115,12 @@ impl Owner {
             self.bytes = Some(bytes);
             self.snapshot = snapshot;
             self.last_success_sequence = self.last_success_sequence.saturating_add(1);
+            self.warm |= std::mem::take(&mut self.warming);
             self.project_slots();
             Ok(())
         } else if actual == self.bytes {
             self.pending = None;
+            self.warming = false;
             Err("old snapshot confirmed; transition not committed".into())
         } else {
             Err("commit unknown: preserve original and candidate; inspect storage manually".into())

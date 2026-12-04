@@ -817,7 +817,7 @@ mod tests {
     /// stayed orphan across dcserver restarts.
     #[test]
     fn reconcile_matches_yaml_named_session_with_snowflake_id() {
-        let snowflake = "1479671298497183835";
+        let snowflake = "900000000000002465";
         let channel_name = "adk-cc";
         let directory = ChannelDirectory::from_bindings(vec![binding_named(
             snowflake,
@@ -840,8 +840,8 @@ mod tests {
         let entry = registry
             .lookup(&live_session)
             .expect("named session must be present in registry");
-        assert_eq!(
-            entry.matched.channel_id, snowflake,
+        assert!(
+            entry.matched.channel_id == "900000000000002465",
             "binding's channel_id (snowflake) must survive routing intact"
         );
         assert_eq!(entry.matched.agent_id, "project-agentdesk");
@@ -887,7 +887,7 @@ mod tests {
     fn reconcile_falls_back_to_process_args_when_pane_command_is_version_string() {
         let channel_name = "adk-cc";
         let directory = ChannelDirectory::from_bindings(vec![binding_named(
-            "1479671298497183835",
+            "900000000000002465",
             channel_name,
             "project-agentdesk",
             ProviderKind::Claude,
