@@ -395,7 +395,7 @@ fn load_memento_feedback_counts_legacy(_state: &AppState) -> Option<(i64, i64)> 
 }
 
 #[cfg(test)]
-mod memento_feedback_stats_pg_tests {
+pub(super) mod memento_feedback_stats_pg_tests {
     use super::{AppState, load_memento_feedback_counts};
     use crate::db::session_transcripts::{
         MementoFeedbackTurnStat, record_memento_feedback_turn_stats,
@@ -420,7 +420,9 @@ mod memento_feedback_stats_pg_tests {
     const PG_TEST_PREFIX: &str = "agentdesk_pg_stats";
     const PG_TEST_LABEL: &str = "stats memento feedback counts pg test";
 
-    async fn count_statements<T>(future: impl Future<Output = T>) -> (T, u64) {
+    pub(in crate::server::routes) async fn count_statements<T>(
+        future: impl Future<Output = T>,
+    ) -> (T, u64) {
         #[derive(Clone, Default)]
         struct StatementCount(Arc<AtomicU64>);
 

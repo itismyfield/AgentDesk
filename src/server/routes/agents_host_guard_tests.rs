@@ -328,6 +328,53 @@ async fn turn_status(seed: &[(&str, &str, Option<&str>, i64)]) -> serde_json::Va
 const MAIN: &str = "remote-i8489:AgentDesk-claude-adk-cc";
 const THREAD: &str = "remote-i8489:AgentDesk-claude-adk-cc-t1489000000000000001";
 
+#[tokio::test(flavor = "current_thread")]
+async fn turn_status_pg_queries_do_not_grow_with_session_history() {
+    use crate::server::routes::stats::memento_feedback_stats_pg_tests::count_statements;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let (pg_db, pool) = postgres().await;
+    let agent = "turn-agent";
+    crate::db::agents::insert_agent_channels_for_tests(&pool, agent, Some("7884891"), None).await;
+    seed_session(&pool, MAIN, "idle", None, 5).await;
+    let state = state(pool.clone());
+    let read = || {
+        await_within(
+            super::agent_turn(State(state.clone()), Path(agent.into())),
+            WAIT_CAP,
+        )
+    };
+    let (single, single_queries) = count_statements(read()).await;
+
+    sqlx::query(
+        "INSERT INTO sessions (session_key, agent_id, provider, status, last_heartbeat)
+         SELECT 'remote-history:AgentDesk-claude-old-' || n, $1, 'claude',
+                CASE WHEN n % 2 = 0 THEN 'disconnected' ELSE 'turn_active' END,
+                NOW() - INTERVAL '1 hour'
+         FROM generate_series(1, 803) AS n",
+    )
+    .bind(agent)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (with_history, history_queries) = count_statements(read()).await;
+    pool.close().await;
+    pg_db.drop().await;
+
+    let (status, Json(single)) = single.unwrap();
+    let (history_status, Json(with_history)) = with_history.unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(history_status, status);
+    assert_eq!(single["session_key"], MAIN);
+    assert_eq!(with_history, single);
+    assert!(single_queries > 0, "SQL statements were not observed");
+    assert_eq!(
+        history_queries, single_queries,
+        "SQL round trips grew for 804 sessions"
+    );
+}
+
 /// The turn status lists every working session, so concurrent channel and thread turns all show.
 #[tokio::test(flavor = "current_thread")]
 async fn concurrent_channel_and_thread_turns_both_listed_pg() {
