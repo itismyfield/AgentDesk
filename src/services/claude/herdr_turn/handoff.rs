@@ -1195,7 +1195,7 @@ mod tests {
             std::fs::write(log.path(), format!("{row_json}\n")).unwrap();
             events::forget_channel_for_tests(log.channel);
             if shift != (0, 0) {
-                reboot_after_record(&log, shift.0, shift.1);
+                renumber_record(&log, shift.0, shift.1, true);
             }
             use std::os::unix::fs::PermissionsExt;
             let mode =

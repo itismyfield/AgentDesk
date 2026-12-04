@@ -429,7 +429,7 @@ async fn claude_resume_plan_preserves_reboot_evidence_after_pending_and_marker_p
     assert_eq!(plan["create_recovery_remaining"], 1);
     let deadline =
         chrono::DateTime::parse_from_rfc3339(plan["deadline"].as_str().unwrap()).unwrap();
-    assert!((deadline - chrono::Utc::now()).num_seconds() > 0);
+    assert!(deadline.with_timezone(&chrono::Utc) > chrono::Utc::now());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
