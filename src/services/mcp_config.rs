@@ -14,7 +14,6 @@ use crate::services::discord::runtime_store::atomic_write;
 use crate::services::provider::ProviderKind;
 
 const CODEX_SYNC_STATE_FILE: &str = "codex-mcp-sync-state.json";
-const OPENCODE_SYNC_STATE_FILE: &str = "opencode-mcp-sync-state.json";
 const QWEN_SYNC_STATE_FILE: &str = "qwen-mcp-sync-state.json";
 const MEMENTO_SERVER_NAME: &str = "memento";
 const REVIEW_MCP_ALLOWLIST_ENV: &str = "AGENTDESK_REVIEW_MCP_ALLOWLIST";
@@ -51,12 +50,6 @@ struct CodexMcpSyncState {
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
-struct OpenCodeMcpSyncState {
-    #[serde(default)]
-    managed_servers: Vec<String>,
-}
-
-#[derive(Debug, Default, Serialize, Deserialize)]
 struct QwenMcpSyncState {
     #[serde(default)]
     managed_servers: Vec<String>,
@@ -79,10 +72,6 @@ pub(crate) fn provider_has_mcp_server(provider: &ProviderKind, server_name: &str
         }
         ProviderKind::Codex => {
             runtime_config_contains_server(normalized) || codex_config_contains_server(normalized)
-        }
-        ProviderKind::OpenCode => {
-            runtime_config_contains_server(normalized)
-                || opencode_config_contains_server(normalized)
         }
         ProviderKind::Qwen => {
             runtime_config_contains_server(normalized) || qwen_config_contains_server(normalized)
@@ -164,65 +153,6 @@ pub fn sync_codex_mcp_servers(config: &Config) -> Result<(), String> {
     };
     let serialized = serde_json::to_string_pretty(&next_state)
         .map_err(|error| format!("Failed to serialize Codex MCP sync state: {error}"))?;
-    atomic_write(&sync_state_path, &serialized)?;
-    Ok(())
-}
-
-pub fn sync_opencode_mcp_servers(config: &Config) -> Result<(), String> {
-    let runtime_root = crate::config::runtime_root()
-        .ok_or_else(|| "AGENTDESK_ROOT_DIR is unavailable".to_string())?;
-    let sync_state_path =
-        crate::runtime_layout::config_dir(&runtime_root).join(OPENCODE_SYNC_STATE_FILE);
-    let desired = resolved_mcp_servers(config, None);
-    let previous = load_opencode_sync_state_from_path(&sync_state_path);
-    let desired_names = desired.keys().cloned().collect::<BTreeSet<_>>();
-    let previous_names = previous
-        .managed_servers
-        .into_iter()
-        .collect::<BTreeSet<_>>();
-
-    if desired_names.is_empty() && previous_names.is_empty() {
-        return Ok(());
-    }
-
-    let Some(config_path) = opencode_config_path() else {
-        return Err("OpenCode config path unavailable".to_string());
-    };
-    let mut root = load_opencode_config_value(&config_path)?;
-    let root_object = root.as_object_mut().ok_or_else(|| {
-        format!(
-            "OpenCode config must be a JSON object: {}",
-            config_path.display()
-        )
-    })?;
-
-    let mcp_value = root_object
-        .entry("mcp".to_string())
-        .or_insert_with(|| Value::Object(Map::new()));
-    let mcp_servers = mcp_value
-        .as_object_mut()
-        .ok_or_else(|| "OpenCode config field `mcp` must be a JSON object".to_string())?;
-
-    for removed in previous_names.difference(&desired_names) {
-        mcp_servers.remove(removed);
-    }
-
-    for server in desired.values() {
-        mcp_servers.insert(server.name.clone(), opencode_mcp_entry(server));
-    }
-
-    let serialized = serde_json::to_string_pretty(&root)
-        .map_err(|error| format!("Failed to serialize OpenCode config: {error}"))?;
-    crate::domain::atomic_write::prepare(&config_path, &serialized)
-        .and_then(|prepared| prepared.publish())
-        .map(|crate::domain::atomic_write::Published| ())
-        .map_err(crate::services::disk_monitor::atomic_write_error)?;
-
-    let next_state = OpenCodeMcpSyncState {
-        managed_servers: desired_names.into_iter().collect(),
-    };
-    let serialized = serde_json::to_string_pretty(&next_state)
-        .map_err(|error| format!("Failed to serialize OpenCode MCP sync state: {error}"))?;
     atomic_write(&sync_state_path, &serialized)?;
     Ok(())
 }
@@ -623,13 +553,6 @@ fn load_codex_sync_state_from_path(path: &Path) -> CodexMcpSyncState {
         .unwrap_or_default()
 }
 
-fn load_opencode_sync_state_from_path(path: &Path) -> OpenCodeMcpSyncState {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<OpenCodeMcpSyncState>(&raw).ok())
-        .unwrap_or_default()
-}
-
 fn load_qwen_sync_state_from_path(path: &Path) -> QwenMcpSyncState {
     std::fs::read_to_string(path)
         .ok()
@@ -674,10 +597,6 @@ fn codex_config_contains_server(server_name: &str) -> bool {
         .any(|candidate| candidate == server_name)
 }
 
-fn opencode_config_path() -> Option<PathBuf> {
-    current_home_dir().map(|home| home.join(".config").join("opencode").join("opencode.json"))
-}
-
 fn qwen_config_path() -> Option<PathBuf> {
     std::env::var_os("QWEN_HOME")
         .filter(|value| !value.is_empty())
@@ -692,10 +611,6 @@ fn gemini_config_path() -> Option<PathBuf> {
         .map(PathBuf::from)
         .or_else(current_home_dir)
         .map(|home| home.join(".gemini").join("settings.json"))
-}
-
-fn load_opencode_config_value(path: &Path) -> Result<Value, String> {
-    load_json_object_config_value(path, "OpenCode")
 }
 
 fn load_json_object_config_value(path: &Path, label: &str) -> Result<Value, String> {
@@ -756,27 +671,6 @@ fn sync_json_mcp_servers(
     Ok(())
 }
 
-fn opencode_mcp_entry(server: &ResolvedMcpServer) -> Value {
-    let mut entry = Map::new();
-    entry.insert("type".to_string(), Value::String("remote".to_string()));
-    entry.insert("url".to_string(), Value::String(server.url.clone()));
-    entry.insert("enabled".to_string(), Value::Bool(true));
-    if let Some(token_env_var) = server
-        .bearer_token_env_var
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        let mut headers = Map::new();
-        headers.insert(
-            "Authorization".to_string(),
-            Value::String(format!("Bearer {{env:{token_env_var}}}")),
-        );
-        entry.insert("headers".to_string(), Value::Object(headers));
-    }
-    Value::Object(entry)
-}
-
 fn qwen_mcp_entry(server: &ResolvedMcpServer) -> Value {
     let mut entry = Map::new();
     entry.insert("httpUrl".to_string(), Value::String(server.url.clone()));
@@ -807,25 +701,6 @@ fn bearer_headers(
     Some(headers)
 }
 
-fn opencode_config_contains_server(server_name: &str) -> bool {
-    let Some(path) = opencode_config_path() else {
-        return false;
-    };
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return false;
-    };
-    let Ok(value) = serde_json::from_str::<Value>(&raw) else {
-        return false;
-    };
-    ["mcp", "mcpServers"].iter().any(|field| {
-        value
-            .get(field)
-            .and_then(Value::as_object)
-            .and_then(|servers| servers.get(server_name))
-            .is_some_and(opencode_mcp_entry_enabled)
-    })
-}
-
 fn qwen_config_contains_server(server_name: &str) -> bool {
     let Some(path) = qwen_config_path() else {
         return false;
@@ -844,13 +719,6 @@ fn json_mcp_config_contains_server(path: &Path, server_name: &str) -> bool {
         .get("mcpServers")
         .and_then(Value::as_object)
         .is_some_and(|servers| servers.contains_key(server_name))
-}
-
-fn opencode_mcp_entry_enabled(value: &Value) -> bool {
-    value
-        .get("enabled")
-        .and_then(Value::as_bool)
-        .unwrap_or(true)
 }
 
 fn parse_codex_mcp_section_name(line: &str) -> Option<String> {

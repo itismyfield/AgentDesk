@@ -58,6 +58,15 @@ impl ScriptedTmux {
 d='@D@'
 case "$*" in *show-environment*AGENTDESK_IDENTITY*) printf '%s\n' '@IDENTITY@'; exit 0 ;; esac
 echo "$*" >> "$d/argv"
+applied=
+if [ -f "$d/pinned" ] && [ "$2" = if-shell ]; then
+  case "$7" in
+    paste-buffer\ *) set -- "$1" paste-buffer ;;
+    send-keys\ *) set -- "$1" send-keys Enter ;;
+    *) exit 1 ;;
+  esac
+  applied=PINNED_KEY_APPLIED
+fi
 if [ "$2" = "$(cat "$d/hold" 2>/dev/null)" ] && [ ! -f "$d/held" ]; then
   touch "$d/held"; n=0
   while [ ! -f "$d/go" ] && [ $n -lt 1000 ]; do sleep 0.01; n=$((n + 1)); done
@@ -75,7 +84,13 @@ new-session)
     : > "$d/launched"
   fi ;;
 -V) [ ! -f "$d/cold_launch" ] || echo "tmux 3.5a" ;;
-display-message) for last do :; done; case "$last" in '#{pane_dead}'|'#{pane_in_mode}') echo 0 ;; *) echo 1 ;; esac ;;
+display-message) for last do :; done
+  case "$last" in
+    '#{pane_dead}'|'#{pane_in_mode}') echo 0 ;;
+    '#{pid} #{session_id} #{window_id} #{pane_id} #{pane_pid}')
+      if [ -f "$d/pinned" ]; then echo '101 $1 @1 %1 102'; else echo 1; fi ;;
+    *) echo 1 ;;
+  esac ;;
 capture-pane) [ ! -f "$d/capture_fail" ] || exit 1; cat "$d/screen"; if [ -f "$d/next_screen" ]; then mv "$d/next_screen" "$d/screen"; fi ;;
 list-panes) if [ -f "$d/pane_model" ]; then if [ -f "$d/dead" ]; then echo 1; else echo 0; fi; fi ;;
 load-buffer|paste-buffer|send-keys)
@@ -92,6 +107,7 @@ load-buffer|paste-buffer|send-keys)
   if [ "$key" = Enter ] && [ -f "$d/die_on_enter" ]; then touch "$d/dead"; fi
   if [ -f "$d/on_key" ]; then sh "$d/on_key" "$key"; fi ;;
 esac
+[ -z "$applied" ] || printf '%s\n' "$applied"
 exit 0
 "#
         .replace("@D@", &dir.path().display().to_string())
@@ -113,6 +129,10 @@ exit 0
     pub fn enable_cold_launch(&self) {
         self.set_dead(false);
         fs::write(self.dir.path().join("cold_launch"), "").unwrap();
+    }
+
+    pub fn enable_pinned_input(&self) {
+        fs::write(self.dir.path().join("pinned"), "").unwrap();
     }
 
     pub fn show(&self, screen: &str) {
@@ -250,7 +270,8 @@ pub fn renderer_with(
         fs::write(root.join(file), bytes).unwrap();
     }
     let script = f.root.path().join("idle-renderer.py");
-    fs::write(&script, r#"import json, os, pathlib, sys, time, tty
+    fs::write(&script, r#"import json, os, pathlib, signal, sys, time, tty
+signal.alarm(int(sys.argv[2]) if len(sys.argv) > 2 else 600)
 tty.setraw(0)
 root = pathlib.Path(sys.argv[1])
 mode = (root / 'mode').read_text()
