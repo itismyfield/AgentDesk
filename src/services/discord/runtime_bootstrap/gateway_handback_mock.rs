@@ -98,3 +98,43 @@ pub(super) async fn client() -> (serenity::Client, Events, tokio::task::JoinHand
     *client.ws_url.lock().await = websocket;
     (client, events, server)
 }
+
+async fn postgres_now(fixture: &Fixture) -> chrono::DateTime<chrono::Utc> {
+    sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&fixture.pool)
+        .await
+        .unwrap()
+}
+
+async fn wait_for_keepalive(fixture: &Fixture, pid: i32, after: chrono::DateTime<chrono::Utc>) {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            assert_eq!(fixture.holder().await, Some(pid), "gateway holder changed");
+            let stamp: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+                "SELECT query_start FROM pg_stat_activity
+                 WHERE pid=$1 AND state='idle' AND query='SELECT 1' AND query_start > $2",
+            )
+            .bind(pid)
+            .bind(after)
+            .fetch_optional(&fixture.pool)
+            .await
+            .unwrap();
+            if stamp.is_some() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("same holder completes a new keepalive");
+}
+
+pub(super) async fn observe_deferred_restart(fixture: &Fixture, backup: &Running) -> i32 {
+    let pid = fixture.holder().await.expect("backup holds the lease");
+    let started = Instant::now();
+    backup.shared.restart.legacy_deferred_begin();
+    let published = postgres_now(fixture).await;
+    wait_for_keepalive(fixture, pid, published).await;
+    eprintln!("cancelled drain observation: {:?}", started.elapsed());
+    pid
+}
