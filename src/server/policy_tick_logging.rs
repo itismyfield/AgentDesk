@@ -2,11 +2,12 @@ use super::{PolicyTickHookExecution, PolicyTickHookOutcome};
 use crate::engine::PolicyEngine;
 use std::time::Instant;
 
-pub(super) fn observe_outer_drain(
+pub(super) async fn observe_outer_drain(
     engine: &PolicyEngine,
     hook: &str,
     tier: &str,
     outcome: PolicyTickHookOutcome,
+    drain: impl FnOnce(&PolicyEngine) + Send + 'static,
 ) {
     let engine_label = engine.actor_label();
     let hook_wait_outcome = outcome.status();
@@ -19,7 +20,17 @@ pub(super) fn observe_outer_drain(
         "[policy-tick] side-effect drain started"
     );
     let start = Instant::now();
-    crate::kanban::drain_hook_side_effects_with_backends(engine);
+    let engine = engine.clone();
+    if let Err(error) = tokio::task::spawn_blocking(move || drain(&engine)).await {
+        tracing::warn!(
+            engine_label,
+            hook,
+            tier,
+            %error,
+            "[policy-tick] side-effect drain task failed"
+        );
+        return;
+    }
     let drain_elapsed_ms = start.elapsed().as_millis() as u64;
     tracing::debug!(
         name: "policy_tick_drain_finished",
@@ -111,6 +122,42 @@ mod tests {
                 self.0.lock().unwrap().push(*event.metadata().level());
             }
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn policy_tick_runtime_advances_while_outer_drain_waits() {
+        let policy_dir = tempfile::tempdir().unwrap();
+        let mut config = crate::config::Config::default();
+        config.policies.dir = policy_dir.path().to_owned();
+        config.policies.hot_reload = false;
+        let engine = crate::engine::PolicyEngine::new_without_pg_for_tests(&config).unwrap();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let drain = super::observe_outer_drain(
+            &engine,
+            "OnTick30s",
+            "30s",
+            PolicyTickHookOutcome::Ok,
+            move |engine| {
+                started_tx.send(()).unwrap();
+                crate::test_support::wait::recv_within(&release_rx, WAIT_CAP);
+                crate::kanban::drain_hook_side_effects_with_backends(engine);
+            },
+        );
+        tokio::pin!(drain);
+        let next_tick = async {
+            started_rx.await.unwrap();
+            let mut interval = tokio::time::interval(Duration::from_millis(1));
+            interval.tick().await;
+            interval.tick().await;
+        };
+        tokio::select! {
+            biased;
+            () = &mut drain => panic!("drain completed before the next tick"),
+            () = await_within(next_tick, WAIT_CAP) => {}
+        }
+        release_tx.send(()).unwrap();
+        await_within(drain, WAIT_CAP).await;
     }
 
     #[tokio::test]

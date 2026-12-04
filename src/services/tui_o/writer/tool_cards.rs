@@ -1,6 +1,6 @@
 //! Bounded tool runs. Only native record boundaries close a run, so replay needs no toggle log.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -25,8 +25,14 @@ pub(super) struct ToolMeta {
     id: String,
     label: String,
     summary: Option<String>,
-    repl_summary: Option<String>,
-    claude_poll: bool,
+    projection: ToolProjection,
+}
+
+enum ToolProjection {
+    Ordinary,
+    ClaudeRepl(Option<String>),
+    ClaudeVirtual,
+    ClaudePoll,
 }
 
 struct Row {
@@ -73,14 +79,18 @@ impl ToolCardRun {
             .into_iter()
             .map(|block| {
                 let name = block["name"].as_str().unwrap_or("");
-                let claude = provider == ShadowProvider::Claude;
-                let repl_summary = if claude && name == "REPL" {
-                    block
-                        .pointer("/input/description")
-                        .and_then(Value::as_str)
-                        .and_then(|description| description_text(description, true))
-                } else {
-                    None
+                let projection = match (provider, name) {
+                    (ShadowProvider::Claude, _) if value["isVirtual"] == true => {
+                        ToolProjection::ClaudeVirtual
+                    }
+                    (ShadowProvider::Claude, "REPL") => ToolProjection::ClaudeRepl(
+                        block
+                            .pointer("/input/description")
+                            .and_then(Value::as_str)
+                            .and_then(|description| description_text(description, true)),
+                    ),
+                    (ShadowProvider::Claude, "Poll") => ToolProjection::ClaudePoll,
+                    _ => ToolProjection::Ordinary,
                 };
                 let input = ["arguments", "input", "action"]
                     .iter()
@@ -99,8 +109,7 @@ impl ToolCardRun {
                         .into(),
                     label: tool_class(name),
                     summary: safe_tool_summary(name, &input, self.cwd.as_deref()),
-                    repl_summary,
-                    claude_poll: claude && name == "Poll",
+                    projection,
                 }
             })
             .collect()
@@ -204,7 +213,9 @@ fn units(text: &str) -> usize {
 
 impl Row {
     fn hidden_poll(&self) -> bool {
-        self.meta.claude_poll && self.status == '✓' && self.meta.summary.is_none()
+        matches!(self.meta.projection, ToolProjection::ClaudePoll)
+            && self.status == '✓'
+            && self.meta.summary.is_none()
     }
 }
 
@@ -222,32 +233,81 @@ impl Layout {
     }
 
     fn summary(self, row: &Row) -> Option<&str> {
-        match self {
-            Self::Boundary => row.meta.summary.as_deref(),
-            Self::Full => row
-                .meta
-                .repl_summary
-                .as_deref()
-                .or(row.meta.summary.as_deref()),
-            Self::Labels => None,
+        match (self, &row.meta.projection) {
+            (Self::Full, ToolProjection::ClaudeRepl(Some(summary))) => Some(summary),
+            (Self::Labels, _) => None,
+            _ => row.meta.summary.as_deref(),
         }
     }
 }
 
+struct ReplFold {
+    children: std::ops::Range<usize>,
+    counts: String,
+}
+
+fn fold_repl(rows: &[&Row]) -> Option<ReplFold> {
+    let mut repls = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| matches!(row.meta.projection, ToolProjection::ClaudeRepl(_)));
+    let (end, repl) = repls.next()?;
+    // The transcript has no parent ID for virtual calls. Require a single resolved REPL.
+    if repls.next().is_some() || !matches!(repl.status, '✓' | '✗') {
+        return None;
+    }
+    let start = rows[..end]
+        .iter()
+        .rposition(|row| !matches!(row.meta.projection, ToolProjection::ClaudeVirtual))
+        .map_or(0, |index| index + 1);
+    let children = start..end;
+    let mut counts = BTreeMap::new();
+    for row in &rows[children.clone()] {
+        if row.status == '✓' {
+            *counts.entry(row.meta.label.as_str()).or_insert(0) += 1;
+        }
+    }
+    if counts.is_empty() {
+        return None;
+    }
+    let counts = counts
+        .into_iter()
+        .map(|(label, count)| format!("{} {count}", label.replace('_', "\\_")))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    Some(ReplFold { children, counts })
+}
+
 fn render<'a>(rows: impl Iterator<Item = &'a Row>, layout: Layout) -> String {
     let rows: Vec<_> = rows.collect();
+    let fold = match layout {
+        Layout::Boundary => None,
+        Layout::Full | Layout::Labels => fold_repl(&rows),
+    };
+    let includes = |at, row: &Row| {
+        layout.includes(row)
+            && !fold
+                .as_ref()
+                .is_some_and(|fold| fold.children.contains(&at) && row.status == '✓')
+    };
+    let folded_counts = |at| {
+        fold.as_ref()
+            .filter(|fold| fold.children.end == at)
+            .map(|fold| fold.counts.as_str())
+    };
     let mut lines = Vec::new();
     let mut at = 0;
     while let Some(row) = rows.get(at) {
-        if !layout.includes(row) {
+        if !includes(at, row) {
             at += 1;
             continue;
         }
         let summary = layout.summary(row);
         let mut count = 1;
-        if matches!(row.status, '✓' | '·') {
+        if matches!(row.status, '✓' | '·') && folded_counts(at).is_none() {
             while rows.get(at + count).is_some_and(|next| {
-                layout.includes(next)
+                includes(at + count, next)
+                    && folded_counts(at + count).is_none()
                     && next.status == row.status
                     && next.meta.label == row.meta.label
                     && layout.summary(next) == summary
@@ -264,8 +324,14 @@ fn render<'a>(rows: impl Iterator<Item = &'a Row>, layout: Layout) -> String {
             .filter(|text| !text.chars().any(char::is_control) && !text.contains("://"))
             .map(|text| format!("  {text}"))
             .unwrap_or_default();
+        let counts = folded_counts(at)
+            .map(|counts| {
+                let space = if summary.is_empty() { "  " } else { " " };
+                format!("{space}({counts})")
+            })
+            .unwrap_or_default();
         lines.push(format!(
-            "-# ▸ {}{count_label}{summary}  {}",
+            "-# ▸ {}{count_label}{summary}{counts}  {}",
             row.meta.label.replace('_', "\\_"),
             row.status
         ));

@@ -31,6 +31,32 @@ fn result(id: &str) -> CapturedRecord {
     }))
 }
 
+fn virtual_tool(id: &str, name: &str, failed: bool) -> [CapturedRecord; 2] {
+    [
+        captured(serde_json::json!({
+            "type": "assistant", "uuid": format!("u-{id}"), "cwd": "/work",
+            "isVirtual": true, "message": {"id": id, "model": "<synthetic>", "content": [{
+                "type": "tool_use", "id": format!("repl_{id}"), "name": name, "input": {}
+            }]}
+        })),
+        captured(serde_json::json!({
+            "type": "user", "uuid": format!("result-{id}"), "isVirtual": true,
+            "message": {"content": [{
+                "type": "tool_result", "tool_use_id": format!("repl_{id}"),
+                "is_error": failed, "content": "private tool output"
+            }]}
+        })),
+    ]
+}
+
+fn code_tool(id: &str, name: &str, input: serde_json::Value) -> CapturedRecord {
+    let record = tool(id, name);
+    let mut value: serde_json::Value = serde_json::from_slice(&record.line).unwrap();
+    value["replMode"] = true.into();
+    value["message"]["content"][0]["input"] = input;
+    captured(value)
+}
+
 fn body(id: &str) -> CapturedRecord {
     captured(serde_json::json!({
         "type": "assistant", "uuid": format!("u-{id}"), "apiBlockIndex": 0,
@@ -154,18 +180,62 @@ async fn a_durable_card_disposition_survives_channel_off_before_restart() {
     recorded_card_survives_off_restart(false).await;
 }
 
+#[test]
+fn claude_repl_card_folds_only_unambiguous_successful_virtual_tools() {
+    let harness = Harness::new();
+    let mut writer = harness.writer();
+    let mut derive = deriver(&mut writer, Arc::new(AtomicBool::new(true)));
+    let repl =
+        |id, description| code_tool(id, "REPL", serde_json::json!({"description": description}));
+    let first = virtual_tool("bash-a", "Bash", false)
+        .into_iter()
+        .chain(virtual_tool("broken", "Write", true))
+        .chain(virtual_tool("bash-b", "Bash", false))
+        .chain(virtual_tool("read", "Read", false))
+        .chain([repl("repl", "Inspect writer"), result("repl")]);
+    for record in first {
+        let work = derive.derive(&record);
+        assert!(
+            work.iter()
+                .all(|item| matches!(item, Derived::Excluded { .. })),
+            "{work:?}"
+        );
+    }
+    let folded = card(&derive.derive(&body("folded")));
+    assert_eq!(folded.unit_key, card_key("repl"));
+    assert_eq!(
+        folded.payload,
+        "-# ▸ Write  ✗\n-# ▸ REPL  Inspect writer (Bash 2 · Read 1)  ✓"
+    );
+
+    for record in virtual_tool("ambiguous", "Read", false).into_iter().chain([
+        repl("first", "First run"),
+        repl("second", "Second run"),
+        result("first"),
+        result("second"),
+    ]) {
+        derive.derive(&record);
+    }
+    assert_eq!(
+        card(&derive.derive(&body("ambiguous-body"))).payload,
+        "-# ▸ Read  ✓\n-# ▸ REPL  First run  ✓\n-# ▸ REPL  Second run  ✓"
+    );
+
+    for id in ["ordinary-a", "ordinary-b"] {
+        derive.derive(&tool(id, "Read"));
+        derive.derive(&result(id));
+    }
+    assert_eq!(
+        card(&derive.derive(&body("ordinary-body"))).payload,
+        "-# ▸ Read ×2  src/lib.rs  ✓"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn claude_repl_card_hides_only_empty_successful_poll() {
     let harness = Harness::new();
     harness.gate.acquired();
     let enabled = Arc::new(AtomicBool::new(true));
-    let code_tool = |id, name, input| {
-        let record = tool(id, name);
-        let mut value: serde_json::Value = serde_json::from_slice(&record.line).unwrap();
-        value["replMode"] = true.into();
-        value["message"]["content"][0]["input"] = input;
-        captured(value)
-    };
     let poll = |id| code_tool(id, "Poll", serde_json::json!({}));
     let mut failed: serde_json::Value = serde_json::from_slice(&result("failed").line).unwrap();
     failed["message"]["content"][0]["is_error"] = true.into();

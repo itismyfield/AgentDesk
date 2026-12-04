@@ -15,8 +15,7 @@ fn hidden_summaries_group_by_label_and_status() {
                 id: summary.into(),
                 label: "Bash".into(),
                 summary: Some(summary.into()),
-                repl_summary: None,
-                claude_poll: false,
+                projection: ToolProjection::Ordinary,
             },
             status,
         });
