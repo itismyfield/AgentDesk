@@ -141,6 +141,51 @@ async fn rotation_latch_insert_before_owner_commit_pg() {
 }
 
 #[tokio::test]
+async fn rotation_request_send_is_at_most_once_across_boot() {
+    let fixture = QueueFixture::new();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+
+    for (name, fault) in [("pg-only", Fault::Before), ("owner-only", Fault::None)] {
+        let path = fixture.path(name);
+        let mut active = owner(&path);
+        let native = Uuid::new_v4();
+        let (intent, _) = request(native);
+        let op = intent.op_id;
+        active.fault = fault;
+        let reserved = active
+            .reserve_rotation(
+                Some(42),
+                |bytes| eligible(bytes, &eligibility(&Undelivered::default())),
+                intent,
+                || false,
+                || Some((&pool, "claude", "7".into())),
+            )
+            .await;
+        assert_eq!(reserved.is_err(), fault == Fault::Before);
+        drop(active);
+
+        let rebooted = owner(&path);
+        let saved = transcript_rotation_requests::get(&pool, "claude", native)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.op_id, op);
+        assert_eq!(saved.channel_id, "7");
+        assert_eq!(saved.requested_at, clock());
+        let snapshot = rebooted.json().unwrap();
+        if fault == Fault::Before {
+            assert!(snapshot.get("rotation").is_none());
+        } else {
+            assert_eq!(
+                snapshot["rotation"]["request_attempt"]["state"], "may_have_sent",
+                "the committed request must survive boot as a possibly sent attempt"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn rotation_latch_survives_reselect_pg() {
     let fixture = QueueFixture::new();
     let db = TestPostgresDb::create().await;
