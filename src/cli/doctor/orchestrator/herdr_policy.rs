@@ -1,11 +1,12 @@
 //! Health observations describe readiness without fixing config or controlling a server.
 
+use super::discord_checks;
 use super::*;
 
 pub(super) fn build_core_checks(cfg: &config::Config, snapshot: &HealthSnapshot) -> Vec<Check> {
     let mut checks = vec![
         check_server_running(snapshot),
-        check_discord_bot(snapshot),
+        discord_checks::check_discord_bot(snapshot),
         check_degraded_reasons(snapshot),
         check_health_db_dashboard(snapshot),
         check_dispatch_outbox(snapshot),

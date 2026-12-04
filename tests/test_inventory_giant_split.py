@@ -68,6 +68,28 @@ class InventoryTrackingContractTest(unittest.TestCase):
             )
         return result
 
+    def test_doctor_discord_checks_keep_core_check_order(self) -> None:
+        doctor = REPO_ROOT / "src/cli/doctor"
+        discord_checks = doctor / "orchestrator/discord_checks.rs"
+        self.assertTrue(discord_checks.is_file(), "Discord checks need their own module")
+
+        parent = (doctor / "orchestrator.rs").read_text(encoding="utf-8")
+        checks = discord_checks.read_text(encoding="utf-8")
+        for check in ("discord_bot_check_from_health", "check_discord_bot"):
+            definition = rf"(?m)^(?:pub\(super\) )?fn {check}\("
+            self.assertRegex(checks, definition)
+            self.assertNotRegex(parent, definition)
+        self.assertIn("mod discord_checks;", parent)
+
+        core = (doctor / "orchestrator/herdr_policy.rs").read_text(encoding="utf-8")
+        self.assertRegex(
+            core,
+            r"fn build_core_checks\([^\n]*\{\s*let mut checks = vec!\[\s*"
+            r"check_server_running\(snapshot\),\s*"
+            r"discord_checks::check_discord_bot\(snapshot\),\s*"
+            r"check_degraded_reasons\(snapshot\),",
+        )
+
     def test_line_count_snapshots_remain_untracked(self) -> None:
         for snapshot in self.SNAPSHOTS:
             tracked = self._git(REPO_ROOT, "ls-files", "--error-unmatch", snapshot)
