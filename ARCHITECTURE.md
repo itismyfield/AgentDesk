@@ -1965,6 +1965,7 @@ src/
 │   │   │   ├── boot_hold.rs
 │   │   │   ├── channel_home_seed.rs
 │   │   │   ├── consumer_ports.rs
+│   │   │   ├── e2e_cells.rs
 │   │   │   ├── headless_turn.rs
 │   │   │   ├── liveness_authority.rs
 │   │   │   ├── mailbox.rs
@@ -2074,6 +2075,7 @@ src/
 │   │   │   │   ├── custody_notice/
 │   │   │   │   │   ├── delivery.rs
 │   │   │   │   │   ├── input_evidence.rs
+│   │   │   │   │   ├── output_replay.rs
 │   │   │   │   │   └── retention.rs
 │   │   │   │   ├── boot_custody.rs
 │   │   │   │   ├── boot_custody_tests.rs
