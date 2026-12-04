@@ -655,7 +655,7 @@ mod fence_tests {
         }
     }
     #[cfg(unix)]
-    mod b1b_fresh_launch_tests;
+    pub(super) mod b1b_fresh_launch_tests;
     use crate::db::auto_queue::test_support::TestPostgresDb;
     use crate::services::tui_o::shadow::ShadowProvider::Claude;
 

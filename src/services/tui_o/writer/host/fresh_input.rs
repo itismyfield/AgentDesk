@@ -1,4 +1,4 @@
-//! Placement may precede restoration only for a real, owned and running writer.
+//! Fresh placement may precede source restoration while this host owns the channel.
 
 use super::*;
 use std::time::Duration;
@@ -15,6 +15,9 @@ pub fn initial_fresh_refusal(channel: u64) -> Option<&'static str> {
     }
     if *live.stopping.borrow() {
         return Some("stopping");
+    }
+    if live.halted_fresh {
+        return None;
     }
     if live.resumed.has_changed().is_err() {
         return Some("actor_closed");

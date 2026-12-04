@@ -485,8 +485,8 @@ async fn configured_plan(
     })
 }
 
-/// Whether the pin-blocked canary writer's Herdr launch may start: a vacant old pane, a live owned
-/// actor, a seeded O store and this owner's Retired row, neither admitted nor held.
+/// Whether the pin-blocked canary can start a Herdr turn: this host owns the writer claim,
+/// the O store is seeded, the old pane is vacant, and this owner's Retired row has no hold.
 fn bootstrap_eligible(
     provider: &ProviderKind,
     channel: u64,
@@ -494,9 +494,6 @@ fn bootstrap_eligible(
     row: Option<&HostedObservation>,
 ) -> Result<(), &'static str> {
     let pin = herdr_bootstrap::local_eligible(channel)?;
-    if let Some(refusal) = writer_refusal(channel) {
-        return Err(refusal);
-    }
     let Some(HostedRecord::Known(record)) = row.map(|observed| &observed.record) else {
         return Err("row_not_known");
     };
@@ -523,7 +520,7 @@ fn bootstrap_eligible(
     if !o_bootstrap_base(channel, RuntimeHandoffKind::CodexTui) {
         return Err("o_not_seeded");
     }
-    Ok(())
+    writer_refusal(channel).map_or(Ok(()), Err)
 }
 
 /// The O writer's refusal of a fresh placement, installed with the process's writer readiness.
@@ -536,7 +533,7 @@ pub(crate) fn install_writer_refusal(judge: fn(u64) -> Option<&'static str>) {
 }
 
 /// Before the writer readiness exists no channel has a live writer, as `host_missing` says.
-fn writer_refusal(channel: u64) -> Option<&'static str> {
+pub(crate) fn writer_refusal(channel: u64) -> Option<&'static str> {
     WRITER_REFUSAL
         .get()
         .map_or(Some("host_missing"), |judge| judge(channel))

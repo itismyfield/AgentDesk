@@ -254,6 +254,10 @@ fn fresh_launch(
             crate::services::tui_prompt_dedupe::clear_relaunch::herdr_bootstrap::vacant_recheck(
                 logical,
             )?;
+            let channel = crate::services::codex_tui::canary::CANARY_CHANNEL;
+            if let Some(refusal) = crate::services::turn_host::writer_refusal(channel) {
+                return Err(format!("herdr bootstrap: {refusal}"));
+            }
         }
         pane_command(turn, prepared, (&launchable, &overlay, &home))
     };
