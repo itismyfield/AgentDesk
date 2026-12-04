@@ -85,7 +85,7 @@ async fn a_history_miss_never_permits_a_second_create_after_a_late_success() {
 
 /// Prepared was durable and the process ended before its POST result: the next writer only
 /// settles it from history, whether or not the POST landed.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_prepared_notice_is_settled_never_created_after_a_crash() {
     for landed in [true, false] {
         let harness = fixture();
