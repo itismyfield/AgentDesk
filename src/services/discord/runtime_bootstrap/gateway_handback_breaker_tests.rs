@@ -318,7 +318,7 @@ fn gateway_snapshot_for_owner_observes_live_breaker_without_touching_state() {
     assert_eq!(std::fs::read(&path).unwrap(), state);
 }
 
-// #7938: publish automatic handback suppression in health until it expires.
+// Publish automatic handback suppression in health until it expires.
 #[test]
 fn timed_hold_is_a_degraded_health_reason_until_it_expires() {
     let fixture = Fixture::new();

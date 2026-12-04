@@ -316,7 +316,7 @@ async fn cancellation_during_prepare_drain_drops_guard_and_restores_admission() 
     assert!(!shared.restart.shutdown_counted.load(Ordering::Acquire));
 }
 
-// #5254: cancellation at the commit boundary must leave no staged artifacts.
+// Cancellation at the commit boundary must leave no staged artifacts.
 #[test]
 fn cancellation_before_any_staging_publishes_nothing_and_rolls_back() {
     let shared = crate::services::discord::make_shared_data_for_tests();
@@ -431,7 +431,7 @@ fn cancellation_before_durable_commit_rolls_back_but_after_commit_stays_committe
     assert!(shared.restart.shutting_down.load(Ordering::Acquire));
 }
 
-// #4801: release the previous owner's slot while keeping intake fenced for the next nonce.
+// Release the previous owner's slot while keeping intake fenced for the next nonce.
 #[test]
 fn superseded_owner_releases_slot_but_preserves_fence_for_next_nonce() {
     let shared = crate::services::discord::make_shared_data_for_tests();
