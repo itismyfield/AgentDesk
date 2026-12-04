@@ -1233,24 +1233,37 @@ mod early_hourglass {
         let mut background = request(838_122, 100_000_000_838_122, "please look");
         background.turn_kind = TurnKind::BackgroundTrigger;
         let cases = [
-            (request(838_121, 100_000_000_838_121, "please look"), 1),
-            (background, 0),
-            (request(838_123, 100_000_000_838_123, "DISPATCH: card 7"), 0),
+            (
+                request(838_121, 100_000_000_838_121, "please look"),
+                Some(1),
+            ),
+            (background, Some(0)),
+            (
+                request(838_123, 100_000_000_838_123, "DISPATCH: card 7"),
+                Some(0),
+            ),
             (
                 request(
                     838_124,
                     crate::services::discord::INTERNAL_MESSAGE_ID_START + 1,
                     "please look",
                 ),
-                0,
+                None,
             ),
         ];
         for (request, expected) in cases {
             let (channel, message) = (request.channel_id.get(), request.user_msg_id.get());
             let shared = ready_owner(channel).await;
             let probe = WakeProbe::install(&shared, channel, message);
-            assert_eq!(admit(&shared, request).await, Some(Intake::Accepted));
-            assert_eq!(probe.seen(), vec![expected], "message {message}");
+            let outcome = admit(&shared, request).await;
+            if let Some(adds) = expected {
+                assert_eq!(outcome, Some(Intake::Accepted), "message {message}");
+                assert_eq!(probe.seen(), vec![adds], "message {message}");
+            } else {
+                assert!(matches!(outcome, Some(Intake::Rejected(_))), "{outcome:?}");
+                assert!(probe.seen().is_empty());
+                assert!(ops(&shared, target(channel, message)).is_empty());
+            }
         }
     }
 
