@@ -513,12 +513,13 @@ async fn completed_idle_row_releases_front_after_terminal_delivery_pg() {
             completed.turn_nonce.as_deref(),
         ),
     };
+    let tail = String::new();
     for _ in 0..2 {
         let locals = TerminalRelayPlanLocals {
             current_offset: end,
             data_start_offset: 0,
             turn_data_start_offset: 0,
-            all_data: "",
+            all_data: &tail,
             full_response: &completed.full_response,
             restored_response_seed: &Default::default(),
             response_sent_offset: 0,
