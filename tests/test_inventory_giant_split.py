@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import re
 import subprocess
 import sys
 import textwrap
@@ -47,6 +48,13 @@ class InventoryTrackingContractTest(unittest.TestCase):
         "docs/generated/module-inventory.md",
         "docs/generated/giant-file-registry.md",
     )
+
+    def test_policy_tick_hook_execution_record_belongs_to_logging_module(self) -> None:
+        declaration = re.compile(r"\bfn\s+record_tick_hook_execution_pg\s*\(")
+        for module, defines_recorder in (("mod.rs", False), ("policy_tick_logging.rs", True)):
+            with self.subTest(module=module):
+                code, _ = GEN.RustSource.read(REPO_ROOT / "src/server" / module).active_views
+                self.assertEqual(bool(declaration.search(code)), defines_recorder)
 
     @staticmethod
     def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
