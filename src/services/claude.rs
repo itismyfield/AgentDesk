@@ -675,11 +675,11 @@ IMPORTANT: Format your responses using Markdown for better readability:
                 {
                     cleanup_process_backend_before_tmux(tmux_name);
                     debug_log(&format!("Claude TUI hosting session: {}", tmux_name));
-                    let launch = crate::services::claude_tui::session::ClaudeTuiLaunchSettings {
-                        model: model_override,
-                        fast_mode: fast_mode_enabled,
+                    let launch = crate::services::claude_tui::session::ClaudeTuiLaunchSettings::new(
+                        model_override,
+                        fast_mode_enabled,
                         effort,
-                    };
+                    );
                     return execute_streaming_local_tui_tmux(
                         prompt,
                         session_id,
@@ -1800,7 +1800,7 @@ fn execute_streaming_local_tui_tmux(
     if let Some(starts) = starts.as_mut() {
         let nonce = &prepared.context.execution_nonce;
         let cancel = cancel_token.as_deref();
-        session_handoff::await_resumed_start(starts, &resolved_session_id, nonce, cancel)?;
+        session_handoff::await_resumed_start(starts, &resolved_session_id, nonce, cancel, launch)?;
     }
 
     let _ = sender.send(StreamMessage::Init {
