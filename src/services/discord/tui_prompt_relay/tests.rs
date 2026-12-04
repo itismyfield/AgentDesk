@@ -2367,12 +2367,12 @@ fn codex_external_input_binding_refresh_replaces_under_source_authority() {
 /// second Discord surface for the same provider output.
 #[test]
 fn idle_bridge_stands_down_for_every_resolved_non_bridge_synthetic_claim() {
-    use super::synthetic_start::tui_direct_synthetic_non_bridge_owner_matches;
+    use super::synthetic_start::tui_direct_synthetic_non_bridge_owner_matches as owner_matches;
 
     let root = tempfile::tempdir().expect("runtime root");
     let _env = crate::config::set_agentdesk_root_for_test(root.path());
     let tmux = "AgentDesk-codex-adk-cdx-4455";
-    let channel = ChannelId::new(1_479_671_301_387_059_200);
+    let channel = ChannelId::new(100_000_000_000_047_607);
     let lease = ExternalInputRelayLease::unassigned(Some(channel.get()));
     let mut state = build_tui_direct_synthetic_inflight_state(
         ProviderKind::Codex,
@@ -2387,38 +2387,33 @@ fn idle_bridge_stands_down_for_every_resolved_non_bridge_synthetic_claim() {
         RelayOwnerKind::Watcher,
     );
 
-    assert!(tui_direct_synthetic_non_bridge_owner_matches(
-        Some(&state),
-        tmux,
-        false,
-    ));
+    assert_eq!(
+        (state.channel_id, owner_matches(Some(&state), tmux, false)),
+        (100_000_000_000_047_607, true),
+    );
 
     state.set_relay_owner_kind(RelayOwnerKind::SessionBoundRelay);
-    assert!(tui_direct_synthetic_non_bridge_owner_matches(
-        Some(&state),
-        tmux,
-        true,
-    ));
+    assert!(owner_matches(Some(&state), tmux, true));
     assert!(
-        !tui_direct_synthetic_non_bridge_owner_matches(Some(&state), tmux, false),
+        !owner_matches(Some(&state), tmux, false),
         "a stale SessionBoundRelay stamp without its producer must leave the BridgeAdapter backstop eligible"
     );
 
     state.set_relay_owner_kind(RelayOwnerKind::None);
     assert!(
-        !tui_direct_synthetic_non_bridge_owner_matches(Some(&state), tmux, false),
+        !owner_matches(Some(&state), tmux, false),
         "the provisional BridgeAdapter path stays eligible when no non-bridge claim landed"
     );
 
     state.set_relay_owner_kind(RelayOwnerKind::SessionBoundRelay);
-    assert!(!tui_direct_synthetic_non_bridge_owner_matches(
+    assert!(!owner_matches(
         Some(&state),
         "AgentDesk-codex-other-session",
         true,
     ));
     state.turn_source = TurnSource::Managed;
     assert!(
-        !tui_direct_synthetic_non_bridge_owner_matches(Some(&state), tmux, true),
+        !owner_matches(Some(&state), tmux, true),
         "a normal Discord turn is not the passive synthetic claim the idle observer waits for"
     );
 }
