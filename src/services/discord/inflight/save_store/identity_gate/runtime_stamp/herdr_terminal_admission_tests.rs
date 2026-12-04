@@ -4,6 +4,7 @@ use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
 use crate::services::discord::{mailbox_try_start_turn, make_shared_data_for_tests};
 use crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart;
 use crate::services::tui_prompt_dedupe::binding_events as events;
+use crate::test_support::wait::{WAIT_CAP, join_within};
 use serenity::all::{ChannelId, MessageId, UserId};
 use std::os::unix::fs::MetadataExt;
 use std::sync::Arc;
@@ -173,6 +174,15 @@ impl Case {
     }
 
     fn try_read(&self, from: u64) -> Option<StreamMessage> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        self.try_read_with_liveness(from, move || std::time::Instant::now() < deadline)
+    }
+
+    fn try_read_with_liveness(
+        &self,
+        from: u64,
+        is_alive: impl FnMut() -> bool + Send + 'static,
+    ) -> Option<StreamMessage> {
         if self.provider == ProviderKind::Claude {
             let path = self.path.display().to_string();
             let read = crate::services::claude::herdr_turn::herdr_terminal_frame;
@@ -180,20 +190,17 @@ impl Case {
         }
         let (tx, rx) = std::sync::mpsc::channel();
         let (path, actor) = (self.path.clone(), self.actor.clone());
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        std::thread::spawn(move || {
+        let reader = std::thread::spawn(move || {
             crate::services::codex_tui::rollout_tail::tail_rollout_file_from_offset(
                 &path,
                 from,
                 Some(SESSION),
                 tx,
                 Some(actor),
-                move || std::time::Instant::now() < deadline,
+                is_alive,
             )
-        })
-        .join()
-        .unwrap()
-        .unwrap();
+        });
+        join_within(reader, WAIT_CAP).unwrap();
         rx.try_iter()
             .find(|frame| matches!(frame, StreamMessage::CodexTuiTerminalDone { .. }))
     }
@@ -455,7 +462,11 @@ async fn a_herdr_range_holding_another_turns_head_or_tail_is_refused() {
         let mut case = Case::new(temp.path(), n, provider, &valid, 0, input).await;
         let template = case.read(0);
         std::fs::write(&case.path, &mixed).unwrap();
-        assert!(case.try_read(0).is_none(), "{n}: the reader ends nothing");
+        // The transcript is complete, so Codex can start confirming pane death at the first EOF.
+        assert!(
+            case.try_read_with_liveness(0, || false).is_none(),
+            "{n}: the reader ends nothing"
+        );
         let forged = claim(template, Some(0), Some(mixed.len() as u64), None);
         assert_eq!(case.admit(forged).await, None, "{n}: {mixed}");
         assert_eq!(case.durable_kind(), None, "{n}");
