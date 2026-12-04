@@ -381,7 +381,6 @@ fn p2_only_owned_direct_runtimes_can_activate() {
     for provider in [
         ProviderKind::Claude,
         ProviderKind::Codex,
-        ProviderKind::OpenCode,
         ProviderKind::Qwen,
     ] {
         for driver in [D::LegacyPrompt, D::TuiHosting] {

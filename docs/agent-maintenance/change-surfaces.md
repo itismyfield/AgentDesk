@@ -2152,7 +2152,7 @@ need not match ordinary LoC churn.
   behavior.
 - `src/services/claude.rs` (giant review surface; +9 net from #4553 replacing dead native cache-TTL launch wiring with guarded gateway-proxy launch decisions and covering the simple-command spawn; -21 from #4113 backend_routing/availability extraction), `src/services/gemini.rs` (giant review surface),
   `src/services/qwen.rs` (giant review surface), `src/services/codex.rs` (giant review surface),
-  `src/services/opencode.rs` (giant review surface), `src/services/provider.rs` (giant review surface; +4 from #4566 publishing the session-generation registry binding as a monotonic max() guard with the token-local tmux-session name kept for SIGINT/pid tracking) —
+  `src/services/provider.rs` (giant review surface; +4 from #4566 publishing the session-generation registry binding as a monotonic max() guard with the token-local tmux-session name kept for SIGINT/pid tracking) —
   provider adapters. (#3034 removed dead non-cancel `execute_command_simple*`
   twins from the claude/codex/gemini adapters and a superseded
   `select_counterpart_from` from provider. #3263 added the Codex max-of-cache
@@ -2500,7 +2500,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/dispatches/outbox_route.rs`
 - `src/services/engine_runtime/mod.rs`
 - `src/services/onboarding/mod.rs`
-- `src/services/opencode.rs`
 - `src/services/platform/binary_resolver.rs`
 - `src/services/platform/tmux.rs`
 - `src/services/qwen.rs`
