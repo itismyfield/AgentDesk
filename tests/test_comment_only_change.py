@@ -264,6 +264,68 @@ class GitIntegrationTests(unittest.TestCase):
         self.assertEqual(self.run_checker(base, "HEAD").returncode, 1)
         self.assertEqual(self.run_checker(base, "HEAD", "--allow-non-rust").returncode, 0)
 
+    def test_untracked_rust_file_fails_even_when_comments_are_only_tracked_change(self) -> None:
+        base = self.seed()
+        self.write("src/lib.rs", '''\
+            pub fn greet() -> &'static str {
+                "hello // world"
+            }
+            ''')
+        for body in ("", "// only a comment\n", "pub fn extra() {}\n"):
+            with self.subTest(body=body):
+                self.write("src/extra.rs", body)
+                for flags in ((), ("--allow-non-rust",)):
+                    result = self.run_checker(base, *flags)
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn("src/extra.rs: added file", result.stdout)
+                    self.assertIn("changed Rust files: 2", result.stdout)
+
+    def test_untracked_rust_filenames_are_nul_delimited(self) -> None:
+        base = self.seed()
+        paths = ("src/space name.rs", "src/추가.rs", "src/line\nbreak.rs")
+        for path in paths:
+            self.write(path, "pub fn extra() {}\n")
+        result = self.run_checker(base)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("changed Rust files: 3", result.stdout)
+        for path in paths:
+            self.assertIn(f"{path}: added file", result.stdout)
+
+    def test_untracked_non_rust_files_fail_unless_allowed(self) -> None:
+        base = self.seed()
+        paths = ("notes with spaces.md", "문서.txt", "line\nbreak.txt")
+        for path in paths:
+            self.write(path, "notes\n")
+        result = self.run_checker(base)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        for path in paths:
+            self.assertIn(f"{path}: non-Rust change (A)", result.stdout)
+        allowed = self.run_checker(base, "--allow-non-rust")
+        self.assertEqual(allowed.returncode, 0, allowed.stdout + allowed.stderr)
+
+    def test_git_ignored_untracked_files_stay_ignored(self) -> None:
+        self.write(".gitignore", "ignored.rs\nignored.txt\nbuild/\n")
+        base = self.seed()
+        for path in ("src/ignored.rs", "ignored.txt", "build/nested.rs"):
+            self.write(path, "ignored content\n")
+        result = self.run_checker(base)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("changed Rust files: 0", result.stdout)
+
+    def test_explicit_revisions_ignore_untracked_working_files(self) -> None:
+        base = self.seed()
+        self.write("src/lib.rs", '''\
+            pub fn greet() -> &'static str {
+                "hello // world"
+            }
+            ''')
+        self.commit("drop comments")
+        self.write("src/extra.rs", "pub fn extra() {}\n")
+        self.write("notes.txt", "notes\n")
+        result = self.run_checker(base, "HEAD")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("changed Rust files: 1", result.stdout)
+
     def test_unresolvable_ref_exits_two(self) -> None:
         self.seed()
         result = self.run_checker("no-such-ref", "HEAD")
