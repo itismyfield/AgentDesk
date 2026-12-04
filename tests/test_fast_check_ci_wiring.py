@@ -410,6 +410,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
             ("rust_scope", "fail-fast: false", "fail-fast: true", "matrix"),
             ("test_evidence", "    needs: [changes, rust_build, rust_scope, rust_tests]\n", "    needs: [changes, rust_build, rust_tests]\n", "exact needs"),
             ("base_compare", step_block(job_block(workflow, "base_compare"), "Compare tests with the comparison base"), "", 'exactly one "Compare tests with the comparison base"'),
+            ("rust_build", "--workers 12", "--workers 6", "exact cargo/test command list"),
         )
         for job_id, old, new, reason in mutants:
             with self.subTest(job=job_id, mutation=old):
