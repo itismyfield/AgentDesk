@@ -101,9 +101,12 @@ impl<B: BindingEvents> Sources<B> {
     >(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
+        deriver: &UnitDeriver,
     ) -> Result<(), WriterAlarm> {
         let mut changed = false;
-        for reader in self.readers.iter().filter(|reader| reader.parked) {
+        for reader in self.readers.iter().filter(|reader| {
+            reader.parked && !deriver.has_pending_parked_projection(&reader.source.path)
+        }) {
             let Some(cursor) = writer.store().cursor(&reader.source) else {
                 continue;
             };

@@ -281,10 +281,11 @@ where
             && position.debt == 0
             && !position.unsealed
             && !actor.replay_deferred
-            && !actor.deriver.has_pending_projection_probe()
             && !actor.writer.is_stopped()
             && actor.writer.store().ledger().violation().is_none()
-            && let Err(alarm) = actor.sources.record_settled_parked(&mut actor.writer)
+            && let Err(alarm) = actor
+                .sources
+                .record_settled_parked(&mut actor.writer, &actor.deriver)
         {
             actor.writer.stop(alarm);
         }
