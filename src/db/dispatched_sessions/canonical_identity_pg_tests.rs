@@ -2130,7 +2130,7 @@ async fn canonical_identity_same_host_rename_handoff_converges_and_refuses_reviv
         return;
     };
     let pool = test_db.migrate().await;
-    let channel = "1480531508820185241";
+    let channel = "900000000000002133";
     let old = "claude/discord_0123456789abcdef/MacBook-Pro-14:AgentDesk-claude-최고의셰프";
     let live = "claude/discord_0123456789abcdef/MacBook-Pro-14:AgentDesk-claude-최고의셰프-cc";
     for named_read in [false, true] {
