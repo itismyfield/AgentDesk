@@ -52,7 +52,7 @@ pub struct Manifest {
     pub input: Option<String>,
 }
 
-pub(super) struct Query<'a> {
+pub(in crate::services::discord) struct Query<'a> {
     pub provider: &'a ProviderKind,
     pub channel: u64,
     pub path: &'a Path,
@@ -74,7 +74,7 @@ pub(super) fn provider(kind: &ProviderKind) -> Option<ShadowProvider> {
 }
 
 pub(super) fn build(root: &Path, query: Query<'_>, deadline: Instant) -> Option<Manifest> {
-    build_with_fallback(root, query, Some(shadow::IDENTITY_VERSION), deadline)
+    build_with_fallback(root, query, Some(shadow::IDENTITY_VERSION), deadline, false)
 }
 
 pub(super) fn build_from_spool(
@@ -82,7 +82,16 @@ pub(super) fn build_from_spool(
     query: Query<'_>,
     deadline: Instant,
 ) -> Option<Manifest> {
-    build_with_fallback(root, query, None, deadline)
+    build_with_fallback(root, query, None, deadline, false)
+}
+
+/// Cover the whole retained slice, including output after a soft Claude stop.
+pub(in crate::services::discord) fn build_replay(
+    root: &Path,
+    query: Query<'_>,
+    deadline: Instant,
+) -> Option<Manifest> {
+    build_with_fallback(root, query, Some(shadow::IDENTITY_VERSION), deadline, true)
 }
 
 /// Frame and fixed guards are read afresh; receipt readback proves the delivered body.
@@ -365,6 +374,7 @@ fn build_with_fallback(
     query: Query<'_>,
     unspooled_version: Option<u32>,
     deadline: Instant,
+    through_frame_end: bool,
 ) -> Option<Manifest> {
     let prefix_limit = PREFIX_CAP as u64;
     let (start, end) = query.range;
@@ -455,7 +465,7 @@ fn build_with_fallback(
             .split_inclusive(|byte| *byte == b'\n')
             .map(|line| Some(line.to_vec())),
         deadline,
-        false,
+        through_frame_end,
     )
 }
 
