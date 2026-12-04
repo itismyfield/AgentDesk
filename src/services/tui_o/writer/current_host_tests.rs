@@ -1,5 +1,6 @@
 //! Current-source safety through retained cursors, real resume, and the actor's ready boundary.
 use super::*;
+use crate::services::tui_o::store::ledger::LedgerEntry;
 use crate::services::tui_o::writer::actor::{Owing, spawn_projecting};
 use crate::services::tui_o::writer::pieces::UnitDeriver;
 use crate::services::tui_o::writer::rotation::Sources;
