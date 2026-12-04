@@ -80,14 +80,31 @@ fn m9_running_health_reports_a_verified_release_pair() {
         let release = tempfile::tempdir_in(executable.parent().unwrap()).unwrap();
         let binary = release.path().join("agentdesk");
         fs::hard_link(&executable, &binary).unwrap();
-        let image = crate::services::session_host::policy::file::image(&binary).unwrap();
+        let checksum = Command::new("sha256sum")
+            .stdin(fs::File::open(&binary).unwrap())
+            .output()
+            .unwrap();
+        assert!(
+            checksum.status.success(),
+            "sha256sum: {}",
+            String::from_utf8_lossy(&checksum.stderr)
+        );
+        let stdout = std::str::from_utf8(&checksum.stdout).unwrap();
+        let digest = stdout.split_ascii_whitespace().next().unwrap_or_default();
+        assert!(
+            digest.len() == 64
+                && digest
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+            "invalid sha256sum output: {stdout:?}"
+        );
         fs::write(
             release.path().join("agentdesk.source.json"),
             serde_json::json!({
                 "schema_version": 1,
                 "source_sha": source,
                 "target": target,
-                "sha256": hex::encode(image.digest()),
+                "sha256": digest,
             })
             .to_string(),
         )
