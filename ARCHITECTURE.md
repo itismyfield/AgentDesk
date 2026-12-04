@@ -2402,6 +2402,7 @@ src/
 │   │   │   │   ├── delay_notice.rs
 │   │   │   │   ├── drive.rs
 │   │   │   │   ├── drive_tests.rs
+│   │   │   │   ├── early_pending.rs
 │   │   │   │   ├── effect.rs
 │   │   │   │   ├── effect_tests.rs
 │   │   │   │   ├── effort_close_tests.rs
@@ -3870,6 +3871,7 @@ src/
 │   │   ├── turn_view_reconciler/
 │   │   │   ├── orphan_sweep/
 │   │   │   │   └── intake.rs
+│   │   │   ├── accept_pending.rs
 │   │   │   ├── anchor_completion.rs
 │   │   │   ├── api.rs
 │   │   │   ├── apply.rs
@@ -5515,6 +5517,7 @@ src/
 │   │   │   │   ├── decision.rs
 │   │   │   │   ├── effort_continue.rs
 │   │   │   │   ├── hold_notice.rs
+│   │   │   │   ├── idle_head.rs
 │   │   │   │   ├── migration.rs
 │   │   │   │   ├── migration_tests.rs
 │   │   │   │   ├── origin.rs
