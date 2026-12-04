@@ -12,7 +12,7 @@ pub fn list_session_names() -> Result<Vec<String>, String> {
 }
 
 /// List sessions with a deadline enforced by the process wait.
-pub(crate) fn list_session_names_with_timeout(timeout: Duration) -> Result<Vec<String>, String> {
+pub fn list_session_names_with_timeout(timeout: Duration) -> Result<Vec<String>, String> {
     let mut command = tmux_command().map_err(|e| format!("tmux list-sessions failed: {e}"))?;
     command.args(LIST_ARGS);
     session_names(wait_for_tmux_output(

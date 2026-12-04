@@ -23,6 +23,7 @@ use std::{
 use tokio::time::Instant;
 
 pub(super) const BODY_CAP: usize = 1024 * 1024;
+const NATIVE_PIECE_CAP: usize = 256;
 const SOURCE_CAP: usize = 2 * 1024 * 1024;
 pub(super) const PREFIX_CAP: usize = 64 * 1024 * 1024;
 
@@ -44,6 +45,9 @@ pub struct Manifest {
     pub prefix: String,
     pub body: String,
     pub pieces: Vec<Piece>,
+    /// Older v10 manifests could store pieces from several versions.
+    #[serde(default)]
+    pub(super) single_layout: bool,
     pub completed: bool,
     pub input: Option<String>,
 }
@@ -70,7 +74,15 @@ pub(super) fn provider(kind: &ProviderKind) -> Option<ShadowProvider> {
 }
 
 pub(super) fn build(root: &Path, query: Query<'_>, deadline: Instant) -> Option<Manifest> {
-    build_with_prefix_limit(root, query, deadline, PREFIX_CAP as u64)
+    build_with_fallback(root, query, Some(shadow::IDENTITY_VERSION), deadline)
+}
+
+pub(super) fn build_from_spool(
+    root: &Path,
+    query: Query<'_>,
+    deadline: Instant,
+) -> Option<Manifest> {
+    build_with_fallback(root, query, None, deadline)
 }
 
 /// Frame and fixed guards are read afresh; receipt readback proves the delivered body.
@@ -80,7 +92,15 @@ pub(super) fn build_terminal(root: &Path, query: Query<'_>, deadline: Instant) -
     if start >= end || Instant::now() >= deadline {
         return None;
     }
-    let source = delivery_evidence::source(root, query.channel, query.path, query.file)?.source;
+    let (cursor, version) = delivery_evidence::source_for_turn(
+        root,
+        query.channel,
+        query.path,
+        query.file,
+        query.range,
+        Some(shadow::IDENTITY_VERSION),
+        deadline,
+    )?;
     let path = query.path;
     let file_identity = query.file;
     let mut file = File::open(path).ok()?;
@@ -147,7 +167,15 @@ pub(super) fn build_terminal(root: &Path, query: Query<'_>, deadline: Instant) -
         digest.update(&line);
         Some(Some(line))
     });
-    let mut plan = derive_lines(query, source, String::new(), lines, deadline, true)?;
+    let mut plan = derive_lines(
+        query,
+        cursor.source,
+        version,
+        String::new(),
+        lines,
+        deadline,
+        true,
+    )?;
     if consumed != end - start
         || !matches(file.metadata().ok()?)
         || !matches(std::fs::metadata(path).ok()?)
@@ -332,17 +360,26 @@ pub(super) fn body_written(
         .map(|at_ms| BodyWritten { at_ms, records_end })
 }
 
-fn build_with_prefix_limit(
+fn build_with_fallback(
     root: &Path,
     query: Query<'_>,
+    unspooled_version: Option<u32>,
     deadline: Instant,
-    prefix_limit: u64,
 ) -> Option<Manifest> {
-    let cursor = delivery_evidence::source(root, query.channel, query.path, query.file)?;
+    let prefix_limit = PREFIX_CAP as u64;
     let (start, end) = query.range;
     if start >= end || end - start > SOURCE_CAP as u64 {
         return None;
     }
+    let (cursor, version) = delivery_evidence::source_for_turn(
+        root,
+        query.channel,
+        query.path,
+        query.file,
+        query.range,
+        unspooled_version,
+        deadline,
+    )?;
     let mut file = File::open(query.path).ok()?;
     // A reboot may renumber the volume's dev; the stored source's path and inode still name the
     // file, and the cursor's prefix hash below proves its bytes.
@@ -409,39 +446,23 @@ fn build_with_prefix_limit(
     if selected.last() != Some(&b'\n') {
         return None;
     }
-    derive(
-        query,
-        cursor.source,
-        cursor.prefix_hash,
-        selected,
-        deadline,
-        false,
-    )
-}
-
-fn derive(
-    query: Query<'_>,
-    source: SourceId,
-    prefix: String,
-    bytes: &[u8],
-    deadline: Instant,
-    through_frame_end: bool,
-) -> Option<Manifest> {
     derive_lines(
         query,
-        source,
-        prefix,
-        bytes
+        cursor.source,
+        version,
+        cursor.prefix_hash,
+        selected
             .split_inclusive(|byte| *byte == b'\n')
             .map(|line| Some(line.to_vec())),
         deadline,
-        through_frame_end,
+        false,
     )
 }
 
 fn derive_lines(
     query: Query<'_>,
     source: SourceId,
+    version: u32,
     prefix: String,
     lines: impl IntoIterator<Item = Option<Vec<u8>>>,
     deadline: Instant,
@@ -454,14 +475,16 @@ fn derive_lines(
                 .as_str()
                 .is_some_and(|kind| kind.starts_with("error"))
     };
-    let mut deriver = UnitDeriver::new(query.channel, provider(query.provider)?);
+    let provider = provider(query.provider)?;
+    let mut deriver = UnitDeriver::new(query.channel, provider);
     let mut manifest = Manifest {
-        version: shadow::IDENTITY_VERSION,
+        version,
         source,
         range: query.range,
         prefix,
         body: String::new(),
         pieces: Vec::new(),
+        single_layout: true,
         completed: false,
         input: None,
     };
@@ -478,7 +501,7 @@ fn derive_lines(
         if value["type"] == "event_msg" && value["payload"]["type"] == "turn_aborted" {
             return None;
         }
-        let facts = identity::classify(provider(query.provider)?, &value);
+        let facts = identity::classify_with_version(provider, &value, version);
         if manifest.completed {
             // A terminal frame may run past the turn end (turn_duration, attachments, session
             // metadata); it stays provable only while those records carry nothing to deliver.
@@ -511,7 +534,7 @@ fn derive_lines(
                     unit_spans.insert(
                         UnitKey {
                             channel_id: query.channel,
-                            provider: provider(query.provider)?,
+                            provider,
                             native_key: native.clone(),
                             kind: UnitKind::Body,
                         },
@@ -528,7 +551,7 @@ fn derive_lines(
             end: offset + line.len() as u64,
             line: line[..line.len() - 1].to_vec(),
         };
-        for work in deriver.derive(&record) {
+        for work in deriver.derive_with_version(&record, version) {
             match work {
                 Derived::Blocked { .. } => return None,
                 Derived::Piece(piece) if piece.unit_key.kind == UnitKind::Body => {
@@ -573,7 +596,7 @@ fn derive_lines(
                 return None;
             }
         }
-        if manifest.body.len() > BODY_CAP || manifest.pieces.len() > 256 {
+        if manifest.body.len() > BODY_CAP || manifest.pieces.len() > NATIVE_PIECE_CAP {
             return None;
         }
         offset = record.end;

@@ -702,7 +702,7 @@ pub fn capture_pane_with_escapes(session_name: &str, scroll_back: i32) -> Option
 }
 
 pub use session_list::list_session_names;
-pub(crate) use session_list::list_session_names_with_timeout;
+pub use session_list::list_session_names_with_timeout;
 
 /// A single tmux session as enumerated by [`list_sessions_with_pane_command`].
 /// Field order mirrors the tmux `-F` format string in that helper.
