@@ -19,7 +19,7 @@ REPO_ROOT = Path(sys.argv[2])
 
 
 def rust_database_default(name):
-    source = (REPO_ROOT / "src/config.rs").read_text()
+    source = (REPO_ROOT / "src/config/database_values.rs").read_text()
     match = re.search(
         r'fn default_database_' + re.escape(name)
         + r'\(\) -> String\s*\{\s*"([^"]+)"\.into\(\)\s*\}', source,
