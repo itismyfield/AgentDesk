@@ -57,5 +57,13 @@ class PortableDocsExamplesTests(unittest.TestCase):
         self.assertIn("2026-09-16 12:42..13:53: eight such redrives", " ".join(observation.split()))
         self.assertEqual(len(DISCORD_ID.findall(observation)), 0, "I19 observation embeds a Discord ID")
 
+    def test_t5_recovery_evidence_uses_issue_reference(self):
+        # #8476: the 2026-09-14 acceptance boundary cites the message by number, not by a channel URL.
+        text = self.read("docs/agent-maintenance/t5-t6-removal-inventory.md")
+        section = text.split("## 현재 승인·수용 경계 (2026-09-14)", 1)[1].split("\n## ", 1)[0]
+        channel_urls = re.findall(r"discord\.com/channels/@me/[0-9]+", section)
+        self.assertEqual(len(channel_urls), 0, "acceptance boundary links a numeric Discord channel")
+        self.assertIn("[#5833 교정 증거](https://github.com/itismyfield/AgentDesk/issues/5833#issuecomment-", section)
+
 if __name__ == "__main__":
     unittest.main()
