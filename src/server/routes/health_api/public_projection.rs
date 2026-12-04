@@ -85,13 +85,11 @@ const PROVIDER_COUNTED_REASONS: &[&str] = &[
     "recovering_channels",
 ];
 
-/// Sanitize one `provider:<name>:<reason>` string for public exposure.
+/// Expose the fixed native boot refusal code for supported providers and discard error details.
+/// Parse probe suffixes from the right because operator-controlled names may contain `:`.
 ///
-/// A native boot refusal from a supported provider keeps only the fixed kind, with the
-/// entire error detail discarded. For probe reasons, parse the fixed suffix from the
-/// right because operator-controlled provider names may contain `:`. The name survives
-/// only if it is exactly a supported id. A recognized probe reason and its numeric
-/// count can survive; other shapes fall back to `provider:unsupported`.
+/// Keep exact supported IDs, known probe reasons, and their optional numeric counts.
+/// Unknown or malformed reasons fall back to `provider:unsupported`.
 fn sanitize_provider_reason(rest: &str, supported: &[&str]) -> String {
     if let Some((name, reason)) = rest.split_once(':')
         && supported.contains(&name)
