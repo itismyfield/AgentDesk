@@ -437,6 +437,8 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             Stage::First | Stage::Second if !job.queue.is_empty() => {}
             Stage::First => {
                 job.stage = Stage::Quiet(now + RETIRE_QUIET);
+                #[cfg(any(test, feature = "test-support"))]
+                test_hooks::entered_quiet();
                 return false;
             }
             Stage::Quiet(until) if now >= until => {
@@ -714,10 +716,15 @@ pub mod test_hooks {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
+    struct Callbacks {
+        retire: Option<Box<dyn FnMut()>>,
+        quiet: Option<Box<dyn FnMut()>>,
+    }
+
     thread_local! {
         static WORKERS: RefCell<Vec<Arc<AtomicBool>>> = const { RefCell::new(Vec::new()) };
         static SNAPSHOTS: Cell<usize> = const { Cell::new(0) };
-        static AT_RETIRE: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+        static CALLBACKS: RefCell<Callbacks> = const { RefCell::new(Callbacks { retire: None, quiet: None }) };
         static SKEW: Cell<(Option<Duration>, Duration)> = const { Cell::new((None, Duration::ZERO)) };
     }
 
@@ -774,7 +781,7 @@ pub mod test_hooks {
     }
 
     pub(super) fn at_retire() {
-        AT_RETIRE.with(|hook| hook.borrow_mut().as_mut().map(|hook| hook()));
+        CALLBACKS.with(|hooks| hooks.borrow_mut().retire.as_mut().map(|hook| hook()));
     }
 
     /// Runs `hook` just before each retirement write on this thread until the guard drops.
@@ -782,10 +789,25 @@ pub mod test_hooks {
         struct Clear;
         impl Drop for Clear {
             fn drop(&mut self) {
-                AT_RETIRE.with(|slot| slot.borrow_mut().take());
+                CALLBACKS.with(|hooks| hooks.borrow_mut().retire.take());
             }
         }
-        AT_RETIRE.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+        CALLBACKS.with(|hooks| hooks.borrow_mut().retire = Some(Box::new(hook)));
         Clear
+    }
+
+    pub(super) fn entered_quiet() {
+        CALLBACKS.with(|hooks| hooks.borrow_mut().quiet.as_mut().map(|hook| hook()));
+    }
+
+    /// Runs after the first probes have been taken and the quiet deadline has been set.
+    pub fn on_quiet(hook: impl FnMut() + 'static) -> impl Drop {
+        struct Restore(Option<Box<dyn FnMut()>>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                CALLBACKS.with(|hooks| hooks.borrow_mut().quiet = self.0.take());
+            }
+        }
+        Restore(CALLBACKS.with(|hooks| hooks.borrow_mut().quiet.replace(Box::new(hook))))
     }
 }

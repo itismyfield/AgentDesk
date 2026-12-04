@@ -347,6 +347,15 @@ fn pg_codex_native_configured_herdr_sweep_retires_aged_backlog() {
             record.expected.as_mut().unwrap().binding_provider="codex".into();
             let key=format!("codex/{}/test-node:{}",shared.token_hash,fixture.context.tmux_session);
             sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id, hosted_execution) VALUES ($1, 'codex', 'idle', 'discord_channel', $2, $3, $4)").bind(key).bind(&shared.token_hash).bind(CHANNEL.to_string()).bind(serde_json::to_value(record).unwrap()).execute(&pool).await.unwrap();
+            use crate::services::tui_o::writer::{actor::transition_hooks, rotation::RETIRE_QUIET};
+            let _quiet = transition_hooks::on_quiet(|| {
+                // The sweep awaits the actor here, with no PG or Herdr request in flight.
+                tokio::spawn(async {
+                    tokio::time::pause();
+                    tokio::time::advance(RETIRE_QUIET).await;
+                    tokio::time::resume();
+                });
+            });
             assert_sweep(&fixture,shared,2,true).await;
             pool.close().await;drop(db);
         });
