@@ -6,6 +6,7 @@ use crate::db::session_agent_resolution::normalize_thread_channel_id;
 
 #[path = "dispatched_sessions/listing.rs"]
 mod listing;
+pub use listing::SessionListingMode;
 pub use listing::{DispatchedSessionSnapshot, list_dispatched_session_snapshots_pg};
 
 #[path = "dispatched_sessions/force_kill.rs"]
