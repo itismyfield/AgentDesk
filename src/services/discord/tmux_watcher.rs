@@ -2263,16 +2263,18 @@ pub async fn tmux_output_watcher_with_restore(
             )
         {
             let state = record.state;
-            let user_msg_id = serenity::MessageId::new(state.user_msg_id);
-            crate::services::discord::turn_view_reconciler::note_intake_turn_completed(
-                &shared,
-                &http,
-                channel_id,
-                user_msg_id,
-                state.born_generation,
-                "tmux_watcher_terminal_commit",
-            )
-            .await;
+            // The native settlement owns completion for this exact row.
+            if !record.native_owned((pin_held, late_held)) {
+                crate::services::discord::turn_view_reconciler::note_intake_turn_completed(
+                    &shared,
+                    &http,
+                    channel_id,
+                    serenity::MessageId::new(state.user_msg_id),
+                    state.born_generation,
+                    "tmux_watcher_terminal_commit",
+                )
+                .await;
+            }
 
             if has_assistant_response && shared.pg_pool.is_some() {
                 let role_binding = resolve_role_binding(channel_id, state.channel_name.as_deref());

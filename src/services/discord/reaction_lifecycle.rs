@@ -140,9 +140,10 @@ async fn apply_reaction_action_detailed(
     message_id: serenity::MessageId,
     emoji: char,
     action: ReactionAction,
+    source: &'static str,
 ) -> Result<(), ReactionLifecycleError> {
     let reaction = serenity::ReactionType::Unicode(emoji.to_string());
-    match action {
+    let result = match action {
         ReactionAction::Add => channel_id
             .create_reaction(http, message_id, reaction)
             .await
@@ -151,7 +152,18 @@ async fn apply_reaction_action_detailed(
             .delete_reaction(http, message_id, None, reaction)
             .await
             .map_err(ReactionLifecycleError::from_serenity),
-    }
+    };
+    tracing::info!(
+        channel_id = channel_id.get(),
+        message_id = message_id.get(),
+        source,
+        emoji = %emoji,
+        action = action.label(),
+        success = result.is_ok(),
+        status = result.as_ref().err().and_then(ReactionLifecycleError::status),
+        "discord reaction request"
+    );
+    result
 }
 
 async fn thread_parent_channel_from_http(
@@ -174,6 +186,7 @@ async fn try_reaction_raw_once_on_channel_detailed(
     message_id: serenity::MessageId,
     emoji: char,
     action: ReactionAction,
+    source: &'static str,
 ) -> Result<(), ReactionLifecycleError> {
     if !is_real_discord_message_id(message_id) {
         tracing::debug!(
@@ -186,7 +199,7 @@ async fn try_reaction_raw_once_on_channel_detailed(
         return Ok(());
     }
 
-    apply_reaction_action_detailed(http, channel_id, message_id, emoji, action).await
+    apply_reaction_action_detailed(http, channel_id, message_id, emoji, action, source).await
 }
 
 async fn try_reaction_raw_on_channel_detailed(
@@ -195,9 +208,11 @@ async fn try_reaction_raw_on_channel_detailed(
     message_id: serenity::MessageId,
     emoji: char,
     action: ReactionAction,
+    source: &'static str,
 ) -> Result<(), ReactionLifecycleError> {
-    match try_reaction_raw_once_on_channel_detailed(http, channel_id, message_id, emoji, action)
-        .await
+    match try_reaction_raw_once_on_channel_detailed(
+        http, channel_id, message_id, emoji, action, source,
+    ).await
     {
         Ok(()) => Ok(()),
         Err(first_error) => {
@@ -220,6 +235,7 @@ async fn try_reaction_raw_on_channel_detailed(
                     message_id,
                     emoji,
                     action,
+                    source,
                 )
                 .await
                 .map_err(|second_error| {
@@ -240,15 +256,18 @@ async fn try_reaction_raw_with_shared_detailed(
     message_id: serenity::MessageId,
     emoji: char,
     action: ReactionAction,
+    source: &'static str,
 ) -> Result<(), ReactionLifecycleError> {
     let target_channel_id = reaction_target_channel_for_shared(shared, channel_id);
     if target_channel_id == channel_id {
-        return try_reaction_raw_on_channel_detailed(http, channel_id, message_id, emoji, action)
-            .await;
+        return try_reaction_raw_on_channel_detailed(
+            http, channel_id, message_id, emoji, action, source,
+        ).await;
     }
 
-    match try_reaction_raw_once_on_channel_detailed(http, channel_id, message_id, emoji, action)
-        .await
+    match try_reaction_raw_once_on_channel_detailed(
+        http, channel_id, message_id, emoji, action, source,
+    ).await
     {
         Ok(()) => Ok(()),
         Err(first_error) => {
@@ -267,6 +286,7 @@ async fn try_reaction_raw_with_shared_detailed(
                 message_id,
                 emoji,
                 action,
+                source,
             )
             .await
             .map_err(|second_error| {
@@ -282,9 +302,10 @@ pub(in crate::services::discord) async fn try_add_reaction_raw_detailed(
     channel_id: ChannelId,
     message_id: serenity::MessageId,
     emoji: char,
+    source: &'static str,
 ) -> Result<(), ReactionLifecycleError> {
     let action = ReactionAction::Add;
-    try_reaction_raw_on_channel_detailed(http, channel_id, message_id, emoji, action).await
+    try_reaction_raw_on_channel_detailed(http, channel_id, message_id, emoji, action, source).await
 }
 
 #[cfg(not(any(test, feature = "test-support")))]
@@ -294,6 +315,7 @@ pub(in crate::services::discord) async fn try_add_reaction_raw_with_shared_detai
     channel_id: ChannelId,
     message_id: serenity::MessageId,
     emoji: char,
+    source: &'static str,
 ) -> Result<(), ReactionLifecycleError> {
     try_reaction_raw_with_shared_detailed(
         http,
@@ -302,6 +324,7 @@ pub(in crate::services::discord) async fn try_add_reaction_raw_with_shared_detai
         message_id,
         emoji,
         ReactionAction::Add,
+        source,
     )
     .await
 }
@@ -313,6 +336,7 @@ pub(in crate::services::discord) async fn try_remove_reaction_raw_with_shared_de
     channel_id: ChannelId,
     message_id: serenity::MessageId,
     emoji: char,
+    source: &'static str,
 ) -> Result<(), ReactionLifecycleError> {
     try_reaction_raw_with_shared_detailed(
         http,
@@ -321,6 +345,7 @@ pub(in crate::services::discord) async fn try_remove_reaction_raw_with_shared_de
         message_id,
         emoji,
         ReactionAction::Remove,
+        source,
     )
     .await
 }
