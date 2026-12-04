@@ -335,7 +335,7 @@ async fn canonical_identity_concurrent_upsert_and_alias_resolution_pg() {
     let pool = test_db.migrate().await;
     let first_key = "claude/discord_0123456789abcdef/host-a:AgentDesk-claude-same-name";
     let second_key = "claude/discord_0123456789abcdef/host-b:AgentDesk-claude-same-name";
-    let channel_id = "1490141479707086938";
+    let channel_id = "1000000000000000338";
 
     let (first, second) = tokio::join!(
         upsert_hook_session_with_identity_pg(
