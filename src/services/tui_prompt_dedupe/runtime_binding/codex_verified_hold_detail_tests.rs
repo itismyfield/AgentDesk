@@ -16,7 +16,10 @@ pub(super) fn with_selector_deadline<T>(select: impl FnOnce(Arc<CancelToken>) ->
         });
         select(cancel.clone())
     });
-    assert!(!cancel_requested(Some(&cancel)), "selection hit its deadline");
+    assert!(
+        !cancel_requested(Some(&cancel)),
+        "selection hit its deadline"
+    );
     result
 }
 
