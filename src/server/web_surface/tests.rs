@@ -155,6 +155,80 @@ async fn full_profile_keeps_public_spa_entry_and_protected_api() {
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
+#[tokio::test]
+async fn full_profile_static_assets_preserve_cache_contract() {
+    use std::io::Read;
+
+    let root = tempfile::tempdir().unwrap();
+    let dashboard = root.path().join("dashboard");
+    let assets = dashboard.join("assets");
+    std::fs::create_dir_all(&assets).unwrap();
+    let index = "<html>dashboard fixture</html>";
+    std::fs::write(dashboard.join("index.html"), index).unwrap();
+    let script = "console.log('dashboard fixture');\n".repeat(128);
+    std::fs::write(assets.join("dashboard-C0de_a-1.js"), &script).unwrap();
+    std::fs::write(assets.join("dashboard.js"), &script).unwrap();
+    let app = app(true, root.path());
+
+    for (encoding, expected) in [("gzip", Some("gzip")), ("identity", None)] {
+        let mut req = request(
+            Method::GET,
+            "/assets/dashboard-C0de_a-1.js",
+            "127.0.0.1:50000",
+        );
+        req.headers_mut()
+            .insert(header::ACCEPT_ENCODING, encoding.parse().unwrap());
+        let response = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(header::CONTENT_ENCODING),
+            expected.map(header::HeaderValue::from_static).as_ref()
+        );
+        assert_eq!(response.headers()[header::VARY], "accept-encoding");
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "public, max-age=31536000, immutable"
+        );
+        let body = to_bytes(response.into_body(), script.len()).await.unwrap();
+        if encoding == "gzip" {
+            let mut decoded = String::new();
+            flate2::read::GzDecoder::new(body.as_ref())
+                .read_to_string(&mut decoded)
+                .unwrap();
+            assert_eq!(decoded, script);
+        } else {
+            assert_eq!(body, script);
+        }
+    }
+
+    for path in [
+        "/",
+        "/index.html",
+        "/settings",
+        "/assets/missing-BadHash1.js",
+    ] {
+        let response = app
+            .clone()
+            .oneshot(request(Method::GET, path, "127.0.0.1:50000"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-cache");
+        assert_eq!(to_bytes(response.into_body(), 1024).await.unwrap(), index);
+    }
+
+    let response = app
+        .oneshot(request(
+            Method::GET,
+            "/assets/dashboard.js",
+            "127.0.0.1:50000",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(!response.headers().contains_key(header::CACHE_CONTROL));
+}
+
 // Protected in every profile, so a peer that passes the filter gets the auth 401.
 const PEER_PROBE_PATH: &str = "/api/sessions/example/force-kill";
 

@@ -99,6 +99,95 @@ pub(super) async fn client() -> (serenity::Client, Events, tokio::task::JoinHand
     (client, events, server)
 }
 
+async fn postgres_now(fixture: &Fixture) -> chrono::DateTime<chrono::Utc> {
+    sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&fixture.pool)
+        .await
+        .unwrap()
+}
+
+async fn wait_for_keepalive(fixture: &Fixture, pid: i32, after: chrono::DateTime<chrono::Utc>) {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            assert_eq!(fixture.holder().await, Some(pid), "gateway holder changed");
+            let stamp: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+                "SELECT query_start FROM pg_stat_activity
+                 WHERE pid=$1 AND state='idle' AND query='SELECT 1' AND query_start > $2",
+            )
+            .bind(pid)
+            .bind(after)
+            .fetch_optional(&fixture.pool)
+            .await
+            .unwrap();
+            if stamp.is_some() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("same holder completes a new keepalive");
+}
+
+pub(super) async fn observe_deferred_restart(fixture: &Fixture, backup: &Running) -> i32 {
+    let pid = fixture.holder().await.expect("backup holds the lease");
+    let started = Instant::now();
+    backup.shared.restart.legacy_deferred_begin();
+    let published = postgres_now(fixture).await;
+    wait_for_keepalive(fixture, pid, published).await;
+    eprintln!("cancelled drain observation: {:?}", started.elapsed());
+    pid
+}
+
+// Advance the interval on current-thread runtimes. Keep PostgreSQL observations on real time.
+pub(super) async fn advance_keepalive_clock() {
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(15)).await;
+    tokio::time::resume();
+}
+
+pub(super) async fn observe_two_keepalives(fixture: &Fixture) -> (i32, Instant) {
+    let started = Instant::now();
+    let pid = fixture.holder().await.expect("backup holds the lease");
+    for _ in 0..2 {
+        let after = postgres_now(fixture).await;
+        advance_keepalive_clock().await;
+        wait_for_keepalive(fixture, pid, after).await;
+    }
+    (pid, started)
+}
+
+pub(super) async fn advance_to_handback(fixture: &Fixture, (pid, started): (i32, Instant)) {
+    assert_eq!(
+        fixture.holder().await,
+        Some(pid),
+        "backup holds until handback"
+    );
+    advance_keepalive_clock().await;
+    fixture.unlock_observation().await;
+    eprintln!("live waiter observation: {:?}", started.elapsed());
+}
+
+pub(super) async fn wait_for_handback_health(
+    registry: &health::HealthRegistry,
+    expected: &[String],
+) {
+    crate::test_support::wait::poll_within(
+        async || {
+            let reasons = handback_health(registry).await;
+            if reasons == expected {
+                Ok(())
+            } else {
+                Err(format!("expected {expected:?}, observed {reasons:?}"))
+            }
+        },
+        Duration::from_secs(40),
+        "published handback health",
+    )
+    .await
+    .unwrap();
+}
+
 impl Fixture {
     pub(super) async fn backup_with_breaker(&self, mut breaker: GatewayHandbackBreaker) -> Running {
         let shared =
@@ -140,11 +229,4 @@ impl Fixture {
         );
         (self.backup_with_breaker(breaker).await, clock)
     }
-}
-
-pub(super) async fn advance_timed_hold_keepalive() {
-    // Advance just one lease interval. PostgreSQL observations use the running clock.
-    tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(15)).await;
-    tokio::time::resume();
 }
