@@ -2399,6 +2399,7 @@ src/
 │   │   │   │   ├── effort_continue.rs
 │   │   │   │   ├── effort_continue_tests.rs
 │   │   │   │   ├── held_watch.rs
+│   │   │   │   ├── hold_once.rs
 │   │   │   │   ├── ingress.rs
 │   │   │   │   ├── ingress_hook_test_support.rs
 │   │   │   │   ├── ingress_tests.rs
@@ -2754,6 +2755,7 @@ src/
 │   │   │   │   │   │   │   └── tests.rs
 │   │   │   │   │   │   ├── busy_source.rs
 │   │   │   │   │   │   ├── busy_turn.rs
+│   │   │   │   │   │   ├── held_effects.rs
 │   │   │   │   │   │   ├── native_input.rs
 │   │   │   │   │   │   ├── pending_attached.rs
 │   │   │   │   │   │   └── preclaim_wait.rs
@@ -4946,6 +4948,7 @@ src/
 │   │   │   │   │   └── tests.rs
 │   │   │   │   ├── input_notices.rs
 │   │   │   │   ├── piece.rs
+│   │   │   │   ├── replay.rs
 │   │   │   │   ├── reply_to.rs
 │   │   │   │   ├── test_access.rs
 │   │   │   │   ├── tool_images.rs
