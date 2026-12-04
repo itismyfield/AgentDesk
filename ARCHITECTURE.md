@@ -2633,6 +2633,7 @@ src/
 │   │   │   │   └── worker_handoff.rs
 │   │   │   ├── intake_dispatch/
 │   │   │   │   ├── queued/
+│   │   │   │   │   ├── clear_discard_tests.rs
 │   │   │   │   │   ├── decision_tests.rs
 │   │   │   │   │   ├── race_loss.rs
 │   │   │   │   │   └── transition_busy_tests.rs
@@ -2641,6 +2642,7 @@ src/
 │   │   │   │   │   └── final_guards.rs
 │   │   │   │   ├── attachment.rs
 │   │   │   │   ├── boot_custody.rs
+│   │   │   │   ├── home_order_tests.rs
 │   │   │   │   ├── initial_fresh_tests.rs
 │   │   │   │   ├── local_turn.rs
 │   │   │   │   ├── notice.rs
@@ -2788,8 +2790,11 @@ src/
 │   │   │   │   ├── latency_spans.rs
 │   │   │   │   ├── pre_admission_control.rs
 │   │   │   │   ├── provider_dispatch.rs
+│   │   │   │   ├── provider_dispatch_codex_herdr_followup_tests.rs
 │   │   │   │   ├── provider_dispatch_codex_herdr_retired_tests.rs
 │   │   │   │   ├── provider_dispatch_codex_herdr_tests.rs
+│   │   │   │   ├── provider_dispatch_codex_t14_actual_tests.rs
+│   │   │   │   ├── provider_dispatch_codex_t14_composed_tests.rs
 │   │   │   │   ├── provider_dispatch_herdr_busy_entry_tests.rs
 │   │   │   │   ├── provider_dispatch_herdr_busy_late_tests.rs
 │   │   │   │   ├── provider_dispatch_herdr_busy_running_tests.rs
