@@ -625,9 +625,15 @@ pub fn owner_observer(
         })
         .ok()?
         .resolution;
-    let fallback = std::fs::metadata(&resolved.transcript_path)
-        .inspect_err(|error| tracing::warn!(channel, reason = "transcript_metadata", kind = ?error.kind(), "Claude idle observer unavailable"))
-        .ok()?.len();
+    let fallback = match std::fs::metadata(&resolved.transcript_path) {
+        Ok(meta) => meta.len(),
+        // A resolved live session can create its transcript with this submit.
+        Err(error) if resolved.resume && error.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(error) => {
+            tracing::warn!(channel, reason = "transcript_metadata", kind = ?error.kind(), "Claude idle observer unavailable");
+            return None;
+        }
+    };
     let hooks = crate::services::claude_tui::hook_server::subscribe_hook_events();
     let (started_at, tmux, prompt) = (chrono::Utc::now(), tmux.to_string(), prompt.to_string());
     let (dir, requested) = (working_dir.to_path_buf(), at.1.map(str::to_owned));

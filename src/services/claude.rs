@@ -1521,7 +1521,12 @@ fn recover_claude_tui_session_resolution_from_runtime_binding(
         return None;
     }
     let transcript_path = std::path::PathBuf::from(binding.output_path);
-    if !transcript_path.exists() {
+    if !transcript_path.is_file()
+        && !(requested_session_id == Some(session_id)
+            && transcript_path.file_name().and_then(|name| name.to_str())
+                == Some(format!("{session_id}.jsonl").as_str())
+            && matches!(transcript_path.try_exists(), Ok(false)))
+    {
         return None;
     }
     Some(ClaudeTuiSessionResolution {
@@ -1565,7 +1570,6 @@ pub(crate) fn resolve_live_claude_tui_session(
         .is_some_and(|id| id != resolution.session_id);
     if session_exists
         && live
-        && (!resolution.resume || superseded)
         && let Some(recovered) = recover_claude_tui_session_resolution_from_runtime_binding(
             tmux_session_name,
             if superseded {
@@ -1574,6 +1578,19 @@ pub(crate) fn resolve_live_claude_tui_session(
                 session_id
             },
         )
+        .or_else(|| {
+            // The restored selector can name an older session whose transcript is gone.
+            (substitution.is_some() && !superseded)
+                .then(|| {
+                    recover_claude_tui_session_resolution_from_runtime_binding(
+                        tmux_session_name,
+                        None,
+                    )
+                })
+                .flatten()
+        })
+        && (recovered.session_id != resolution.session_id
+            || recovered.transcript_path != resolution.transcript_path)
     {
         tracing::warn!(
             tmux_session_name,
