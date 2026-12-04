@@ -36,11 +36,17 @@ struct Fixture {
     rest: crate::services::discord::RestGuardForTest,
     backend: Arc<AtomicUsize>,
     enqueue: Arc<AtomicUsize>,
+    discord_posts: Arc<AtomicUsize>,
 }
 
 impl Fixture {
     async fn new(channel: u64, legacy: bool) -> Self {
+        Self::with_server_token(channel, legacy, None).await
+    }
+
+    async fn with_server_token(channel: u64, legacy: bool, token: Option<&str>) -> Self {
         let mut config = crate::config::Config::default();
+        config.server.auth_token = token.map(str::to_owned);
         config.providers.entry("claude".into()).or_default().runtime =
             Some(if legacy { "pipe" } else { "tui" }.into());
         crate::services::provider_hosting::install_provider_hosting_config(&config);
@@ -75,10 +81,14 @@ impl Fixture {
         .await;
         let registry = Arc::new(HealthRegistry::new());
         let shared = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
+        let discord_posts = Arc::new(AtomicUsize::new(0));
+        let posts = discord_posts.clone();
         let api = Router::new().route("/gateway", axum::routing::get(
             |ws: axum::extract::ws::WebSocketUpgrade| async {
                 ws.on_upgrade(|mut socket| async move { while socket.recv().await.is_some() {} })
-            })).fallback(axum::routing::any(move |method: axum::http::Method, uri: axum::http::Uri| async move {
+            })).fallback(axum::routing::any(move |method: axum::http::Method, uri: axum::http::Uri| {
+                let posts = posts.clone();
+                async move {
                 let user = |id: &str| json!({"id":id,"username":"notice-user","discriminator":"0","avatar":null});
                 if uri.path().contains("/guilds/") && uri.path().contains("/members/") {
                     let id = uri.path().rsplit('/').next().unwrap();
@@ -88,14 +98,15 @@ impl Fixture {
                     return axum::Json(json!({"id":(channel+1000).to_string(),"type":1,"recipients":[user("200")]}));
                 }
                 if method == axum::http::Method::POST && uri.path().ends_with("/messages") {
-                    return axum::Json(json!({"id":"900001","channel_id":channel.to_string(),"author":user("100"),"content":"",
+                    let id = 900_001 + posts.fetch_add(1, Ordering::SeqCst);
+                    return axum::Json(json!({"id":id.to_string(),"channel_id":channel.to_string(),"author":user("100"),"content":"",
                         "timestamp":"2026-11-06T00:00:00Z","edited_timestamp":null,"tts":false,"mention_everyone":false,
                         "mentions":[],"mention_roles":[],"attachments":[],"embeds":[],"pinned":false,"type":0}));
                 }
                 let id = uri.path().rsplit('/').next().unwrap_or("1");
                 axum::Json(json!({"id":id,"type":0,"name":"notice-channel","guild_id":"1","position":0,
                     "permission_overwrites":[],"nsfw":false,"parent_id":null}))
-            }));
+            }}));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let http = Arc::new(
@@ -106,6 +117,12 @@ impl Fixture {
         );
         let server =
             tokio::spawn(async move { axum::serve(listener, api).await.unwrap() }).abort_handle();
+        registry
+            .set_utility_bot_http_for_tests(
+                crate::domain::bot_role::UtilityBotRole::Announce,
+                http.clone(),
+            )
+            .await;
         let rest = crate::services::discord::rest_for_test(http.clone());
         let context = crate::services::discord::gateway_context_for_test(
             http,
@@ -126,6 +143,7 @@ impl Fixture {
         };
         let app = super::domains::runtime::router(state.clone())
             .merge(super::domains::agents::router(state.clone()))
+            .merge(super::domains::ops::router(state.clone()))
             .with_state(state);
         Self {
             db,
@@ -138,6 +156,7 @@ impl Fixture {
             rest,
             backend: Arc::new(AtomicUsize::new(0)),
             enqueue: Arc::new(AtomicUsize::new(0)),
+            discord_posts,
         }
     }
 
@@ -221,6 +240,82 @@ impl Fixture {
 
 fn input(text: &str, origin: Option<&str>) -> Value {
     json!({"text":text,"author_discord_user_id":"200","source":"imessage","origin_id":origin})
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn announce_audit_records_verified_actor_once_pg() {
+    const CHANNEL: u64 = 7_811_346;
+    const TOKEN: &str = "announce-audit-fixture-bearer";
+    const MESSAGE: &str = "announce body with fixture-secret-value";
+    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    crate::services::discord::agentdesk_config::write_bindings_for_test(
+        root.path(),
+        json!([{
+            "id":"imessage-notice-agent", "name":"Notice", "provider":"claude",
+            "channels":{"claude":{"id":CHANNEL.to_string()}}
+        },{
+            "id":"imessage-sender", "name":"Sender", "provider":"claude",
+            "channels":{"claude":{"id":(CHANNEL + 100).to_string()}}
+        }]),
+    );
+    let f = Fixture::with_server_token(CHANNEL, false, Some(TOKEN)).await;
+
+    for (index, (path, body)) in [
+        (
+            "/agents/imessage-notice-agent/message",
+            json!({"from_agent_id":"imessage-sender", "message":MESSAGE}),
+        ),
+        (
+            "/discord/send-to-agent",
+            json!({"role_id":"imessage-notice-agent", "message":MESSAGE}),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let request = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {TOKEN}"))
+            .header("x-agent-id", "claimed-header-actor")
+            .extension(axum::extract::ConnectInfo(
+                "192.0.2.10:1234".parse::<std::net::SocketAddr>().unwrap(),
+            ))
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let response = f.app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        let response: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(status, StatusCode::OK, "{path} {response}");
+        assert_eq!(f.discord_posts.load(Ordering::SeqCst), index + 1);
+        let rows: Vec<(String, String, Option<String>, Value)> = sqlx::query_as(
+            "SELECT entity_type, entity_id, actor, detail FROM audit_logs WHERE action = 'inject' ORDER BY id",
+        )
+        .fetch_all(&f.pool)
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), index + 1, "one audit row per new announce post");
+        let detail = json!({
+            "channel_id": CHANNEL.to_string(),
+            "message_id": response["message_id"],
+            "outcome": "discord_posted",
+        });
+        assert_eq!(
+            rows[index],
+            (
+                "channel".into(),
+                CHANNEL.to_string(),
+                Some("api:server-admin".into()),
+                detail
+            )
+        );
+        let recorded = rows[index].3.to_string();
+        assert!(!recorded.contains(MESSAGE));
+        assert!(!recorded.contains(TOKEN));
+    }
+    f.close().await;
 }
 
 #[tokio::test(flavor = "current_thread")]
