@@ -47,7 +47,8 @@ pub(crate) fn split_payload(
 
 /// The pieces and whether the first carries the display label under these identity rules.
 pub fn split_thinking(text: &str, identity_version: u32) -> (Vec<(String, usize)>, bool) {
-    let mut pieces = split_for_shadow(text.trim());
+    let text = text.trim();
+    let mut pieces = split_for_shadow(text);
     if identity_version < THINKING_LABEL_VERSION {
         return (pieces, false);
     }
@@ -59,7 +60,14 @@ pub fn split_thinking(text: &str, identity_version: u32) -> (Vec<(String, usize)
         if identity_version < THINKING_FENCE_REPAIR_VERSION {
             return (pieces, false);
         }
-        pieces = split_for_shadow_with_prefix_budget(text.trim(), label_units);
+        let repaired = split_for_shadow_with_prefix_budget(text, label_units);
+        if repaired.ends_with(pieces.get(2..).unwrap_or_default()) {
+            pieces = repaired;
+        } else {
+            // Split the first legacy piece in place if reflow shifts later boundaries.
+            let first = split_for_shadow_with_prefix_budget(&pieces[0].0, label_units);
+            pieces.splice(..1, first);
+        }
     }
     let Some((first, units)) = pieces.first_mut() else {
         return (pieces, false);
