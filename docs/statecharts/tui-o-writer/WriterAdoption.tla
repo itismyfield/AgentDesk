@@ -260,10 +260,12 @@ LegacyIdle ==
 ClaudeFirst == Fix \in {"claudeFirstBefore", "claudeFirstAfter"}
 ClaudeFirstInit ==
     \E entry \in {"boot", "ordinary", "child", "clear"},
-       storePresent, oldDebt, readable, unique, canConfirm \in BOOLEAN :
+       storePresent, oldDebt, readable, unique, canConfirm, sampled \in BOOLEAN :
        lateClaude = [entry |-> entry, storePresent |-> storePresent,
                      oldDebt |-> oldDebt, readable |-> readable, unique |-> unique,
-                     prior |-> "awaiting", canConfirm |-> canConfirm]
+                     prior |-> "awaiting", canConfirm |-> canConfirm,
+                     takeoverAfter |-> IF entry = "boot" THEN 2 ELSE 1,
+                     owed |-> entry # "boot" /\ ~sampled]
 
 LateInit == /\ LegacyIdle /\ agy = 0
             /\ lateModal \in BOOLEAN
@@ -281,6 +283,10 @@ LateClaudeEligible ==
     /\ lateClaude.entry # "child" /\ ~lateClaude.storePresent
     /\ lateClaude.prior = "confirmed" /\ lateClaude.unique
     /\ ~lateClaude.oldDebt /\ lateClaude.readable /\ lateSends = 0
+
+\* The successor binds at seq 2. A coalesced first read freezes it behind the floor.
+\* When seq 2 follows the first read, an undelivered predecessor leaves the rebase owing.
+LateClaudeLegacyCanJudge == 2 > lateClaude.takeoverAfter /\ ~lateClaude.owed
 
 LateClaudeUnchanged ==
     UNCHANGED <<vars, lateModal, lateBound, lateOutput, lateBoundFirst, lateJudge,
@@ -342,7 +348,9 @@ LateAppend ==
 
 \* Separate initial judge and final judgment: output can arrive during intake_fence.await.
 LateJudge == /\ UNCHANGED vars /\ lateBound /\ lateJudge = "waiting" /\ LateCurrent
-             /\ (IF ClaudeFirst THEN Fix = "claudeFirstAfter" /\ LateClaudeEligible ELSE TRUE)
+             /\ (IF ClaudeFirst
+                 THEN LateClaudeEligible /\ (LateClaudeLegacyCanJudge \/ Fix = "claudeFirstAfter")
+                 ELSE TRUE)
              /\ lateJudge' = IF LateAccept THEN "checked" ELSE "skipped"
              /\ lateCheckedOutput' = lateOutput
              /\ lateCheckedRevision' = lateRevision

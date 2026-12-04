@@ -83,8 +83,23 @@ pub fn teardown_tmux(
     crate::services::tui_o::cutover::invalidate_codex_first(None, None, Some(tmux_name));
     report_tmux_death(clearance, tmux_name, component, code, reason, None)?;
     crate::services::tmux_diagnostics::record_tmux_exit_reason(tmux_name, reason);
-    crate::services::session_host::TmuxHost.kill(tmux_name, reason);
+    kill_tmux_preserving_claude_end(tmux_name, reason);
     Ok(())
+}
+
+/// Kill a pane already admitted for cleanup, preserving first-writer end evidence when available.
+pub fn kill_tmux_preserving_claude_end(name: &str, reason: &str) -> bool {
+    let close = || crate::services::session_host::TmuxHost.kill(name, reason);
+    #[cfg(unix)]
+    return crate::services::claude::tui_session_launch::first_writer_end::kill(name, close);
+    #[cfg(not(unix))]
+    close()
+}
+
+/// Preserve the old binding before cleanup removes the markers of an already-ended pane.
+#[cfg(unix)]
+pub fn preserve_claude_end_before_missing_cleanup(name: &str) {
+    crate::services::claude::tui_session_launch::first_writer_end::before_missing_cleanup(name);
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]

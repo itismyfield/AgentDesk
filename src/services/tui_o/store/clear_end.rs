@@ -113,15 +113,6 @@ pub(crate) fn append_launch_absence(
     append_in(&runtime_root.join(ABSENT_DIR), record)
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn append_launch_absence_for_test(
-    runtime_root: &Path,
-    mut record: ClearEnd,
-) -> Result<Appended, String> {
-    record.basis = LAUNCH_ABSENCE.into();
-    append_launch_absence(runtime_root, record)
-}
-
 fn append_in(dir: &Path, record: ClearEnd) -> Result<Appended, String> {
     let _write = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
     let channel = record.channel;
@@ -145,8 +136,10 @@ fn append_in(dir: &Path, record: ClearEnd) -> Result<Appended, String> {
         }
         Err(error) => return Err(error.to_string()),
     };
-    version_sender(channel).send_modify(|version| *version += 1);
-    super::wake::wake(channel);
+    if dir.ends_with(DIR_NAME) {
+        version_sender(channel).send_modify(|version| *version += 1);
+        super::wake::wake(channel);
+    }
     Ok(appended)
 }
 

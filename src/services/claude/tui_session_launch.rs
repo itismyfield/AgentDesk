@@ -1,7 +1,7 @@
 //! Tui session launch.
 
 #[cfg(unix)]
-mod first_writer_end;
+pub(crate) mod first_writer_end;
 #[cfg(unix)]
 pub(super) mod prepared;
 #[cfg(unix)]
