@@ -157,6 +157,10 @@ exec "$d/fixture-tmux" "$@"
     let _entered = runtime.enter();
     let registry = ChannelMailboxRegistry::default();
     let cap = Duration::from_secs(8);
+    let queue = crate::services::discord::runtime_store::discord_pending_queue_root()
+        .unwrap()
+        .join("claude/input-owner-cold");
+    fs::create_dir_all(&queue).unwrap();
     let frame = "first + attachments\nsecond source";
     for (name, channel, wait, expire, uncertain, payloads, notices) in [
         ("cold-recovered", 8_652_001, true, false, false, 1, 0),
@@ -184,7 +188,7 @@ exec "$d/fixture-tmux" "$@"
                 .count()
         };
         runtime.block_on(async {
-            mailbox.v2_adopt(root.join(format!("{name}.json")), name.into()).await.unwrap();
+            mailbox.v2_adopt(queue.join(format!("{channel}.json")), name.into()).await.unwrap();
             let original = serde_json::from_value(json!({
                 "author_id":7, "channel_id":channel, "message_id":message,
                 "source_message_ids":[message], "queued_generation":1, "text":frame,
