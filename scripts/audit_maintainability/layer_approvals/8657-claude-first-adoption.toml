@@ -1,0 +1,9 @@
+schema_version = 1
+issue = 8657
+summary = "Scope Claude predecessor-end evidence to channels already reserved for first O writer adoption."
+increase = [
+  { section = "reverse_dependencies", id = "044fcc217eab9231e1fdda2f86baf7914c61925438598d80acb5dc17f40ca672", source = "src/adk_runtime_lib.rs::crate::services::claude::tui_session_launch::first_writer_end", target = "src/adk_runtime_lib.rs::crate::services::tui_o::cutover", kind = "path", max_count = 1, reason = "accepted-debt" },
+  { section = "reverse_dependencies", id = "3037e35a2aabb5b71c31ac33346c8ea9047d056d5097ee8741da5909a14c38a9", source = "src/adk_runtime_lib.rs::crate::services::claude::tui_session_launch::first_writer_end", target = "src/adk_runtime_lib.rs::crate::services::tui_o::channel_policy::adoption", kind = "import", max_count = 1, reason = "accepted-debt" },
+  { section = "reverse_dependencies", id = "c0c2ad35c2d2dbca2c48e0d5e435320ece53f3d82308133dd1e6685eaaed83a5", source = "src/adk_runtime_lib.rs::crate::services::claude::tui_session_launch::first_writer_end", target = "src/adk_runtime_lib.rs::crate::services::tui_o::cutover", kind = "import", max_count = 1, reason = "accepted-debt" },
+  { section = "reverse_dependencies", id = "d06add6f784124eea03b255776dcc825bec3ee4581ac8255e210522984611b49", source = "src/adk_runtime_lib.rs::crate::services::claude::tui_session_launch::first_writer_end", target = "src/adk_runtime_lib.rs::crate::services::tui_o::channel_policy::adoption", kind = "path", max_count = 1, reason = "accepted-debt" },
+]
