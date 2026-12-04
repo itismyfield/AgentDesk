@@ -300,10 +300,10 @@ async fn health_handler_acquire_budget_public_and_detail_body() {
 
 #[tokio::test]
 async fn health_e2e_cell_alarms_stay_out_of_operational_ok() {
+    use adk_discord::services::discord::session_runtime::remember_thread_parent_for_tests;
     use serde_json::json;
 
     use crate::services::agent_protocol::RuntimeHandoffKind;
-    use crate::services::discord::session_runtime::remember_thread_parent_for_tests;
     use crate::services::tui_o::alarm::AlarmRouter;
     use crate::services::tui_o::cutover::test_override;
     use crate::services::tui_o::writer::{AlarmSink, WriterAlarm};
