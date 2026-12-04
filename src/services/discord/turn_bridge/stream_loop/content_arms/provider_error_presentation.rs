@@ -1,4 +1,5 @@
 use super::truncate_str;
+use chrono::{DateTime, Utc};
 
 pub(super) enum ProviderErrorPresentation {
     PromptTooLong(String),
@@ -14,8 +15,10 @@ pub(super) fn provider_error_detail(message: &str, stderr: &str) -> String {
 }
 
 pub(super) fn provider_error_presentation(
+    _provider_name: &str,
     message: &str,
     stderr: &str,
+    _now: DateTime<Utc>,
 ) -> ProviderErrorPresentation {
     let combined = format!("{message} {stderr}").to_lowercase();
     let prompt_too_long = combined.contains("prompt is too long")
@@ -43,13 +46,84 @@ pub(super) fn provider_error_presentation(
 
 #[cfg(test)]
 mod tests {
-    use super::{ProviderErrorPresentation, provider_error_presentation};
+    use super::{ProviderErrorPresentation, Utc, provider_error_presentation};
+    use crate::services::provider::ProviderKind;
+    use chrono::TimeZone;
+
+    #[test]
+    fn account_quota_guidance_uses_kst_reset() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 4, 0, 0, 0).unwrap();
+        for (provider, message, stderr, quota) in [
+            (
+                ProviderKind::Antigravity,
+                "RESOURCE_EXHAUSTED (code 429): Individual quota reached for this model. Resets in 145h16m40s.",
+                "",
+                Some(("Antigravity", Some("2026-12-10 10:16:40 KST"))),
+            ),
+            (
+                ProviderKind::Claude,
+                "request failed",
+                "You've hit your usage limit · resets 7pm (America/Los_Angeles)",
+                Some(("Claude", Some("2026-12-04 12:00:00 KST"))),
+            ),
+            (
+                ProviderKind::Codex,
+                r#"{"error":{"type":"usage_limit_reached","message":"You've hit your limit.","resets_at":1796372100}}"#,
+                "",
+                Some(("Codex", Some("2026-12-04 17:15:00 KST"))),
+            ),
+            (
+                ProviderKind::Codex,
+                "You've hit your limit. Try again at 7:58 PM.",
+                "",
+                Some(("Codex", None)),
+            ),
+            (ProviderKind::Claude, "request failed", "", None),
+            (ProviderKind::Antigravity, "HTTP 429", "", None),
+            (ProviderKind::Codex, "rate limit exceeded", "", None),
+        ] {
+            let ProviderErrorPresentation::Failure(response) =
+                provider_error_presentation(provider.display_name(), message, stderr, now)
+            else {
+                panic!("expected provider failure for {message}");
+            };
+            let (summary, detail) = response.split_once("||**상세**\n```text\n").unwrap();
+            assert!(summary.starts_with("⚠️ provider가 응답을 완료하지 못했어요.\n"));
+            assert!(detail.starts_with(&format!("Error: {message}")));
+            assert!(detail.contains(stderr));
+            assert!(detail.ends_with("```||"));
+            if let Some((name, reset)) = quota {
+                assert!(
+                    summary.contains(&format!("{name} 계정 사용량 한도")),
+                    "{response}"
+                );
+                if let Some(reset) = reset {
+                    assert!(summary.contains("재설정 시각"), "{response}");
+                    assert!(summary.contains(reset), "{response}");
+                } else {
+                    assert!(!summary.contains("KST"), "{response}");
+                }
+                assert!(!summary.contains("다시 시도"), "{response}");
+                assert!(!summary.contains("!clear"), "{response}");
+            } else {
+                assert_eq!(
+                    summary.lines().nth(1),
+                    Some(
+                        "같은 요청을 다시 시도해 주세요. 문제가 반복되면 `!clear`로 세션을 초기화한 뒤 다시 보내 주세요."
+                    ),
+                    "{response}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn prompt_too_long_guard_selects_actionable_folded_presentation() {
         let ProviderErrorPresentation::PromptTooLong(response) = provider_error_presentation(
+            "Codex",
             "request failed",
             "context_length_exceeded: private provider detail",
+            Utc::now(),
         ) else {
             panic!("context-length errors must use prompt-too-long guidance");
         };
@@ -66,8 +140,10 @@ mod tests {
     #[test]
     fn provider_error_guidance_folds_detail_and_suggests_recovery() {
         let ProviderErrorPresentation::Failure(response) = provider_error_presentation(
+            "Codex",
             "request failed",
             "private stderr with ``` fence and || spoiler",
+            Utc::now(),
         ) else {
             panic!("ordinary provider errors must not use prompt-too-long guidance");
         };
@@ -84,7 +160,7 @@ mod tests {
     #[test]
     fn provider_error_without_stderr_keeps_message_in_folded_detail() {
         let ProviderErrorPresentation::Failure(response) =
-            provider_error_presentation("bare provider failure", "")
+            provider_error_presentation("Codex", "bare provider failure", "", Utc::now())
         else {
             panic!("ordinary provider errors must not use prompt-too-long guidance");
         };
