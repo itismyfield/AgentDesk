@@ -275,6 +275,11 @@ class ProdTestSplitTest(unittest.TestCase):
         self.assertLess(prod, GEN.GIANT_FILE_THRESHOLD)
         self.assertGreaterEqual(test, 1)
 
+    def test_routine_store_run_heartbeat_extraction(self) -> None:
+        store = REPO_ROOT / "src/services/routines/store.rs"
+        prod, _ = GEN.split_prod_test_lines(store.read_text(encoding="utf-8"))
+        self.assertLessEqual(prod, 3371)
+
 
 class CharLiteralLengthTest(unittest.TestCase):
     """Regression coverage for #3028 escape handling (PR #3234 review).
