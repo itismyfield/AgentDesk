@@ -102,10 +102,8 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         .await
         .unwrap();
 
-    // Executions the delegation records refute, recorded and never posted: another worker's
-    // receipt, an agentless one outside the recorded channel, and an unrecorded origin's receipt
-    // naming another worker. The same origin's own run still reports, and so does a delegation
-    // accepted before starts were recorded that runs only after newer ones recorded theirs.
+    // Runs 7, 9, 11 contradict the records and are withheld; 10 is origin 7's own run, and 8 was
+    // accepted before starts were recorded but runs after newer ones recorded theirs.
     let not_its_worker = origin("worker-b", 7_340_902).await;
     let stray = origin("worker-b", 7_340_902).await;
     let queued_before = DelegationOrigin::new(7_000_001, "worker-a").unwrap().id();

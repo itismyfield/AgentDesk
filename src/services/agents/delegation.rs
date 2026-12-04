@@ -1,7 +1,5 @@
-//! A delegation: a handoff whose origin names the requesting channel, which gets one result card
-//! per ended execution and `[상태]`/`[중단]` controls backed by input-result and the cancel of the
-//! channel turn it names. A result card is posted only when the receipt matches the worker and
-//! start channel the handoff recorded; a report an agent sends through `/message` is not checked.
+//! A delegation: a handoff whose origin names the requesting channel, with `[상태]`/`[중단]` controls
+//! and one result card per ended run its records back; `/message` reports are not checked.
 
 use poise::serenity_prelude::ChannelId;
 use serde_json::Value;
@@ -404,10 +402,8 @@ fn recorded_target(action: &str) -> Option<u64> {
     action.strip_prefix(TARGET_PREFIX)?.parse().ok()
 }
 
-/// Why an ended execution may not report for `origin`: a receipt naming its agent must name the
-/// worker, and an agentless one must come from the recorded start channel. Every handoff records
-/// its start before admitting it, so an unrecorded origin was accepted before records existed;
-/// it has no channel to match, and the public entries refuse new ones under the reserved prefix.
+/// Why a receipt may not report for `origin`: a named agent must be the worker, an agentless one
+/// must be from the recorded start channel (an unrecorded origin predates records: none to match).
 fn origin_mismatch(
     origin: &DelegationOrigin,
     turn_agent: Option<&str>,
