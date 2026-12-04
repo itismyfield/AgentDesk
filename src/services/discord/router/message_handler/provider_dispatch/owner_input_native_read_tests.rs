@@ -2,7 +2,7 @@
 //! claimed, with a watch of that pane; when the pane reads idle it runs once as its own turn.
 use super::*;
 use crate::test_support::wait::{WAIT_CAP, await_within};
-use discord::queue_io::input_owner::drive::Drive;
+use discord::queue_io::input_owner::drive::{Drive, wake};
 use tokio::sync::oneshot;
 
 #[path = "owner_input_codex_native_tests.rs"]
@@ -205,11 +205,14 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
     let (mut drive, mut settled) = rig.drive();
     if matches!(case, Read::UnsettledBootInput | Read::RestartedRow) {
         let blocker = RecoveryHold::install(&rig, case).await;
+        let final_pass = (case == Read::RestartedRow).then(|| {
+            let pass = DrivePass::observe(&mut drive);
+            FinalPass::Wake(drive.clone(), pass)
+        });
         let (completed, bridge) = tokio::sync::oneshot::channel();
         *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
             .lock()
             .unwrap() = Some((rig.channel, completed));
-        use discord::queue_io::input_owner::drive::wake;
         // Observe the real handoff on subsequent production wakes as well as on the initial drive.
         let observed = drive.clone();
         discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests(
@@ -227,7 +230,16 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         assert!(state["head_injection"].is_null());
 
         blocker.settle(&rig).await;
-        runs_once(&rig, &pool, ORIGIN, &mut settled, bridge, append).await;
+        runs_once_with_pass(
+            &rig,
+            &pool,
+            ORIGIN,
+            &mut settled,
+            bridge,
+            append,
+            final_pass,
+        )
+        .await;
         discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests(
             rig.channel,
             None,
@@ -375,8 +387,8 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         if case == Read::MarkedRow {
             RecoveryHold::install(&rig, case).await;
         }
-        let final_pass =
-            (case == Read::CachedSource).then(|| DrivePass::observe(&mut drive).next_completion());
+        let final_pass = (case == Read::CachedSource)
+            .then(|| FinalPass::Observe(DrivePass::observe(&mut drive).next_completion(None)));
         let (completed, bridge) = tokio::sync::oneshot::channel();
         *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
             .lock()
@@ -541,11 +553,20 @@ impl DrivePass {
         pass
     }
 
-    fn next_completion(&self) -> oneshot::Receiver<()> {
+    fn next_completion(&self, drive: Option<Arc<Drive>>) -> oneshot::Receiver<()> {
         let (completed, completion) = oneshot::channel();
-        *self.0.lock().unwrap() = Some(completed);
+        let mut pending = self.0.lock().unwrap();
+        *pending = Some(completed);
+        if let Some(drive) = drive {
+            wake(drive);
+        }
         completion
     }
+}
+
+enum FinalPass {
+    Observe(oneshot::Receiver<()>),
+    Wake(Arc<Drive>, DrivePass),
 }
 
 /// The start, now on an idle pane, runs once as its own turn with no other wake: one Enter, one
@@ -568,7 +589,7 @@ async fn runs_once_with_pass(
     settled: &mut tokio::sync::mpsc::UnboundedReceiver<Result<(), String>>,
     bridge: oneshot::Receiver<()>,
     append: impl Fn(&str),
-    final_pass: Option<oneshot::Receiver<()>>,
+    final_pass: Option<FinalPass>,
 ) {
     let outbox = pool.clone();
     let worker = tokio::spawn(async move {
@@ -601,7 +622,16 @@ async fn runs_once_with_pass(
         .await
         .unwrap_or_else(|_| panic!("{}", rig.trace.text()))
         .unwrap();
-    let again = if let Some(pass) = final_pass {
+    let pass = match final_pass {
+        Some(FinalPass::Observe(pass)) => Some(pass),
+        Some(FinalPass::Wake(drive, pass)) => {
+            assert_eq!(origin_receipts(pool, origin).await, ["completed"]);
+            // Arm after completion so neither the blocked pass nor the delivery can signal it.
+            Some(pass.next_completion(Some(drive)))
+        }
+        None => None,
+    };
+    let again = if let Some(pass) = pass {
         await_within(pass, WAIT_CAP)
             .await
             .expect("the observed drive finished its pass");
