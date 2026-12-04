@@ -6,7 +6,9 @@ use crate::services::tui_prompt_dedupe::{TuiRuntimeBinding, register_tmux_runtim
 use std::io::Write;
 use std::sync::mpsc::{RecvTimeoutError, Sender};
 
-use crate::services::claude_tui::input::submission::tests::wait;
+use crate::services::claude_tui::input::submission::tests::{
+    append_turn_answer, assert_turn_completed, wait,
+};
 use crate::services::discord::router::SessionTransitionCompletion;
 use crate::services::discord::router::message_handler::provider_dispatch::{
     CLAUDE_LEGACY_PROBE, ClaudeLegacyProbe,
@@ -121,7 +123,7 @@ fn answers(rig: &Rig) -> Answers {
             if !until(&format!("Enter {n}'s user row"), &recorded) {
                 return;
             }
-            write_answer(&transcript, &n.to_string());
+            write_answer(&transcript, &n.to_string(), None);
         }
         let read = finished.recv_timeout(Duration::from_secs(60));
         assert!(
@@ -153,13 +155,8 @@ fn user_row_landed(renderer: &Path, transcript: &Path) -> bool {
 }
 
 /// The AI turn's answer `n`, then the turn's end.
-fn write_answer(transcript: &Path, n: &str) {
-    let mut file = fs::OpenOptions::new()
-        .append(true)
-        .open(transcript)
-        .unwrap();
-    let answer = ASSISTANT.replace("{n}", n);
-    writeln!(file, "{answer}\n{}", IDLE.trim_end()).unwrap();
+fn write_answer(transcript: &Path, n: &str, session: Option<&str>) {
+    append_turn_answer(transcript, &ASSISTANT.replace("{n}", n), session, IDLE);
 }
 
 /// An idle turn read on a scoped thread under the test's token, handing back its result or panic.
@@ -210,7 +207,7 @@ impl<'scope, T: Send + 'scope> ScopedTurn<'scope, T> {
 
     /// Answers `n` once the pane recorded this turn's Enter and the user row of its last paste. A
     /// turn that ended first gets no answer: its panic, or this one, fails the test.
-    fn answer(&mut self, n: &str) {
+    fn answer(&mut self, n: &str, session: Option<&str>) {
         let transcript = self.renderer.join("transcript");
         let deadline = std::time::Instant::now() + Duration::from_secs(60);
         while !self.recorded(&transcript) {
@@ -226,7 +223,7 @@ impl<'scope, T: Send + 'scope> ScopedTurn<'scope, T> {
                 panic!("the turn ended before Enter {}'s user row", self.enter);
             }
         }
-        write_answer(&transcript, n);
+        write_answer(&transcript, n, session);
     }
 
     fn finish(mut self) -> T {
@@ -553,9 +550,9 @@ fn busy_arrival_before_row_handoff(merge: bool, missing: bool) {
         let busy_settled = on_settled.recv_timeout(Duration::from_secs(20));
         let before_end = rig.events();
         let kept = rig.snapshot();
-        first.answer("A");
-        let (result, _) = first.finish();
-        assert_eq!(result, Ok(()), "A's observer completes once");
+        let terminal = missing.then_some(session.as_str());
+        first.answer("A", terminal);
+        assert_turn_completed(first.finish(), terminal, "A");
         println!(
             "BUSY_ARRIVAL merge={merge} B_settled={busy_settled:?} handoffs={:?}",
             seen.lock().unwrap()
@@ -600,8 +597,8 @@ fn busy_arrival_before_row_handoff(merge: bool, missing: bool) {
                 });
                 let _close = CloseOnUnwind(rig.transcript());
                 let settled = on_settled.recv_timeout(Duration::from_secs(20));
-                next.answer("B");
-                assert_eq!(next.finish().0, Ok(()));
+                next.answer("B", terminal);
+                assert_turn_completed(next.finish(), terminal, "B");
                 assert!(settled.is_ok(), "B's idle submit settled once");
             });
             rig.runtime.block_on(rig.mailbox.finish_turn(
@@ -1051,7 +1048,7 @@ fn busy_hold_case(
                     idle_turn(&rig, at, cancel, front, |_| None)
                 });
                 let settled = settled_events.recv_timeout(Duration::from_secs(20));
-                started.answer("B");
+                started.answer("B", None);
                 assert_eq!(started.finish().0, Ok(()));
                 assert!(settled.is_ok(), "B's boundary input settled");
             });
