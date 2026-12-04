@@ -11,7 +11,7 @@ use crate::services::discord::router::SessionTransitionCompletion;
 use crate::services::discord::router::message_handler::provider_dispatch::{
     CLAUDE_LEGACY_PROBE, ClaudeLegacyProbe,
 };
-use crate::test_support::wait::{WAIT_CAP, join_within};
+use crate::test_support::wait::{WAIT_CAP, join_within, poll_within};
 
 const ASSISTANT: &str = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"answer {n}"}]}}"#;
 
@@ -1783,19 +1783,19 @@ async fn a_boot_recovery_hands_the_kept_front_to_the_owner_drive() {
         handle.v2_adopt(queue.0, queue.1).await.unwrap();
         let _ = admit(&handle, &kept, AdmissionTicket::new()).await;
     }
+    let wakes = crate::services::discord::queue_io::cancel_backstop_test_support::owner_wakes;
+    let before = wakes(channel);
     recover(&shared, channel).await;
+    assert!(wakes(channel) > before, "recovery did not wake the drive");
     let mailbox = shared.mailbox(channel);
-    let granted =
-        || mailbox.v2_request(|slot| Ok(slot.as_ref().is_some_and(|o| o.front_outstanding())));
-    let mut handed = false;
-    for _ in 0..100 {
-        handed = granted().await.unwrap();
-        if handed {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert!(handed, "the recovered owner's drive granted its kept front");
+    let granted = || mailbox.v2_request(|s| Ok(s.as_ref().is_some_and(|o| o.front_outstanding())));
+    let sample = async || {
+        let handed = granted().await.unwrap();
+        handed.then_some(()).ok_or_else(|| "front pending".into())
+    };
+    poll_within(sample, Duration::from_secs(5), "kept front grant")
+        .await
+        .unwrap();
 }
 
 /// Stands in for the live path's driver after it replaced the stale pane: the pane runs again under
