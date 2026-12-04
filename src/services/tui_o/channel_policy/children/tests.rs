@@ -35,9 +35,9 @@ fn provider_switch_isolates_only_conflicting_writer_store() {
     const AGY: u64 = 45;
     const MESSAGE: u64 = 61;
 
-    for (channel, starts_with_agy) in [(8_654_001, false), (8_654_002, true)] {
+    for (channel, starts_with_agy) in [(8_654_001_u64, false), (8_654_002, true)] {
         let root = tempfile::tempdir().unwrap();
-        let boot = |provider| {
+        let boot = |provider: &str| {
             let config = serde_json::from_value(serde_json::json!({
                 "server": {},
                 "agents": [
