@@ -4360,9 +4360,6 @@ src/
 │   │   ├── channel.rs
 │   │   ├── mod.rs
 │   │   └── provider.rs
-│   ├── opencode/
-│   │   ├── server_launch.rs
-│   │   └── streaming_entry.rs
 │   ├── org_catalog/
 │   │   ├── auth_projection.rs
 │   │   └── document.rs
@@ -5566,7 +5563,6 @@ src/
 │   ├── message_outbox_recovery_tests.rs
 │   ├── mod.rs
 │   ├── monitoring_store.rs
-│   ├── opencode.rs
 │   ├── operator_connectors.rs
 │   ├── org_catalog.rs
 │   ├── pane_readiness.rs

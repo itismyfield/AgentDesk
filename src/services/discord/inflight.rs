@@ -658,7 +658,7 @@ fn record_inflight_invariant_with_severity(
     // witness instead; production logging/event behavior remains byte-identical.
     #[cfg(any(test, feature = "test-support"))]
     if !condition {
-        invariant_test_capture::record(invariant, severity);
+        invariant_test_capture::record(invariant, severity, message);
     }
     let turn_id = turn_id_for_state(state);
     crate::services::observability::record_invariant_check_with_severity(

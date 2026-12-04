@@ -110,7 +110,6 @@ mod tests {
         let historical = [
             ("-cc", "claude"),
             ("-cdx", "codex"),
-            ("-oc", "opencode"),
             ("-qw", "qwen"),
             ("-gx", "grok"),
             ("-ag", "antigravity"),
@@ -156,10 +155,7 @@ mod tests {
             config.provider_from_channel_suffix("dev-long-cc"),
             Some("qwen".into())
         );
-        assert_eq!(
-            config.provider_from_channel_suffix("dev-oc"),
-            Some("opencode".into())
-        );
+        assert_eq!(config.provider_from_channel_suffix("dev-oc"), None);
         assert_eq!(
             config.effective_default_provider(),
             Some(ProviderKind::Grok)

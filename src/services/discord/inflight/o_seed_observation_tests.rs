@@ -6,9 +6,9 @@ use crate::services::provider::ProviderKind;
 async fn o_seed_observation_raw_totals_include_unguarded_and_other_keys() {
     let channel = 63_251_191;
     let before = raw_process_totals();
-    let _ = load_inflight_state_read_only_result(&ProviderKind::OpenCode, channel);
+    let _ = load_inflight_state_read_only_result(&ProviderKind::Grok, channel);
     assert_eq!(
-        key_totals(&ProviderKind::OpenCode, channel).readonly_inflight_load_calls,
+        key_totals(&ProviderKind::Grok, channel).readonly_inflight_load_calls,
         1
     );
     assert!(
@@ -16,9 +16,9 @@ async fn o_seed_observation_raw_totals_include_unguarded_and_other_keys() {
     );
     let guard = Guard::new(&ProviderKind::Claude, channel);
     tokio::spawn(async move {
-        let _ = load_inflight_state(&ProviderKind::OpenCode, channel);
-        let _ = load_inflight_state_read_only_result(&ProviderKind::OpenCode, channel);
-        record_event(&ProviderKind::OpenCode, channel, "final_joined");
+        let _ = load_inflight_state(&ProviderKind::Grok, channel);
+        let _ = load_inflight_state_read_only_result(&ProviderKind::Grok, channel);
+        record_event(&ProviderKind::Grok, channel, "final_joined");
     })
     .await
     .unwrap();
@@ -31,11 +31,11 @@ async fn o_seed_observation_raw_totals_include_unguarded_and_other_keys() {
     assert_eq!(keyed.readonly_inflight_load_calls, 0);
     assert_eq!(keyed.event_count("final_joined"), 0);
     assert_eq!(
-        key_totals(&ProviderKind::OpenCode, channel).writable_inflight_load_calls,
+        key_totals(&ProviderKind::Grok, channel).writable_inflight_load_calls,
         1
     );
     assert_eq!(
-        key_totals(&ProviderKind::OpenCode, channel).readonly_inflight_load_calls,
+        key_totals(&ProviderKind::Grok, channel).readonly_inflight_load_calls,
         2
     );
 }

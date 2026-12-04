@@ -771,7 +771,7 @@ mod tests {
         use tracing::{Event, Level, Subscriber, field};
         use tracing_subscriber::{Layer, layer::Context, prelude::*};
 
-        #[derive(Default)]
+        #[derive(Debug, Default)]
         struct Fields(BTreeMap<String, String>);
 
         impl field::Visit for Fields {
@@ -791,13 +791,26 @@ mod tests {
             fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
                 let mut fields = Fields::default();
                 event.record(&mut fields);
-                if fields.0.contains_key("invariant") {
-                    self.0
-                        .lock()
-                        .unwrap()
-                        .push((*event.metadata().level(), fields));
-                }
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((*event.metadata().level(), fields));
             }
+        }
+
+        fn capture_logs<T>(run: impl FnOnce() -> T) -> (T, Vec<(Level, Fields)>) {
+            let logs = Arc::new(Mutex::new(Vec::new()));
+            let subscriber = tracing_subscriber::registry().with(OffsetLogs(Arc::clone(&logs)));
+            let result = tracing::subscriber::with_default(subscriber, run);
+            let events = std::mem::take(&mut *logs.lock().unwrap());
+            (result, events)
+        }
+
+        fn assert_no_warnings(logs: &[(Level, Fields)]) {
+            assert!(
+                logs.iter().all(|(level, _)| *level != Level::WARN),
+                "stale offset guard emitted a warning: {logs:?}"
+            );
         }
 
         fn stream_save_logs(offset: usize) -> Vec<(Level, Fields)> {
@@ -822,10 +835,8 @@ mod tests {
             let expected = InflightTurnIdentity::from_state(&baseline);
             let mut local = baseline.clone();
             local.response_sent_offset = offset;
-            let logs = Arc::new(Mutex::new(Vec::new()));
-            let subscriber = tracing_subscriber::registry().with(OffsetLogs(Arc::clone(&logs)));
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                tracing::subscriber::with_default(subscriber, || {
+            let (outcome, logs) = capture_logs(|| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     save_stream_tick_state_preserving_current_message_races_in_root(
                         root.path(),
                         &mut baseline,
@@ -835,14 +846,14 @@ mod tests {
                         0,
                         "turn_bridge::stream_tick::dirty_flush_o_cut",
                     )
-                })
-            }));
+                }))
+            });
             match offset {
                 0 => assert_eq!(outcome.unwrap(), GuardedSaveOutcome::AuthorityPinned),
                 _ if cfg!(debug_assertions) => assert!(outcome.is_err()),
                 _ => assert_eq!(outcome.unwrap(), GuardedSaveOutcome::Saved),
             }
-            std::mem::take(&mut *logs.lock().unwrap())
+            logs
         }
 
         fn assert_fields(fields: Fields, invariant: &str, offset: usize, in_bounds: bool) {
@@ -874,7 +885,10 @@ mod tests {
 
         #[test]
         fn stream_save_logs_out_of_bounds_offset_inputs() {
-            let logs = stream_save_logs(3);
+            let logs: Vec<_> = stream_save_logs(3)
+                .into_iter()
+                .filter(|(_, fields)| fields.0.contains_key("invariant"))
+                .collect();
             assert_eq!(logs.len(), if cfg!(debug_assertions) { 1 } else { 2 });
             for (level, fields) in logs {
                 assert_eq!(level, Level::ERROR);
@@ -883,12 +897,58 @@ mod tests {
         }
 
         #[test]
-        fn stream_save_logs_monotonic_warn_offset_inputs() {
-            let mut logs = stream_save_logs(0);
-            assert_eq!(logs.len(), 1);
-            let (level, fields) = logs.pop().unwrap();
-            assert_eq!(level, Level::WARN);
+        fn stream_save_logs_stale_offset_at_debug_without_warnings() {
+            let logs = stream_save_logs(0);
+            assert_no_warnings(&logs);
+            let mut logs = logs
+                .into_iter()
+                .filter(|(_, fields)| fields.0.contains_key("invariant"));
+            let (level, fields) = logs.next().unwrap();
+            assert!(logs.next().is_none());
+            assert_eq!(level, Level::DEBUG);
+            assert_eq!(
+                fields.0["message"],
+                "[invariant] Skipped stale inflight offset write"
+            );
+            assert!(Path::new(&fields.0["path"]).ends_with("849101.json"));
             assert_fields(fields, "response_sent_offset_monotonic", 0, true);
+        }
+
+        #[test]
+        fn identity_save_logs_stale_last_offset_at_debug_without_warnings() {
+            let root = tempfile::tempdir().unwrap();
+            let mut baseline = super::owner_state(849_102, 37);
+            baseline.full_response = "ok".to_string();
+            baseline.response_sent_offset = 2;
+            baseline.last_offset = 120;
+            save_inflight_state_in_root(root.path(), &baseline).unwrap();
+            let mut stale = super::load(root.path(), &ProviderKind::Codex, 849_102);
+            stale.last_offset = 119;
+
+            let (outcome, logs) = capture_logs(|| {
+                save_inflight_state_if_identity_unchanged_in_root(
+                    root.path(),
+                    &stale,
+                    "test::stale_last_offset",
+                )
+            });
+            assert_eq!(outcome, GuardedSaveOutcome::AuthorityPinned);
+            assert_eq!(
+                super::load(root.path(), &ProviderKind::Codex, 849_102).last_offset,
+                120
+            );
+            assert_no_warnings(&logs);
+            let mut logs = logs
+                .into_iter()
+                .filter(|(_, fields)| fields.0.contains_key("invariant"));
+            let (level, fields) = logs.next().unwrap();
+            assert!(logs.next().is_none());
+            assert_eq!(level, Level::DEBUG);
+            assert_eq!(fields.0["invariant"], "last_offset_monotonic");
+            assert_eq!(
+                fields.0["message"],
+                "[invariant] Skipped stale inflight offset write"
+            );
         }
     }
 }
