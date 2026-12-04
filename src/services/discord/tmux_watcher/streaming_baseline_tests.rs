@@ -217,7 +217,8 @@ const SPLIT_READ_QUIET_SAMPLES: usize = 5;
 async fn split_read(h: &Harness, turn: &str, head: &str, held: usize) -> u64 {
     let cut = head.find(|c: char| !c.is_ascii()).unwrap() + held;
     h.append(&[turn.as_bytes(), &head.as_bytes()[..cut]].concat());
-    h.drained_with_quiet_samples("terminal frame", SPLIT_READ_QUIET_SAMPLES).await
+    h.drained_with_quiet_samples("terminal frame", SPLIT_READ_QUIET_SAMPLES)
+        .await
 }
 
 /// P1-1: the terminal read ends inside a split UTF-8 scalar of the next turn's head. Pins the
@@ -251,7 +252,8 @@ async fn soft_terminal_read_ending_in_a_split_scalar_baseline() {
     assert_eq!(h.observe(&[BODY]), at_split, "row from the start");
     // T3 shows whether the turn after the lost T2 is still read and delivered.
     h.append(&[&head.as_bytes()[rest..], turn("T3", WITNESS).as_bytes()].concat());
-    h.drained_with_quiet_samples("witness read", SPLIT_READ_QUIET_SAMPLES).await;
+    h.drained_with_quiet_samples("witness read", SPLIT_READ_QUIET_SAMPLES)
+        .await;
     let after = Observed {
         copies: vec![vec![1], vec![], vec![]],
         missing_bytes: SPLIT.len() + WITNESS.len(),
@@ -274,7 +276,9 @@ async fn soft_terminal_read_ending_in_a_split_scalar_baseline() {
     };
     assert_eq!(h.observe(&[HEAD, BODY]), at_split, "re-acquire shape");
     h.append(&head.as_bytes()[rest..]);
-    let t2 = h.drained_with_quiet_samples("next turn frame", SPLIT_READ_QUIET_SAMPLES).await;
+    let t2 = h
+        .drained_with_quiet_samples("next turn frame", SPLIT_READ_QUIET_SAMPLES)
+        .await;
     let after = Observed {
         frames: vec![
             frame(f, read_end, NONCE_MISMATCH),

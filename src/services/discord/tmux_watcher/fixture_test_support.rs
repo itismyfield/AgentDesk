@@ -93,7 +93,13 @@ pub async fn plan(
     frame: impl Into<EvidenceFrame>,
 ) {
     plan_with_evidence_budget(
-        f, shared, http, before, producer, target, (mirrored, frame, None),
+        f,
+        shared,
+        http,
+        before,
+        producer,
+        target,
+        (mirrored, frame, None),
     )
     .await;
 }
@@ -190,7 +196,10 @@ pub async fn plan_with_evidence_budget(
     let TerminalRelayPlanOutcome::Proceed(result) = bounded(
         "run_terminal_relay_plan",
         run_terminal_relay_plan_with_evidence_budget(
-            &context, locals, &mut state, budget.unwrap_or(TERMINAL_EVIDENCE_BUDGET),
+            &context,
+            locals,
+            &mut state,
+            budget.unwrap_or(TERMINAL_EVIDENCE_BUDGET),
         ),
     )
     .await
@@ -759,7 +768,8 @@ exit 0
         /// Waits until the watcher has read through everything appended so far and has come back
         /// to its poll loop after handling that read, then for quiet.
         pub async fn drained(&self, what: &str) -> u64 {
-            self.drained_with_quiet_samples(what, Self::DEFAULT_QUIET_SAMPLES).await
+            self.drained_with_quiet_samples(what, Self::DEFAULT_QUIET_SAMPLES)
+                .await
         }
 
         pub async fn drained_with_quiet_samples(&self, what: &str, samples: usize) -> u64 {
@@ -780,7 +790,8 @@ exit 0
 
         /// Waits until neither Discord nor the relay plan has moved for two seconds.
         pub async fn settle(&self) {
-            self.settle_with_quiet_samples(Self::DEFAULT_QUIET_SAMPLES).await;
+            self.settle_with_quiet_samples(Self::DEFAULT_QUIET_SAMPLES)
+                .await;
         }
 
         async fn settle_with_quiet_samples(&self, samples: usize) {
