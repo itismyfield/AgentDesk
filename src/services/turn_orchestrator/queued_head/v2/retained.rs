@@ -164,6 +164,7 @@ impl Owner {
                 .phase = HeadPhase::Unknown;
         }
         self.commit(next)?;
+        self.warm |= delivered;
         self.project_slots();
         Ok(())
     }

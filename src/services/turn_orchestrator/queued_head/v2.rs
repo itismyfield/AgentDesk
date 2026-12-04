@@ -70,6 +70,9 @@ pub struct Owner {
     incarnation: uuid::Uuid,
     last_success_sequence: u64,
     starts: start_failure::Starts,
+    /// Whether this adoption settled a delivered input: until then the session is cold after a
+    /// restart and its hold notice waits out the cold grace. Never persisted.
+    warm: bool,
 }
 
 /// The owner's unattempted front as the drive hands it on: its slot's ticket and the original.
@@ -240,6 +243,7 @@ impl Owner {
             incarnation: uuid::Uuid::new_v4(),
             last_success_sequence: 0,
             starts: start_failure::Starts::default(),
+            warm: false,
         };
         // A restored bootstrap is possibly sent; missing deadline never proves NotSent.
         let mut restored = owner.snapshot.clone();

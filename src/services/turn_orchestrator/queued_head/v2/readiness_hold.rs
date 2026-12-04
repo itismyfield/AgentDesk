@@ -130,12 +130,16 @@ impl Owner {
     }
 
     /// Starts the wait clock of the uncapped front a drive granted: its stored hold's start, else
-    /// `now`. Kept in memory only; the first reserve or start wait records it.
+    /// the start an earlier grant of the same original opened, else `now`. Kept in memory only;
+    /// the first reserve or start wait records it, and only an ended episode clears it.
     #[cfg(unix)]
     pub fn open_episode(&mut self, front: &Front, now: u64) {
         let member = refused::refused_member(&front.1);
         let held = self.snapshot.hold_for_member(&member);
-        let started = held.map_or(now, |hold| hold.started_at_ms);
+        let open = (self.granted.as_ref()).filter(|(granted, _)| *granted == member);
+        let started = (held.map(|hold| hold.started_at_ms))
+            .or_else(|| open.map(|(_, started)| *started))
+            .unwrap_or(now);
         self.granted = Some((member, started));
     }
 
