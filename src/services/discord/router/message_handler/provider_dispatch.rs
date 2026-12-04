@@ -21,6 +21,8 @@ mod owner_input;
 pub(in crate::services::discord) mod start_failure;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use owner_input::hand_busy;
+#[cfg(all(test, unix))]
+pub(in crate::services::discord) use owner_input::tests::execute_cold_retry_for_test;
 #[cfg(unix)]
 pub(in crate::services::discord) use owner_input::{
     OwnerTurn, admit_start as owner_admit_start, recover as owner_recover, wake as owner_wake,

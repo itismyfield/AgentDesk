@@ -28,7 +28,7 @@ TLC 1.7.4에서 5개 cfg 모두 `expected.tsv`와 일치했다. After는 GREEN�
 | --- | --- |
 | tmux 최초 제출과 fixture | `src/services/claude/first_input.rs:54`, `:70`, `:125` |
 | Herdr 공용 제출 어댑터 | `src/services/claude/herdr_turn/first_input.rs`의 `submit_owned`, `src/services/discord/queue_io/input_owner/effect.rs:309` |
-| 물리 식별 첫 관측과 첫 키 직전 재관측 | `src/services/claude_tui/owner_input/cold_pane.rs:15`, `src/services/claude_tui/owner_input.rs:114`, `:690` |
+| 물리 식별 첫 관측과 첫 키 직전 재관측 | `src/services/claude_tui/owner_input/cold_pane.rs:15`, `src/services/claude_tui/owner_input.rs:114`, `:710` |
 | 시작 대화상자 및 본문 제출의 오류 전달 | `src/services/claude_tui/input/draft_hold.rs:127`, `src/services/claude_tui/guarded_outcome.rs:128`, `:296`, `src/services/claude_tui/busy_inject/stash.rs:58` |
 | 미전송 증명 정산과 watch 등록 | `src/services/discord/queue_io/input_owner/cold.rs:10`, `src/services/discord/queue_io/input_owner/effect.rs:117`, `:166` |
 | 주기 재관측과 같은 실행으로 재진입 | `src/services/discord/queue_io/input_owner/drive.rs:166`, `src/services/discord/queue_io/input_owner/held_watch.rs:152`, `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:1450`, `src/services/discord/router/message_handler/provider_dispatch/owner_input/cold_retry.rs:7`, `src/services/claude/first_input.rs:83` |
@@ -37,4 +37,5 @@ TLC 1.7.4에서 5개 cfg 모두 `expected.tsv`와 일치했다. After는 GREEN�
 - 수정 전 `cold_claude_identity_hold` FAIL (GCP `i8652-red`, `089efed8020260d6b3f022cebb34d2345ea50e9d`). 첫 행의 원본이 `Unknown`에 남고 readiness 기한이 없었다.
 - 수정 후 TLC `PreKeyHoldCapAfter.cfg` PASS. 116개 생성, 36개 고유 상태. `OneDelivery`, `NoSendAfterRetain`과 첫 키 이후 결과 불명 상태의 단일 키 시도 및 자동 재전송 부재를 확인했다.
 - 수정 후 GCP `i8652-c` workspace check와 `i8652-t` 표적 시험 모두 PASS (`e945650088864a7b403c66dcd646ecfa565e1d32`). 시험은 보류 중 키·안내 의무 0건, 같은 실행의 회복 후 원본 1회, 기한 만료 시 안내 의무 1건, Enter 결과 불명 후 재전송 0회를 확인했다.
-- 배포 후 승인 채널 실기는 별도 기록한다.
+- TLC 실행 범위는 정상 정책의 `PreKeyHoldCapAfter.cfg`다. 반례 구성 4개의 재실행 결과는 없다.
+- 배포 후 승인된 새 채널에서 첫 입력을 한 번 보내고, AgentDesk HTTP API에서 원본의 보류 레코드 `readiness_holds[].cold_pane.attempt.target.execution_nonce`를 확보한다. 원본 1회 전달과 미전달 안내 0건을 같은 입력에 대조한다. 보류 레코드를 포착하지 못한 경우에는 실기에서 해당 분기 적중을 확인하지 못했다고 기록한다.

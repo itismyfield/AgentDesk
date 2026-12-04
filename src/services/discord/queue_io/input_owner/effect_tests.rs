@@ -99,6 +99,13 @@ fn cold_claude_fixture(
         &screen(frame),
         &screen(""),
     );
+    let target = publish_cold_execution(name, channel);
+    let transcript = fixture.root.path().join(format!("{name}.jsonl"));
+    crate::services::claude_tui::readiness::test_support::pre_source(name, &transcript);
+    (target, transcript)
+}
+
+fn publish_cold_execution(name: &str, channel: u64) -> serde_json::Value {
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     let root = crate::services::tmux_common::current_tmux_owner_marker();
     let context = json!({"schema":1,"provider":"claude","created_at":chrono::Utc::now(),
@@ -112,19 +119,21 @@ fn cold_claude_fixture(
     let marker = crate::services::tmux_common::session_temp_path(name, "spawn_nonce");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(marker, &nonce).unwrap();
-    let transcript = fixture.root.path().join(format!("{name}.jsonl"));
-    crate::services::claude_tui::readiness::test_support::pre_source(name, &transcript);
-    (
-        json!({"host":"tmux","owner":name,"root":root,"execution_nonce":nonce}),
-        transcript,
-    )
+    json!({"host":"tmux","owner":name,"root":root,"execution_nonce":nonce})
 }
 
 #[test]
 fn cold_claude_identity_hold() {
     use super::super::{drive, held_watch};
+    use crate::services::discord::router::message_handler::{
+        execute_cold_retry_for_test, owner_drive_for_test,
+    };
     use adk_test_support::test_support::wait::await_within;
-    use std::{fs, time::Duration};
+    use std::{
+        fs,
+        sync::atomic::{AtomicBool, Ordering},
+        time::Duration,
+    };
 
     let _root = crate::config::TestRuntimeRootGuard::new();
     let fixture = Fixture::after_shared_test_env_lock();
@@ -166,11 +175,63 @@ exec "$d/fixture-tmux" "$@"
         .join("claude/input-owner-cold");
     fs::create_dir_all(&queue).unwrap();
     let frame = "first + attachments\nsecond source";
-    for (name, channel, wait, pinned, expire, uncertain, payloads, notices) in [
-        ("cold-recovered", 8_652_001, true, false, false, false, 1, 0),
-        ("cold-expired", 8_652_002, true, false, true, false, 0, 1),
-        ("cold-uncertain", 8_652_003, false, false, false, true, 1, 0),
-        ("cold-first-key", 8_652_004, true, true, false, false, 1, 0),
+    const SID: &str = "86520000-0000-4000-8000-000000000001";
+    for (name, channel, wait, pinned, expire, uncertain, replaced, payloads, notices) in [
+        (
+            "cold-recovered",
+            8_652_001,
+            true,
+            false,
+            false,
+            false,
+            false,
+            1,
+            0,
+        ),
+        (
+            "cold-expired",
+            8_652_002,
+            true,
+            false,
+            true,
+            false,
+            false,
+            0,
+            1,
+        ),
+        (
+            "cold-uncertain",
+            8_652_003,
+            false,
+            false,
+            false,
+            true,
+            false,
+            1,
+            0,
+        ),
+        (
+            "cold-first-key",
+            8_652_004,
+            true,
+            true,
+            false,
+            false,
+            false,
+            1,
+            0,
+        ),
+        (
+            "cold-replaced",
+            8_652_005,
+            true,
+            false,
+            false,
+            false,
+            true,
+            0,
+            0,
+        ),
     ] {
         let (target, transcript) = cold_claude_fixture(&fixture, name, channel, frame);
         if pinned {
@@ -202,40 +263,51 @@ exec "$d/fixture-tmux" "$@"
                 "source_message_ids":[message], "queued_generation":1, "text":frame,
             })).unwrap();
             mailbox.v2_admit_ticket(original, name.into()).await.unwrap();
-            drive::test_clock::pin(channel, 10_000);
-            let drive = Arc::new(drive::Drive {
-                mailbox: mailbox.clone(),
-                channel,
-                notice: None,
-                settled: Some(Arc::new(move || {
-                    let _ = settled.send(());
-                    Box::pin(async {})
-                })),
-                handoff: {
+            drive::test_clock::pin(channel, chrono::Utc::now().timestamp_millis() as u64);
+            let idle: drive::Handoff = {
                     let mailbox = mailbox.clone();
+                    let initial = AtomicBool::new(true);
+                    let (target, transcript) = (target.clone(), transcript.clone());
                     Arc::new(move |front| {
                         let mailbox = mailbox.clone();
+                        let first_submit = initial.swap(false, Ordering::SeqCst);
                         let prepared = PreparedPayload {
                             frame: front.1.text.clone(),
                             sources: vec![],
                             attempt: json!({
                                 "nonce":uuid::Uuid::new_v4().simple().to_string(), "provider":"claude",
-                                "target":target, "source":{"kind":"pre_source","expected_session_id":null,
-                                "expected_transcript":null,"binding_watermark":null}
+                                "target":target, "source":{"kind":"pre_source","expected_session_id":SID,
+                                "expected_transcript":transcript,"binding_watermark":null}
                             }),
                         };
                         let leaf = cold_claude(name.into(), transcript.display().to_string(), 0, Arc::default());
                         Box::pin(async move {
                             let claim = drive::claim_turn(&mailbox, message, &front).await?
                                 .ok_or("cold front not granted")?;
+                            if !first_submit {
+                                let result = execute_cold_retry_for_test(mailbox, claim, channel, name.into()).await;
+                                if replaced {
+                                    assert_eq!(result, Err(unsent("cold pane execution unavailable".into())));
+                                }
+                                return result;
+                            }
                             match pump::submit_front(&mailbox, Some(claim), prepared, Arc::new(move || drive::wall_ms(channel)), leaf).await? {
                                 Completion::Submitted => Ok(()),
                                 other => Err(format!("{other:?}")),
                             }
                         })
                     })
-                },
-            });
+            };
+            let mut drive = owner_drive_for_test(
+                (mailbox.clone(), None),
+                (crate::services::provider::ProviderKind::Claude, channel),
+                idle,
+                None,
+            );
+            Arc::get_mut(&mut drive).unwrap().settled = Some(Arc::new(move || {
+                let _ = settled.send(());
+                Box::pin(async {})
+            }));
             let snapshot = || mailbox.v2_request(|slot| slot.as_ref().unwrap().json());
             drive::wake(drive.clone());
             await_within(passes.recv(), cap).await.unwrap();
@@ -245,6 +317,10 @@ exec "$d/fixture-tmux" "$@"
                     .unwrap_or_else(|| panic!("{name} original missing readiness due: {held}"));
                 assert_eq!(keys("received"), 0, "{name}");
                 assert_eq!(count_notices(&held), 0, "{name}");
+                let cold = &held["readiness_holds"][0]["cold_pane"]["attempt"];
+                assert_eq!(cold["target"], target, "{name}");
+                assert_eq!(cold["source"]["expected_session_id"], SID, "{name}");
+                assert_eq!(cold["source"]["expected_transcript"], json!(transcript), "{name}");
                 for _ in 0..2 {
                     let (_, read) = held_watch::watch_observed(drive.clone(), message);
                     assert_eq!(await_within(read, cap).await.unwrap().verdict, held_watch::Verdict::Keep);
@@ -259,9 +335,28 @@ exec "$d/fixture-tmux" "$@"
                     }).await.unwrap();
                 }
                 let (_, read) = held_watch::watch_observed(drive.clone(), message);
+                if replaced {
+                    let replacement = publish_cold_execution(name, channel);
+                    assert_ne!(replacement["execution_nonce"], target["execution_nonce"]);
+                }
                 fs::write(&identity, "").unwrap();
-                assert_eq!(await_within(read, cap).await.unwrap().verdict, held_watch::Verdict::Wake);
+                let verdict = await_within(read, cap).await.unwrap().verdict;
+                if replaced {
+                    assert_eq!(verdict, held_watch::Verdict::End);
+                    // A different source of wakes may still offer this front to dispatch.
+                    drive::wake(drive.clone());
+                } else {
+                    assert_eq!(verdict, held_watch::Verdict::Wake);
+                }
                 await_within(passes.recv(), cap).await.unwrap();
+                let next = snapshot().await.unwrap();
+                assert!(next["head_injection"].is_null(), "{next}");
+                if replaced {
+                    assert_eq!(next["items"][0]["message_id"], message);
+                    assert_eq!(next["readiness_holds"][0]["due_at_ms"], due);
+                } else {
+                    assert_eq!(next["items"], json!([]));
+                }
             } else {
                 assert_eq!(snapshot().await.unwrap()["head_injection"]["phase"], "unknown");
                 drive::wake(drive);

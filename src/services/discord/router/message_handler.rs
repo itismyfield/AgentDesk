@@ -47,6 +47,8 @@ mod latency_spans;
 mod pre_admission_control;
 mod provider_dispatch;
 #[cfg(all(test, unix))]
+pub(in crate::services::discord) use self::provider_dispatch::execute_cold_retry_for_test;
+#[cfg(all(test, unix))]
 pub(in crate::services::discord) use self::provider_dispatch::hand_busy;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use self::provider_dispatch::{
