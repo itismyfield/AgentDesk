@@ -554,7 +554,7 @@ class MemMeasureBehavior(unittest.TestCase):
             # The blocked child holds the inherited writer until it exits.
             child = (
                 f"import os, threading; os.fstat({writer}); "
-                f"open({str(ready)!r}, 'w').close(); threading.Event().wait()"
+                f"open({str(ready)!r}, 'w').close(); threading.Event().wait(600)"
             )
             stuck_cat = (
                 f'case "$*" in */status*) exec python3 -c {shlex.quote(child)} ;; esac\n'
