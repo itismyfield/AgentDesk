@@ -316,6 +316,55 @@ async fn cancellation_during_prepare_drain_drops_guard_and_restores_admission() 
     assert!(!shared.restart.shutdown_counted.load(Ordering::Acquire));
 }
 
+// #5254: cancellation at the commit boundary must leave no staged artifacts.
+#[test]
+fn cancellation_before_any_staging_publishes_nothing_and_rolls_back() {
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    shared.restart.shutdown_remaining.store(1, Ordering::SeqCst);
+    let root = tempfile::tempdir().expect("runtime root");
+    let nonce = "rename-boundary";
+    std::fs::write(
+        root.path().join("restart_pending"),
+        format!("nonce={nonce}\n"),
+    )
+    .expect("restart request");
+    let permit = begin_deferred_restart(&shared).expect("restart permit");
+    assert!(finish_deferred_restart(&shared, permit));
+    let guard = DeferredRestartCancellationGuard::new(
+        shared.clone(),
+        root.path().to_path_buf(),
+        nonce.to_owned(),
+    );
+    std::fs::write(
+        root.path().join("restart_cancelled"),
+        format!("nonce={nonce}\n"),
+    )
+    .expect("cancel before the commit decision");
+    assert!(
+        !commit_deferred_restart_sentinel(root.path(), &ProviderKind::Codex, nonce, &guard,)
+            .expect("cancellation is decided, not raised")
+    );
+    assert_eq!(
+        std::fs::read_dir(root.path())
+            .expect("runtime root listing")
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry.file_name() != "restart_pending" && entry.file_name() != "restart_cancelled"
+            })
+            .count(),
+        0,
+        "no identity, no index, not even a tmp file is written on this path"
+    );
+    drop(guard);
+    assert_eq!(shared.restart.shutdown_remaining.load(Ordering::Acquire), 1);
+    assert!(
+        !shared
+            .restart
+            .intake_worker_lifecycle
+            .admission_is_fenced_for_test()
+    );
+}
+
 #[test]
 fn cancellation_before_durable_commit_rolls_back_but_after_commit_stays_committed() {
     let shared = crate::services::discord::make_shared_data_for_tests();
@@ -380,6 +429,43 @@ fn cancellation_before_durable_commit_rolls_back_but_after_commit_stays_committe
             .admission_is_fenced_for_test()
     );
     assert!(shared.restart.shutting_down.load(Ordering::Acquire));
+}
+
+// #4801: release the previous owner's slot while keeping intake fenced for the next nonce.
+#[test]
+fn superseded_owner_releases_slot_but_preserves_fence_for_next_nonce() {
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    shared.restart.shutdown_remaining.store(2, Ordering::SeqCst);
+    let permit = begin_deferred_restart(&shared).expect("A owns provider bookkeeping");
+    assert!(!finish_deferred_restart(&shared, permit));
+    assert_eq!(shared.restart.shutdown_remaining.load(Ordering::Acquire), 1);
+
+    handoff_superseded_restart(&shared);
+
+    assert_eq!(shared.restart.shutdown_remaining.load(Ordering::Acquire), 2);
+    assert!(!shared.restart.shutdown_counted.load(Ordering::Acquire));
+    assert!(
+        !shared
+            .restart
+            .shutdown_slot_consumed
+            .load(Ordering::Acquire)
+    );
+    assert!(
+        shared
+            .restart
+            .intake_worker_lifecycle
+            .admission_is_fenced_for_test()
+    );
+    assert!(shared.restart.shutting_down.load(Ordering::Acquire));
+    shared
+        .restart
+        .restart_pending
+        .store(true, Ordering::Release);
+    assert!(shared.restart.restart_pending.load(Ordering::Acquire));
+    assert!(
+        begin_deferred_restart(&shared).is_some(),
+        "B must be able to acquire provider bookkeeping after A supersedes"
+    );
 }
 
 #[test]
