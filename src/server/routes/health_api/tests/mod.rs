@@ -695,8 +695,8 @@ fn public_health_json_carries_the_relay_verdict_axis_onto_the_summary() {
         "server_up": true,
         "fully_recovered": true,
         "degraded_reasons": [
-            "relay_verdict_unknown_codex_1479671301387059200",
-            "relay_verdict_degraded_claude_1479671298497183835",
+            "relay_verdict_unknown_codex_100000000000000051",
+            "relay_verdict_degraded_claude_100000000000000053",
         ],
     });
     let public = public_health_json(detail.clone());
@@ -723,9 +723,9 @@ fn public_health_json_carries_the_expired_relay_ledgers_onto_the_summary() {
         "dashboard": true,
         "server_up": true,
         "fully_recovered": true,
-        "degraded_reasons": ["relay_verdict_unknown_codex_1479671301387059200"],
+        "degraded_reasons": ["relay_verdict_unknown_codex_100000000000000051"],
         "expired_relay_ledgers": [
-            "relay_verdict_expired_claude_1479671298497183835",
+            "relay_verdict_expired_claude_100000000000000053",
             "relay_verdict_expired_codex_1479671299000000000",
         ],
     });
@@ -750,14 +750,13 @@ fn public_expired_relay_ledgers_never_move_ok_and_default_to_an_empty_vector() {
         "server_up": true,
         "fully_recovered": true,
         "degraded_reasons": [],
-        "expired_relay_ledgers": ["relay_verdict_expired_codex_1479671301387059200"],
+        "expired_relay_ledgers": ["relay_verdict_expired_codex_100000000000000051"],
     }));
     assert_eq!(expired_only["ok"], json!(true));
     assert_eq!(expired_only["degraded"], json!(false));
-    assert_eq!(
-        expired_only["expired_relay_ledgers"],
-        json!(["relay_verdict_expired_codex_1479671301387059200"])
-    );
+    let ledger_matches_fixture = expired_only["expired_relay_ledgers"]
+        == json!(["relay_verdict_expired_codex_100000000000000051"]);
+    assert!(ledger_matches_fixture, "expired-ledger fixture mismatch");
 
     let absent = public_health_json(json!({
         "status": "healthy",

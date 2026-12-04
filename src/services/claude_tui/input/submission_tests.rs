@@ -250,7 +250,8 @@ pub fn renderer_with(
         fs::write(root.join(file), bytes).unwrap();
     }
     let script = f.root.path().join("idle-renderer.py");
-    fs::write(&script, r#"import json, os, pathlib, sys, time, tty
+    fs::write(&script, r#"import json, os, pathlib, signal, sys, time, tty
+signal.alarm(int(sys.argv[2]) if len(sys.argv) > 2 else 600)
 tty.setraw(0)
 root = pathlib.Path(sys.argv[1])
 mode = (root / 'mode').read_text()

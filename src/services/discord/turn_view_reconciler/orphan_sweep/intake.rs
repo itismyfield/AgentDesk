@@ -9,7 +9,6 @@ use crate::services::turn_orchestrator::{
 };
 use std::path::{Path, PathBuf};
 
-const SOURCE: &str = "intake_view_retention";
 const NATIVE_RESIDUE: &str = "native_first_input_residue";
 
 struct Candidate {
@@ -213,7 +212,11 @@ async fn clear_locked(
     {
         return false;
     }
-    let source = if native { NATIVE_RESIDUE } else { SOURCE };
+    let source = if native {
+        NATIVE_RESIDUE
+    } else {
+        INTAKE_RETENTION_SOURCE
+    };
     let Some(current) = reconciler.load_persisted_target(target, shared, source) else {
         return false;
     };

@@ -1797,7 +1797,7 @@ mod watcher_stream_progress_tests {
         checkpoint(&[("AGENTDESK_ROOT_DIR", tmp.path().as_os_str())]);
 
         let provider = ProviderKind::Claude;
-        let channel_id = ChannelId::new(1509350490461180105);
+        let channel_id = ChannelId::new(9100000000000000122);
         let tmux_session_name = "AgentDesk-claude-adk-issue-2985-hold-witness";
         let mut state = InflightTurnState::new(
             provider.clone(),

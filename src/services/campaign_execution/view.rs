@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use super::control;
+use super::{control, lifecycle};
 use crate::domain::campaign::model::*;
 
 mod dashboard_wait;
@@ -238,8 +238,7 @@ pub fn view(state: &CampaignState, as_of: DateTime<Utc>) -> ServerCampaignView<'
                         })
                         && !unknown
                         && n.dependencies.iter().all(|d| {
-                            d == &definition.id
-                                || state.nodes.get(d).is_some_and(|r| r.main_integrated)
+                            d == &definition.id || lifecycle::dependency_integrated(state, d)
                         })
                 })
                 .map(|n| n.id.as_str())
@@ -249,7 +248,7 @@ pub fn view(state: &CampaignState, as_of: DateTime<Utc>) -> ServerCampaignView<'
         .filter_map(|(d, direct_successors, ready_after_main)| {
             state.nodes.get(&d.id).map(|runtime| NodeView {
                 id: &d.id,
-                runtime: NodeRuntimeView::new(state, &d.id, runtime),
+                runtime: NodeRuntimeView::new(state, d, runtime),
                 direct_successors,
                 ready_after_main,
             })
