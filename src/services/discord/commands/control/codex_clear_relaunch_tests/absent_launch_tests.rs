@@ -48,7 +48,10 @@ pub(super) fn isolated_canary_case<T: Copy>(test: &str, cases: &[(&str, T)]) -> 
         let mut command = std::process::Command::new(std::env::current_exe().unwrap());
         command
             .args(["--exact", name, "--nocapture", "--test-threads=1"])
-            .env(crate::services::tui_o::cutover::test_override::CHANNELS_ENV, "[]")
+            .env(
+                crate::services::tui_o::cutover::test_override::CHANNELS_ENV,
+                "[]",
+            )
             .env("RUST_MIN_STACK", "8388608")
             .env("ADK_ADMIN_HOST_GUARD_API_CHILD", "1");
         assert_case_child(label, &mut command);

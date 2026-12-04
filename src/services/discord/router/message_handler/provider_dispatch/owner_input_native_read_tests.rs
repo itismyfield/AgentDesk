@@ -526,10 +526,16 @@ async fn observe_nameless_hold(
     // The held drive reports settlement after installing its watch on this front.
     let (generation, first) = held_watch::watch_observed(drive.clone(), front);
     let first = await_within(first, WAIT_CAP).await.unwrap();
-    assert_eq!((first.generation, first.verdict), (generation, Verdict::Keep));
+    assert_eq!(
+        (first.generation, first.verdict),
+        (generation, Verdict::Keep)
+    );
     let (_, second) = held_watch::watch_observed(drive, front);
     let second = await_within(second, WAIT_CAP).await.unwrap();
-    assert_eq!((second.generation, second.verdict), (generation, Verdict::Keep));
+    assert_eq!(
+        (second.generation, second.verdict),
+        (generation, Verdict::Keep)
+    );
 }
 
 /// The start, now on an idle pane, runs once as its own turn with no other wake: one Enter, one
