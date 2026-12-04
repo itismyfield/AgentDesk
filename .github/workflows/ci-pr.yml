@@ -100,7 +100,6 @@ jobs:
               - 'src/services/session_host.rs'
               - 'src/services/session_host/**'
               - 'src/services/provider.rs'
-              - 'src/services/provider_runtime.rs'
               - 'src/services/provider/**'
               - 'src/services/process.rs'
               - 'src/services/process/**'

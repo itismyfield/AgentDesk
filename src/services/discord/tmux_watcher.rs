@@ -37,6 +37,10 @@ mod two_message_panel;
 
 use self::two_message_panel::*;
 
+#[path = "tmux_watcher/prompt_observe.rs"]
+mod prompt_observe;
+use self::prompt_observe::*;
+
 #[path = "tmux_watcher/turn_identity.rs"]
 pub mod turn_identity;
 

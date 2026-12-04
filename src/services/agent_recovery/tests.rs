@@ -11,7 +11,6 @@ use super::policy::{
     OrgAgentInput, OrgChannelInput, RecoveryConfigWire, build_recovery_catalog,
     load_org_recovery_catalog_from_yaml, validate_distinct_fallback_agent,
 };
-use super::restore::{RestoreSessionMode, format_restore_packet, session_mode_for_provider};
 use super::{ObserveInput, RecoveryRuntime};
 
 pub(super) const CHANNEL: &str = "1486723324259340408";

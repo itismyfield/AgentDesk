@@ -12,9 +12,6 @@
 //!   `ProcessBackend`, `insert_process_session`/`process_session_*`).
 //! - JSONL stream parsing — also in `session_backend`
 //!   (`parse_stream_message`, `process_stream_line`, …).
-//! - shared low-level utilities used by every provider wrapper (line stream
-//!   reader, allowed-tool compat) — those live in
-//!   [`crate::services::provider_runtime`].
 //!
 //! See `docs/config-domains.md` for the domain boundaries this dispatch
 //! consumes (runtime-config), and `docs/source-of-truth.md` for canonical

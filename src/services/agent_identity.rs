@@ -34,7 +34,7 @@ pub fn identity_from_parts(
     model: Option<String>,
     auth_profile: Option<&str>,
 ) -> AgentRuntimeIdentity {
-    let model_short = model_short(model.as_deref(), &provider);
+    let model_short = model_short(model.as_deref());
     AgentRuntimeIdentity {
         agent_id: agent_id.into(),
         display_name: display_name.into(),
@@ -45,7 +45,7 @@ pub fn identity_from_parts(
     }
 }
 
-pub fn model_short(model: Option<&str>, provider: &ProviderKind) -> String {
+fn model_short(model: Option<&str>) -> String {
     let Some(raw) = model.map(str::trim).filter(|value| !value.is_empty()) else {
         return DEFAULT_MODEL_SHORT.to_string();
     };

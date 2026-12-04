@@ -154,7 +154,7 @@ class HighRiskRecoveryPathFilterTests(unittest.TestCase):
     def test_accepted_turn_provider_inputs_select_regressions(self) -> None:
         for path in (
             "src/services/codex_tmux_wrapper.rs", "src/services/gemini.rs",
-            "src/services/provider.rs", "src/services/provider_runtime.rs",
+            "src/services/provider.rs",
             "src/services/provider/cancel_watchdog.rs",
             "src/services/process.rs", "src/services/process/stream_child.rs",
             "src/services/stream_json_cli/runner.rs",
