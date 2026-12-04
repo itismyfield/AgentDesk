@@ -93,9 +93,8 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         .await
         .unwrap();
 
-    // Executions the named worker did not run: another worker's, and an agentless one outside the
-    // worker's channels. They are recorded, never posted. An origin minted before minting was
-    // recorded still reports from its worker's own receipt.
+    // Executions the named worker did not run (another worker's, an agentless one off its channels)
+    // are recorded, never posted; an origin minted before recording reports from its own receipt.
     let not_its_worker = origin("worker-b").await;
     let unrecorded = DelegationOrigin::new(7_000_001, "worker-a").unwrap().id();
     let stray = origin("worker-b").await;
