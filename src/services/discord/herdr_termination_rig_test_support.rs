@@ -300,7 +300,8 @@ impl P11TerminationRig {
         session_key: &str,
         state: HostedState,
     ) -> LiveSwitches {
-        self.bind_with_nonce(pool, (token_hash, session_key), state, NONCE).await
+        self.bind_with_nonce(pool, (token_hash, session_key), state, NONCE)
+            .await
     }
 
     pub async fn bind_with_nonce(
@@ -335,8 +336,14 @@ impl P11TerminationRig {
         session_key: &str,
     ) -> LiveSwitches {
         let pending = HostedState::Pending;
-        self.insert(pool, (token_hash, session_key, NONCE), pending, false, false)
-            .await
+        self.insert(
+            pool,
+            (token_hash, session_key, NONCE),
+            pending,
+            false,
+            false,
+        )
+        .await
     }
 
     fn record_at_runtime_root(&self, state: HostedState) -> HostedExecution {

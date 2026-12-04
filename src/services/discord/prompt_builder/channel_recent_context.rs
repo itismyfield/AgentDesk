@@ -392,9 +392,6 @@ mod tests {
         );
     }
 
-
-
-
     #[test]
     fn fresh_routine_severance_blocks_seed_without_changing_normal_new_session() {
         assert_eq!(
@@ -427,9 +424,4 @@ mod tests {
             "context_severed;pairs=1;previous_session=false"
         );
     }
-
-
-
-
-
 }
