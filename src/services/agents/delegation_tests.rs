@@ -136,16 +136,15 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
     db.drop().await;
 }
 
-/// A delegation handoff starts with an origin the server minted from the requesting agent's own
-/// channel, on the metadata path the execution reads; a plain handoff's origin passes through.
 #[tokio::test(flavor = "current_thread")]
-async fn a_delegation_handoff_carries_a_server_minted_origin_pg() {
+async fn a_delegation_handoff_carries_the_origin_and_requester_route_pg() {
     use super::super::input_result::metadata_origin_id;
     let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     sqlx::query(
-        "INSERT INTO agents (id, name, provider, discord_channel_id)
-         VALUES ('sec', 'sec', 'antigravity', '7100001')",
+        "INSERT INTO agents (id, name, provider, discord_channel_id) VALUES
+         ('sec', 'sec', 'antigravity', '7100001'),
+         ('other', 'other', 'claude', '7100002')",
     )
     .execute(&pool)
     .await
@@ -170,8 +169,25 @@ async fn a_delegation_handoff_carries_a_server_minted_origin_pg() {
     );
     assert_eq!(delegation.requester_provider, ProviderKind::Antigravity);
 
-    let refused = handoff_origin(&pool, "sec", "worker-a", true, Some("G-1"), None).await;
-    assert_eq!(refused.unwrap_err(), (400, "origin_id_conflict"));
+    let supplied = Some("G-1");
+    let (metadata, caller_delegation) =
+        handoff_origin(&pool, "sec", "worker-a", true, supplied, None)
+            .await
+            .unwrap();
+    let caller_delegation = caller_delegation.unwrap();
+    assert_eq!(metadata_origin_id(metadata.as_ref()).as_deref(), supplied);
+    assert_eq!(caller_delegation.origin.id(), "G-1");
+    assert_eq!(caller_delegation.origin.requester_channel, 7_100_001);
+    assert_eq!(caller_delegation.origin.worker_agent, "worker-a");
+    assert_eq!(caller_delegation.requester_provider, ProviderKind::Antigravity);
+    let (_, retry) = handoff_origin(&pool, "sec", "worker-a", true, supplied, None)
+        .await
+        .unwrap();
+    assert_eq!(retry, Some(caller_delegation));
+    for (requester, worker) in [("other", "worker-a"), ("sec", "worker-b")] {
+        let refused = handoff_origin(&pool, requester, worker, true, supplied, None).await;
+        assert_eq!(refused.unwrap_err(), (400, "origin_id_conflict"));
+    }
     let unknown = handoff_origin(&pool, "nobody", "worker-a", true, None, None).await;
     assert_eq!(unknown.unwrap_err().0, 404);
     let plain = handoff_origin(&pool, "sec", "worker-a", false, Some("G-9"), None).await;
