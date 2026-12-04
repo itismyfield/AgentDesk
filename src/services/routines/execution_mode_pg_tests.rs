@@ -67,7 +67,7 @@ async fn run_spec(pool: &PgPool, run_id: &str) -> Value {
 
 #[tokio::test(flavor = "current_thread")]
 async fn routine_claim_keeps_placement_after_definition_patch_pg() {
-    use crate::server::routes::routines::{attach_routine, patch_routine};
+    use crate::server::routes::routines::{attach_routine, patch_routine, run_routine_now};
     use axum::{
         Json,
         extract::{Path, State},
@@ -76,7 +76,17 @@ async fn routine_claim_keeps_placement_after_definition_patch_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let store = store(&pool).with_claim_node(Some("leader-instance"), 30);
-    let config = crate::config::Config::default();
+    let scripts = tempfile::tempdir().unwrap();
+    std::fs::write(
+        scripts.path().join("placement.js"),
+        "agentdesk.routines.register({name:'placement',tick(){return {action:'complete'};}});",
+    )
+    .unwrap();
+    let mut config = crate::config::Config::default();
+    config.routines.enabled = true;
+    config.routines.dir = scripts.path().into();
+    config.routines.additional_dirs.clear();
+    config.routines.max_consecutive_failures = 0;
     let state = crate::app_state::AppState {
         pg_pool: Some(pool.clone()),
         engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
@@ -160,8 +170,12 @@ async fn routine_claim_keeps_placement_after_definition_patch_pg() {
             .await
             .unwrap()
     );
-    let next = store.claim_run_now(&routine.id).await.unwrap().unwrap();
-    let next_spec = run_spec(&pool, &next.run_id).await;
+    let Json(manual) = run_routine_now(State(state.clone()), Path(routine.id.clone()))
+        .await
+        .unwrap();
+    assert_eq!(manual["outcome"]["status"], "succeeded");
+    let next_id = manual["outcome"]["run_id"].as_str().unwrap();
+    let next_spec = run_spec(&pool, next_id).await;
     assert_eq!(
         next_spec["placement"],
         json!({
@@ -176,7 +190,7 @@ async fn routine_claim_keeps_placement_after_definition_patch_pg() {
     );
     let Json(cleared) = patch(json!({"execution_node": null})).await.unwrap();
     assert_eq!(cleared["routine"]["execution_node"], Value::Null);
-    assert_eq!(run_spec(&pool, &next.run_id).await, next_spec);
+    assert_eq!(run_spec(&pool, next_id).await, next_spec);
 
     let (_, Json(created)) = attach_routine(
         State(state),

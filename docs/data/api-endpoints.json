@@ -7111,6 +7111,12 @@
         "required": false,
         "type": "string"
       },
+      "execution_node": {
+        "description": "Optional cluster label or instance ID. Omitted or null leaves the routine unassigned. The value is recorded on future claims while the existing execution path stays in use.",
+        "location": "body",
+        "required": false,
+        "type": "string|null"
+      },
       "execution_strategy": {
         "description": "fresh or persistent",
         "location": "body",
@@ -7246,6 +7252,12 @@
         "location": "body",
         "required": false,
         "type": "string"
+      },
+      "execution_node": {
+        "description": "Cluster label or instance ID. Omission preserves the setting and null clears it. Changes apply to future claim snapshots.",
+        "location": "body",
+        "required": false,
+        "type": "string|null"
       },
       "execution_strategy": {
         "description": "fresh or persistent",

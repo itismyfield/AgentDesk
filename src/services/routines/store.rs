@@ -2100,7 +2100,6 @@ impl RoutineStore {
         Ok(inventory)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     /// Claim one enabled routine immediately, independent of its schedule.
     pub async fn claim_run_now(&self, routine_id: &str) -> Result<Option<ClaimedRoutineRun>> {
         let mut tx = self.pool.begin().await?;

@@ -324,7 +324,7 @@ Claimants == {"leader", "full_standby", "runner"}
 PlacementInit ==
     \E due, enabled, online \in BOOLEAN:
         s = [selector |-> "none", due |-> due, enabled |-> enabled,
-             workerOnline |-> online, runs |-> <<>>, claimPins |-> <<>>]
+             workerOnline |-> online, runs |-> <<>>, claimPins |-> <<>>, read |-> {}]
 
 PlacementPatch ==
     \E selector \in Selectors:
@@ -365,8 +365,13 @@ PlacementClose ==
     \E i \in PlacementInFlight, due \in BOOLEAN:
         s' = [s EXCEPT !.runs[i].status = "closed", !.due = due]
 
+PlacementRead ==
+    \E i \in 1..Len(s.runs):
+        s' = [s EXCEPT !.read = {[id |-> i, pin |-> s.runs[i].pin]}]
+
 PlacementNext ==
     PlacementPatch \/ PlacementWorkerUpdate \/ PlacementScheduled \/ PlacementManual \/ PlacementClose
+    \/ PlacementRead
 
 PlacementSpec == PlacementInit /\ [][PlacementNext]_vars
 
@@ -374,6 +379,7 @@ PlacementOneInFlight == \A i, j \in PlacementInFlight: i = j
 PlacementPinsImmutable ==
     /\ Len(s.runs) = Len(s.claimPins)
     /\ \A i \in 1..Len(s.runs): s.runs[i].pin = s.claimPins[i]
+    /\ \A read \in s.read: read.pin = s.claimPins[read.id]
 PlacementLegacyExecution ==
     \A i \in 1..Len(s.runs):
         LET run == s.runs[i]
