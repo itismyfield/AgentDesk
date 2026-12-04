@@ -3,7 +3,9 @@ use crate::db::turns::TerminalOutcome;
 use crate::services::discord::catch_up::scan_progress::{self as progress, Origin};
 
 async fn shared_completion_prevents_requeue(phase2: bool) {
-    let root = scoped_runtime_root();
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let isolated_config =
+        crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock("AGENTDESK_CONFIG");
     let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
         "catch_up_shared_completion",
         "cross-node catch-up completion",
@@ -91,6 +93,8 @@ async fn shared_completion_prevents_requeue(phase2: bool) {
         shared,
         provider,
     };
+    // Restore AGENTDESK_CONFIG before `fx.root` releases the env lock.
+    let _isolated_config = isolated_config;
     assert!(completed_turn_ledger::settled_user_msg_ids(&fx.provider, channel.get()).is_empty());
     fx.seed_checkpoint(channel, checkpoint);
     super::super::super::tenure_gate::begin(&fx.shared, Some("preferred"));
