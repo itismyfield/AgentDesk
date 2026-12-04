@@ -971,7 +971,7 @@ mod tests {
             provider.clone(),
             channel_id,
             Some("same-id-successor".to_string()),
-            343_742_347_365_974_026,
+            900_000_000_008_476_232,
             77_605,
             91,
             "successor prompt".to_string(),
