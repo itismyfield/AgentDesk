@@ -77,6 +77,7 @@ struct FakeHost {
     probed: Mutex<Vec<EvidenceProbe>>,
     on_create: Hook,
     on_evidence: Hook,
+    on_restore: Hook,
     /// E7 readings in order; once empty, Off naming server 1.
     restore: Mutex<VecDeque<RestoreResume>>,
     requests: Mutex<Vec<HerdrCreateRequest>>,
@@ -93,6 +94,7 @@ impl FakeHost {
             probed: Mutex::default(),
             on_create: Box::new(|| {}),
             on_evidence: Box::new(|| {}),
+            on_restore: Box::new(|| {}),
             restore: Mutex::default(),
             requests: Mutex::default(),
         }
@@ -116,6 +118,7 @@ impl HerdrLaunchHost for FakeHost {
     }
 
     fn restore_resume(&self, _endpoint: &HerdrLaunchEndpoint) -> RestoreResume {
+        (self.on_restore)();
         let next = self.restore.lock().unwrap().pop_front();
         next.unwrap_or(RestoreResume::Off {
             witness: ServerWitness::for_test(1),

@@ -228,6 +228,10 @@ enum ResumeDrift {
     Clear,
     Profile,
     Root,
+    Retry,
+    LegacyStatus,
+    AfterPendingTarget,
+    AfterPendingOwner,
 }
 
 async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
@@ -267,14 +271,17 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
         home.path().to_owned()
     };
     let mut pinned = source.clone();
-    pinned.dev ^= 1;
+    let legacy = matches!(drift, ResumeDrift::LegacyStatus);
+    if !legacy {
+        pinned.dev ^= 1;
+    }
     let cursor_dir = root.join("o_store").join(CHANNEL).join("cursor");
     std::fs::create_dir_all(&cursor_dir).unwrap();
     let cursor = crate::services::tui_o::store::spool::Cursor {
         source: if matches!(drift, ResumeDrift::Root) {
             make_source(&selected_home)
         } else {
-            source
+            source.clone()
         },
         captured_through: bytes.len() as u64,
         prefix_hash: hex::encode(Sha256::digest(bytes.as_bytes())),
@@ -298,28 +305,64 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
     events::forget_channel_for_tests(channel);
     let marker = session_temp_path(&owner.logical_key, "spawn_nonce");
     std::fs::write(&marker, N0).unwrap();
-    std::fs::write(session_temp_path(&owner.logical_key, "host_kind"), "herdr").unwrap();
+    let predecessor_host = if legacy { "tmux" } else { "herdr" };
+    std::fs::write(
+        session_temp_path(&owner.logical_key, "host_kind"),
+        predecessor_host,
+    )
+    .unwrap();
     write_claude_session_auth(&owner.logical_key, &session_id, "default").unwrap();
 
     let row = record(&owner, N0, HostedState::Retired);
-    seed_row(pool, Some(wire(&row))).await;
-    let row = HostedRecord::Known(row);
-    let host = Arc::new(FakeHost::created("resume-pane"));
+    seed_row(pool, (!legacy).then(|| wire(&row))).await;
+    let row = if legacy {
+        HostedRecord::Legacy
+    } else {
+        HostedRecord::Known(row)
+    };
+    let mut host = FakeHost::created("resume-pane");
+    if matches!(
+        drift,
+        ResumeDrift::AfterPendingTarget | ResumeDrift::AfterPendingOwner
+    ) {
+        let calls = AtomicUsize::new(0);
+        let (pool, binding, log) = (pool.clone(), binding.clone(), log.clone());
+        host.on_restore = Box::new(move || {
+            if calls.fetch_add(1, Ordering::SeqCst) != 1 {
+                return;
+            }
+            let raw = run(stored(&pool)).unwrap();
+            assert_eq!(raw["state"], "pending");
+            assert_ne!(raw["execution_nonce"], N0);
+            if matches!(drift, ResumeDrift::AfterPendingTarget) {
+                let mut next = binding.clone();
+                next["seq"] = 2.into();
+                std::fs::write(&log, format!("{binding}\n{next}\n")).unwrap();
+            } else {
+                run(replace_hosted_owner(&pool));
+            }
+        });
+    }
+    let host = Arc::new(host);
     let drift_pool = pool.clone();
     let (logical, native) = (owner.logical_key.clone(), session_id.clone());
+    let (drift_log, drift_binding) = (log.clone(), binding.clone());
     let ports = ResumePorts {
         host: host.clone(),
         home: selected_home,
         after_selection: Box::new(move || match drift {
-            ResumeDrift::None | ResumeDrift::Root => (),
+            ResumeDrift::None
+            | ResumeDrift::Root
+            | ResumeDrift::Retry
+            | ResumeDrift::AfterPendingTarget
+            | ResumeDrift::AfterPendingOwner => (),
             ResumeDrift::Owner => {
-                run(sqlx::query("UPDATE sessions SET hosted_execution = jsonb_set(hosted_execution, '{owner,owner_node}', '\"replacement\"') WHERE session_key = $1")
-                    .bind(SESSION_KEY).execute(&drift_pool)).unwrap();
+                run(replace_hosted_owner(&drift_pool));
             }
             ResumeDrift::Target => {
-                let mut next = binding.clone();
+                let mut next = drift_binding.clone();
                 next["seq"] = 2.into();
-                std::fs::write(&log, format!("{binding}\n{next}\n")).unwrap();
+                std::fs::write(&drift_log, format!("{drift_binding}\n{next}\n")).unwrap();
                 events::forget_channel_for_tests(channel);
             }
             ResumeDrift::Clear => {
@@ -333,6 +376,14 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
             }
             ResumeDrift::Profile => {
                 write_claude_session_auth(&logical, &native, "replacement").unwrap()
+            }
+            ResumeDrift::LegacyStatus => {
+                run(sqlx::query(
+                    "UPDATE sessions SET status = 'disconnected' WHERE session_key = $1",
+                )
+                .bind(SESSION_KEY)
+                .execute(&drift_pool))
+                .unwrap();
             }
         }),
     };
@@ -351,34 +402,105 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
         hook_endpoint: Some("http://127.0.0.1:9".into()),
         cancel: None,
     };
-    let result = tokio::task::block_in_place(|| {
-        owner_input::with_scope(
-            "claude".into(),
-            serde_json::json!({"_attempt": {"identity": {"primary": 71, "queued_generation": 8}}}),
-            channel,
-            Arc::new(|_| Ok(())),
-            Arc::new(|_, _| Ok(())),
-            Arc::new(|_| Ok(())),
-            || launched_source_for_test(&turn, &tokio::runtime::Handle::current(), &ports),
-        )
-    });
-    events::forget_channel_for_tests(channel);
-    events::set_test_root(old_log_root.as_deref());
+    let launch = |turn: &HerdrTurn<'_>| {
+        tokio::task::block_in_place(|| {
+            owner_input::with_scope(
+                "claude".into(),
+                serde_json::json!({"_attempt": {"identity": {"primary": 71, "queued_generation": 8}}}),
+                channel,
+                Arc::new(|_| Ok(())),
+                Arc::new(|_, _| Ok(())),
+                Arc::new(|_| Ok(())),
+                || launched_source_for_test(turn, &tokio::runtime::Handle::current(), &ports),
+            )
+        })
+    };
+    let result = launch(&turn);
     let raw = stored(pool).await.unwrap();
     let error = result.err().expect("no launch was attached");
-    let marker = std::fs::read_to_string(marker).unwrap();
-    if matches!(drift, ResumeDrift::None) {
+    let marker_nonce = std::fs::read_to_string(&marker).unwrap();
+    if matches!(
+        drift,
+        ResumeDrift::None | ResumeDrift::Retry | ResumeDrift::LegacyStatus
+    ) {
         assert!(error.contains("hook events closed"), "{error}");
         assert_eq!(host.creates.load(Ordering::SeqCst), 1);
         assert_eq!(raw["state"], "pending");
-        assert_eq!(raw["execution_nonce"], marker.trim());
-        assert_ne!(marker.trim(), N0);
+        assert_eq!(raw["execution_nonce"], marker_nonce.trim());
+        assert_ne!(marker_nonce.trim(), N0);
+    } else if matches!(
+        drift,
+        ResumeDrift::AfterPendingOwner | ResumeDrift::AfterPendingTarget
+    ) {
+        assert_ne!(marker_nonce.trim(), N0, "Pending and marker were installed");
+        assert_eq!(host.creates.load(Ordering::SeqCst), 0, "{drift:?}: {error}");
+        if matches!(drift, ResumeDrift::AfterPendingOwner) {
+            assert_eq!(
+                raw["state"], "pending",
+                "do not retire another owner's Pending"
+            );
+        } else {
+            assert_eq!(raw["state"], "retired");
+        }
     } else {
         assert_eq!(host.creates.load(Ordering::SeqCst), 0, "{drift:?}: {error}");
         assert_eq!(raw["state"], "retired", "{drift:?}: {error}");
-        assert_eq!(marker.trim(), N0);
+        assert_eq!(marker_nonce.trim(), N0);
     }
+    if matches!(drift, ResumeDrift::Retry) {
+        use crate::db::dispatched_sessions::hosted_execution::resume_plan::load_plan_pg;
+        let lookup = || load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(SESSION_KEY));
+        let HostedLookup::Found(pending) = lookup().await else {
+            panic!("missing N1")
+        };
+        let id = pending.session_id();
+        let first = load_plan_pg(pool, id, (71, 8)).await.unwrap().unwrap();
+        let mut started = binding.clone();
+        started["seq"] = 2.into();
+        started["execution_nonce"] = marker_nonce.trim().into();
+        started["new"]["source"] = serde_json::to_value(source).unwrap();
+        started["committed_at"] = chrono::Utc::now().to_rfc3339().into();
+        std::fs::write(&log, format!("{binding}\n{started}\n")).unwrap();
+        assert_eq!(
+            crate::db::dispatched_sessions::hosted_execution::retire_pg(
+                pool,
+                &pending,
+                &turn.owner,
+                marker_nonce.trim()
+            )
+            .await,
+            Ok(HostedCasOutcome::Written)
+        );
+        events::forget_channel_for_tests(channel);
+        let HostedLookup::Found(retired) = lookup().await else {
+            panic!("missing retired N1")
+        };
+        let turn = HerdrTurn {
+            row: Some(&retired.record),
+            ..turn
+        };
+        let error = launch(&turn).err().expect("no N2 start was sent");
+        assert_eq!(
+            host.creates.load(Ordering::SeqCst),
+            2,
+            "the same original must resume after an owned late start: {error}"
+        );
+        let retry = load_plan_pg(pool, id, (71, 8)).await.unwrap().unwrap();
+        assert_eq!(retry["deadline"], first["deadline"]);
+        assert_eq!(retry["resume_remaining"], first["resume_remaining"]);
+        assert_ne!(retry["target_version"], first["target_version"]);
+        let pending = stored(pool).await.unwrap();
+        assert_eq!(pending["state"], "pending");
+        assert_ne!(pending["execution_nonce"], marker_nonce.trim());
+    }
+    events::forget_channel_for_tests(channel);
+    events::set_test_root(old_log_root.as_deref());
     pinned
+}
+
+async fn replace_hosted_owner(pool: &PgPool) {
+    sqlx::query("UPDATE sessions SET hosted_execution = jsonb_set(hosted_execution, '{owner,owner_node}', '\"replacement\"') WHERE session_key = $1")
+        .bind(SESSION_KEY).execute(pool).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -452,4 +574,28 @@ async fn claude_resume_plan_rejects_stale_owner_target_and_clear_before_effect_p
         let saved: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM hosted_resume_targets) OR EXISTS (SELECT 1 FROM hosted_resume_plans) OR EXISTS (SELECT 1 FROM hosted_resume_attempt_auth)").fetch_one(&pool).await.unwrap();
         assert!(!saved, "{drift:?} must leave no plan or candidate auth");
     }
+    for drift in [
+        ResumeDrift::AfterPendingTarget,
+        ResumeDrift::AfterPendingOwner,
+    ] {
+        sqlx::query("DELETE FROM sessions")
+            .execute(&pool)
+            .await
+            .unwrap();
+        resume_plan_handoff(&pool, drift).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_resume_plan_retries_the_same_original_after_a_late_own_start_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    resume_plan_handoff(&db.connect_and_migrate().await, ResumeDrift::Retry).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_resume_plan_ignores_legacy_status_drift_during_handoff_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    resume_plan_handoff(&db.connect_and_migrate().await, ResumeDrift::LegacyStatus).await;
 }

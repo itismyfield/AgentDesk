@@ -1152,6 +1152,20 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
             );
         }
     }
+    let previous = Migrator::with_migrations(
+        embedded
+            .iter()
+            .filter(|migration| migration.version != 206)
+            .cloned()
+            .collect(),
+    );
+    let mut old_connection = pool.acquire().await.unwrap();
+    assert!(matches!(
+        previous.run_direct(None, &mut *old_connection, false).await,
+        Err(sqlx::migrate::MigrateError::VersionMissing(206))
+    ));
+    old_connection.close().await.unwrap();
+    postgres::migrate(&pool).await.unwrap();
     let status = postgres::migration_status(&pool).await.unwrap();
     assert!(status.pending_versions.is_empty());
     assert!(status.missing_from_resolved.is_empty());
