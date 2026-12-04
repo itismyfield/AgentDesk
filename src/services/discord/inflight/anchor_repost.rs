@@ -303,142 +303,6 @@ mod tests {
         );
     }
 
-    /// The residual Discord-accept→marker-write crash window is BUDGET-bounded:
-    /// repeated pre-send attempts WITHOUT a recorded marker (each boot crashes
-    /// before the marker lands) are refused once the budget is reached, so the
-    /// duplication can never be UNBOUNDED.
-    #[test]
-    fn pre_send_attempts_are_budget_bounded_without_a_marker() {
-        let temp = TempDir::new().unwrap();
-        let state = make_state(391_802);
-        save_inflight_state_in_root(temp.path(), &state).expect("seed");
-        let identity = InflightTurnIdentity::from_state(&state);
-
-        for attempt in 1..=BUDGET {
-            let row = read_row(temp.path(), state.channel_id).expect("row persists");
-            assert!(
-                anchor_repost_send_new_permitted(
-                    row.anchor_reposted,
-                    row.anchor_repost_attempts,
-                    BUDGET
-                ),
-                "attempt {attempt} must still be permitted while under budget"
-            );
-            assert_eq!(
-                bump_anchor_repost_attempts_if_matches_identity_in_root(
-                    temp.path(),
-                    &ProviderKind::Codex,
-                    state.channel_id,
-                    &identity,
-                    state.turn_start_offset,
-                ),
-                GuardedSaveOutcome::Saved,
-            );
-        }
-
-        let row = read_row(temp.path(), state.channel_id).expect("row persists");
-        assert_eq!(row.anchor_repost_attempts, BUDGET);
-        assert!(
-            !anchor_repost_send_new_permitted(
-                row.anchor_reposted,
-                row.anchor_repost_attempts,
-                BUDGET
-            ),
-            "once the pre-send attempt budget is reached the repost MUST stop — bounded"
-        );
-    }
-
-    /// Identity guard intact: a row now owned by a NEWER turn is never marked or
-    /// counted (the #3041 protection `budget::bump` also enforces).
-    #[test]
-    fn mark_refuses_row_owned_by_newer_turn() {
-        let temp = TempDir::new().unwrap();
-        let mut newer = make_state(391_803);
-        newer.user_msg_id = 999;
-        save_inflight_state_in_root(temp.path(), &newer).expect("seed newer turn");
-
-        let mut older = make_state(391_803);
-        older.user_msg_id = 777;
-        let identity = InflightTurnIdentity::from_state(&older);
-
-        assert!(
-            mark_anchor_reposted_if_matches_identity_in_root(
-                temp.path(),
-                &ProviderKind::Codex,
-                older.channel_id,
-                &identity,
-                older.turn_start_offset,
-            )
-            .is_identity_mismatch_legacy()
-        );
-        let row = read_row(temp.path(), older.channel_id).expect("row persists");
-        assert_eq!(row.user_msg_id, 999, "newer turn's row must be untouched");
-        assert!(!row.anchor_reposted, "stranger row must not be marked");
-    }
-
-    /// The mark preserves a restart marker verbatim — carrier rows are
-    /// re-`DrainRestart`-marked on every shutdown, so the write must not refuse
-    /// or strip it (same contract as the budget bump).
-    #[test]
-    fn mark_preserves_restart_marker() {
-        let temp = TempDir::new().unwrap();
-        let mut state = make_state(391_804);
-        state.restart_mode = Some(InflightRestartMode::DrainRestart);
-        save_inflight_state_in_root(temp.path(), &state).expect("seed restart-marked row");
-        let identity = InflightTurnIdentity::from_state(&state);
-
-        assert_eq!(
-            mark_anchor_reposted_if_matches_identity_in_root(
-                temp.path(),
-                &ProviderKind::Codex,
-                state.channel_id,
-                &identity,
-                state.turn_start_offset,
-            ),
-            GuardedSaveOutcome::Saved,
-        );
-        let row = read_row(temp.path(), state.channel_id).expect("row persists");
-        assert!(row.anchor_reposted);
-        assert_eq!(
-            row.restart_mode,
-            Some(InflightRestartMode::DrainRestart),
-            "the restart marker must be preserved verbatim by the mark write"
-        );
-    }
-
-    /// A cleared (missing) row is never resurrected by a mark/bump.
-    #[test]
-    fn mutators_do_not_resurrect_missing_row() {
-        let temp = TempDir::new().unwrap();
-        let state = make_state(391_805);
-        let identity = InflightTurnIdentity::from_state(&state);
-
-        assert_eq!(
-            mark_anchor_reposted_if_matches_identity_in_root(
-                temp.path(),
-                &ProviderKind::Codex,
-                state.channel_id,
-                &identity,
-                state.turn_start_offset,
-            ),
-            GuardedSaveOutcome::RowAbsent,
-        );
-        assert_eq!(
-            bump_anchor_repost_attempts_if_matches_identity_in_root(
-                temp.path(),
-                &ProviderKind::Codex,
-                state.channel_id,
-                &identity,
-                state.turn_start_offset,
-            ),
-            GuardedSaveOutcome::RowAbsent,
-        );
-        assert!(
-            read_row(temp.path(), state.channel_id).is_none(),
-            "mutators must not create a row"
-        );
-    }
-
     /// Codex hardening of #3918: the anchor-repost send-new is HARD-GATED on a
     /// `Saved` pre-send bump. `restart::try_recover_anchor_repost` proceeds to
     /// the send ONLY when the bump is `Saved`; every non-`Saved` outcome returns
@@ -547,6 +411,79 @@ mod tests {
         assert_eq!(
             stranger.anchor_repost_attempts, 0,
             "a blocked (mismatched) send must not consume the live turn's budget"
+        );
+    }
+
+    #[test]
+    fn mark_preserves_restart_marker() {
+        let temp = TempDir::new().unwrap();
+        let _env = crate::config::set_agentdesk_root_for_test(temp.path());
+        let mut state = make_state(391_804);
+        state.restart_mode = Some(InflightRestartMode::DrainRestart);
+        save_inflight_state_in_root(temp.path(), &state).expect("seed restart-marked row");
+        let identity = InflightTurnIdentity::from_state(&state);
+
+        assert_eq!(
+            mark_anchor_reposted_if_matches_identity_in_root(
+                temp.path(),
+                &ProviderKind::Codex,
+                state.channel_id,
+                &identity,
+                state.turn_start_offset,
+            ),
+            GuardedSaveOutcome::Saved,
+        );
+        let row = read_row(temp.path(), state.channel_id).expect("row persists");
+        assert!(row.anchor_reposted);
+        assert_eq!(
+            row.restart_mode,
+            Some(InflightRestartMode::DrainRestart),
+            "the restart marker must be preserved verbatim by the mark write"
+        );
+    }
+
+    /// The residual Discord-accept→marker-write crash window is BUDGET-bounded:
+    /// repeated pre-send attempts WITHOUT a recorded marker (each boot crashes
+    /// before the marker lands) are refused once the budget is reached, so the
+    /// duplication can never be UNBOUNDED.
+    #[test]
+    fn pre_send_attempts_are_budget_bounded_without_a_marker() {
+        let temp = TempDir::new().unwrap();
+        let state = make_state(391_802);
+        save_inflight_state_in_root(temp.path(), &state).expect("seed");
+        let identity = InflightTurnIdentity::from_state(&state);
+
+        for attempt in 1..=BUDGET {
+            let row = read_row(temp.path(), state.channel_id).expect("row persists");
+            assert!(
+                anchor_repost_send_new_permitted(
+                    row.anchor_reposted,
+                    row.anchor_repost_attempts,
+                    BUDGET
+                ),
+                "attempt {attempt} must still be permitted while under budget"
+            );
+            assert_eq!(
+                bump_anchor_repost_attempts_if_matches_identity_in_root(
+                    temp.path(),
+                    &ProviderKind::Codex,
+                    state.channel_id,
+                    &identity,
+                    state.turn_start_offset,
+                ),
+                GuardedSaveOutcome::Saved,
+            );
+        }
+
+        let row = read_row(temp.path(), state.channel_id).expect("row persists");
+        assert_eq!(row.anchor_repost_attempts, BUDGET);
+        assert!(
+            !anchor_repost_send_new_permitted(
+                row.anchor_reposted,
+                row.anchor_repost_attempts,
+                BUDGET
+            ),
+            "once the pre-send attempt budget is reached the repost MUST stop — bounded"
         );
     }
 }

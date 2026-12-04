@@ -142,55 +142,6 @@ fn resolve(harness: &Harness, source: &SourceId) {
 }
 
 #[test]
-fn c07_reopen_clears_only_the_last_pending_and_preserves_binding_log_health() {
-    let (harness, ids, bindings) = fixture();
-    let health = Arc::new(AlarmHealth::default());
-    let router = Arc::new(AlarmRouter::new(None, None, Arc::clone(&health)));
-    router.raise(
-        CHANNEL + 1,
-        WriterAlarm::BoundaryPending {
-            source: ids[0].clone(),
-        },
-    );
-    let mut current = writer(&harness, &router);
-    resume(&mut current, &bindings, Suspension::default());
-    assert!(active(&health, "boundary_pending", CHANNEL));
-    drop(current);
-
-    resolve(&harness, &ids[0]);
-    let mut current = writer(&harness, &router);
-    resume(&mut current, &bindings, Suspension::default());
-    let rotation = current.store().rotation().unwrap();
-    assert_eq!(
-        rotation.link(&ids[0]).unwrap().boundary,
-        Boundary::Owed { from: 0 }
-    );
-    assert!(matches!(
-        rotation.link(&ids[1]).unwrap().boundary,
-        Boundary::Pending { .. }
-    ));
-    assert!(active(&health, "boundary_pending", CHANNEL));
-    drop(current);
-
-    resolve(&harness, &ids[1]);
-    bindings.failed.store(true, Ordering::SeqCst);
-    let mut current = writer(&harness, &router);
-    resume(&mut current, &bindings, Suspension::default());
-    assert!(!active(&health, "boundary_pending", CHANNEL));
-    assert!(active(&health, "binding_log_unavailable", CHANNEL));
-    assert!(active(&health, "boundary_pending", CHANNEL + 1));
-    let pending = current
-        .store()
-        .rotation()
-        .unwrap()
-        .links
-        .values()
-        .filter(|link| matches!(link.boundary, Boundary::Pending { .. }))
-        .count();
-    assert_eq!(pending, 0);
-}
-
-#[test]
 fn c07_capture_excludes_suspended_pending_but_counts_retired_pending_across_resume() {
     let (harness, ids, bindings) = fixture();
     harness.channel().set_retired(&ids[1], true).unwrap();

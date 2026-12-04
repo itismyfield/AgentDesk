@@ -375,6 +375,182 @@ fn warm_pre_key_hold(runtime: &tokio::runtime::Runtime, channel: u64, moved: boo
     assert_eq!(snapshot["retained_inputs"], json!([]));
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn confirmed_external_claude_turn_keeps_the_front_until_one_submission() {
+    for (channel, staged) in [(8_323_001, false), (8_323_002, true)] {
+        external_turn_keeps_front(channel, staged).await;
+    }
+}
+
+async fn external_turn_keeps_front(channel: u64, staged: bool) {
+    use super::super::drive::{self, Drive, Front};
+    use super::super::held_watch;
+    use crate::services::claude_tui::input::submission::tests::{ScriptedTmux, view};
+    use crate::services::claude_tui::readiness::tests::Rig;
+    use adk_test_support::test_support::wait::await_within;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+
+    const MESSAGE: u64 = 8_000_000_000_008_323;
+    const TEXT: &str = "original queued during a direct terminal turn";
+    const TICKET: &str = "external-turn-original";
+    const START: u64 = 1_000;
+    const PAST_DUE: u64 = 11_001;
+    const PAST_CAP: u64 = 1_000_000;
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let _policy = staged.then(|| owner_input::force_pre_key_hold_for_test(channel));
+    let rig = Rig::new();
+    rig.assistant("external turn still running");
+    let tmux = ScriptedTmux::new(&view("", false));
+    tmux.set_dead(false);
+    tmux.enable_pinned_input();
+    let registry = ChannelMailboxRegistry::default();
+    let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
+    mailbox
+        .v2_adopt(
+            root.path().join("runtime/claude-external-turn.json"),
+            "claude-external-turn".into(),
+        )
+        .await
+        .unwrap();
+    let original = serde_json::from_value(json!({
+        "author_id":7, "channel_id":channel, "message_id":MESSAGE,
+        "source_message_ids":[MESSAGE], "queued_generation":1, "text":TEXT,
+    }))
+    .unwrap();
+    mailbox
+        .v2_admit_ticket(original, TICKET.into())
+        .await
+        .unwrap();
+    assert_eq!(owner_input::pre_key_hold_enabled(channel), staged);
+    let front = mailbox
+        .v2_request(|slot| {
+            let owner = slot.as_mut().unwrap();
+            let front = owner.front().unwrap();
+            owner.hold_readiness(&front, "idle_evidence_pending", START)?;
+            Ok(front)
+        })
+        .await
+        .unwrap();
+    assert_eq!(front.0.as_deref(), Some(TICKET));
+
+    let pane = busy_inject::Pane::with_program(
+        &rig.session,
+        crate::services::platform::tmux::session_identity_tests::managed_fixture_program(
+            "tmux".into(),
+        ),
+    )
+    .unwrap();
+    let clock = Arc::new(AtomicU64::new(START));
+    let (settled, mut passes) = tokio::sync::mpsc::unbounded_channel();
+    let drive = Arc::new(Drive {
+        mailbox: mailbox.clone(),
+        channel,
+        notice: None,
+        settled: Some(Arc::new(move || {
+            let _ = settled.send(());
+            Box::pin(async {})
+        })),
+        handoff: {
+            let (mailbox, session, nonce, root, clock) = (
+                mailbox.clone(),
+                rig.session.clone(),
+                rig.ctx.execution_nonce.clone(),
+                rig.ctx.owner_runtime_root.clone(),
+                clock.clone(),
+            );
+            Arc::new(move |front: Front| {
+                let mailbox = mailbox.clone();
+                let clock = clock.clone();
+                let prepared = PreparedPayload {
+                    frame: front.1.text.clone(),
+                    sources: vec![],
+                    attempt: json!({
+                        "nonce": uuid::Uuid::new_v4().simple().to_string(), "provider":"claude",
+                        "target":{"host":"tmux", "owner":session, "execution_nonce":nonce,
+                            "root":root},
+                        "source":{"kind":"pre_source", "expected_session_id":null,
+                            "expected_transcript":null, "binding_watermark":null},
+                    }),
+                };
+                let send = idle_claude(
+                    pane.clone(),
+                    session.clone(),
+                    channel,
+                    Arc::new(crate::services::provider::CancelToken::new()),
+                );
+                let leaf: Leaf = Box::new(move |frame| {
+                    use crate::services::claude_tui::input::FOLLOWUP_TIMEOUT_FOR_TESTS;
+                    FOLLOWUP_TIMEOUT_FOR_TESTS.with(|slot| {
+                        let previous = slot.replace(Some(Duration::from_millis(250)));
+                        let result = send(frame);
+                        slot.set(previous);
+                        result
+                    })
+                });
+                Box::pin(async move {
+                    let claim = drive::claim_turn(&mailbox, front.1.message_id, &front).await?;
+                    let claim = claim.ok_or("front not granted")?;
+                    match pump::submit_front(
+                        &mailbox,
+                        Some(claim),
+                        prepared,
+                        Arc::new(move || clock.load(Ordering::SeqCst)),
+                        leaf,
+                    )
+                    .await?
+                    {
+                        Completion::Submitted => Ok(()),
+                        other => Err(format!("{other:?}")),
+                    }
+                })
+            })
+        },
+    });
+    drive::test_clock::pin(channel, START);
+    drive::wake(drive.clone());
+    let wait_cap = Duration::from_secs(8);
+    await_within(passes.recv(), wait_cap).await.unwrap();
+
+    if staged {
+        // Two consecutive unproven looks start a clock under the staged policy.
+        for _ in 0..2 {
+            let (_, observed) = held_watch::watch_observed(drive.clone(), MESSAGE);
+            await_within(observed, wait_cap).await.unwrap();
+        }
+    }
+    let elapsed = if staged { PAST_CAP } else { PAST_DUE };
+    clock.store(elapsed, Ordering::SeqCst);
+    let (kept, snapshot) = mailbox
+        .v2_request(move |slot| {
+            let owner = slot.as_mut().unwrap();
+            owner.tick(elapsed)?;
+            Ok((owner.front(), owner.json()?))
+        })
+        .await
+        .unwrap();
+    assert!(tmux.sends().is_empty());
+    assert_eq!(snapshot["retained_inputs"], json!([]));
+    assert_eq!(
+        kept.as_ref()
+            .map(|kept| (&kept.0, kept.1.message_id, &kept.1.text)),
+        Some((&front.0, MESSAGE, &front.1.text)),
+        "the external turn must keep the original ticket at {elapsed}: {snapshot}",
+    );
+
+    rig.terminal();
+    await_within(passes.recv(), wait_cap).await.unwrap();
+    let snapshot = mailbox
+        .v2_request(|slot| slot.as_ref().unwrap().json())
+        .await
+        .unwrap();
+    assert_eq!(snapshot["items"], json!([]), "{snapshot}");
+    assert!(snapshot["head_injection"].is_null(), "{snapshot}");
+    assert_eq!(tmux.sends(), ["load", "paste", "Enter"]);
+    assert_eq!(tmux.body(), TEXT);
+}
+
 // Under the staged policy a refusal a later look may clear holds its original past the hold's due,
 // a person's screen ends that episode, and the next grant starts one its first reserve records.
 #[test]

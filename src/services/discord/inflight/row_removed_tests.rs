@@ -1,5 +1,6 @@
 use super::*;
 use serde_json::json;
+
 const CHANNEL: u64 = 7787992;
 fn seed() -> (std::path::PathBuf, InflightTurnState) {
     let root = inflight_runtime_root().unwrap();
@@ -54,6 +55,24 @@ async fn public_policy_remove_matches_nonzero_birth_once_and_missing_never_notif
     assert_eq!(js_remove()["ok"], false);
     assert!(watch(&ProviderKind::Claude, CHANNEL).unwrap().is_none());
 }
+#[tokio::test]
+async fn removal_before_wait_is_latched_and_duplicates_cannot_add_wakes() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let (path, row) = seed();
+    let observed = watch(&ProviderKind::Claude, CHANNEL).unwrap().unwrap();
+    let signal = observed.0.clone();
+    unlink(&path, || fs::remove_file(&path)).unwrap();
+    removed(&path, Some(InflightEpisodePin::from_state(&row)));
+    assert!(signal.removed.load(Ordering::Acquire));
+    observed.removed().await;
+    // The single permit is consumed; a duplicate does not leave another one behind.
+    assert!(
+        tokio::time::timeout(std::time::Duration::ZERO, signal.ready.notified())
+            .await
+            .is_err()
+    );
+}
+
 #[test]
 fn mismatch_io_protected_and_other_birth_keep_notification_pending() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -90,21 +109,4 @@ fn mismatch_io_protected_and_other_birth_keep_notification_pending() {
     fs::write(&path, serde_json::to_vec(&row).unwrap()).unwrap();
     assert_eq!(js_remove()["ok"], true);
     assert!(!observed.0.removed.load(Ordering::Acquire));
-}
-#[tokio::test]
-async fn removal_before_wait_is_latched_and_duplicates_cannot_add_wakes() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let (path, row) = seed();
-    let observed = watch(&ProviderKind::Claude, CHANNEL).unwrap().unwrap();
-    let signal = observed.0.clone();
-    unlink(&path, || fs::remove_file(&path)).unwrap();
-    removed(&path, Some(InflightEpisodePin::from_state(&row)));
-    assert!(signal.removed.load(Ordering::Acquire));
-    observed.removed().await;
-    // The single permit is consumed; a duplicate does not leave another one behind.
-    assert!(
-        tokio::time::timeout(std::time::Duration::ZERO, signal.ready.notified())
-            .await
-            .is_err()
-    );
 }
