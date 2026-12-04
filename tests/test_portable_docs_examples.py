@@ -79,6 +79,18 @@ class PortableDocsExamplesTests(unittest.TestCase):
             "The relay plan must use the Codex channel placeholder",
         )
 
+    def test_herdr_handoff_observation_uses_channel_name(self):
+        text = self.read("docs/statecharts/session-lifecycle/herdr-handoff-nonce.report.md")
+        line = next((line for line in text.splitlines() if "Observed 11-15 16:2x" in line), "")
+        self.assertTrue(
+            NUMERIC_DISCORD_ID.search(line) is None,
+            "The example must omit numeric Discord IDs",
+        )
+        self.assertTrue(
+            "`claude-tui-2-e2e`" in line,
+            "The handoff observation must identify the channel by name",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
