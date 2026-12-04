@@ -861,12 +861,21 @@ async fn d4act_channel_turn_dispatches_real_repost_pg() {
         "ChannelTurn enables the writer before admission"
     );
     assert_eq!(io.wire(), 0);
-    tokio::time::sleep(FIRST_PASS_AFTER).await;
+    let first_wait = std::time::Instant::now();
+    tokio::time::pause();
+    tokio::time::advance(FIRST_PASS_AFTER).await;
+    tokio::time::resume();
+    let first_wait = first_wait.elapsed();
     hook.turn(&mut writer).await;
     assert!(io.reads.load(Ordering::SeqCst) > 0);
     assert_eq!(io.wire(), 0, "one pass grants nothing");
     assert_eq!(results(&pool, &key).await, [Some(AttemptResult::Uncertain)]);
-    tokio::time::sleep(SECOND_PASS_AFTER).await;
+    let second_wait = std::time::Instant::now();
+    tokio::time::pause();
+    tokio::time::advance(SECOND_PASS_AFTER).await;
+    tokio::time::resume();
+    let waits = first_wait + second_wait.elapsed();
+    assert!(waits < Duration::from_secs(15), "probe waits took {waits:?}");
     hook.turn(&mut writer).await;
     assert_eq!(
         io.wire(),
