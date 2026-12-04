@@ -305,7 +305,8 @@ impl Cache {
     }
 
     /// `evidence_registrations`, keeping each result that the snapshot alone decides. A stored
-    /// barrier stats its transcript, so that registration is validated again on every call.
+    /// barrier is validated again on every call. Completed barriers from other channels only
+    /// require validation of their stored data.
     pub(super) fn evidence(
         &mut self,
         classify: bool,
@@ -317,11 +318,11 @@ impl Cache {
         for (at, item) in evidence_items(&kept.state, classify).enumerate() {
             let stored = item.2.extra.contains_key("foreign_prompt_barrier");
             if channel.is_some_and(|channel| channel != item.2.ticket.channel_id) {
-                // Preserve the whole-view validation without cloning other channels' rows.
                 match view.get(at).and_then(Option::as_ref) {
                     Some(known) if !stored => {
                         known.as_ref().map_err(Clone::clone)?;
                     }
+                    _ if classify => item.2.validate_for_other_channel(item.0)?,
                     _ => item.2.validate(item.0)?,
                 }
                 continue;

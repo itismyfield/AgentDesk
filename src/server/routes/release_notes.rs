@@ -1,0 +1,389 @@
+//! Release notes: the generator PUTs one issue per period into PG `release_notes`; the dashboard
+//! lists and reads them. Rows expire 7 days after the last write (PUT purges, reads hide).
+
+use axum::{
+    Json,
+    extract::{Path, State, rejection::JsonRejection},
+    http::StatusCode,
+};
+use chrono::{DateTime, NaiveDate, Utc};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::AppState;
+use crate::error::{AppError, AppResult, ErrorCode};
+
+/// The whole PUT body, A2UI messages included, must fit in this many bytes.
+pub const BODY_LIMIT_BYTES: usize = 1024 * 1024;
+
+/// An issue untouched for longer than this is deleted on PUT and hidden from reads.
+const RETENTION_DAYS: i32 = 7;
+
+#[derive(Deserialize)]
+pub struct PutReleaseNote {
+    pub period_start: String,
+    pub period_end: String,
+    pub title: String,
+    pub messages: Value,
+    pub data_model: Value,
+}
+
+type Summary = (
+    i64,
+    NaiveDate,
+    NaiveDate,
+    String,
+    DateTime<Utc>,
+    DateTime<Utc>,
+);
+
+fn summary_json(row: &Summary) -> Value {
+    let (id, start, end, title, created_at, updated_at) = row;
+    json!({
+        "id": id,
+        "period_start": start.format("%Y-%m-%d").to_string(),
+        "period_end": end.format("%Y-%m-%d").to_string(),
+        "title": title,
+        "created_at": created_at,
+        "updated_at": updated_at,
+    })
+}
+
+fn pool(state: &AppState) -> AppResult<&sqlx::PgPool> {
+    state.pg_pool_ref().ok_or_else(|| {
+        AppError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::Database,
+            "canonical PostgreSQL pool unavailable",
+        )
+    })
+}
+
+fn database(error: sqlx::Error) -> AppError {
+    tracing::error!(%error, "release notes database operation failed");
+    AppError::internal("release notes database operation failed").with_code(ErrorCode::Database)
+}
+
+fn parse_date(field: &str, value: &str) -> AppResult<NaiveDate> {
+    // chrono accepts short, space-padded and signed extended-year fields: 10 bytes that round-trip.
+    let parsed = NaiveDate::parse_from_str(value, "%Y-%m-%d")
+        .ok()
+        .filter(|date| value.len() == 10 && date.format("%Y-%m-%d").to_string() == value);
+    parsed.ok_or_else(|| AppError::bad_request(format!("{field} must be a YYYY-MM-DD date")))
+}
+
+/// The one entry check: the body size, the JSON shape, the dates and their order. The A2UI
+/// content itself is the renderer's concern and is stored as given.
+fn validate(
+    body: Result<Json<PutReleaseNote>, JsonRejection>,
+) -> AppResult<(PutReleaseNote, NaiveDate, NaiveDate)> {
+    let body = match body {
+        Ok(Json(body)) => body,
+        Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            return Err(AppError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                ErrorCode::Validation,
+                format!("release note body exceeds the {BODY_LIMIT_BYTES} byte limit"),
+            )
+            .with_context("limit_bytes", BODY_LIMIT_BYTES));
+        }
+        Err(rejection) => return Err(AppError::bad_request(rejection.body_text())),
+    };
+    let start = parse_date("period_start", &body.period_start)?;
+    let end = parse_date("period_end", &body.period_end)?;
+    if start > end {
+        return Err(AppError::bad_request(
+            "period_start must not be after period_end",
+        ));
+    }
+    if body.title.trim().is_empty() {
+        return Err(AppError::bad_request("title must not be empty"));
+    }
+    if !body.messages.is_array() {
+        return Err(AppError::bad_request("messages must be an array"));
+    }
+    if !body.data_model.is_object() {
+        return Err(AppError::bad_request("data_model must be an object"));
+    }
+    Ok((body, start, end))
+}
+
+/// `PUT /api/release-notes` — stores one issue; the same period replaces the stored issue.
+pub async fn put(
+    State(state): State<AppState>,
+    body: Result<Json<PutReleaseNote>, JsonRejection>,
+) -> AppResult<Json<Value>> {
+    let (body, start, end) = validate(body)?;
+    let mut tx = pool(&state)?.begin().await.map_err(database)?;
+    let expired = sqlx::query(
+        "DELETE FROM release_notes WHERE updated_at < NOW() - make_interval(days => $1)",
+    )
+    .bind(RETENTION_DAYS)
+    .execute(&mut *tx)
+    .await
+    .map_err(database)?
+    .rows_affected();
+    let (id, start, end, title, created_at, updated_at, inserted): (
+        i64,
+        NaiveDate,
+        NaiveDate,
+        String,
+        DateTime<Utc>,
+        DateTime<Utc>,
+        bool,
+    ) = sqlx::query_as(
+        "INSERT INTO release_notes (period_start, period_end, title, messages, data_model)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (period_start, period_end) DO UPDATE SET
+             title = EXCLUDED.title, messages = EXCLUDED.messages,
+             data_model = EXCLUDED.data_model, updated_at = NOW()
+         RETURNING id, period_start, period_end, title, created_at, updated_at, xmax = 0",
+    )
+    .bind(start)
+    .bind(end)
+    .bind(&body.title)
+    .bind(&body.messages)
+    .bind(&body.data_model)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(database)?;
+    tx.commit().await.map_err(database)?;
+    let mut response = summary_json(&(id, start, end, title, created_at, updated_at));
+    response["replaced"] = (!inserted).into();
+    response["expired_deleted"] = expired.into();
+    Ok(Json(response))
+}
+
+/// `GET /api/release-notes` — summaries of the retained issues, newest period first.
+pub async fn list(State(state): State<AppState>) -> AppResult<Json<Value>> {
+    let rows: Vec<Summary> = sqlx::query_as(
+        "SELECT id, period_start, period_end, title, created_at, updated_at
+         FROM release_notes WHERE updated_at >= NOW() - make_interval(days => $1)
+         ORDER BY period_end DESC, period_start DESC, id DESC",
+    )
+    .bind(RETENTION_DAYS)
+    .fetch_all(pool(&state)?)
+    .await
+    .map_err(database)?;
+    let notes: Vec<Value> = rows.iter().map(summary_json).collect();
+    Ok(Json(json!({ "notes": notes })))
+}
+
+/// `GET /api/release-notes/{id}` — one retained issue in full; unknown or expired ids are 404.
+pub async fn get(State(state): State<AppState>, Path(id): Path<String>) -> AppResult<Json<Value>> {
+    let not_found = || AppError::not_found("release note not found");
+    let id: i64 = id.trim().parse().map_err(|_| not_found())?;
+    let row: Option<(
+        i64,
+        NaiveDate,
+        NaiveDate,
+        String,
+        DateTime<Utc>,
+        DateTime<Utc>,
+        Value,
+        Value,
+    )> = sqlx::query_as(
+        "SELECT id, period_start, period_end, title, created_at, updated_at, messages, data_model
+             FROM release_notes
+             WHERE id = $1 AND updated_at >= NOW() - make_interval(days => $2)",
+    )
+    .bind(id)
+    .bind(RETENTION_DAYS)
+    .fetch_optional(pool(&state)?)
+    .await
+    .map_err(database)?;
+    let (id, start, end, title, created_at, updated_at, messages, data_model) =
+        row.ok_or_else(not_found)?;
+    let mut note = summary_json(&(id, start, end, title, created_at, updated_at));
+    note["messages"] = messages;
+    note["data_model"] = data_model;
+    Ok(Json(note))
+}
+
+#[cfg(test)]
+mod tests {
+    // HTTP contract of `/api/release-notes` against a throwaway PG database.
+
+    use super::*;
+    use axum::{
+        Router,
+        body::{Body, to_bytes},
+        http::{Method, Request, header},
+    };
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    const TOKEN: &str = "release-notes-test-token";
+
+    fn app(pool: Option<sqlx::PgPool>) -> Router {
+        let mut config = crate::config::Config::default();
+        config.server.auth_token = Some(TOKEN.into());
+        let engine = crate::ke_engine_test_host::policy_engine(&config).expect("test engine");
+        let broadcast_tx = crate::eventbus::new_broadcast();
+        let state = AppState {
+            pg_pool: pool,
+            engine,
+            config: Arc::new(config),
+            batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
+            broadcast_tx,
+            health_registry: None,
+            cluster_instance_id: None,
+        };
+        super::super::domains::admin::router(state.clone()).with_state(state)
+    }
+
+    async fn send(
+        app: &Router,
+        method: Method,
+        path: &str,
+        body: Option<String>,
+    ) -> (StatusCode, Value) {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"));
+        if body.is_some() {
+            request = request.header(header::CONTENT_TYPE, "application/json");
+        }
+        let body = body.map(Body::from).unwrap_or_else(Body::empty);
+        let response = app
+            .clone()
+            .oneshot(request.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 4 * 1024 * 1024)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    fn note(start: &str, end: &str, title: &str) -> String {
+        json!({
+            "period_start": start,
+            "period_end": end,
+            "title": title,
+            "messages": [{"beginRendering": {"surfaceId": "main"}}],
+            "data_model": {"deploys": 3},
+        })
+        .to_string()
+    }
+
+    async fn put_note(app: &Router, body: String) -> (StatusCode, Value) {
+        send(app, Method::PUT, "/release-notes", Some(body)).await
+    }
+
+    async fn listed_titles(app: &Router) -> Vec<String> {
+        let (status, body) = send(app, Method::GET, "/release-notes", None).await;
+        assert_eq!(status, StatusCode::OK);
+        let notes = body["notes"].as_array().unwrap();
+        notes
+            .iter()
+            .map(|n| n["title"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn release_notes_put_replace_list_get_and_retention_pg() {
+        let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = fixture.connect_and_migrate().await;
+        let app = app(Some(pool.clone()));
+
+        // Upload, then the same period again: the second PUT replaces the first.
+        let (status, first) = put_note(&app, note("2026-12-01", "2026-12-02", "first")).await;
+        assert_eq!(status, StatusCode::OK, "{first}");
+        assert_eq!(first["replaced"], json!(false));
+        let second = json!({"period_start": "2026-12-01", "period_end": "2026-12-02",
+            "title": "second", "messages": [{"surfaceUpdate": {"surfaceId": "main"}}],
+            "data_model": {"deploys": 5}});
+        let (status, replaced) = put_note(&app, second.to_string()).await;
+        assert_eq!(status, StatusCode::OK, "{replaced}");
+        assert_eq!(replaced["replaced"], json!(true));
+        assert_eq!(replaced["id"], first["id"]);
+        assert!(replaced.get("messages").is_none(), "PUT answers a summary");
+
+        // The list is ordered by period_end, newest first.
+        put_note(&app, note("2026-12-02", "2026-12-03", "newest")).await;
+        put_note(&app, note("2026-11-29", "2026-11-30", "oldest")).await;
+        assert_eq!(listed_titles(&app).await, ["newest", "second", "oldest"]);
+
+        // One issue in full; unknown ids are 404.
+        let path = format!("/release-notes/{}", first["id"]);
+        let (status, full) = send(&app, Method::GET, &path, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(full["title"], json!("second"));
+        assert_eq!(full["period_start"], json!("2026-12-01"));
+        assert_eq!(full["messages"], second["messages"]);
+        assert_eq!(full["data_model"], json!({"deploys": 5}));
+        for missing in ["/release-notes/999999", "/release-notes/not-a-number"] {
+            assert_eq!(
+                send(&app, Method::GET, missing, None).await.0,
+                StatusCode::NOT_FOUND
+            );
+        }
+
+        // An issue last written 8 days ago is hidden from reads before any PUT ...
+        sqlx::query(
+            "UPDATE release_notes SET updated_at = NOW() - INTERVAL '8 days' WHERE title = 'oldest'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let (oldest_id,): (i64,) =
+            sqlx::query_as("SELECT id FROM release_notes WHERE title = 'oldest'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(listed_titles(&app).await, ["newest", "second"]);
+        let oldest = format!("/release-notes/{oldest_id}");
+        assert_eq!(
+            send(&app, Method::GET, &oldest, None).await.0,
+            StatusCode::NOT_FOUND
+        );
+
+        // ... and the next PUT deletes it.
+        let (status, body) = put_note(&app, note("2026-12-03", "2026-12-03", "today")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["expired_deleted"], json!(1));
+        let (left,): (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM release_notes WHERE title = 'oldest'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(left, 0);
+        drop(pool);
+        fixture.drop().await;
+    }
+
+    #[tokio::test]
+    async fn release_notes_put_rejects_bad_bodies_before_storage() {
+        let app = app(None);
+        let filler = "x".repeat(BODY_LIMIT_BYTES);
+        let oversized = note("2026-12-01", "2026-12-02", &filler);
+        let (status, body) = put_note(&app, oversized).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+        assert_eq!(body["context"]["limit_bytes"], json!(BODY_LIMIT_BYTES));
+
+        let body = |messages: Value, data_model: Value| {
+            json!({"period_start": "2026-12-01", "period_end": "2026-12-02",
+                "title": "t", "messages": messages, "data_model": data_model})
+            .to_string()
+        };
+        // Ten bytes but not YYYY-MM-DD: chrono alone accepts a short field and a leading space.
+        for bad in [
+            note("2026-12-1", "2026-12-02", "t"),
+            note("2026-1- 02", "2026-01-03", "t"),
+            note("+10000-01-02", "+10000-01-03", "t"),
+            note("2026-01-02", "2026- 1-03", "t"),
+            note("2026-12-03", "2026-12-02", "t"),
+            body(json!({}), json!({})),
+            body(json!([]), json!([])),
+        ] {
+            assert_eq!(
+                put_note(&app, bad.clone()).await.0,
+                StatusCode::BAD_REQUEST,
+                "{bad}"
+            );
+        }
+    }
+}

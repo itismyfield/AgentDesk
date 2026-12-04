@@ -3,7 +3,7 @@
 use super::*;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-const CHANNEL: u64 = 1_479_671_298_497_183_835;
+const CHANNEL: u64 = 1_900_000_000_000_847_682;
 const TMUX: &str = "AgentDesk-claude-adk-cc";
 
 struct Rig {
@@ -122,6 +122,11 @@ async fn restored_finished_records_retire_without_claim_or_abort() {
     for anchor in anchors {
         persist(&adk_record(anchor, 139)).unwrap();
     }
+    assert_eq!(
+        records_for_channel("claude", 1_900_000_000_000_847_682).len(),
+        3,
+        "all finished records are stored under the synthetic channel"
+    );
     let (claim, claims) = recording_claim(true);
     let claim = Arc::new(claim);
     let (abort_cleanup, abort_calls, _) = recording_abort_cleanup();

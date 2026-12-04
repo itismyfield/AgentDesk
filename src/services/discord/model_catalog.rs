@@ -587,7 +587,6 @@ pub(in crate::services::discord) fn model_hint(
         ProviderKind::Codex => {
             "default + models resolved from local Codex catalog + custom model id".to_string()
         }
-        ProviderKind::OpenCode => "default + custom providerID/modelID".to_string(),
         ProviderKind::Grok => "default + custom Grok model id".to_string(),
         ProviderKind::Antigravity => "default + custom model id from agy models".to_string(),
         ProviderKind::Qwen => {
@@ -606,10 +605,7 @@ pub(crate) fn known_models(provider: &ProviderKind) -> Vec<ModelCatalogEntry> {
     match provider {
         ProviderKind::Claude => claude::resolved_models(),
         ProviderKind::Codex => build_codex_model_catalog(),
-        ProviderKind::Grok
-        | ProviderKind::Antigravity
-        | ProviderKind::OpenCode
-        | ProviderKind::Qwen => Vec::new(),
+        ProviderKind::Grok | ProviderKind::Antigravity | ProviderKind::Qwen => Vec::new(),
         ProviderKind::Unsupported(_) => Vec::new(),
     }
 }
@@ -624,7 +620,6 @@ fn model_aliases(provider: &ProviderKind) -> &'static [(&'static str, &'static s
         ProviderKind::Claude
         | ProviderKind::Grok
         | ProviderKind::Antigravity
-        | ProviderKind::OpenCode
         | ProviderKind::Qwen => &[],
         ProviderKind::Unsupported(_) => &[],
     }
@@ -689,18 +684,6 @@ pub(in crate::services::discord) fn validate_model_input(
         ));
     }
 
-    if matches!(provider, ProviderKind::OpenCode) {
-        if is_valid_opencode_model_override(trimmed) {
-            return Ok(trimmed.to_string());
-        }
-
-        return Err(format!(
-            "Unrecognized model `{}` for {}.\nOpenCode model overrides must use providerID/modelID, for example `anthropic/claude-sonnet`.\nUse `/model` to open the interactive picker.",
-            trimmed,
-            provider.display_name()
-        ));
-    }
-
     if let Some(canonical) = canonical_known_model(provider, trimmed) {
         return Ok(canonical);
     }
@@ -715,18 +698,6 @@ pub(in crate::services::discord) fn validate_model_input(
         provider.display_name(),
         model_hint(provider, working_dir)
     ))
-}
-
-fn is_valid_opencode_model_override(raw: &str) -> bool {
-    let Some((provider_id, model_id)) = raw.split_once('/') else {
-        return false;
-    };
-    !provider_id.trim().is_empty()
-        && !model_id.trim().is_empty()
-        && is_valid_discord_select_option_value(raw)
-        && raw.chars().all(|c| {
-            c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '/' | '[' | ']')
-        })
 }
 
 #[cfg(test)]
@@ -757,10 +728,10 @@ mod tests {
         let invalid = format!("provider/{}", "x".repeat(92));
 
         assert_eq!(valid.chars().count(), DISCORD_SELECT_OPTION_VALUE_LIMIT);
-        assert_eq!(
-            validate_model_input(&ProviderKind::OpenCode, &valid, None).unwrap(),
-            valid
-        );
-        assert!(validate_model_input(&ProviderKind::OpenCode, &invalid, None).is_err());
+        let limit = "cannot exceed";
+        let invalid_error = validate_model_input(&ProviderKind::Grok, &invalid, None).unwrap_err();
+        assert!(invalid_error.contains(limit), "{invalid_error}");
+        let valid_error = validate_model_input(&ProviderKind::Grok, &valid, None).unwrap_err();
+        assert!(!valid_error.contains(limit), "{valid_error}");
     }
 }

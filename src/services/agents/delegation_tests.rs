@@ -259,6 +259,8 @@ struct FakeControl {
     state: Mutex<Option<Value>>,
     reads: AtomicUsize,
     stops: AtomicUsize,
+    stopped: Mutex<Vec<String>>,
+    answer: Mutex<Option<Value>>,
 }
 
 #[async_trait::async_trait]
@@ -271,14 +273,15 @@ impl DelegationControl for FakeControl {
             .clone()
             .ok_or("input_result_unavailable".into())
     }
-    async fn stop(&self, _: &str) -> Result<Value, String> {
+    async fn stop(&self, channel_id: &str) -> Result<Value, String> {
         self.stops.fetch_add(1, Ordering::SeqCst);
-        Ok(json!({"ok": true}))
+        self.stopped.lock().unwrap().push(channel_id.to_string());
+        Ok(self.answer.lock().unwrap().clone().unwrap_or_default())
     }
 }
 
-/// Only the owner in the requesting channel reaches the APIs; `[중단]` calls turn/stop only while
-/// input-result reports the delegation running, never after it ends or on an unreadable state.
+/// Only the owner in the requesting channel reaches the APIs; `[중단]` cancels the channel the
+/// running execution is on, never the worker agent, nor after it ends or on an unreadable state.
 #[tokio::test(flavor = "current_thread")]
 async fn card_controls_obey_only_the_owner_and_stop_only_a_running_delegation() {
     let origin = DelegationOrigin::new(42, "worker-a").unwrap();
@@ -323,7 +326,14 @@ async fn card_controls_obey_only_the_owner_and_stop_only_a_running_delegation() 
             .await
             .contains("중단을 요청했습니다")
     );
-    assert_eq!(count(&control.stops), 1);
+    assert_eq!(*control.stopped.lock().unwrap(), ["9"]);
+    let refused = json!({"turn_status": "refused", "intent": "not_recorded"});
+    *control.answer.lock().unwrap() = Some(refused);
+    let kept = press(Click::Stop, 7, 42).await;
+    assert!(
+        kept.contains("받아들여지지 않았습니다: not_recorded"),
+        "{kept}"
+    );
 
     let ended = json!({"consumption": "consumed", "channel_id": "9",
         "terminal": {"outcome": "cancelled", "confirmed_at": "2026-11-21T00:00:00Z"}});
@@ -333,5 +343,77 @@ async fn card_controls_obey_only_the_owner_and_stop_only_a_running_delegation() 
         again.contains("중단할 실행이 없습니다") && again.contains("중단됨"),
         "{again}"
     );
-    assert_eq!(count(&control.stops), 1);
+    assert_eq!(count(&control.stops), 2);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn card_controls_use_channel_binding_owner_before_global_owner() {
+    let config: Config = serde_yaml::from_str(
+        r#"
+server: {}
+discord: {owner_id: 7}
+agents:
+  - id: secretary
+    name: Secretary
+    channels:
+      claude: {id: "42", owner_id: " 8 "}
+      codex: {id: "43", owner_id: 9}
+      antigravity: {id: "44"}
+"#,
+    )
+    .unwrap();
+    let control = FakeControl {
+        state: Mutex::new(Some(
+            json!({"consumption": "consumed", "channel_id": "51", "terminal": null}),
+        )),
+        ..Default::default()
+    };
+    let press = |click, origin: &DelegationOrigin, user, channel| {
+        let actor = Actor::for_card_click(
+            Some(&config),
+            config.discord.owner_id,
+            user,
+            ChannelId::new(channel),
+        );
+        let (control, origin) = (&control, origin.clone());
+        async move { click_reply(control, click, &origin, &actor).await }
+    };
+    let calls = || {
+        (
+            control.reads.load(Ordering::SeqCst),
+            control.stops.load(Ordering::SeqCst),
+        )
+    };
+    let origin = DelegationOrigin::new(42, "worker-a").unwrap();
+    for click in [Click::Status, Click::Stop] {
+        for (user, channel) in [(7, 42), (8, 43), (9, 43)] {
+            assert!(
+                press(click, &origin, user, channel)
+                    .await
+                    .contains("소유자만")
+            );
+        }
+    }
+    assert_eq!(calls(), (0, 0));
+
+    assert!(
+        press(Click::Status, &origin, 8, 42)
+            .await
+            .contains("실행 중")
+    );
+    assert_eq!(calls(), (1, 0));
+    assert!(
+        press(Click::Stop, &origin, 8, 42)
+            .await
+            .contains("중단을 요청했습니다")
+    );
+    assert_eq!(calls(), (2, 1));
+
+    let fallback_origin = DelegationOrigin::new(44, "worker-a").unwrap();
+    assert!(
+        press(Click::Status, &fallback_origin, 7, 44)
+            .await
+            .contains("실행 중")
+    );
+    assert_eq!(calls(), (3, 1));
 }

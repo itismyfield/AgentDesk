@@ -64,6 +64,18 @@ impl Fixture {
             ctx_for_chained_dispatch: None,
         }
     }
+    fn queued_in(&self, channel: u64) -> Vec<u64> {
+        crate::services::turn_orchestrator::load_channel_pending_queue_checked(
+            &ProviderKind::Claude,
+            &self.shared.token_hash,
+            ChannelId::new(channel),
+        )
+        .unwrap()
+        .0
+        .iter()
+        .map(|item| item.message_id.get())
+        .collect()
+    }
     /// Every original source still in durable custody, including ones merged into an earlier item.
     fn held_sources(&self) -> Vec<u64> {
         crate::services::turn_orchestrator::load_channel_pending_queue_checked(
@@ -111,10 +123,19 @@ impl Fixture {
     }
     /// The live intake entry for `source`; returns the error text a command reply would carry.
     async fn live(&self, source: u64, checkpoints: &Arc<AtomicUsize>) -> Option<String> {
+        self.live_in(discord_mock::CHANNEL_ID, source, checkpoints)
+            .await
+    }
+    async fn live_in(
+        &self,
+        channel: u64,
+        source: u64,
+        checkpoints: &Arc<AtomicUsize>,
+    ) -> Option<String> {
         let saved = checkpoints.clone();
         let request = IntakeRequest {
             intake_outbox_id: None,
-            channel_id: ChannelId::new(discord_mock::CHANNEL_ID),
+            channel_id: ChannelId::new(channel),
             user_msg_id: MessageId::new(source),
             source_message_ids: vec![MessageId::new(source)],
             busy_followup_retry_user_msg_id: MessageId::new(source),
@@ -149,6 +170,84 @@ impl Fixture {
         .err()
         .map(|error| error.to_string())
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn foreign_o_input_waits_for_home() {
+    use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+    use crate::services::cluster::node_registry::SELF_INSTANCE_ID;
+    use crate::services::discord::runtime_bootstrap::owner_execution;
+    use crate::services::tui_o::{
+        channel_policy::BootChannels, cutover::test_override, ownership::execution,
+    };
+
+    let mut f = Fixture::new().await;
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    f.shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let local = SELF_INSTANCE_ID
+        .get()
+        .map_or("notice-local", String::as_str);
+    let remote = "notice-remote";
+    let configured = discord_mock::CHANNEL_ID + 81;
+    let pg_owned = configured + 1;
+    let blocked = configured + 2;
+    execution::tests::admission(&pool, "claude", pg_owned, remote).await;
+    let config = pg_owned_o_config(pg_owned, local);
+    let mut actual = Vec::new();
+    for (case, channel) in [
+        ("configured home", configured),
+        ("PG owner", pg_owned),
+        ("writer blocked", blocked),
+    ] {
+        let _boot = match channel {
+            id if id == configured => test_override::force_foreign(&[(id, ClaudeTui)], remote),
+            id if id == pg_owned => {
+                test_override::force_boot(BootChannels::validate(&config).unwrap())
+            }
+            id => test_override::force_channels(&[(id, ClaudeTui)]),
+        };
+        if channel == pg_owned {
+            owner_execution::prepare(&ProviderKind::Claude, Some(&pool)).await;
+        }
+        f.state.allow_channel(channel);
+        let notices = f.notices();
+        let checkpoints = Arc::new(AtomicUsize::new(0));
+        let reply = f
+            .live_in(channel, SOURCE + channel - configured + 10, &checkpoints)
+            .await;
+        actual.push((
+            case,
+            f.notices() - notices,
+            checkpoints.load(Ordering::SeqCst),
+            f.queued_in(channel),
+            reply,
+        ));
+    }
+    drop(f);
+    pool.close().await;
+    db.drop().await;
+    assert_eq!(
+        actual,
+        vec![
+            ("configured home", 0, 0, vec![], None),
+            ("PG owner", 0, 0, vec![], None),
+            ("writer blocked", 1, 0, vec![], None),
+        ]
+    );
+}
+
+fn pg_owned_o_config(channel: u64, local: &str) -> crate::config::Config {
+    serde_json::from_value(serde_json::json!({
+        "server": {},
+        "cluster": {"enabled": true, "instance_id": local, "gateway_preferred_instance_id": local},
+        "agents": [{"id": "pg-owned", "name": "fixture", "channels": {
+            "claude": {"id": channel.to_string(), "runtime": "tui"}
+        }}],
+        "tui_o": {"writer": {"channels": [channel]}}
+    }))
+    .unwrap()
 }
 
 #[tokio::test(flavor = "current_thread")]

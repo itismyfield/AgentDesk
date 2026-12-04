@@ -11,25 +11,15 @@ pub(super) mod evidence;
 
 use std::collections::HashMap;
 
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::pieces::PieceWork;
 use crate::services::discord::session_notice::input_notice;
 use crate::services::tui_input::human_frame::history::{self, ObservedAttempt};
-use crate::services::tui_o::shadow::{
-    CapturedRecord, ShadowProvider, SourceRange, UnitKey, UnitKind,
-};
+use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, UnitKey, UnitKind};
+pub use crate::services::tui_o::store::ledger::input_notices::NoticeOrigin;
 use crate::services::tui_prompt_dedupe;
 pub(crate) use crate::services::tui_prompt_dedupe::ClaudeWriterInput as NativeInput;
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NoticeOrigin {
-    pub record: SourceRange,
-    pub logical_session: String,
-    pub binding_seq: u64,
-    pub execution_nonce: String,
-}
 
 /// The writer derives Claude terminal-input notices only where the channel's transcript turns
 /// were confirmed; other channels keep their live owner.

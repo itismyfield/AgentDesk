@@ -217,14 +217,34 @@ fn a_pre_key_refusal_a_later_look_may_clear_is_held_not_retained() {
         (
             1,
             "preparation window ended",
-            Completion::Refused as fn(String) -> Completion,
+            (|r| Ok(Completion::Refused(r))) as fn(String) -> Result<Completion, String>,
             true,
             false,
         ),
-        (2, "writer_unbound", Completion::NotSent, true, false),
-        (3, "owner_refused", Completion::NotSent, true, false),
-        (4, "InvalidInput", Completion::NotSent, true, true),
-        (5, "no proof", Completion::NotSent, false, false),
+        (
+            2,
+            "writer_unbound",
+            |r| Ok(Completion::NotSent(r)),
+            true,
+            false,
+        ),
+        (
+            3,
+            "owner_refused",
+            |r| Ok(Completion::NotSent(r)),
+            true,
+            false,
+        ),
+        (
+            4,
+            "InvalidInput",
+            |r| Ok(Completion::NotSent(r)),
+            true,
+            true,
+        ),
+        (5, "no proof", |r| Ok(Completion::NotSent(r)), false, false),
+        // A vetoed leaf that also returns Err (cold source execution changed) still holds.
+        (6, "cold source execution changed", Err, true, false),
     ] {
         let channel = 8_459_200 + offset;
         let _switch = owner_input::force_pre_key_hold_for_test(channel);
@@ -250,7 +270,7 @@ fn a_pre_key_refusal_a_later_look_may_clear_is_held_not_retained() {
                     if proven {
                         owner_input::vetoed(reason);
                     }
-                    Ok(leaf(reason.into()))
+                    leaf(reason.into())
                 }),
             )
             .await

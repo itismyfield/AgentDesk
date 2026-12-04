@@ -7,8 +7,10 @@ use axum::{
 
 use super::super::{
     ApiRouter, AppState, campaigns, departments, escalation, home_metrics, protected_api_domain,
-    search, server_campaigns, settings, stats,
+    release_notes, search, server_campaigns, settings, stats,
 };
+
+pub(in crate::server::routes) mod human_waits;
 
 // Category: admin
 
@@ -33,6 +35,7 @@ fn campaign_router() -> ApiRouter {
 
 fn server_campaign_router() -> ApiRouter {
     Router::new()
+        .route("/human-waits", get(human_waits::list_human_waits))
         .route(
             "/server-campaigns",
             get(server_campaigns::list).post(server_campaigns::create),
@@ -81,12 +84,24 @@ fn server_campaign_router() -> ApiRouter {
         .layer(DefaultBodyLimit::max(server_campaigns::BODY_LIMIT_BYTES))
 }
 
+/// Release notes carry whole A2UI documents; the PUT answers 413 above the 1 MiB limit.
+fn release_notes_router() -> ApiRouter {
+    Router::new()
+        .route(
+            "/release-notes",
+            get(release_notes::list).put(release_notes::put),
+        )
+        .route("/release-notes/{id}", get(release_notes::get))
+        .layer(DefaultBodyLimit::max(release_notes::BODY_LIMIT_BYTES))
+}
+
 pub(crate) fn router(state: AppState) -> ApiRouter {
     protected_api_domain(
         Router::new()
             .route("/search", get(search::get))
             .merge(campaign_router())
             .merge(server_campaign_router())
+            .merge(release_notes_router())
             .route(
                 "/departments",
                 get(departments::list_departments).post(departments::create_department),

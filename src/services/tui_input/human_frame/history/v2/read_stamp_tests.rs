@@ -199,8 +199,41 @@ fn a_renumbered_barrier_leaves_another_channels_classification_readable() {
     let path = dir.path().join("frames.json");
     let barred = Fixture::at(path.clone(), 85360003, true);
     bar(&barred);
-    let outcome = Fixture::outcome(Disposition::Cancelled);
     let history = &barred.history;
+    let other = Fixture::at(dir.path().join("other.json"), 85360004, true);
+    history.prepare(NS, &other.input).unwrap();
+    history.prepare_native(NS, &other.ticket).unwrap();
+
+    let transcript = &barred.ticket.source.as_ref().unwrap().transcript;
+    let original = transcript.with_extension("original");
+    let contents = std::fs::read(transcript).unwrap();
+    let check = |completed| {
+        std::fs::rename(transcript, &original).unwrap();
+        for replaced in [false, true] {
+            if replaced {
+                std::fs::write(transcript, &contents).unwrap();
+                assert_ne!(stat(transcript).ino, stat(&original).ino);
+            }
+            assert!(
+                history
+                    .native_classification_for_channel(barred.ticket.channel_id)
+                    .is_err()
+            );
+            assert!(history.native_classification_registrations().is_err());
+            let view = history.native_classification_for_channel(other.ticket.channel_id);
+            if completed {
+                let view = view.expect("completed barrier must leave the other channel readable");
+                assert_eq!(view.registrations.len(), 1);
+                assert_eq!(view.registrations[0].ticket, other.ticket);
+            } else {
+                assert!(view.is_err(), "open barrier must remain strict");
+            }
+        }
+        std::fs::rename(&original, transcript).unwrap();
+    };
+
+    check(false);
+    let outcome = Fixture::outcome(Disposition::Cancelled);
     assert_eq!(
         history.record_native_outcome(NS, &barred.ticket, &outcome),
         Ok(true)
@@ -209,20 +242,17 @@ fn a_renumbered_barrier_leaves_another_channels_classification_readable() {
         history.ack_native_cleanup(NS, &barred.ticket, &outcome),
         Ok(true)
     );
-    let other = Fixture::at(path.clone(), 85360004, true);
+    check(true);
+
     let raw = std::fs::read_to_string(&path).unwrap();
     let [dev, ino] = barred.ticket.source.as_ref().unwrap().file;
-    for (stored, seen) in [([dev + 1, ino], Some(1)), ([dev, ino + 1], None)] {
-        let file = [json!([dev, ino]), json!(stored)].map(|file| file.to_string());
-        std::fs::write(&path, raw.replace(&file[0], &file[1])).unwrap();
-        let view =
-            Registry::at(path.clone()).native_classification_for_channel(other.ticket.channel_id);
-        assert_eq!(
-            view.ok().map(|view| view.registrations.len()),
-            seen,
-            "{stored:?}"
-        );
-    }
+    let [stored, renumbered] = [json!([dev, ino]), json!([dev + 1, ino])].map(|f| f.to_string());
+    std::fs::write(&path, raw.replace(&stored, &renumbered)).unwrap();
+    let view = Registry::at(path)
+        .native_classification_for_channel(other.ticket.channel_id)
+        .unwrap();
+    assert_eq!(view.registrations.len(), 1);
+    assert_eq!(view.registrations[0].ticket, other.ticket);
 }
 
 #[test]

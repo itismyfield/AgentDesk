@@ -264,7 +264,7 @@ fn demote(work: &mut [OwedWork], outcome: Reevaluation) -> Reevaluation {
 
 fn unit_key(derived: &Derived) -> Option<&UnitKey> {
     match derived {
-        Derived::Piece(piece) => Some(&piece.unit_key),
+        Derived::Piece(piece) | Derived::Image(piece, _) => Some(&piece.unit_key),
         Derived::Excluded { unit_key, .. } => Some(unit_key),
         Derived::Blocked { .. } => None,
     }
@@ -273,7 +273,7 @@ fn unit_key(derived: &Derived) -> Option<&UnitKey> {
 /// Only a recorded Posted or a legitimate Excluded settles work; any other outcome is kept debt.
 pub(super) fn acked(ledger: &LedgerState, derived: &Derived) -> bool {
     match derived {
-        Derived::Piece(piece) => {
+        Derived::Piece(piece) | Derived::Image(piece, _) => {
             let latest = ledger.latest_piece(&piece.unit_key, piece.index);
             let posted =
                 latest.is_some_and(|(_, p)| matches!(p.outcome, Some(PieceOutcome::Posted(_))));
@@ -331,8 +331,10 @@ pub(crate) async fn deliver_owed<P: DiscordPort, L: DeliveryLease, A: AlarmSink>
             || episode.as_ref().is_some_and(|e| held_episodes.contains(e));
         let record = match (&work.derived, &work.origin) {
             _ if behind => Err("held_behind_earlier_work"),
-            (Derived::Piece(_), None) => return,
-            (Derived::Piece(_), Some(origin)) => admission::lookup(origin).map(Some),
+            (Derived::Piece(_) | Derived::Image(..), None) => return,
+            (Derived::Piece(_) | Derived::Image(..), Some(origin)) => {
+                admission::lookup(origin).map(Some)
+            }
             _ => Ok(None),
         };
         let step = match &record {
