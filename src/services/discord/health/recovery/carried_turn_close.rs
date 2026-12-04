@@ -131,7 +131,7 @@ async fn close_channel(
 }
 
 /// Why a pass left a channel's carried turn open.
-enum Kept {
+pub(super) enum Kept {
     /// Nothing carried: the channel's ordinary state, not logged.
     NoRow,
     Because(String),
@@ -237,7 +237,9 @@ async fn try_close(
     if unverified_input && !matches!(&carried, Carried::Row(row) if session_superseded(row, &end)) {
         return Err(kept("unverified_carried_input"));
     }
-    o_delivered_through(channel, &end).await.map_err(kept)?;
+    o_delivered_through(channel, &end.source, end.through)
+        .await
+        .map_err(kept)?;
     // Injection holds this lock through its paste and settlement; a busy lock is this tick's no-op.
     let Ok(transition) = shared
         .session_transition_locks
@@ -403,7 +405,7 @@ async fn still_closed(
 
 /// An unconfirmed injection settled at or after the transcript last grew may have reached the pane
 /// with no record yet; an observed one left a receipt the reader tracks per input.
-fn input_delivered_since(
+pub(super) fn input_delivered_since(
     provider: &ProviderKind,
     channel: ChannelId,
     end: &ClosedBoundary,
@@ -433,7 +435,7 @@ async fn unchanged_under_lock(
 
 /// A named input's receipt must commit before its only row is archived. Only with `mark` does a
 /// failure mark the row for settlement, which would remove an unproven row without its notice.
-async fn commit_receipt(
+pub(super) async fn commit_receipt(
     shared: &SharedData,
     provider: &ProviderKind,
     row: &InflightTurnState,
@@ -501,7 +503,11 @@ async fn tell_unverified_close(
 }
 
 /// O, asked after the native end was read, owes nothing and captured that source through it.
-async fn o_delivered_through(channel: ChannelId, end: &ClosedBoundary) -> Result<(), String> {
+pub(super) async fn o_delivered_through(
+    channel: ChannelId,
+    path: &Path,
+    end: u64,
+) -> Result<(), String> {
     let readiness = crate::services::tui_o::writer::host::process_readiness();
     let Some(owed) = readiness
         .undelivered_after(channel.get(), OWED_READ_LIMIT)
@@ -534,10 +540,10 @@ async fn o_delivered_through(channel: ChannelId, end: &ClosedBoundary) -> Result
     let source = owed
         .captured
         .iter()
-        .find(|(path, _)| same_source(path, &end.source));
+        .find(|(captured, _)| same_source(captured, path));
     match source {
-        Some((_, through)) if *through >= end.through => Ok(()),
-        Some((_, through)) => Err(format!("o_capture_behind:{through}<{}", end.through)),
+        Some((_, through)) if *through >= end => Ok(()),
+        Some((_, through)) => Err(format!("o_capture_behind:{through}<{end}")),
         None => Err(format!("o_source_unbound:sources={}", owed.captured.len())),
     }
 }

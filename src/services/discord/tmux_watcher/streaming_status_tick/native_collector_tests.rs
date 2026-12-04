@@ -591,6 +591,7 @@ fn native_collector_case(test_name: &str, mode: u8) {
         }
         let before_relay = load_inflight_state(&fx.provider, fx.channel.get());
         let context = TerminalRelayPlanContext {
+            source_epoch: None,
             evidence_source: None,
             http: &rec.http,
             shared: &shared,
