@@ -225,22 +225,6 @@ pub struct OpenCodeWarmServerSnapshot {
     pub suspicious_active_leak: bool,
 }
 
-impl OpenCodeWarmServerSnapshot {
-    /// Public-safe subset (spec C-3): drops pid, port, basenames, key_hash, and
-    /// the startup tail. The public `/api/health` path uses aggregate counts
-    /// (see `opencode_warm_pool_json`) rather than per-server objects, so this
-    /// per-server projection is reserved for redaction tests and future use.
-    #[cfg(test)]
-    pub fn redacted_public(&self) -> serde_json::Value {
-        serde_json::json!({
-            "active_sessions": self.active_sessions,
-            "idle_secs": self.idle_secs,
-            "running": self.running,
-            "suspicious_active_leak": self.suspicious_active_leak,
-        })
-    }
-}
-
 fn sha256_hex16(input: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(input.as_bytes());
@@ -2854,6 +2838,21 @@ mod tests {
     // -----------------------------------------------------------------------
     // Resident warm-pool diagnostics (REQ-001..REQ-006)
     // -----------------------------------------------------------------------
+
+    impl OpenCodeWarmServerSnapshot {
+        /// Public-safe subset (spec C-3): drops pid, port, basenames, key_hash, and
+        /// the startup tail. The public `/api/health` path uses aggregate counts
+        /// (see `opencode_warm_pool_json`) rather than per-server objects, so this
+        /// per-server projection is reserved for redaction tests and future use.
+        pub fn redacted_public(&self) -> serde_json::Value {
+            serde_json::json!({
+                "active_sessions": self.active_sessions,
+                "idle_secs": self.idle_secs,
+                "running": self.running,
+                "suspicious_active_leak": self.suspicious_active_leak,
+            })
+        }
+    }
 
     fn fake_snapshot() -> OpenCodeWarmServerSnapshot {
         let key_input = "/usr/local/bin/opencode\u{0}/Users/dev/projects/myapp";
