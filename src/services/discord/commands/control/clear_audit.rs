@@ -47,13 +47,9 @@ async fn record(
     result: &anyhow::Result<ClearReport>,
 ) {
     let channel_id = channel.get().to_string();
-    let session_key = result
-        .as_ref()
-        .ok()
-        .and_then(|report| report.session_key.as_deref());
-    let (entity_type, entity_id) = match session_key {
-        Some(key) => ("session", key),
-        None => ("channel", channel_id.as_str()),
+    let (session_key, hosted_session_id) = match result {
+        Ok(report) => (report.session_key.as_deref(), report.hosted_session_id),
+        Err(_) => (None, None),
     };
     let outcome = match result {
         Err(_) => "failed",
@@ -63,10 +59,14 @@ async fn record(
     let detail = serde_json::json!({ "command": command, "outcome": outcome });
     if let Err(error) = sqlx::query(
         "INSERT INTO audit_logs (entity_type, entity_id, action, actor, detail)
-         VALUES ($1, $2, 'reset', $3, $4)",
+         SELECT CASE WHEN session_key IS NULL THEN 'channel' ELSE 'session' END,
+                COALESCE(session_key, $3), 'reset', $4, $5
+         FROM (SELECT COALESCE($1, (SELECT session_key FROM sessions WHERE id = $2))
+                      AS session_key) AS target",
     )
-    .bind(entity_type)
-    .bind(entity_id)
+    .bind(session_key)
+    .bind(hosted_session_id)
+    .bind(channel_id)
     .bind(actor.get().to_string())
     .bind(detail)
     .execute(pool)
