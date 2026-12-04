@@ -244,6 +244,13 @@ fn input(text: &str, origin: Option<&str>) -> Value {
 
 #[tokio::test(flavor = "current_thread")]
 async fn announce_audit_records_verified_actor_once_pg() {
+    use crate::api_caller_observability::AuthStrength;
+    use crate::domain::outbound::key::ManualOutboundDeliveryId;
+    use crate::services::discord::announce_audit::AnnounceActor;
+    use crate::services::discord::outbound::send_gate::{
+        ManualOutboundOptions, send_message_with_backends_and_delivery_options,
+    };
+
     const CHANNEL: u64 = 7_811_346;
     const TOKEN: &str = "announce-audit-fixture-bearer";
     const MESSAGE: &str = "announce body with fixture-secret-value";
@@ -313,8 +320,54 @@ async fn announce_audit_records_verified_actor_once_pg() {
         );
         let recorded = rows[index].3.to_string();
         assert!(!recorded.contains(MESSAGE));
+        assert!(!recorded.contains("fixture-secret-value"));
         assert!(!recorded.contains(TOKEN));
     }
+
+    // Supply the existing internal delivery ID to exercise the real duplicate response.
+    let target = format!("channel:{CHANNEL}");
+    let delivery_id = ManualOutboundDeliveryId {
+        correlation_id: "announce-audit-fixture",
+        semantic_event_id: "duplicate",
+    };
+    let send = |actor| {
+        send_message_with_backends_and_delivery_options(
+            f.registry.as_ref(),
+            Some(&f.pool),
+            &target,
+            MESSAGE,
+            "imessage-sender",
+            "announce",
+            None,
+            Some(delivery_id),
+            ManualOutboundOptions {
+                announce_audit_actor: Some(actor),
+                ..Default::default()
+            },
+        )
+    };
+    let (status, posted) = send(AnnounceActor::direct_cli()).await;
+    assert_eq!(status, "200 OK", "{posted}");
+    let posted: Value = serde_json::from_str(&posted).unwrap();
+    let (status, duplicate) = send(AnnounceActor::from(AuthStrength::ServerAdmin)).await;
+    assert_eq!(status, "200 OK", "{duplicate}");
+    let duplicate: Value = serde_json::from_str(&duplicate).unwrap();
+    assert_eq!(duplicate["delivery"], "duplicate");
+    assert_eq!(duplicate["message_id"], posted["message_id"]);
+    assert_eq!(f.discord_posts.load(Ordering::SeqCst), 3);
+
+    let rows: Vec<(String, Value)> =
+        sqlx::query_as("SELECT actor, detail FROM audit_logs WHERE action = 'inject' ORDER BY id")
+            .fetch_all(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(rows.len(), 3, "the duplicate did not add an audit row");
+    let uid = unsafe { libc::geteuid() };
+    assert_eq!(rows[2].0, format!("cli:uid:{uid}"));
+    assert_eq!(
+        rows[2].1,
+        json!({"channel_id": CHANNEL.to_string(), "message_id": posted["message_id"], "outcome": "discord_posted"})
+    );
     f.close().await;
 }
 

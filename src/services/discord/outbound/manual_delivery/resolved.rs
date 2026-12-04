@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::discord::announce_audit::{self, AnnounceActor};
 
 #[derive(Clone, Copy)]
 pub(in crate::services::discord::outbound) struct ManualNotification<'a> {
@@ -29,7 +30,7 @@ pub(in crate::services::discord::outbound) async fn send_resolved_manual_message
     dedup: &OutboundDeduper,
     request: ResolvedManualMessage<'_>,
 ) -> (&'static str, String) {
-    send_resolved_with_origin(client, dedup, request, None).await
+    send_resolved_with_origin(client, dedup, request, None, None).await
 }
 
 async fn send_resolved_with_origin<C: ManualOutboundClient>(
@@ -37,6 +38,7 @@ async fn send_resolved_with_origin<C: ManualOutboundClient>(
     dedup: &OutboundDeduper,
     request: ResolvedManualMessage<'_>,
     origin: Option<&crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
+    announce_actor: Option<AnnounceActor>,
 ) -> (&'static str, String) {
     let ResolvedManualMessage {
         channel_id_raw,
@@ -94,6 +96,10 @@ async fn send_resolved_with_origin<C: ManualOutboundClient>(
             message_id,
             delivery,
         } => {
+            if let (Some(pool), Some(actor)) = (pg_pool, announce_actor) {
+                announce_audit::record_post(pool, actor, channel_id_raw, &message_id, delivery)
+                    .await;
+            }
             let ts = chrono::Local::now().format("%H:%M:%S");
             let emoji = manual_delivery_log_emoji(bot);
             let delivery_tag = delivery
@@ -163,7 +169,13 @@ pub(in crate::services::discord::outbound) async fn send_authorized_manual_messa
                 request.notification.source,
             ));
     let request_source = request.notification.source;
-    let send = send_resolved_with_origin(client, dedup, request, options.output_origin.as_ref());
+    let send = send_resolved_with_origin(
+        client,
+        dedup,
+        request,
+        options.output_origin.as_ref(),
+        options.announce_audit_actor,
+    );
     let send = super::super::notification_policy::source_scoped(
         request_source,
         options.notice_class,

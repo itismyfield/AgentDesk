@@ -387,6 +387,7 @@ pub(crate) async fn cmd_send_to_agent(
             channel_kind,
             prefix,
             Some(expect_reply),
+            crate::services::discord::announce_audit::AnnounceActor::direct_cli(),
         )
         .await
         .map_err(|error| error.one_line())?;
