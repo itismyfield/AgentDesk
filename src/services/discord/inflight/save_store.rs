@@ -206,7 +206,7 @@ mod tests {
             ProviderKind::Codex,
             channel_id,
             Some("adk-test".to_string()),
-            343_742_347_365_974_026,
+            42_001,
             77_010,
             18,
             "user prompt".to_string(),
@@ -257,6 +257,7 @@ mod tests {
 
         let persisted = super::super::load_inflight_state(&ProviderKind::Codex, state.channel_id)
             .expect("persisted restart row");
+        assert!(persisted.request_owner_user_id == 42_001);
         assert_eq!(persisted.full_response, cleaned);
         assert!(!persisted.full_response.contains("API_FRICTION:"));
         assert_ne!(persisted.full_response, raw);
