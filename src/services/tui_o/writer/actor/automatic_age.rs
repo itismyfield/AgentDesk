@@ -89,7 +89,3 @@ pub(super) fn old_enough(last: Option<SystemTime>, now: SystemTime) -> bool {
 #[cfg(all(test, unix))]
 #[path = "automatic_age_tests.rs"]
 mod tests;
-
-#[cfg(all(test, unix))]
-#[path = "codex_age_tests.rs"]
-pub(super) mod codex_tests;

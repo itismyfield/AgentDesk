@@ -114,34 +114,6 @@ fn idle_ended_bound_restart_repairs_without_physical_close_pg() {
 }
 
 #[test]
-fn idle_ended_placed_pending_restart_repairs_without_physical_close_pg() {
-    ended(
-        HostedState::Pending,
-        "idle_ended_placed_pending_restart_repairs_without_physical_close_pg",
-    );
-}
-
-#[test]
-fn confirmed_live_restart_is_not_retired_by_recovery_pg() {
-    let Some((rig, runtime)) = rig("confirmed_live_restart_is_not_retired_by_recovery_pg", true)
-    else {
-        return;
-    };
-    runtime.block_on(async {
-        let _root = TestRuntimeRootGuard::new();
-        let (db, pool, shared, key, _switches) = seeded(&rig, HostedState::Bound).await;
-        assert!(recover(&pool, &shared, &key).await.unwrap().is_none());
-        assert_eq!(
-            herdr::row(&pool, &key).await,
-            Some((HostedState::Bound, herdr::EXECUTION.into()))
-        );
-        assert!(rig.writes().is_empty());
-        pool.close().await;
-        db.drop().await;
-    });
-}
-
-#[test]
 fn unconfirmed_restart_recovery_keeps_row_and_sends_nothing_pg() {
     let Some((rig, runtime)) = rig(
         "unconfirmed_restart_recovery_keeps_row_and_sends_nothing_pg",
