@@ -210,6 +210,7 @@ mod tests {
         body::{Body, to_bytes},
         http::{Method, Request, header},
     };
+    use chrono::Days;
     use std::sync::Arc;
     use tower::ServiceExt;
 
@@ -288,12 +289,18 @@ mod tests {
         let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         let app = app(Some(pool.clone()));
+        let today: NaiveDate = sqlx::query_scalar("SELECT CURRENT_DATE")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let date = |days_ago| (today - Days::new(days_ago)).to_string();
+        let (start, end) = (date(7), date(6));
 
         // Upload, then the same period again: the second PUT replaces the first.
-        let (status, first) = put_note(&app, note("2026-12-01", "2026-12-02", "first")).await;
+        let (status, first) = put_note(&app, note(&start, &end, "first")).await;
         assert_eq!(status, StatusCode::OK, "{first}");
         assert_eq!(first["replaced"], json!(false));
-        let second = json!({"period_start": "2026-12-01", "period_end": "2026-12-02",
+        let second = json!({"period_start": start, "period_end": end,
             "title": "second", "messages": [{"surfaceUpdate": {"surfaceId": "main"}}],
             "data_model": {"deploys": 5}});
         let (status, replaced) = put_note(&app, second.to_string()).await;
@@ -303,16 +310,15 @@ mod tests {
         assert!(replaced.get("messages").is_none(), "PUT answers a summary");
 
         // The list is ordered by period_end, newest first.
-        put_note(&app, note("2026-12-02", "2026-12-03", "newest")).await;
-        put_note(&app, note("2026-11-29", "2026-11-30", "oldest")).await;
-        assert_eq!(listed_titles(&app).await, ["newest", "second", "oldest"]);
+        put_note(&app, note(&date(2), &date(1), "newest")).await;
+        assert_eq!(listed_titles(&app).await, ["newest", "second"]);
 
         // One issue in full; unknown ids are 404.
         let path = format!("/release-notes/{}", first["id"]);
         let (status, full) = send(&app, Method::GET, &path, None).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(full["title"], json!("second"));
-        assert_eq!(full["period_start"], json!("2026-12-01"));
+        assert_eq!(full["period_start"], json!(start));
         assert_eq!(full["messages"], second["messages"]);
         assert_eq!(full["data_model"], json!({"deploys": 5}));
         for missing in ["/release-notes/999999", "/release-notes/not-a-number"] {
@@ -322,35 +328,27 @@ mod tests {
             );
         }
 
-        // An issue last written 8 days ago is hidden from reads before any PUT ...
-        sqlx::query(
-            "UPDATE release_notes SET updated_at = NOW() - INTERVAL '8 days' WHERE title = 'oldest'",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        let (oldest_id,): (i64,) =
-            sqlx::query_as("SELECT id FROM release_notes WHERE title = 'oldest'")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        // A fresh upload can already be expired if its period ended eight days ago.
+        let (status, expired) = put_note(&app, note(&date(9), &date(8), "expired")).await;
+        assert_eq!(status, StatusCode::OK, "{expired}");
         assert_eq!(listed_titles(&app).await, ["newest", "second"]);
-        let oldest = format!("/release-notes/{oldest_id}");
+        let expired_path = format!("/release-notes/{}", expired["id"]);
         assert_eq!(
-            send(&app, Method::GET, &oldest, None).await.0,
+            send(&app, Method::GET, &expired_path, None).await.0,
             StatusCode::NOT_FOUND
         );
 
-        // ... and the next PUT deletes it.
-        let (status, body) = put_note(&app, note("2026-12-03", "2026-12-03", "today")).await;
+        let today = date(0);
+        let (status, body) = put_note(&app, note(&today, &today, "today")).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["expired_deleted"], json!(1));
         let (left,): (i64,) =
-            sqlx::query_as("SELECT COUNT(*) FROM release_notes WHERE title = 'oldest'")
+            sqlx::query_as("SELECT COUNT(*) FROM release_notes WHERE title = 'expired'")
                 .fetch_one(&pool)
                 .await
                 .unwrap();
         assert_eq!(left, 0);
+        assert_eq!(listed_titles(&app).await, ["today", "newest", "second"]);
         drop(pool);
         fixture.drop().await;
     }
