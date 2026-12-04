@@ -1212,16 +1212,7 @@ fn an_idle_pane_takes_each_queued_front_once_through_its_own_observer() {
     rig.runtime.block_on(admitted);
     let session = uuid::Uuid::new_v4().to_string();
     let elsewhere = tempfile::tempdir().unwrap();
-    let (fronts, inbox) = std::sync::mpsc::channel::<(Front, Settled)>();
-    let fronts = std::sync::Mutex::new(fronts);
-    let idle: Handoff = Arc::new(move |front| {
-        let (settled, answer) = tokio::sync::oneshot::channel();
-        let sent = fronts.lock().unwrap().send((front, settled));
-        Box::pin(async move {
-            sent.map_err(|e| e.to_string())?;
-            answer.await.map_err(|e| e.to_string())?
-        })
-    });
+    let (idle, inbox) = handoff_inbox();
     let drive = owner_drive(
         (rig.mailbox.clone(), None),
         (ProviderKind::Claude, rig.channel),
@@ -1867,16 +1858,7 @@ fn a_pane_under_another_account_is_replaced_before_any_front_is_written() {
     crate::services::tmux_common::write_tmux_session_auth_profile(&rig.name, "account-a").unwrap();
     let session = uuid::Uuid::new_v4().to_string();
     let elsewhere = tempfile::tempdir().unwrap();
-    let (fronts, inbox) = std::sync::mpsc::channel::<(Front, Settled)>();
-    let fronts = std::sync::Mutex::new(fronts);
-    let idle: Handoff = Arc::new(move |front| {
-        let (settled, answer) = tokio::sync::oneshot::channel();
-        let sent = fronts.lock().unwrap().send((front, settled));
-        Box::pin(async move {
-            sent.map_err(|e| e.to_string())?;
-            answer.await.map_err(|e| e.to_string())?
-        })
-    });
+    let (idle, inbox) = handoff_inbox();
     let drive = owner_drive(
         (rig.mailbox.clone(), None),
         (ProviderKind::Claude, rig.channel),
