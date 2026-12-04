@@ -272,13 +272,82 @@ fn regrants_of_one_held_original_post_its_notice_once_and_edit_it() {
 
 /// Delivers the owner's front unit at `now` through its exact attempt.
 fn deliver(owner: &mut Owner, now: u64) {
+    deliver_through(owner, now, Fault::None);
+}
+
+/// Delivers as `deliver`; under `fault` the settle's commit stays unconfirmed until a recovery.
+fn deliver_through(owner: &mut Owner, now: u64, fault: Fault) {
     let claimed = claim(owner);
     owner.open_episode(&claimed.0, now);
     let key = reserve(owner, &claimed).unwrap();
     drop(owner.arm_bootstrap(&key, now).unwrap());
     owner.payload_started(&key, now).unwrap();
     owner.approve_first_key(&key, &|| now).unwrap();
-    owner.settle(&key, true, now).unwrap();
+    owner.fault = fault;
+    let settled = owner.settle(&key, true, now);
+    owner.fault = Fault::None;
+    if fault == Fault::None {
+        settled.unwrap();
+    } else {
+        assert!(settled.is_err(), "unconfirmed settle");
+        owner.recover().unwrap();
+    }
+}
+
+/// A held original's notice, posted at 30 s, whose episode a live turn ended at 40 s: the wait
+/// that starts again at 150 s edits the same message at 2 min of its own, not at once.
+#[test]
+fn a_later_episode_times_its_notice_from_its_own_start() {
+    use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channel = 8_459_303;
+    let _switch = force_pre_key_hold_for_test(channel);
+    let dir = queue_dir();
+    let mut owner = owner(&dir, &[]);
+    let mut original = item(81, 7);
+    original.channel_id = Some(channel);
+    owner.enqueue_fixture(&original).unwrap();
+    let front = owner.front().unwrap();
+    owner
+        .hold_readiness(&front, "idle_evidence_pending", 0)
+        .unwrap();
+    let posted = owner.claim_hold_notice(30_000).unwrap().expect("30 s post");
+    assert!(owner.finish_hold_notice(&posted, Some(9_003)).unwrap());
+    owner.end_episode_for_turn(&front).unwrap();
+    owner.grant_front(&front).unwrap();
+    owner.open_episode(&front, 150_000);
+    owner.keep_episode(&front, 150_000).unwrap();
+    let mut claimed = vec![];
+    for now in (150_000..=270_000).step_by(10_000) {
+        if let Some(request) = owner.claim_hold_notice(now).unwrap() {
+            claimed.push((now, request.stage, request.edit));
+        }
+    }
+    assert_eq!(claimed, [(270_000, 2, Some(9_003))]);
+}
+
+/// A restart's first delivery whose settle only a later recovery confirmed still warms the
+/// session: the next input is told at 30 s.
+#[test]
+fn a_recovered_first_delivery_warms_the_session() {
+    use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channel = 8_459_304;
+    let _switch = force_pre_key_hold_for_test(channel);
+    let dir = queue_dir();
+    drop(owner(&dir, &[]));
+    let mut owner = Owner::adopt(dir.path().join("q.json"), "readiness".into()).unwrap();
+    for id in [90, 91] {
+        let mut input = item(id, 7);
+        input.channel_id = Some(channel);
+        owner.enqueue_fixture(&input).unwrap();
+    }
+    deliver_through(&mut owner, 0, Fault::Sync);
+    let front = owner.front().unwrap();
+    owner.grant_front(&front).unwrap();
+    owner.open_episode(&front, 0);
+    let told = owner.claim_hold_notice(30_000).unwrap().map(|r| r.stage);
+    assert_eq!(told, Some(1));
 }
 
 /// A restart's first input (cold session) posts no readiness notice for 60 s; ready

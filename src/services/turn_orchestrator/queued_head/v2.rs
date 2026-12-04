@@ -74,6 +74,9 @@ pub struct Owner {
     /// and a restart's adoption becomes so once it settles a delivered input. Until then its
     /// hold notice waits out the cold grace. Never persisted.
     warm: bool,
+    /// Whether the open commit candidate settles a delivered input: its landing, here or in a
+    /// later recovery, warms the session.
+    warming: bool,
 }
 
 /// The owner's unattempted front as the drive hands it on: its slot's ticket and the original.
@@ -247,6 +250,7 @@ impl Owner {
             last_success_sequence: 0,
             starts: start_failure::Starts::default(),
             warm,
+            warming: false,
         };
         // A restored bootstrap is possibly sent; missing deadline never proves NotSent.
         let mut restored = owner.snapshot.clone();

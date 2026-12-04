@@ -219,7 +219,7 @@ impl HoldNotice {
         }
     }
 
-    fn names(&self, member: &RefusedMember) -> bool {
+    pub(super) fn names(&self, member: &RefusedMember) -> bool {
         self.identity == member.identity && self.fingerprint == member.fingerprint
     }
 }

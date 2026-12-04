@@ -467,7 +467,12 @@ impl SnapshotV2 {
                 || hold.identity != member.identity
                 || hold.fingerprint != member.fingerprint
         });
-        self.readiness_holds.len() != before
+        // Its notice keeps its message, but a later episode times its stages from its own start.
+        let mut unpinned = false;
+        for notice in (self.hold_notices.iter_mut()).filter(|notice| notice.names(member)) {
+            unpinned |= notice.started_at_ms.take().is_some();
+        }
+        self.readiness_holds.len() != before || unpinned
     }
 
     /// A retry keeps the first deadline and the first unit it covers.

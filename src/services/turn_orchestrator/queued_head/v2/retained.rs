@@ -163,8 +163,13 @@ impl Owner {
                 .ok_or("active head disappeared")?
                 .phase = HeadPhase::Unknown;
         }
-        self.commit(next)?;
-        self.warm |= delivered;
+        // Only this transition's own candidate may warm the session when it lands.
+        self.warming = delivered && self.pending.is_none();
+        let committed = self.commit(next);
+        if self.pending.is_none() {
+            self.warming = false;
+        }
+        committed?;
         self.project_slots();
         Ok(())
     }
