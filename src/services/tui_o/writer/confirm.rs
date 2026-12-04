@@ -182,7 +182,9 @@ async fn settle_filtered<P: DiscordPort>(
 ) -> Verdict {
     let look_delays = (FIRST_LOOK, LAST_LOOK);
     #[cfg(any(test, feature = "test-support"))]
-    let look_delays = LOOK_DELAYS.try_with(|delays| *delays).unwrap_or(look_delays);
+    let look_delays = LOOK_DELAYS
+        .try_with(|delays| *delays)
+        .unwrap_or(look_delays);
     let (first_look, last_look) = look_delays;
     let looks = async {
         tokio::time::sleep(first_look).await;

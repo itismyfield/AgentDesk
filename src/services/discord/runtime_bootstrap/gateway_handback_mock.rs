@@ -19,7 +19,8 @@ pub(super) async fn fast_keepalive_fixture() -> (Fixture, impl Drop) {
             KEEPALIVE_INTERVAL.with(|interval| interval.set(self.0));
         }
     }
-    let tick = Restore(KEEPALIVE_INTERVAL.with(|interval| interval.replace(Some(Duration::from_secs(1)))));
+    let tick =
+        Restore(KEEPALIVE_INTERVAL.with(|interval| interval.replace(Some(Duration::from_secs(1)))));
     (Fixture::new().await, tick)
 }
 

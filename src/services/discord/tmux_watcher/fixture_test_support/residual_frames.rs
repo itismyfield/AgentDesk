@@ -44,8 +44,10 @@ pub(in super::super) async fn unposted_residual_frames() {
     with_pool(async |pool| {
         for (large, replayed) in [(true, true), (true, false), (false, true), (false, false)] {
             let root = tempfile::tempdir().unwrap();
-            let _root =
-                TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_ROOT_DIR", root.path());
+            let _root = TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                "AGENTDESK_ROOT_DIR",
+                root.path(),
+            );
             residual_frame_case(pool, replayed, false, large, false).await;
         }
     })
@@ -53,7 +55,8 @@ pub(in super::super) async fn unposted_residual_frames() {
 }
 
 async fn with_pool(run: impl AsyncFnOnce(&sqlx::PgPool)) {
-    let db = DispatchPostgresTestDb::create("i7441r_large_frame", "long terminal evidence frame").await;
+    let db =
+        DispatchPostgresTestDb::create("i7441r_large_frame", "long terminal evidence frame").await;
     let pool = db.connect_and_migrate().await;
     run(&pool).await;
     pool.close().await;
