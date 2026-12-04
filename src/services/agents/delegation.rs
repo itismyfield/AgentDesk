@@ -1,6 +1,6 @@
 //! A delegation: a handoff whose origin names the requesting channel, which gets one result card
 //! per ended execution and `[상태]`/`[중단]` controls backed by input-result and the cancel of the
-//! channel turn it names. A result card is posted only for an execution the named worker ran; a
+//! channel turn it names. A result card is posted only for the execution its handoff recorded; a
 //! report an agent sends itself through `/message` is not checked here.
 
 use poise::serenity_prelude::ChannelId;
@@ -28,10 +28,10 @@ const RESULT_DEDUPE_PREFIX: &str = "delegation-result:";
 /// sent and later pruned is never posted again.
 const PUBLISH_WINDOW_HOURS: i32 = 24;
 const PUBLISH_BATCH: i64 = 32;
-/// The durable record of each minted origin with the worker's channels at that moment, written
-/// before the worker can start, so later agent settings never decide who ran it.
-const MINTED_AUDIT_TYPE: &str = "delegation";
-const MINTED_CHANNELS_PREFIX: &str = "minted channels=";
+/// The durable record of the channel a delegation's execution starts in, committed before it
+/// starts, so a result is checked against what ran it rather than against agent settings.
+const TARGET_AUDIT_TYPE: &str = "delegation_target";
+const TARGET_PREFIX: &str = "channel=";
 /// Where a result whose origin does not match the delegation records is kept instead of posted.
 const WITHHELD_AUDIT_TYPE: &str = "delegation_result";
 const WITHHELD_AUDIT_ACTOR: &str = "delegation-result-publisher";
@@ -115,30 +115,17 @@ pub async fn handoff_origin(
         .await
         .map_err(|_| (503, "delegation_requester_unavailable"))?
         .ok_or((404, "delegation_requester_not_found"))?;
-    let channel = bindings
-        .primary_channel()
-        .as_deref()
-        .and_then(channel_number);
+    let channel = bindings.primary_channel().and_then(|channel| {
+        crate::services::dispatches::outbox_route::resolve_channel_alias_pub(&channel)
+            .or_else(|| channel.parse::<u64>().ok())
+            .filter(|id| *id > 0)
+    });
     let (Some(channel), Some(requester_provider)) =
         (channel, bindings.resolved_primary_provider_kind())
     else {
         return Err((422, "delegation_requester_has_no_channel"));
     };
     let origin = DelegationOrigin::new(channel, to_agent_id).map_err(|e| (400, e))?;
-    let worker_channels = worker_channels(pool, &origin.worker_agent)
-        .await
-        .map_err(|_| (503, "delegation_record_unavailable"))?;
-    let channels: Vec<String> = worker_channels.iter().map(u64::to_string).collect();
-    sqlx::query(
-        "INSERT INTO audit_logs (entity_type, entity_id, action, actor) VALUES ($1, $2, $3, $4)",
-    )
-    .bind(MINTED_AUDIT_TYPE)
-    .bind(origin.id())
-    .bind(format!("{MINTED_CHANNELS_PREFIX}{}", channels.join(",")))
-    .bind(from_agent_id.trim())
-    .execute(pool)
-    .await
-    .map_err(|_| (503, "delegation_record_unavailable"))?;
     let metadata = start_metadata_with_delegation(metadata, &origin).map_err(|e| (400, e))?;
     let delegation = Delegation {
         origin,
@@ -147,19 +134,28 @@ pub async fn handoff_origin(
     Ok((metadata, Some(delegation)))
 }
 
-fn channel_number(channel: &str) -> Option<u64> {
-    crate::services::dispatches::outbox_route::resolve_channel_alias_pub(channel)
-        .or_else(|| channel.parse::<u64>().ok())
-        .filter(|id| *id > 0)
-}
-
-/// Every channel an agent's turns run in, from its current bindings.
-async fn worker_channels(pool: &PgPool, agent_id: &str) -> Result<Vec<u64>, sqlx::Error> {
-    let bindings = crate::db::agents::load_agent_channel_bindings_pg(pool, agent_id).await?;
-    let channels = bindings
-        .map(|bindings| bindings.all_channels())
-        .unwrap_or_default();
-    Ok(channels.iter().filter_map(|c| channel_number(c)).collect())
+/// Records the channel a start carrying a delegation origin will run in, before it starts; any
+/// other start records nothing.
+pub async fn record_target(
+    pool: &PgPool,
+    metadata: Option<&Value>,
+    channel: u64,
+) -> Result<(), String> {
+    let origin = super::input_result::metadata_origin_id(metadata);
+    let Some(origin) = origin.filter(|origin| DelegationOrigin::parse(origin).is_some()) else {
+        return Ok(());
+    };
+    sqlx::query(
+        "INSERT INTO audit_logs (entity_type, entity_id, action, actor) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(TARGET_AUDIT_TYPE)
+    .bind(&origin)
+    .bind(format!("{TARGET_PREFIX}{channel}"))
+    .bind("agent-handoff")
+    .execute(pool)
+    .await
+    .map(|_| ())
+    .map_err(|error| format!("record delegation target failed: {error}"))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -327,11 +323,14 @@ pub async fn publish_result_cards(pool: &PgPool) -> Result<usize, String> {
         chrono::DateTime<chrono::Utc>,
         String,
         Option<String>,
+        bool,
     )> = sqlx::query_as(
         "SELECT t.turn_id, t.channel_id, t.agent_id, t.terminal_outcome, t.terminal_confirmed_at,
                 o.origin, (SELECT a.action FROM audit_logs a
                             WHERE a.entity_type = $8 AND a.entity_id = o.origin
-                            ORDER BY a.id LIMIT 1)
+                            ORDER BY a.id LIMIT 1),
+                t.started_at < COALESCE((SELECT min(a.timestamp) FROM audit_logs a
+                                          WHERE a.entity_type = $8), 'infinity')
                FROM turns t CROSS JOIN LATERAL unnest(t.consumed_origin_ids) AS o(origin)
               WHERE t.finished_at >= NOW() - make_interval(hours => $1)
                 AND t.terminal_outcome IS NOT NULL AND t.terminal_confirmed_at IS NOT NULL
@@ -352,7 +351,7 @@ pub async fn publish_result_cards(pool: &PgPool) -> Result<usize, String> {
     .bind(u64::MAX.to_string())
     .bind(MAX_ORIGIN_LEN)
     .bind(WITHHELD_AUDIT_TYPE)
-    .bind(MINTED_AUDIT_TYPE)
+    .bind(TARGET_AUDIT_TYPE)
     .fetch_all(pool)
     .await
     .map_err(|error| format!("read ended delegations failed: {error}"))?;
@@ -364,23 +363,16 @@ pub async fn publish_result_cards(pool: &PgPool) -> Result<usize, String> {
         terminal_outcome,
         terminal_confirmed_at,
         origin_id,
-        minted,
+        target,
+        before_records,
     ) in due
     {
         let Some(origin) = DelegationOrigin::parse(&origin_id) else {
             continue;
         };
         let agent = agent_id.as_deref().map(str::trim).filter(|a| !a.is_empty());
-        // A minted record names the worker's channels at minting; an origin minted before such
-        // records existed, or whose record retention removed, is checked on current bindings.
-        let channels = match (agent, minted) {
-            (Some(_), _) => Vec::new(),
-            (None, Some(action)) => recorded_channels(&action),
-            (None, None) => worker_channels(pool, &origin.worker_agent)
-                .await
-                .map_err(|error| format!("read delegation worker failed: {error}"))?,
-        };
-        if let Some(reason) = origin_mismatch(&origin, agent, &channel_id, &channels) {
+        let target = target.as_deref().and_then(recorded_target);
+        if let Some(reason) = origin_mismatch(&origin, agent, &channel_id, target, before_records) {
             withhold_result(pool, &origin_id, &turn_id, reason).await?;
             continue;
         }
@@ -412,27 +404,27 @@ pub async fn publish_result_cards(pool: &PgPool) -> Result<usize, String> {
     Ok(staged)
 }
 
-fn recorded_channels(action: &str) -> Vec<u64> {
-    let list = action
-        .strip_prefix(MINTED_CHANNELS_PREFIX)
-        .unwrap_or_default();
-    list.split(',').filter_map(|c| c.parse().ok()).collect()
+fn recorded_target(action: &str) -> Option<u64> {
+    action.strip_prefix(TARGET_PREFIX)?.parse().ok()
 }
 
-/// Why an ended execution may not report for `origin`: a receipt naming its agent must name the
-/// worker, and one naming none must have run in one of the worker's channels. None when it holds.
+/// Why an ended execution may not report for `origin`. A recorded start must be this execution:
+/// the named worker's receipt, or an agentless one from the recorded channel. An execution that
+/// started before any start was recorded keeps the earlier rule: a named agent must match.
 fn origin_mismatch(
     origin: &DelegationOrigin,
     turn_agent: Option<&str>,
     turn_channel: &str,
-    worker_channels: &[u64],
+    target: Option<u64>,
+    before_records: bool,
 ) -> Option<&'static str> {
-    let worker_ran = match turn_agent {
-        Some(agent) => agent == origin.worker_agent,
-        None => turn_channel
-            .trim()
-            .parse::<u64>()
-            .is_ok_and(|channel| worker_channels.contains(&channel)),
+    if target.is_none() && !before_records {
+        return Some("start_not_recorded");
+    }
+    let worker_ran = match (turn_agent, target) {
+        (Some(agent), _) => agent == origin.worker_agent,
+        (None, Some(target)) => turn_channel.trim().parse::<u64>().ok() == Some(target),
+        (None, None) => true,
     };
     (!worker_ran).then_some("worker_did_not_run_it")
 }
