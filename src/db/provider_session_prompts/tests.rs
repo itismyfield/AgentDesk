@@ -25,7 +25,7 @@ fn row(channel: &str, session: usize) -> SessionPrompt {
 }
 
 #[tokio::test]
-async fn system_prompt_sixth_session_retains_five_and_original_is_immutable_pg() {
+async fn system_prompt_retention_serial_and_concurrent_pg() {
     let fixture = StorePgFixture::connect_test_pool(MIGRATION).await;
     let pool = &fixture.pool;
     let channel = test_channel();
@@ -95,13 +95,11 @@ async fn system_prompt_sixth_session_retains_five_and_original_is_immutable_pg()
             .as_deref(),
         Some("session-5")
     );
-    fixture.close().await;
-}
 
-#[tokio::test]
-async fn system_prompt_concurrent_starts_remain_bounded_pg() {
-    let fixture = StorePgFixture::connect_test_pool(MIGRATION).await;
-    let pool = &fixture.pool;
+    sqlx::query("DELETE FROM provider_session_system_prompts")
+        .execute(pool)
+        .await
+        .unwrap();
     let channel = test_channel();
     let tasks = (0..9).map(|index| {
         let pool = pool.clone();
