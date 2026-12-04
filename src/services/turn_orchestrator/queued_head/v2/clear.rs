@@ -175,6 +175,12 @@ impl Owner {
     ) -> Result<Cleared, String> {
         self.recover()?;
         let mut next = self.snapshot.clone();
+        if let Some(intent) = &mut next.rotation
+            && intent.request_attempt.is_some()
+            && intent.barrier.is_none()
+        {
+            intent.ticket.revoked = true;
+        }
         let at = origin::now_ms();
         let head = next.head_injection.take().filter(|head| {
             head.phase != HeadPhase::Reserved

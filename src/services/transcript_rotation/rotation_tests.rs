@@ -6,7 +6,11 @@ use std::{
 use chrono::{DateTime, TimeDelta, Utc};
 use uuid::Uuid;
 
-use super::{eligibility::*, schedules::pending_schedule};
+use super::{
+    eligibility::*,
+    request::{Recovery, prepare, recover},
+    schedules::pending_schedule,
+};
 use crate::{
     config::{RuntimeSettingsConfig, TestRuntimeRootGuard},
     db::{auto_queue::test_support::TestPostgresDb, transcript_rotation_requests},
@@ -20,7 +24,8 @@ use crate::{
             v2_types::{
                 previous_v2,
                 rotation::{
-                    Barrier, Control, EffectId, Effects, Execution, RotationIntent, Ticket,
+                    Barrier, Control, EffectId, Effects, Execution, RequestAuthority,
+                    RotationIntent, Ticket,
                 },
             },
         },
@@ -80,6 +85,7 @@ fn request(native_session_id: Uuid) -> (RotationIntent, Handoff) {
             revoked: false,
         },
         submission: None,
+        request_attempt: None,
         barrier: None,
     };
     let handoff = Handoff {
@@ -89,6 +95,40 @@ fn request(native_session_id: Uuid) -> (RotationIntent, Handoff) {
         body: "First body\n".into(),
     };
     (intent, handoff)
+}
+
+fn authority(intent: &RotationIntent) -> RequestAuthority {
+    RequestAuthority {
+        old: Execution {
+            session_id: intent.native_session_id,
+            nonce: "old-execution".into(),
+        },
+        session_row_id: intent.session_row_id,
+        selector_revision: 3,
+        control_revision: 5,
+    }
+}
+
+async fn reserve_rotation<'db>(
+    owner: &mut Owner,
+    soft_bytes: Option<u64>,
+    eligible: impl FnOnce(u64) -> bool,
+    intent: RotationIntent,
+    pending_schedule: impl FnOnce() -> bool,
+    latch: impl FnOnce() -> Option<(&'db sqlx::PgPool, &'db str, String)>,
+) -> Result<bool, String> {
+    let authority = authority(&intent);
+    prepare(
+        owner,
+        soft_bytes,
+        eligible,
+        intent,
+        pending_schedule,
+        latch,
+        || Some((authority.clone(), clock())),
+    )
+    .await
+    .map(|permit| permit.is_some())
 }
 
 #[tokio::test]
@@ -104,16 +144,16 @@ async fn rotation_latch_insert_before_owner_commit_pg() {
     let op = intent.op_id;
     owner.fault = Fault::Before;
     assert!(
-        owner
-            .reserve_rotation(
-                Some(42),
-                |bytes| eligible(bytes, &eligibility(&Undelivered::default())),
-                intent,
-                || false,
-                || Some((&pool, "claude", "7".into()))
-            )
-            .await
-            .is_err()
+        reserve_rotation(
+            &mut owner,
+            Some(42),
+            |bytes| eligible(bytes, &eligibility(&Undelivered::default())),
+            intent,
+            || false,
+            || Some((&pool, "claude", "7".into()))
+        )
+        .await
+        .is_err()
     );
     assert!(owner.snapshot.rotation.is_none());
     assert_eq!(std::fs::read(&path).unwrap(), initial);
@@ -126,16 +166,16 @@ async fn rotation_latch_insert_before_owner_commit_pg() {
     assert_eq!(saved.requested_at, clock());
     owner.fault = Fault::None;
     assert!(
-        !owner
-            .reserve_rotation(
-                Some(42),
-                |bytes| eligible(bytes, &eligibility(&Undelivered::default())),
-                request(native).0,
-                || false,
-                || Some((&pool, "claude", "7".into()))
-            )
-            .await
-            .unwrap()
+        !reserve_rotation(
+            &mut owner,
+            Some(42),
+            |bytes| eligible(bytes, &eligibility(&Undelivered::default())),
+            request(native).0,
+            || false,
+            || Some((&pool, "claude", "7".into()))
+        )
+        .await
+        .unwrap()
     );
     assert_eq!(std::fs::read(&path).unwrap(), initial);
 }
@@ -146,26 +186,97 @@ async fn rotation_request_send_is_at_most_once_across_boot() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
 
-    for (name, fault) in [("pg-only", Fault::Before), ("owner-only", Fault::None)] {
+    for (name, fault, loses_ack) in [
+        ("pg-only", Fault::Before, false),
+        ("owner-only", Fault::None, false),
+        ("ack-lost", Fault::None, true),
+    ] {
         let path = fixture.path(name);
         let mut active = owner(&path);
         let native = Uuid::new_v4();
         let (intent, _) = request(native);
         let op = intent.op_id;
+        let deadline = intent.ticket.expires_at;
+        let authority = authority(&intent);
+        let observe = || Some((authority.clone(), clock()));
+        let latch = || Some((&pool, "claude", "7".into()));
+        let eligible_now = |bytes| eligible(bytes, &eligibility(&Undelivered::default()));
+        let mut sends = 0;
         active.fault = fault;
-        let reserved = active
-            .reserve_rotation(
-                Some(42),
-                |bytes| eligible(bytes, &eligibility(&Undelivered::default())),
-                intent,
-                || false,
-                || Some((&pool, "claude", "7".into())),
-            )
-            .await;
-        assert_eq!(reserved.is_err(), fault == Fault::Before);
+        match prepare(
+            &mut active,
+            Some(42),
+            eligible_now,
+            intent.clone(),
+            || false,
+            latch,
+            observe,
+        )
+        .await
+        {
+            Err(_) if fault == Fault::Before => (),
+            Ok(Some(permit)) if loses_ack => {
+                assert_eq!(
+                    permit.send(|sent_op, old| {
+                        assert_eq!(sent_op, op);
+                        assert_eq!(old, &authority.old);
+                        sends += 1;
+                        Err::<(), _>("acknowledgement lost")
+                    }),
+                    Some(Err("acknowledgement lost"))
+                );
+            }
+            Ok(Some(_)) if fault == Fault::None => (),
+            _ => panic!("unexpected request preparation result for {name}"),
+        }
         drop(active);
 
-        let rebooted = owner(&path);
+        let mut rebooted = owner(&path);
+        let snapshot = rebooted.json().unwrap();
+        let expected = if fault == Fault::Before {
+            assert!(snapshot.get("rotation").is_none());
+            Recovery::Spent
+        } else {
+            assert_eq!(
+                snapshot["rotation"]["request_attempt"]["state"], "may_have_sent",
+                "the committed request must survive boot as a possibly sent attempt"
+            );
+            Recovery::AwaitingHandoff { deadline }
+        };
+        assert_eq!(
+            recover(&rebooted, &pool, "claude", native, clock())
+                .await
+                .unwrap(),
+            expected
+        );
+        assert_eq!(
+            recover(&rebooted, &pool, "claude", native, deadline)
+                .await
+                .unwrap(),
+            Recovery::Spent
+        );
+
+        for candidate in [intent, request(native).0] {
+            if let Some(permit) = prepare(
+                &mut rebooted,
+                Some(42),
+                eligible_now,
+                candidate,
+                || false,
+                latch,
+                observe,
+            )
+            .await
+            .unwrap()
+            {
+                let _ = permit.send(|_, _| {
+                    sends += 1;
+                    Ok::<(), ()>(())
+                });
+                panic!("request permit issued after reboot in {name}");
+            }
+        }
+        assert_eq!(sends, usize::from(loses_ack), "{name}");
         let saved = transcript_rotation_requests::get(&pool, "claude", native)
             .await
             .unwrap()
@@ -173,15 +284,6 @@ async fn rotation_request_send_is_at_most_once_across_boot() {
         assert_eq!(saved.op_id, op);
         assert_eq!(saved.channel_id, "7");
         assert_eq!(saved.requested_at, clock());
-        let snapshot = rebooted.json().unwrap();
-        if fault == Fault::Before {
-            assert!(snapshot.get("rotation").is_none());
-        } else {
-            assert_eq!(
-                snapshot["rotation"]["request_attempt"]["state"], "may_have_sent",
-                "the committed request must survive boot as a possibly sent attempt"
-            );
-        }
     }
 }
 
@@ -195,16 +297,16 @@ async fn rotation_latch_survives_reselect_pg() {
     for (index, (native, expected)) in [(a, true), (b, true), (a, false)].into_iter().enumerate() {
         let mut relocated = owner(&fixture.path(format!("{index}.json")));
         assert_eq!(
-            relocated
-                .reserve_rotation(
-                    Some(42),
-                    |bytes| eligible(bytes, &eligibility(&Undelivered::default())),
-                    request(native).0,
-                    || false,
-                    || Some((&pool, "claude", index.to_string()))
-                )
-                .await
-                .unwrap(),
+            reserve_rotation(
+                &mut relocated,
+                Some(42),
+                |bytes| eligible(bytes, &eligibility(&Undelivered::default())),
+                request(native).0,
+                || false,
+                || Some((&pool, "claude", index.to_string()))
+            )
+            .await
+            .unwrap(),
             expected
         );
     }
@@ -297,16 +399,16 @@ async fn rotation_ineligible_never_touches_latch() {
     assert!(eligible(42, &eligibility(&zero)));
     for evidence in cases {
         assert!(
-            !owner
-                .reserve_rotation(
-                    Some(42),
-                    |bytes| eligible(bytes, &evidence),
-                    request(Uuid::new_v4()).0,
-                    || panic!("ineligible request read a transcript"),
-                    || panic!("ineligible request opened PG")
-                )
-                .await
-                .unwrap()
+            !reserve_rotation(
+                &mut owner,
+                Some(42),
+                |bytes| eligible(bytes, &evidence),
+                request(Uuid::new_v4()).0,
+                || panic!("ineligible request read a transcript"),
+                || panic!("ineligible request opened PG")
+            )
+            .await
+            .unwrap()
         );
     }
     assert_eq!(std::fs::read(&path).unwrap(), initial);
@@ -334,16 +436,16 @@ async fn rotation_pending_schedule_blocks() {
     let mut owner = owner(&path);
     let initial = std::fs::read(&path).unwrap();
     assert!(
-        !owner
-            .reserve_rotation(
-                Some(42),
-                |bytes| eligible(bytes, &eligibility(&Undelivered::default())),
-                request(native).0,
-                || pending_schedule(Cursor::new(before), native),
-                || panic!("pending schedule opened PG")
-            )
-            .await
-            .unwrap()
+        !reserve_rotation(
+            &mut owner,
+            Some(42),
+            |bytes| eligible(bytes, &eligibility(&Undelivered::default())),
+            request(native).0,
+            || pending_schedule(Cursor::new(before), native),
+            || panic!("pending schedule opened PG")
+        )
+        .await
+        .unwrap()
     );
     assert_eq!(std::fs::read(&path).unwrap(), initial);
 }
@@ -357,22 +459,22 @@ async fn rotation_seed_turn_never_triggers() {
     let zero = Undelivered::default();
     for origin in [InputOrigin::RotationSeed, InputOrigin::RotationRequest] {
         assert!(
-            !owner
-                .reserve_rotation(
-                    Some(42),
-                    |bytes| {
-                        let evidence = Eligibility {
-                            origin,
-                            ..eligibility(&zero)
-                        };
-                        eligible(bytes, &evidence)
-                    },
-                    request(Uuid::new_v4()).0,
-                    || panic!("rotation turn opened the transcript"),
-                    || panic!("rotation turn spent a fresh UUID")
-                )
-                .await
-                .unwrap()
+            !reserve_rotation(
+                &mut owner,
+                Some(42),
+                |bytes| {
+                    let evidence = Eligibility {
+                        origin,
+                        ..eligibility(&zero)
+                    };
+                    eligible(bytes, &evidence)
+                },
+                request(Uuid::new_v4()).0,
+                || panic!("rotation turn opened the transcript"),
+                || panic!("rotation turn spent a fresh UUID")
+            )
+            .await
+            .unwrap()
         );
     }
     assert_eq!(std::fs::read(&path).unwrap(), initial);
@@ -393,16 +495,16 @@ async fn rotation_disabled_by_default_spends_nothing() {
     let mut owner = owner(&path);
     let initial = std::fs::read(&path).unwrap();
     assert!(
-        !owner
-            .reserve_rotation(
-                config.transcript_rotation_soft_bytes,
-                |bytes| eligible(bytes, &eligibility(&Undelivered::default())),
-                request(Uuid::new_v4()).0,
-                || panic!("off opened the transcript"),
-                || panic!("off opened PG")
-            )
-            .await
-            .unwrap()
+        !reserve_rotation(
+            &mut owner,
+            config.transcript_rotation_soft_bytes,
+            |bytes| eligible(bytes, &eligibility(&Undelivered::default())),
+            request(Uuid::new_v4()).0,
+            || panic!("off opened the transcript"),
+            || panic!("off opened PG")
+        )
+        .await
+        .unwrap()
     );
     assert_eq!(std::fs::read(&path).unwrap(), initial);
 }

@@ -30,7 +30,7 @@ pub async fn insert(
     .bind(request.requested_at)
     .fetch_optional(pool)
     .await?;
-    Ok(inserted.is_some())
+    Ok(inserted == Some(request.op_id))
 }
 
 pub async fn get(

@@ -41,6 +41,31 @@
 
 동일 Owner·DB 파일을 수정하는 작업은 표 순서로 적용한다. RED 이름은 각 조각의 수용 기준이며 실제 시험은 해당 조각에서 기존 테스트 모듈과 fixture에 추가하거나 확장한다. P4의 수용 시험은 계약 fixture에 한정한다. 외부 프로토콜·CLI 또는 제품 활성화 변경량은 위 추정에 들어 있지 않다.
 
+## P1b 요청 계약 대조
+
+코드 좌표는 저장소 루트 기준이다. `request.rs`의 관측 계약은 Old 실행의 UUID·nonce, 행 ID, 선택 revision, 제어 revision, 현재 시각을 제공한다. 입력 권한이 닫히면 관측값이 없다. 호출자는 실시간 권한 변경을 동기 송신 경계와 직렬화한다. 계약 fixture가 이 경계를 호출한다.
+
+| 모형 전이 | P1b 코드 좌표와 동작 |
+|---|---|
+| `Reserve` (SessionRotation.tla:96) | `src/services/transcript_rotation/request.rs:22–59`에서 설정, Owner 유휴, 자격, 예약 및 Old 신원을 확인한다. |
+| `AskConsume` (SessionRotation.tla:101) | `src/services/transcript_rotation/request.rs:61–74` → `src/db/transcript_rotation_requests.rs:13–33`. 유일 키의 INSERT가 해당 op를 반환하면 이 호출이 기회를 소진했다. |
+| `AskOwnerCommit`, `AskOwnerFailed` (SessionRotation.tla:106,113) | `src/services/transcript_rotation/request.rs:73–79`에서 권한과 마감을 재확인하고 `src/services/turn_orchestrator/queued_head/v2/rotation.rs:185–192` → `src/services/turn_orchestrator/queued_head/v2/commit.rs:17`에서 `MayHaveSent`를 커밋한다. 성공한 호출만 permit을 받는다. |
+| `AskSend` (SessionRotation.tla:109) | `src/services/transcript_rotation/request.rs:82–100`에서 permit을 값으로 소비하고 권한을 재확인한 뒤 op와 정확한 Old로 송신 경계를 한 번 호출한다. |
+| `Stage`, `Tick`, `AbortPre` (SessionRotation.tla:116,120,123) | `src/services/turn_orchestrator/queued_head/v2/rotation.rs:142,196,229`에서 본문·영수증을 저장하고 기존 영수증 재생을 우선한다. `src/services/transcript_rotation/request.rs:73,92,111–137`에서 권한과 마감을 평가한다. |
+| `OwnerClearCommit` (SessionRotation.tla:420) | `src/services/turn_orchestrator/queued_head/v2/clear.rs:171–183,260`에서 배리어 전 요청 ticket을 회수한다. 영수증과 PG 소진 기록은 보존된다. |
+| `Crash`, `BootLoad`, `BootReady` (SessionRotation.tla:528,531,548) | `src/services/turn_orchestrator/queued_head/v2.rs:190–260`으로 기존 snapshot을 읽고 `src/services/transcript_rotation/request.rs:111–137`에서 PG 래치와 attempt를 대조한다. PG만 있으면 소진으로, 커밋된 유효한 요청은 기존 마감까지 본문 대기로 판정한다. 부팅에서 송신 권한은 0이다. |
+
+| 요청 진입점 | 도달 경로와 처분 |
+|---|---|
+| 최초 시도 | `src/services/transcript_rotation/request.rs:22`에서 준비하고 `:85`에서 송신한다. 설정 off와 자격 탈락은 PG 접근 전에 끝난다. |
+| 중복 시도 | 같은 Owner의 active intent는 `src/services/transcript_rotation/request.rs:37`에서 탈락한다. 다른 Owner·재선택의 동일 UUID는 `src/db/transcript_rotation_requests.rs:23`의 유일 키로 같은 op와 새 op 모두 소진된다. |
+| clear | `src/services/discord/commands/control.rs:547,834` → `src/services/turn_orchestrator/queued_head/v2/clear.rs:20,171`. 진행 중 권한 변경은 관측 계약을 통해 검사하며 Owner clear는 열린 요청 ticket을 회수한다. |
+| 재시작 | `src/services/turn_orchestrator/queued_head/v2.rs:190` → `src/services/transcript_rotation/request.rs:111`. 다음 후보는 최초 시도와 같은 유일 키를 거친다. 기존 상태와 제출 영수증은 `src/services/turn_orchestrator/queued_head/v2/rotation.rs:48,80,100`에서 읽을 수 있다. |
+
+② `rotation_request_send_is_at_most_once_across_boot`는 throwaway PG와 Owner 저장 실패 주입을 사용한다. PG-only와 Owner-only에서 누적 0회, 송신 후 ACK 유실에서 누적 1회, 세 경우 모두 최초 op의 래치 보존을 검사한다.
+
+TLC 1.7.4로 `AskCrashFixed.cfg`를 실행해 `NoRepeatedRequest`와 `AskRequiresCommittedOwner`를 포함한 검사를 통과했다(생성 391, 고유 283, 깊이 39). `AskPermitRecreated.cfg`는 깊이 11에서 `BootReady` 뒤 두 번째 `AskSend`로 `NoRepeatedRequest`를 위반했다. [상태 차트와 설계 4판 검증 결과](../statecharts/session-rotation/session-rotation.report.md)
+
 ## 리뷰 P2 반영
 
 | 리뷰 | 조각 | 수용 기준 |

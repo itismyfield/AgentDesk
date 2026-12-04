@@ -10,9 +10,25 @@ pub struct RotationIntent {
     pub requested_at: DateTime<Utc>,
     pub ticket: Ticket,
     pub submission: Option<StoredHandoff>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_attempt: Option<RequestAttempt>,
     /// Absent until the barrier commit; a snapshot without it loads and saves unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub barrier: Option<Barrier>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum RequestAttempt {
+    MayHaveSent { authority: RequestAuthority },
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct RequestAuthority {
+    pub old: Execution,
+    pub session_row_id: i64,
+    pub selector_revision: u64,
+    pub control_revision: u64,
 }
 
 /// What recovery restores for one op. The send permit, gate and wake are never stored here.

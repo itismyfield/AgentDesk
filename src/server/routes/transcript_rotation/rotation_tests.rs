@@ -107,6 +107,7 @@ async fn rotation_handoff_api_stages_without_effect_pg() {
             revoked: false,
         },
         submission: None,
+        request_attempt: None,
         barrier: None,
     };
     mailbox

@@ -173,48 +173,22 @@ impl Owner {
         self.path == path && self.snapshot.namespace.as_deref() == Some(namespace)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn reserve_rotation<'a>(
+    #[cfg(test)]
+    pub(crate) fn rotation_request_idle(&self) -> bool {
+        self.pending.is_none()
+            && self.starts.closing.is_none()
+            && self.snapshot.unfinished_handoff.is_none()
+            && !self.snapshot.holds_input()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn commit_rotation_request(
         &mut self,
-        soft_bytes: Option<u64>,
-        eligible: impl FnOnce(u64) -> bool,
         request: RotationIntent,
-        pending_schedule: impl FnOnce() -> bool,
-        latch: impl FnOnce() -> Option<(&'a sqlx::PgPool, &'a str, String)>,
-    ) -> Result<bool, String> {
-        use crate::db::transcript_rotation_requests;
-        let Some(soft_bytes) = soft_bytes else {
-            return Ok(false);
-        };
-        if self.snapshot.rotation.is_some()
-            || self.snapshot.holds_input()
-            || !eligible(soft_bytes)
-            || pending_schedule()
-        {
-            return Ok(false);
-        }
-        let Some((pool, provider, channel_id)) = latch() else {
-            return Ok(false);
-        };
-        let inserted = transcript_rotation_requests::insert(
-            pool,
-            provider,
-            request.native_session_id,
-            &transcript_rotation_requests::Request {
-                op_id: request.op_id,
-                channel_id,
-                requested_at: request.requested_at,
-            },
-        )
-        .await
-        .map_err(|error| error.to_string())?;
-        if !inserted {
-            return Ok(false);
-        }
+    ) -> Result<(), String> {
         let mut next = self.snapshot.clone();
         next.rotation = Some(request);
-        self.commit(next)?;
-        Ok(true)
+        self.commit(next)
     }
 }
 
@@ -251,7 +225,7 @@ impl RotationIntent {
         Ok(None)
     }
 
-    fn closed(&self, now: DateTime<Utc>) -> bool {
+    pub(crate) fn closed(&self, now: DateTime<Utc>) -> bool {
         self.ticket.revoked || now >= self.ticket.expires_at
     }
 
