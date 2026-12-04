@@ -6657,15 +6657,17 @@
   },
   {
     "category": "integrations",
-    "curl_example": "curl 'http://localhost:8787/api/discord/channels/example-id-19d-03/messages?limit=5'",
-    "description": "Read recent messages from a Discord channel or thread (proxy to Discord REST v10). The {id} accepts both regular channels and threads. A thread is allowed when either the thread itself or its parent channel is present in the role-map (agentdesk_config / org_schema). Unknown channels still return 403. See src/server/routes/discord.rs::channel_messages.",
+    "curl_example": "curl 'http://localhost:8787/api/discord/channels/123456789012345678/messages?limit=5'",
+    "description": "Read recent messages and their attachments from a Discord channel or thread with the usual AgentDesk API authentication. The channel or thread may have a role binding, a thread may use its parent's role binding, or the requested ID may be listed in discord.message_read_channel_ids in agentdesk.yaml. Use positive numeric IDs in that list (default empty). To allow an unbound thread, list the thread's own ID. The proxy uses the announce bot token. A local 403 with error 'channel not in role-map' means AgentDesk denied the channel read. A Discord 403 with error 'discord upstream returned 403' and context.upstream_status = 403 means Discord denied the announce bot's message request. Check the bot's channel and message history permissions.",
     "error_example": {
       "request": {
         "path": {
-          "id": "example-id-19d-03"
+          "id": "234567890123456789"
         }
       },
       "response": {
+        "code": "discord",
+        "context": {},
         "error": "channel not in role-map"
       },
       "scenario": "error",
@@ -6674,7 +6676,7 @@
     "example": {
       "request": {
         "path": {
-          "id": "example-id-19d-03"
+          "id": "123456789012345678"
         },
         "query": {
           "limit": 5
@@ -6683,12 +6685,18 @@
       "response": {
         "messages": [
           {
+            "attachments": [
+              {
+                "filename": "gallery.png",
+                "id": "300"
+              }
+            ],
             "author": {
               "id": "100",
               "username": "bot"
             },
             "content": "hello",
-            "id": "example-id-19d-10"
+            "id": "200"
           }
         ]
       },
