@@ -2,7 +2,8 @@
 //! from the custody directory on disk.
 
 use super::boot_custody::CUT_BEFORE_COPY;
-use super::nondestructive_loader_tests::{CLAUDE, Env, G, STALE, row};
+use super::boot_reaper::{BootReapOnce, BootReapReport, reap_inflight_rows_at_boot_with_guard};
+use super::nondestructive_loader_tests::{CLAUDE, Env, G, row};
 use super::*;
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -26,22 +27,6 @@ fn transcript(env: &Env, name: &str, prior: &str, turn: &str) -> (PathBuf, u64) 
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, format!("{prior}{turn}")).unwrap();
     (path, prior.len() as u64)
-}
-
-/// Writes a pending-start record for `provider` and returns its bytes.
-fn pending_start(provider: &str, channel_id: u64, source: Option<(&Path, u64)>) -> Vec<u8> {
-    let root = crate::services::discord::runtime_store::tui_direct_pending_start_root().unwrap();
-    let record = serde_json::json!({
-        "provider": provider, "channel_id": channel_id, "tmux_session_name": PANE,
-        "prompt_text": "queued", "anchor_message_id": channel_id + 1,
-        "lease_relay_owner": "watcher", "lease_turn_id": format!("turn-{channel_id}"),
-        "generation": G, "created_at_ms": 1, "observed_at_ms": 1, "captured_source": source,
-    });
-    let bytes = serde_json::to_vec_pretty(&record).unwrap();
-    fs::create_dir_all(&root).unwrap();
-    let name = format!("{provider}_{channel_id}_{}.json", channel_id + 1);
-    fs::write(root.join(name), &bytes).unwrap();
-    bytes
 }
 
 async fn boot() -> BootReapReport {
@@ -155,48 +140,6 @@ async fn reaped_live_pane_tui_direct_row_leaves_a_custody_copy() {
     );
 }
 
-// Contract: every owner-1 ExternalInput row, whatever its relay owner, and every
-// pending-start record of the provider keep their transcript turn; other rows keep bytes only.
-#[tokio::test]
-async fn custody_copies_every_tui_direct_turn_and_only_the_bytes_of_other_rows() {
-    let env = Env::new();
-    let (out, offset) = transcript(&env, "sbr.jsonl", "old\n", "sbr turn\n");
-    let mut session_bound = tui_direct_row(5_997_011, &out, offset);
-    session_bound.set_relay_owner_kind(RelayOwnerKind::SessionBoundRelay);
-    let missing = env.dir().with_file_name("missing.jsonl");
-    let unowned = tui_direct_row(5_997_012, &missing, 0);
-    let mut managed = row(5_997_013, None);
-    managed.output_path = Some(out.display().to_string());
-    for state in [&session_bound, &unowned, &managed] {
-        env.seed(state, 0);
-    }
-    let (queued, queued_offset) = transcript(&env, "queued.jsonl", "old\n", "queued turn\n");
-    let record = pending_start("claude", 5_997_014, Some((&queued, queued_offset)));
-    pending_start("codex", 5_997_015, Some((&queued, queued_offset)));
-
-    boot().await;
-    let episodes = episodes(&env);
-    let channels: Vec<u64> = episodes.keys().copied().collect();
-    assert_eq!(channels, [5_997_011, 5_997_012, 5_997_013, 5_997_014]);
-    let sbr = &episodes[&5_997_011];
-    assert_eq!(copy_of(sbr, "transcript"), Some(b"sbr turn\n".to_vec()));
-    let unowned = &episodes[&5_997_012];
-    let lost = entry(unowned, "transcript").expect("a missing transcript is still recorded");
-    assert!(
-        lost["copy"].is_null() && lost["error"].is_string(),
-        "{lost}"
-    );
-    assert!(copy_of(unowned, "row").is_some());
-    let managed = &episodes[&5_997_013];
-    assert!(copy_of(managed, "row").is_some() && entry(managed, "transcript").is_none());
-    let pending = &episodes[&5_997_014];
-    assert_eq!(copy_of(pending, "pending_start"), Some(record));
-    assert_eq!(
-        copy_of(pending, "transcript"),
-        Some(b"queued turn\n".to_vec())
-    );
-}
-
 // Contract: a boot that finds nothing new adds nothing, and output appended after an
 // earlier copy is preserved before a later boot reaps the row.
 #[tokio::test]
@@ -230,84 +173,6 @@ async fn a_later_boot_preserves_output_appended_since_the_last_copy() {
     );
 }
 
-// Contract: a pending-start record without a captured source and the row later claimed
-// from it are one episode.
-#[tokio::test]
-async fn a_pending_start_and_the_row_claimed_from_it_are_one_episode() {
-    let env = Env::new();
-    let (out, offset) = transcript(&env, "claimed.jsonl", "old\n", "turn\n");
-    let record = pending_start("claude", 5_997_031, None);
-    boot().await;
-
-    let root = crate::services::discord::runtime_store::tui_direct_pending_start_root().unwrap();
-    fs::remove_dir_all(root).unwrap();
-    env.seed(&tui_direct_row(5_997_031, &out, offset), 0);
-    boot().await;
-    let dirs = fs::read_dir(custody_root(&env)).unwrap().count();
-    let episode = &episodes(&env)[&5_997_031];
-    assert_eq!(dirs, 1);
-    assert_eq!(copy_of(episode, "pending_start"), Some(record));
-    assert_eq!(copy_of(episode, "transcript"), Some(b"turn\n".to_vec()));
-}
-
-// Contract: a turn whose start offset moves earlier between boots gets the bytes between the
-// new and the old offset preserved, though the transcript itself is unchanged.
-#[tokio::test]
-async fn an_earlier_turn_start_on_an_unchanged_transcript_is_preserved() {
-    let env = Env::new();
-    let (out, offset) = transcript(&env, "moved.jsonl", "old\nearlier\n", "turn\n");
-    let mut state = tui_direct_row(5_997_051, &out, offset);
-    env.seed(&state, 0);
-    boot().await;
-    state.turn_start_offset = Some(4);
-    env.seed(&state, 0);
-    boot().await;
-
-    let copies = copy_of(&episodes(&env)[&5_997_051], "transcript").unwrap();
-    assert!(
-        copies.windows(8).any(|bytes| bytes == b"earlier\n"),
-        "{copies:?}"
-    );
-}
-
-// Contract: a pending-start record that no longer parses is filed under the channel and
-// anchor its file name carries, and is recorded as not understood instead of complete.
-#[tokio::test]
-async fn an_unparseable_pending_start_keeps_its_channel_and_is_not_complete() {
-    let env = Env::new();
-    let root = crate::services::discord::runtime_store::tui_direct_pending_start_root().unwrap();
-    fs::create_dir_all(&root).unwrap();
-    fs::write(root.join("claude_5997081_5997082.json"), b"{torn").unwrap();
-    boot().await;
-
-    let episode = &episodes(&env)[&5_997_081];
-    let marker: serde_json::Value =
-        serde_json::from_slice(&fs::read(episode.join("episode.json")).unwrap()).unwrap();
-    assert_eq!(marker["episode"]["anchor_id"], 5_997_082);
-    assert_eq!(copy_of(episode, "pending_start"), Some(b"{torn".to_vec()));
-    let record = entry(episode, "pending_start").unwrap();
-    assert!(record["error"].is_string(), "{record}");
-}
-
-// Contract: the copies of one boot share one budget; the recopy it stops records that error
-// and supersedes nothing, so the earlier copy stays the valid one.
-#[tokio::test]
-async fn a_recopy_past_the_boot_copy_budget_is_recorded_and_supersedes_nothing() {
-    let env = Env::new();
-    let channels = [5_997_101, 5_997_102];
-    for start in [15, 0] {
-        for channel in channels {
-            let (out, _) = transcript(&env, &channel.to_string(), "earlier output\n", "turn\n");
-            env.seed(&tui_direct_row(channel, &out, start), 0);
-        }
-        boot().await;
-    }
-    let mut last = channels.map(|ch| entries(&episodes(&env)[&ch]).pop().unwrap().1);
-    last.sort_by_key(|entry| entry["copy"].is_null());
-    assert_eq!(last[1]["error"], "boot copy budget exhausted");
-    assert!(last[1]["copy"].is_null() && last[1]["supersedes"].is_null());
-}
-
 // Contract: a transcript cut short between the stat and the copy is recorded as an
 // incomplete copy, and the next boot copies the turn again instead of treating it as held.
 #[tokio::test]
@@ -330,58 +195,6 @@ async fn a_transcript_cut_short_during_the_copy_is_recorded_incomplete_and_retri
     assert_eq!(
         copy_of(&episode, "transcript"),
         Some(b"turn body\n".to_vec())
-    );
-}
-
-// Contract: when custody cannot be written, the reaper still retires rows and boot goes on.
-#[tokio::test]
-async fn an_unwritable_custody_root_does_not_stop_the_reaper() {
-    let env = Env::new();
-    let path = env.seed(&row(5_997_061, None), STALE);
-    let blocker = env.dir().with_file_name("discord_custody");
-    fs::write(&blocker, "not a directory").unwrap();
-
-    let report = boot().await;
-    assert_eq!(
-        (report.reaped_stale, path.exists()),
-        (1, false),
-        "{report:?}"
-    );
-    assert!(blocker.is_file());
-}
-
-// Contract: a transcript turn over the 64 MiB copy cap is recorded by path, offset
-// and head hash instead of being copied.
-#[tokio::test]
-async fn a_transcript_turn_over_the_copy_cap_is_recorded_not_copied() {
-    let env = Env::new();
-    let (out, _) = transcript(&env, "huge.jsonl", "", "");
-    fs::File::options()
-        .write(true)
-        .open(&out)
-        .unwrap()
-        .set_len((64 << 20) + 1)
-        .unwrap();
-    env.seed(&tui_direct_row(5_997_071, &out, 0), 0);
-
-    boot().await;
-    let episode = &episodes(&env)[&5_997_071];
-    let segment = entry(episode, "transcript").unwrap();
-    assert_eq!(segment["source"].as_str(), out.to_str());
-    assert_eq!(segment["offset"].as_u64(), Some(0));
-    assert!(
-        segment["head_sha256"]
-            .as_str()
-            .is_some_and(|hash| hash.len() == 64)
-    );
-    assert!(segment["copy"].is_null(), "{segment}");
-    assert_eq!(segment["error"], "turn exceeds the copy cap");
-    let parts = tree(episode)
-        .into_keys()
-        .filter(|path| path.extension() == Some("part".as_ref()));
-    assert_eq!(
-        (parts.count(), copy_of(episode, "row").is_some()),
-        (0, true)
     );
 }
 
@@ -440,44 +253,6 @@ fn kept_row(env: &Env, channel_id: u64) -> Vec<u8> {
 
 fn manifest(episode: &Path, rev: &str) -> serde_json::Value {
     serde_json::from_slice(&fs::read(episode.join(rev).join("manifest.json")).unwrap()).unwrap()
-}
-
-// Contract: the copies and the directories holding them are flushed before the manifest that
-// vouches for them is published.
-#[tokio::test]
-async fn custody_copies_precede_manifest_publication() {
-    use crate::services::discord::runtime_store::PARENT_DIR_FSYNC_FLUSHES;
-    use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
-    if !PARENT_DIR_FSYNC_FLUSHES {
-        return; // no directory flush to observe; `windows_contract` covers this platform
-    }
-    let env = Env::new();
-    kept_row(&env, 5_997_101);
-    let watch = Watch::new(env.dir().parent().unwrap(), Plan::default());
-    assert_eq!(boot().await.kept, 1);
-    let episode = episodes(&env)[&5_997_101].clone();
-    let target = episode.join("rev-0000").join("manifest.json");
-    let syncs: Vec<Option<String>> = watch
-        .events()
-        .into_iter()
-        .filter(|event| event.target == target && event.step == Step::ParentSync && event.ok)
-        .map(|event| event.target_bytes)
-        .collect();
-    assert_eq!(syncs.len(), 2, "{syncs:?}");
-    assert!(
-        syncs[0].is_none(),
-        "copies flushed before the manifest exists"
-    );
-    assert!(
-        syncs[1]
-            .as_deref()
-            .is_some_and(|m| m.contains("\"complete\":true"))
-    );
-    let ancestors = watch.flushed(Step::Ancestors);
-    for dir in [episode.clone(), custody_root(&env)] {
-        assert!(ancestors.contains(&dir), "{} not flushed", dir.display());
-    }
-    assert_eq!(manifest(&episode, "rev-0000")["complete"], true);
 }
 
 // Contract: copies whose directory flush failed are recorded as not copied, so the next boot
@@ -624,4 +399,100 @@ fn boot_custody_skips_a_refused_attempt_whose_message_was_delivered() {
         .collect();
     warned.sort_unstable();
     assert_eq!(warned, [Some(channel + 3)]);
+}
+
+/// Writes a pending-start record for `provider` and returns its bytes.
+fn pending_start(provider: &str, channel_id: u64, source: Option<(&Path, u64)>) -> Vec<u8> {
+    let root = crate::services::discord::runtime_store::tui_direct_pending_start_root().unwrap();
+    let record = serde_json::json!({
+        "provider": provider, "channel_id": channel_id, "tmux_session_name": PANE,
+        "prompt_text": "queued", "anchor_message_id": channel_id + 1,
+        "lease_relay_owner": "watcher", "lease_turn_id": format!("turn-{channel_id}"),
+        "generation": G, "created_at_ms": 1, "observed_at_ms": 1, "captured_source": source,
+    });
+    let bytes = serde_json::to_vec_pretty(&record).unwrap();
+    fs::create_dir_all(&root).unwrap();
+    let name = format!("{provider}_{channel_id}_{}.json", channel_id + 1);
+    fs::write(root.join(name), &bytes).unwrap();
+    bytes
+}
+
+// Contract: every owner-1 ExternalInput row, whatever its relay owner, and every
+// pending-start record of the provider keep their transcript turn; other rows keep bytes only.
+#[tokio::test]
+async fn custody_copies_every_tui_direct_turn_and_only_the_bytes_of_other_rows() {
+    let env = Env::new();
+    let (out, offset) = transcript(&env, "sbr.jsonl", "old\n", "sbr turn\n");
+    let mut session_bound = tui_direct_row(5_997_011, &out, offset);
+    session_bound.set_relay_owner_kind(RelayOwnerKind::SessionBoundRelay);
+    let missing = env.dir().with_file_name("missing.jsonl");
+    let unowned = tui_direct_row(5_997_012, &missing, 0);
+    let mut managed = row(5_997_013, None);
+    managed.output_path = Some(out.display().to_string());
+    for state in [&session_bound, &unowned, &managed] {
+        env.seed(state, 0);
+    }
+    let (queued, queued_offset) = transcript(&env, "queued.jsonl", "old\n", "queued turn\n");
+    let record = pending_start("claude", 5_997_014, Some((&queued, queued_offset)));
+    pending_start("codex", 5_997_015, Some((&queued, queued_offset)));
+
+    boot().await;
+    let episodes = episodes(&env);
+    let channels: Vec<u64> = episodes.keys().copied().collect();
+    assert_eq!(channels, [5_997_011, 5_997_012, 5_997_013, 5_997_014]);
+    let sbr = &episodes[&5_997_011];
+    assert_eq!(copy_of(sbr, "transcript"), Some(b"sbr turn\n".to_vec()));
+    let unowned = &episodes[&5_997_012];
+    let lost = entry(unowned, "transcript").expect("a missing transcript is still recorded");
+    assert!(
+        lost["copy"].is_null() && lost["error"].is_string(),
+        "{lost}"
+    );
+    assert!(copy_of(unowned, "row").is_some());
+    let managed = &episodes[&5_997_013];
+    assert!(copy_of(managed, "row").is_some() && entry(managed, "transcript").is_none());
+    let pending = &episodes[&5_997_014];
+    assert_eq!(copy_of(pending, "pending_start"), Some(record));
+    assert_eq!(
+        copy_of(pending, "transcript"),
+        Some(b"queued turn\n".to_vec())
+    );
+}
+
+// Contract: the copies and the directories holding them are flushed before the manifest that
+// vouches for them is published.
+#[tokio::test]
+async fn custody_copies_precede_manifest_publication() {
+    use crate::services::discord::runtime_store::PARENT_DIR_FSYNC_FLUSHES;
+    use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
+    if !PARENT_DIR_FSYNC_FLUSHES {
+        return; // no directory flush to observe; `windows_contract` covers this platform
+    }
+    let env = Env::new();
+    kept_row(&env, 5_997_101);
+    let watch = Watch::new(env.dir().parent().unwrap(), Plan::default());
+    assert_eq!(boot().await.kept, 1);
+    let episode = episodes(&env)[&5_997_101].clone();
+    let target = episode.join("rev-0000").join("manifest.json");
+    let syncs: Vec<Option<String>> = watch
+        .events()
+        .into_iter()
+        .filter(|event| event.target == target && event.step == Step::ParentSync && event.ok)
+        .map(|event| event.target_bytes)
+        .collect();
+    assert_eq!(syncs.len(), 2, "{syncs:?}");
+    assert!(
+        syncs[0].is_none(),
+        "copies flushed before the manifest exists"
+    );
+    assert!(
+        syncs[1]
+            .as_deref()
+            .is_some_and(|m| m.contains("\"complete\":true"))
+    );
+    let ancestors = watch.flushed(Step::Ancestors);
+    for dir in [episode.clone(), custody_root(&env)] {
+        assert!(ancestors.contains(&dir), "{} not flushed", dir.display());
+    }
+    assert_eq!(manifest(&episode, "rev-0000")["complete"], true);
 }

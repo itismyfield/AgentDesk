@@ -1,31 +1,11 @@
 //! Explicit reader policy, leaving the existing actor on its legacy path.
 
 use super::*;
-use crate::logging::observation::{Change, Observations};
-use std::sync::LazyLock;
 
 #[path = "missing_park.rs"]
 mod missing_park;
 
-fn log_source_parked(
-    provider: ShadowProvider,
-    channel: u64,
-    source: &SourceId,
-    captured_through: Option<u64>,
-) {
-    type Source = (ShadowProvider, u64, SourceId);
-    static OBSERVATIONS: LazyLock<Observations<Source, Option<u64>>> =
-        LazyLock::new(Observations::default);
-    let change = OBSERVATIONS.record((provider, channel, source.clone()), captured_through);
-    if let Some(captured_through) = captured_through {
-        crate::logging::observation::log_observation!(
-            change, WARN, target: module_path!(), channel, path = %source.path.display(), captured_through,
-            "[tui_o] missing source parked; later bytes cannot be recovered"
-        );
-    } else if change == Change::Changed {
-        tracing::info!(channel, path = %source.path.display(), "[tui_o] parked source reopened");
-    }
-}
+const PARK_LOG_TARGET: &str = module_path!();
 
 impl<B: BindingEvents> Sources<B> {
     /// Applies operator-resolved boundaries, re-derives every retained spool with predecessors
@@ -91,8 +71,8 @@ impl<B: BindingEvents> Sources<B> {
             .as_ref()
             .and_then(|l| l.0.last())
             .map_or(0, |e| e.seq);
-        if let Some(logged) = logged {
-            let checkpoint = self.names.start(writer.store(), &logged, self.checkpoint)?;
+        if let Some(logged) = &logged {
+            let checkpoint = self.names.start(writer.store(), logged, self.checkpoint)?;
             if let Some(checkpoint) = checkpoint {
                 self.restore_hops(writer, &logged.1, checkpoint)?;
             }
@@ -117,6 +97,7 @@ impl<B: BindingEvents> Sources<B> {
             })
             .collect();
         self.reevaluate_boundaries(writer, deriver, owed, false)?;
+        let bindings = logged.as_ref().map(|(raw, _)| raw.as_slice());
         for cursor in cursors {
             let key = source_key(&cursor.source);
             self.sync_parent(&key, |parent| consumed.get(&source_key(parent)).cloned());
@@ -139,23 +120,25 @@ impl<B: BindingEvents> Sources<B> {
                 .filter(|_| missing_now());
             let mut captured_any = match settled {
                 Some(captured_any) => captured_any,
-                None => self.replay_cursor(writer.store(), deriver, owed, &cursor, &mut records)?,
+                None => self.replay_cursor(
+                    writer.store(),
+                    deriver,
+                    owed,
+                    &cursor,
+                    &mut records,
+                    bindings,
+                )?,
             };
-            let missing = missing_now();
             let capture = match self.reopen_native(&cursor) {
                 Ok(capture) => Some(capture),
                 Err(Reopen::Unread(_)) if cursor.retired => None,
                 Err(Reopen::Unread(error))
-                    if missing
-                        && (self.reader_config.is_some()
-                            || self.producer_absent
-                            || self.current.historical(&cursor.source)
-                            || archive_eof::candidate(self.provider, &cursor.source))
+                    if (self.reader_config.is_some()
+                        || self.producer_absent
+                        || self.current.historical(&cursor.source)
+                        || archive_eof::candidate(self.provider, &cursor.source))
                         && error.kind() == std::io::ErrorKind::NotFound
-                        && matches!(
-                            Fingerprint::path(&cursor.source),
-                            Err((SourceAnomalyKind::Missing, _))
-                        ) =>
+                        && missing_now() =>
                 {
                     None
                 }
@@ -163,11 +146,19 @@ impl<B: BindingEvents> Sources<B> {
             };
             if capture.is_some() {
                 if settled.is_some() {
-                    captured_any =
-                        self.replay_cursor(writer.store(), deriver, owed, &cursor, &mut records)?;
+                    captured_any = self.replay_cursor(
+                        writer.store(),
+                        deriver,
+                        owed,
+                        &cursor,
+                        &mut records,
+                        bindings,
+                    )?;
                 }
-                self.dirty |= self.rotation.missing_parked.remove(&key).is_some();
-                log_source_parked(self.provider, self.channel, &cursor.source, None);
+                if self.rotation.missing_parked.remove(&key).is_some() {
+                    self.dirty = true;
+                    tracing::info!(channel = self.channel, path = %cursor.source.path.display(), "[tui_o] parked source reopened");
+                }
             }
             let mut reader = Reader::new(cursor.source.clone(), capture);
             reader.captured_any = captured_any
