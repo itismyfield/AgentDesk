@@ -23,9 +23,6 @@ pub(in crate::services::discord) struct InstallFixture {
 }
 
 impl InstallFixture {
-    pub async fn new(provider: ProviderKind, channel: u64) -> Self {
-        Self::new_with_pool(provider, channel, None).await
-    }
     pub(in crate::services::discord) async fn new_with_pool(
         provider: ProviderKind,
         channel: u64,

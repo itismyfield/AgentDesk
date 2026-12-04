@@ -326,6 +326,33 @@ stateDiagram-v2
 - `SecondHold` GREEN: 두 보류 각각이 해제되거나 자기 알림을 받는다.
 - `BeforeEnds`: main에서도 실행이 끝나면 표지는 풀린다.
 
+## #8536 S1b 재부팅 뒤 전달 정산
+
+수정 전 코드 SHA는 `8f50b06144e202db7fade1df166b9819059748ed`다. 결과를 기록하기 전에 Enter가 전달된 경로를 기존 `HerdrInputHoldRestartInFlightSend`에 확장했다. `Boot`에서 같은 경로로 읽은 transcript의 장치·inode와 시각 증거를 관측한다. `earlierBoot`는 장치가 다르고 inode가 같으며 `recorded_at`이 이번 부팅보다 앞서는 경우다. `DeliveredSeen`은 원래 파일과 `earlierBoot` 모두에서 저장 오프셋 이후 사용자 프레임의 해시 일치를 요구한다. `Choices`는 실행의 busy 관문을 지난 다음 이 증거로 `Delivered`를 선택한다. 파일 신원 관문은 [hold_resolve.rs:310](../../../src/services/claude/herdr_turn/hold_resolve.rs#L310), 공유 판정은 [renumber.rs:21](../../../src/services/claude_tui/source_verify/renumber.rs#L21)에서 확인할 수 있다.
+
+### 정산 진입점 전수표
+
+| 진입점 | 모델 전이 | 수정 전 장치 변경 | 수정 후 장치 변경 |
+|---|---|---|---|
+| 첫 입력 재판정 [first_input.rs:302](../../../src/services/claude/herdr_turn/first_input.rs#L302) | `Resolve` → `Choices` | `judge`가 저장 장치와 달라 전달 증거를 놓친다. 빈 입력창에서 대기 창이 지나면 공지를 확보해 `Unconfirmed`로 해제한다. | 실행 확인과 busy 관문을 거친 뒤 이전 부팅의 동일 inode와 정확한 프레임으로 `Delivered`를 정산한다. |
+| 보류 감시 [first_input.rs:362](../../../src/services/claude/herdr_turn/first_input.rs#L362) | `Arm` → `Wake` → `Resolve` | 감시가 깨우면 첫 입력 경로가 다시 판정하지만 장치 변경에서 전달 증거를 놓친다. | 화면·길이·대기 창 변화 또는 공지 재시도가 깨운 뒤 같은 `judge`가 전달 증거를 읽는다. |
+| Busy 입력의 수신 확인 뒤 정산 [busy/herdr.rs:188](../../../src/services/claude_tui/host_input/busy/herdr.rs#L188) | `BusyInject` 이후 공통 `Resolve` 판정 | `after_busy`의 한 번 판정에서 전달 증거를 놓친다. 이 경로에는 공지 포트가 없어 공지가 필요한 경우 보류가 남는다. | `after_busy`가 같은 composer 잠금에서 `resolve` → `judge`를 호출한다. 충분한 증거가 있고 입력창이 busy 상태를 벗어났으면 공지 없이 정산한다. |
+
+### TLC 결과
+
+동일한 재부팅 시나리오에서 기존 장치·inode 완전 일치 규칙과 수정된 규칙을 비교했다. `RebootReceiptRecognized`와 `HoldEventuallyReleased`를 함께 확인해, 충분한 증거가 있는 보류가 지움 키나 공지 의도 없이 `Delivered`로 해제되는지 검증했다.
+
+| `HerdrInputHoldRestartInFlightSend` | `RebootReceiptRecognized` | `DeliveredIsTrue` | `OriginalAtMostOnce` | TLC 상태 수 |
+|---|---|---|---|---|
+| 수정 전 규칙 | FAIL | PASS | PASS | 반례 발견 시 735개 |
+| 수정 후 규칙 | PASS | PASS | PASS | 전체 1,560개 |
+
+수정 전 반례에서 Enter가 전달되고 transcript에 기록된 뒤 결과 기록 전에 프로세스가 중단된다. 부팅 뒤 `earlierBoot`에서 정확한 프레임을 찾을 수 있어도 `Resolve`가 미확인 공지 의도를 기록한다. 수정 후 `DeliveredIsTrue`는 동일 부팅에서 장치 변경, 다른 inode, 알 수 없는 시각, 프레임 불일치에서 `Delivered`가 나오지 않는 것도 확인한다. TLC 2.19에서 `Fixed`와 `RestartInFlight`, `RestartInFlightPaste`, `RestartInFlightSend`, `RestartInFlightTwice`의 기대 위반과 실제 위반은 모두 0건이었다.
+
+시험 범주 ② 전달 불변식. [기존 Rust 표 시험](../../../src/services/claude/herdr_turn/hold_resolve_tests.rs#L106)에 네 행을 추가했다. 전달 증거가 일치하는 행은 `Clear(Some(Delivered))`와 키·공지 0회를, 나머지 세 행은 기존 미확인 정산을 단언한다. 늘어난 시험 코드는 장치·inode·프레임 조건을 각각 재현하고 부수 효과를 확인하기 위한 것이다.
+
+시험 범주 ⑥ TLC. 기존 `HerdrInputHoldRestartInFlightSend` 설정에 이전 부팅의 전달 증거를 추가했다.
+
 ## 한계 (설계 6장 A1~A16로 넘김)
 
 - 판독 가능 관문과 무손실 본문 복원의 정확성(A1·A4), 정착·receipt 창 길이(A3. 개정 5부터 창은 시간만 보며 transcript가 창보다 늦게 와도 "미전달"로 잘못 판정하지 않는다), digest 대조(A5), 해제 단위가 이 입력의 예약만 정산하는 것(A1·A2), owner scope 안 감시 등록(A8), `NotDurable` 재시도(A9), 재시작 뒤 `recovery` 울타리(A12), 지움 키와 사람 입력이 같은 순간에 겹치는 경합(A15)과 결과 기록의 원자성(A16)은 가정이며 S1 시험이 증명한다.
