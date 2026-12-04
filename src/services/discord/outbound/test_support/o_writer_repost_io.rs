@@ -51,7 +51,10 @@ impl Mock {
         Self::start_with_stall_notice(replies, None).await
     }
 
-    pub async fn start_with_stall_notice(replies: Vec<Reply>, stalled: Option<Arc<Notify>>) -> Self {
+    pub async fn start_with_stall_notice(
+        replies: Vec<Reply>,
+        stalled: Option<Arc<Notify>>,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let seen: Seen = Arc::default();

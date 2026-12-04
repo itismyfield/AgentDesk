@@ -875,7 +875,10 @@ async fn d4act_channel_turn_dispatches_real_repost_pg() {
     tokio::time::advance(SECOND_PASS_AFTER).await;
     tokio::time::resume();
     let waits = first_wait + second_wait.elapsed();
-    assert!(waits < Duration::from_secs(15), "probe waits took {waits:?}");
+    assert!(
+        waits < Duration::from_secs(15),
+        "probe waits took {waits:?}"
+    );
     hook.turn(&mut writer).await;
     assert_eq!(
         io.wire(),

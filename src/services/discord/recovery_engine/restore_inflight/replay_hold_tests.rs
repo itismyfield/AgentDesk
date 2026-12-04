@@ -743,7 +743,10 @@ async fn i7441b_restore_marker_three_completion_paths_then_aged_scan_pg() {
                 .await
                 .unwrap();
             let first = first_database.get_or_insert_with(|| database.clone());
-            assert_eq!(database, *first, "all recovery cases share the same test DB");
+            assert_eq!(
+                database, *first,
+                "all recovery cases share the same test DB"
+            );
             let covered = variant == 0;
             let f = Fixture::new(
                 744140 + mode * 10 + variant,
