@@ -293,7 +293,7 @@ async fn operator_resume_retry_rejection_demands_the_new_serial_and_a_new_approv
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn operator_resume_uncertain_retry_never_reblocks_or_reposts_after_reopening() {
     for case in ["not_found", "ambiguous", "unresolved"] {
         let (harness, _) = approved();
