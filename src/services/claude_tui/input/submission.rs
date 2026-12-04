@@ -227,14 +227,13 @@ fn run(
             request.prompt,
         );
         let nonce = busy_inject::fresh_nonce();
-        match stash::submit(
-            &pane,
-            &nonce,
-            request.text,
-            request.timing,
-            park,
-            request.control,
-        ) {
+        let submit = match request.control {
+            Some(control) => {
+                stash::submit_control(&pane, &nonce, request.text, request.timing, control)
+            }
+            None => stash::submit(&pane, &nonce, request.text, request.timing, park),
+        };
+        match submit {
             Outcome::Injected => {
                 reservation.sent();
                 InputRun::Applied

@@ -16,19 +16,26 @@ pub(in crate::services::claude_tui) fn submit(
     text: &str,
     timing: &Timing,
     stash: bool,
-    control: Option<&super::super::input::compact::TmuxControl<'_>>,
+) -> Outcome {
+    submit_with_start(pane, nonce, text, timing, stash, || {})
+}
+
+#[cfg(unix)]
+pub(in crate::services::claude_tui) fn submit_control(
+    pane: &Pane,
+    nonce: &str,
+    text: &str,
+    timing: &Timing,
+    control: &super::super::input::compact::TmuxControl<'_>,
 ) -> Outcome {
     submit_with_keys(
         pane,
         nonce,
         text,
         timing,
-        stash,
+        false,
         || {},
         |input| {
-            let Some(control) = control else {
-                return Some(key(pane, input));
-            };
             if !control.current() {
                 return None;
             }
