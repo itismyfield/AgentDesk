@@ -12,9 +12,11 @@ mod root_replaced_recovery_tests;
 #[test]
 fn session_strategy_lifecycle_reports_cold_resumes_pg() {
     use crate::config::session_hosts::{force_config_for_test, force_for_test};
+    use crate::services::discord::router::turn_start::emit_session_strategy_lifecycle;
     use crate::services::observability::turn_lifecycle::load_latest_session_lifecycle_event;
     use crate::services::session_host::test_support::InjectedPresenceGuard;
     use crate::services::session_host::{HostPresence, HostSessionRef};
+    use poise::serenity_prelude::ChannelId;
 
     let fx = Fixture::new("strategy-lifecycle", None);
     let shared =
