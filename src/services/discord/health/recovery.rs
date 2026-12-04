@@ -2879,7 +2879,7 @@ mod stall_watchdog_auto_heal_tests {
             .await;
         let channel = ChannelId::new(1_479_662_682_909_966_493);
         let user_msg = MessageId::new(1_504_813_049_431_724_054);
-        let tmux = "AgentDesk-codex-dm-343742347365974026";
+        let tmux = "AgentDesk-codex-dm-900000000004865321";
         let output = tempdir.path().join("long-active-turn-live.jsonl");
         std::fs::write(&output, "fresh producer output\n")
             .expect("write fresh producer output fixture");
@@ -2898,7 +2898,7 @@ mod stall_watchdog_auto_heal_tests {
             .to_string();
         state.started_at = backstop_at.clone();
         state.updated_at = backstop_at;
-        state.request_owner_user_id = 343_742_347_365_974_026;
+        state.request_owner_user_id = 900_000_000_004_865_321;
         state.session_key = Some(
             crate::services::discord::adk_session::build_namespaced_session_key(
                 "test-token-hash",
