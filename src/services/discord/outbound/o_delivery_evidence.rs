@@ -73,6 +73,11 @@ impl SharedReads {
                     if let Some(task) = read.task.take() {
                         task.abort();
                     }
+                    #[cfg(test)]
+                    if result.as_ref().is_some_and(Vec::is_empty) {
+                        let _ = crate::services::discord::tmux::tmux_watcher::fixture_test_support::ORPHAN_PG_CHECKED
+                            .try_with(|checked| checked.notify_one());
+                    }
                     return result;
                 }
                 Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {

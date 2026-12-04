@@ -78,7 +78,7 @@ async fn i7441b_actual_o_terminal_denials_and_true_orphans_pg() {
                     .tmux_relay_coord(ChannelId::new(f.row.channel_id))
                     .confirmed_end_offset
                     .load(Ordering::Acquire);
-                plan(&f, &shared, &http, before, None, &mut None, false, (0, 0)).await;
+                super::fixture_test_support::plan_terminal_denial(&f, &shared, &http, before, delivered).await;
                 assert_eq!(
                     shared
                         .tmux_relay_coord(ChannelId::new(f.row.channel_id))
