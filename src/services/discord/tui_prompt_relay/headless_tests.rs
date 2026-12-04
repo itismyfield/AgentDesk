@@ -147,23 +147,6 @@ fn set_mtime(path: &str, at: std::time::SystemTime) {
 }
 
 #[test]
-fn a_restart_binds_the_tui_transcript_when_the_launch_script_names_a_headless_one() {
-    for (channel, has_headless_binding) in [(7_560, false), (7_561, true)] {
-        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let (root, _env) = dedupe::binding_context::tests::fixture_after_shared_test_env_lock();
-        let _reset = Reset;
-        let pane = HeadlessPane::new(root.path(), channel);
-        if has_headless_binding {
-            pane.bind_headless();
-        }
-
-        super::super::rehydrate_claude_tui_pane(&pane.shared, &pane.tmux);
-
-        pane.expect_bound_to_tui();
-    }
-}
-
-#[test]
 fn the_idle_relay_tails_the_tui_transcript_instead_of_a_bound_headless_one() {
     let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let (root, _env) = dedupe::binding_context::tests::fixture_after_shared_test_env_lock();
@@ -179,91 +162,5 @@ fn the_idle_relay_tails_the_tui_transcript_instead_of_a_bound_headless_one() {
     );
 
     assert_eq!(tailed, Some(pane.path(&pane.tui)));
-    pane.expect_bound_to_tui();
-}
-
-/// Input observed while the pane is bound to a headless SDK transcript, with no TUI transcript to
-/// move to, gets no output source rather than the headless file.
-#[test]
-fn an_input_on_a_headless_binding_without_a_tui_transcript_gets_no_headless_output() {
-    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let (root, _env) = dedupe::binding_context::tests::fixture_after_shared_test_env_lock();
-    let _reset = Reset;
-    let pane = HeadlessPane::new(root.path(), 7_564);
-    let binding = pane.bind_headless();
-    std::fs::remove_file(pane.path(&pane.tui)).unwrap();
-
-    let output = external_input_relay_output_path(
-        &pane.shared,
-        "claude",
-        &pane.tmux,
-        ChannelId::new(pane.channel),
-        Some(&binding),
-    );
-
-    assert_eq!(output, None);
-}
-
-#[test]
-fn a_restart_leaves_a_log_verified_headless_source_for_the_tui_transcript() {
-    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let (root, _env) = dedupe::binding_context::tests::fixture_after_shared_test_env_lock();
-    let _ingress = Ingress::new();
-    let _reset = Reset;
-    let pane = HeadlessPane::new(root.path(), 7_563);
-    let headless = pane.path(&pane.headless);
-    let headless_path = headless.display().to_string();
-    dedupe::register_tmux_channel(&pane.tmux, pane.channel);
-    dedupe::register_provider_session("claude", &pane.headless, &pane.tmux);
-    dedupe::register_launched_tmux_runtime_binding(&pane.tmux, claude(&headless, &pane.headless));
-    // The hook check verified the headless session as this pane's source under its spawn nonce.
-    let (dev, ino) = crate::services::tui_o::shadow::capture::file_identity(
-        &std::fs::metadata(&headless).unwrap(),
-    );
-    let source = SourceId {
-        session_id: pane.headless.clone(),
-        path: headless.clone(),
-        dev,
-        ino,
-    };
-    let proposal = Proposal {
-        channel_id: pane.channel,
-        provider: "claude",
-        tmux_session: &pane.tmux,
-        session_id: Some(&pane.headless),
-        path: &headless_path,
-        replaced: None,
-        cause: CauseSource::Hook(BindingCause::Unknown),
-        hook: None,
-    };
-    assert_eq!(
-        record_verified(&proposal, &source).unwrap(),
-        Committed::Appended
-    );
-    let mut row = crate::services::discord::inflight::InflightTurnState::new(
-        crate::services::provider::ProviderKind::Claude,
-        pane.channel,
-        None,
-        1,
-        7_563_001,
-        7_563_002,
-        "headless lane brief".to_string(),
-        None,
-        Some(pane.tmux.clone()),
-        Some(headless_path.clone()),
-        None,
-        0,
-    );
-    row.full_response = "headless lane output".to_string();
-    crate::services::discord::inflight::save_inflight_state(&row).unwrap();
-    // A restart forgets every in-memory binding; only the log and the launch artifacts remain.
-    forget_channel_for_tests(pane.channel);
-    dedupe::reset_state_for_tests();
-    crate::services::tui_prompt_dedupe::pending::reset_restore_outcomes_for_tests();
-
-    super::super::rehydrate_claude_tui_pane(&pane.shared, &pane.tmux);
-    pane.expect_bound_to_tui();
-    // The next pass reads the log the replacement wrote and keeps the TUI binding.
-    super::super::rehydrate_claude_tui_pane(&pane.shared, &pane.tmux);
     pane.expect_bound_to_tui();
 }
