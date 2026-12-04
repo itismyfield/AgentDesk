@@ -218,7 +218,10 @@ impl Owner {
         let mut next = self.snapshot.clone();
         let journal = next.unfinished_handoff.as_mut().expect("checked journal");
         let wait = 1_000u64 << failures.min(5);
-        let deadline = origin::now_ms().saturating_add(wait);
+        let deadline = match how {
+            Held::Close => 0,
+            _ => origin::now_ms().saturating_add(wait),
+        };
         journal.charge(me, failures, deadline);
         let journal = journal.clone();
         self.commit(next)?;
@@ -297,9 +300,8 @@ mod tests {
             .begin_handoff(&front, "owned".into(), "claude/t/h:owned".into())
             .unwrap();
         for _ in 0..4 {
-            let now = origin::now_ms();
             let held = owner.handoff_held(&front, &journal.id, Held::Close);
-            assert!(held.unwrap().unwrap().retry_after_ms > now);
+            assert_eq!(held.unwrap().unwrap().retry_after_ms, 0);
             owner.grant_front(&front).unwrap();
         }
         assert_eq!(owner.snapshot.items.len(), 1);

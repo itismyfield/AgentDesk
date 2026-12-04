@@ -281,7 +281,8 @@ async fn run_actor(lane: &Lane, drive: &Arc<Drive>) {
         let mut warn = None;
         if let Some(state) = &state {
             let reason: Option<&dyn std::fmt::Debug> = match (&state.blocked, &held) {
-                (Some("head_injection" | "outstanding_claim"), _) => None,
+                (Some("head_injection"), _) => None,
+                (Some("outstanding_claim"), _) if pass.is_some() => None,
                 (_, Some((source, reason))) if *source == state.source => Some(reason),
                 (Some(_), _) => Some(&state.blocked),
                 _ => None,

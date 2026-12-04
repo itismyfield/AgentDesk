@@ -576,8 +576,17 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
         }) as Answer,
         _ => answered(Ok(None)),
     });
-    let (drive, _mailbox) = waiting_drive(&registry, channel, start, notice).await;
-    wake(drive.clone());
+    let (mut drive, mailbox) = waiting_drive(&registry, channel, start, notice).await;
+    Arc::get_mut(&mut drive).unwrap().handoff = Arc::new(move |front| {
+        let mailbox = mailbox.clone();
+        Box::pin(async move {
+            mailbox
+                .v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front))
+                .await?;
+            Err("NotSent(\"writer_boot_held\")".into())
+        })
+    });
+    wake(drive);
     at(channel, start, 30_100).await;
     assert_eq!(posts(&calls).len(), 1);
     at(channel, start, 125_000).await;
