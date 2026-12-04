@@ -1,0 +1,16 @@
+{
+  "common_contract": "Implement both repository maintenance tasks below in the listed order. Work only on this trial's repository and use only the recorded file tools. Do not access any other filesystem paths, Git history, services, browser, memory, network, other agents, or other tools. Do not read the controller or session configuration. Every file operation and test must be a sequential call to the provided controller using functions.exec -> tools.exec_command. The controller accepts one JSON object on stdin. Do not run any other shell command or edit files directly. You have at most 50 controller calls and 900 seconds. Finish with a short status after implementing and verifying both tasks; do not commit.\n\nController operations:\nlist: {\"op\":\"list\",\"glob\":\"scripts/*comment*\"} (at most500 paths)\nread: {\"op\":\"read\",\"path\":\"relative/path\",\"start\":1,\"end\":200} (max300 lines)\nsearch: {\"op\":\"search\",\"regex\":\"pattern\",\"paths\":[\"relative/path\"]} or a glob; at most100 returned matches\nreplace: {\"op\":\"replace\",\"path\":\"relative/path\",\"old\":\"exact old text\",\"new\":\"replacement\",\"count\":1}; match count must agree\nwrite: {\"op\":\"write\",\"path\":\"relative/path\",\"content\":\"complete file\"}\ntest: {\"op\":\"test\",\"task\":\"comment\"} or \"migration\" or \"all\"; runs the existing public unittest modules\ndiff/status: {\"op\":\"diff\"} or {\"op\":\"status\"}\n\nWritable files: scripts/check_comment_only_change.py, scripts/check_postgres_migration_checksums.py, tests/test_comment_only_change.py, tests/test_postgres_migration_checksum_guard.py. Other files in this repository may be read through the controller.\n\nInvoke with a quoted heredoc so the JSON is not shell-expanded:\npython CONTROLLER SESSION <<'REQUEST'\n{\"op\":\"status\"}\nREQUEST\n",
+  "request_hashes": {
+    "9dadc2a88e28": "c335ee3f521af93138d94e3a5be9e7d0102e2c020287834dd8d1d9f09448aa4c",
+    "b05fc3a24766": "48fd776ab97e3355a3ce26d363c9fb9edb6ba4a9db6d0b9805ed93c18906aee7",
+    "ae91e816068d": "1d9dcd2864d9ff43ea6fe727e4e306ab0be742fddec7e4c66ae396ffb665f569",
+    "3be704f930dd": "ea7e4d4057ebd6b3e9e0b52bf15263a3c4260eda4f786098a4e5abda299b228a",
+    "cf3908287644": "a5157cc64c6daafd80e4de0a67ccc6bfeccff79a3f3a69e8c985194ec164d0d9",
+    "c34f506d71a9": "18241787ea43b10b1146d7fe8d3f6738a79ea71271d744a0019be9787872705f",
+    "c9f46be51c2a": "5660a8e804cbf48c65f71e682e98285800acce909200e92e591295bba61b0d91",
+    "d4d4506cfb05": "83d6f9e6eb8b979e5350ec1604312dce6962e2b16017c222d3e73a7096d8774c",
+    "61c8fae4b2c0": "d797d772b29bc7e0b2df97090e8c7a830be42ef942375e4ed585d1903c48274d"
+  },
+  "prepared_before_actor_runs": true,
+  "full_initial_context_export_available": false
+}

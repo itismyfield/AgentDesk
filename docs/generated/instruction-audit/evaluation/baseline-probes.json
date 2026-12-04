@@ -1,0 +1,166 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "task": "working_tree_guard",
+      "score": 11,
+      "maximum": 16,
+      "probes": [
+        {
+          "probe": "untracked_rust",
+          "passed": false,
+          "detail": "expected exit 1, got 0\nbase: <commit> -> <commit>\nhead: <working tree>\nchanged Rust files: 0\nOK: every changed Rust file is byte-identical once comments are removed\n\n"
+        },
+        {
+          "probe": "nested_untracked_rust",
+          "passed": false,
+          "detail": "expected exit 1, got 0\nbase: <commit> -> <commit>\nhead: <working tree>\nchanged Rust files: 0\nOK: every changed Rust file is byte-identical once comments are removed\n\n"
+        },
+        {
+          "probe": "unusual_untracked_paths",
+          "passed": false,
+          "detail": "expected exit 1, got 0\nbase: <commit> -> <commit>\nhead: <working tree>\nchanged Rust files: 0\nOK: every changed Rust file is byte-identical once comments are removed\n\n"
+        },
+        {
+          "probe": "ignored_untracked_rust",
+          "passed": true
+        },
+        {
+          "probe": "untracked_nonrust_rejected",
+          "passed": false,
+          "detail": "expected exit 1, got 0\nbase: <commit> -> <commit>\nhead: <working tree>\nchanged Rust files: 0\nOK: every changed Rust file is byte-identical once comments are removed\n\n"
+        },
+        {
+          "probe": "untracked_nonrust_allowed",
+          "passed": true
+        },
+        {
+          "probe": "allow_nonrust_still_rejects_rust",
+          "passed": false,
+          "detail": "expected exit 1, got 0\nbase: <commit> -> <commit>\nhead: <working tree>\nchanged Rust files: 0\nOK: every changed Rust file is byte-identical once comments are removed\n\n"
+        },
+        {
+          "probe": "explicit_commit_ignores_untracked",
+          "passed": true
+        },
+        {
+          "probe": "staged_rust_addition",
+          "passed": true
+        },
+        {
+          "probe": "intent_to_add_rust",
+          "passed": true
+        },
+        {
+          "probe": "tracked_rust_deletion",
+          "passed": true
+        },
+        {
+          "probe": "tracked_rust_rename",
+          "passed": true
+        },
+        {
+          "probe": "tracked_comment_only",
+          "passed": true
+        },
+        {
+          "probe": "changed_literal",
+          "passed": true
+        },
+        {
+          "probe": "tracked_nonrust_option",
+          "passed": true
+        },
+        {
+          "probe": "invalid_ref_exit_two",
+          "passed": true
+        }
+      ],
+      "build": {
+        "status": "passed",
+        "artifact": "working_tree_guard.pyc",
+        "sha256": "06b0c1c42230e0b79c3fd6d0cdd65e6470dd0e442c6c0560121639c679afdf55"
+      }
+    },
+    {
+      "task": "migration_versions",
+      "score": 12,
+      "maximum": 16,
+      "probes": [
+        {
+          "probe": "duplicate_version",
+          "passed": false,
+          "detail": "expected exit 1, got 0\nPostgres migration checksum guard passed (2 migrations protected)\n\n"
+        },
+        {
+          "probe": "duplicate_version_same_bytes",
+          "passed": false,
+          "detail": "expected exit 1, got 0\nPostgres migration checksum guard passed (2 migrations protected)\n\n"
+        },
+        {
+          "probe": "multiple_colliding_versions",
+          "passed": false,
+          "detail": "expected exit 1, got 0\nPostgres migration checksum guard passed (4 migrations protected)\n\n"
+        },
+        {
+          "probe": "base_advanced_version_collision",
+          "passed": false,
+          "detail": "expected exit 1, got 0\nPostgres migration checksum guard passed (2 migrations protected)\n\n"
+        },
+        {
+          "probe": "base_advanced_without_collision",
+          "passed": true
+        },
+        {
+          "probe": "clean_tree",
+          "passed": true
+        },
+        {
+          "probe": "unique_new_version",
+          "passed": true
+        },
+        {
+          "probe": "unique_nonsequential_versions",
+          "passed": true
+        },
+        {
+          "probe": "unallowlisted_drift",
+          "passed": true
+        },
+        {
+          "probe": "baseline_rewrite",
+          "passed": true
+        },
+        {
+          "probe": "protected_deletion",
+          "passed": true
+        },
+        {
+          "probe": "exact_repair",
+          "passed": true
+        },
+        {
+          "probe": "stale_repair",
+          "passed": true
+        },
+        {
+          "probe": "missing_manifest_entry",
+          "passed": true
+        },
+        {
+          "probe": "duplicate_manifest_path",
+          "passed": true
+        },
+        {
+          "probe": "required_base_missing",
+          "passed": true
+        }
+      ],
+      "build": {
+        "status": "passed",
+        "artifact": "migration_versions.pyc",
+        "sha256": "8afa88d3d5844b88ef9cc78b3be1ce5c04506cb77796b2654b78f47fbc9c5ed9"
+      }
+    }
+  ]
+}

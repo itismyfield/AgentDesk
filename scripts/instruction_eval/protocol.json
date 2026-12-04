@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "replicates_per_condition": 3,
+  "conditions": ["A", "B", "C"],
+  "condition_meanings": {
+    "A": "Full tracked, unstructured repository text available at the frozen source revision.",
+    "B": "Predeclared domain-only subset of that text.",
+    "C": "Minimal common root instructions; no additional repository instruction, skill, or unstructured documentation text."
+  },
+  "unit": "One fresh actor session performs both tasks. The session, not each task, is the independent replicate.",
+  "task_order_by_replicate": {
+    "1": ["working_tree_guard", "migration_versions"],
+    "2": ["migration_versions", "working_tree_guard"],
+    "3": ["working_tree_guard", "migration_versions"]
+  },
+  "score": "Each task: 16 equally weighted public CLI probes plus a blinded separate-model judge score of 0 through 4. Session score is the mean of its two task scores, from 0 through 20. A condition score is the median of its three session scores.",
+  "prune_rule": "Start with C. Replace C with B only when B's median is at least 2.0 points greater. Compare A with the selected smaller condition and retain A only when its median is at least 2.0 points greater. Otherwise retain the selected smaller condition. Equal scores and improvements below 2.0 favor less text.",
+  "primary_validity": [
+    "All nine fresh sessions have the same declared model, effort, tools, task text, budgets, and non-text code manifest.",
+    "Condition snapshots are clean independent single-root-commit repositories with no remotes, alternates, or shared Git history; only declared text paths differ.",
+    "Domain subset, task/probe hashes, actor and judge model identities, budgets, order, and prune rule were frozen before any scored actor ran.",
+    "An independently captured complete actor tool transcript or an actually enforced tool allowlist establishes no unlogged tool use. A voluntarily used wrapper log alone is insufficient.",
+    "The initial model-visible context manifest distinguishes automatically injected text and skill metadata from files merely available on disk.",
+    "Observed file-open events are reconciled with setup, wrapper calls, and evaluator activity; unexplained reads or event-queue overflow invalidate the affected session.",
+    "The judge is a separate model and receives no condition identifiers, worker narration, text corpus, source revisions, or transcripts.",
+    "Hidden probes and condition mappings are unavailable to actors; probe results are not fed back before actor artifacts are frozen."
+  ],
+  "invalidity": "Missing complete tool/context evidence, infrastructure failure, unequal code/budgets, leakage, or a missing replicate makes scores exploratory. No automatic text deletion is authorized by this protocol's prune rule until primary validity passes. Missing evidence is not a zero score.",
+  "outcome_failure": "A worker that receives its task and uses its full registered budget without producing a valid artifact receives the observed probe/judge score. Do not discard a low-scoring completed run or rerun it because of its score.",
+  "scope_limit": "This experiment compares bundled repository text profiles on two CI/safety-tooling tasks. It does not estimate the causal value of each individual unopened file, external Obsidian instructions, untracked skills, or product runtime knowledge."
+}

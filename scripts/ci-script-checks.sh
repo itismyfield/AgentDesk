@@ -449,6 +449,10 @@ if run_check guards "Instruction inventory and evidence budget"; then
 "$PYTHON" -m unittest tests.test_instruction_audit
 fi
 
+if run_check guards "Instruction ablation protocol validity"; then
+"$PYTHON" -m unittest tests.test_instruction_eval_protocol tests.test_instruction_eval_observer
+fi
+
 if run_check guards "External toolchain draft/approval/smoke tests (#4555)"; then
 "$PYTHON" -m unittest tests.test_toolchain_update
 fi

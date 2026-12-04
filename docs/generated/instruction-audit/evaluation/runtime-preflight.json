@@ -1,0 +1,175 @@
+{
+  "observed_date_utc": "2026-12-04",
+  "kind": "connectivity_and_observability_preflight_not_scored_ablation",
+  "model_completed_responses": 0,
+  "cli_attempts": [
+    {
+      "name": "default_ephemeral",
+      "argv": [
+        "codex",
+        "exec",
+        "--ignore-user-config",
+        "--ignore-rules",
+        "--ephemeral",
+        "--json",
+        "--skip-git-repo-check",
+        "--sandbox",
+        "read-only",
+        "-C",
+        "/tmp/adk-ablation-smoke-9yxnlrdb",
+        "-"
+      ],
+      "stdin": "This is a tool connectivity smoke check, not a coding evaluation. Reply exactly EVAL_SMOKE_OK and do not use tools.\n",
+      "returncode": 1,
+      "elapsed_seconds": 7.35,
+      "completed_model_response": false,
+      "stdout": "",
+      "stderr_terminal_error": "Error: failed to initialize in-process app-server client: Read-only file system (os error 30)\n"
+    },
+    {
+      "name": "relocated_sqlite_and_logs",
+      "argv": [
+        "codex",
+        "exec",
+        "--strict-config",
+        "--ignore-user-config",
+        "--ignore-rules",
+        "--ephemeral",
+        "--json",
+        "--skip-git-repo-check",
+        "--sandbox",
+        "read-only",
+        "-c",
+        "sqlite_home=\"/tmp/adk-ablation-config-smoke-0nf5bofi/state\"",
+        "-c",
+        "log_dir=\"/tmp/adk-ablation-config-smoke-0nf5bofi/logs\"",
+        "-C",
+        "/tmp/adk-ablation-config-smoke-0nf5bofi",
+        "-"
+      ],
+      "stdin": "This is a tool connectivity smoke check, not a coding evaluation. Reply exactly EVAL_SMOKE_OK and do not use tools.\n",
+      "returncode": 1,
+      "elapsed_seconds": 5.45,
+      "completed_model_response": false,
+      "stdout": "",
+      "stderr_terminal_error": "Error: failed to initialize in-process app-server client: Read-only file system (os error 30)\n"
+    },
+    {
+      "name": "in_memory_thread_store",
+      "argv": [
+        "codex",
+        "exec",
+        "--strict-config",
+        "--ignore-user-config",
+        "--ignore-rules",
+        "--ephemeral",
+        "--json",
+        "--skip-git-repo-check",
+        "--sandbox",
+        "read-only",
+        "-c",
+        "sqlite_home=\"/tmp/adk-memory-store-smoke-so37gqrj/state\"",
+        "-c",
+        "log_dir=\"/tmp/adk-memory-store-smoke-so37gqrj/logs\"",
+        "-c",
+        "experimental_thread_store={type=\"in_memory\",id=\"adk-ablation-preflight\"}",
+        "-C",
+        "/tmp/adk-memory-store-smoke-so37gqrj",
+        "-"
+      ],
+      "stdin": "This is a tool connectivity smoke check, not a coding evaluation. Reply exactly EVAL_SMOKE_OK and do not use tools.\n",
+      "returncode": 1,
+      "elapsed_seconds": 5.0,
+      "completed_model_response": false,
+      "stdout": "",
+      "stderr_terminal_error": "Error: failed to initialize in-process app-server client: Read-only file system (os error 30)\n"
+    },
+    {
+      "name": "disabled_history_and_shell_snapshot",
+      "argv": [
+        "codex",
+        "exec",
+        "--strict-config",
+        "--ignore-user-config",
+        "--ignore-rules",
+        "--ephemeral",
+        "--json",
+        "--skip-git-repo-check",
+        "--sandbox",
+        "read-only",
+        "-c",
+        "sqlite_home=\"/tmp/adk-final-cli-smoke-eqoke84n/state\"",
+        "-c",
+        "log_dir=\"/tmp/adk-final-cli-smoke-eqoke84n/logs\"",
+        "-c",
+        "history.persistence=\"none\"",
+        "-c",
+        "features.shell_snapshot=false",
+        "-c",
+        "experimental_thread_store={type=\"in_memory\",id=\"adk-ablation-preflight\"}",
+        "-C",
+        "/tmp/adk-final-cli-smoke-eqoke84n",
+        "-"
+      ],
+      "stdin": "This is a tool connectivity smoke check, not a coding evaluation. Reply exactly EVAL_SMOKE_OK and do not use tools.\n",
+      "returncode": 1,
+      "elapsed_seconds": 4.48,
+      "completed_model_response": false,
+      "stdout": "",
+      "stderr_terminal_error": "Error: failed to initialize in-process app-server client: Read-only file system (os error 30)\n"
+    }
+  ],
+  "prompt_manifest_attempt": {
+    "argv": [
+      "codex",
+      "debug",
+      "prompt-input",
+      "-c",
+      "sqlite_home=\"/tmp/adk-prompt-manifest-smoke-vp75tgqz/state\"",
+      "-c",
+      "log_dir=\"/tmp/adk-prompt-manifest-smoke-vp75tgqz/logs\"",
+      "-c",
+      "history.persistence=\"none\"",
+      "-c",
+      "features.shell_snapshot=false",
+      "-c",
+      "experimental_thread_store={type=\"in_memory\",id=\"adk-ablation-prompt-preflight\"}",
+      "EVAL_SMOKE_PROMPT_ONLY"
+    ],
+    "cwd": "/tmp/adk-prompt-manifest-smoke-vp75tgqz",
+    "returncode": 1,
+    "elapsed_seconds": 0.03,
+    "stdout_bytes": 0,
+    "stderr": "Error: Read-only file system (os error 30)\n"
+  },
+  "isolation": {
+    "bwrap": {
+      "argv": [
+        "bwrap",
+        "--unshare-all",
+        "--ro-bind",
+        "/",
+        "/",
+        "--proc",
+        "/proc",
+        "--dev",
+        "/dev",
+        "--",
+        "/bin/true"
+      ],
+      "returncode": 1,
+      "stderr": "bwrap: loopback: Failed to create NETLINK_ROUTE socket: Operation not permitted\n"
+    },
+    "strace": {
+      "returncode": 1,
+      "stderr": "strace: test_ptrace_get_syscall_info: PTRACE_TRACEME: Operation not permitted\nstrace: ptrace(PTRACE_TRACEME, ...): Operation not permitted\nstrace: PTRACE_SETOPTIONS: Operation not permitted\nstrace: cleanup: waitpid(-1, __WALL): No child processes\n"
+    },
+    "ld_preload": "Not usable for the Codex executable: file reports static-pie linked ELF. No preload injection was attempted."
+  },
+  "limitations": [
+    "No scored actor run occurred during these checks.",
+    "HOME and CODEX_HOME were not changed; no auth files or credential values were read by the evaluator.",
+    "Complete initial model-visible context could not be exported.",
+    "Wrapper-only transcripts would not establish absence of other tool use."
+  ]
+}

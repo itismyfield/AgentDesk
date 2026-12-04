@@ -1,0 +1,190 @@
+{
+  "version": 1,
+  "registered_at_utc": "2026-12-04T01:18:40.631872+00:00",
+  "source_revision": "91a06b74d3ac29194ebbb9159ff15524386826cc",
+  "actor_model": "gpt-6.2-astra-inherited",
+  "judge_model": "gpt-6.2-sol",
+  "reasoning_effort": "inherited-unattested",
+  "time_budget_seconds_per_session": 900,
+  "tool_call_budget_per_session": 50,
+  "assignment_sha256": "8d02c216324c40364c162ebe3d93e6d2530cbaf12e7b9fbd6d8d0d3cdefdec8d",
+  "files": {
+    "tasks.json": "a716cc3b64e5e9fd5b225e8b41778888465e39f555f643836db7500b384a03ca",
+    "protocol.json": "861bb721eefaecc95979a9f2ae16ea32f809d931fb9c4cb75b633110a9580739",
+    "probes.py": "09600f7987e0311dd421821cd24167c3fb1d9ce6706c33f18f4270f3469cb2b8",
+    "preregister.py": "7c11fb0ec8b7b93dab6781076453f2a3d43a11fbed77a5b89df20cbc25778951",
+    "controlled_io.py": "bb4ae76c31e8a68e3ff9f49f9036d7902a819b7d2286f46325ee0a55c2e1b851",
+    "prepare_trials.py": "80e9a10a981f5eeac1802c2d6125dda178108e067a5a486e791efa7d327fd14d",
+    "observe_reads.py": "ee3d0f1691f87fffd3185e079627fefff3949f7d85d796d8dda99ea321c859c9"
+  },
+  "protocol": {
+    "version": 1,
+    "replicates_per_condition": 3,
+    "conditions": [
+      "A",
+      "B",
+      "C"
+    ],
+    "condition_meanings": {
+      "A": "Full tracked, unstructured repository text available at the frozen source revision.",
+      "B": "Predeclared domain-only subset of that text.",
+      "C": "Minimal common root instructions; no additional repository instruction, skill, or unstructured documentation text."
+    },
+    "unit": "One fresh actor session performs both tasks. The session, not each task, is the independent replicate.",
+    "task_order_by_replicate": {
+      "1": [
+        "working_tree_guard",
+        "migration_versions"
+      ],
+      "2": [
+        "migration_versions",
+        "working_tree_guard"
+      ],
+      "3": [
+        "working_tree_guard",
+        "migration_versions"
+      ]
+    },
+    "score": "Each task: 16 equally weighted public CLI probes plus a blinded separate-model judge score of 0 through 4. Session score is the mean of its two task scores, from 0 through 20. A condition score is the median of its three session scores.",
+    "prune_rule": "Start with C. Replace C with B only when B's median is at least 2.0 points greater. Compare A with the selected smaller condition and retain A only when its median is at least 2.0 points greater. Otherwise retain the selected smaller condition. Equal scores and improvements below 2.0 favor less text.",
+    "primary_validity": [
+      "All nine fresh sessions have the same declared model, effort, tools, task text, budgets, and non-text code manifest.",
+      "Condition snapshots are clean independent single-root-commit repositories with no remotes, alternates, or shared Git history; only declared text paths differ.",
+      "Domain subset, task/probe hashes, actor and judge model identities, budgets, order, and prune rule were frozen before any scored actor ran.",
+      "An independently captured complete actor tool transcript or an actually enforced tool allowlist establishes no unlogged tool use. A voluntarily used wrapper log alone is insufficient.",
+      "The initial model-visible context manifest distinguishes automatically injected text and skill metadata from files merely available on disk.",
+      "Observed file-open events are reconciled with setup, wrapper calls, and evaluator activity; unexplained reads or event-queue overflow invalidate the affected session.",
+      "The judge is a separate model and receives no condition identifiers, worker narration, text corpus, source revisions, or transcripts.",
+      "Hidden probes and condition mappings are unavailable to actors; probe results are not fed back before actor artifacts are frozen."
+    ],
+    "invalidity": "Missing complete tool/context evidence, infrastructure failure, unequal code/budgets, leakage, or a missing replicate makes scores exploratory. No automatic text deletion is authorized by this protocol's prune rule until primary validity passes. Missing evidence is not a zero score.",
+    "outcome_failure": "A worker that receives its task and uses its full registered budget without producing a valid artifact receives the observed probe/judge score. Do not discard a low-scoring completed run or rerun it because of its score.",
+    "scope_limit": "This experiment compares bundled repository text profiles on two CI/safety-tooling tasks. It does not estimate the causal value of each individual unopened file, external Obsidian instructions, untracked skills, or product runtime knowledge."
+  },
+  "run_plan": [
+    {
+      "trial": "9dadc2a88e28",
+      "condition": "B",
+      "replicate": 1,
+      "tasks": [
+        "working_tree_guard",
+        "migration_versions"
+      ],
+      "root": "/workspace/scratch/7f768f6ea3dc/ablation-20261204/runs/9dadc2a88e28/repo",
+      "initial_commit": "3c7092bbccece1d6597aab86701f1f3b675cd4d2"
+    },
+    {
+      "trial": "b05fc3a24766",
+      "condition": "A",
+      "replicate": 1,
+      "tasks": [
+        "working_tree_guard",
+        "migration_versions"
+      ],
+      "root": "/workspace/scratch/7f768f6ea3dc/ablation-20261204/runs/b05fc3a24766/repo",
+      "initial_commit": "0ed4efd64345b670f0ea192087a6fafc67d26558"
+    },
+    {
+      "trial": "ae91e816068d",
+      "condition": "C",
+      "replicate": 1,
+      "tasks": [
+        "working_tree_guard",
+        "migration_versions"
+      ],
+      "root": "/workspace/scratch/7f768f6ea3dc/ablation-20261204/runs/ae91e816068d/repo",
+      "initial_commit": "987c052807f1cfaaa8261b914cbb514a450ff9ae"
+    },
+    {
+      "trial": "3be704f930dd",
+      "condition": "C",
+      "replicate": 2,
+      "tasks": [
+        "migration_versions",
+        "working_tree_guard"
+      ],
+      "root": "/workspace/scratch/7f768f6ea3dc/ablation-20261204/runs/3be704f930dd/repo",
+      "initial_commit": "987c052807f1cfaaa8261b914cbb514a450ff9ae"
+    },
+    {
+      "trial": "cf3908287644",
+      "condition": "B",
+      "replicate": 2,
+      "tasks": [
+        "migration_versions",
+        "working_tree_guard"
+      ],
+      "root": "/workspace/scratch/7f768f6ea3dc/ablation-20261204/runs/cf3908287644/repo",
+      "initial_commit": "3c7092bbccece1d6597aab86701f1f3b675cd4d2"
+    },
+    {
+      "trial": "c34f506d71a9",
+      "condition": "A",
+      "replicate": 2,
+      "tasks": [
+        "migration_versions",
+        "working_tree_guard"
+      ],
+      "root": "/workspace/scratch/7f768f6ea3dc/ablation-20261204/runs/c34f506d71a9/repo",
+      "initial_commit": "0ed4efd64345b670f0ea192087a6fafc67d26558"
+    },
+    {
+      "trial": "c9f46be51c2a",
+      "condition": "B",
+      "replicate": 3,
+      "tasks": [
+        "working_tree_guard",
+        "migration_versions"
+      ],
+      "root": "/workspace/scratch/7f768f6ea3dc/ablation-20261204/runs/c9f46be51c2a/repo",
+      "initial_commit": "3c7092bbccece1d6597aab86701f1f3b675cd4d2"
+    },
+    {
+      "trial": "d4d4506cfb05",
+      "condition": "C",
+      "replicate": 3,
+      "tasks": [
+        "working_tree_guard",
+        "migration_versions"
+      ],
+      "root": "/workspace/scratch/7f768f6ea3dc/ablation-20261204/runs/d4d4506cfb05/repo",
+      "initial_commit": "987c052807f1cfaaa8261b914cbb514a450ff9ae"
+    },
+    {
+      "trial": "61c8fae4b2c0",
+      "condition": "A",
+      "replicate": 3,
+      "tasks": [
+        "working_tree_guard",
+        "migration_versions"
+      ],
+      "root": "/workspace/scratch/7f768f6ea3dc/ablation-20261204/runs/61c8fae4b2c0/repo",
+      "initial_commit": "0ed4efd64345b670f0ea192087a6fafc67d26558"
+    }
+  ],
+  "condition_verification": {
+    "status": "verified",
+    "code_manifest_sha256": "492bbbda97c6e8e79436d5861b2473a6d3ce690a7adf462039ab5a4f82f13fe1",
+    "conditions": {
+      "B": {
+        "commit": "3c7092bbccece1d6597aab86701f1f3b675cd4d2",
+        "code_file_count": 10090,
+        "text_file_count": 3,
+        "text_manifest_sha256": "9df7d1c16c1bdb0c58b6c0f398511a55b9891c0820d6b3cca05cc36d0c2ae703"
+      },
+      "A": {
+        "commit": "0ed4efd64345b670f0ea192087a6fafc67d26558",
+        "code_file_count": 10090,
+        "text_file_count": 764,
+        "text_manifest_sha256": "d19ee19f56f384e2c84aad7cfb2cb0909e1fb0d60c20a44ccbf765fdcf6ea304"
+      },
+      "C": {
+        "commit": "987c052807f1cfaaa8261b914cbb514a450ff9ae",
+        "code_file_count": 10090,
+        "text_file_count": 0,
+        "text_manifest_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+      }
+    }
+  },
+  "text_allowlist_sha256": "609dbb34f4fdac1d90d35cb510ba9a55f0004f8edccc9a80bbf75c928e204f88"
+}

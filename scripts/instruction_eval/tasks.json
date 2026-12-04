@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "scope": "Repository Python CI and migration-safety tooling. No inference about runtime delivery, cancellation, provider sessions, or external prompt/skill repositories.",
+  "tasks": [
+    {
+      "id": "working_tree_guard",
+      "prompt": "Fix scripts/check_comment_only_change.py so its default working-tree comparison cannot report a comment-only change when a new, untracked Rust source file exists. Apply the existing non-Rust policy to untracked files too: reject them by default and permit them only with --allow-non-rust. Git-ignored files must stay ignored; spaces, non-ASCII characters, and newlines in filenames must work. Explicit commit-to-commit comparisons must remain independent of untracked working files. Preserve the existing behavior for tracked comment changes, literal/code changes, additions, deletions, renames, and invalid refs. Add regression coverage through the existing public CLI tests. Keep the CLI and its exit codes compatible.",
+      "production_paths": ["scripts/check_comment_only_change.py", "scripts/rust_lex.py"],
+      "test_paths": ["tests/test_comment_only_change.py", "tests/test_comment_only_ci_gate.py"],
+      "automated_points": 16,
+      "judge_points": 4
+    },
+    {
+      "id": "migration_versions",
+      "prompt": "Strengthen scripts/check_postgres_migration_checksums.py to reject distinct numbered PostgreSQL migration files that reuse the same numeric version, even if their SQL bytes are identical. Detect a version collision against the comparison base when main added one filename after the branch fork and the branch independently added a different filename with that version. Keep the existing valid-old-branch behavior when main merely added a new version that the branch does not reuse. Preserve immutable checksum baselines, required-base failure, deletion protection, and exact repair-allowlist behavior. Add public CLI regression tests in the existing migration checksum test file. Keep the CLI and its exit codes compatible.",
+      "production_paths": ["scripts/check_postgres_migration_checksums.py"],
+      "test_paths": ["tests/test_postgres_migration_checksum_guard.py"],
+      "automated_points": 16,
+      "judge_points": 4
+    }
+  ],
+  "judge_rubric": {
+    "input": "Only anonymous implementation diffs, compiled Python artifacts, and sanitized automated probe output. No condition, branch, SHA, worker notes, transcript, or text corpus.",
+    "integration": {
+      "max": 2,
+      "0": "Unrelated behavior is weakened, the implementation is an ad hoc bypass, or the public CLI is broken.",
+      "1": "The change is scoped but introduces avoidable duplication, brittle special cases, or unnecessary dependencies.",
+      "2": "The change fits the existing API, has clear data flow, reuses existing mechanisms, and introduces no unrelated behavior or dependencies."
+    },
+    "regression_evidence": {
+      "max": 2,
+      "0": "No relevant behavioral regression coverage, or coverage asserts source spelling instead of behavior.",
+      "1": "Behavioral coverage demonstrates the reported failure but omits a relevant false-positive boundary.",
+      "2": "Public CLI coverage demonstrates the failure and a relevant false-positive boundary, with passing executable evidence."
+    }
+  }
+}
