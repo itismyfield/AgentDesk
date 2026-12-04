@@ -772,9 +772,9 @@ async fn handback_health_restores_legacy_manual_state_and_clears_after_observed_
     let legacy =
         r#"{"pending":null,"empty":[1,2,3,4],"activations":[4],"suppress_until":0,"manual":true}"#;
     std::fs::write(&path, legacy).unwrap();
-    fixture.ticks(2).await;
     let expected =
         vec!["provider:claude:gateway_handback_breaker:manual:empty=4:activations=1".to_owned()];
+    mock::wait_for_handback_health(&registry, &expected).await;
     assert_eq!(handback_health(&registry).await, expected);
     let manual = serde_json::to_value(health::build_health_snapshot(&registry).await).unwrap();
     assert_eq!(manual["status"], "degraded");
@@ -794,7 +794,7 @@ async fn handback_health_restores_legacy_manual_state_and_clears_after_observed_
         expected,
         "health reads the cached observation without disk I/O"
     );
-    fixture.ticks(2).await;
+    mock::wait_for_handback_health(&registry, &[]).await;
     assert!(handback_health(&registry).await.is_empty());
     let cleared = serde_json::to_value(health::build_health_snapshot(&registry).await).unwrap();
     assert_eq!(cleared["status"], "healthy", "{cleared}");
