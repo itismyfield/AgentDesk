@@ -483,26 +483,16 @@ async fn cancelled_deferred_restart_keeps_the_serving_holders_lease_pg() {
     fixture.advertise(false).await;
     let backup = fixture.backup().await;
     fixture.ticks(1).await;
-    // What the deferred-restart poller publishes when a restart request appears.
-    backup.shared.restart.legacy_deferred_begin();
-    // Give the keepalive one full interval to react, however it reacts.
-    let observed = tokio::time::timeout(Duration::from_secs(20), async {
-        loop {
-            if fixture.holder().await.is_none() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await;
+    let pid = mock::observe_deferred_restart(&fixture, &backup).await;
     // The restart request is cancelled: the runtime stays up and must keep serving.
     backup.shared.restart.legacy_deferred_rollback();
     assert!(
         !backup.backend.is_finished(),
         "backend keeps serving across a cancelled restart"
     );
-    assert!(
-        observed.is_err() && fixture.holder().await.is_some(),
+    assert_eq!(
+        fixture.holder().await,
+        Some(pid),
         "a cancelled deferred restart must leave the serving gateway holding its lease"
     );
     fixture.ticks(1).await;
