@@ -49,7 +49,7 @@ The three projections share a selector flag, execution evidence, the durable res
 - Rust category ①/②, one restore per execution. `a_process_resume_delivered_again_records_one_lifecycle_row_per_execution_pg` delivers the same execution's resume twice to `record_process_resume_once` against PostgreSQL. This is the case where a re-entry follows an attempt that already recorded its resume. A later execution's resume is delivered once. It must leave exactly one `session_resumed` row per nonce. Before the fix it left two rows for the first nonce. The test starts at the stream's record boundary. The Bound write failure and held first input that lead there are covered by `InterruptAfterProof` in the model.
 - Rust category ①, fresh lifecycle. `herdr_turn_start_keeps_fresh_lifecycle_and_defers_selector_resume_pg` runs `emit_planned_session_strategy` with a Herdr host against PostgreSQL. A fresh start must keep its `session_fresh` row, including the recovery count. A selector start must write no row. Before the fix both fresh cases wrote nothing. The planner takes no provider argument, so Claude and Codex share this path.
 - `herdr_restart_classifies_reconnect_without_restore_banner` keeps the lifecycle-to-banner rendering check for both providers.
-- Run with `cargo test -p agentdesk --lib -- <test name>` for the router tests, which `agentdesk` compiles. `a_process_resume_delivered_again_records_one_lifecycle_row_per_execution_pg` is in `turn_bridge`, which `adk-discord` compiles: run it with `-p adk-discord`.
+- Run with `cargo test -p agentdesk --lib -- <test name>`. The process resume record tests live in `src/services/discord/turn_bridge/before_start_stop_clear_order_tests.rs`, which the root test host compiles.
 
 ## Observation after deployment
 

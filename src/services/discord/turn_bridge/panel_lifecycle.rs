@@ -318,7 +318,3 @@ pub(super) async fn ensure_active_placeholder_card<G: TurnGateway + ?Sized>(
         .ensure_active(gateway, key, input)
         .await
 }
-
-#[cfg(test)]
-#[path = "panel_lifecycle_resume_tests.rs"]
-mod resume_tests;
