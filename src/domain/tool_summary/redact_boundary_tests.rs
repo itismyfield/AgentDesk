@@ -55,9 +55,9 @@ fn registered_secret_with_an_embedded_aws_key_id_stays_masked_on_tool_cards() {
     crate::utils::redact::register_known_secret(secret);
     let input = serde_json::json!({ "description": secret }).to_string();
     let card = super::safe_tool_summary("Task", &input, None);
+    let card = card.expect("the description still renders a masked card");
     assert!(
-        card.as_deref()
-            .is_none_or(|card| !card.contains("q7n2p8v4w5") && !card.contains("AKIA")),
-        "{card:?}"
+        !card.contains("q7n2p8v4w5") && !card.contains("AKIA"),
+        "{card}"
     );
 }
