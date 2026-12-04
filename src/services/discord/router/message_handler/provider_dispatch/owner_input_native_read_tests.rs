@@ -9,6 +9,32 @@ const PERMISSION_MODE: &str =
     "{\"type\":\"permission-mode\",\"permissionMode\":\"bypassPermissions\"}\n";
 const START_WAITS: &str = "NotSent(\"synthetic_waits_idle\")";
 
+pub(super) async fn recover_and_wait_for_held_front(rig: &IntakeRig) {
+    use super::super::super::{RootRecoveryDriveEvent, install_root_recovery_drive_probe};
+    use crate::test_support::wait::{WAIT_CAP, recv_within};
+
+    let message_id = rig
+        .mailbox
+        .v2_request(|slot| {
+            let front = slot.as_ref().unwrap().front().ok_or("missing front")?;
+            Ok(front.1.message_id)
+        })
+        .await
+        .unwrap();
+    let (_probe, handoffs) = install_root_recovery_drive_probe(rig.channel);
+    discord::router::message_handler::owner_recover(&rig.shared, rig.channel).await;
+    let observed = tokio::task::block_in_place(|| recv_within(&handoffs, WAIT_CAP));
+    let RootRecoveryDriveEvent::Handoff(message, result) = observed else {
+        panic!("expected the queued start's handoff: {}", rig.trace.text());
+    };
+    assert_eq!(
+        (message, result),
+        (message_id, Err(START_WAITS.into())),
+        "{}",
+        rig.trace.text()
+    );
+}
+
 /// The shim counts native source and liveness reads separately; only a third source lookup fails.
 /// A selected liveness read can wait for an explicit release.
 struct Shim {
