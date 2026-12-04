@@ -810,10 +810,23 @@ pub fn save_inflight_state_in_root(root: &Path, state: &InflightTurnState) -> Re
 /// save/clear paths serialize on, so the synthetic row is written only when
 /// there is genuinely no inflight at the moment of the atomic write.
 pub fn save_inflight_state_if_absent(state: &InflightTurnState) -> Result<bool, String> {
+    save_inflight_state_if_absent_when(state, || true)
+}
+
+pub(in crate::services::discord) fn save_inflight_state_if_absent_when(
+    state: &InflightTurnState,
+    current: impl FnOnce() -> bool,
+) -> Result<bool, String> {
     let Some(root) = inflight_runtime_root() else {
         return Err("Home directory not found".to_string());
     };
-    save_inflight_state_if_absent_in_root(&root, state)
+    save_inflight_state_if_absent_in_root_with_io(
+        &root,
+        state,
+        |path| fs::symlink_metadata(path),
+        store::publish_row,
+        current,
+    )
 }
 
 pub fn save_inflight_state_if_absent_in_root(
@@ -825,6 +838,7 @@ pub fn save_inflight_state_if_absent_in_root(
         state,
         |path| fs::symlink_metadata(path),
         store::publish_row,
+        || true,
     )
 }
 
@@ -833,6 +847,7 @@ fn save_inflight_state_if_absent_in_root_with_io(
     state: &InflightTurnState,
     metadata: impl FnOnce(&Path) -> std::io::Result<fs::Metadata>,
     write: impl FnOnce(&Path, &str) -> Result<(), String>,
+    current: impl FnOnce() -> bool,
 ) -> Result<bool, String> {
     let Some(provider) = state.provider_kind() else {
         return Err(format!("Unknown provider '{}'", state.provider));
@@ -857,6 +872,9 @@ fn save_inflight_state_if_absent_in_root_with_io(
         &updated,
         "src/services/discord/inflight.rs:save_inflight_state_if_absent_in_root",
     );
+    if !current() {
+        return Ok(false);
+    }
     updated.updated_at = now_string();
     bump_save_generation_for_write(&path, &mut updated)?;
     let json = serde_json::to_string_pretty(&updated).map_err(|e| e.to_string())?;

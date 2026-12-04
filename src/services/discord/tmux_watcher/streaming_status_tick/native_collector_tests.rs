@@ -176,6 +176,7 @@ fn native_collector_case(test_name: &str, mode: u8) {
                     &fx.tmux,
                 ),
             reset_incarnation: shared.relay_frontier_token(fx.channel).reset_incarnation,
+            claude_read: None,
             source_stamp: observer::source_stamp(
                 &fx.tmux,
                 observer::read_source_epoch_witness(&fx.tmux),

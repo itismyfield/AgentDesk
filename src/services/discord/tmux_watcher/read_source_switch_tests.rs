@@ -546,6 +546,7 @@ mod chunk_forward {
             generation_mtime_ns: 0,
             reset_incarnation: 0,
             source_stamp: None,
+            claude_read: None,
         }
     }
 

@@ -6,6 +6,7 @@ pub struct WatcherSourceAuthority {
     pub generation_mtime_ns: i64,
     pub reset_incarnation: u64,
     pub source_stamp: Option<crate::services::cluster::stream_relay::SourceStamp>,
+    pub(in crate::services::discord::tmux::tmux_watcher) claude_read: Option<ClaudeWatcherRead>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

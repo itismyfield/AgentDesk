@@ -210,9 +210,15 @@ async fn watcher_reacquires_claude_from_current_transcript_without_pane() {
         "terminal in the same read"
     );
 
+    let earlier_range = fs::metadata(&path).unwrap().len();
+    append(json!({"type":"mode","padding":"x".repeat(20_000)}));
     let next_turn = fs::metadata(&path).unwrap().len();
     user();
     progress();
+    assert!(
+        poll(earlier_range).await.is_none(),
+        "the next active turn lies beyond the watcher's read"
+    );
     let intake = InflightTurnState::new(
         ProviderKind::Claude,
         channel.get(),
@@ -355,6 +361,7 @@ async fn suppressed_poll_keeps_shared_delivery_frontier() {
                     generation_mtime_ns: generation_mtime,
                     reset_incarnation: 0,
                     source_stamp: None,
+                    claude_read: None,
                 },
             );
             assert!(decoded.text.is_empty());

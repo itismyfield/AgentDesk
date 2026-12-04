@@ -115,6 +115,7 @@ mod evidence_ack {
                 generation_mtime_ns: 1,
                 reset_incarnation: shared.relay_frontier_token(channel).reset_incarnation,
                 source_stamp: None,
+                claude_read: None,
             };
             let ctx = TurnStreamCollectorContext {
                 http: http.clone(),
