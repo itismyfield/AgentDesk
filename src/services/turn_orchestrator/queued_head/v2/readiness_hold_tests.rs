@@ -366,9 +366,8 @@ fn a_recovered_first_delivery_warms_the_session() {
     assert_eq!(told, Some(1));
 }
 
-/// A restart's first input (cold session) posts no readiness notice for 60 s; ready
-/// within it tells nothing, past it posts as before. A session that delivered here, or an owner
-/// adopted for the first time (no restart), keeps 30 s.
+/// A restart's cold first input posts no readiness notice for 60 s (ready within it tells nothing);
+/// a session that delivered here, or a first-time adoption, keeps 30 s.
 #[test]
 fn a_cold_first_input_waits_the_grace_before_its_hold_notice() {
     use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;

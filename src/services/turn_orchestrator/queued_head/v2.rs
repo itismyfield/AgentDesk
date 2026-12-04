@@ -70,9 +70,8 @@ pub struct Owner {
     incarnation: uuid::Uuid,
     last_success_sequence: u64,
     starts: start_failure::Starts,
-    /// Whether the session is warm: a first adoption (no state an earlier incarnation left) is,
-    /// and a restart's adoption becomes so once it settles a delivered input. Until then its
-    /// hold notice waits out the cold grace. Never persisted.
+    /// Warm for a first adoption, or once a restart's adoption settles a delivered input; until
+    /// then its hold notice waits out the cold grace. Never persisted.
     warm: bool,
     /// Whether the open commit candidate settles a delivered input: its landing, here or in a
     /// later recovery, warms the session.
