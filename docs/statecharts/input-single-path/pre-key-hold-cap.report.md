@@ -37,5 +37,6 @@ TLC 1.7.4에서 5개 cfg 모두 `expected.tsv`와 일치했다. After는 GREEN�
 - 수정 전 `cold_claude_identity_hold` FAIL (GCP `i8652-red`, `089efed8020260d6b3f022cebb34d2345ea50e9d`). 첫 행의 원본이 `Unknown`에 남고 readiness 기한이 없었다.
 - 수정 후 TLC `PreKeyHoldCapAfter.cfg` PASS. 116개 생성, 36개 고유 상태. `OneDelivery`, `NoSendAfterRetain`과 첫 키 이후 결과 불명 상태의 단일 키 시도 및 자동 재전송 부재를 확인했다.
 - 수정 후 GCP `i8652-c` workspace check와 `i8652-t` 표적 시험 모두 PASS (`e945650088864a7b403c66dcd646ecfa565e1d32`). 시험은 보류 중 키·안내 의무 0건, 같은 실행의 회복 후 원본 1회, 기한 만료 시 안내 의무 1건, Enter 결과 불명 후 재전송 0회를 확인했다.
+- 리뷰 보강 후 GCP `i8652-t` PASS (`6796e8afda1b782a8aaa8e176e8eadd5eabf322e`, `test -p agentdesk --lib cold_claude_identity_hold`). `src/services/discord/router/message_handler/provider_dispatch/owner_input_stop_gate_tests.rs:302`에서 운영 drive와 `execute_owned` → `execute_front`를 사용한다. 보류에 저장된 SID·transcript·nonce, 같은 실행의 1회 전달, nonce 교체 시 키 0회와 원본·기한 유지까지 확인했다. 만료 행은 owner tick을 호출해 안내 의무를 확인한다.
 - TLC 실행 범위는 정상 정책의 `PreKeyHoldCapAfter.cfg`다. 반례 구성 4개의 재실행 결과는 없다.
 - 배포 후 승인된 새 채널에서 첫 입력을 한 번 보내고, AgentDesk HTTP API에서 원본의 보류 레코드 `readiness_holds[].cold_pane.attempt.target.execution_nonce`를 확보한다. 원본 1회 전달과 미전달 안내 0건을 같은 입력에 대조한다. 보류 레코드를 포착하지 못한 경우에는 실기에서 해당 분기 적중을 확인하지 못했다고 기록한다.
