@@ -217,7 +217,7 @@ mod tests {
         name.to_string()
     }
 
-    const ADK_CC_CHANNEL: u64 = 1_479_671_298_497_183_835;
+    const BOUND_CHANNEL: u64 = 41;
 
     /// Ten personal sessions and a watched one cost no provider read; the one bound,
     /// unwatched session costs exactly one.
@@ -234,11 +234,11 @@ mod tests {
                     .then_some(RuntimeHandoffKind::ClaudeTui)
             },
             |name| match name {
-                "스마트홈-cc" => Some(ChannelId::new(ADK_CC_CHANNEL)),
-                "스마트홈-watched" => Some(ChannelId::new(ADK_CC_CHANNEL + 1)),
+                "스마트홈-cc" => Some(ChannelId::new(BOUND_CHANNEL)),
+                "스마트홈-watched" => Some(ChannelId::new(BOUND_CHANNEL + 1)),
                 _ => None,
             },
-            |channel_id| channel_id.get() != ADK_CC_CHANNEL,
+            |channel_id| channel_id.get() != BOUND_CHANNEL,
             &HashSet::new(),
             |name| {
                 reads.borrow_mut().push(name.to_string());
@@ -248,5 +248,6 @@ mod tests {
         assert_eq!(reads.into_inner(), vec!["스마트홈-cc".to_string()]);
         assert_eq!(armed.len(), 1);
         assert_eq!(armed[0].tmux_session, "스마트홈-cc");
+        assert_eq!(armed[0].channel_id.get(), 41);
     }
 }
