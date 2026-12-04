@@ -370,6 +370,37 @@ mod tests {
         json!({"type": "event_msg", "payload": payload})
     }
 
+    #[test]
+    fn claude_text_stopped_for_tool_use_is_progress() {
+        use super::{RecordFact, UnitContent, classify};
+        use crate::services::tui_o::shadow::{UnitKind, unit_plan::plan};
+
+        let text = "I’ll check the current status.";
+        let answer = UnitContent::Payload(text.into());
+        for stop_reason in [Some("tool_use"), Some("end_turn"), None, Some("max_tokens")] {
+            let mut row = json!({"type": "assistant", "apiBlockIndex": 0,
+                "message": {"id": "msg_1", "content": [{"type": "text", "text": text}]}});
+            if let Some(reason) = stop_reason {
+                row["message"]["stop_reason"] = json!(reason);
+            }
+            let facts = classify(ShadowProvider::Claude, &row);
+            let [
+                RecordFact::Assistant,
+                RecordFact::Unit(key, UnitKind::Body, content),
+            ] = facts.as_slice()
+            else {
+                panic!("expected one body unit for {stop_reason:?}, got {facts:?}");
+            };
+            assert_eq!(key, "msg_1:0");
+            assert_eq!(plan(content), plan(&answer), "{stop_reason:?}");
+            assert_eq!(
+                content == &answer,
+                stop_reason != Some("tool_use"),
+                "{stop_reason:?}"
+            );
+        }
+    }
+
     /// Only a synthetic non-error row that is nothing but resume chrome is excluded; API errors
     /// (even chrome-worded), chrome followed by an answer and model text still post under their keys.
     #[test]

@@ -468,45 +468,102 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn secretary_channel_tool_cards_post_silently_while_replies_push() {
         use crate::services::discord::krx_tui_o_test_host::repost_io::{Mock, reply};
-        use crate::services::tui_o::shadow::UnitKind;
+        use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, UnitKind};
+        use crate::services::tui_o::writer::deliver::{ChannelWriter, Step};
+        use crate::services::tui_o::writer::pieces::{Derived, UnitDeriver};
+        use crate::services::tui_o::writer::test_support::Harness;
+        use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+        use serde_json::json;
+
+        let channel = 72280900;
         let _live = crate::config_live_reload::test_live_guard(
             crate::config::test_env_lock::acquire_shared_test_env_lock(),
         );
         let mut config = crate::config::Config::default();
-        config.discord.secretary_channels = vec!["72280900".into()];
+        config.discord.secretary_channels = vec![channel.to_string()];
         crate::config_live_reload::install(config);
-        let created = serde_json::json!({
-            "id": "9001", "channel_id": "72280900", "content": "x", "timestamp": "2026-11-21T00:00:00+00:00",
-            "author": {"id": "42", "username": "bot", "discriminator": "0001", "avatar": null, "bot": true},
-            "edited_timestamp": null, "tts": false, "mention_everyone": false, "mentions": [],
-            "mention_roles": [], "attachments": [], "embeds": [], "pinned": false, "type": 0
-        })
-        .to_string();
-        let mock = Mock::start((0..3).map(|_| reply("200 OK", &[], &created)).collect()).await;
+        let progress = "I’ll check the current status.";
+        let answer = "The service is ready.";
+        let responses = ["tool card", "thinking", progress, answer];
+        let replies = responses.iter().enumerate().map(|(index, content)| {
+            let created = json!({
+                "id": (9001 + index).to_string(), "channel_id": channel.to_string(),
+                "content": content, "timestamp": "2026-11-21T00:00:00+00:00",
+                "author": {"id": "42", "username": "bot", "discriminator": "0001", "avatar": null, "bot": true},
+                "edited_timestamp": null, "tts": false, "mention_everyone": false, "mentions": [],
+                "mention_roles": [], "attachments": [], "embeds": [], "pinned": false, "type": 0
+            });
+            reply("200 OK", &[], &created.to_string())
+        });
+        let mock = Mock::start(replies.collect()).await;
         let http = serenity::HttpBuilder::new("fixture-token").proxy(mock.base.clone());
-        let port = GatewayPort::new(Arc::new(http.ratelimiter_disabled(true).build()), 42);
-        // A thinking unit is a Body, yet every one of its pieces is progress.
-        for (kind, thinking) in [
-            (UnitKind::Tool, false),
-            (UnitKind::Body, true),
-            (UnitKind::Body, false),
+        let port = Arc::new(GatewayPort::new(
+            Arc::new(http.ratelimiter_disabled(true).build()),
+            42,
+        ));
+        for (content, kind, thinking) in [
+            ("tool card", UnitKind::Tool, false),
+            ("thinking", UnitKind::Body, true),
         ] {
-            let outcome = port
-                .post_unit(72280900, format!("{kind:?}"), None, kind, thinking)
-                .await;
+            let outcome = await_within(
+                port.post_unit(channel, content.into(), None, kind, thinking),
+                WAIT_CAP,
+            )
+            .await;
             assert!(matches!(outcome, PostOutcome::Created(_)), "{kind:?}");
         }
-        let flags: Vec<_> = mock
-            .requests()
+
+        let harness = Harness::build_channel(channel, |_| Vec::new());
+        harness.gate.acquired();
+        let mut writer = ChannelWriter::new(
+            harness.channel(),
+            harness.gate.clone(),
+            port,
+            harness.lease.clone(),
+            harness.alarms.clone(),
+        );
+        let mut deriver = UnitDeriver::new(channel, ShadowProvider::Claude);
+        let mut start = 0;
+        for (id, reason, text) in [
+            ("progress", "tool_use", progress),
+            ("answer", "end_turn", answer),
+        ] {
+            let line = serde_json::to_vec(&json!({"type": "assistant", "apiBlockIndex": 0,
+                "message": {"id": id, "stop_reason": reason, "content": [{"type": "text", "text": text}]}})).unwrap();
+            let end = start + line.len() as u64 + 1;
+            let items = deriver.derive(&CapturedRecord { start, end, line });
+            let [item @ Derived::Piece(_)] = items.as_slice() else {
+                panic!("expected one piece for {reason}, got {items:?}");
+            };
+            assert_eq!(
+                await_within(writer.deliver(item), WAIT_CAP).await,
+                Step::Done
+            );
+            start = end;
+        }
+        let requests = mock.requests();
+        let posts: Vec<_> = requests
             .iter()
             .map(|(_, body)| {
-                serde_json::from_slice::<serde_json::Value>(body).unwrap()["flags"].as_u64()
+                let body: serde_json::Value = serde_json::from_slice(body).unwrap();
+                (
+                    body["content"].as_str().unwrap().to_owned(),
+                    body["flags"].as_u64().unwrap_or(0),
+                )
             })
             .collect();
-        assert_eq!(flags, [Some(4096), Some(4096), None]);
+        assert_eq!(
+            posts,
+            responses
+                .map(str::to_owned)
+                .into_iter()
+                .zip([4096, 4096, 4096, 0])
+                .collect::<Vec<_>>()
+        );
     }
 
     /// Posts to Discord. Run only on an approved test channel, with `ADK_O_ROUND_TRIP_TOKEN`
