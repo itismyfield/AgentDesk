@@ -194,14 +194,6 @@ pub(super) fn public_health_json(json: serde_json::Value) -> serde_json::Value {
                 .unwrap_or(serde_json::json!(0)),
         })
     });
-    // Count-only: never the per-server `warm_servers` array, pids, ports or startup tails.
-    let opencode_public = json.get("opencode").map(|block| {
-        serde_json::json!({
-            "warm_server_count": block.get("warm_server_count").cloned().unwrap_or(serde_json::json!(0)),
-            "warm_server_active_sessions": block.get("warm_server_active_sessions").cloned().unwrap_or(serde_json::json!(0)),
-            "warm_server_suspicious_count": block.get("warm_server_suspicious_count").cloned().unwrap_or(serde_json::json!(0)),
-        })
-    });
     let degraded = status.as_str().is_some_and(|status| status != "healthy");
     // Always an array, so `degraded <=> non-empty degraded_reasons` holds on the public
     // shape and callers need not guess the cause from `startup_degraded_reasons`.
@@ -246,9 +238,6 @@ pub(super) fn public_health_json(json: serde_json::Value) -> serde_json::Value {
     }
     if let Some(intake_routing) = intake_routing {
         public["intake_routing"] = intake_routing;
-    }
-    if let Some(opencode_public) = opencode_public {
-        public["opencode"] = opencode_public;
     }
     if let Some(auto_queue_cleanup) = auto_queue_cleanup {
         public["auto_queue_cleanup"] = auto_queue_cleanup;
