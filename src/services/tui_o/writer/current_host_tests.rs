@@ -645,6 +645,10 @@ async fn parked_source_refined_within_resume_view_halts_before_ready() {
 
 #[tokio::test(start_paused = true)]
 async fn missing_parked_source_skips_replay_and_warning_after_restart() {
+    use crate::services::tui_o::store::ledger::input_notices::{
+        MigrationHistory, MigrationSnapshot, NoticeEntry,
+    };
+
     const NAME: &str = concat!(
         module_path!(),
         "::missing_parked_source_skips_replay_and_warning_after_restart"
@@ -654,6 +658,7 @@ async fn missing_parked_source_skips_replay_and_warning_after_restart() {
     const SUMMARY: &str = "-# ✅ 완료";
     const RETURNED: &str = "only the returned source tail";
     const REPLAYED: &str = "resume replay records=";
+    const NOTICE: &str = "pending-native-notice";
 
     if !child_case(NAME) {
         return;
@@ -674,10 +679,15 @@ async fn missing_parked_source_skips_replay_and_warning_after_restart() {
             h.port.say(BOT, OWED);
             h.port.say(BOT, SUMMARY);
         }
+        if phase == "missing_again" {
+            h.port.say(BOT, RETURNED);
+        }
         let io = TestIo::over(&h);
         let ready = Arc::new(Readiness::default());
         let _selected = test_override::force_channels(&[(CHANNEL, ClaudeTui)]);
         install_boot(false);
+        let _turns = matches!(phase.as_str(), "legacy" | "second")
+            .then(|| crate::services::tui_o::turn_mode::TestConfirmation::new(CHANNEL));
         p5::set_test_root(Some(&runtime));
         h.gate.acquired();
         crate::services::tui_o::writer::boot::capture();
@@ -695,7 +705,7 @@ async fn missing_parked_source_skips_replay_and_warning_after_restart() {
         assert!(ready.accepts(CHANNEL), "{:?}", io.alarms.halted());
         let expected: &[&str] = match phase.as_str() {
             "first" => &[OWED, SUMMARY],
-            "second" => &[],
+            "legacy" | "second" | "missing_again" => &[],
             "returned" => &[RETURNED],
             _ => panic!("unknown fixture BOOT phase {phase}"),
         };
@@ -732,10 +742,12 @@ async fn missing_parked_source_skips_replay_and_warning_after_restart() {
         &scene.old.path,
         b"{\"type\":\"system\",\"subtype\":\"stop_hook_summary\"}\n",
     );
+    append(&scene.old.path, format!("{{\"type\":\"user\",\"uuid\":\"{NOTICE}\",\"message\":{{\"role\":\"user\",\"content\":\"held terminal input\"}}}}\n").as_bytes());
     let CaptureOutcome::Batch(batch) = capture.poll(MAX_READ_BYTES) else {
         panic!("fixture must retain the unposted source row");
     };
-    assert_eq!(batch.records.len(), 2);
+    assert_eq!(batch.records.len(), 3);
+    let captured_through = batch.captured_through;
     channel
         .append_spool(&batch, &capture.prefix_hash())
         .unwrap();
@@ -759,27 +771,91 @@ async fn missing_parked_source_skips_replay_and_warning_after_restart() {
             .expect("child must report replay records")
             .parse::<u64>()
             .unwrap();
-        let warnings = stderr
+        let warnings: Vec<_> = stderr
             .lines()
             .filter(|line| {
                 line.contains("WARN")
                     && line.contains("missing source parked; later bytes cannot be recovered")
                     && line.contains(scene.old.path.to_str().unwrap())
             })
-            .count();
-        (records, warnings)
+            .collect();
+        (
+            records,
+            warnings.len(),
+            warnings.first().map(|line| line.to_string()),
+        )
     };
-    let (first_records, first_warnings) = boot("first");
-    assert_eq!(first_records, 2, "unposted spool output still needs replay");
-    assert!(first_warnings <= 1, "first BOOT WARN: {first_warnings}");
-    let second = boot("second");
+    let (first_records, first_warnings, first_warning) = boot("first");
+    assert_eq!(first_records, 3, "unposted spool output still needs replay");
+    assert_eq!(first_warnings, 1);
+    assert!(
+        first_warning
+            .unwrap()
+            .contains(&format!("captured_through={captured_through}"))
+    );
+
+    let mut channel = scene.h.channel();
+    let mut rotation = serde_json::to_value(channel.rotation().unwrap()).unwrap();
+    let key = source_key(&scene.old);
+    assert!(
+        rotation["missing_parked"][&key].is_object(),
+        "the first boot must persist settlement"
+    );
+    rotation["missing_parked"][&key] = serde_json::Value::Null;
+    channel
+        .write_rotation(&serde_json::from_value(rotation).unwrap())
+        .unwrap();
+    drop(channel);
+    crate::services::tui_o::store::ledger::append(
+        &ledger_path(&scene.h),
+        Utc::now(),
+        &LedgerEntry::InputNotice {
+            entry: Box::new(NoticeEntry::MigrationStarted {
+                snapshot: MigrationSnapshot {
+                    sources: Vec::new(),
+                    binding_checkpoint: 0,
+                    history: MigrationHistory::Fixed { lower: 0, upper: 0 },
+                },
+            }),
+        },
+    )
+    .unwrap();
+    assert_eq!(boot("legacy").1, 0, "a legacy warning mark is still valid");
+    let (records, warnings, _) = boot("second");
+    assert_eq!(
+        (records, warnings),
+        (0, 0),
+        "second BOOT (replayed records, missing WARNs)"
+    );
+    let channel = scene.h.channel();
+    let ledger = channel.ledger();
+    let key = ledger
+        .input_notices()
+        .evidence
+        .values()
+        .find_map(|evidence| {
+            evidence
+                .unit_key
+                .as_ref()
+                .filter(|key| key.native_key == NOTICE)
+        })
+        .expect("the held notice still has its own durable evidence");
+    assert!(ledger.latest_piece(key, 0).is_none());
+    assert!(ledger.excluded(key).is_none());
+    drop(channel);
 
     std::fs::rename(&held, &scene.old.path).unwrap();
     append(&scene.old.path, &row("returned-parked-tail", RETURNED));
-    assert_eq!(boot("returned").1, 0);
+    let (records, warnings, _) = boot("returned");
     assert_eq!(
-        second,
-        (0, 0),
-        "second BOOT (replayed records, missing WARNs)"
+        (records, warnings),
+        (3, 0),
+        "restored source revalidates its retained prefix"
+    );
+    std::fs::rename(&scene.old.path, &held).unwrap();
+    assert_eq!(
+        boot("missing_again").1,
+        1,
+        "another loss gets its own warning"
     );
 }
