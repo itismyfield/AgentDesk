@@ -188,7 +188,7 @@ jobs:
         shell: bash
         run: sccache --show-stats || true
 
-  # The same nextest build, workers and audit as ci-pr.yml and ci-main.yml; hardening keeps the jobs equal.
+  # Match CI Main's six-worker Linux sweep, with hosted setup and the strict retry policy.
   rust_build:
     name: Rust tests build and plan
     runs-on: ubuntu-latest
