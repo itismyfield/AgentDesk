@@ -7,6 +7,7 @@
 # Scoped rows cover only that platform; after landing they require its absence and coverage elsewhere.
 # Unscoped rows keep the existing whole-test rules; a loss with no matching reason fails.
 # Rows that match no loss or continuing platform exclusion warn on every platform.
+# Vitest discord-routing > parses tmux-backed session keys into channel names | removed | keep-essential-tests-1202 (#8476): dispatch fallback covers session-key parsing at the dashboard boundary.
 adk-discord services::discord::formatting::replace_long_message_tests::completion_footer_anchor_single_chunk_keeps_chunk0_and_full_text | removed | keep-essential-tests-1202 (#8463, keep-prompt_format): prune redundant or nonessential coverage
 adk-discord services::discord::formatting::replace_long_message_tests::continuation_rollback_corrupt_sidecar_warns_open_and_removes_4154 | removed | keep-essential-tests-1202 (#8463, keep-prompt_format): prune redundant or nonessential coverage
 adk-discord services::discord::formatting::replace_long_message_tests::continuation_rollback_memory_clear_suppresses_persisted_reload_4154 | removed | keep-essential-tests-1202 (#8463, keep-prompt_format): prune redundant or nonessential coverage
