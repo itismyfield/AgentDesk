@@ -353,6 +353,7 @@ src/
 │   │   ├── read.rs
 │   │   ├── recovery_tests.rs
 │   │   ├── stage_store_tests.rs
+│   │   ├── storage_test_support.rs
 │   │   ├── storage_tests.rs
 │   │   ├── verification_store_tests.rs
 │   │   └── write.rs
@@ -5561,10 +5562,8 @@ src/
 │   ├── kanban_cards.rs
 │   ├── kanban_cards_snapshot_tests.rs
 │   ├── krx_claude_tests.rs
-│   ├── krx_config_tests.rs
 │   ├── krx_db_b_tests.rs
 │   ├── krx_db_tests.rs
-│   ├── krx_db_unix_tests.rs
 │   ├── manual_steer.rs
 │   ├── mcp_config.rs
 │   ├── mcp_config_atomic_write_tests.rs
