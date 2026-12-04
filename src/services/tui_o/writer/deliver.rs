@@ -35,6 +35,7 @@ mod notice_migration;
 #[path = "input_notices/retry.rs"]
 mod notice_retry;
 mod prepared;
+mod repost;
 mod usage_footer;
 // Test seams for the writer tests mounted in the discord-layer test host.
 #[cfg(any(test, feature = "test-support"))]
@@ -333,22 +334,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 })
                 .map(|cursor| cursor.source.clone()),
         )
-    }
-
-    /// One re-post turn, after this poll's owed pieces; nothing without a turn or once stopped.
-    pub(crate) async fn repost_turn(&mut self) {
-        let allowed = self.suspension.is_empty();
-        if !allowed {
-            return;
-        }
-        if self.is_stopped() {
-            return;
-        }
-        let Some(mut hook) = self.repost.take() else {
-            return;
-        };
-        hook.turn(self).await;
-        self.repost = Some(hook);
     }
 
     pub fn store(&mut self) -> &mut ChannelStore {

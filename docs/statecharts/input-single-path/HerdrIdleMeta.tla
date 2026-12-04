@@ -12,6 +12,7 @@ TurnOpen == (Manual /\ ~ManualClosed) \/ Turn \in {"tool", "streaming", "compact
              "bracket-talk", "bracket-unclosed"}
 \* bracket-*: a record inside a compaction that its notice closed (or, unclosed, did not close).
 StopCase == Turn \in {"stop-continuation", "quiet-stop"}
+BeyondDecidingWindow == Turn \in {"closed-beyond-window", "closed-beyond-cap"}
 ManualReading ==
     IF ~r.output THEN IF Mutant = "ManualCloseOnSummary" THEN "Idle" ELSE "Held"
     ELSE IF Turn = "manual-then-prompt" /\ Mutant = "ManualNoTalkGuard" THEN "Idle"
@@ -26,15 +27,18 @@ Observed == IF Manual THEN ManualReading
                     ELSE IF Policy = "BroadStop" THEN "Idle" ELSE "Busy"
             ELSE IF Turn = "quiet-stop" THEN "Idle"
             ELSE IF Mutant = "AnyMetaIdle" THEN "Idle"
-            ELSE IF Turn = "closed" /\ Policy = "Fixed" THEN "Idle"
+            ELSE IF Turn \in {"closed", "closed-beyond-window"} /\ Policy = "Fixed" THEN "Idle"
             ELSE IF Turn = "bracket-unlisted" /\ Policy = "Fixed" /\ Mutant # "ListedOnly" THEN "Idle"
             ELSE IF Turn = "tool" THEN "Busy" ELSE "Held"
+WriterObserved == IF BeyondDecidingWindow THEN "Held" ELSE Observed
 \* Idle readiness returns before source capture. A previously captured busy operation
 \* therefore refuses, then its shared probe wakes the owner to take the Idle route.
-IdleVerified == Observed = "Idle" /\ (Policy \in {"Fixed", "BroadStop"} \/ Mutant = "AnyMetaIdle")
+\* The long metadata cases leave the independent 256 KiB readiness scan without a reply.
+IdleVerified == Observed = "Idle" /\ ~BeyondDecidingWindow
+                /\ (Policy \in {"Fixed", "BroadStop"} \/ Mutant = "AnyMetaIdle")
 ReadSource == ~IdleVerified
-Admitted == Observed \in {"Idle", "Busy"} /\ ReadSource
-ProbeReady == Observed = "Busy" \/ IdleVerified
+Admitted == WriterObserved \in {"Idle", "Busy"} /\ ReadSource
+ProbeReady == WriterObserved = "Busy" \/ IdleVerified
 
 Init == r = [output |-> FALSE, marker |-> FALSE, phase |-> "before-tail", queued |-> FALSE,
     observed |-> "none", source |-> TRUE, idleVerified |-> FALSE,
@@ -100,12 +104,16 @@ TypeOK == r.phase \in {"before-tail", "tail", "queued", "busy-ready", "held",
 NoIdlePasteOnRunningTurn == TurnOpen => r.idlePastes = 0
 NoRunningIdleDelegation == TurnOpen => ~r.idleVerified
 NoBusyFrameOnClosedCompact == ManualClosed => r.busyFrames = 0
-IdleNeedsClosedReply == r.idleVerified => ManualClosed \/ Turn \in {"closed", "quiet-stop", "bracket-unlisted"}
-    \/ (Turn = "stop-continuation" /\ r.continuationComplete)
+IdleNeedsClosedReply == (r.idleVerified \/ (BeyondDecidingWindow /\ r.observed = "Idle"))
+    => ManualClosed \/ Turn \in {"closed", "closed-beyond-window", "quiet-stop", "bracket-unlisted"}
+       \/ (Turn = "stop-continuation" /\ r.continuationComplete)
 AtMostOneDelivery == r.idlePastes + r.busyFrames <= 1
 NoIdlePasteDuringStopContinuation == r.continuingStop /\ ~r.continuationComplete => r.idlePastes = 0
 NoProofBeforeStopContinuationOpener == r.continuingStop /\ ~r.openerVisible => ~r.idleVerified
 WakeRequiresReady == r.verdict = "Wake" => r.probe = "Ready"
+WideReplyNeedsReadiness == BeyondDecidingWindow => r.idlePastes + r.busyFrames = 0
+BeyondCapStaysHeld == Turn = "closed-beyond-cap" => r.observed \in {"none", "Held"}
 ScenarioReached == <> r.queued
 IdleInputEventuallyResolves == r.queued ~> (r.delivered \/ r.explainedEnd)
+CompletedTailEventuallyObserved == r.queued ~> (r.observed = "Idle")
 =============================================================================
