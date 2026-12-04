@@ -12,7 +12,7 @@ pub(super) fn attach(body: &mut Value, detailed: bool) {
     }
     body["tui_o_writer_readiness"] = cutover::boot_ownership()
         .into_iter()
-        .filter_map(|(channel, kind, _)| {
+        .filter_map(|(channel, kind, candidate)| {
             let provider = match kind? {
                 RuntimeHandoffKind::ClaudeTui => "claude",
                 RuntimeHandoffKind::CodexTui => "codex",
@@ -25,10 +25,15 @@ pub(super) fn attach(body: &mut Value, detailed: bool) {
                 IntakeRoute::Hold(reason) => Some(reason),
                 IntakeRoute::Unselected => Some("channel is not owned by O".into()),
             };
-            Some(
-                json!({"provider": provider, "channel_id": channel.to_string(),
-                    "accepts": accepts, "hold_reason": reason}),
-            )
+            let mut row = json!({"provider": provider, "channel_id": channel.to_string(),
+                "accepts": accepts, "hold_reason": reason});
+            if provider == "claude"
+                && let Some(reason) =
+                    candidate.and_then(|candidate| candidate.late_adoption_reason())
+            {
+                row["adoption_reason"] = json!(reason);
+            }
+            Some(row)
         })
         .collect::<Vec<_>>()
         .into();
@@ -122,6 +127,15 @@ mod tests {
         attach(&mut public, false);
         assert!(public.get("tui_o_writer_readiness").is_none());
 
+        {
+            let _replacement = test_override::force_candidates(&channels);
+            attach(&mut detail, true);
+            assert!(
+                detail["tui_o_writer_readiness"][0]
+                    .get("adoption_reason")
+                    .is_none()
+            );
+        }
         assert!(candidate.confirm_store_for_test());
         attach(&mut detail, true);
         assert!(
