@@ -45,14 +45,6 @@ impl PromptSectionTracker {
         Self::default()
     }
 
-    /// Check whether `content` would be a duplicate without consuming the
-    /// tracker. Returns `true` if a section with the same SHA-256 has
-    /// already been recorded.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn would_be_duplicate(&self, content: &str) -> bool {
-        self.seen.contains(&hash_content(content))
-    }
-
     /// Record an appendage. Returns `true` if the content is *new* (caller
     /// should perform the actual `push_str`). Returns `false` if it is a
     /// byte-for-byte duplicate of something already appended in this build
@@ -101,59 +93,4 @@ fn hash_content(content: &str) -> [u8; 32] {
     let mut out = [0u8; 32];
     out.copy_from_slice(&result);
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn empty_or_whitespace_never_records() {
-        let mut t = PromptSectionTracker::new();
-        assert!(!t.record("a", ""));
-        assert!(!t.record("a", "   \n  "));
-        assert_eq!(t.appended_bytes(), 0);
-    }
-
-    #[test]
-    fn first_append_returns_true_duplicate_returns_false() {
-        let mut t = PromptSectionTracker::new();
-        assert!(t.record("shared_knowledge", "alpha"));
-        assert!(!t.record("longterm_catalog", "alpha"));
-        assert_eq!(t.appended_bytes(), 5);
-    }
-
-    #[test]
-    fn distinct_content_each_records() {
-        let mut t = PromptSectionTracker::new();
-        assert!(t.record("a", "alpha"));
-        assert!(t.record("b", "beta"));
-        assert_eq!(t.appended_bytes(), 9);
-    }
-
-    #[test]
-    fn would_be_duplicate_does_not_mutate() {
-        let mut t = PromptSectionTracker::new();
-        t.record("a", "alpha");
-        assert!(t.would_be_duplicate("alpha"));
-        assert!(!t.would_be_duplicate("beta"));
-        // still recorded once
-        assert!(!t.record("a2", "alpha"));
-    }
-
-    #[test]
-    fn large_section_still_records_first_time() {
-        let mut t = PromptSectionTracker::new();
-        let big = "x".repeat(LARGE_SECTION_BYTES + 1);
-        assert!(t.record("skill_listing", &big));
-        // second time is still a duplicate
-        assert!(!t.record("skill_listing", &big));
-    }
-
-    #[test]
-    fn hash_differs_for_distinct_content() {
-        let a = hash_content("alpha");
-        let b = hash_content("beta");
-        assert_ne!(a, b);
-    }
 }

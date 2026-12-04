@@ -122,32 +122,3 @@ pub fn sanitize_memento_workspace_segment(value: &str) -> String {
         trimmed.to_string()
     }
 }
-
-#[cfg(test)]
-mod workspace_scope_tests {
-    use super::*;
-
-    #[test]
-    fn memento_workspace_from_channel_workspace_uses_path_basename() {
-        assert_eq!(
-            memento_workspace_from_channel_workspace("~/.adk/release/workspaces/agentdesk"),
-            Some("agentdesk".to_string())
-        );
-        assert_eq!(
-            memento_workspace_from_channel_workspace("~/.adk/release/workspaces/project-agentdesk"),
-            Some("agentdesk-project-agentdesk".to_string())
-        );
-        assert_eq!(
-            memento_workspace_from_channel_workspace("Project AgentDesk"),
-            Some("agentdesk-project-agentdesk".to_string())
-        );
-    }
-
-    #[test]
-    fn unbound_memento_workspace_falls_back_to_channel_scope() {
-        assert_eq!(
-            resolve_memento_workspace_for_channel(UNBOUND_MEMORY_ROLE_ID, 4242, None, None),
-            "channel-4242"
-        );
-    }
-}

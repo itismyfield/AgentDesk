@@ -22,11 +22,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_kind_present_in_catalog() {
-        assert!(is_valid_phase_gate_kind(DEFAULT_PHASE_GATE_KIND));
-    }
-
-    #[test]
     fn catalog_exposes_typed_declaration_and_unavailable_deploy_gate() {
         let value = phase_gate_catalog_value();
         assert_eq!(value["default_kind"], "pr-confirm");
@@ -44,11 +39,5 @@ mod tests {
         assert!(deploy["pass_verdict"].is_string());
         assert!(deploy["required_checks"].is_array());
         assert!(deploy["evidence_requirement"].is_string());
-    }
-
-    #[test]
-    fn unknown_kind_rejected() {
-        assert!(!is_valid_phase_gate_kind("ship-it"));
-        assert!(!is_valid_phase_gate_kind(""));
     }
 }

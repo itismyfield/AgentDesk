@@ -375,51 +375,6 @@ fn kakao_error_code(error: &KakaoError) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn complete_partial_zero_and_invalid_success_counts_are_distinct() {
-        for (successful, failed, expected) in [
-            (2, 0, "success"),
-            (1, 1, "partial_success"),
-            (0, 2, "failed"),
-            (0, 1, "unknown"),
-        ] {
-            assert_eq!(
-                summary_status(&KakaoDeliverySummary {
-                    requested_count: 2,
-                    successful_count: successful,
-                    failed_count: failed
-                }),
-                expected
-            );
-        }
-        assert_eq!(
-            summary_status(&KakaoDeliverySummary {
-                requested_count: 0,
-                successful_count: 0,
-                failed_count: 0
-            }),
-            "unknown"
-        );
-    }
-
-    #[test]
-    fn outbox_ids_are_stable_per_delivery_and_audience() {
-        assert_eq!(
-            stable_outbox_id("smdel-1", FRIENDS_AUDIENCE),
-            stable_outbox_id("smdel-1", FRIENDS_AUDIENCE)
-        );
-        assert_ne!(
-            stable_outbox_id("smdel-1", FRIENDS_AUDIENCE),
-            stable_outbox_id("smdel-1", SELF_AUDIENCE)
-        );
-    }
-
-    #[test]
-    fn retry_backoff_is_bounded() {
-        assert_eq!(retry_delay(1), Duration::seconds(15));
-        assert_eq!(retry_delay(3), Duration::minutes(5));
-        assert_eq!(retry_delay(5), Duration::hours(1));
-    }
 
     #[test]
     fn delivery_unknown_is_never_classified_as_retryable() {

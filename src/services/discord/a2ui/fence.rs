@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value};
 
 use super::Surface;
 
@@ -55,10 +55,10 @@ pub fn detect_surface(body: &str) -> Option<DetectedSurface<'_>> {
             return None;
         }
         let envelope: CreateSurfaceEnvelope = serde_json::from_str(original_json).ok()?;
-        let surface = Surface::new(&json!({
-            "version": envelope.version,
-            "createSurface": envelope.create_surface,
-        }))
+        let surface = Surface::new(&Value::Object(Map::from_iter([
+            ("version".into(), Value::String(envelope.version)),
+            ("createSurface".into(), envelope.create_surface),
+        ])))
         .ok()?;
         detected = Some(DetectedSurface {
             surface,

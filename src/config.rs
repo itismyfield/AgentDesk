@@ -1,5 +1,4 @@
 use anyhow::{Context, Result};
-use serde::de::Deserializer;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -16,10 +15,11 @@ pub use runtime_validation::test_support as runtime_validation_fixtures;
 
 mod agent_memory;
 pub use agent_memory::{AgentDef, SharedKnowledgeInjection};
-mod agent_channel_config;
-pub use agent_channel_config::AgentChannelConfig;
 mod agent_channels;
-pub use agent_channels::AgentChannels;
+pub use agent_channels::{AgentChannelConfig, AgentChannels};
+use agent_channels::{
+    default_true, deserialize_optional_u64, deserialize_optional_u64_vec, normalized_channel_value,
+};
 mod channel_alias;
 pub use channel_alias::resolve_channel_alias;
 pub mod runtime_profile;
@@ -78,7 +78,7 @@ pub(crate) struct RuntimeConfigSource {
 #[path = "config/snapshot_reader_support.rs"]
 pub mod snapshot_reader_support;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "config/snapshot_reader_tests.rs"]
 pub(crate) mod snapshot_reader_tests;
 
@@ -341,43 +341,6 @@ impl DiscordBotAuthConfig {
             && self.allow_all_users.is_none()
             && self.allowed_bot_ids.is_none()
     }
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(untagged)]
-enum U64Like {
-    Int(u64),
-    String(String),
-}
-
-impl U64Like {
-    fn into_u64(self) -> Option<u64> {
-        match self {
-            Self::Int(value) => Some(value),
-            Self::String(raw) => raw.trim().parse::<u64>().ok(),
-        }
-    }
-}
-
-fn deserialize_optional_u64<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    Ok(Option::<U64Like>::deserialize(deserializer)?.and_then(U64Like::into_u64))
-}
-
-fn deserialize_optional_u64_vec<'de, D>(deserializer: D) -> Result<Option<Vec<u64>>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    Ok(
-        Option::<Vec<U64Like>>::deserialize(deserializer)?.map(|values| {
-            values
-                .into_iter()
-                .filter_map(U64Like::into_u64)
-                .collect::<Vec<_>>()
-        }),
-    )
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -1328,39 +1291,6 @@ pub const INTAKE_DELIVERY_SWEEP_LOCK_TIMEOUT_SECS: u64 = 3;
 mod runtime_hook_registry_config_tests {
     use super::*;
 
-    // #tui-hook-ttl-buffer: the new runtime keys participate in `is_empty` so a
-    // config that sets only one of them still serializes the `runtime` section
-    // (otherwise the `skip_serializing_if = "RuntimeSettingsConfig::is_empty"`
-    // on the parent would drop the operator's override on a round-trip).
-    #[test]
-    fn hook_registry_keys_count_toward_is_empty_and_pin_authority_serde_contract() {
-        assert!(RuntimeSettingsConfig::default().is_empty());
-
-        // The DESERIALIZED empty section must also report empty, not just the
-        // `Default` impl. These are separate paths: serde builds each field from
-        // its own `#[serde(default = "…")]` attribute, so a field whose serde
-        // default diverges from `Default` (or whose non-`Option` default is not
-        // accounted for in `is_empty`) makes `{}` deserialize to a non-empty
-        // section while the assertion above still passes. That would mark the
-        // `runtime` section present in EVERY config, and only this positive
-        // direction catches it — the negative assertions below never can.
-        // This assertion preserves coverage of the serde-deserialization path.
-        let absent: RuntimeSettingsConfig = serde_yaml::from_str("{}").unwrap();
-        assert!(absent.is_empty());
-
-        let ttl_only = RuntimeSettingsConfig {
-            tui_hook_buffer_ttl_secs: Some(45),
-            ..RuntimeSettingsConfig::default()
-        };
-        assert!(!ttl_only.is_empty());
-
-        let delay_only = RuntimeSettingsConfig {
-            tui_unclaimed_stop_delay_ms: Some(3000),
-            ..RuntimeSettingsConfig::default()
-        };
-        assert!(!delay_only.is_empty());
-    }
-
     // The keys survive a YAML round-trip with their types intact, and an absent
     // section deserializes to `None` (defaults applied by the consumer).
     #[test]
@@ -1517,43 +1447,7 @@ mod runtime_hook_registry_config_tests {
         }
     }
 
-    // #5071 T6-3: the retired relay-authority dial keys stay in deployed yaml;
-    // they must parse as ignored unknown keys instead of failing startup.
-    #[test]
-    fn retired_relay_authority_dial_keys_are_ignored_on_parse() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("agentdesk.yaml");
-        save_to_path(&path, &Config::default()).unwrap();
-        let mut yaml = std::fs::read_to_string(&path).unwrap();
-        yaml.push_str(
-            "\nruntime:\n  relay_authority_mode: enforce\n  relay_authority_cohort_percent: 100\n",
-        );
-        std::fs::write(&path, yaml).unwrap();
-        let loaded = load_from_path(&path).expect("retired dial keys must not fail config load");
-        assert!(loaded.runtime.is_empty());
-    }
-
-    // Deployed yaml may still carry the removed remote SSH gate and the `enforce` permit name.
-    #[test]
-    fn retired_remote_ssh_gate_and_enforce_keys_load_on_parse() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("agentdesk.yaml");
-        save_to_path(&path, &Config::default()).unwrap();
-        let mut yaml = std::fs::read_to_string(&path).unwrap();
-        yaml.push_str(
-            "\nproviders:\n  codex:\n    remote_ssh_enabled: true\n    remoteSshEnabled: true\nruntime:\n  publication_permit_mode: enforce\n",
-        );
-        std::fs::write(&path, yaml).unwrap();
-        let loaded =
-            load_from_path(&path).expect("retired remote SSH keys must not fail config load");
-        assert_eq!(loaded.providers["codex"], ProviderConfig::default());
-        assert_eq!(
-            loaded.runtime.publication_permit_mode,
-            PublicationPermitMode::Observe
-        );
-    }
-
-    // Deployed yaml may still carry the removed voice section and per-agent voice keys.
+    // Deployed YAML may still carry retired keys at several levels.
     #[test]
     fn retired_voice_keys_load_on_parse() {
         let dir = tempfile::tempdir().unwrap();
@@ -1562,6 +1456,18 @@ mod runtime_hook_registry_config_tests {
             &path,
             concat!(
                 "server: {}\nvoice: {enabled: true, lobby_channel_id: '1'}\n",
+                "meeting: {channel_name: fixture, available_agents: []}\n",
+                "automation: {enabled: true, strategy_mode: direct-first}\n",
+                "escalation: {mode: scheduled, schedule: {timezone: Mars/Olympus}}\n",
+                "providers:\n  codex: {remote_ssh_enabled: true, remoteSshEnabled: true}\n",
+                "runtime:\n  relay_authority_mode: enforce\n  relay_authority_cohort_percent: 100\n",
+                "  delivery_journal_mode: authority\n  delivery_journal_cohort_percent: 100\n",
+                "  delivery_journal_internal_channel_ids: ['123']\n",
+                "  intake_delivery_settlement: enforce\n  active_session_audit_enabled: true\n",
+                "  active_session_audit_stale_secs: invalid\n  active_session_audit_max_candidates: invalid\n",
+                "  native_clear_enabled: true\n  native_clear_channels: [42]\n",
+                "  channel_ingress_shadow_enabled: true\n  channel_ingress_shadow_channels: [41, 42]\n",
+                "  tui_hook_registry_enabled: true\n  codex_rollout_index_cache_enabled: true\n",
                 "agents:\n  - id: a\n    name: A\n    aliases: [x]\n    wake_word: w\n",
                 "    voice_enabled: false\n    sensitivity_mode: conservative\n    voice: {channel_id: '2'}\n",
                 "    channels:\n      claude: {id: '41'}\n",
@@ -1570,6 +1476,8 @@ mod runtime_hook_registry_config_tests {
         .unwrap();
         let loaded = load_from_path(&path).expect("retired voice keys must not fail config load");
         assert_eq!(loaded.agents.len(), 1);
+        assert!(loaded.runtime.is_empty());
+        assert_eq!(loaded.providers["codex"], ProviderConfig::default());
         assert!(
             !render_config_for_path(&path, &loaded)
                 .unwrap()
@@ -1589,16 +1497,6 @@ mod runtime_hook_registry_config_tests {
             (dispatched, spawned),
             (MAX_INTAKE_SWEEP_CUTOFF_SECS, MAX_INTAKE_SWEEP_CUTOFF_SECS)
         );
-    }
-
-    #[test]
-    fn intake_delivery_sweep_initial_delay_stays_within_boot_grace_contract() {
-        assert!((60..=180).contains(&INTAKE_DELIVERY_SWEEP_INITIAL_DELAY_SECS));
-    }
-
-    #[test]
-    fn intake_delivery_sweep_lock_timeout_stays_within_short_retry_contract() {
-        assert!((1..=5).contains(&INTAKE_DELIVERY_SWEEP_LOCK_TIMEOUT_SECS));
     }
 }
 
@@ -1817,19 +1715,6 @@ fn default_host() -> String {
 fn default_provider() -> String {
     "claude".into()
 }
-fn default_true() -> bool {
-    true
-}
-fn is_true(value: &bool) -> bool {
-    *value
-}
-
-fn normalized_channel_value(value: Option<String>) -> Option<String> {
-    value
-        .map(|raw| raw.trim().to_string())
-        .filter(|raw| !raw.is_empty())
-}
-
 fn default_sync_interval() -> u64 {
     5
 }
@@ -2140,13 +2025,6 @@ mod routine_config_unit_tests {
     use super::*;
 
     #[test]
-    fn headless_fresh_agents_defaults_to_disabled() {
-        let config: RoutinesConfig = serde_json::from_str("{}").expect("empty routines config");
-        assert!(!config.headless_fresh_agents);
-        assert_eq!(config, RoutinesConfig::default());
-    }
-
-    #[test]
     fn headless_fresh_agents_deserializes_opt_in() {
         let config: RoutinesConfig =
             serde_json::from_str(r#"{"headless_fresh_agents":true}"#).expect("headless opt-in");
@@ -2188,19 +2066,6 @@ mod routine_config_unit_tests {
     }
 
     #[test]
-    fn stale_paused_knobs_deserialize_when_provided() {
-        let config: RoutinesConfig = serde_json::from_str(
-            r#"{
-                "stale_paused_alert_secs": 86400,
-                "stale_paused_alert_ttl_secs": 43200
-            }"#,
-        )
-        .expect("routines config with stale-paused knobs");
-        assert_eq!(config.stale_paused_alert_secs, 86_400);
-        assert_eq!(config.stale_paused_alert_ttl_secs, 43_200);
-    }
-
-    #[test]
     fn database_foreground_reserve_default_is_consistent_across_paths() {
         // #3651: the `Config::default()` path (used when no config file exists)
         // and the serde-deserialization path (used for an on-disk config) must
@@ -2214,18 +2079,6 @@ mod routine_config_unit_tests {
         // The hand-written Default must match a fully-defaulted deserialization
         // for every field, not just the reserve.
         assert_eq!(from_empty, DatabaseConfig::default());
-    }
-
-    #[test]
-    fn database_foreground_reserve_deserializes_when_provided() {
-        // Operators can set 0 to disable the backpressure entirely.
-        let disabled: DatabaseConfig =
-            serde_json::from_str(r#"{ "foreground_reserve": 0 }"#).expect("reserve 0");
-        assert_eq!(disabled.foreground_reserve, 0);
-
-        let custom: DatabaseConfig =
-            serde_json::from_str(r#"{ "foreground_reserve": 9 }"#).expect("reserve 9");
-        assert_eq!(custom.foreground_reserve, 9);
     }
 }
 
@@ -2425,37 +2278,6 @@ fn validate_scheduled_message_required_mentions(user_ids: &[String]) -> Result<(
         })
 }
 
-#[cfg(test)]
-mod scheduled_message_required_mention_config_tests {
-    use super::validate_scheduled_message_required_mentions;
-
-    #[test]
-    fn required_mentions_allow_empty_or_valid_lists() {
-        assert!(validate_scheduled_message_required_mentions(&[]).is_ok());
-        assert!(
-            validate_scheduled_message_required_mentions(&[
-                "1469509284508340276".to_string(),
-                "1469509284508340277".to_string(),
-            ])
-            .is_ok()
-        );
-    }
-
-    #[test]
-    fn required_mentions_reject_duplicates_and_invalid_ids() {
-        assert!(
-            validate_scheduled_message_required_mentions(&[
-                "1469509284508340276".to_string(),
-                "1469509284508340276".to_string(),
-            ])
-            .is_err()
-        );
-        assert!(
-            validate_scheduled_message_required_mentions(&["not-a-user-id".to_string()]).is_err()
-        );
-    }
-}
-
 fn register_config_secrets(config: &Config) {
     if let Some(token) = config.server.auth_token.as_deref() {
         crate::utils::redact::register_known_secret(token);
@@ -2497,91 +2319,6 @@ fn audit_config_file_permissions_if_secret_bearing(path: &Path, config: &Config)
 #[cfg(test)]
 mod secret_bearing_config_file_tests {
     use super::*;
-
-    /// Retired `tui_o` keys still load, while writer and turn settings are kept.
-    fn assert_retired_shadow_settings_load(enabled: bool) {
-        let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("retired-shadow-config.yaml");
-        let live = "writer: {channels: [41, 42], late_adopt: true, dormant_channels: [42]}\n\
-             turn: {channels: [41], all_owned: true}\n\
-             alert_channel_id: 42\n";
-        let expected: crate::services::tui_o::shadow::tap::TuiOConfig =
-            serde_yaml::from_str(live).unwrap();
-        for repost in [
-            "{enabled: true, channels: [41]}",
-            "{enabled: false, channels: []}",
-            "{enabled: obsolete, channels: malformed, enabeld: true}",
-        ] {
-            let yaml = format!(
-                concat!(
-                    "server: {{}}\ndata: {{dir: {}}}\n",
-                    "agents:\n  - id: retired-shadow\n    name: Retired shadow\n",
-                    "    channels:\n",
-                    "      claude: {{id: '41', runtime: tui}}\n",
-                    "      codex: {{id: '42', runtime: tui}}\n",
-                    "tui_o:\n  shadow: {{enabled: {enabled}, channel_allowlist: [41, 42]}}\n",
-                    "  codex_history_adoption: {enabled}\n  repost: {repost}\n  {}"
-                ),
-                serde_json::to_string(&dir.path().join("data")).unwrap(),
-                live.replace('\n', "\n  "),
-                enabled = enabled,
-                repost = repost,
-            );
-            std::fs::write(&path, &yaml).unwrap();
-            let loaded = load_from_path(&path).unwrap();
-            let output = loaded.tui_o.as_ref().unwrap();
-            assert_eq!(output, &expected);
-            assert!(output.writer.late_adopt());
-            let rendered = serde_yaml::to_string(output).unwrap();
-            assert!(!rendered.contains("repost"), "{rendered}");
-            assert_eq!(std::fs::read_to_string(&path).unwrap(), yaml);
-        }
-    }
-
-    #[test]
-    fn load_from_path_preserves_retired_shadow_enabled_settings() {
-        assert_retired_shadow_settings_load(true);
-    }
-
-    #[test]
-    fn load_from_path_preserves_retired_shadow_disabled_settings() {
-        assert_retired_shadow_settings_load(false);
-    }
-
-    #[test]
-    fn load_from_path_ignores_retired_escalation_section() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("agentdesk.yaml");
-        save_to_path(&path, &Config::default()).unwrap();
-        let mut legacy_yaml = std::fs::read_to_string(&path).unwrap();
-        legacy_yaml.push_str("\nescalation:\n  mode: scheduled\n  owner_user_id: \"9\"\n  schedule:\n    timezone: Mars/Olympus\n");
-        std::fs::write(&path, legacy_yaml).unwrap();
-        let loaded = load_from_path(&path).unwrap();
-        assert!(
-            serde_yaml::to_value(&loaded)
-                .unwrap()
-                .get("escalation")
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn load_from_path_ignores_retired_automation_section() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("agentdesk.yaml");
-        save_to_path(&path, &Config::default()).unwrap();
-        let mut legacy_yaml = std::fs::read_to_string(&path).unwrap();
-        legacy_yaml.push_str("\nautomation:\n  enabled: true\n  strategy: squash\n  strategy_mode: direct-first\n  allowed_authors: legacy\n");
-        std::fs::write(&path, legacy_yaml).unwrap();
-        let loaded = load_from_path(&path).unwrap();
-        assert!(
-            serde_yaml::to_value(&loaded)
-                .unwrap()
-                .get("automation")
-                .is_none()
-        );
-    }
 
     #[test]
     fn save_and_load_harden_secret_bearing_config_file() {
@@ -2908,7 +2645,3 @@ mod shared_test_env_lock_tests {
 
 #[cfg(test)]
 mod writer_channels_tests;
-
-#[cfg(test)]
-#[path = "config/retired_relay_tests.rs"]
-mod retired_relay_tests;

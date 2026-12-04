@@ -415,4 +415,129 @@ NoForeignMarkerRemoval == ~history.removedForeign
 \* Stable owned scenario only: eventual end proof, boot/reconcile, presence sampling and input
 \* scheduling are fair. A foreign successor or permanently unreadable input is not promised progress.
 NewInputEventuallyStarts == history.input ~> history.started
+
+\* Restart presence observes durable evidence twice before publishing. A single change
+\* between reads represents inflight recovery, ownership, a new execution, or a read fault.
+RestartTrace(kind, inventory, owner, inflight) ==
+    [row |-> kind, inventory |-> inventory, owner |-> owner, inflight |-> inflight]
+RestartInputs ==
+    {RestartTrace("current", "present", "clear", FALSE),
+     RestartTrace("read-failed", "absent", "clear", FALSE)}
+    \cup {RestartTrace(kind, inventory, "clear", FALSE) :
+           kind \in {"legacy-disconnected", "binding-history", "local-legacy-disconnected"},
+           inventory \in {"absent", "present", "failed"}}
+    \cup {RestartTrace(kind, "absent", "conflict", FALSE) :
+           kind \in {"legacy-disconnected", "binding-history", "local-legacy-disconnected"}}
+    \cup {RestartTrace(kind, "absent", "clear", TRUE) :
+           kind \in {"legacy-disconnected", "binding-history"}}
+    \* The local Legacy row survives idle cleanup. The remaining pane has a terminal scheduled
+    \* delivery and a binding-only claim (session_idle_cleanup.rs:212, unbound/live.rs:576-595).
+    \cup {RestartTrace("local-legacy-disconnected", "completed-scheduled", owner, inflight) :
+           owner \in {"clear", "conflict"}, inflight \in BOOLEAN}
+RestartPresenceInit ==
+    /\ CoreInit
+    /\ \E e \in RestartInputs:
+        history = [phase |-> "down", observed |-> e, before |-> e, after |-> e,
+                   changed |-> FALSE, reconnected |-> FALSE, activity |-> "unknown",
+                   reason |-> "session_identity_unresolved", input |-> FALSE,
+                   started |-> FALSE, waitingTicks |-> 0, notice |-> FALSE]
+\* runtime_bootstrap.rs:311, runtime_bootstrap/o_writer_host.rs:435
+RestartPresenceBoot ==
+    /\ history.phase = "down"
+    /\ history' = [history EXCEPT !.phase = "collect-first"]
+\* activity/unbound/live.rs:470-499 samples rows, inventory and owners.
+RestartCollectFirst ==
+    /\ history.phase = "collect-first"
+    /\ history' = [history EXCEPT !.phase = "collect-again", !.before = history.observed]
+\* activity/unbound/live.rs:500-504 samples rows and owners again.
+RestartCollectAgain ==
+    /\ history.phase = "collect-again"
+    /\ history' = [history EXCEPT !.phase = "publish", !.after = history.observed]
+\* activity/unbound/live.rs:508-520, 745-758 compare the inputs across reads and at publication.
+RestartInputsChange ==
+    /\ history.phase \in {"collect-again", "publish"} /\ ~history.changed
+    /\ \E e \in RestartInputs \ {history.observed}:
+        history' = [history EXCEPT !.observed = e, !.changed = TRUE,
+                                   !.reconnected = FALSE, !.waitingTicks = 0,
+                                   !.notice = FALSE]
+\* activity.rs:489-506 admits a current watcher, hosted execution or verified inflight turn.
+RestartReconnect ==
+    /\ history.phase # "down" /\ history.observed.row = "current" /\ ~history.reconnected
+    /\ history' = [history EXCEPT !.reconnected = TRUE, !.waitingTicks = 0, !.notice = FALSE]
+RestartStable == history.before = history.after /\ history.after = history.observed
+RestartAbsent(e) ==
+    /\ e.owner = "clear" /\ ~e.inflight
+    /\ \/ /\ e.row \in {"legacy-disconnected", "binding-history", "local-legacy-disconnected"}
+          /\ e.inventory = "absent"
+       \/ e.row = "local-legacy-disconnected" /\ e.inventory = "completed-scheduled"
+\* activity/unbound/live.rs:573-620 filters local completed reservations before the verdict.
+\* activity/unbound/live.rs:936-938, 953-976 fence and publish the result.
+RestartPublish ==
+    /\ history.phase = "publish"
+    /\ LET e == history.observed
+           result == IF ~RestartStable THEN "superseded"
+                     ELSE IF history.reconnected THEN "transcript"
+                     ELSE IF RestartAbsent(e) THEN "no_session"
+                     ELSE IF e.row = "read-failed" \/ e.inventory = "failed" THEN "session_probe_failed"
+                     ELSE IF e.owner = "conflict" \/ (e.row # "current" /\ e.inventory \in {"present", "completed-scheduled"})
+                          THEN "watcher_unbound"
+                     ELSE "session_identity_unresolved"
+       IN history' = [history EXCEPT !.phase = IF result = "superseded" THEN "collect-first" ELSE "settled",
+            !.activity = CASE result = "no_session" -> "idle"
+                           [] result = "transcript" -> "read-transcript"
+                           [] OTHER -> "unknown",
+            !.reason = result]
+\* activity.rs:540-556 judges the admitted transcript.
+RestartReadTranscript ==
+    /\ history.activity = "read-transcript"
+    /\ \E result \in {"open", "closed", "binding_unreadable"}:
+        history' = [history EXCEPT !.reason = result,
+            !.activity = CASE result = "closed" -> "idle"
+                           [] result = "open" -> "busy"
+                           [] OTHER -> "unknown"]
+\* supervisor.rs:433-456 samples a channel again after admission changes.
+RestartReadmitted ==
+    /\ history.phase = "settled" /\ history.reconnected
+    /\ history.reason = "session_identity_unresolved"
+    /\ history' = [history EXCEPT !.phase = "collect-first"]
+\* supervisor.rs:794-821 observes the oldest waiting input.
+RestartInput ==
+    /\ history.phase # "down" /\ ~history.input
+    /\ history' = [history EXCEPT !.input = TRUE]
+\* supervisor.rs:676-679, 706-717 wake the queue after the Idle confirmation.
+RestartStart ==
+    /\ history.input /\ ~history.started /\ history.reason = "no_session"
+    /\ history' = [history EXCEPT !.started = TRUE]
+RestartNoticeEligible == history.phase = "settled" /\ history.input
+    /\ history.activity = "unknown" /\ history.reason # "session_identity_unresolved"
+\* unknown_notice.rs:155-163, 238-250 track grace from affected input.
+RestartNoticeTick ==
+    /\ RestartNoticeEligible /\ history.waitingTicks < Grace
+    /\ history' = [history EXCEPT !.waitingTicks = @ + 1]
+\* supervisor.rs:575-582 sends a notice through the fenced effect.
+RestartNotice ==
+    /\ RestartNoticeEligible /\ history.waitingTicks = Grace /\ ~history.notice
+    /\ history' = [history EXCEPT !.notice = TRUE]
+RestartPresenceNext ==
+    /\ UNCHANGED coreVars
+    /\ RestartPresenceBoot \/ RestartCollectFirst \/ RestartCollectAgain \/ RestartPublish
+       \/ RestartInputsChange \/ RestartReconnect \/ RestartReadmitted \/ RestartReadTranscript
+       \/ RestartInput \/ RestartStart \/ RestartNoticeTick \/ RestartNotice
+RestartPresenceSpec == RestartPresenceInit /\ [][RestartPresenceNext]_vars
+    /\ WF_history(RestartPresenceBoot) /\ WF_history(RestartCollectFirst) /\ WF_history(RestartCollectAgain)
+    /\ WF_history(RestartPublish) /\ WF_history(RestartStart) /\ WF_history(RestartReadmitted)
+    /\ WF_history(RestartReadTranscript)
+RestartNoUnsafeAbsence == (history.reason = "no_session") =>
+    RestartStable /\ RestartAbsent(history.observed) /\ history.activity = "idle"
+RestartNoticeAfterWaiting ==
+    /\ (~history.input => history.waitingTicks = 0)
+    /\ (history.notice => RestartNoticeEligible /\ history.waitingTicks = Grace)
+RestartAbsentInputStarts ==
+    (<>[] (RestartAbsent(history.observed) /\ history.input)) => <>history.started
+RestartLocalScheduledInputStarts ==
+    (<>[] (history.observed.row = "local-legacy-disconnected"
+       /\ history.observed.inventory = "completed-scheduled" /\ history.observed.owner = "clear"
+       /\ ~history.observed.inflight /\ history.input)) => <>history.started
+RestartReconnectedReadsTranscript ==
+    (<>[] history.reconnected) => <>(history.reason \in {"open", "closed", "binding_unreadable"})
 =============================================================================

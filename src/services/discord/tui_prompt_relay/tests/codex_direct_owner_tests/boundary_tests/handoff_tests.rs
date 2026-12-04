@@ -2323,10 +2323,10 @@ async fn direct_pending_rotation(root: &Path, fx: &mut Fixture) {
 #[test]
 fn codex_6903_parked_completion_survives_receipt_limit_rotation() {
     run(|root| {
-        Box::pin(restored_historical_answer(
-            root,
-            Some(ParkedRace::ReceiptLimit),
-        ))
+        Box::pin(async move {
+            tokio::time::pause();
+            restored_historical_answer(root, Some(ParkedRace::ReceiptLimit)).await;
+        })
     });
 }
 
@@ -2473,9 +2473,9 @@ async fn generation_switch_settles_parked(
 #[test]
 fn codex_6903_generation_switch_historical_receipt_settles_parked_owner() {
     run(|root| {
-        Box::pin(restored_historical_answer(
-            root,
-            Some(ParkedRace::GenerationSwitch),
-        ))
+        Box::pin(async move {
+            tokio::time::pause();
+            restored_historical_answer(root, Some(ParkedRace::GenerationSwitch)).await;
+        })
     });
 }
