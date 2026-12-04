@@ -98,6 +98,10 @@ impl SharedReads {
                 .await
                 .ok()
                 .and_then(Result::ok);
+                #[cfg(any(test, feature = "test-support"))]
+                if result.as_ref().is_some_and(Vec::is_empty) {
+                    tracing::trace!(target: "test_o_terminal_readback", "shared readback found no candidates");
+                }
                 let found = result.as_ref().is_some_and(|ids| !ids.is_empty());
                 let _ = done.send(result);
                 if found {
@@ -467,6 +471,8 @@ pub(in crate::services::discord) async fn tail(
                 return unavailable(&frame, "source_revalidation", began, None);
             };
             return if current == plan && Instant::now() < deadline {
+                #[cfg(any(test, feature = "test-support"))]
+                tracing::trace!(target: "test_o_terminal_readback", "exact readback revalidated");
                 Some(TailCovered { _private: () })
             } else {
                 unavailable(&frame, "source_changed_or_expired", began, None)
