@@ -66,52 +66,56 @@ pub(in crate::services::discord) fn test_parent_retry_failure_status(
 pub(in crate::services::discord) struct ReactionLifecycleError {
     message: String,
     status: Option<u16>,
+    discord_code: Option<isize>,
 }
 
 impl ReactionLifecycleError {
-    #[cfg(not(any(test, feature = "test-support")))]
     pub(in crate::services::discord) fn status(&self) -> Option<u16> {
         self.status
     }
 
-    fn new(message: impl Into<String>, status: Option<u16>) -> Self {
-        Self {
-            message: message.into(),
-            status,
-        }
+    pub(in crate::services::discord) fn is_unknown_channel(&self) -> bool {
+        self.status == Some(404) && self.discord_code == Some(10_003)
     }
 
-    fn from_serenity(error: serenity::Error) -> Self {
-        let status = match &error {
-            serenity::Error::Http(http_error) => {
-                http_error.status_code().map(|status| status.as_u16())
-            }
-            _ => None,
+    pub(in crate::services::discord) fn from_serenity(error: serenity::Error) -> Self {
+        let (status, discord_code) = match &error {
+            serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response)) => (
+                Some(response.status_code.as_u16()),
+                Some(response.error.code),
+            ),
+            _ => (None, None),
         };
-        Self::new(error.to_string(), status)
+        Self {
+            message: error.to_string(),
+            status,
+            discord_code,
+        }
     }
 
     fn with_parent_retry_error(self, parent_channel_id: ChannelId, second: Self) -> Self {
         let status = parent_retry_failure_status(self.status, second.status);
-        Self::new(
-            format!(
+        Self {
+            message: format!(
                 "{}; parent-channel retry in {} failed: {}",
                 self, parent_channel_id, second
             ),
             status,
-        )
+            discord_code: second.discord_code,
+        }
     }
 
     #[cfg(not(any(test, feature = "test-support")))]
     fn with_dispatch_parent_retry_error(self, target_channel_id: ChannelId, second: Self) -> Self {
         let status = parent_retry_failure_status(self.status, second.status);
-        Self::new(
-            format!(
+        Self {
+            message: format!(
                 "{}; dispatch-parent retry in {} failed: {}",
                 self, target_channel_id, second
             ),
             status,
-        )
+            discord_code: second.discord_code,
+        }
     }
 }
 

@@ -505,6 +505,7 @@ pub(super) async fn run_completion_postlude(
         completion_guard.completion_signal(),
         preserve_inflight_for_cleanup_retry,
         bridge_skip_holder_owns_inflight,
+        state.body_held_for_child_writer,
     );
     crate::services::observability::emit_turn_finished_with_dispatch_kind(
         provider.as_str(),

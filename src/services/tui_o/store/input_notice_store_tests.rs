@@ -163,7 +163,10 @@ fn input_notice_origin_survives_read_only_observer_for_legacy_and_current_prepar
         let actual = snapshot.latest_piece(&key, 0).unwrap();
         assert_eq!(actual.0, expected.0);
         assert_eq!(actual.1.notice_origin, origin);
-        assert_eq!(actual.1, &expected.1);
+        assert_eq!(actual.1.payload, "retained content");
+        let mut compact = actual.1.clone();
+        compact.release_posted_payload();
+        assert_eq!(compact, expected.1);
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 }

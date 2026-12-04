@@ -10,7 +10,7 @@ fn bridge_state(channel_id: u64) -> InflightTurnState {
         ProviderKind::Codex,
         channel_id,
         Some("adk-4259-r8".to_string()),
-        343_742_347_365_974_026,
+        42_001,
         77_010,
         18,
         "queued restart".to_string(),
@@ -25,6 +25,10 @@ fn bridge_state(channel_id: u64) -> InflightTurnState {
 #[test]
 fn queued_restart_foreign_authority_propagates_loss_while_self_delegation_continues() {
     let bridge = bridge_state(42_593_120);
+    assert!(
+        bridge.request_owner_user_id == 42_001,
+        "the bridge fixture must use the synthetic requester ID",
+    );
     let intended = crate::services::discord::inflight::StreamRelayAuthority::from_state(&bridge);
     let mut foreign = bridge.clone();
     foreign.set_watcher_owner_channel_id(foreign.channel_id + 1);
