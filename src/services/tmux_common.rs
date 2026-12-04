@@ -3329,7 +3329,7 @@ assistant output
         let capture = "\
 ✻ Crunched for 32s
 ─────────────────────────────────────────────────────────────────────────────
-❯ [User: 0hbujang (ID: 343742347365974026)] earlier follow-up
+❯ [User: 0hbujang (ID: 900000000004865321)] earlier follow-up
 ⏺ handled it
 ✻ Baked for 2s
 ─────────────────────────────────────────────────────────────────────────────
