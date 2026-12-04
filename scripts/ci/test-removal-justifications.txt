@@ -2355,7 +2355,7 @@ adk-runtime services::tui_o::writer::tests::actor::park_unsealed::sessionless_la
 adk-runtime services::tui_o::writer::tests::actor::park_unsealed::sessionless_latest_missing_codex_source_without_unsealed_work_resumes | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::tui_o::writer::tests::actor::ready_item_ages_and_channels_are_independent | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::tui_o::writer::tests::actor::recap::away_summary_classifies_and_renders_subtext | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
-adk-runtime services::tui_o::writer::tests::actor::recap::claude_thinking_omits_label_when_first_piece_has_no_room | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
+adk-runtime services::tui_o::writer::tests::actor::recap::claude_thinking_omits_label_when_first_piece_has_no_room | removed | #8549: renamed to claude_thinking_keeps_label_at_fence_repair_boundary; the thinking label now stays at the fence repair boundary, so the old omission expectation is inverted.
 adk-runtime services::tui_o::writer::tests::actor::recap::claude_thinking_posts_one_label_above_unmodified_text | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::tui_o::writer::tests::actor::recap::claude_thinking_split_keeps_body_pieces_and_fence_repairs | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::tui_o::writer::tests::actor::recap::recap_survives_next_prompt_without_turn_side_effects | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
