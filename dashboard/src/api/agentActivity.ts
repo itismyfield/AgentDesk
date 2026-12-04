@@ -45,10 +45,10 @@ export async function getDispatchDeliveryEvents(
 // ── Dispatched Sessions ──
 
 export async function getDispatchedSessions(
-  includeMerged = false,
+  view: boolean | "live" = false,
   opts?: Pick<RequestOptions, "suppressErrorToast" | "maxRetries" | "signal" | "shareInflight">,
 ): Promise<DispatchedSession[]> {
-  const q = includeMerged ? "?includeMerged=1" : "";
+  const q = view === "live" ? "?view=live" : view ? "?includeMerged=1" : "";
   const data = await request<{ sessions: DispatchedSession[] }>(
     `/api/dispatched-sessions${q}`,
     opts,
