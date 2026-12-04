@@ -196,6 +196,37 @@ impl Reserved {
         self.host = handles.pop();
     }
 
+    #[cfg(unix)]
+    async fn stop_host(&mut self) {
+        let host = self.host.take().unwrap();
+        host.keep_reservation();
+        let stopped = host.stop_and_join().await.unwrap();
+        assert_eq!(stopped.channel, self.harness.channel_id);
+    }
+
+    fn init(&self) -> Vec<(SourceId, u64)> {
+        let channel = self.harness.channel_id;
+        let init = self.harness.store.read_init(channel).unwrap().unwrap();
+        let origin = self.harness.store.read_init_origin(channel).unwrap();
+        assert_eq!(
+            origin,
+            crate::services::tui_o::store::InitOrigin::LateClaudeTakeover
+        );
+        (init.sources.into_iter())
+            .map(|source| (source.source_id, source.delivery_start))
+            .collect()
+    }
+
+    #[cfg(unix)]
+    fn body_posts(&self) -> Vec<String> {
+        self.harness
+            .port
+            .posts()
+            .into_iter()
+            .filter(|post| post != "-# ✅ 완료")
+            .collect()
+    }
+
     fn root(&self) -> &Path {
         self.harness._runtime.path()
     }
