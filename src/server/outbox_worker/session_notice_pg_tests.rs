@@ -612,7 +612,7 @@ async fn user_content_ops_and_unlisted_sources_remain_sql_null_display_pg() {
             &pool,
             OutboxMessage {
                 target: TARGET,
-                content: "⚠️ requester <@343742347365974026> · <@!343742347365974026> · <@&343742347365974026> · <@123>\nmore",
+                content: "⚠️ requester <@100000000000000021> · <@!100000000000000021> · <@&100000000000000021> · <@123>\nmore",
                 bot: "notify",
                 source,
                 reason_code: Some(reason),
@@ -637,7 +637,7 @@ async fn user_content_ops_and_unlisted_sources_remain_sql_null_display_pg() {
             "matrix preview preserves omitted-line count: {source}/{reason}"
         );
         assert_eq!(
-            content.contains("<@343742347365974026>"),
+            content.contains("<@100000000000000021>"),
             source == "stall_watchdog",
             "only stall source may preserve strict requester mentions"
         );

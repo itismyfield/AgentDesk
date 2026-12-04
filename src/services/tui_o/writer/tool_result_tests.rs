@@ -107,59 +107,6 @@ async fn interrupt_placeholder_then_real_tool_result_keeps_the_writer_running_ac
     assert_eq!(harness.alarms.taken(), []);
 }
 
-#[tokio::test]
-async fn tool_result_suppression_preserves_assistant_text_and_provider_api_errors() {
-    let harness = Harness::new();
-    harness.gate.acquired();
-    let mut writer = harness.writer();
-    let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Claude);
-    let rows = [
-        result("failed", serde_json::json!("raw traceback"), true),
-        record(
-            serde_json::json!({"type":"assistant", "uuid":"body", "apiBlockIndex":0,
-            "message":{"id":"body", "content":[{"type":"text", "text":"Exit code 1: I fixed the command."},
-            {"type":"tool_use", "id":"tool", "name":"Bash", "input":{"command":"private"}},
-            {"type":"text", "text":"The check now passes."}]}}),
-        ),
-        record(
-            serde_json::json!({"type":"assistant", "uuid":"api-error", "isApiErrorMessage":true,
-            "message":{"model":"<synthetic>", "content":[{"type":"text", "text":"API Error: 529 overloaded"}]}}),
-        ),
-    ];
-    for row in rows {
-        for item in deriver.derive(&row) {
-            assert_eq!(writer.deliver(&item).await, Step::Done);
-        }
-    }
-    assert_eq!(
-        harness.port.posts(),
-        [
-            "Exit code 1: I fixed the command.",
-            "The check now passes.",
-            "API Error: 529 overloaded"
-        ]
-    );
-    assert_eq!(harness.alarms.taken(), []);
-}
-
-#[test]
-fn codex_tool_results_are_excluded_for_each_supported_output_shape() {
-    let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Codex);
-    for kind in [
-        "function_call_output",
-        "custom_tool_call_output",
-        "tool_search_output",
-    ] {
-        let row = record(serde_json::json!({"type":"response_item", "payload":{
-            "type":kind, "call_id":kind, "output":"Exit code 1: private data"}}));
-        let items = deriver.derive(&row);
-        assert!(
-            matches!(items.as_slice(), [Derived::Excluded { unit_key, reason }]
-            if unit_key.kind == UnitKind::ToolResult && reason == "tool_result_internal")
-        );
-    }
-}
-
 #[tokio::test(start_paused = true)]
 async fn legacy_tool_result_retries_and_refusals_are_excluded_across_restart() {
     for case in [

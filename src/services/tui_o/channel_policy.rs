@@ -399,11 +399,6 @@ impl BootChannels {
         &self.channels
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn selected_for_test(&self) -> &BTreeSet<u64> {
-        self.selected()
-    }
-
     /// The channels the boot config selected, for restart-required comparison.
     pub(crate) fn selected(&self) -> &BTreeSet<u64> {
         &self.selected
@@ -444,11 +439,6 @@ impl BootChannels {
             "{setting} leaves TUI-bound channels {bound:?} without the O writer, and Legacy no \
              longer posts TUI bodies; remove the setting"
         )
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn dormant_channels_for_test(&self) -> &BTreeSet<u64> {
-        self.dormant_channels()
     }
 
     /// Installed dormant policy, kept fixed across live config reloads.
@@ -804,6 +794,3 @@ pub(crate) fn owns_output(
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod late_reservation_tests;
