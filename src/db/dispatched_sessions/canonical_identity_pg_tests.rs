@@ -2017,7 +2017,7 @@ async fn canonical_identity_foreign_handoff_resolver_and_hook_converge_pg() {
         return;
     };
     let pool = test_db.migrate().await;
-    let channel = "1490141485167808532";
+    let channel = "900000000008476234";
     let old = "claude/discord_0123456789abcdef/mac-mini:AgentDesk-claude-current";
     let live = "claude/discord_0123456789abcdef/mac-book:AgentDesk-claude-current";
     for entry in 0..4 {
