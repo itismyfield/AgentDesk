@@ -993,9 +993,10 @@ nightly_workflow=".github/workflows/ci-nightly.yml"
 sccache_action=".github/actions/sccache-or-nothing/action.yml"
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 870d236cd7867ddb578830cb7e60ce864d3c68ec9a4c89d678cf14c0780e98fb || exit 1
 verify_helper_hash scripts/ci/main_script_check_shards.rb 2f2fe3bffcd7555438f665eeab62a9c190e9c465fa452ed9072143d9fffb7748 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb fa1a71c6481545a49693ebaa90ff0efe001aaa156a2473319bf85248b842dfee || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb b3fb029ebc1e2d204a621e241a883e6e7cd5be0869d80d159e43ee1678dce1d5 || exit 1
 verify_helper_hash .github/actions/pr-nextest-setup/action.yml eb2bed4b88d18e067175c1e4055471116da4b9fceb849a16e267dc5fe4686965 || exit 1
-verify_helper_hash scripts/ci/nextest-pr-worker.sh 888892db12a7fa0173b7f211571a255f84c619f6045fd15c8fe841fd2fd3f5a8 || exit 1
+verify_helper_hash scripts/ci/nextest-pr-worker.sh d92e4ba333c114d84f2c6ad8b4c333e892d22a7a3e2af2a6bda173c6c6f114eb || exit 1
+verify_helper_hash scripts/ci/nextest_archives.py 386d3beee4a400a3460e3d7ff5b6035c4dd946c6a7a8537125f7ca06ace83f0b || exit 1
 verify_helper_hash scripts/ci/preinstalled_tools_wiring.rb 277aaaa2a32c76dec58a97b9d89f4fa407dce4627d2bb588ed8ca9d01af26538 || exit 1
 ruby scripts/ci/preinstalled_tools_wiring.rb .github/workflows/ci-pr.yml .github/workflows/ci-main.yml || error "self-hosted install-action steps must sit behind a matching preinstalled-tool check"
 validate_runner_memory_wiring
@@ -1101,7 +1102,7 @@ role_free = ->(job, role_step) { job.reject { |key, _| %w[needs if].include?(key
   errors << "main #{job_id} must keep needs #{needs.inspect} and if #{gate.inspect}" unless main_job["needs"] == needs && main_job["if"] == gate
   main_full = role_free.(main_job, "Upload nextest baseline")
   shape = Digest::SHA256.hexdigest(JSON.generate(canonical_yaml(main_full)))
-  errors << "main #{job_id} must retain the full sweep job" unless shape == PrNextestWiring::MAIN_JOB_SHA.fetch(job_id)
+  errors << "main #{job_id} must retain the full sweep job; found #{shape}" unless shape == PrNextestWiring::MAIN_JOB_SHA.fetch(job_id)
   nightly_job = nightly_jobs[job_id]
   expected_nightly = main_full.merge(main_job.slice("needs", "if"))
   if job_id == "rust_build"
