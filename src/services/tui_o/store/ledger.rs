@@ -475,6 +475,15 @@ impl LedgerState {
     }
 
     pub(super) fn apply(&mut self, at: DateTime<Utc>, entry: LedgerEntry) {
+        self.apply_with_posted_payload(at, entry, false);
+    }
+
+    fn apply_with_posted_payload(
+        &mut self,
+        at: DateTime<Utc>,
+        entry: LedgerEntry,
+        posted_payload_nonblank: bool,
+    ) {
         match entry {
             LedgerEntry::InputNotice { entry } => {
                 input_notices::settlement::apply(self, at, *entry);
@@ -594,7 +603,7 @@ impl LedgerState {
                     unit_key,
                     piece_index,
                     payload,
-                    posted_payload_nonblank: false,
+                    posted_payload_nonblank,
                     anchor_id,
                     epoch,
                     prepared_at: at,

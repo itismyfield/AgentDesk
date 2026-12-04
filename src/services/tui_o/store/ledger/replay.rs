@@ -257,9 +257,21 @@ pub(super) fn run(
             break false;
         }
         let parsed = Held::read(&line, offset)?;
-        if let Some(last) = held.replace(parsed) {
-            bodies.apply(&mut state, &mut reader, last, end)?;
+        if let Some(last) = held {
+            // The ordinary successful send appends these two records consecutively.
+            if let Some(summary) = last.payload
+                && let LedgerEntry::Prepared { serial, .. } = &last.line.entry
+                && *serial == state.next_serial
+                && *serial != u64::MAX
+                && matches!(&parsed.line.entry, LedgerEntry::Posted { serial: posted, .. } if serial == posted)
+            {
+                state.apply_with_posted_payload(last.line.at, last.line.entry, summary.nonblank);
+                bodies.avoided_owned_bytes += summary.bytes as u64;
+            } else {
+                bodies.apply(&mut state, &mut reader, last, end)?;
+            }
         }
+        held = Some(parsed);
         records += 1;
         offset = end;
     };
