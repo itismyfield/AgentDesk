@@ -93,7 +93,7 @@ fn session_metadata_never_uncovers_an_idle_or_submitted_turn() {
                 ],
                 &META,
             ],
-            TuiTurnState::Unknown,
+            TuiTurnState::Idle,
             true,
         ),
         (
@@ -340,7 +340,12 @@ fn a_busy_writer_reads_past_the_markers_to_the_turn_behind_a_large_record() {
     for (name, records, running) in cases {
         let file = transcript(&[records, &META]);
         assert_eq!(observe_running(file.path()), running, "{name}");
-        assert_eq!(observe(file.path()), Unknown, "{name}");
+        let expected = if name == "finished" {
+            TuiTurnState::Idle
+        } else {
+            Unknown
+        };
+        assert_eq!(observe(file.path()), expected, "{name}");
     }
 }
 

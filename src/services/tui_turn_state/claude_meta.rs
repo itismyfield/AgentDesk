@@ -139,7 +139,14 @@ fn completed_tail(window: &JsonlTailWindow) -> Option<bool> {
         if completed_reply(&record) {
             return Some(metadata);
         }
-        if !idle_metadata(&record) {
+        // Claude can write its stop summary and duration between the finished reply
+        // and the session markers. Require the reply itself across those markers.
+        let closing = record["type"] == "system"
+            && matches!(
+                record["subtype"].as_str(),
+                Some("stop_hook_summary" | "turn_duration")
+            );
+        if !closing && !idle_metadata(&record) {
             return Some(false);
         }
         metadata = true;
