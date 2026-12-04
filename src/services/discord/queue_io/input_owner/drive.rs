@@ -4,8 +4,6 @@
 use std::collections::HashMap;
 use std::future::{Future, pending};
 use std::pin::Pin;
-#[cfg(test)]
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use tokio::sync::Notify;
