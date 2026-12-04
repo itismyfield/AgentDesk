@@ -337,12 +337,13 @@ fn a_recovered_first_delivery_warms_the_session() {
     let dir = queue_dir();
     drop(owner(&dir, &[]));
     let mut owner = Owner::adopt(dir.path().join("q.json"), "readiness".into()).unwrap();
-    for id in [90, 91] {
-        let mut input = item(id, 7);
-        input.channel_id = Some(channel);
-        owner.enqueue_fixture(&input).unwrap();
-    }
+    let input = |id| PendingQueueItem {
+        channel_id: Some(channel),
+        ..item(id, 7)
+    };
+    owner.enqueue_fixture(&input(90)).unwrap();
     deliver_through(&mut owner, 0, Fault::Sync);
+    owner.enqueue_fixture(&input(91)).unwrap();
     let front = owner.front().unwrap();
     owner.grant_front(&front).unwrap();
     owner.open_episode(&front, 0);
