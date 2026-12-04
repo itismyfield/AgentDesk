@@ -115,14 +115,13 @@ pub async fn put(
 ) -> AppResult<Json<Value>> {
     let (body, start, end) = validate(body)?;
     let mut tx = pool(&state)?.begin().await.map_err(database)?;
-    let expired = sqlx::query(
-        "DELETE FROM release_notes WHERE period_end < CURRENT_DATE - $1::int",
-    )
-    .bind(RETENTION_DAYS)
-    .execute(&mut *tx)
-    .await
-    .map_err(database)?
-    .rows_affected();
+    let expired =
+        sqlx::query("DELETE FROM release_notes WHERE period_end < CURRENT_DATE - $1::int")
+            .bind(RETENTION_DAYS)
+            .execute(&mut *tx)
+            .await
+            .map_err(database)?
+            .rows_affected();
     let (id, start, end, title, created_at, updated_at, inserted): (
         i64,
         NaiveDate,
