@@ -74,12 +74,15 @@ fn handoff(
             let text = front.1.text.clone();
             let leaf: Leaf = Box::new(move |frame| {
                 let completion = answer(&frame);
-                if let Completion::NotSent(reason) | Completion::Held(reason) = &completion {
+                if let Completion::NotSent(reason)
+                | Completion::Held(reason)
+                | Completion::ReadinessHeld(reason) = &completion
+                {
                     owner_input::vetoed(reason);
                 }
                 Ok(completion)
             });
-            let clock = Arc::new(|| 10_000);
+            let clock = Arc::new(move || test_clock::now(channel).unwrap_or(10_000));
             let prepared = prepared(channel, &text);
             let claim = claim_turn(&mailbox, front.1.message_id, &front).await?;
             let claim = claim.ok_or("NotSent(\"front_not_granted\")")?;
@@ -377,8 +380,8 @@ async fn held_watch_warns_once_and_reports_probe_totals() {
                 });
                 if fields.get("message").is_some_and(|message| {
                     matches!(
-                        message.as_str(),
-                        "\"held watch ended\"" | "\"owner front held for 120 seconds\""
+                        message.trim_matches('"'),
+                        "held watch ended" | "owner front held for 120 seconds"
                     )
                 }) {
                     self.0.lock().unwrap().push((*meta.level(), fields));

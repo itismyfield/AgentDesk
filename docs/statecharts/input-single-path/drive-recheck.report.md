@@ -86,6 +86,8 @@ Lifecycle의 두 설정은 단일 타이머의 현재 actor 귀속, 빈 큐 종�
 
 범주 ② `held_front_rechecks_without_wake_or_arm`은 기존 retry due 뒤에도 가짜 호스트를 보류 상태로 두고, wake나 probe 등록 없이 관측값만 바꾼다. 가상 시계에서 10초 안에 가짜 전송 1회, 큐 및 head 정산, drive 해제를 확인한다. 기존 외부 wake 시험은 fallback 전에 wake가 선두를 전달하는 경로를 검증한다.
 
+GCP RED `a3ef7313b7`에서는 전송을 기다리는 채널이 원본 없이 닫혔다. GCP GREEN `bb0653fa95`에서는 표적 시험과 워크스페이스 검사가 통과했다.
+
 ## #8323 외부 Claude 턴
 
 검증한 실행의 전사에서 `Streaming` 또는 `UserSubmitted`가 확인되면 준비 기한을 닫고 미전송 원본을 선두에 둔다. 해당 전사에서 유휴 증거가 읽히면 drive를 한 번 깨운다. 감시 결과는 재판정 힌트다. 제출 직전에는 현재 grant, 전사 예약, 실행과 첫 키 권한을 확인한다.

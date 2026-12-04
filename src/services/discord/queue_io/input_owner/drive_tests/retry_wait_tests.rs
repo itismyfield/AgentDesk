@@ -64,18 +64,21 @@ async fn repeated_wakes_of_one_typed_hold_warn_and_arm_once_until_its_hold_chang
     let held_mailbox = mailbox.clone();
     let step = Arc::new(AtomicUsize::new(0));
     let attempt = step.clone();
+    let last_armed = AtomicUsize::new(usize::MAX);
     let handoff: Handoff = Arc::new(move |front| {
         let probe = attempt.load(Ordering::Relaxed);
         let (index, reason) = holds[probe];
         let (mailbox, read) = (held_mailbox.clone(), read.clone());
-        // Every refusal leaves its pane's probe, as the real handoff does; each read ends its watch.
-        held_watch::arm(
-            channel,
-            Box::new(move || {
-                let _ = read.send(probe);
-                Screen::Gone
-            }),
-        );
+        // Each scripted wake supplies a probe. Autonomous repeats keep the same observation.
+        if last_armed.swap(probe, Ordering::Relaxed) != probe {
+            held_watch::arm(
+                channel,
+                Box::new(move || {
+                    let _ = read.send(probe);
+                    Screen::Gone
+                }),
+            );
+        }
         Box::pin(async move {
             assert_eq!(front.1.message_id, original(channel, index).message_id);
             let held = mailbox.v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front));
