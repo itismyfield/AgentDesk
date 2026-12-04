@@ -42,6 +42,7 @@ A forced stop (`ForceStop`: a force-kill or session cleanup) can come after a pe
 | `NoReviveAfterClear` | An input that had been sent when `/clear` ran is never queued again, also when its steer fails after the clear. |
 | `NoMissingOrigin` | Every input a post covered, steered ones included, is named by that turn's receipt (`consumed_origin_ids`). |
 | `ChildRecorded` | A running child, or one a restart left running, always has its own record on disk for the sweep. |
+| `RelayAttachesOwnExecution` (S1b) | A recorded relay endpoint is attached only by its own execution's header; one serving another execution is held. TLC NOT_RUN at this slice. |
 | `SessionKeepsPath` | No input goes to `agy --print` while the channel's ACP child is up: the path fixed at boot holds until the next boot. |
 | `ForceEndsTurn` (PROPERTY) | A forced stop ends the open turn even when agy never answers its cancel. |
 | `ForceEndsChild` (PROPERTY) | A forced stop ends its child, also when agy's answer closed the turn first. |
@@ -154,8 +155,11 @@ Coordinates at this slice's head. "Not in slice 1" marks a design step that a la
 | `SendTerminate` | `turn.rs:45`, `:62` → `actor.rs:192`, `:196` → `actor.rs:440` `stop_child` → `child.rs:31` |
 | `ExitReported` | `actor.rs:181` → `child.rs:122` `forget` |
 | `Clear`, `CloseAfterTurn` | Not in slice 1 (`/clear` handling; `per_turn` is the rejected alternative) |
-| `Crash` | Process exit (no code) |
+| `Crash` | Process exit (no code); a recorded relay keeps running, only AgentDesk's connection drops |
 | `Settle` | `turn.rs:151` → spool `turn.rs:87` → turn_bridge |
+| `RelayLaunch` (S1b) | plan `src/services/agy_acp/plan.rs:51` `ExecutionPlan::select`; `src/services/herdr_launch.rs:468` `launch_herdr_session_as` (plan owner/kind/endpoint `:482`, another execution's pending pane held `:511`, plan nonce `:588`); `src/services/session_host/create.rs:200`, `:218` `admit_recorded` → `src/services/agy_acp/relay/launch.rs:142` `admit`; the pane command enters `src/lib.rs:289` → `relay/launch.rs:215` `run_from_env` → `:187` `serve` |
+| `RelayHeaderAttached` (S1b) | `src/services/agy_acp/relay/launch.rs:158` `attach` → `relay/transport.rs` `Controller::attach` (no ACP session is attached by it) |
+| `RelayHeld` (S1b) | `src/services/agy_acp/relay/mod.rs:67` `State::attach` (`:69` held) |
 
 ## Not covered
 
