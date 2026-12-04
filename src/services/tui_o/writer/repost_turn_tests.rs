@@ -12,10 +12,11 @@ use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_o::shadow::{UnitKey, UnitKind};
 use crate::services::tui_o::store::InitSource;
 use crate::services::tui_o::store::ledger::{LedgerEntry, PieceOutcome};
+use crate::services::tui_o::writer::actor::run_channel;
 use crate::services::tui_o::writer::deliver::{ChannelWriter, Step};
 use crate::services::tui_o::writer::test_support::{
     BOT, CHANNEL, FakePort, Harness, Reply, Writer, append, halt, ledger_path, outcome, piece, row,
-    spawn, switched_over, unit,
+    spawn, startup_log, switched_over, unit,
 };
 use crate::services::tui_o::writer::{
     DiscordPort, PostOutcome, SeenMessage, WriterAlarm, deliver, pieces,
@@ -39,7 +40,9 @@ use crate::services::tui_o::repost::admission::{Admitter, OriginalAttempt, Origi
 use crate::services::tui_o::repost::dispatch::{self, Admission, RepostWriter};
 use crate::services::tui_o::repost::identity::PieceKey;
 use crate::services::tui_o::repost::io::probe::ProbeRead;
-use crate::services::tui_o::repost::io::probe::evidence::{EvidenceScope, RunScope};
+use crate::services::tui_o::repost::io::probe::evidence::{
+    EvidenceScope, FIRST_PASS_AFTER, RunScope, SECOND_PASS_AFTER,
+};
 use crate::services::tui_o::repost::io::probe::matcher::ObservedMessage;
 use crate::services::tui_o::repost::o_piece_attempts::{AttemptResult, attempts};
 use crate::services::tui_o::repost::o_piece_delivery::{
@@ -306,6 +309,45 @@ async fn grant(runner: &mut Runner, writer: &mut Writer, pool: &PgPool, key: &Pi
     matches!(admitted.await.unwrap(), Admission::Granted { .. })
 }
 
+struct ObservedTurn {
+    inner: ChannelTurn<Io>,
+    completed: Arc<Notify>,
+}
+
+impl RepostHook<Writer> for ObservedTurn {
+    fn turn<'a>(&'a mut self, writer: &'a mut Writer) -> Turned<'a, ()> {
+        Box::pin(async move {
+            self.inner.turn(writer).await;
+            self.completed.notify_one();
+        })
+    }
+
+    fn original(&mut self, serial: u64, record: PieceRecord) -> Turned<'_, OriginalGate> {
+        RepostHook::<Writer>::original(&mut self.inner, serial, record)
+    }
+
+    fn receipts(
+        &mut self,
+    ) -> Turned<'_, crate::services::tui_o::repost::projection::ReceiptOverlay> {
+        RepostHook::<Writer>::receipts(&mut self.inner)
+    }
+}
+
+async fn drive_actor_until(actor: std::pin::Pin<&mut impl Future>, event: &Notify) {
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    tokio::select! {
+        _ = actor => panic!("the channel writer stopped before the fixture event"),
+        () = await_within(event.notified(), WAIT_CAP) => {}
+    }
+}
+
+async fn advance_probe_clock(delay: Duration) {
+    tokio::time::pause();
+    tokio::time::advance(delay).await;
+    tokio::time::resume();
+}
+
 /// An operator resume, an ordinary piece and an Auto re-post of one channel never overlap their
 /// POSTs; the re-post goes once at the gate's epoch, and an excluded unit gets no slot.
 #[tokio::test]
@@ -347,32 +389,55 @@ async fn f6_general_auto_and_resume_never_overlap_posts_pg() {
     io.hold.store(true, Ordering::SeqCst);
     let overlaps = Arc::new(AtomicUsize::new(0));
     let (active, seen) = (Arc::clone(&io.active), Arc::clone(&overlaps));
+    let posted = Arc::new(Notify::new());
+    let notice = posted.clone();
     let on_post = move || {
         if active.load(Ordering::SeqCst) > 0 {
             seen.fetch_add(1, Ordering::SeqCst);
         }
+        notice.notify_one();
     };
     *harness.port.on_post.lock().unwrap() = Some(Box::new(on_post));
-    let hook = turn(&harness, pool.clone(), &io);
-    let (stop, task) = spawn(harness.writer().with_repost(Some(Box::new(hook))));
-    // Admitted later, so the excluded piece's evidence comes first, alone.
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    let completed = Arc::new(Notify::new());
+    let hook = ObservedTurn {
+        inner: turn(&harness, pool.clone(), &io),
+        completed: completed.clone(),
+    };
+    let mut writer = harness.writer().with_repost(Some(Box::new(hook)));
+    let bindings = startup_log(&mut writer);
+    let (stop, stopped) = watch::channel(false);
+    let resumed = watch::channel(false).0;
+    let actor = run_channel(writer, ShadowProvider::Claude, bindings, stopped, resumed);
+    tokio::pin!(actor);
+
+    drive_actor_until(actor.as_mut(), &completed).await;
+    for delay in [FIRST_PASS_AFTER, SECOND_PASS_AFTER] {
+        let reads = io.reads.load(Ordering::SeqCst);
+        advance_probe_clock(delay).await;
+        drive_actor_until(actor.as_mut(), &completed).await;
+        assert!(io.reads.load(Ordering::SeqCst) > reads);
+    }
+    assert_eq!(io.wire(), 0, "the excluded piece had both evidence passes");
     let auto = admitted(&pool, "f6-auto", "auto piece").await;
-    // Two probe passes, 10 s and then 20 s apart, come before any re-post.
-    let waiting = tokio::time::timeout(Duration::from_secs(60), io.waiting.notified());
-    waiting.await.expect("the re-post leaves");
+    drive_actor_until(actor.as_mut(), &completed).await;
+    advance_probe_clock(FIRST_PASS_AFTER).await;
+    drive_actor_until(actor.as_mut(), &completed).await;
+    advance_probe_clock(SECOND_PASS_AFTER).await;
+    drive_actor_until(actor.as_mut(), &io.waiting).await;
     assert_eq!(harness.port.posts(), ["resumed payload"]);
+    drive_actor_until(actor.as_mut(), &posted).await;
     append(&path, &row("m1", "ordinary"));
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    // Poll the actor with the new input queued and the re-post still holding the lease.
+    tokio::select! {
+        biased;
+        _ = &mut actor => panic!("the channel writer stopped with a re-post in flight"),
+        () = std::future::ready(()) => {}
+    }
     assert_eq!(harness.port.posts(), ["resumed payload"], "it waits");
     io.release.notify_one();
-    for _ in 0..50 {
-        if harness.port.posts().len() == 2 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    halt(stop, task).await;
+    drive_actor_until(actor.as_mut(), &posted).await;
+    stop.send(true).unwrap();
+    crate::test_support::wait::await_within(actor, crate::test_support::wait::WAIT_CAP).await;
     assert_eq!(harness.port.posts(), ["resumed payload", "ordinary"]);
     assert_eq!((overlaps.load(Ordering::SeqCst), io.wire()), (0, 1));
     let channel = harness.channel();
