@@ -33,6 +33,24 @@ impl Fixture {
         primary: bool,
         target: Value,
     ) -> Self {
+        Self::at_episode(
+            path,
+            channel,
+            message,
+            primary.then_some(message),
+            target,
+            "native-fixture",
+        )
+    }
+
+    pub fn at_episode(
+        path: PathBuf,
+        channel: u64,
+        message: u64,
+        anchor: Option<u64>,
+        target: Value,
+        namespace: &str,
+    ) -> Self {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let transcript = path.with_extension("jsonl");
         std::fs::write(&transcript, "native input\n").unwrap();
@@ -44,20 +62,20 @@ impl Fixture {
         let input = json!({"identity":key["identity"],"attempt":key["attempt"],
             "original":{"author_id":7},"payload":{"frame":"한국어 원본 입력"}});
         let history = Registry::at(path);
-        history.prepare("native-fixture", &input).unwrap();
+        history.prepare(namespace, &input).unwrap();
         let ticket = Ticket {
             key: key.clone(),
             channel_id: channel,
-            source: Some(history.source("native-fixture", &key).unwrap()),
+            source: Some(history.source(namespace, &key).unwrap()),
             extra: Default::default(),
-            owning_episode: primary.then(|| Episode {
-                user_message_id: message,
+            owning_episode: anchor.map(|user_message_id| Episode {
+                user_message_id,
                 turn_nonce: format!("episode-{channel}"),
                 generation: 1,
                 extra: Default::default(),
             }),
         };
-        history.prepare_native("native-fixture", &ticket).unwrap();
+        history.prepare_native(namespace, &ticket).unwrap();
         Self {
             history,
             ticket,
