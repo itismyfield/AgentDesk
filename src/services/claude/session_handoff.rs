@@ -164,6 +164,20 @@ pub fn o_reads(channel: u64, source: &SourceId) -> Result<bool, String> {
         .map_err(|error| format!("O cursor of {path}: {error}"))
 }
 
+pub(crate) struct ResumedStartClock<'a> {
+    pub(super) now: &'a dyn Fn() -> Instant,
+    pub(super) sleep: &'a dyn Fn(Duration),
+}
+
+impl Default for ResumedStartClock<'_> {
+    fn default() -> Self {
+        Self {
+            now: &Instant::now,
+            sleep: &std::thread::sleep,
+        }
+    }
+}
+
 /// Waits for execution `nonce`'s own resumed start of `session_id`, before any prompt; another
 /// start, a cancel or [`START_WAIT`] passing ends the wait as an error.
 pub(crate) fn await_resumed_start(
@@ -173,19 +187,10 @@ pub(crate) fn await_resumed_start(
     session_id: &str,
     nonce: &str,
     cancel: Option<&crate::services::provider::CancelToken>,
-    launch: crate::services::claude_tui::session::ClaudeTuiLaunchSettings<'_>,
+    clock: ResumedStartClock<'_>,
 ) -> Result<(), String> {
     use tokio::sync::broadcast::error::TryRecvError;
-    let deadline = Instant::now() + START_WAIT;
-    let expired = || Instant::now() >= deadline;
-    #[cfg(test)]
-    let expired = || {
-        launch
-            .resumed_start_clock
-            .map_or_else(expired, |clock| clock.get() >= START_WAIT)
-    };
-    #[cfg(not(test))]
-    let _ = launch;
+    let deadline = (clock.now)() + START_WAIT;
     loop {
         match starts.try_recv() {
             Ok(event) if resumed_start(&event, session_id, nonce) => return Ok(()),
@@ -193,15 +198,10 @@ pub(crate) fn await_resumed_start(
             Err(TryRecvError::Closed) => return Err("resumed start: hook events closed".into()),
             Err(TryRecvError::Empty) => {}
         }
-        if crate::services::provider::cancel_requested(cancel) || expired() {
+        if crate::services::provider::cancel_requested(cancel) || (clock.now)() >= deadline {
             return Err(format!("no resumed start of {session_id} by {nonce}"));
         }
-        #[cfg(test)]
-        if let Some(clock) = launch.resumed_start_clock {
-            clock.set(clock.get() + EXIT_POLL);
-            continue;
-        }
-        std::thread::sleep(EXIT_POLL);
+        (clock.sleep)(EXIT_POLL);
     }
 }
 
