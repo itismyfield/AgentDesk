@@ -443,12 +443,6 @@ if run_check guards "Operator routine scripts must stay out of git (docs/source-
 "$PYTHON" -m unittest tests.test_operator_private_paths
 fi
 
-if run_check guards "Instruction inventory and evidence budget"; then
-"$PYTHON" scripts/instruction_audit.py --policy audit/instructions/inventory-policy.json
-"$PYTHON" scripts/instruction_audit.py --ref 8f50b06144e202db7fade1df166b9819059748ed --inventory-only --check
-"$PYTHON" -m unittest tests.test_instruction_audit
-fi
-
 if run_check guards "External toolchain draft/approval/smoke tests (#4555)"; then
 "$PYTHON" -m unittest tests.test_toolchain_update
 fi

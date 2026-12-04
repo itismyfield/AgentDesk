@@ -2134,7 +2134,7 @@ def write_documents(documents: dict[Path, str], check: bool) -> int:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Generate deterministic code inventories and ARCHITECTURE.md source snapshots."
+        description="Generate deterministic code inventories or print the current source tree."
     )
     parser.add_argument(
         "--check",

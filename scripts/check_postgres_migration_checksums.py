@@ -413,8 +413,8 @@ def check_migrations(
         errors.append(f"{path}: listed in manifest but file is missing")
 
     if base_manifest is not None:
-        # Versions added at the base tip are reserved even when they appeared
-        # after this branch forked. Deduplicate shared paths, not SQL bytes.
+        # Versions added at the base tip stay reserved after a fork.
+        # Deduplicate shared migration paths before checking for collisions.
         errors.extend(version_collision_errors(
             {**base_manifest, **migrations}, "base manifest and current migrations"
         ))
