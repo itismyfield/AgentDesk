@@ -43,7 +43,9 @@
 
 ## P1b 요청 계약 대조
 
-코드 좌표는 저장소 루트 기준이다. `request.rs`의 관측 계약은 Old 실행의 UUID·nonce, 행 ID, 선택 revision, 제어 revision, 현재 시각을 제공한다. 입력 권한이 닫히면 관측값이 없다. 호출자는 실시간 권한 변경을 동기 송신 경계와 직렬화한다. 계약 fixture가 이 경계를 호출한다.
+코드 좌표는 저장소 루트 기준이다. 계약 fixture가 `prepare`, `send`, `recover`를 직접 호출한다. `src/services/mod.rs:137–138`에서 요청 모듈을 시험 빌드에만 포함한다. 관측 계약은 Old 실행의 UUID·nonce, 행 ID, 선택 revision, 제어 revision, 현재 시각을 제공한다. 입력 권한이 닫히면 관측값이 없다. 호출자는 실시간 권한 변경을 동기 송신 경계와 직렬화한다.
+
+모형은 Owner 커밋과 송신에서도 `AskEligible` 전체를 요구한다. fixture의 준비 경로는 자격 및 예약 inventory를 PG 대기 전에 한 번 확인하고, 커밋과 송신 경계에서 Old 실행·선택·제어 권한과 마감을 확인한다. 송신 직전에는 Owner 유휴 상태도 확인한다. fixture는 PG 대기 동안 같은 Owner를 빌린다. 운영 mailbox의 `v2_request`는 동기 클로저이므로 후속 배선에서 사전 검사, PG 대기, Owner 재진입·커밋, 송신을 나누고 재진입 시 Owner 신원과 최신 가드를 확인해야 한다. [Owner actor](../../src/services/turn_orchestrator/queued_head/v2/actor.rs#L86)
 
 | 모형 전이 | P1b 코드 좌표와 동작 |
 |---|---|
@@ -53,16 +55,18 @@
 | `AskSend` (SessionRotation.tla:109) | `src/services/transcript_rotation/request.rs:82–100`에서 permit을 값으로 소비하고 권한을 재확인한 뒤 op와 정확한 Old로 송신 경계를 한 번 호출한다. |
 | `Stage`, `Tick`, `AbortPre` (SessionRotation.tla:116,120,123) | `src/services/turn_orchestrator/queued_head/v2/rotation.rs:142,193,225`에서 본문·영수증을 저장하고 기존 영수증 재생을 우선한다. `src/services/transcript_rotation/request.rs:73,92,111–137`에서 권한과 마감을 평가한다. |
 | `OwnerClearCommit` (SessionRotation.tla:420) | `src/services/turn_orchestrator/queued_head/v2/clear.rs:171–183,260`에서 배리어 전 요청 ticket을 회수한다. 영수증과 PG 소진 기록은 보존된다. |
-| `Crash`, `BootLoad`, `BootReady` (SessionRotation.tla:528,531,548) | `src/services/turn_orchestrator/queued_head/v2.rs:190–260`으로 기존 snapshot을 읽고 `src/services/transcript_rotation/request.rs:111–137`에서 PG 래치와 attempt를 대조한다. PG만 있으면 소진으로, 커밋된 유효한 요청은 기존 마감까지 본문 대기로 판정한다. 부팅에서 송신 권한은 0이다. |
+| `Crash`, `BootLoad`, `BootReady` (SessionRotation.tla:528,531,548) | fixture가 `src/services/turn_orchestrator/queued_head/v2.rs:190–260`으로 snapshot을 다시 열고 별도로 `src/services/transcript_rotation/request.rs:111–137`을 호출한다. 해당 native UUID에 PG 래치만 있으면 소진으로, 커밋된 유효한 요청은 기존 마감까지 본문 대기로 판정한다. 복구 결과에 송신 권한은 없다. |
 
 | 요청 진입점 | 도달 경로와 처분 |
 |---|---|
 | 최초 시도 | `src/services/transcript_rotation/request.rs:22`에서 준비하고 `:85`에서 송신한다. 설정 off와 자격 탈락은 PG 접근 전에 끝난다. |
 | 중복 시도 | 같은 Owner의 active intent는 `src/services/transcript_rotation/request.rs:37`에서 탈락한다. 다른 Owner·재선택의 동일 UUID는 `src/db/transcript_rotation_requests.rs:23`의 유일 키로 같은 op와 새 op 모두 소진된다. |
 | clear | `src/services/discord/commands/control.rs:547,834` → `src/services/turn_orchestrator/queued_head/v2/clear.rs:20,171`. 진행 중 권한 변경은 관측 계약을 통해 검사하며 Owner clear는 열린 요청 ticket을 회수한다. |
-| 재시작 | `src/services/turn_orchestrator/queued_head/v2.rs:190` → `src/services/transcript_rotation/request.rs:111`. 다음 후보는 최초 시도와 같은 유일 키를 거친다. 기존 상태와 제출 영수증은 `src/services/turn_orchestrator/queued_head/v2/rotation.rs:48,80,100`에서 읽을 수 있다. |
+| 재시작 | 운영 Owner는 `src/services/turn_orchestrator/queued_head/v2.rs:190`에서 snapshot을 읽는다. 요청 래치 대조는 fixture가 별도로 `src/services/transcript_rotation/request.rs:111`에서 실행한다. `Unspent`는 조회한 UUID의 분류이며, 다른 UUID의 활성 intent가 있으면 준비 단계에서 후보를 거절한다. 기존 상태와 제출 영수증은 `src/services/turn_orchestrator/queued_head/v2/rotation.rs:48,80,100`에서 읽을 수 있다. |
 
 ② `rotation_request_send_is_at_most_once_across_boot`는 throwaway PG와 Owner 저장 실패 주입을 사용한다. PG-only와 Owner-only에서 누적 0회, 송신 후 ACK 유실에서 누적 1회, 세 경우 모두 최초 op의 래치 보존을 검사한다.
+
+이 시험은 운영 clear를 호출하지 않는다. clear의 ticket 회수는 snapshot에 배리어 전 요청 attempt가 있을 때 적용된다. 운영 clear의 효과 정산과 custody 시험은 P7b에서 다룬다.
 
 TLC 1.7.4로 `AskCrashFixed.cfg`를 실행해 `NoRepeatedRequest`와 `AskRequiresCommittedOwner`를 포함한 검사를 통과했다(생성 391, 고유 283, 깊이 39). `AskPermitRecreated.cfg`는 깊이 11에서 `BootReady` 뒤 두 번째 `AskSend`로 `NoRepeatedRequest`를 위반했다. [상태 차트와 설계 4판 검증 결과](../statecharts/session-rotation/session-rotation.report.md)
 
