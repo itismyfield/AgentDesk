@@ -21,6 +21,8 @@ fn panel_disposition_enters_live_known_before_another_tool() {
         id: "off".into(),
         label: "Bash".into(),
         summary: None,
+        repl_summary: None,
+        claude_poll: false,
     };
     assert!(matches!(run.tool(key.clone(), meta()).as_slice(),
         [Derived::Excluded { unit_key, reason }]
@@ -50,14 +52,16 @@ fn hidden_summaries_group_by_label_and_status() {
                 id: summary.into(),
                 label: "Bash".into(),
                 summary: Some(summary.into()),
+                repl_summary: None,
+                claude_poll: false,
             },
             status,
         });
-        let visible = render(rows.iter(), true);
+        let visible = render(rows.iter(), Layout::Full);
         assert_eq!(visible.lines().count(), 2, "{visible}");
         assert!(!visible.contains('×'), "{visible}");
         assert!(visible.contains("first") && visible.contains("second"));
-        let hidden = render(rows.iter(), false);
+        let hidden = render(rows.iter(), Layout::Labels);
         assert_eq!(hidden, format!("-# ▸ Bash ×2  {status}"));
     }
 }
