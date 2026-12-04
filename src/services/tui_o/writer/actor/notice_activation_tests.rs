@@ -366,11 +366,17 @@ async fn retired_before_the_deploy(released: bool, back: Return) {
     let old = [
         stamped(
             "old",
-            "[User: ann (ID: 1479017284805722200)] old discord input",
+            "[User: ann (ID: 1111111111111111101)] old discord input",
             past(),
         ),
         body("old-body", "old answer"),
     ];
+    let first_row: serde_json::Value = serde_json::from_slice(&old[0]).unwrap();
+    assert!(
+        first_row["message"]["content"].as_str()
+            == Some("[User: ann (ID: 1111111111111111101)] old discord input"),
+        "the retired transcript must start with the synthetic Discord input"
+    );
     std::fs::write(&path, old.concat()).unwrap();
     let (o, _binding) = begin(runtime.path(), &path, "retired-pane");
     let port = Arc::new(Port::default());
