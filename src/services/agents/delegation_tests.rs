@@ -28,6 +28,8 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
     let pool = db.connect_and_migrate().await;
     use crate::db::agents::insert_agent_channels_for_tests as seed_agent;
     seed_agent(&pool, "requester", Some("7000001"), Some("7000002")).await;
+    seed_agent(&pool, "worker-a", Some("7340901"), None).await;
+    seed_agent(&pool, "worker-b", Some("7340902"), None).await;
     let origin = |worker| {
         let minted = handoff_origin(&pool, "requester", worker, true, None, None);
         async move { minted.await.unwrap().1.unwrap().origin.id() }
@@ -64,7 +66,7 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         TerminalOutcome::Failed,
     )
     .await;
-    // A receipt that names no agent, as a Discord one, still reports for its minted origin.
+    // A receipt that names no agent, as a Discord one, reports from a channel the worker had.
     sqlx::query("UPDATE turns SET agent_id = NULL, channel_id = '7340902' WHERE turn_id = $1")
         .bind("discord:7340901:3")
         .execute(&pool)
@@ -91,14 +93,21 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         .await
         .unwrap();
 
-    // Reports whose origin the delegation records do not back: another worker's execution, and
-    // an origin no handoff minted. They are recorded, never posted.
+    // Executions the named worker did not run: another worker's, and an agentless one outside the
+    // worker's channels. They are recorded, never posted. An origin minted before minting was
+    // recorded still reports from its worker's own receipt.
     let not_its_worker = origin("worker-b").await;
-    let unminted = DelegationOrigin::new(7_000_001, "worker-a").unwrap().id();
-    for (turn, forged) in [("7", &not_its_worker), ("8", &unminted)] {
+    let unrecorded = DelegationOrigin::new(7_000_001, "worker-a").unwrap().id();
+    let stray = origin("worker-b").await;
+    for (turn, ended) in [("7", &not_its_worker), ("8", &unrecorded), ("9", &stray)] {
         let turn_id = format!("discord:7340901:{turn}");
-        end_turn(&pool, &turn_id, &[forged], TerminalOutcome::Completed).await;
+        end_turn(&pool, &turn_id, &[ended], TerminalOutcome::Completed).await;
     }
+    sqlx::query("UPDATE turns SET agent_id = NULL, channel_id = '7349999' WHERE turn_id = $1")
+        .bind("discord:7340901:9")
+        .execute(&pool)
+        .await
+        .unwrap();
     let withheld = || async {
         let rows: Vec<String> = sqlx::query_scalar(
             "SELECT entity_id FROM audit_logs WHERE entity_type = 'delegation_result' ORDER BY id",
@@ -109,14 +118,16 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         rows
     };
 
-    // The requester's primary provider changing after the handoff moves none of its results.
-    sqlx::query("UPDATE agents SET provider = 'codex' WHERE id = 'requester'")
-        .execute(&pool)
-        .await
-        .unwrap();
+    // Agent settings changing after the handoff move none of its results.
+    for moved in [
+        "UPDATE agents SET provider = 'codex' WHERE id = 'requester'",
+        "UPDATE agents SET discord_channel_cc = '7349998' WHERE id = 'worker-b'",
+    ] {
+        sqlx::query(moved).execute(&pool).await.unwrap();
+    }
 
-    assert_eq!(publish_result_cards(&pool).await.unwrap(), 3);
-    assert_eq!(withheld().await, [not_its_worker.clone(), unminted.clone()]);
+    assert_eq!(publish_result_cards(&pool).await.unwrap(), 4);
+    assert_eq!(withheld().await, [not_its_worker.clone(), stray.clone()]);
     let cards = || async {
         let rows: Vec<(String, String, String)> = sqlx::query_as(
             "SELECT target, bot, content FROM message_outbox
@@ -128,7 +139,7 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         rows
     };
     let staged = cards().await;
-    assert_eq!(staged.len(), 3, "{staged:?}");
+    assert_eq!(staged.len(), 4, "{staged:?}");
     for (target, bot, _) in &staged {
         assert_eq!(
             (target.as_str(), bot.as_str()),
@@ -139,6 +150,7 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         ("✅ 완료", "Final: 42", &done),
         ("⏹ 중단됨", "<#7340901>", &stopped),
         ("❌ 실패", "<#7340902>", &failed),
+        ("✅ 완료", "<#7340901>", &unrecorded),
     ];
     for ((_, _, content), (outcome, body, origin)) in staged.iter().zip(expect) {
         let has = |part: &str| content.contains(part);
@@ -168,7 +180,7 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         .unwrap();
     assert_eq!(publish_result_cards(&pool).await.unwrap(), 0);
     assert_eq!(cards().await, staged);
-    assert_eq!(withheld().await, [not_its_worker, unminted]);
+    assert_eq!(withheld().await, [not_its_worker, stray]);
 
     pool.close().await;
     db.drop().await;
