@@ -476,6 +476,50 @@ mod tests {
     }
 
     #[test]
+    fn codex_oauth_usage_keeps_window_bucket_contract() {
+        use super::codex_usage::parse_codex_oauth_usage_buckets;
+        use serde_json::json;
+
+        let cases = [
+            (
+                "inclusive 5h and 1d boundaries",
+                json!({"rate_limit": {
+                    "primary_window": {"limit_window_seconds": 18000, "used_percent": 12.49, "reset_at": 1000},
+                    "secondary_window": {"limit_window_seconds": 86400, "used_percent": 12.5, "reset_at": 2000}
+                }}),
+                vec![
+                    json!({"name":"5h","limit":100,"used":12,"remaining":88,"reset":1000}),
+                    json!({"name":"1d","limit":100,"used":13,"remaining":87,"reset":2000}),
+                ],
+            ),
+            (
+                "one second past each boundary in response order",
+                json!({"rate_limit": {
+                    "primary_window": {"limit_window_seconds": 86401, "used_percent": 99.5, "reset_at": 3000},
+                    "secondary_window": {"limit_window_seconds": 18001, "used_percent": 0.49, "reset_at": 4000}
+                }}),
+                vec![
+                    json!({"name":"7d","limit":100,"used":100,"remaining":0,"reset":3000}),
+                    json!({"name":"1d","limit":100,"used":0,"remaining":100,"reset":4000}),
+                ],
+            ),
+            (
+                "missing and nonnumeric window fields",
+                json!({"rate_limit": {
+                    "primary_window": {},
+                    "secondary_window": {"limit_window_seconds": "86401", "used_percent": "25", "reset_at": null}
+                }}),
+                vec![json!({"name":"5h","limit":100,"used":0,"remaining":100,"reset":0}); 2],
+            ),
+            ("missing rate_limit", json!({}), vec![]),
+        ];
+
+        for (case, response, expected) in cases {
+            assert_eq!(parse_codex_oauth_usage_buckets(&response), expected, "{case}");
+        }
+    }
+
+    #[test]
     fn parses_antigravity_usage_windows() {
         let buckets = parse_antigravity_usage(br#"{
             "status": "SUCCESS",
