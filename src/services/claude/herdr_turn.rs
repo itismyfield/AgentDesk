@@ -47,7 +47,7 @@ use crate::services::cluster::stream_relay::SourceFileIdentity;
 use crate::services::discord::session_transition::UnplacedLease;
 use crate::services::herdr_launch::{
     EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunch, HerdrLaunchEndpoint,
-    HerdrLaunchHost, HerdrLaunchOutcome, OwnerPort, clear_epoch, launch_herdr_session,
+    HerdrLaunchHost, HerdrLaunchOutcome, OwnerPort, clear_epoch,
     unplaced::{self, Resolution, Unplaced},
 };
 use crate::services::provider::cancel_token_claude_interrupt::{
@@ -713,9 +713,9 @@ fn attach(
     nonce: &str,
     session_id: &str,
 ) -> Result<Attached, String> {
-    let record = match runtime.block_on(load(turn.pool, &turn.owner)) {
-        HostedLookup::Found(found) => match found.record {
-            HostedRecord::Known(record) if record.execution_nonce == nonce => record,
+    let (id, record) = match runtime.block_on(load(turn.pool, &turn.owner)) {
+        HostedLookup::Found(found) => match (found.session_id(), found.record) {
+            (id, HostedRecord::Known(record)) if record.execution_nonce == nonce => (id, record),
             other => return Err(format!("herdr turn: row moved on: {other:?}")),
         },
         other => return Err(format!("herdr turn: row unreadable: {other:?}")),
@@ -732,6 +732,9 @@ fn attach(
         target: &target,
     };
     let bound = ports.attach(&request)?;
+    if bound {
+        runtime.block_on(handoff::promote_auth(turn, id, nonce))?;
+    }
     Ok(Attached {
         nonce: nonce.to_owned(),
         session_id: session_id.to_owned(),
@@ -931,6 +934,8 @@ async fn bind_once_logged(turn: &HerdrTurn<'_>, nonce: &str) -> bool {
     let bound = bind_pg(turn.pool, &observed, &turn.owner, nonce).await;
     if bound != Ok(HostedCasOutcome::Written) {
         tracing::warn!(logical, ?bound, "herdr turn: row not bound");
+    } else if let Err(error) = handoff::promote_auth(turn, observed.session_id(), nonce).await {
+        tracing::warn!(logical, %error, "herdr turn: approved auth not published");
     }
     bound == Ok(HostedCasOutcome::Written)
 }

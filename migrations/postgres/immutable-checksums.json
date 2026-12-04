@@ -990,6 +990,11 @@
       "path": "migrations/postgres/0204_custody_notice_validation.sql",
       "sha256": "87bf0a49e014c9433be64becd79b452807f31abf63bd2a84507b93fbb8bdc190",
       "version": 204
+    },
+    {
+      "path": "migrations/postgres/0206_hosted_resume_plans.sql",
+      "sha256": "4c9e865110e34443200a1952edf43a95c29676182db786f6a09af771fb9b7bdc",
+      "version": 206
     }
   ],
   "version": 1

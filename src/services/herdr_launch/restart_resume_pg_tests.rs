@@ -226,6 +226,8 @@ enum ResumeDrift {
     Owner,
     Target,
     Clear,
+    Profile,
+    Root,
 }
 
 async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
@@ -245,24 +247,36 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
     let channel = CHANNEL.parse().unwrap();
     let session_id = uuid::Uuid::new_v4().to_string();
     let cwd = home.path();
-    let path = claude_transcript_path(cwd, &session_id, Some(home.path())).unwrap();
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let bytes = format!("{}\n", serde_json::json!({"sessionId": session_id}));
-    std::fs::write(&path, &bytes).unwrap();
-    let meta = std::fs::metadata(&path).unwrap();
-    let source = SourceId {
-        session_id: session_id.clone(),
-        path,
-        dev: meta.dev(),
-        ino: meta.ino(),
+    let make_source = |provider_home: &Path| {
+        let path = claude_transcript_path(cwd, &session_id, Some(provider_home)).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let meta = std::fs::metadata(&path).unwrap();
+        SourceId {
+            session_id: session_id.clone(),
+            path,
+            dev: meta.dev(),
+            ino: meta.ino(),
+        }
+    };
+    let source = make_source(home.path());
+    let selected_home = if matches!(drift, ResumeDrift::Root) {
+        home.path().join("other-profile-home")
+    } else {
+        home.path().to_owned()
     };
     let mut pinned = source.clone();
     pinned.dev ^= 1;
     let cursor_dir = root.join("o_store").join(CHANNEL).join("cursor");
     std::fs::create_dir_all(&cursor_dir).unwrap();
     let cursor = crate::services::tui_o::store::spool::Cursor {
-        source: source.clone(),
-        captured_through: meta.len(),
+        source: if matches!(drift, ResumeDrift::Root) {
+            make_source(&selected_home)
+        } else {
+            source
+        },
+        captured_through: bytes.len() as u64,
         prefix_hash: hex::encode(Sha256::digest(bytes.as_bytes())),
         retired: false,
         transition_cleanup: None,
@@ -292,11 +306,12 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
     let row = HostedRecord::Known(row);
     let host = Arc::new(FakeHost::created("resume-pane"));
     let drift_pool = pool.clone();
+    let (logical, native) = (owner.logical_key.clone(), session_id.clone());
     let ports = ResumePorts {
         host: host.clone(),
-        home: home.path().to_owned(),
+        home: selected_home,
         after_selection: Box::new(move || match drift {
-            ResumeDrift::None => (),
+            ResumeDrift::None | ResumeDrift::Root => (),
             ResumeDrift::Owner => {
                 run(sqlx::query("UPDATE sessions SET hosted_execution = jsonb_set(hosted_execution, '{owner,owner_node}', '\"replacement\"') WHERE session_key = $1")
                     .bind(SESSION_KEY).execute(&drift_pool)).unwrap();
@@ -315,6 +330,9 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
                     ),
                 )
                 .unwrap();
+            }
+            ResumeDrift::Profile => {
+                write_claude_session_auth(&logical, &native, "replacement").unwrap()
             }
         }),
     };
@@ -369,25 +387,49 @@ async fn claude_resume_plan_preserves_reboot_evidence_after_pending_and_marker_p
     let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let pin = resume_plan_handoff(&pool, ResumeDrift::None).await;
-    let relation: bool =
-        sqlx::query_scalar("SELECT to_regclass('hosted_resume_targets') IS NOT NULL")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    let evidence: Option<Value> = if relation {
-        sqlx::query_scalar("SELECT evidence FROM hosted_resume_targets")
-            .fetch_optional(&pool)
-            .await
-            .unwrap()
-    } else {
-        None
+    use crate::db::dispatched_sessions::hosted_execution::resume_plan::{
+        load_plan_pg, load_target_pg,
     };
-    let evidence = evidence.expect("the N1 launch must preserve the exact N0 evidence in PG");
+    let HostedLookup::Found(row) =
+        load_hosted_execution_pg(&pool, HostedLookupKey::SessionKey(SESSION_KEY)).await
+    else {
+        panic!("successor row missing")
+    };
+    let evidence = load_target_pg(&pool, row.session_id())
+        .await
+        .unwrap()
+        .expect("the N1 launch must preserve the exact N0 evidence in PG");
     assert_eq!(evidence["binding_nonce"], N0);
     assert_eq!(evidence["binding_version"], 1);
-    assert_eq!(evidence["source"], serde_json::to_value(pin).unwrap());
+    assert_eq!(evidence["source"], serde_json::to_value(&pin).unwrap());
     assert_eq!(evidence["prior_end"], "herdr_retired");
     assert_eq!(evidence["reboot_handoff"], true);
+    assert_eq!(evidence["profile"], "default");
+    let auth: (String, String, String) = sqlx::query_as(
+        "SELECT native_session_id, profile, provider_root FROM hosted_resume_attempt_auth a
+         JOIN sessions s ON s.id = a.session_id
+         WHERE s.id = $1 AND a.execution_nonce = s.hosted_execution->>'execution_nonce'",
+    )
+    .bind(row.session_id())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(auth.0, pin.session_id);
+    assert_eq!(auth.1, "default");
+    assert_eq!(evidence["provider_root"], auth.2);
+    let plan = load_plan_pg(&pool, row.session_id(), (71, 8))
+        .await
+        .unwrap()
+        .expect("original plan missing");
+    assert_eq!(plan["target_version"], evidence["binding_version"]);
+    assert_eq!(plan["clear_generation"], 0);
+    assert_eq!(plan["next_mode"], "resume");
+    assert_eq!(plan["resume_remaining"], 2);
+    assert_eq!(plan["fresh_remaining"], 1);
+    assert_eq!(plan["create_recovery_remaining"], 1);
+    let deadline =
+        chrono::DateTime::parse_from_rfc3339(plan["deadline"].as_str().unwrap()).unwrap();
+    assert!((deadline - chrono::Utc::now()).num_seconds() > 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -395,11 +437,19 @@ async fn claude_resume_plan_rejects_stale_owner_target_and_clear_before_effect_p
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    for drift in [ResumeDrift::Owner, ResumeDrift::Target, ResumeDrift::Clear] {
+    for drift in [
+        ResumeDrift::Owner,
+        ResumeDrift::Target,
+        ResumeDrift::Clear,
+        ResumeDrift::Profile,
+        ResumeDrift::Root,
+    ] {
         sqlx::query("DELETE FROM sessions")
             .execute(&pool)
             .await
             .unwrap();
         resume_plan_handoff(&pool, drift).await;
+        let saved: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM hosted_resume_targets) OR EXISTS (SELECT 1 FROM hosted_resume_plans) OR EXISTS (SELECT 1 FROM hosted_resume_attempt_auth)").fetch_one(&pool).await.unwrap();
+        assert!(!saved, "{drift:?} must leave no plan or candidate auth");
     }
 }

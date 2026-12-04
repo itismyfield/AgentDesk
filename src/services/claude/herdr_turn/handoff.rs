@@ -1,5 +1,25 @@
 //! Forward launch preparation preserves the existing source/account and resume checks.
 use super::*;
+use crate::db::dispatched_sessions::hosted_execution::resume_plan;
+use crate::services::herdr_launch::{ResumePreparation, launch_with_preparation};
+use crate::services::tui_prompt_dedupe::{binding_context as context, binding_events as events};
+use std::os::unix::fs::MetadataExt;
+
+#[derive(Default)]
+struct Selection {
+    session: Option<String>,
+    retired: bool,
+    binding: Option<BindingEvent>,
+    // The original pin and the observed file differ only by device after a verified reboot.
+    target: Option<Approval>,
+}
+
+struct Approval {
+    source: events::SourceId,
+    pin: BindingEvent,
+    prior_end: &'static str,
+    reboot_handoff: bool,
+}
 
 /// Preserve the wrapper's scheduling-refusal prefix while adding stages to launch errors.
 fn launch_error(stage: &str, error: String) -> String {
@@ -16,8 +36,8 @@ fn resumed_session(
     turn: &HerdrTurn<'_>,
     overlay: &ProviderAuthOverlay,
     requested: Option<&str>,
-) -> Result<Option<String>, String> {
-    let Some(session) = requested.filter(|_| !turn.force_fresh) else {
+) -> Result<Option<events::SourceId>, String> {
+    let Some(session) = requested else {
         return Ok(None);
     };
     // As on tmux, a session of another account is never continued under this one.
@@ -41,7 +61,7 @@ fn resumed_session(
             source.path.display()
         ));
     }
-    Ok(Some(session.to_owned()))
+    Ok(Some(source))
 }
 
 /// The launch and attach of a turn's source, for tests outside this module.
@@ -62,6 +82,7 @@ pub(super) fn launched_source(
     ports: &dyn HerdrTurnPorts,
 ) -> Result<Attached, String> {
     use crate::db::dispatched_sessions::provider_resume_fence;
+    let deadline = chrono::Utc::now() + chrono::TimeDelta::seconds(180);
     let host = ports.launch_host().ok_or("herdr turn: no launch host")?;
     let working_dir = Path::new(turn.working_dir);
     let hook_endpoint = turn
@@ -74,32 +95,35 @@ pub(super) fn launched_source(
         .map_err(|e| launch_error("auth_overlay", e))?;
     let auth = crate::services::provider_auth_profile::overlay_shell_env_lines(&overlay)
         .map_err(|e| launch_error("auth_overlay", e))?;
-    let fence = runtime
-        .block_on(provider_resume_fence::load_for_owner_pg(
-            turn.pool,
-            &turn.owner,
-        ))
-        .map_err(|error| launch_error("resume_fence", error))?;
-    let force_fresh = turn.force_fresh || fence.is_some();
+    let (clear_generation, fence, observed) = runtime
+        .block_on(async {
+            let generation = resume_plan::clear_generation_pg(turn.pool, &turn.owner)
+                .await
+                .map_err(|e| e.to_string())?;
+            let fence = provider_resume_fence::load_for_owner_pg(turn.pool, &turn.owner).await?;
+            match load(turn.pool, &turn.owner).await {
+                HostedLookup::Found(row) => Ok((generation, fence, row)),
+                other => Err(format!("{other:?}")),
+            }
+        })
+        .map_err(|e| launch_error("resume_fence", e))?;
     let mut earlier = ports.earlier_tmux(logical);
-    let judged = |earlier: &mut dyn EarlierExecution| {
-        let (owner, row) = (&turn.owner, turn.row);
+    let select = |earlier: &mut dyn EarlierExecution| {
+        if turn.force_fresh || fence.is_some() {
+            return Ok(Selection::default());
+        }
         let mut prior = PriorExecution {
             earlier,
-            owner,
-            row,
+            owner: &turn.owner,
+            row: Some(&observed.record),
         };
-        current_session(turn.channel_id, logical, turn.session_id, &mut prior)
+        select_session(turn.channel_id, logical, turn.session_id, &mut prior)
+            .map_err(|e| launch_error("current_session", e))
     };
-    let (requested, retired_native) = if force_fresh {
-        (None, false)
-    } else {
-        judged(earlier.as_mut()).map_err(|e| launch_error("current_session", e))?
-    };
-    let prior = resumed_session(turn, &overlay, requested.as_deref())
+    let first = select(earlier.as_mut())?;
+    let prior = resumed_session(turn, &overlay, first.session.as_deref())
         .map_err(|e| launch_error("resume_source", e))?;
-    if prior.is_some() && !retired_native && earlier.liveness() != session_handoff::Liveness::Ended
-    {
+    if prior.is_some() && !first.retired && earlier.liveness() != session_handoff::Liveness::Ended {
         runtime
             .block_on(session_handoff::pinned_tmux::end(
                 logical,
@@ -109,16 +133,12 @@ pub(super) fn launched_source(
             ))
             .map_err(|e| launch_error("close_legacy", e))?;
     }
-    let (latest, _) = if force_fresh {
-        (None, false)
-    } else {
-        judged(earlier.as_mut()).map_err(|e| launch_error("current_session", e))?
-    };
-    let resumed = resumed_session(turn, &overlay, latest.as_deref())
+    let selected = select(earlier.as_mut())?;
+    let resumed = resumed_session(turn, &overlay, selected.session.as_deref())
         .map_err(|e| launch_error("resume_source", e))?;
     let home = overlay.home.as_deref();
     let session_id = match &resumed {
-        Some(session) => session.clone(),
+        Some(source) => source.session_id.clone(),
         None => {
             super::super::fresh_claude_tui_session_resolution(working_dir, home)
                 .map_err(|e| launch_error("fresh_session", e))?
@@ -130,34 +150,102 @@ pub(super) fn launched_source(
         let nonce = &prepared.context.execution_nonce;
         crate::services::claude_tui::owner_input::record_successor(nonce)
             .map_err(|e| launch_error("prepare_command", e))?;
-        let (system, model) = (turn.system_prompt, turn.model);
-        let (session, hooks) = (session_id.as_str(), hook_endpoint.clone());
-        let command = super::super::tui_session_launch::prepare_claude_herdr_launch(
+        super::super::tui_session_launch::prepare_claude_herdr_launch(
             prepared,
             working_dir,
-            session,
-            system,
-            model,
-            hooks,
+            &session_id,
+            turn.system_prompt,
+            turn.model,
+            hook_endpoint,
             &auth,
         )
-        .map_err(|e| launch_error("prepare_command", e))?;
-        // The account this session runs under, which a later resume of it checks.
-        let profile = &overlay.profile_id;
-        crate::services::tmux_common::write_claude_session_auth(logical, session, profile)
-            .map_err(|e| launch_error("write_auth", e))?;
-        Ok(command)
+        .map_err(|e| launch_error("prepare_command", e))
     };
-    // Subscribed before the create, so the launch's SessionStart cannot pass unseen.
-    let mut hooks = ports.hook_events();
     let mut launch = launch(
         turn,
         Some(session_id.clone()),
         resumed.is_some(),
         ports.owner_port(),
     );
-    launch.provider_root = home.map(|home| home.join("projects"));
-    let outcome = runtime.block_on(launch_herdr_session(turn.pool, launch, prepare, host));
+    launch.provider_root = home
+        .map(|home| home.join("projects"))
+        .or_else(crate::services::claude_tui::hook_output_guard::configured_claude_projects_root);
+    let target = match resumed.as_ref().zip(selected.target) {
+        Some((actual, approval)) => {
+            let pin = approval.source;
+            let binding = approval.pin;
+            if actual.path != pin.path
+                || actual.ino != pin.ino
+                || actual.session_id != pin.session_id
+                || (actual.dev != pin.dev) != approval.reboot_handoff
+            {
+                return Err(
+                    "herdr launch: resume transcript differs from the approved target".into(),
+                );
+            }
+            Some((
+                i64::try_from(binding.seq).map_err(|e| e.to_string())?,
+                serde_json::json!({
+                    "source": pin, "pinned_at": binding.committed_at, "binding_nonce": binding.execution_nonce, "binding_version": binding.seq,
+                    "prior_end": approval.prior_end, "reboot_handoff": approval.reboot_handoff, "owner": turn.owner,
+                    "profile": overlay.profile_id, "provider_root": launch.provider_root,
+                }),
+            ))
+        }
+        None => None,
+    };
+    let marker = context::observe_spawn_nonce_marker(logical);
+    let log = events::log_path(turn.channel_id).map_err(|e| e.to_string())?;
+    let binding_version = selected
+        .binding
+        .as_ref()
+        .and_then(|event| i64::try_from(event.seq).ok());
+    let owner = logical.clone();
+    let source = resumed.clone();
+    let approved = target.is_some();
+    let profile = overlay.profile_id.clone();
+    let recheck = move |nonce: Option<&str>| {
+        crate::services::tmux_common::with_tmux_source_authority(&owner, |_| {
+            let current = context::observe_spawn_nonce_marker(&owner);
+            let owns_marker = nonce.map_or(current == marker, |nonce| matches!(current, context::SpawnNonceMarker::Known(current) if current == nonce));
+            owns_marker
+                && source.as_ref().is_none_or(|file| {
+                    events::codex::source_file_matches(file)
+                        && (!approved || verified_file(file, None))
+                        && crate::services::tmux_common::claude_session_auth_matches(
+                            &owner,
+                            &file.session_id,
+                            &profile,
+                        ) == Ok(true)
+                        && log.as_ref().map_or(selected.binding.is_none(), |path| {
+                            matches!(events::records_strict_at(path), Ok(Ok(records))
+                        if bound_event(&records, &owner) == selected.binding.as_ref())
+                        })
+                })
+        })
+    };
+    let preparation = ResumePreparation {
+        observed,
+        recheck: Box::new(recheck),
+        plan: resume_plan::Preparation {
+            clear_generation,
+            clear_token: fence.as_ref().map(|fence| fence.token),
+            deadline,
+            target,
+            binding_version,
+            original: crate::services::claude_tui::owner_input::original_identity(),
+            profile: overlay.profile_id.clone(),
+        },
+    };
+    // Subscribe before the create so SessionStart cannot pass unseen.
+    let mut hooks = ports.hook_events();
+    let outcome = runtime.block_on(launch_with_preparation(
+        turn.pool,
+        launch,
+        prepare,
+        host,
+        Some(preparation),
+    ));
     let nonce = launched(outcome).map_err(|e| launch_error("admit_create_evidence", e))?;
     let cancel = turn.cancel.as_deref();
     session_started(
@@ -176,23 +264,31 @@ pub(super) fn launched_source(
     attach(turn, runtime, ports, &nonce, &session_id).map_err(|e| launch_error("attach", e))
 }
 
-fn current_session(
+fn bound_event<'a>(records: &'a [BindingEvent], logical: &str) -> Option<&'a BindingEvent> {
+    records
+        .iter()
+        .rfind(|record| record.tmux_session == logical && record.provider == "claude")
+}
+
+fn select_session(
     channel: u64,
     logical: &str,
     original: Option<&str>,
     prior: &mut PriorExecution<'_>,
-) -> Result<(Option<String>, bool), String> {
-    use crate::services::tui_prompt_dedupe::binding_events as events;
-    use std::os::unix::fs::MetadataExt;
-    let records = events::records_strict(channel)
-        .map_err(|e| e.to_string())?
-        .map_err(|e| format!("handoff binding log corrupt: {e:?}"))?;
-    let Some(latest) = records
-        .iter()
-        .rev()
-        .find(|record| record.tmux_session == logical && record.provider == "claude")
-    else {
-        return Ok((original.map(str::to_string), false));
+) -> Result<Selection, String> {
+    let read = || {
+        events::records_strict(channel)
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("handoff binding log corrupt: {e:?}"))
+    };
+    let mut records = read()?;
+    let fallback = |binding| Selection {
+        session: original.map(str::to_string),
+        binding,
+        ..Default::default()
+    };
+    let Some(latest) = bound_event(&records, logical) else {
+        return Ok(fallback(None));
     };
     // A record without a nonce does not reset the writer's execution fold.
     let nonce = latest.execution_nonce.as_deref().or_else(|| {
@@ -207,6 +303,7 @@ fn current_session(
     if history.awaiting.is_some() {
         return Err("handoff native session is still Pending".into());
     }
+    let needs_pin = pin.is_none();
     let pin = match pin {
         Some(pin) => Some(pin),
         None => pin_retired_resume(channel, logical, latest, prior)?,
@@ -248,24 +345,54 @@ fn current_session(
         Ok(metadata) => metadata,
         // The existing resume check owns the missing-transcript fresh launch and notice.
         Err(error) if legacy && error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok((original.map(str::to_string), false));
+            return Ok(fallback(Some(latest.clone())));
         }
         Err(error) => return Err(error.to_string()),
     };
-    if (metadata.dev(), metadata.ino()) != (source.dev, source.ino)
-        && !renumbered_after_end(&source, pinned_at, logical, nonce, prior)
-    {
+    let reboot_handoff = (metadata.dev(), metadata.ino()) != (source.dev, source.ino);
+    if reboot_handoff && !(verified_file(&source, pinned_at) && prior.ended(logical, nonce)) {
         return Err("handoff transcript identity changed".into());
     }
-    let retired_native = !legacy && nonce.is_some_and(|nonce| prior.retired(nonce));
-    Ok((
-        if legacy {
-            original.map(str::to_string)
-        } else {
-            Some(source.session_id)
-        },
-        retired_native,
-    ))
+    let retired = !legacy && nonce.is_some_and(|nonce| prior.retired(nonce));
+    if needs_pin && !legacy {
+        records = read()?;
+    }
+    let marker = context::observe_spawn_nonce_marker(logical);
+    let target = (!legacy).then(|| {
+        let pin = records.iter().rfind(|event| {
+            event.tmux_session == logical && event.provider == "claude" && Some(event.committed_at) == pinned_at
+                && matches!(&event.new, BindingTarget::Source(file) | BindingTarget::Resolved { source: file, .. } if *file == source)
+        })?;
+        let nonce = pin.execution_nonce.as_deref()?;
+        if !matches!(&marker, context::SpawnNonceMarker::Known(current) if current == nonce) {
+            return None;
+        }
+        let prior_end = if prior.retired(nonce) { "herdr_retired" }
+            else if ended_tmux_execution(logical, prior.earlier) { "tmux_ended" } else { return None; };
+        Some(Approval { source: source.clone(), pin: pin.clone(), prior_end, reboot_handoff })
+    }).flatten();
+    let session = if legacy {
+        original.map(str::to_string)
+    } else {
+        Some(source.session_id)
+    };
+    Ok(Selection {
+        session,
+        retired,
+        binding: bound_event(&records, logical).cloned(),
+        target,
+    })
+}
+
+#[cfg(test)]
+fn current_session(
+    channel: u64,
+    logical: &str,
+    original: Option<&str>,
+    prior: &mut PriorExecution<'_>,
+) -> Result<(Option<String>, bool), String> {
+    select_session(channel, logical, original, prior)
+        .map(|selected| (selected.session, selected.retired))
 }
 
 /// Whether the marker names a tmux execution whose session is proven gone. Herdr writes its own
@@ -378,14 +505,9 @@ fn pin_retired_resume(
     Ok(pin)
 }
 
-/// Whether the transcript is the recorded file under the device number a host reboot gave its
-/// volume, by the pin rule every Claude source goes through, and the binding's execution ended.
-fn renumbered_after_end(
-    source: &crate::services::tui_prompt_dedupe::binding_events::SourceId,
+fn verified_file(
+    source: &events::SourceId,
     pinned_at: Option<chrono::DateTime<chrono::Utc>>,
-    logical: &str,
-    nonce: Option<&str>,
-    prior: &mut PriorExecution<'_>,
 ) -> bool {
     use crate::services::claude_tui::source_verify::{
         Observation, PinJudgment, judge_pin, observe_transcript,
@@ -394,7 +516,27 @@ fn renumbered_after_end(
     let seen = Observation::Opened(opened.as_ref());
     let path = source.path.as_path();
     let judged = judge_pin(Some(source), pinned_at, &source.session_id, path, seen);
-    matches!(judged, PinJudgment::Verified(_)) && prior.ended(logical, nonce)
+    matches!(judged, PinJudgment::Verified(_))
+}
+
+pub(super) async fn promote_auth(turn: &HerdrTurn<'_>, id: i64, nonce: &str) -> Result<(), String> {
+    let Some((native, profile)) = resume_plan::bound_auth_pg(turn.pool, id, nonce)
+        .await
+        .map_err(|e| e.to_string())?
+    else {
+        return Ok(());
+    };
+    let logical = &turn.owner.logical_key;
+    crate::services::tmux_common::with_tmux_source_authority(logical, |_| {
+        if !matches!(context::observe_spawn_nonce_marker(logical), context::SpawnNonceMarker::Known(current) if current == nonce)
+            || crate::services::tui_prompt_dedupe::herdr_listing(logical) != Some((nonce.to_owned(), true))
+            || !latest_logged(turn.channel_id, logical).is_some_and(|event| event.execution_nonce.as_deref() == Some(nonce)
+                && matches!(event.new, BindingTarget::Source(file) | BindingTarget::Resolved { source: file, .. } if file.session_id == native && verified_file(&file, None)))
+        {
+            return Ok(());
+        }
+        crate::services::tmux_common::write_claude_session_auth(logical, &native, &profile)
+    })
 }
 
 #[cfg(test)]
