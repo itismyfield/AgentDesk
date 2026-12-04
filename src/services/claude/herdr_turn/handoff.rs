@@ -828,7 +828,7 @@ mod tests {
     }
 
     /// Rewrites every logged source as if a host reboot after the record renumbered its volume.
-    fn reboot_after_record(log: &Log, dev_shift: u64, ino_shift: u64) {
+    fn renumber_record(log: &Log, dev_shift: u64, ino_shift: u64, pin_before_boot: bool) {
         let text = std::fs::read_to_string(log.path()).unwrap();
         let mut rows = String::new();
         for line in text.lines() {
@@ -836,7 +836,11 @@ mod tests {
             let source = &mut row["new"]["source"];
             source["dev"] = (source["dev"].as_u64().unwrap() + dev_shift).into();
             source["ino"] = (source["ino"].as_u64().unwrap() + ino_shift).into();
-            row["committed_at"] = "2000-01-01T00:00:00Z".into();
+            row["committed_at"] = if pin_before_boot {
+                "2000-01-01T00:00:00Z".into()
+            } else {
+                chrono::Utc::now().to_rfc3339().into()
+            };
             rows.push_str(&format!("{row}\n"));
         }
         std::fs::write(log.path(), rows).unwrap();
@@ -874,7 +878,7 @@ mod tests {
                     relay_last_offset: None,
                 },
             );
-            reboot_after_record(&log, dev_shift, ino_shift);
+            renumber_record(&log, dev_shift, ino_shift, true);
             current_session(
                 log.channel,
                 log.logical,
@@ -899,7 +903,7 @@ mod tests {
         let session = uuid::Uuid::new_v4().to_string();
         let nonce = "d".repeat(32);
         let row = hosted_row;
-        let judged = |first: &str, ino_shift: u64, row: Option<&HostedRecord>| {
+        let judged = |first: &str, ino_shift: u64, row: Option<&HostedRecord>, pin_before_boot| {
             let log = Log::new(8177003);
             let path = log.root.path().join(format!("{session}.jsonl"));
             let first = serde_json::json!({"sessionId": first});
@@ -920,7 +924,7 @@ mod tests {
                     relay_last_offset: None,
                 },
             );
-            reboot_after_record(&log, 1, ino_shift);
+            renumber_record(&log, 1, ino_shift, pin_before_boot);
             let owner = owner();
             let earlier = &mut Earlier(Liveness::Ended);
             let mut prior = PriorExecution {
@@ -941,20 +945,21 @@ mod tests {
         let retired = row(owner(), &nonce, HostedState::Retired);
         let changed = Err("handoff transcript identity changed".to_string());
         assert_eq!(
-            judged(&session, 0, Some(&retired)),
+            judged(&session, 0, Some(&retired), true),
             Ok(Some(session.clone()))
         );
-        assert_eq!(judged(&session, 0, None), changed);
+        assert_eq!(judged(&session, 0, None, true), changed);
         let bound = row(owner(), &nonce, HostedState::Bound);
-        assert_eq!(judged(&session, 0, Some(&bound)), changed);
+        assert_eq!(judged(&session, 0, Some(&bound), true), changed);
         let other_nonce = row(owner(), &"e".repeat(32), HostedState::Retired);
-        assert_eq!(judged(&session, 0, Some(&other_nonce)), changed);
+        assert_eq!(judged(&session, 0, Some(&other_nonce), true), changed);
         let mut stranger = owner();
         stranger.discord_token_hash = "another-bot".into();
         let other_owner = row(stranger, &nonce, HostedState::Retired);
-        assert_eq!(judged(&session, 0, Some(&other_owner)), changed);
-        assert_eq!(judged("another-session", 0, Some(&retired)), changed);
-        assert_eq!(judged(&session, 1, Some(&retired)), changed);
+        assert_eq!(judged(&session, 0, Some(&other_owner), true), changed);
+        assert_eq!(judged("another-session", 0, Some(&retired), true), changed);
+        assert_eq!(judged(&session, 1, Some(&retired), true), changed);
+        assert_eq!(judged(&session, 0, Some(&retired), false), changed);
     }
 
     /// What a Herdr resume's own start leaves: its launch context, marker and a stat record of it.

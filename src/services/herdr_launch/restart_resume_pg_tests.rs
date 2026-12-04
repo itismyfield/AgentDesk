@@ -5,6 +5,18 @@ use crate::services::tui_prompt_dedupe::binding_events::SourceId;
 use sha2::{Digest, Sha256};
 use std::os::unix::fs::MetadataExt;
 
+use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
+use crate::domain::provider_auth_profile::ProviderAuthOverlay;
+use crate::services::claude::herdr_turn::{
+    AttachRequest, HerdrTurn, HerdrTurnPorts, launched_source_for_test,
+};
+use crate::services::claude::session_handoff::{EarlierExecution, ExitSend, Liveness};
+use crate::services::claude_tui::hook_server::HookEvent;
+use crate::services::provider::ProviderKind;
+use crate::services::session_host::HerdrTarget;
+use crate::services::tui_prompt_dedupe::binding_events as events;
+use tokio::sync::broadcast;
+
 struct CodexHost(FakeHost);
 impl HerdrLaunchHost for CodexHost {
     fn mode(&self, e: &HerdrLaunchEndpoint) -> EndpointMode {
@@ -148,4 +160,246 @@ async fn codex_restart_pending_keeps_resume_boundary_before_create_pg() {
     assert_eq!(host.0.creates.load(Ordering::SeqCst), 1);
     pool.close().await;
     db.drop().await;
+}
+
+struct ResumePorts {
+    host: Arc<FakeHost>,
+    home: PathBuf,
+    after_selection: Box<dyn Fn()>,
+}
+
+struct Ended;
+
+impl EarlierExecution for Ended {
+    fn liveness(&mut self) -> Liveness {
+        Liveness::Ended
+    }
+
+    fn send_exit(&mut self) -> ExitSend {
+        panic!("the retired predecessor needs no exit")
+    }
+}
+
+impl HerdrTurnPorts for ResumePorts {
+    fn launch_host(&self) -> Option<Arc<dyn HerdrLaunchHost>> {
+        Some(self.host.clone())
+    }
+
+    fn hook_events(&self) -> broadcast::Receiver<HookEvent> {
+        (self.after_selection)();
+        broadcast::channel(1).1
+    }
+
+    fn attach(&self, _: &AttachRequest<'_>) -> Result<bool, String> {
+        panic!("no SessionStart arrived")
+    }
+
+    fn confirm_bound(
+        &self,
+        _: &HostedOwner,
+        _: &HostedExecution,
+        _: &HerdrTarget,
+    ) -> Result<(), String> {
+        panic!("no SessionStart arrived")
+    }
+
+    fn earlier_tmux<'a>(&self, _: &'a str) -> Box<dyn EarlierExecution + 'a> {
+        Box::new(Ended)
+    }
+
+    fn auth_overlay(&self, _: &str) -> Result<ProviderAuthOverlay, String> {
+        let mut overlay = ProviderAuthOverlay::default_for(ProviderKind::Claude);
+        overlay.home = Some(self.home.clone());
+        Ok(overlay)
+    }
+
+    fn owner_port(&self) -> OwnerPort {
+        crate::services::discord::HERDR_OWNER_PORT
+    }
+}
+
+const N0: &str = "aabbccddeeff00998877665544332211";
+
+#[derive(Clone, Copy, Debug)]
+enum ResumeDrift {
+    None,
+    Owner,
+    Target,
+    Clear,
+}
+
+async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
+    use crate::config::TestEnvVarGuard;
+    use crate::services::claude_tui::{owner_input, transcript_tail::claude_transcript_path};
+    use crate::services::tmux_common::{session_temp_path, write_claude_session_auth};
+
+    let root = crate::config::runtime_root().unwrap();
+    let old_log_root = events::test_root();
+    events::set_test_root(Some(&root));
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join("claude");
+    std::fs::write(&bin, "#!/bin/bash\necho '2.1.0 (Claude Code)'\n").unwrap();
+    std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let _bin = TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_CLAUDE_PATH", &bin);
+    let owner = owner(CHANNEL);
+    let channel = CHANNEL.parse().unwrap();
+    let session_id = uuid::Uuid::new_v4().to_string();
+    let cwd = home.path();
+    let path = claude_transcript_path(cwd, &session_id, Some(home.path())).unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let bytes = format!("{}\n", serde_json::json!({"sessionId": session_id}));
+    std::fs::write(&path, &bytes).unwrap();
+    let meta = std::fs::metadata(&path).unwrap();
+    let source = SourceId {
+        session_id: session_id.clone(),
+        path,
+        dev: meta.dev(),
+        ino: meta.ino(),
+    };
+    let mut pinned = source.clone();
+    pinned.dev ^= 1;
+    let cursor_dir = root.join("o_store").join(CHANNEL).join("cursor");
+    std::fs::create_dir_all(&cursor_dir).unwrap();
+    let cursor = crate::services::tui_o::store::spool::Cursor {
+        source: source.clone(),
+        captured_through: meta.len(),
+        prefix_hash: hex::encode(Sha256::digest(bytes.as_bytes())),
+        retired: false,
+        transition_cleanup: None,
+    };
+    std::fs::write(
+        cursor_dir.join("source.json"),
+        serde_json::to_vec(&cursor).unwrap(),
+    )
+    .unwrap();
+    let binding = serde_json::json!({
+        "seq": 1, "channel_id": channel, "provider": "claude", "tmux_session": owner.logical_key,
+        "execution_nonce": N0, "old": null, "new": {"source": pinned}, "cause": "continuation",
+        "parent_hint": null, "evidence": {"hook_event": "session_start", "received_at": "2000-01-01T00:00:00Z"},
+        "committed_at": "2000-01-01T00:00:00Z", "verified": true,
+    });
+    let log = events::log_path(channel).unwrap().unwrap();
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    std::fs::write(&log, format!("{binding}\n")).unwrap();
+    events::forget_channel_for_tests(channel);
+    let marker = session_temp_path(&owner.logical_key, "spawn_nonce");
+    std::fs::write(&marker, N0).unwrap();
+    std::fs::write(session_temp_path(&owner.logical_key, "host_kind"), "herdr").unwrap();
+    write_claude_session_auth(&owner.logical_key, &session_id, "default").unwrap();
+
+    let row = record(&owner, N0, HostedState::Retired);
+    seed_row(pool, Some(wire(&row))).await;
+    let row = HostedRecord::Known(row);
+    let host = Arc::new(FakeHost::created("resume-pane"));
+    let drift_pool = pool.clone();
+    let ports = ResumePorts {
+        host: host.clone(),
+        home: home.path().to_owned(),
+        after_selection: Box::new(move || match drift {
+            ResumeDrift::None => (),
+            ResumeDrift::Owner => {
+                run(sqlx::query("UPDATE sessions SET hosted_execution = jsonb_set(hosted_execution, '{owner,owner_node}', '\"replacement\"') WHERE session_key = $1")
+                    .bind(SESSION_KEY).execute(&drift_pool)).unwrap();
+            }
+            ResumeDrift::Target => {
+                let mut next = binding.clone();
+                next["seq"] = 2.into();
+                std::fs::write(&log, format!("{binding}\n{next}\n")).unwrap();
+                events::forget_channel_for_tests(channel);
+            }
+            ResumeDrift::Clear => {
+                run(
+                    crate::db::session_transcripts::record_channel_clear_boundary(
+                        Some(&drift_pool),
+                        CHANNEL,
+                    ),
+                )
+                .unwrap();
+            }
+        }),
+    };
+    let turn = HerdrTurn {
+        pool,
+        owner,
+        channel_id: channel,
+        endpoint: endpoint(),
+        row: Some(&row),
+        prompt: "original",
+        working_dir: cwd.to_str().unwrap(),
+        session_id: Some(&session_id),
+        force_fresh: false,
+        system_prompt: None,
+        model: None,
+        hook_endpoint: Some("http://127.0.0.1:9".into()),
+        cancel: None,
+    };
+    let result = tokio::task::block_in_place(|| {
+        owner_input::with_scope(
+            "claude".into(),
+            serde_json::json!({"_attempt": {"identity": {"primary": 71, "queued_generation": 8}}}),
+            channel,
+            Arc::new(|_| Ok(())),
+            Arc::new(|_, _| Ok(())),
+            Arc::new(|_| Ok(())),
+            || launched_source_for_test(&turn, &tokio::runtime::Handle::current(), &ports),
+        )
+    });
+    events::forget_channel_for_tests(channel);
+    events::set_test_root(old_log_root.as_deref());
+    let raw = stored(pool).await.unwrap();
+    let error = result.err().expect("no launch was attached");
+    let marker = std::fs::read_to_string(marker).unwrap();
+    if matches!(drift, ResumeDrift::None) {
+        assert!(error.contains("hook events closed"), "{error}");
+        assert_eq!(host.creates.load(Ordering::SeqCst), 1);
+        assert_eq!(raw["state"], "pending");
+        assert_eq!(raw["execution_nonce"], marker.trim());
+        assert_ne!(marker.trim(), N0);
+    } else {
+        assert_eq!(host.creates.load(Ordering::SeqCst), 0, "{drift:?}: {error}");
+        assert_eq!(raw["state"], "retired", "{drift:?}: {error}");
+        assert_eq!(marker.trim(), N0);
+    }
+    pinned
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_resume_plan_preserves_reboot_evidence_after_pending_and_marker_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let pin = resume_plan_handoff(&pool, ResumeDrift::None).await;
+    let relation: bool =
+        sqlx::query_scalar("SELECT to_regclass('hosted_resume_targets') IS NOT NULL")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let evidence: Option<Value> = if relation {
+        sqlx::query_scalar("SELECT evidence FROM hosted_resume_targets")
+            .fetch_optional(&pool)
+            .await
+            .unwrap()
+    } else {
+        None
+    };
+    let evidence = evidence.expect("the N1 launch must preserve the exact N0 evidence in PG");
+    assert_eq!(evidence["binding_nonce"], N0);
+    assert_eq!(evidence["binding_version"], 1);
+    assert_eq!(evidence["source"], serde_json::to_value(pin).unwrap());
+    assert_eq!(evidence["prior_end"], "herdr_retired");
+    assert_eq!(evidence["reboot_handoff"], true);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_resume_plan_rejects_stale_owner_target_and_clear_before_effect_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    for drift in [ResumeDrift::Owner, ResumeDrift::Target, ResumeDrift::Clear] {
+        sqlx::query("DELETE FROM sessions")
+            .execute(&pool)
+            .await
+            .unwrap();
+        resume_plan_handoff(&pool, drift).await;
+    }
 }
