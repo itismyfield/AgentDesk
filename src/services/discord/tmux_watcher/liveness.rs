@@ -377,7 +377,7 @@ pub(super) fn watcher_output_progressed_recently(output_path: &str) -> bool {
         .unwrap_or(true)
 }
 
-/// #3107 self-heal: re-establish a minimal
+/// Re-establish a minimal
 /// watcher-owned `InflightTurnState` so subsequent streaming edits relay and the
 /// terminal ack has a target (kills `frame_ack_outcome=MissingTarget`). Mirrors
 /// the watcher-commit / `build_tui_direct_synthetic_inflight_state` construction
