@@ -16,10 +16,8 @@ pub use runtime_validation::test_support as runtime_validation_fixtures;
 mod agent_memory;
 pub use agent_memory::{AgentDef, SharedKnowledgeInjection};
 mod agent_channels;
-pub use agent_channels::{AgentChannelConfig, AgentChannels};
-use agent_channels::{
-    default_true, deserialize_optional_u64, deserialize_optional_u64_vec, normalized_channel_value,
-};
+pub use agent_channels::{AgentChannel, AgentChannelConfig, AgentChannels};
+use agent_channels::{default_true, deserialize_optional_u64, deserialize_optional_u64_vec};
 mod channel_alias;
 pub use channel_alias::resolve_channel_alias;
 pub mod runtime_profile;
@@ -364,145 +362,6 @@ pub struct McpServerAuthConfig {
 #[serde(rename_all = "lowercase")]
 pub enum McpServerAuthType {
     Bearer,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(untagged)]
-#[allow(clippy::large_enum_variant)]
-pub enum AgentChannel {
-    Legacy(String),
-    Detailed(AgentChannelConfig),
-}
-
-impl From<String> for AgentChannel {
-    fn from(value: String) -> Self {
-        Self::Legacy(value)
-    }
-}
-
-impl From<&str> for AgentChannel {
-    fn from(value: &str) -> Self {
-        Self::Legacy(value.to_string())
-    }
-}
-
-impl AgentChannel {
-    pub fn target(&self) -> Option<String> {
-        match self {
-            Self::Legacy(raw) => normalized_channel_value(Some(raw.clone())),
-            Self::Detailed(config) => config.target(),
-        }
-    }
-
-    pub fn channel_id(&self) -> Option<String> {
-        match self {
-            Self::Legacy(raw) => normalized_channel_value(Some(raw.clone()))
-                .filter(|value| value.parse::<u64>().is_ok()),
-            Self::Detailed(config) => config.channel_id(),
-        }
-    }
-
-    pub fn channel_name(&self) -> Option<String> {
-        match self {
-            Self::Legacy(raw) => {
-                let value = normalized_channel_value(Some(raw.clone()))?;
-                (value.parse::<u64>().is_err()).then_some(value)
-            }
-            Self::Detailed(config) => config.channel_name(),
-        }
-    }
-
-    pub fn aliases(&self) -> Vec<String> {
-        match self {
-            Self::Legacy(raw) => normalized_channel_value(Some(raw.clone()))
-                .into_iter()
-                .filter(|value| value.parse::<u64>().is_err())
-                .collect(),
-            Self::Detailed(config) => config.all_names(),
-        }
-    }
-
-    pub fn prompt_file(&self) -> Option<String> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Detailed(config) => normalized_channel_value(config.prompt_file.clone()),
-        }
-    }
-
-    pub fn workspace(&self) -> Option<String> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Detailed(config) => normalized_channel_value(config.workspace.clone()),
-        }
-    }
-
-    pub fn provider(&self) -> Option<String> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Detailed(config) => normalized_channel_value(config.provider.clone()),
-        }
-    }
-
-    pub fn tui_hosting(&self) -> Option<bool> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Detailed(config) => config.tui_hosting,
-        }
-    }
-
-    /// Raw runtime override for validation and supported runtime selection.
-    pub fn runtime_mode_raw(&self) -> Option<String> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Detailed(config) => normalized_channel_value(config.runtime.clone()),
-        }
-    }
-
-    pub fn model(&self) -> Option<String> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Detailed(config) => normalized_channel_value(config.model.clone()),
-        }
-    }
-
-    pub fn reasoning_effort(&self) -> Option<String> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Detailed(config) => normalized_channel_value(config.reasoning_effort.clone()),
-        }
-    }
-
-    pub fn peer_agents(&self) -> Option<bool> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Detailed(config) => config.peer_agents,
-        }
-    }
-
-    pub fn dispatch_profile(&self) -> Option<String> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Detailed(config) => normalize_dispatch_profile(config.dispatch_profile.clone()),
-        }
-    }
-
-    pub fn isolate_override(&self) -> Option<bool> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Detailed(config) => config.isolate_override,
-        }
-    }
-
-    /// Returns the configured prompt-cache TTL selector in minutes, but only
-    /// for the retained 5/60 buckets. Subscription Claude automatically
-    /// requests the 1h TTL without an env override, so this value is currently
-    /// inert for native sessions.
-    pub fn cache_ttl_minutes(&self) -> Option<u32> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Detailed(config) => normalize_cache_ttl_minutes(config.cache_ttl_minutes),
-        }
-    }
 }
 
 /// Validate the cache TTL minutes config value (#1088).
