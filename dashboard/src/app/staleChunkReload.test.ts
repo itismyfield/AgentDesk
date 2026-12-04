@@ -1,59 +1,112 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, vi } from "vitest";
-import { reloadIfRedeployed } from "./staleChunkReload";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MAX_ATTEMPTS, installStaleChunkReload } from "./staleChunkReload";
 
 const indexHtml = (entry: string) => `<!doctype html><html><head><script type="module" crossorigin src="/assets/${entry}"></script></head></html>`;
 
-// A page running `running` while the server's index.html points at `served`; `tab` is the tab's sessionStorage.
-function page(running: string, served: string | Error, tab = new Map<string, string>()) {
+// Successive answers of /index.html: a build's entry file, "missing" while a deploy swaps dist, or "offline".
+// The last answer repeats.
+let answers: string[] = [];
+const serve = (...next: string[]) => {
+  answers = next;
+};
+
+// A page of a tab running `running`, with the handler installed as main.tsx does. `storage` is the tab's
+// sessionStorage, which survives reloads.
+function openPage(running: string, storage = new Map<string, string>()) {
   const reload = vi.fn();
-  const win = {
-    location: { href: "http://dash.test/stats", reload },
+  const fetch = vi.fn(async () => {
+    const answer = answers.length > 1 ? answers.shift()! : answers[0];
+    if (answer === "offline") throw new TypeError("Failed to fetch");
+    if (answer === "missing") return { ok: false, text: async () => "Not Found" };
+    return { ok: true, text: async () => indexHtml(answer) };
+  });
+  const win = Object.assign(new EventTarget(), {
+    location: { href: "http://dash.test/", reload },
     document: new DOMParser().parseFromString(indexHtml(running), "text/html"),
-    fetch: vi.fn(async () => {
-      if (served instanceof Error) throw served;
-      return new Response(indexHtml(served));
-    }),
+    fetch,
     sessionStorage: {
-      getItem: (key: string) => tab.get(key) ?? null,
-      setItem: (key: string, value: string) => void tab.set(key, value),
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => void storage.set(key, value),
     },
-  };
-  return { win: win as unknown as Window, reload, tab };
+  });
+  installStaleChunkReload(win as unknown as Window);
+  // What Vite does when a lazy route's chunk is gone.
+  const openMissingRoute = () => win.dispatchEvent(new Event("vite:preloadError"));
+  return { reload, fetch, storage, openMissingRoute };
 }
 
-describe("reloadIfRedeployed", () => {
-  it("reloads when the server now serves another build", async () => {
-    const { win, reload } = page("index-a.js", "index-b.js");
-    await reloadIfRedeployed(win);
-    expect(reload).toHaveBeenCalledTimes(1);
+describe("installStaleChunkReload", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("reloads into the new build when a route opened after the deploy is gone", async () => {
+    serve("index-b.js");
+    const page = openPage("index-a.js");
+    page.openMissingRoute();
+    await vi.runAllTimersAsync();
+    expect(page.reload).toHaveBeenCalledTimes(1);
+    expect([...page.storage.values()]).toEqual(["http://dash.test/assets/index-b.js"]);
   });
 
-  it("leaves the error on screen when the server still serves this build, however late the failure arrives", async () => {
-    const { win, reload } = page("index-a.js", "index-a.js");
-    await reloadIfRedeployed(win);
-    expect(reload).not.toHaveBeenCalled();
+  it("keeps asking while the deploy swaps dist and reloads once the new build is served", async () => {
+    serve("missing", "offline", "index-b.js");
+    const page = openPage("index-a.js");
+    page.openMissingRoute();
+    await vi.runAllTimersAsync();
+    expect(page.fetch).toHaveBeenCalledTimes(3);
+    expect(page.reload).toHaveBeenCalledTimes(1);
   });
 
-  it("still recovers a tab that already reloaded once when a later deploy removes a route it opens for the first time", async () => {
-    const tab = new Map<string, string>();
-    await reloadIfRedeployed(page("index-z.js", "index-a.js", tab).win);
-    const later = page("index-a.js", "index-b.js", tab);
-    await reloadIfRedeployed(later.win);
-    expect(later.reload).toHaveBeenCalledTimes(1);
+  it("leaves the error on screen when the server still serves this build", async () => {
+    serve("index-a.js");
+    const page = openPage("index-a.js");
+    page.openMissingRoute();
+    await vi.runAllTimersAsync();
+    expect(page.reload).not.toHaveBeenCalled();
   });
 
-  it("does not reload toward the same build twice when the reload lands on the old page again", async () => {
-    const tab = new Map<string, string>();
-    await reloadIfRedeployed(page("index-a.js", "index-b.js", tab).win);
-    const again = page("index-a.js", "index-b.js", tab);
-    await reloadIfRedeployed(again.win);
+  it("a blip on this build does not use up the reload a later deploy needs", async () => {
+    serve("index-a.js");
+    const page = openPage("index-a.js");
+    page.openMissingRoute();
+    await vi.runAllTimersAsync();
+    expect(page.reload).not.toHaveBeenCalled();
+
+    serve("index-b.js");
+    page.openMissingRoute();
+    await vi.runAllTimersAsync();
+    expect(page.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("reloads toward a build once per tab, even if the reload lands on the old page again", async () => {
+    serve("index-b.js");
+    const first = openPage("index-a.js");
+    first.openMissingRoute();
+    await vi.runAllTimersAsync();
+    const again = openPage("index-a.js", first.storage);
+    again.openMissingRoute();
+    await vi.runAllTimersAsync();
+    expect(first.reload).toHaveBeenCalledTimes(1);
     expect(again.reload).not.toHaveBeenCalled();
   });
 
-  it("does nothing when index.html cannot be fetched", async () => {
-    const { win, reload } = page("index-a.js", new Error("offline"));
-    await reloadIfRedeployed(win);
-    expect(reload).not.toHaveBeenCalled();
+  it("runs one check for imports that fail together", async () => {
+    serve("index-b.js");
+    const page = openPage("index-a.js");
+    page.openMissingRoute();
+    page.openMissingRoute();
+    await vi.runAllTimersAsync();
+    expect(page.fetch).toHaveBeenCalledTimes(1);
+    expect(page.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops asking when index.html never comes back", async () => {
+    serve("offline");
+    const page = openPage("index-a.js");
+    page.openMissingRoute();
+    await vi.runAllTimersAsync();
+    expect(page.fetch).toHaveBeenCalledTimes(MAX_ATTEMPTS);
+    expect(page.reload).not.toHaveBeenCalled();
   });
 });
