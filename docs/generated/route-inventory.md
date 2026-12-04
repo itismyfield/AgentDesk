@@ -259,9 +259,9 @@
 | `GET` | `/api/queue/status` | `auto_queue::status` | `src/server/routes/auto_queue.rs:39` | `src/server/routes/domains/ops.rs:226` |
 | `GET` | `/api/rate-limits` | `analytics::rate_limits` | `src/server/routes/analytics.rs:389` | `src/server/routes/domains/analytics.rs:19` |
 | `GET` | `/api/receipt` | `receipt::get_receipt` | `src/server/routes/receipt.rs:486` | `src/server/routes/domains/analytics.rs:15` |
-| `GET` | `/api/release-notes` | `release_notes::list` | `src/server/routes/release_notes.rs:158` | `src/server/routes/domains/admin.rs:90` |
+| `GET` | `/api/release-notes` | `release_notes::list` | `src/server/routes/release_notes.rs:157` | `src/server/routes/domains/admin.rs:90` |
 | `PUT` | `/api/release-notes` | `release_notes::put` | `src/server/routes/release_notes.rs:112` | `src/server/routes/domains/admin.rs:90` |
-| `GET` | `/api/release-notes/{id}` | `release_notes::get` | `src/server/routes/release_notes.rs:173` | `src/server/routes/domains/admin.rs:94` |
+| `GET` | `/api/release-notes/{id}` | `release_notes::get` | `src/server/routes/release_notes.rs:172` | `src/server/routes/domains/admin.rs:94` |
 | `POST` | `/api/reviews/decision` | `review_verdict::submit_review_decision` | `src/server/routes/review_verdict/decision_route.rs:45` | `src/server/routes/domains/reviews.rs:23` |
 | `POST` | `/api/reviews/recovery` | `reviews::recover_review_target` | `src/server/routes/reviews.rs:613` | `src/server/routes/domains/reviews.rs:21` |
 | `POST` | `/api/reviews/tuning/aggregate` | `review_verdict::aggregate_review_tuning` | `src/server/routes/review_verdict/tuning_aggregate.rs:10` | `src/server/routes/domains/reviews.rs:27` |
