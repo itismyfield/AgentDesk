@@ -54,8 +54,14 @@ impl<'a> AuthorizedHostTarget<'a> {
 
 #[derive(Clone, Copy)]
 pub enum PinnedInput<'a> {
-    Paste { buffer: &'a str },
+    Paste {
+        buffer: &'a str,
+    },
     Enter,
+    StartupKey {
+        key: HostKey,
+        pane: &'a crate::services::tui_input::submission_tmux::guarded::PaneIdentity,
+    },
 }
 
 pub enum SubmitPayload<'a> {

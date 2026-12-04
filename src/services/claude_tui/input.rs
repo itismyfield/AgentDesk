@@ -24,8 +24,8 @@ pub use user_receipt::{PaneIdentity, UserReceipt};
 
 mod draft_hold;
 use draft_hold::admit_automatic_write;
-pub(super) use draft_hold::dismiss_startup_dialog;
 pub(crate) use draft_hold::{composer_refusal, stranded_draft_is_ours};
+pub(super) use draft_hold::{confirm_workspace_trust, dismiss_startup_dialog};
 #[cfg(test)]
 mod timeout_draft_tests;
 

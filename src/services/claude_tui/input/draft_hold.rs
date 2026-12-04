@@ -11,8 +11,11 @@ use crate::services::claude_tui::composer_lock::{
     DraftGuard, admit_composer_write, guard_draft, with_composer_mutation_lock,
 };
 use crate::services::claude_tui::startup_dialog::{
-    ClaudeStartupDialog, detect_claude_startup_dialog,
+    ClaudeStartupDialog, TrustMenu, detect_claude_startup_dialog,
 };
+use crate::services::session_host::{HostKey, KeyOutcome, PinnedInput};
+use crate::services::tui_input::submission_tmux::guarded::PaneIdentity;
+use std::time::Duration;
 
 /// A pane held for draft recovery refuses the write before any key, with an error in the
 /// follow-up readiness family that the turn bridge requeues while keeping the session.
@@ -136,5 +139,62 @@ pub(in crate::services::claude_tui) fn dismiss_startup_dialog(
                 .ok_or_else(|| "owner startup Enter was not applied".into());
         }
         run_actions(session_name, &[TuiInputAction::Enter], cancel_token)
+    })
+}
+
+pub(in crate::services::claude_tui) fn confirm_workspace_trust(
+    session: &str,
+    readiness: PromptReadinessKind,
+    dialog: &ClaudeStartupDialog,
+    menu: &TrustMenu<'_>,
+    pin: &PaneIdentity,
+    cancel: Option<&CancelToken>,
+    settle: Duration,
+) -> Result<bool, String> {
+    use crate::services::claude_tui::{busy_inject, owner_input};
+
+    with_composer_mutation_lock(session, || {
+        super::check_prompt_cancel(cancel)?;
+        if admit_automatic_write(session, readiness).is_err() {
+            return Ok(false);
+        }
+        let pane = busy_inject::Pane::with_program(session, "tmux".into())?;
+        let read = || {
+            if PaneIdentity::observe(session).as_ref() != Some(pin) {
+                return None;
+            }
+            let capture = pane.ok(&["capture-pane", "-p", "-t", pane.target(), "-S", "-80"])?;
+            (PaneIdentity::observe(session).as_ref() == Some(pin)
+                && detect_claude_startup_dialog(&capture).as_ref() == Some(dialog))
+            .then_some(capture)
+        };
+        let send = |key| {
+            owner_input::ready_payload().map_err(|refusal| format!("{refusal:?}"))?;
+            super::check_prompt_cancel(cancel)?;
+            if !pane.first_key() {
+                return Err(super::PROMPT_READY_CANCELLED_ERROR.into());
+            }
+            owner_input::keyed();
+            match busy_inject::stash::key(&pane, PinnedInput::StartupKey { key, pane: pin }) {
+                KeyOutcome::Applied => Ok(()),
+                _ => Err("Claude workspace trust key was not confirmed".into()),
+            }
+        };
+        let changed =
+            || "Claude workspace trust menu or pane changed before confirmation".to_owned();
+        let shown = read().ok_or_else(changed)?;
+        if TrustMenu::read(&shown).as_ref() != Some(menu) {
+            return Err(changed());
+        }
+        if let Some(direction) = menu.direction() {
+            send(direction)?;
+            std::thread::sleep(settle);
+            let shown = read().ok_or_else(changed)?;
+            if !TrustMenu::read(&shown).is_some_and(|shown| menu.confirmed_by(&shown)) {
+                return Err(changed());
+            }
+        }
+        send(HostKey::Enter)?;
+        Ok(true)
     })
 }

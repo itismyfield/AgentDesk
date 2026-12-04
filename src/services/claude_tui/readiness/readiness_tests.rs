@@ -652,6 +652,10 @@ fn workspace_trust_picker_selects_yes_before_enter() {
     };
 
     let _root = crate::config::TestRuntimeRootGuard::new();
+    if let Some(workspace) = std::env::var_os("ADK_WORKSPACE_TRUST_SMOKE_DIR") {
+        workspace_trust_live_smoke(Path::new(&workspace));
+        return;
+    }
     let home = dirs::home_dir().unwrap();
     let menu = format!(
         "\
@@ -689,24 +693,39 @@ fn workspace_trust_picker_selects_yes_before_enter() {
             "  No, exit\n   Yes, I trust this folder",
             &[][..],
         ),
+        (
+            "selection unread after move",
+            "❯ No, exit\n   Yes, I trust this folder",
+            &["Down"][..],
+        ),
+        (
+            "pane replaced after move",
+            "❯ No, exit\n   Yes, I trust this folder",
+            &["Down"][..],
+        ),
     ] {
         let r = Rig::new();
         let tmux = ScriptedTmux::new(&menu.replace("{rows}", rows));
         tmux.set_dead(false);
         tmux.enable_pinned_input();
         let dir = tmux.directory();
-        fs::write(
-            dir.join("selected_yes"),
-            menu.replace("{rows}", "  No, exit\n ❯ Yes, I trust this folder"),
-        )
-        .unwrap();
+        let selected = match sample {
+            "selection unread after move" => "  No, exit\n   Yes, I trust this folder",
+            _ => "  No, exit\n ❯ Yes, I trust this folder",
+        };
+        fs::write(dir.join("selected_yes"), menu.replace("{rows}", selected)).unwrap();
+        if sample == "pane replaced after move" {
+            fs::write(dir.join("replace_on_move"), "").unwrap();
+        }
         fs::write(dir.join("composer"), view("", false)).unwrap();
         fs::write(
             dir.join("on_key"),
             format!(
                 r#"cd {dir} || exit 1
 case "$1" in
-  Down) cp selected_yes screen ;;
+  Down)
+    cp selected_yes screen
+    if [ -f replace_on_move ]; then touch replacement; fi ;;
   Enter)
     if grep -Eq '❯ ([0-9]+\. )?Yes, I trust this folder$' screen; then
       cp composer screen
@@ -728,6 +747,75 @@ esac
         );
         input::FRESH_TIMEOUT_FOR_TESTS.with(|budget| budget.set(None));
         assert_eq!(tmux.sends(), keys, "{sample}: {result:?}");
-        assert_eq!(result.is_ok(), !keys.is_empty(), "{sample}: {result:?}");
+        assert_eq!(
+            result.is_ok(),
+            keys.contains(&"paste"),
+            "{sample}: {result:?}"
+        );
     }
+}
+
+/// Opt-in smoke against Claude on the caller's isolated tmux server.
+#[cfg(unix)]
+fn workspace_trust_live_smoke(workspace: &Path) {
+    use super::super::input::submission::tests::wait;
+    use std::process::Command;
+
+    let r = Rig::new();
+    let identity = crate::services::session_identity_metadata::runtime_identity(&r.session)
+        .unwrap()
+        .environment_assignment()
+        .unwrap();
+    let start = Command::new("tmux")
+        .args([
+            "new-session",
+            "-d",
+            "-s",
+            &r.session,
+            "-x",
+            "160",
+            "-y",
+            "40",
+            "-e",
+            &identity,
+            "-c",
+        ])
+        .arg(workspace)
+        .arg("claude --tools ''")
+        .status()
+        .unwrap();
+    assert!(start.success());
+    let target = format!("={}:", r.session);
+    let capture = || {
+        let result = Command::new("tmux")
+            .args(["capture-pane", "-pt", &target])
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        String::from_utf8(result.stdout).unwrap()
+    };
+    wait("untrusted workspace menu", || {
+        capture().contains("❯ No, exit")
+    });
+    let submitted = crate::services::claude::first_input::submit_created(
+        r.path.to_str().unwrap(),
+        0,
+        &r.session,
+        "Reply with exactly WORKSPACE_TRUST_SMOKE_OK.",
+    );
+    assert!(
+        submitted.is_ok(),
+        "{submitted:?}",
+        submitted = submitted.err()
+    );
+    println!("first input submitted; session={}", r.session);
+    // The input is echoed in the TUI, so the reply must match on its own output line.
+    wait("Claude reply", || {
+        capture()
+            .lines()
+            .any(|line| line.trim().trim_start_matches("⏺ ").trim() == "WORKSPACE_TRUST_SMOKE_OK")
+    });
+    assert!(super::super::host_input::legacy_pane_alive(&r.session));
+    assert!(!capture().contains("prompt was not delivered"));
+    println!("reply=WORKSPACE_TRUST_SMOKE_OK undelivered_notice=0 session_alive=1");
 }

@@ -374,6 +374,8 @@ input-single-path/ClaudeReadinessDualInvalid.cfg	ClaudeReadiness	-	-
 input-single-path/ClaudeReadinessDualRecovery.cfg	ClaudeReadiness	-	-
 input-single-path/ClaudeReadinessDualStaleLedger.cfg	ClaudeReadiness	-	-
 input-single-path/ClaudeReadinessDualValid.cfg	ClaudeReadiness	-	-
+input-single-path/ClaudeReadinessTrustBefore.cfg	ClaudeReadiness	TrustNoEnterOnNo	-
+input-single-path/ClaudeReadinessTrustFixed.cfg	ClaudeReadiness	-	-
 input-single-path/CodexHerdrBusySourceFixAnyHostHerdr.cfg	CodexHerdrBusySource	-	-
 input-single-path/CodexHerdrBusySourceFixAnyHostTmux.cfg	CodexHerdrBusySource	NoForeignSourceKey	-
 input-single-path/CodexHerdrBusySourceFixHerdrHerdr.cfg	CodexHerdrBusySource	-	-
