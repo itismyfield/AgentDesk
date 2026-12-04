@@ -914,11 +914,11 @@ pub(crate) async fn cmd_discord_thread_archive(
     thread: &str,
     expect_parent: &str,
 ) -> Result<(), String> {
-    let state = build_app_state(true).await?;
-    let http = announce_http_for_cli(&state).await?;
-    let result = super::discord_thread_archive::archive(&http, thread, expect_parent).await?;
-    print_json(&result);
-    Ok(())
+    run_command(true, false, |state| async move {
+        let http = announce_http_for_cli(&state).await?;
+        super::discord_thread_archive::archive(&http, thread, expect_parent).await
+    })
+    .await
 }
 
 pub(crate) async fn cmd_discord_read(
