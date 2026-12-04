@@ -224,6 +224,7 @@ src/
 │   │   ├── postgres_tests.rs
 │   │   └── read.rs
 │   ├── campaigns/
+│   │   ├── digest.rs
 │   │   ├── issue_sync.rs
 │   │   └── tests.rs
 │   ├── channel_home_preferences/
@@ -956,6 +957,7 @@ src/
 │   │   ├── input_result.rs
 │   │   ├── input_result_tests.rs
 │   │   ├── mod.rs
+│   │   ├── origin_metadata.rs
 │   │   ├── query.rs
 │   │   ├── serialization.rs
 │   │   ├── turn.rs
@@ -4700,9 +4702,11 @@ src/
 │   │   │   ├── legacy_return_tests.rs
 │   │   │   ├── missing_marker_rig_tests.rs
 │   │   │   ├── notice_fence_tests.rs
+│   │   │   ├── placed_pending.rs
 │   │   │   ├── policy_tests.rs
 │   │   │   ├── root_replaced.rs
-│   │   │   └── root_replaced_tests.rs
+│   │   │   ├── root_replaced_tests.rs
+│   │   │   └── target.rs
 │   │   ├── tmux_host/
 │   │   │   ├── fifo.rs
 │   │   │   └── input.rs
