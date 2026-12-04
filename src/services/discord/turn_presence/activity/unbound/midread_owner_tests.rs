@@ -3,6 +3,7 @@ use super::*;
 use crate::services::discord::commands::control::codex_clear_relaunch_tests::settled_owner_observation;
 use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
 use crate::test_support::wait::await_within;
+use std::sync::atomic::AtomicBool;
 
 // The third actual wake closes admission; the absolute bound also covers a claimed dispatch stall.
 const RECOVERY_WAKE_LIMIT: usize = 2;
@@ -809,6 +810,7 @@ async fn supervisor_drains_pair(
                 producers.completion_blocked.wait_for(|count| *count > 0),
                 DRAIN_LIMIT,
             )
+            .await
             .expect("completion kick must reach the periodic fixture barrier");
         }
         // Make the next supervisor sample due after A settles. Keep the actual PG,
