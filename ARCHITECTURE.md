@@ -1598,8 +1598,11 @@ src/
 │   │   └── types.rs
 │   ├── discord/
 │   │   ├── a2ui/
+│   │   │   ├── fence.rs
 │   │   │   ├── mod.rs
+│   │   │   ├── projection.rs
 │   │   │   ├── render.rs
+│   │   │   ├── store.rs
 │   │   │   └── tests.rs
 │   │   ├── abandon_request_store/
 │   │   │   └── probe_contract_tests.rs
