@@ -133,7 +133,7 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
     let expect = [
         ("✅ 완료", "Final: 42", &done),
         ("⏹ 중단됨", "<#7340901>", &stopped),
-        ("❌ 실패", "<#7340901>", &failed),
+        ("❌ 실패", "<#7340902>", &failed),
     ];
     for ((_, _, content), (outcome, body, origin)) in staged.iter().zip(expect) {
         let has = |part: &str| content.contains(part);
