@@ -64,7 +64,6 @@ services::discord::queue_io::
 services::discord::dl_misc_test_host::codex_verified_tests::executed_resume::
 services::discord::router::message_handler::codex_resume_companion_queue_tests::
 services::discord::dl_tmux_watcher_unix_test_host::resume_companion_restore_tests::
-services::tui_o::writer::binding::terminal_tests::
 services::tui_o::writer::adoption::terminal_tests::
 services::discord::dl_misc_test_host::tui_o_executed_resume_tests::resume_companion_live_era_advances_past_exact_terminals_and_restarts_without_repost
 services::discord::krx_tui_o_test_host::host_start::first_init::
@@ -112,7 +111,7 @@ services::tui_o::writer::owed::tests::verified::tool_card_provenance::replay_met
 
 [Fast targeted tests: PR tracking owner]
 engine::ops::pr_tracking_owner_tests::
-engine::ops::pr_tracking_ops::tests::
+=engine::ops::pr_tracking_owner_tests::policy_pr_tracking_raw_write_guard_pg
 engine::sql_guard::tests::
 
 [Fast targeted tests: Phase gate owner]

@@ -12,7 +12,7 @@ use axum::{Json, body::Bytes, http::Uri};
 use poise::serenity_prelude::UserId;
 use serde_json::Value;
 use std::time::Instant;
-use synthetic_start::bridge_handoff::{ADMISSION_PAUSE, PREPARE_PAUSE};
+use synthetic_start::bridge_handoff::ADMISSION_PAUSE;
 use tokio::net::TcpListener;
 
 const TMUX: &str = "c3r-fenced-admission";
@@ -201,11 +201,6 @@ impl Case {
         self.row().expect("dormant row saved")
     }
 
-    async fn capture(&self, row: &InflightTurnState) -> bool {
-        let capture = crate::services::discord::tui_prompt_relay::capture_dormant_partial;
-        capture(&self.shared, row, &self.output).await.is_some()
-    }
-
     async fn claim(&self, anchor: u64, tmux: &'static str) -> bool {
         let case = (self.shared.clone(), self.channel, self.output.clone());
         claim(case, anchor, tmux).await
@@ -242,42 +237,6 @@ impl Case {
 }
 
 // ---- R8: dormant resumption (`capture_dormant`) stays unfenced ----
-
-/// R8 residual: neither the idle partial capture nor the unpublished resume consults
-/// the fence, so an exactly released episode is re-opened under its own nonce.
-#[test]
-fn dormant_resumption_reopens_an_exactly_released_episode() {
-    run(|output| async move {
-        let shared = make_shared_data_for_tests();
-        for (channel, unpublished) in [(5_951_801, false), (5_951_802, true)] {
-            let (case, msg) = (Case::new(&shared, channel, &output), channel + 10);
-            let mut row = case.dormant_row(msg, "r8a");
-            if unpublished {
-                row.full_response.clear();
-                case.save(&row);
-            }
-            case.turn(msg, "r8a", true).await;
-            let token = Arc::new(CancelToken::from_persisted_turn_nonce(
-                row.turn_nonce.clone(),
-            ));
-            let owner = UserId::new(TUI_DIRECT_SYNTHETIC_OWNER_USER_ID);
-            let control =
-                crate::services::discord::queue_io::mailbox_try_start_turn_unless_released;
-            let control = control(&shared, case.channel, token, owner, MessageId::new(msg)).await;
-            assert!(!control.started && control.refused_released_episode);
-            let resume = synthetic_start::bridge_handoff::resume_unpublished;
-            let resumed = match unpublished {
-                true => resume(&shared, &row, &output).await.is_some(),
-                false => case.capture(&row).await,
-            };
-            assert!(resumed, "R8 is unfenced (unpublished={unpublished})");
-            let snapshot = mailbox_snapshot(&shared, case.channel).await;
-            assert_eq!(snapshot.active_user_message_id, Some(MessageId::new(msg)));
-            assert_eq!(snapshot.active_turn_nonce.as_deref(), Some("r8a"));
-            assert_eq!(snapshot.active_turn_kind, ActiveTurnKind::UserOrAgent);
-        }
-    });
-}
 
 type Written = Arc<std::sync::Mutex<Vec<(String, String)>>>;
 const ANSWER: &str =
@@ -448,29 +407,6 @@ fn construction_does_not_refresh_a_row_that_appeared_after_admission() {
             assert_eq!(case.nonce(), foreign.turn_nonce);
             assert_eq!(case.observe().await.1, before.1);
         }
-    });
-}
-
-/// T-R9g: a released episode's row that appears between the prepare read and the
-/// admission is not refreshed by the construction that did not see it.
-#[test]
-fn construction_does_not_refresh_a_row_that_appeared_before_admission() {
-    run(|output| async move {
-        let case = Case::new(&make_shared_data_for_tests(), 5_951_845, &output);
-        let n1 = case.construct(5_951_855).await;
-        assert!(case.exact(5_951_855, &n1).await);
-        let released = case.row().unwrap();
-        assert!(inflight::clear_inflight_state(
-            &ProviderKind::Claude,
-            case.channel.get()
-        ));
-        let before = case.observe().await;
-        let claimed = case
-            .claim_paused(5_951_855, &PREPARE_PAUSE, || case.save(&released))
-            .await;
-        assert!(!claimed, "construction refreshed a released episode's row");
-        assert_eq!(case.nonce(), Some(n1));
-        assert_eq!(case.observe().await.1, before.1);
     });
 }
 

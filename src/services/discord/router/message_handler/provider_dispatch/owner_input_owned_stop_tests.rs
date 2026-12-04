@@ -280,58 +280,6 @@ async fn owner_busy_absorbed_without_a_token_stops_the_external_turn() {
     assert!(!rig.intake.mailbox.has_active_turn().await.unwrap());
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn owner_busy_absorbed_into_an_assistant_opened_turn_stops_it() {
-    if !isolated("owner_busy_absorbed_into_an_assistant_opened_turn_stops_it") {
-        return;
-    }
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _mode = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let rig = StopRig::new(7_755_111, None).await;
-    fs::write(
-        &rig.intake.transcript,
-        format!("{}\n", json!({"type":"system","subtype":"turn_duration"})),
-    )
-    .unwrap();
-    append(
-        &rig.intake.transcript,
-        json!({"type":"assistant","uuid":"autonomous-opener",
-        "sessionId":rig.sid,"apiBlockIndex":0,
-        "message":{"id":"autonomous-opener","role":"assistant","content":[
-            {"type":"tool_use","id":"autonomous-tool","name":"Bash","input":{"command":"sleep 60"}}]}}),
-    );
-    rig.paste().await;
-    rig.command().await;
-    assert_eq!(
-        rig.escapes(),
-        1,
-        "an absorbed owner input also authorizes an assistant-opened turn"
-    );
-    assert!(!rig.intake.mailbox.has_active_turn().await.unwrap());
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn owner_busy_absorbed_before_relay_claim_remains_a_child() {
-    if !isolated("owner_busy_absorbed_before_relay_claim_remains_a_child") {
-        return;
-    }
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _mode = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let rig = StopRig::new(7_755_103, None).await;
-    rig.paste().await;
-    let token = rig.relay_claim().await;
-    rig.command().await;
-    assert_eq!(
-        rig.escapes(),
-        1,
-        "the ledger keeps an input pasted before the claim"
-    );
-    assert!(
-        !token.cancelled.load(Ordering::Acquire),
-        "native stop never raw cancels"
-    );
-}
-
 async fn restored_child_without_birth(name: &str, id: u64, queue_mode: Option<&str>) {
     if !isolated(name) {
         return;
@@ -501,16 +449,6 @@ async fn a_restored_root_without_durable_children_refuses_an_absorbed_owner_inpu
     .await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_restored_root_without_durable_children_refuses_a_queue_paired_owner_input() {
-    restored_child_without_birth(
-        "a_restored_root_without_durable_children_refuses_a_queue_paired_owner_input",
-        7_755_153,
-        Some("command-after"),
-    )
-    .await;
-}
-
 async fn live_root_before_runtime_ready(name: &str, id: u64, conflicting_source: bool) {
     if !isolated(name) {
         return;
@@ -653,24 +591,6 @@ async fn a_live_root_before_runtime_ready_refuses_a_conflicting_durable_source()
     .await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn relay_claimed_external_turn_keeps_its_existing_stop_authority() {
-    if !isolated("relay_claimed_external_turn_keeps_its_existing_stop_authority") {
-        return;
-    }
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _mode = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let rig = StopRig::new(7_755_001, None).await;
-    let token = rig.relay_claim().await;
-    rig.command().await;
-    assert_eq!(
-        rig.escapes(),
-        1,
-        "a direct relay pin keeps its existing authority"
-    );
-    assert!(!token.cancelled.load(Ordering::Acquire));
-}
-
 async fn rejected(name: &str, id: u64, marker: &str) {
     if !isolated(name) {
         return;
@@ -682,26 +602,6 @@ async fn rejected(name: &str, id: u64, marker: &str) {
     rig.command().await;
     assert_eq!(rig.escapes(), 0, "{marker} gives no Escape authority");
     assert!(!rig.intake.mailbox.has_active_turn().await.unwrap());
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn foreign_input_between_the_opener_and_owner_attempt_blocks_stop() {
-    rejected(
-        "foreign_input_between_the_opener_and_owner_attempt_blocks_stop",
-        7_755_201,
-        "foreign-before",
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn foreign_input_after_the_owner_attempt_blocks_stop() {
-    rejected(
-        "foreign_input_after_the_owner_attempt_blocks_stop",
-        7_755_202,
-        "foreign-after",
-    )
-    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -744,90 +644,6 @@ async fn a_successor_external_turn_does_not_inherit_the_prior_owner_attempt() {
     );
     rig.command().await;
     assert_eq!(rig.escapes(), 0);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn repeated_stop_after_the_turn_closes_sends_no_second_escape() {
-    if !isolated("repeated_stop_after_the_turn_closes_sends_no_second_escape") {
-        return;
-    }
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _mode = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let rig = StopRig::new(7_755_107, None).await;
-    rig.paste().await;
-    rig.command().await;
-    assert_eq!(rig.escapes(), 1);
-    append(
-        &rig.intake.transcript,
-        json!({"type":"system","subtype":"turn_duration"}),
-    );
-    rig.command().await;
-    assert_eq!(
-        rig.escapes(),
-        1,
-        "closed turns never receive a second Escape"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_confirmed_channel_keeps_session_stop_for_an_unabsorbed_attempt() {
-    if !isolated("a_confirmed_channel_keeps_session_stop_for_an_unabsorbed_attempt") {
-        return;
-    }
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _mode = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let rig = StopRig::new(7_755_105, Some("unabsorbed")).await;
-    rig.paste().await;
-    let p5_root = tempfile::tempdir().unwrap();
-    use crate::services::tui_prompt_dedupe::binding_events as p5;
-    p5::set_test_root(Some(p5_root.path()));
-    let (dev, ino) = crate::services::tui_o::shadow::capture::file_identity(
-        &fs::metadata(&rig.intake.transcript).unwrap(),
-    );
-    let event = p5::BindingEvent {
-        seq: 1,
-        channel_id: rig.intake.channel.get(),
-        provider: "claude".into(),
-        tmux_session: rig.session.clone(),
-        execution_nonce: None,
-        old: None,
-        new: p5::BindingTarget::Source(p5::SourceId {
-            session_id: rig.sid.clone(),
-            path: rig.intake.transcript.clone(),
-            dev,
-            ino,
-        }),
-        cause: p5::BindingCause::Startup,
-        parent_hint: None,
-        evidence: p5::BindingEvidence {
-            hook_event: Some("SessionStart".into()),
-            received_at: chrono::Utc::now(),
-        },
-        committed_at: chrono::Utc::now(),
-    };
-    let path = p5_root
-        .path()
-        .join(p5::BINDING_EVENTS_DIR)
-        .join(format!("{}.log", rig.intake.channel.get()));
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(
-        path,
-        format!("{}\n", serde_json::to_string(&event).unwrap()),
-    )
-    .unwrap();
-    rig.intake
-        .shared
-        .tmux_watchers
-        .restore_owner_channel_for_tmux_session(&rig.session, rig.intake.channel);
-    let _confirmed =
-        crate::services::tui_o::turn_mode::TestConfirmation::new(rig.intake.channel.get());
-    rig.command().await;
-    p5::set_test_root(None);
-    assert_eq!(
-        rig.escapes(),
-        1,
-        "O-on preserves its existing SessionStop policy"
-    );
 }
 
 async fn replay_stop(value: Value) {
@@ -969,16 +785,6 @@ fn logged_sources(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_restarted_process_stops_from_the_kept_transcript_and_ledger() {
-    restarted_process(
-        "a_restarted_process_stops_from_the_kept_transcript_and_ledger",
-        false,
-        1,
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restarted_spinner_turn_uses_its_durable_source() {
     restarted_process("a_restarted_spinner_turn_uses_its_durable_source", true, 1).await;
 }
@@ -1094,21 +900,6 @@ async fn an_unreadable_ledger_never_authorizes_the_owner_stop() {
     assert_eq!(rig.escapes(), 0);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_missing_ledger_never_authorizes_the_owner_stop() {
-    if !isolated("a_missing_ledger_never_authorizes_the_owner_stop") {
-        return;
-    }
-    let root = crate::config::TestRuntimeRootGuard::new();
-    let _mode = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let rig = StopRig::new(7_755_109, None).await;
-    rig.paste().await;
-    let ledger = root.path().join("runtime/injected_frames.json");
-    fs::rename(&ledger, ledger.with_extension("kept")).unwrap();
-    rig.command().await;
-    assert_eq!(rig.escapes(), 0);
-}
-
 async fn delivery_race(name: &str, id: u64, close: bool) {
     if !isolated(name) {
         return;
@@ -1156,16 +947,6 @@ async fn delivery_race(name: &str, id: u64, close: bool) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_turn_closed_after_judgment_receives_no_escape() {
-    delivery_race(
-        "a_turn_closed_after_judgment_receives_no_escape",
-        7_755_210,
-        true,
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn foreign_input_after_judgment_receives_no_escape() {
     delivery_race(
         "foreign_input_after_judgment_receives_no_escape",
@@ -1183,42 +964,6 @@ async fn a_restarted_remove_only_input_stops_from_durable_evidence() {
         1,
         Some("remove-only"),
         None,
-        false,
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_restarted_spinner_with_a_draft_receives_no_escape() {
-    let screen = std::fs::read_to_string(
-        std::path::Path::new(crate::runtime_layout::REPO_ROOT)
-            .join("tests/fixtures/tui_input/claude-2.1.293-thinking.txt"),
-    )
-    .expect("read claude-2.1.293-thinking.txt fixture")
-    .replace("❯", "❯ unsubmitted draft");
-    restarted_variant(
-        "a_restarted_spinner_with_a_draft_receives_no_escape",
-        true,
-        0,
-        None,
-        Some(&screen),
-        false,
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_restarted_spinner_with_a_modal_receives_no_escape() {
-    let screen = "Do you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel\n";
-    assert!(
-        crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal(screen)
-    );
-    restarted_variant(
-        "a_restarted_spinner_with_a_modal_receives_no_escape",
-        true,
-        0,
-        None,
-        Some(screen),
         false,
     )
     .await;

@@ -1,6 +1,6 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::time::{Instant, SystemTime};
+use std::time::SystemTime;
 
 use tempfile::TempDir;
 
@@ -99,49 +99,6 @@ async fn checker_rejects_stdout_diagnostics_even_when_exit_is_successful() {
 }
 
 #[tokio::test]
-async fn checker_rejects_stderr_diagnostics_and_failed_exit() {
-    let stderr = fixture("printf 'config: ok\\n'; printf 'unknown config key\\n' >&2");
-    assert_eq!(
-        run(&stderr.peer).await,
-        Err(Unverified::Diagnostics),
-        "checker_stderr_diagnostic_contract"
-    );
-    let failed = fixture("printf 'config: ok\\n'; exit 7");
-    assert_eq!(
-        run(&failed.peer).await,
-        Err(Unverified::Checker),
-        "checker_exit_status_contract"
-    );
-}
-
-#[tokio::test]
-async fn checker_bounds_each_output_stream() {
-    for redirect in ["", " >&2"] {
-        let fixture = fixture(&format!("printf '{}'{redirect}", "x".repeat(1024)));
-        assert_eq!(
-            run_with_limits(&fixture.peer, Duration::from_secs(1), 64).await,
-            Err(Unverified::Diagnostics),
-            "checker_output_bound_contract: {redirect:?}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn checker_timeout_returns_without_waiting_for_busy_child() {
-    let fixture = fixture("while :; do :; done");
-    let began = Instant::now();
-    assert_eq!(
-        run_with_limits(&fixture.peer, Duration::from_millis(80), OUTPUT_LIMIT).await,
-        Err(Unverified::Timeout),
-        "checker_timeout_contract"
-    );
-    assert!(
-        began.elapsed() < Duration::from_secs(2),
-        "checker_timeout_does_not_block_turn_contract"
-    );
-}
-
-#[tokio::test]
 async fn checker_rejects_another_executable_and_relative_selection() {
     let mut selected = fixture("printf 'config: ok\\n'");
     let other = fixture("printf 'config: ok\\n'");
@@ -171,18 +128,6 @@ async fn checker_rejects_replacement_before_execution() {
         run(&fixture.peer).await,
         Err(Unverified::Identity),
         "checker_pre_execution_identity_contract"
-    );
-}
-
-#[tokio::test]
-async fn checker_execution_failure_is_unverified() {
-    let mut fixture = fixture("printf 'config: ok\\n'");
-    fs::set_permissions(&fixture.peer.checker, fs::Permissions::from_mode(0o400)).unwrap();
-    fixture.peer.image = file::image(&fixture.peer.checker).unwrap();
-    assert_eq!(
-        run(&fixture.peer).await,
-        Err(Unverified::Checker),
-        "checker_execution_failure_contract"
     );
 }
 

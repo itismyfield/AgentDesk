@@ -273,8 +273,6 @@ pub(crate) async fn run_stall_watchdog_pass(
             now_unix_secs,
         )
         .await;
-        #[cfg(test)]
-        retirement_await_tests::hold_reattach_return(channel_id.get()).await;
         if reattach_lane.handled_tick() {
             // A reused live incumbent owns the tick without repairing anything,
             // so it stops the remaining branches but adds nothing to `cleaned`.

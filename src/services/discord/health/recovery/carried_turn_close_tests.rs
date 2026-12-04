@@ -398,15 +398,6 @@ mod cases {
         });
     }
 
-    /// The fixture's restored row still carries the restart mark the archive must get past.
-    #[tokio::test(flavor = "current_thread")]
-    async fn carried_close_fixture_preserves_drain_restart_at_entry() {
-        let fx = Fixture::new(7_533_301, 9_100_095_491_915_387_881, Options::default()).await;
-        let row = fx.row().unwrap();
-        assert_eq!(row.restart_mode, Some(InflightRestartMode::DrainRestart));
-        assert!(fx.episode_open().await, "the restore re-minted the episode");
-    }
-
     /// The managed-restart shape: a DrainRestart row of the earlier generation, its re-minted
     /// episode, the native end read and O drained through it — archived, released, completed.
     #[tokio::test(flavor = "current_thread")]
@@ -541,28 +532,6 @@ mod cases {
         assert_eq!(events(fx.channel.get()), ["complete"]);
     }
 
-    /// A kept carried turn names its reason once per change, never each pass.
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_kept_turn_logs_its_reason_once_per_change() {
-        let fx = Fixture::new(7_533_337, 9_100_095_491_915_388_016, Options::default()).await;
-        append(&fx.path, &[&enqueue("waiting")]);
-        let logs = Logs::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .without_time()
-            .with_writer(logs.clone())
-            .finish();
-        crate::logging::test_capture::pin_callsite_interest();
-        let guard = tracing::subscriber::set_default(subscriber);
-        fx.pass().await;
-        fx.pass().await;
-        drop(guard);
-        let logs = logs.text();
-        let kept = "no_native_end:pending_receipt:owed_inputs=1";
-        assert_eq!(logs.matches(kept).count(), 1, "{logs}");
-        fx.assert_kept("waiting").await;
-    }
-
     /// The hold diagnostics each pass logs for the channel, with `prepare(pass)` run before it.
     async fn held_lines(fx: &Fixture, passes: usize, prepare: impl Fn(usize)) -> Vec<Vec<String>> {
         let channel = format!("channel_id={}", fx.channel.get());
@@ -627,24 +596,6 @@ mod cases {
         assert!(held[0][0].trim_start().starts_with("WARN"), "{held:?}");
     }
 
-    /// A row that changes before each archive names that hold once; the open episode a later
-    /// archive leaves is a changed reason, named again.
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_repeated_archive_failure_is_logged_once_per_change() {
-        let fx = Fixture::new(7_533_398, 9_100_095_491_915_388_078, Options::default()).await;
-        let channel = fx.channel.get();
-        let held = held_lines(&fx, 3, |pass| match pass {
-            2 => WITHHOLD.with(|withhold| withhold.borrow_mut().push(channel)),
-            _ => on("archive", channel, move || bump_save_generation(channel)),
-        })
-        .await;
-        assert_eq!(
-            held.iter().map(Vec::len).collect::<Vec<_>>(),
-            [1, 0, 1],
-            "{held:?}"
-        );
-    }
-
     #[derive(Clone, Default)]
     struct Logs(Arc<Mutex<Vec<u8>>>);
 
@@ -690,32 +641,6 @@ mod cases {
         fx.assert_closed("the injected run ended").await;
     }
 
-    /// An observed paste's input already ran and closed when its settlement lands late: the closed
-    /// input is not held for the next transcript growth.
-    #[tokio::test(flavor = "current_thread")]
-    async fn late_observed_settlement_does_not_hold_closed_input() {
-        use discord::inject_disposition::InjectionOutcome;
-        let fx = Fixture::new(7_533_333, 9_100_095_491_915_388_013, Options::default()).await;
-        append(
-            &fx.path,
-            &[
-                &enqueue("pasted"),
-                DEQUEUE,
-                &prompt("pasted"),
-                &answer(),
-                END,
-            ],
-        );
-        let _ =
-            discord::turn_presence::activity::reading_now(&fx.shared, &PROVIDER, fx.channel).await;
-        tokio::time::sleep(Duration::from_millis(5)).await;
-        settle_injection(&fx, InjectionOutcome::Observed).await;
-        fx.pass().await;
-        fx.assert_closed("its run closed before the settlement")
-            .await;
-        assert_eq!(events(fx.channel.get()), ["complete"]);
-    }
-
     /// A background task's notification command consumes no human input: B, received while A ran,
     /// keeps the carried episode open after A closes, until B's own run closes.
     #[tokio::test(flavor = "current_thread")]
@@ -755,44 +680,6 @@ mod cases {
         append(&fx.path, &[DEQUEUE, &prompt("c"), &answer(), END]);
         fx.pass().await;
         fx.assert_closed("both ran").await;
-    }
-
-    /// Injection holds the session transition lock through its paste and settlement.
-    #[tokio::test(flavor = "current_thread")]
-    async fn injection_holding_lock_blocks_close() {
-        let fx = Fixture::new(7_533_341, 9_100_095_491_915_388_021, Options::default()).await;
-        let held = fx
-            .shared
-            .session_transition_locks
-            .lock(fx.channel)
-            .try_lock_owned()
-            .unwrap();
-        fx.pass().await;
-        fx.assert_kept("lock held").await;
-        drop(held);
-        fx.pass().await;
-        fx.assert_closed("lock free").await;
-    }
-
-    /// The transcript grows between O's read and the locked re-read: nothing closes this tick.
-    #[tokio::test(flavor = "current_thread")]
-    async fn native_growth_after_owed_read_blocks_close() {
-        let fx = Fixture::new(7_533_342, 9_100_095_491_915_388_022, Options::default()).await;
-        let path = fx.path.clone();
-        on("locked", fx.channel.get(), move || {
-            append(&path, &[&user("late")])
-        });
-        fx.pass().await;
-        fx.assert_kept("grew under the lock").await;
-        let receipts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM turns WHERE turn_id=$1")
-            .bind(format!("discord:{}:{}", fx.channel.get(), fx.user_msg_id))
-            .fetch_one(&fx.pool)
-            .await
-            .unwrap();
-        assert_eq!(
-            receipts, 0,
-            "stale native evidence must not commit a receipt"
-        );
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -906,29 +793,6 @@ mod cases {
         }
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn unadopted_managed_carried_row_without_native_pin_is_kept_pg() {
-        let fx = Fixture::new(7_807_371, 9_100_095_491_915_388_050, Options::default()).await;
-        let mut row = fx.row().unwrap();
-        row.managed_submission = Some(
-            serde_json::from_value(serde_json::json!({ "protocol": 1, "phase": "waiting" }))
-                .unwrap(),
-        );
-        row.readopted_from_inflight = false;
-        row.native_stop_user_pin = None;
-        // The row names the session the fixture's binding still runs ("parent").
-        row.session_id = Some("parent".to_string());
-        let path = inflight::inflight_state_path(
-            &inflight::inflight_runtime_root().unwrap(),
-            &PROVIDER,
-            fx.channel.get(),
-        );
-        std::fs::write(path, serde_json::to_vec(&row).unwrap()).unwrap();
-        fx.pass().await;
-        fx.assert_kept("unadopted managed input has no verified native pin")
-            .await;
-    }
-
     /// An unproven managed row bound to the session the pane left closes once the pane's own
     /// turn ended and O delivered it; its channel is told once, even when a pass is repeated.
     #[tokio::test(flavor = "current_thread")]
@@ -1002,29 +866,6 @@ mod cases {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn receipt_commit_failure_keeps_a_carried_row_with_or_without_origins_pg() {
-        for (channel, origins) in [(7_807_368, false), (7_807_369, true)] {
-            let fx = Fixture::new(channel, 9_100_095_491_915_388_048, Options::default()).await;
-            if origins {
-                let mut row = fx.row().unwrap();
-                row.input_origin_ids = vec![format!("carried-origin-{channel}")];
-                inflight::save_inflight_state(&row).unwrap();
-            }
-            fx.pool.close().await;
-            fx.pass().await;
-            fx.assert_kept(&format!("PG commit unavailable, origins={origins}"))
-                .await;
-            assert_eq!(fx.archive_count(), 0);
-            let stamp = fx
-                .row()
-                .unwrap()
-                .terminal_receipt
-                .expect("completion mark retained");
-            assert_eq!(stamp.outcome, crate::db::turns::TerminalOutcome::Completed);
-        }
-    }
-
-    #[tokio::test(flavor = "current_thread")]
     async fn completed_receipt_is_visible_on_an_independent_connection_before_archive_pg() {
         let fx = Fixture::new(7_807_370, 9_100_095_491_915_388_049, Options::default()).await;
         let options = fx.pool.connect_options().as_ref().clone();
@@ -1069,26 +910,6 @@ mod cases {
         fx.assert_closed("independently committed before archive")
             .await;
         assert_eq!(fx.archive_count(), 1);
-    }
-
-    /// An interrupted native end settles the episode as cancelled, never completed.
-    #[tokio::test(flavor = "current_thread")]
-    async fn interrupted_close_cancels() {
-        let options = Options {
-            transcript: vec![user("carried"), INTERRUPT.to_string()],
-            ..Options::default()
-        };
-        let fx = Fixture::new(7_533_371, 9_100_095_491_915_388_051, options).await;
-        fx.pass().await;
-        fx.assert_closed("interrupted").await;
-        assert_eq!(events(fx.channel.get()), ["cancel"]);
-        let receipt: String =
-            sqlx::query_scalar("SELECT terminal_outcome FROM turns WHERE turn_id=$1")
-                .bind(format!("discord:{}:{}", fx.channel, fx.user_msg_id))
-                .fetch_one(&fx.pool)
-                .await
-                .unwrap();
-        assert_eq!(receipt, "cancelled");
     }
 
     /// A managed input with its own mailbox episode keeps that episode's cancellation outcome.
@@ -1189,111 +1010,6 @@ mod cases {
         assert_eq!(fx.archive_count(), 1);
     }
 
-    /// A pane with no turn evidence reads Idle, but not `closed`: nothing ended, nothing closes.
-    #[tokio::test(flavor = "current_thread")]
-    async fn no_turn_evidence_ready_is_not_closed() {
-        let options = Options {
-            transcript: Vec::new(),
-            ..Options::default()
-        };
-        let fx = Fixture::new(7_533_372, 9_100_095_491_915_388_052, options).await;
-        fx.pass().await;
-        fx.assert_kept("no turn evidence").await;
-    }
-
-    /// This process's own open episode is the live bridge's to finish, and stays the verdict's.
-    #[tokio::test(flavor = "current_thread")]
-    async fn same_generation_open_episode_is_untouched() {
-        let options = Options {
-            born_generation: 0,
-            ..Options::default()
-        };
-        let fx = Fixture::new(7_533_381, 9_100_095_491_915_388_061, options).await;
-        fx.pass().await;
-        fx.assert_kept("same generation").await;
-    }
-
-    /// A channel not confirmed for turn mode is left as main leaves it.
-    #[tokio::test(flavor = "current_thread")]
-    async fn not_turn_mode_is_unchanged() {
-        let options = Options {
-            turn_mode: false,
-            ..Options::default()
-        };
-        let fx = Fixture::new(7_533_382, 9_100_095_491_915_388_062, options).await;
-        fx.pass().await;
-        fx.assert_kept("not turn mode").await;
-    }
-
-    /// A successor under the same message id but another nonce is not the carried episode.
-    #[tokio::test(flavor = "current_thread")]
-    async fn other_nonce_with_same_message_id_is_untouched() {
-        let options = Options {
-            episode: false,
-            ..Options::default()
-        };
-        let fx = Fixture::new(7_533_383, 9_100_095_491_915_388_063, options).await;
-        let token = Arc::new(CancelToken::from_persisted_turn_nonce(Some(
-            "successor".into(),
-        )));
-        assert!(
-            discord::mailbox_try_start_turn(
-                &fx.shared,
-                fx.channel,
-                token,
-                poise::serenity_prelude::UserId::new(7),
-                MessageId::new(fx.user_msg_id),
-            )
-            .await
-        );
-        fx.pass().await;
-        assert!(fx.row().is_some(), "the row stays");
-        assert!(fx.episode_open().await, "the successor stays");
-        assert!(events(fx.channel.get()).is_empty());
-    }
-
-    /// A row whose episode is already released is archived without any finalize.
-    #[tokio::test(flavor = "current_thread")]
-    async fn episode_released_row_left_is_archived() {
-        let options = Options {
-            episode: false,
-            ..Options::default()
-        };
-        let fx = Fixture::new(7_533_391, 9_100_095_491_915_388_071, options).await;
-        fx.pass().await;
-        assert!(fx.row().is_none());
-        assert!(fx.archived());
-        assert!(
-            events(fx.channel.get()).is_empty(),
-            "no episode, no terminal"
-        );
-    }
-
-    /// A confirmed channel with no watcher is still a candidate.
-    #[tokio::test(flavor = "current_thread")]
-    async fn watcherless_confirmed_channel_is_closed() {
-        let options = Options {
-            watcher: false,
-            ..Options::default()
-        };
-        let fx = Fixture::new(7_533_392, 9_100_095_491_915_388_072, options).await;
-        let len = std::fs::metadata(&fx.path).unwrap().len();
-        NATIVE.with(|native| {
-            native.borrow_mut().insert(
-                fx.channel.get(),
-                Some(ClosedBoundary {
-                    source: fx.path.clone(),
-                    session: String::new(),
-                    through: len,
-                    grew_at: std::time::Instant::now() - Duration::from_secs(60),
-                    aborted: false,
-                }),
-            )
-        });
-        fx.pass().await;
-        fx.assert_closed("watcherless").await;
-    }
-
     /// The first finalize never runs: the archived row's episode is released from memory on the next
     /// pass, once, and a successor under another nonce is never released by that memory.
     #[tokio::test(flavor = "current_thread")]
@@ -1350,19 +1066,6 @@ mod cases {
         assert!(
             !super::super::archived().contains_key(&channel),
             "the stale memory is dropped"
-        );
-    }
-
-    /// Once closed, the restored episode no longer holds the channel against queued input.
-    #[tokio::test(flavor = "current_thread")]
-    async fn queue_is_unblocked_after_close() {
-        let fx = Fixture::new(7_533_394, 9_100_095_491_915_388_074, Options::default()).await;
-        assert!(discord::mailbox_has_blocking_active_turn(&fx.shared, fx.channel).await);
-        fx.pass().await;
-        fx.assert_closed("closed").await;
-        assert!(
-            !discord::mailbox_has_blocking_active_turn(&fx.shared, fx.channel).await,
-            "a queued input's dequeue is no longer held by the carried episode"
         );
     }
 

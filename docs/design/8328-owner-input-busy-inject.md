@@ -165,7 +165,7 @@ match origin:
 | H2 | 모달·승인 창 | Claude `busy/herdr.rs:40-51`. (S2 Codex: `screen::delivery_veto`(`screen.rs:75-99`)와 §13.1 표) | 사람 응답 → held_watch | 불필요 |
 | Hc | composer 미준비(`/clear`·재시작 직후) | Claude `claude_tui/input/preparation_hold.rs:112`. Codex `codex_tui/readiness.rs` 준비 증명. 실측 Tab 0.3s부터 24회 성공 | readiness → held_watch | 불필요 |
 | Hq | (S2, Codex) 앞 주입 수락 미확인 | 같은 채널 바로 앞 입력이 대기 항목·새 턴 사용자 입력으로 확인 안 됨(§5.1 "수락됨") | 수락 확인 → held_watch | 불필요 |
-| H4 | 첨부 준비 전 | `input_payload.rs:143`, `ingress.rs` Hold::Uploads | 내려받기 완료 | 불필요 |
+| H4 | 첨부 준비 전 | `input_payload.rs`, `ingress.rs` Hold::Uploads | 내려받기 완료 | 불필요 |
 | H5 | 재시작 복구 중 | `ingress::ingress_hold`(`queue_io/input_owner/ingress.rs:192-198`) | R8 wake | 불필요 |
 | H6 | 세션 전환·restart gate·effort restart | 전이 잠금, OI:190-199 | `Gate::Drop` | 불필요 |
 | H7 | writer boot | OI:200-223 | writer-ready | 불필요 |

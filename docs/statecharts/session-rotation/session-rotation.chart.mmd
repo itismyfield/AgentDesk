@@ -1,0 +1,75 @@
+---
+title: "#8472 협조적 세션 회전"
+---
+stateDiagram-v2
+  state "요청 기회 평가" as Idle
+  state "PG 소진" as Consumed
+  state "Owner 시도 커밋" as Committed
+  state "래치 유지 · 송신 0" as SpentUnsent
+  state "요청 송신 1회" as Asked
+  state "본문·receipt 저장" as Staged
+  state "Owner 장벽 · Old/New UUID·nonce 및 효과 ID 저장" as Installing
+  state "PG marker 확인" as Claimed
+  state "같은 종료 효과 정산" as ExitPending
+  state "정확한 Old 종료" as OldEnded
+  state "같은 Old source 최종 capture와 게시 정산" as Drain
+  state "같은 New 기동 · 자기 시작 · attach" as LaunchPending
+  state "첫 seed 수락 증거" as Seeded
+  state "PG selector publication" as Publish
+  state "CAS false · canonical row 재조회" as Recheck
+  state "Owner 완료·해제·취소 커밋" as Terminal
+  state "clear 효과 정산과 teardown" as Cleanup
+  state "같은 op·owner의 PG marker 해제" as ReleaseMarker
+  state "Loading · Owner 복원" as Load
+  state "direct catalog 복원 · 빈 큐 watch 재등록" as Restore
+  state "일반 입력 재개" as Ready
+
+  [*] --> Idle
+  Idle --> Consumed: 적격이고 PG insert 성공
+  Idle --> Ready: 미지원 또는 부적격
+  Consumed --> Committed: 같은 op와 실행 확인
+  Consumed --> SpentUnsent: Owner 실패 / crash / 권한 변경
+  Committed --> SpentUnsent: 송신 전 crash / 권한 변경
+  Committed --> Asked: 휘발 permit 소진
+  Asked --> Staged: handoff 제출
+  Asked --> Terminal: 만료 / 취소
+  Staged --> Installing: 요청 턴 완료 · fresh drain · manifest 준비
+  Staged --> Terminal: 자격 상실
+  Installing --> Claimed: PG 조건부 claim 후 Owner 기록
+  Installing --> Terminal: claim 자격 상실
+  Claimed --> ExitPending: exact exit 효과 arm
+  ExitPending --> ExitPending: 관측 불명 / 수락 뒤 실제 종료 대기
+  ExitPending --> Terminal: 수신자가 닫은 같은 효과 ID를 조회로 확인(Owner가 폐쇄를 만들지 않음)
+  ExitPending --> OldEnded: exact 종료 증거
+  OldEnded --> Drain: 종료 뒤 최종 경계 확인
+  Drain --> Drain: Prepared · POST · ACK/history · 같은 piece 재시도
+  Drain --> LaunchPending: 최종 capture 및 출력 정산
+  LaunchPending --> Seeded: 같은 효과의 첫 user record
+  LaunchPending --> Terminal: 확정 실패와 exact cleanup
+  LaunchPending --> Publish: exact 자기 시작의 DB 게시
+  Seeded --> Publish: 게시 권한 확인
+  Publish --> Recheck: CAS false 또는 성공 ACK 유실 뒤 재시도
+  Recheck --> Recheck: 조회 불명
+  Recheck --> Publish: 자기 receipt 복구
+  Recheck --> Terminal: 외부 선택 보존 / clear·삭제
+  Publish --> Terminal: seed 증거와 최신 자기 receipt
+  Publish --> Rollback: seed 확정 실패·New 정리 뒤 자기 게시 유지
+  Rollback --> Terminal: 자기 event 조건부 Old 복원 / 외부 선택이면 유지
+  ExitPending --> Cleanup: 영속 제어 취소
+  LaunchPending --> Cleanup: 영속 제어 취소
+  Cleanup --> Terminal: 효과 정산 결과 기록
+  Terminal --> ReleaseMarker: clear라면 teardown 확인 후
+  ReleaseMarker --> Ready: local fence 해제
+  Installing --> Load: crash
+  ExitPending --> Load: crash
+  Drain --> Load: crash
+  LaunchPending --> Load: crash
+  Publish --> Load: crash
+  Cleanup --> Load: crash
+  ReleaseMarker --> Load: crash
+  Load --> Restore: UUID·nonce·효과·제어 및 PG 대조
+  Restore --> ExitPending: 기존 exit 정산
+  Restore --> LaunchPending: 기존 launch 정산
+  Restore --> Recheck: 기존 selector 결과 정산
+  Restore --> ReleaseMarker: terminal commit 확인
+  SpentUnsent --> Ready

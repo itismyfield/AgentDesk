@@ -11,9 +11,6 @@
 //! Expiry is recomputed from scratch every tick, so a returning producer
 //! un-expires its channel with no state to undo.
 
-#[cfg(test)]
-use std::path::Path;
-
 use super::super::session_enrichment::ExecutorWitness;
 use super::composite::{ReachabilityInputs, RowlessTurn, TranscriptLiveness, age_secs};
 use super::ledger::ReachabilityLedger;
@@ -36,33 +33,11 @@ pub(in crate::services::discord) const LEDGER_OBSERVATION_TTL_TICKS: u64 = 20;
 pub(in crate::services::discord) const LEDGER_OBSERVATION_TTL_SECS: u64 =
     LEDGER_OBSERVATION_TTL_TICKS * REACHABILITY_OBSERVATION_INTERVAL_SECS;
 
-/// Shortest interval at which a scheduled producer re-stamps its ledger, and
-/// therefore the upper bound on [`LEDGER_OBSERVATION_TTL_SECS`] (#5942).
-///
-/// A runtime fact mirrored into a constant with no self-check: a routine
-/// added via `/api/routines` faster than this makes it stale silently. The
-/// failure mode is fail-safe — such a channel simply never expires — so this
-/// is a risk tracked in #5942, not a gate.
-#[cfg(test)]
-pub(in crate::services::discord) const SHORTEST_PERIODIC_PRODUCER_PERIOD_SECS: u64 = 1_800;
-
 /// Published `reason` for an expired entry (#5942). Deliberately NOT a
 /// `ReachabilityUnknownReason` — expiry is a different answer from "unknown"
 /// and would otherwise inherit `Unknown`'s polarity through every reader that
 /// switches on the variant.
 pub(in crate::services::discord) const EXPIRED_REASON: &str = "ledger_unobserved_past_ttl";
-
-/// When the ledger file was last committed (#5942). Uses the file's own mtime
-/// as the clock — every writer in `super::ledger` publishes the whole record
-/// via `runtime_store::atomic_write`'s rename, so mtime already means "last
-/// observation tick committed" with no schema field to add or migrate.
-/// An unreadable clock returns `None`, which never expires anything.
-#[cfg(test)]
-pub(in crate::services::discord) fn ledger_committed_at_epoch_ms(path: &Path) -> Option<u64> {
-    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
-    let since_epoch = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
-    u64::try_from(since_epoch.as_millis()).ok()
-}
 
 /// How long this ledger has been abandoned, or `None` if it has not been
 /// (#5942). Returns an age rather than a bool so a verdict can report whether

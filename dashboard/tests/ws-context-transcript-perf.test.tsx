@@ -636,11 +636,27 @@ describe("CopyWell preview cap, synchronous value switch & full copy", () => {
   });
 });
 
-function resolveOracleStatus(event: SessionTranscriptEvent, result?: SessionTranscriptEvent | null) {
-  const raw = `${event.status ?? ""} ${result?.status ?? ""}`.toLowerCase();
-  if (event.is_error || result?.is_error || event.kind === "error" || /fail|error|err|reject|denied|timeout/.test(raw)) return "failed";
-  if (/wait|ask|pending|approval|confirm|queued/.test(raw)) return "waiting";
-  if (/run|active|in_progress|progress|working/.test(raw)) return "running";
+const ORACLE_ERR_RE = /\b(fail|failed|error|err|reject|rejected|denied|timeout)\b/;
+const ORACLE_WAIT_RE = /\b(wait|waiting|ask|pending|approval|confirm|queued)\b/;
+const ORACLE_RUN_RE = /\b(running|active|in_progress|working)\b/;
+
+function resolveOracleStatus(
+  event: SessionTranscriptEvent,
+  result?: SessionTranscriptEvent | null,
+  settled = false,
+) {
+  if (event.is_error || result?.is_error || event.kind === "error") return "failed";
+  if (result) {
+    const resRaw = (result.status ?? "").toLowerCase();
+    if (ORACLE_ERR_RE.test(resRaw)) return "failed";
+    if (ORACLE_WAIT_RE.test(resRaw)) return "waiting";
+    if (ORACLE_RUN_RE.test(resRaw)) return settled ? "done" : "running";
+    return "done";
+  }
+  const evRaw = (event.status ?? "").toLowerCase();
+  if (ORACLE_ERR_RE.test(evRaw)) return "failed";
+  if (ORACLE_WAIT_RE.test(evRaw)) return "waiting";
+  if (ORACLE_RUN_RE.test(evRaw)) return settled ? "done" : "running";
   return "done";
 }
 
@@ -648,6 +664,9 @@ function oracleBuildTurnToolSummary(
   transcript: SessionTranscript,
   events: SessionTranscriptEvent[],
 ) {
+  const settled =
+    Boolean(transcript.assistant_message?.trim()) ||
+    events.some((ev) => ev.kind === "result" || ev.kind === "assistant");
   const usedResults = new Set<number>();
   const calls: Array<{ id: string; toolId: string; status: string; input: string; run: string }> = [];
   for (let i = 0; i < events.length; i += 1) {
@@ -673,7 +692,7 @@ function oracleBuildTurnToolSummary(
       calls.push({
         id: `${transcript.turn_id}-call-${calls.length + 1}`,
         toolId: name,
-        status: resolveOracleStatus(event, paired),
+        status: resolveOracleStatus(event, paired, settled),
         input,
         run: transcript.turn_id,
       });
@@ -683,7 +702,7 @@ function oracleBuildTurnToolSummary(
       calls.push({
         id: `${transcript.turn_id}-call-${calls.length + 1}`,
         toolId: name,
-        status: resolveOracleStatus(event),
+        status: resolveOracleStatus(event, null, settled),
         input,
         run: transcript.turn_id,
       });

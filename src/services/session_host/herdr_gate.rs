@@ -122,12 +122,6 @@ fn herdr_key(key: HostKey) -> &'static str {
     }
 }
 
-/// Test seam: Herdr's key name for `key`.
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn herdr_key_for_test(key: HostKey) -> &'static str {
-    herdr_key(key)
-}
-
 #[derive(Default)]
 struct ExecutionFence {
     state: Mutex<(bool, bool)>, // active permit, closing
@@ -450,12 +444,6 @@ impl HerdrTarget {
         mutation: Mutation,
     ) -> Result<impl Sized + use<>, HerdrGateRefusal> {
         self.0.fence.acquire(mutation)
-    }
-
-    /// Test seam: sends `request` on the pinned judgment, as the input executor does.
-    #[cfg(all(any(test, feature = "test-support"), unix))]
-    pub fn send_pinned_for_test(&self, request: HerdrRequest) -> Result<HostMutation, HostError> {
-        self.send_pinned(request)
     }
 
     /// Keeps this nonce closed and excludes all pane writes through settlement.

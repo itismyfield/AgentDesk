@@ -198,36 +198,6 @@ pub fn submit_owned_for_test(
     )
 }
 
-/// The readiness retry loop with injected readiness and sleep, for tests outside this module.
-#[cfg(any(test, feature = "test-support"))]
-pub fn submit_using_for_test(
-    transcript_path_string: &str,
-    fresh_turn_start_offset: u64,
-    ready: impl FnMut() -> Result<(), SubmissionError>,
-    sleep: impl FnMut(std::time::Duration),
-    tmux_session_name: &str,
-) -> Result<Submitted, SubmissionError> {
-    submit_using(
-        transcript_path_string,
-        fresh_turn_start_offset,
-        ready,
-        sleep,
-        tmux_session_name,
-    )
-}
-
-/// The readiness exhaustion message, for tests outside this module.
-#[cfg(any(test, feature = "test-support"))]
-pub fn exhausted_for_test(detail: Option<&str>) -> String {
-    exhausted(detail)
-}
-
-/// The fresh prompt readiness attempt limit, for tests outside `claude`.
-#[cfg(any(test, feature = "test-support"))]
-pub fn claude_tui_fresh_prompt_max_ready_attempts_for_test() -> usize {
-    CLAUDE_TUI_FRESH_PROMPT_MAX_READY_ATTEMPTS
-}
-
 pub(super) fn observe(
     transcript_path_string: &str,
     sender: Sender<StreamMessage>,

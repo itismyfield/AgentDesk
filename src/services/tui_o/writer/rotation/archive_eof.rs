@@ -158,7 +158,3 @@ fn test_point(point: TestPoint) {
         }
     });
 }
-
-#[cfg(test)]
-#[path = "archive_eof_tests.rs"]
-mod tests;

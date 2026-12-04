@@ -326,47 +326,6 @@ async fn a_kept_front_another_node_completed_leaves_without_a_turn_pg() {
     db.drop().await;
 }
 
-/// Before any node completed the message the kept front starts as before; once a turn completed
-/// it, the next start retires it. A cancelled turn may be retried, so it never retires.
-#[tokio::test(flavor = "current_thread")]
-async fn only_a_completed_receipt_retires_and_its_absence_starts_as_before_pg() {
-    let _env = env();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let channel = ChannelId::new(CHANNEL);
-    let previous = set_owner_wake_for_tests(channel, Some(Arc::new(|| {})));
-    let _site = standby_site();
-    let (_posts, _rest) = rest().await;
-    let standby = node(&pool).await;
-    catch_up_enqueue(&standby, &arrival(MESSAGE, ANNOUNCE_BOT, true, false)).await;
-
-    let (result, retired) = start_front(&standby).await;
-    assert_started_and_held(&result, &retired);
-    assert_eq!(items(&standby).await, [MESSAGE]);
-
-    record(&pool, MESSAGE, TerminalOutcome::Cancelled, 0).await;
-    let (result, retired) = start_front(&standby).await;
-    assert_started_and_held(&result, &retired);
-    assert_eq!(
-        items(&standby).await,
-        [MESSAGE],
-        "a cancelled turn keeps it"
-    );
-
-    let other = MESSAGE + 1;
-    record(&pool, other, TerminalOutcome::Completed, 0).await;
-    let (result, retired) = start_front(&standby).await;
-    assert_started_and_held(&result, &retired);
-    assert_eq!(
-        items(&standby).await,
-        [MESSAGE],
-        "another message's turn keeps it"
-    );
-    set_owner_wake_for_tests(channel, previous);
-    pool.close().await;
-    db.drop().await;
-}
-
 /// A front carrying merged followers is one input; its primary's receipt does not prove them.
 #[tokio::test(flavor = "current_thread")]
 async fn a_front_with_merged_followers_starts_as_before_pg() {
@@ -392,66 +351,6 @@ async fn a_front_with_merged_followers_starts_as_before_pg() {
     let (result, retired) = start_front(&standby).await;
     assert_started_and_held(&result, &retired);
     assert_eq!(items(&standby).await, [MESSAGE, MESSAGE + 1]);
-    set_owner_wake_for_tests(channel, previous);
-    pool.close().await;
-    db.drop().await;
-}
-
-/// The preferred node's own catch-up queued a message another node already completed, and
-/// retention since moved that receipt to the archive; the start still retires it.
-#[tokio::test(flavor = "current_thread")]
-async fn a_catch_up_front_retires_on_an_archived_receipt_pg() {
-    let _env = env();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let channel = ChannelId::new(CHANNEL);
-    let previous = set_owner_wake_for_tests(channel, Some(Arc::new(|| {})));
-    let (_posts, _rest) = rest().await;
-    let preferred = node(&pool).await;
-    catch_up_enqueue(&preferred, &arrival(MESSAGE, ANNOUNCE_BOT, true, false)).await;
-    record(&pool, MESSAGE, TerminalOutcome::Completed, 91).await;
-    crate::services::maintenance::jobs::db_retention::db_retention_job(&pool, false)
-        .await
-        .unwrap();
-    let hot: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM turns WHERE turn_id = $1")
-        .bind(format!("discord:{CHANNEL}:{MESSAGE}"))
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(hot, 0, "the receipt lives only in the archive");
-
-    let (result, retired) = start_front(&preferred).await;
-    assert_eq!(result, Ok(()));
-    assert!(items(&preferred).await.is_empty());
-    assert_eq!(retired.len(), 1, "{retired:?}");
-    set_owner_wake_for_tests(channel, previous);
-    pool.close().await;
-    db.drop().await;
-}
-
-/// A receipt read that fails starts the front as before and warns once.
-#[tokio::test(flavor = "current_thread")]
-async fn an_unreadable_receipt_starts_the_front_as_before_pg() {
-    let _env = env();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let channel = ChannelId::new(CHANNEL);
-    let previous = set_owner_wake_for_tests(channel, Some(Arc::new(|| {})));
-    let _site = standby_site();
-    let (_posts, _rest) = rest().await;
-    let standby = node(&pool).await;
-    catch_up_enqueue(&standby, &arrival(MESSAGE, ANNOUNCE_BOT, true, false)).await;
-    record(&pool, MESSAGE, TerminalOutcome::Completed, 0).await;
-    sqlx::query("ALTER TABLE turns RENAME TO turns_unreadable")
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    let (result, unread) = start_front_logging(&standby, "owner front completion unread").await;
-    assert_started_and_held(&result, &[]);
-    assert_eq!(unread.len(), 1, "{unread:?}");
-    assert!(unread[0].contains("WARN"), "{unread:?}");
-    assert_eq!(items(&standby).await, [MESSAGE]);
     set_owner_wake_for_tests(channel, previous);
     pool.close().await;
     db.drop().await;

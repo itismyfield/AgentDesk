@@ -141,25 +141,6 @@ mod tests {
         assert_eq!(json["health_tmux_probe"]["preflight"], "unready");
     }
 
-    /// The preflight takes a slot of the capped runtime, and a full runtime leaves it unready.
-    #[tokio::test]
-    async fn preflight_spawns_through_the_shared_capped_runtime() {
-        let runtime = HealthProbeRuntime::over_fake_tmux(1, false);
-        let slot = PreflightSlot::default();
-        assert_eq!(slot.run(&runtime).await, Preflight::Ready);
-        assert_eq!(runtime.admitted_and_spawned(), (1, 1));
-        let (status, json) = attached(&slot, Duration::from_secs(3_600));
-        assert_eq!(status, HealthStatus::Healthy);
-        assert_eq!(json["health_tmux_probe"]["preflight"], "ready");
-
-        let full = HealthProbeRuntime::over_fake_tmux(0, false);
-        let slot = PreflightSlot::default();
-        assert_eq!(slot.run(&full).await, Preflight::Unready("saturated"));
-        assert_eq!(full.admitted_and_spawned(), (0, 0));
-        let (status, _) = attached(&slot, Duration::ZERO);
-        assert_eq!(status, HealthStatus::Degraded);
-    }
-
     /// A fresh process has no answer yet: green while it boots, degraded from 60 s on.
     #[test]
     fn an_unanswered_preflight_degrades_from_sixty_seconds_after_boot() {

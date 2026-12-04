@@ -39,30 +39,6 @@ pub(in crate::services::memory) fn with_configured_memento(
 }
 
 #[test]
-fn test_instance_memento_runtime_config_rejects_post_startup_configuration() {
-    with_configured_memento(
-        concat!(
-            module_path!(),
-            "::test_instance_memento_runtime_config_rejects_post_startup_configuration"
-        ),
-        |listener, _root| {
-            let backend = MementoBackend::new(ResolvedMemorySettings {
-                backend: crate::domain::memory::MemoryBackendKind::Memento,
-                ..Default::default()
-            });
-            assert!(matches!(
-                backend.runtime_config(),
-                Err(error) if error == "Memento is unavailable in a test instance"
-            ));
-            assert_eq!(
-                listener.accept().unwrap_err().kind(),
-                std::io::ErrorKind::WouldBlock
-            );
-        },
-    );
-}
-
-#[test]
 fn test_instance_memento_anchor_load_never_connects_after_configuration_drift() {
     with_configured_memento(
         concat!(

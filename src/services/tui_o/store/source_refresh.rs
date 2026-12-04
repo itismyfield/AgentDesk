@@ -344,6 +344,7 @@ impl ChannelStore {
             finish(dir)?;
             store.sources = spool::recover_sources(dir, &init, &projected)?;
             store.ledger = projected;
+            store.ledger_revision = store.ledger_revision.wrapping_add(1);
             store.init = init;
             Ok(())
         })

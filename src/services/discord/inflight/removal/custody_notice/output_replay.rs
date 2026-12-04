@@ -97,15 +97,27 @@ fn read(root: &std::path::Path, slice: &Slice, replaying: bool) -> Verdict {
 
     let (channel, path, file, range) =
         (slice.channel, slice.path.as_path(), slice.file, slice.range);
-    let Some(cursor) = delivery_evidence::source(root, channel, path, file) else {
-        return Verdict::Unsettled;
+    let deadline = Instant::now() + Duration::from_millis(500);
+    let Some((cursor, version)) =
+        delivery_evidence::source_for_turn(root, channel, path, file, range, None, deadline)
+    else {
+        // A bound source may still be waiting for capture. Its cursor can justify waiting
+        // but cannot supply a layout for interpreting already-posted pieces.
+        return if replaying
+            && delivery_evidence::source_cursor(root, channel, path, file)
+                .is_some_and(|cursor| !cursor.retired)
+        {
+            Verdict::Pending
+        } else {
+            Verdict::Unsettled
+        };
     };
     let pending = if replaying && !cursor.retired {
         Verdict::Pending
     } else {
         Verdict::Unsettled
     };
-    let deadline = Instant::now() + Duration::from_millis(500);
+    let captured_through = cursor.captured_through;
     let query = Query {
         provider: &slice.provider,
         channel,
@@ -113,7 +125,7 @@ fn read(root: &std::path::Path, slice: &Slice, replaying: bool) -> Verdict {
         file,
         range,
     };
-    let Some(plan) = o_delivery_manifest::build_replay(root, query, deadline) else {
+    let Some(plan) = o_delivery_manifest::build_replay(query, cursor, version, deadline) else {
         return pending;
     };
     let requested: Vec<_> = plan
@@ -147,7 +159,7 @@ fn read(root: &std::path::Path, slice: &Slice, replaying: bool) -> Verdict {
             _ => remaining = true,
         }
     }
-    if !remaining && cursor.captured_through >= plan.range.1 {
+    if !remaining && captured_through >= plan.range.1 {
         Verdict::Posted
     } else {
         pending
