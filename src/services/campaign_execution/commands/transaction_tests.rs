@@ -1,6 +1,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use adk_test_support::test_support::wait::{await_within, poll_within};
 use sqlx::PgPool;
 
 use crate::db::auto_queue::test_support::TestPostgresDb;
@@ -65,25 +66,6 @@ impl Harness {
     }
 }
 
-async fn wait_for_blocker(pool: &PgPool, waiter: i32, blocker: i32) {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let waiting: bool = sqlx::query_scalar("SELECT $1 = ANY(pg_blocking_pids($2))")
-                .bind(blocker)
-                .bind(waiter)
-                .fetch_one(pool)
-                .await
-                .unwrap();
-            if waiting {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("the second command must reach the held campaign lock");
-}
-
 #[tokio::test]
 async fn facts_are_read_after_campaign_lock_wait_pg() {
     let h = Harness::new().await;
@@ -125,11 +107,26 @@ async fn facts_are_read_after_campaign_lock_wait_pg() {
         )
         .await
     });
-    wait_for_blocker(&h.pool, second_pid, first_pid).await;
+    poll_within(
+        async || {
+            let waiting: bool = sqlx::query_scalar("SELECT $1 = ANY(pg_blocking_pids($2))")
+                .bind(first_pid)
+                .bind(second_pid)
+                .fetch_one(&h.pool)
+                .await
+                .unwrap();
+            waiting
+                .then_some(())
+                .ok_or_else(|| format!("backend {second_pid} is not blocked by {first_pid}"))
+        },
+        Duration::from_secs(10),
+        "waiting for the second campaign command to reach the held lock",
+    )
+    .await
+    .unwrap();
     first_tx.commit().await.unwrap();
-    let (second_tx, second_reply) = tokio::time::timeout(Duration::from_secs(10), pending)
+    let (second_tx, second_reply) = await_within(pending, Duration::from_secs(10))
         .await
-        .unwrap()
         .unwrap()
         .unwrap();
     second_tx.commit().await.unwrap();
