@@ -537,6 +537,176 @@ mod tests {
         (status, serde_json::from_slice(&bytes).unwrap_or_default())
     }
 
+    #[cfg(unix)]
+    pub(super) async fn assert_busy_tui_delivery_audit() {
+        use adk_discord::services::discord::adk_session::build_namespaced_session_key;
+
+        use crate::db::auto_queue::test_support::TestPostgresDb;
+        use crate::services::discord::health::{InjectPane, queue_texts, register_inject_runtime};
+        use crate::services::provider::ProviderKind;
+
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let pg_db = TestPostgresDb::create().await;
+        let pool = pg_db.connect_and_migrate().await;
+        let agents = [
+            ("inject-on", 6_245_121_u64, "external"),
+            ("inject-off", 6_245_122, "off"),
+            ("inject-menu", 6_245_123, "external"),
+            ("inject-unconfirmed", 6_245_124, "external"),
+        ];
+        let channels = agents.map(|(_, channel, _)| channel);
+        for (agent, channel, _) in agents {
+            let seed = crate::db::agents::insert_agent_channels_for_tests;
+            seed(&pool, agent, Some(&channel.to_string()), None).await;
+        }
+        let registry = Arc::new(HealthRegistry::new());
+        let shared = register_inject_runtime(&registry, &channels, Some(pool.clone())).await;
+        let [on, off, menu, unconfirmed] = agents.map(|(_, ch, mode)| InjectPane::new(ch, mode));
+        // The A-plan reads the pane once before its paste, so this veto now comes from a menu.
+        menu.menu();
+        unconfirmed.set("fail_paste", "");
+        let session_key =
+            build_namespaced_session_key(&shared.token_hash, &ProviderKind::Claude, &on.session());
+        sqlx::query(
+            "INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id)
+             VALUES ($1, 'claude', 'turn_active', 'discord_channel', $2, $3)",
+        )
+        .bind(&session_key)
+        .bind(&shared.token_hash)
+        .bind(channels[0].to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let token = "turn-deliver-test-server-token";
+        let claimed_agent = "turn-deliver-claimed-agent";
+        let text = "turn-deliver-private-input";
+        let mut config = crate::config::Config::default();
+        config.server.auth_token = Some(token.into());
+        let origin = format!("http://127.0.0.1:{}", config.server.port);
+        let app = router_with(config, Some(pool.clone()), Some(registry));
+
+        let input = json!({"text": text, "author_discord_user_id": "200", "source": "imessage"});
+        let mut observed = Vec::new();
+        for ((agent, channel, _), pane) in agents.iter().zip([&on, &off, &menu, &unconfirmed]) {
+            let request = Request::builder()
+                .method(Method::POST)
+                .uri(format!("/agents/{agent}/turn/deliver"))
+                .header("content-type", "application/json")
+                .header("x-agent-id", claimed_agent)
+                .extension(crate::server::routes::auth::loopback_peer());
+            let request = if *channel == channels[1] {
+                request.header("origin", origin.as_str())
+            } else {
+                request.header("authorization", format!("Bearer {token}"))
+            };
+            let (status, body) =
+                answer(&app, request.body(Body::from(input.to_string())).unwrap()).await;
+            let field = |name: &str| match body.get(name) {
+                None => "-".to_string(),
+                Some(value) => value.as_str().unwrap_or("null").to_string(),
+            };
+            let queued = queue_texts(&shared, *channel).await.len();
+            // A queued reply names a fresh reservation id on this channel.
+            let prefix = format!("discord:{channel}:");
+            let turn = field("turn_id");
+            let turn = if turn.starts_with(&prefix) {
+                format!("{prefix}*")
+            } else {
+                turn
+            };
+            observed.push(format!(
+                "{agent}: {} {} turn={turn} reason={} veto={} detail={} keys={:?} tmux={} queued={queued}",
+                status.as_u16(),
+                field("delivery"),
+                field("reason"),
+                field("inject_veto"),
+                field("detail"),
+                pane.keys(),
+                pane.tmux_calls() > 0,
+            ));
+        }
+        assert_eq!(
+            observed,
+            [
+                "inject-on: 200 injected turn=null reason=null veto=- detail=- keys=[\"paste-buffer\", \"send-keys\"] tmux=true queued=0",
+                "inject-off: 200 queued turn=discord:6245122:* reason=external_turn_active veto=- detail=- keys=[] tmux=false queued=1",
+                "inject-menu: 200 queued turn=discord:6245123:* reason=handed_back veto=modal detail=- keys=[] tmux=true queued=1",
+                "inject-unconfirmed: 200 unconfirmed turn=null reason=inject_unconfirmed veto=- detail=paste_failed keys=[] tmux=true queued=0",
+            ]
+        );
+        assert!(on.transcript_recorded_the_paste());
+        let alerts = crate::services::observability::events::recent(10_000);
+        let alerted = |channel: u64| {
+            alerts.iter().any(|event| {
+                event.event_type == "busy_inject_unconfirmed" && event.channel_id == Some(channel)
+            })
+        };
+        assert_eq!(channels.map(alerted), [false, false, false, true]);
+
+        let rows: Vec<(String, String, String, String, Value)> = sqlx::query_as(
+            "SELECT entity_type, entity_id, action, actor, detail FROM audit_logs ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            rows.iter()
+                .filter(|(_, _, _, _, detail)| detail["outcome"] == "injected")
+                .count(),
+            1,
+            "confirmed pane injection must produce one audit row"
+        );
+        let [on_channel, off_channel, menu_channel, _] = channels.map(|id| id.to_string());
+        let expected = [
+            (
+                "session",
+                &session_key,
+                "api:server-admin",
+                &on_channel,
+                "injected",
+            ),
+            (
+                "channel",
+                &off_channel,
+                "api:loopback",
+                &off_channel,
+                "queued",
+            ),
+            (
+                "channel",
+                &menu_channel,
+                "api:server-admin",
+                &menu_channel,
+                "queued",
+            ),
+        ];
+        assert_eq!(rows.len(), expected.len());
+        for (
+            (entity_type, entity_id, action, actor, detail),
+            (kind, id, caller, channel, outcome),
+        ) in rows.iter().zip(expected)
+        {
+            assert_eq!(
+                (
+                    entity_type.as_str(),
+                    entity_id,
+                    action.as_str(),
+                    actor.as_str()
+                ),
+                (kind, id, "inject", caller)
+            );
+            assert_eq!(detail, &json!({"channel_id": channel, "outcome": outcome}));
+            let detail = detail.to_string();
+            for secret in [text, token, claimed_agent] {
+                assert!(!detail.contains(secret));
+            }
+        }
+        drop(app);
+        pool.close().await;
+        pg_db.drop().await;
+    }
+
     fn body(author: Value) -> String {
         json!({"text": "status?", "author_discord_user_id": author}).to_string()
     }
