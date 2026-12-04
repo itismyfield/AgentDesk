@@ -561,3 +561,7 @@ impl std::error::Error for QueuedHold {}
 #[path = "admission_tests.rs"]
 pub(in crate::services::discord::router) mod tests;
 
+#[cfg(test)]
+#[path = "admission_notice_tests.rs"]
+mod notice_tests;
+

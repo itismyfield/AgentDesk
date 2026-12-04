@@ -15,7 +15,7 @@
 | body 없는 최종 거절, 실패 영수증, 안내 의도 1개 | `src/services/turn_orchestrator/queued_head/v2/refused.rs:12`–`:63` | 같은 처분을 attempt 이전 front에도 제공한다 |
 | 복원된 Idle로 Busy writer가 직접 전송하지 않음 | `src/services/claude_tui/host_input/busy.rs:245`; `src/services/claude_tui/host_input/busy/idle_compaction_tests.rs` (removed) | main 검사를 보존하고 회귀 시험에 포함 |
 
-기존 #8214 PG 시험 `src/services/discord/router/message_handler/provider_dispatch_idle_compaction_tests.rs:8`은 실제 front의 wake/delivery를 확인한다. 단, 현재 실행의 SessionStart 증거가 있는 경우이므로 #8222의 proof 없는 재시작 재현을 대신하지 않는다. 이 레그에서 제품 PG 시험을 실행하거나 통과했다고 주장하지 않는다.
+기존 #8214 PG 시험 `src/services/discord/router/message_handler/provider_dispatch_idle_compaction_tests.rs` (삭제됨)은 실제 front의 wake/delivery를 확인한다. 단, 현재 실행의 SessionStart 증거가 있는 경우이므로 #8222의 proof 없는 재시작 재현을 대신하지 않는다. 이 레그에서 제품 PG 시험을 실행하거나 통과했다고 주장하지 않는다.
 
 ## 2. 진입점 전수표와 모델 값의 출처
 

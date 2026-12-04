@@ -2626,21 +2626,13 @@ src/
 │   │   │   │   └── worker_handoff.rs
 │   │   │   ├── intake_dispatch/
 │   │   │   │   ├── queued/
-│   │   │   │   │   ├── transition_busy_tests/
-│   │   │   │   │   │   └── retry_tests.rs
 │   │   │   │   │   ├── clear_discard_tests.rs
 │   │   │   │   │   ├── decision_tests.rs
 │   │   │   │   │   ├── race_loss.rs
 │   │   │   │   │   └── transition_busy_tests.rs
 │   │   │   │   ├── tests/
-│   │   │   │   │   ├── owner_ingress_tests/
-│   │   │   │   │   │   └── readiness_member_tests.rs
 │   │   │   │   │   ├── admission_policy_reentry_tests.rs
-│   │   │   │   │   ├── codex_turn_hold.rs
-│   │   │   │   │   ├── fallback_queued_tests.rs
-│   │   │   │   │   ├── final_guards.rs
-│   │   │   │   │   ├── owner_ingress_tests.rs
-│   │   │   │   │   └── replay_hold.rs
+│   │   │   │   │   └── final_guards.rs
 │   │   │   │   ├── attachment.rs
 │   │   │   │   ├── boot_custody.rs
 │   │   │   │   ├── home_order_tests.rs
@@ -2663,7 +2655,6 @@ src/
 │   │   │   │   ├── component_events.rs
 │   │   │   │   ├── decision_guard_tests.rs
 │   │   │   │   ├── gate.rs
-│   │   │   │   ├── live_entry_tests.rs
 │   │   │   │   ├── queue_effects.rs
 │   │   │   │   ├── reply_context.rs
 │   │   │   │   ├── stale_turn.rs
@@ -2677,21 +2668,14 @@ src/
 │   │   │   │   ├── headless_turn/
 │   │   │   │   │   ├── process_mailbox/
 │   │   │   │   │   │   ├── bridge_tests.rs
-│   │   │   │   │   │   ├── routine_presentation_tests.rs
 │   │   │   │   │   │   └── tests.rs
-│   │   │   │   │   ├── replay_start_tests/
-│   │   │   │   │   │   ├── routine_policy_tests.rs
-│   │   │   │   │   │   └── routine_provider_model_tests.rs
 │   │   │   │   │   ├── admission.rs
 │   │   │   │   │   ├── entrypoints.rs
-│   │   │   │   │   ├── foreign_row_refusal_tests.rs
 │   │   │   │   │   ├── isolated_context.rs
 │   │   │   │   │   ├── isolated_context_tests.rs
 │   │   │   │   │   ├── isolated_context_thread_tests.rs
 │   │   │   │   │   ├── process_mailbox.rs
-│   │   │   │   │   ├── recovery_context_take_order_tests.rs
 │   │   │   │   │   ├── replay_start.rs
-│   │   │   │   │   ├── replay_start_origin_tests.rs
 │   │   │   │   │   ├── replay_start_tests.rs
 │   │   │   │   │   ├── routine_metadata.rs
 │   │   │   │   │   ├── routine_result_process.rs
@@ -2718,16 +2702,13 @@ src/
 │   │   │   │   │   │   └── restore_tests.rs
 │   │   │   │   │   ├── worker_entry/
 │   │   │   │   │   │   ├── custody_pg_tests.rs
-│   │   │   │   │   │   ├── dispatch_guard_pg_tests.rs
 │   │   │   │   │   │   ├── goal_fresh_pg_tests.rs
 │   │   │   │   │   │   └── preserve_cancel_tests.rs
 │   │   │   │   │   ├── adk_thread.rs
 │   │   │   │   │   ├── claim_bootstrap.rs
 │   │   │   │   │   ├── context.rs
 │   │   │   │   │   ├── dispatch_runtime.rs
-│   │   │   │   │   ├── dispatch_runtime_tests.rs
 │   │   │   │   │   ├── feature_settings.rs
-│   │   │   │   │   ├── first_key_gate_paths_tests.rs
 │   │   │   │   │   ├── host_refusal.rs
 │   │   │   │   │   ├── inflight_create_log.rs
 │   │   │   │   │   ├── intake_dispatch.rs
@@ -2749,8 +2730,6 @@ src/
 │   │   │   │   ├── provider_dispatch/
 │   │   │   │   │   ├── owner_input/
 │   │   │   │   │   │   ├── native_input/
-│   │   │   │   │   │   │   ├── tests/
-│   │   │   │   │   │   │   │   └── activation_e2e_tests.rs
 │   │   │   │   │   │   │   └── tests.rs
 │   │   │   │   │   │   ├── busy_source.rs
 │   │   │   │   │   │   ├── busy_turn.rs
@@ -2758,8 +2737,6 @@ src/
 │   │   │   │   │   │   ├── pending_attached.rs
 │   │   │   │   │   │   └── preclaim_wait.rs
 │   │   │   │   │   ├── owner_input_idle_tests/
-│   │   │   │   │   │   ├── metadata_hold/
-│   │   │   │   │   │   │   └── review_tests.rs
 │   │   │   │   │   │   └── metadata_hold.rs
 │   │   │   │   │   ├── start_failure/
 │   │   │   │   │   │   └── herdr_unsent_unwind.rs
@@ -2767,36 +2744,18 @@ src/
 │   │   │   │   │   │   └── admission_tests.rs
 │   │   │   │   │   ├── handoff_retry_tests.rs
 │   │   │   │   │   ├── owner_input.rs
-│   │   │   │   │   ├── owner_input_bootstrap_tests.rs
-│   │   │   │   │   ├── owner_input_busy_gate_tests.rs
-│   │   │   │   │   ├── owner_input_busy_race_tests.rs
-│   │   │   │   │   ├── owner_input_carried_restart_tests.rs
 │   │   │   │   │   ├── owner_input_codex_native_tests.rs
 │   │   │   │   │   ├── owner_input_codex_tests.rs
-│   │   │   │   │   ├── owner_input_effort_refused_tests.rs
-│   │   │   │   │   ├── owner_input_herdr_attached_tests.rs
 │   │   │   │   │   ├── owner_input_herdr_busy_operation_tests.rs
-│   │   │   │   │   ├── owner_input_herdr_pending_tests.rs
-│   │   │   │   │   ├── owner_input_herdr_seed_tests.rs
 │   │   │   │   │   ├── owner_input_herdr_tests.rs
 │   │   │   │   │   ├── owner_input_idle_tests.rs
-│   │   │   │   │   ├── owner_input_local_control_tests.rs
 │   │   │   │   │   ├── owner_input_native_read_tests.rs
-│   │   │   │   │   ├── owner_input_not_sent_tests.rs
-│   │   │   │   │   ├── owner_input_owned_stop_format_tests.rs
 │   │   │   │   │   ├── owner_input_owned_stop_tests.rs
-│   │   │   │   │   ├── owner_input_parent_tests.rs
-│   │   │   │   │   ├── owner_input_person_origin_tests.rs
-│   │   │   │   │   ├── owner_input_retained_marker_tests.rs
 │   │   │   │   │   ├── owner_input_rollback_tests.rs
-│   │   │   │   │   ├── owner_input_settled_front_tests.rs
 │   │   │   │   │   ├── owner_input_single_marker_tests.rs
 │   │   │   │   │   ├── owner_input_start_wait.rs
 │   │   │   │   │   ├── owner_input_start_wait_tests.rs
-│   │   │   │   │   ├── owner_input_stop_gate_tests.rs
 │   │   │   │   │   ├── owner_input_tests.rs
-│   │   │   │   │   ├── owner_input_turn_mode_tests.rs
-│   │   │   │   │   ├── owner_start_failure_tests.rs
 │   │   │   │   │   ├── producer_error_test_support.rs
 │   │   │   │   │   ├── replay_scope.rs
 │   │   │   │   │   ├── start_failure.rs
@@ -2804,25 +2763,8 @@ src/
 │   │   │   │   │   ├── start_failure_seed_tests.rs
 │   │   │   │   │   ├── start_failure_state_tests.rs
 │   │   │   │   │   └── stream_json_turn.rs
-│   │   │   │   ├── provider_dispatch_codex_herdr_followup_tests/
-│   │   │   │   │   └── clear_execute_tests.rs
-│   │   │   │   ├── provider_dispatch_codex_herdr_tests/
-│   │   │   │   │   └── restart_resume_tests.rs
-│   │   │   │   ├── provider_dispatch_herdr_http_start_tests/
-│   │   │   │   │   └── thread_ingress_tests.rs
-│   │   │   │   ├── provider_dispatch_herdr_tests/
-│   │   │   │   │   ├── closing_tests.rs
-│   │   │   │   │   ├── retry_wait_tests.rs
-│   │   │   │   │   └── seed_successor_tests.rs
 │   │   │   │   ├── provider_isolation/
 │   │   │   │   │   └── feature_settings.rs
-│   │   │   │   ├── root_replaced_recovery_tests/
-│   │   │   │   │   ├── clear_tests.rs
-│   │   │   │   │   ├── handoff_launch_tests.rs
-│   │   │   │   │   ├── policy_tests.rs
-│   │   │   │   │   ├── preclaim_retry_wait_tests.rs
-│   │   │   │   │   ├── preclaim_tests.rs
-│   │   │   │   │   └── wake_tests.rs
 │   │   │   │   ├── tui_followup/
 │   │   │   │   │   ├── busy_notice.rs
 │   │   │   │   │   ├── busy_refusal_reply_tests.rs
@@ -2838,14 +2780,9 @@ src/
 │   │   │   │   ├── input_payload.rs
 │   │   │   │   ├── intake_turn.rs
 │   │   │   │   ├── latency_spans.rs
-│   │   │   │   ├── owned_turn_start_fixture_tests.rs
-│   │   │   │   ├── owned_turn_start_tests.rs
 │   │   │   │   ├── pre_admission_control.rs
 │   │   │   │   ├── provider_dispatch.rs
-│   │   │   │   ├── provider_dispatch_codex_herdr_activation_tests.rs
 │   │   │   │   ├── provider_dispatch_codex_herdr_followup_tests.rs
-│   │   │   │   ├── provider_dispatch_codex_herdr_http_cancel_tests.rs
-│   │   │   │   ├── provider_dispatch_codex_herdr_pending_tests.rs
 │   │   │   │   ├── provider_dispatch_codex_herdr_retired_tests.rs
 │   │   │   │   ├── provider_dispatch_codex_herdr_tests.rs
 │   │   │   │   ├── provider_dispatch_codex_t14_actual_tests.rs
@@ -2854,28 +2791,19 @@ src/
 │   │   │   │   ├── provider_dispatch_herdr_busy_late_tests.rs
 │   │   │   │   ├── provider_dispatch_herdr_busy_running_tests.rs
 │   │   │   │   ├── provider_dispatch_herdr_clear_fence_tests.rs
-│   │   │   │   ├── provider_dispatch_herdr_dead_bound_tests.rs
 │   │   │   │   ├── provider_dispatch_herdr_exact_close_tests.rs
-│   │   │   │   ├── provider_dispatch_herdr_fresh_notice_tests.rs
 │   │   │   │   ├── provider_dispatch_herdr_http_start_tests.rs
-│   │   │   │   ├── provider_dispatch_herdr_internal_start_tests.rs
 │   │   │   │   ├── provider_dispatch_herdr_missing_input_tests.rs
 │   │   │   │   ├── provider_dispatch_herdr_missing_race_tests.rs
 │   │   │   │   ├── provider_dispatch_herdr_missing_success_tests.rs
-│   │   │   │   ├── provider_dispatch_herdr_native_work_tests.rs
 │   │   │   │   ├── provider_dispatch_herdr_reconnect_tests.rs
-│   │   │   │   ├── provider_dispatch_herdr_start_offset_tests.rs
 │   │   │   │   ├── provider_dispatch_herdr_tests.rs
 │   │   │   │   ├── provider_dispatch_herdr_tmux_launch_tests.rs
-│   │   │   │   ├── provider_dispatch_idle_compaction_tests.rs
 │   │   │   │   ├── provider_dispatch_idle_stash_tests.rs
-│   │   │   │   ├── provider_dispatch_live_end_tests.rs
-│   │   │   │   ├── provider_dispatch_restart_reply_tests.rs
 │   │   │   │   ├── provider_dispatch_restart_unrestorable_tests.rs
 │   │   │   │   ├── provider_dispatch_submission_tests.rs
 │   │   │   │   ├── provider_isolation.rs
 │   │   │   │   ├── provider_isolation_host_tests.rs
-│   │   │   │   ├── provider_isolation_seed_save_tests.rs
 │   │   │   │   ├── root_replaced_recovery_tests.rs
 │   │   │   │   ├── s1_entry_tests.rs
 │   │   │   │   ├── session_key_promotion_pipe_tests.rs

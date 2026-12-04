@@ -43,7 +43,7 @@ cancelled/failed/empty receipt, no receipt, or a failed read starts as before; t
 retire without a receipt (`RetiredOnlyAfterCompletion`). The model abstracts a turn still running
 on another node at handback (its receipt is not yet written; out of scope here), merged
 followers, and the queue notice count. Tests:
-`router/message_handler/provider_dispatch/owner_input_settled_front_tests.rs`.
+`router/message_handler/provider_dispatch/owner_input_settled_front_tests.rs` (삭제됨).
 
 Run from this directory with TLC 1.7.4:
 
