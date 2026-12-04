@@ -227,74 +227,7 @@ async fn a_reply_queued_behind_a_busy_turn_is_a_claimable_singleton_pg() {
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn the_route_injects_into_a_busy_tui_direct_turn_only_when_switched_on_pg() {
-    use crate::services::discord::health::{InjectPane, queue_texts, register_inject_runtime};
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    let agents = [
-        ("inject-on", 6_245_121_u64, "external"),
-        ("inject-off", 6_245_122, "off"),
-        ("inject-menu", 6_245_123, "external"),
-        ("inject-unconfirmed", 6_245_124, "external"),
-    ];
-    let channels = agents.map(|(_, channel, _)| channel);
-    for (agent, channel, _) in agents {
-        let seed = crate::db::agents::insert_agent_channels_for_tests;
-        seed(&pool, agent, Some(&channel.to_string()), None).await;
-    }
-    let registry = Arc::new(HealthRegistry::new());
-    let shared = register_inject_runtime(&registry, &channels, Some(pool.clone())).await;
-    let [on, off, menu, unconfirmed] = agents.map(|(_, ch, mode)| InjectPane::new(ch, mode));
-    // The A-plan reads the pane once before its paste, so this veto now comes from a menu.
-    menu.menu();
-    unconfirmed.set("fail_paste", "");
-    let app = router(Some(pool), Some(registry));
-
-    let input = json!({"text": "status?", "author_discord_user_id": "200", "source": "imessage"});
-    let mut observed = Vec::new();
-    for ((agent, channel, _), pane) in agents.iter().zip([&on, &off, &menu, &unconfirmed]) {
-        let (status, body) = deliver(&app, agent, &input.to_string()).await;
-        let field = |name: &str| match body.get(name) {
-            None => "-".to_string(),
-            Some(value) => value.as_str().unwrap_or("null").to_string(),
-        };
-        let queued = queue_texts(&shared, *channel).await.len();
-        // A queued reply names a fresh reservation id on this channel.
-        let prefix = format!("discord:{channel}:");
-        let turn = field("turn_id");
-        let turn = if turn.starts_with(&prefix) {
-            format!("{prefix}*")
-        } else {
-            turn
-        };
-        observed.push(format!(
-            "{agent}: {} {} turn={turn} reason={} veto={} detail={} keys={:?} tmux={} queued={queued}",
-            status.as_u16(),
-            field("delivery"),
-            field("reason"),
-            field("inject_veto"),
-            field("detail"),
-            pane.keys(),
-            pane.tmux_calls() > 0,
-        ));
-    }
-    assert_eq!(
-        observed,
-        [
-            "inject-on: 200 injected turn=null reason=null veto=- detail=- keys=[\"paste-buffer\", \"send-keys\"] tmux=true queued=0",
-            "inject-off: 200 queued turn=discord:6245122:* reason=external_turn_active veto=- detail=- keys=[] tmux=false queued=1",
-            "inject-menu: 200 queued turn=discord:6245123:* reason=handed_back veto=modal detail=- keys=[] tmux=true queued=1",
-            "inject-unconfirmed: 200 unconfirmed turn=null reason=inject_unconfirmed veto=- detail=paste_failed keys=[] tmux=true queued=0",
-        ]
-    );
-    assert!(on.transcript_recorded_the_paste());
-    let alerts = crate::services::observability::events::recent(10_000);
-    let alerted = |channel: u64| {
-        alerts.iter().any(|event| {
-            event.event_type == "busy_inject_unconfirmed" && event.channel_id == Some(channel)
-        })
-    };
-    assert_eq!(channels.map(alerted), [false, false, false, true]);
+    super::tests::assert_busy_tui_delivery_audit().await;
 }
 
 /// The HTTP entry carries the resolved channel into the same stash transaction as Discord: only
