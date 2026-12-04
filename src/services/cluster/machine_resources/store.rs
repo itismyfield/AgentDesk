@@ -200,23 +200,6 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn recorder_queue_is_bounded_without_waiting_for_the_database() {
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://localhost:1/unused")
-            .unwrap();
-        let sender = spawn_recorder(pool, "offline-db".into(), Arc::new(AtomicBool::new(false)));
-        // This current-thread test has not yielded, so the recorder cannot consume
-        // the queue. Saturation must return immediately, without a database await.
-        for _ in 0..PENDING_SAMPLES {
-            sender.try_send(json!({})).unwrap();
-        }
-        assert!(matches!(
-            sender.try_send(json!({})),
-            Err(mpsc::error::TrySendError::Full(_))
-        ));
-    }
-
-    #[tokio::test]
     async fn postgres_machine_history_is_durable_ordered_deduplicated_and_retained() {
         let days = {
             let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();

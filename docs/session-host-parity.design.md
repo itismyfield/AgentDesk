@@ -382,7 +382,6 @@ src/services/discord/health/recovery.rs:267:    let refusal = discord::admin_hos
 src/services/discord/health/recovery.rs:273:    discord::admin_host_guard::run_before_verified_clear_recheck_for_tests(channel_id.get());
 src/services/discord/health/turn_deliver/inject.rs:312:        && crate::config::session_hosts::herdr_endpoint(channel).is_none()
 src/services/discord/health/turn_deliver/inject/herdr.rs:48:        || crate::config::session_hosts::herdr_endpoint(channel).is_none()
-src/services/discord/herdr_terminate/http_force_writer_tests.rs:129:        let configured = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
 src/services/discord/herdr_terminate/missing_marker_turn_tests.rs:116:                crate::services::discord::admin_host_guard::managed_reset_refusal(
 src/services/discord/herdr_terminate/root_replaced.rs:249:        crate::config::session_hosts::herdr_endpoint(channel).ok_or("endpoint unavailable")?;
 src/services/discord/herdr_terminate/root_replaced/preclaim.rs:22:    let Some(endpoint) = crate::config::session_hosts::herdr_endpoint(channel.get()) else {
@@ -562,8 +561,8 @@ src/config/session_hosts/migration/consent_holds_tests.rs:61:    session_hosts::
 src/config/session_hosts/migration/consent_returns_tests.rs:39:    let mut hosts = crate::config::session_hosts::with_boot(|boot| boot.unwrap().clone());
 src/config/session_hosts_tests.rs:45:        boot.channels().keys().copied().collect::<Vec<_>>(),
 src/config/session_hosts_tests.rs:94:    assert!(boot.channels().is_empty());
-src/config/writer_channels_tests.rs:172:        boot.channels().iter().copied().collect::<Vec<_>>(),
-src/config/writer_channels_tests.rs:319:    let channels: Vec<u64> = boot.channels().iter().copied().collect();
+ src/config/writer_channels_tests.rs:128:        boot.channels().iter().copied().collect::<Vec<_>>(),
+ src/config/writer_channels_tests.rs:233:    let channels: Vec<u64> = boot.channels().iter().copied().collect();
 src/db/dispatched_sessions.rs:2075:    .bind(crate::config::session_hosts::configured_channel_ids())
 src/db/dispatched_sessions.rs:2112:        .bind(crate::config::session_hosts::configured_channel_ids())
 src/server/routes/health_api/runtime_profile.rs:20:            let channels: Vec<String> = boot.channels().keys().map(u64::to_string).collect();
