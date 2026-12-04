@@ -4,6 +4,25 @@ use serde_json::json;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+async fn admit_origin(
+    pool: &PgPool,
+    from: &str,
+    to: &str,
+    delegation: bool,
+    origin: Option<&str>,
+    metadata: Option<Value>,
+) -> Result<(Option<Value>, Option<Delegation>), (u16, &'static str)> {
+    let HandoffOrigin {
+        metadata,
+        delegation,
+        route,
+    } = handoff_origin(pool, from, to, delegation, origin, metadata).await?;
+    if let Some(route) = route {
+        route.commit().await.unwrap();
+    }
+    Ok((metadata, delegation))
+}
+
 async fn end_turn(pool: &PgPool, turn_id: &str, origins: &[&str], outcome: TerminalOutcome) {
     let ids: Vec<String> = origins.iter().map(|o| o.to_string()).collect();
     let receipt = TurnReceipt {
@@ -38,10 +57,9 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
     .await
     .unwrap();
     let caller_id = "G-imessage".to_string();
-    let (metadata, _) =
-        handoff_origin(&pool, "requester", "worker-a", true, Some(&caller_id), None)
-            .await
-            .unwrap();
+    let (metadata, _) = admit_origin(&pool, "requester", "worker-a", true, Some(&caller_id), None)
+        .await
+        .unwrap();
     let caller_origins = metadata_receipt_origins(metadata.as_ref()).collect::<Vec<_>>();
     let events = json!([{"kind": "result", "status": "success", "content": "Final: 42"}]);
     sqlx::query(
@@ -176,7 +194,7 @@ async fn a_delegation_handoff_carries_the_origin_and_requester_route_pg() {
     .await
     .unwrap();
 
-    let started = handoff_origin(&pool, "sec", "worker-a", true, None, Some(json!({"k": 1})));
+    let started = admit_origin(&pool, "sec", "worker-a", true, None, Some(json!({"k": 1})));
     let (metadata, delegation) = started.await.unwrap();
     let delegation = delegation.unwrap();
     let id = delegation.origin.id();
@@ -197,7 +215,7 @@ async fn a_delegation_handoff_carries_the_origin_and_requester_route_pg() {
 
     let supplied = Some("G-1");
     let (metadata, caller_delegation) =
-        handoff_origin(&pool, "sec", "worker-a", true, supplied, None)
+        admit_origin(&pool, "sec", "worker-a", true, supplied, None)
             .await
             .unwrap();
     let caller_delegation = caller_delegation.unwrap();
@@ -235,17 +253,17 @@ async fn a_delegation_handoff_carries_the_origin_and_requester_route_pg() {
         );
     }
     assert_eq!(*control.stopped.lock().unwrap(), ["9"]);
-    let (_, retry) = handoff_origin(&pool, "sec", "worker-a", true, supplied, None)
+    let (_, retry) = admit_origin(&pool, "sec", "worker-a", true, supplied, None)
         .await
         .unwrap();
     assert_eq!(retry, Some(caller_delegation));
     for (requester, worker) in [("other", "worker-a"), ("sec", "worker-b")] {
-        let refused = handoff_origin(&pool, requester, worker, true, supplied, None).await;
+        let refused = admit_origin(&pool, requester, worker, true, supplied, None).await;
         assert_eq!(refused.unwrap_err(), (400, "origin_id_conflict"));
     }
-    let unknown = handoff_origin(&pool, "nobody", "worker-a", true, None, None).await;
+    let unknown = admit_origin(&pool, "nobody", "worker-a", true, None, None).await;
     assert_eq!(unknown.unwrap_err().0, 404);
-    let plain = handoff_origin(&pool, "sec", "worker-a", false, Some("G-9"), None).await;
+    let plain = admit_origin(&pool, "sec", "worker-a", false, Some("G-9"), None).await;
     let (metadata, delegation) = plain.unwrap();
     assert_eq!(
         (metadata_origin_id(metadata.as_ref()).as_deref(), delegation),
@@ -269,14 +287,14 @@ async fn delegation_reserved_origins_do_not_block_result_cards_pg() {
     .execute(&pool)
     .await
     .unwrap();
-    let (metadata, delegation) = handoff_origin(&pool, "sec", "worker-a", true, None, None)
+    let (metadata, delegation) = admit_origin(&pool, "sec", "worker-a", true, None, None)
         .await
         .unwrap();
     let minted = delegation.unwrap().origin.id();
     let reserved = format!(" {minted} ");
-    let body = handoff_origin(&pool, "sec", "worker-a", false, Some(&reserved), None).await;
+    let body = admit_origin(&pool, "sec", "worker-a", false, Some(&reserved), None).await;
     let nested = Some(json!({"human_input": {"origin_id": reserved}}));
-    let nested = handoff_origin(&pool, "sec", "worker-a", false, Some(" "), nested).await;
+    let nested = admit_origin(&pool, "sec", "worker-a", false, Some(" "), nested).await;
 
     for index in 0..PUBLISH_BATCH {
         end_turn(

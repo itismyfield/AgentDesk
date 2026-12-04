@@ -1093,7 +1093,12 @@ pub async fn agent_handoff(
         }
     };
 
-    let (metadata, delegation) = match crate::services::agents::delegation::handoff_origin(
+    use crate::services::agents::delegation::{HandoffOrigin, handoff_origin};
+    let HandoffOrigin {
+        metadata,
+        delegation,
+        route,
+    } = match handoff_origin(
         pool,
         &body.from_agent_id,
         &to_agent_id,
@@ -1111,7 +1116,7 @@ pub async fn agent_handoff(
         }
     };
 
-    match crate::services::discord::agent_handoff::start_agent_handoff_turn(
+    let started = crate::services::discord::agent_handoff::start_agent_handoff_turn(
         registry,
         pool,
         &body.from_agent_id,
@@ -1123,8 +1128,27 @@ pub async fn agent_handoff(
         body.source,
         metadata,
     )
-    .await
-    {
+    .await;
+    if let Some(route) = route {
+        // An unavailable start may have reached the owner before its response was lost.
+        let keep_route = started
+            .as_ref()
+            .err()
+            .is_none_or(|error| error.status() == StatusCode::SERVICE_UNAVAILABLE);
+        let settled = if keep_route {
+            route.commit().await
+        } else {
+            route.rollback().await
+        };
+        if let Err(error) = settled {
+            tracing::error!(%error, "delegation route settlement failed");
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"ok": false, "error": "delegation_route_unavailable"})),
+            );
+        }
+    }
+    match started {
         Ok(response) => {
             super::imessage_input_notice::echo(
                 pool,

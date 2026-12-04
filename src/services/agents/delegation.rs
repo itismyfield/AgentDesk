@@ -6,10 +6,13 @@ use poise::serenity_prelude::ChannelId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 
 use super::input_result::{
     final_answer, start_metadata_with_delegation, start_metadata_with_origin,
+};
+use super::origin_metadata::{
+    ORIGIN_PREFIX, REFERENCE_FIELD, REFERENCE_PREFIX, is_receipt_reference,
 };
 use crate::config::{AgentChannel, Config};
 use crate::db::turns::OriginReceipt;
@@ -17,9 +20,6 @@ use crate::domain::outbound::outbox::OutboxMessage;
 use crate::services::channel_roles::config_projection::find_channel_binding;
 use crate::services::provider::ProviderKind;
 
-pub(super) const ORIGIN_PREFIX: &str = "dlg:";
-const REFERENCE_PREFIX: &str = "dlg:ref:";
-pub(super) const REFERENCE_FIELD: &str = "delegation_receipt_ref";
 const NONCE_LEN: usize = 16;
 /// Discord rejects a component whose custom_id is longer.
 const CUSTOM_ID_MAX: usize = 100;
@@ -115,7 +115,11 @@ impl CallerRoute {
         }
     }
 
-    async fn bind(&self, pool: &PgPool, reference: &str) -> Result<Option<Self>, sqlx::Error> {
+    async fn bind(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        reference: &str,
+    ) -> Result<Option<Self>, sqlx::Error> {
         let row: Option<sqlx::types::Json<Self>> = sqlx::query_scalar(
             "INSERT INTO kv_meta (key, value) VALUES ($1, $2::JSONB::TEXT)
              ON CONFLICT (key) DO UPDATE SET value = kv_meta.value
@@ -126,7 +130,7 @@ impl CallerRoute {
         )
         .bind(reference)
         .bind(sqlx::types::Json(self))
-        .fetch_optional(pool)
+        .fetch_optional(&mut **tx)
         .await?;
         Ok(row.map(|row| row.0))
     }
@@ -146,18 +150,14 @@ fn valid_worker(agent: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
-pub fn is_receipt_reference(reference: &str) -> bool {
-    reference
-        .strip_prefix(REFERENCE_PREFIX)
-        .is_some_and(|digest| {
-            digest.len() == 64
-                && digest
-                    .bytes()
-                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-        })
+#[derive(Debug)]
+pub struct HandoffOrigin {
+    pub metadata: Option<Value>,
+    pub delegation: Option<Delegation>,
+    pub route: Option<Transaction<'static, Postgres>>,
 }
 
-/// Prepares the input origin and records caller-supplied routing before admitting the turn.
+/// Keeps the caller's route provisional until admission. The unique key serializes contenders.
 pub async fn handoff_origin(
     pool: &PgPool,
     from_agent_id: &str,
@@ -165,10 +165,14 @@ pub async fn handoff_origin(
     delegation: bool,
     origin_id: Option<&str>,
     metadata: Option<Value>,
-) -> Result<(Option<Value>, Option<Delegation>), (u16, &'static str)> {
+) -> Result<HandoffOrigin, (u16, &'static str)> {
     if !delegation {
         let metadata = start_metadata_with_origin(metadata, origin_id).map_err(|e| (400, e))?;
-        return Ok((metadata, None));
+        return Ok(HandoffOrigin {
+            metadata,
+            delegation: None,
+            route: None,
+        });
     }
     let caller_id = origin_id.map(str::trim).filter(|id| !id.is_empty());
     let from_agent_id = from_agent_id.trim();
@@ -197,6 +201,7 @@ pub async fn handoff_origin(
             return Err((400, "delegation_worker_id_unsupported"));
         }
         let reference = receipt_reference(id);
+        let mut route_tx = pool.begin().await.map_err(|_| unavailable)?;
         let route = CallerRoute {
             origin_id: id.to_string(),
             requester_agent: from_agent_id.to_string(),
@@ -204,22 +209,23 @@ pub async fn handoff_origin(
             requester_provider: requester_provider.as_str().to_string(),
             worker_agent: to_agent_id.to_string(),
         }
-        .bind(pool, &reference)
+        .bind(&mut route_tx, &reference)
         .await
         .map_err(|_| unavailable)?
         .ok_or((400, "origin_id_conflict"))?;
         if let Some(metadata) = metadata.as_mut() {
             metadata[REFERENCE_FIELD] = Value::String(reference);
         }
-        return Ok((
+        return Ok(HandoffOrigin {
             metadata,
-            Some(Delegation {
+            delegation: Some(Delegation {
                 origin: route.origin(),
                 requester_provider: ProviderKind::from_str_or_unsupported(
                     &route.requester_provider,
                 ),
             }),
-        ));
+            route: Some(route_tx),
+        });
     }
     let origin = DelegationOrigin::new(channel, to_agent_id).map_err(|e| (400, e))?;
     let metadata = start_metadata_with_delegation(metadata, &origin).map_err(|e| (400, e))?;
@@ -227,7 +233,11 @@ pub async fn handoff_origin(
         origin,
         requester_provider,
     };
-    Ok((metadata, Some(delegation)))
+    Ok(HandoffOrigin {
+        metadata,
+        delegation: Some(delegation),
+        route: None,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

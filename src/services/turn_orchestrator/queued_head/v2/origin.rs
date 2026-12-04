@@ -4,7 +4,7 @@ use super::super::compat::{SnapshotRead, inspect};
 use super::super::v2_types::{AdmissionBind, BindAt, InputAttempt, OwedDrop, SnapshotV2};
 use super::Owner;
 use crate::db::turns::TerminalOutcome;
-use crate::services::agents::input_result::metadata_receipt_origins;
+use crate::services::agents::origin_metadata::metadata_receipt_origins;
 
 /// Wall-clock milliseconds, the instant a removal owes its receipt at.
 pub(super) fn now_ms() -> u64 {
