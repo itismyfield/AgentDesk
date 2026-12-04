@@ -4,6 +4,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+DISCORD_ID = re.compile(r"(?<![0-9])[0-9]{17,20}(?![0-9])")
 SPECIFIC_USER_HOME = re.compile(
     r"/Users/(?!REPLACE_ME\b|user\b|me\b|example\b)[A-Za-z0-9._-]+"
 )
@@ -48,6 +49,13 @@ class PortableDocsExamplesTests(unittest.TestCase):
                 text = self.read(relative_path)
                 self.assertIsNone(SPECIFIC_USER_HOME.search(text))
 
+
+    def test_relay_contract_i19_redrive_observation_names_no_channel_id(self):
+        # #8476: the I19 observation keeps its window and count but not a real channel ID.
+        section = self.read("docs/relay-state-contract.md").split("## I19.", 1)[1].split("\n## ", 1)[0]
+        observation = next(p for p in section.split("\n- ") if "behind the read head" in p)
+        self.assertIn("2026-09-16 12:42..13:53: eight such redrives", " ".join(observation.split()))
+        self.assertEqual(len(DISCORD_ID.findall(observation)), 0, "I19 observation embeds a Discord ID")
 
 if __name__ == "__main__":
     unittest.main()
