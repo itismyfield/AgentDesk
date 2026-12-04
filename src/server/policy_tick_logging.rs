@@ -92,10 +92,10 @@ pub(super) async fn record_tick_hook_execution_pg(
     execution: &PolicyTickHookExecution,
 ) {
     let now_ms = chrono::Utc::now().timestamp_millis().to_string();
-    let key_ms = format!("last_tick_{}_ms", label);
-    let key_status = format!("last_tick_{}_status", label);
-    let key_duration = format!("last_tick_{}_duration_ms", label);
-    let key_skip_ms = format!("last_tick_{}_skip_ms", label);
+    let key_ms = ["last_tick_", label, "_ms"].concat();
+    let key_status = ["last_tick_", label, "_status"].concat();
+    let key_duration = ["last_tick_", label, "_duration_ms"].concat();
+    let key_skip_ms = ["last_tick_", label, "_skip_ms"].concat();
     let status = execution.outcome.status();
 
     tick_logging.record(label, execution);
@@ -103,7 +103,7 @@ pub(super) async fn record_tick_hook_execution_pg(
     let upsert_sql = "INSERT INTO kv_meta (key, value)
                       VALUES ($1, $2)
                       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value";
-    let skipped_inflight = matches!(execution.outcome, PolicyTickHookOutcome::SkippedInFlight);
+    let skipped_inflight = execution.outcome == PolicyTickHookOutcome::SkippedInFlight;
 
     sqlx::query(upsert_sql)
         .bind(&key_status)
