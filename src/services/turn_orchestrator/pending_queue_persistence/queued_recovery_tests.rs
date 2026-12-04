@@ -11,6 +11,21 @@ fn namespace(provider: &ProviderKind) -> std::path::PathBuf {
         .join(TOKEN)
 }
 
+fn seed(dir: &super::super::Path, channel: u64) -> (std::path::PathBuf, Vec<u8>) {
+    fs::create_dir_all(dir).unwrap();
+    let path = dir.join(format!("{channel}.json"));
+    let bytes = serde_json::to_vec(&serde_json::json!([{
+        "author_id": 7,
+        "message_id": channel + 100,
+        "queued_generation": 7,
+        "text": "queued input",
+        "channel_id": channel
+    }]))
+    .unwrap();
+    fs::write(&path, &bytes).unwrap();
+    (path, bytes)
+}
+
 #[derive(Clone)]
 struct CapturedLogs(Arc<Mutex<Vec<u8>>>);
 
@@ -25,6 +40,25 @@ impl Write for CapturedLogs {
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+/// A removed provider's saved queue stays readable and stays its own.
+#[test]
+fn retired_provider_queue_reads_as_unsupported_and_leaves_other_queues_alone() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    for (index, id) in ["gemini", "opencode"].into_iter().enumerate() {
+        let retired = ProviderKind::from_str_or_unsupported(id);
+        assert!(!retired.is_supported(), "{id}");
+        let channel = 6_846_601 + index as u64;
+        let (path, bytes) = seed(&namespace(&retired), channel);
+        super::super::cleanup_stale_pending_queue_tmp_files_all_tokens();
+        let loaded = load_pending_queues_checked(&retired, TOKEN);
+        assert!(loaded.scan_errors.is_empty() && loaded.quarantined.is_empty());
+        assert_eq!(loaded.queues[&ChannelId::new(channel)].len(), 1);
+        let other = load_pending_queues_checked(&ProviderKind::Claude, TOKEN);
+        assert!(other.queues.is_empty() && other.scan_errors.is_empty());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
     }
 }
 
