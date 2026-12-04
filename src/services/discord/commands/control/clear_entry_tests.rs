@@ -226,18 +226,8 @@ impl Rig {
 
     /// Runs the clear through `entry` and returns every reply it posted.
     async fn clear(&self, entry: Entry, channel: ChannelId) -> Vec<String> {
-        self.clear_as(entry, channel, UserId::new(OWNER), "!clear")
-            .await
-    }
-
-    async fn clear_as(
-        &self,
-        entry: Entry,
-        channel: ChannelId,
-        author: UserId,
-        text: &str,
-    ) -> Vec<String> {
         self.api.take();
+        let author = UserId::new(OWNER);
         match entry {
             Entry::Slash => {
                 let run = super::super::cancel_backstop_tests::invoke_real_slash_action;
@@ -251,9 +241,9 @@ impl Rig {
                 message.channel_id = channel;
                 message.author.id = author;
                 message.author.name = "clear-entry".into();
-                message.content = text.into();
+                message.content = "!clear".into();
                 let handle = super::super::text_commands::handle_text_command;
-                let handled = handle(&self.ctx, &message, &self.data, channel, text);
+                let handled = handle(&self.ctx, &message, &self.data, channel, "!clear");
                 assert!(Box::pin(handled).await.expect("the text clear is handled"));
             }
         }
@@ -452,11 +442,24 @@ async fn discord_clear_audits_verified_actor_once_pg() {
             assert_eq!(rig.clear(Entry::Slash, slash_channel).await.len(), 1);
 
             let text_channel = ChannelId::new(slash_channel.get() + 1_000);
-            let text = "!clear private-message-body";
-            let replies = rig
-                .clear_as(Entry::Text, text_channel, text_author, text)
-                .await;
-            assert_eq!(replies.len(), 1);
+            for (offset, author) in [(1, UserId::new(43)), (2, text_author)] {
+                let mut message = discord_mock::user_message(
+                    text_channel.get() + offset,
+                    "!clear private-message-body",
+                );
+                message.channel_id = text_channel;
+                message.author.id = author;
+                let event = serenity::FullEvent::Message {
+                    new_message: message,
+                };
+                let handle = crate::services::discord::router::handle_event;
+                Box::pin(handle(&rig.ctx, &event, &rig.data))
+                    .await
+                    .expect("route the text clear");
+                let replies = rig.api.take();
+                let replies = replies.iter().filter(|call| call.starts_with("POST "));
+                assert_eq!(replies.count(), usize::from(author == text_author));
+            }
 
             // A pre-migration table still yields its row count without a detail column.
             let rows: Vec<(String, String, String, Option<Value>)> = sqlx::query_as(
