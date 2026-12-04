@@ -425,7 +425,10 @@ static PROCESS_GENERATION: std::sync::OnceLock<ProcessGenerationAllocation> =
     std::sync::OnceLock::new();
 #[cfg(any(test, feature = "test-support"))]
 static TEST_PROCESS_GENERATION: std::sync::Mutex<TestGeneration> =
-    std::sync::Mutex::new(TestGeneration { pin: None, memo: None });
+    std::sync::Mutex::new(TestGeneration {
+        pin: None,
+        memo: None,
+    });
 static PROCESS_GENERATION_ALLOCATION_TRANSACTION: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(any(test, feature = "test-support"))]
@@ -774,7 +777,10 @@ pub fn process_generation_binding() -> ProcessGenerationAllocation {
     #[cfg(any(test, feature = "test-support"))]
     {
         let state = *lock_unpoisoned(&TEST_PROCESS_GENERATION);
-        state.binding(test_generation_publication::published_binding(), load_generation)
+        state.binding(
+            test_generation_publication::published_binding(),
+            load_generation,
+        )
     }
 }
 

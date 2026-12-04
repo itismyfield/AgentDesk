@@ -223,10 +223,10 @@ fn n1a_manual_rebind_creates_rows_only_on_unconfirmed_channels() {
                 overrides,
                 None,
                 move |name| {
-                    let observed = crate::services::platform::tmux::pane_liveness_with_command(
-                        name,
-                        || Some(std::process::Command::new(&fake_tmux)),
-                    );
+                    let observed =
+                        crate::services::platform::tmux::pane_liveness_with_command(name, || {
+                            Some(std::process::Command::new(&fake_tmux))
+                        });
                     crate::services::session_host::HostLiveness::from(observed).into()
                 },
             )
