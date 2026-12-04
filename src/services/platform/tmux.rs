@@ -1017,10 +1017,17 @@ pub use liveness::tests as liveness_tests;
 
 /// Probe a session's pane liveness as a three-state answer (see [`PaneLiveness`]).
 pub fn pane_liveness(session_name: &str) -> PaneLiveness {
+    pane_liveness_with_command(session_name, || tmux_command().ok())
+}
+
+pub(crate) fn pane_liveness_with_command(
+    session_name: &str,
+    prepare: impl FnMut() -> Option<Command>,
+) -> PaneLiveness {
     if is_blank_session_name(session_name) {
         return PaneLiveness::DeadOrAbsent;
     }
-    liveness::pane_liveness_using(session_name, || tmux_command().ok(), wait_for_tmux_output)
+    liveness::pane_liveness_using(session_name, prepare, wait_for_tmux_output)
 }
 
 /// Observe pane liveness within one shared budget, using only a ready PATH.

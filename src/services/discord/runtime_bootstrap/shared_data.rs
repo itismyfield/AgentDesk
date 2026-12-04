@@ -533,13 +533,11 @@ mod tests {
 
     #[tokio::test]
     async fn engine_runtime_both_constructors_preserve_pool_and_policy_pg() {
+        let base = crate::db::postgres::postgres_test_database_url_base()
+            .expect("POSTGRES_TEST_DATABASE_URL_BASE required for engine runtime ownership");
         let root = crate::config::TestRuntimeRootGuard::new();
         let restore =
             RestoreRegistry(crate::services::discord::health::runtime_registry::runtime_registry());
-        let Some(base) = crate::db::postgres::postgres_test_database_url_base() else {
-            eprintln!("SKIP: PostgreSQL fixture is not configured");
-            return;
-        };
         let database =
             std::env::var("POSTGRES_TEST_ADMIN_DB").unwrap_or_else(|_| "postgres".into());
         let pool = crate::db::postgres::connect_test_pool_with_max_connections(

@@ -1,6 +1,6 @@
 use super::*;
 use crate::services::discord::recovery_engine::{
-    ManualRebindOverrides, RebindError, rebind_inflight_for_channel,
+    ManualRebindOverrides, RebindError, rebind_inflight_for_channel_with_liveness,
 };
 use crate::services::tui_o::turn_mode::TestConfirmation;
 use crate::services::tui_prompt_dedupe::ObservedTuiPrompt;
@@ -74,12 +74,8 @@ fn n1a_confirmed_direct_prompt_posts_only_its_notice() {
     });
 }
 
-fn install_fake_tmux(root: &std::path::Path) -> crate::config::TestEnvVarGuard {
+fn fake_tmux_path(root: &std::path::Path) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
-    assert!(
-        crate::config::shared_test_env_lock().try_lock().is_err(),
-        "fixture must hold shared env lock before PATH mutation"
-    );
     let path = root.join("tmux");
     let calls = root.join("n1a-tmux-calls");
     let script = format!(
@@ -91,7 +87,7 @@ fn install_fake_tmux(root: &std::path::Path) -> crate::config::TestEnvVarGuard {
     std::fs::write(&path, script).expect("fake tmux");
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
         .expect("executable fake tmux");
-    crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("PATH", root)
+    path
 }
 
 #[test]
@@ -191,7 +187,7 @@ fn n1a_manual_rebind_creates_rows_only_on_unconfirmed_channels() {
     run(async {
         for confirmed in [false, true] {
             let h = RelayE2eHarness::start().await;
-            let _path = install_fake_tmux(h.root.path());
+            let fake_tmux = fake_tmux_path(h.root.path());
             let config_dir = h.root.path().join("claude");
             std::fs::create_dir_all(config_dir.join("projects")).expect("Claude project root");
             let _claude = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
@@ -218,7 +214,7 @@ fn n1a_manual_rebind_creates_rows_only_on_unconfirmed_channels() {
             )
             .expect("validated rebind coordinates");
             let _confirmation = confirmed.then(|| TestConfirmation::new(CHANNEL_ID));
-            let result = rebind_inflight_for_channel(
+            let result = rebind_inflight_for_channel_with_liveness(
                 &h.ctx.http,
                 &h.shared,
                 &ProviderKind::Claude,
@@ -226,6 +222,13 @@ fn n1a_manual_rebind_creates_rows_only_on_unconfirmed_channels() {
                 Some(tmux.into()),
                 overrides,
                 None,
+                move |name| {
+                    let observed = crate::services::platform::tmux::pane_liveness_with_command(
+                        name,
+                        || Some(std::process::Command::new(&fake_tmux)),
+                    );
+                    crate::services::session_host::HostLiveness::from(observed).into()
+                },
             )
             .await;
             let row = inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL_ID);

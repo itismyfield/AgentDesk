@@ -2009,10 +2009,8 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn pg_reclaim_dry_run() {
-        let Some(base) = crate::db::postgres::postgres_test_database_url_base() else {
-            println!("POSTGRES_TEST_DATABASE_URL_BASE unset");
-            return;
-        };
+        let base = crate::db::postgres::postgres_test_database_url_base()
+            .expect("POSTGRES_TEST_DATABASE_URL_BASE required for the reclaim dry run");
         let admin = crate::db::postgres::connect_test_pool(&format!("{base}/postgres"), LABEL)
             .await
             .expect("connect admin pool");
