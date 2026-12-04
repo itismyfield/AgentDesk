@@ -127,10 +127,16 @@ class DriverTests(unittest.TestCase):
         self.credential('announce_bot_token','REPLACED_SENTINEL')
         with self.assertRaises(admission.IdentityRefused):
             admission.admit(self.fixture.base,self.root.name,time.monotonic()+10,request=self.request)
-        self.credential('announce_bot_token',self.tokens['announce_bot_token'].decode())
-        self.ids['announce_bot_token']='1479017284805722200'
-        self.observed[0]['application_id']=self.ids['announce_bot_token'];self.write_record()
-        with self.assertRaises(admission.IdentityRefused):
+        name = 'announce_bot_token'
+        self.credential(name, self.tokens[name].decode())
+        announce_id = '900046'
+        self.ids[name] = announce_id
+        self.observed[0].update(application_id=announce_id, **identity._credential(self.root, name)[0])
+        self.write_record()
+        with (
+            mock.patch.object(admission, 'OPERATING_BOT_IDS', frozenset({announce_id})),
+            self.assertRaises(admission.IdentityRefused),
+        ):
             admission.admit(self.fixture.base,self.root.name,time.monotonic()+10,request=self.request)
 
     def client(self,admitted,deadline):
