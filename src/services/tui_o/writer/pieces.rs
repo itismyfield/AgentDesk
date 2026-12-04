@@ -1,9 +1,13 @@
 //! What the writer owes for each spooled record: the A0 identity, seal and split rules, with the
 //! split text kept so it can be posted.
 
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
 use super::reply_anchor::{Coord, ReplyRef};
 pub use super::tool_cards::ToolCardInputs;
 use super::tool_cards::{ToolCardRun, ToolMeta};
+use super::tool_images::{self, ImageBody};
 pub use super::turn_summary::SummaryInputs;
 use super::turn_summary::TurnSummaryRun;
 use crate::services::tui_o::shadow::identity::{RecordFact, UnitContent, classify_with_version};
@@ -30,8 +34,16 @@ pub struct PieceWork {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImageAttachment {
+    pub(super) sha256: String,
+    pub(super) bytes: Vec<u8>,
+    pub(super) filename: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Derived {
     Piece(PieceWork),
+    Image(PieceWork, Arc<ImageAttachment>),
     Excluded {
         unit_key: UnitKey,
         reason: String,
@@ -58,6 +70,7 @@ pub struct UnitDeriver {
     seals: SealRegistry,
     cards: Option<ToolCardRun>,
     summary: Option<TurnSummaryRun>,
+    committed_tool_results: Option<HashSet<String>>,
     output_origin:
         Option<crate::services::cluster::intake_router_hook::owner_record::output::Origin>,
     notices: super::input_notices::Projection,
@@ -73,6 +86,7 @@ impl UnitDeriver {
             seals,
             cards: None,
             summary: None,
+            committed_tool_results: None,
             output_origin: None,
             notices: super::input_notices::Projection::default(),
             restart: super::restart_end::Projection::default(),
@@ -95,6 +109,11 @@ impl UnitDeriver {
 
     pub fn with_turn_summary(mut self, inputs: SummaryInputs) -> Self {
         self.summary = Some(TurnSummaryRun::new(self.provider, inputs));
+        self
+    }
+
+    pub(super) fn with_tool_images(mut self, committed: HashSet<String>) -> Self {
+        self.committed_tool_results = Some(committed);
         self
     }
 
@@ -244,6 +263,14 @@ impl UnitDeriver {
         } else {
             Vec::new().into_iter()
         };
+        let mut images = HashMap::<_, Vec<_>>::new();
+        if let Some(committed) = &self.committed_tool_results {
+            for image in tool_images::extract(self.provider, &value) {
+                if !committed.contains(&image.call_id) {
+                    images.entry(image.call_id).or_default().push(image.body);
+                }
+            }
+        }
         let mut out = Vec::new();
         for fact in classify_with_version(self.provider, &value, identity_version) {
             match fact {
@@ -266,7 +293,10 @@ impl UnitDeriver {
                             .or_else(|| code_mode_exec_failed(&value)),
                         ShadowProvider::Antigravity => None,
                     };
-                    out.extend(self.unit(unit_key, content, meta, failed));
+                    let bodies = (kind == UnitKind::ToolResult)
+                        .then(|| images.remove(&unit_key.native_key))
+                        .flatten();
+                    out.extend(self.unit(unit_key, content, meta, failed, bodies));
                 }
                 RecordFact::Blocked(reason) => out.push(Derived::Blocked { reason }),
                 RecordFact::Announced(native_key, kind) => {
@@ -307,7 +337,7 @@ impl UnitDeriver {
         }
         if let Some(origin) = &self.output_origin {
             for item in &mut out {
-                if let Derived::Piece(piece) = item {
+                if let Derived::Piece(piece) | Derived::Image(piece, _) = item {
                     piece.output_origin = Some(origin.seal(&piece.payload));
                 }
             }
@@ -359,6 +389,7 @@ impl UnitDeriver {
         content: UnitContent,
         meta: Option<ToolMeta>,
         failed: Option<bool>,
+        images: Option<Vec<ImageBody>>,
     ) -> Vec<Derived> {
         if self.cards.is_some()
             && unit_key.kind == UnitKind::Tool
@@ -375,7 +406,7 @@ impl UnitDeriver {
         match self.seals.seal(&unit_key, &planned) {
             SealOutcome::First => {}
             SealOutcome::Repeat => return Vec::new(),
-            // Tool output is never posted: a later result for the same call keeps the first seal.
+            // A later result for the same call keeps the first seal.
             SealOutcome::Conflict if unit_key.kind == UnitKind::ToolResult => return Vec::new(),
             SealOutcome::Conflict => {
                 let reason = format!("sealed unit {} reappeared changed", unit_key.native_key);
@@ -401,6 +432,12 @@ impl UnitDeriver {
         if unit_key.kind == UnitKind::ToolResult {
             let reason = TOOL_RESULT_INTERNAL.into();
             let id = unit_key.native_key.clone();
+            out.extend(
+                images
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|body| image_work(&unit_key, body)),
+            );
             out.push(Derived::Excluded { unit_key, reason });
             if let Some(cards) = &mut self.cards {
                 out.extend(match failed {
@@ -438,6 +475,43 @@ impl UnitDeriver {
         out.extend(pieces.into_iter().enumerate().map(piece));
         out
     }
+}
+
+fn image_work(result: &UnitKey, body: ImageBody) -> Option<Derived> {
+    let (sha256, media_type, bytes) = match body {
+        ImageBody::Inline {
+            sha256,
+            media_type,
+            bytes,
+        } => (sha256, media_type, bytes),
+        ImageBody::Omitted(reason) => {
+            tracing::info!(channel = result.channel_id, call_id = %result.native_key,
+                reason = reason.as_str(), "[tui_o] tool image omitted");
+            return None;
+        }
+    };
+    let ext = media_type.strip_prefix("image/")?;
+    let filename = format!("{}.{ext}", &sha256[..12]);
+    let piece = PieceWork {
+        unit_key: UnitKey {
+            native_key: format!("image:{sha256}"),
+            kind: UnitKind::ToolImage,
+            ..result.clone()
+        },
+        index: 0,
+        payload: format!("-# 🖼️ {filename}"),
+        output_origin: None,
+        notice_origin: None,
+        reply: None,
+    };
+    Some(Derived::Image(
+        piece,
+        Arc::new(ImageAttachment {
+            sha256,
+            bytes,
+            filename,
+        }),
+    ))
 }
 
 // Async question UI has no response_item Body that could seal its announcement.

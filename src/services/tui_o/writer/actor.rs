@@ -250,7 +250,7 @@ where
     .await
 }
 
-mod fresh_resume;
+pub(super) mod fresh_resume;
 mod idle;
 mod notice_settlement;
 // Test builds open it to the notice tests mounted in the discord-layer test host.
@@ -361,7 +361,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             .owed
             .iter()
             .filter_map(|item| match item {
-                Derived::Piece(piece)
+                Derived::Piece(piece) | Derived::Image(piece, _)
                     if !open.as_ref().is_some_and(|(_, key, index, _)| {
                         key == &piece.unit_key && *index == piece.index
                     }) =>
