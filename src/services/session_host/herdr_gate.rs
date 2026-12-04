@@ -8,6 +8,10 @@ pub(crate) mod root_replaced;
 #[path = "herdr_gate/legacy_return.rs"]
 pub mod legacy_return;
 
+#[cfg(unix)]
+#[path = "herdr_gate/hold_bound_capture.rs"]
+mod hold_bound_capture;
+
 #[path = "herdr_gate/closing.rs"]
 mod closing;
 pub use closing::execution_closing;
@@ -470,7 +474,7 @@ impl HerdrTarget {
     }
 
     /// The execution this target is pinned to.
-    pub(crate) fn execution_nonce(&self) -> &str {
+    pub fn execution_nonce(&self) -> &str {
         &self.0.nonce
     }
 

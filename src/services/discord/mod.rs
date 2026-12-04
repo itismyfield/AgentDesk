@@ -231,6 +231,12 @@ pub(crate) use tmux::commit_codex_watcher_restore_to_empty_registry_for_tests;
 #[cfg(all(test, unix))]
 pub(crate) use tui_prompt_relay::run_codex_rehydrate_pass_for_tests;
 pub(crate) mod turn_lease;
+#[cfg(unix)]
+#[path = "queue_io/input_owner/hold_bound.rs"]
+mod hold_bound;
+#[cfg(all(test, unix))]
+#[path = "queue_io/input_owner/hold_bound_tests.rs"]
+mod hold_bound_tests;
 use adk_discord::services::discord::turn_view_reconciler;
 #[cfg(test)]
 use adk_discord::services::discord::watcher_lifecycle_decision;

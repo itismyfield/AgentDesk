@@ -177,6 +177,7 @@ pub(in crate::services::discord) fn owner_drive(
     );
     let drains = pool.clone();
     let notice = runtime.clone().map(delay_notice::DelayNotice::discord);
+    let hold_bound = runtime.clone().map(|shared| (shared, provider.clone()));
     #[cfg(unix)]
     let restart = runtime.clone();
     let handoff: Handoff = std::sync::Arc::new(move |front| {
@@ -377,13 +378,14 @@ pub(in crate::services::discord) fn owner_drive(
     #[cfg(test)]
     let settled =
         owned_busy::observe_settlement(channel, tests::idle::observe_settlement(channel, settled));
-    std::sync::Arc::new(Drive {
+    let drive = Drive {
         mailbox,
         channel,
         handoff,
         settled,
         notice,
-    })
+    };
+    crate::services::discord::hold_bound::attach(drive, hold_bound)
 }
 
 /// The context kept with the exact front; read failures stay unsent.

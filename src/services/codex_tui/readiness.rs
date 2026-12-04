@@ -203,7 +203,7 @@ fn record(key: Key, kind: &HookEventKind, turn: &str, at: DateTime<Utc>) {
 }
 
 /// What one judgment reads of a pane besides its rollout.
-pub(crate) struct Pane<'a> {
+pub struct Pane<'a> {
     pub liveness: PaneLiveness,
     /// The pane's execution nonce and the time its launch context was created.
     pub nonce: Option<String>,
@@ -315,7 +315,7 @@ fn quiet(path: &Path, seen: DateTime<Utc>, now: DateTime<Utc>) -> bool {
 }
 
 /// The judgment itself; every read of the world arrives through `pane`.
-pub(crate) fn decide(pane: Pane<'_>, now: DateTime<Utc>) -> Verdict {
+pub fn decide(pane: Pane<'_>, now: DateTime<Utc>) -> Verdict {
     match pane.liveness {
         PaneLiveness::Live => {}
         PaneLiveness::DeadOrAbsent => return Verdict::Gone,

@@ -7,6 +7,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
+use tokio::time::Instant;
 
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 
@@ -81,33 +82,60 @@ pub(super) fn wall_ms(channel: u64) -> u64 {
     chrono::Utc::now().timestamp_millis().max(0) as u64
 }
 
-#[derive(Default)]
+/// The runtime's hold check, connected by the intake owner.
+pub struct HoldBoundHooks {
+    pub sync_front: fn(u64, &ChannelMailboxHandle, Option<&Front>),
+    pub due: fn(&Drive) -> Option<Instant>,
+    pub check: fn(Arc<Drive>) -> Pin<Box<dyn Future<Output = ()> + Send>>,
+}
+
+static HOLD_BOUND: OnceLock<HoldBoundHooks> = OnceLock::new();
+
+pub fn install_hold_bound(hooks: HoldBoundHooks) {
+    HOLD_BOUND.get_or_init(|| hooks);
+}
+
 struct Lane {
+    mailbox: ChannelMailboxHandle,
     running: AtomicBool,
     again: AtomicBool,
     /// The settle deadline already awaited; an earlier one replaces it.
-    armed: Mutex<Option<u64>>,
+    armed: Mutex<Option<Deadline>>,
 }
 
-fn lane(channel: u64) -> Arc<Lane> {
-    static LANES: OnceLock<Mutex<HashMap<u64, Weak<Lane>>>> = OnceLock::new();
+fn lane(drive: &Drive) -> Arc<Lane> {
+    type Lanes = HashMap<u64, Vec<Weak<Lane>>>;
+    static LANES: OnceLock<Mutex<Lanes>> = OnceLock::new();
     let mut lanes = LANES
         .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    lanes.retain(|_, lane| lane.strong_count() > 0);
-    if let Some(lane) = lanes.get(&channel).and_then(Weak::upgrade) {
+    lanes.retain(|_, actors| {
+        actors.retain(|lane| lane.strong_count() > 0);
+        !actors.is_empty()
+    });
+    let actors = lanes.entry(drive.channel).or_default();
+    if let Some(lane) = actors
+        .iter()
+        .filter_map(Weak::upgrade)
+        .find(|lane| lane.mailbox.same_actor(&drive.mailbox))
+    {
         return lane;
     }
-    let lane = Arc::new(Lane::default());
-    lanes.insert(channel, Arc::downgrade(&lane));
+    let lane = Arc::new(Lane {
+        mailbox: drive.mailbox.clone(),
+        running: AtomicBool::new(false),
+        again: AtomicBool::new(false),
+        armed: Mutex::new(None),
+    });
+    actors.push(Arc::downgrade(&lane));
     lane
 }
 
 /// Starts the channel's drive unless one runs; a running drive looks at the front once more.
 pub fn wake(drive: Arc<Drive>) {
     crate::services::tui_o::store::wake_writer(drive.channel);
-    let lane = lane(drive.channel);
+    let lane = lane(&drive);
     lane.again.store(true, Ordering::SeqCst);
     if !lane.running.swap(true, Ordering::SeqCst) {
         tokio::spawn(run(lane, drive));
@@ -148,7 +176,7 @@ async fn run(lane: Arc<Lane>, drive: Arc<Drive>) {
         lane.running.store(false, Ordering::SeqCst);
         // A wake that landed after the last look starts the loop again here, never twice.
         if !lane.again.load(Ordering::SeqCst) || lane.running.swap(true, Ordering::SeqCst) {
-            settle_at_deadline(lane, drive);
+            settle_at_deadline(lane, drive, true, None);
             return;
         }
     }
@@ -156,64 +184,108 @@ async fn run(lane: Arc<Lane>, drive: Arc<Drive>) {
 
 /// Arms the owner's next settle deadline for a hold that no drive pass ended.
 pub(crate) fn arm_deadline(drive: Arc<Drive>) {
-    settle_at_deadline(lane(drive.channel), drive);
+    settle_at_deadline(lane(&drive), drive, true, None);
 }
 
-/// The owner's next deadline (head window, readiness due, delay notice) is awaited once, never
-/// polled; under the staged policy a tick, failed or not, arms the next one.
-fn settle_at_deadline(lane: Arc<Lane>, drive: Arc<Drive>) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Deadline {
+    Owner(u64),
+    HoldBound(Instant),
+}
+
+impl Deadline {
+    fn instant(self, now: Instant, wall_ms: u64) -> Instant {
+        match self {
+            Self::Owner(at) => now + Duration::from_millis(at.saturating_sub(wall_ms)),
+            Self::HoldBound(at) => at,
+        }
+    }
+}
+
+/// Wait for the earlier queue settlement or hold check. Queue settlement wakes the drive;
+/// a successful hold check gets its wake through the finalizer's completion event.
+fn settle_at_deadline(
+    lane: Arc<Lane>,
+    drive: Arc<Drive>,
+    include_owner: bool,
+    retry_at: Option<u64>,
+) {
     tokio::spawn(async move {
         let staged = staged(&drive);
         let notices = staged && drive.notice.is_some();
-        let now = || wall_ms(drive.channel);
-        let Ok(Some(mut due)) = super::recovery::settle_due(&drive.mailbox, notices).await else {
+        let owner = if let Some(at) = retry_at {
+            Some(Deadline::Owner(at))
+        } else if include_owner {
+            super::recovery::settle_due(&drive.mailbox, notices)
+                .await
+                .ok()
+                .flatten()
+                .map(Deadline::Owner)
+        } else {
+            None
+        };
+        let hooks = HOLD_BOUND.get();
+        let bound = hooks.and_then(|hooks| (hooks.due)(&drive)).map(Deadline::HoldBound);
+        let (now, wall) = (Instant::now(), wall_ms(drive.channel));
+        let Some(deadline) = owner
+            .into_iter()
+            .chain(bound)
+            .min_by_key(|due| due.instant(now, wall))
+        else {
             return;
         };
-        let armed = |lane: &Lane| *lane.armed.lock().unwrap_or_else(|e| e.into_inner());
-        loop {
-            {
-                let mut armed = lane.armed.lock().unwrap_or_else(|e| e.into_inner());
-                if armed.is_some_and(|at| at <= due) {
-                    return;
-                }
-                *armed = Some(due);
-            }
-            tokio::time::sleep(Duration::from_millis(due.saturating_sub(now()))).await;
-            // An earlier deadline replaced this one; its tick and wake re-arm whatever is due next.
-            if armed(&lane) != Some(due) {
+        let instant = deadline.instant(now, wall);
+        {
+            let mut armed = lane.armed.lock().unwrap_or_else(|e| e.into_inner());
+            if armed.is_some_and(|at| at == deadline || at.instant(now, wall) <= instant) {
                 return;
             }
-            let at = now();
-            let ticked = drive.mailbox.v2_request(move |slot| {
+            *armed = Some(deadline);
+        }
+        tokio::time::sleep_until(instant).await;
+        if *lane.armed.lock().unwrap_or_else(|e| e.into_inner()) != Some(deadline) {
+            return;
+        }
+        let at = wall_ms(drive.channel);
+        let ticked = match deadline {
+            Deadline::Owner(_) => Some(drive.mailbox.v2_request(move |slot| {
                 let owner = slot.as_mut().ok_or("V2 not adopted")?;
                 owner.tick(at)?;
-                match notices {
-                    true => owner.claim_hold_notice(at),
-                    false => Ok(None),
+                if notices {
+                    owner.claim_hold_notice(at)
+                } else {
+                    Ok(None)
                 }
-            });
-            let ticked = ticked.await;
-            *lane.armed.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            match ticked {
-                Ok(claimed) => {
-                    if let Some(claimed) = claimed {
-                        super::delay_notice::spawn(drive.clone(), claimed);
-                    }
-                    // A pass waiting on its handoff only takes `again`; the next due is armed here.
-                    if staged {
-                        arm_deadline(drive.clone());
-                    }
-                    wake(drive);
-                    return;
+            }).await),
+            Deadline::HoldBound(_) => {
+                if let Some(hooks) = hooks {
+                    (hooks.check)(drive.clone()).await;
                 }
-                Err(error) => {
-                    tracing::warn!(channel_id = drive.channel, %error, "owner deadline unsettled");
-                    if !staged {
-                        return;
-                    }
-                    due = at.saturating_add(TICK_RETRY_MS);
-                }
+                None
             }
+        };
+        {
+            let mut armed = lane.armed.lock().unwrap_or_else(|e| e.into_inner());
+            if *armed == Some(deadline) {
+                *armed = None;
+            }
+        }
+        match ticked {
+            Some(Ok(claimed)) => {
+                if let Some(claimed) = claimed {
+                    super::delay_notice::spawn(drive.clone(), claimed);
+                }
+                if staged {
+                    arm_deadline(drive.clone());
+                }
+                wake(drive);
+            }
+            Some(Err(error)) => {
+                tracing::warn!(channel_id = drive.channel, %error, "owner deadline unsettled");
+                let retry = staged.then(|| at.saturating_add(TICK_RETRY_MS));
+                settle_at_deadline(lane, drive, false, retry);
+            }
+            None => settle_at_deadline(lane, drive, true, retry_at),
         }
     });
 }
@@ -232,14 +304,18 @@ async fn held(drive: &Drive, message: u64) -> bool {
 async fn grant(drive: &Drive, stalled: bool) -> Option<(Front, bool)> {
     // The staged pre-key hold policy times a front's wait from its grant; off, no clock is read.
     let episode = staged(drive).then(|| wall_ms(drive.channel));
+    let (channel, mailbox) = (drive.channel, drive.mailbox.clone());
     let granted = drive
         .mailbox
         .v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
+            let front = owner.front();
+            if let Some(hooks) = HOLD_BOUND.get() {
+                (hooks.sync_front)(channel, &mailbox, front.as_ref());
+            }
             if stalled && owner.front_outstanding() {
                 return Ok(None);
             }
-            let front = owner.front();
             // A front in an armed retry wait waits for its due or a read of its cause.
             if let Some(front) = &front
                 && !owner.grant_front(front)?
