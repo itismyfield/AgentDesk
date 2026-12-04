@@ -829,7 +829,7 @@ mod readopted_ledger_record_gate_tests {
             tmp.path(),
         );
         assert!(
-            readopted_ledger_record_allowed(&row(900_000_000_008_476_100, 4_370_160)),
+            readopted_ledger_record_allowed(&row(1_000_000_000_000_437_002, 4_370_160)),
             "a real user turn with a real message id must be recorded"
         );
         assert!(
@@ -841,7 +841,7 @@ mod readopted_ledger_record_gate_tests {
             "the #4018 synthetic relay owner is classified before the marker is read"
         );
         assert!(
-            !readopted_ledger_record_allowed(&row(900_000_000_008_476_100, 0)),
+            !readopted_ledger_record_allowed(&row(1_000_000_000_000_437_002, 0)),
             "an id-0 (injected / task-notification) row would misfire OwnerInflightReplaced on a live turn"
         );
     }

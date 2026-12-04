@@ -826,13 +826,13 @@ agents:
     provider: claude
     channels:
       codex:
-        id: "4000000000008477400"
+        id: "100000000000000051"
         name: "adk-cdx"
 "#,
             );
 
             let policy = resolve_worktree_isolation_policy(
-                ChannelId::new(4000000000008477400),
+                ChannelId::new(100000000000000051),
                 Some("adk-cdx"),
             )
             .expect("policy");
@@ -858,14 +858,14 @@ agents:
     provider: claude
     channels:
       codex:
-        id: "4000000000008477400"
+        id: "100000000000000051"
         name: "adk-cdx"
         isolate_override: false
 "#,
             );
 
             let policy = resolve_worktree_isolation_policy(
-                ChannelId::new(4000000000008477400),
+                ChannelId::new(100000000000000051),
                 Some("adk-cdx"),
             )
             .expect("policy");

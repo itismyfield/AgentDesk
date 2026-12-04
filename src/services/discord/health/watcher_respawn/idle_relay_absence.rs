@@ -217,7 +217,7 @@ mod tests {
         name.to_string()
     }
 
-    const ADK_CC_CHANNEL: u64 = 4_000_000_000_008_477_300;
+    const ADK_CC_CHANNEL: u64 = 51_001;
 
     /// Ten personal sessions and a watched one cost no provider read; the one bound,
     /// unwatched session costs exactly one.
@@ -248,5 +248,9 @@ mod tests {
         assert_eq!(reads.into_inner(), vec!["스마트홈-cc".to_string()]);
         assert_eq!(armed.len(), 1);
         assert_eq!(armed[0].tmux_session, "스마트홈-cc");
+        assert!(
+            armed[0].channel_id.get() == 51_001,
+            "unexpected channel for the unwatched session"
+        );
     }
 }

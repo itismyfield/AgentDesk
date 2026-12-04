@@ -32,11 +32,11 @@ const CURRENT_BOT_ID: u64 = 9_001;
 const INFO_BOT_ID: u64 = 1_481_522_187_197_218_816;
 const ANNOUNCE_BOT_ID: u64 = 1_481_522_187_197_218_817;
 const NOTIFY_BOT_ID: u64 = 1_481_522_187_197_218_818;
-const HUMAN_ID: u64 = 900_000_000_008_476_100;
-const UNAUTHORIZED_HUMAN_ID: u64 = 343_742_347_365_974_027;
+const HUMAN_ID: u64 = 9_002;
+const UNAUTHORIZED_HUMAN_ID: u64 = 9_003;
 /// Owner distinct from every author sent here: satisfies the owner requirement
 /// without authorizing any author through ownership.
-const OWNER_ID: u64 = 343_742_347_365_974_030;
+const OWNER_ID: u64 = 9_006;
 
 fn view(author_id: u64, author_is_bot: bool, age_secs: i64, text: &str) -> CatchUpMessageView {
     CatchUpMessageView {

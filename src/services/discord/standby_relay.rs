@@ -8,7 +8,7 @@
 //! that don't hold on cluster-standby nodes. Phase 5.2 made the watcher
 //! *start* on standby via `serenity_http_or_token_fallback()`, but the watcher's
 //! relay step still doesn't fire on standby in production (verified
-//! 2026-05-10 with outbox_id=2: the response sat in
+//! 2026-05-10 with outbox_id=2: response sat in
 //! tmux indefinitely while the placeholder froze at "응답 처리 중").
 //!
 //! Phase 5.3 takes the simpler, more robust path: when on standby, skip the

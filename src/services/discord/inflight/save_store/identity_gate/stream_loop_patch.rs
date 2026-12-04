@@ -628,406 +628,6 @@ mod tests {
             .expect("parse inflight row")
     }
 
-    #[test]
-    fn stream_tick_merge_keeps_first_local_chunk_while_adopting_watcher_progress() {
-        let root = tempfile::tempdir().expect("runtime root");
-        let channel_id = 42_593_104;
-        let mut baseline = owner_state(channel_id, 77_010);
-        baseline.full_response = "base".to_string();
-        save_inflight_state_in_root(root.path(), &baseline).expect("seed owner row");
-        let expected = InflightTurnIdentity::from_state(&baseline);
-
-        let mut local = baseline.clone();
-        local.full_response = "base plus bridge chunk".to_string();
-        local.current_tool_line = Some("bridge-local tool".to_string());
-        local.last_offset = 640;
-
-        let mut watcher = baseline.clone();
-        watcher.full_response = "base plus".to_string();
-        watcher.response_sent_offset = watcher.full_response.len();
-        watcher.session_id = Some("watcher-session".to_string());
-        watcher.current_tool_line = Some("watcher tool".to_string());
-        watcher.set_watcher_owner_channel_id(channel_id + 1);
-        watcher.set_relay_owner_kind(RelayOwnerKind::Watcher);
-        watcher.last_offset = 768;
-        save_inflight_state_in_root(root.path(), &watcher).expect("advance watcher row");
-
-        assert_eq!(
-            save_stream_tick_state_preserving_current_message_races_in_root(
-                root.path(),
-                &mut baseline,
-                &mut local,
-                &expected,
-                0,
-                0,
-                "test::watcher_progress_and_first_chunk",
-            ),
-            GuardedSaveOutcome::Saved,
-        );
-        let persisted = load(root.path(), &ProviderKind::Codex, channel_id);
-        assert_eq!(persisted.full_response, "base plus bridge chunk");
-        assert_eq!(persisted.response_sent_offset, "base plus".len());
-        assert_eq!(persisted.session_id.as_deref(), Some("watcher-session"));
-        assert_eq!(persisted.current_tool_line.as_deref(), Some("watcher tool"));
-        assert_eq!(
-            persisted.effective_relay_owner_kind(),
-            RelayOwnerKind::Watcher
-        );
-        assert_eq!(persisted.watcher_owner_channel_id, Some(channel_id + 1));
-        assert_eq!(persisted.last_offset, 768);
-        assert_eq!(
-            serde_json::to_value(&local).unwrap(),
-            serde_json::to_value(&persisted).unwrap()
-        );
-        assert_eq!(
-            serde_json::to_value(&baseline).unwrap(),
-            serde_json::to_value(&persisted).unwrap()
-        );
-    }
-
-    #[test]
-    fn strict_visible_fence_rejects_watcher_before_local_delta_and_adopts_durable() {
-        let root = tempfile::tempdir().expect("runtime root");
-        let channel_id = 42_593_114;
-        let mut baseline = owner_state(channel_id, 77_010);
-        baseline.full_response = "base".to_string();
-        (baseline.current_msg_id, baseline.current_msg_len) = (901, 12);
-        save_inflight_state_in_root(root.path(), &baseline).expect("seed bridge row");
-        let expected = InflightTurnIdentity::from_state(&baseline);
-
-        let mut local = baseline.clone();
-        local.full_response = "base plus stale bridge delta".to_string();
-        (local.current_msg_id, local.current_msg_len) = (902, 18);
-
-        let mut watcher = baseline.clone();
-        watcher.full_response = "base plus watcher delta".to_string();
-        watcher.response_sent_offset = watcher.full_response.len();
-        watcher.set_relay_owner_kind(RelayOwnerKind::Watcher);
-        save_inflight_state_in_root(root.path(), &watcher).expect("watcher takes authority");
-
-        assert!(
-            save_stream_tick_state_if_bridge_authority_in_root(
-                root.path(),
-                &mut baseline,
-                &mut local,
-                &expected,
-                901,
-                12,
-                "test::strict_watcher_authority_fence",
-            )
-            .is_identity_mismatch_legacy()
-        );
-        let persisted = load(root.path(), &ProviderKind::Codex, channel_id);
-        assert_eq!(persisted.full_response, "base plus watcher delta");
-        assert_eq!(
-            (persisted.current_msg_id, persisted.current_msg_len),
-            (901, 12)
-        );
-        assert_eq!(
-            persisted.effective_relay_owner_kind(),
-            RelayOwnerKind::Watcher
-        );
-        assert_eq!(
-            serde_json::to_value(&local).unwrap(),
-            serde_json::to_value(&persisted).unwrap()
-        );
-        assert_eq!(
-            serde_json::to_value(&baseline).unwrap(),
-            serde_json::to_value(&persisted).unwrap()
-        );
-    }
-
-    #[test]
-    fn strict_visible_fence_accepts_exact_self_delegation_and_adopts_relay_epoch() {
-        for (case, relay_owner, watcher_owns_live_relay) in [
-            ("watcher", RelayOwnerKind::Watcher, true),
-            ("standby", RelayOwnerKind::StandbyRelay, false),
-        ] {
-            let root = tempfile::tempdir().expect("runtime root");
-            let channel_id = if case == "watcher" {
-                42_593_116
-            } else {
-                42_593_117
-            };
-            let mut baseline = owner_state(channel_id, 77_010);
-            baseline.full_response = "delegated base".to_string();
-            (baseline.current_msg_id, baseline.current_msg_len) = (921, 12);
-            baseline.set_watcher_owner_channel_id(channel_id + 50);
-            baseline.watcher_owns_live_relay = watcher_owns_live_relay;
-            baseline.set_relay_owner_kind(relay_owner);
-            save_inflight_state_in_root(root.path(), &baseline).expect("seed delegated row");
-            let expected = InflightTurnIdentity::from_state(&baseline);
-
-            let mut local = baseline.clone();
-            local.full_response = "delegated base plus forbidden bridge delta".to_string();
-            let mut relay = baseline.clone();
-            relay.full_response = format!("delegated base plus {case} progress");
-            relay.response_sent_offset = relay.full_response.len();
-            (relay.current_msg_id, relay.current_msg_len) = (922, 24);
-            save_inflight_state_in_root(root.path(), &relay).expect("advance relay row");
-
-            assert_eq!(
-                save_stream_tick_state_if_bridge_authority_in_root(
-                    root.path(),
-                    &mut baseline,
-                    &mut local,
-                    &expected,
-                    921,
-                    12,
-                    "test::strict_exact_self_delegation",
-                ),
-                GuardedSaveOutcome::Saved,
-                "{case} self-delegation must suppress rather than lose lifecycle authority",
-            );
-            let persisted = load(root.path(), &ProviderKind::Codex, channel_id);
-            assert_eq!(persisted.full_response, relay.full_response);
-            assert_eq!(
-                (persisted.current_msg_id, persisted.current_msg_len),
-                (922, 24)
-            );
-            assert_eq!(
-                StreamRelayAuthority::from_state(&local),
-                StreamRelayAuthority::from_state(&relay)
-            );
-            assert_eq!(
-                serde_json::to_value(&local).unwrap(),
-                serde_json::to_value(&persisted).unwrap()
-            );
-            assert_eq!(
-                serde_json::to_value(&baseline).unwrap(),
-                serde_json::to_value(&persisted).unwrap()
-            );
-        }
-    }
-
-    #[test]
-    fn strict_visible_fence_rejects_foreign_delegated_owner_projection() {
-        let root = tempfile::tempdir().expect("runtime root");
-        let channel_id = 42_593_118;
-        let mut baseline = owner_state(channel_id, 77_010);
-        baseline.set_watcher_owner_channel_id(channel_id + 1);
-        baseline.watcher_owns_live_relay = true;
-        baseline.set_relay_owner_kind(RelayOwnerKind::Watcher);
-        save_inflight_state_in_root(root.path(), &baseline).expect("seed delegated row");
-        let expected = InflightTurnIdentity::from_state(&baseline);
-        let mut local = baseline.clone();
-
-        let mut foreign = baseline.clone();
-        foreign.set_watcher_owner_channel_id(channel_id + 2);
-        save_inflight_state_in_root(root.path(), &foreign).expect("foreign watcher takes owner");
-
-        assert!(
-            save_stream_tick_state_if_bridge_authority_in_root(
-                root.path(),
-                &mut baseline,
-                &mut local,
-                &expected,
-                0,
-                0,
-                "test::strict_foreign_delegated_projection",
-            )
-            .is_identity_mismatch_legacy()
-        );
-        assert_eq!(
-            StreamRelayAuthority::from_state(&local),
-            StreamRelayAuthority::from_state(&foreign)
-        );
-    }
-
-    /// Scenario preserved verbatim from the original
-    /// `strict_visible_fence_rejects_changed_current_message_epoch`. The epoch
-    /// change alone no longer rejects (see
-    /// `strict_visible_fence_merges_same_authority_current_message_epoch`), but
-    /// THIS scenario's two bodies are prefix-INCOMPATIBLE ("base plus stale
-    /// rollover" vs "base plus durable competitor"), so it now falls through to
-    /// `merge_stream_response_progress` and fails closed there instead. The
-    /// outcome and every assert below are unchanged from the original; only the
-    /// reason changed, from "the epoch moved" to "the bodies diverged". Keeping
-    /// it proves the epoch fix did not weaken body divergence handling.
-    #[test]
-    fn strict_visible_fence_fails_closed_when_epoch_change_carries_divergent_body() {
-        let root = tempfile::tempdir().expect("runtime root");
-        let channel_id = 42_593_115;
-        let mut baseline = owner_state(channel_id, 77_010);
-        baseline.full_response = "base".to_string();
-        (baseline.current_msg_id, baseline.current_msg_len) = (911, 12);
-        save_inflight_state_in_root(root.path(), &baseline).expect("seed bridge row");
-        let expected = InflightTurnIdentity::from_state(&baseline);
-
-        let mut local = baseline.clone();
-        local.full_response = "base plus stale rollover".to_string();
-        (local.current_msg_id, local.current_msg_len) = (912, 18);
-
-        let mut competing = baseline.clone();
-        competing.full_response = "base plus durable competitor".to_string();
-        (competing.current_msg_id, competing.current_msg_len) = (913, 21);
-        save_inflight_state_in_root(root.path(), &competing).expect("advance durable epoch");
-
-        assert!(
-            save_stream_tick_state_if_bridge_authority_in_root(
-                root.path(),
-                &mut baseline,
-                &mut local,
-                &expected,
-                911,
-                12,
-                "test::strict_current_message_epoch_fence",
-            )
-            .is_identity_mismatch_legacy()
-        );
-        let persisted = load(root.path(), &ProviderKind::Codex, channel_id);
-        assert_eq!(persisted.full_response, competing.full_response);
-        assert_eq!(
-            (persisted.current_msg_id, persisted.current_msg_len),
-            (913, 21)
-        );
-        let persisted_json = serde_json::to_value(&persisted).unwrap();
-        assert_eq!(serde_json::to_value(&local).unwrap(), persisted_json);
-        assert_eq!(
-            serde_json::to_value(&baseline).unwrap(),
-            serde_json::to_value(&persisted).unwrap()
-        );
-    }
-
-    /// Coverage for the current-message override at
-    /// `save_stream_tick_state_preserving_current_message_races_in_root_with_mode`
-    /// (`local != baseline && (durable == baseline || durable == local)`).
-    ///
-    /// These lines are unchanged by the epoch fix, but the fix changed their
-    /// load: a same-authority epoch change used to be rejected above and never
-    /// reached here, and now every one of them passes through this condition.
-    /// Each row isolates one conjunct so a mutation of that conjunct breaks a
-    /// named assert.
-    ///
-    /// `durable == local` (row "durable_matches_local") is an EQUIVALENT-mutant
-    /// site: `updated` starts as `on_disk.clone()`, so when the durable epoch
-    /// already equals the local one the assignment writes the value that is
-    /// there anyway. Disabling that disjunct alone cannot change any observable
-    /// field, so the row pins the outcome rather than claiming to kill it.
-    #[test]
-    fn stream_tick_current_message_override_isolates_each_conjunct() {
-        // (case, local epoch, durable epoch, expected persisted epoch)
-        for (case, local_message, durable_message, expected_message) in [
-            // local moved, durable stood still -> the local rollover wins.
-            ("durable_matches_baseline", (902, 13), (901, 12), (902, 13)),
-            // local moved and durable already agrees -> same value either way.
-            ("durable_matches_local", (902, 13), (902, 13), (902, 13)),
-            // three-way split -> the override must NOT fire; durable wins.
-            ("three_way_split", (902, 13), (903, 14), (903, 14)),
-            // the P0 shape: only durable moved -> the override must NOT fire.
-            ("only_durable_moved", (901, 12), (903, 14), (903, 14)),
-        ] {
-            let root = tempfile::tempdir().expect("runtime root");
-            let channel_id = 42_593_130;
-            let mut baseline = owner_state(channel_id, 77_010);
-            baseline.full_response = "shared body".to_string();
-            (baseline.current_msg_id, baseline.current_msg_len) = (901, 12);
-            save_inflight_state_in_root(root.path(), &baseline).expect("seed bridge row");
-            let expected = InflightTurnIdentity::from_state(&baseline);
-
-            let mut local = baseline.clone();
-            (local.current_msg_id, local.current_msg_len) = local_message;
-
-            let mut durable = baseline.clone();
-            (durable.current_msg_id, durable.current_msg_len) = durable_message;
-            save_inflight_state_in_root(root.path(), &durable).expect("advance durable row");
-
-            assert_eq!(
-                save_stream_tick_state_if_bridge_authority_in_root(
-                    root.path(),
-                    &mut baseline,
-                    &mut local,
-                    &expected,
-                    901,
-                    12,
-                    "test::current_message_override_conjuncts",
-                ),
-                GuardedSaveOutcome::Saved,
-                "{case}: same-authority epoch resolution must not end the turn",
-            );
-            let persisted = load(root.path(), &ProviderKind::Codex, channel_id);
-            assert_eq!(
-                (persisted.current_msg_id, persisted.current_msg_len),
-                expected_message,
-                "{case}: wrong current-message winner",
-            );
-        }
-    }
-
-    /// The production shape of the wedge: same relay-authority triple on all
-    /// three snapshots (bridge-owned `none`), this turn's own watcher advanced
-    /// the durable `current_msg_id`, and the two bodies ARE prefix-compatible
-    /// because both are parsed from the same stream. The fence must keep
-    /// lifecycle authority and keep the durable epoch.
-    ///
-    /// This fixture is oriented `durable ⊃ local`, which is the orientation
-    /// where merge and blind adopt AGREE on the body. It therefore pins the
-    /// outcome but cannot discriminate the two by itself;
-    /// `strict_visible_fence_keeps_the_local_tail_when_only_the_durable_epoch_moved`
-    /// carries the `local ⊃ durable` orientation that does.
-    #[test]
-    fn strict_visible_fence_merges_same_authority_current_message_epoch() {
-        let root = tempfile::tempdir().expect("runtime root");
-        let channel_id = 42_593_119;
-        let mut baseline = owner_state(channel_id, 77_010);
-        baseline.full_response = "base".to_string();
-        (baseline.current_msg_id, baseline.current_msg_len) = (931, 12);
-        save_inflight_state_in_root(root.path(), &baseline).expect("seed bridge row");
-        let expected = InflightTurnIdentity::from_state(&baseline);
-
-        // Bridge holds an unflushed chunk; the watcher's durable body is a
-        // forward extension of it, exactly as two readers of one stream produce.
-        let mut local = baseline.clone();
-        local.full_response = "base plus shared".to_string();
-
-        let mut watcher = baseline.clone();
-        watcher.full_response = "base plus shared plus watcher tail".to_string();
-        watcher.response_sent_offset = watcher.full_response.len();
-        (watcher.current_msg_id, watcher.current_msg_len) = (932, 21);
-        save_inflight_state_in_root(root.path(), &watcher).expect("advance durable epoch");
-        assert_eq!(
-            StreamRelayAuthority::from_state(&watcher),
-            StreamRelayAuthority::from_state(&baseline),
-            "the watcher must not have touched relay authority",
-        );
-
-        assert_eq!(
-            save_stream_tick_state_if_bridge_authority_in_root(
-                root.path(),
-                &mut baseline,
-                &mut local,
-                &expected,
-                931,
-                12,
-                "test::strict_current_message_epoch_merge",
-            ),
-            GuardedSaveOutcome::Saved,
-            "a same-authority epoch advance by our own watcher must not end the turn",
-        );
-        let persisted = load(root.path(), &ProviderKind::Codex, channel_id);
-        assert_eq!(
-            (persisted.current_msg_id, persisted.current_msg_len),
-            (932, 21),
-            "the durable epoch wins; the bridge must not rewind it",
-        );
-        assert_eq!(
-            persisted.full_response, "base plus shared plus watcher tail",
-            "the body must go through the forward merge, not a blind adopt",
-        );
-        assert!(
-            StreamRelayAuthority::from_state(&persisted).bridge_owns_relay(),
-            "relay authority is unchanged, so the bridge still owns the relay",
-        );
-        assert_eq!(
-            serde_json::to_value(&local).unwrap(),
-            serde_json::to_value(&persisted).unwrap()
-        );
-        assert_eq!(
-            serde_json::to_value(&baseline).unwrap(),
-            serde_json::to_value(&persisted).unwrap()
-        );
-    }
-
     /// The `local ⊃ durable` orientation of the same wedge — the one where a
     /// blind adopt of `on_disk` and the three-way merge produce DIFFERENT
     /// bodies, so the "merge, not adopt" claim becomes load-bearing.
@@ -1124,102 +724,6 @@ mod tests {
     }
 
     #[test]
-    fn stream_tick_merge_preserves_unsaved_chunk_across_competing_clear_and_bind() {
-        for (case, baseline_message, local_message, durable_message) in [
-            ("clear", (901, 12), (901, 12), (0, 0)),
-            ("bind", (0, 0), (902, 13), (903, 14)),
-        ] {
-            let root = tempfile::tempdir().expect("runtime root");
-            let channel_id = if case == "clear" {
-                42_593_105
-            } else {
-                42_593_106
-            };
-            let mut baseline = owner_state(channel_id, 77_010);
-            baseline.full_response = "base".to_string();
-            (baseline.current_msg_id, baseline.current_msg_len) = baseline_message;
-            save_inflight_state_in_root(root.path(), &baseline).expect("seed owner row");
-            let expected = InflightTurnIdentity::from_state(&baseline);
-
-            let mut local = baseline.clone();
-            local.full_response = format!("base-{case}-local-chunk");
-            (local.current_msg_id, local.current_msg_len) = local_message;
-            let mut competitor = baseline.clone();
-            (competitor.current_msg_id, competitor.current_msg_len) = durable_message;
-            save_inflight_state_in_root(root.path(), &competitor).expect("persist competitor");
-
-            assert_eq!(
-                save_stream_tick_state_preserving_current_message_races_in_root(
-                    root.path(),
-                    &mut baseline,
-                    &mut local,
-                    &expected,
-                    baseline_message.0,
-                    baseline_message.1,
-                    "test::current_message_competitor",
-                ),
-                GuardedSaveOutcome::Saved,
-                "{case}",
-            );
-            let persisted = load(root.path(), &ProviderKind::Codex, channel_id);
-            assert_eq!(
-                (persisted.current_msg_id, persisted.current_msg_len),
-                durable_message,
-                "{case}",
-            );
-            assert_eq!(persisted.full_response, format!("base-{case}-local-chunk"));
-            assert_eq!(
-                serde_json::to_value(&local).unwrap(),
-                serde_json::to_value(&persisted).unwrap(),
-                "{case}",
-            );
-        }
-    }
-
-    #[test]
-    fn stream_tick_merge_fails_closed_on_non_prefix_response_divergence() {
-        let root = tempfile::tempdir().expect("runtime root");
-        let channel_id = 42_593_107;
-        let mut baseline = owner_state(channel_id, 77_010);
-        baseline.full_response = "base".to_string();
-        save_inflight_state_in_root(root.path(), &baseline).expect("seed owner row");
-        let expected = InflightTurnIdentity::from_state(&baseline);
-
-        let mut local = baseline.clone();
-        local.full_response = "base-local".to_string();
-        let mut durable = baseline.clone();
-        durable.full_response = "base-durable".to_string();
-        save_inflight_state_in_root(root.path(), &durable).expect("persist divergent row");
-        let path = inflight_state_path(root.path(), &ProviderKind::Codex, channel_id);
-        let durable_bytes_before = std::fs::read(&path).expect("read durable bytes");
-        assert!(
-            save_stream_tick_state_preserving_current_message_races_in_root(
-                root.path(),
-                &mut baseline,
-                &mut local,
-                &expected,
-                0,
-                0,
-                "test::non_prefix_divergence",
-            )
-            .is_identity_mismatch_legacy()
-        );
-        assert_eq!(
-            std::fs::read(path).expect("durable survives"),
-            durable_bytes_before
-        );
-        let durable_winner = load(root.path(), &ProviderKind::Codex, channel_id);
-        assert_eq!(
-            serde_json::to_value(&local).unwrap(),
-            serde_json::to_value(&durable_winner).unwrap()
-        );
-        assert_eq!(
-            serde_json::to_value(&baseline).unwrap(),
-            serde_json::to_value(&durable_winner).unwrap()
-        );
-    }
-
-    #[test]
     fn stream_tick_merge_retry_is_idempotent() {
         let root = tempfile::tempdir().expect("runtime root");
         let channel_id = 42_593_108;
@@ -1257,162 +761,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn cancel_restart_patch_first_populates_same_owner_without_rewriting_other_fields() {
-        let root = tempfile::tempdir().expect("runtime root");
-        let channel_id = 42_593_100;
-        let owner = owner_state(channel_id, 77_010);
-        save_inflight_state_in_root(root.path(), &owner).expect("seed owner row");
-        let expected = InflightTurnIdentity::from_state(&owner);
-
-        let mut cancelled = owner.clone();
-        cancelled.full_response = "stale in-memory response".to_string();
-        cancelled.set_restart_mode(InflightRestartMode::DrainRestart);
-        assert_eq!(
-            patch_restart_mode_if_matches_identity_in_root(
-                root.path(),
-                &cancelled,
-                &expected,
-                None,
-                None,
-                "test::cancel_restart_first_populate",
-            ),
-            GuardedSaveOutcome::Saved,
-        );
-
-        let persisted = load(root.path(), &ProviderKind::Codex, channel_id);
-        assert_eq!(
-            persisted.restart_mode,
-            Some(InflightRestartMode::DrainRestart)
-        );
-        assert_eq!(persisted.restart_generation, cancelled.restart_generation);
-        assert!(persisted.full_response.is_empty());
-    }
-
-    #[test]
-    fn cancel_restart_patch_rejects_reowner_and_changed_restart_authority() {
-        let root = tempfile::tempdir().expect("runtime root");
-        let channel_id = 42_593_101;
-        let owner = owner_state(channel_id, 77_010);
-        let expected = InflightTurnIdentity::from_state(&owner);
-        let mut cancelled = owner.clone();
-        cancelled.set_restart_mode(InflightRestartMode::DrainRestart);
-
-        let mut successor = owner_state(channel_id, 99_999);
-        successor.full_response = "new owner".to_string();
-        save_inflight_state_in_root(root.path(), &successor).expect("seed successor row");
-        assert!(
-            patch_restart_mode_if_matches_identity_in_root(
-                root.path(),
-                &cancelled,
-                &expected,
-                None,
-                None,
-                "test::cancel_restart_reowner",
-            )
-            .is_identity_mismatch_legacy()
-        );
-        assert_eq!(
-            load(root.path(), &ProviderKind::Codex, channel_id).user_msg_id,
-            99_999
-        );
-
-        successor = owner.clone();
-        successor.set_restart_mode(InflightRestartMode::HotSwapHandoff);
-        save_inflight_state_in_root(root.path(), &successor).expect("seed changed authority");
-        assert!(
-            patch_restart_mode_if_matches_identity_in_root(
-                root.path(),
-                &cancelled,
-                &expected,
-                None,
-                None,
-                "test::cancel_restart_authority",
-            )
-            .is_identity_mismatch_legacy()
-        );
-        assert_eq!(
-            load(root.path(), &ProviderKind::Codex, channel_id).restart_mode,
-            Some(InflightRestartMode::HotSwapHandoff),
-        );
-    }
-
-    #[test]
-    fn stream_loop_patches_never_create_missing_rows() {
-        let root = tempfile::tempdir().expect("runtime root");
-        let channel_id = 42_593_102;
-        let owner = owner_state(channel_id, 77_010);
-        let expected = InflightTurnIdentity::from_state(&owner);
-        let mut cancelled = owner.clone();
-        cancelled.set_restart_mode(InflightRestartMode::DrainRestart);
-
-        assert_eq!(
-            patch_restart_mode_if_matches_identity_in_root(
-                root.path(),
-                &cancelled,
-                &expected,
-                None,
-                None,
-                "test::cancel_restart_missing",
-            ),
-            GuardedSaveOutcome::RowAbsent,
-        );
-        assert_eq!(
-            clear_long_running_placeholder_if_matches_identity_in_root(
-                root.path(),
-                &ProviderKind::Codex,
-                channel_id,
-                &expected,
-                "test::placeholder_missing",
-            ),
-            GuardedSaveOutcome::RowAbsent,
-        );
-        assert!(!inflight_state_path(root.path(), &ProviderKind::Codex, channel_id).exists());
-    }
-
-    #[test]
-    fn done_placeholder_patch_clears_same_owner_but_preserves_reowner() {
-        let root = tempfile::tempdir().expect("runtime root");
-        let channel_id = 42_593_103;
-        let mut owner = owner_state(channel_id, 77_010);
-        owner.long_running_placeholder_active = true;
-        save_inflight_state_in_root(root.path(), &owner).expect("seed owner row");
-        let expected = InflightTurnIdentity::from_state(&owner);
-
-        assert_eq!(
-            clear_long_running_placeholder_if_matches_identity_in_root(
-                root.path(),
-                &ProviderKind::Codex,
-                channel_id,
-                &expected,
-                "test::placeholder_same_owner",
-            ),
-            GuardedSaveOutcome::Saved,
-        );
-        assert!(
-            !load(root.path(), &ProviderKind::Codex, channel_id).long_running_placeholder_active
-        );
-
-        let mut successor = owner_state(channel_id, 99_999);
-        successor.long_running_placeholder_active = true;
-        successor.full_response = "new owner".to_string();
-        save_inflight_state_in_root(root.path(), &successor).expect("seed successor row");
-        assert!(
-            clear_long_running_placeholder_if_matches_identity_in_root(
-                root.path(),
-                &ProviderKind::Codex,
-                channel_id,
-                &expected,
-                "test::placeholder_reowner",
-            )
-            .is_identity_mismatch_legacy()
-        );
-        let persisted = load(root.path(), &ProviderKind::Codex, channel_id);
-        assert_eq!(persisted.user_msg_id, 99_999);
-        assert!(persisted.long_running_placeholder_active);
-        assert_eq!(persisted.full_response, "new owner");
-    }
-
     mod response_offset {
         use super::super::*;
         use serde_json::{Value, json};
@@ -1423,7 +771,7 @@ mod tests {
         use tracing::{Event, Level, Subscriber, field};
         use tracing_subscriber::{Layer, layer::Context, prelude::*};
 
-        #[derive(Default)]
+        #[derive(Debug, Default)]
         struct Fields(BTreeMap<String, String>);
 
         impl field::Visit for Fields {
@@ -1443,13 +791,26 @@ mod tests {
             fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
                 let mut fields = Fields::default();
                 event.record(&mut fields);
-                if fields.0.contains_key("invariant") {
-                    self.0
-                        .lock()
-                        .unwrap()
-                        .push((*event.metadata().level(), fields));
-                }
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((*event.metadata().level(), fields));
             }
+        }
+
+        fn capture_logs<T>(run: impl FnOnce() -> T) -> (T, Vec<(Level, Fields)>) {
+            let logs = Arc::new(Mutex::new(Vec::new()));
+            let subscriber = tracing_subscriber::registry().with(OffsetLogs(Arc::clone(&logs)));
+            let result = tracing::subscriber::with_default(subscriber, run);
+            let events = std::mem::take(&mut *logs.lock().unwrap());
+            (result, events)
+        }
+
+        fn assert_no_warnings(logs: &[(Level, Fields)]) {
+            assert!(
+                logs.iter().all(|(level, _)| *level != Level::WARN),
+                "stale offset guard emitted a warning: {logs:?}"
+            );
         }
 
         fn stream_save_logs(offset: usize) -> Vec<(Level, Fields)> {
@@ -1474,10 +835,8 @@ mod tests {
             let expected = InflightTurnIdentity::from_state(&baseline);
             let mut local = baseline.clone();
             local.response_sent_offset = offset;
-            let logs = Arc::new(Mutex::new(Vec::new()));
-            let subscriber = tracing_subscriber::registry().with(OffsetLogs(Arc::clone(&logs)));
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                tracing::subscriber::with_default(subscriber, || {
+            let (outcome, logs) = capture_logs(|| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     save_stream_tick_state_preserving_current_message_races_in_root(
                         root.path(),
                         &mut baseline,
@@ -1487,14 +846,14 @@ mod tests {
                         0,
                         "turn_bridge::stream_tick::dirty_flush_o_cut",
                     )
-                })
-            }));
+                }))
+            });
             match offset {
                 0 => assert_eq!(outcome.unwrap(), GuardedSaveOutcome::AuthorityPinned),
                 _ if cfg!(debug_assertions) => assert!(outcome.is_err()),
                 _ => assert_eq!(outcome.unwrap(), GuardedSaveOutcome::Saved),
             }
-            std::mem::take(&mut *logs.lock().unwrap())
+            logs
         }
 
         fn assert_fields(fields: Fields, invariant: &str, offset: usize, in_bounds: bool) {
@@ -1526,7 +885,10 @@ mod tests {
 
         #[test]
         fn stream_save_logs_out_of_bounds_offset_inputs() {
-            let logs = stream_save_logs(3);
+            let logs: Vec<_> = stream_save_logs(3)
+                .into_iter()
+                .filter(|(_, fields)| fields.0.contains_key("invariant"))
+                .collect();
             assert_eq!(logs.len(), if cfg!(debug_assertions) { 1 } else { 2 });
             for (level, fields) in logs {
                 assert_eq!(level, Level::ERROR);
@@ -1535,12 +897,58 @@ mod tests {
         }
 
         #[test]
-        fn stream_save_logs_monotonic_warn_offset_inputs() {
-            let mut logs = stream_save_logs(0);
-            assert_eq!(logs.len(), 1);
-            let (level, fields) = logs.pop().unwrap();
-            assert_eq!(level, Level::WARN);
+        fn stream_save_logs_stale_offset_at_debug_without_warnings() {
+            let logs = stream_save_logs(0);
+            assert_no_warnings(&logs);
+            let mut logs = logs
+                .into_iter()
+                .filter(|(_, fields)| fields.0.contains_key("invariant"));
+            let (level, fields) = logs.next().unwrap();
+            assert!(logs.next().is_none());
+            assert_eq!(level, Level::DEBUG);
+            assert_eq!(
+                fields.0["message"],
+                "[invariant] Skipped stale inflight offset write"
+            );
+            assert!(Path::new(&fields.0["path"]).ends_with("849101.json"));
             assert_fields(fields, "response_sent_offset_monotonic", 0, true);
+        }
+
+        #[test]
+        fn identity_save_logs_stale_last_offset_at_debug_without_warnings() {
+            let root = tempfile::tempdir().unwrap();
+            let mut baseline = super::owner_state(849_102, 37);
+            baseline.full_response = "ok".to_string();
+            baseline.response_sent_offset = 2;
+            baseline.last_offset = 120;
+            save_inflight_state_in_root(root.path(), &baseline).unwrap();
+            let mut stale = super::load(root.path(), &ProviderKind::Codex, 849_102);
+            stale.last_offset = 119;
+
+            let (outcome, logs) = capture_logs(|| {
+                save_inflight_state_if_identity_unchanged_in_root(
+                    root.path(),
+                    &stale,
+                    "test::stale_last_offset",
+                )
+            });
+            assert_eq!(outcome, GuardedSaveOutcome::AuthorityPinned);
+            assert_eq!(
+                super::load(root.path(), &ProviderKind::Codex, 849_102).last_offset,
+                120
+            );
+            assert_no_warnings(&logs);
+            let mut logs = logs
+                .into_iter()
+                .filter(|(_, fields)| fields.0.contains_key("invariant"));
+            let (level, fields) = logs.next().unwrap();
+            assert!(logs.next().is_none());
+            assert_eq!(level, Level::DEBUG);
+            assert_eq!(fields.0["invariant"], "last_offset_monotonic");
+            assert_eq!(
+                fields.0["message"],
+                "[invariant] Skipped stale inflight offset write"
+            );
         }
     }
 }

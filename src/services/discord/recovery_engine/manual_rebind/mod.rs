@@ -1056,7 +1056,7 @@ mod post_work_evidence_tests {
     fn synthetic_rebind_origin_row_is_watcher_owned() {
         let state = inflight::InflightTurnState::new(
             ProviderKind::Claude,
-            4_000_000_000_008_477_300,
+            3_900_000_000_000_047_612,
             Some("adk-cc".to_string()),
             0, // request_owner_user_id — no originating Discord user
             0, // user_msg_id
@@ -1080,7 +1080,7 @@ mod post_work_evidence_tests {
             "the legacy bool must agree so older deserializers also see watcher ownership",
         );
         // rebind_origin and watcher ownership are independent flags and must coexist.
-        assert!(state.rebind_origin);
+        assert!(state.rebind_origin && state.channel_id == 3_900_000_000_000_047_612);
     }
 }
 

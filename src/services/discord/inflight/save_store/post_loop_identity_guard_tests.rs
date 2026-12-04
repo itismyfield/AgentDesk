@@ -1,74 +1,49 @@
-use crate::services::discord::inflight::{
-    GuardedSaveOutcome, InflightTurnState, load_inflight_state, save_inflight_state,
-    save_inflight_state_if_identity_unchanged,
-};
-use crate::services::provider::ProviderKind;
+use super::save_store::save_inflight_state_if_identity_unchanged_in_root;
+use super::*;
 
-fn post_loop_state() -> InflightTurnState {
-    let mut state = InflightTurnState::new(
-        ProviderKind::Codex,
+#[test]
+fn post_loop_finalize_saves_require_matching_identity() {
+    let temp = tempfile::TempDir::new().expect("inflight root");
+    let root = temp.path();
+    let provider = ProviderKind::Codex;
+    let mut original = InflightTurnState::new(
+        provider.clone(),
         44_259,
-        Some("adk-test".to_string()),
-        900_000_000_008_476_100,
+        None,
+        7,
         77_010,
         18,
         "user prompt".to_string(),
         Some("session".to_string()),
-        Some("AgentDesk-codex-post-loop-4259".to_string()),
-        Some("/tmp/AgentDesk-codex-post-loop-4259.jsonl".to_string()),
+        Some("AgentDesk-codex-post-loop".to_string()),
+        Some("/tmp/AgentDesk-codex-post-loop.jsonl".to_string()),
         None,
         512,
     );
-    state.full_response = "partial response".to_string();
-    state.long_running_placeholder_active = true;
-    state.updated_at = "2026-07-30 12:00:00".to_string();
-    state
-}
+    original.full_response = "partial response".to_string();
+    original.long_running_placeholder_active = true;
+    let path = inflight_state_path(root, &provider, original.channel_id);
+    save_inflight_state_in_root(root, &original).expect("seed current turn row");
+    let original = read_inflight_state_content(&path).expect("persisted current turn row");
 
-#[test]
-fn post_loop_finalize_saves_require_matching_identity() {
-    let _lock = crate::config::shared_test_env_lock()
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    let temp = tempfile::TempDir::new().expect("runtime root");
-    let _env_reset = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_ROOT_DIR",
-        temp.path(),
-    );
-    let original = post_loop_state();
-    save_inflight_state(&original).expect("seed current turn row");
-    let original = load_inflight_state(&ProviderKind::Codex, original.channel_id)
-        .expect("persisted current turn row");
-
-    let mut same_turn_finalize = original.clone();
-    same_turn_finalize.long_running_placeholder_active = false;
+    let mut finalize = original.clone();
+    finalize.long_running_placeholder_active = false;
+    let caller = "turn_bridge::post_loop_finalize::pending_long_running_open";
     assert_eq!(
-        save_inflight_state_if_identity_unchanged(
-            &same_turn_finalize,
-            "turn_bridge::post_loop_finalize::mutation_test_same_identity",
-        ),
+        save_inflight_state_if_identity_unchanged_in_root(root, &finalize, caller),
         GuardedSaveOutcome::Saved,
-        "post-loop terminal updates must persist while the same turn still owns the row"
     );
-    let persisted = load_inflight_state(&ProviderKind::Codex, original.channel_id)
-        .expect("same-turn finalize row");
+    let persisted = read_inflight_state_content(&path).expect("same-turn finalize row");
     assert!(!persisted.long_running_placeholder_active);
 
-    let mut newer_turn = original.clone();
-    newer_turn.user_msg_id = original.user_msg_id + 1;
-    newer_turn.long_running_placeholder_active = true;
-    save_inflight_state(&newer_turn).expect("replace row with newer turn");
-
-    assert!(
-        save_inflight_state_if_identity_unchanged(
-            &same_turn_finalize,
-            "turn_bridge::post_loop_finalize::mutation_test_mismatched_identity",
-        )
-        .is_identity_mismatch_legacy(),
-        "a stale post-loop finalize must decline after a different turn re-owns the row"
+    let mut newer_turn = original;
+    newer_turn.user_msg_id += 1;
+    save_inflight_state_in_root(root, &newer_turn).expect("replace row with newer turn");
+    assert_eq!(
+        save_inflight_state_if_identity_unchanged_in_root(root, &finalize, caller),
+        GuardedSaveOutcome::SuccessorOwned,
     );
-    let persisted =
-        load_inflight_state(&ProviderKind::Codex, original.channel_id).expect("newer turn row");
+    let persisted = read_inflight_state_content(&path).expect("newer turn row");
     assert_eq!(persisted.user_msg_id, newer_turn.user_msg_id);
     assert!(persisted.long_running_placeholder_active);
 }

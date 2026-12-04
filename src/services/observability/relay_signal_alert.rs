@@ -29,7 +29,10 @@ use anyhow::{Result, anyhow};
 use serde_json::json;
 use sqlx::PgPool;
 
-use super::{CounterDelta, RELAY_SIGNAL_DEFINITIONS, RELAY_SIGNAL_REPEAT_WARN_SECS, RelaySignal};
+use super::{
+    CounterDelta, InvariantSeverity, RELAY_SIGNAL_DEFINITIONS, RELAY_SIGNAL_REPEAT_WARN_SECS,
+    RelaySignal,
+};
 
 /// `observability_events.event_type` for one signal over its hourly threshold.
 /// `status` carries the signal key.
@@ -75,16 +78,20 @@ pub(super) fn effective_threshold(signal: &RelaySignal, override_threshold: Opti
 
 /// Count the rows for one signal inside the trailing 1-hour window. Uses the
 /// indexed `created_at` column plus the `event_type` / `status` filters.
+/// Debug invariant rows are diagnostic. Rows predating severity still count.
 async fn count_signal_last_hour_pg(pool: &PgPool, signal: &RelaySignal) -> Result<i64> {
     let count = sqlx::query_scalar::<_, i64>(
         "SELECT COUNT(*)::bigint
          FROM observability_events
          WHERE event_type = $1
            AND status = ANY($2)
+           AND (event_type <> 'invariant_violation'
+                OR payload_json ->> 'severity' IS DISTINCT FROM $3)
            AND created_at >= NOW() - INTERVAL '1 hour'",
     )
     .bind(signal.event_type)
     .bind(signal.statuses)
+    .bind(InvariantSeverity::Debug.as_str())
     .fetch_one(pool)
     .await
     .map_err(|error| anyhow!("count relay signal {}: {error}", signal.key))?;
@@ -253,6 +260,7 @@ pub fn idle_cleanup_preserved_count(session_key: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::dispatch_test_db::DispatchPostgresTestDb;
 
     #[derive(Clone, Default)]
     struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
@@ -412,6 +420,45 @@ mod tests {
             default_threshold,
             label: "test signal",
         }
+    }
+
+    #[tokio::test]
+    async fn hourly_offset_signal_excludes_debug_and_counts_warn_error_and_legacy_pg() {
+        let db = DispatchPostgresTestDb::create("relay_signal", "offset severity").await;
+        let pool = db.connect_and_migrate().await;
+        let signal = RELAY_SIGNAL_DEFINITIONS
+            .iter()
+            .find(|signal| signal.key == "offset_invariant_violation")
+            .unwrap();
+
+        sqlx::query(
+            "INSERT INTO observability_events (event_type, status, payload_json)
+             VALUES ('invariant_violation', 'response_sent_offset_monotonic', '{\"severity\":\"debug\"}'),
+                    ('invariant_violation', 'last_offset_monotonic', '{\"severity\":\"debug\"}')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            report_relay_signal_threshold_crossings_pg(&pool)
+                .await
+                .unwrap(),
+            0
+        );
+
+        sqlx::query(
+            "INSERT INTO observability_events (event_type, status, payload_json)
+             VALUES ('invariant_violation', 'response_sent_offset_monotonic', '{\"severity\":\"warn\"}'),
+                    ('invariant_violation', 'last_offset_monotonic', '{\"severity\":\"error\"}'),
+                    ('invariant_violation', 'last_offset_monotonic', '{}')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(count_signal_last_hour_pg(&pool, signal).await.unwrap(), 3);
+
+        pool.close().await;
+        db.drop().await;
     }
 
     #[test]

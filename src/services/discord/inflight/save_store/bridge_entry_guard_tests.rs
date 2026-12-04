@@ -9,7 +9,7 @@ fn bridge_entry_state(channel_id: u64, user_msg_id: u64) -> InflightTurnState {
         ProviderKind::Codex,
         channel_id,
         Some("adk-4259-r4".to_string()),
-        900_000_000_008_476_100,
+        42_501,
         user_msg_id,
         18,
         "user prompt".to_string(),
@@ -72,6 +72,10 @@ fn bridge_entry_patch_persists_owned_fields_and_preserves_same_owner_watcher_pro
     );
 
     let persisted = read_state(temp.path(), before.channel_id);
+    assert!(
+        persisted.request_owner_user_id == 42_501,
+        "bridge entry save must preserve the request owner"
+    );
     assert_eq!(persisted.user_msg_id, 77_010);
     assert_eq!(persisted.current_msg_id, 42);
     assert_eq!(persisted.current_msg_len, 17);
@@ -144,228 +148,5 @@ fn bridge_entry_guarded_save_preserves_newer_owner_bytes_on_identity_mismatch() 
         fs::read(&path).expect("read row after declined stale save"),
         newer_owner_bytes,
         "identity mismatch must leave the newer owner's serialized row byte-for-byte unchanged"
-    );
-}
-
-#[test]
-fn bridge_entry_guarded_save_does_not_resurrect_a_deleted_row() {
-    let temp = tempfile::TempDir::new().expect("runtime root");
-    let mut stale_owner = bridge_entry_state(4_259_403, 77_010);
-    save_inflight_state_in_root(temp.path(), &stale_owner).expect("seed owner row");
-    let before = stale_owner.clone();
-    let path = state_path(temp.path(), stale_owner.channel_id);
-    fs::remove_file(&path).expect("delete durable owner row");
-
-    stale_owner.current_msg_id = 42;
-    assert_eq!(
-        patch_bridge_entry_state_if_identity_unchanged_in_root(
-            temp.path(),
-            &before,
-            &mut stale_owner,
-            BRIDGE_ENTRY_CALLER,
-        ),
-        GuardedSaveOutcome::RowAbsent
-    );
-    assert!(
-        !path.exists(),
-        "missing guarded save must not recreate the deleted inflight row"
-    );
-}
-
-#[test]
-fn bridge_entry_patch_preserves_contended_same_owner_ui_group() {
-    let temp = tempfile::TempDir::new().expect("runtime root");
-    let before = bridge_entry_state(4_259_406, 77_010);
-    save_inflight_state_in_root(temp.path(), &before).expect("seed owner row");
-
-    let mut after = before.clone();
-    after.status_message_id = Some(810_001);
-    after.status_panel_generation = 2;
-    after.full_response = "stale bridge response".to_string();
-    after.response_sent_offset = after.full_response.len();
-
-    let mut durable = before.clone();
-    durable.status_message_id = Some(820_001);
-    durable.status_panel_generation = 7;
-    durable.full_response = "newer watcher response".to_string();
-    durable.response_sent_offset = durable.full_response.len();
-    save_inflight_state_in_root(temp.path(), &durable).expect("persist newer watcher UI group");
-
-    assert_eq!(
-        patch_bridge_entry_state_if_identity_unchanged_in_root(
-            temp.path(),
-            &before,
-            &mut after,
-            BRIDGE_ENTRY_CALLER,
-        ),
-        GuardedSaveOutcome::Saved
-    );
-    let persisted = read_state(temp.path(), before.channel_id);
-    assert_eq!(persisted.status_message_id, durable.status_message_id);
-    assert_eq!(
-        persisted.status_panel_generation,
-        durable.status_panel_generation
-    );
-    assert_eq!(persisted.full_response, durable.full_response);
-    assert_eq!(persisted.response_sent_offset, durable.response_sent_offset);
-    assert_eq!(after.status_message_id, durable.status_message_id);
-    assert_eq!(
-        after.status_panel_generation,
-        durable.status_panel_generation
-    );
-    assert_eq!(after.full_response, durable.full_response);
-    assert_eq!(after.response_sent_offset, durable.response_sent_offset);
-}
-
-#[test]
-fn bridge_entry_patch_accepts_same_value_prior_write_within_ui_group() {
-    let temp = tempfile::TempDir::new().expect("runtime root");
-    let before = bridge_entry_state(4_259_407, 77_010);
-    save_inflight_state_in_root(temp.path(), &before).expect("seed owner row");
-
-    let mut after = before.clone();
-    after.status_message_id = Some(810_007);
-    after.status_panel_generation = 2;
-    after.current_msg_id = 42;
-    after.current_msg_len = 17;
-
-    let mut durable = before.clone();
-    durable.status_message_id = after.status_message_id;
-    durable.status_panel_generation = after.status_panel_generation;
-    save_inflight_state_in_root(temp.path(), &durable)
-        .expect("persist bridge's prior status-panel bind");
-
-    assert_eq!(
-        patch_bridge_entry_state_if_identity_unchanged_in_root(
-            temp.path(),
-            &before,
-            &mut after,
-            BRIDGE_ENTRY_CALLER,
-        ),
-        GuardedSaveOutcome::Saved
-    );
-    let persisted = read_state(temp.path(), before.channel_id);
-    assert_eq!(persisted.status_message_id, after.status_message_id);
-    assert_eq!(
-        persisted.status_panel_generation,
-        after.status_panel_generation
-    );
-    assert_eq!(persisted.current_msg_id, 42);
-    assert_eq!(persisted.current_msg_len, 17);
-}
-
-#[test]
-fn bridge_entry_patch_adopts_same_turn_external_relay_owner_advancement() {
-    for (case, owner_kind) in [
-        RelayOwnerKind::Watcher,
-        RelayOwnerKind::StandbyRelay,
-        RelayOwnerKind::SessionBoundRelay,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let temp = tempfile::TempDir::new().expect("runtime root");
-        let before = bridge_entry_state(4_259_410 + case as u64, 77_010);
-        save_inflight_state_in_root(temp.path(), &before).expect("seed owner row");
-
-        let mut durable = before.clone();
-        durable.relay_owner_kind = owner_kind;
-        save_inflight_state_in_root(temp.path(), &durable)
-            .expect("persist same-turn external relay owner");
-
-        let mut after = before.clone();
-        after.current_msg_id = 42;
-        assert_eq!(
-            patch_bridge_entry_state_if_identity_unchanged_in_root(
-                temp.path(),
-                &before,
-                &mut after,
-                BRIDGE_ENTRY_CALLER,
-            ),
-            GuardedSaveOutcome::Saved
-        );
-        assert_eq!(after.effective_relay_owner_kind(), owner_kind);
-        assert_eq!(
-            read_state(temp.path(), before.channel_id).effective_relay_owner_kind(),
-            owner_kind
-        );
-    }
-}
-
-#[test]
-fn bridge_entry_patch_adopts_same_turn_current_message_clear() {
-    let temp = tempfile::TempDir::new().expect("runtime root");
-    let mut before = bridge_entry_state(4_259_413, 77_010);
-    before.current_msg_id = 900_001;
-    save_inflight_state_in_root(temp.path(), &before).expect("seed anchored owner row");
-
-    let mut durable = before.clone();
-    durable.current_msg_id = 0;
-    save_inflight_state_in_root(temp.path(), &durable)
-        .expect("persist same-turn orphan placeholder clear");
-
-    let mut after = before.clone();
-    after.current_msg_id = 900_002;
-    after.long_running_placeholder_active = true;
-    assert_eq!(
-        patch_bridge_entry_state_if_identity_unchanged_in_root(
-            temp.path(),
-            &before,
-            &mut after,
-            BRIDGE_ENTRY_CALLER,
-        ),
-        GuardedSaveOutcome::Saved
-    );
-    assert_eq!(after.current_msg_id, 0);
-    assert_eq!(read_state(temp.path(), before.channel_id).current_msg_id, 0);
-}
-
-#[test]
-fn bridge_entry_patch_reports_malformed_json_as_io_error() {
-    let temp = tempfile::TempDir::new().expect("runtime root");
-    let before = bridge_entry_state(4_259_404, 77_010);
-    let mut after = before.clone();
-    after.current_msg_id = 42;
-    let path = state_path(temp.path(), before.channel_id);
-    fs::create_dir_all(path.parent().expect("provider directory")).expect("create provider dir");
-    fs::write(&path, b"{not valid inflight json").expect("write malformed row");
-    let malformed_bytes = fs::read(&path).expect("read malformed row");
-
-    assert_eq!(
-        patch_bridge_entry_state_if_identity_unchanged_in_root(
-            temp.path(),
-            &before,
-            &mut after,
-            BRIDGE_ENTRY_CALLER,
-        ),
-        GuardedSaveOutcome::IoError
-    );
-    assert_eq!(
-        fs::read(&path).expect("malformed row remains present"),
-        malformed_bytes
-    );
-}
-
-#[test]
-fn bridge_entry_patch_reports_non_not_found_read_failure_as_io_error() {
-    let temp = tempfile::TempDir::new().expect("runtime root");
-    let before = bridge_entry_state(4_259_405, 77_010);
-    let mut after = before.clone();
-    after.current_msg_id = 42;
-    let path = state_path(temp.path(), before.channel_id);
-    fs::create_dir_all(&path).expect("replace row path with directory");
-
-    assert_eq!(
-        patch_bridge_entry_state_if_identity_unchanged_in_root(
-            temp.path(),
-            &before,
-            &mut after,
-            BRIDGE_ENTRY_CALLER,
-        ),
-        GuardedSaveOutcome::IoError
-    );
-    assert!(
-        path.is_dir(),
-        "failed guarded read must not replace the directory"
     );
 }
