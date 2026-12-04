@@ -245,6 +245,11 @@ fn a_returned_resume_without_its_resumed_start_types_nothing() {
     std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
     std::fs::write(&transcript, "{}\n").unwrap();
     let (tx, _rx) = std::sync::mpsc::channel();
+    let elapsed = std::cell::Cell::new(Duration::ZERO);
+    let launch = crate::services::claude_tui::session::ClaudeTuiLaunchSettings {
+        resumed_start_clock: Some(&elapsed),
+        ..Default::default()
+    };
     let error = execute_streaming_local_tui_tmux(
         "hello",
         Some(session),
@@ -255,7 +260,7 @@ fn a_returned_resume_without_its_resumed_start_types_nothing() {
         Some(&TeardownClearance::Returned),
         None,
         None,
-        Default::default(),
+        launch,
         None,
         "http://127.0.0.1:9".to_string(),
     )
