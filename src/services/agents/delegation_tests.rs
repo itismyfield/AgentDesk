@@ -102,19 +102,20 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         .await
         .unwrap();
 
-    // Executions that are not the recorded run, recorded and never posted: another worker's
-    // receipt, an agentless one from another channel, and one with no recorded start. The same
-    // origin's own run still reports, and so does a run that began before starts were recorded.
+    // Executions the delegation records refute, recorded and never posted: another worker's
+    // receipt, an agentless one outside the recorded channel, and an unrecorded origin's receipt
+    // naming another worker. The same origin's own run still reports, and so does a delegation
+    // accepted before starts were recorded that runs only after newer ones recorded theirs.
     let not_its_worker = origin("worker-b", 7_340_902).await;
     let stray = origin("worker-b", 7_340_902).await;
-    let before_records = DelegationOrigin::new(7_000_001, "worker-a").unwrap().id();
+    let queued_before = DelegationOrigin::new(7_000_001, "worker-a").unwrap().id();
     let unrecorded = DelegationOrigin::new(7_000_001, "worker-a").unwrap().id();
     let ends = [
         ("7", &not_its_worker, "worker-a", "7340901"),
-        ("8", &before_records, "", "7340901"),
+        ("8", &queued_before, "", "7340901"),
         ("9", &stray, "", "7349999"),
         ("10", &not_its_worker, "worker-b", "7340902"),
-        ("11", &unrecorded, "worker-a", "7340901"),
+        ("11", &unrecorded, "worker-b", "7340902"),
     ];
     for (turn, ended, agent, channel) in ends {
         let turn_id = format!("discord:7340901:{turn}");
@@ -129,11 +130,6 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         .await
         .unwrap();
     }
-    sqlx::query("UPDATE turns SET started_at = NOW() - INTERVAL '2 hours' WHERE turn_id = $1")
-        .bind("discord:7340901:8")
-        .execute(&pool)
-        .await
-        .unwrap();
     let withheld = || async {
         let rows: Vec<String> = sqlx::query_scalar(
             "SELECT entity_id FROM audit_logs WHERE entity_type = 'delegation_result' ORDER BY id",
@@ -178,7 +174,7 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         ("✅ 완료", "Final: 42", &done),
         ("⏹ 중단됨", "<#7340901>", &stopped),
         ("❌ 실패", "<#7340902>", &failed),
-        ("✅ 완료", "<#7340901>", &before_records),
+        ("✅ 완료", "<#7340901>", &queued_before),
         ("✅ 완료", "<#7340902>", &not_its_worker),
     ];
     for ((_, _, content), (outcome, body, origin)) in staged.iter().zip(expect) {
