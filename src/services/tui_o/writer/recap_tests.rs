@@ -57,7 +57,6 @@ async fn thinking_posts(text: &str) -> (Vec<String>, Vec<String>) {
     (previous, harness.port.posts())
 }
 
-
 #[tokio::test]
 async fn claude_thinking_keeps_label_at_fence_repair_boundary() {
     let body = format!("```{}\n{}\n```", "a".repeat(1987), "b".repeat(8));
@@ -90,7 +89,6 @@ async fn claude_thinking_keeps_label_at_fence_repair_boundary() {
     }
     assert!(deriver.derive(&record).is_empty());
 }
-
 
 async fn wait_posts(harness: &Harness, task: &Actor, expected: usize) {
     for _ in 0..20 {
