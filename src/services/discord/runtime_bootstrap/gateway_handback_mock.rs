@@ -98,3 +98,53 @@ pub(super) async fn client() -> (serenity::Client, Events, tokio::task::JoinHand
     *client.ws_url.lock().await = websocket;
     (client, events, server)
 }
+
+impl Fixture {
+    pub(super) async fn backup_with_breaker(&self, mut breaker: GatewayHandbackBreaker) -> Running {
+        let shared =
+            super::super::super::make_shared_data_for_tests_with_storage(Some(self.pool.clone()));
+        let GatewayLeaseOutcome::Proceed(Some(acquired)) =
+            self.acquire(&shared, &mut breaker).await
+        else {
+            panic!("backup acquires lease")
+        };
+        Running::start(shared, acquired, Some(breaker)).await
+    }
+
+    pub(super) fn hold_handbacks_until(&self, until: u64) -> Vec<u8> {
+        let path = self
+            ._root
+            .path()
+            .join("gateway_handback_breaker/claude-7465737467617465.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let state = json!({"pending": null, "empty": [], "activations": [], "suppress_until": until, "manual": false});
+        let bytes = serde_json::to_vec(&state).unwrap();
+        std::fs::write(path, &bytes).unwrap();
+        bytes
+    }
+
+    pub(super) async fn backup_during_hold(
+        &self,
+        expires: u64,
+    ) -> (Running, Arc<std::sync::atomic::AtomicU64>) {
+        let clock = Arc::new(std::sync::atomic::AtomicU64::new(expires - 1));
+        let breaker_clock = clock.clone();
+        let config = self.config.cluster.gateway_handback_breaker.clone();
+        self.hold_handbacks_until(expires);
+        let breaker = GatewayHandbackBreaker::with_sources(
+            "claude",
+            TOKEN,
+            Some(self._root.path().to_path_buf()),
+            move || breaker_clock.load(Ordering::SeqCst),
+            move || config.clone(),
+        );
+        (self.backup_with_breaker(breaker).await, clock)
+    }
+}
+
+pub(super) async fn advance_timed_hold_keepalive() {
+    // Advance just one lease interval. PostgreSQL observations use the running clock.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(15)).await;
+    tokio::time::resume();
+}
