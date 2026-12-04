@@ -215,7 +215,7 @@ async fn planned_drain_pinned_row_baseline() {
 async fn split_read(h: &Harness, turn: &str, head: &str, held: usize) -> u64 {
     let cut = head.find(|c: char| !c.is_ascii()).unwrap() + held;
     h.append(&[turn.as_bytes(), &head.as_bytes()[..cut]].concat());
-    h.drained("terminal frame").await
+    h.read_through("terminal frame").await
 }
 
 /// P1-1: the terminal read ends inside a split UTF-8 scalar of the next turn's head. Pins the
