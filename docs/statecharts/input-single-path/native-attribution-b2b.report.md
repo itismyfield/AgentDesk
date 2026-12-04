@@ -57,4 +57,4 @@ row 읽기 오류는 release 전에 보이면 lease를 유지한다. release 뒤
 
 ## 남겨 둔 동시성 경계
 
-현행 snapshot CAS의 full episode pin은 `inflight/episode_guard.rs:9`의 필드와 `clear_store/snapshot.rs:120` 이후의 save_generation/updated_at을 비교한다. hosted_execution_nonce는 pin 필드가 아니다. 정상 save는 `save_store.rs:1287`에서 canonical lock 아래 generation을 올리므로 runtime 변경이 끼면 CAS가 거절한다. 그러나 동일 episode/birth 필드와 generation을 재사용하는 삭제→재생성의 incarnation ABA는 native 전용 lock-held runtime witness 또는 인접 결과 CAS 연결이 더 필요하다. 이를 현재 비활성 기반의 완성된 가드라고 선언하지 않는다. B2b-2의 actor/admission·boot/adjacent 수용 항목이며 그 전에 production으로 켜지 않는다.
+현행 snapshot CAS의 full episode pin은 `inflight/episode_guard.rs:9`의 필드와 `clear_store/snapshot.rs:120` 이후의 save_generation/updated_at을 비교한다. hosted_execution_nonce는 pin 필드가 아니다. 정상 save는 `save_store.rs`의 `save_inflight_state_in_root`에서 canonical lock 아래 generation을 올리므로 runtime 변경이 끼면 CAS가 거절한다. 그러나 동일 episode/birth 필드와 generation을 재사용하는 삭제→재생성의 incarnation ABA는 native 전용 lock-held runtime witness 또는 인접 결과 CAS 연결이 더 필요하다. 이를 현재 비활성 기반의 완성된 가드라고 선언하지 않는다. B2b-2의 actor/admission·boot/adjacent 수용 항목이며 그 전에 production으로 켜지 않는다.

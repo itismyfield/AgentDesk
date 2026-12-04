@@ -215,10 +215,10 @@ class SwapStepWiring(unittest.TestCase):
                 for scope in (document, job, *steps):
                     self.assertNotIn(slot, scope.get("env", {}))
                 run = "\n".join(step.get("run", "") for step in steps)
-                self.assertIn("cargo nextest archive ", run)
+                # The archive step lists under the slot itself on self-hosted runners only.
+                self.assertIn("python3 scripts/ci/nextest_ci.py archive ", run)
                 calls = list(query.finditer(run.replace("\\\n", "")))
                 commands = {call["command"] for call in calls}
-                self.assertIn("cargo nextest list --archive-file", commands)
                 self.assertIn("cargo nextest --version", commands)
                 for call in calls:
                     prefix = call["prefix"]
@@ -554,7 +554,7 @@ class MemMeasureBehavior(unittest.TestCase):
             # The blocked child holds the inherited writer until it exits.
             child = (
                 f"import os, threading; os.fstat({writer}); "
-                f"open({str(ready)!r}, 'w').close(); threading.Event().wait()"
+                f"open({str(ready)!r}, 'w').close(); threading.Event().wait(600)"
             )
             stuck_cat = (
                 f'case "$*" in */status*) exec python3 -c {shlex.quote(child)} ;; esac\n'

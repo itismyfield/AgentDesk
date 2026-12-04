@@ -58,6 +58,7 @@ pub mod provider_cli_api;
 mod queue_api;
 mod queued_inputs_api;
 pub mod receipt;
+mod release_notes;
 pub mod resume;
 pub mod review_verdict;
 pub mod reviews;

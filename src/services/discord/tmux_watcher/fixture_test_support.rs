@@ -5,10 +5,6 @@ use crate::services::discord::inflight::{load_inflight_state, save_inflight_stat
 use crate::services::discord::outbound::o_delivery_evidence::tests::{Fixture, bounded};
 use std::sync::atomic::Ordering;
 
-#[cfg(test)]
-#[path = "fixture_test_support/residual_frames_test_support.rs"]
-pub(super) mod residual_frames;
-
 pub async fn flush_dlq_tasks() {
     let tasks = DLQ_TASKS.with(|tasks| std::mem::take(&mut *tasks.borrow_mut()));
     for task in tasks {

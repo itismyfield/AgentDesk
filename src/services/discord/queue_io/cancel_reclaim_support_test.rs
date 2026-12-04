@@ -224,14 +224,14 @@ impl BackstopTimeout {
     }
 }
 
-pub(super) async fn backstop_timeout(channel: ChannelId) {
+pub(super) async fn backstop_timeout(channel: ChannelId, fallback: tokio::time::Sleep) {
     let key = (BACKSTOP_TIMEOUT, channel);
     if let Some(barrier) = barrier_at(key) {
         wait_for_release(&barrier).await;
         // Only a completed timeout consumes the override. A slot wake can cancel this wait.
         remove_barrier(key, &barrier);
     } else {
-        tokio::time::sleep(super::DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY).await;
+        fallback.await;
     }
 }
 
