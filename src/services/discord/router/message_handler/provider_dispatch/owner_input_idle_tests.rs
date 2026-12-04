@@ -145,7 +145,11 @@ fn enters(renderer: &Path) -> usize {
 /// answer ahead of it leaves the transcript ending Busy, so the turn's read never ends.
 fn user_row_landed(renderer: &Path, transcript: &Path) -> bool {
     let body = fs::read_to_string(renderer.join("body")).unwrap();
-    let rows = fs::read_to_string(transcript).unwrap();
+    let rows = match fs::read_to_string(transcript) {
+        Ok(rows) => rows,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(error) => panic!("read transcript: {error}"),
+    };
     rows.lines().any(|line| {
         serde_json::from_str::<serde_json::Value>(line)
             .is_ok_and(|row| row["type"] == "user" && row["message"]["content"] == body)
@@ -1195,6 +1199,46 @@ fn idle_turn(
     let _entered = rig.runtime.enter();
     let result = execute_owned(turn, sender, owner);
     (result, receiver.try_iter().collect())
+}
+
+#[test]
+fn idle_observer_delivers_the_first_input_before_its_transcript_exists() {
+    use crate::test_support::wait::recv_within;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let rig = rig(
+        "oi-idle-no-file",
+        7_272_593,
+        "normal",
+        view("", false),
+        IDLE,
+    );
+    let session = uuid::Uuid::new_v4().to_string();
+    let restored_dir = tempfile::tempdir().unwrap();
+    let live_path = rig.renderer.join(format!("{session}.jsonl"));
+    fs::remove_file(rig.transcript()).unwrap();
+    std::os::unix::fs::symlink(&live_path, rig.transcript()).unwrap();
+    rehydrate(&rig, &session);
+    let mut binding =
+        crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(&rig.name).unwrap();
+    binding.output_path = live_path.display().to_string();
+    register_tmux_runtime_binding(&rig.name, binding);
+    assert!(!live_path.exists());
+
+    let mut answering = answers(&rig);
+    let (drive, inbox) = rig.drive();
+    rig.wake(&drive);
+    let front = recv_within(&inbox, WAIT_CAP);
+    let at = (session.as_str(), restored_dir.path());
+    let (result, sent) = idle_turn(&rig, at, answering.token(), front, |_| None);
+    answering.finish();
+    crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&rig.name);
+
+    assert_eq!(result, Ok(()));
+    assert_eq!(enters(&rig.renderer), 1);
+    assert!(live_path.is_file());
+    assert!(sent.iter().any(|message| matches!(message,
+        StreamMessage::Text { content } if content.contains("answer 1"))));
+    rig.delivered();
 }
 
 /// After a person's turn ends, one wake hands two queued inputs to an idle pane whose transcript only
