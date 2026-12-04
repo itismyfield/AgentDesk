@@ -448,7 +448,7 @@ mod watcher_progress_outcome_tests {
             ProviderKind::Codex,
             channel_id,
             Some("adk-5951-s1".to_string()),
-            343_742_347_365_974_026,
+            1_900_000_000_000_595_101,
             user_msg_id,
             18,
             "user prompt".to_string(),
