@@ -140,3 +140,45 @@ async fn unresolved_retired_marker_preserves_general_clear_readers_and_turn_fenc
     db.drop().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn session_transcript_dispatch_lookup_index_pg() -> Result<()> {
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
+        "transcript_dispatch_lookup",
+        "session transcript dispatch lookup",
+    )
+    .await;
+    let pool = db.connect_and_migrate().await;
+
+    let has_lookup_index: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM pg_index i
+            JOIN pg_class c ON c.oid = i.indexrelid
+            JOIN pg_am am ON am.oid = c.relam
+            JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
+            WHERE i.indrelid = 'public.session_transcripts'::regclass
+              AND i.indisvalid AND i.indpred IS NULL
+              AND am.amname = 'btree' AND a.attname = 'dispatch_id'
+        )",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert!(
+        has_lookup_index,
+        "session_transcripts needs a valid B-tree index with dispatch_id as its first key"
+    );
+
+    sqlx::query(
+        "INSERT INTO session_transcripts (turn_id, dispatch_id, assistant_message)
+         VALUES ('blank-turn', 'blank-dispatch', '   '),
+                ('answered-turn', 'answered-dispatch', 'answer')",
+    )
+    .execute(&pool)
+    .await?;
+    assert!(!dispatch_has_assistant_response_pg(&pool, "blank-dispatch").await?);
+    assert!(dispatch_has_assistant_response_pg(&pool, "answered-dispatch").await?);
+
+    pool.close().await;
+    db.drop().await;
+    Ok(())
+}

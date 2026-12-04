@@ -38,7 +38,7 @@ COMMANDS = (
     FEATURE_MAP_COMMAND,
     ("scripts/check_crate_cfg_test.py", "--prune"),
 )
-CONFLICT = re.compile(rb"^(?:<{7,}|={7,}|>{7,}|\|{7,})(?: |\r?$)", re.MULTILINE)
+CONFLICT = re.compile(rb"^(?:<{7,}|={7}|>{7,}|\|{7,})(?: |\r?$)", re.MULTILINE)
 
 
 def git(root: Path, *args: str) -> bytes:
@@ -46,19 +46,24 @@ def git(root: Path, *args: str) -> bytes:
                           capture_output=True).stdout
 
 
-def merged_lists(root: Path, parents: list[str]) -> dict[str, bytes]:
+def merged_lists(root: Path, parents: list[str], *, check_head: bool = False) -> dict[str, bytes]:
     if len(parents) != 2:
         return {}
-    bases = git(root, "merge-base", "--all", *parents).decode().splitlines()
-    changed = set()
-    for parent in parents:
-        changed.update(git(root, "diff", "--name-only", "-z", bases[0], parent, "--", *LISTS).decode().split("\0"))
-    if not changed.intersection(LISTS):
-        return {}
+    try:
+        bases = git(root, "merge-base", "--all", *parents).decode().splitlines()
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 1:
+            return {}
+        raise
     if len(bases) != 1:
-        raise ValueError("list regeneration requires a unique merge base")
+        return {}
+    base = bases[0]
+    refs = (*parents, "HEAD") if check_head else parents
+    changed = set()
+    for ref in refs:
+        changed.update(git(root, "diff", "--name-only", "-z", base, ref, "--", *LISTS).decode().split("\0"))
     return {path: merge_text(path, *(git(root, "show", f"{ref}:{path}").decode()
-                                     for ref in (*bases, *parents))).encode()
+                                     for ref in (base, *parents))).encode()
             for path in LISTS if path in changed}
 
 
@@ -154,7 +159,7 @@ def regenerate(root: Path, artifact: Path, check: bool, check_merge: bool = Fals
         merge_head = root / git(root, "rev-parse", "--git-path", "MERGE_HEAD").decode().strip()
         pending = merge_head.is_file()
         parents = ["HEAD", *merge_head.read_text(encoding="ascii").split()] if pending else report["parents"]
-        lists = {} if check else merged_lists(root, parents)
+        lists = {} if check and pending else merged_lists(root, parents, check_head=check)
         outputs += tuple(lists)
         unresolved = git(root, "diff", "--name-only", "--diff-filter=U", "-z").decode().split("\0")
         unresolved = [path for path in unresolved if path]
