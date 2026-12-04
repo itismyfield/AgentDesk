@@ -32,6 +32,14 @@ They are fixtures only; they must never satisfy a required live relay gate.
 
 ## Live Dry Run
 
+Before the first live run after deploying the policy change, the release operator
+exports `AGENTDESK_E2E_RELAY_POLICY` from the private deployment configuration.
+For continuity, populate `allowed_degraded_reasons` with all 18 entries from
+the previous E-9 baseline, then compare the exact strings in the private
+configuration against that baseline. The wider relay suite also uses
+`e22_channel_id` for the approved Claude TUI channel.
+[Relay policy format](../../tests/e2e/tui_relay/scenarios/README.md#manual-execution)
+
 Use dry run before a release deploy to validate config, channel id lookup, and
 the exact command that will be delegated to the TUI relay driver:
 
@@ -85,6 +93,13 @@ The smoke passes only when all of these are true:
 - The target mailbox drains to idle with no cancel token, queue, inflight row,
   stale thread proof, relay-dead state, desync, or orphaned callback target.
 - The wrapped driver exits cleanly and reports zero failed scenarios.
+
+During the first post-deploy validation, the release operator saves the
+continuity reports and runs E-53, E-54, E-63 and Claude TUI E-22 in the dedicated
+live E2E environment with the same policy. Record a PASS for each of E-9,
+E-19, E-53, E-54 and E-63. On the configured channel, E-22 must pass with no
+duplicate or report the supported `KNOWN_GAP` in the scenario evidence.
+Record the scenario outcomes and report paths in the release evidence.
 
 The existing E2E driver refuses destructive restart steps when unrelated live
 turns are active outside the tested E2E cell. Do not pass

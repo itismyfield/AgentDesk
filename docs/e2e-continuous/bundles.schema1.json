@@ -550,7 +550,7 @@
     },
     "E-19": {
       "path": "tests/e2e/tui_relay/scenarios/E-19-session-continuity-after-restart.yaml",
-      "sha256": "fd61586a0ec6a5fcbddae3af6d844a2034707b62f296d040aa173ac0125706ba",
+      "sha256": "89111dfe82d83063580d13acea5f1c9cee251be4137fa4e906b533598449d56b",
       "coverage_class": "live",
       "cells": [
         "claude-tui",
@@ -769,7 +769,7 @@
     },
     "E-53": {
       "path": "tests/e2e/tui_relay/scenarios/E-53-claude-autonomous-background-turn.yaml",
-      "sha256": "a79754e82179669f6233afb40734dafd938fb683f9bd50b617c23dcbb441473d",
+      "sha256": "a2cfc0a4e031b9b3ebf109a9d6d610ed097d0e080eef244a4aa2ec33408b0b2e",
       "coverage_class": "live",
       "cells": [
         "claude-tui"
@@ -777,7 +777,7 @@
     },
     "E-54": {
       "path": "tests/e2e/tui_relay/scenarios/E-54-discord-stop-active-and-idle.yaml",
-      "sha256": "efa3877302b86b43084440f4cdf91883d3d80961d47a06592912e96067c12d11",
+      "sha256": "d0f1e59c6d31415264f1c48db1cf4bb781689e47ba5e41b791897dde56e2b355",
       "coverage_class": "live",
       "cells": [
         "claude-tui",
@@ -822,7 +822,7 @@
     },
     "E-63": {
       "path": "tests/e2e/tui_relay/scenarios/E-63-input-order-across-restart.yaml",
-      "sha256": "2d981110f277904f6912611a9ebccb5602c096be9884684b18e5c6b6ddafd2c2",
+      "sha256": "234d171b392b7ccc3119791a34ca665b3289be254f1f2aa7f31a44aedab5aede",
       "coverage_class": "live",
       "cells": [
         "claude-tui"
@@ -868,7 +868,7 @@
     },
     "E-9": {
       "path": "tests/e2e/tui_relay/scenarios/E-9-restart-mid-stream.yaml",
-      "sha256": "743142faa1b4a5d5a7e44b849c67a2d8d11a7c6d1965071836c4581549daac28",
+      "sha256": "deaeb830c74f0a1baf18f6b3415fc8116b2902192a633a0b5573cbe731186dae",
       "coverage_class": "live",
       "cells": [
         "claude-pipe",

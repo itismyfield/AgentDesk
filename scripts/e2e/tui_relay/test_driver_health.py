@@ -3953,6 +3953,21 @@ class HarnessOutcomeContract(_OutcomeFixture, unittest.TestCase):
                 self.assertIn("AGENTDESK_E2E_RELAY_POLICY", row["reason"])
                 self.client.send_control.assert_not_called()
 
+    def test_invalid_e22_target_stops_before_discord(self):
+        scenario = self.scenario("E-22")
+        scenario["assertions"] = [{"no_duplicate_marker_with_known_gap": {
+            "marker": driver.known_gap.PRE, "known_gap": driver.known_gap.PROFILE,
+        }}]
+        for policy in ({}, {"e22_channel_id": 42}, {"e22_channel_id": "042"}):
+            with self.subTest(policy=policy), patch.dict("os.environ", {
+                "AGENTDESK_E2E_RELAY_POLICY": json.dumps(policy),
+            }):
+                rc, report, _ = self.main_result(scenario)
+                row, = report["scenarios"]
+                self.assertEqual((rc, row["status"], row["failure_attribution"]["source"]), (1, "fail", "config"))
+                self.assertIn("AGENTDESK_E2E_RELAY_POLICY.e22_channel_id", row["reason"])
+                self.client.send_control.assert_not_called()
+
     def test_safety_recheck_precedes_mode_gates_without_teardown(self):
         for source in ("harness", "safety"):
             for required in (None, "real_live"):
