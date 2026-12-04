@@ -113,9 +113,14 @@ impl Fixture {
             async move {
                 loop {
                     if owing.demand.wanted() {
+                        let through = o_captured.load(Ordering::Relaxed);
                         owing.published.send_replace(Some(Undelivered {
                             asked: owing.demand.asked(),
-                            captured: vec![(path.clone(), o_captured.load(Ordering::Relaxed))],
+                            captured: if through == u64::MAX {
+                                Vec::new()
+                            } else {
+                                vec![(path.clone(), through)]
+                            },
                             ..Undelivered::default()
                         }));
                     }
@@ -288,28 +293,61 @@ async fn failed_carried_receipt_survives_stale_orphan_health_and_settles_once_pg
     }
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn unmarked_empty_orphan_still_clears_on_the_stale_health_pass_pg() {
     let _absence = watcher_respawn::lock_watcher_absence_for_test().await;
-    let fx = Fixture::new(7_807_703, false, false, None).await;
-    assert!(!crate::services::tui_o::turn_mode::transcript_turns(
-        fx.channel.get()
-    ));
-    let aged = fx.age_row();
-    assert!(aged.terminal_receipt.is_none());
-    fx.assert_empty_orphan_candidate().await;
-    fx.pass().await;
-    assert!(fx.row().is_none(), "the ordinary empty orphan still clears");
-    assert_eq!(
-        fx.archive_count(),
-        0,
-        "the carried closer did not remove the control"
+    for (channel, o_owned) in [(7_807_703, false), (7_807_706, true)] {
+        let fx = Fixture::new(channel, false, false, None).await;
+        let _legacy =
+            (!o_owned).then(|| crate::services::tui_o::cutover::test_override::force_channels(&[]));
+        let _ = completed_row(&fx, "");
+        fx.captured.store(u64::MAX, Ordering::Relaxed);
+        let aged = fx.age_row();
+        assert!(aged.terminal_receipt.is_none());
+        fx.assert_empty_orphan_candidate().await;
+        fx.pass().await;
+        assert!(
+            fx.row().is_none(),
+            "the empty orphan still clears (O={o_owned})"
+        );
+        assert_eq!(fx.archive_count(), 0);
+    }
+}
+
+#[cfg(unix)]
+fn completed_row(fx: &Fixture, answer: &str) -> (InflightTurnState, i64) {
+    let mut row = fx.row().unwrap();
+    let generation = crate::services::tmux_common::spawn_markers::stamp_session_generation_marker(
+        row.tmux_session_name.as_deref().unwrap(),
+    )
+    .expect("a generation for the watched transcript");
+    let metadata = std::fs::metadata(row.output_path.as_deref().unwrap()).unwrap();
+    row.session_id = Some("parent".into());
+    row.last_offset = metadata.len();
+    row.tui_terminal_generation_mtime_ns = Some(generation);
+    row.tui_terminal_source_file_identity = Some(
+        crate::services::tui_o::shadow::capture::file_identity(&metadata),
     );
+    row.full_response = answer.into();
+    row.response_sent_offset = row.full_response.len();
+    inflight::save_inflight_state(&row).unwrap();
+    (row, generation)
 }
 
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn completed_idle_row_releases_front_after_terminal_delivery_pg() {
+    let _absence = watcher_respawn::lock_watcher_absence_for_test().await;
+    completed_idle_row_releases_front(7_807_704, true).await;
+    completed_idle_row_releases_front(7_807_705, false).await;
+}
+
+#[cfg(unix)]
+async fn completed_idle_row_releases_front(channel: u64, o_owned: bool) {
+    use crate::services::discord::outbound::delivery_record::{
+        DeliveredCommit, write_delivered_frontier,
+    };
     use crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
     use crate::services::discord::queue_io::input_owner::{
         admission::{self, Admission, AdmissionTicket},
@@ -321,25 +359,33 @@ async fn completed_idle_row_releases_front_after_terminal_delivery_pg() {
     use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
     use serde_json::json;
 
-    let _absence = watcher_respawn::lock_watcher_absence_for_test().await;
     let answer = "the earlier answer";
-    let fx = Fixture::new(7_807_704, false, true, Some(answer)).await;
-    let mut completed = fx.row().unwrap();
+    let fx = Fixture::new(channel, false, true, Some(answer)).await;
+    let _legacy =
+        (!o_owned).then(|| crate::services::tui_o::cutover::test_override::force_channels(&[]));
+    let (completed, generation) = completed_row(&fx, answer);
     let session = completed.tmux_session_name.clone().unwrap();
     let path = completed.output_path.clone().unwrap();
-    let generation =
-        crate::services::tmux_common::spawn_markers::stamp_session_generation_marker(&session)
-            .expect("a generation for the watched transcript");
-    let end = std::fs::metadata(&path).unwrap().len();
-    completed.session_id = Some("parent".into());
-    completed.last_offset = end;
-    completed.tui_terminal_generation_mtime_ns = Some(generation);
-    completed.tui_terminal_source_file_identity = Some(
-        crate::services::tui_o::shadow::capture::file_identity(&std::fs::metadata(&path).unwrap()),
-    );
-    completed.full_response = answer.into();
-    completed.response_sent_offset = completed.full_response.len();
-    inflight::save_inflight_state(&completed).unwrap();
+    let end = completed.last_offset;
+    let deliver_through = |offset| {
+        if o_owned {
+            fx.captured.store(offset, Ordering::Relaxed);
+        } else {
+            write_delivered_frontier(
+                &PROVIDER,
+                channel,
+                &session,
+                DeliveredCommit {
+                    range: (0, offset),
+                    generation_mtime_ns: generation,
+                    attempts: 0,
+                    panel_msg_id: Some(completed.current_msg_id),
+                    panel_channel_id: Some(channel),
+                },
+            )
+            .unwrap();
+        }
+    };
     assert_eq!(
         discord::health::settled_reason(&fx.shared, &PROVIDER, fx.channel.get()).await,
         "closed"
@@ -448,7 +494,7 @@ async fn completed_idle_row_releases_front_after_terminal_delivery_pg() {
     }
     let _hook = WakeHook(channel);
 
-    fx.captured.store(end - 1, Ordering::Relaxed);
+    deliver_through(end - 1);
     drive::wake(drive);
     await_within(refusals.recv(), WAIT_CAP)
         .await
@@ -462,7 +508,7 @@ async fn completed_idle_row_releases_front_after_terminal_delivery_pg() {
     assert_eq!(waiting["items"][0]["message_id"], next);
     assert!(starts.try_recv().is_err());
 
-    fx.captured.store(end, Ordering::Relaxed);
+    deliver_through(end);
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
     await_within(fx.pass(), WAIT_CAP).await;
     let resumed = poll_within(

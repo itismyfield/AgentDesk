@@ -33,7 +33,7 @@ Init ==
 Start(i) ==
     /\ phase[i] = "queued"
     /\ active = 0 /\ token = 0 /\ inflight = 0
-    /\ (i = 1 \/ (phase[1] = "done" /\ wake /\ (~Watchdog \/ frontHeld)))
+    /\ (i = 1 \/ (phase[1] = "done" /\ wake))
     /\ phase' = [phase EXCEPT ![i] = "running"]
     /\ effects' = [effects EXCEPT ![i] = @ + 1]
     /\ active' = i /\ token' = i /\ inflight' = i
@@ -162,7 +162,6 @@ HoldFront ==
 
 DeliveryThroughEnd(i) ==
     /\ Watchdog /\ idle[i] /\ published[i] = 1 /\ ~delivered[i]
-    /\ (i = 2 \/ frontHeld)
     /\ delivered' = [delivered EXCEPT ![i] = TRUE]
     /\ UNCHANGED <<phase, effects, published, receipt, retained, bodyReady, origin,
                    active, token, inflight, wake, epoch, captured, restarted,

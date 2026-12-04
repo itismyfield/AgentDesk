@@ -1,7 +1,7 @@
 //! Reclaims a completed watcher's idle row after terminal delivery and receipt settlement.
 
 use super::super::carried_turn_close::{
-    commit_receipt, input_delivered_since, o_delivered_through,
+    ODeliveryError, commit_receipt, input_delivered_since, o_delivered_through,
 };
 use super::*;
 use crate::services::discord::inflight::{self, GuardedClearOutcome, InflightTurnState};
@@ -53,27 +53,34 @@ pub(super) async fn clear(
         .ok()?
         .clone();
     let range = completed_range(&row, &end, generation)?;
+    if input_delivered_since(provider, channel, &end) {
+        return Some(false);
+    }
+    let o_owned = binding_stall::o_owns(channel.get());
+    // An empty reply without positive delivery evidence still belongs to the age-gated orphan path.
+    let pending_body = (!row.full_response.trim().is_empty()).then_some(false);
+    if o_owned {
+        match o_delivered_through(channel, path, range.1).await {
+            Ok(()) => {}
+            Err(ODeliveryError::Pending(_)) => return Some(false),
+            Err(ODeliveryError::Unknown(_)) => return pending_body,
+        }
+    } else {
+        let covered = delivery_record::read_record(provider, channel.get())
+            .and_then(|record| record.delivered_frontier)
+            .is_some_and(|frontier| {
+                frontier.generation_mtime_ns == generation
+                    && frontier.range.0 < range.1
+                    && (range.1..=end.through).contains(&frontier.range.1)
+                    && frontier
+                        .panel_channel_id
+                        .is_none_or(|owner| owner == channel.get())
+            });
+        if row.response_sent_offset != row.full_response.len() || !covered {
+            return pending_body;
+        }
+    }
     let cleared = async {
-        if input_delivered_since(provider, channel, &end) {
-            return None;
-        }
-        let o_owned = binding_stall::o_owns(channel.get());
-        if o_owned {
-            o_delivered_through(channel, path, range.1).await.ok()?;
-        } else {
-            let frontier =
-                delivery_record::read_record(provider, channel.get())?.delivered_frontier?;
-            if row.response_sent_offset != row.full_response.len()
-                || frontier.generation_mtime_ns != generation
-                || frontier.range.0 >= range.1
-                || !(range.1..=end.through).contains(&frontier.range.1)
-                || frontier
-                    .panel_channel_id
-                    .is_some_and(|owner| owner != channel.get())
-            {
-                return None;
-            }
-        }
         commit_receipt(shared, provider, &row, end.aborted, false)
             .await
             .ok()?;

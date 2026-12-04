@@ -17,19 +17,21 @@ Refs #8656
 
 | 전이 | 코드 |
 |---|---|
-| `ObserveIdle` | 기존 host 생존 증거 `src/services/discord/health/session_enrichment.rs:469`, `src/services/discord/host_liveness.rs:37`. mailbox·watcher 재확인 `src/services/discord/health/recovery/watchdog_pass/completed_idle.rs:140`. 종료 범위 `src/services/tui_o/writer/input_facts.rs:622`, `src/services/discord/turn_presence/activity/closed_boundary.rs:40`, `src/services/discord/health/recovery/watchdog_pass/completed_idle.rs:159`. |
+| `ObserveIdle` | 기존 host 생존 증거 `src/services/discord/health/session_enrichment.rs:469`, `src/services/discord/host_liveness.rs:37`. mailbox·watcher 재확인 `src/services/discord/health/recovery/watchdog_pass/completed_idle.rs:147`. 종료 범위 `src/services/tui_o/writer/input_facts.rs:622`, `src/services/discord/turn_presence/activity/closed_boundary.rs:40`, `src/services/discord/health/recovery/watchdog_pass/completed_idle.rs:166`. |
 | `HoldFront` | `src/services/discord/router/message_handler/foreign_row.rs:92`, `src/services/discord/live_bridge.rs:272`. 선두는 durable row의 create 거부 뒤 큐에 남는다. |
-| `DeliveryThroughEnd`, `RecordReceipt` | `src/services/discord/health/recovery/watchdog_pass/completed_idle.rs:60`, `src/services/discord/health/recovery/watchdog_pass/completed_idle.rs:77`. O는 `src/services/discord/health/recovery/carried_turn_close.rs:506`의 게시 대기·소스 캡처 확인을 사용한다. 그 외에는 전체 본문과 현재 세대의 durable 전달 범위를 확인한다. |
-| `ClearInflight`, `End` | `src/services/discord/health/recovery/watchdog_pass/completed_idle.rs:80`, `src/services/discord/health/recovery/watchdog_pass/completed_idle.rs:105` → `src/services/discord/inflight/clear_store/snapshot.rs:155`. 전환 락에서 종료 증거를 재확인하고 행의 nonce 및 save generation을 비교한다. `DrainRestart`는 앞선 세대와 확정된 receipt를 요구한다. |
-| `WakeNext`, 두 번째 `Start` | `src/services/discord/health/recovery/watchdog_pass/completed_idle.rs:128`, `src/services/discord/queue_io/backstop.rs:809`, `src/services/discord/queue_io/input_owner/drive.rs:122`. |
+| `DeliveryThroughEnd`, `RecordReceipt` | `src/services/discord/health/recovery/watchdog_pass/completed_idle.rs:59`, `src/services/discord/health/recovery/watchdog_pass/completed_idle.rs:84`. O는 `src/services/discord/health/recovery/carried_turn_close.rs:513`의 게시 대기·소스 캡처 확인을 사용한다. 그 외에는 전체 본문과 현재 세대의 durable 전달 범위를 확인한다. |
+| `ClearInflight`, `End` | `src/services/discord/health/recovery/watchdog_pass/completed_idle.rs:87`, `src/services/discord/health/recovery/watchdog_pass/completed_idle.rs:112` → `src/services/discord/inflight/clear_store/snapshot.rs:155`. 전환 락에서 종료 증거를 재확인하고 행의 nonce 및 save generation을 비교한다. `DrainRestart`는 앞선 세대와 확정된 receipt를 요구한다. |
+| `WakeNext`, 두 번째 `Start` | `src/services/discord/health/recovery/watchdog_pass/completed_idle.rs:135`, `src/services/discord/queue_io/backstop.rs:809`, `src/services/discord/queue_io/input_owner/drive.rs:122`. |
 | `LateTerminal` | `src/services/discord/tmux_watcher/rowless_delivery_authority.rs:12`, `src/services/discord/tmux_watcher/terminal_relay_plan.rs:198`. 정리 CAS 결과와 프레임 수락이 같은 슬롯 경계에서 만난다. 후속 행이 이미 설치된 경우에도 확정 범위의 재생만 무효로 소비한다. |
 
 ## 검증
 
-`ThreadIngressTerminalWatcherIdle` · 범주 ⑥ TLC. TLC 1.7.4에서 WatcherIdle 40개 상태, 기존 G 58개, GRestart 144개, BridgeControl 23개 상태를 확인했다. 네 cfg 모두 종료 코드 0이다. `KeepsUndelivered`, `SuccessorProtected`, `ExactlyOneReply`, `LateSkipNeedsDelivery`, `DeliveredFrontProgress`와 cfg에 명시한 나머지 속성을 검사했다. 파일 세대와 범위의 비교는 모델의 `covered`로 추상화한다. 60초 상한은 PG 회귀 시험에서 측정한다.
+`ThreadIngressTerminalWatcherIdle` · 범주 ⑥ TLC. TLC 1.7.4에서 WatcherIdle 72개 상태, 기존 G 58개, GRestart 144개, BridgeControl 23개 상태를 확인했다. 네 cfg 모두 종료 코드 0이다. `KeepsUndelivered`, `SuccessorProtected`, `ExactlyOneReply`, `LateSkipNeedsDelivery`, `DeliveredFrontProgress`와 cfg에 명시한 나머지 속성을 검사했다. 파일 세대와 범위의 비교는 모델의 `covered`로 추상화한다. 60초 상한은 PG 회귀 시험에서 측정한다.
 
 `completed_idle_row_releases_front_after_terminal_delivery_pg` · 범주 ① 실제 사고 회귀. 기존 fixture의 임시 PG와 실제 큐 owner drive를 사용한다. 시작 경계에서는 시험용 provider 효과를 사용한다. 기준판 `37c3acc69c45a003fd450e18bad656f1508b3a0f`는 큐 시작 단언까지 같은 시험을 포함한다. 수정판은 후속 행 설치 뒤 같은 프레임을 두 번 처리해 전송·최종화 경로로 진입하지 않는지도 확인한다.
 
 운영 DoD 증거는 배포 시각부터 24시간을 대상으로 별도 기록한다. 채널별 `inflight leak suspected … completed-stale` 이후 같은 채널의 `QUEUE_STUCK` 건수와 관측 구간을 남긴다. 목표는 0건이다.
 
 GCP 검증 결과는 기준판 `i8656-red`의 60초 큐 시작 단언 FAIL, 수정판 `i8656-t`의 1건 PASS·0건 무시, `i8656-c`의 workspace lib·tests 검사 성공이다. 기준판의 O 응답 fixture 작업도 30초 제한에 도달했으며, 큐 시작 단언은 60초까지 계속 실행된 뒤 실패했다.
+
+리뷰 보강은 본문이 없는 행에서 전달 증거를 얻지 못하면 기존 #3629 나이 관문으로 넘긴다. O의 명시적 전달 대기 증거가 있는 행은 보존한다. 기존 빈 고아 PG 시험은 범주 ① 회귀로 보강했으며, 네이티브 종료 증거가 있는 비-O 행과 O 소스가 미등록된 행을 확인한다. 큐 재개 PG 시험은 O와 비-O의 전달 위치 지연·확정을 모두 실행한다.
