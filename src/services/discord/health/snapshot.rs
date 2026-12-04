@@ -20,11 +20,11 @@ use super::provider_probe::{self, ProviderHealthSnapshot};
 // pre-B6 snapshot: no composed verdict, no polarity from one.
 #[cfg(unix)]
 use super::reachability::composite::{
-    RelayVerdict, RelayVerdictProbe, RelayVerdictReport, apply_relay_verdict_polarity,
-    observe_relay_verdict, relay_verdict_source,
+    RelayVerdict, RelayVerdictProbe, apply_relay_verdict_polarity, observe_relay_verdict,
+    relay_verdict_source,
 };
 #[cfg(unix)]
-use super::reachability::verdict::ReachabilityVerdict;
+use super::reachability::{idle_unobserved, verdict::ReachabilityVerdict};
 use super::redaction;
 #[cfg(unix)]
 use super::session_enrichment::ExecutorWitness;
@@ -37,6 +37,8 @@ use crate::services::discord::relay_health::{
 };
 use crate::services::discord::{self, SharedData};
 use crate::services::provider::ProviderKind;
+#[cfg(unix)]
+use health_observation::PolaritySinks;
 #[cfg(unix)]
 use relay_probe::{
     detail_executor_witness, o_owned_output_channels, reachability_ledger_operand_exists,
@@ -232,6 +234,8 @@ pub struct DiscordHealthSnapshot {
     /// `routes::health_api::public_health_json`. How to read it — count the
     /// entries, never test emptiness — is in `relay_probe`'s module doc.
     expired_relay_ledgers: Vec<String>,
+    /// Never-observed channels with nothing to relay, named here instead of voting.
+    idle_unobserved_relays: Vec<String>,
     /// Providers whose latest restart-marking pass left rows unmarked; beside `degraded_reasons`,
     /// never inside it, because marking runs during every deploy.
     restart_marking_short_passes: Vec<discord::inflight::ShortPass>,
@@ -745,6 +749,7 @@ struct ChannelVerdictInput<'a> {
     provider_kind: Option<&'a ProviderKind>,
     channel: ChannelId,
     session: &'a SessionEnrichment,
+    mailbox: &'a crate::services::turn_orchestrator::ChannelMailboxSnapshot,
     relay_health: &'a RelayHealthSnapshot,
     executor_witness: ExecutorWitness,
     governs: bool,
@@ -754,23 +759,20 @@ struct ChannelVerdictInput<'a> {
 #[cfg(unix)]
 struct ChannelRelayVerdict {
     verdict: RelayVerdict,
+    idle: bool,
     governs: bool,
 }
 
 #[cfg(unix)]
 impl ChannelRelayVerdict {
-    fn compose(
-        input: ChannelVerdictInput<'_>,
-        degraded_reasons: &mut Vec<String>,
-        expired_relay_ledgers: &mut Vec<String>,
-        status: &mut HealthStatus,
-    ) -> Self {
+    fn compose(input: ChannelVerdictInput<'_>, sinks: &mut PolaritySinks<'_>) -> Self {
         let ChannelVerdictInput {
             registry,
             provider,
             provider_kind,
             channel,
             session,
+            mailbox,
             relay_health,
             executor_witness,
             governs,
@@ -809,20 +811,13 @@ impl ChannelRelayVerdict {
             now_epoch_ms: operands.now_epoch_ms,
             process_started_at_epoch_ms: operands.process_started_at_epoch_ms,
         });
-        apply_relay_verdict_polarity(
+        let idle = idle_unobserved::quiescent(session, mailbox, executor_witness, relay_health);
+        apply_relay_verdict_polarity(governs, idle, &verdict, provider, channel.get(), sinks);
+        Self {
+            verdict,
+            idle,
             governs,
-            &verdict,
-            provider,
-            channel.get(),
-            degraded_reasons,
-            expired_relay_ledgers,
-            status,
-        );
-        Self { verdict, governs }
-    }
-
-    fn report(&self) -> RelayVerdictReport {
-        RelayVerdictReport::of(&self.verdict, self.governs)
+        }
     }
 }
 
@@ -856,7 +851,7 @@ pub(super) async fn build_health_snapshot_with_options(
     // names the channel whose ledger outlived its producer, which is what an
     // operator needs to see the set growing.
     #[cfg_attr(not(unix), allow(unused_mut))]
-    let mut expired_relay_ledgers: Vec<String> = Vec::new();
+    let (mut expired_relay_ledgers, mut idle_unobserved_relays) = (Vec::new(), Vec::new());
     let mut status = HealthStatus::Healthy;
     let mut fully_recovered = !providers.is_empty();
     let mut deferred_hooks = 0usize;
@@ -917,11 +912,12 @@ pub(super) async fn build_health_snapshot_with_options(
             &mut tmux,
             health_observation::Sinks {
                 #[cfg(unix)]
-                degraded_reasons: &mut degraded_reasons,
-                #[cfg(unix)]
-                expired_relay_ledgers: &mut expired_relay_ledgers,
-                #[cfg(unix)]
-                status: &mut status,
+                polarity: PolaritySinks {
+                    degraded_reasons: &mut degraded_reasons,
+                    expired_relay_ledgers: &mut expired_relay_ledgers,
+                    idle_unobserved_relays: &mut idle_unobserved_relays,
+                    status: &mut status,
+                },
                 mailbox_entries: &mut mailbox_entries,
                 read_failures: &mut read_failures,
             },
@@ -997,6 +993,7 @@ pub(super) async fn build_health_snapshot_with_options(
         bot_token_reload_scopes: bot_token_reload_scopes(),
         degraded_reasons,
         expired_relay_ledgers,
+        idle_unobserved_relays,
         restart_marking_short_passes: discord::inflight::short_passes(),
         providers: provider_entries,
         mailboxes: tmux.with_process_presence(mailbox_entries).await,
@@ -1121,7 +1118,7 @@ mod tests {
     // tree, so they are gated with the seam they exercise. `HealthStatus` rides
     // the same gate because those tests are its only readers here.
     #[cfg(unix)]
-    use super::{HealthStatus, detail_executor_witness};
+    use super::{HealthStatus, PolaritySinks, detail_executor_witness};
     #[cfg(unix)]
     use crate::config::RelayVerdictSource;
     use crate::services::agent_protocol::RuntimeHandoffKind;
@@ -1140,7 +1137,9 @@ mod tests {
         ReachabilityUnknownReason, ReachabilityVerdict,
     };
     #[cfg(unix)]
-    use crate::services::discord::health::session_enrichment::ExecutorWitness;
+    use crate::services::discord::health::session_enrichment::{
+        ExecutorWitness, HealthProbeRuntime, TmuxObservationBudget,
+    };
     use crate::services::discord::inflight::InflightTurnState;
     use crate::services::discord::relay_health::RelayActiveTurn;
     use crate::services::provider::{CancelToken, ProviderKind};
@@ -1155,6 +1154,16 @@ mod tests {
         fn drop(&mut self) {
             unsafe { std::env::remove_var(AGENTDESK_ROOT_DIR_ENV) };
         }
+    }
+
+    /// A ledger that exists and does not parse: an idle channel's verdict stays a voting `Unknown`.
+    #[cfg(unix)]
+    fn write_unreadable_ledger(provider: &ProviderKind, channel: u64) {
+        use crate::services::discord::health::reachability::ledger::ledger_path;
+
+        let path = ledger_path(provider, channel).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "{").unwrap();
     }
 
     /// #5736: the summary build answers the relay-verdict axis instead of
@@ -1210,11 +1219,11 @@ mod tests {
                 .register(ProviderKind::Codex.as_str().to_string(), shared.clone())
                 .await;
             // A mailbox with no cancel token is what puts the channel into
-            // `provider_probe`'s snapshots, so the per-channel loop runs for it. No
-            // ledger exists under this runtime root, so the composed verdict cannot
-            // reach `Reachable` and the polarity pass must fire on both builds.
+            // `provider_probe`'s snapshots, so the per-channel loop runs for it. Its
+            // unreadable ledger keeps the composed verdict a voting `Unknown`.
             let channel = ChannelId::new(NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
             shared.mailboxes.handle(channel);
+            write_unreadable_ledger(&ProviderKind::Codex, channel.get());
 
             let detail = build_health_snapshot(&registry).await;
             let public = build_public_health_snapshot(&registry).await;
@@ -1247,6 +1256,235 @@ mod tests {
                 public_json.get("axis_b_observation").is_none(),
                 "the retired axis_b_observation block must never resurface"
             );
+        });
+    }
+
+    /// An idle channel nothing ever observed leaves both builds' degraded reasons and is named
+    /// beside them; a turn on it brings its vote back.
+    #[cfg(unix)]
+    #[test]
+    fn an_idle_unobserved_channel_is_named_beside_the_degraded_reasons() {
+        use crate::services::discord::host_teardown_gate::test_support::nameless_turn;
+
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let _source_guard = set_relay_verdict_source_for_tests(RelayVerdictSource::Composite);
+        let runtime = tokio::runtime::Runtime::new().expect("test runtime");
+        runtime.block_on(async {
+            let registry = HealthRegistry::new();
+            let shared = crate::services::discord::make_shared_data_for_tests();
+            registry.register("claude".into(), shared.clone()).await;
+            let idle = ChannelId::new(NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
+            shared.mailboxes.handle(idle);
+            let entry = format!("relay_verdict_unknown_claude_{idle}");
+            for turn in [false, true] {
+                if turn {
+                    nameless_turn(&shared, idle).await;
+                }
+                let detail = build_health_snapshot(&registry).await;
+                let public = build_public_health_snapshot(&registry).await;
+                for built in [&detail, &public] {
+                    assert_eq!(built.degraded_reasons.contains(&entry), turn);
+                    assert_eq!(built.idle_unobserved_relays.contains(&entry), !turn);
+                }
+                let shown = &detail.mailboxes[0].reachability;
+                assert_eq!(shown.health_polarity_abstained, !turn);
+            }
+        });
+    }
+
+    /// Whether `channel`'s verdict votes on the detail and public builds, tmux answering `presence`.
+    #[cfg(unix)]
+    async fn votes(
+        registry: &HealthRegistry,
+        channel: ChannelId,
+        presence: crate::services::platform::tmux::SessionPresence,
+    ) -> [bool; 2] {
+        let mut votes = [false; 2];
+        for (vote, include_mailbox_details) in votes.iter_mut().zip([true, false]) {
+            let options = super::HealthSnapshotOptions {
+                include_mailbox_details,
+                tmux: TmuxObservationBudget::answering(presence),
+            };
+            let json = HealthRegistry::owner_evidence_scope(async {
+                let built = super::build_health_snapshot_with_options(registry, options).await;
+                let json = serde_json::to_value(&built).expect("snapshot json");
+                let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+                HealthRegistry::settle_owner_evidence(built.status, json, deadline).await
+            });
+            let (_, json) = json.await;
+            let entry = serde_json::json!(format!("relay_verdict_unknown_claude_{channel}"));
+            let names = |field: &str| json[field].as_array().unwrap().contains(&entry);
+            *vote = names("degraded_reasons");
+            assert_eq!(names("idle_unobserved_relays"), !*vote);
+        }
+        votes
+    }
+
+    /// An owner binding outlives its watcher, so an idle channel keeps its vote until the session
+    /// is witnessed absent.
+    #[cfg(unix)]
+    #[test]
+    fn an_owner_only_executor_keeps_an_idle_unobserved_channels_vote() {
+        use crate::services::platform::tmux::SessionPresence::{Missing, Present, ProbeFailed};
+
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let _source_guard = set_relay_verdict_source_for_tests(RelayVerdictSource::Composite);
+        let runtime = tokio::runtime::Runtime::new().expect("test runtime");
+        runtime.block_on(async {
+            let registry = HealthRegistry::new();
+            let shared = crate::services::discord::make_shared_data_for_tests();
+            registry.register("claude".into(), shared.clone()).await;
+            let idle = ChannelId::new(NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
+            shared.mailboxes.handle(idle);
+            let name = format!("AgentDesk-claude-owner-only-{idle}");
+            let owners = &shared.tmux_watchers;
+            assert!(owners.retain_owner_during_session_rebind(&name, idle));
+            assert_eq!(votes(&registry, idle, Present).await, [true; 2]);
+            assert_eq!(votes(&registry, idle, ProbeFailed).await, [true; 2]);
+            assert_eq!(votes(&registry, idle, Missing).await, [false; 2]);
+        });
+    }
+
+    /// A provider whose idle, unobserved channel still owns `sessions` without a watcher.
+    #[cfg(unix)]
+    async fn owner_only(
+        registry: &HealthRegistry,
+        sessions: &[&str],
+    ) -> (
+        ChannelId,
+        std::sync::Arc<crate::services::discord::SharedData>,
+    ) {
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let channel = ChannelId::new(NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
+        shared.mailboxes.handle(channel);
+        for session in sessions {
+            let owners = &shared.tmux_watchers;
+            assert!(owners.retain_owner_during_session_rebind(session, channel));
+        }
+        registry.register("claude".into(), shared.clone()).await;
+        (channel, shared)
+    }
+
+    /// A build over the fake tmux, whose sessions answer by the prefix of their name.
+    #[cfg(unix)]
+    async fn built_over(
+        runtime: &HealthProbeRuntime,
+        registry: &HealthRegistry,
+    ) -> super::DiscordHealthSnapshot {
+        let options = super::HealthSnapshotOptions {
+            include_mailbox_details: true,
+            tmux: TmuxObservationBudget::with(runtime.clone(), std::time::Duration::from_secs(2)),
+        };
+        super::build_health_snapshot_with_options(registry, options).await
+    }
+
+    /// An owner binding whose tmux hangs costs the next provider's reads nothing: no probe of it
+    /// runs until every existing read has ended.
+    #[cfg(unix)]
+    #[test]
+    fn a_hung_owner_binding_leaves_the_next_providers_reads_alone() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let _source_guard = set_relay_verdict_source_for_tests(RelayVerdictSource::Composite);
+        let runtime = tokio::runtime::Runtime::new().expect("test runtime");
+        runtime.block_on(async {
+            let probes = HealthProbeRuntime::over_fake_tmux(4, false);
+            let registry = HealthRegistry::new();
+            let (owner, _) = owner_only(&registry, &["hold-owner"]).await;
+            let next = crate::services::discord::make_shared_data_for_tests();
+            let parent =
+                ChannelId::new(NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
+            let thread =
+                ChannelId::new(NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
+            for channel in [parent, thread] {
+                next.mailboxes.handle(channel);
+            }
+            next.dispatch.thread_parents.insert(parent, thread);
+            registry.register("codex".into(), next).await;
+
+            let built = built_over(&probes, &registry).await;
+
+            assert!(
+                built.mailbox_observation_failures.is_empty(),
+                "an owner probe cut the next provider's reads"
+            );
+            assert_eq!(
+                probes.admitted_and_spawned(),
+                (0, 0),
+                "an owner probe ran before every existing read had ended"
+            );
+            let vote = format!("relay_verdict_unknown_claude_{owner}");
+            assert!(built.degraded_reasons.contains(&vote));
+        });
+    }
+
+    /// One absent owner does not speak for the next, nor a deadline-cut check; a withdrawn vote
+    /// takes only its own degradation, and a turn or owner arriving after observation keeps it.
+    #[cfg(unix)]
+    #[test]
+    fn every_owner_binding_must_be_witnessed_absent_before_the_deadline() {
+        use crate::services::discord::host_teardown_gate::test_support::nameless_turn;
+
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let _source_guard = set_relay_verdict_source_for_tests(RelayVerdictSource::Composite);
+        let runtime = tokio::runtime::Runtime::new().expect("test runtime");
+        let (degraded, healthy) = (HealthStatus::Degraded, HealthStatus::Healthy);
+        for (second, millis, other, late, settled) in [
+            ("slowpid-present", 10_000, None, "", (1, degraded)),
+            ("unknown-failed", 10_000, None, "", (1, degraded)),
+            ("hold-unanswered", 500, None, "", (1, degraded)),
+            ("gone-too", 10_000, None, "", (0, healthy)),
+            ("gone-too", 10_000, Some("other"), "", (1, degraded)),
+            ("gone-too", 10_000, None, "turn", (1, degraded)),
+            ("gone-too", 10_000, None, "gone-late", (1, degraded)),
+        ] {
+            let case = HealthRegistry::owner_evidence_scope(async {
+                let probes = HealthProbeRuntime::over_fake_tmux(4, false);
+                let registry = HealthRegistry::new();
+                let (owner, shared) = owner_only(&registry, &["gone-first", second]).await;
+                built_over(&probes, &registry).await;
+                match late {
+                    "turn" => drop(nameless_turn(&shared, owner).await),
+                    "" => {}
+                    late => assert!(
+                        (shared.tmux_watchers).retain_owner_during_session_rebind(late, owner)
+                    ),
+                }
+                let vote = format!("relay_verdict_unknown_claude_{owner}");
+                let reasons: Vec<_> = std::iter::once(vote.as_str()).chain(other).collect();
+                let json = serde_json::json!({"degraded_reasons": reasons});
+                let deadline =
+                    tokio::time::Instant::now() + std::time::Duration::from_millis(millis);
+                HealthRegistry::settle_owner_evidence(degraded, json, deadline).await
+            });
+            let (status, json) = runtime.block_on(case);
+            let left = json["degraded_reasons"].as_array().unwrap().len();
+            assert_eq!((left, status), settled, "{second} {other:?} {late}");
+        }
+    }
+
+    /// An in-flight row that cannot be read is not an absent one.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_inflight_row_keeps_an_idle_unobserved_channels_vote() {
+        use crate::services::discord::inflight::{inflight_runtime_root, inflight_state_path};
+        use crate::services::platform::tmux::SessionPresence::Missing;
+
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let _source_guard = set_relay_verdict_source_for_tests(RelayVerdictSource::Composite);
+        let runtime = tokio::runtime::Runtime::new().expect("test runtime");
+        runtime.block_on(async {
+            let registry = HealthRegistry::new();
+            let shared = crate::services::discord::make_shared_data_for_tests();
+            registry.register("claude".into(), shared.clone()).await;
+            let idle = ChannelId::new(NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
+            shared.mailboxes.handle(idle);
+            let root = inflight_runtime_root().expect("inflight runtime root");
+            let path = inflight_state_path(&root, &ProviderKind::Claude, idle.get());
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "{").unwrap();
+            assert_eq!(votes(&registry, idle, Missing).await, [true; 2]);
+            std::fs::remove_file(&path).unwrap();
+            assert_eq!(votes(&registry, idle, Missing).await, [false; 2]);
         });
     }
 
@@ -1288,6 +1526,9 @@ mod tests {
                     .await;
                 shared.mailboxes.handle(ChannelId::new(owned));
                 shared.mailboxes.handle(ChannelId::new(released));
+                for channel in [owned, released] {
+                    write_unreadable_ledger(&ProviderKind::Claude, channel);
+                }
 
                 let detail = build_health_snapshot(&registry).await;
                 let public = build_public_health_snapshot(&registry).await;
@@ -1457,12 +1698,16 @@ mod tests {
         let mut composite_status = HealthStatus::Healthy;
         apply_relay_verdict_polarity(
             true,
+            false,
             &verdict,
             POLARITY_PROVIDER,
             POLARITY_CHANNEL,
-            &mut composite_reasons,
-            &mut Vec::new(),
-            &mut composite_status,
+            &mut PolaritySinks::for_test(
+                &mut composite_reasons,
+                &mut Vec::new(),
+                &mut Vec::new(),
+                &mut composite_status,
+            ),
         );
         assert_eq!(
             composite_reasons,
@@ -1477,12 +1722,16 @@ mod tests {
         let mut shadow_status = HealthStatus::Healthy;
         apply_relay_verdict_polarity(
             false,
+            false,
             &verdict,
             POLARITY_PROVIDER,
             POLARITY_CHANNEL,
-            &mut shadow_reasons,
-            &mut Vec::new(),
-            &mut shadow_status,
+            &mut PolaritySinks::for_test(
+                &mut shadow_reasons,
+                &mut Vec::new(),
+                &mut Vec::new(),
+                &mut shadow_status,
+            ),
         );
         assert!(
             shadow_reasons.is_empty(),

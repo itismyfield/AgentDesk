@@ -6,17 +6,25 @@ use tempfile::tempdir;
 mod coverage_tests;
 
 use super::*;
+use crate::services::discord::health::liveness_authority::CaptureCoordinateObservation;
 use crate::services::discord::health::reachability::discovery::TranscriptFileId;
 use crate::services::discord::health::reachability::ledger::{
     LedgerIncarnation, LedgerObligation, ReachabilityLedger,
 };
 use crate::services::discord::health::reachability::ledger_ttl::LEDGER_OBSERVATION_TTL_SECS;
-use crate::services::discord::health::session_enrichment::ExecutorWitness;
+use crate::services::discord::health::session_enrichment::{ExecutorWitness, SessionEnrichment};
 use crate::services::discord::health::snapshot::HealthStatus;
 use crate::services::discord::outbound::delivery_record::{
     ConfirmedDeliveryReceipt, DeliveredCommit, DeliveryRecord, ExactJsonlSourceIdentity,
 };
-use crate::services::discord::relay_health::RelayHealthSnapshot;
+use crate::services::discord::relay_health::{
+    CoordFrontierObservation, DurableFrontierObservation, FrontierProvenance, RelayActiveTurn,
+    RelayHealthSnapshot,
+};
+use crate::services::provider::CancelToken;
+use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
+use poise::serenity_prelude::{MessageId, UserId};
+use std::sync::Arc;
 
 const NOW_MS: u64 = 10_000_000;
 const PROCESS_STARTED_MS: u64 = 9_000_000;
@@ -426,12 +434,16 @@ fn an_abandoned_ledger_past_its_ttl_expires_out_of_the_health_judgment() {
     let mut status = HealthStatus::Healthy;
     apply_relay_verdict_polarity(
         true,
+        false,
         &composed,
         "claude",
         1_519_100_943_889_727_641,
-        &mut degraded_reasons,
-        &mut expired,
-        &mut status,
+        &mut PolaritySinks::for_test(
+            &mut degraded_reasons,
+            &mut expired,
+            &mut Vec::new(),
+            &mut status,
+        ),
     );
     assert!(
         degraded_reasons.is_empty(),
@@ -955,4 +967,129 @@ fn a_rowless_turn_inside_its_grace_takes_the_ladder_a_row_backed_turn_takes() {
         ReachabilityVerdict::Reachable,
         "an empty ledger with a growing transcript is the transition window, not a stall"
     );
+}
+
+/// A channel with no watcher, no row, and both absences proven.
+fn idle_enrichment() -> SessionEnrichment {
+    SessionEnrichment {
+        tail_observation: Default::default(),
+        inflight: None,
+        attached: true,
+        watcher_attached: false,
+        watcher_attached_stale: false,
+        has_relay_coord: true,
+        watcher_owner_channel_id: None,
+        watcher_output_path: None,
+        tmux_session: Some(SESSION.to_string()),
+        inflight_state_present: false,
+        inflight_absence_confirmed: true,
+        owned_executors_absent: true,
+        tmux_session_mismatch: false,
+        last_relay_offset: 0,
+        last_relay_ts_ms: 0,
+        reconnect_count: 0,
+        last_capture_offset: None,
+        capture_coordinate: CaptureCoordinateObservation::missing(None),
+        unread_bytes: None,
+        relay_stale: true,
+        capture_lagged: false,
+        frontier_provenance: FrontierProvenance::observe(
+            CoordFrontierObservation::PresentZero,
+            DurableFrontierObservation::RowAbsent,
+        ),
+    }
+}
+
+/// An idle channel's operands: each case changes one of them.
+struct Seen(
+    SessionEnrichment,
+    ChannelMailboxSnapshot,
+    ExecutorWitness,
+    RelayHealthSnapshot,
+);
+
+/// `(degraded, withdrawn, status, reported abstention)` of `verdict` on the channel `change` makes.
+fn vote(
+    governs: bool,
+    verdict: &RelayVerdict,
+    change: fn(&mut Seen),
+) -> (usize, usize, HealthStatus, bool) {
+    let session = idle_enrichment();
+    let mailbox = ChannelMailboxSnapshot::default();
+    let mut seen = Seen(
+        session,
+        mailbox,
+        ExecutorWitness::Absent,
+        RelayHealthSnapshot::test_snapshot(),
+    );
+    change(&mut seen);
+    let idle = idle_unobserved::quiescent(&seen.0, &seen.1, seen.2, &seen.3);
+    let (mut reasons, mut expired, mut withdrawn) = (Vec::new(), Vec::new(), Vec::new());
+    let mut status = HealthStatus::Healthy;
+    let mut sinks =
+        PolaritySinks::for_test(&mut reasons, &mut expired, &mut withdrawn, &mut status);
+    apply_relay_verdict_polarity(governs, idle, verdict, "claude", 8478, &mut sinks);
+    let abstained = idle_unobserved::report(verdict, governs, idle).health_polarity_abstained;
+    (reasons.len(), withdrawn.len(), status, abstained)
+}
+
+fn in_band_unknown(reason: ReachabilityUnknownReason) -> RelayVerdict {
+    compose_relay_verdict(
+        ReachabilityVerdict::unknown(reason, 0),
+        ExternalRelayVerdict::Unknown,
+    )
+}
+
+/// An idle channel nothing ever observed gives up its vote, and the published verdict says so.
+#[test]
+fn an_idle_never_observed_channel_withdraws_its_health_vote() {
+    let never = in_band_unknown(ReachabilityUnknownReason::NeverObserved);
+    assert_eq!(
+        vote(true, &never, |_| {}),
+        (0, 1, HealthStatus::Healthy, true)
+    );
+}
+
+/// Input, a turn, a row or an unproven absence keeps the vote, which is what a channel released to
+/// Legacy relies on; so does any other verdict. A switched-off composite records nothing.
+#[test]
+fn only_an_idle_never_observed_channel_loses_its_health_vote() {
+    let voted = (1, 0, HealthStatus::Degraded, false);
+    let never = in_band_unknown(ReachabilityUnknownReason::NeverObserved);
+    let busy: [(&str, fn(&mut Seen)); 11] = [
+        ("released channel with waiting input", |s| {
+            s.1.v2_queue = Some((1, true))
+        }),
+        ("released channel with a row", |s| {
+            s.0.inflight_state_present = true
+        }),
+        ("held input", |s| s.1.v2_queue = Some((0, true))),
+        ("reserved input", |s| {
+            s.1.pending_user_dispatch = Some(MessageId::new(1))
+        }),
+        ("cancel token", |s| {
+            s.1.cancel_token = Some(Arc::new(CancelToken::new()))
+        }),
+        ("request owner", |s| {
+            s.1.active_request_owner = Some(UserId::new(1))
+        }),
+        ("recovery", |s| {
+            s.1.recovery_started_at = Some(std::time::Instant::now())
+        }),
+        ("watcher", |s| s.0.watcher_attached = true),
+        ("live executor", |s| s.2 = ExecutorWitness::Present),
+        ("unwitnessed executor", |s| {
+            s.2 = ExecutorWitness::Unwitnessed
+        }),
+        ("active turn", |s| {
+            s.3.active_turn = RelayActiveTurn::Foreground
+        }),
+    ];
+    for (label, change) in busy {
+        assert_eq!(vote(true, &never, change), voted, "{label}");
+    }
+    let unresolved = in_band_unknown(ReachabilityUnknownReason::TranscriptUnresolved);
+    assert_eq!(vote(true, &unresolved, |_| {}), voted, "another unknown");
+    let (reasons, withdrawn, status, _) = vote(false, &never, |_| {});
+    assert_eq!((reasons, withdrawn, status), (0, 0, HealthStatus::Healthy));
 }

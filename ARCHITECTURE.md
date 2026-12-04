@@ -1871,6 +1871,7 @@ src/
 │   │   │   │   ├── discovery.rs
 │   │   │   │   ├── divergence.rs
 │   │   │   │   ├── external_verdict.rs
+│   │   │   │   ├── idle_unobserved.rs
 │   │   │   │   ├── ledger.rs
 │   │   │   │   ├── ledger_tests.rs
 │   │   │   │   ├── ledger_ttl.rs
@@ -1926,6 +1927,8 @@ src/
 │   │   │   │   ├── producer_resume_pass.rs
 │   │   │   │   └── refusal_dispatch_tests.rs
 │   │   │   ├── snapshot/
+│   │   │   │   ├── health_observation/
+│   │   │   │   │   └── owner_evidence.rs
 │   │   │   │   ├── health_observation.rs
 │   │   │   │   ├── health_observation_pg_tests.rs
 │   │   │   │   ├── health_observation_tests.rs

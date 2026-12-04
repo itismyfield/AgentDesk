@@ -450,7 +450,10 @@ mod tests {
     }
 
     impl TmuxObservationBudget {
-        fn with(runtime: HealthProbeRuntime, remaining: Duration) -> Self {
+        pub(in crate::services::discord::health) fn with(
+            runtime: HealthProbeRuntime,
+            remaining: Duration,
+        ) -> Self {
             Self { remaining, runtime }
         }
 

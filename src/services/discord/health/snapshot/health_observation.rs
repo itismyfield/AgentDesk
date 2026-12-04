@@ -31,6 +31,9 @@ use crate::services::discord::{self, SharedData};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, MailboxObservationFailure};
 
+#[cfg(unix)]
+mod owner_evidence;
+
 /// One provider's first mailbox reads, keyed by channel.
 pub(super) type Observations =
     HashMap<ChannelId, Result<ChannelMailboxSnapshot, MailboxObservationFailure>>;
@@ -147,14 +150,37 @@ pub(super) struct ChannelPass<'a> {
     pub(super) deadline: Instant,
 }
 
+/// Where one channel's verdict lands: a vote in `degraded_reasons` and `status`, or a withdrawn
+/// vote named in one of the other two.
+#[cfg(unix)]
+pub(in crate::services::discord) struct PolaritySinks<'a> {
+    pub degraded_reasons: &'a mut Vec<String>,
+    pub expired_relay_ledgers: &'a mut Vec<String>,
+    pub idle_unobserved_relays: &'a mut Vec<String>,
+    pub status: &'a mut HealthStatus,
+}
+
+#[cfg(all(test, unix))]
+impl<'a> PolaritySinks<'a> {
+    pub(in crate::services::discord) fn for_test(
+        degraded_reasons: &'a mut Vec<String>,
+        expired_relay_ledgers: &'a mut Vec<String>,
+        idle_unobserved_relays: &'a mut Vec<String>,
+        status: &'a mut HealthStatus,
+    ) -> Self {
+        Self {
+            degraded_reasons,
+            expired_relay_ledgers,
+            idle_unobserved_relays,
+            status,
+        }
+    }
+}
+
 /// The snapshot-wide values the channel pass adds to.
 pub(super) struct Sinks<'a> {
     #[cfg(unix)]
-    pub(super) degraded_reasons: &'a mut Vec<String>,
-    #[cfg(unix)]
-    pub(super) expired_relay_ledgers: &'a mut Vec<String>,
-    #[cfg(unix)]
-    pub(super) status: &'a mut HealthStatus,
+    pub(super) polarity: PolaritySinks<'a>,
     pub(super) mailbox_entries: &'a mut Vec<MailboxHealthSnapshot>,
     pub(super) read_failures: &'a mut Vec<MailboxReadFailure>,
 }
@@ -178,11 +204,7 @@ pub(super) async fn channel_entries<'s>(
     } = pass;
     let Sinks {
         #[cfg(unix)]
-        degraded_reasons,
-        #[cfg(unix)]
-        expired_relay_ledgers,
-        #[cfg(unix)]
-        status,
+        mut polarity,
         mailbox_entries,
         read_failures,
     } = sinks;
@@ -219,6 +241,14 @@ pub(super) async fn channel_entries<'s>(
         } = second;
         for read in unanswered {
             read_failures.push(MailboxReadFailure::new(&entry.name, channel, read));
+        }
+        #[cfg(unix)]
+        let mut session = session;
+        #[cfg(unix)]
+        let owners = (entry.shared.tmux_watchers).authoritative_session_bindings(channel);
+        #[cfg(unix)]
+        {
+            session.owned_executors_absent = owners.is_empty();
         }
         let tmux_present = matches!(executor_witness, ExecutorWitness::Present);
         let desynced = session.desynced(tmux_present, session.watcher_attached);
@@ -271,14 +301,21 @@ pub(super) async fn channel_entries<'s>(
                 provider_kind: provider_kind.as_ref(),
                 channel,
                 session: &session,
+                mailbox: snapshot,
                 relay_health: &relay_health,
                 executor_witness,
                 governs: composite_governs_polarity && !o_owned_channels.contains(&channel.get()),
             },
-            degraded_reasons,
-            expired_relay_ledgers,
-            status,
+            &mut polarity,
         );
+        // The bindings are asked last; the question is only whether their absence would matter.
+        #[cfg(unix)]
+        if !owners.is_empty() {
+            session.owned_executors_absent = true;
+            if relay_verdict.withdraws(&session, snapshot, executor_witness, &relay_health) {
+                owner_evidence::defer(entry, provider_kind.as_ref(), channel, &owners, tmux);
+            }
+        }
         // #5736: this gate is the PAYLOAD boundary, not the judgement one.
         // The polarity pass above now runs on both builds; while it sat
         // inside this block the public `/api/health` reported `healthy` from
