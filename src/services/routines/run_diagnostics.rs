@@ -3,7 +3,73 @@ pub(super) mod formatting;
 use super::runtime::RoutineRunOutcome;
 use super::store::{ClaimedRoutineRun, RoutineStore};
 use formatting::*;
-use serde_json::Value;
+use serde_json::{Value, json};
+use std::time::Duration;
+
+/// The latest observation at each boundary, retained as history after the turn advances.
+pub enum AgentObservation {
+    Host {
+        standing: &'static str,
+        host: &'static str,
+        refusal: Option<&'static str>,
+    },
+    Wait(&'static str),
+}
+
+/// A diagnostic write is bounded and cannot retarget or renew the run's lease.
+pub async fn observe_agent_start(
+    pool: Option<&sqlx::PgPool>,
+    metadata: Option<&Value>,
+    turn_id: &str,
+    observation: AgentObservation,
+) {
+    let Some((pool, metadata)) = pool.zip(metadata) else {
+        return;
+    };
+    let Some((routine_id, run_id)) = metadata["routine_id"]
+        .as_str()
+        .zip(metadata["routine_run_id"].as_str())
+    else {
+        return;
+    };
+    let (key, sample) = match observation {
+        AgentObservation::Host {
+            standing,
+            host,
+            refusal,
+        } => (
+            "last_agent_host",
+            json!({"turn_id": turn_id, "standing": standing, "host": host, "refusal": refusal}),
+        ),
+        AgentObservation::Wait(reason) => (
+            "last_agent_wait",
+            json!({"turn_id": turn_id, "reason": reason}),
+        ),
+    };
+    let write = sqlx::query(
+        "UPDATE routine_runs
+         SET discord_log_sections = discord_log_sections || jsonb_build_object($4::text, $5::jsonb)
+         WHERE id = $1 AND routine_id = $2 AND turn_id = $3 AND status = 'running'
+           AND (discord_log_sections -> $4::text) IS DISTINCT FROM $5::jsonb",
+    )
+    .bind(run_id)
+    .bind(routine_id)
+    .bind(turn_id)
+    .bind(key)
+    .bind(sample)
+    .execute(pool);
+    match tokio::time::timeout(Duration::from_secs(1), write).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => {
+            tracing::warn!(run_id, turn_id, %error, "routine agent diagnostic storage failed")
+        }
+        Err(_) => tracing::warn!(
+            run_id,
+            turn_id,
+            "routine agent diagnostic storage timed out"
+        ),
+    }
+}
 
 async fn record(store: &RoutineStore, run_id: &str, key: &str, text: &str) {
     let (status, warning) = match store

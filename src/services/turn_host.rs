@@ -67,21 +67,31 @@ pub enum HerdrRefusal {
     ExecutorNotWired,
 }
 
+impl HerdrRefusal {
+    pub fn reason_code(&self) -> &'static str {
+        match self {
+            Self::HostedHerdrUnconfigured { .. } => "hosted_herdr_unconfigured",
+            Self::ProviderUnsupported { .. } => "provider_unsupported",
+            Self::EndpointNotLocal { .. } => "endpoint_not_local",
+            Self::HostedRowUnreadable { .. } => "hosted_row_unreadable",
+            Self::AdmissionStopped { .. } => "admission_stopped",
+            Self::OWriterNotReady => "o_writer_not_ready",
+            Self::ExecutorNotWired => "executor_not_wired",
+        }
+    }
+}
+
 impl std::fmt::Display for HerdrRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("herdr turn refused: ")?;
+        f.write_str(self.reason_code())?;
         match self {
-            Self::HostedHerdrUnconfigured { state } => {
-                write!(f, "hosted_herdr_unconfigured(state={state:?})")
-            }
-            Self::ProviderUnsupported { provider } => {
-                write!(f, "provider_unsupported({provider})")
-            }
-            Self::EndpointNotLocal { node } => write!(f, "endpoint_not_local({node})"),
-            Self::HostedRowUnreadable { detail } => write!(f, "hosted_row_unreadable({detail})"),
-            Self::AdmissionStopped { cause } => write!(f, "admission_stopped({})", cause.as_str()),
-            Self::OWriterNotReady => f.write_str("o_writer_not_ready"),
-            Self::ExecutorNotWired => f.write_str("executor_not_wired"),
+            Self::HostedHerdrUnconfigured { state } => write!(f, "(state={state:?})"),
+            Self::ProviderUnsupported { provider } => write!(f, "({provider})"),
+            Self::EndpointNotLocal { node } => write!(f, "({node})"),
+            Self::HostedRowUnreadable { detail } => write!(f, "({detail})"),
+            Self::AdmissionStopped { cause } => write!(f, "({})", cause.as_str()),
+            Self::OWriterNotReady | Self::ExecutorNotWired => Ok(()),
         }
     }
 }
