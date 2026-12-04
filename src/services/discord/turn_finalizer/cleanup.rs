@@ -1147,7 +1147,11 @@ mod tests {
                     recorded_actions(&records),
                     vec![(ch.get(), tid, '⏳', false), (ch.get(), tid, '✅', true)]
                 );
-                assert!(records.iter().all(|record| record.source == "turn_finalizer_cleanup"));
+                assert!(
+                    records
+                        .iter()
+                        .all(|record| record.source == "turn_finalizer_cleanup")
+                );
             });
         });
     }

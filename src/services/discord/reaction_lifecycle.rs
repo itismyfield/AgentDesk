@@ -212,7 +212,8 @@ async fn try_reaction_raw_on_channel_detailed(
 ) -> Result<(), ReactionLifecycleError> {
     match try_reaction_raw_once_on_channel_detailed(
         http, channel_id, message_id, emoji, action, source,
-    ).await
+    )
+    .await
     {
         Ok(()) => Ok(()),
         Err(first_error) => {
@@ -262,12 +263,14 @@ async fn try_reaction_raw_with_shared_detailed(
     if target_channel_id == channel_id {
         return try_reaction_raw_on_channel_detailed(
             http, channel_id, message_id, emoji, action, source,
-        ).await;
+        )
+        .await;
     }
 
     match try_reaction_raw_once_on_channel_detailed(
         http, channel_id, message_id, emoji, action, source,
-    ).await
+    )
+    .await
     {
         Ok(()) => Ok(()),
         Err(first_error) => {

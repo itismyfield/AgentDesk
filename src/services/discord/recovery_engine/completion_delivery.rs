@@ -743,7 +743,15 @@ where
 
     let generation = state.born_generation;
     if let Some(user_msg_id) = user_msg_id {
-        tv_done(shared, http, channel_id, user_msg_id, generation, "recovery_terminal_delivery").await;
+        tv_done(
+            shared,
+            http,
+            channel_id,
+            user_msg_id,
+            generation,
+            "recovery_terminal_delivery",
+        )
+        .await;
     } else if recovery_inflight_needs_anchor_lifecycle_cleanup(state) {
         // #3099: user_msg_id==0 recovery completes this turn's own injected
         // prompt anchor, not the shared slot a later turn may own.

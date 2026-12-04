@@ -252,7 +252,11 @@ impl DiscordPort for GatewayPort {
         async move {
             let (channel_id, message_id) = (ChannelId::new(channel), MessageId::new(message));
             let added = super::super::reaction_lifecycle::try_add_reaction_raw_detailed(
-                &http, channel_id, message_id, '➕', "tui_o_joined",
+                &http,
+                channel_id,
+                message_id,
+                '➕',
+                "tui_o_joined",
             );
             if let Err(error) = added.await {
                 tracing::warn!(channel, message, %error, "[tui_o] joined mark not added");
