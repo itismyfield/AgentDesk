@@ -15,41 +15,6 @@ pub async fn flush_dlq_tasks() {
     }
 }
 
-#[cfg(test)]
-tokio::task_local! {
-    pub(in crate::services::discord) static ORPHAN_PG_CHECKED: Arc<tokio::sync::Notify>;
-}
-
-#[cfg(test)]
-pub(super) async fn plan_denial(
-    f: &Fixture,
-    shared: &Arc<SharedData>,
-    http: &Arc<serenity::Http>,
-    before: Option<InflightTurnState>,
-    delivered: bool,
-) {
-    let mut target = None;
-    let run = plan(f, shared, http, before, None, &mut target, false, (0, 0));
-    if delivered {
-        run.await;
-        return;
-    }
-
-    let checked = Arc::new(tokio::sync::Notify::new());
-    let run = ORPHAN_PG_CHECKED.scope(checked.clone(), run);
-    tokio::pin!(run);
-    tokio::select! {
-        () = &mut run => panic!("terminal plan ended before checking the orphan's receipts"),
-        () = checked.notified() => {}
-    }
-    // The exact GET and the empty PG result have both been processed. Expire the evidence
-    // window, then let the plan finish and flush its DLQ writes with a running clock.
-    tokio::time::pause();
-    tokio::time::advance(std::time::Duration::from_secs(10)).await;
-    tokio::time::resume();
-    run.await;
-}
-
 pub struct EvidenceFrame {
     pub(super) turn_start: u64,
     pub(super) batch_start: u64,
