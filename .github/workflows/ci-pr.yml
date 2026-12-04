@@ -412,6 +412,7 @@ jobs:
               - 'src/services/discord/shared_data.rs'
               - 'src/services/discord/shared_data/**'
               - 'src/services/discord/shared_state.rs'
+              - 'src/services/discord/sidecar_interaction.rs'
               - 'src/services/discord/stall_recovery.rs'
               - 'src/services/discord/status_panel_orphan_store_tests.rs'
               - 'src/services/discord/status_panel_singleton_store.rs'
