@@ -104,9 +104,14 @@ fn backdate_clear_receipt(record: &HoldRecord) {
 /// Each rule over one hold: what the pass decides, which keys and notice rows it makes.
 #[test]
 fn hold_resolve_rules_delete_only_the_exact_frame_and_deliver_only_on_its_digest() {
+    use crate::services::claude_tui::source_verify::boot_time_for_tests;
     use Disposition::*;
+    use std::os::unix::fs::MetadataExt;
+
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let boot = chrono::Utc::now() - chrono::Duration::minutes(30);
+    let _boot = boot_time_for_tests(Some(boot));
     let fresh = |mut record: HoldRecord| {
         record.recorded_at = chrono::Utc::now().to_rfc3339();
         record.outcome_at = record.outcome_at.map(|_| record.recorded_at.clone());
@@ -120,6 +125,21 @@ fn hold_resolve_rules_delete_only_the_exact_frame_and_deliver_only_on_its_digest
         record.logical_key = "other-session".into();
         record
     };
+    let renumbered = |mut record: HoldRecord| {
+        let meta = std::fs::metadata(&record.transcript).unwrap();
+        record.file = Some((meta.dev() ^ 1, meta.ino()));
+        record
+    };
+    let same_boot = |record| HoldRecord {
+        recorded_at: (boot + chrono::Duration::seconds(1)).to_rfc3339(),
+        ..renumbered(record)
+    };
+    let other_inode = |record| {
+        let mut record = renumbered(record);
+        let (dev, ino) = record.file.unwrap();
+        record.file = Some((dev, ino ^ 1));
+        record
+    };
     let same = |record: HoldRecord| record;
     type Case<'a> = (
         &'a str,
@@ -128,7 +148,7 @@ fn hold_resolve_rules_delete_only_the_exact_frame_and_deliver_only_on_its_digest
         String,
         &'a str,
     );
-    let cases: [(Case, Verdict, usize, usize); 13] = [
+    let cases: [(Case, Verdict, usize, usize); 17] = [
         // A4: a person's suffix, a whitespace edit, or an unprovable frame is never cleared.
         (
             (
@@ -204,6 +224,55 @@ fn hold_resolve_rules_delete_only_the_exact_frame_and_deliver_only_on_its_digest
             Verdict::Clear(Some(Delivered)),
             0,
             0,
+        ),
+        (
+            // Enter reached the transcript before the sender could record its outcome.
+            (
+                "reboot",
+                SendOutcome::InFlight,
+                &renumbered,
+                shown(""),
+                FRAME,
+            ),
+            Verdict::Clear(Some(Delivered)),
+            0,
+            0,
+        ),
+        (
+            (
+                "same-boot",
+                SendOutcome::InFlight,
+                &same_boot,
+                shown(""),
+                FRAME,
+            ),
+            Verdict::Clear(Some(Unconfirmed)),
+            0,
+            1,
+        ),
+        (
+            (
+                "other-inode",
+                SendOutcome::InFlight,
+                &other_inode,
+                shown(""),
+                FRAME,
+            ),
+            Verdict::Clear(Some(Unconfirmed)),
+            0,
+            1,
+        ),
+        (
+            (
+                "other-frame",
+                SendOutcome::InFlight,
+                &renumbered,
+                shown(""),
+                "A different frame",
+            ),
+            Verdict::Clear(Some(Unconfirmed)),
+            0,
+            1,
         ),
         (
             (
