@@ -590,7 +590,7 @@ async fn task_notification_status_only_preserves_existing_turn_request_anchor() 
     shared.ui.placeholder_live_events.set_turn_request_anchor(
         channel_id,
         Some(existing_anchor),
-        Some("1469870512812462284".into()),
+        Some("100000000000047604".into()),
     );
     let prompt = ObservedTuiPrompt {
         hosted_source: None,
@@ -611,13 +611,12 @@ async fn task_notification_status_only_preserves_existing_turn_request_anchor() 
 
     relay_observed_prompt(&shared, prompt).await;
 
-    assert_eq!(
-        shared
-            .ui
-            .placeholder_live_events
-            .request_user_msg_id_for_test(channel_id),
-        Some(existing_anchor),
-        "status-only task notifications must not clear or replace the existing Discord turn request anchor",
+    let events = &shared.ui.placeholder_live_events;
+    let panel = events.render_status_panel(channel_id, &ProviderKind::Claude, 0);
+    let link = "https://discord.com/channels/100000000000047604/940000000004567/940000000004568";
+    assert!(
+        panel.contains(&format!("턴 트리거: {link}")),
+        "status-only notice dropped the anchor: {panel}"
     );
 }
 
