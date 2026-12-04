@@ -39,7 +39,7 @@ jobs:
           cache-dependency-path: dashboard/package-lock.json
 
       # PR-required gate: build + Vitest only (verify-dashboard.sh).
-      # Playwright was removed from the repo on 2026-11-25; use agent-browser for local browser verification.
+      # Playwright was removed from the repo on 2026-11-25. Use ego-browser (ego lite) for local browser verification on macOS.
       - name: dashboard build/test (PR gate path)
         run: ./scripts/verify-dashboard.sh
 
