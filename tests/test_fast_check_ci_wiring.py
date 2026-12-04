@@ -1175,6 +1175,13 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 "      - name: Run script checks\n        shell: bash -n {0}\n",
                 1,
             ),
+            "step working-directory": workflow.replace(
+                "      - name: Run script checks\n        shell: bash\n",
+                "      - name: Run script checks\n"
+                "        working-directory: /tmp\n"
+                "        shell: bash\n",
+                1,
+            ),
             "previous GITHUB_ENV write": workflow.replace(
                 "      - name: Install shellcheck\n"
                 "        run: sudo apt-get install -y shellcheck zsh\n",
@@ -1447,6 +1454,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
             ("PR lint job checks: write", workflow.replace(lint, lint.replace("    runs-on:", "    permissions:\n      checks: write\n    runs-on:", 1), 1), {}, {}, "lint must not grant checks: write"),
             ("PR top-level write-all", workflow.replace("\njobs:\n", "\npermissions: write-all\n\njobs:\n", 1), {}, {}, "<workflow> must not grant checks: write"),
             ("workflow step calls check-runs", workflow, {"ci-extra.yml": "name: extra\non: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - run: " + gh_post}, {}, "ci-extra.yml: no CI file may call the check-runs API"),
+            ("another script calls check-runs", workflow, {}, {"scripts/ci/rogue_publish.sh": gh_post}, "rogue_publish.sh: no CI file may call the check-runs API"),
         )
         for label, pr, extra, files, reason in cases:
             with self.subTest(case=label):
@@ -2024,14 +2032,19 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
         probe = "name: Runner probe\non: push\njobs:\n  probe:\n    runs-on: macos-15\n    steps:\n      - run: echo ok\n"
         variants = {
             "scalar": "    runs-on: self-hosted\n",
+            "matrix-custom-candidate": (
+                "    runs-on: ${{ matrix.os }}\n"
+                "    strategy:\n      matrix:\n        os: [ubuntu-latest, agentdesk-macos]\n"
+            ),
             "matrix-policy-include-missing-runner": (
                 "    runs-on: ${{ matrix.runner }}\n"
                 "    strategy:\n      matrix:\n"
                 "        include: [{runner: macos-15}, {target: custom}]\n"
             ),
         }
-        # One generic and one matrix-policy probe; together they cover both workflow suffixes.
-        for (name, runner), path in zip(variants.items(), ("runner-probe.yml", "extra.yaml")):
+        # One probe per rule; alternating suffixes keep both .yml and .yaml scanned.
+        for index, (name, runner) in enumerate(variants.items()):
+            path = ("runner-probe.yml", "extra.yaml")[index % 2]
             with self.subTest(runner=name, workflow=path):
                 mutated = probe.replace("    runs-on: macos-15\n", runner, 1)
                 self.assertNotEqual(mutated, probe)
