@@ -312,6 +312,7 @@ mod tests {
             "concurrent turn's row must not be clobbered"
         );
         assert_eq!(persisted.last_offset, 8192);
+        assert_eq!(persisted.request_owner_user_id, 42_001);
 
         // codex r1: a skipped save must not re-arm the arm's dirty marking —
         // otherwise the stream_tick blind dirty flush would write the stale
