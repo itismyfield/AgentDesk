@@ -880,7 +880,8 @@ mod telemetry_latency_range {
             eprintln!("SOFT-SKIP: telemetry latency-range snapshot requires PostgreSQL");
             return;
         };
-        let pool = db.connect_and_migrate().await;
+        // The open snapshot holds one connection while the sweep commits on another.
+        let pool = db.connect_and_migrate_with_max_connections(2).await;
         let now: DateTime<Utc> = "2026-12-03T10:30:00Z".parse().unwrap();
         relay_event(&pool, "999", None, now - Duration::days(2), 400).await;
 

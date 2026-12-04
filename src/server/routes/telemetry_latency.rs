@@ -243,8 +243,8 @@ pub(crate) async fn load_latency_range(
     load_latency_range_observed(pool, window, scope, agent_id, now, || async {}).await
 }
 
-/// `between_reads` runs after the bucket read and before the unattributed
-/// count, where a concurrent retention sweep may commit.
+/// Both reads share one `REPEATABLE READ` snapshot so a retention sweep that
+/// commits in between (`between_reads`) cannot split one response.
 pub(crate) async fn load_latency_range_observed<F, Fut>(
     pool: &PgPool,
     window: LatencyWindow,
@@ -261,13 +261,17 @@ where
     let start = now - chrono::Duration::seconds(window.span_secs());
     let first_bucket = bucket_floor(start.timestamp(), step);
     let count = (bucket_floor(now.timestamp(), step) - first_bucket) / step + 1;
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await?;
     let rows = sqlx::query(scope.bucket_sql())
         .bind(start)
         .bind(now)
         .bind(agent_id.as_deref())
         .bind(KST_OFFSET_SECS)
         .bind(step)
-        .fetch_all(pool)
+        .fetch_all(&mut *tx)
         .await?;
     let mut by_bucket = HashMap::with_capacity(rows.len());
     for row in rows {
@@ -287,10 +291,11 @@ where
             sqlx::query_scalar::<_, i64>(UNATTRIBUTED_RELAY_SQL)
                 .bind(start)
                 .bind(now)
-                .fetch_one(pool)
+                .fetch_one(&mut *tx)
                 .await?,
         ),
     };
+    tx.commit().await?;
     let buckets = (0..count)
         .map(|index| {
             let epoch = first_bucket + index * step;
