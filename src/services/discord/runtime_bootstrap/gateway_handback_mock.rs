@@ -98,3 +98,51 @@ pub(super) async fn client() -> (serenity::Client, Events, tokio::task::JoinHand
     *client.ws_url.lock().await = websocket;
     (client, events, server)
 }
+
+pub(super) async fn advance_lease_ticks(fixture: &Fixture, running: &Running, count: usize) {
+    use crate::test_support::wait::poll_within;
+
+    let pid = await_within(fixture.holder(), WAIT_CAP).await.unwrap();
+    let query_start = || async {
+        sqlx::query_scalar::<_, String>(
+            "SELECT query_start::text FROM pg_stat_activity
+             WHERE pid=$1 AND query='SELECT 1' AND state='idle'",
+        )
+        .bind(pid)
+        .fetch_optional(&fixture.pool)
+        .await
+        .unwrap()
+    };
+    let mut previous = await_within(query_start(), WAIT_CAP).await;
+    let messages = running.events.messages.load(Ordering::SeqCst);
+    for _ in 0..count {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(15)).await;
+        // PostgreSQL and the mock websocket must run with real-time deadlines between ticks.
+        tokio::time::resume();
+        let stamp = poll_within(
+            async || {
+                query_start()
+                    .await
+                    .filter(|stamp| Some(stamp) != previous.as_ref())
+                    .ok_or_else(|| format!("lease backend {pid} has not sent another keepalive"))
+            },
+            Duration::from_secs(5),
+            "gateway lease keepalive",
+        )
+        .await
+        .unwrap();
+        previous = Some(stamp);
+    }
+    poll_within(
+        async || {
+            (running.events.messages.load(Ordering::SeqCst) > messages)
+                .then_some(())
+                .ok_or_else(|| "gateway did not dispatch a message".to_owned())
+        },
+        WAIT_CAP,
+        "gateway dispatch during keepalive",
+    )
+    .await
+    .unwrap();
+}

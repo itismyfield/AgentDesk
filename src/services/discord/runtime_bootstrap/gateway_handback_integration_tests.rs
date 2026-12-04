@@ -694,10 +694,10 @@ async fn deferred_rollback_racing_backend_exit_preserves_another_waiter_pg() {
 async fn normal_deferred_restart_holds_lease_until_backend_exit_pg() {
     let fixture = Fixture::new().await;
     let mut running = fixture.backup().await;
-    fixture.ticks(1).await;
+    mock::advance_lease_ticks(&fixture, &running, 1).await;
     let messages = running.events.messages.load(Ordering::SeqCst);
     assert!(super::deferred_restart::begin_deferred_restart(&running.shared).is_some());
-    fixture.ticks(2).await;
+    mock::advance_lease_ticks(&fixture, &running, 2).await;
     assert!(!running.backend.is_finished());
     assert!(running.events.messages.load(Ordering::SeqCst) > messages);
     assert!(
