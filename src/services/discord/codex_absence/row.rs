@@ -28,6 +28,12 @@ pub fn install(read: Reader) {
     let _ = READER.set(read);
 }
 
+/// Whether a reader is installed in this process, so entry tests can observe the install.
+#[cfg(any(test, feature = "test-support"))]
+pub fn installed_for_test() -> bool {
+    READER.get().is_some()
+}
+
 /// The channel's saved Codex row, read without repair; an uninstalled reader reads as an error.
 pub(super) fn load_read_only(channel: u64) -> Result<Option<CodexRow>, String> {
     let read = READER.get();

@@ -139,6 +139,8 @@ pub fn tui_structurally_idle(provider: &ProviderKind, token: &Arc<CancelToken>) 
     ))
 }
 
+#[cfg(unix)]
+pub(in crate::services::discord) mod herdr_turn_end;
 #[cfg(test)]
 mod krx_discord_dl_tests;
 #[cfg(all(test, unix))]
