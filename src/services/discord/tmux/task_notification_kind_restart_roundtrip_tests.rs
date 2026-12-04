@@ -20,7 +20,7 @@ fn task_notification_kind_restart_roundtrip_4253() {
         provider.clone(),
         channel_id,
         Some("claude-pipe".to_string()),
-        343_742_347_365_974_026,
+        4_253_003,
         4_253_001,
         4_253_002,
         "background task notification".to_string(),
