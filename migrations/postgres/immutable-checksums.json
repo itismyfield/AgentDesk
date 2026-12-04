@@ -995,6 +995,11 @@
       "path": "migrations/postgres/0205_release_notes.sql",
       "sha256": "2c43efe63d5298e0a5d1a2cb258c326ee4b1b965e68965830c2dd799fe6fe4cd",
       "version": 205
+    },
+    {
+      "path": "migrations/postgres/0206_routine_execution_node.sql",
+      "sha256": "a85f400d80c89c2f1de2419f8f7baa8751803f754ae6b7b61ea445023ec14a0b",
+      "version": 206
     }
   ],
   "version": 1

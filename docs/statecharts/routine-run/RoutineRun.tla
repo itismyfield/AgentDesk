@@ -1,5 +1,5 @@
 ----------------------------- MODULE RoutineRun -----------------------------
-EXTENDS Naturals
+EXTENDS Naturals, Sequences
 CONSTANTS Mode, Policy, PrejudgeEnabled
 
 VARIABLE s
@@ -316,4 +316,68 @@ OwnedSurfaceRetires == (s.scope \in Owned /\ s.status \in Terminal /\ s.accepted
                          ~> (s.actor = "retired")
 QuietRestartEventuallySettles == (s.c1 /\ s.noReply /\ s.restarted /\ s.receiptVerified) ~> s.recoverySettled
 UnverifiedReceiptKeepsMarker == (s.c1 /\ s.noReply /\ s.drainRequired /\ ~s.receiptVerified) => s.drainMarker
+
+\* Claim and definition edits, before the execution lifecycle modeled by Spec.
+\* This projection uses one routine and at most two runs, including closed history.
+Selectors == {"none", "worker-label", "runner", "leader", "missing"}
+Claimants == {"leader", "full_standby", "runner"}
+PlacementInit ==
+    \E due, enabled, online \in BOOLEAN:
+        s = [selector |-> "none", due |-> due, enabled |-> enabled,
+             workerOnline |-> online, runs |-> <<>>, claimPins |-> <<>>]
+
+PlacementPatch ==
+    \E selector \in Selectors:
+        s' = [s EXCEPT !.selector = selector]
+
+PlacementWorkerUpdate == s' = [s EXCEPT !.workerOnline = ~@]
+
+PlacementSnapshot(claimant) ==
+    LET target == IF s.selector = "worker-label" THEN "runner" ELSE s.selector
+        local == target = claimant
+    IN [selector |-> s.selector, executionInstance |-> claimant,
+        executionReady |-> TRUE, requestedReady |-> IF local THEN "ready" ELSE "unknown",
+        requestedStatus |-> CASE local -> "local"
+                             [] target = "runner" -> IF s.workerOnline THEN "online" ELSE "offline"
+                             [] target = "leader" -> "online"
+                             [] OTHER -> target,
+        fallback |-> IF local \/ target = "none" THEN "none" ELSE "placement_inactive"]
+
+PlacementInFlight == {i \in 1..Len(s.runs): s.runs[i].status = "running"}
+
+PlacementClaim(entry, claimant) ==
+    /\ s.enabled /\ PlacementInFlight = {} /\ Len(s.runs) < 2
+    /\ LET pin == PlacementSnapshot(claimant)
+       IN s' = [s EXCEPT !.runs = Append(@, [status |-> "running", entry |-> entry, pin |-> pin]),
+                         !.claimPins = Append(@, pin)]
+
+PlacementScheduled ==
+    \E claimant \in Claimants:
+        /\ claimant = "leader" /\ s.due
+        /\ PlacementClaim("scheduled", claimant)
+
+PlacementManual ==
+    \E claimant \in Claimants:
+        /\ claimant \in {"leader", "full_standby"}
+        /\ PlacementClaim("manual", claimant)
+
+PlacementClose ==
+    \E i \in PlacementInFlight, due \in BOOLEAN:
+        s' = [s EXCEPT !.runs[i].status = "closed", !.due = due]
+
+PlacementNext ==
+    PlacementPatch \/ PlacementWorkerUpdate \/ PlacementScheduled \/ PlacementManual \/ PlacementClose
+
+PlacementSpec == PlacementInit /\ [][PlacementNext]_vars
+
+PlacementOneInFlight == \A i, j \in PlacementInFlight: i = j
+PlacementPinsImmutable ==
+    /\ Len(s.runs) = Len(s.claimPins)
+    /\ \A i \in 1..Len(s.runs): s.runs[i].pin = s.claimPins[i]
+PlacementLegacyExecution ==
+    \A i \in 1..Len(s.runs):
+        LET run == s.runs[i]
+        IN /\ (run.entry = "scheduled" => run.pin.executionInstance = "leader")
+           /\ (run.entry = "manual" => run.pin.executionInstance \in {"leader", "full_standby"})
+           /\ (run.pin.selector = "none" => run.pin.fallback = "none")
 =============================================================================

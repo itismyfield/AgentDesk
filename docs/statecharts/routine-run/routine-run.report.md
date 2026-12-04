@@ -1,5 +1,27 @@
 # 루틴 실행 방식 상태 모델 r2
 
+## #8484 배치 데이터
+
+기준 코드는 `13480a44de`이며, 아래 좌표는 배치 데이터 변경을 포함한 작업 나무 기준이다.
+`RoutineRunPlacement.cfg`는 같은 모듈의 `PlacementSpec`으로 한 루틴과 최대 두 run을 탐색한다. 정의 PATCH와 레지스트리 변경이 진행 중 run 사이에 들어갈 수 있고, 정기·수동 claim은 동일한 in-flight 자리를 경쟁한다. `PlacementPinsImmutable`은 이력의 배치를 최초 claim 값과 대조한다. `PlacementOneInFlight`는 진행 중인 run을 두 개 허용하지 않고, `PlacementLegacyExecution`은 예약 실행의 리더 한정과 수동 실행의 기존 관리자 API 경계를 확인한다. TLC는 16,980개 고유 상태에서 세 불변식을 통과했다.
+
+`execution_node`는 nullable 문자열이다. POST 생략과 PATCH의 명시적 `null`은 무지정으로 저장되고, PATCH에서 필드를 생략하면 값을 보존한다. claim은 정확한 instance ID를 label보다 먼저 해석한다. label이 여러 노드를 가리키면 `ambiguous`로 기록한다. 실행 노드는 로더를 초기화한 기존 호출자이며, 원격의 heartbeat는 등록 상태를 알려준다. 원격의 루틴 준비 여부는 `null`이다. 지정한 노드와 실제 호출자가 다르면 사유는 `placement_inactive`이며, 무지정에는 사유가 없다.
+
+### 배치 모델 전이와 진입점
+
+| 모델 전이 또는 관측 | 제품 진입점과 코드 좌표 |
+|---|---|
+| `PlacementInit` · 정의 생성 | `POST /api/routines` → `src/server/routes/routines/handlers.rs:209` → `src/services/routines/store/definitions.rs:45`. 기본 NULL은 `migrations/postgres/0206_routine_execution_node.sql:1`. 내부 생성도 같은 INSERT를 사용한다 (`src/services/routines/store/definitions.rs:5`). |
+| `PlacementPatch` · 정의 변경 | `PATCH /api/routines/{id}` → `src/server/routes/routines/handlers.rs:282` → `src/services/routines/store/definitions.rs:112`. 생략 보존과 null 해제는 `src/services/routines/store/definitions.rs:180`의 같은 행 UPDATE로 직렬화한다. |
+| `PlacementScheduled` · 예약 실행 | `src/server/worker_registry/registry.rs:444` 리더 워커 → loader 초기화와 tick `src/server/mod.rs:2365`, `src/server/mod.rs:2564` → `src/services/routines/runtime.rs:41` → 잠금과 claim `src/services/routines/store.rs:719`. |
+| `PlacementManual` · 즉시 실행 | `POST /api/routines/{id}/run-now` (`src/server/routes/domains/ops.rs:182`) → `src/server/routes/routines/handlers.rs:473`, `src/server/routes/routines/handlers.rs:531` → 잠금과 claim `src/services/routines/store.rs:2105`. 기존 full 프로필에서 요청을 받은 서버가 claim하며 runner 프로필에는 이 경로가 없다 (`src/server/routes/mod.rs:594`). |
+| `PlacementClaim` · 배치 고정 | 두 claim이 `src/services/routines/store.rs:3012`에서 run을 만들고 in-flight 자리를 잡는다. 정의 읽기와 `run_spec.placement` 기록은 `src/services/routines/store/execution_modes.rs:10`, 노드 관측은 `src/services/routines/store/placement.rs:34`의 같은 트랜잭션에서 이뤄진다. |
+| `PlacementWorkerUpdate` · registry 관측 변화 | `src/services/cluster/node_registry.rs:315` heartbeat, `src/services/cluster/node_registry.rs:565` offline 표시, `src/services/cluster/node_registry.rs:600` upsert. 다음 claim에서 `src/services/routines/store/placement.rs:69`가 새 상태를 읽는다. |
+| `PlacementClose` · in-flight 해제 | 일반 종결 `src/services/routines/store.rs:3165`, 만료 복구 `src/services/routines/store.rs:2960`, owner 복구 `src/services/routines/store/recovery.rs:56`. 기존 run ID 조건으로 해당 자리만 해제한다. |
+| 정의 및 이력 재조회 · stutter | `GET /api/routines` / `GET /api/routines/{id}`는 정의를 읽는다 (`src/server/routes/routines/handlers.rs:40`, `src/server/routes/routines/handlers.rs:168`). 실행 이력과 최신 run은 저장된 `run_spec`을 읽는다 (`src/services/routines/store.rs:1008`, `src/services/routines/store.rs:1033`). NULL spec과 배치 필드가 없는 이력도 그대로 반환한다. |
+
+## 기존 실행 수명 모델
+
 코드 기준 `5bcbb82297f5cc3ab8897b81ddb9891459e0321b`, r1 문서 커밋 `e69051beeb6a268aba286461c3fb67c641ffcc2c`, 2026-11-12 KST. 모델·문서만 개정했다. Rust 빌드·시험·운영 실행은 `NOT_RUN`이다.
 
 r1의 `outbound-port/OutboundCallerFlow`는 routine logger transport 선례이며 실행 수명 모델은 아니었다. r2는 브리프의 경로에 맞춰 **RoutineRun 모델군만 이 `routine-run/` 폴더로 이동**했다. 기존 OutboundCallerFlow·OutboundPort는 보존했다. [실행 방식 설계](../../routines/execution-modes.design.md)의 진입점 전수표가 생산 코드의 기준이다.

@@ -247,7 +247,7 @@ pub async fn attach_routine(
     .await?;
     let initial_status = initial_attach_status(&script_ref).to_string();
     let routine = store
-        .attach_routine_with_choice(
+        .attach_routine_with_placement(
             NewRoutine {
                 agent_id,
                 fallback_agent_id,
@@ -265,6 +265,7 @@ pub async fn attach_routine(
             execution.as_ref(),
             notice_limit,
             &choice,
+            body.execution_node,
         )
         .await
         .map_err(definition_store_error)?;
@@ -522,6 +523,10 @@ pub async fn run_routine_now(
         &routine_script_dirs,
     )?;
 
+    let store = store.with_claim_node(
+        state.cluster_instance_id.as_deref(),
+        state.config.cluster.lease_ttl_secs,
+    );
     let Some(claimed) = store
         .claim_run_now(&routine_id)
         .await

@@ -8,6 +8,7 @@ use crate::services::routines::execution_mode::{ClaimDefinitionRow, StoredExecut
 impl RoutineStore {
     /// Pins the definition the claiming transaction already locked onto the new run.
     pub(super) async fn pin_run_spec(
+        &self,
         tx: &mut Transaction<'_, Postgres>,
         run_id: &str,
         routine_id: &str,
@@ -15,16 +16,19 @@ impl RoutineStore {
         let row: ClaimDefinitionRow = sqlx::query_as(
             "SELECT id, execution_mode, runner, execution_strategy, script_ref,
                     headless_failure_notice_limit, agent_id, fallback_agent_id, max_retries,
-                    discord_thread_id, timeout_secs, provider, model
+                    discord_thread_id, timeout_secs, provider, model, execution_node
              FROM routines WHERE id = $1",
         )
         .bind(routine_id)
         .fetch_one(&mut **tx)
         .await
         .map_err(|e| anyhow!("claim routine {routine_id}: read definition: {e}"))?;
+        let placement = self
+            .observe_placement(tx, row.definition.execution_node.as_deref())
+            .await?;
         sqlx::query("UPDATE routine_runs SET run_spec = $2 WHERE id = $1")
             .bind(run_id)
-            .bind(row.run_spec())
+            .bind(row.run_spec(json!(placement)))
             .execute(&mut **tx)
             .await
             .map_err(|e| anyhow!("claim routine {routine_id}: pin run_spec: {e}"))?;
@@ -37,7 +41,7 @@ impl RoutineStore {
     ) -> Result<HashMap<String, StoredExecutionDefinition>> {
         let rows: Vec<StoredExecutionDefinition> = sqlx::query_as(
             "SELECT id, execution_mode, runner, execution_strategy, script_ref,
-                    headless_failure_notice_limit
+                    headless_failure_notice_limit, execution_node
              FROM routines WHERE id = ANY($1)",
         )
         .bind(routine_ids)

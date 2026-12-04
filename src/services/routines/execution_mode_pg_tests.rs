@@ -66,6 +66,155 @@ async fn run_spec(pool: &PgPool, run_id: &str) -> Value {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn routine_claim_keeps_placement_after_definition_patch_pg() {
+    use crate::server::routes::routines::{attach_routine, patch_routine};
+    use axum::{
+        Json,
+        extract::{Path, State},
+    };
+
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let store = store(&pool).with_claim_node(Some("leader-instance"), 30);
+    let config = crate::config::Config::default();
+    let state = crate::app_state::AppState {
+        pg_pool: Some(pool.clone()),
+        engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
+        config: Arc::new(config),
+        broadcast_tx: crate::eventbus::new_broadcast(),
+        batch_buffer: Default::default(),
+        health_registry: None,
+        cluster_instance_id: Some("leader-instance".into()),
+    };
+    sqlx::query(
+        "INSERT INTO worker_nodes (instance_id, labels, last_heartbeat_at)
+         VALUES ('worker-instance', '[\"worker-label\"]', NOW())",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let routine = store
+        .attach_routine(routine("placement.js", "persistent", None))
+        .await
+        .unwrap();
+    let patch = |body| {
+        patch_routine(
+            State(state.clone()),
+            Path(routine.id.clone()),
+            Json(serde_json::from_value(body).unwrap()),
+        )
+    };
+    let default = store.claim_due_runs(1).await.unwrap().pop().unwrap();
+    let default_spec = run_spec(&pool, &default.run_id).await;
+    assert_eq!(default_spec["placement"]["requested_node"], Value::Null);
+    assert_eq!(
+        default_spec["placement"]["execution_instance_id"],
+        "leader-instance"
+    );
+    assert_eq!(default_spec["placement"]["fallback_reason"], Value::Null);
+    assert!(
+        store
+            .finish_run(&default.run_id, None, None, None, None)
+            .await
+            .unwrap()
+    );
+
+    let Json(saved) = patch(json!({"execution_node": "worker-label"}))
+        .await
+        .unwrap();
+    let claimed = store.claim_due_runs(1).await.unwrap().pop().unwrap();
+    let spec = run_spec(&pool, &claimed.run_id).await;
+    assert_eq!(
+        (&saved["routine"]["execution_node"], &spec["placement"]),
+        (
+            &json!("worker-label"),
+            &json!({
+                "requested_node": "worker-label",
+                "requested_instance_id": "worker-instance",
+                "requested_node_status": "online",
+                "requested_node_ready": null,
+                "execution_instance_id": "leader-instance",
+                "execution_node_ready": true,
+                "fallback_reason": "placement_inactive",
+            })
+        )
+    );
+    let Json(renamed) = patch(json!({"name": "renamed"})).await.unwrap();
+    assert_eq!(renamed["routine"]["execution_node"], "worker-label");
+    let Json(updated) = patch(json!({"execution_node": "leader-instance"}))
+        .await
+        .unwrap();
+    assert_eq!(updated["routine"]["execution_node"], "leader-instance");
+    sqlx::query("UPDATE worker_nodes SET status = 'offline' WHERE instance_id = 'worker-instance'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(store.claim_run_now(&routine.id).await.unwrap().is_none());
+    let history = store.list_runs(&routine.id, 10).await.unwrap();
+    let pinned = history.iter().find(|run| run.id == claimed.run_id).unwrap();
+    assert_eq!(pinned.run_spec.as_ref(), Some(&spec));
+
+    assert!(
+        store
+            .finish_run(&claimed.run_id, None, None, None, None)
+            .await
+            .unwrap()
+    );
+    let next = store.claim_run_now(&routine.id).await.unwrap().unwrap();
+    let next_spec = run_spec(&pool, &next.run_id).await;
+    assert_eq!(
+        next_spec["placement"],
+        json!({
+            "requested_node": "leader-instance",
+            "requested_instance_id": "leader-instance",
+            "requested_node_status": "local",
+            "requested_node_ready": true,
+            "execution_instance_id": "leader-instance",
+            "execution_node_ready": true,
+            "fallback_reason": null,
+        })
+    );
+    let Json(cleared) = patch(json!({"execution_node": null})).await.unwrap();
+    assert_eq!(cleared["routine"]["execution_node"], Value::Null);
+    assert_eq!(run_spec(&pool, &next.run_id).await, next_spec);
+
+    let (_, Json(created)) = attach_routine(
+        State(state),
+        Json(
+            serde_json::from_value(json!({
+                "script_ref": "other.js",
+                "execution_node": "worker-instance",
+            }))
+            .unwrap(),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(created["routine"]["execution_node"], "worker-instance");
+
+    // Old history has either a NULL spec or no placement field.
+    sqlx::query("UPDATE routine_runs SET run_spec = CASE WHEN id = $1 THEN NULL ELSE run_spec - 'placement' END WHERE id IN ($1, $2)")
+        .bind(&default.run_id)
+        .bind(&claimed.run_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let history = store.list_runs(&routine.id, 10).await.unwrap();
+    assert!(
+        history
+            .iter()
+            .find(|run| run.id == default.run_id)
+            .unwrap()
+            .run_spec
+            .is_none()
+    );
+    let legacy = history.iter().find(|run| run.id == claimed.run_id).unwrap();
+    assert!(legacy.run_spec.as_ref().unwrap().get("placement").is_none());
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn in_flight_run_keeps_its_claim_snapshot_while_the_definition_changes_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
