@@ -3614,14 +3614,14 @@ mod relayerless_claim_tests {
 
     /// The watcher, on an alias of the transcript, dies between the owner decision and the save.
     /// The pinned reclaim recovers the row; the idle relay waits the 300 s age, then sends once.
-    #[tokio::test(flavor = "current_thread")]
+    #[tokio::test(start_paused = true)]
     async fn watcher_lost_between_owner_decision_and_save_is_sent_once_after_the_age() {
         let root = tempfile::tempdir().expect("isolated inflight root");
         let _env = crate::config::set_agentdesk_root_for_test(root.path());
         enable_session_bound_delivery();
         let channel = ChannelId::new(6_210_005);
         let tmux = "AgentDesk-claude-6210-race-a";
-        let mut harness = IdleRelayHarness::start(root.path(), channel.get(), tmux).await;
+        let mut harness = IdleRelayHarness::start_observed(root.path(), channel.get(), tmux).await;
         let shared = harness.shared.clone();
         bind_transcript(tmux, &harness.transcript);
         let alias = root.path().join("race-a-alias.jsonl");
@@ -3655,7 +3655,7 @@ mod relayerless_claim_tests {
         let mut transcript = std::fs::read(&harness.transcript).expect("transcript");
         transcript.extend_from_slice(PAYLOAD.as_bytes());
         std::fs::write(&harness.transcript, &transcript).expect("turn output");
-        tokio::time::sleep(std::time::Duration::from_millis(11_000)).await;
+        harness.scan_without_enqueue(true).await;
         assert!(harness.sent().is_empty(), "black-holed until reclaimed");
 
         assert_eq!(
@@ -3670,7 +3670,7 @@ mod relayerless_claim_tests {
             !stale(0) && !stale(295) && stale(301),
             "300 s ownerless age"
         );
-        tokio::time::sleep(std::time::Duration::from_millis(2_000)).await;
+        harness.scan_without_enqueue(false).await;
         assert!(
             harness.sent().is_empty(),
             "a fresh reclaimed row waits for the age"
@@ -3686,8 +3686,7 @@ mod relayerless_claim_tests {
             serde_json::to_string_pretty(&aged(&reclaimed, 301)).unwrap(),
         )
         .unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(3_000)).await;
-        let sent = harness.sent();
+        let sent = harness.reclaimed_frames().await;
         assert_eq!(sent.len(), 1, "exactly one send: {sent:?}");
         assert_eq!(sent[0].relay_range, Some((start, transcript.len() as u64)));
         harness.stop().await;
