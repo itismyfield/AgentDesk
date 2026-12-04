@@ -9,7 +9,7 @@
 | 부팅 또는 writer 재시작 | `src/services/tui_o/writer/host/recover.rs:81`, `src/services/tui_o/writer/host/first_init.rs:69`, `src/services/tui_o/writer/late_adopt.rs:208` | 저장소가 없고 이미 원장에 있는 두 실행을 모두 증명할 수 있으면 후계의 첫 바인딩을 판단한다. 기존 init은 부팅 복원 경로가 연다. |
 | 일반 Claude 채널의 새 실행 | `src/services/claude.rs:1726`, `src/services/claude/tui_session_launch/first_writer_end.rs:15`, `src/services/tui_o/writer/late_adopt.rs:235` | 기존 tmux presence 판정에서 세션 부재를 확인하면 해당 nonce와 source의 종료를 보관한다. 뒤이어 기록된 고유 바인딩과 대조한다. |
 | 보호된 자식 스레드 | `src/services/tui_o/writer/late_adopt/claude.rs:41`, `src/services/tui_o/writer/late_adopt/claude.rs:51`, `src/services/tui_o/writer/late_adopt/claude/first_successor.rs:22` | 기존 자식의 launch, resume, 전달 보류 판정이 맡는다. |
-| `!clear` 후 새 실행 | `src/services/discord/commands/control/clear_teardown.rs:129`, `src/services/discord/commands/control/clear_teardown/clear_end_record.rs:166`, `src/services/tui_o/store/clear_end.rs:145` | 기존 clear의 확인된 종료 기록과 후계 바인딩을 대조한다. 저장소가 이미 있으면 기존 회전 경로가 맡는다. |
+| `!clear` 후 새 실행 | `src/services/discord/commands/control/clear_teardown.rs:129`, `src/services/discord/commands/control/clear_teardown/clear_end_record.rs:166`, `src/services/tui_o/store/clear_end.rs:154` | 기존 clear의 확인된 종료 기록과 후계 바인딩을 대조한다. 저장소가 이미 있으면 기존 회전 경로가 맡는다. |
 
 ## 전이와 코드
 

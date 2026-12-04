@@ -151,17 +151,12 @@ async fn late_claude_first_output_after_failed_first_session() {
                 binding_seq: first.seq,
                 host: stable_host_identity(),
                 ended_at: Utc::now(),
-                basis: if before_start {
-                    "confirmed_clear"
-                } else {
-                    clear_end::LAUNCH_ABSENCE
-                }
-                .into(),
+                basis: "confirmed_clear".into(),
             };
             if before_start {
                 clear_end::append(runtime, ended).unwrap();
             } else {
-                clear_end::append_launch_absence(runtime, ended).unwrap();
+                clear_end::append_launch_absence_for_test(runtime, ended).unwrap();
             }
             let second = event(2, "successor", Some(old.clone()), new.clone());
             write_log(&[&first, &second]);
