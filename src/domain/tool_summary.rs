@@ -333,25 +333,34 @@ fn redact_urls(input: &str) -> String {
     QUERY.replace_all(&masked, "${1}***").into_owned()
 }
 
-fn redact_token_prefixes(input: &str) -> String {
+fn mask_known_prefixes(input: &str) -> String {
     static KNOWN: LazyLock<Regex> = LazyLock::new(|| {
         // Only match at a token boundary (start, or after a char that is not
         // alphanumeric/'-'/'_') so words like `task-notification` stay intact.
         Regex::new(r"(?i)(^|[^a-z0-9_-])(?:gh[pousr]_[a-z0-9_]+|github_pat_[a-z0-9_]+|sk-(?:ant-)?[a-z0-9_-]+|xox[bp]-[a-z0-9-]+|(?:AKIA|ASIA)[a-z0-9]+|AIza[a-z0-9_-]+|eyJ[a-z0-9_-]+(?:\.[a-z0-9_-]+){0,2})").expect("known token prefixes")
     });
-    // AWS access key IDs have a fixed shape, so they are masked even right after `-`/`_`.
+    let masked = redact_extra_tokens(input);
+    KNOWN.replace_all(&masked, "${1}***").into_owned()
+}
+
+/// Known prefixes plus AWS key IDs glued to `-`/`_`; for detection probes.
+fn redact_token_prefixes(input: &str) -> String {
+    redact_aws_key_ids(&mask_known_prefixes(input))
+}
+
+/// AWS access key IDs have a fixed shape, so they are masked even right after `-`/`_`.
+/// Runs last so it never splits a registered secret or a long opaque chunk first.
+fn redact_aws_key_ids(input: &str) -> String {
     static AWS_KEY_ID: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(^|[^A-Za-z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}\b").expect("AWS access key IDs")
     });
-    let masked = redact_extra_tokens(input);
-    let masked = KNOWN.replace_all(&masked, "${1}***");
-    AWS_KEY_ID.replace_all(&masked, "${1}***").into_owned()
+    AWS_KEY_ID.replace_all(input, "${1}***").into_owned()
 }
 
 fn redact_tokens(input: &str) -> String {
     static OPAQUE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"[a-zA-Z0-9+/_=-]{32,}").expect("opaque credential chunks"));
-    let masked = redact_token_prefixes(input);
+    let masked = mask_known_prefixes(input);
     OPAQUE.replace_all(&masked, "***").into_owned()
 }
 
@@ -488,6 +497,7 @@ fn sanitized(raw: &str) -> Option<String> {
     let masked = redact_tokens(&masked);
     let masked = crate::domain::tool_text::redact_sensitive_for_placeholder(&masked);
     let masked = crate::utils::redact::redact_known_secrets(&masked);
+    let masked = redact_aws_key_ids(&masked);
     let masked = anonymize_accounts(&anonymize_home(&masked));
     // Recheck without quotes: quoted key/prefix fragments can hide sensitive
     // material. New matches after masking are ambiguous, so omit the detail.
@@ -689,8 +699,9 @@ fn shell_masked(raw: &str, depth: usize) -> Option<String> {
         Regex::new(r"\$(?:[a-zA-Z_][a-zA-Z0-9_]*|\{[a-zA-Z_][a-zA-Z0-9_]*\})")
             .expect("visible variable references")
     });
-    let masked = redact_token_prefixes(&masked);
+    let masked = mask_known_prefixes(&masked);
     let masked = crate::utils::redact::redact_known_secrets(&masked);
+    let masked = redact_aws_key_ids(&masked);
     let mut references = Vec::new();
     let protected = REFERENCES.replace_all(&masked, |capture: &regex::Captures<'_>| {
         if !short_reference(&capture[0]) {
