@@ -103,7 +103,12 @@ mod retry {
             }
             intake_route::classify_input_placement(provider.as_str(), channel.get())
                 .await
-                .is_ok()
+                .is_ok_and(|route| {
+                    matches!(
+                        route,
+                        super::IntakeRoute::Gateway | super::IntakeRoute::Unselected
+                    )
+                })
         })
         .await
         .unwrap_or(false)
@@ -120,8 +125,20 @@ mod retry {
     ) {
         let mut was_ready = false;
         let mut noticed = false;
+        let mut failed = false;
         while still_pending(&shared, channel, input).await {
-            let available = ready(&shared, &provider, channel).await;
+            let startup_failed = intake_route::startup_failed(provider.as_str(), channel.get());
+            if startup_failed && !failed {
+                tracing::warn!(
+                    provider = provider.as_str(),
+                    channel_id = channel.get(),
+                    input_id = input.get(),
+                    reason_class = "permanent",
+                    "intake_hold failed"
+                );
+            }
+            failed = startup_failed;
+            let available = !failed && ready(&shared, &provider, channel).await;
             if available && !was_ready {
                 tracing::info!(
                     provider = provider.as_str(),
@@ -130,6 +147,8 @@ mod retry {
                     reason_class = "transient",
                     "intake_hold recovered"
                 );
+            }
+            if failed || (available && !was_ready) {
                 queue_io::schedule_writer_ready_queue_kick(
                     shared.clone(),
                     provider.clone(),
@@ -138,7 +157,8 @@ mod retry {
             }
             was_ready = available;
             let now = Instant::now();
-            if !available
+            if !failed
+                && !available
                 && !noticed
                 && now >= deadline
                 && crate::services::tui_input::input_key::is_discord_key(input.get())
@@ -173,7 +193,7 @@ mod retry {
             }
             let next = now + RECHECK;
             tokio::select! {
-                () = sleep_until(if now < deadline { next.min(deadline) } else { next }) => {},
+                () = sleep_until(if !failed && now < deadline { next.min(deadline) } else { next }) => {},
                 _ = lease.changed() => {},
             }
         }

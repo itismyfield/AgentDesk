@@ -218,12 +218,17 @@ fn writer_route(channel: u64) -> IntakeRoute {
 }
 
 fn writer_unready(channel: u64) -> IntakeRoute {
-    if let Some(detail) = crate::services::tui_o::writer::host::channel_startup_failure(channel) {
-        return IntakeRoute::Hold(format!("O channel {channel} writer store: {detail}"));
-    }
     IntakeRoute::Hold(format!(
         "O channel {channel} runs only on the gateway with its writer ready"
     ))
+}
+
+/// A known terminal startup failure of this provider's current local O writer.
+pub fn startup_failed(provider: &str, channel: u64) -> bool {
+    crate::services::tui_o::writer::host::channel_startup_failure(channel).is_some()
+        && provider_kind(provider).is_some_and(|kind| super::owned_kind(channel) == Some(kind))
+        && remote_writer(provider, channel).is_none()
+        && super::codex_turn_awaited(channel).is_none()
 }
 
 /// The saved local permit is still evidence for custody while its execution gate is uncertain.
