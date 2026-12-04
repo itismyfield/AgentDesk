@@ -1,7 +1,5 @@
-//! `agentdesk o replay`: re-derives recent transcripts through the writer's own capture and
-//! unit derivation, read-only. Only the derivation is exercised (`scope=derive`); notices, cards,
-//! summaries, store recovery and Discord delivery are not. Transcript bytes stay in memory and the
-//! report names only counters, never a path, a reason or any record text.
+//! `agentdesk o replay`: read-only re-derivation of recent transcripts through the writer's capture
+//! and unit derivation (`scope=derive`); the report names counters only, never paths or text.
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
