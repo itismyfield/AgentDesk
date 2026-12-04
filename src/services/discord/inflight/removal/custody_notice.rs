@@ -61,6 +61,7 @@ pub struct Notice {
     pub text: String,
     pub dir: PathBuf,
     kind: Option<NoticeKind>,
+    input_namespaces: Vec<String>,
     input_executed: bool,
     output_identified: bool,
     delivery: Option<TurnDelivery>,
@@ -230,6 +231,9 @@ async fn needs_notice(pool: &PgPool, notice: &Notice) -> bool {
         return false;
     };
     if let NoticeKind::InputNotSent { channel, anchor } = kind {
+        if input_evidence::queue_owns_notice(notice, channel, anchor) {
+            return false;
+        }
         let turn_id = format!("discord:{channel}:{anchor}");
         match crate::db::turns::turn_completed(pool, &turn_id).await {
             Ok(true) => return false,
@@ -392,6 +396,7 @@ fn episode_notice(
         text,
         dir,
         kind,
+        input_namespaces: evidence.input_namespaces,
         input_executed: evidence.input_executed,
         output_identified: evidence.output_identified,
         delivery: if evidence.output {
@@ -429,6 +434,7 @@ struct Evidence {
     output_identified: bool,
     restart_only: bool,
     input_not_sent: Option<TurnDelivery>,
+    input_namespaces: Vec<String>,
     input_executed: bool,
     delivery: Option<TurnDelivery>,
 }
@@ -447,6 +453,7 @@ fn episode_evidence(dir: &Path, episode: &Value, provider: &ProviderKind) -> Evi
         output_identified: false,
         restart_only: true,
         input_not_sent: None,
+        input_namespaces: Vec::new(),
         input_executed: false,
         delivery: None,
     };
@@ -491,6 +498,11 @@ fn episode_evidence(dir: &Path, episode: &Value, provider: &ProviderKind) -> Evi
                     {
                         let settlement = &copy["settlement"];
                         if settlement["not_sent"] == true {
+                            if let Some(namespace) = copy["namespace"].as_str()
+                                && !evidence.input_namespaces.iter().any(|old| old == namespace)
+                            {
+                                evidence.input_namespaces.push(namespace.to_owned());
+                            }
                             evidence.input_not_sent = Some(TurnDelivery {
                                 committed: false,
                                 nonce: copied_nonce(&settlement["ticket"]["owning_episode"]),

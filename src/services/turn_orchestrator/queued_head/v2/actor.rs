@@ -121,6 +121,21 @@ pub fn v2_queue(
     Ok((path.ok_or("pending queue root unavailable")?, namespace))
 }
 
+/// A retained original's acknowledged notice is already durable in the outbox. Its unacknowledged
+/// notice belongs to the queue owner's recovery drain, which also handles a crash before the ack.
+pub fn owns_retained_notice(path: &std::path::Path, namespace: &str, original: u64) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|raw| {
+        super::sources::restore(&raw, namespace).is_ok_and(|snapshot| {
+            snapshot.retained_inputs.iter().any(|entry| {
+                entry
+                    .input
+                    .members()
+                    .any(|item| item.message_id == original)
+            })
+        })
+    })
+}
+
 /// Whether the queue file at `path` still holds the owner's proof that the exact attempt `key` sent
 /// no key, retained to resend or refused for good; an unreadable file proves nothing.
 #[cfg(unix)]

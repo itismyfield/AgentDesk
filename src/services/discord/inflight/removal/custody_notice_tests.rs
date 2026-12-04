@@ -123,6 +123,8 @@ async fn completed_turn_with_only_native_input_custody_enqueues_nothing_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn restart_notifies_an_original_once_across_custody_paths_pg() {
     use crate::services::discord::queue_io::input_owner::notice::drain;
+    use crate::services::discord::queue_io::input_owner::{effect, recovery};
+    use crate::services::tui_input::human_frame::history::v2::Registry;
     use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
     use crate::services::turn_orchestrator::{ChannelMailboxRegistry, PendingQueueItem};
     use poise::serenity_prelude::ChannelId;
@@ -131,9 +133,24 @@ async fn restart_notifies_an_original_once_across_custody_paths_pg() {
         .await
         .expect("mandatory PostgreSQL fixture");
     let runtime = env.dir().with_file_name("");
-    let namespace = "claude/boot-notice-test";
-    for (channel, already_announced) in [(851, true), (861, false)] {
-        let original = 1_490_000_000_000_008_000_u64 + channel;
+    let token = "boot-notice-test";
+    let namespace = format!("claude/{token}");
+    let queue = |channel| {
+        runtime
+            .join("discord_pending_queue")
+            .join(&namespace)
+            .join(format!("{channel}.json"))
+    };
+    let item = |channel, original, text: &str| -> PendingQueueItem {
+        serde_json::from_value(json!({
+            "author_id":7, "channel_id":channel, "message_id":original,
+            "queued_generation":1, "text":text
+        }))
+        .unwrap()
+    };
+    const ORIGINAL_BASE: u64 = 1_490_000_000_000_008_000;
+    for (channel, queued_notice) in [(851_u64, Some(true)), (861, None), (871, Some(false))] {
+        let original = ORIGINAL_BASE + channel;
         // The same original has two independently retained attempts.
         for incarnation in [1, 2] {
             let fixture = Fixture::at_namespace(
@@ -142,33 +159,32 @@ async fn restart_notifies_an_original_once_across_custody_paths_pg() {
                 original,
                 true,
                 json!({"host":"herdr","owner":"fixture-pane","root":"/test","execution_nonce":incarnation.to_string()}),
-                namespace,
+                &namespace,
             );
             fixture
                 .history
-                .native_not_sent_blocking(namespace, &fixture.ticket)
+                .native_not_sent_blocking(&namespace, &fixture.ticket)
                 .unwrap();
             let record = fixture
                 .history
-                .native_boot_record(namespace, &fixture.ticket)
+                .native_boot_record(&namespace, &fixture.ticket)
                 .unwrap();
             persist_native_boot_record(&runtime, &record).unwrap();
 
-            if already_announced && incarnation == 1 {
+            if let Some(already_announced) = queued_notice
+                && incarnation == 1
+            {
                 let registry = ChannelMailboxRegistry::default();
                 let handle = registry.handle(ChannelId::new(channel));
-                let queue = crate::services::discord::runtime_store::discord_pending_queue_root()
-                    .unwrap()
-                    .join(namespace)
-                    .join(format!("{channel}.json"));
-                handle.v2_adopt(queue, namespace.into()).await.unwrap();
-                let item: PendingQueueItem = serde_json::from_value(json!({
-                    "author_id":7, "channel_id":channel, "message_id":original,
-                    "queued_generation":1, "text":"retained original"
-                }))
-                .unwrap();
                 handle
-                    .v2_admit_ticket(item, "retained-original".into())
+                    .v2_adopt(queue(channel), namespace.clone())
+                    .await
+                    .unwrap();
+                handle
+                    .v2_admit_ticket(
+                        item(channel, original, "retained original"),
+                        "retained-original".into(),
+                    )
                     .await
                     .unwrap();
                 let attempt =
@@ -184,20 +200,65 @@ async fn restart_notifies_an_original_once_across_custody_paths_pg() {
                     })
                     .await
                     .unwrap();
-                assert_eq!(drain(&pool, &handle, "claude", channel).await.unwrap(), 1);
-                assert_eq!(
-                    sqlx::query("UPDATE message_outbox SET status='sent', sent_at=NOW() WHERE source='retained_input_notice'")
-                        .execute(&pool).await.unwrap().rows_affected(),
-                    1
-                );
+                if already_announced {
+                    assert_eq!(drain(&pool, &handle, "claude", channel).await.unwrap(), 1);
+                    assert_eq!(
+                        sqlx::query("UPDATE message_outbox SET status='sent', sent_at=NOW() WHERE source='retained_input_notice'")
+                            .execute(&pool).await.unwrap().rows_affected(),
+                        1
+                    );
+                }
             }
         }
     }
 
     let custody = custody(&env);
-    assert_eq!(episode_dirs(&env).len(), 2);
+    assert_eq!(episode_dirs(&env).len(), 3);
     enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await;
     enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await;
+
+    // The V1 bootstrap leaves this read-only file to the V2 owner, including its owed notice.
+    use crate::services::turn_orchestrator::{load_pending_queues, v2_channels};
+    assert!(load_pending_queues(&CLAUDE, token).0.is_empty());
+    let channel = ChannelId::new(871);
+    assert!(v2_channels(&CLAUDE, token).contains(&channel));
+    let restarted = ChannelMailboxRegistry::default();
+    let handle = restarted.handle(channel);
+    let recover = || {
+        recovery::recover(
+            &handle,
+            (queue(channel.get()), namespace.clone()),
+            Registry::at(runtime.join("restarted-history.json")),
+            Some(&pool),
+            ("claude", channel.get(), 50_000),
+        )
+    };
+    assert_eq!(recover().await, Ok(1));
+    assert_eq!(recover().await, Ok(0));
+    let new_id = ORIGINAL_BASE + channel.get() + 1;
+    handle
+        .v2_admit_ticket(
+            item(channel.get(), new_id, "new human input"),
+            "new-original".into(),
+        )
+        .await
+        .unwrap();
+    handle.v2_request(|slot| {
+        let owner = slot.as_mut().ok_or("no input owner")?;
+        let attempt = serde_json::from_value(json!({"nonce":"fresh","provider":"claude",
+            "target":{"host":"herdr","owner":"fixture-pane","root":"/test","execution_nonce":"fresh"},
+            "source":{"kind":"pre_source"}})).map_err(|error| error.to_string())?;
+        owner.reserve_unit(attempt, |item| Some((String::new(), item.text.clone()))).map(drop)
+    }).await.unwrap();
+    let leaf: effect::Leaf = Box::new(|frame| {
+        assert_eq!(frame, "new human input");
+        Ok(effect::Completion::Submitted)
+    });
+    assert_eq!(
+        effect::run(&handle, Arc::new(|| 50_001), leaf).await,
+        Ok(effect::Completion::Submitted)
+    );
+
     let notices = rows(&pool).await;
     finish(db, pool).await;
     let pending: Vec<_> = notices.iter().filter(|row| row.6 == "pending").collect();
