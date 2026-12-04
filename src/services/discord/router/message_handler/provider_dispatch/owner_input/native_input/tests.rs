@@ -73,11 +73,22 @@ fn first_claude_input_after_clear_reaches_the_new_tmux_execution() {
     );
     let (queue, namespace) =
         crate::services::turn_orchestrator::v2_queue(&persistence, channel).unwrap();
-    runtime.block_on(await_within(async {
-        mailbox.v2_adopt(queue, namespace).await.unwrap();
-        let admission = admit(&mailbox, &original, AdmissionTicket::new()).await;
-        assert!(matches!(admission, crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(_)), "{admission:?}");
-    }, WAIT_CAP)).unwrap();
+    runtime.block_on(await_within(
+        async {
+            mailbox.v2_adopt(queue, namespace).await.unwrap();
+            let admission = admit(&mailbox, &original, AdmissionTicket::new()).await;
+            assert!(
+                matches!(
+                    admission,
+                    crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(
+                        _
+                    )
+                ),
+                "{admission:?}"
+            );
+        },
+        WAIT_CAP,
+    ));
 
     let mut registration = Registration::read_as(
         mailbox.clone(),
