@@ -58,7 +58,6 @@ src/services/discord/inflight/removal.rs
 src/services/discord/inflight/save_store.rs
 src/services/discord/inflight/save_store/delivery_rewind/tests.rs
 src/services/discord/inflight/save_store/identity_gate/runtime_stamp/claude_terminal_tests.rs
-src/services/discord/inflight/save_store/identity_gate/runtime_stamp/herdr_terminal_admission_tests.rs
 src/services/discord/inject_disposition_test_support.rs
 src/services/discord/inject_disposition_tests.rs
 src/services/discord/live_bridge/guard_tests.rs
