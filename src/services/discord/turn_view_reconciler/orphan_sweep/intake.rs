@@ -9,7 +9,6 @@ use crate::services::turn_orchestrator::{
 };
 use std::path::{Path, PathBuf};
 
-const SOURCE: &str = "intake_view_retention";
 const NATIVE_RESIDUE: &str = "native_first_input_residue";
 
 struct Candidate {
@@ -213,7 +212,11 @@ async fn clear_locked(
     {
         return false;
     }
-    let source = if native { NATIVE_RESIDUE } else { SOURCE };
+    let source = if native {
+        NATIVE_RESIDUE
+    } else {
+        INTAKE_RETENTION_SOURCE
+    };
     let Some(current) = reconciler.load_persisted_target(target, shared, source) else {
         return false;
     };
@@ -264,9 +267,14 @@ async fn native_holds(shared: &SharedData, target: TurnViewTarget) -> bool {
         };
         return tokio::task::spawn_blocking(move || {
             let history = Registry::at(root.join("injected_frames.json"));
-            crate::services::discord::inflight::native_boot_records(&root, &ProviderKind::Claude)
-                .map_or(true, |records| {
-                    records.iter().any(|record| {
+            crate::services::discord::inflight::native_boot_records_held(
+                &root,
+                &ProviderKind::Claude,
+            )
+            .map_or(true, |(records, held)| {
+                // Any refused record still holds the cleanup, as a refused boot read did.
+                !held.is_empty()
+                    || records.iter().any(|record| {
                         let ticket = &record.settlement.ticket;
                         let identity = &ticket.key["identity"];
                         let message = target.message_id.get();
@@ -280,7 +288,7 @@ async fn native_holds(shared: &SharedData, target: TurnViewTarget) -> bool {
                             && !history.try_native_settlement(&record.namespace, ticket)
                                 .is_ok_and(|current| current.cleanup_complete)
                     })
-                })
+            })
         })
         .await
         .unwrap_or(true);

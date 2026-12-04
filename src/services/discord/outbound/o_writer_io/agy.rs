@@ -38,7 +38,14 @@ impl Transport for GatewayPort {
             token: piece.correlation.clone(),
             payload_hash: piece.payload_hash,
         });
-        match DiscordPort::post(&port, channel, piece.payload.clone()).await {
+        use super::super::notification_policy::{NoticeClass, scoped};
+        let class = match piece.payload == crate::services::tui_o::writer::agy_delivery::DONE_FOOTER
+        {
+            true => NoticeClass::Progress,
+            false => NoticeClass::Answer,
+        };
+        let post = DiscordPort::post(&port, channel, piece.payload.clone());
+        match scoped(class, post).await {
             PostOutcome::Created(message) => {
                 NonZeroU64::new(message.id).map_or(Post::Unknown, Post::Created)
             }

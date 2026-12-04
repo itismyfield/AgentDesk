@@ -933,6 +933,7 @@ pub fn spawn_turn_bridge_with_pin(
                 spin_idx,
                 status_panel_generation,
                 preserve_inflight_for_cleanup_retry,
+                body_held_for_child_writer: terminal_outcome_delivery_output.body_held_for_child_writer,
                 tmux_last_offset,
                 watcher_owner_channel_id,
                 bridge_relay_delegated_to_watcher,

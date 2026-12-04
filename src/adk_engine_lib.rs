@@ -117,7 +117,6 @@ pub mod services {
     pub(crate) use adk_runtime::services::memory;
     pub(crate) use adk_runtime::services::message_outbox;
     pub(crate) use adk_runtime::services::observability;
-    pub(crate) use adk_runtime::services::opencode;
     pub(crate) use adk_runtime::services::pane_readiness;
     pub(crate) use adk_runtime::services::pipeline_override;
     pub(crate) use adk_runtime::services::pipeline_routes;

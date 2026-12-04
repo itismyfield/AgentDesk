@@ -13,7 +13,6 @@ use crate::services::provider::ProviderKind;
 use crate::services::provider_exec;
 
 const DEFAULT_PROMPT_GENERATION_TIMEOUT_SECS: u64 = 30;
-const OPENCODE_PROMPT_GENERATION_TIMEOUT_SECS: u64 = 90;
 
 // ── Provider Check ──────────────────────────────────────────
 
@@ -23,17 +22,16 @@ pub struct CheckProviderBody {
 }
 
 /// POST /api/onboarding/check-provider
-/// Checks if a CLI provider (claude/codex/opencode/qwen) is installed and authenticated.
+/// Checks if a CLI provider (claude/codex/qwen) is installed and authenticated.
 pub async fn check_provider(body: CheckProviderBody) -> (StatusCode, Json<serde_json::Value>) {
     let cmd = match body.provider.as_str() {
         "claude" => "claude",
         "codex" => "codex",
-        "opencode" => "opencode",
         "qwen" => "qwen",
         _ => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(json!({"error": "provider must be 'claude', 'codex', 'opencode', or 'qwen'"})),
+                Json(json!({"error": "provider must be 'claude', 'codex', or 'qwen'"})),
             );
         }
     };
@@ -76,22 +74,18 @@ pub async fn check_provider(body: CheckProviderBody) -> (StatusCode, Json<serde_
     }
 
     // Check login (heuristic: config directory exists with content)
-    let logged_in = if cmd == "opencode" {
-        true
-    } else {
-        dirs::home_dir()
-            .map(|home| {
-                let config_dir = if cmd == "claude" {
-                    home.join(".claude")
-                } else if cmd == "codex" {
-                    home.join(".codex")
-                } else {
-                    home.join(".qwen")
-                };
-                config_dir.is_dir()
-            })
-            .unwrap_or(false)
-    };
+    let logged_in = dirs::home_dir()
+        .map(|home| {
+            let config_dir = if cmd == "claude" {
+                home.join(".claude")
+            } else if cmd == "codex" {
+                home.join(".codex")
+            } else {
+                home.join(".qwen")
+            };
+            config_dir.is_dir()
+        })
+        .unwrap_or(false);
 
     (
         StatusCode::OK,
@@ -134,10 +128,7 @@ pub async fn generate_prompt(body: GeneratePromptBody) -> (StatusCode, Json<serd
         body.name, body.description
     );
 
-    let timeout_secs = match provider {
-        ProviderKind::OpenCode => OPENCODE_PROMPT_GENERATION_TIMEOUT_SECS,
-        _ => DEFAULT_PROMPT_GENERATION_TIMEOUT_SECS,
-    };
+    let timeout_secs = DEFAULT_PROMPT_GENERATION_TIMEOUT_SECS;
     let result = provider_exec::execute_simple_with_timeout(
         provider,
         instruction,

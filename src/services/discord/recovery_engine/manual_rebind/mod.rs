@@ -331,8 +331,13 @@ async fn rebind_inflight_for_channel_inner(
         return Err(RebindError::ChannelNotBound);
     }
 
-    upsert_rebind_session_id_override(shared, provider, &tmux_session_name, overrides.session_id())
-        .await?;
+    let disconnected_row = upsert_rebind_session_id_override(
+        shared,
+        provider,
+        &tmux_session_name,
+        overrides.session_id(),
+    )
+    .await?;
 
     let existing_saved_output_path_for_resolution = saved_output_path_for_rebind_resolution(
         shared,
@@ -956,6 +961,17 @@ async fn rebind_inflight_for_channel_inner(
             tmux_session: tmux_session_name,
         });
     }
+    if let (Some(pool), Some(row_id), Some(session_id)) = (
+        shared.pg_pool.as_ref(),
+        disconnected_row,
+        overrides.session_id(),
+    ) {
+        crate::db::dispatched_session_rebind_override::restore_rebound_session_pg(
+            pool, row_id, session_id,
+        )
+        .await
+        .map_err(|error| RebindError::Internal(format!("restore rebound session: {error}")))?;
+    }
     Ok(RebindOutcome {
         tmux_session: tmux_session_name,
         channel_id,
@@ -1040,7 +1056,7 @@ mod post_work_evidence_tests {
     fn synthetic_rebind_origin_row_is_watcher_owned() {
         let state = inflight::InflightTurnState::new(
             ProviderKind::Claude,
-            1_479_671_298_497_183_835,
+            3_900_000_000_000_047_612,
             Some("adk-cc".to_string()),
             0, // request_owner_user_id — no originating Discord user
             0, // user_msg_id
@@ -1064,7 +1080,7 @@ mod post_work_evidence_tests {
             "the legacy bool must agree so older deserializers also see watcher ownership",
         );
         // rebind_origin and watcher ownership are independent flags and must coexist.
-        assert!(state.rebind_origin);
+        assert!(state.rebind_origin && state.channel_id == 3_900_000_000_000_047_612);
     }
 }
 
