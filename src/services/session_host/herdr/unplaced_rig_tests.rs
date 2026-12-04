@@ -81,6 +81,9 @@ struct Herdr {
     removed: Vec<String>,
     /// Signalled when an input arrives; its reply then waits a moment.
     on_input: Option<mpsc::Sender<()>>,
+    /// Signalled when a launch token arrives; its reply then waits, and later input is dropped.
+    on_metadata: Option<mpsc::Sender<()>>,
+    drop_inputs: bool,
 }
 
 type Shared = Arc<Mutex<Herdr>>;
@@ -229,6 +232,7 @@ impl Herdr {
                 workspace.unwrap().tokens = params["tokens"].clone();
                 json!({"type": "ok"})
             }
+            "pane.send_input" if self.drop_inputs => json!({"type": "ok"}),
             "pane.send_input" => {
                 self.inputs += 1;
                 let text = params["text"].as_str().unwrap_or("");
@@ -340,6 +344,15 @@ impl Rig {
                 let _ = signal.send(());
                 std::thread::sleep(Duration::from_millis(300));
             }
+            let metadata = request["method"] == "workspace.report_metadata";
+            let signal = metadata
+                .then(|| state.lock().unwrap().on_metadata.take())
+                .flatten();
+            if let Some(signal) = signal {
+                state.lock().unwrap().drop_inputs = true;
+                let _ = signal.send(());
+                std::thread::sleep(Duration::from_millis(300));
+            }
             if lost {
                 std::thread::sleep(Duration::from_millis(800));
             }
@@ -420,6 +433,40 @@ impl Rig {
             HostedRecord::Known(record) => record,
             other => panic!("{other:?}"),
         }
+    }
+
+    /// The production launch on its own task, which a test may abort as the process ending.
+    fn spawn_launch(
+        &self,
+        host: Arc<dyn HerdrLaunchHost>,
+    ) -> tokio::task::JoinHandle<
+        Result<HerdrLaunchOutcome, crate::services::herdr_launch::HerdrLaunchError>,
+    > {
+        let (pool, owner, endpoint) = (
+            self.pool.clone(),
+            self.owner.clone(),
+            launch_endpoint(&self.server),
+        );
+        tokio::spawn(async move {
+            let (_dir, cwd) = workdir();
+            let launch = HerdrLaunch {
+                endpoint: Some(endpoint),
+                owner,
+                channel_id: Some(CHANNEL),
+                expected_native_session_id: None,
+                resume: false,
+                provider_root: None,
+                resume_start: None,
+                takeover_ended: crate::services::discord::HERDR_OWNER_PORT.takeover_ended,
+            };
+            let prepare = |prepared: &PreparedIncarnation| {
+                Ok(HerdrLaunchCommand {
+                    cwd: cwd.clone(),
+                    command: format!("provider {}", prepared.path.display()),
+                })
+            };
+            launch_herdr_session(&pool, launch, prepare, host).await
+        })
     }
 
     /// A launch whose create reply is lost after the server made its pane.
@@ -506,41 +553,56 @@ async fn a_lost_create_reply_leaves_a_tokenless_shell_and_the_pending_retires_pg
     rig.end().await;
 }
 
+/// Channel labels repeat: a launch that ended after its token was recorded leaves its own shell
+/// beside an earlier tokenless one, and only its own is removed before the Pending retires.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_launch_ended_after_its_token_removes_only_its_own_shell_beside_an_earlier_one_pg() {
+    let rig = Rig::new().await;
+    let earlier = rig.state().workspace(KEY);
+    let (recorded, token) = mpsc::channel();
+    rig.state().on_metadata = Some(recorded);
+    let launch = rig.spawn_launch(rig.host());
+    tokio::task::spawn_blocking(move || token.recv().unwrap())
+        .await
+        .unwrap();
+    launch.abort();
+    assert!(launch.await.is_err());
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let pending = rig.record().await;
+    assert_eq!(
+        (pending.state, &pending.location),
+        (HostedState::Pending, &None)
+    );
+    let own = rig.state().workspaces[1].panes[0].clone();
+    assert_eq!(rig.state().labels(), vec![KEY.to_string(); 2]);
+
+    let host = rig.host();
+    let nonce = pending.execution_nonce.clone();
+    assert_eq!(rig.resolve(&host, &nonce).await, Resolution::Retired);
+    assert_eq!(rig.state().removed, vec![own]);
+    let left: Vec<String> = rig
+        .state()
+        .workspaces
+        .iter()
+        .flat_map(|w| w.panes.clone())
+        .collect();
+    assert_eq!(left, vec![earlier]);
+    rig.state().drop_inputs = false;
+    let fresh = rig.launch(&host).await;
+    assert!(
+        matches!(fresh, Ok(HerdrLaunchOutcome::Launched { .. })),
+        "{fresh:?}"
+    );
+    rig.end().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pre_marker_launch_whose_provider_started_is_adopted_after_a_restart_pg() {
     let rig = Rig::new().await;
     rig.state().bare_labels = true;
     let (started, input) = mpsc::channel();
     rig.state().on_input = Some(started);
-    let first = rig.host();
-    let launch = {
-        let (pool, owner, endpoint) = (
-            rig.pool.clone(),
-            rig.owner.clone(),
-            launch_endpoint(&rig.server),
-        );
-        let host = first.clone();
-        tokio::spawn(async move {
-            let (_dir, cwd) = workdir();
-            let launch = HerdrLaunch {
-                endpoint: Some(endpoint),
-                owner,
-                channel_id: Some(CHANNEL),
-                expected_native_session_id: None,
-                resume: false,
-                provider_root: None,
-                resume_start: None,
-                takeover_ended: crate::services::discord::HERDR_OWNER_PORT.takeover_ended,
-            };
-            let prepare = |prepared: &PreparedIncarnation| {
-                Ok(HerdrLaunchCommand {
-                    cwd: cwd.clone(),
-                    command: format!("provider {}", prepared.path.display()),
-                })
-            };
-            launch_herdr_session(&pool, launch, prepare, host).await
-        })
-    };
+    let launch = rig.spawn_launch(rig.host());
     // The process ends after the provider started and before its pane is recorded.
     tokio::task::spawn_blocking(move || input.recv().unwrap())
         .await

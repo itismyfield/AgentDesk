@@ -154,13 +154,16 @@ impl<F: HerdrFraming> HerdrSocketTransport<F> {
                     true
                 }
                 HerdrRequest::SessionSnapshot {} => false,
+                // The launch token names a workspace, not a pane.
+                HerdrRequest::WorkspaceReportMetadata { workspace_id, .. } => {
+                    owner.contains_workspace(workspace_id)
+                }
                 _ => {
                     let wire: serde_json::Value = serde_json::from_slice(&frame)
                         .map_err(|error| HerdrTransportError::NotSent(error.to_string()))?;
-                    let param = |key| wire.pointer(key).and_then(serde_json::Value::as_str);
-                    param("/params/pane_id").is_some_and(|pane| owner.contains_pane(pane))
-                        || param("/params/workspace_id")
-                            .is_some_and(|workspace| owner.contains_workspace(workspace))
+                    wire.pointer("/params/pane_id")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|pane_id| owner.contains_pane(pane_id))
                 }
             };
             if !admitted {

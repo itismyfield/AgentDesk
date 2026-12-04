@@ -874,6 +874,7 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
             pane_id: residue.pane_id.clone(),
             label: residue.label.clone(),
             root: residue.root.clone(),
+            nonce: nonce.to_owned(),
         };
         let os = self.os.as_ref();
         residue::dispose_create_residue(

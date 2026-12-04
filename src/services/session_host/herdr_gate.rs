@@ -1201,12 +1201,14 @@ pub(crate) mod residue {
     const GONE_POLLS: u32 = 15;
     const GONE_POLL: Duration = Duration::from_millis(200);
 
-    /// The shell a create left: its pane, the workspace label the create gave it, and its root.
+    /// The shell a create left: its pane, the workspace label the create gave it, its root, and
+    /// the execution that created it.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub(crate) struct CreateResidue {
         pub pane_id: String,
         pub label: String,
         pub root: ProcessStamp,
+        pub nonce: String,
     }
 
     /// Reads the residue again on `witness`'s server, closes it, and returns once the pane and its
@@ -1269,22 +1271,32 @@ pub(crate) mod residue {
         contract::labeled_snapshot(&call, outcome)
     }
 
-    /// Exactly one workspace carries the label, with one tab and one pane, and that pane is the residue.
+    /// The residue's pane is alone in one tab of a workspace that still carries its label and names
+    /// its execution: by launch token, since channel labels repeat, or as the one `key#nonce` label.
     fn untouched(snapshot: &HerdrSnapshot, residue: &CreateResidue) -> bool {
         let Some(workspaces) = &snapshot.workspaces else {
             return false;
         };
-        let labeled: Vec<_> = workspaces
+        let pane = snapshot
+            .panes
             .iter()
-            .filter(|workspace| workspace.label == residue.label)
-            .collect();
-        let [workspace] = labeled.as_slice() else {
+            .find(|pane| pane.pane_id == residue.pane_id);
+        let Some(workspace) = pane.and_then(|pane| {
+            workspaces
+                .iter()
+                .find(|workspace| workspace.workspace_id == pane.workspace_id)
+        }) else {
             return false;
         };
-        workspace.pane_count == 1
+        let labeled = workspaces
+            .iter()
+            .filter(|w| w.label == residue.label)
+            .count();
+        let named = workspace.launch_token().as_deref() == Some(residue.nonce.as_str())
+            || (residue.label.ends_with(&format!("#{}", residue.nonce)) && labeled == 1);
+        named
+            && workspace.label == residue.label
+            && workspace.pane_count == 1
             && workspace.tab_count == 1
-            && snapshot.panes.iter().any(|pane| {
-                pane.pane_id == residue.pane_id && pane.workspace_id == workspace.workspace_id
-            })
     }
 }
