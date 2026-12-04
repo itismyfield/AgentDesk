@@ -115,8 +115,7 @@ impl ReadError {
         }
     }
     fn postgres(error: sqlx::Error) -> Self {
-        use crate::services::tui_o::cutover::intake_route::TransientIntake;
-        if TransientIntake::postgres("execution owner lookup", &error).is_some() {
+        if crate::db::retryable_pg_read(&error) {
             Self::temporary(error)
         } else {
             Self::identity(error)

@@ -56,7 +56,7 @@ mod placement;
 use model::build_payload_for_insert;
 pub use model::{
     IntakeBlockedReason, IntakeRouterContext, IntakeRouterDecision, IntakeRoutingBasis,
-    ObservedIntakeOutcome, RanLocalReason, ResolvedSessionOwner,
+    ObservedIntakeOutcome, RanLocalReason, ResolvedSessionOwner, TransientIntake,
 };
 use placement::route_by_preference;
 

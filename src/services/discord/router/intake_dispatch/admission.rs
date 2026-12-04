@@ -131,9 +131,11 @@ pub(super) async fn admit_after_remote_check(
                 };
             }
             Err(error) => {
-                if let Some(reason) = TransientIntake::postgres("routed source lookup", &error) {
+                if crate::db::retryable_pg_read(&error) {
                     tracing::warn!(%error, "intake Postgres observation unavailable");
-                    return IntakeAdmission::Transient(reason);
+                    return IntakeAdmission::Transient(TransientIntake::Postgres(
+                        "routed source lookup",
+                    ));
                 }
                 tracing::warn!(%error, "[intake_dispatch] routed source lookup failed; deferring for retry");
                 return IntakeAdmission::ReplayDeferred(

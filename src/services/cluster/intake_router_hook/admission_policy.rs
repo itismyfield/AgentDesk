@@ -26,13 +26,7 @@ pub(super) async fn for_intake(
             Some(rows.pop().unwrap_or((serde_json::json!({}), None)))
         }
         // A combined query must not change legacy LIMIT 1 selection or error precedence.
-        Err(error)
-            if crate::services::tui_o::cutover::intake_route::TransientIntake::postgres(
-                "execution policy lookup failed",
-                &error,
-            )
-            .is_some() =>
-        {
+        Err(error) if crate::db::retryable_pg_read(&error) => {
             return Err(IntakeBlockedReason::postgres(
                 "execution policy lookup failed",
                 error,

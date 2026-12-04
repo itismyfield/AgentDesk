@@ -19,7 +19,7 @@ stateDiagram-v2
 | `TransientStored` | `src/services/discord/router/intake_dispatch/boot_custody.rs:303` and `src/services/discord/router/intake_dispatch.rs:489` |
 | `TransientCheckpoint` | `src/services/discord/router/intake_dispatch.rs:300` |
 | `TransientLease` | `src/services/discord/runtime_bootstrap/gateway_lease.rs:888` and `src/services/discord/router/intake_dispatch/boot_custody.rs:53` |
-| `TransientExecutionRead` | `src/services/discord/runtime_bootstrap/owner_execution.rs:96`, `src/services/tui_o/channel_policy.rs:517` and `src/services/tui_o/cutover/intake_route/input.rs:51` |
+| `TransientExecutionRead` | `src/services/discord/runtime_bootstrap/owner_cleanup.rs:103` invokes `src/services/discord/runtime_bootstrap/owner_execution.rs:202` to resume a verified permit, then restarts the appropriate writer. |
 | `TransientWriter` | `src/services/discord/runtime_bootstrap/o_writer_host.rs:422` |
 | `TransientLevel` | `src/services/discord/router/intake_dispatch/boot_custody.rs:102`, `:131` |
 | `TransientRedelivery` | `src/services/discord/router/intake_gate.rs:261` and `src/services/discord/queue_io/input_owner/ingress.rs:463` |
@@ -41,4 +41,4 @@ rg -z -H 'keepalive failed|re-acquired singleton lease|intake_hold|intake_notice
   "$HOME"/.adk/release/logs/dcserver.stdout.log*
 ```
 
-Filter to the observation window using the log timestamps. For each affected provider, correlate `intake_hold` and `intake_hold recovered` by `provider`, `channel_id` and `input_id`. Count successful `intake_notice_posted` events with `reason_class=transient` and `notice_kind=blocked`. The acceptance count is **0**. For each source held through the deadline, check the number of distinct custody `notice_id` values and confirm that recovery leaves the source eligible for the existing queue claim. Record the incident time, observation window and counts with the deployment result.
+Filter to the observation window using the log timestamps. For each affected provider, correlate `intake_hold` and `intake_hold recovered` by `provider`, `channel_id` and `input_id`. Count successful `intake_notice_posted` events with `reason_class=transient` and `notice_kind=blocked`. The acceptance count is **0**. For each confirmed outage, also match every blocked post in the affected provider and channel to its `input_id` and the surrounding owner-read or lease errors. Count a post caused by the outage even if its log class says `permanent`. For each source held through the deadline, check the number of distinct custody `notice_id` values and confirm that recovery leaves the source eligible for the existing queue claim. Record the incident time, observation window and counts with the deployment result.

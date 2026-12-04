@@ -27,3 +27,16 @@ pub(super) async fn route(pool: &PgPool, ctx: &IntakeRouterContext<'_>) -> Intak
         },
     }
 }
+
+impl IntakeBlockedReason {
+    pub fn postgres(stage: &'static str, error: sqlx::Error) -> Self {
+        if crate::db::retryable_pg_read(&error) {
+            tracing::warn!(stage, %error, "intake Postgres observation unavailable");
+            Self::Transient(TransientIntake::Postgres(stage))
+        } else {
+            Self::RoutingDependencyFailed {
+                detail: format!("{stage}: {error}"),
+            }
+        }
+    }
+}

@@ -1,5 +1,7 @@
 //! Only the existing O Hold branch retains input here; ordinary local execution is unchanged.
-use super::{IntakeBlockedReason, IntakeDeps, IntakeRoute, IntakeSubmission, intake_route};
+use super::{
+    IntakeBlockedReason, IntakeDeps, IntakeRoute, IntakeSubmission, TransientIntake, intake_route,
+};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::queue_io;
 use crate::services::provider::ProviderKind;
@@ -14,9 +16,9 @@ mod retry {
     use poise::serenity_prelude::{ChannelId, Http, MessageId};
     use tokio::time::{Instant, sleep_until};
 
+    use super::TransientIntake;
     use super::{IntakeDeps, ProviderKind, intake_route, ownership, queue_io};
     use crate::services::discord::{SharedData, mailbox_snapshot, task_supervisor};
-    use intake_route::TransientIntake;
 
     const NOTICE_AFTER: Duration = Duration::from_secs(30);
     const RECHECK: Duration = Duration::from_secs(2);
@@ -180,7 +182,7 @@ mod retry {
 pub(super) fn watch_transient(
     deps: &IntakeDeps<'_>,
     submission: &IntakeSubmission,
-    reason: intake_route::TransientIntake,
+    reason: TransientIntake,
 ) {
     let req = &submission.request;
     retry::start(
@@ -196,7 +198,9 @@ pub(in crate::services::discord) const WRITER_HELD: &str = "NotSent(\"writer_boo
 /// Gateway custody and channel execution use independent gates on managed hosts.
 pub(super) fn can_hold(provider: &str, channel: u64) -> bool {
     let gateway = ownership::gate(provider);
-    if !matches!(gateway.current(), GatewayOwnership::Owned { .. }) {
+    if !matches!(gateway.current(), GatewayOwnership::Owned { .. })
+        || host::channel_startup_failure(channel).is_some()
+    {
         return false;
     }
     let Some(snapshot) = cutover::boot_snapshot() else {
@@ -303,7 +307,7 @@ pub(super) async fn retain(
 pub(super) async fn retain_transient(
     deps: &IntakeDeps<'_>,
     mut submission: IntakeSubmission,
-    reason: intake_route::TransientIntake,
+    reason: TransientIntake,
 ) -> Result<(), crate::services::discord::Error> {
     use crate::services::cluster::attachment_transfer::AttachmentMessageIdentity;
     if !submission.attachments.is_empty() {

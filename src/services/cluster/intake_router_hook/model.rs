@@ -2,7 +2,6 @@
 use super::IntakeRoutingMode;
 use crate::db::intake_outbox::InsertPendingPayload;
 use crate::db::intake_outbox_status::IntakeOutboxStatus;
-use crate::services::tui_o::cutover::intake_route::TransientIntake;
 
 /// Evidence used to choose the execution node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,18 +98,14 @@ pub enum IntakeBlockedReason {
     RemoteOWriter { owner_instance_id: String },
 }
 
-impl IntakeBlockedReason {
-    pub fn postgres(stage: &'static str, error: sqlx::Error) -> Self {
-        if let Some(reason) = TransientIntake::postgres(stage, &error) {
-            tracing::warn!(stage, %error, "intake Postgres observation unavailable");
-            Self::Transient(reason)
-        } else {
-            Self::RoutingDependencyFailed {
-                detail: format!("{stage}: {error}"),
-            }
-        }
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransientIntake {
+    GatewayLease,
+    ExecutionRead,
+    WriterStarting,
+    Postgres(&'static str),
 }
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RanLocalReason {
     /// Mode is `Disabled` (Phase 1-4 default).
