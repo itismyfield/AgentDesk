@@ -17,6 +17,10 @@ fn restored(fx: &Fixture, started: &Started, idle: bool) {
         &started.path,
         &std::iter::once(end).chain(records).collect::<Vec<_>>(),
     );
+    forget_readiness(fx, idle);
+}
+
+fn forget_readiness(fx: &Fixture, idle: bool) {
     let screen = std::fs::read_to_string(
         std::path::Path::new(crate::runtime_layout::REPO_ROOT)
             .join("tests/fixtures/tui_input/claude-2.1.293-idle.txt"),
@@ -36,6 +40,39 @@ fn restored(fx: &Fixture, started: &Started, idle: bool) {
 /// the Idle start: the original is pasted and entered once, nothing is requeued or refused.
 #[test]
 fn a_restored_reply_with_no_active_turn_delivers_the_original_once_pg() {
+    restored_front_delivers_once(|fx, started| restored(fx, started, true));
+}
+
+#[test]
+fn a_restored_photo_post_delivers_the_next_input_once_pg() {
+    restored_front_delivers_once(|fx, started| {
+        let session = &started.session;
+        let now = chrono::Utc::now().to_rfc3339();
+        append(
+            &started.path,
+            &[
+                json!({"type":"assistant","uuid":uuid(),"sessionId":session,"timestamp":now,
+                    "message":{"role":"assistant","stop_reason":"tool_use","content":[
+                        {"type":"tool_use","id":"post-photo","name":"mcp__discord__send_file",
+                         "input":{"filename":"photo.jpg"}}]}}),
+                json!({"type":"user","uuid":uuid(),"sessionId":session,"timestamp":now,
+                    "message":{"role":"user","content":[{"type":"tool_result",
+                        "tool_use_id":"post-photo","content":[{"type":"text",
+                            "text":"Posted photo.jpg"}]}]}}),
+                json!({"type":"assistant","uuid":uuid(),"sessionId":session,"timestamp":now,
+                    "message":{"role":"assistant","stop_reason":"end_turn","content":[
+                        {"type":"text","text":"사진을 올렸어요."}]}}),
+                json!({"type":"system","subtype":"turn_duration","sessionId":session,
+                    "durationMs":9254}),
+                json!({"type":"permission-mode","sessionId":session,
+                    "permissionMode":"bypassPermissions"}),
+            ],
+        );
+        forget_readiness(fx, true);
+    });
+}
+
+fn restored_front_delivers_once(restore: impl FnOnce(&Fixture, &Started)) {
     let fx = Fixture::with_root(
         "restart-no-holder-ready",
         None,
@@ -50,7 +87,7 @@ fn a_restored_reply_with_no_active_turn_delivers_the_original_once_pg() {
         CHANNEL,
     );
     let intake = Intake::new(&fx, &started);
-    restored(&fx, &started, true);
+    restore(&fx, &started);
     assert!(readiness::observe(fx.logical(), Some(&started.path)).is_none());
     let heads = late_tests::write_on_enter(&fx, &intake, &started.session, &started.path, false);
     intake.runtime.block_on(async {
