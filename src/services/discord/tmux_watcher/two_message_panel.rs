@@ -99,14 +99,6 @@ pub(in crate::services::discord) fn watcher_two_message_should_reanchor_panel_on
     ) && watcher_inflight_is_panel_eligible_for_session(inflight, tmux_session_name)
 }
 
-#[cfg(test)]
-pub(in crate::services::discord) fn watcher_should_load_inflight_for_reanchor(
-    watcher_did_rollover_this_interval: bool,
-    two_message_panel_enabled: bool,
-) -> bool {
-    watcher_did_rollover_this_interval && two_message_panel_enabled
-}
-
 pub(in crate::services::discord) fn preregister_watcher_two_message_panel_orphan(
     two_message_panel_enabled: bool,
     shared: &SharedData,

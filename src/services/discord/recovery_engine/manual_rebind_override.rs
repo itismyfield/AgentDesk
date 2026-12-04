@@ -148,12 +148,11 @@ fn allowed_output_roots(provider: &ProviderKind) -> Vec<PathBuf> {
                 .chain(crate::services::tmux_common::persistent_sessions_dir())
                 .collect()
         }
-        ProviderKind::Grok
-        | ProviderKind::Antigravity
-        | ProviderKind::OpenCode
-        | ProviderKind::Qwen => crate::services::tmux_common::persistent_sessions_dir()
-            .into_iter()
-            .collect(),
+        ProviderKind::Grok | ProviderKind::Antigravity | ProviderKind::Qwen => {
+            crate::services::tmux_common::persistent_sessions_dir()
+                .into_iter()
+                .collect()
+        }
         ProviderKind::Unsupported(_) => Vec::new(),
     }
 }
@@ -220,12 +219,12 @@ pub(super) async fn upsert_rebind_session_id_override(
     provider: &ProviderKind,
     tmux_session_name: &str,
     session_id: Option<&str>,
-) -> Result<(), RebindError> {
+) -> Result<Option<i64>, RebindError> {
     let Some(session_id) = session_id else {
-        return Ok(());
+        return Ok(None);
     };
     let Some(pool) = shared.pg_pool.as_ref() else {
-        return Ok(());
+        return Ok(None);
     };
     let candidates = super::super::session_locator::candidates(
         Some(pool),
@@ -427,11 +426,7 @@ mod tests {
         std::fs::write(&wrapper_output, b"{}\n").expect("wrapper output");
         std::fs::write(&outside, b"{}\n").expect("outside output");
 
-        for provider in [
-            ProviderKind::Grok,
-            ProviderKind::OpenCode,
-            ProviderKind::Qwen,
-        ] {
+        for provider in [ProviderKind::Grok, ProviderKind::Qwen] {
             ManualRebindOverrides::validated(
                 &provider,
                 Some(wrapper_output.to_str().expect("utf8 path")),
@@ -482,10 +477,10 @@ mod tests {
         let missing_runtime_root = root.path().join("missing-runtime-root");
         let _env =
             crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", &missing_runtime_root);
-        let output = root.path().join("opencode.jsonl");
+        let output = root.path().join("grok.jsonl");
         std::fs::write(&output, b"{}\n").expect("output");
         assert!(
-            allowed_output_roots(&ProviderKind::OpenCode)
+            allowed_output_roots(&ProviderKind::Grok)
                 .into_iter()
                 .all(|candidate| std::fs::canonicalize(candidate).is_err()),
             "test requires every allowed root to be unavailable"
@@ -493,12 +488,12 @@ mod tests {
 
         assert_eq!(
             ManualRebindOverrides::validated(
-                &ProviderKind::OpenCode,
+                &ProviderKind::Grok,
                 Some(output.to_str().expect("utf8 path")),
                 None,
             )
             .unwrap_err(),
-            "opencode output_path override must be under an allowed session directory"
+            "grok output_path override must be under an allowed session directory"
         );
     }
 }

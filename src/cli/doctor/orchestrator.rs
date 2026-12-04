@@ -23,9 +23,9 @@ mod config_dir_checks;
 mod disk_usage;
 use disk_usage::check_disk_usage;
 mod configuration_audit;
+mod optional_connector_checks;
 use crate::cli::dcserver;
 use crate::config;
-use crate::services::operator_connectors as connectors;
 use crate::services::provider::{ProviderKind, ProviderRuntimeProbe};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -851,7 +851,6 @@ use herdr_policy::build_core_checks;
 
 fn build_provider_checks(cfg: &config::Config, snapshot: &HealthSnapshot) -> Vec<Check> {
     let configured = configured_provider_names(cfg, snapshot);
-    let opencode_configured = configured.contains("opencode");
     let qwen_configured = configured.contains("qwen");
     vec![
         check_runtime_path(),
@@ -861,9 +860,6 @@ fn build_provider_checks(cfg: &config::Config, snapshot: &HealthSnapshot) -> Vec
             snapshot,
         ),
         check_provider_cli(ProviderKind::Codex, configured.contains("codex"), snapshot),
-        check_provider_cli(ProviderKind::OpenCode, opencode_configured, snapshot),
-        check_opencode_mcp_config(opencode_configured),
-        check_opencode_serve_health_probe(opencode_configured),
         check_provider_cli(ProviderKind::Qwen, qwen_configured, snapshot),
         check_qwen_settings_files(qwen_configured),
         check_qwen_auth_hints(qwen_configured),
@@ -872,81 +868,6 @@ fn build_provider_checks(cfg: &config::Config, snapshot: &HealthSnapshot) -> Vec
         check_claude_cswap_global_conflict(),
         check_credential_permissions(cfg),
     ]
-}
-
-fn check_opencode_mcp_config(configured: bool) -> Check {
-    let available = crate::services::mcp_config::provider_has_memento_mcp(&ProviderKind::OpenCode);
-    if available {
-        Check::ok(
-            "provider_opencode_mcp",
-            CheckGroup::ProviderRuntime,
-            "OpenCode MCP config",
-            "memento MCP is visible through runtime config or ~/.config/opencode/opencode.json",
-        )
-        .with_expected_actual("memento MCP configured", "memento MCP configured")
-    } else if configured {
-        Check::warn(
-            "provider_opencode_mcp",
-            CheckGroup::ProviderRuntime,
-            "OpenCode MCP config",
-            "memento MCP not visible for OpenCode",
-            "configure the memento server in runtime mcp_servers or the top-level mcp in ~/.config/opencode/opencode.json.",
-        )
-        .with_expected_actual("memento MCP configured", "memento MCP missing")
-        .with_next_steps(vec![
-            "agentdesk doctor --json".to_string(),
-            "jq '.mcp' ~/.config/opencode/opencode.json".to_string(),
-        ])
-    } else {
-        Check::ok(
-            "provider_opencode_mcp",
-            CheckGroup::ProviderRuntime,
-            "OpenCode MCP config",
-            "OpenCode is not configured",
-        )
-        .with_expected_actual("OpenCode configured if needed", "OpenCode not configured")
-    }
-}
-
-fn check_opencode_serve_health_probe(configured: bool) -> Check {
-    if !configured {
-        return Check::ok(
-            "provider_opencode_serve",
-            CheckGroup::ProviderRuntime,
-            "OpenCode serve health",
-            "OpenCode is not configured",
-        )
-        .with_expected_actual(
-            "OpenCode serve probe required when configured",
-            "not configured",
-        );
-    }
-
-    let working_dir = std::env::current_dir()
-        .map(|path| path.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| ".".to_string());
-    match crate::services::opencode::probe_serve_health(&working_dir) {
-        Ok(detail) => Check::ok(
-            "provider_opencode_serve",
-            CheckGroup::ProviderRuntime,
-            "OpenCode serve health",
-            detail,
-        )
-        .with_expected_actual("opencode serve /global/health returns 200", "healthy"),
-        Err(error) => Check::fail(
-            "provider_opencode_serve",
-            CheckGroup::ProviderRuntime,
-            "OpenCode serve health",
-            error,
-            "Check CLI installation, configuration files, and provider/model authentication status to ensure opencode serve starts normally.",
-        )
-        .with_expected_actual("opencode serve /global/health returns 200", "probe failed")
-        .with_next_steps(vec![
-            "opencode --version".to_string(),
-            "opencode serve --hostname 127.0.0.1 --port 0".to_string(),
-            format!("tail -n 200 {}", dcserver_log_hint()),
-        ]),
-    }
 }
 
 fn check_health_db_dashboard(snapshot: &HealthSnapshot) -> Check {
@@ -1310,66 +1231,8 @@ fn permission_finding(label: &'static str, path: &Path, _sensitive: bool) -> Per
 fn build_all_checks(cfg: &config::Config, snapshot: &HealthSnapshot) -> Vec<Check> {
     let mut checks = build_core_checks(cfg, snapshot);
     checks.extend(build_provider_checks(cfg, snapshot));
-    checks.extend(build_optional_connector_checks());
+    checks.extend(optional_connector_checks::build_optional_connector_checks());
     checks
-}
-
-fn build_optional_connector_checks() -> Vec<Check> {
-    connectors::optional_connector_statuses()
-        .into_iter()
-        .map(optional_connector_check)
-        .collect()
-}
-
-fn optional_connector_check(status: connectors::OptionalConnectorStatus) -> Check {
-    let (id, name) = optional_connector_check_identity(status.id);
-    let evidence = json!({
-        "connector": status.id,
-        "state": status.state.as_str(),
-        "source": status.source.as_deref(),
-        "reason": status.reason,
-        "optional": status.optional,
-        "env_var": status.env_var,
-        "capabilities": &status.capabilities,
-        "setup_actions": &status.setup_actions,
-    });
-    let check = match status.state {
-        connectors::OptionalConnectorState::Ready
-        | connectors::OptionalConnectorState::Skipped
-        | connectors::OptionalConnectorState::MissingConfig => {
-            Check::ok(id, CheckGroup::OptionalConnectors, name, status.detail.clone())
-        }
-        connectors::OptionalConnectorState::MissingPath
-        | connectors::OptionalConnectorState::MissingProvider
-        | connectors::OptionalConnectorState::InvalidConfig => Check::warn(
-            id,
-            CheckGroup::OptionalConnectors,
-            name,
-            status.detail.clone(),
-            format!(
-                "{} is not ready (state={}). Core runtime can continue, but connector-backed routines stay disabled until setup is fixed.",
-                status.env_var,
-                status.state.as_str()
-            ),
-        )
-        .with_expected_actual("optional connector ready or not configured", status.state.as_str())
-        .with_next_steps(status.setup_actions.clone()),
-    };
-
-    let check = if let Some(source) = &status.source {
-        check.with_path(source.clone())
-    } else {
-        check
-    };
-    check.with_evidence(evidence)
-}
-
-fn optional_connector_check_identity(id: &str) -> (&'static str, &'static str) {
-    match id {
-        "obsidian_agent_prompts" => ("optional_obsidian_agents", "Obsidian agent prompts"),
-        "obsidian_skill_root" => ("optional_obsidian_skill_root", "Obsidian skill root"),
-        _ => ("optional_connector", "Optional connector"),
-    }
 }
 
 fn summarize_checks(checks: &[Check]) -> DoctorSummary {

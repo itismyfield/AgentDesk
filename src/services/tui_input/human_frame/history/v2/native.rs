@@ -10,6 +10,8 @@ pub mod control;
 #[cfg(unix)]
 #[path = "native_receipt.rs"]
 mod receipt;
+#[path = "native_validation.rs"]
+mod validation;
 
 #[cfg(unix)]
 #[derive(Clone, serde::Serialize)]
@@ -163,30 +165,6 @@ impl Settlement {
             && current.owning_episode == captured.owning_episode
             && current.extra == captured.extra
             && (captured.source.is_none() || current.source == captured.source)
-    }
-
-    /// Reads the snapshot alone unless a barrier is stored, which stats its transcript;
-    /// `read_stamp` keeps the result on that.
-    pub(super) fn validate(&self, registration: &Registration) -> Result<(), String> {
-        let ticket = &self.ticket;
-        if ticket.key != registration.key
-            || ticket.source != registration.source
-            || ticket.channel_id == 0
-            || ticket.owning_episode.as_ref().is_some_and(|episode| {
-                episode.user_message_id == 0
-                    || episode.turn_nonce.is_empty()
-                    || ticket.key["identity"]["primary"] != episode.user_message_id
-            })
-            || self
-                .outcome
-                .as_ref()
-                .is_some_and(|outcome| !outcome.valid())
-        {
-            return Err("native input ticket does not match registration".into());
-        }
-        #[cfg(unix)]
-        self.barrier(&registration.namespace)?;
-        Ok(())
     }
 }
 
