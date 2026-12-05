@@ -4,7 +4,7 @@ use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use super::test_support::{CHANNEL, Fx, LOGICAL, NONCE};
+use super::test_support::{BEFORE_CLAIM, CHANNEL, Fx, LOGICAL, NONCE};
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::ProcessStamp;
 use crate::services::discord::make_shared_data_for_tests_with_storage;
@@ -186,5 +186,39 @@ async fn herdr_server_replacement_stops_after_five_failures_until_a_success_pg()
     failures_reach(6).await;
     assert_eq!(lines("herdr_server_replaced_capped").len(), 1);
     drop(capture);
+    fx.close().await;
+}
+
+/// A fifth failure that ends between a request's cap check and its claim still
+/// stops that request.
+#[tokio::test(flavor = "current_thread")]
+async fn a_fifth_failure_ending_before_the_claim_stops_the_request_pg() {
+    let mut fx = Fx::new(make_shared_data_for_tests_with_storage).await;
+    Arc::get_mut(&mut fx.shared).unwrap().token_hash = "raced-token".into();
+    fx.bound().await;
+    let channel = ChannelId::new(CHANNEL);
+    for n in 1..=4 {
+        let before = ensured_on_this_thread();
+        request(&fx.shared, &ProviderKind::Claude, channel);
+        assert_eq!(asked_since(before).await, 1, "failure {n} asks");
+        poll_within(
+            async || {
+                Claim::take(CHANNEL)
+                    .map(drop)
+                    .ok_or_else(|| "recovery still runs".to_owned())
+            },
+            WAIT_CAP,
+            "Herdr server-replacement failure",
+        )
+        .await
+        .unwrap();
+    }
+    let shared = fx.shared.clone();
+    let fifth = move || recovery_failed(&shared, &ProviderKind::Claude, channel, "fifth");
+    BEFORE_CLAIM.set(Some(Box::new(fifth)));
+    let before = ensured_on_this_thread();
+    request(&fx.shared, &ProviderKind::Claude, channel);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(ensured_on_this_thread(), before, "a sixth recovery ran");
     fx.close().await;
 }

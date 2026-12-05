@@ -127,7 +127,8 @@ struct Claim(u64);
 impl Claim {
     fn take(channel: u64) -> Option<Self> {
         let mut claimed = RECOVERING.lock().unwrap_or_else(PoisonError::into_inner);
-        claimed.insert(channel).then_some(Self(channel))
+        // Built only once inserted: a refused one would drop, and so unlock, under this guard.
+        claimed.insert(channel).then(|| Self(channel))
     }
 }
 
@@ -171,6 +172,14 @@ pub(in crate::services::discord) fn request(
     provider: &ProviderKind,
     channel: ChannelId,
 ) {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(end) = test_support::BEFORE_CLAIM.take() {
+        end();
+    }
+    let Some(claim) = Claim::take(channel.get()) else {
+        return;
+    };
+    // Failures are counted under the claim, so read under it the cap no recovery can still reach.
     let key = (shared.token_hash.clone(), channel.get());
     if failures()
         .get(&key)
@@ -178,9 +187,6 @@ pub(in crate::services::discord) fn request(
     {
         return;
     }
-    let Some(claim) = Claim::take(channel.get()) else {
-        return;
-    };
     let (shared, provider) = (shared.clone(), provider.clone());
     super::task_supervisor::spawn_observed("herdr_server_replaced", async move {
         let _claim = claim;
@@ -200,24 +206,27 @@ pub(in crate::services::discord) fn request(
                     "herdr_server_replaced",
                 );
             }
-            Err(error) => {
-                tracing::warn!(
-                    provider = provider.as_str(),
-                    channel_id = channel.get(),
-                    %error,
-                    "herdr_server_replaced"
-                );
-                if failed(&shared, channel.get()) {
-                    tracing::warn!(
-                        provider = provider.as_str(),
-                        channel_id = channel.get(),
-                        failures = FAILURE_CAP,
-                        "herdr_server_replaced_capped"
-                    );
-                }
-            }
+            Err(error) => recovery_failed(&shared, &provider, channel, &error),
         }
     });
+}
+
+/// Warns the failure and counts it while the recovery still holds its claim.
+fn recovery_failed(shared: &SharedData, provider: &ProviderKind, channel: ChannelId, error: &str) {
+    tracing::warn!(
+        provider = provider.as_str(),
+        channel_id = channel.get(),
+        %error,
+        "herdr_server_replaced"
+    );
+    if failed(shared, channel.get()) {
+        tracing::warn!(
+            provider = provider.as_str(),
+            channel_id = channel.get(),
+            failures = FAILURE_CAP,
+            "herdr_server_replaced_capped"
+        );
+    }
 }
 
 async fn recover(
