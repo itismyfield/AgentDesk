@@ -6016,11 +6016,11 @@
   },
   {
     "category": "dispatches",
-    "description": "List dispatched sessions with recovery identifiers for active dispatch, tmux session, thread channel, and linked auto-queue entry/run/slot when available.",
+    "description": "List dispatched sessions with owner routing and recovery identifiers. Set view=live to include active, waiting, and idle sessions even without a dispatch. This view excludes aborted and disconnected sessions and resolves activity using stored state and heartbeat. It takes precedence over includeMerged=1, which on its own includes terminal session history.",
     "example": {
       "request": {
         "query": {
-          "all": false
+          "view": "live"
         }
       },
       "response": {
@@ -9489,7 +9489,7 @@
   },
   {
     "category": "ops",
-    "description": "Store one daily release-note issue (A2UI messages plus data model). The same `period_start`/`period_end` replaces the stored issue. Validates dates (YYYY-MM-DD, start <= end), `messages` array, `data_model` object, and a 1 MiB body limit (413); A2UI content is stored as given. Also deletes issues whose `updated_at` is more than 7 days old. Answers the summary only.",
+    "description": "Store one daily release-note issue (A2UI messages plus data model). The same `period_start`/`period_end` replaces the stored issue. Validates dates (YYYY-MM-DD, start <= end), `messages` array, `data_model` object, and a 1 MiB body limit (413); A2UI content is stored as given. Also deletes issues whose `period_end` is more than 7 calendar days ago. Answers the summary only.",
     "error_example": {
       "request": {
         "body": {
@@ -9576,7 +9576,7 @@
   },
   {
     "category": "ops",
-    "description": "List retained release-note issue summaries, newest `period_end` first. Issues untouched for more than 7 days after `updated_at` are hidden.",
+    "description": "List retained release-note issue summaries, newest `period_end` first. Issues whose `period_end` is more than 7 calendar days ago are hidden.",
     "example": {
       "request": {},
       "response": {
@@ -9600,7 +9600,7 @@
   },
   {
     "category": "ops",
-    "description": "One retained release-note issue in full (summary fields plus `messages` and `data_model`). Unknown or expired ids answer 404. Issues untouched for more than 7 days after `updated_at` are hidden.",
+    "description": "One retained release-note issue in full (summary fields plus `messages` and `data_model`). Unknown ids and issues whose `period_end` is more than 7 calendar days ago answer 404.",
     "error_example": {
       "request": {
         "path": {

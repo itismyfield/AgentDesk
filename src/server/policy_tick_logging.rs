@@ -1,5 +1,6 @@
 use super::{PolicyTickHookExecution, PolicyTickHookOutcome};
 use crate::engine::PolicyEngine;
+use sqlx::PgPool;
 use std::time::Instant;
 
 pub(super) fn observe_outer_drain(
@@ -84,12 +85,84 @@ impl TickLogging {
     }
 }
 
+pub(super) async fn record_tick_hook_execution_pg(
+    pg_pool: &PgPool,
+    tick_logging: &mut TickLogging,
+    label: &str,
+    execution: &PolicyTickHookExecution,
+) {
+    let now_ms = chrono::Utc::now().timestamp_millis().to_string();
+    let key_ms = ["last_tick_", label, "_ms"].concat();
+    let key_status = ["last_tick_", label, "_status"].concat();
+    let key_duration = ["last_tick_", label, "_duration_ms"].concat();
+    let key_skip_ms = ["last_tick_", label, "_skip_ms"].concat();
+    let status = execution.outcome.status();
+
+    tick_logging.record(label, execution);
+
+    let upsert_sql = "INSERT INTO kv_meta (key, value)
+                      VALUES ($1, $2)
+                      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value";
+    let skipped_inflight = execution.outcome == PolicyTickHookOutcome::SkippedInFlight;
+
+    sqlx::query(upsert_sql)
+        .bind(&key_status)
+        .bind(status)
+        .execute(pg_pool)
+        .await
+        .ok();
+    sqlx::query(upsert_sql)
+        .bind(&key_skip_ms)
+        .bind(&now_ms)
+        .execute(pg_pool)
+        .await
+        .ok();
+    sqlx::query(upsert_sql)
+        .bind("last_tick_skip_ms")
+        .bind(&now_ms)
+        .execute(pg_pool)
+        .await
+        .ok();
+    sqlx::query(upsert_sql)
+        .bind("last_tick_status")
+        .bind(status)
+        .execute(pg_pool)
+        .await
+        .ok();
+
+    if !skipped_inflight {
+        let elapsed_ms = execution.elapsed.as_millis().to_string();
+        sqlx::query(upsert_sql)
+            .bind(&key_ms)
+            .bind(&now_ms)
+            .execute(pg_pool)
+            .await
+            .ok();
+        sqlx::query(upsert_sql)
+            .bind(&key_duration)
+            .bind(&elapsed_ms)
+            .execute(pg_pool)
+            .await
+            .ok();
+        sqlx::query(upsert_sql)
+            .bind("last_tick_ms")
+            .bind(&now_ms)
+            .execute(pg_pool)
+            .await
+            .ok();
+        sqlx::query(upsert_sql)
+            .bind("last_tick_duration_ms")
+            .bind(&elapsed_ms)
+            .execute(pg_pool)
+            .await
+            .ok();
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use crate::server::{
-        PolicyTickHookExecution, PolicyTickHookOutcome, fire_tick_hook_by_name_with_pg,
-        record_tick_hook_execution_pg,
-    };
+    use super::{PolicyTickHookExecution, PolicyTickHookOutcome, record_tick_hook_execution_pg};
+    use crate::server::fire_tick_hook_by_name_with_pg;
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};

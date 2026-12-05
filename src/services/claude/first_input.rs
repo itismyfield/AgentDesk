@@ -78,6 +78,16 @@ pub(super) fn submit_owned(
 ) -> Result<Submitted, crate::services::claude_tui::owner_input::OwnedLaunch> {
     use crate::services::claude_tui::owner_input::{self, Lineage, OwnedLaunch};
     let target = owner_input::created_tmux_target("claude", tmux_session_name)?;
+    if let Some(nonce) = target["execution_nonce"].as_str() {
+        tui_session_launch::register_owned_tmux_launch(
+            tmux_session_name,
+            nonce,
+            (
+                resolved_session_id,
+                std::path::Path::new(transcript_path_string),
+            ),
+        );
+    }
     let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
     let (ticket, transcript, session) = (
         slot.clone(),

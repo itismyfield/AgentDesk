@@ -138,6 +138,7 @@
     "process_kill": {
       "files": {
         "src/services/discord/commands/control/managed_reset.rs": 2,
+        "src/services/discord/sidecar_interaction.rs": 1,
         "src/services/discord/tmux_reaper.rs": 1,
         "src/services/discord/turn_bridge/tmux_runtime.rs": 1,
         "src/services/discord/turn_bridge/tmux_runtime/process_backend_cancel.rs": 1

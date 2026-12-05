@@ -1133,7 +1133,7 @@ mod tests {
             ProviderKind::Codex,
             54_370,
             Some("adk-test".to_string()),
-            343_742_347_365_974_026,
+            1_000_000_000_000_437_001,
             0, // user_msg_id == 0
             0,
             "id0 offsetless prompt".to_string(),
