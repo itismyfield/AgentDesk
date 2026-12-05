@@ -132,21 +132,21 @@ mod tests {
     #[test]
     fn legacy_parser_preserves_last_colon_tail_and_host_aliases() {
         let multi_colon = SessionIdentity::parse(
-            "claude:1473922824350601297:agentdesk-claude-channel-1473922824350601297",
+            "claude:0000000000000000042:agentdesk-claude-channel-0000000000000000042",
         )
         .unwrap();
         assert!(!multi_colon.namespaced);
-        assert_eq!(multi_colon.host, "claude:1473922824350601297");
+        assert_eq!(multi_colon.host, "claude:0000000000000000042");
         assert_eq!(
             multi_colon.tmux_name,
-            "agentdesk-claude-channel-1473922824350601297"
+            "agentdesk-claude-channel-0000000000000000042"
         );
         assert_eq!(
             tmux_name_from_session_key(
-                "claude:1473922824350601297:agentdesk-claude-channel-1473922824350601297"
+                "claude:0000000000000000042:agentdesk-claude-channel-0000000000000000042"
             )
             .as_deref(),
-            Some("agentdesk-claude-channel-1473922824350601297")
+            Some("agentdesk-claude-channel-0000000000000000042")
         );
 
         let host_alias = SessionIdentity::parse("remote-host/farbox:codex-1234").unwrap();

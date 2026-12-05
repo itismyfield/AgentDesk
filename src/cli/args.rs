@@ -176,6 +176,8 @@ pub(crate) enum Commands {
     Herdr(crate::cli::herdr::HerdrArgs),
     /// Ask the operator to decide, and read a Decision request
     Decision(crate::cli::decision::DecisionArgs),
+    /// Read-only checks of the O writer against local transcripts
+    O(crate::cli::o::OArgs),
 }
 
 /// Subcommands for `adk query` (issue #2651).
@@ -433,6 +435,14 @@ pub(crate) enum DiscordAction {
         /// Auto-archive duration in minutes (60, 1440, 4320, 10080)
         #[arg(long, default_value_t = 1440)]
         auto_archive_minutes: u16,
+    },
+    /// Archive a thread after verifying its parent channel.
+    ThreadArchive {
+        /// Thread channel id
+        thread: String,
+        /// Expected parent channel id
+        #[arg(long)]
+        expect_parent: String,
     },
 }
 
@@ -763,6 +773,7 @@ mod tests {
             "activity",
             "herdr",
             "decision",
+            "o",
             "help",
         ];
 
@@ -1197,6 +1208,19 @@ mod tests {
         let query = Cli::try_parse_from(["agentdesk", "query", "queue", "--json"])
             .expect("query queue --json parses");
         assert!(query.json);
+    }
+
+    #[test]
+    fn e2e_cell_release_requires_an_expected_thread_parent() {
+        let args = ["agentdesk", "discord", "thread-archive", "300"];
+        let cli = Cli::try_parse_from(args.into_iter().chain(["--expect-parent", "100", "--json"]))
+            .expect("thread-archive parses with an expected parent");
+        assert!(cli.json);
+        let error = Cli::try_parse_from(args).err().expect("missing parent");
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
+        );
     }
 
     #[test]

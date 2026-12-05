@@ -24,6 +24,14 @@ pub const CASES: [&str; 6] = [
 ];
 impl ProviderFixture {
     pub fn new(provider: &str, mode: &str) -> Self {
+        Self::with_lifetime(provider, mode, 600)
+    }
+
+    pub(in crate::services::process) fn with_lifetime(
+        provider: &str,
+        mode: &str,
+        lifetime_secs: u64,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let cli = dir.path().join("provider");
         let progress = match provider {
@@ -48,12 +56,19 @@ impl ProviderFixture {
             "{}"
         };
         let source = dir.path().join("provider.src");
+        let lifetime_timer = format!(
+            "timer = threading.Timer({lifetime_secs}, os._exit, args=(124,))\n\
+             timer.daemon = True\n\
+             timer.start()"
+        );
         std::fs::write(&source, format!(r#"#!/usr/bin/env python3
-import json, os, pathlib, subprocess, sys, time
+import json, os, pathlib, subprocess, sys, threading, time
+{lifetime_timer}
 root = pathlib.Path(__file__).parent
 mode = {mode:?}
 print({progress:?}, flush=True)
-code = '''import pathlib, sys, time
+code = '''import os, pathlib, sys, threading, time
+{lifetime_timer}
 root = pathlib.Path(sys.argv[1])
 (root / "ready").touch()
 end = time.monotonic() + 8

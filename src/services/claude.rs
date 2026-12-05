@@ -1501,6 +1501,7 @@ pub(crate) fn fresh_claude_tui_session_resolution(
 fn recover_claude_tui_session_resolution_from_runtime_binding(
     tmux_session_name: &str,
     requested_session_id: Option<&str>,
+    project: Option<(&std::path::Path, Option<&std::path::Path>)>,
 ) -> Option<ClaudeTuiSessionResolution> {
     let binding =
         crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(tmux_session_name)?;
@@ -1520,8 +1521,24 @@ fn recover_claude_tui_session_resolution_from_runtime_binding(
     {
         return None;
     }
-    let transcript_path = std::path::PathBuf::from(binding.output_path);
-    if !transcript_path.exists() {
+    let mut transcript_path = std::path::PathBuf::from(binding.output_path);
+    // A restored cursor can pair the pane's session with another native session's file.
+    let mismatched = transcript_path
+        .extension()
+        .is_some_and(|ext| ext == "jsonl")
+        && transcript_path
+            .file_stem()
+            .is_some_and(|stem| stem != session_id);
+    if mismatched {
+        let (working_dir, claude_home) = project?;
+        use crate::services::claude_tui::transcript_tail::claude_transcript_path;
+        transcript_path = claude_transcript_path(working_dir, session_id, claude_home).ok()?;
+    }
+    // An absent path from the binding alone still needs observation. A repaired path
+    // comes from the current project's transcript layout and can be created by the pane.
+    if !transcript_path.is_file()
+        && !(mismatched && matches!(transcript_path.try_exists(), Ok(false)))
+    {
         return None;
     }
     Some(ClaudeTuiSessionResolution {
@@ -1573,7 +1590,22 @@ pub(crate) fn resolve_live_claude_tui_session(
             } else {
                 session_id
             },
+            Some((working_dir, claude_home)),
         )
+        .or_else(|| {
+            // The restored selector can name an older session whose transcript is gone.
+            (substitution.is_some() && !superseded)
+                .then(|| {
+                    recover_claude_tui_session_resolution_from_runtime_binding(
+                        tmux_session_name,
+                        None,
+                        Some((working_dir, claude_home)),
+                    )
+                })
+                .flatten()
+        })
+        && (recovered.session_id != resolution.session_id
+            || recovered.transcript_path != resolution.transcript_path)
     {
         tracing::warn!(
             tmux_session_name,
@@ -2940,6 +2972,7 @@ mod local_tmux_lifecycle_tests {
         let recovered = recover_claude_tui_session_resolution_from_runtime_binding(
             &tmux_session_name,
             Some(&session_id),
+            None,
         )
         .expect("recover binding");
 
@@ -2973,6 +3006,7 @@ mod local_tmux_lifecycle_tests {
         let recovered = recover_claude_tui_session_resolution_from_runtime_binding(
             &tmux_session_name,
             Some(&requested_session_id),
+            None,
         );
 
         assert!(recovered.is_none());
@@ -3098,7 +3132,7 @@ mod local_tmux_lifecycle_tests {
 
         // A live routine pane resumes its OWN conversation, never the user's.
         let routine =
-            recover_claude_tui_session_resolution_from_runtime_binding(&routine_tmux, None)
+            recover_claude_tui_session_resolution_from_runtime_binding(&routine_tmux, None, None)
                 .expect("routine binding recovers");
         assert_eq!(routine.session_id, routine_session_id);
         assert_ne!(
@@ -3113,14 +3147,14 @@ mod local_tmux_lifecycle_tests {
         assert!(crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&routine_tmux));
 
         assert!(
-            recover_claude_tui_session_resolution_from_runtime_binding(&routine_tmux, None)
+            recover_claude_tui_session_resolution_from_runtime_binding(&routine_tmux, None, None)
                 .is_none(),
             "with its own binding cleared the routine must start fresh, not adopt the user's"
         );
 
         // The canonical DM binding is untouched: the user's next turn still resumes.
         let canonical =
-            recover_claude_tui_session_resolution_from_runtime_binding(&canonical_tmux, None)
+            recover_claude_tui_session_resolution_from_runtime_binding(&canonical_tmux, None, None)
                 .expect("canonical binding survives the routine clear");
         assert_eq!(canonical.session_id, canonical_session_id);
         assert_eq!(canonical.transcript_path, canonical_transcript.path());
@@ -3512,7 +3546,7 @@ mod claude_tui_session_resolution_tests {
 ⏺ previous response
 ✻ Brewed for 2s
 ─────────────────────────────────────────────────────────────────────────────
-❯ [User: 0hbujang (ID: 343742347365974026)] follow-up whose Enter was dropped
+❯ [User: 0hbujang (ID: 900000000004865321)] follow-up whose Enter was dropped
 ─────────────────────────────────────────────────────────────────────────────
   CLAUDE.md: 1, MCP: 2 │ Tools: 4 done
   ⏵⏵ bypass permissions on"
@@ -3586,7 +3620,7 @@ mod claude_tui_session_resolution_tests {
 ⏺ previous response
 ✻ Brewed for 2s
 ─────────────────────────────────────────────────────────────────────────────
-❯ [User: 0hbujang (ID: 343742347365974026)] follow-up that just submitted
+❯ [User: 0hbujang (ID: 900000000004865321)] follow-up that just submitted
 ─────────────────────────────────────────────────────────────────────────────
   CLAUDE.md: 1, MCP: 2 │ Tools: 0 done
   ⏵⏵ bypass permissions on"

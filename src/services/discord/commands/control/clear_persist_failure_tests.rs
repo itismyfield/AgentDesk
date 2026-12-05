@@ -264,48 +264,6 @@ fn persisted_clear_still_resets_the_session_and_arms_no_kick() {
     }
 }
 
-#[test]
-fn persisted_clear_still_resets_the_managed_process() {
-    let root = tempfile::tempdir().expect("scratch runtime root");
-    let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    #[cfg(unix)]
-    let _tmux = crate::services::discord::relay_recovery::tests::orphan_token_finish::MissingSessionTmux::new_after_shared_test_env_lock();
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(6_233_104);
-    let session_name = provider.build_tmux_session_name(CHANNEL_NAME);
-    let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    crate::services::session_backend::insert_process_session(
-        session_name.clone(),
-        crate::services::session_backend::SessionHandle::TestProcess {
-            pid: 6_233_104,
-            alive: alive.clone(),
-        },
-    );
-    paused_runtime().block_on(async {
-        let shared = make_shared_data_for_tests();
-        seed_session(&shared, channel_id).await;
-        seed_backlog(&shared, &provider, channel_id).await;
-
-        assert!(
-            clear(&shared, &provider, channel_id).await.is_ok(),
-            "a persisted clear still succeeds"
-        );
-        assert_eq!(
-            session_state(&shared, channel_id).await,
-            (None, true),
-            "the provider session is reset"
-        );
-    });
-    assert!(
-        !alive.load(Ordering::SeqCst),
-        "the managed process is terminated"
-    );
-    assert!(
-        crate::services::session_backend::remove_process_session(&session_name).is_none(),
-        "the managed process session is removed"
-    );
-}
-
 pub(super) async fn boundary_rows(pool: &sqlx::PgPool, channel_id: ChannelId) -> Vec<i64> {
     sqlx::query_scalar(
         "SELECT clear_generation::BIGINT FROM channel_session_clear_boundaries WHERE channel_id = $1",

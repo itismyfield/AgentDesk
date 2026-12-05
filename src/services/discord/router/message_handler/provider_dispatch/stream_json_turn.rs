@@ -48,7 +48,10 @@ impl AgyForeground {
     ) {
         if let Some(claim) = agy_input::claimed() {
             state.agy_imessage_source_sha256 = Some(claim.source.digest().to_string());
-            state.input_origin_ids = vec![claim.guid];
+            state
+                .input_origin_ids
+                .retain(|id| crate::services::agents::origin_metadata::is_receipt_reference(id));
+            state.input_origin_ids.push(claim.guid);
             state.logical_channel_id = Some(claim.selection.logical_channel);
         }
     }
