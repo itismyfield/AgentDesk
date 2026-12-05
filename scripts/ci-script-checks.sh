@@ -439,11 +439,8 @@ node --test policies/__tests__/idle-kill-owners.test.js policies/__tests__/timeo
 fi
 
 if run_check guards "Operator routine scripts must stay out of git (docs/source-of-truth.md)"; then
-if tracked_routines="$(git ls-files routines)" && [ -n "$tracked_routines" ]; then
-  echo "✗ routines/ is operator-private and must not be tracked; found:" >&2
-  printf '  %s\n' $tracked_routines >&2
-  exit 1
-fi
+"$PYTHON" scripts/check_operator_private_paths.py
+"$PYTHON" -m unittest tests.test_operator_private_paths
 fi
 
 if run_check guards "External toolchain draft/approval/smoke tests (#4555)"; then
