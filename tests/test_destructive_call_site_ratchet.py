@@ -215,8 +215,10 @@ class RatchetDiscriminationTests(unittest.TestCase):
         "src/services/discord/fixtures/herdr_termination_rig_socket.rs": 1,
         "src/services/discord/tui_prompt_relay/relay_e2e/herdr_terminate_e2e_tests.rs": 1,
         "src/services/discord/tui_prompt_relay/relay_e2e/herdr_terminate_o_real_tests.rs": 2,
-        "src/services/session_host/herdr/model.rs": 2,
-        "src/services/session_host/herdr_gate.rs": 3,
+        "src/services/session_host/herdr/launch_host_tests.rs": 1,
+        "src/services/session_host/herdr/model.rs": 5,
+        "src/services/session_host/herdr_gate.rs": 6,
+        "src/services/session_host/herdr_host.rs": 2,
         "src/services/session_host/herdr_gate_tests.rs": 4,
         "src/services/session_host/herdr_terminate_real_tests.rs": 1,
     }
@@ -512,7 +514,7 @@ class RatchetDiscriminationTests(unittest.TestCase):
 
     def test_host_terminate_is_owner_only_whatever_the_baseline_lists(self) -> None:
         owner = ratchet.HOST_TERMINATE_OWNER
-        outside = "src/services/session_host/herdr_host.rs"
+        outside = "src/services/session_host/herdr_registry.rs"
         body = 'fn close(w: HostTerminateWarrant) { send("pane.close"); }\n'
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

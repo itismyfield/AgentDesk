@@ -333,8 +333,10 @@ HOST_TERMINATE_DECLARED_SITES = {
     "src/services/discord/fixtures/herdr_termination_rig_socket.rs": 1,
     "src/services/discord/tui_prompt_relay/relay_e2e/herdr_terminate_e2e_tests.rs": 1,
     "src/services/discord/tui_prompt_relay/relay_e2e/herdr_terminate_o_real_tests.rs": 2,
-    "src/services/session_host/herdr/model.rs": 2,
-    "src/services/session_host/herdr_gate.rs": 3,
+    "src/services/session_host/herdr/launch_host_tests.rs": 1,
+    "src/services/session_host/herdr/model.rs": 5,
+    "src/services/session_host/herdr_gate.rs": 6,
+    "src/services/session_host/herdr_host.rs": 2,
     "src/services/session_host/herdr_gate_tests.rs": 4,
     "src/services/session_host/herdr_terminate_real_tests.rs": 1,
 }
