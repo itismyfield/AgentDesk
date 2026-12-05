@@ -2,7 +2,24 @@
 EXTENDS Naturals, TLC
 CONSTANT Mode
 VARIABLES phase, choice, first, accepted, payload, runnable, begun, claims, norms, session, resolved, busy, sent, writes, pending, writeTarget, dispatchSession, receipt, alive, crashes, sessionMoves, archived, locked, archiveMoves, view, closed, atClose, unauthorized, queueFault, preserved, journal, holds, tookLive, kept, noticed, otherKept, otherNoticed, posts, early, leaked, bootstrapped, tempHeld, listed, gone, bound
-vars == <<phase, choice, first, accepted, payload, runnable, begun, claims, norms, session, resolved, busy, sent, writes, pending, writeTarget, dispatchSession, receipt, alive, crashes, sessionMoves, archived, locked, archiveMoves, view, closed, atClose, unauthorized, queueFault, preserved, journal, holds, tookLive, kept, noticed, otherKept, otherNoticed, posts, early, leaked, bootstrapped, tempHeld, listed, gone, bound>>
+vars ==
+    <<preserved, phase, choice, first, accepted, payload, runnable, begun, claims, norms,
+      session, resolved, busy, sent, writes, pending, writeTarget, dispatchSession,
+      receipt, alive, crashes, sessionMoves, archived, locked, archiveMoves, view,
+      closed, atClose, unauthorized, queueFault, journal, holds,
+      tookLive, kept, noticed, otherKept, otherNoticed, posts, early, leaked,
+      bootstrapped, tempHeld, listed, gone, bound>>
+
+\* Options 1 and 2 are interchangeable: the rules only compare choice with first or zero.
+ChoiceOptions == {1, 2}
+CanonicalChoiceOptions == {1}
+
+\* In Fixed mode only PreserveApproved reads or changes this field, and that step
+\* has no fairness obligation. Approved after acceptance and none agree on every
+\* checked predicate and have the same workflow steps. Keep invalid values distinct.
+\* The first entry of vars is preserved.
+FixedView == [vars EXCEPT ![1] = IF accepted /\ @ = "approved" THEN "none" ELSE @]
+
 Init == phase = "new"
     /\ choice = 0
     /\ first = 0
@@ -346,7 +363,7 @@ RefuseKept == /\ Mode = "BindOnlySweep" /\ alive /\ kept /\ bound /\ phase \in {
     /\ UNCHANGED <<phase, choice, first, accepted, payload, runnable, begun, claims, norms, session, resolved, busy, sent, writes, pending, writeTarget, dispatchSession, receipt, alive, crashes, sessionMoves, archived, locked, archiveMoves, view, closed, atClose, unauthorized, queueFault, preserved, journal, holds, tookLive, kept, noticed, otherKept, otherNoticed, posts, early, leaked, bootstrapped, tempHeld, listed, gone>>
 Progress == Claim \/ ResolvePresent \/ NormalizeAbsent \/ AbsentAfterNormalize \/ NormalizeSuccess \/ NormalizeFailure \/ RefusalNormalize \/ RefusalFinal \/ DrainCurrent \/ Journal \/ BeginSend \/ RemoteEffect \/ Observe \/ Uncertain \/ CloseUnknown \/ CloseAbandoned \/ Finalize \/ Sweep \/ OtherNotice \/ Bootstrap \/ Reconcile
 Repair == Unlock \/ Unarchive \/ Render
-Next == PostBegin \/ PostFinish \/ PostRejected \/ Activate \/ ThreadMessage \/ MarkOffline \/ OfflineSettle \/ RefuseKept \/ (\E a \in {"operator", "stranger"}, o \in {1,2}: Click(a,o))
+Next == PostBegin \/ PostFinish \/ PostRejected \/ Activate \/ ThreadMessage \/ MarkOffline \/ OfflineSettle \/ RefuseKept \/ (\E a \in {"operator", "stranger"}, o \in ChoiceOptions: Click(a,o))
         \/ AckReclickOtherUserStop \/ QueueRefused \/ OwnerPending \/ ReleaseHeld \/ PreserveApproved \/ Progress \/ TurnBoundary \/ ChangeSession \/ EndSession
         \/ Crash \/ Boot \/ Archive \/ ArchiveLocked \/ Repair \/ WakeFailed \/ CancelClear \/ EarlySuccess \/ HandoffDecision \/ SelfDeclared \/ PeerRecover \/ Notice
 Spec == Init /\ [][Next]_vars /\ WF_vars(Boot) /\ WF_vars(Progress) /\ WF_vars(Repair) /\ WF_vars(TurnBoundary) /\ WF_vars(Sweep) /\ WF_vars(OtherNotice) /\ WF_vars(MarkOffline) /\ WF_vars(OfflineSettle)
