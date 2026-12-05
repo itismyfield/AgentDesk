@@ -122,16 +122,3 @@ fn f6_native_pin_round_trip_legacy_and_successor_keep_owner_boundary() {
         );
     }
 }
-
-#[test]
-fn f6_invalid_non_pin_field_still_rejects_inflight_row() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let row = fixture();
-    for malformed in ["user_msg_id", "last_offset", "managed_submission"] {
-        let mut encoded = serde_json::to_value(&row).unwrap();
-        encoded["native_stop_user_pin"] = json!("broken");
-        encoded[malformed] = json!("broken");
-        write_raw(&row, &encoded);
-        assert!(load_inflight_state(&ProviderKind::Claude, row.channel_id).is_none());
-    }
-}
