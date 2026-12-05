@@ -210,6 +210,7 @@ fn bundled_sample_routines_load_and_validate() {
         },
         agent: None,
         checkpoint: None,
+        trigger: None,
         now: chrono::Utc::now(),
         observations: None,
         automation_inventory: None,
@@ -316,6 +317,7 @@ fn family_profile_probe_agent_action_defers_daily_marker_until_delivery() {
                 checkpoint: Some(serde_json::json!({
                     "plan": {"date": "2026-05-30", "hour": 12, "minute": 0}
                 })),
+                trigger: None,
                 now,
                 observations: None,
                 automation_inventory: None,

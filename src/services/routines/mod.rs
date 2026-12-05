@@ -25,6 +25,7 @@ pub mod script_refs;
 mod search;
 pub mod session_control;
 pub mod store;
+mod trigger;
 
 pub use action::{RoutineAction, validate_routine_action};
 pub use agent_executor::RoutineAgentExecutor;
