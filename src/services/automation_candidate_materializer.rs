@@ -366,7 +366,9 @@ impl AutomationCandidateMaterializer {
             {
                 let branch = automation_branch_name(card_id, input.iteration);
                 if let Some(wt) = find_automation_worktree(repo_dir, card_id, input.iteration) {
-                    let _ = remove_automation_worktree(repo_dir, &wt.path, &branch);
+                    if let Err(reason) = remove_automation_worktree(repo_dir, &wt.path, &branch) {
+                        tracing::warn!(path = %wt.path, %reason, "automation worktree cleanup failed");
+                    }
                 }
             }
         }

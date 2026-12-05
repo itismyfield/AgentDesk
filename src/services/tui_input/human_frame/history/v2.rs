@@ -205,6 +205,8 @@ pub struct Registry {
     /// (old, candidate) of a publication whose durability is unconfirmed.
     pending: Arc<Mutex<PendingPublication>>,
     encode_fault: Arc<std::sync::atomic::AtomicBool>,
+    /// Active slot limit for this handle; only tests lower it below `CAPACITY`.
+    capacity: usize,
 }
 impl Registry {
     pub fn at(path: PathBuf) -> Self {
@@ -213,7 +215,11 @@ impl Registry {
             cached: Arc::default(),
             pending: Arc::new(Mutex::new(None)),
             encode_fault: Arc::default(),
+            capacity: CAPACITY,
         }
+    }
+    fn capacity(&self) -> usize {
+        self.capacity
     }
     pub fn runtime() -> Result<Self, String> {
         Ok(Self::shared(path()?))
@@ -348,6 +354,7 @@ impl Registry {
         {
             return Err("missing full attempt identity".into());
         }
+        let capacity = self.capacity();
         let bind = self.transaction(|state| {
             if let Some((registered, _)) = state.locate(namespace, &key) {
                 if registered.frame.hash != hash(frame)
@@ -361,7 +368,7 @@ impl Registry {
                 }
                 return Ok(registered.source.is_none() && source.is_some());
             }
-            if state.live.len() + state.planned.len() >= CAPACITY {
+            if state.live.len() + state.planned.len() >= capacity {
                 return Err("active frame slots full".into());
             }
             let registration = Registration {

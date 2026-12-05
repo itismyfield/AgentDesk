@@ -8,6 +8,12 @@ pub struct WatcherSourceAuthority {
     pub source_stamp: Option<crate::services::cluster::stream_relay::SourceStamp>,
 }
 
+impl WatcherSourceAuthority {
+    pub(in crate::services::discord::tmux::tmux_watcher) fn relay_epoch(self) -> (i64, u64) {
+        (self.generation_mtime_ns, self.reset_incarnation)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::services::discord::tmux::tmux_watcher) enum PollOutcome {
     ContinueWatcherLoop,

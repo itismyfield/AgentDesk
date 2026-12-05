@@ -66,7 +66,7 @@ async fn attach(
         discord_thread_id: None,
         timeout_secs: Some(1),
     };
-    let routine = store.attach_routine_with_choice(routine, None, 3, &choice);
+    let routine = store.attach_routine_with_choice(routine, None, 3, &choice, None);
     routine.await.unwrap().id
 }
 
