@@ -688,7 +688,8 @@ pub mod tests {
     /// shadow `tmux` without hiding the system tools they run while it is installed.
     #[test]
     fn binding_context_fake_tmux_keeps_system_tools_resolvable() {
-        let (root, _env) = fixture();
+        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let (root, _env) = fixture_after_shared_test_env_lock();
         let _tmux = fake_tmux(root.path());
         let found = std::process::Command::new("sh")
             .args(["-c", "sleep 0 && command -v tmux"])
