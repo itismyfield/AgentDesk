@@ -355,6 +355,16 @@ class ProdTestSplitTest(unittest.TestCase):
         self.assertLess(prod, GEN.GIANT_FILE_THRESHOLD)
         self.assertGreaterEqual(test, 1)
 
+    def test_doctor_service_manager_definitions_live_in_child_module(self) -> None:
+        doctor = REPO_ROOT / "src/cli/doctor"
+        child = doctor / "orchestrator/service_manager.rs"
+        _, by_name = GEN.build_function_index(sorted(doctor.rglob("*.rs")))
+        locations = [
+            path.relative_to(REPO_ROOT)
+            for path, _ in by_name.get("check_service_manager", ())
+        ]
+        self.assertEqual(locations, [child.relative_to(REPO_ROOT)] * 4)
+
 
 class CharLiteralLengthTest(unittest.TestCase):
     """Regression coverage for #3028 escape handling (PR #3234 review).

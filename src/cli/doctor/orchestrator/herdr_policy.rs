@@ -1,5 +1,6 @@
 //! Health observations describe readiness without fixing config or controlling a server.
 
+use super::service_manager;
 use super::*;
 
 pub(super) fn build_core_checks(cfg: &config::Config, snapshot: &HealthSnapshot) -> Vec<Check> {
@@ -16,7 +17,7 @@ pub(super) fn build_core_checks(cfg: &config::Config, snapshot: &HealthSnapshot)
         config_dir_checks::check_policies_dir(cfg),
         config_dir_checks::check_routine_script_registration(cfg),
         check_tmux(),
-        check_service_manager(),
+        service_manager::check_service_manager(),
         check_postgres_connection(cfg),
         check_db_integrity(cfg),
         check_stale_zero_byte_db_files(cfg),
