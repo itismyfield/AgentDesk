@@ -128,6 +128,29 @@ class _LayerSrcTree(_FakeSrcTree):
             subprocess.run(["git", "-C", str(root), *command], check=True, capture_output=True)
         return root
 
+class SharedDataReceiverGate(unittest.TestCase):
+    def test_cli_rejects_unicode_and_parenthesized_receiver_growth(self) -> None:
+        with _LayerSrcTree({
+            "src/lib.rs": """
+                pub struct SharedData;
+                pub fn 점검(_: &SharedData) {}
+                pub fn inspect(_: ((&SharedData))) {}
+                pub fn tuple(_: (&SharedData,)) {}
+                pub fn test_parameter(#[cfg(test)] _: (&SharedData), _: u8) {}
+            """,
+            "scripts/audit_maintainability/baselines/shared_data_receivers.json": '{"max_functions": 1}',
+        }) as repo:
+            script = SCRIPTS_DIR / "audit_maintainability/checks/shared_data_receivers.py"
+            result = subprocess.run(
+                [sys.executable, str(script), "--repo", str(repo)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn("2 functions in 1 files", result.stdout)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("2 functions exceed the baseline of 1", result.stderr)
+
+
 class GiantFilesCheck(unittest.TestCase):
     def test_flags_files_over_threshold(self) -> None:
         big = "fn x() {}\n" * (giant_files.THRESHOLD + 5)
