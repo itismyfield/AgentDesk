@@ -5,6 +5,76 @@ use crate::services::discord::placeholder_live_events::footer_activity_tests::{
 
 const ANCHOR: &str = "⠋ 계속 처리 중";
 
+#[test]
+fn restarted_watcher_reuses_persisted_panel_without_post() {
+    if !isolated("restarted_watcher_reuses_persisted_panel_without_post") {
+        return;
+    }
+    let (_lock, guard) = isolate_root();
+    let fx = seed_row(guard.root.path(), 63_270, false, false);
+    let row = build_watcher_reacquire_inflight_state(
+        load_inflight_state(&fx.provider, fx.channel.get()).unwrap(),
+    );
+    save_inflight_state(&row).unwrap();
+    use crate::services::discord::inflight::{StatusPanelBindGuard, bind_status_panel};
+    assert_eq!(
+        bind_status_panel(
+            &fx.provider,
+            fx.channel.get(),
+            PANEL_MSG,
+            &StatusPanelBindGuard {
+                bump_status_panel_generation: true,
+                ..Default::default()
+            },
+        )
+        .bound_status_panel_generation(),
+        Some(1)
+    );
+    let row = load_inflight_state(&fx.provider, fx.channel.get()).unwrap();
+    let identity = InflightTurnIdentity::from_state(&row);
+
+    capture_warns(async {
+        let mut shared = crate::services::discord::make_shared_data_for_tests();
+        Arc::get_mut(&mut shared)
+            .unwrap()
+            .ui
+            .two_message_panel_enabled = true;
+        let rec = recorder(fx.channel, true).await;
+        // The watcher already has its answer anchor, but has yet to read the panel
+        // handle and turn identity from disk.
+        let mut locals = tick_locals(&fx, Some(row.current_msg_id));
+        locals.restored = true;
+        locals.pin = None;
+        for _ in 0..2 {
+            run_tick_with_tools(
+                &mut locals,
+                &rec,
+                &shared,
+                &fx,
+                TRAILING_BODY,
+                &WatcherToolState::new(),
+            )
+            .await;
+        }
+
+        assert_eq!(locals.panel_id, msg(PANEL_MSG));
+        assert!(locals.external);
+        assert_eq!(locals.pin.as_ref(), Some(&identity));
+        assert!(rec.seen("POST").is_empty());
+        assert!(rec.seen("DELETE").is_empty());
+        assert_eq!(
+            rec.seen("PATCH"),
+            [fx.uri(row.current_msg_id), fx.uri(PANEL_MSG)]
+        );
+        let persisted = load_inflight_state(&fx.provider, fx.channel.get()).unwrap();
+        assert_eq!(persisted.status_message_id, row.status_message_id);
+        assert_eq!(
+            persisted.status_panel_generation,
+            row.status_panel_generation
+        );
+    });
+}
+
 fn isolated(test: &str) -> bool {
     const CHILD: &str = "AGENTDESK_FOOTER_RETIRED_RAW_WATCHER_CHILD";
     if std::env::var_os(CHILD).is_some() {
@@ -482,18 +552,7 @@ async fn run_tick_with_tools(
         streaming_suppressed_by_missing_inflight: &mut locals.missing,
         active_stream_inflight_reacquire_logged: &mut locals.reacquire,
     };
-    let mut generation = PanelGenerationState {
-        this_turn_status_panel_generation: &mut locals.generation,
-    };
-    update_streaming_status_tick(
-        &ctx,
-        turn,
-        &mut render,
-        &mut panel,
-        &mut suppress,
-        &mut generation,
-    )
-    .await
+    update_streaming_status_tick(&ctx, turn, &mut render, &mut panel, &mut suppress).await
 }
 
 mod native_collector_mailbox {
