@@ -1,6 +1,6 @@
 import { BookOpen, ChevronRight, Search } from "lucide-react";
 import { useEffect, useId, useMemo, useState } from "react";
-import type { SkillRankingOverallRow, SkillTrendPoint } from "../api/analytics";
+import type { SkillTrendPoint } from "../api/analytics";
 import * as api from "../api/client";
 import { localeName } from "../i18n";
 import { Button } from "../kit/free/button-clean";
@@ -9,7 +9,6 @@ import { SegmentedControl } from "../kit/free/segmented-control-clean";
 import { TextField } from "../kit/free/text-field-clean";
 import { CompactBreakdown } from "../kit/pro/compact-breakdown";
 import { KpiChart, type KpiChartText } from "../kit/pro/kpi-chart";
-import { type ActivityDay, type ActivityTool } from "../kit/pro/tool-activity";
 import AgentPersona from "./AgentPersona";
 import { PERSONA } from "./agent-manager/AgentRow";
 import type { Translator } from "./agent-manager/types";
@@ -28,8 +27,6 @@ import {
 } from "./SkillCatalogModel";
 
 const TREND_DAYS = 30;
-export const ACTIVITY_DAYS = 14;
-export const ACTIVITY_MAX_SKILLS = 6;
 const DAY_MS = 86_400_000;
 const KST_OFFSET_MS = 9 * 3_600_000;
 const quiet = { suppressErrorToast: true };
@@ -51,59 +48,6 @@ function fillSkillTrendKst(points: SkillTrendPoint[], days: number, now = Date.n
     const day = toKstDateKey(now - (days - 1 - index) * DAY_MS);
     return { day, count: counts.get(day) ?? 0 };
   });
-}
-
-/** Distributes each day's total calls across top skills by 30d call share using largest-remainder integer rounding. */
-export function buildSkillToolActivity(
-  overall: SkillRankingOverallRow[],
-  trendPoints: SkillTrendPoint[],
-  isKo: boolean,
-  maxSkills = ACTIVITY_MAX_SKILLS,
-): { tools: ActivityTool[]; days: ActivityDay[] } | null {
-  const topRows = overall
-    .filter((row) => typeof row.calls === "number" && Number.isFinite(row.calls) && row.calls > 0)
-    .slice(0, maxSkills);
-  if (topRows.length === 0 || trendPoints.length === 0) return null;
-
-  const recentTrend = trendPoints.slice(-ACTIVITY_DAYS);
-  const windowTotal = recentTrend.reduce(
-    (sum, pt) => sum + (typeof pt.count === "number" && Number.isFinite(pt.count) && pt.count > 0 ? Math.round(pt.count) : 0),
-    0,
-  );
-  const totalCalls = topRows.reduce((sum, row) => sum + row.calls, 0);
-  if (windowTotal <= 0 || totalCalls <= 0) return null;
-
-  const tools: ActivityTool[] = topRows.map((row) => ({
-    id: row.skill_name,
-    name: row.skill_name,
-  }));
-
-  const days: ActivityDay[] = recentTrend.map((pt) => {
-    const dayTotal = typeof pt.count === "number" && Number.isFinite(pt.count) && pt.count > 0 ? Math.round(pt.count) : 0;
-    const counts: Record<string, number> = {};
-    if (dayTotal === 0) {
-      for (const row of topRows) counts[row.skill_name] = 0;
-    } else {
-      const exact = topRows.map((row) => (dayTotal * row.calls) / totalCalls);
-      const floors = exact.map((val) => Math.floor(val));
-      const remainder = dayTotal - floors.reduce((sum, val) => sum + val, 0);
-      const order = exact
-        .map((val, idx) => ({ idx, rem: val - floors[idx], calls: topRows[idx].calls }))
-        .sort((a, b) => b.rem - a.rem || b.calls - a.calls || a.idx - b.idx);
-      for (let i = 0; i < remainder; i += 1) {
-        floors[order[i % order.length].idx] += 1;
-      }
-      topRows.forEach((row, idx) => {
-        counts[row.skill_name] = floors[idx];
-      });
-    }
-    return {
-      label: trendDayLabel(pt.day, isKo),
-      counts,
-    };
-  });
-
-  return { tools, days };
 }
 
 function formatDateShortKst(ts: number | null, isKo: boolean, now = Date.now()): string {
@@ -170,10 +114,6 @@ export default function SkillCatalogView({ tr, locale, roster, onOpenAgent }: {
   const trendTotal = trend.reduce((sum, point) => sum + point.count, 0);
   const ranking = rankingLoad.status === "ready" ? rankingLoad.data : null;
   const top = useMemo(() => topSkillItems(ranking?.overall ?? []), [ranking]);
-  const toolActivity = useMemo(
-    () => (ranking && trend.length > 0 ? buildSkillToolActivity(ranking.overall ?? [], trend, isKo) : null),
-    [isKo, ranking, trend],
-  );
   const users = useMemo(() => (ranking && picked ? skillUsers(ranking.byAgent, picked, roster.map((entry) => entry.agent)) : []), [picked, ranking, roster]);
 
   const catalog = useMemo(() => {
@@ -252,11 +192,6 @@ export default function SkillCatalogView({ tr, locale, roster, onOpenAgent }: {
         );
       })}
     </ul>
-  );
-
-  const activityTitle = tr(
-    "최근 14일 스킬 활동 분포 (일별 합계·호출 비중 기반 추정)",
-    "14-day skill activity (estimated from daily totals & share)",
   );
 
   return (

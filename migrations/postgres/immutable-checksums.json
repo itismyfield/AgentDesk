@@ -990,6 +990,21 @@
       "path": "migrations/postgres/0204_custody_notice_validation.sql",
       "sha256": "87bf0a49e014c9433be64becd79b452807f31abf63bd2a84507b93fbb8bdc190",
       "version": 204
+    },
+    {
+      "path": "migrations/postgres/0205_release_notes.sql",
+      "sha256": "2c43efe63d5298e0a5d1a2cb258c326ee4b1b965e68965830c2dd799fe6fe4cd",
+      "version": 205
+    },
+    {
+      "path": "migrations/postgres/0207_session_transcripts_dispatch_index.sql",
+      "sha256": "880c5e5753fdd9c3ae7470ee4380f023ed678bfcca1bd4580d9f480219b1b77e",
+      "version": 207
+    },
+    {
+      "path": "migrations/postgres/0208_discord_a2ui_cards.sql",
+      "sha256": "531ba4265d6225ffcd0bdcb0bed7a7940e5a859e05ae1381258a6c2e565d0116",
+      "version": 208
     }
   ],
   "version": 1

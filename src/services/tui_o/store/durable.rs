@@ -36,10 +36,10 @@ fn tmp_path(path: &Path) -> PathBuf {
 }
 
 /// `create_new` never opens, and so never truncates, an inode that is already published.
-fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
+fn write_synced(path: &Path, bytes: &[u8], mut options: OpenOptions) -> io::Result<()> {
     #[cfg(any(test, feature = "test-support"))]
     fault::strike(path, fault::Step::Write)?;
-    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    let mut file = options.write(true).create_new(true).open(path)?;
     file.write_all(bytes)?;
     file.sync_all()
 }
@@ -68,7 +68,7 @@ pub(super) fn unlink_synced(path: &Path, allow_missing: bool) -> io::Result<()> 
 /// Publishes `bytes` at `path` once; the link fails if it exists, and a crash leaves it absent or whole.
 pub(super) fn create_once(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = tmp_path(path);
-    write_synced(&tmp, bytes)?;
+    write_synced(&tmp, bytes, OpenOptions::new())?;
     fs::hard_link(&tmp, path)?;
     fsync_parent_dir(path)?;
     fs::remove_file(&tmp)
@@ -76,8 +76,20 @@ pub(super) fn create_once(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// Replaces `path` atomically: temp write, fsync, rename, then the directory entry.
 pub(super) fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace_with_options(path, bytes, OpenOptions::new())
+}
+
+#[cfg(unix)]
+pub(crate) fn replace_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut options = OpenOptions::new();
+    options.mode(0o600);
+    replace_with_options(path, bytes, options)
+}
+
+fn replace_with_options(path: &Path, bytes: &[u8], options: OpenOptions) -> io::Result<()> {
     let tmp = tmp_path(path);
-    write_synced(&tmp, bytes)?;
+    write_synced(&tmp, bytes, options)?;
     fs::rename(&tmp, path)?;
     #[cfg(any(test, feature = "test-support"))]
     fault::strike(path, fault::Step::ReplaceDirSync)?;
@@ -86,8 +98,12 @@ pub(super) fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 pub(super) fn append_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = OpenOptions::new().append(true).open(path)?;
+    append_file_synced(&mut file, path, bytes)
+}
+
+pub(crate) fn append_file_synced(file: &mut File, _path: &Path, bytes: &[u8]) -> io::Result<()> {
     #[cfg(any(test, feature = "test-support"))]
-    if let Some((kept, error)) = fault::append(path, bytes) {
+    if let Some((kept, error)) = fault::append(_path, bytes) {
         file.write_all(kept)?;
         return Err(error);
     }

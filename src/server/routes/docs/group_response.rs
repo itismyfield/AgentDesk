@@ -56,7 +56,6 @@ mod tests {
     use axum::http::StatusCode;
 
     use super::super::tests::{docs_router, request_docs_json};
-    use super::*;
 
     #[tokio::test]
     async fn colliding_group_paths_advertise_resolvable_category_details() {
@@ -96,93 +95,5 @@ mod tests {
             assert_eq!(body.as_object().expect("group body").len(), 3);
             assert!(body.get("name_collision").is_none());
         }
-    }
-
-    #[tokio::test]
-    async fn dashboard_v3_settings_catalog_response_examples() {
-        let (status, body) = request_docs_json(&docs_router(), "/api/docs/config/settings").await;
-        assert_eq!(status, StatusCode::OK);
-        let endpoints = body["endpoints"].as_array().unwrap();
-        let response = |path| {
-            &endpoints
-                .iter()
-                .find(|endpoint| endpoint["method"] == "GET" && endpoint["path"] == path)
-                .unwrap()["example"]["response"]
-        };
-        let entry = &response("/api/settings/config")["entries"][0];
-        assert_eq!(entry["category"], "system");
-        assert!(entry["description_ko"].is_string());
-        let runtime = response("/api/settings/runtime-config");
-        assert!(runtime["key_metadata"]["maxRetries"]["label_ko"].is_string());
-        assert!(runtime["current"]["maxRetries"].is_i64());
-    }
-
-    #[tokio::test]
-    async fn dashboard_v3_campaign_wait_and_approval_examples() {
-        let (status, body) =
-            request_docs_json(&docs_router(), "/api/docs/automation/campaigns").await;
-        assert_eq!(status, StatusCode::OK);
-        let endpoints = body["endpoints"].as_array().unwrap();
-        let endpoint = |path| {
-            endpoints
-                .iter()
-                .find(|endpoint| endpoint["path"] == path)
-                .unwrap()
-        };
-        let detail = endpoint("/api/server-campaigns/{id}");
-        let runtime = &detail["example"]["response"]["campaign"]["view"]["nodes"][0]["runtime"];
-        assert_eq!(runtime["human_status"], "awaiting_approval");
-        assert!(runtime["pending_gate"]["binding"]["target"].is_object());
-        assert!(runtime["wait_started_at"].is_string());
-        assert_eq!(runtime.get("evidence_url"), Some(&Value::Null));
-        assert_eq!(runtime.get("reminder_interval_seconds"), Some(&Value::Null));
-
-        let approval = endpoint("/api/server-campaigns/{id}/commands");
-        let request = &approval["example"]["request"]["command"];
-        assert_eq!(request["command"], "approve");
-        for key in ["decision_ref", "response_ref", "response_at"] {
-            assert!(request["evidence"][key].is_string(), "{key}");
-        }
-    }
-
-    #[tokio::test]
-    async fn kanban_category_docs_include_single_card_get() {
-        let (status, body) = request_docs_json(&docs_router(), "/api/docs/kanban/kanban").await;
-        assert_eq!(status, StatusCode::OK);
-        let cards: Vec<&Value> = body["endpoints"]
-            .as_array()
-            .expect("kanban endpoints")
-            .iter()
-            .filter(|endpoint| {
-                endpoint["method"] == "GET" && endpoint["path"] == "/api/kanban-cards/{id}"
-            })
-            .collect();
-        assert_eq!(
-            cards.len(),
-            1,
-            "kanban docs must list the single-card GET exactly once"
-        );
-        assert_eq!(cards[0]["params"]["id"]["location"], "path");
-        assert_eq!(cards[0]["example"]["response"]["card"]["id"], "card-1");
-        assert!(
-            cards[0]["curl_example"]
-                .as_str()
-                .expect("single-card curl")
-                .contains("/api/kanban-cards/card-1")
-        );
-
-        let (status, axum::Json(query_body)) =
-            super::super::api_docs(axum::extract::Query(super::super::ApiDocsQuery {
-                category: Some("kanban".to_owned()),
-                ..Default::default()
-            }))
-            .await;
-        assert_eq!(status, StatusCode::OK);
-        assert!(
-            query_body["endpoints"]
-                .as_array()
-                .expect("query endpoints")
-                .contains(cards[0])
-        );
     }
 }

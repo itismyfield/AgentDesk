@@ -9,6 +9,39 @@ use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::sync::mpsc;
 
+/// Repaint the composer after the startup key, then refuse the prompt's buffer load.
+pub(super) fn fail_prompt_load_after_startup(rig: &Rig) {
+    fs::write(rig.renderer.join("body"), "").unwrap();
+    // A menu confirmation is not a native user turn; keep its renderer record off the transcript.
+    fs::write(
+        rig.renderer.join("record-path"),
+        rig.renderer.join("startup-ui.jsonl").display().to_string(),
+    )
+    .unwrap();
+    fs::write(rig.renderer.join("after"), view("", false)).unwrap();
+    let pane = rig.f.tmux(&[
+        "display-message",
+        "-p",
+        "-t",
+        &format!("={}:0", rig.name),
+        "#{pane_id}",
+    ]);
+    let tmux = format!(
+        "'{}' -L '{}' -f /dev/null",
+        rig.f.real.display(),
+        rig.f.socket
+    );
+    let repaint = format!(
+        "tries=0\nwhile [ \"$tries\" -lt 200 ]; do\n\
+        shown=$({tmux} capture-pane -p -t '{pane}')\n\
+        case \"$shown\" in *'Resume from summary'*) ;;\n\
+        *) {tmux} clear-history -t '{pane}'; exit $? ;; esac\n\
+        tries=$((tries+1)); sleep 0.01\ndone\nexit 1\n"
+    );
+    rig.mark("after-Enter", &repaint);
+    rig.mark("fail-load", "");
+}
+
 const BUDGET: Duration = Duration::from_secs(30);
 const A: u64 = 7_787_001;
 const B: u64 = 7_787_002;

@@ -385,6 +385,33 @@ async fn completed_scheduled_inventory_with_primary_binding_opens_turn_start_pg(
     route_starts_once(2).await;
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn completed_scheduled_pane_leaves_disconnected_local_channel_idle_pg() {
+    use crate::services::discord::session_idle_cleanup::mark_session_disconnected_for_idle_cleanup;
+
+    let rig = Rig::new_on(make, 69_183_113, false, false).await;
+    let host = HostSessions::new(&rig).await;
+    host.start(MANUAL);
+    let primary = rig.name();
+    host.start(&primary);
+    let provider = ProviderKind::Claude;
+    let token = &rig.shared.token_hash;
+    let key = adk_session::build_namespaced_session_key(token, &provider, &primary);
+    let pool = rig.shared.pg_pool.as_ref().unwrap();
+    inflight::seed_session_row_hashed(pool, &key, rig.channel.get(), token, None).await;
+    assert!(mark_session_disconnected_for_idle_cleanup(Some(pool), &key).await);
+    host.tmux(&["kill-session", "-t", &primary]);
+
+    let id = "smsg_7513-disconnected";
+    let scheduled = provider.build_tmux_session_name(&format!("scheduled:{id}"));
+    host.start(&scheduled);
+    completed_scheduled(&rig, id, true).await;
+    let (answer, stamp, _) = unbound(&rig).await;
+    let inventory = &stamp.namespace.as_ref().unwrap().inventory;
+    assert!(matches!(inventory, Inventory::Sessions(names) if names.contains(&scheduled)));
+    assert_eq!(answer, observed(Activity::Idle, "no_session"));
+}
+
 async fn completed_scheduled(rig: &Rig, id: &str, named: bool) -> String {
     let provider = ProviderKind::Claude;
     let name = provider.build_tmux_session_name(&format!("scheduled:{id}"));

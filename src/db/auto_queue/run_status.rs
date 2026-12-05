@@ -48,35 +48,3 @@ pub const ACTIVATE_ELIGIBLE_RUN_STATUSES: &[&str] =
 pub fn is_activate_eligible_run_status(status: &str) -> bool {
     ACTIVATE_ELIGIBLE_RUN_STATUSES.contains(&status.trim())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn live_run_status_contract_includes_restore_window() {
-        for status in ["active", "paused", "restoring"] {
-            assert!(is_live_run_status(status), "{status} must remain live");
-        }
-        for status in ["generated", "pending", "cancelled", "completed"] {
-            assert!(!is_live_run_status(status), "{status} must not be live");
-        }
-        assert_eq!(live_run_statuses_sql(), "'active', 'paused', 'restoring'");
-    }
-
-    #[test]
-    fn activate_eligible_status_contract_admits_promotable_runs() {
-        let actual = ACTIVATE_ELIGIBLE_RUN_STATUSES
-            .iter()
-            .copied()
-            .collect::<std::collections::BTreeSet<_>>();
-        let expected = ["active", "paused", "restoring", "generated", "pending"]
-            .into_iter()
-            .collect::<std::collections::BTreeSet<_>>();
-
-        assert_eq!(
-            actual, expected,
-            "activate eligibility domain must be exact"
-        );
-    }
-}

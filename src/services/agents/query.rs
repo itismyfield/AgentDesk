@@ -484,7 +484,7 @@ mod tests {
                 thread_channel_id: Some("1501429790727606332".to_string()),
                 kanban_card_id: Some("card-1".to_string()),
             }],
-            Some("100000000000000071"),
+            Some("1900000000000847601"),
         );
 
         assert_eq!(sessions.len(), 1);
@@ -502,11 +502,11 @@ mod tests {
         assert_eq!(session["kanban_card_id"], "card-1");
         assert_eq!(
             session["channel_web_url"],
-            "https://discord.com/channels/100000000000000071/1501429790727606332"
+            "https://discord.com/channels/1900000000000847601/1501429790727606332"
         );
         assert_eq!(
             session["channel_deeplink_url"],
-            "discord://discord.com/channels/100000000000000071/1501429790727606332"
+            "discord://discord.com/channels/1900000000000847601/1501429790727606332"
         );
     }
 

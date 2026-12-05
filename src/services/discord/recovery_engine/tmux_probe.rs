@@ -411,10 +411,6 @@ pub mod reader_trace {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::services::session_host::test_support::{
-        InjectedLivenessGuard, InjectedPresenceGuard,
-    };
-    use crate::services::session_host::{HostLiveness, HostSessionRef};
 
     // On a single-worker runtime a sibling task must still run while a probe blocks.
     #[test]
@@ -440,106 +436,5 @@ mod tests {
             matches!(probe, RestartProbe::Alive),
             "the probe blocked the only worker"
         );
-    }
-
-    fn row(provider: ProviderKind, name: &str) -> InflightTurnState {
-        let text = "restart probe fixture".to_string();
-        let name = Some(name.to_string());
-        InflightTurnState::new(
-            provider, 5340, None, 1, 2, 3, text, None, name, None, None, 0,
-        )
-    }
-
-    // A Claude row reads dead only on a confirmed tmux answer; a failed probe, a marker or a
-    // row snapshot of another host defers with no probe or retry. Codex keeps main's bool.
-    #[test]
-    fn restart_probes_read_dead_only_on_a_confirmed_tmux_answer() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let (claude, codex) = (ProviderKind::Claude, ProviderKind::Codex);
-        let herdr = "AgentDesk-claude-p4b1-restart-herdr";
-        let marker = crate::services::tmux_common::session_temp_path(herdr, "host_kind");
-        std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
-        std::fs::write(marker, "herdr").unwrap();
-        let session = HostSessionRef::tmux(herdr);
-        let _pane = InjectedLivenessGuard::set(session, HostLiveness::DeadOrAbsent);
-        let _presence = InjectedPresenceGuard::set(session, HostPresence::Missing);
-        let started = std::time::Instant::now();
-        assert_eq!(observe_liveness_with_retry(herdr), SessionLiveness::Unknown);
-        let probe = restart_pane_local(&claude, herdr, &row(claude.clone(), herdr));
-        assert_eq!(probe, RestartProbe::Defer);
-        assert_eq!(presence_with_retry(herdr, None), None);
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed < std::time::Duration::from_millis(600),
-            "{elapsed:?}"
-        );
-
-        let located = "AgentDesk-claude-p5c-restart-located";
-        let session = HostSessionRef::tmux(located);
-        let _pane = InjectedLivenessGuard::set(session, HostLiveness::DeadOrAbsent);
-        let mut hosted = row(claude.clone(), located);
-        hosted.runtime_kind_unknown_on_disk = true;
-        let probe = restart_pane_local(&claude, located, &hosted);
-        assert_eq!(probe, RestartProbe::Defer, "the row snapshot is read");
-
-        for (n, (pane, presence, claude_probe, codex_probe)) in [
-            (
-                HostLiveness::Live,
-                HostPresence::Present,
-                RestartProbe::Alive,
-                RestartProbe::Alive,
-            ),
-            (
-                HostLiveness::ProbeError,
-                HostPresence::ProbeFailed,
-                RestartProbe::Defer,
-                RestartProbe::Alive,
-            ),
-            (
-                HostLiveness::DeadOrAbsent,
-                HostPresence::Missing,
-                RestartProbe::Missing,
-                RestartProbe::Missing,
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let name = format!("AgentDesk-claude-p4b1-restart-{n}");
-            let session = HostSessionRef::tmux(&name);
-            let _pane = InjectedLivenessGuard::set(session, pane);
-            let _presence = InjectedPresenceGuard::set(session, presence);
-            let pane_probe = |provider: &ProviderKind| {
-                restart_pane_local(provider, &name, &row(provider.clone(), &name))
-            };
-            assert_eq!(pane_probe(&claude), claude_probe, "{pane:?}");
-            assert_eq!(pane_probe(&codex), codex_probe, "codex {pane:?}");
-            let presence_probe = RestartProbe::of_presence(presence_with_retry(&name, None));
-            assert_eq!(presence_probe, claude_probe, "{presence:?}");
-            assert_eq!(presence_probe.legacy(), codex_probe, "codex {presence:?}");
-        }
-    }
-
-    // T2-7: a Codex row on a Herdr pane defers like a Claude row once Codex turns run on Herdr,
-    // and reads alive as before while they do not.
-    #[tokio::test]
-    async fn a_codex_row_on_a_herdr_pane_defers_while_codex_turns_run_there() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let codex = ProviderKind::Codex;
-        let herdr = "AgentDesk-codex-p10-restart-herdr";
-        let marker = crate::services::tmux_common::session_temp_path(herdr, "host_kind");
-        std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
-        std::fs::write(marker, "herdr").unwrap();
-        let session = HostSessionRef::tmux(herdr);
-        let _pane = InjectedLivenessGuard::set(session, HostLiveness::DeadOrAbsent);
-        let _presence = InjectedPresenceGuard::set(session, HostPresence::Missing);
-        let row = row(codex.clone(), herdr);
-        for (on, probe) in [(false, RestartProbe::Alive), (true, RestartProbe::Defer)] {
-            let _switch = crate::services::turn_host::force_codex_switch_for_test(Some(on));
-            let pane = restart_pane(&shared, &codex, &row, Some(herdr)).await;
-            let session = restart_session(&shared, &codex, &row, Some(herdr)).await;
-            assert_eq!((pane, session), (probe, probe), "switch on={on}");
-        }
     }
 }

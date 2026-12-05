@@ -3,6 +3,7 @@ import {
   CalendarClock,
   GitBranch,
   Home,
+  Newspaper,
   ScanText,
   SlidersHorizontal,
   Users,
@@ -20,6 +21,8 @@ export function iconForRoute(routeId: AppRouteId) {
       return CalendarClock;
     case "stats":
       return BarChart3;
+    case "release-notes":
+      return Newspaper;
     case "agents":
       return Users;
     case "audit":

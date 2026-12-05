@@ -44,6 +44,17 @@ impl SessionEvidenceRow {
         self.0.try_get("session_key")
     }
 
+    /// Ended rows (`disconnected`/`aborted`) are history, never a concurrent run.
+    pub fn decode_is_terminal(&self) -> Result<bool, sqlx::Error> {
+        let status: Option<String> = self.0.try_get("status")?;
+        Ok(status.is_some_and(|status| {
+            matches!(
+                status.trim().to_ascii_lowercase().as_str(),
+                "disconnected" | "aborted"
+            )
+        }))
+    }
+
     pub fn decode_raw_provider_session_id(&self) -> Result<Option<String>, sqlx::Error> {
         self.0.try_get("raw_provider_session_id")
     }
@@ -58,7 +69,7 @@ pub async fn load_session_evidence_rows_pg(
         "SELECT a.id AS agent_id, a.provider AS agent_provider,
                 a.discord_channel_id, a.discord_channel_alt,
                 a.discord_channel_cc, a.discord_channel_cdx,
-                s.provider, s.channel_id, s.session_key, s.raw_provider_session_id
+                s.provider, s.channel_id, s.session_key, s.raw_provider_session_id, s.status
          FROM agents a
          LEFT JOIN sessions s ON (s.agent_id = a.id OR s.agent_id IS NULL)
              AND s.thread_channel_id IS NULL
