@@ -63,18 +63,7 @@ pub fn classify(value: &Value) -> Option<QueueRecord> {
                 false => Some(QueueRecord::Command(prompt)),
             }
         }
-        "user" => {
-            let content = &value["message"]["content"];
-            // Claude combines tool results with text such as an async Agent launch reminder.
-            // The entire row belongs to the tool call and cannot claim or supersede an input.
-            if content
-                .as_array()
-                .is_some_and(|blocks| blocks.iter().any(|block| block["type"] == "tool_result"))
-            {
-                return None;
-            }
-            body(content).map(QueueRecord::Prompt)
-        }
+        "user" => body(&value["message"]["content"]).map(QueueRecord::Prompt),
         _ => None,
     }
 }
