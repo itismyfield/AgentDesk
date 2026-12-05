@@ -50,17 +50,7 @@ pub(super) fn closed_since(path: &Path, stamp: &Stamp, native: &str, since: Date
 }
 
 /// The summary of a Stop that asked for nothing: no errors, no added context, no stop reason.
-pub(super) fn quiet_summary(record: &Value) -> Option<&str> {
-    let empty = |key: &str| record[key].as_array().is_some_and(Vec::is_empty);
-    (system(record) == Some("stop_hook_summary")
-        && record["preventedContinuation"] == false
-        && empty("hookErrors")
-        && (record["hookAdditionalContext"].is_null() || empty("hookAdditionalContext"))
-        && (record["stopReason"].is_null() || record["stopReason"] == ""))
-        .then(|| record["toolUseID"].as_str())
-        .flatten()
-        .filter(|id| !id.is_empty())
-}
+pub(super) use crate::services::tui_turn_state::claude_quiet_stop_summary as quiet_summary;
 
 pub(super) fn quiet_relay_stop(output: &Value, native: &str) -> bool {
     let command = output["command"].as_str().unwrap_or_default();

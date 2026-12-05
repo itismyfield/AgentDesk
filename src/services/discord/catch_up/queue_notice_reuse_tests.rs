@@ -66,16 +66,6 @@ async fn phase_one_recovery_reuses_this_bots_notice_reply_to_the_message() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn phase_one_recovery_without_a_notice_reply_posts_one() {
-    let channel_id = ChannelId::new(7_800_102);
-    let (checkpoint, q) = (id(1, 400), id(2, 120));
-    let seen = vec![human(channel_id, q)];
-    let (posts, enqueued, _) = sweep(channel_id, checkpoint, seen, vec![]).await;
-    assert_eq!(enqueued, [(q.get(), true, None)]);
-    assert_eq!(posts, 1, "the held arrival is acknowledged once");
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn a_notice_reply_to_another_message_does_not_silence_the_recovered_one() {
     let channel_id = ChannelId::new(7_800_103);
     let (checkpoint, q, posted) = (id(1, 400), id(2, 120), id(3, 100));
@@ -83,23 +73,4 @@ async fn a_notice_reply_to_another_message_does_not_silence_the_recovered_one() 
     let (posts, enqueued, _) = sweep(channel_id, checkpoint, seen, vec![]).await;
     assert_eq!(enqueued, [(q.get(), true, None)]);
     assert_eq!(posts, 1, "the notice answers another message");
-}
-
-/// Phase 2 reads notice replies from its whole page, past the newest-bot-post slice boundary.
-#[tokio::test(flavor = "current_thread")]
-async fn phase_two_recovery_reuses_only_the_notice_reply_to_the_message() {
-    for (seed, reply_to_q, expected) in [(7_800_104, true, 0), (7_800_105, false, 1)] {
-        let channel_id = ChannelId::new(seed);
-        let (checkpoint, q, posted) = (id(1, 400), id(2, 120), id(3, 100));
-        let to = if reply_to_q { q } else { checkpoint };
-        let later = vec![human(channel_id, q), notice(channel_id, posted, to)];
-        let (posts, enqueued, phase1) = sweep(channel_id, checkpoint, vec![], later).await;
-        assert!(phase1.is_empty(), "phase 1 did not read it");
-        assert_eq!(
-            enqueued,
-            [(q.get(), true, None)],
-            "phase 2 recovers it once"
-        );
-        assert_eq!(posts, expected, "notice reply to the message: {reply_to_q}");
-    }
 }

@@ -49,6 +49,7 @@ pub const FIELDS: &[FieldReload] = &[
     row("agents.*.channels.*.workspace", Live, "`src/services/discord/agentdesk_config.rs` resolve_workspace"),
     row("agents.*.channels.*.provider", Restart, "`src/services/provider_hosting.rs` install_provider_hosting_config (channel map key)"),
     row("agents.*.channels.*.tui_hosting", Restart, "`src/services/provider_hosting.rs` install_provider_hosting_config"),
+    row("agents.*.channels.*.e2e_cell", Live, "`src/services/discord/health/e2e_cells.rs` reads the validated snapshot"),
     row("agents.*.channels.*.runtime", Restart, "`src/services/provider_hosting.rs` install_provider_hosting_config"),
     row("agents.*.channels.*.model", Live, "`src/services/discord/agentdesk_config.rs` role_binding_from_channel"),
     row("agents.*.channels.*.reasoning_effort", Live, "`src/services/discord/agentdesk_config.rs` role_binding_from_channel"),
