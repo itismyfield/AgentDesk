@@ -126,7 +126,7 @@ S2Entries == {"NewThread", "FreshAfterKill", "ResumeTmux", "TmuxParentThread",
               "LiveTmuxNoSel", "SelUnknown", "RetiredNative",
               "RetryNew", "DispatchNew", "StaleBound", "RestartVacant"}
 HerdrParentS2 == S2Entries \ {"TmuxParentThread"}
-Q14Cases == {"Q14Selected", "Q14Unselected", "Q14NonThread"}
+Q14Cases == {"Q14Selected", "Q14Unselected", "Q14NonThread", "Q14Reserved", "Q14Configured"}
 S2Init == /\ exec = CASE entry \in {"FreshAfterKill", "ResumeTmux"} -> "LegacyDead"
                       [] entry = "LiveTmuxNoSel" -> "Tmux"
                       [] entry = "SelUnknown" -> "Unread"
@@ -162,7 +162,8 @@ Init == /\ entry \in Entries
         /\ restartHost = "None" /\ tmuxOp = "None" /\ relaunch = "None"
         /\ consent = "None" /\ sync = "None"
         /\ S2Init
-        /\ relationState = [status |-> "Unchecked", writerCandidate |-> FALSE]
+        /\ relationState = [status |-> IF entry = "Q14Reserved" THEN "Reserved" ELSE "Unchecked",
+                            writerCandidate |-> FALSE]
 
 
 CmdRestart == /\ restartHost = "None" /\ restartHost' = RestartOutcome
@@ -496,28 +497,33 @@ PlacementS2 == Launch \/ OrdinaryReady \/ GateRefused \/ ReadRecovers \/ ReadRef
 
 \* Q14 exercises the recorder before any input has been admitted. The two thread cases
 \* have the same checked parent policy and differ only in their O selection.
-Q14Record == /\ relationState.status \in {"Unchecked", "ReadFailed", "ChildReadFailed"}
-             /\ relationState' = [status |-> IF entry = "Q14NonThread" THEN "NotChild" ELSE "Child",
-                                  writerCandidate |-> entry = "Q14Selected"]
-Q14ReadFails == /\ relationState.status \in {"Unchecked", "Child"}
-                /\ relationState' = [relationState EXCEPT
-                       !.status = IF @ = "Child" THEN "ChildReadFailed" ELSE "ReadFailed"]
-Q14Conflict == /\ relationState.status \in {"Child", "ChildReadFailed"}
+Q14Record == /\ relationState.status \in {"Unchecked", "Reserved", "ReadFailed"}
+             /\ relationState' = [status |-> IF entry \in {"Q14NonThread", "Q14Configured"}
+                                              THEN "NotChild" ELSE "Child",
+                                  writerCandidate |-> entry \in {"Q14Selected", "Q14Reserved"}]
+Q14ReadFails == /\ relationState.status \in {"Unchecked", "Reserved", "Child", "NotChild"}
+                /\ relationState' = [relationState EXCEPT !.status =
+                     IF @ \in {"Child", "NotChild"} \/ entry = "Q14Configured" THEN @ ELSE "ReadFailed"]
+Q14Conflict == /\ relationState.status \in {"Child", "NotChild"}
                /\ relationState' = [status |-> "Conflict", writerCandidate |-> FALSE]
 Q14Next == /\ (Q14Record \/ Q14ReadFails \/ Q14Conflict)
            /\ UNCHANGED <<vars, s2vars, w2vars>>
 
 Q14Relation == CASE relationState.status = "Child" -> "Child"
-                   [] relationState.status \in {"Unchecked", "NotChild"} -> "NotChild"
+                   [] relationState.status \in {"Unchecked", "Reserved", "NotChild"} -> "NotChild"
                    [] OTHER -> "Unresolved"
+\* thread_host::parent_policy, followed by host_decision::thread_endpoint on a vacant tmux channel.
+Q14CommandHost == CASE Q14Relation = "Unresolved" -> "Hold"
+                       [] Q14Relation = "Child" /\ entry = "Q14Unselected" -> "HerdrPolicy"
+                       [] OTHER -> "Tmux"
 Q14RelationshipIndependent == entry \in Q14Cases =>
-    /\ (Q14Relation = "Child" => entry # "Q14NonThread")
-    /\ (relationState.status \in {"ReadFailed", "ChildReadFailed", "Conflict"}
-        => Q14Relation = "Unresolved")
-    /\ (relationState.status = "NotChild" => Q14Relation = "NotChild")
-    /\ (relationState.writerCandidate <=> entry = "Q14Selected"
-        /\ relationState.status \in {"Child", "ChildReadFailed"})
-    /\ ~oready /\ ~reserved /\ exec = "None" /\ inq = "None" /\ ~ENABLED Launch
+    /\ (relationState.status = "Reserved" => Q14CommandHost = "Tmux")
+    /\ (entry = "Q14Configured" /\ relationState.status = "Unchecked" => Q14CommandHost = "Tmux")
+    /\ (relationState.status = "NotChild" => Q14CommandHost = "Tmux")
+    /\ (relationState.status \in {"ReadFailed", "Conflict"} => Q14CommandHost = "Hold")
+    /\ (entry = "Q14Unselected" /\ relationState.status = "Child" => Q14CommandHost = "HerdrPolicy")
+    /\ (relationState.writerCandidate <=> entry \in {"Q14Selected", "Q14Reserved"}
+        /\ relationState.status = "Child")
 
 NextS2 == IF entry \in Q14Cases THEN Q14Next ELSE PlacementS2 /\ UNCHANGED relationState
 SpecS2 == Init /\ [][NextS2]_allvars

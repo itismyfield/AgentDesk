@@ -114,25 +114,10 @@ async fn ensure_channel_is_role_mapped(
 
     let client = reqwest::Client::new();
     let channel_info = fetch_discord_channel_info(&client, read.api_base, &token, channel_id).await;
-    let checked = channel_info
-        .clone()
-        .ok_or_else(|| "Discord channel read failed".to_owned())
-        .and_then(|info| {
-            serde_json::from_value::<Channel>(info).map_err(|error| error.to_string())
-        });
-    if let Err(detail) = crate::services::tui_o::cutover::record_discord_channel_read(
-        channel_id.get(),
-        checked.as_ref().map_err(Clone::clone),
-    ) {
-        tracing::debug!(
-            channel = channel_id.get(),
-            detail,
-            "Discord API thread relation unresolved"
-        );
-    }
     let channel_name = channel_info.as_ref().and_then(discord_channel_name);
 
     if (read.mapped)(channel_id, channel_name.as_deref()) {
+        record_mapped_channel(channel_id, channel_info);
         return Ok(());
     }
 
@@ -141,6 +126,7 @@ async fn ensure_channel_is_role_mapped(
             fetch_discord_channel_info(&client, read.api_base, &token, parent_id).await;
         let parent_name = parent_info.as_ref().and_then(discord_channel_name);
         if (read.mapped)(parent_id, parent_name.as_deref()) {
+            record_mapped_channel(channel_id, channel_info);
             return Ok(());
         }
     };
@@ -150,6 +136,17 @@ async fn ensure_channel_is_role_mapped(
         ErrorCode::Discord,
         "channel not in role-map",
     ))
+}
+
+fn record_mapped_channel(channel_id: ChannelId, info: Option<Value>) {
+    if let Some(info) = info
+        && let Ok(channel) = serde_json::from_value::<Channel>(info)
+    {
+        let _ = crate::services::tui_o::cutover::record_discord_channel_read(
+            channel_id.get(),
+            Ok(&channel),
+        );
+    }
 }
 
 async fn fetch_discord_channel_info(

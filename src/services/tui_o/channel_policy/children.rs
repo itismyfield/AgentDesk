@@ -20,6 +20,7 @@ struct ChildEntry {
     held: bool,
     conflict: bool,
     lookup_failed: bool,
+    checked_non_thread: bool,
     record_unreadable: bool,
     boot_discovered: bool,
     /// The checked relationship a placement resolved; only a child holding it can first init.
@@ -77,13 +78,11 @@ pub struct ChildHeld;
 
 impl ChildEntry {
     fn relation(&self) -> Relation {
-        match (
-            self.parent,
-            self.held || self.conflict || self.lookup_failed,
-        ) {
-            (Some(parent), false) => Relation::Child { parent },
-            _ => Relation::Unresolved,
+        if self.held || self.conflict || self.lookup_failed {
+            return Relation::Unresolved;
         }
+        self.parent
+            .map_or(Relation::NotChild, |parent| Relation::Child { parent })
     }
 
     /// `None` once the child resolved under a parent O does not select.
@@ -152,6 +151,7 @@ impl ChildEntries {
                     held,
                     conflict: held,
                     lookup_failed: false,
+                    checked_non_thread: false,
                     record_unreadable: false,
                     boot_discovered: true,
                     surface: None,
@@ -180,7 +180,8 @@ impl ChildEntries {
         if entry.conflict {
             return false;
         }
-        if entry.parent.is_some_and(|known| known != parent)
+        if entry.checked_non_thread
+            || entry.parent.is_some_and(|known| known != parent)
             || surface.is_some_and(|surface| surface.relationship().0 != channel)
             || expected.is_some_and(|kind| {
                 !surface.is_some_and(|surface| surface.matches(channel, parent, Some(kind)))
@@ -458,23 +459,30 @@ impl BootChannels {
             .entries
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if let std::collections::btree_map::Entry::Occupied(mut known) = entries.entry(channel) {
-            if known.get().parent.is_some() {
-                known.get_mut().conflict = true;
-            } else if !known.get().conflict {
-                known.remove();
-            }
+        let entry = entries.entry(channel).or_default();
+        if entry.parent.is_some() {
+            entry.conflict = true;
+        } else if !entry.conflict {
+            *entry = ChildEntry {
+                checked_non_thread: true,
+                ..ChildEntry::default()
+            };
         }
     }
 
     pub(crate) fn record_thread_lookup_failure(&self, channel: u64) {
-        self.children
+        if self.configured_binding(channel) {
+            return;
+        }
+        let mut entries = self
+            .children
             .entries
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entry(channel)
-            .or_default()
-            .lookup_failed = true;
+            .unwrap_or_else(PoisonError::into_inner);
+        let entry = entries.entry(channel).or_default();
+        if entry.parent.is_none() && !entry.checked_non_thread {
+            entry.lookup_failed = true;
+        }
     }
 
     pub(crate) fn relation(&self, channel: u64) -> Relation {
@@ -507,7 +515,7 @@ impl BootChannels {
     }
 
     /// The channel whose boot policy governs `channel`: a child's parent, or the channel itself.
-    pub fn policy_channel(&self, channel: u64) -> u64 {
+    pub(super) fn writer_policy_channel(&self, channel: u64) -> u64 {
         match self.child(channel) {
             Some(Ok(child)) => child.parent,
             _ => channel,
@@ -517,7 +525,7 @@ impl BootChannels {
     /// Whether `channel`'s writer reads dormant: a thread child reads as its parent does.
     pub(crate) fn dormant(&self, channel: u64) -> bool {
         self.dormant_channels()
-            .contains(&self.policy_channel(channel))
+            .contains(&self.writer_policy_channel(channel))
     }
 }
 

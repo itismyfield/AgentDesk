@@ -307,19 +307,21 @@ pub fn codex_turn_awaited(channel: u64) -> Option<crate::services::tui_o::turn_m
         return None;
     }
     let turn = test_override::with_channels(|snapshot| snapshot.map(|s| s.turn().clone()));
-    turn.filter(|turn| turn.selects(policy_channel(channel)))
+    turn.filter(|turn| turn.selects(writer_policy_channel(channel)))
 }
 
 /// Whether the boot turn selection names `channel`, so a Codex input there may wait for turn mode.
 pub fn turn_selected(channel: u64) -> bool {
     test_override::with_channels(|snapshot| {
-        snapshot.is_some_and(|s| s.turn().selects(s.policy_channel(channel)))
+        snapshot.is_some_and(|s| s.turn().selects(s.writer_policy_channel(channel)))
     })
 }
 
 /// The channel whose boot policy governs `channel`: a resolved thread child's parent, or itself.
-pub fn policy_channel(channel: u64) -> u64 {
-    test_override::with_channels(|snapshot| snapshot.map_or(channel, |s| s.policy_channel(channel)))
+pub fn writer_policy_channel(channel: u64) -> u64 {
+    test_override::with_channels(|snapshot| {
+        snapshot.map_or(channel, |s| s.writer_policy_channel(channel))
+    })
 }
 
 /// The shared view's relation of `channel`: a held child stays unresolved, never its own parent.
