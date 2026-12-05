@@ -25,7 +25,7 @@ use crate::services::engine_runtime::health_port::InflightDisposition;
 use crate::services::provider::cancel_token_claude_interrupt::StopCancel;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::session_host::HostMutation;
-use crate::services::turn_lifecycle::{TurnLifecycleTarget, stop_turn_preserving_queue};
+use crate::services::turn_lifecycle::TurnLifecycleTarget;
 
 #[test]
 fn c1_unreachable_mailbox_keeps_confirmed_session_without_fallback_or_interrupt() {
@@ -125,7 +125,6 @@ async fn mailbox_holds(shared: &SharedData, channel: ChannelId, token: &Arc<Canc
 fn a_preserve_stop_keeps_a_turn_on_another_host_before_any_write() {
     let fx = Fixture::new();
     run(async {
-        tokio::time::pause();
         let (shared, registry) = runtime().await;
         let mut n = 0;
         for server in SERVERS {
@@ -145,7 +144,8 @@ fn a_preserve_stop_keeps_a_turn_on_another_host_before_any_write() {
                     channel_id: Some(channel),
                     tmux_name: if named { name.clone() } else { String::new() },
                 };
-                let result = stop_turn_preserving_queue(Some(&registry), &target, "p6asb").await;
+                let stop = crate::services::turn_lifecycle::stop_turn_preserving_queue;
+                let result = stop(Some(&registry), &target, "p6asb").await;
 
                 let case = format!("{server:?} {host:?} named={named}");
                 let legacy = matches!(host, Mark::Absent);
