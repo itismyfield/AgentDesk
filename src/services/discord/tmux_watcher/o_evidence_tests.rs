@@ -1,8 +1,6 @@
 pub(super) use super::fixture_test_support::flush_dlq_tasks;
 use super::fixture_test_support::{EvidenceFrame, plan};
 use super::*;
-use crate::config::{TestEnvVarGuard, TestRuntimeRootGuard, test_env_lock};
-use crate::dispatch::test_support::DispatchPostgresTestDb;
 use crate::services::discord::inflight::{
     InflightTurnIdentity, load_inflight_state, save_inflight_state, save_inflight_state_create_new,
 };
@@ -352,24 +350,39 @@ async fn i7441d_replayed_leftover_turn_proves_from_turn_start_pg() {
     db.drop().await;
 }
 
-async fn residual_frame(replayed: bool, delivered: bool, large: bool) {
-    let _root = TestRuntimeRootGuard::new();
-    with_residual_frame_pool(async |pool| {
-        residual_frame_with_duration(pool, replayed, delivered, large, false).await;
-    })
-    .await;
-}
-
 async fn with_residual_frame_pool(run: impl AsyncFnOnce(&sqlx::PgPool)) {
-    let db =
-        DispatchPostgresTestDb::create("i7441r_large_frame", "long terminal evidence frame").await;
+    let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        "i7441r_large_frame",
+        "long terminal evidence frame",
+    )
+    .await;
     let pool = db.connect_and_migrate().await;
+    eprintln!("RESIDUAL_DB initialized {}", db.database_name());
     run(&pool).await;
     pool.close().await;
     db.drop().await;
 }
 
-async fn residual_frame_with_duration(
+async fn run_duration_residual_frames() {
+    with_residual_frame_pool(async |pool| {
+        for large in [false, true] {
+            for replayed in [false, true] {
+                residual_frame_with_duration(pool, replayed, false, large, true).await;
+            }
+        }
+    })
+    .await;
+}
+
+async fn residual_frame(replayed: bool, delivered: bool, large: bool) {
+    with_residual_frame_pool(async |pool| {
+        residual_frame_with_duration(pool, replayed, delivered, large, false).await
+    })
+    .await;
+}
+
+pub(super) async fn residual_frame_with_duration(
     pool: &sqlx::PgPool,
     replayed: bool,
     delivered: bool,
@@ -377,6 +390,11 @@ async fn residual_frame_with_duration(
     duration: bool,
 ) {
     use std::io::Write;
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        root.path(),
+    );
     let mut f = Fixture::continued_frame(
         744500
             + u64::from(replayed)
@@ -527,21 +545,7 @@ async fn i7441r_live_midturn_soft_hint_keeps_late_posted_body_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn i7441r1_duration_missing_late_body_remains_recorded_pg() {
-    // Take the environment lock before the database lifecycle lock, including between cases.
-    let _environment = test_env_lock::acquire_shared_test_env_lock();
-    with_residual_frame_pool(async |pool| {
-        for large in [false, true] {
-            for replayed in [false, true] {
-                let root = tempfile::tempdir().unwrap();
-                let _root = TestEnvVarGuard::set_path_after_shared_test_env_lock(
-                    "AGENTDESK_ROOT_DIR",
-                    root.path(),
-                );
-                residual_frame_with_duration(pool, replayed, false, large, true).await;
-            }
-        }
-    })
-    .await;
+    run_duration_residual_frames().await;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
