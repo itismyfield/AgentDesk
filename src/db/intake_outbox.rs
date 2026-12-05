@@ -832,7 +832,10 @@ mod migration_pg_tests {
         .fetch_one(&pool)
         .await
         .expect("read S-R1 CHECK validation state"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
-        assert!(!convalidated, "the status CHECK must remain NOT VALID in S-R1");
+        assert!(
+            !convalidated,
+            "the status CHECK must remain NOT VALID in S-R1"
+        );
         for (index, table, column_or_expression, predicate) in [
             (
                 "idx_intake_outbox_stale_dispatched",
