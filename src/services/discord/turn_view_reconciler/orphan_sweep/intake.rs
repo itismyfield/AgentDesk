@@ -1,5 +1,8 @@
 use super::*;
-use crate::services::discord::{mailbox_snapshot, reaction_lifecycle, recovery_known_ids};
+use crate::services::discord::{
+    inflight, reaction_lifecycle, recovery_known_ids, tui_direct_abort_marker,
+    tui_direct_pending_start,
+};
 use crate::services::maintenance::runtime_retention;
 #[cfg(unix)]
 use crate::services::tui_input::human_frame::history::v2::Registry;
@@ -21,7 +24,6 @@ pub(super) async fn sweep(
     reconciler: &TurnViewReconciler,
     shared: &SharedData,
     now: SystemTime,
-    held: &(dyn Fn(u64, u64) -> bool + Send + Sync),
 ) -> usize {
     let Some(cutoff) = runtime_retention::cutoff(now) else {
         return 0;
@@ -81,20 +83,9 @@ pub(super) async fn sweep(
             });
         }
     }
-    for candidate in &candidates {
-        if let Some(generation) = candidate.native_generation {
-            tracing::info!(
-                channel_id = candidate.target.channel_id.get(),
-                message_id = candidate.target.message_id.get(),
-                generation,
-                source = NATIVE_RESIDUE,
-                "native first-input reaction cleanup candidate"
-            );
-        }
-    }
     let mut swept = 0;
     for candidate in candidates {
-        if clear(reconciler, shared, &candidate, cutoff, held).await {
+        if clear(reconciler, shared, &candidate, cutoff).await {
             swept += 1;
         }
     }
@@ -118,11 +109,10 @@ async fn clear(
     shared: &SharedData,
     candidate: &Candidate,
     cutoff: SystemTime,
-    held: &(dyn Fn(u64, u64) -> bool + Send + Sync),
 ) -> bool {
     let lock = reconciler.target_lock(candidate.target);
     let guard = lock.lock().await;
-    let swept = clear_locked(reconciler, shared, candidate, cutoff, held, &lock).await;
+    let swept = clear_locked(reconciler, shared, candidate, cutoff, &lock).await;
     drop(guard);
     drop(lock);
     reconciler.prune_target_lock_if_idle(candidate.target);
@@ -159,7 +149,6 @@ async fn clear_locked(
     shared: &SharedData,
     candidate: &Candidate,
     cutoff: SystemTime,
-    held: &(dyn Fn(u64, u64) -> bool + Send + Sync),
     lock: &Arc<tokio::sync::Mutex<()>>,
 ) -> bool {
     let Candidate {
@@ -195,27 +184,13 @@ async fn clear_locked(
         return false;
     }
     let terminal = TurnViewState::from_str(&record.applied).is_some_and(TurnViewState::terminal);
-    let hold = if mailbox_holds(shared, target).await {
-        Some("mailbox")
+    let hold = if let Some(hold) = mailbox_hold(shared, target).await {
+        Some(hold)
     } else if !terminal && native_holds(shared, target, *native_generation).await {
         Some("native")
-    } else if disk_holds(shared, target, record.token_hash.as_deref()) {
-        Some("disk")
-    } else if held(target.channel_id.get(), target.message_id.get()) {
-        Some("retention")
-    } else if native
-        && !matches!(
-            crate::services::discord::tui_direct_pending_start::holds_for_retention(
-                &shared.provider,
-                record.channel_id,
-                None
-            ),
-            Ok(false)
-        )
-    {
-        Some("pending_start")
     } else {
-        None
+        disk_hold(shared, target, record.token_hash.as_deref())
+            .or_else(|| retention_hold(&shared.provider, target))
     };
     if let Some(hold) = hold {
         log_hold(target, native, hold);
@@ -258,7 +233,7 @@ async fn clear_locked(
     reconciler.discard_target_locked(target, source, lock);
     let cleared = matches!(fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
     if cleared {
-        logged_holds().retain(|key| (key.0, key.1) != (target.channel_id, target.message_id));
+        logged_holds().remove(&(target.channel_id, target.message_id));
     }
     if native && cleared {
         tracing::info!(
@@ -271,7 +246,7 @@ async fn clear_locked(
     cleared
 }
 
-type HoldKey = (ChannelId, MessageId, &'static str);
+type HoldKey = (ChannelId, MessageId);
 
 fn logged_holds() -> std::sync::MutexGuard<'static, std::collections::HashSet<HoldKey>> {
     static LOGGED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<HoldKey>>> =
@@ -281,9 +256,9 @@ fn logged_holds() -> std::sync::MutexGuard<'static, std::collections::HashSet<Ho
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Names the hold that kept a candidate once per channel, message and hold kind.
+/// Names the first hold that kept the persisted target, once across sweep passes.
 fn log_hold(target: TurnViewTarget, native: bool, hold: &'static str) {
-    if !logged_holds().insert((target.channel_id, target.message_id, hold)) {
+    if !logged_holds().insert((target.channel_id, target.message_id)) {
         return;
     }
     tracing::info!(
@@ -320,8 +295,7 @@ async fn native_holds(
                 &ProviderKind::Claude,
             )
             .map_or(true, |(records, held)| {
-                // Any refused record still holds the cleanup, as a refused boot read did.
-                !held.is_empty()
+                held.contains_key(&target.channel_id.get())
                     || records.iter().any(|record| {
                         let ticket = &record.settlement.ticket;
                         let identity = &ticket.key["identity"];
@@ -351,39 +325,69 @@ async fn native_holds(
     false
 }
 
-async fn mailbox_holds(shared: &SharedData, target: TurnViewTarget) -> bool {
-    let snapshot = mailbox_snapshot(shared, target.channel_id).await;
+async fn mailbox_hold(shared: &SharedData, target: TurnViewTarget) -> Option<&'static str> {
+    let mailbox = shared.mailbox_peek(target.channel_id)?;
+    let Ok(snapshot) = mailbox.try_snapshot().await else {
+        return Some("mailbox_unreadable");
+    };
     let (_, known) = recovery_known_ids::recovery_known_arms_and_ids(&snapshot);
-    known.contains(&target.message_id.get())
-        || snapshot
-            .v2_queue
-            .is_some_and(|(depth, held)| depth > 0 || held)
+    let message = target.message_id.get();
+    if known.contains(&message) {
+        return Some("mailbox");
+    }
+    if snapshot.v2_queue.is_some() {
+        return match mailbox.v2_holds_source(message).await {
+            Ok(false) => None,
+            Ok(true) => Some("mailbox_v2_queue"),
+            Err(_) => Some("mailbox_unreadable"),
+        };
+    }
+    None
 }
 
-fn disk_holds(shared: &SharedData, target: TurnViewTarget, persisted_token: Option<&str>) -> bool {
+fn disk_hold(shared: &SharedData, target: TurnViewTarget, persisted_token: Option<&str>) -> Option<&'static str> {
     let channel = target.channel_id;
     let message = target.message_id;
     let provider = &shared.provider;
-    let owned = |token: &str| {
-        load_channel_pending_dispatch_marker_checked(provider, token, channel).map_or(
+    let held = |token: &str| {
+        let marker = load_channel_pending_dispatch_marker_checked(provider, token, channel).map_or(
             true,
             |marker| {
                 marker.is_some_and(|(item, _)| {
                     item.message_id == message || item.source_message_ids.contains(&message)
                 })
             },
-        ) || !matches!(
-            queue_holds_source(provider, token, channel, message),
-            Ok(false)
-        )
+        );
+        if marker {
+            Some("dispatch_marker")
+        } else {
+            match queue_holds_source(provider, token, channel, message) {
+                Ok(false) => None,
+                Ok(true) => Some("disk_queue"),
+                Err(_) => Some("disk_queue_unreadable"),
+            }
+        }
     };
-    owned(&shared.token_hash)
-        || persisted_token
-            .filter(|token| *token != shared.token_hash)
-            .is_some_and(|token| {
-                let namespaced_hash = token.strip_prefix("discord_").is_some_and(|hash| {
-                    hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-                });
-                !namespaced_hash || owned(token)
-            })
+    held(&shared.token_hash).or_else(|| {
+        let token = persisted_token.filter(|token| *token != shared.token_hash)?;
+        let namespaced_hash = token.strip_prefix("discord_").is_some_and(|hash| {
+            hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+        });
+        if namespaced_hash { held(token) } else { Some("persisted_token") }
+    })
+}
+
+fn retention_hold(provider: &ProviderKind, target: TurnViewTarget) -> Option<&'static str> {
+    let (channel, message) = (target.channel_id.get(), target.message_id.get());
+    if !matches!(tui_direct_pending_start::holds_for_retention(provider, channel, Some(message)), Ok(false)) {
+        return Some("pending_start");
+    }
+    if !matches!(tui_direct_abort_marker::holds_for_retention(provider, channel, message), Ok(false)) {
+        return Some("abort_marker");
+    }
+    match inflight::load_inflight_state_read_only_result(provider, channel) {
+        Ok(Some(row)) if row.user_msg_id == message || row.source_message_ids.contains(&message) => Some("inflight"),
+        Err(_) => Some("inflight_unreadable"),
+        _ => None,
+    }
 }

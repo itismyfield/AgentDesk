@@ -102,14 +102,7 @@ pub async fn sweep_orphan_tui_anchor_reactions(
         "orphan_tui_anchor_sweep",
     )
     .await;
-    cleared
-        + intake::sweep(
-            &shared.turn_view_reconciler,
-            shared,
-            now,
-            &holds_before_removal,
-        )
-        .await
+    cleared + intake::sweep(&shared.turn_view_reconciler, shared, now).await
 }
 
 /// A persisted `tui_direct_bot_anchor` target currently in the `⏳` (Pending)
