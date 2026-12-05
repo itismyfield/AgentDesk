@@ -244,7 +244,7 @@ async fn scheduled_routine_final_respects_secretary_quiet_hours_pg() {
         ("scheduled at 06:00", secretary, (6, 0), routine, due, 0),
         ("other channel", secretary + 1, quiet, routine, due, 0),
         ("human question", secretary, quiet, Some("discord"), None, 0),
-        ("wake-watch", secretary, quiet, Some("wake-watch"), None, 0),
+        ("wake-watch", secretary, quiet, Some("system"), None, 0),
         ("manual run-now", secretary, quiet, routine, Some(false), 0),
         (
             "unverified routine label",
@@ -271,6 +271,9 @@ async fn scheduled_routine_final_respects_secretary_quiet_hours_pg() {
         state.routine_presentation =
             RoutinePresentation::at_start(&ProviderKind::Claude, source, false);
         let mut metadata = json!({"routine_id": "unknown", "routine_run_id": "unknown", "turn_id": turn_id, "parent_channel_id": secretary.to_string()});
+        if label == "wake-watch" {
+            metadata = json!({"wake_watch": {}});
+        }
         if let Some(scheduled) = scheduled {
             let routine = store
                 .attach_routine(NewRoutine {
