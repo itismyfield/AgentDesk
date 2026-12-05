@@ -43,6 +43,15 @@ class PortableDocsExamplesTests(unittest.TestCase):
         self.assertIn("default_preferred_labels: [example-worker]", text)
         self.assertIn("operator-init-portable.py --root ~/.adk/release", text)
 
+    def test_tui_relay_plan_uses_portable_channel_id_examples(self):
+        text = self.read("docs/plans/tui-relay-e2e-stabilization.md")
+        source = next(line for line in text.splitlines() if "**Channel ID 소스**" in line)
+
+        self.assertIn("`agentdesk.yaml`이 canonical", source)
+        self.assertIn("`/api/discord/bindings`", source)
+        self.assertIn("검증용", source)
+        self.assertIsNone(re.search(r"\b\d{15,}\b", source))
+
     def test_relay_i20_uses_example_channel_id(self):
         section = self.read("docs/relay-state-contract.md").split("## I20.", 1)[1].split("\n## ", 1)[0]
         observation = next(
@@ -72,22 +81,6 @@ class PortableDocsExamplesTests(unittest.TestCase):
         self.assertTrue(
             "`codex_tui::canary::CANARY_CHANNEL`" in line,
             "The canary report must reference the channel constant",
-        )
-
-    def test_tui_relay_plan_uses_channel_placeholders(self):
-        text = self.read("docs/plans/tui-relay-e2e-stabilization.md")
-        line = next((line for line in text.splitlines() if "Channel ID 소스" in line), "")
-        self.assertTrue(
-            NUMERIC_DISCORD_ID.search(line) is None,
-            "The example must omit numeric Discord IDs",
-        )
-        self.assertTrue(
-            "adk-dash-cc=<CLAUDE_TEST_CHANNEL_ID>" in line,
-            "The relay plan must use the Claude channel placeholder",
-        )
-        self.assertTrue(
-            "adk-dash-cdx=<CODEX_TEST_CHANNEL_ID>" in line,
-            "The relay plan must use the Codex channel placeholder",
         )
 
     def test_herdr_handoff_observation_uses_channel_name(self):
