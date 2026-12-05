@@ -32,9 +32,8 @@ impl fmt::Display for NightlyReplaySummary {
     }
 }
 
-/// Scans regular transcript files updated at most seven days before `as_of`, including files
-/// updated after `as_of` while the scan is running. Skips non-files and dangling symlinks.
-/// Missing or unreadable transcript candidates count as read failures when their age is unknown.
+/// Scans transcript files updated within seven days of `as_of` (or after it, mid-scan), skipping
+/// non-files and dangling symlinks; candidates of unknown age that cannot be read count as read failures.
 pub fn scan_claude_transcripts(
     candidates: impl IntoIterator<Item = impl AsRef<Path>>,
     as_of: SystemTime,
