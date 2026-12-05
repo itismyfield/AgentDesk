@@ -2,24 +2,16 @@ use axum::http::HeaderMap;
 
 pub const LOG_TARGET: &str = "agentdesk::api_caller_observability";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AuthStrength {
-    None,
-    Loopback,
-    TailnetPeer,
-    ServerAdmin,
-}
-
-impl AuthStrength {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "None",
-            Self::Loopback => "Loopback",
-            Self::TailnetPeer => "TailnetPeer",
-            Self::ServerAdmin => "ServerAdmin",
-        }
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum AuthStrength {
+        None => "None",
+        Loopback => "Loopback",
+        TailnetPeer => "TailnetPeer",
+        ServerAdmin => "ServerAdmin",
     }
-}
+    pub fn as_str(self) -> &'static str
+);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestPrincipal {

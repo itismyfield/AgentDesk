@@ -36,23 +36,18 @@ pub const DEFAULT_ALLOWED_TOOLS: &[&str] = &[
     "ExitPlanMode",
 ];
 
-/// Streaming message types for provider responses consumed by Discord orchestration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TaskNotificationKind {
-    Subagent,
-    Background,
-    MonitorAutoTurn,
-}
+enum_labels!(
+    /// Streaming message types for provider responses consumed by Discord orchestration.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum TaskNotificationKind {
+        Subagent => "subagent",
+        Background => "background",
+        MonitorAutoTurn => "monitor_auto_turn",
+    }
+    pub fn as_str(self) -> &'static str
+);
 
 impl TaskNotificationKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Subagent => "subagent",
-            Self::Background => "background",
-            Self::MonitorAutoTurn => "monitor_auto_turn",
-        }
-    }
-
     pub fn from_str(value: &str) -> Option<Self> {
         match value {
             "subagent" => Some(Self::Subagent),
@@ -63,25 +58,19 @@ impl TaskNotificationKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RuntimeHandoffKind {
-    LegacyTmuxWrapper,
-    ClaudeTui,
-    CodexTui,
-    ProcessBackend,
-}
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum RuntimeHandoffKind {
+        LegacyTmuxWrapper => "legacy_tmux_wrapper",
+        ClaudeTui => "claude_tui",
+        CodexTui => "codex_tui",
+        ProcessBackend => "process_backend",
+    }
+    pub fn as_str(self) -> &'static str
+);
 
 impl RuntimeHandoffKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::LegacyTmuxWrapper => "legacy_tmux_wrapper",
-            Self::ClaudeTui => "claude_tui",
-            Self::CodexTui => "codex_tui",
-            Self::ProcessBackend => "process_backend",
-        }
-    }
-
     pub fn from_str(value: &str) -> Option<Self> {
         match value.trim() {
             "legacy_tmux_wrapper" => Some(Self::LegacyTmuxWrapper),

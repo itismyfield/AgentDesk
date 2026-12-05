@@ -11,20 +11,14 @@ mod response_offset_observation;
 pub(super) use response_offset_observation::StreamResponseOffsetInputs;
 use response_offset_observation::response_offset_details;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InflightDeliveryRewindReason {
-    TerminalErrorReset,
-    MissingWatcherReclaim,
-}
-
-impl InflightDeliveryRewindReason {
-    pub(in crate::services::discord) fn as_str(self) -> &'static str {
-        match self {
-            Self::TerminalErrorReset => "terminal_error_reset",
-            Self::MissingWatcherReclaim => "missing_watcher_reclaim",
-        }
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum InflightDeliveryRewindReason {
+        TerminalErrorReset => "terminal_error_reset",
+        MissingWatcherReclaim => "missing_watcher_reclaim",
     }
-}
+    pub(in crate::services::discord) fn as_str(self) -> &'static str
+);
 
 /// Outcome of the identity-guarded durable inflight writes in `save_store`
 /// (#5951 S1). Decomposed along the two axes callers need: may I restore the

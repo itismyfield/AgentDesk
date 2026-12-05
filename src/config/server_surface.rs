@@ -3,26 +3,22 @@ use serde::{Deserialize, Serialize};
 
 use super::ServerConfig;
 
-/// `server.browser_guard`: what happens to a request that fails the Host
-/// allowlist, the cross-site rule, or the JSON body type rule.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BrowserGuardMode {
-    /// Serve it unchanged and log one WARN line.
-    Log,
-    /// Reject it (403, or 415 for the body type rule).
-    #[default]
-    Enforce,
-}
+enum_labels!(
+    /// `server.browser_guard`: what happens to a request that fails the Host
+    /// allowlist, the cross-site rule, or the JSON body type rule.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum BrowserGuardMode {
+        /// Serve it unchanged and log one WARN line.
+        Log => "log",
+        /// Reject it (403, or 415 for the body type rule).
+        #[default]
+        Enforce => "enforce",
+    }
+    pub fn as_str(self) -> &'static str
+);
 
 impl BrowserGuardMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Log => "log",
-            Self::Enforce => "enforce",
-        }
-    }
-
     /// Keeps the default out of saved YAML so a later default change still applies.
     pub(crate) fn is_default(&self) -> bool {
         *self == Self::default()

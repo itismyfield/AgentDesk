@@ -143,26 +143,17 @@ pub struct TuiPromptAnchor {
     pub message_id: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ExternalInputRelayOwner {
-    Unassigned,
-    BridgeAdapter,
-    TuiPromptRelay,
-    TmuxWatcher,
-    SessionBoundRelay,
-}
-
-impl ExternalInputRelayOwner {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Unassigned => "unassigned",
-            Self::BridgeAdapter => "bridge_adapter",
-            Self::TuiPromptRelay => "tui_prompt_relay",
-            Self::TmuxWatcher => "tmux_watcher",
-            Self::SessionBoundRelay => "session_bound_relay",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum ExternalInputRelayOwner {
+        Unassigned => "unassigned",
+        BridgeAdapter => "bridge_adapter",
+        TuiPromptRelay => "tui_prompt_relay",
+        TmuxWatcher => "tmux_watcher",
+        SessionBoundRelay => "session_bound_relay",
     }
-}
+    pub fn as_str(self) -> &'static str
+);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExternalInputRelayLease {
