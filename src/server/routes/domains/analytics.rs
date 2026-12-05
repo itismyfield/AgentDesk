@@ -19,6 +19,10 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             .route("/activity-heatmap", get(analytics::activity_heatmap))
             .route("/receipt", get(receipt::get_receipt))
             .route("/token-analytics", get(receipt::get_token_analytics))
+            .route(
+                "/telemetry/latency-range",
+                get(analytics::latency_range::get),
+            )
             .route("/audit-logs", get(analytics::audit_logs))
             .route("/machine-status", get(analytics::machine_status))
             .route("/rate-limits", get(analytics::rate_limits))
