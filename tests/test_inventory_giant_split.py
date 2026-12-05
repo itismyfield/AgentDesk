@@ -43,6 +43,19 @@ def _write(root: Path, rel: str, body: str) -> None:
     target.write_text(body, encoding="utf-8")
 
 
+class RoutineStoreSplitTest(unittest.TestCase):
+    def test_owned_session_recording_is_defined_once_in_agent_start(self) -> None:
+        parent = REPO_ROOT / "src/services/routines/store.rs"
+        children = parent.with_suffix("")
+        definition = re.compile(r"\bfn\s+set_run_owned_tmux_session\s*\(")
+        definitions = [
+            path.relative_to(REPO_ROOT)
+            for path in (parent, *sorted(children.rglob("*.rs")))
+            for _ in definition.finditer(path.read_text(encoding="utf-8"))
+        ]
+        self.assertEqual(definitions, [Path("src/services/routines/store/agent_start.rs")])
+
+
 class InventoryTrackingContractTest(unittest.TestCase):
     SNAPSHOTS = (
         "docs/generated/module-inventory.md",
