@@ -547,6 +547,50 @@ mod tests {
         );
     }
 
+    // Root docs routes keep their top-level JSON contract.
+    #[tokio::test]
+    async fn root_docs_and_help_routes_keep_top_level_contract() {
+        let router = Router::new()
+            .route("/api/docs", get(api_docs))
+            .route("/api/help", get(api_help));
+
+        let (status, body) = request_docs_json(&router, "/api/docs").await;
+        assert_eq!(status, StatusCode::OK, "/api/docs: {body}");
+        let keys: BTreeSet<&str> = body
+            .as_object()
+            .expect("/api/docs body must be an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, BTreeSet::from(["groups", "guides"]));
+        let groups = body["groups"].as_array().expect("groups array");
+        assert_eq!(groups.len(), GROUP_NAMES.len());
+        for group in groups {
+            assert!(group["name"].is_string(), "group.name: {group}");
+            assert!(
+                group["description"].is_string(),
+                "group.description: {group}"
+            );
+            assert!(group["categories"].is_array(), "group.categories: {group}");
+        }
+        assert!(body["guides"].is_array(), "guides: {}", body["guides"]);
+
+        let (status, body) = request_docs_json(&router, "/api/help").await;
+        assert_eq!(status, StatusCode::OK, "/api/help");
+        let keys: BTreeSet<&str> = body
+            .as_object()
+            .expect("/api/help body must be an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, BTreeSet::from(["categories", "endpoints"]));
+        assert!(body["categories"].is_array());
+        assert_eq!(
+            body["endpoints"].as_array().map(Vec::len),
+            Some(all_endpoints().len())
+        );
+    }
+
     #[tokio::test]
     async fn advertised_group_category_paths_resolve_without_behavior_regressions() {
         let docs_router = docs_router();
