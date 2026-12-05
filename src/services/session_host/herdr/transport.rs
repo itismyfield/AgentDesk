@@ -154,6 +154,9 @@ impl<F: HerdrFraming> HerdrSocketTransport<F> {
                     true
                 }
                 HerdrRequest::SessionSnapshot {} => false,
+                HerdrRequest::WorkspaceReportMetadata { workspace_id, .. } => {
+                    owner.contains_workspace(workspace_id)
+                }
                 _ => {
                     let wire: serde_json::Value = serde_json::from_slice(&frame)
                         .map_err(|error| HerdrTransportError::NotSent(error.to_string()))?;

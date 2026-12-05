@@ -32,6 +32,7 @@ pub(super) fn create(
     let request = HerdrCreateRequest {
         endpoint,
         label: workspace_marker(&owner.logical_key, &nonce(provider)),
+        nonce: nonce(provider),
         cwd: server.dir.join("work"),
         command: format!("/bin/sh {}", script.display()),
         restore_off_witness: witness,

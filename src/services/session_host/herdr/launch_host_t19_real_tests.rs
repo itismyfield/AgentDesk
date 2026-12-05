@@ -468,8 +468,9 @@ impl T19Server {
 
     fn confirm_launch(&self, ordinal: usize) {
         for (id, method) in [
-            (ordinal * 2 + 1, "workspace.create"),
-            (ordinal * 2 + 2, "pane.send_input"),
+            (ordinal * 3 + 1, "workspace.create"),
+            (ordinal * 3 + 2, "workspace.report_metadata"),
+            (ordinal * 3 + 3, "pane.send_input"),
         ] {
             self.confirm_write(&format!("adk-launch-{id}"), method);
         }
