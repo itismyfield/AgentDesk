@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import re
 import subprocess
 import sys
 import textwrap
@@ -157,6 +158,25 @@ class InventoryTrackingContractTest(unittest.TestCase):
             self.assertTrue(set(self.SNAPSHOTS).isdisjoint(tracked))
             self.assertIn('println!("a")', (root / "src/alpha.rs").read_text())
             self.assertIn('println!("b")', (root / "src/beta.rs").read_text())
+
+
+class RuntimeSettingsContractTest(unittest.TestCase):
+    def test_runtime_modes_are_public_through_config(self) -> None:
+        config, _ = GEN._active_views((REPO_ROOT / "src/config.rs").read_text(encoding="utf-8"))
+        settings, _ = GEN._active_views(
+            (REPO_ROOT / "src/config/runtime_settings.rs").read_text(encoding="utf-8")
+        )
+        exports = {
+            name.strip()
+            for use_tree in re.findall(
+                r"(?m)^pub\s+use\s+(?:self\s*::\s*)?runtime_settings\s*::\s*([^;]+);", config
+            )
+            for name in use_tree.strip().removeprefix("{").removesuffix("}").split(",")
+        }
+        for mode in ("ExecutionIdentityMode", "PublicationPermitMode", "RelayVerdictSource"):
+            with self.subTest(mode=mode):
+                self.assertTrue(re.search(rf"(?m)^pub\s+enum\s+{mode}\b", settings), mode)
+                self.assertIn(mode, exports)
 
 
 class ProdTestSplitTest(unittest.TestCase):
