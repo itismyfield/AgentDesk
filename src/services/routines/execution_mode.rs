@@ -19,13 +19,16 @@ const DEFINITION_CONSTRAINTS: [&str; 5] = [
     "routines_model_requires_provider_check",
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RoutineExecutionMode {
-    Headless,
-    Thread,
-    Channel,
-    Script,
-}
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum RoutineExecutionMode {
+        Headless => "headless",
+        Thread => "thread",
+        Channel => "channel",
+        Script => "script",
+    }
+    pub fn as_str(self) -> &'static str
+);
 
 impl RoutineExecutionMode {
     pub fn parse(value: &str) -> Option<Self> {
@@ -35,15 +38,6 @@ impl RoutineExecutionMode {
             "channel" => Some(Self::Channel),
             "script" => Some(Self::Script),
             _ => None,
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Headless => "headless",
-            Self::Thread => "thread",
-            Self::Channel => "channel",
-            Self::Script => "script",
         }
     }
 

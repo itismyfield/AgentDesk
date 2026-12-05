@@ -77,6 +77,9 @@
     clippy::useless_format
 )]
 
+#[macro_use]
+mod enum_label_macros;
+
 pub mod config;
 pub mod config_live_reload;
 pub mod credential;

@@ -30,26 +30,18 @@ pub(crate) fn image_native_key(turn: &NativeTurn, sha256: &str) -> String {
     format!("img:{}:{sha256}", turn.0)
 }
 
-/// Why an image is not attached; `NotConfirmed` comes from settlement, never from extraction.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum OmitReason {
-    TooLarge,
-    UnsupportedType,
-    /// A file id or URL whose bytes are not in the transcript.
-    ExternalRef,
-    NotConfirmed,
-}
-
-impl OmitReason {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::TooLarge => "too_large",
-            Self::UnsupportedType => "unsupported_type",
-            Self::ExternalRef => "external_ref",
-            Self::NotConfirmed => "not_confirmed",
-        }
+enum_labels!(
+    /// Why an image is not attached; `NotConfirmed` comes from settlement, never from extraction.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum OmitReason {
+        TooLarge => "too_large",
+        UnsupportedType => "unsupported_type",
+        /// A file id or URL whose bytes are not in the transcript.
+        ExternalRef => "external_ref",
+        NotConfirmed => "not_confirmed",
     }
-}
+    pub(crate) fn as_str(self) -> &'static str
+);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ImageBody {

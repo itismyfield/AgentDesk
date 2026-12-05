@@ -10,20 +10,14 @@ pub(super) const AUTO_HEAL_DEAD_FRONTIER_REATTACH_MAX_ATTEMPTS_PER_WINDOW: u32 =
 pub(super) const AUTO_HEAL_REFUND_BACKOFF_THRESHOLD: u32 = 3;
 const AUTO_HEAL_MAX_REFUND_BACKOFF_EXPONENT: u32 = 4;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum AutoHealBudgetLane {
-    Manual,
-    Internal,
-}
-
-impl AutoHealBudgetLane {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Manual => "manual",
-            Self::Internal => "internal",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum AutoHealBudgetLane {
+        Manual => "manual",
+        Internal => "internal",
     }
-}
+    fn as_str(self) -> &'static str
+);
 
 impl RelayRecoveryApplySource {
     fn budget_lane(self) -> AutoHealBudgetLane {

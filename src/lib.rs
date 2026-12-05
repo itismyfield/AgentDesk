@@ -85,6 +85,9 @@
     clippy::useless_format
 )]
 
+#[macro_use]
+mod enum_label_macros;
+
 mod bootstrap;
 mod cli;
 // Legacy path shims remain available while runtime-layout migrations settle.
