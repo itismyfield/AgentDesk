@@ -2,7 +2,6 @@ use super::catch_up::tenure_gate::boot_catch_up;
 use super::{health, *};
 use crate::services::cluster::node_registry::GatewayWaiterGuard;
 
-#[cfg(unix)]
 mod boot_sigterm;
 mod deferred_restart;
 mod framework_setup;
@@ -364,9 +363,7 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
     )
     .await;
     if !gateway_outcome.starts_provider_runtime() {
-        // Lease ownership is unknown. No intake worker or restart poller has
-        // been spawned, so this health-blind SharedData cannot outlive run_bot.
-        shutdown_remaining.fetch_sub(1, Ordering::AcqRel);
+        gateway_outcome.release_boot_slot(&shared);
         return;
     }
 
@@ -392,9 +389,7 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
             // Keep the shutdown slot: its poller or SIGTERM handler consumes it exactly once.
             return;
         }
-        GatewayLeaseOutcome::Failed => {
-            unreachable!("failed lease outcomes return before provider runtime startup")
-        }
+        _ => unreachable!("lease outcomes without a runtime have already released their slot"),
     };
 
     // Register and fence the gateway runtime before it can admit intake-worker
