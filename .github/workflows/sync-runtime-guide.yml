@@ -1,0 +1,51 @@
+name: Sync Runtime Guide
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'prompts/agentdesk-runtime-guide.md'
+
+permissions:
+  contents: read
+
+jobs:
+  classify:
+    runs-on: ubuntu-latest
+    outputs:
+      guide_only: ${{ steps.paths.outputs.guide_only }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: paths
+        shell: bash
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [[ "$BEFORE" =~ ^[0-9a-f]{40}$ && "$BEFORE" != 0000000000000000000000000000000000000000 ]]; then
+            changed=$(git diff --no-renames --name-only "$BEFORE" "$GITHUB_SHA" --)
+            if [[ "$changed" == prompts/agentdesk-runtime-guide.md ]]; then
+              echo 'guide_only=true' >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+  sync:
+    needs: classify
+    if: needs.classify.outputs.guide_only == 'true'
+    runs-on: [self-hosted, adk-release-deploy]
+    concurrency:
+      group: release-runtime-guide
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Update the two release runtime copies
+        shell: bash
+        env:
+          AGENTDESK_DEPLOY_NO_DETACH: '1'
+          AGENTDESK_DEPLOY_RUNTIME_GUIDE_ONLY: '1'
+          AGENTDESK_DEPLOY_TARGET_SHA: ${{ github.sha }}
+        run: AGENTDESK_REPO_DIR="$GITHUB_WORKSPACE" bash scripts/deploy-release.sh

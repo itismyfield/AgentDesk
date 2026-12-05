@@ -816,7 +816,7 @@ fn runtime_guide_uses_profile_budget_and_rereads_file() {
     );
 
     std::fs::create_dir_all(guide_path.parent().unwrap()).expect("create prompts directory");
-    let oversized = "가".repeat(12_000);
+    let oversized = "가".repeat(2_000);
     std::fs::write(
         &guide_path,
         format!(
@@ -843,11 +843,6 @@ fn runtime_guide_uses_profile_budget_and_rereads_file() {
             SharedPromptProfile::ReviewLite,
             "REVIEW GUIDE",
         ),
-        (
-            DispatchProfile::Full,
-            SharedPromptProfile::Headless,
-            "HEADLESS GUIDE",
-        ),
     ] {
         let built = build(dispatch, shared);
         let prompt = &built.system_prompt;
@@ -869,7 +864,7 @@ fn runtime_guide_uses_profile_budget_and_rereads_file() {
             .filter(|layer| layer.layer_name == LAYER);
         let layer = layers.next().expect("runtime guide layer");
         assert!(layer.enabled);
-        assert!(layer.chars <= SECTION.chars().count() as i64 + 12_000);
+        assert!(layer.chars <= SECTION.chars().count() as i64 + 2_000);
         assert!(layer.full_content.is_none());
         assert!(
             !layer
@@ -881,6 +876,16 @@ fn runtime_guide_uses_profile_budget_and_rereads_file() {
         assert!(layers.next().is_none());
     }
     assert!(!missing.system_prompt.contains("discord-sendfile"));
+    let headless = build(DispatchProfile::Full, SharedPromptProfile::Headless);
+    assert!(!headless.system_prompt.contains(SECTION));
+    assert!(
+        headless
+            .manifest
+            .unwrap()
+            .layers
+            .iter()
+            .all(|layer| layer.layer_name != LAYER)
+    );
 
     std::fs::write(&guide_path, "REWRITTEN GUIDE\n").expect("rewrite runtime guide");
     let rewritten = build(DispatchProfile::Full, SharedPromptProfile::Full);
@@ -890,6 +895,50 @@ fn runtime_guide_uses_profile_budget_and_rereads_file() {
             .contains("[AgentDesk Runtime Guide]\nREWRITTEN GUIDE")
     );
     assert!(!rewritten.system_prompt.contains("FULL GUIDE"));
+
+    let override_dir = root.path().join("config");
+    std::fs::create_dir_all(&override_dir).unwrap();
+    let override_path = override_dir.join("agentdesk-runtime-guide.md");
+    std::fs::write(&override_path, "INSTALLATION GUIDE\n").unwrap();
+    let overridden = build(DispatchProfile::Full, SharedPromptProfile::Full);
+    assert!(overridden.system_prompt.contains("INSTALLATION GUIDE"));
+    assert!(!overridden.system_prompt.contains("REWRITTEN GUIDE"));
+    std::fs::remove_file(override_path).unwrap();
+    let restored = build(DispatchProfile::Full, SharedPromptProfile::Full);
+    assert!(restored.system_prompt.contains("REWRITTEN GUIDE"));
+
+    let shared_path = crate::runtime_layout::shared_prompt_path(root.path());
+    std::fs::create_dir_all(shared_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &shared_path,
+        "Shared agent {{agent.id}} in channel {{channel_id}}.",
+    )
+    .unwrap();
+    let role_path = root.path().join("role.md");
+    std::fs::write(
+        &role_path,
+        "Role agent {{agent.id}} in channel {{channel_id}}.",
+    )
+    .unwrap();
+    let mut binding = test_role_binding("runtime-guide-agent");
+    binding.prompt_file = role_path.display().to_string();
+    let bound = build_shared_prompt_profile_for_test(
+        Some(&binding),
+        DispatchProfile::Full,
+        SharedPromptProfile::Full,
+        None,
+        "turn-runtime-guide-vault-bindings-test",
+    );
+    assert!(
+        bound
+            .system_prompt
+            .contains("Shared agent runtime-guide-agent in channel 1.")
+    );
+    assert!(
+        bound
+            .system_prompt
+            .contains("Role agent runtime-guide-agent in channel 1.")
+    );
 }
 
 #[test]

@@ -1,3 +1,4 @@
+use std::io::ErrorKind;
 use std::sync::LazyLock;
 
 use poise::serenity_prelude::ChannelId;
@@ -10,18 +11,43 @@ use crate::services::discord::settings::read_profile_prompt;
 use crate::utils::discord::discord_token_hash;
 
 const GUIDE_PATH: &str = "prompts/agentdesk-runtime-guide.md";
+const GUIDE_FILE: &str = "agentdesk-runtime-guide.md";
+
+pub(super) struct PromptViewModel<'a> {
+    channel_id: String,
+    agent_id: Option<&'a str>,
+}
+
+impl<'a> PromptViewModel<'a> {
+    pub(super) fn new(channel_id: ChannelId, agent_id: Option<&'a str>) -> Self {
+        Self {
+            channel_id: channel_id.get().to_string(),
+            agent_id,
+        }
+    }
+
+    pub(super) fn render(&self, template: &str) -> String {
+        self.render_with_key(template, None)
+    }
+
+    fn render_with_key(&self, template: &str, sendfile_key: Option<&str>) -> String {
+        bind_template(template, |name| match name {
+            "channel_id" => Some(self.channel_id.as_str()),
+            "agent.id" => self.agent_id,
+            "sendfile_key" => sendfile_key,
+            _ => None,
+        })
+    }
+}
 
 /// Render registered session values in a single pass. Keep unknown names literal.
-fn bind_template(template: &str, view_model: &[(&str, &str)]) -> String {
+fn bind_template<'a>(template: &str, lookup: impl Fn(&str) -> Option<&'a str>) -> String {
     static BINDING: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"\{\{([A-Za-z0-9_.]+)\}\}").expect("valid prompt binding regex")
     });
     BINDING
         .replace_all(template, |captures: &Captures<'_>| {
-            view_model
-                .iter()
-                .find(|(name, _)| *name == &captures[1])
-                .map_or_else(|| captures[0].to_owned(), |(_, value)| (*value).to_owned())
+            lookup(&captures[1]).map_or_else(|| captures[0].to_owned(), str::to_owned)
         })
         .into_owned()
 }
@@ -30,21 +56,24 @@ pub(super) fn append(
     system_prompt: &mut String,
     manifest_layers: &mut Vec<PromptManifestLayer>,
     profile: SharedPromptProfile,
-    channel_id: ChannelId,
+    view_model: &PromptViewModel<'_>,
     token: &str,
 ) {
+    if profile == SharedPromptProfile::Headless {
+        return;
+    }
     let Some(root) = crate::config::runtime_root() else {
         return;
     };
-    let channel_id = channel_id.get().to_string();
+    let override_path = crate::runtime_layout::config_dir(&root).join(GUIDE_FILE);
+    let path = match override_path.symlink_metadata() {
+        Err(error) if error.kind() == ErrorKind::NotFound => root.join(GUIDE_PATH),
+        _ => override_path,
+    };
     let sendfile_key = discord_token_hash(token);
-    let view_model = [
-        ("channel_id", channel_id.as_str()),
-        ("sendfile_key", sendfile_key.as_str()),
-    ];
     let profile = profile.as_str();
-    let Some(body) = read_profile_prompt(&root.join(GUIDE_PATH), profile, |section| {
-        bind_template(&section, &view_model)
+    let Some(body) = read_profile_prompt(&path, profile, 2_000, |section| {
+        view_model.render_with_key(&section, Some(&sendfile_key))
     }) else {
         return;
     };
@@ -54,7 +83,7 @@ pub(super) fn append(
     system_prompt.push_str(&section);
     let mut layer = prompt_manifest_layer(
         "agentdesk_runtime_guide",
-        GUIDE_PATH,
+        &path.strip_prefix(&root).unwrap_or(&path).to_string_lossy(),
         Some(format!("profile={profile}")),
         PromptContentVisibility::UserDerived,
         &section,

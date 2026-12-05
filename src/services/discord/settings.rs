@@ -27,11 +27,13 @@ use super::runtime_store::{bot_settings_path, discord_uploads_root};
 use crate::domain::memory::ResolvedMemorySettings;
 pub use crate::services::channel_roles::{memory_settings_for_role, resolve_agent_memory_settings};
 use crate::utils::discord::discord_token_hash;
-pub(in crate::services::discord) use content::read_profile_prompt;
 pub use content::{
     channel_upload_dir, cleanup_channel_uploads, cleanup_old_uploads, load_review_tuning_guidance,
     load_role_prompt, load_shared_prompt_for_profile, read_canon_prompt,
     render_peer_agent_guidance,
+};
+pub(in crate::services::discord) use content::{
+    load_shared_prompt_with_bindings, read_profile_prompt,
 };
 pub use memory::memory_settings_for_binding;
 pub use read::{

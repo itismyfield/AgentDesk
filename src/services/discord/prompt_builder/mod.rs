@@ -1,5 +1,5 @@
 use super::settings::{
-    load_review_tuning_guidance, load_role_prompt, load_shared_prompt_for_profile,
+    load_review_tuning_guidance, load_role_prompt, load_shared_prompt_with_bindings,
     render_peer_agent_guidance,
 };
 use super::*;
@@ -229,6 +229,10 @@ pub fn build_system_prompt_with_manifest(
         shared: shared_prompt_profile,
         inspection,
     } = profiles;
+    let view_model = runtime_guide::PromptViewModel::new(
+        channel_id,
+        role_binding.map(|binding| binding.role_id.as_str()),
+    );
     let mut prompt_manifest_layers = Vec::new();
     // Issue #2659: track per-build appendages so identical large content
     // (SAK / longterm_catalog / future skill listings) is never pushed
@@ -288,7 +292,7 @@ pub fn build_system_prompt_with_manifest(
         &mut system_prompt_owned,
         &mut prompt_manifest_layers,
         shared_prompt_profile,
-        channel_id,
+        &view_model,
         token,
     );
     let tool_output_guidance = tool_output_efficiency_guidance();
@@ -379,7 +383,11 @@ pub fn build_system_prompt_with_manifest(
 
         if profile != DispatchProfile::Lite {
             let shared_profile = shared_prompt_profile.as_str();
-            if let Some(shared_prompt) = load_shared_prompt_for_profile(shared_profile) {
+            if let Some(shared_prompt) =
+                load_shared_prompt_with_bindings(shared_profile, |section| {
+                    view_model.render(&section)
+                })
+            {
                 let shared_rules = format!("\n\n[Shared Agent Rules]\n{shared_prompt}");
                 if dedupe_tracker.record("shared_agent_rules", &shared_rules) {
                     tracing::info!(
@@ -426,6 +434,7 @@ pub fn build_system_prompt_with_manifest(
                 load_role_prompt(binding)
             } {
                 Some(role_prompt) => {
+                    let role_prompt = view_model.render(&role_prompt);
                     prompt_manifest_layers.push(role_prompt_manifest_layer(
                         binding,
                         true,
