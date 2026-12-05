@@ -707,6 +707,27 @@ pub fn pending_queue_item_to_intervention(
     }
 }
 
+/// A claimed front and its merged followers as one input whose receipt names every source.
+pub fn joined_intervention(
+    front: PendingQueueItem,
+    followers: &[PendingQueueItem],
+    (wall, instant): (SystemTime, Instant),
+) -> Intervention {
+    let mut joined = pending_queue_item_to_intervention(front, wall, instant);
+    for item in followers {
+        let item = pending_queue_item_to_intervention(item.clone(), wall, instant);
+        joined.text = format!("{}\n{}", joined.text, item.text);
+        joined.pending_uploads.extend(item.pending_uploads);
+        for owner in item.source_message_queued_generations {
+            if !joined.source_message_ids.contains(&owner.message_id) {
+                joined.source_message_ids.push(owner.message_id);
+                joined.source_message_queued_generations.push(owner);
+            }
+        }
+    }
+    joined
+}
+
 pub fn load_channel_pending_dispatch_marker(
     provider: &ProviderKind,
     token_hash: &str,
