@@ -105,6 +105,16 @@ pub(super) async fn effort_save_notice(
         let restart = super::effort_restart::herdr_notice;
         return restart(shared, token, channel_id, provider, level).await;
     }
+    if herdr && matches!(provider, ProviderKind::Claude) && level == "ultra" {
+        return match super::config::update_channel_effort(
+            shared, token, channel_id, provider, level,
+        )
+        .await
+        {
+            Ok(_) => "effort를 `ultra`로 저장했습니다. 다음 Claude TUI 기동부터 적용합니다.".into(),
+            Err(error) => format!("effort 설정을 저장하지 못했습니다: {error}"),
+        };
+    }
     if herdr {
         return match herdr_settings::effort(shared, token, channel_id, level).await {
             // Claude Code keeps `max` for the running session only, unlike the other levels.
